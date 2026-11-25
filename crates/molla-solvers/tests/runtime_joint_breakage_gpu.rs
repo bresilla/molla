@@ -443,3 +443,176 @@ fn tree_and_loop_joint_kinds_detach_at_the_same_support_load() {
         assert!((world.scene.body_velocity(body).unwrap().linear.y + 0.3).abs() < 1e-4);
     }
 }
+
+#[test]
+#[ignore = "requires GPU through make test-gpu"]
+fn gpu_actuator_devices_step_and_trigger_automatic_joint_breakage() {
+    use molla_solvers::devices::{
+        MotorCommand, MotorLimits, MotorSpec, ReactionWheelCommand, ReactionWheelSpec,
+        ThrusterSpec,
+    };
+
+    let engine = hardware_engine::engine();
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let (a, ja) = fixed(&mut scene);
+    scene
+        .set_joint_break_limits(
+            ja,
+            JointBreakLimits {
+                force: Some(10.0),
+                torque: None,
+            },
+        )
+        .unwrap();
+    let (b, old_b) = fixed(&mut scene);
+    scene.remove_joint(old_b).unwrap();
+    let jb = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: b,
+            kind: JointType::Revolute,
+            axis: Vec3::Z,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    let c = scene
+        .insert_body(BodyDesc {
+            additional_mass: Some(MassProperties {
+                mass: 2.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 2.0,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+
+    let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    let mut gpu = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    for world in [&mut cpu, &mut gpu] {
+        let thruster = world
+            .devices
+            .thrusters
+            .insert(&world.scene, ThrusterSpec::ideal(a, Transform::IDENTITY, 15.0))
+            .unwrap();
+        world.devices.thrusters.set_throttle(thruster, 1.0).unwrap();
+        world
+            .devices
+            .motors
+            .insert(
+                &world.scene,
+                jb,
+                MotorSpec {
+                    limits: MotorLimits {
+                        max_velocity: 5.0,
+                        ..Default::default()
+                    },
+                    max_force: 50.0,
+                },
+            )
+            .unwrap();
+        world
+            .devices
+            .motors
+            .command(jb, MotorCommand::Velocity(3.0))
+            .unwrap();
+        let rw = world
+            .devices
+            .reaction_wheels
+            .insert(
+                &world.scene,
+                ReactionWheelSpec {
+                    body: c,
+                    axis: Vec3::Z,
+                    inertia: 0.1,
+                    max_torque: 5.0,
+                    max_speed: 200.0,
+                    initial_speed: 0.0,
+                    gimbal: None,
+                },
+            )
+            .unwrap();
+        world
+            .devices
+            .reaction_wheels
+            .command(rw, ReactionWheelCommand::Torque(2.0))
+            .unwrap();
+        world.solver.substeps = 4;
+        world.set_reaction_readout(true).unwrap();
+        world.step(0.04).unwrap();
+    }
+
+    assert!(gpu.scene.joint_broken(ja).unwrap());
+    assert_eq!(gpu.joint_break_events().len(), 1);
+    assert_eq!(gpu.joint_break_events()[0].sample.substep, 0);
+    assert_eq!(
+        gpu.joint_break_events()[0].trigger,
+        JointBreakTrigger::Force
+    );
+    assert!((gpu.joint_break_events()[0].sample.child.linear.x + 15.0).abs() < 1e-4);
+    assert!(
+        (gpu.scene.body_velocity(a).unwrap().linear - cpu.scene.body_velocity(a).unwrap().linear)
+            .length()
+            < 1e-4
+    );
+    assert!(
+        (gpu.scene.body_velocity(b).unwrap().angular - cpu.scene.body_velocity(b).unwrap().angular)
+            .length()
+            < 1e-3
+    );
+    assert!(
+        (gpu.scene.body_velocity(c).unwrap().angular - cpu.scene.body_velocity(c).unwrap().angular)
+            .length()
+            < 1e-4
+    );
+    assert!(gpu.scene.body_velocity(c).unwrap().angular.z < -0.03);
+}
+
+#[test]
+#[ignore = "requires GPU through make test-gpu"]
+fn gpu_native_prediction_recompiles_when_substep_changes() {
+    let engine = hardware_engine::engine();
+    if engine
+        .device()
+        .is_none_or(|d| !d.features().contains(wgpu::Features::SHADER_F64))
+    {
+        return;
+    }
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            additional_mass: Some(MassProperties {
+                mass: 1.5,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    let mut gpu =
+        RigidWorld::from_scene_gpu_with_native_prediction(scene, engine, 0.01, 64 * 1024 * 1024)
+            .unwrap();
+    cpu.solver.substeps = 1;
+    gpu.solver.substeps = 1;
+    cpu.step(0.01).unwrap();
+    gpu.step(0.01).unwrap();
+    let comp_before = gpu.gpu_diagnostics().unwrap().model_compilations;
+    // Dynamically change dt (changing sub_dt from 0.01 to 0.02); must recompile transparently.
+    cpu.step(0.02).unwrap();
+    gpu.step(0.02).unwrap();
+    assert!(gpu.gpu_diagnostics().unwrap().model_compilations > comp_before);
+    assert!(
+        (gpu.scene.body_pose(body).unwrap().position - cpu.scene.body_pose(body).unwrap().position)
+            .length()
+            < 1e-4
+    );
+    assert!(
+        (gpu.scene.body_velocity(body).unwrap().linear
+            - cpu.scene.body_velocity(body).unwrap().linear)
+            .length()
+            < 1e-4
+    );
+}

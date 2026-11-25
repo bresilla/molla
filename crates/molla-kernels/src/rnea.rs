@@ -9,7 +9,7 @@
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::Real;
-use molla_sim::{BodyFlags, JointType, Model, State};
+use molla_sim::{JointType, Model, State};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -36,38 +36,6 @@ fn validate_model(model: &Model) -> Result<()> {
             "GPU RNEA currently supports only fixed, revolute and prismatic joints".into(),
         ));
     }
-    if model.joint_reversed.host()?.iter().any(|&value| value != 0) {
-        return Err(Error::Gpu(
-            "GPU RNEA does not yet support reversed joints".into(),
-        ));
-    }
-    let flags = model.body_flags.host()?;
-    if model
-        .joint_child
-        .host()?
-        .iter()
-        .zip(kinds)
-        .any(|(&child, &kind)| {
-            flags[child as usize] & BodyFlags::KINEMATIC != 0
-                || (flags[child as usize] & BodyFlags::FIXED != 0
-                    && kind != JointType::Fixed as u32)
-        })
-    {
-        return Err(Error::Gpu(
-            "GPU RNEA does not yet support prescribed body motion".into(),
-        ));
-    }
-    let lower = model.joint_limit_lower.host()?;
-    let upper = model.joint_limit_upper.host()?;
-    if lower
-        .iter()
-        .zip(upper)
-        .any(|(&lo, &hi)| lo.abs() < 1e30 && hi.abs() < 1e30 && (hi - lo).abs() < 1e-12)
-    {
-        return Err(Error::Gpu(
-            "GPU RNEA does not yet support scalar equality locks".into(),
-        ));
-    }
     let too_large = if model.articulation_count == 0 {
         model.joint_count > 64
     } else {
@@ -85,8 +53,9 @@ fn validate_model(model: &Model) -> Result<()> {
     Ok(())
 }
 
-/// GPU RNEA for fixed/hinge/slider chains of at most 64 joints per articulation.
-/// Dispatch creates transient bindings; reversed joints and equality locks are unsupported.
+/// GPU RNEA for fixed/hinge/slider chains of at most 64 joints per articulation,
+/// including reversed joints, prescribed body motion (`FIXED`/`KINEMATIC`),
+/// disabled joints, and scalar equality locks.
 pub struct InverseDynamicsKernel {
     pipeline: wgpu::ComputePipeline,
     layout_model: wgpu::BindGroupLayout,
@@ -95,6 +64,7 @@ pub struct InverseDynamicsKernel {
     layout_uniforms: wgpu::BindGroupLayout,
     art_offsets_buf: wgpu::Buffer,
     dof_offsets_buf: wgpu::Buffer,
+    dummy_buf: wgpu::Buffer,
     dof_offsets_host: Vec<u32>,
     articulation_count: u32,
 }
@@ -118,11 +88,11 @@ impl InverseDynamicsKernel {
 
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea model"),
-            entries: &storage_entries(11, true),
+            entries: &storage_entries(17, true),
         });
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea state"),
-            entries: &storage_entries(2, true),
+            entries: &storage_entries(3, true),
         });
         let layout_arts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea arts"),
@@ -226,6 +196,17 @@ impl InverseDynamicsKernel {
             bytemuck::cast_slice(&dof_offsets_host)
         );
 
+        let dummy_buf = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::rnea dummy"),
+                size: 32,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        molla_core::gpu_write_buffer!(queue, &dummy_buf, 0, &[0u8; 32]);
+
         Ok(Self {
             pipeline,
             layout_model,
@@ -234,6 +215,7 @@ impl InverseDynamicsKernel {
             layout_uniforms,
             art_offsets_buf,
             dof_offsets_buf,
+            dummy_buf,
             dof_offsets_host,
             articulation_count,
         })
@@ -308,6 +290,22 @@ impl InverseDynamicsKernel {
                 buffer_entry(8, model.body_com.device_buffer())?,
                 buffer_entry(9, model.body_world.device_buffer())?,
                 buffer_entry(10, model.gravity.device_buffer())?,
+                buffer_entry(11, model.joint_x_c.device_buffer())?,
+                buffer_entry(12, model.joint_reversed.device_buffer())?,
+                buffer_entry(13, model.joint_enabled.device_buffer())?,
+                buffer_entry_or_dummy(
+                    14,
+                    model.joint_limit_lower.device_buffer(),
+                    model.joint_dof_total == 0,
+                    &self.dummy_buf,
+                )?,
+                buffer_entry_or_dummy(
+                    15,
+                    model.joint_limit_upper.device_buffer(),
+                    model.joint_dof_total == 0,
+                    &self.dummy_buf,
+                )?,
+                buffer_entry(16, model.body_flags.device_buffer())?,
             ],
         });
 
@@ -316,7 +314,13 @@ impl InverseDynamicsKernel {
             layout: &self.layout_state,
             entries: &[
                 buffer_entry(0, state.body_q.device_buffer())?,
-                buffer_entry(1, state.joint_qd.device_buffer())?,
+                buffer_entry_or_dummy(
+                    1,
+                    state.joint_qd.device_buffer(),
+                    model.joint_dof_total == 0,
+                    &self.dummy_buf,
+                )?,
+                buffer_entry(2, state.body_qd.device_buffer())?,
             ],
         });
 
@@ -495,6 +499,27 @@ fn buffer_entry<'a>(
     })
 }
 
+fn buffer_entry_or_dummy<'a>(
+    binding: u32,
+    buf: Option<&'a wgpu::Buffer>,
+    allow_empty: bool,
+    dummy: &'a wgpu::Buffer,
+) -> Result<wgpu::BindGroupEntry<'a>> {
+    if let Some(buf) = buf {
+        return Ok(wgpu::BindGroupEntry {
+            binding,
+            resource: buf.as_entire_binding(),
+        });
+    }
+    if allow_empty {
+        return Ok(wgpu::BindGroupEntry {
+            binding,
+            resource: dummy.as_entire_binding(),
+        });
+    }
+    buffer_entry(binding, None)
+}
+
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
     (0..count).map(|i| storage_entry(i, read_only)).collect()
 }
@@ -566,7 +591,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unimplemented_scalar_modes_and_preserves_supported_modes() {
+    fn accepts_reversed_and_locked_scalar_modes() {
         for reversed in [false, true] {
             for locked in [false, true] {
                 let mut builder = ModelBuilder::new();
@@ -584,10 +609,7 @@ mod tests {
                 if locked {
                     builder.set_joint_limits(joint, &[0.0], &[0.0]).unwrap();
                 }
-                assert_eq!(
-                    validate_model(&builder.build().unwrap()).is_ok(),
-                    !reversed && !locked
-                );
+                assert!(validate_model(&builder.build().unwrap()).is_ok());
             }
         }
     }
@@ -613,7 +635,8 @@ mod tests {
     }
 
     #[test]
-    fn rejects_prescribed_motion_not_represented_by_generalized_rates() {
+    fn accepts_prescribed_body_motion() {
+        use molla_sim::BodyFlags;
         for flags in [BodyFlags::KINEMATIC, BodyFlags::FIXED] {
             for scalar in [false, true] {
                 let mut builder = ModelBuilder::new();
@@ -641,10 +664,7 @@ mod tests {
                         )
                         .unwrap();
                 }
-                assert_eq!(
-                    validate_model(&builder.build().unwrap()).is_ok(),
-                    flags == BodyFlags::FIXED && !scalar
-                );
+                assert!(validate_model(&builder.build().unwrap()).is_ok());
             }
         }
     }

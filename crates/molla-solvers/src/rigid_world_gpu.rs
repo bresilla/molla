@@ -5,7 +5,7 @@ use super::{ConstraintReadings, DistanceBound};
 use crate::{FeatherstoneSolver, Solver};
 use molla_compute::Engine;
 use molla_core::{Error, Result};
-use molla_math::{GpuSpatialVector, GpuTransform, Real};
+use molla_math::{GpuSpatialVector, GpuTransform, Real, SpatialVector, Vec3};
 use molla_sim::runtime::JointHandle;
 use molla_sim::runtime::{DynamicsStamp, RigidScene, SceneStamp};
 use molla_sim::{Contacts, State};
@@ -526,19 +526,27 @@ impl RigidWorld {
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
         }
-        if !self.devices.is_empty() || !self.wheels.is_empty() || !self.tracks.is_empty() {
-            return Err(unsupported("actuator devices, wheels or tracks"));
+        if !self.wheels.is_empty() || !self.tracks.is_empty() {
+            return Err(unsupported("wheels or tracks"));
         }
         if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
             soil.validate_step(&self.scene)?;
         }
-        let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
         let substeps = configured.max(1);
         let sub_dt = dt / substeps as Real;
-        let mut checkpoint = Some(self.scene.checkpoint_step()?);
-        let mut original = None;
+        let devices_backup = self.devices.clone();
+        let mut original = if !self.devices.is_empty() {
+            Some(self.scene.fork()?)
+        } else {
+            None
+        };
+        let mut checkpoint = if original.is_none() {
+            Some(self.scene.checkpoint_step()?)
+        } else {
+            None
+        };
         let mut original_gpu = None;
         let diagnostics = self.gpu.as_ref().unwrap().diagnostics;
         self.gpu.as_mut().unwrap().render_stamp = None;
@@ -549,6 +557,10 @@ impl RigidWorld {
         let mut events = Vec::new();
         let mut contacts = Vec::new();
         let result = (|| {
+            if !self.devices.is_empty() {
+                self.devices.before_step(&mut self.scene, dt)?;
+            }
+            let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
             let mut completed = 0;
             while completed < substeps {
                 validate(&self.scene)?;
@@ -556,11 +568,34 @@ impl RigidWorld {
                 if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
                     soil.wake(&self.scene, &mut sleeping);
                 }
+                let remaining = substeps - completed;
+                self.solver.substeps = remaining;
+                let segment_dt = sub_dt * remaining as Real;
+                let (device_wrenches, pre_segment_devices) = if self.devices.needs_forces() {
+                    let pre = self.devices.clone();
+                    let mut wrenches = vec![SpatialVector::ZERO; self.scene.model().body_count];
+                    self.devices.apply(
+                        &self.scene,
+                        self.scene.state(),
+                        &mut wrenches,
+                        segment_dt,
+                        segment_dt / dt,
+                    )?;
+                    for (index, wrench) in wrenches.iter().enumerate() {
+                        if (wrench.linear != Vec3::ZERO || wrench.angular != Vec3::ZERO)
+                            && let Some(body) =
+                                self.scene.body_handle(molla_core::BodyId::from_index(index))
+                        {
+                            sleeping.wake(body);
+                        }
+                    }
+                    (Some(wrenches), Some(pre))
+                } else {
+                    (None, None)
+                };
                 let graph = self.islands()?;
                 let (selected, active) =
                     sleeping.selection(&self.scene, self.scene.state(), &graph)?;
-                self.solver.substeps = substeps - completed;
-                let segment_dt = sub_dt * self.solver.substeps as Real;
                 let gpu = self.gpu.as_mut().unwrap();
                 let segment = gpu.step(
                     &mut self.scene,
@@ -572,7 +607,22 @@ impl RigidWorld {
                         sleeping: &sleeping,
                     },
                     self.reaction_readout,
+                    device_wrenches.as_deref(),
                 )?;
+                if let Some(pre) = pre_segment_devices
+                    && segment.completed < remaining
+                {
+                    let actual_dt = sub_dt * segment.completed as Real;
+                    self.devices = pre;
+                    let mut discard = vec![SpatialVector::ZERO; self.scene.model().body_count];
+                    self.devices.apply(
+                        &self.scene,
+                        self.scene.state(),
+                        &mut discard,
+                        actual_dt,
+                        actual_dt / dt,
+                    )?;
+                }
                 upload_bytes += gpu.diagnostics.last_state_upload_bytes;
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
                 let weight = segment_dt / dt;
@@ -633,62 +683,70 @@ impl RigidWorld {
                     }
                 }
             }
-            Ok(())
+            if !self.devices.is_empty() {
+                self.devices.after_step(&self.scene, &[])?;
+            }
+            Ok(changed)
         })();
         self.solver.substeps = configured;
         self.contact_revision = None;
-        if let Err(error) = result {
-            let detached = original.is_some();
-            if let Some(scene) = original {
-                self.scene = scene;
-            } else if let Some(checkpoint) = checkpoint {
-                self.scene.restore_step(checkpoint)?;
-            }
-            let gpu = self.gpu.as_mut().unwrap();
-            let failed_device = gpu.engine.check_device().is_err();
-            let soil_rollback = if failed_device {
-                if let Some(soil) = &mut gpu.soil {
-                    soil.quarantine();
+        let changed = match result {
+            Ok(changed) => changed,
+            Err(error) => {
+                let detached = original.is_some();
+                if let Some(scene) = original {
+                    self.scene = scene;
+                } else if let Some(checkpoint) = checkpoint {
+                    self.scene.restore_step(checkpoint)?;
                 }
-                Ok(())
-            } else if let Some(soil) = &mut gpu.soil {
-                soil.rollback(gpu.compiled.as_mut().map(|c| &mut c.states))
-            } else {
-                Ok(())
-            };
-            if !failed_device {
-                if let Some((compiled, solver)) = original_gpu {
-                    gpu.compiled = Some(compiled);
-                    self.solver = solver;
-                    self.solver.substeps = configured;
-                }
-                if let Some(contacts) = gpu.compiled.as_mut().and_then(|c| c.contacts.as_mut()) {
-                    contacts.rollback_episodes(&gpu.engine);
-                }
-                if let Some(compiled) = &mut gpu.compiled
-                    && let (states, Some(precision)) = compiled.precision_parts()
-                {
-                    if detached {
-                        precision.restore_frame(
-                            &gpu.engine,
-                            &self.solver,
-                            states,
-                            self.scene.state(),
-                        )?;
-                    } else {
-                        precision.rollback(&gpu.engine, &self.solver, states)?;
+                self.devices = devices_backup;
+                let gpu = self.gpu.as_mut().unwrap();
+                let failed_device = gpu.engine.check_device().is_err();
+                let soil_rollback = if failed_device {
+                    if let Some(soil) = &mut gpu.soil {
+                        soil.quarantine();
                     }
+                    Ok(())
+                } else if let Some(soil) = &mut gpu.soil {
+                    soil.rollback(gpu.compiled.as_mut().map(|c| &mut c.states))
                 } else {
-                    gpu.compiled = None;
+                    Ok(())
+                };
+                if !failed_device {
+                    if let Some((compiled, solver)) = original_gpu {
+                        gpu.compiled = Some(compiled);
+                        self.solver = solver;
+                        self.solver.substeps = configured;
+                    }
+                    if let Some(contacts) = gpu.compiled.as_mut().and_then(|c| c.contacts.as_mut())
+                    {
+                        contacts.rollback_episodes(&gpu.engine);
+                    }
+                    if let Some(compiled) = &mut gpu.compiled
+                        && let (states, Some(precision)) = compiled.precision_parts()
+                    {
+                        if detached {
+                            precision.restore_frame(
+                                &gpu.engine,
+                                &self.solver,
+                                states,
+                                self.scene.state(),
+                            )?;
+                        } else {
+                            precision.rollback(&gpu.engine, &self.solver, states)?;
+                        }
+                    } else {
+                        gpu.compiled = None;
+                    }
                 }
+                let compilations = gpu.diagnostics.model_compilations;
+                gpu.diagnostics = diagnostics;
+                gpu.diagnostics.model_compilations = compilations;
+                self.reaction_frame = crate::joint_reactions::ReactionFrame::default();
+                self.solver.publish_frame_readouts(Vec::new(), Vec::new());
+                return soil_rollback.and(Err(error));
             }
-            let compilations = gpu.diagnostics.model_compilations;
-            gpu.diagnostics = diagnostics;
-            gpu.diagnostics.model_compilations = compilations;
-            self.reaction_frame = crate::joint_reactions::ReactionFrame::default();
-            self.solver.publish_frame_readouts(Vec::new(), Vec::new());
-            return soil_rollback.and(Err(error));
-        }
+        };
         let gpu = self.gpu.as_mut().unwrap();
         if let Some(soil) = &mut gpu.soil {
             soil.commit();
@@ -713,7 +771,11 @@ impl RigidWorld {
         self.break_events.extend(events);
         sleeping.acknowledge(&self.scene);
         self.sleeping = sleeping;
-        self.finish_settling(dt, &changed);
+        if self.devices.needs_forces() {
+            self.settling.clear_windows();
+        } else {
+            self.finish_settling(dt, &changed);
+        }
         Ok(())
     }
 }
@@ -1205,6 +1267,7 @@ impl RuntimeGpu {
         dt: Real,
         selection: activation::FrameSelection<'_>,
         capture: bool,
+        extra_body_f: Option<&[SpatialVector]>,
     ) -> Result<Segment> {
         #[cfg(test)]
         trace_soil_runtime("segment begin");
@@ -1218,15 +1281,37 @@ impl RuntimeGpu {
         {
             return Err(Error::Solver("GPU runtime solver was replaced".into()));
         }
-        if self.compiled.as_ref().is_none_or(|c| {
-            c.stamp != scene.model_stamp()
-                || c.capture != capture
-                || c.reactions.is_some() != (capture || scene.breakable_joints().next().is_some())
-                || c.reactions
-                    .as_ref()
-                    .is_some_and(|r| r.substeps != solver.substeps.max(1))
-        }) {
-            self.compile(scene, solver, capture, false)?;
+        let substeps = solver.substeps.max(1);
+        let sub_dt = dt / substeps as Real;
+        if sub_dt as f32 == 0.0 {
+            return Err(Error::Solver("GPU substep underflows f32".into()));
+        }
+        let mut native_substep_changed = false;
+        let previous_native = self.native_prediction;
+        if let Some((expected, budget)) = self.native_prediction
+            && expected.to_bits() != sub_dt.to_bits()
+        {
+            if !sub_dt.is_finite() || !(sub_dt as f32).is_finite() || sub_dt as f32 <= 0.0 {
+                return Err(unsupported("native prediction substep"));
+            }
+            self.native_prediction = Some((sub_dt, budget));
+            native_substep_changed = true;
+        }
+        if native_substep_changed
+            || self.compiled.as_ref().is_none_or(|c| {
+                c.stamp != scene.model_stamp()
+                    || c.capture != capture
+                    || c.reactions.is_some()
+                        != (capture || scene.breakable_joints().next().is_some())
+                    || c.reactions
+                        .as_ref()
+                        .is_some_and(|r| r.substeps != solver.substeps.max(1))
+            })
+        {
+            if let Err(err) = self.compile(scene, solver, capture, false) {
+                self.native_prediction = previous_native;
+                return Err(err);
+            }
         }
         let device = self.engine.device().unwrap();
         let queue = self.engine.queue().unwrap();
@@ -1282,12 +1367,22 @@ impl RuntimeGpu {
             source.body_qd.host()?,
             &mut self.upload,
         )?;
-        upload(
-            queue,
-            &mut input.body_f,
-            source.body_f.host()?,
-            &mut self.upload,
-        )?;
+        if let Some(extra) = extra_body_f {
+            let base = source.body_f.host()?;
+            let combined: Vec<SpatialVector> = base
+                .iter()
+                .zip(extra.iter())
+                .map(|(&a, &b)| a + b)
+                .collect();
+            upload(queue, &mut input.body_f, &combined, &mut self.upload)?;
+        } else {
+            upload(
+                queue,
+                &mut input.body_f,
+                source.body_f.host()?,
+                &mut self.upload,
+            )?;
+        }
         upload(
             queue,
             &mut input.joint_q,
@@ -1306,21 +1401,8 @@ impl RuntimeGpu {
             0,
             bytemuck::bytes_of(&0u32),
         );
-        let substeps = solver.substeps.max(1);
         #[cfg(test)]
         trace_soil_runtime("controls and input uploaded");
-        let sub_dt = dt / substeps as Real;
-        if self
-            .native_prediction
-            .is_some_and(|(expected, _)| expected.to_bits() != sub_dt.to_bits())
-        {
-            return Err(unsupported(
-                "native prediction substep changed; rebuild world",
-            ));
-        }
-        if sub_dt as f32 == 0.0 {
-            return Err(Error::Solver("GPU substep underflows f32".into()));
-        }
         let configured = solver.substeps;
         if let Some(prediction) = &compiled.native_prediction {
             let mut encoder = device.create_command_encoder(&Default::default());

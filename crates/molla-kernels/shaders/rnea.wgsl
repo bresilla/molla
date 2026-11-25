@@ -21,6 +21,11 @@ struct Transform {
     rotation: vec4<f32>,
 };
 
+struct SpatialVecGpu {
+    linear: vec4<f32>,
+    angular: vec4<f32>,
+};
+
 struct Mat3Cols {
     col0: vec4<f32>,
     col1: vec4<f32>,
@@ -38,6 +43,10 @@ const JOINT_PRISMATIC: u32 = 0u;
 const JOINT_REVOLUTE:  u32 = 1u;
 const JOINT_FIXED:     u32 = 3u;
 
+const BODY_FLAG_KINEMATIC: u32 = 1u;
+const BODY_FLAG_FIXED:     u32 = 2u;
+const BODY_FLAG_IMMOVABLE: u32 = 3u;
+
 const MAX_JOINTS_PER_ART: u32 = 64u;
 
 // Group 0 — Model
@@ -52,10 +61,17 @@ const MAX_JOINTS_PER_ART: u32 = 64u;
 @group(0) @binding(8)  var<storage, read> body_com:          array<vec4<f32>>;
 @group(0) @binding(9)  var<storage, read> body_world:        array<i32>;
 @group(0) @binding(10) var<storage, read> gravity:           array<vec4<f32>>;
+@group(0) @binding(11) var<storage, read> joint_x_c:         array<Transform>;
+@group(0) @binding(12) var<storage, read> joint_reversed:    array<u32>;
+@group(0) @binding(13) var<storage, read> joint_enabled:     array<u32>;
+@group(0) @binding(14) var<storage, read> joint_limit_lower: array<f32>;
+@group(0) @binding(15) var<storage, read> joint_limit_upper: array<f32>;
+@group(0) @binding(16) var<storage, read> body_flags:        array<u32>;
 
 // Group 1 — State
 @group(1) @binding(0) var<storage, read> body_q:   array<Transform>;
 @group(1) @binding(1) var<storage, read> joint_qd: array<f32>;
+@group(1) @binding(2) var<storage, read> body_qd:  array<SpatialVecGpu>;
 
 // Group 2 — Articulation CSR + qdd input + tau output + dof offsets.
 @group(2) @binding(0) var<storage, read>       art_offsets: array<u32>;
@@ -210,6 +226,7 @@ fn rnea_step(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let dof_base = dof_offsets[art];
     let qd_base = joint_dof_offset[j_begin];
+    let origin = body_q[u32(joint_child[j_begin])].position.xyz;
 
     // Pass 1 — forward sweep.
     var dof_total: u32 = 0u;
@@ -237,19 +254,42 @@ fn rnea_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         dof_local_width[k]  = dw;
         dof_total = dof_total + dw;
 
-        // Joint origin & axis in world.
-        var parent_world: Transform;
-        if (parent_body < 0) {
-            parent_world.position = vec4<f32>(0.0);
-            parent_world.rotation = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+        // Joint origin & axis in translated world coordinates (handling reversed joints).
+        var xpw: Transform;
+        var direction: f32 = 1.0;
+        if (joint_reversed[j] != 0u) {
+            xpw = transform_compose(body_q[child], joint_x_c[j]);
+            direction = -1.0;
         } else {
-            parent_world = body_q[u32(parent_body)];
+            var parent_world: Transform;
+            if (parent_body < 0) {
+                parent_world.position = vec4<f32>(0.0);
+                parent_world.rotation = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+            } else {
+                parent_world = body_q[u32(parent_body)];
+            }
+            xpw = transform_compose(parent_world, joint_x_p[j]);
         }
-        let xpw = transform_compose(parent_world, joint_x_p[j]);
-        let origin_w = xpw.position.xyz;
+        let origin_w = xpw.position.xyz - origin;
         let axis_w = quat_rotate(xpw.rotation, axis);
 
-        let s = jacobian_col_world_origin(jt, axis_w, origin_w);
+        var s = jacobian_col_world_origin(jt, axis_w, origin_w);
+        if (dw > 0u) {
+            let dof_global = joint_dof_offset[j];
+            let lo = joint_limit_lower[dof_global];
+            let hi = joint_limit_upper[dof_global];
+            if (abs(lo) < 1e30 && abs(hi) < 1e30 && abs(hi - lo) < 1e-12) {
+                s.lin = vec3<f32>(0.0);
+                s.ang = vec3<f32>(0.0);
+            }
+        }
+        s.lin = s.lin * direction;
+        s.ang = s.ang * direction;
+        let flags = body_flags[child];
+        if ((flags & BODY_FLAG_IMMOVABLE) != 0u || joint_enabled[j] == 0u) {
+            s.lin = vec3<f32>(0.0);
+            s.ang = vec3<f32>(0.0);
+        }
         s_lin[k] = s.lin;
         s_ang[k] = s.ang;
 
@@ -283,20 +323,35 @@ fn rnea_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let v_j_l = s.lin * qd_k;
         let v_j_a = s.ang * qd_k;
-        let vi_l = vp_l + v_j_l;
-        let vi_a = vp_a + v_j_a;
-        v_lin[k] = vi_l;
-        v_ang[k] = vi_a;
+        var vi_l = vp_l + v_j_l;
+        var vi_a = vp_a + v_j_a;
         // a_i = a_p + S·qdd + v × S·qd
         let cor = spatial_cross(vi_l, vi_a, v_j_l, v_j_a);
-        let ai_l = ap_l + s.lin * qdd_k + cor.lin;
-        let ai_a = ap_a + s.ang * qdd_k + cor.ang;
+        var ai_l = ap_l + s.lin * qdd_k + cor.lin;
+        var ai_a = ap_a + s.ang * qdd_k + cor.ang;
+
+        let cw = body_q[child];
+        let com_world = (cw.position.xyz - origin) + quat_rotate(cw.rotation, body_com[child].xyz);
+        if ((flags & BODY_FLAG_IMMOVABLE) != 0u) {
+            let world_idx = max(body_world[child], 0);
+            let g = gravity[u32(world_idx)].xyz;
+            vi_l = vec3<f32>(0.0);
+            vi_a = vec3<f32>(0.0);
+            ai_l = -g;
+            ai_a = vec3<f32>(0.0);
+            if ((flags & BODY_FLAG_FIXED) == 0u) {
+                let vel = body_qd[child];
+                vi_a = vel.angular.xyz;
+                vi_l = vel.linear.xyz - cross(vi_a, com_world);
+                ai_l = ai_l - cross(vi_a, vel.linear.xyz);
+            }
+        }
+        v_lin[k] = vi_l;
+        v_ang[k] = vi_a;
         a_lin[k] = ai_l;
         a_ang[k] = ai_a;
 
-        // Body spatial inertia at world origin.
-        let cw = body_q[child];
-        let com_world = cw.position.xyz + quat_rotate(cw.rotation, body_com[child].xyz);
+        // Body spatial inertia about translated recursion origin.
         let i_local = mat3_from_cols(body_inertia[child]);
         let i_world = rotate_inertia(cw.rotation, i_local);
         let i_s = smat6_world_origin(body_mass[child], com_world, i_world);
