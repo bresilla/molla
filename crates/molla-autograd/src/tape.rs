@@ -81,6 +81,16 @@ pub enum TapeOp {
     /// yields a zero adjoint (consistent with the XPBD code path,
     /// which short-circuits `len < 1e-9`).
     Norm { v: TapeId, out: TapeId },
+    /// `out_i = a_i * b_i` — elementwise Hadamard product.
+    MulElem { a: TapeId, b: TapeId, out: TapeId },
+    /// `out = [sum_i a_i * b_i]` — inner product returning a 1-element scalar tensor.
+    Dot { a: TapeId, b: TapeId, out: TapeId },
+    /// `out = [sum_i a_i]` — reduction sum returning a 1-element scalar tensor.
+    Sum { a: TapeId, out: TapeId },
+    /// `out_i = sin(a_i)` — elementwise sine.
+    Sin { a: TapeId, out: TapeId },
+    /// `out_i = cos(a_i)` — elementwise cosine.
+    Cos { a: TapeId, out: TapeId },
     /// `out_i = ρ(r_i)` — Stage 24b robust-loss elementwise application.
     /// One adjoint variant per loss family so the backward pass can
     /// dispatch the correct derivative without storing the loss type
@@ -175,6 +185,32 @@ impl TapeOp {
                 let vv = values.get(&v).cloned().unwrap_or_default();
                 let n2: Real = vv.iter().map(|x| x * x).sum();
                 values.insert(out, vec![n2.sqrt()]);
+            }
+            TapeOp::MulElem { a, b, out } => {
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let bv = values.get(&b).cloned().unwrap_or_default();
+                let n = av.len().min(bv.len());
+                let o: Vec<Real> = (0..n).map(|i| av[i] * bv[i]).collect();
+                values.insert(out, o);
+            }
+            TapeOp::Dot { a, b, out } => {
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let bv = values.get(&b).cloned().unwrap_or_default();
+                let s: Real = av.iter().zip(bv.iter()).map(|(x, y)| x * y).sum();
+                values.insert(out, vec![s]);
+            }
+            TapeOp::Sum { a, out } => {
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let s: Real = av.iter().copied().sum();
+                values.insert(out, vec![s]);
+            }
+            TapeOp::Sin { a, out } => {
+                let av = values.get(&a).cloned().unwrap_or_default();
+                values.insert(out, av.iter().map(|x| x.sin()).collect());
+            }
+            TapeOp::Cos { a, out } => {
+                let av = values.get(&a).cloned().unwrap_or_default();
+                values.insert(out, av.iter().map(|x| x.cos()).collect());
             }
             TapeOp::L1Loss { r, out } => {
                 let rv = values.get(&r).cloned().unwrap_or_default();
@@ -274,6 +310,46 @@ impl TapeOp {
                 }
                 let gv: Vec<Real> = vv.iter().map(|x| x / n * go0).collect();
                 accumulate(grads, v, &gv, value_len(values, v));
+            }
+            TapeOp::MulElem { a, b, out } => {
+                let go = grads.get(&out).cloned().unwrap_or_default();
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let bv = values.get(&b).cloned().unwrap_or_default();
+                let n = go.len().min(av.len()).min(bv.len());
+                let ga: Vec<Real> = (0..n).map(|i| go[i] * bv[i]).collect();
+                let gb: Vec<Real> = (0..n).map(|i| go[i] * av[i]).collect();
+                accumulate(grads, a, &ga, value_len(values, a));
+                accumulate(grads, b, &gb, value_len(values, b));
+            }
+            TapeOp::Dot { a, b, out } => {
+                let go0 = grads.get(&out).and_then(|g| g.first().copied()).unwrap_or(0.0);
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let bv = values.get(&b).cloned().unwrap_or_default();
+                let n = av.len().min(bv.len());
+                let ga: Vec<Real> = (0..n).map(|i| bv[i] * go0).collect();
+                let gb: Vec<Real> = (0..n).map(|i| av[i] * go0).collect();
+                accumulate(grads, a, &ga, value_len(values, a));
+                accumulate(grads, b, &gb, value_len(values, b));
+            }
+            TapeOp::Sum { a, out } => {
+                let go0 = grads.get(&out).and_then(|g| g.first().copied()).unwrap_or(0.0);
+                let len = value_len(values, a);
+                let ga = vec![go0; len];
+                accumulate(grads, a, &ga, len);
+            }
+            TapeOp::Sin { a, out } => {
+                let go = grads.get(&out).cloned().unwrap_or_default();
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let n = go.len().min(av.len());
+                let ga: Vec<Real> = (0..n).map(|i| av[i].cos() * go[i]).collect();
+                accumulate(grads, a, &ga, value_len(values, a));
+            }
+            TapeOp::Cos { a, out } => {
+                let go = grads.get(&out).cloned().unwrap_or_default();
+                let av = values.get(&a).cloned().unwrap_or_default();
+                let n = go.len().min(av.len());
+                let ga: Vec<Real> = (0..n).map(|i| -av[i].sin() * go[i]).collect();
+                accumulate(grads, a, &ga, value_len(values, a));
             }
             TapeOp::L1Loss { r, out } => {
                 let go = grads.get(&out).cloned().unwrap_or_default();
@@ -525,6 +601,31 @@ impl Tape {
         self.record(|out| TapeOp::Norm { v, out })
     }
 
+    /// Convenience: record elementwise Hadamard product `out_i = a_i * b_i`.
+    pub fn mul_elem(&mut self, a: TapeId, b: TapeId) -> TapeId {
+        self.record(|out| TapeOp::MulElem { a, b, out })
+    }
+
+    /// Convenience: record inner product `out = [a · b]`.
+    pub fn dot(&mut self, a: TapeId, b: TapeId) -> TapeId {
+        self.record(|out| TapeOp::Dot { a, b, out })
+    }
+
+    /// Convenience: record reduction sum `out = [sum(a)]`.
+    pub fn sum(&mut self, a: TapeId) -> TapeId {
+        self.record(|out| TapeOp::Sum { a, out })
+    }
+
+    /// Convenience: record elementwise `out_i = sin(a_i)`.
+    pub fn sin(&mut self, a: TapeId) -> TapeId {
+        self.record(|out| TapeOp::Sin { a, out })
+    }
+
+    /// Convenience: record elementwise `out_i = cos(a_i)`.
+    pub fn cos(&mut self, a: TapeId) -> TapeId {
+        self.record(|out| TapeOp::Cos { a, out })
+    }
+
     /// Convenience: record elementwise `out_i = |r_i|`. Stage 24b.
     pub fn l1_loss(&mut self, r: TapeId) -> TapeId {
         self.record(|out| TapeOp::L1Loss { r, out })
@@ -745,5 +846,51 @@ mod tests {
 
         let reused = tape.alloc(vec![7.0]);
         assert_eq!(reused, a, "truncated tape should reuse discarded id range");
+    }
+
+    #[test]
+    fn extended_ops_match_central_finite_differences() {
+        let eval = |x: &[Real], y: &[Real]| -> Real {
+            let mut tape = Tape::start();
+            let tx = tape.alloc(x.to_vec());
+            let ty = tape.alloc(y.to_vec());
+            let sx = tape.sin(tx);
+            let cy = tape.cos(ty);
+            let prod = tape.mul_elem(sx, cy);
+            let d = tape.dot(prod, tx);
+            let s = tape.sum(prod);
+            let total = tape.add(d, s);
+            tape.values[&total][0]
+        };
+        let x = [0.4, -0.7, 1.1];
+        let y = [-0.3, 0.8, 0.2];
+        let mut tape = Tape::start();
+        let tx = tape.alloc(x.to_vec());
+        let ty = tape.alloc(y.to_vec());
+        let sx = tape.sin(tx);
+        let cy = tape.cos(ty);
+        let prod = tape.mul_elem(sx, cy);
+        let d = tape.dot(prod, tx);
+        let s = tape.sum(prod);
+        let total = tape.add(d, s);
+        let grads = tape.backward(total, &[1.0]);
+        let gx = &grads[&tx];
+        let gy = &grads[&ty];
+        let eps = 1e-6;
+        for i in 0..3 {
+            let mut xp = x;
+            let mut xm = x;
+            xp[i] += eps;
+            xm[i] -= eps;
+            let fd = (eval(&xp, &y) - eval(&xm, &y)) / (2.0 * eps);
+            assert!((gx[i] - fd).abs() < 1e-6, "dx[{i}]: {} vs {fd}", gx[i]);
+
+            let mut yp = y;
+            let mut ym = y;
+            yp[i] += eps;
+            ym[i] -= eps;
+            let fd = (eval(&x, &yp) - eval(&x, &ym)) / (2.0 * eps);
+            assert!((gy[i] - fd).abs() < 1e-6, "dy[{i}]: {} vs {fd}", gy[i]);
+        }
     }
 }
