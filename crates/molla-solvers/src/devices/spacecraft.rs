@@ -133,6 +133,7 @@ pub struct SpacecraftReading {
     pub saturated: bool,
 }
 
+#[derive(Clone)]
 struct Spacecraft {
     spec: SpacecraftSpec,
     command: SpacecraftCommand,
@@ -140,7 +141,7 @@ struct Spacecraft {
 }
 
 /// 6-DOF spacecraft GNC controllers of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SpacecraftControllers {
     next: u64,
     controllers: BTreeMap<SpacecraftId, Spacecraft>,

@@ -47,6 +47,7 @@ pub struct PropellerReading {
     pub world_moment: Vec3,
 }
 
+#[derive(Clone)]
 struct Propeller {
     spec: PropellerSpec,
     controller: MotorController,
@@ -54,7 +55,7 @@ struct Propeller {
 }
 
 /// Propellers of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Propellers {
     next: u64,
     propellers: BTreeMap<PropellerId, Propeller>,

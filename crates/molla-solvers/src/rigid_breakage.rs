@@ -33,6 +33,13 @@ fn effort_keys(scene: &RigidScene) -> Result<Vec<EffortKey>> {
     Ok(keys)
 }
 
+pub(super) struct BreakableForceStep {
+    pub(super) wheel_step: crate::wheel_forces::WheelStep,
+    pub(super) track_step: crate::track_forces::TrackForces,
+    pub(super) weight: Real,
+    pub(super) substep: usize,
+}
+
 impl RigidWorld {
     /// Committed break events, retained until explicitly drained.
     pub fn joint_break_events(&self) -> &[JointBreakEvent] {
@@ -53,9 +60,6 @@ impl RigidWorld {
         if !dt.is_finite() || dt <= 0.0 {
             return Err(Error::Solver("step dt must be positive and finite".into()));
         }
-        if !self.devices.is_empty() || !self.wheels.is_empty() || !self.tracks.is_empty() {
-            return Err(Error::Solver("automatic joint breaking with actuator devices, wheels or tracks is not yet supported".into()));
-        }
         let substeps = self.solver.substeps.max(1);
         let sub_dt = dt / substeps as Real;
         if sub_dt == 0.0 {
@@ -63,15 +67,24 @@ impl RigidWorld {
         }
         let configured = self.solver.substeps;
         let readout = self.reaction_readout;
-        let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
         self.quarantined = self.scene.quarantine_non_finite()?;
         let quarantined = self.quarantined.clone();
-        let mut checkpoint = Some(self.scene.checkpoint_step()?);
-        let mut original = None;
+        let devices_backup = self.devices.clone();
+        let tracks_backup = self.tracks.clone();
+        let wheel_rollback = self.wheels.snapshot_rollback();
+        let mut original = if !self.devices.is_empty() {
+            Some(self.scene.fork()?)
+        } else {
+            None
+        };
+        let mut checkpoint = if original.is_none() {
+            Some(self.scene.checkpoint_step()?)
+        } else {
+            None
+        };
         let sleeping = self.sleeping.clone();
         let settling = self.settling.clone();
         let impacts = self.impacts.clone();
-        let old_loop_reactions = self.devices.replace_reactions(BTreeMap::new());
         self.solver.substeps = 1;
         self.reaction_readout = true;
         let mut frame = ReactionFrame::default();
@@ -82,11 +95,34 @@ impl RigidWorld {
         let mut events = Vec::new();
         let weight = 1.0 / substeps as Real;
         let result = (|| {
+            if !self.devices.is_empty() {
+                self.devices.before_step(&mut self.scene, dt)?;
+            }
+            let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
+            self.devices.replace_reactions(BTreeMap::new());
+            self.wheels.invalidate();
+            self.pipeline
+                .set_extra_shape_exclusions(self.wheels.prepare(&self.scene)?);
+            self.tracks.prepare(&self.scene);
+            let mut acc = BreakableForceStep {
+                wheel_step: self.wheels.begin_step(),
+                track_step: self.tracks.clone(),
+                weight,
+                substep: 0,
+            };
+            let force_driven =
+                custom_forces || !self.tracks.is_empty() || self.devices.needs_forces();
             for substep in 0..substeps {
-                if !custom_forces && self.sleeping.any_valid(&self.scene, &self.wheels) {
+                if !force_driven && self.sleeping.any_valid(&self.scene, &self.wheels) {
                     self.step_sleeping(sub_dt, &mut excluded)?;
                 } else {
-                    self.step_with_forces_inner(sub_dt, &mut excluded, &mut forces, custom_forces)?;
+                    self.step_with_forces_core(
+                        sub_dt,
+                        &mut excluded,
+                        &mut forces,
+                        force_driven,
+                        Some(&mut acc),
+                    )?;
                 }
                 contacts.extend_from_slice(self.solver.contact_forces());
                 for (joint, reaction) in self.devices.replace_reactions(BTreeMap::new()) {
@@ -142,6 +178,9 @@ impl RigidWorld {
                     }
                     self.scene.break_joints(&broken)?;
                     self.impacts.preserve_after_detachment(&self.scene);
+                    self.pipeline
+                        .set_extra_shape_exclusions(self.wheels.prepare(&self.scene)?);
+                    acc.track_step.prepare(&self.scene);
                 }
             }
             let means = effort_keys(&self.scene)?
@@ -149,30 +188,39 @@ impl RigidWorld {
                 .map(|key| efforts.get(&key).copied().unwrap_or_default())
                 .collect();
             self.solver.publish_frame_readouts(contacts, means);
-            Ok(())
+            self.devices.replace_reactions(loop_reactions);
+            self.devices
+                .after_step(&self.scene, self.solver.joint_efforts())?;
+            Ok((acc, changed, force_driven))
         })();
         self.solver.substeps = configured;
         self.reaction_readout = readout;
         self.quarantined = quarantined;
-        if let Err(error) = result {
-            if let Some(scene) = original {
-                self.scene = scene;
-            } else if let Some(checkpoint) = checkpoint {
-                self.scene.restore_step(checkpoint)?;
+        let (acc, changed, force_driven) = match result {
+            Ok(done) => done,
+            Err(error) => {
+                if let Some(scene) = original {
+                    self.scene = scene;
+                } else if let Some(checkpoint) = checkpoint {
+                    self.scene.restore_step(checkpoint)?;
+                }
+                self.devices = devices_backup;
+                self.tracks = tracks_backup;
+                self.wheels.restore_rollback(wheel_rollback);
+                self.sleeping = sleeping;
+                self.settling = settling;
+                self.impacts = impacts;
+                self.solver.publish_frame_readouts(Vec::new(), Vec::new());
+                self.reaction_frame = ReactionFrame::default();
+                self.reaction_stamp = None;
+                self.distance_stamp = None;
+                self.contact_revision = None;
+                return Err(error);
             }
-            self.sleeping = sleeping;
-            self.settling = settling;
-            self.impacts = impacts;
-            self.devices.replace_reactions(old_loop_reactions);
-            self.solver.publish_frame_readouts(Vec::new(), Vec::new());
-            self.reaction_frame = ReactionFrame::default();
-            self.reaction_stamp = None;
-            self.distance_stamp = None;
-            self.contact_revision = None;
-            return Err(error);
-        }
+        };
+        self.tracks = acc.track_step;
+        self.wheels.publish(&self.scene, acc.wheel_step);
         self.distance_readings = readings.distance;
-        self.devices.replace_reactions(loop_reactions);
         self.cone_readings = readings.cones;
         self.distance_stamp = Some(self.scene.dynamics_stamp());
         self.contacts_current();
@@ -184,7 +232,7 @@ impl RigidWorld {
             self.reaction_stamp = None;
         }
         self.break_events.extend(events);
-        if custom_forces {
+        if force_driven {
             self.settling.clear_windows();
         } else {
             self.finish_settling(dt, &changed);

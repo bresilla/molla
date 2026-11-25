@@ -42,7 +42,7 @@ pub struct DragReading {
 }
 
 /// Wind and drag of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Aero {
     wind: Vec3,
     body_wind: BTreeMap<BodyHandle, Vec3>,

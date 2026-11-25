@@ -116,6 +116,7 @@ pub struct ReactionWheelReading {
     pub saturated: bool,
 }
 
+#[derive(Clone)]
 struct ReactionWheel {
     spec: ReactionWheelSpec,
     imbalance: ImbalanceSpec,
@@ -152,7 +153,7 @@ impl ReactionWheel {
 }
 
 /// Reaction wheels of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct ReactionWheels {
     next: u64,
     wheels: BTreeMap<ReactionWheelId, ReactionWheel>,

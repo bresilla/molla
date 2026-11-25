@@ -438,6 +438,7 @@ pub struct RocketEngineCommand {
     pub gimbal_rad: [Real; 2],
 }
 
+#[derive(Clone)]
 struct BodyDryMass {
     dry: MassProperties,
     prev_vel_world: Option<Vec3>,
@@ -446,6 +447,7 @@ struct BodyDryMass {
     ang_accel_world: Vec3,
 }
 
+#[derive(Clone)]
 struct TankState {
     spec: PropellantTankSpec,
     mass_kg: Real,
@@ -465,6 +467,7 @@ struct TankState {
     reading: PropellantTankReading,
 }
 
+#[derive(Clone)]
 struct EngineState {
     spec: RocketEngineSpec,
     cmd: RocketEngineCommand,
@@ -483,7 +486,7 @@ struct EngineState {
 
 /// Multi-stage liquid rocket propulsion, tank mass-shift, slosh, ullage/NPSH cavitation,
 /// TVC/TWD, rotating-Earth Coriolis, and ground/interstage plume impingement device.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RocketPropulsion {
     next_tank: u64,
     next_engine: u64,

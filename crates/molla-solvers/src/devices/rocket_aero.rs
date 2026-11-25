@@ -163,11 +163,13 @@ pub struct AeroSurfaceReading {
     pub world_torque: Vec3,
 }
 
+#[derive(Clone)]
 struct AeroBodyState {
     spec: AeroBodySpec,
     reading: AeroBodyReading,
 }
 
+#[derive(Clone)]
 struct AeroSurfaceState {
     spec: AeroSurfaceSpec,
     cmd_deflection_rad: Real,
@@ -271,7 +273,7 @@ impl DrydenFilter {
 
 /// Full-regime launch-vehicle aerodynamics device (`0°–180°` AoA + flaps + grid fins + SRP
 /// + MIL-F-8785C Dryden turbulence + PIFS + transonic buffet + Knudsen rarefied bridging).
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RocketAero {
     next_body: u64,
     next_surface: u64,

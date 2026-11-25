@@ -144,6 +144,7 @@ pub struct FlexBodyReading {
     pub pogo_thrust_mod_n: Real,
 }
 
+#[derive(Clone)]
 struct FlexBodyState {
     spec: FlexBodySpec,
     // Modal coordinates [m1_x, m1_z, m2_x, m2_z] and velocities (m, m/s)
@@ -159,7 +160,7 @@ struct FlexBodyState {
 }
 
 /// Real-time launch-vehicle structural bending & NASA SP-8055 Pogo dynamics device.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct RocketStructure {
     next_id: u64,
     bodies: BTreeMap<FlexBodyId, FlexBodyState>,

@@ -236,7 +236,7 @@ impl MotorController {
 }
 
 /// Every actuator device of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Devices {
     pub motors: Motors,
     pub propellers: Propellers,

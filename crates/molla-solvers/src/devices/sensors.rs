@@ -342,6 +342,7 @@ impl Default for LidarReading {
     }
 }
 
+#[derive(Clone)]
 struct ImuState {
     spec: ImuSpec,
     rng: SensorRng,
@@ -354,6 +355,7 @@ struct ImuState {
     reading: ImuReading,
 }
 
+#[derive(Clone)]
 struct StarTrackerState {
     spec: StarTrackerSpec,
     rng: SensorRng,
@@ -362,6 +364,7 @@ struct StarTrackerState {
     reading: StarTrackerReading,
 }
 
+#[derive(Clone)]
 struct LidarState {
     spec: LidarSpec,
     rng: SensorRng,
@@ -371,7 +374,7 @@ struct LidarState {
 }
 
 /// Hardware-fidelity spacecraft sensor suite stepped automatically by [`RigidWorld`].
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SpaceSensors {
     next_id: u64,
     time_s: Real,

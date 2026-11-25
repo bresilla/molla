@@ -174,6 +174,7 @@ pub struct ThrusterReading {
     pub valve_cycles: u64,
 }
 
+#[derive(Clone)]
 struct Thruster {
     spec: ThrusterSpec,
     /// Continuous throttle command `[0, 1]`.
@@ -219,7 +220,7 @@ impl Thruster {
 }
 
 /// Thrusters of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Thrusters {
     next: u64,
     thrusters: BTreeMap<ThrusterId, Thruster>,

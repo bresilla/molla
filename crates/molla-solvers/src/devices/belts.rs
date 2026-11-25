@@ -30,6 +30,7 @@ pub struct BeltReading {
     pub velocity: Real,
 }
 
+#[derive(Clone)]
 struct Belt {
     spec: BeltSpec,
     controller: MotorController,
@@ -37,7 +38,7 @@ struct Belt {
 }
 
 /// Belts of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Belts {
     next: u64,
     belts: BTreeMap<BeltId, Belt>,

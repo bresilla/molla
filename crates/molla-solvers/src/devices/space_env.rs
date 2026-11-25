@@ -432,17 +432,20 @@ pub struct SloshTankReading {
     pub world_torque: Vec3,
 }
 
+#[derive(Clone)]
 struct Facet {
     spec: SurfaceFacetSpec,
     reading: FacetReading,
 }
 
+#[derive(Clone)]
 struct Magnetorquer {
     spec: MagnetorquerSpec,
     command_body: Vec3,
     reading: MagnetorquerReading,
 }
 
+#[derive(Clone)]
 struct SloshTank {
     spec: SloshTankSpec,
     initialized: bool,
@@ -451,6 +454,7 @@ struct SloshTank {
     reading: SloshTankReading,
 }
 
+#[derive(Clone)]
 struct FlexJoint {
     spec: FlexJointSpec,
     axis: JointAxis,
@@ -459,7 +463,7 @@ struct FlexJoint {
 }
 
 /// Space environment & spacecraft internal-dynamics device suite.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SpaceEnvironment {
     next_facet: u64,
     next_mtb: u64,

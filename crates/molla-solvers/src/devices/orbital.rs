@@ -918,7 +918,7 @@ pub struct OrbitalReading {
 }
 
 /// Orbital environment of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Orbital {
     field: OrbitalField,
     elapsed_s: Real,

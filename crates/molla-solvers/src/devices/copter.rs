@@ -115,6 +115,7 @@ pub struct CopterReading {
     pub saturated: bool,
 }
 
+#[derive(Clone)]
 struct Copter {
     spec: CopterSpec,
     command: CopterCommand,
@@ -126,7 +127,7 @@ struct Copter {
 }
 
 /// Copter controllers of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Copters {
     next: u64,
     copters: BTreeMap<CopterId, Copter>,
