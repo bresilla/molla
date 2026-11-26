@@ -389,4 +389,136 @@ mod gpu_parity {
             assert_gpu_matches_cpu("kinematic_root_chain", model, state, &[0.0, -0.9]);
         }
     }
+
+    #[test]
+    #[ignore = "requires GPU through make test-gpu"]
+    fn gpu_rnea_matches_cpu_for_all_multidof_joint_kinds() {
+        let inertia = Mat3::from_diagonal(V3::new(0.3, 0.4, 0.5));
+
+        // 1. Free root -> Ball (partially locked angular axis 1) -> D6 (partially locked lin X & ang Z) -> Cable.
+        {
+            let mut b = ModelBuilder::new();
+            let b0 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 2.2,
+                com: V3::new(0.05, -0.08, 0.02),
+                inertia,
+            }));
+            let b1 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 1.4,
+                com: V3::new(0.0, -0.15, 0.04),
+                inertia,
+            }));
+            let b2 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 1.1,
+                com: V3::new(0.03, 0.06, -0.02),
+                inertia,
+            }));
+            let b3 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 0.9,
+                com: V3::new(0.0, -0.1, 0.0),
+                inertia,
+            }));
+            b.add_joint_free(
+                BodyId::NONE,
+                b0,
+                Transform::from_translation(V3::new(0.1, 0.2, -0.1)),
+                Transform::IDENTITY,
+            )
+            .unwrap();
+            let j_ball = b
+                .add_joint_ball(
+                    b0,
+                    b1,
+                    Transform::from_translation(V3::new(0.0, 0.25, 0.0)),
+                    Transform::from_translation(V3::new(0.0, -0.15, 0.0)),
+                )
+                .unwrap();
+            // Partial equality lock on Ball Y axis (tests FILTER_LOCKED parity).
+            b.set_joint_limits(
+                j_ball,
+                &[f64::NAN, 0.0, f64::NAN],
+                &[f64::NAN, 0.0, f64::NAN],
+            )
+            .unwrap();
+            let j_d6 = b
+                .add_joint_d6(
+                    b1,
+                    b2,
+                    Transform::from_translation(V3::new(0.1, 0.2, 0.0)),
+                    Transform::from_translation(V3::new(0.0, -0.1, 0.0)),
+                )
+                .unwrap();
+            b.set_joint_limits(
+                j_d6,
+                &[0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 0.0],
+                &[0.0, f64::NAN, f64::NAN, f64::NAN, f64::NAN, 0.0],
+            )
+            .unwrap();
+            b.add_joint_cable(
+                b2,
+                b3,
+                Transform::from_translation(V3::new(0.0, 0.15, 0.0)),
+                Transform::from_translation(V3::new(0.0, -0.12, 0.0)),
+                10.0,
+                1.0,
+                0.1,
+                0.1,
+            )
+            .unwrap();
+
+            let model = b.build().unwrap();
+            let mut state = model.state().unwrap();
+            // Free: 7 coords (3 pos + 4 quat), 6 dofs; Ball: 4 coords, 3 dofs;
+            // D6: 7 coords, 6 dofs; Cable: 2 coords, 2 dofs. Total = 17 DOFs.
+            let qd = [
+                0.4, -0.3, 0.2, 0.5, -0.2, 0.6, // Free
+                0.3, 0.0, -0.4, // Ball
+                0.0, 0.25, -0.15, 0.2, -0.35, 0.0, // D6
+                0.3, -0.5, // Cable
+            ];
+            let qdd = [
+                1.1, -0.7, 0.5, -0.8, 0.4, 1.3, // Free
+                -0.6, 0.9, 0.7, // Ball
+                1.5, -0.4, 0.8, -0.3, 0.6, 2.0, // D6
+                -0.9, 1.2, // Cable
+            ];
+            state.joint_qd.host_mut().unwrap().copy_from_slice(&qd);
+            molla_sim::eval_fk(&model, &mut state).unwrap();
+            assert_gpu_matches_cpu("free_ball_d6_cable_chain", model, state, &qdd);
+        }
+
+        // 2. Distance joint (6 DOFs) with non-zero linear + angular velocities & accelerations.
+        {
+            let mut b = ModelBuilder::new();
+            let body = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+                mass: 1.7,
+                com: V3::new(0.02, -0.05, 0.03),
+                inertia,
+            }));
+            b.add_joint_distance(
+                BodyId::NONE,
+                body,
+                Transform::from_translation(V3::new(0.0, 0.5, 0.0)),
+                Transform::IDENTITY,
+            )
+            .unwrap();
+            let model = b.build().unwrap();
+            let mut state = model.state().unwrap();
+            state.joint_q.host_mut().unwrap()[0] = 0.2;
+            state.joint_q.host_mut().unwrap()[1] = -0.3;
+            state.joint_q.host_mut().unwrap()[2] = 0.1;
+            state
+                .joint_qd
+                .host_mut()
+                .unwrap()
+                .copy_from_slice(&[0.5, -0.2, 0.4, -0.3, 0.7, -0.5]);
+            molla_sim::eval_fk(&model, &mut state).unwrap();
+            assert_gpu_matches_cpu(
+                "distance_joint",
+                model,
+                state,
+                &[-0.4, 0.8, -0.6, 1.1, -0.9, 0.5],
+            );
+        }
+    }
 }

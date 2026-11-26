@@ -9,7 +9,7 @@
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::Real;
-use molla_sim::{JointType, Model, State};
+use molla_sim::{Model, State};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -24,16 +24,9 @@ const WORKGROUP_SIZE: u32 = 64;
 
 fn validate_model(model: &Model) -> Result<()> {
     let kinds = model.joint_type.host()?;
-    if kinds.iter().any(|&kind| {
-        ![
-            JointType::Fixed as u32,
-            JointType::Revolute as u32,
-            JointType::Prismatic as u32,
-        ]
-        .contains(&kind)
-    }) {
+    if kinds.iter().any(|&kind| kind > 7) {
         return Err(Error::Gpu(
-            "GPU RNEA currently supports only fixed, revolute and prismatic joints".into(),
+            "GPU RNEA supports joint kinds 0..=7 (prismatic, revolute, ball, fixed, free, distance, d6, cable)".into(),
         ));
     }
     let too_large = if model.articulation_count == 0 {
@@ -53,9 +46,10 @@ fn validate_model(model: &Model) -> Result<()> {
     Ok(())
 }
 
-/// GPU RNEA for fixed/hinge/slider chains of at most 64 joints per articulation,
-/// including reversed joints, prescribed body motion (`FIXED`/`KINEMATIC`),
-/// disabled joints, and scalar equality locks.
+/// GPU RNEA for all joint kinds (0..=7: prismatic, revolute, ball, fixed, free,
+/// distance, d6, cable) up to 64 joints per articulation, including reversed
+/// joints, prescribed body motion (`FIXED`/`KINEMATIC`), disabled joints, and
+/// per-axis equality locks.
 pub struct InverseDynamicsKernel {
     pipeline: wgpu::ComputePipeline,
     layout_model: wgpu::BindGroupLayout,
@@ -83,12 +77,19 @@ impl InverseDynamicsKernel {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::rnea"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/rnea.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/rnea.wgsl"),
+                    "\n",
+                    include_str!("../shaders/articulated_response_common.wgsl")
+                )
+                .into(),
+            ),
         });
 
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea model"),
-            entries: &storage_entries(17, true),
+            entries: &storage_entries(15, true),
         });
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea state"),
@@ -292,20 +293,8 @@ impl InverseDynamicsKernel {
                 buffer_entry(10, model.gravity.device_buffer())?,
                 buffer_entry(11, model.joint_x_c.device_buffer())?,
                 buffer_entry(12, model.joint_reversed.device_buffer())?,
-                buffer_entry(13, model.joint_enabled.device_buffer())?,
-                buffer_entry_or_dummy(
-                    14,
-                    model.joint_limit_lower.device_buffer(),
-                    model.joint_dof_total == 0,
-                    &self.dummy_buf,
-                )?,
-                buffer_entry_or_dummy(
-                    15,
-                    model.joint_limit_upper.device_buffer(),
-                    model.joint_dof_total == 0,
-                    &self.dummy_buf,
-                )?,
-                buffer_entry(16, model.body_flags.device_buffer())?,
+                buffer_entry(13, model.joint_motion_flags.device_buffer())?,
+                buffer_entry(14, model.body_flags.device_buffer())?,
             ],
         });
 
@@ -545,12 +534,14 @@ mod tests {
     use molla_sim::{BodyParams, ModelBuilder};
 
     #[test]
-    fn rejects_unimplemented_multidof_rnea_instead_of_zeroing_its_width() {
+    fn accepts_all_multidof_joint_kinds() {
+        use molla_sim::JointType;
         for kind in [
             JointType::Ball,
             JointType::Free,
             JointType::Distance,
             JointType::D6,
+            JointType::Cable,
         ] {
             let mut builder = ModelBuilder::new();
             let body = builder.add_body(BodyParams::new());
@@ -573,20 +564,25 @@ mod tests {
                     Transform::IDENTITY,
                     Transform::IDENTITY,
                 ),
-                _ => builder.add_joint_d6(
+                JointType::D6 => builder.add_joint_d6(
                     BodyId::NONE,
                     body,
                     Transform::IDENTITY,
                     Transform::IDENTITY,
                 ),
+                _ => builder.add_joint_cable(
+                    BodyId::NONE,
+                    body,
+                    Transform::IDENTITY,
+                    Transform::IDENTITY,
+                    10.0,
+                    1.0,
+                    0.1,
+                    0.1,
+                ),
             }
             .unwrap();
-            assert!(
-                validate_model(&builder.build().unwrap())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("only fixed")
-            );
+            assert!(validate_model(&builder.build().unwrap()).is_ok());
         }
     }
 
