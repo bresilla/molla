@@ -61,6 +61,35 @@ impl ResidentNormalContacts {
         status: &wgpu::Buffer,
         capacity: u32,
     ) -> Result<Self> {
+        Self::new_with_track_owners(
+            device,
+            model,
+            states,
+            pair_a,
+            pair_b,
+            pair_count,
+            manifold_counts,
+            manifold_points,
+            status,
+            capacity,
+            &[],
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_track_owners(
+        device: &wgpu::Device,
+        model: &Model,
+        states: &[ContactStateBuffers<'_>],
+        pair_a: &wgpu::Buffer,
+        pair_b: &wgpu::Buffer,
+        pair_count: &wgpu::Buffer,
+        manifold_counts: &wgpu::Buffer,
+        manifold_points: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        capacity: u32,
+        track_shape_owners: &[u32],
+    ) -> Result<Self> {
         let limits = device.limits();
         let row_count = capacity
             .checked_mul(RESIDENT_MANIFOLD_POINTS)
@@ -108,7 +137,7 @@ impl ResidentNormalContacts {
                 check(buffer, model.body_count.max(1) as u64 * 32)?;
             }
         }
-        let (shape_data, body_data) = metadata(model)?;
+        let (shape_data, body_data) = metadata(model, track_shape_owners)?;
         let shapes = initialized(
             device,
             "contact shape metadata",
@@ -282,7 +311,7 @@ fn scalar(value: f64) -> Result<f32> {
     Ok(packed)
 }
 
-fn metadata(model: &Model) -> Result<(Vec<[u32; 16]>, Vec<[u32; 8]>)> {
+fn metadata(model: &Model, track_shape_owners: &[u32]) -> Result<(Vec<[u32; 16]>, Vec<[u32; 8]>)> {
     let body = model.shape_body.host()?;
     let flags = model.shape_flags.host()?;
     let friction = model.shape_friction.host()?;
@@ -347,6 +376,7 @@ fn metadata(model: &Model) -> Result<(Vec<[u32; 16]>, Vec<[u32; 8]>)> {
             CoefficientCombineRule::Multiply => 2,
             CoefficientCombineRule::Max => 3,
         };
+        row[15] = track_shape_owners.get(i).copied().unwrap_or(0);
         shapes.push(row);
     }
     let mut bodies = Vec::with_capacity(model.body_count.max(1));

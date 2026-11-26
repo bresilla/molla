@@ -82,13 +82,16 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let normal = scaled_normal / length(scaled_normal);
     let point = 0.5 * pa.xyz + 0.5 * pb.xyz;
     let rule = max(ma.tags.z, mb.tags.z);
-    let mu = combine(ma.coefficients.xy, mb.coefficients.xy, rule);
-    if (!finite(vec4<f32>(mu, 0.0, 0.0)) || mu.x < mu.y || mu.y < 0.0) { atomicOr(&status[0], MATERIAL); return; }
-    for (var lane = 0u; lane < 2u; lane += 1u) {
-        if ((mu[lane] > 0.0 && mu[lane] < 1.17549435e-38)
-            || (rule == 2u && ma.coefficients[lane] > 0.0 && mb.coefficients[lane] > 0.0 && mu[lane] == 0.0)
-            || (rule == 0u && max(ma.coefficients[lane], mb.coefficients[lane]) > 0.0 && mu[lane] == 0.0)) {
-            atomicOr(&status[0], MATERIAL); return;
+    let track_override = (ma.tags.w != mb.tags.w) && (ma.tags.w != 0u || mb.tags.w != 0u);
+    let mu = select(combine(ma.coefficients.xy, mb.coefficients.xy, rule), vec2<f32>(0.0), track_override);
+    if (!track_override) {
+        if (!finite(vec4<f32>(mu, 0.0, 0.0)) || mu.x < mu.y || mu.y < 0.0) { atomicOr(&status[0], MATERIAL); return; }
+        for (var lane = 0u; lane < 2u; lane += 1u) {
+            if ((mu[lane] > 0.0 && mu[lane] < 1.17549435e-38)
+                || (rule == 2u && ma.coefficients[lane] > 0.0 && mb.coefficients[lane] > 0.0 && mu[lane] == 0.0)
+                || (rule == 0u && max(ma.coefficients[lane], mb.coefficients[lane]) > 0.0 && mu[lane] == 0.0)) {
+                atomicOr(&status[0], MATERIAL); return;
+            }
         }
     }
     row.point_depth = vec4<f32>(point, normal_depth.w);

@@ -109,6 +109,8 @@ impl<'a> GpuBodyRenderView<'a> {
 struct Compiled {
     native_prediction: Option<[crate::native_prediction_gpu::PreparedNativePrediction; 2]>,
     stamp: SceneStamp,
+    extra_shape_exclusions: Vec<(u32, u32)>,
+    track_shape_owners: Vec<u32>,
     render_side: usize,
     solver_status: wgpu::Buffer,
     states: [State; 2],
@@ -510,7 +512,7 @@ impl RigidWorld {
             #[cfg(test)]
             fail_after_substep: None,
         };
-        gpu.compile(&mut world.scene, &mut world.solver, false, false)?;
+        gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])?;
         gpu.render_stamp = Some(world.scene.dynamics_stamp());
         world.gpu = Some(gpu);
         Ok(world)
@@ -526,9 +528,6 @@ impl RigidWorld {
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
         }
-        if !self.wheels.is_empty() || !self.tracks.is_empty() {
-            return Err(unsupported("wheels or tracks"));
-        }
         if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
             soil.validate_step(&self.scene)?;
         }
@@ -537,6 +536,7 @@ impl RigidWorld {
         let substeps = configured.max(1);
         let sub_dt = dt / substeps as Real;
         let devices_backup = self.devices.clone();
+        let tracks_backup = self.tracks.clone();
         let mut original = if !self.devices.is_empty() {
             Some(self.scene.fork()?)
         } else {
@@ -561,6 +561,18 @@ impl RigidWorld {
                 self.devices.before_step(&mut self.scene, dt)?;
             }
             let changed = self.settling.changed_inputs(&self.scene, &self.wheels);
+            let mut wheel_exclusions_ids = self.wheels.prepare(&self.scene)?;
+            let mut extra_exclusions = canonical_shape_exclusions(&wheel_exclusions_ids);
+            sleeping.refresh(&self.scene, &self.wheels);
+            let held_wheels = sleeping.held_wheel_samples();
+            let mut wheel_step = if held_wheels.is_empty() {
+                self.wheels.begin_step()
+            } else {
+                self.wheels.begin_sleeping_step(&held_wheels)
+            };
+            self.tracks.prepare(&self.scene);
+            let mut track_step = self.tracks.clone();
+            let mut track_owners = track_step.contact_shape_owners(&self.scene);
             let mut completed = 0;
             while completed < substeps {
                 validate(&self.scene)?;
@@ -569,33 +581,95 @@ impl RigidWorld {
                     soil.wake(&self.scene, &mut sleeping);
                 }
                 let remaining = substeps - completed;
-                self.solver.substeps = remaining;
-                let segment_dt = sub_dt * remaining as Real;
-                let (device_wrenches, pre_segment_devices) = if self.devices.needs_forces() {
-                    let pre = self.devices.clone();
+                let substep_forces = !self.wheels.is_empty() || !track_step.is_empty();
+                let chunk = if substep_forces { 1 } else { remaining };
+                self.solver.substeps = chunk;
+                let segment_dt = sub_dt * chunk as Real;
+                let graph = self.islands()?;
+                let (mut selected, mut active) =
+                    sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                let needs_host_wrenches =
+                    self.devices.needs_forces() || !self.wheels.is_empty() || !track_step.is_empty();
+                let (device_wrenches, pre_segment_devices) = if needs_host_wrenches {
+                    let pre = self.devices.needs_forces().then(|| self.devices.clone());
                     let mut wrenches = vec![SpatialVector::ZERO; self.scene.model().body_count];
-                    self.devices.apply(
-                        &self.scene,
-                        self.scene.state(),
-                        &mut wrenches,
-                        segment_dt,
-                        segment_dt / dt,
-                    )?;
+                    if !self.wheels.is_empty() || !track_step.is_empty() {
+                        let refreshed = if self.scene.model().joint_count != 0 {
+                            let mut state = self.scene.state().clone_host()?;
+                            molla_sim::eval_fk(self.scene.model(), &mut state)?;
+                            molla_sim::eval_body_velocities(self.scene.model(), &mut state)?;
+                            Some(state)
+                        } else {
+                            None
+                        };
+                        let eval_state = refreshed.as_ref().unwrap_or(self.scene.state());
+                        let mut response = crate::articulated_response::ArticulatedResponse::new(
+                            self.scene.model(),
+                            eval_state,
+                        );
+                        if !self.wheels.is_empty() {
+                            let selection_opt = sleeping
+                                .any_valid(&self.scene, &self.wheels)
+                                .then_some(selected.as_slice());
+                            self.wheels.apply_selected(
+                                &self.scene,
+                                &mut response,
+                                segment_dt,
+                                &mut wrenches,
+                                &mut wheel_step,
+                                |_, _| false,
+                                selection_opt,
+                            )?;
+                        }
+                        if !track_step.is_empty() {
+                            self.pipeline
+                                .set_extra_shape_exclusions(wheel_exclusions_ids.iter().copied());
+                            self.pipeline.collide_filtered(
+                                self.scene.model(),
+                                eval_state,
+                                &mut self.contacts,
+                                |_, _| false,
+                            )?;
+                            track_step.apply(
+                                &self.scene,
+                                &mut response,
+                                &mut self.contacts,
+                                segment_dt,
+                                &mut wrenches,
+                            )?;
+                        }
+                    }
+                    if self.devices.needs_forces() {
+                        self.devices.apply(
+                            &self.scene,
+                            self.scene.state(),
+                            &mut wrenches,
+                            segment_dt,
+                            segment_dt / dt,
+                        )?;
+                    }
+                    let mut woke_any = false;
                     for (index, wrench) in wrenches.iter().enumerate() {
                         if (wrench.linear != Vec3::ZERO || wrench.angular != Vec3::ZERO)
                             && let Some(body) =
                                 self.scene.body_handle(molla_core::BodyId::from_index(index))
                         {
+                            if !selected[index] {
+                                woke_any = true;
+                            }
                             sleeping.wake(body);
                         }
                     }
-                    (Some(wrenches), Some(pre))
+                    if woke_any {
+                        let (s, a) =
+                            sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                        selected = s;
+                        active = a;
+                    }
+                    (Some(wrenches), pre)
                 } else {
                     (None, None)
                 };
-                let graph = self.islands()?;
-                let (selected, active) =
-                    sleeping.selection(&self.scene, self.scene.state(), &graph)?;
                 let gpu = self.gpu.as_mut().unwrap();
                 let segment = gpu.step(
                     &mut self.scene,
@@ -608,9 +682,11 @@ impl RigidWorld {
                     },
                     self.reaction_readout,
                     device_wrenches.as_deref(),
+                    &extra_exclusions,
+                    &track_owners,
                 )?;
                 if let Some(pre) = pre_segment_devices
-                    && segment.completed < remaining
+                    && segment.completed < chunk
                 {
                     let actual_dt = sub_dt * segment.completed as Real;
                     self.devices = pre;
@@ -625,7 +701,7 @@ impl RigidWorld {
                 }
                 upload_bytes += gpu.diagnostics.last_state_upload_bytes;
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
-                let weight = segment_dt / dt;
+                let weight = (sub_dt * segment.completed as Real) / dt;
                 readings.accumulate(segment.readings, weight, dt);
                 contacts.extend(segment.contacts);
                 if let Some(reactions) = segment.reactions {
@@ -671,12 +747,23 @@ impl RigidWorld {
                         original = Some(std::mem::replace(&mut self.scene, working));
                     }
                     self.scene.break_joints(&broken)?;
-                    self.solver.substeps = (substeps - completed).max(1);
+                    wheel_exclusions_ids = self.wheels.prepare(&self.scene)?;
+                    extra_exclusions = canonical_shape_exclusions(&wheel_exclusions_ids);
+                    track_step.prepare(&self.scene);
+                    track_owners = track_step.contact_shape_owners(&self.scene);
+                    let next_substeps = if !self.wheels.is_empty() || !track_step.is_empty() {
+                        1
+                    } else {
+                        (substeps - completed).max(1)
+                    };
+                    self.solver.substeps = next_substeps;
                     let previous = self.gpu.as_mut().unwrap().compile(
                         &mut self.scene,
                         &mut self.solver,
                         self.reaction_readout,
                         true,
+                        &extra_exclusions,
+                        &track_owners,
                     )?;
                     if original_gpu.is_none() {
                         original_gpu = previous;
@@ -686,12 +773,12 @@ impl RigidWorld {
             if !self.devices.is_empty() {
                 self.devices.after_step(&self.scene, &[])?;
             }
-            Ok(changed)
+            Ok((changed, wheel_step, track_step))
         })();
         self.solver.substeps = configured;
         self.contact_revision = None;
-        let changed = match result {
-            Ok(changed) => changed,
+        let (changed, wheel_step, track_step) = match result {
+            Ok(outputs) => outputs,
             Err(error) => {
                 let detached = original.is_some();
                 if let Some(scene) = original {
@@ -700,6 +787,8 @@ impl RigidWorld {
                     self.scene.restore_step(checkpoint)?;
                 }
                 self.devices = devices_backup;
+                self.tracks = tracks_backup;
+                self.wheels.invalidate();
                 let gpu = self.gpu.as_mut().unwrap();
                 let failed_device = gpu.engine.check_device().is_err();
                 let soil_rollback = if failed_device {
@@ -769,15 +858,27 @@ impl RigidWorld {
             self.reaction_stamp = Some(self.scene.dynamics_stamp());
         }
         self.break_events.extend(events);
+        self.tracks = track_step;
+        self.wheels.publish(&self.scene, wheel_step);
         sleeping.acknowledge(&self.scene);
         self.sleeping = sleeping;
-        if self.devices.needs_forces() {
+        if self.devices.needs_forces() || !self.tracks.is_empty() {
             self.settling.clear_windows();
         } else {
             self.finish_settling(dt, &changed);
         }
         Ok(())
     }
+}
+
+fn canonical_shape_exclusions(pairs: &[(molla_core::ShapeId, molla_core::ShapeId)]) -> Vec<(u32, u32)> {
+    let mut exclusions: Vec<(u32, u32)> = pairs
+        .iter()
+        .map(|&(a, b)| (a.0.min(b.0), a.0.max(b.0)))
+        .collect();
+    exclusions.sort_unstable();
+    exclusions.dedup();
+    exclusions
 }
 
 fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
@@ -852,6 +953,8 @@ impl RuntimeGpu {
         solver: &mut FeatherstoneSolver,
         capture: bool,
         detachment: bool,
+        extra_shape_exclusions: &[(u32, u32)],
+        track_shape_owners: &[u32],
     ) -> Result<Option<(Compiled, FeatherstoneSolver)>> {
         self.render_stamp = None;
         let device = self
@@ -861,7 +964,14 @@ impl RuntimeGpu {
             .ok_or_else(|| Error::Gpu("missing GPU device".into()))?;
         let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let result = self.compile_inner(scene, solver, capture, detachment);
+        let result = self.compile_inner(
+            scene,
+            solver,
+            capture,
+            detachment,
+            extra_shape_exclusions,
+            track_shape_owners,
+        );
         let internal_error = wait(&device, internal.pop());
         let allocation_error = wait(&device, allocation.pop());
         if let Some(error) = allocation_error? {
@@ -884,6 +994,8 @@ impl RuntimeGpu {
         solver: &FeatherstoneSolver,
         capture: bool,
         detachment: bool,
+        extra_shape_exclusions: &[(u32, u32)],
+        track_shape_owners: &[u32],
     ) -> Result<(Compiled, FeatherstoneSolver, u64)> {
         validate(scene)?;
         if self.paired_rates {
@@ -950,6 +1062,8 @@ impl RuntimeGpu {
             capture || scene.breakable_joints().next().is_some(),
             self.compiled.as_ref().and_then(|c| c.contacts.as_ref()),
             detachment,
+            extra_shape_exclusions,
+            track_shape_owners,
         );
         if let Some(error) = wait(device, scope.pop())? {
             return Err(Error::Gpu(format!(
@@ -1217,6 +1331,8 @@ impl RuntimeGpu {
         let mut next = Compiled {
             native_prediction,
             stamp: scene.model_stamp(),
+            extra_shape_exclusions: extra_shape_exclusions.to_vec(),
+            track_shape_owners: track_shape_owners.to_vec(),
             render_side: 0,
             solver_status: created.gpu_status_buffer().unwrap().clone(),
             states,
@@ -1260,6 +1376,7 @@ impl RuntimeGpu {
         Ok((next, created, bind_groups))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
         scene: &mut RigidScene,
@@ -1268,6 +1385,8 @@ impl RuntimeGpu {
         selection: activation::FrameSelection<'_>,
         capture: bool,
         extra_body_f: Option<&[SpatialVector]>,
+        extra_shape_exclusions: &[(u32, u32)],
+        track_shape_owners: &[u32],
     ) -> Result<Segment> {
         #[cfg(test)]
         trace_soil_runtime("segment begin");
@@ -1300,6 +1419,8 @@ impl RuntimeGpu {
         if native_substep_changed
             || self.compiled.as_ref().is_none_or(|c| {
                 c.stamp != scene.model_stamp()
+                    || c.extra_shape_exclusions != extra_shape_exclusions
+                    || c.track_shape_owners != track_shape_owners
                     || c.capture != capture
                     || c.reactions.is_some()
                         != (capture || scene.breakable_joints().next().is_some())
@@ -1308,7 +1429,14 @@ impl RuntimeGpu {
                         .is_some_and(|r| r.substeps != solver.substeps.max(1))
             })
         {
-            if let Err(err) = self.compile(scene, solver, capture, false) {
+            if let Err(err) = self.compile(
+                scene,
+                solver,
+                capture,
+                false,
+                extra_shape_exclusions,
+                track_shape_owners,
+            ) {
                 self.native_prediction = previous_native;
                 return Err(err);
             }

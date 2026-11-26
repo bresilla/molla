@@ -70,6 +70,14 @@ impl SleepingGroups {
     }
 
     #[cfg(feature = "gpu")]
+    pub(super) fn held_wheel_samples(&self) -> Vec<WheelSample> {
+        self.groups
+            .values()
+            .flat_map(|group| group.wheel_samples.iter().cloned())
+            .collect()
+    }
+
+    #[cfg(feature = "gpu")]
     pub(super) fn gpu_groups(
         &self,
     ) -> impl Iterator<Item = (&[BodyHandle], &BTreeSet<[ColliderHandle; 2]>)> {

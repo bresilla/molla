@@ -87,6 +87,7 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 }
 
 impl RuntimeContacts {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         engine: &Engine,
         scene: &RigidScene,
@@ -96,6 +97,8 @@ impl RuntimeContacts {
         reactions: bool,
         previous: Option<&Self>,
         detachment: bool,
+        extra_shape_exclusions: &[(u32, u32)],
+        track_shape_owners: &[u32],
     ) -> Result<Option<(Self, Option<DistanceGpu>)>> {
         let model = scene.model();
         let source = scene.state();
@@ -153,6 +156,7 @@ impl RuntimeContacts {
             count,
             capacity.pairs,
             ResidentCollisionOptions {
+                extra_shape_exclusions,
                 plane_position_residues: &low,
                 ..Default::default()
             },
@@ -201,7 +205,7 @@ impl RuntimeContacts {
             velocities: s.body_qd.device_buffer().unwrap_or(&empty),
             external_forces: &external,
         });
-        let normal = ResidentNormalContacts::new(
+        let normal = ResidentNormalContacts::new_with_track_owners(
             device,
             model,
             &normal_states,
@@ -212,6 +216,7 @@ impl RuntimeContacts {
             narrow.manifold_buffer(),
             narrow.status_buffer(),
             capacity.pairs,
+            track_shape_owners,
         )?;
         let dt = storage(device, "runtime contact step size", 4);
         let response_states = [0, 1].map(|side| ContactResponseState {
