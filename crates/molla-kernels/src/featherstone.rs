@@ -419,6 +419,7 @@ enum FeatherstonePasses {
     GenericOnly,
     PairedUnrestricted,
     PairedExternalPrediction,
+    FlatScratch,
     #[cfg(test)]
     GenericWithoutZeroRotation,
     #[cfg(test)]
@@ -459,6 +460,9 @@ pub enum FeatherstoneExecution {
     /// Specialize 1–32 model-wide joint types; type/count edits require reconstruction.
     /// Enabled flags, limits, compliance and physical state remain dynamic.
     ExperimentalJointTypes,
+    /// Flat 1D storage scratch shader (`featherstone_wide.wgsl`) for 1–64 joints;
+    /// compiles in <1s on all Vulkan drivers and shares one cached pipeline across sizes.
+    FlatScratch,
 }
 
 impl FeatherstoneExecution {
@@ -469,6 +473,7 @@ impl FeatherstoneExecution {
             Self::ExperimentalConstraintScratch => "experimental-workgroup-constraint-scratch",
             Self::ExperimentalSingleLane => "experimental-single-lane-private-dynamics",
             Self::ExperimentalJointTypes => "experimental-model-joint-types",
+            Self::FlatScratch => "runtime-mode-flat-scratch",
         }
     }
 }
@@ -481,7 +486,9 @@ fn validate_execution(
 ) -> Result<()> {
     if !matches!(
         execution,
-        FeatherstoneExecution::Generic | FeatherstoneExecution::ExperimentalJointTypes
+        FeatherstoneExecution::Generic
+            | FeatherstoneExecution::ExperimentalJointTypes
+            | FeatherstoneExecution::FlatScratch
     ) && (joints > 32
         || scratch_bytes(execution, joints) > limits.max_compute_workgroup_storage_size
         || articulations > limits.max_compute_workgroups_per_dimension as usize)
@@ -657,6 +664,7 @@ impl FeatherstoneProgram {
                     FeatherstoneExecution::ExperimentalSingleLane => {
                         FeatherstonePasses::BothSingleLaneDynamics
                     }
+                    FeatherstoneExecution::FlatScratch => FeatherstonePasses::FlatScratch,
                 }
             },
             paired_rates,
@@ -735,7 +743,7 @@ impl FeatherstoneProgram {
             }
         };
         trace("begin");
-        if joint_capacity > 32 {
+        if joint_capacity > 32 || passes == FeatherstonePasses::FlatScratch {
             trace("wide modules begin");
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("molla::featherstone wide"),
@@ -1644,8 +1652,21 @@ impl FeatherstoneKernel {
             &device.limits(),
         )?;
         #[cfg(not(target_arch = "wasm32"))]
+        let cache_joints = if execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32
+        {
+            64
+        } else {
+            joint_capacity
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        let cache_rows = if execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32 {
+            0
+        } else {
+            mixed_rows
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let variant = format!(
-            "joints={joint_capacity};mixed_rows={mixed_rows};rounding={};execution={};paired_rates={paired_rates};unrestricted={unrestricted};joint_types={specialized_joint_types:?};paired_drift={}",
+            "joints={cache_joints};mixed_rows={cache_rows};rounding={};execution={};paired_rates={paired_rates};unrestricted={unrestricted};joint_types={specialized_joint_types:?};paired_drift={}",
             rounding.label(),
             execution.label(),
             Self::paired_drift_build_variant()

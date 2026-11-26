@@ -55,7 +55,7 @@ fn failed_impact_history_is_not_inherited_when_only_capacity_changes() {
     );
     let gpu = world.gpu.as_mut().unwrap();
     gpu.contact_capacity.contacts_per_island = 2;
-    gpu.compile(&mut world.scene, &mut world.solver, false, false)
+    gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])
         .unwrap();
     assert_eq!(world.scene.model_stamp(), model);
     assert_eq!(world.scene.body_state_stamp(body), state);

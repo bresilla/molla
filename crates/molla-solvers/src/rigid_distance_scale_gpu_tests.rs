@@ -341,7 +341,7 @@ fn radial_point_zero_cap_first_step_stages() {
     let mut world = RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap();
     world.solver.substeps = 1;
     let gpu = world.gpu.as_mut().unwrap();
-    gpu.compile(&mut world.scene, &mut world.solver, false, false)
+    gpu.compile(&mut world.scene, &mut world.solver, false, false, &[], &[])
         .unwrap();
     let compiled = gpu.compiled.as_mut().unwrap();
     let active = vec![true; world.scene.model().articulation_count];
@@ -477,7 +477,7 @@ fn distance_thousand_first_frame_stages() {
     let mut world = RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap();
     world.solver.substeps = 4;
     let gpu = world.gpu.as_mut().unwrap();
-    gpu.compile(&mut world.scene, &mut world.solver, true, false)
+    gpu.compile(&mut world.scene, &mut world.solver, true, false, &[], &[])
         .unwrap();
     fence(&engine, "compile");
     let compiled = gpu.compiled.as_mut().unwrap();

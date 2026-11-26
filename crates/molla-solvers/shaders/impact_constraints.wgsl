@@ -191,9 +191,13 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
             var value = 0.0;
             if scale > 0.0 { value = gram[matrix+i*stride+j]/scale; }
             for (var k = 0u; k < j; k += 1u) { value -= sread(factor+i*stride+k)*sread(factor+j*stride+k); }
-            if !finite(value) || (i == j && value < -2e-5) { fault(island, PSD); return; }
-            if i == j { swrite(factor+i*stride+j, sqrt(max(value, 1e-7))); }
-            else { swrite(factor+i*stride+j, value/sread(factor+j*stride+j)); }
+            if !finite(value) || (i == j && value < -1e-4) { fault(island, PSD); return; }
+            if i == j {
+                swrite(factor+i*stride+j, select(0.0, sqrt(value), value > 1e-6));
+            } else {
+                let pivot = sread(factor+j*stride+j);
+                swrite(factor+i*stride+j, select(0.0, value/pivot, pivot > 0.0));
+            }
         }
     }
     var iterations = 0u;

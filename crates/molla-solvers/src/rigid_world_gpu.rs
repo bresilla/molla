@@ -581,28 +581,51 @@ impl RigidWorld {
                     soil.wake(&self.scene, &mut sleeping);
                 }
                 let remaining = substeps - completed;
-                let substep_forces = !self.wheels.is_empty() || !track_step.is_empty();
+                let has_host_geometry = self
+                    .scene
+                    .model()
+                    .shape_geom_kind
+                    .host()?
+                    .iter()
+                    .any(|&k| k > 6);
+                let substep_forces =
+                    !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry;
                 let chunk = if substep_forces { 1 } else { remaining };
                 self.solver.substeps = chunk;
                 let segment_dt = sub_dt * chunk as Real;
                 let graph = self.islands()?;
                 let (mut selected, mut active) =
                     sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                let refreshed = if (!self.wheels.is_empty()
+                    || !track_step.is_empty()
+                    || has_host_geometry)
+                    && self.scene.model().joint_count != 0
+                {
+                    let mut state = self.scene.state().clone_host()?;
+                    molla_sim::eval_fk(self.scene.model(), &mut state)?;
+                    molla_sim::eval_body_velocities(self.scene.model(), &mut state)?;
+                    Some(state)
+                } else {
+                    None
+                };
+                let eval_state = refreshed.as_ref().unwrap_or(self.scene.state());
+                let host_contacts_detected = !track_step.is_empty() || has_host_geometry;
+                if host_contacts_detected {
+                    self.pipeline
+                        .set_extra_shape_exclusions(wheel_exclusions_ids.iter().copied());
+                    self.pipeline.collide_filtered(
+                        self.scene.model(),
+                        eval_state,
+                        &mut self.contacts,
+                        |_, _| false,
+                    )?;
+                }
                 let needs_host_wrenches =
                     self.devices.needs_forces() || !self.wheels.is_empty() || !track_step.is_empty();
                 let (device_wrenches, pre_segment_devices) = if needs_host_wrenches {
                     let pre = self.devices.needs_forces().then(|| self.devices.clone());
                     let mut wrenches = vec![SpatialVector::ZERO; self.scene.model().body_count];
                     if !self.wheels.is_empty() || !track_step.is_empty() {
-                        let refreshed = if self.scene.model().joint_count != 0 {
-                            let mut state = self.scene.state().clone_host()?;
-                            molla_sim::eval_fk(self.scene.model(), &mut state)?;
-                            molla_sim::eval_body_velocities(self.scene.model(), &mut state)?;
-                            Some(state)
-                        } else {
-                            None
-                        };
-                        let eval_state = refreshed.as_ref().unwrap_or(self.scene.state());
                         let mut response = crate::articulated_response::ArticulatedResponse::new(
                             self.scene.model(),
                             eval_state,
@@ -622,14 +645,6 @@ impl RigidWorld {
                             )?;
                         }
                         if !track_step.is_empty() {
-                            self.pipeline
-                                .set_extra_shape_exclusions(wheel_exclusions_ids.iter().copied());
-                            self.pipeline.collide_filtered(
-                                self.scene.model(),
-                                eval_state,
-                                &mut self.contacts,
-                                |_, _| false,
-                            )?;
                             track_step.apply(
                                 &self.scene,
                                 &mut response,
@@ -642,7 +657,7 @@ impl RigidWorld {
                     if self.devices.needs_forces() {
                         self.devices.apply(
                             &self.scene,
-                            self.scene.state(),
+                            eval_state,
                             &mut wrenches,
                             segment_dt,
                             segment_dt / dt,
@@ -662,7 +677,7 @@ impl RigidWorld {
                     }
                     if woke_any {
                         let (s, a) =
-                            sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                            sleeping.selection(&self.scene, eval_state, &graph)?;
                         selected = s;
                         active = a;
                     }
@@ -684,6 +699,7 @@ impl RigidWorld {
                     device_wrenches.as_deref(),
                     &extra_exclusions,
                     &track_owners,
+                    host_contacts_detected.then_some(&self.contacts),
                 )?;
                 if let Some(pre) = pre_segment_devices
                     && segment.completed < chunk
@@ -751,11 +767,12 @@ impl RigidWorld {
                     extra_exclusions = canonical_shape_exclusions(&wheel_exclusions_ids);
                     track_step.prepare(&self.scene);
                     track_owners = track_step.contact_shape_owners(&self.scene);
-                    let next_substeps = if !self.wheels.is_empty() || !track_step.is_empty() {
-                        1
-                    } else {
-                        (substeps - completed).max(1)
-                    };
+                    let next_substeps =
+                        if !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry {
+                            1
+                        } else {
+                            (substeps - completed).max(1)
+                        };
                     self.solver.substeps = next_substeps;
                     let previous = self.gpu.as_mut().unwrap().compile(
                         &mut self.scene,
@@ -1387,6 +1404,7 @@ impl RuntimeGpu {
         extra_body_f: Option<&[SpatialVector]>,
         extra_shape_exclusions: &[(u32, u32)],
         track_shape_owners: &[u32],
+        host_contacts: Option<&Contacts>,
     ) -> Result<Segment> {
         #[cfg(test)]
         trace_soil_runtime("segment begin");
@@ -1624,7 +1642,16 @@ impl RuntimeGpu {
                 #[cfg(test)]
                 trace_soil_runtime(&format!("substep {i}/{substeps} begin"));
                 if let Some(contacts) = &compiled.contacts {
-                    contacts.predict(&self.engine, i % 2, compiled.activation.as_ref())?;
+                    if let Some(host) = host_contacts {
+                        contacts.upload_host_contacts(&self.engine, scene.model(), host)?;
+                        contacts.predict_uploaded(
+                            &self.engine,
+                            i % 2,
+                            compiled.activation.as_ref(),
+                        )?;
+                    } else {
+                        contacts.predict(&self.engine, i % 2, compiled.activation.as_ref())?;
+                    }
                 }
                 if let Some(damping) = &compiled.damping {
                     damping.dispatch(&self.engine, i % 2);
