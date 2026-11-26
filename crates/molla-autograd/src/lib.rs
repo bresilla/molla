@@ -18,7 +18,7 @@ pub use diff_arm::DiffArm;
 pub use featherstone_adjoint::{
     AutogradError, FeatherstoneRevoluteChain, FeatherstoneStepTrace, FeatherstoneTrace,
     JacobianScratch, JacobianStrategy, JointKind, JointProjection, RevoluteLink,
-    record_featherstone_step,
+    SmoothGroundContact, TrajectoryGradients, record_featherstone_step,
 };
 pub use mpm_adjoint::{
     StateAdjoint, backward, centroid_loss_and_grad, forward_backward_e_centroid_loss,

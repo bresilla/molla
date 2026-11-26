@@ -39,6 +39,7 @@ fn build_n_chain(n: usize) -> FeatherstoneRevoluteChain {
         horizon: 1,
         ee_local: Vec3::new(0.0, l, 0.0),
         projections: Vec::new(),
+        ground_contact: None,
     }
 }
 

@@ -244,6 +244,126 @@ impl RevoluteLink {
     }
 }
 
+/// Smooth, $C^\infty$-differentiable ground-plane penalty contact with
+/// regularized Coulomb friction applied to the chain's end effector.
+///
+/// Penetration depth is $\delta = \text{height} - y_{ee}$. Normal force uses a
+/// numerically stable softplus penalty plus approach-only softplus damping
+/// gated by $\sigma(\delta / \text{softness})$, guaranteeing $f_n \ge 0$ and
+/// continuous derivatives everywhere. Tangential friction in the XZ plane is
+/// $f_t = -\mu f_n v_t / \sqrt{\|v_t\|^2 + v_\epsilon^2}$.
+#[derive(Copy, Clone, Debug)]
+pub struct SmoothGroundContact {
+    /// Ground plane Y height (m).
+    pub height: Real,
+    /// Normal penalty stiffness (N/m).
+    pub stiffness: Real,
+    /// Normal approach damping (N·s/m).
+    pub damping: Real,
+    /// Coulomb friction coefficient `μ >= 0`.
+    pub friction: Real,
+    /// Softplus penetration smoothing width `ε > 0` (m).
+    pub softness: Real,
+    /// Regularization speed `v_ε > 0` (m/s) for Coulomb friction and damping.
+    pub slip_eps: Real,
+}
+
+impl SmoothGroundContact {
+    /// Default smooth ground plane at `y = height`.
+    #[must_use]
+    pub fn plane(height: Real, stiffness: Real, damping: Real, friction: Real) -> Self {
+        Self {
+            height,
+            stiffness,
+            damping,
+            friction,
+            softness: 0.01,
+            slip_eps: 0.02,
+        }
+    }
+
+    /// World-space contact force `f(pos, vel)` on the end effector.
+    #[must_use]
+    pub fn contact_force(&self, pos: Vec3, vel: Vec3) -> Vec3 {
+        self.contact_force_and_jacobians(pos, vel).0
+    }
+
+    /// World-space contact force `(f, ∂f/∂pos, ∂f/∂vel)` with exact analytical Jacobians.
+    #[must_use]
+    pub fn contact_force_and_jacobians(&self, pos: Vec3, vel: Vec3) -> (Vec3, Mat3, Mat3) {
+        let eps = self.softness.max(1e-9);
+        let veps = self.slip_eps.max(1e-9);
+        let delta = self.height - pos.y;
+        let (pen, sig) = softplus_and_sigmoid(delta, eps);
+        let dsig_dy = -(sig * (1.0 - sig)) / eps;
+        let dpen_dy = -sig;
+
+        // Approach-only smooth damping: softplus(-v_y, veps) * sig.
+        let (app, app_sig) = softplus_and_sigmoid(-vel.y, veps);
+        let dapp_dvy = -app_sig;
+
+        let fn_mag = self.stiffness * pen + self.damping * app * sig;
+        let dfn_dy = self.stiffness * dpen_dy + self.damping * app * dsig_dy;
+        let dfn_dvy = self.damping * dapp_dvy * sig;
+
+        // Regularized Coulomb friction in XZ plane.
+        let vx = vel.x;
+        let vz = vel.z;
+        let speed_sq = vx * vx + vz * vz + veps * veps;
+        let speed = speed_sq.sqrt();
+        let inv_s = 1.0 / speed;
+        let inv_s3 = inv_s / speed_sq;
+        let mu = self.friction.max(0.0);
+
+        let fx = -mu * fn_mag * vx * inv_s;
+        let fz = -mu * fn_mag * vz * inv_s;
+        let force = Vec3::new(fx, fn_mag, fz);
+
+        // ∂f/∂pos: only column Y is non-zero (plane normal is +Y).
+        let df_dp = Mat3::from_cols(
+            Vec3::ZERO,
+            Vec3::new(-mu * dfn_dy * vx * inv_s, dfn_dy, -mu * dfn_dy * vz * inv_s),
+            Vec3::ZERO,
+        );
+
+        // ∂f/∂vel: columns X, Y, Z.
+        let dfx_dvx = -mu * fn_mag * (inv_s - vx * vx * inv_s3);
+        let dfx_dvz = -mu * fn_mag * (-vx * vz * inv_s3);
+        let dfz_dvx = dfx_dvz;
+        let dfz_dvz = -mu * fn_mag * (inv_s - vz * vz * inv_s3);
+        let df_dv = Mat3::from_cols(
+            Vec3::new(dfx_dvx, 0.0, dfz_dvx),
+            Vec3::new(-mu * dfn_dvy * vx * inv_s, dfn_dvy, -mu * dfn_dvy * vz * inv_s),
+            Vec3::new(dfx_dvz, 0.0, dfz_dvz),
+        );
+
+        (force, df_dp, df_dv)
+    }
+}
+
+/// Numerically stable `softplus(x, eps) = eps * ln(1 + exp(x / eps))` and its
+/// derivative `sigmoid(x / eps)`.
+#[inline]
+fn softplus_and_sigmoid(x: Real, eps: Real) -> (Real, Real) {
+    let z = x / eps;
+    if z >= 0.0 {
+        let e = (-z).exp();
+        (x + eps * e.ln_1p(), 1.0 / (1.0 + e))
+    } else {
+        let e = z.exp();
+        (eps * e.ln_1p(), e / (1.0 + e))
+    }
+}
+
+/// Full reverse-mode gradients of a scalar trajectory loss with respect to
+/// initial configuration `q0`, initial velocity `qd0`, and per-step torques `tau`.
+#[derive(Clone, Debug)]
+pub struct TrajectoryGradients {
+    pub grad_q0: Vec<Real>,
+    pub grad_qd0: Vec<Real>,
+    pub grad_tau: Vec<Vec<Real>>,
+}
+
 /// A serial chain of revolute joints. The chain index `i` denotes both
 /// the joint and its child body — joint `i` connects body `i-1`
 /// (parent; world if `i == 0`) to body `i`.
@@ -268,6 +388,9 @@ pub struct FeatherstoneRevoluteChain {
     /// pass mirrors the chain rule per projection (in reverse order).
     /// Default empty — Revolute / Ball / Free chains never touch this.
     pub projections: Vec<JointProjection>,
+    /// Optional smooth ground-plane penalty contact + regularized Coulomb
+    /// friction on the end effector. `None` disables contact forces.
+    pub ground_contact: Option<SmoothGroundContact>,
 }
 
 impl FeatherstoneRevoluteChain {
@@ -293,6 +416,7 @@ impl FeatherstoneRevoluteChain {
             horizon,
             ee_local: Vec3::new(0.0, l, 0.0),
             projections: Vec::new(),
+            ground_contact: None,
         }
     }
 
@@ -328,6 +452,7 @@ impl FeatherstoneRevoluteChain {
             horizon,
             ee_local: Vec3::new(0.0, l2, 0.0),
             projections: Vec::new(),
+            ground_contact: None,
         }
     }
 
@@ -366,6 +491,7 @@ impl FeatherstoneRevoluteChain {
             horizon,
             ee_local: Vec3::new(0.0, 0.0, link_lens[5]),
             projections: Vec::new(),
+            ground_contact: None,
         }
     }
 
@@ -429,6 +555,7 @@ impl FeatherstoneRevoluteChain {
             horizon,
             ee_local: Vec3::new(0.0, -l, 0.0),
             projections: Vec::new(),
+            ground_contact: None,
         }
     }
 
@@ -501,6 +628,7 @@ impl FeatherstoneRevoluteChain {
             horizon,
             ee_local: Vec3::ZERO,
             projections: Vec::new(),
+            ground_contact: None,
         }
     }
 
@@ -563,6 +691,7 @@ impl FeatherstoneRevoluteChain {
                 l_target,
                 eps_smooth,
             }],
+            ground_contact: None,
         }
     }
 
@@ -671,6 +800,8 @@ pub struct FeatherstoneStepTrace {
     pub a_body: Vec<SpatialVector>,
     /// Joint acceleration `q̈_k` for each joint at this step.
     pub q_dd: Vec<Real>,
+    /// Applied joint torques `τ_k` at this step (used by the FD Jacobian oracle).
+    pub tau: Vec<Real>,
     /// Stage 23.1.3 — `(q_pred, qd_pred)` *after symplectic Euler but
     /// before* any post-step [`JointProjection`]s. Empty when the chain
     /// has no projections (the common case). Used by the reverse pass
@@ -727,22 +858,7 @@ impl JointKinematic {
                 Self {
                     joint_origin_world: parent_joint.position,
                     axis_world,
-                    // KNOWN LIMITATION: this motion subspace omits the
-                    // world-origin moment-arm term `axis × (-origin)`,
-                    // so the differentiable autograd Featherstone path
-                    // is origin-dependent for joints not at the world
-                    // origin — same class of bug fixed in the main
-                    // `molla-solvers` Featherstone solver. The fix is
-                    // NOT applied here because the autograd file has
-                    // three separate internal forward-dynamics
-                    // implementations (ABA `forward_step`, CRBA
-                    // `mass_matrix`, RNEA `inverse_dynamics`) that must
-                    // all carry the term consistently; reconciling
-                    // them is tracked as follow-up work. The current
-                    // (origin-referenced-free) subspace is internally
-                    // consistent and FD-validated by the
-                    // `*_grad_matches_fd` tests.
-                    s_j: SpatialVector::new(Vec3::ZERO, axis_world),
+                    s_j: SpatialVector::new(axis_world.cross(-parent_joint.position), axis_world),
                     body_world: body_w,
                 }
             }
@@ -822,6 +938,7 @@ impl FeatherstoneRevoluteChain {
             c_term: vec![SpatialVector::ZERO; n],
             a_body: vec![SpatialVector::ZERO; n],
             q_dd: vec![0.0; n],
+            tau: tau.to_vec(),
             q_pred_unproj: Vec::new(),
             qd_pred_unproj: Vec::new(),
         };
@@ -871,13 +988,33 @@ impl FeatherstoneRevoluteChain {
             v_parent = v_i;
         }
 
+        // Optional smooth ground-plane penalty contact + regularized Coulomb
+        // friction on the end effector, mapped to generalized torques J_eeᵀ f_c.
+        let mut tau_eff = tau.to_vec();
+        if let Some(gc) = self.ground_contact
+            && n > 0
+        {
+            let last = step.body_world[n - 1];
+            let ee_pos = last.position + last.rotation * self.ee_local;
+            let mut j_ee = vec![Vec3::ZERO; n];
+            let mut ee_vel = Vec3::ZERO;
+            for j in 0..n {
+                j_ee[j] = s_cols[j].linear + s_cols[j].angular.cross(ee_pos);
+                ee_vel += j_ee[j] * qd[j];
+            }
+            let f_c = gc.contact_force(ee_pos, ee_vel);
+            for j in 0..n {
+                tau_eff[j] += j_ee[j].dot(f_c);
+            }
+        }
+
         // Pass 2: backward — articulated inertia + bias accumulation.
         for j in (0..n).rev() {
             let s = s_cols[j];
             let u = i_a[j].mul_sv(s);
             let d = sv_dot(s, u);
             let d_inv = if d.abs() > 1e-12 { 1.0 / d } else { 0.0 };
-            let u_tau = tau[j] - sv_dot(s, p_a[j]);
+            let u_tau = tau_eff[j] - sv_dot(s, p_a[j]);
 
             step.u_k[j] = u;
             step.d_k[j] = d;
@@ -904,10 +1041,11 @@ impl FeatherstoneRevoluteChain {
             } else {
                 0.0
             };
-            let qdd_j = (step.u_tau_k[j] - sv_dot(u, a_parent)) * d_inv;
+            let a_prime = a_parent + step.c_term[j];
+            let qdd_j = (step.u_tau_k[j] - sv_dot(u, a_prime)) * d_inv;
             q_dd[j] = qdd_j;
             step.q_dd[j] = qdd_j;
-            let a_j = a_parent + s.scale(qdd_j) + step.c_term[j];
+            let a_j = a_prime + s.scale(qdd_j);
             step.a_body[j] = a_j;
             a_parent = a_j;
         }
@@ -1407,7 +1545,7 @@ impl FeatherstoneRevoluteChain {
             let qd_t = &trace.qd[t];
             match strategy {
                 JacobianStrategy::CentralDifference => {
-                    self.fill_jacobians_fd(q_t, qd_t, scratch);
+                    self.fill_jacobians_fd(q_t, qd_t, &trace.steps[t].tau, scratch);
                 }
                 JacobianStrategy::ClosedForm => {
                     let qdd_t = &trace.steps[t].q_dd;
@@ -1460,9 +1598,19 @@ impl FeatherstoneRevoluteChain {
     /// per timestep. Kept as a correctness oracle for the closed-form
     /// path; its agreement with FD on the rollout itself is the
     /// gold-standard correctness proof.
-    fn fill_jacobians_fd(&self, q_t: &[Real], qd_t: &[Real], scratch: &mut JacobianScratch) {
+    fn fill_jacobians_fd(
+        &self,
+        q_t: &[Real],
+        qd_t: &[Real],
+        tau_t: &[Real],
+        scratch: &mut JacobianScratch,
+    ) {
         let n = self.links.len();
-        let tau_baseline = vec![0.0; n];
+        let tau_baseline = if tau_t.len() == n {
+            tau_t.to_vec()
+        } else {
+            vec![0.0; n]
+        };
         let eps = 1e-6_f64;
         for k in 0..n {
             let mut tau_p = tau_baseline.clone();
@@ -1611,6 +1759,7 @@ impl FeatherstoneRevoluteChain {
                 scratch.qdd_qd[j * n + k] = -s;
             }
         }
+        self.add_contact_jacobians(q_t, qd_t, &inv_m, scratch);
     }
 
     /// Stage 23.1.2 — same closed-form `M⁻¹` as
@@ -1692,6 +1841,7 @@ impl FeatherstoneRevoluteChain {
                 scratch.qdd_q[j * n + k] = -s;
             }
         }
+        self.add_contact_jacobians(q_t, qd_t, &inv_m, scratch);
     }
 
     /// Analytic `∂h(q,qd)/∂qd ∈ ℝⁿˣⁿ` for a serial chain (revolute /
@@ -1869,51 +2019,229 @@ impl FeatherstoneRevoluteChain {
                 scratch.qdd_q[j * n + k] = -s;
             }
         }
+        self.add_contact_jacobians(q_t, qd_t, &inv_m, scratch);
         Ok(())
     }
 
-    /// `∂(inverse_dynamics(q, qd, qdd))/∂q ∈ ℝⁿˣⁿ` for a serial
-    /// chain — the position Jacobian of the joint-space generalised
-    /// force. Returned row-major as `[j*n + k] = ∂ID_j/∂q_k`.
+    /// Add analytical generalized contact-torque Jacobians
+    /// `qdd_q += M⁻¹ · ∂τ_contact/∂q` and `qdd_qd += M⁻¹ · ∂τ_contact/∂qd`
+    /// when [`Self::ground_contact`] is enabled.
+    fn add_contact_jacobians(
+        &self,
+        q: &[Real],
+        qd: &[Real],
+        inv_m: &[Real],
+        scratch: &mut JacobianScratch,
+    ) {
+        let Some(gc) = self.ground_contact else {
+            return;
+        };
+        let n = self.links.len();
+        if n == 0 {
+            return;
+        }
+        let mut s_cols = Vec::with_capacity(n);
+        let mut parent_t = Transform::IDENTITY;
+        for j in 0..n {
+            let kin = JointKinematic::from_link(parent_t, &self.links[j], q[j]);
+            s_cols.push(kin.s_j);
+            parent_t = kin.body_world;
+        }
+        let ee_pos = parent_t.position + parent_t.rotation * self.ee_local;
+        let mut j_ee = vec![Vec3::ZERO; n];
+        let mut ee_vel = Vec3::ZERO;
+        for j in 0..n {
+            j_ee[j] = s_cols[j].linear + s_cols[j].angular.cross(ee_pos);
+            ee_vel += j_ee[j] * qd[j];
+        }
+        let (f_c, df_dp, df_dv) = gc.contact_force_and_jacobians(ee_pos, ee_vel);
+
+        // ∂v_ee/∂q[k] = Σ_j (∂J_j/∂q[k]) qd[j].
+        // World-origin exact geometric derivative:
+        //   ∂J_j/∂q[k] = ω_k × J_j  (k < j),   ω_j × J_k  (k >= j).
+        let mut dv_dq = vec![Vec3::ZERO; n];
+        for k in 0..n {
+            let mut acc = Vec3::ZERO;
+            for j in 0..n {
+                let dj = if k < j {
+                    s_cols[k].angular.cross(j_ee[j])
+                } else {
+                    s_cols[j].angular.cross(j_ee[k])
+                };
+                acc += dj * qd[j];
+            }
+            dv_dq[k] = acc;
+        }
+
+        let mut dtau_dq = vec![0.0; n * n];
+        let mut dtau_dqd = vec![0.0; n * n];
+        for k in 0..n {
+            let df_dq_k = df_dp * j_ee[k] + df_dv * dv_dq[k];
+            let df_dqd_k = df_dv * j_ee[k];
+            for j in 0..n {
+                let dj = if k < j {
+                    s_cols[k].angular.cross(j_ee[j])
+                } else {
+                    s_cols[j].angular.cross(j_ee[k])
+                };
+                dtau_dq[j * n + k] = dj.dot(f_c) + j_ee[j].dot(df_dq_k);
+                dtau_dqd[j * n + k] = j_ee[j].dot(df_dqd_k);
+            }
+        }
+        for j in 0..n {
+            for k in 0..n {
+                let mut sq = 0.0;
+                let mut sqd = 0.0;
+                for r in 0..n {
+                    let mjr = inv_m[j * n + r];
+                    sq += mjr * dtau_dq[r * n + k];
+                    sqd += mjr * dtau_dqd[r * n + k];
+                }
+                scratch.qdd_q[j * n + k] += sq;
+                scratch.qdd_qd[j * n + k] += sqd;
+            }
+        }
+    }
+
+    /// Exact analytical `∂(inverse_dynamics(q, qd, qdd))/∂q ∈ ℝⁿˣⁿ` for a serial
+    /// chain (Carpentier & Mansard 2018 world-origin Lie-algebra tangent sweep).
+    /// Returned row-major as `[j*n + k] = ∂ID_j/∂q_k`.
     ///
-    /// Computed by central finite differences of [`Self::inverse_dynamics`].
-    /// RNEA is exact on the (origin-correct, world-referenced) motion
-    /// subspace, so its central difference is a faithful Jacobian. An
-    /// earlier hand-derived analytic tangent sweep did not carry the
-    /// joint-origin moment-arm term of `∂S/∂q` correctly once the
-    /// motion subspace became world-origin-referenced; central
-    /// differences sidestep that re-derivation and are validated by
-    /// the `*_grad_matches_fd` autograd tests. `O(n)` extra RNEA passes.
+    /// With the true world-origin motion subspace `S_k = (a_k × (-o_k), a_k)`,
+    /// infinitesimal motion along `q_k` satisfies:
+    /// - `∂S_i/∂q_k = S_k ×_m S_i` for `i > k` (0 for `i ≤ k`),
+    /// - `∂(I_i x)/∂q_k = S_k ×* (I_i x) - I_i (S_k ×_m x) + I_i (∂x/∂q_k)` for `i ≥ k`,
+    /// - `∂c_i/∂q_k = ω_k × c_i + σ_k` for `i ≥ k`.
+    ///
+    /// Cost: `O(n²)` per step with zero finite differences.
     pub fn dh_dq_analytic(
         &self,
         q: &[Real],
         qd: &[Real],
         qdd: &[Real],
     ) -> Result<Vec<Real>, AutogradError> {
-        // Composite kinds (Ball / Free / Distance / D6) must be
-        // pre-decomposed upstream; fail loudly like CRBA / RNEA.
         self.validate_for_autograd()?;
         let n = self.links.len();
         let mut dh = vec![0.0; n * n];
         if n == 0 {
             return Ok(dh);
         }
-        // Step scaled to the configuration magnitude so the difference
-        // stays well-conditioned for both tiny and large joint angles.
-        let mut q_pert = q.to_vec();
+
+        // Baseline RNEA sweep caching kinematics, world-origin inertias,
+        // momentum/inertial wrenches, and subtree net wrenches f_sub.
+        let mut s_cols = vec![SpatialVector::ZERO; n];
+        let mut com_world = vec![Vec3::ZERO; n];
+        let mut i_s_arr = vec![SpatialMatrix6::ZERO; n];
+        let mut v_arr = vec![SpatialVector::ZERO; n];
+        let mut a_arr = vec![SpatialVector::ZERO; n];
+        let mut i_v_arr = vec![SpatialVector::ZERO; n];
+        let mut i_a_arr = vec![SpatialVector::ZERO; n];
+        let mut f_sub = vec![SpatialVector::ZERO; n];
+
+        let mut parent_t = Transform::IDENTITY;
+        let mut v_parent = SpatialVector::ZERO;
+        let mut a_parent = SpatialVector::ZERO;
+        for j in 0..n {
+            let link = &self.links[j];
+            let kin = JointKinematic::from_link(parent_t, link, q[j]);
+            let body_w = kin.body_world;
+            let s_j = kin.s_j;
+            let v_j = s_j.scale(qd[j]);
+            let v_i = v_parent + v_j;
+            let a_i = a_parent + s_j.scale(qdd[j]) + spatial_cross(v_i, v_j);
+
+            let r_w = body_w.rotation;
+            let rm = Mat3::from_quat(r_w);
+            let i_world = rm * link.inertia_local * rm.transpose();
+            let cw = body_w.position + r_w * link.com_local;
+            let i_s = SpatialMatrix6::from_body(link.mass, cw, i_world);
+            let i_v = i_s.mul_sv(v_i);
+            let i_a = i_s.mul_sv(a_i);
+            let f_g_lin = self.gravity * link.mass;
+            let f_grav = SpatialVector::new(f_g_lin, cw.cross(f_g_lin));
+            let f_net_j = i_a + spatial_cross_dual(v_i, i_v) - f_grav;
+
+            s_cols[j] = s_j;
+            com_world[j] = cw;
+            i_s_arr[j] = i_s;
+            v_arr[j] = v_i;
+            a_arr[j] = a_i;
+            i_v_arr[j] = i_v;
+            i_a_arr[j] = i_a;
+            f_sub[j] = f_net_j;
+
+            parent_t = body_w;
+            v_parent = v_i;
+            a_parent = a_i;
+        }
+        for j in (1..n).rev() {
+            f_sub[j - 1] = f_sub[j - 1] + f_sub[j];
+        }
+
+        // Per-column Lie-algebra tangent sweep.
+        let mut ds = vec![SpatialVector::ZERO; n];
+        let mut df_net = vec![SpatialVector::ZERO; n];
+        let mut df_acc = vec![SpatialVector::ZERO; n];
+
         for k in 0..n {
-            let q0 = q[k];
-            let eps = 1.0e-6 * (1.0 + q0.abs());
-            q_pert[k] = q0 + eps;
-            let tau_plus = self.inverse_dynamics(&q_pert, qd, qdd);
-            q_pert[k] = q0 - eps;
-            let tau_minus = self.inverse_dynamics(&q_pert, qd, qdd);
-            q_pert[k] = q0;
-            let inv_2eps = 0.5 / eps;
-            for j in 0..n {
-                dh[j * n + k] = (tau_plus[j] - tau_minus[j]) * inv_2eps;
+            let s_k = s_cols[k];
+            let mut dv_prev = SpatialVector::ZERO;
+            let mut da_prev = SpatialVector::ZERO;
+
+            for i in k..n {
+                let ds_i = if i > k {
+                    spatial_cross(s_k, s_cols[i])
+                } else {
+                    SpatialVector::ZERO
+                };
+                ds[i] = ds_i;
+                let v_j_i = s_cols[i].scale(qd[i]);
+                let dv_j_i = ds_i.scale(qd[i]);
+                let dv_i = dv_prev + dv_j_i;
+                let da_i = da_prev
+                    + ds_i.scale(qdd[i])
+                    + spatial_cross(dv_i, v_j_i)
+                    + spatial_cross(v_arr[i], dv_j_i);
+
+                let d_iv = spatial_cross_dual(s_k, i_v_arr[i])
+                    - i_s_arr[i].mul_sv(spatial_cross(s_k, v_arr[i]))
+                    + i_s_arr[i].mul_sv(dv_i);
+                let d_ia = spatial_cross_dual(s_k, i_a_arr[i])
+                    - i_s_arr[i].mul_sv(spatial_cross(s_k, a_arr[i]))
+                    + i_s_arr[i].mul_sv(da_i);
+
+                let dc_i = s_k.angular.cross(com_world[i]) + s_k.linear;
+                let f_g_lin = self.gravity * self.links[i].mass;
+                let df_grav = SpatialVector::new(Vec3::ZERO, dc_i.cross(f_g_lin));
+
+                df_net[i] = d_ia
+                    + spatial_cross_dual(dv_i, i_v_arr[i])
+                    + spatial_cross_dual(v_arr[i], d_iv)
+                    - df_grav;
+
+                dv_prev = dv_i;
+                da_prev = da_i;
+            }
+
+            df_acc.fill(SpatialVector::ZERO);
+            for j in (0..n).rev() {
+                let df_total = if j >= k {
+                    df_net[j] + df_acc[j]
+                } else {
+                    df_acc[j]
+                };
+                let d_proj = if j > k {
+                    sv_dot(ds[j], f_sub[j])
+                } else {
+                    0.0
+                };
+                dh[j * n + k] = d_proj + sv_dot(s_cols[j], df_total);
+                if j > 0 {
+                    df_acc[j - 1] = df_acc[j - 1] + df_total;
+                }
             }
         }
+
         Ok(dh)
     }
 
@@ -2049,23 +2377,198 @@ impl FeatherstoneRevoluteChain {
         m_mat
     }
 
-    /// FK Jacobian: returns columns J_k = ∂(EE world pos)/∂q_k as
-    /// `Vec3`s. Used to seed the reverse pass at the FINAL step.
-    /// Implementation: central difference on `Self::end_effector`.
+    /// Exact analytical FK Jacobian: returns columns `J_k = ∂(EE world pos)/∂q_k`.
+    /// Uses the world-origin motion subspace: `J_k = S_k.linear + S_k.angular × p_ee`.
     pub fn fk_jacobian(&self, q: &[Real]) -> Vec<Vec3> {
         let n = self.links.len();
-        let mut j = vec![Vec3::ZERO; n];
-        let eps = 1e-6_f64;
-        for k in 0..n {
-            let mut q_p = q.to_vec();
-            let mut q_m = q.to_vec();
-            q_p[k] += eps;
-            q_m[k] -= eps;
-            let ee_p = self.end_effector(&q_p);
-            let ee_m = self.end_effector(&q_m);
-            j[k] = (ee_p - ee_m) / (2.0 * eps);
+        if n == 0 {
+            return Vec::new();
         }
-        j
+        let mut s_cols = Vec::with_capacity(n);
+        let mut parent_t = Transform::IDENTITY;
+        for j in 0..n {
+            let kin = JointKinematic::from_link(parent_t, &self.links[j], q[j]);
+            s_cols.push(kin.s_j);
+            parent_t = kin.body_world;
+        }
+        let ee_world = parent_t.position + parent_t.rotation * self.ee_local;
+        s_cols
+            .into_iter()
+            .map(|s| s.linear + s.angular.cross(ee_world))
+            .collect()
+    }
+
+    /// Builder helper to attach smooth differentiable ground-plane contact.
+    #[must_use]
+    pub fn with_ground_contact(mut self, contact: SmoothGroundContact) -> Self {
+        self.ground_contact = Some(contact);
+        self
+    }
+
+    /// Full reverse-mode trajectory adjoint returning gradients with respect to
+    /// initial state `(q0, qd0)` and per-step torques `tau`.
+    ///
+    /// Supports arbitrary running cost derivatives `(running_q[t], running_qd[t],
+    /// running_tau[t])` at `t = 0..horizon` plus terminal state derivatives
+    /// `(terminal_q, terminal_qd)` at `t = horizon`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reverse_trajectory(
+        &self,
+        trace: &FeatherstoneTrace,
+        running_q: Option<&[Vec<Real>]>,
+        running_qd: Option<&[Vec<Real>]>,
+        running_tau: Option<&[Vec<Real>]>,
+        terminal_q: &[Real],
+        terminal_qd: &[Real],
+        scratch: &mut JacobianScratch,
+        strategy: JacobianStrategy,
+    ) -> Result<TrajectoryGradients, AutogradError> {
+        self.validate_for_autograd()?;
+        let n = self.links.len();
+        let h = self.horizon;
+        scratch.resize(n);
+        let mut g_tau = vec![vec![0.0; n]; h];
+        let mut g_q = terminal_q.to_vec();
+        let mut g_qd = terminal_qd.to_vec();
+        let damp = (1.0 - self.damping * self.dt).max(0.0);
+        let dt = self.dt;
+
+        for t in (0..h).rev() {
+            if !self.projections.is_empty() && !trace.steps[t].q_pred_unproj.is_empty() {
+                let q_pre = trace.steps[t].q_pred_unproj.clone();
+                let qd_pre = trace.steps[t].qd_pred_unproj.clone();
+                let mut q_stages: Vec<Vec<Real>> = Vec::with_capacity(self.projections.len() + 1);
+                let mut qd_stages: Vec<Vec<Real>> = Vec::with_capacity(self.projections.len() + 1);
+                q_stages.push(q_pre.clone());
+                qd_stages.push(qd_pre.clone());
+                let mut q_cur = q_pre;
+                let mut qd_cur = qd_pre;
+                for proj in &self.projections {
+                    apply_projection_forward(proj, &mut q_cur, &mut qd_cur);
+                    q_stages.push(q_cur.clone());
+                    qd_stages.push(qd_cur.clone());
+                }
+                for (k, proj) in self.projections.iter().enumerate().rev() {
+                    apply_projection_adjoint(
+                        proj,
+                        &q_stages[k],
+                        &qd_stages[k],
+                        &mut g_q,
+                        &mut g_qd,
+                    );
+                }
+            }
+
+            let mut g_qd_int = vec![0.0; n];
+            let mut g_qdd = vec![0.0; n];
+            let mut g_qd_in = vec![0.0; n];
+            for j in 0..n {
+                g_qd_int[j] = g_qd[j] + g_q[j] * dt;
+                g_qd_in[j] = g_qd_int[j] * damp;
+                g_qdd[j] = g_qd_int[j] * damp * dt;
+            }
+
+            let q_t = &trace.q[t];
+            let qd_t = &trace.qd[t];
+            match strategy {
+                JacobianStrategy::CentralDifference => {
+                    self.fill_jacobians_fd(q_t, qd_t, &trace.steps[t].tau, scratch);
+                }
+                JacobianStrategy::ClosedForm => {
+                    let qdd_t = &trace.steps[t].q_dd;
+                    self.fill_jacobians_closed_form(q_t, qd_t, qdd_t, scratch);
+                }
+                JacobianStrategy::AnalyticBiasQd => {
+                    let qdd_t = &trace.steps[t].q_dd;
+                    self.fill_jacobians_analytic_qd(q_t, qd_t, qdd_t, scratch);
+                }
+                JacobianStrategy::AnalyticFull => {
+                    let qdd_t = &trace.steps[t].q_dd;
+                    self.fill_jacobians_analytic_full(q_t, qd_t, qdd_t, scratch)?;
+                }
+            }
+
+            let mut g_q_new = vec![0.0; n];
+            let mut g_qd_new = vec![0.0; n];
+            for k in 0..n {
+                let mut s_tau = 0.0;
+                let mut s_q = 0.0;
+                let mut s_qd = 0.0;
+                for jj in 0..n {
+                    s_tau += g_qdd[jj] * scratch.qdd_tau[jj * n + k];
+                    s_q += g_qdd[jj] * scratch.qdd_q[jj * n + k];
+                    s_qd += g_qdd[jj] * scratch.qdd_qd[jj * n + k];
+                }
+                let run_tau = running_tau.map_or(0.0, |rt| rt[t][k]);
+                g_tau[t][k] = s_tau + run_tau;
+                g_q_new[k] = s_q;
+                g_qd_new[k] = s_qd;
+            }
+
+            for j in 0..n {
+                let run_q = running_q.map_or(0.0, |rq| rq[t][j]);
+                let run_qd = running_qd.map_or(0.0, |rqd| rqd[t][j]);
+                g_q[j] += g_q_new[j] + run_q;
+                g_qd[j] = g_qd_in[j] + g_qd_new[j] + run_qd;
+            }
+        }
+
+        Ok(TrajectoryGradients {
+            grad_q0: g_q,
+            grad_qd0: g_qd,
+            grad_tau: g_tau,
+        })
+    }
+
+    /// Discrete-time state-space linearization `(fx, fu)` for `x = [q; qd]` (`2n`)
+    /// and `u = tau` (`n`), computed analytically via [`JacobianStrategy::AnalyticFull`].
+    /// Plugs directly into `molla_optim::IlqrSolver`.
+    pub fn step_linearization(
+        &self,
+        q: &[Real],
+        qd: &[Real],
+        tau: &[Real],
+        scratch: &mut JacobianScratch,
+    ) -> Result<(Vec<Real>, Vec<Real>), AutogradError> {
+        self.validate_for_autograd()?;
+        let n = self.links.len();
+        scratch.resize(n);
+        let (_, _, step) = self.forward_step(q, qd, tau);
+        self.fill_jacobians_analytic_full(q, qd, &step.q_dd, scratch)?;
+
+        let damp = (1.0 - self.damping * self.dt).max(0.0);
+        let dt = self.dt;
+        let nx = 2 * n;
+        let mut fx = vec![0.0; nx * nx];
+        let mut fu = vec![0.0; nx * n];
+
+        // Symplectic Euler:
+        //   qd_next = damp * (qd + dt * qdd(q, qd, tau))
+        //   q_next  = q + dt * qd_next
+        for i in 0..n {
+            for j in 0..n {
+                let dqdd_dq = scratch.qdd_q[i * n + j];
+                let dqdd_dqd = scratch.qdd_qd[i * n + j];
+                let dqdd_dtau = scratch.qdd_tau[i * n + j];
+
+                let dqd_dq = damp * dt * dqdd_dq;
+                let dqd_dqd = damp * (if i == j { 1.0 } else { 0.0 } + dt * dqdd_dqd);
+                let dqd_dtau = damp * dt * dqdd_dtau;
+
+                let dq_dq = (if i == j { 1.0 } else { 0.0 }) + dt * dqd_dq;
+                let dq_dqd = dt * dqd_dqd;
+                let dq_dtau = dt * dqd_dtau;
+
+                fx[i * nx + j] = dq_dq;
+                fx[i * nx + (n + j)] = dq_dqd;
+                fx[(n + i) * nx + j] = dqd_dq;
+                fx[(n + i) * nx + (n + j)] = dqd_dqd;
+
+                fu[i * n + j] = dq_dtau;
+                fu[(n + i) * n + j] = dqd_dtau;
+            }
+        }
+        Ok((fx, fu))
     }
 
     /// Convenience: compute the EE-position gradient wrt each step's
@@ -2412,5 +2915,242 @@ mod tests {
             max_diff < 1e-6,
             "AnalyticQd vs ClosedForm reverse: max diff = {max_diff:.3e}"
         );
+    }
+
+    #[test]
+    fn analytic_dh_dq_and_fk_jacobian_match_fd_across_chains() {
+        let cases: Vec<(&str, FeatherstoneRevoluteChain, Vec<Real>, Vec<Real>, Vec<Real>)> = vec![
+            (
+                "two_link_arm",
+                FeatherstoneRevoluteChain::two_link_arm(0.6, 0.45, 1.5, 0.01, 1),
+                vec![0.45, -0.7],
+                vec![0.8, -0.5],
+                vec![1.2, -0.9],
+            ),
+            (
+                "franka6",
+                FeatherstoneRevoluteChain::franka6(0.005, 1),
+                vec![0.3, -0.4, 0.25, -0.5, 0.15, 0.35],
+                vec![0.2, -0.3, 0.15, -0.25, 0.1, -0.2],
+                vec![0.7, -0.4, 0.9, -0.6, 0.3, -0.8],
+            ),
+            (
+                "spherical_pendulum",
+                FeatherstoneRevoluteChain::spherical_pendulum(0.8, 2.0, 0.01, 1),
+                vec![0.3, -0.4, 0.2],
+                vec![0.5, -0.2, 0.3],
+                vec![-0.4, 0.6, -0.2],
+            ),
+            (
+                "free_body",
+                FeatherstoneRevoluteChain::free_body(1.8, 0.2, 0.01, 1),
+                vec![0.3, -0.5, 0.2, 0.4, -0.3, 0.25],
+                vec![0.6, -0.4, 0.2, -0.3, 0.5, -0.2],
+                vec![1.0, -0.8, 0.5, -0.4, 0.7, -0.6],
+            ),
+        ];
+
+        let eps = 1e-6;
+        for (label, chain, q, qd, qdd) in cases {
+            let n = chain.links.len();
+            let an = chain.dh_dq_analytic(&q, &qd, &qdd).unwrap();
+            let mut max_err = 0.0_f64;
+            for k in 0..n {
+                let mut qp = q.clone();
+                let mut qm = q.clone();
+                qp[k] += eps;
+                qm[k] -= eps;
+                let tp = chain.inverse_dynamics(&qp, &qd, &qdd);
+                let tm = chain.inverse_dynamics(&qm, &qd, &qdd);
+                for j in 0..n {
+                    let fd = (tp[j] - tm[j]) / (2.0 * eps);
+                    max_err = max_err.max((an[j * n + k] - fd).abs());
+                }
+            }
+            assert!(
+                max_err < 1e-6,
+                "{label}: analytic dh/dq vs FD max_err = {max_err:.3e}"
+            );
+
+            let j_an = chain.fk_jacobian(&q);
+            for k in 0..n {
+                let mut qp = q.clone();
+                let mut qm = q.clone();
+                qp[k] += eps;
+                qm[k] -= eps;
+                let fd = (chain.end_effector(&qp) - chain.end_effector(&qm)) / (2.0 * eps);
+                let err = (j_an[k] - fd).length();
+                assert!(err < 1e-8, "{label} fk_jacobian[{k}] err={err:.3e}");
+            }
+        }
+    }
+
+    #[test]
+    fn smooth_ground_contact_jacobians_match_fd() {
+        let gc = SmoothGroundContact::plane(-0.2, 400.0, 20.0, 0.6);
+        let pos = Vec3::new(0.15, -0.27, -0.05);
+        let vel = Vec3::new(0.45, -0.35, -0.22);
+        let (f0, df_dp, df_dv) = gc.contact_force_and_jacobians(pos, vel);
+        assert!(f0.y > 0.0);
+        let eps = 1e-6;
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+        for (col, &a) in axes.iter().enumerate() {
+            let fp = gc.contact_force(pos + a * eps, vel);
+            let fm = gc.contact_force(pos - a * eps, vel);
+            let fd = (fp - fm) / (2.0 * eps);
+            let an = df_dp * a;
+            assert!((an - fd).length() < 1e-5, "df_dp col {col}: an={an:?} fd={fd:?}");
+
+            let fp = gc.contact_force(pos, vel + a * eps);
+            let fm = gc.contact_force(pos, vel - a * eps);
+            let fd = (fp - fm) / (2.0 * eps);
+            let an = df_dv * a;
+            assert!((an - fd).length() < 1e-5, "df_dv col {col}: an={an:?} fd={fd:?}");
+        }
+    }
+
+    #[test]
+    fn smooth_ground_contact_and_trajectory_gradients_match_fd() {
+        let mut chain = FeatherstoneRevoluteChain::two_link_arm(0.5, 0.4, 1.2, 0.01, 6)
+            .with_ground_contact(SmoothGroundContact::plane(-0.2, 400.0, 20.0, 0.6));
+        chain.damping = 0.1;
+        // Start with EE penetrating ground plane y = -0.2 while sliding horizontally.
+        let q0 = vec![2.3, 0.4];
+        let qd0 = vec![0.8, -0.5];
+        let tau: Vec<Vec<Real>> = (0..chain.horizon)
+            .map(|t| vec![0.3 * (t as Real * 0.2).cos(), -0.2])
+            .collect();
+
+        let eps = 1e-6;
+        let mut scratch = JacobianScratch::new(2);
+        // Check step_linearization (fx, fu) against central FD first.
+        let (fx, fu) = chain
+            .step_linearization(&q0, &qd0, &tau[0], &mut scratch)
+            .unwrap();
+        let nx = 4;
+        for col in 0..nx {
+            let mut qp = q0.clone();
+            let mut qm = q0.clone();
+            let mut qdp = qd0.clone();
+            let mut qdm = qd0.clone();
+            if col < 2 {
+                qp[col] += eps;
+                qm[col] -= eps;
+            } else {
+                qdp[col - 2] += eps;
+                qdm[col - 2] -= eps;
+            }
+            let (q1p, qd1p, _) = chain.forward_step(&qp, &qdp, &tau[0]);
+            let (q1m, qd1m, _) = chain.forward_step(&qm, &qdm, &tau[0]);
+            let x1p = [q1p[0], q1p[1], qd1p[0], qd1p[1]];
+            let x1m = [q1m[0], q1m[1], qd1m[0], qd1m[1]];
+            for row in 0..nx {
+                let fd = (x1p[row] - x1m[row]) / (2.0 * eps);
+                assert!(
+                    (fx[row * nx + col] - fd).abs() < 1e-5,
+                    "fx[{row},{col}]: analytic={} fd={fd}",
+                    fx[row * nx + col]
+                );
+            }
+        }
+        for col in 0..2 {
+            let mut up = tau[0].clone();
+            let mut um = tau[0].clone();
+            up[col] += eps;
+            um[col] -= eps;
+            let (q1p, qd1p, _) = chain.forward_step(&q0, &qd0, &up);
+            let (q1m, qd1m, _) = chain.forward_step(&q0, &qd0, &um);
+            let x1p = [q1p[0], q1p[1], qd1p[0], qd1p[1]];
+            let x1m = [q1m[0], q1m[1], qd1m[0], qd1m[1]];
+            for row in 0..nx {
+                let fd = (x1p[row] - x1m[row]) / (2.0 * eps);
+                assert!(
+                    (fu[row * 2 + col] - fd).abs() < 1e-5,
+                    "fu[{row},{col}]: analytic={} fd={fd}",
+                    fu[row * 2 + col]
+                );
+            }
+        }
+
+        let loss_fn = |q_init: &[Real], qd_init: &[Real], u: &[Vec<Real>]| -> Real {
+            let tr = chain.rollout(q_init, qd_init, u);
+            let mut total = 0.0;
+            for t in 0..chain.horizon {
+                for k in 0..2 {
+                    total += 0.5 * 0.1 * u[t][k] * u[t][k] + 0.5 * 0.2 * tr.q[t][k] * tr.q[t][k];
+                }
+            }
+            let ee = chain.end_effector(&tr.q[chain.horizon]);
+            let d = ee - Vec3::new(0.4, 0.1, 0.0);
+            total + 0.5 * d.length_squared()
+                + 0.5 * 0.3 * (tr.qd[chain.horizon][0].powi(2) + tr.qd[chain.horizon][1].powi(2))
+        };
+
+        let trace = chain.rollout(&q0, &qd0, &tau);
+        let running_q: Vec<Vec<Real>> = (0..chain.horizon)
+            .map(|t| vec![0.2 * trace.q[t][0], 0.2 * trace.q[t][1]])
+            .collect();
+        let running_tau: Vec<Vec<Real>> = (0..chain.horizon)
+            .map(|t| vec![0.1 * tau[t][0], 0.1 * tau[t][1]])
+            .collect();
+        let ee_f = chain.end_effector(&trace.q[chain.horizon]);
+        let grad_ee = ee_f - Vec3::new(0.4, 0.1, 0.0);
+        let j_ee = chain.fk_jacobian(&trace.q[chain.horizon]);
+        let term_q = vec![grad_ee.dot(j_ee[0]), grad_ee.dot(j_ee[1])];
+        let term_qd = vec![
+            0.3 * trace.qd[chain.horizon][0],
+            0.3 * trace.qd[chain.horizon][1],
+        ];
+
+        let grads = chain
+            .reverse_trajectory(
+                &trace,
+                Some(&running_q),
+                None,
+                Some(&running_tau),
+                &term_q,
+                &term_qd,
+                &mut scratch,
+                JacobianStrategy::AnalyticFull,
+            )
+            .unwrap();
+
+        for k in 0..2 {
+            let mut qp = q0.clone();
+            let mut qm = q0.clone();
+            qp[k] += eps;
+            qm[k] -= eps;
+            let fd = (loss_fn(&qp, &qd0, &tau) - loss_fn(&qm, &qd0, &tau)) / (2.0 * eps);
+            assert!(
+                (grads.grad_q0[k] - fd).abs() < 1e-5,
+                "grad_q0[{k}]: analytic={} fd={fd}",
+                grads.grad_q0[k]
+            );
+
+            let mut qdp = qd0.clone();
+            let mut qdm = qd0.clone();
+            qdp[k] += eps;
+            qdm[k] -= eps;
+            let fd = (loss_fn(&q0, &qdp, &tau) - loss_fn(&q0, &qdm, &tau)) / (2.0 * eps);
+            assert!(
+                (grads.grad_qd0[k] - fd).abs() < 1e-5,
+                "grad_qd0[{k}]: analytic={} fd={fd}",
+                grads.grad_qd0[k]
+            );
+        }
+        for t in 0..chain.horizon {
+            for k in 0..2 {
+                let mut up = tau.clone();
+                let mut um = tau.clone();
+                up[t][k] += eps;
+                um[t][k] -= eps;
+                let fd = (loss_fn(&q0, &qd0, &up) - loss_fn(&q0, &qd0, &um)) / (2.0 * eps);
+                assert!(
+                    (grads.grad_tau[t][k] - fd).abs() < 1e-5,
+                    "grad_tau[{t}][{k}]: analytic={} fd={fd}",
+                    grads.grad_tau[t][k]
+                );
+            }
+        }
     }
 }
