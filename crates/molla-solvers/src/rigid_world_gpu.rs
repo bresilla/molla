@@ -274,9 +274,9 @@ fn validate(scene: &RigidScene) -> Result<()> {
         .articulation_start
         .host()?
         .windows(2)
-        .any(|r| r[1] - r[0] > 32)
+        .any(|r| r[1] - r[0] > 64)
     {
-        return Err(unsupported("articulations larger than 32 joints"));
+        return Err(unsupported("articulations larger than 64 joints"));
     }
     let control = scene.control();
     if control.joint_motor_model.host()?.iter().any(|&v| v > 1) {

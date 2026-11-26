@@ -39,7 +39,7 @@ fn articulation_scratch_capacity(offsets: &[u32]) -> u32 {
         .map(|range| range[1].saturating_sub(range[0]))
         .max()
         .unwrap_or(0)
-        .clamp(1, 32)
+        .clamp(1, 64)
 }
 
 fn mixed_stop_capacity(model: &Model) -> Result<usize> {
@@ -236,21 +236,27 @@ mod rates;
 mod rates_tests;
 
 struct FeatherstoneBindings {
-    buffers: [wgpu::Buffer; 55],
+    buffers: Vec<wgpu::Buffer>,
     groups: [wgpu::BindGroup; 5],
 }
 
 impl FeatherstoneBindings {
-    fn matches(&self, buffers: &[&wgpu::Buffer; 55]) -> bool {
-        self.buffers.iter().zip(buffers).all(|(a, b)| a == *b)
+    fn matches(&self, buffers: &[&wgpu::Buffer]) -> bool {
+        self.buffers.len() == buffers.len()
+            && self.buffers.iter().zip(buffers).all(|(a, b)| a == *b)
     }
 
     fn new(
         device: &wgpu::Device,
         layouts: [&wgpu::BindGroupLayout; 5],
-        buffers: [&wgpu::Buffer; 55],
+        buffers: &[&wgpu::Buffer],
     ) -> Self {
-        let ranges = [0..18, 18..31, 31..41, 41..50, 50..55];
+        let ranges = if buffers.len() == 56 {
+            [0..18, 18..31, 31..41, 41..51, 51..56]
+        } else {
+            debug_assert_eq!(buffers.len(), 55);
+            [0..18, 18..31, 31..41, 41..50, 50..55]
+        };
         let groups = std::array::from_fn(|i| {
             let entries: Vec<_> = buffers[ranges[i].clone()]
                 .iter()
@@ -267,7 +273,7 @@ impl FeatherstoneBindings {
             })
         });
         Self {
-            buffers: buffers.map(Clone::clone),
+            buffers: buffers.iter().map(|b| (*b).clone()).collect(),
             groups,
         }
     }
@@ -338,6 +344,7 @@ pub struct FeatherstoneKernel {
     paired_delta: Option<wgpu::Buffer>,
     rate_fallback: [wgpu::Buffer; 2],
     body_velocity_fallback: wgpu::Buffer,
+    wide_scratch: Option<wgpu::Buffer>,
     dispatch_timestamps: Option<(wgpu::QuerySet, [Option<u32>; 2])>,
 }
 
@@ -346,6 +353,7 @@ struct FeatherstoneProgram {
     split_acceleration: bool,
     external_prediction_only: bool,
     paired_rates: bool,
+    wide_scratch: bool,
     pipeline: wgpu::ComputePipeline,
     execution: FeatherstoneExecution,
     dynamics_pipeline: wgpu::ComputePipeline,
@@ -727,6 +735,108 @@ impl FeatherstoneProgram {
             }
         };
         trace("begin");
+        if joint_capacity > 32 {
+            trace("wide modules begin");
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("molla::featherstone wide"),
+                source: wgpu::ShaderSource::Wgsl(
+                    include_str!("../shaders/featherstone_wide.wgsl").into(),
+                ),
+            });
+            trace("wide modules ready");
+            let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("molla::featherstone model"),
+                entries: &storage_entries(18, true),
+            });
+            let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("molla::featherstone state"),
+                entries: &state_entries(),
+            });
+            let layout_control =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("molla::featherstone control"),
+                    entries: &storage_entries(10, true),
+                });
+            let layout_arts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("molla::featherstone arts wide"),
+                entries: &[
+                    storage_entries(1, true)[0],
+                    storage_entries(2, false)[1],
+                    storage_entries(3, true)[2],
+                    storage_entries(4, false)[3],
+                    storage_entries(5, false)[4],
+                    storage_entries(6, false)[5],
+                    storage_entries(7, false)[6],
+                    storage_entries(8, false)[7],
+                    storage_entries(9, false)[8],
+                    storage_entries(10, false)[9],
+                ],
+            });
+            let layout_uniforms =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("molla::featherstone uniforms"),
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::COMPUTE,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                });
+            let layout_cable_muscle =
+                device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: Some("molla::featherstone cable+muscle"),
+                    entries: &storage_entries(5, true),
+                });
+            let pipeline_layout =
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("molla::featherstone wide layout"),
+                    bind_group_layouts: &[
+                        Some(&layout_model),
+                        Some(&layout_state),
+                        Some(&layout_control),
+                        Some(&layout_arts),
+                        Some(&layout_uniforms),
+                        Some(&layout_cable_muscle),
+                    ],
+                    immediate_size: 0,
+                });
+            trace("wide pipeline begin");
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("molla::featherstone wide"),
+                layout: Some(&pipeline_layout),
+                module: &shader,
+                entry_point: Some("featherstone_step"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("local_position_rounding", f64::from(local))],
+                    ..Default::default()
+                },
+                cache,
+            });
+            trace("wide program ready");
+            return Self {
+                specialized_joint_types: None,
+                split_acceleration: false,
+                external_prediction_only: false,
+                paired_rates: false,
+                wide_scratch: true,
+                dynamics_pipeline: pipeline.clone(),
+                unrestricted_drift_pipeline: pipeline.clone(),
+                pipeline,
+                execution: FeatherstoneExecution::Generic,
+                dynamics_workgroup_size: WORKGROUP_SIZE,
+                drift_backend: DriftBackend::Eager,
+                layout_model,
+                layout_state,
+                layout_control,
+                layout_arts,
+                layout_cable_muscle,
+                layout_uniforms,
+            };
+        }
         assert!(!native_sum || device.features().contains(wgpu::Features::SHADER_F64));
         #[cfg(test)]
         if passes.constraint_scratch() {
@@ -1105,6 +1215,7 @@ impl FeatherstoneProgram {
             split_acceleration: passes == FeatherstonePasses::PairedUnrestricted,
             external_prediction_only: passes == FeatherstonePasses::PairedExternalPrediction,
             paired_rates,
+            wide_scratch: false,
             pipeline,
             execution: if specialized_joint_types.is_some() {
                 FeatherstoneExecution::ExperimentalJointTypes
@@ -1739,6 +1850,17 @@ impl FeatherstoneKernel {
                     mapped_at_creation: false,
                 }
             ),
+            wide_scratch: program.wide_scratch.then(|| {
+                molla_core::gpu_create_buffer!(
+                    device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("molla::featherstone wide scratch"),
+                        size: (model.joint_count.max(1) as u64) * 192 * 4,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }
+                )
+            }),
             rate_fallback: std::array::from_fn(|_| {
                 molla_core::gpu_create_buffer!(
                     device,
@@ -2257,7 +2379,7 @@ impl FeatherstoneKernel {
         copy_buffer(&mut encoder, &state_in.body_f, &state_out.body_f)?;
 
         let compensated_coordinates = u32::from(compensation.is_some());
-        let buffers = [
+        let mut buffers: Vec<&wgpu::Buffer> = vec![
             binding_buffer(&model.joint_type, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_parent, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_child, &self.zero_dof_buf)?,
@@ -2316,12 +2438,17 @@ impl FeatherstoneKernel {
             rates
                 .map(|(_, output)| &output.body_low)
                 .unwrap_or(&self.body_velocity_fallback),
+        ];
+        if let Some(scratch) = self.wide_scratch.as_ref() {
+            buffers.push(scratch);
+        }
+        buffers.extend_from_slice(&[
             binding_buffer(&model.joint_cable_stiffness_linear, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_stiffness_bend, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_damping_linear, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_damping_bend, &self.zero_dof_buf)?,
             muscle_torque.unwrap_or(&self.zero_dof_buf),
-        ];
+        ]);
         let slot = if let Some(slot) = self
             .bindings
             .iter()
@@ -2341,7 +2468,7 @@ impl FeatherstoneKernel {
                     &self.layout_arts,
                     &self.layout_cable_muscle,
                 ],
-                buffers,
+                &buffers,
             ));
             slot
         };
@@ -2519,7 +2646,9 @@ mod scratch_tests {
         );
         assert_eq!(articulation_scratch_capacity(&[0, 1, 8, 10]), 7);
         assert_eq!(articulation_scratch_capacity(&[0, 32, 33]), 32);
-        assert_eq!(articulation_scratch_capacity(&[0, 33]), 32);
+        assert_eq!(articulation_scratch_capacity(&[0, 33]), 33);
+        assert_eq!(articulation_scratch_capacity(&[0, 64, 65]), 64);
+        assert_eq!(articulation_scratch_capacity(&[0, 65]), 64);
     }
 
     #[test]

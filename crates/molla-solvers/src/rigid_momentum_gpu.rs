@@ -224,9 +224,9 @@ impl MomentumGpu {
         if !arts.iter().any(|a| a[2] != 0) {
             return Ok(None);
         }
-        if width > 32 {
+        if width > 64 {
             return Err(Error::Gpu(
-                "floating momentum articulation exceeds 32 joints".into(),
+                "floating momentum articulation exceeds 64 joints".into(),
             ));
         }
         let device = engine.device().unwrap();

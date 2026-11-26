@@ -287,7 +287,7 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
     let before = world.scene.body_pose(body).unwrap();
     let mut parent = body;
     let mut added = Vec::new();
-    for _ in 0..32 {
+    for _ in 0..64 {
         let child = world.scene.insert_body(BodyDesc::default()).unwrap();
         world
             .scene
@@ -304,12 +304,12 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
         parent = child;
     }
     assert_eq!(world.scene.model().articulation_count, 1);
-    assert_eq!(world.scene.model().joint_count, 33);
+    assert_eq!(world.scene.model().joint_count, 65);
     let error = world.step(0.01).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("articulations larger than 32 joints"),
+            .contains("articulations larger than 64 joints"),
         "{error}"
     );
     assert_eq!(before, world.scene.body_pose(body).unwrap());
@@ -319,18 +319,153 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
     );
     assert_eq!(world.completed_steps(), 0);
     assert_eq!(world.gpu_diagnostics().unwrap().completed_frames, 0);
+    // Removing 1 body brings the articulation down to 64 joints, which must succeed on GPU.
+    let overflow_child = added.pop().unwrap();
+    world.scene.remove_body(overflow_child).unwrap();
+    assert_eq!(world.scene.model().joint_count, 64);
+    world.step(0.01).unwrap();
+    assert_ne!(before, world.scene.body_pose(body).unwrap());
+    assert_eq!(world.completed_steps(), 1);
     for child in added.into_iter().rev() {
         world.scene.remove_body(child).unwrap();
     }
     world.step(0.01).unwrap();
-    assert_ne!(before, world.scene.body_pose(body).unwrap());
-    assert_eq!(world.completed_steps(), 1);
+    assert_eq!(world.completed_steps(), 2);
     assert!(
         RigidWorld::from_scene_gpu(
             RigidScene::new().unwrap(),
             Arc::new(Engine::new(Backend::Cpu).unwrap())
         )
         .is_err()
+    );
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn runtime_gpu_40_joint_articulation_matches_cpu() {
+    let engine = engine();
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut parent = None;
+    let mut bodies = Vec::with_capacity(40);
+    for i in 0..40 {
+        let body = scene
+            .insert_body(BodyDesc {
+                additional_mass: Some(molla_sim::MassProperties {
+                    mass: 0.5,
+                    local_com: Vec3::ZERO,
+                    inertia: molla_math::Mat3::IDENTITY * 0.05,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        scene
+            .insert_joint(JointDesc {
+                parent,
+                child: body,
+                kind: if i % 4 == 0 {
+                    JointType::Revolute
+                } else {
+                    JointType::Fixed
+                },
+                axis: Vec3::Z,
+                frame_parent: Transform::from_translation(Vec3::X * 0.1),
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        bodies.push(body);
+        parent = Some(body);
+    }
+    assert_eq!(scene.model().joint_count, 40);
+    let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    let mut gpu = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    for _ in 0..4 {
+        cpu.step(0.005).unwrap();
+        gpu.step(0.005).unwrap();
+    }
+    let tip = *bodies.last().unwrap();
+    let p_cpu = cpu.scene.body_pose(tip).unwrap().position;
+    let p_gpu = gpu.scene.body_pose(tip).unwrap().position;
+    assert!(
+        (p_cpu - p_gpu).length() < 1e-3,
+        "40-joint tip mismatch: cpu={p_cpu:?} gpu={p_gpu:?}"
+    );
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn runtime_gpu_64_joint_multidof_articulation_matches_cpu() {
+    let engine = engine();
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut parent = None;
+    let mut bodies = Vec::with_capacity(64);
+    for i in 0..64 {
+        let body = scene
+            .insert_body(BodyDesc {
+                additional_mass: Some(molla_sim::MassProperties {
+                    mass: 0.4,
+                    local_com: Vec3::new(0.05, 0.0, 0.0),
+                    inertia: molla_math::Mat3::IDENTITY * 0.04,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let kind = match i % 8 {
+            0 => JointType::Revolute,
+            2 => JointType::Prismatic,
+            4 => JointType::Ball,
+            _ => JointType::Fixed,
+        };
+        let joint = scene
+            .insert_joint(JointDesc {
+                parent,
+                child: body,
+                kind,
+                axis: if kind == JointType::Prismatic {
+                    Vec3::X
+                } else {
+                    Vec3::Z
+                },
+                frame_parent: Transform::from_translation(Vec3::X * 0.08),
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        if kind == JointType::Revolute {
+            scene
+                .set_joint_motor(
+                    joint,
+                    JointAxis::AngX,
+                    JointMotor {
+                        mode: JointTargetMode::Position,
+                        target_position: 0.2,
+                        stiffness: 12.0,
+                        damping: 1.5,
+                        max_force: 10.0,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+        }
+        bodies.push(body);
+        parent = Some(body);
+    }
+    assert_eq!(scene.model().articulation_count, 1);
+    assert_eq!(scene.model().joint_count, 64);
+    let mut cpu = RigidWorld::from_scene(scene.fork().unwrap()).unwrap();
+    let mut gpu = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    for _ in 0..6 {
+        cpu.step(0.004).unwrap();
+        gpu.step(0.004).unwrap();
+    }
+    let tip = *bodies.last().unwrap();
+    let p_cpu = cpu.scene.body_pose(tip).unwrap().position;
+    let p_gpu = gpu.scene.body_pose(tip).unwrap().position;
+    let v_cpu = cpu.scene.body_velocity(tip).unwrap().linear;
+    let v_gpu = gpu.scene.body_velocity(tip).unwrap().linear;
+    assert!(
+        (p_cpu - p_gpu).length() < 1e-3 && (v_cpu - v_gpu).length() < 1e-2,
+        "64-joint multidof tip mismatch: pos cpu={p_cpu:?} gpu={p_gpu:?}, vel cpu={v_cpu:?} gpu={v_gpu:?}"
     );
 }
 
