@@ -206,7 +206,7 @@ impl RuntimeContacts {
             velocities: s.body_qd.device_buffer().unwrap_or(&empty),
             external_forces: &external,
         });
-        let normal = ResidentNormalContacts::new_with_track_owners(
+        let normal = ResidentNormalContacts::new_with_options(
             device,
             model,
             &normal_states,
@@ -218,6 +218,7 @@ impl RuntimeContacts {
             narrow.status_buffer(),
             capacity.pairs,
             track_shape_owners,
+            solver.regularized_friction,
         )?;
         let dt = storage(device, "runtime contact step size", 4);
         let response_states = [0, 1].map(|side| ContactResponseState {
@@ -288,8 +289,8 @@ impl RuntimeContacts {
                 impacts: ImpactGpuConfig {
                     island_capacity: islands,
                     blocks_per_island: width,
-                    max_iterations: 8192,
-                    velocity_tolerance: 1e-7,
+                    max_iterations: 512,
+                    velocity_tolerance: 1e-3,
                 },
             },
         )?;
@@ -317,8 +318,8 @@ impl RuntimeContacts {
                 disks: CoulombDiskConfig {
                     island_capacity: islands,
                     contacts_per_island: width,
-                    max_iterations: 8192,
-                    velocity_tolerance: 1e-7,
+                    max_iterations: 128,
+                    velocity_tolerance: 2e-3,
                 },
             },
         )?;
@@ -346,8 +347,8 @@ impl RuntimeContacts {
                 row_capacity: rows,
                 island_capacity: islands,
                 blocks_per_island: width,
-                max_iterations: 8192,
-                position_tolerance: 1e-7,
+                max_iterations: 512,
+                position_tolerance: 1e-3,
             },
         )?;
         position
@@ -488,7 +489,7 @@ impl RuntimeContacts {
         ))
     }
 
-    pub(super) fn prepare_frame(
+    pub(super) fn encode_prepare_frame(
         &mut self,
         engine: &Engine,
         solver: &FeatherstoneSolver,
@@ -496,6 +497,7 @@ impl RuntimeContacts {
         scene: &RigidScene,
         substeps: usize,
         dt: Real,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         let device = engine.device().unwrap();
         let queue = engine.queue().unwrap();
@@ -515,8 +517,7 @@ impl RuntimeContacts {
             self.substeps = substeps;
         }
         molla_core::gpu_write_buffer!(queue, &self.dt, 0, bytemuck::bytes_of(&(dt as f32)));
-        let mut encoder = device.create_command_encoder(&Default::default());
-        self.episodes.encode_checkpoint(&mut encoder);
+        self.episodes.encode_checkpoint(encoder);
         for diagnostic in [
             self.impact.impacts().diagnostic_buffer(),
             self.response.disks().diagnostic_buffer(),
@@ -533,11 +534,27 @@ impl RuntimeContacts {
                 self.body_count as u64 * 32,
             );
         }
-        queue.submit([encoder.finish()]);
         self.episode_checkpoint = true;
         if let Some(precision) = &mut self.precision {
-            precision.prepare_frame(engine, solver, states, source)?;
+            precision.encode_prepare_frame(engine, solver, states, source, encoder)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn prepare_frame(
+        &mut self,
+        engine: &Engine,
+        solver: &FeatherstoneSolver,
+        states: &[State; 2],
+        scene: &RigidScene,
+        substeps: usize,
+        dt: Real,
+    ) -> Result<()> {
+        let device = engine.device().unwrap();
+        let queue = engine.queue().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.encode_prepare_frame(engine, solver, states, scene, substeps, dt, &mut encoder)?;
+        queue.submit([encoder.finish()]);
         Ok(())
     }
 
@@ -681,13 +698,18 @@ impl RuntimeContacts {
         engine: &Engine,
         side: usize,
         activation: Option<&super::activation::RuntimeActivation>,
+        contact_impacts: bool,
     ) -> Result<()> {
         let mut encoder = engine
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
         self.normal.encode_rows(&mut encoder, side)?;
-        self.episodes.encode(&mut encoder);
+        if contact_impacts {
+            self.episodes.encode(&mut encoder);
+        } else {
+            self.episodes.encode_clear(&mut encoder);
+        }
         if let Some(activation) = activation {
             activation.encode(&mut encoder, side)?;
         }
@@ -707,6 +729,7 @@ impl RuntimeContacts {
         engine: &Engine,
         side: usize,
         activation: Option<&super::activation::RuntimeActivation>,
+        contact_impacts: bool,
     ) -> Result<()> {
         let mut encoder = engine
             .device()
@@ -716,7 +739,11 @@ impl RuntimeContacts {
         self.broad.encode_refit(&mut encoder, self.shape_count)?;
         self.narrow.encode(&mut encoder, side)?;
         self.normal.encode_rows(&mut encoder, side)?;
-        self.episodes.encode(&mut encoder);
+        if contact_impacts {
+            self.episodes.encode(&mut encoder);
+        } else {
+            self.episodes.encode_clear(&mut encoder);
+        }
         if let Some(activation) = activation {
             activation.encode(&mut encoder, side)?;
         }
@@ -731,13 +758,19 @@ impl RuntimeContacts {
         Ok(())
     }
 
-    pub(super) fn correct(&self, engine: &Engine, side: usize, step: usize) -> Result<()> {
+    pub(super) fn correct(
+        &self,
+        engine: &Engine,
+        side: usize,
+        step: usize,
+        copy_contacts: bool,
+    ) -> Result<()> {
         let mut encoder = engine
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
         self.encode_response(&mut encoder, side, true)?;
-        self.encode_readout(&mut encoder, side, step)?;
+        self.encode_readout(&mut encoder, side, step, copy_contacts)?;
         engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }
@@ -768,12 +801,16 @@ impl RuntimeContacts {
         encoder: &mut wgpu::CommandEncoder,
         side: usize,
         step: usize,
+        copy_contacts: bool,
     ) -> Result<()> {
         if let Some(publication) = &self.scalar_publication {
             publication.encode(encoder);
         }
         if let Some(reactions) = &self.reactions {
             reactions.encode(encoder, side);
+        }
+        if !copy_contacts {
+            return Ok(());
         }
         for (i, buffer) in [
             self.normal.row_buffer(),
@@ -807,6 +844,7 @@ impl RuntimeContacts {
         dt: Real,
         substeps: usize,
         step: usize,
+        copy_contacts: bool,
     ) -> Result<()> {
         distance.retain_prediction_displacement(engine, None)?;
         for iteration in 0..16 {
@@ -829,7 +867,7 @@ impl RuntimeContacts {
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
-        self.encode_readout(&mut encoder, side, step)?;
+        self.encode_readout(&mut encoder, side, step, copy_contacts)?;
         engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }
@@ -934,6 +972,24 @@ impl RuntimeContacts {
         drop(mapped);
         readback.unmap();
         Ok(records.join("; "))
+    }
+
+    pub(super) fn encode_copy_projection_reference(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        solver: &FeatherstoneSolver,
+        input: &State,
+    ) -> Result<()> {
+        if self.body_count == 0 {
+            return Ok(());
+        }
+        let src_q = input.body_q.device_buffer_current()?;
+        let dst_q = self.projected.body_q.device_buffer_current()?;
+        encoder.copy_buffer_to_buffer(src_q, 0, dst_q, 0, src_q.size());
+        let src_low = solver.gpu_position_compensation_buffer(input)?;
+        let dst_low = solver.gpu_position_compensation_buffer(&self.projected)?;
+        encoder.copy_buffer_to_buffer(src_low, 0, dst_low, 0, src_low.size());
+        Ok(())
     }
 
     pub(super) fn projection_reference(&self) -> &State {

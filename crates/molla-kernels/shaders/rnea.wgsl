@@ -55,6 +55,7 @@ const MAX_JOINTS_PER_ART: u32 = 64u;
 // Bound to `model.joint_motion_flags` (bit 0 = enabled, bit d+1 = equality-locked).
 @group(0) @binding(13) var<storage, read> joint_enabled:    array<u32>;
 @group(0) @binding(14) var<storage, read> body_flags:       array<u32>;
+@group(0) @binding(15) var<storage, read> joint_armature:   array<f32>;
 
 // Group 1 — State
 @group(1) @binding(0) var<storage, read> body_q:   array<Transform>;
@@ -281,9 +282,12 @@ fn rnea_step(@builtin(global_invocation_id) gid: vec3<u32>) {
         let j = j_begin + k;
         let dw = dof_local_width[k];
         let lbase = dof_local_offset[k];
+        let gbase = joint_dof_offset[j];
         for (var d = 0u; d < dw; d = d + 1u) {
             let col = rnea_column(j, d, frames[k], origin);
-            let tau_d = dot(col.linear, f_lin[k]) + dot(col.angular, f_ang[k]);
+            let active_d = dot(col.linear, col.linear) + dot(col.angular, col.angular) > 0.0;
+            let arm = select(0.0, joint_armature[gbase + d] * qdd_in[dof_base + lbase + d], active_d);
+            let tau_d = dot(col.linear, f_lin[k]) + dot(col.angular, f_ang[k]) + arm;
             tau_out[dof_base + lbase + d] = tau_d;
         }
         let pl = parent_local[k];

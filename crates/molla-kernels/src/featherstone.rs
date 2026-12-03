@@ -39,7 +39,7 @@ fn articulation_scratch_capacity(offsets: &[u32]) -> u32 {
         .map(|range| range[1].saturating_sub(range[0]))
         .max()
         .unwrap_or(0)
-        .clamp(1, 64)
+        .clamp(1, 128)
 }
 
 fn mixed_stop_capacity(model: &Model) -> Result<usize> {
@@ -251,11 +251,11 @@ impl FeatherstoneBindings {
         layouts: [&wgpu::BindGroupLayout; 5],
         buffers: &[&wgpu::Buffer],
     ) -> Self {
-        let ranges = if buffers.len() == 56 {
-            [0..18, 18..31, 31..41, 41..51, 51..56]
+        let ranges = if buffers.len() == 57 {
+            [0..18, 18..31, 31..41, 41..51, 51..57]
         } else {
-            debug_assert_eq!(buffers.len(), 55);
-            [0..18, 18..31, 31..41, 41..50, 50..55]
+            debug_assert_eq!(buffers.len(), 56);
+            [0..18, 18..31, 31..41, 41..50, 50..56]
         };
         let groups = std::array::from_fn(|i| {
             let entries: Vec<_> = buffers[ranges[i].clone()]
@@ -325,8 +325,8 @@ pub struct FeatherstoneKernel {
     empty_state: [wgpu::Buffer; 2],
     bindings: [Option<FeatherstoneBindings>; 6],
     next_binding: usize,
-    uniform_buffer: wgpu::Buffer,
-    uniform_group: wgpu::BindGroup,
+    uniform_buffers: [wgpu::Buffer; 4],
+    uniform_groups: [wgpu::BindGroup; 4],
     bind_groups_created: u64,
     articulation_count: u32,
     joint_count: u32,
@@ -797,7 +797,7 @@ impl FeatherstoneProgram {
             let layout_cable_muscle =
                 device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                     label: Some("molla::featherstone cable+muscle"),
-                    entries: &storage_entries(5, true),
+                    entries: &storage_entries(6, true),
                 });
             let pipeline_layout =
                 device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -813,13 +813,17 @@ impl FeatherstoneProgram {
                     immediate_size: 0,
                 });
             trace("wide pipeline begin");
+            let use_wg = u32::from(joint_capacity <= 32);
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("molla::featherstone wide"),
                 layout: Some(&pipeline_layout),
                 module: &shader,
                 entry_point: Some("featherstone_step"),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("local_position_rounding", f64::from(local))],
+                    constants: &[
+                        ("local_position_rounding", f64::from(local)),
+                        ("use_workgroup_scratch", f64::from(use_wg)),
+                    ],
                     ..Default::default()
                 },
                 cache,
@@ -835,7 +839,7 @@ impl FeatherstoneProgram {
                 unrestricted_drift_pipeline: pipeline.clone(),
                 pipeline,
                 execution: FeatherstoneExecution::Generic,
-                dynamics_workgroup_size: WORKGROUP_SIZE,
+                dynamics_workgroup_size: 1,
                 drift_backend: DriftBackend::Eager,
                 layout_model,
                 layout_state,
@@ -1072,7 +1076,7 @@ impl FeatherstoneProgram {
         let layout_cable_muscle =
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("molla::featherstone cable+muscle"),
-                entries: &storage_entries(5, true),
+                entries: &storage_entries(6, true),
             });
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1652,9 +1656,10 @@ impl FeatherstoneKernel {
             &device.limits(),
         )?;
         #[cfg(not(target_arch = "wasm32"))]
-        let cache_joints = if execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32
-        {
-            64
+        let cache_joints = if execution == FeatherstoneExecution::FlatScratch {
+            if joint_capacity <= 32 { 32 } else { 128 }
+        } else if joint_capacity > 32 {
+            128
         } else {
             joint_capacity
         };
@@ -1792,22 +1797,26 @@ impl FeatherstoneKernel {
         let zeros: Vec<u8> = vec![0u8; (dof_total as usize) * core::mem::size_of::<f32>()];
         molla_core::gpu_write_buffer!(queue, &zero_dof_buf, 0, &zeros);
 
-        let uniform_buffer = molla_core::gpu_create_buffer!(
-            device,
-            &wgpu::BufferDescriptor {
-                label: Some("molla::featherstone uniforms"),
-                size: core::mem::size_of::<Uniforms>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }
-        );
-        let uniform_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("molla::featherstone uniforms bg"),
-            layout: &program.layout_uniforms,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
+        let uniform_buffers: [wgpu::Buffer; 4] = std::array::from_fn(|_| {
+            molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::featherstone uniforms"),
+                    size: core::mem::size_of::<Uniforms>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }
+            )
+        });
+        let uniform_groups: [wgpu::BindGroup; 4] = std::array::from_fn(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("molla::featherstone uniforms bg"),
+                layout: &program.layout_uniforms,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buffers[i].as_entire_binding(),
+                }],
+            })
         });
         Self {
             pipeline,
@@ -1836,8 +1845,8 @@ impl FeatherstoneKernel {
             zero_dof_buf,
             bindings: std::array::from_fn(|_| None),
             next_binding: 0,
-            uniform_buffer,
-            uniform_group,
+            uniform_buffers,
+            uniform_groups,
             bind_groups_created: 1,
             empty_state: std::array::from_fn(|_| {
                 molla_core::gpu_create_buffer!(
@@ -1872,11 +1881,13 @@ impl FeatherstoneKernel {
                 }
             ),
             wide_scratch: program.wide_scratch.then(|| {
+                let floats = (model.joint_count.max(1) as u64) * 192
+                    + (articulation_count.max(1) as u64) * 640;
                 molla_core::gpu_create_buffer!(
                     device,
                     &wgpu::BufferDescriptor {
                         label: Some("molla::featherstone wide scratch"),
-                        size: (model.joint_count.max(1) as u64) * 192 * 4,
+                        size: floats * 4,
                         usage: wgpu::BufferUsages::STORAGE,
                         mapped_at_creation: false,
                     }
@@ -2253,11 +2264,147 @@ impl FeatherstoneKernel {
         )
     }
 
+    /// Encode one Featherstone step into a caller-owned command encoder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_dispatch(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        contacts: &Contacts,
+        joint_damping: f32,
+        dt: f64,
+        rigorous_d_solve: bool,
+        rigorous_distance: bool,
+        state_out: &mut State,
+        muscle_torque: Option<&wgpu::Buffer>,
+    ) -> Result<()> {
+        if contacts.count != 0 {
+            return Err(Error::Solver(
+                "GPU Featherstone contact response is not implemented".into(),
+            ));
+        }
+        self.encode_internal(
+            device,
+            queue,
+            encoder,
+            model,
+            state_in,
+            control,
+            joint_damping,
+            dt,
+            rigorous_d_solve,
+            rigorous_distance,
+            state_out,
+            muscle_torque,
+            false,
+            None,
+            false,
+        )
+    }
+
+    /// Encode drift-only pass into a caller-owned command encoder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_drift(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        dt: f64,
+        rigorous_distance: bool,
+        state_out: &mut State,
+    ) -> Result<()> {
+        self.encode_internal(
+            device,
+            queue,
+            encoder,
+            model,
+            state_in,
+            control,
+            0.0,
+            dt,
+            false,
+            rigorous_distance,
+            state_out,
+            None,
+            true,
+            None,
+            false,
+        )
+    }
+
+    /// Encode kinematic refresh pass into a caller-owned command encoder.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_refresh(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        state_out: &mut State,
+    ) -> Result<()> {
+        self.encode_internal(
+            device, queue, encoder, model, state_in, control, 0.0, 0.0, false, false, state_out,
+            None, true, None, true,
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn dispatch_internal(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        joint_damping: f32,
+        dt: f64,
+        rigorous_d_solve: bool,
+        rigorous_distance: bool,
+        state_out: &mut State,
+        muscle_torque: Option<&wgpu::Buffer>,
+        drift_only: bool,
+        displacement: Option<&wgpu::Buffer>,
+        refresh_only: bool,
+    ) -> Result<()> {
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::featherstone encoder"),
+        });
+        self.encode_internal(
+            device,
+            queue,
+            &mut encoder,
+            model,
+            state_in,
+            control,
+            joint_damping,
+            dt,
+            rigorous_d_solve,
+            rigorous_distance,
+            state_out,
+            muscle_torque,
+            drift_only,
+            displacement,
+            refresh_only,
+        )?;
+        queue.submit(std::iter::once(encoder.finish()));
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_internal(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         model: &Model,
         state_in: &State,
         control: &Control,
@@ -2347,16 +2494,13 @@ impl FeatherstoneKernel {
         // pattern as the XPBD GPU dispatch. body_f is also propagated
         // so substepping callers see the same external wrench across
         // every substep (until they overwrite it).
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("molla::featherstone encoder"),
-        });
         if !drift_only {
             if let Some(delta) = &self.paired_delta {
                 encoder.clear_buffer(delta, 0, None);
             }
         }
-        copy_buffer(&mut encoder, &state_in.body_q, &state_out.body_q)?;
-        copy_buffer(&mut encoder, &state_in.body_qd, &state_out.body_qd)?;
+        copy_buffer(encoder, &state_in.body_q, &state_out.body_q)?;
+        copy_buffer(encoder, &state_in.body_qd, &state_out.body_qd)?;
         if let Some((input, output)) = rates {
             encoder.copy_buffer_to_buffer(
                 &input.body_low,
@@ -2366,7 +2510,7 @@ impl FeatherstoneKernel {
                 self.body_count as u64 * 32,
             );
         }
-        copy_buffer(&mut encoder, &state_in.joint_q, &state_out.joint_q)?;
+        copy_buffer(encoder, &state_in.joint_q, &state_out.joint_q)?;
         if let Some((input, output)) = compensation {
             if self.coordinate_count != 0 {
                 encoder.copy_buffer_to_buffer(
@@ -2386,7 +2530,7 @@ impl FeatherstoneKernel {
             );
         }
         if !drift_only || displacement.is_some() || refresh_only {
-            copy_buffer(&mut encoder, &state_in.joint_qd, &state_out.joint_qd)?;
+            copy_buffer(encoder, &state_in.joint_qd, &state_out.joint_qd)?;
             if let Some((input, output)) = rates {
                 encoder.copy_buffer_to_buffer(
                     &input.pairs,
@@ -2397,7 +2541,7 @@ impl FeatherstoneKernel {
                 );
             }
         }
-        copy_buffer(&mut encoder, &state_in.body_f, &state_out.body_f)?;
+        copy_buffer(encoder, &state_in.body_f, &state_out.body_f)?;
 
         let compensated_coordinates = u32::from(compensation.is_some());
         let mut buffers: Vec<&wgpu::Buffer> = vec![
@@ -2469,6 +2613,7 @@ impl FeatherstoneKernel {
             binding_buffer(&model.joint_cable_damping_linear, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_damping_bend, &self.zero_dof_buf)?,
             muscle_torque.unwrap_or(&self.zero_dof_buf),
+            binding_buffer(&model.joint_armature, &self.zero_dof_buf)?,
         ]);
         let slot = if let Some(slot) = self
             .bindings
@@ -2515,9 +2660,10 @@ impl FeatherstoneKernel {
             control_body_wrenches: u32::from(!control.body_external_f.is_empty()),
             paired_rates: u32::from(rates.is_some()),
         };
+        let uniform_slot = (uniforms.drift_only as usize).min(3);
         molla_core::gpu_write_buffer!(
             queue,
-            &self.uniform_buffer,
+            &self.uniform_buffers[uniform_slot],
             0,
             bytemuck::bytes_of(&uniforms)
         );
@@ -2553,9 +2699,11 @@ impl FeatherstoneKernel {
             pass.set_bind_group(1, &bindings.groups[1], &[]);
             pass.set_bind_group(2, &bindings.groups[2], &[]);
             pass.set_bind_group(3, &bindings.groups[3], &[]);
-            pass.set_bind_group(4, &self.uniform_group, &[]);
+            pass.set_bind_group(4, &self.uniform_groups[uniform_slot], &[]);
             pass.set_bind_group(5, &bindings.groups[4], &[]);
-            let workgroup_size = if dynamics {
+            let workgroup_size = if self.wide_scratch.is_some() {
+                1
+            } else if dynamics {
                 self.dynamics_workgroup_size
             } else if self.paired_rate_program {
                 1
@@ -2571,7 +2719,6 @@ impl FeatherstoneKernel {
                 molla_core::gpu_metrics::record_dispatch();
             }
         }
-        queue.submit(std::iter::once(encoder.finish()));
 
         state_out.body_q.mark_device_dirty();
         state_out.body_qd.mark_device_dirty();

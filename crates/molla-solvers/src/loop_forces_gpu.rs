@@ -30,6 +30,7 @@ pub(crate) struct LoopGpu {
     jacobians: [Option<JacobianDispatch>; 2],
     geometry: [CompliantLoopDispatch; 2],
     orientations: [QuaternionFkDispatch; 2],
+    solve_wg: wgpu::ComputePipeline,
     solve: wgpu::ComputePipeline,
     publish: wgpu::ComputePipeline,
     apply: wgpu::ComputePipeline,
@@ -40,12 +41,18 @@ pub(crate) struct LoopGpu {
     pub owners: Vec<JointHandle>,
     pub wrenches: wgpu::Buffer,
     pub parent_wrenches: wgpu::Buffer,
+    scratch: wgpu::Buffer,
     impulses: wgpu::Buffer,
     persistent: wgpu::Buffer,
     active_buffer: wgpu::Buffer,
     active_upload: Vec<u32>,
     island_articulations: Vec<Vec<usize>>,
+    island_ranges: Vec<(usize, usize, u32)>,
+    mass_buffer: wgpu::Buffer,
+    has_small_islands: bool,
+    has_large_islands: bool,
     bodies: u32,
+    last_stamp: Option<molla_sim::runtime::SceneStamp>,
 }
 
 fn data(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8], minimum: u64) -> wgpu::Buffer {
@@ -242,7 +249,7 @@ impl LoopGpu {
             ]);
             let n = local as u64;
             let r = count as u64;
-            scratch_size += 2 * n * n + 2 * r * n + r * r + 4 * r;
+            scratch_size += 2 * n * n + 2 * r * n + 2 * r * r + 7 * r;
             island_articulations.push(arts);
         }
         let limit = device.limits().max_storage_buffer_binding_size;
@@ -400,6 +407,7 @@ impl LoopGpu {
                 cache: None,
             })
         };
+        let solve_wg = pipeline("solve_loops_wg");
         let solve = pipeline("solve_loops");
         let publish = pipeline("publish_rows");
         let apply = pipeline("apply_loads");
@@ -450,12 +458,19 @@ impl LoopGpu {
                 &jacobian_buffer,
             )
         };
+        let island_ranges: Vec<(usize, usize, u32)> = gpu_islands
+            .iter()
+            .map(|isl| (isl[2] as usize, (isl[2] + isl[3]) as usize, isl[4]))
+            .collect();
+        let has_small_islands = gpu_islands.iter().any(|isl| isl[4] <= 32);
+        let has_large_islands = Self::compute_has_large_islands(&island_ranges, &requests);
         let jacobians = [prepare_jacobians(0)?, prepare_jacobians(1)?];
         Ok(Some(Self {
             mass,
             jacobians,
             geometry,
             orientations,
+            solve_wg,
             solve,
             publish,
             apply,
@@ -466,13 +481,46 @@ impl LoopGpu {
             owners,
             wrenches,
             parent_wrenches,
+            scratch,
             impulses,
             persistent,
             active_buffer,
             active_upload,
             island_articulations,
+            island_ranges,
+            mass_buffer,
+            has_small_islands,
+            has_large_islands,
             bodies: model.body_count as u32,
+            last_stamp: None,
         }))
+    }
+
+    fn compute_has_large_islands(
+        island_ranges: &[(usize, usize, u32)],
+        requests: &[CompliantLoopRequest],
+    ) -> bool {
+        island_ranges.iter().any(|&(start, end, dofs)| {
+            if dofs > 32 {
+                return true;
+            }
+            let max_engaged = requests[start..end]
+                .iter()
+                .filter(|req| {
+                    req.metadata[2] >= 0
+                        && match req.metadata[3] {
+                            0 => req.feedback[0] > 0.0,
+                            3 => true,
+                            _ => req.feedback[0] > 0.0 || req.feedback[1] > 0.0,
+                        }
+                })
+                .count();
+            max_engaged > 32
+        })
+    }
+
+    pub fn mass_buffer(&self) -> &wgpu::Buffer {
+        &self.mass_buffer
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -483,35 +531,40 @@ impl LoopGpu {
         (&self.active_buffer, &self.island_articulations)
     }
 
-    pub fn prepare_frame(
+    pub fn encode_prepare_frame(
         &mut self,
-        engine: &Engine,
+        queue: &wgpu::Queue,
         scene: &RigidScene,
         states: &[State; 2],
         selected: &[bool],
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
-        let device = engine.device().unwrap();
-        let queue = engine.queue().unwrap();
-        let mut changed = false;
-        for (index, (&id, previous)) in self.owners.iter().zip(&mut self.requests).enumerate() {
-            let next = request(
-                scene,
-                id,
-                JointAxis::ALL[(index / ROWS_PER_AXIS) % JointAxis::ALL.len()],
-                index % ROWS_PER_AXIS,
-            )?;
-            if bytemuck::bytes_of(previous) != bytemuck::bytes_of(&next) {
-                *previous = next;
-                changed = true;
+        let stamp = scene.stamp();
+        if self.last_stamp.as_ref() != Some(&stamp) {
+            let mut changed = false;
+            for (index, (&id, previous)) in self.owners.iter().zip(&mut self.requests).enumerate() {
+                let next = request(
+                    scene,
+                    id,
+                    JointAxis::ALL[(index / ROWS_PER_AXIS) % JointAxis::ALL.len()],
+                    index % ROWS_PER_AXIS,
+                )?;
+                if bytemuck::bytes_of(previous) != bytemuck::bytes_of(&next) {
+                    *previous = next;
+                    changed = true;
+                }
             }
-        }
-        if changed {
-            molla_core::gpu_write_buffer!(
-                queue,
-                &self.request_buffer,
-                0,
-                bytemuck::cast_slice(&self.requests),
-            );
+            if changed {
+                molla_core::gpu_write_buffer!(
+                    queue,
+                    &self.request_buffer,
+                    0,
+                    bytemuck::cast_slice(&self.requests),
+                );
+                self.has_large_islands =
+                    Self::compute_has_large_islands(&self.island_ranges, &self.requests);
+            }
+            self.last_stamp = Some(stamp);
         }
         for (index, arts) in self.island_articulations.iter().enumerate() {
             let count = arts.iter().filter(|&&art| selected[art]).count();
@@ -528,7 +581,6 @@ impl LoopGpu {
             0,
             bytemuck::cast_slice(&self.active_upload),
         );
-        let mut encoder = device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(
             states[0].body_f.device_buffer_current()?,
             0,
@@ -536,12 +588,25 @@ impl LoopGpu {
             0,
             u64::from(self.bodies) * 32,
         );
+        Ok(())
+    }
+
+    pub fn prepare_frame(
+        &mut self,
+        engine: &Engine,
+        scene: &RigidScene,
+        states: &[State; 2],
+        selected: &[bool],
+    ) -> Result<()> {
+        let device = engine.device().unwrap();
+        let queue = engine.queue().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.encode_prepare_frame(queue, scene, states, selected, &mut encoder)?;
         queue.submit([encoder.finish()]);
         Ok(())
     }
 
-    pub fn dispatch(&self, engine: &Engine, input: usize, dt: Real) {
-        let queue = engine.queue().unwrap();
+    pub fn write_params(&self, queue: &wgpu::Queue, dt: Real) {
         molla_core::gpu_write_buffer!(
             queue,
             &self.params,
@@ -553,38 +618,70 @@ impl LoopGpu {
                 self.bodies,
             ]),
         );
-        let mut encoder = engine
-            .device()
-            .unwrap()
-            .create_command_encoder(&Default::default());
+    }
+
+    pub fn encode_dispatch_prepared(&self, encoder: &mut wgpu::CommandEncoder, input: usize) {
         encoder.clear_buffer(&self.impulses, 0, None);
         encoder.clear_buffer(&self.wrenches, 0, None);
         encoder.clear_buffer(&self.parent_wrenches, 0, None);
-        self.orientations[input].encode(&mut encoder);
-        self.geometry[input].encode(&mut encoder);
-        self.mass[input].encode(&mut encoder);
+        self.orientations[input].encode(encoder);
+        self.geometry[input].encode(encoder);
+        self.mass[input].encode(encoder);
         if let Some(jacobians) = &self.jacobians[input] {
-            jacobians.encode(&mut encoder);
+            jacobians.encode(encoder);
         }
-        for (pipeline, count) in [
-            (&self.solve, self.island_articulations.len() as u32),
-            (&self.publish, self.requests.len() as u32),
-            (&self.apply, self.bodies),
+        let islands = self.island_articulations.len() as u32;
+        if self.has_small_islands {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.solve_wg);
+            pass.set_bind_group(0, &self.groups[input], &[]);
+            pass.dispatch_workgroups(islands, 1, 1);
+            molla_core::gpu_metrics::record_dispatch();
+        }
+        if self.has_large_islands {
+            if !self.has_small_islands {
+                encoder.clear_buffer(&self.scratch, 0, None);
+            }
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&self.solve);
+            pass.set_bind_group(0, &self.groups[input], &[]);
+            pass.dispatch_workgroups(islands.div_ceil(64), 1, 1);
+            molla_core::gpu_metrics::record_dispatch();
+        }
+        for (pipeline, groups_x) in [
+            (&self.publish, (self.requests.len() as u32).div_ceil(64)),
+            (&self.apply, self.bodies.div_ceil(64)),
         ] {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &self.groups[input], &[]);
-            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            pass.dispatch_workgroups(groups_x, 1, 1);
             molla_core::gpu_metrics::record_dispatch();
         }
-        queue.submit([encoder.finish()]);
     }
 
-    pub fn restore(&self, engine: &Engine, states: [&State; 2]) -> Result<()> {
+    pub fn encode_dispatch(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        input: usize,
+        dt: Real,
+    ) {
+        self.write_params(queue, dt);
+        self.encode_dispatch_prepared(encoder, input);
+    }
+
+    pub fn dispatch(&self, engine: &Engine, input: usize, dt: Real) {
+        let queue = engine.queue().unwrap();
         let mut encoder = engine
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
+        self.encode_dispatch(queue, &mut encoder, input, dt);
+        queue.submit([encoder.finish()]);
+    }
+
+    pub fn encode_restore(&self, encoder: &mut wgpu::CommandEncoder, states: [&State; 2]) -> Result<()> {
         for state in states {
             encoder.copy_buffer_to_buffer(
                 &self.persistent,
@@ -594,6 +691,15 @@ impl LoopGpu {
                 u64::from(self.bodies) * 32,
             );
         }
+        Ok(())
+    }
+
+    pub fn restore(&self, engine: &Engine, states: [&State; 2]) -> Result<()> {
+        let mut encoder = engine
+            .device()
+            .unwrap()
+            .create_command_encoder(&Default::default());
+        self.encode_restore(&mut encoder, states)?;
         engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }

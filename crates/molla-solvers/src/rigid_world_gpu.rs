@@ -126,6 +126,7 @@ struct Compiled {
     damping: Option<damping::RuntimeDamping>,
     motion: Option<precision::RuntimePrecision>,
     momentum: Option<momentum::MomentumGpu>,
+    had_host_contacts: bool,
 }
 
 impl Compiled {
@@ -276,9 +277,9 @@ fn validate(scene: &RigidScene) -> Result<()> {
         .articulation_start
         .host()?
         .windows(2)
-        .any(|r| r[1] - r[0] > 64)
+        .any(|r| r[1] - r[0] > 128)
     {
-        return Err(unsupported("articulations larger than 64 joints"));
+        return Err(unsupported("articulations larger than 128 joints"));
     }
     let control = scene.control();
     if control.joint_motor_model.host()?.iter().any(|&v| v > 1) {
@@ -588,14 +589,18 @@ impl RigidWorld {
                     .host()?
                     .iter()
                     .any(|&k| k > 6);
-                let substep_forces =
-                    !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry;
-                let chunk = if substep_forces { 1 } else { remaining };
-                self.solver.substeps = chunk;
-                let segment_dt = sub_dt * chunk as Real;
                 let graph = self.islands()?;
                 let (mut selected, mut active) =
                     sleeping.selection(&self.scene, self.scene.state(), &graph)?;
+                let needs_host_wrenches =
+                    self.devices.needs_forces() || !self.wheels.is_empty() || !track_step.is_empty();
+                if !selected.iter().any(|&s| s)
+                    && !active.iter().any(|&a| a)
+                    && !needs_host_wrenches
+                    && self.gpu.as_ref().unwrap().soil.is_none()
+                {
+                    break;
+                }
                 let refreshed = if (!self.wheels.is_empty()
                     || !track_step.is_empty()
                     || has_host_geometry)
@@ -620,8 +625,37 @@ impl RigidWorld {
                         |_, _| false,
                     )?;
                 }
-                let needs_host_wrenches =
-                    self.devices.needs_forces() || !self.wheels.is_empty() || !track_step.is_empty();
+                // Wheels, tracks, and active host geometry require host wrench/contact
+                // updates. When only wheels are active with zero host contacts and no
+                // tracks, allow batching up to 2 substeps as long as the explicit tyre
+                // segment stays within ~1/240 s (~4.17 ms); longer segments exceed the
+                // explicit brush-tyre stiffness/inertia stability limit on loaded wheels.
+                let substep_forces =
+                    !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry;
+                let chunk = if !substep_forces {
+                    remaining
+                } else if !self.wheels.is_empty()
+                    && track_step.is_empty()
+                    && self.contacts.count == 0
+                {
+                    static WHEEL_CHUNK: std::sync::OnceLock<Option<usize>> =
+                        std::sync::OnceLock::new();
+                    let cfg = (*WHEEL_CHUNK.get_or_init(|| {
+                        std::env::var("MOLLA_GPU_WHEEL_CHUNK")
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .map(|v| v.max(1))
+                    }))
+                    .unwrap_or_else(|| {
+                        const MAX_EXPLICIT_WHEEL_DT: Real = 1.0 / 240.0 + 1e-6;
+                        ((MAX_EXPLICIT_WHEEL_DT / sub_dt).floor() as usize).clamp(1, 2)
+                    });
+                    cfg.min(remaining)
+                } else {
+                    1
+                };
+                self.solver.substeps = chunk;
+                let segment_dt = sub_dt * chunk as Real;
                 let (device_wrenches, pre_segment_devices) = if needs_host_wrenches {
                     let pre = self.devices.needs_forces().then(|| self.devices.clone());
                     let mut wrenches = vec![SpatialVector::ZERO; self.scene.model().body_count];
@@ -700,6 +734,7 @@ impl RigidWorld {
                     &extra_exclusions,
                     &track_owners,
                     host_contacts_detected.then_some(&self.contacts),
+                    refreshed.as_ref(),
                 )?;
                 if let Some(pre) = pre_segment_devices
                     && segment.completed < chunk
@@ -1064,6 +1099,9 @@ impl RuntimeGpu {
         created.rigorous_d_solve = self.native_prediction.is_some() || solver.rigorous_d_solve;
         created.rigorous_distance = solver.rigorous_distance;
         created.stable_motor_feedback = solver.stable_motor_feedback;
+        created.contact_impacts = solver.contact_impacts;
+        created.momentum_transport = solver.momentum_transport;
+        created.regularized_friction = solver.regularized_friction;
         let mut states = [scene.state().clone_host()?, scene.state().clone_host()?];
         for state in &mut states {
             state.upload_to_device(device, queue)?;
@@ -1365,6 +1403,7 @@ impl RuntimeGpu {
             damping: None,
             motion,
             momentum,
+            had_host_contacts: true,
         };
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         trace("activation begin");
@@ -1405,6 +1444,7 @@ impl RuntimeGpu {
         extra_shape_exclusions: &[(u32, u32)],
         track_shape_owners: &[u32],
         host_contacts: Option<&Contacts>,
+        refreshed_host: Option<&State>,
     ) -> Result<Segment> {
         #[cfg(test)]
         trace_soil_runtime("segment begin");
@@ -1499,18 +1539,27 @@ impl RuntimeGpu {
         if let Some(reactions) = &mut compiled.reactions {
             reactions.set_active(queue, scene, selected, active)?;
         }
+        let skip_gpu_refresh = refreshed_host.is_some()
+            && !solver.gpu_uses_paired_rates()
+            && (compiled.residues().is_none()
+                || self.execution == crate::kernels::FeatherstoneExecution::FlatScratch);
         let input = &mut compiled.states[0];
         let source = scene.state();
+        let body_source = if skip_gpu_refresh {
+            refreshed_host.unwrap()
+        } else {
+            source
+        };
         upload(
             queue,
             &mut input.body_q,
-            source.body_q.host()?,
+            body_source.body_q.host()?,
             &mut self.upload,
         )?;
         upload(
             queue,
             &mut input.body_qd,
-            source.body_qd.host()?,
+            body_source.body_qd.host()?,
             &mut self.upload,
         )?;
         if let Some(extra) = extra_body_f {
@@ -1550,6 +1599,253 @@ impl RuntimeGpu {
         #[cfg(test)]
         trace_soil_runtime("controls and input uploaded");
         let configured = solver.substeps;
+        let no_host_contacts = host_contacts.is_some_and(|c| c.count == 0);
+        let fast_no_contacts = no_host_contacts
+            && compiled.reactions.is_none()
+            && !solver.gpu_uses_paired_rates();
+        let regularized_only = solver.regularized_friction
+            && !solver.contact_impacts
+            && compiled.reactions.is_none()
+            && !solver.gpu_uses_paired_rates();
+        #[cfg(test)]
+        let has_probe = self.dynamics_probe.is_some() || self.fail_after_substep.is_some();
+        #[cfg(not(test))]
+        let has_probe = false;
+        let single_batch = substeps >= 1
+            && fast_no_contacts
+            && !compiled.had_host_contacts
+            && self.soil.is_none()
+            && compiled.native_prediction.is_none()
+            && compiled.reactions.is_none()
+            && !has_probe
+            && scene.model().muscle_count == 0
+            && scene.breakable_joints().next().is_none();
+        let use_momentum = solver.momentum_transport;
+        let mut batched_readback = false;
+        let (result, validation) = if single_batch {
+            solver.substeps = 1;
+            let res: Result<()> = (|| {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                if let Some(damping) = &mut compiled.damping {
+                    damping.encode_prepare_frame(
+                        &self.engine,
+                        scene,
+                        &compiled.states[0],
+                        sub_dt,
+                        &mut encoder,
+                    )?;
+                }
+                if let Some(contacts) = &mut compiled.contacts {
+                    contacts.encode_prepare_frame(
+                        &self.engine,
+                        solver,
+                        &compiled.states,
+                        scene,
+                        substeps,
+                        sub_dt,
+                        &mut encoder,
+                    )?;
+                } else if let Some(motion) = &mut compiled.motion {
+                    motion.encode_prepare_frame(
+                        &self.engine,
+                        solver,
+                        &compiled.states,
+                        scene.state(),
+                        &mut encoder,
+                    )?;
+                }
+                if let Some(loops) = &mut compiled.loops {
+                    loops.encode_prepare_frame(
+                        queue,
+                        scene,
+                        &compiled.states,
+                        active,
+                        &mut encoder,
+                    )?;
+                }
+                if let Some(activation) = &compiled.activation {
+                    activation.prepare(
+                        &self.engine,
+                        scene,
+                        &selection,
+                        compiled.contacts.as_ref().unwrap(),
+                    )?;
+                }
+                if use_momentum {
+                    if let Some(momentum) = &compiled.momentum {
+                        momentum.prepare_with_correction(&self.engine, sub_dt, false);
+                    }
+                }
+                if scene.model().joint_count != 0 && !skip_gpu_refresh {
+                    let [input, scratch] = &mut compiled.states;
+                    solver.encode_refresh_gpu(
+                        &mut encoder,
+                        scene.model(),
+                        input,
+                        scene.control(),
+                        scratch,
+                    )?;
+                    for (from, to) in [
+                        (
+                            scratch.body_q.device_buffer_current()?,
+                            input.body_q.device_buffer_current()?,
+                        ),
+                        (
+                            scratch.body_qd.device_buffer_current()?,
+                            input.body_qd.device_buffer_current()?,
+                        ),
+                        (
+                            solver.gpu_position_compensation_buffer(scratch)?,
+                            solver.gpu_position_compensation_buffer(input)?,
+                        ),
+                    ] {
+                        encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+                    }
+                }
+                if substeps > 1 && compiled.loops.is_none() && compiled.damping.is_none() {
+                    let src = compiled.states[0].body_f.device_buffer_current()?;
+                    let dst = compiled.states[1].body_f.device_buffer_current()?;
+                    encoder.copy_buffer_to_buffer(src, 0, dst, 0, src.size());
+                }
+                if let Some(loops) = &compiled.loops {
+                    loops.write_params(queue, sub_dt);
+                }
+                if let Some(distance) = &compiled.distance {
+                    distance.prepare_batch_params(queue, &mut encoder, sub_dt, substeps)?;
+                }
+                for i in 0..substeps {
+                    let side = i % 2;
+                    if i > 0 && compiled.loops.is_none() {
+                        if let Some(damping) = &compiled.damping {
+                            damping.encode_restore(&mut encoder, &compiled.states[side])?;
+                        }
+                    }
+                    if let Some(damping) = &compiled.damping {
+                        damping.encode_dispatch(&mut encoder, side);
+                    }
+                    if let Some(loops) = &compiled.loops {
+                        loops.encode_dispatch_prepared(&mut encoder, side);
+                    }
+                    let [a, b] = &mut compiled.states;
+                    let (input, output) = if side == 0 { (a, b) } else { (b, a) };
+                    solver.encode_step_gpu(
+                        &mut encoder,
+                        scene.model(),
+                        input,
+                        scene.control(),
+                        sub_dt,
+                        output,
+                    )?;
+                    if let Some(loops) = &compiled.loops {
+                        loops.encode_restore(&mut encoder, [input, output])?;
+                    }
+                    if use_momentum {
+                        if let Some(contacts) = &compiled.contacts {
+                            if compiled.momentum.is_some() {
+                                contacts.encode_copy_projection_reference(&mut encoder, solver, input)?;
+                            }
+                        }
+                    }
+                    if let Some(distance) = &compiled.distance {
+                        let shared_mass = compiled.loops.as_ref().map(|l| l.mass_buffer());
+                        distance.encode_dispatch_prepared_with_mass(&mut encoder, side, shared_mass)?;
+                    }
+                    if compiled.contacts.is_some() || compiled.distance.is_some() {
+                        solver.encode_drift_gpu(
+                            &mut encoder,
+                            scene.model(),
+                            input,
+                            scene.control(),
+                            sub_dt,
+                            output,
+                        )?;
+                    }
+                    if use_momentum {
+                        if let Some(momentum) = &compiled.momentum {
+                            momentum.encode_profiled(&mut encoder, side, None);
+                        }
+                    }
+                }
+                let output = &compiled.states[substeps % 2];
+                let buffers = [
+                    solver.gpu_status_buffer().unwrap(),
+                    output
+                        .body_q
+                        .device_buffer()
+                        .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                    output
+                        .body_qd
+                        .device_buffer()
+                        .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                    output
+                        .joint_q
+                        .device_buffer()
+                        .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                    output
+                        .joint_qd
+                        .device_buffer()
+                        .unwrap_or(solver.gpu_status_buffer().unwrap()),
+                ];
+                for (i, buffer) in buffers.into_iter().enumerate() {
+                    let size = compiled.offsets[i + 1] - compiled.offsets[i];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            buffer,
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[i],
+                            size,
+                        );
+                    }
+                }
+                if let Some(distance) = &compiled.distance {
+                    let size = compiled.offsets[6] - compiled.offsets[5];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            &distance.samples,
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[5],
+                            size,
+                        );
+                    }
+                }
+                if let Some(activation) = &compiled.activation {
+                    let size = compiled.offsets[10] - compiled.offsets[9];
+                    if size != 0 {
+                        encoder.copy_buffer_to_buffer(
+                            activation.body_mask(),
+                            0,
+                            &compiled.readback,
+                            compiled.offsets[9],
+                            size,
+                        );
+                    }
+                }
+                if compiled.residues().is_some() {
+                    for (section, buffer) in [
+                        (10, solver.gpu_position_compensation_buffer(output)?),
+                        (11, solver.gpu_coordinate_compensation_buffer(output)?),
+                    ] {
+                        let size = compiled.offsets[section + 1] - compiled.offsets[section];
+                        if size != 0 {
+                            encoder.copy_buffer_to_buffer(
+                                buffer,
+                                0,
+                                &compiled.readback,
+                                compiled.offsets[section],
+                                size,
+                            );
+                        }
+                    }
+                }
+                queue.submit([encoder.finish()]);
+                batched_readback = true;
+                Ok(())
+            })();
+            solver.substeps = configured;
+            (res, None)
+        } else {
         if let Some(prediction) = &compiled.native_prediction {
             let mut encoder = device.create_command_encoder(&Default::default());
             for p in prediction {
@@ -1588,8 +1884,10 @@ impl RuntimeGpu {
             soil.begin_profile(queue, sub_dt as f32, substeps);
         }
         solver.substeps = 1;
-        if let Some(momentum) = &compiled.momentum {
-            momentum.prepare(&self.engine, sub_dt);
+        if use_momentum {
+            if let Some(momentum) = &compiled.momentum {
+                momentum.prepare_with_correction(&self.engine, sub_dt, !fast_no_contacts);
+            }
         }
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = (|| {
@@ -1601,7 +1899,7 @@ impl RuntimeGpu {
                 .soil
                 .as_ref()
                 .and_then(|soil| soil.profile_host_start());
-            if scene.model().joint_count != 0 {
+            if scene.model().joint_count != 0 && !skip_gpu_refresh {
                 let [input, scratch] = &mut compiled.states;
                 solver.set_gpu_dispatch_timestamps(
                     self.soil
@@ -1641,18 +1939,49 @@ impl RuntimeGpu {
             for i in 0..substeps {
                 #[cfg(test)]
                 trace_soil_runtime(&format!("substep {i}/{substeps} begin"));
+                let mut next_had_host_contacts = compiled.had_host_contacts;
                 if let Some(contacts) = &compiled.contacts {
                     if let Some(host) = host_contacts {
-                        contacts.upload_host_contacts(&self.engine, scene.model(), host)?;
-                        contacts.predict_uploaded(
+                        if i == 0 {
+                            if fast_no_contacts && !next_had_host_contacts {
+                                // Previous step already cleared GPU contact rows/episodes and this
+                                // step has zero host contacts; skip redundant GPU contact passes.
+                            } else {
+                                contacts.upload_host_contacts(&self.engine, scene.model(), host)?;
+                                contacts.predict_uploaded(
+                                    &self.engine,
+                                    i % 2,
+                                    compiled.activation.as_ref(),
+                                    solver.contact_impacts,
+                                )?;
+                                next_had_host_contacts = !fast_no_contacts;
+                                if fast_no_contacts && substeps > 1 && compiled.loops.is_none() {
+                                    let src = compiled.states[0].body_f.device_buffer_current()?;
+                                    let dst = compiled.states[1].body_f.device_buffer_current()?;
+                                    let mut encoder = device.create_command_encoder(&Default::default());
+                                    encoder.copy_buffer_to_buffer(src, 0, dst, 0, src.size());
+                                    queue.submit([encoder.finish()]);
+                                }
+                            }
+                        } else if !fast_no_contacts {
+                            contacts.predict_uploaded(
+                                &self.engine,
+                                i % 2,
+                                compiled.activation.as_ref(),
+                                solver.contact_impacts,
+                            )?;
+                        }
+                    } else {
+                        next_had_host_contacts = true;
+                        contacts.predict(
                             &self.engine,
                             i % 2,
                             compiled.activation.as_ref(),
+                            solver.contact_impacts,
                         )?;
-                    } else {
-                        contacts.predict(&self.engine, i % 2, compiled.activation.as_ref())?;
                     }
                 }
+                compiled.had_host_contacts = next_had_host_contacts;
                 if let Some(damping) = &compiled.damping {
                     damping.dispatch(&self.engine, i % 2);
                 }
@@ -1763,42 +2092,68 @@ impl RuntimeGpu {
                         probe.after_drift(&self.engine, solver, output, sub_dt)?;
                     }
                 }
-                if let Some(loops) = &compiled.loops {
-                    loops.restore(&self.engine, [input, output])?;
-                }
+                let copy_contacts = !no_host_contacts;
                 if let Some(contacts) = &mut compiled.contacts {
-                    if let Some(distance) = &compiled.distance {
-                        if distance.needs_contact_prediction() {
-                            contacts.correct_with_prediction(
-                                &self.engine,
-                                distance,
-                                i % 2,
-                                sub_dt,
-                                substeps,
-                                i,
-                            )?;
-                        } else {
-                            distance.prepare_scalar_rows(
-                                &self.engine,
-                                i % 2,
-                                sub_dt,
-                                substeps,
-                                i,
-                            )?;
-                            contacts.correct(&self.engine, i % 2, i)?;
+                    if fast_no_contacts || regularized_only {
+                        if compiled.loops.is_some() || (use_momentum && compiled.momentum.is_some()) {
+                            let mut encoder = device.create_command_encoder(&Default::default());
+                            if let Some(loops) = &compiled.loops {
+                                loops.encode_restore(&mut encoder, [input, output])?;
+                            }
+                            if use_momentum && compiled.momentum.is_some() {
+                                contacts.encode_copy_projection_reference(
+                                    &mut encoder,
+                                    solver,
+                                    input,
+                                )?;
+                            }
+                            queue.submit([encoder.finish()]);
                         }
+                        if let Some(distance) = &compiled.distance {
+                            distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
+                        }
+                        solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
                     } else {
-                        contacts.correct(&self.engine, i % 2, i)?;
+                        if let Some(loops) = &compiled.loops {
+                            loops.restore(&self.engine, [input, output])?;
+                        }
+                        if let Some(distance) = &compiled.distance {
+                            if distance.needs_contact_prediction() {
+                                contacts.correct_with_prediction(
+                                    &self.engine,
+                                    distance,
+                                    i % 2,
+                                    sub_dt,
+                                    substeps,
+                                    i,
+                                    copy_contacts,
+                                )?;
+                            } else {
+                                distance.prepare_scalar_rows(
+                                    &self.engine,
+                                    i % 2,
+                                    sub_dt,
+                                    substeps,
+                                    i,
+                                )?;
+                                contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
+                            }
+                        } else {
+                            contacts.correct(&self.engine, i % 2, i, copy_contacts)?;
+                        }
+                        contacts.drift(solver, scene, input, output, sub_dt)?;
                     }
-                    contacts.drift(solver, scene, input, output, sub_dt)?;
                 }
-                if compiled.contacts.is_none()
-                    && let Some(distance) = &compiled.distance
-                {
-                    distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
-                    solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
+                if compiled.contacts.is_none() {
+                    if let Some(loops) = &compiled.loops {
+                        loops.restore(&self.engine, [input, output])?;
+                    }
+                    if let Some(distance) = &compiled.distance {
+                        distance.dispatch(&self.engine, i % 2, sub_dt, substeps, i)?;
+                        solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
+                    }
                 }
-                let momentum_timestamps = if compiled.momentum.is_some() {
+                let momentum_timestamps = if use_momentum && compiled.momentum.is_some() {
                     self.soil
                         .as_mut()
                         .and_then(|s| s.machine_timestamp("momentum", Some(i)))
@@ -1807,14 +2162,18 @@ impl RuntimeGpu {
                 };
                 if let Some(reactions) = &compiled.reactions {
                     reactions.dispatch_before_halt(&self.engine, i % 2, sub_dt, i, |encoder| {
-                        if let Some(momentum) = &compiled.momentum {
-                            momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
+                        if use_momentum {
+                            if let Some(momentum) = &compiled.momentum {
+                                momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
+                            }
                         }
                     });
-                } else if let Some(momentum) = &compiled.momentum {
-                    let mut encoder = device.create_command_encoder(&Default::default());
-                    momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
-                    queue.submit([encoder.finish()]);
+                } else if use_momentum {
+                    if let Some(momentum) = &compiled.momentum {
+                        let mut encoder = device.create_command_encoder(&Default::default());
+                        momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
+                        queue.submit([encoder.finish()]);
+                    }
                 }
                 if let Some(soil) = &mut self.soil {
                     soil.profile_host_end(soil::ProfileHostStage::Corrections, corrections_start);
@@ -1855,6 +2214,21 @@ impl RuntimeGpu {
         };
         #[cfg(test)]
         trace_soil_runtime("dispatch validation completed");
+        (result, validation)
+        };
+        let completion = if single_batch {
+            None
+        } else {
+            self.soil
+                .as_ref()
+                .map(|soil| {
+                    soil_completion::CompletionDeadline::new(
+                        self.engine.device_health().unwrap(),
+                        soil.completion_timeout,
+                    )
+                })
+                .transpose()?
+        };
         result?;
         if let Some(error) = validation {
             return Err(Error::Gpu(format!(
@@ -1905,6 +2279,7 @@ impl RuntimeGpu {
                 return Err(Error::Solver("uncommitted GPU break notification".into()));
             }
         }
+        if !batched_readback {
         let output = &compiled.states[substeps % 2];
         let mut encoder = device.create_command_encoder(&Default::default());
         if let Some(soil) = &self.soil {
@@ -2023,6 +2398,7 @@ impl RuntimeGpu {
             }
         }
         queue.submit([encoder.finish()]);
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         compiled
             .readback
@@ -2235,12 +2611,17 @@ impl RuntimeGpu {
                 return Err(Error::Solver("nonfinite GPU cone reaction".into()));
             }
         }
-        let contacts = compiled
-            .contacts
-            .as_ref()
-            .map(|contacts| contacts.readings(&self.engine, completed, sub_dt, completion.as_ref()))
-            .transpose()?
-            .unwrap_or_default();
+        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0) || regularized_only;
+        let contacts = if skip_contact_readback {
+            Vec::new()
+        } else {
+            compiled
+                .contacts
+                .as_ref()
+                .map(|contacts| contacts.readings(&self.engine, completed, sub_dt, completion.as_ref()))
+                .transpose()?
+                .unwrap_or_default()
+        };
         for (index, &awake) in selected.iter().enumerate() {
             if !awake {
                 next.body_q.host_mut()?[index] = scene.state().body_q.host()?[index];
@@ -2293,10 +2674,14 @@ impl RuntimeGpu {
                 - compiled.offsets[10]
                 + event_count * 112
                 + notification_bytes
-                + compiled
-                    .contacts
-                    .as_ref()
-                    .map_or(0, |c| c.readback_bytes(completed));
+                + if skip_contact_readback {
+                    0
+                } else {
+                    compiled
+                        .contacts
+                        .as_ref()
+                        .map_or(0, |c| c.readback_bytes(completed))
+                };
         self.diagnostics.last_state_upload_bytes =
             compiled.offsets[5] - 4 + scene.model().body_count as u64 * 32;
         Ok(Segment {

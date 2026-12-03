@@ -775,6 +775,9 @@ pub struct Model {
     /// Per-DOF Coulomb-style damping coefficient (N·m·s/rad or N·s/m).
     /// 0 = none. Damping torque each step is `−friction·qd`.
     pub joint_friction: Buffer<Real>,
+    /// Per-DOF reflected rotor inertia (armature, kg·m² or kg) added to the
+    /// diagonal of the joint-space inertia matrix `M(q)` / ABA `D`. Length = `joint_dof_total`.
+    pub joint_armature: Buffer<Real>,
     /// Per-DOF effort cap (N·m or N). `NaN` = unlimited. Applied
     /// torque (joint_force + drive + friction) is clamped to
     /// `[−effort_limit, +effort_limit]`.
@@ -1249,6 +1252,7 @@ impl Model {
             joint_limit_references: Buffer::from_vec(Vec::new(), s),
             joint_frame_references: Buffer::from_vec(Vec::new(), s),
             joint_friction: Buffer::from_vec(Vec::new(), s),
+            joint_armature: Buffer::from_vec(Vec::new(), s),
             joint_effort_limit: Buffer::from_vec(Vec::new(), s),
             joint_velocity_limit: Buffer::from_vec(Vec::new(), s),
             joint_compliance: Buffer::from_vec(Vec::new(), s),
@@ -1425,6 +1429,7 @@ impl Model {
         up!(joint_limit_references);
         up!(joint_frame_references);
         up!(joint_friction);
+        up!(joint_armature);
         up!(joint_effort_limit);
         up!(joint_velocity_limit);
         up!(joint_compliance);

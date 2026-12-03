@@ -1644,6 +1644,24 @@ impl RigidScene {
         })
     }
 
+    /// Set reflected rotor inertia (armature, kg·m² or kg) on a joint axis.
+    pub fn set_joint_armature(
+        &mut self,
+        id: JointHandle,
+        axis: JointAxis,
+        armature: Real,
+    ) -> Result<()> {
+        axis.dof(self.joint(id).ok_or_else(|| missing("joint"))?.kind)?;
+        if !armature.is_finite() || armature < 0.0 {
+            return Err(Error::Build("invalid joint axis armature".into()));
+        }
+        self.edit(|d| {
+            d.joint_axes.get_mut(&id).ok_or_else(|| missing("joint"))?[axis as usize].armature =
+                armature;
+            Ok(())
+        })
+    }
+
     /// Cap a tree rate or external-loop coordinate rate in m/s or rad/s; None removes it.
     /// External angular rates use the rotation-log coordinates shared with drives.
     pub fn set_joint_velocity_limit(
@@ -1744,6 +1762,69 @@ impl RigidScene {
             for body in ends.into_iter().flatten() {
                 self.activate_body(body);
             }
+        }
+        Ok(())
+    }
+
+    /// Update a joint axis's direct torque/force feedforward in place without rebuilding.
+    pub fn set_joint_feedforward(
+        &mut self,
+        id: JointHandle,
+        axis: JointAxis,
+        effort: Real,
+    ) -> Result<()> {
+        if !effort.is_finite() {
+            return Err(Error::Build("joint feedforward effort must be finite".into()));
+        }
+        axis.dof(self.joint(id).ok_or_else(|| missing("joint"))?.kind)?;
+        let dof = self.snapshot.joint_layouts[&id][axis as usize].expect("validated joint axis");
+        if let Some(joint) = self.joint_index(id) {
+            let offset = self.model().joint_dof_offset.host()?[joint.index()] as usize;
+            let slot = &mut self.snapshot.control.joint_force.host_mut()?[offset + dof];
+            if *slot != effort {
+                *slot = effort;
+                self.touch_dynamics();
+            }
+        }
+        Ok(())
+    }
+
+    /// Write per-DOF feedforward torques for one compiled articulation in place.
+    pub fn set_articulation_feedforward(
+        &mut self,
+        articulation: usize,
+        efforts: &[Real],
+    ) -> Result<()> {
+        if efforts.iter().any(|v| !v.is_finite()) {
+            return Err(Error::Build("articulation feedforward must be finite".into()));
+        }
+        let model = &self.snapshot.model;
+        let (j_begin, j_end) = if model.articulation_count == 0 {
+            if articulation != 0 {
+                return Err(Error::Build("articulation out of range".into()));
+            }
+            (0, model.joint_count)
+        } else {
+            let starts = model.articulation_start.host()?;
+            if articulation + 1 >= starts.len() {
+                return Err(Error::Build("articulation out of range".into()));
+            }
+            (starts[articulation] as usize, starts[articulation + 1] as usize)
+        };
+        let offsets = model.joint_dof_offset.host()?;
+        let dof_begin = offsets[j_begin] as usize;
+        let dof_end = offsets[j_end] as usize;
+        if efforts.len() != dof_end - dof_begin {
+            return Err(Error::Build(format!(
+                "articulation feedforward len {} != DOFs {}",
+                efforts.len(),
+                dof_end - dof_begin
+            )));
+        }
+        let forces = self.snapshot.control.joint_force.host_mut()?;
+        if &forces[dof_begin..dof_end] != efforts {
+            forces[dof_begin..dof_end].copy_from_slice(efforts);
+            self.touch_dynamics();
         }
         Ok(())
     }
@@ -2469,6 +2550,7 @@ fn compile(d: &Description, gravity: Vec3, old: Option<&Snapshot>) -> Result<Sna
                 motor.apply(&mut control, offset + dof)?;
             }
             control.joint_damping.host_mut()?[offset + dof] = settings.brake;
+            model.joint_armature.host_mut()?[offset + dof] = settings.armature;
         }
     }
     let mut body_handles = vec![BodyHandle(0); model.body_count];

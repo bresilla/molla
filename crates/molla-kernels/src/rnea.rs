@@ -89,7 +89,7 @@ impl InverseDynamicsKernel {
 
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea model"),
-            entries: &storage_entries(15, true),
+            entries: &storage_entries(16, true),
         });
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::rnea state"),
@@ -295,6 +295,12 @@ impl InverseDynamicsKernel {
                 buffer_entry(12, model.joint_reversed.device_buffer())?,
                 buffer_entry(13, model.joint_motion_flags.device_buffer())?,
                 buffer_entry(14, model.body_flags.device_buffer())?,
+                buffer_entry_or_dummy(
+                    15,
+                    model.joint_armature.device_buffer(),
+                    model.joint_dof_total == 0,
+                    &self.dummy_buf,
+                )?,
             ],
         });
 

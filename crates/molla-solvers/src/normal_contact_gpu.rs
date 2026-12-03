@@ -90,6 +90,37 @@ impl ResidentNormalContacts {
         capacity: u32,
         track_shape_owners: &[u32],
     ) -> Result<Self> {
+        Self::new_with_options(
+            device,
+            model,
+            states,
+            pair_a,
+            pair_b,
+            pair_count,
+            manifold_counts,
+            manifold_points,
+            status,
+            capacity,
+            track_shape_owners,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_with_options(
+        device: &wgpu::Device,
+        model: &Model,
+        states: &[ContactStateBuffers<'_>],
+        pair_a: &wgpu::Buffer,
+        pair_b: &wgpu::Buffer,
+        pair_count: &wgpu::Buffer,
+        manifold_counts: &wgpu::Buffer,
+        manifold_points: &wgpu::Buffer,
+        status: &wgpu::Buffer,
+        capacity: u32,
+        track_shape_owners: &[u32],
+        regularized_friction: bool,
+    ) -> Result<Self> {
         let limits = device.limits();
         let row_count = capacity
             .checked_mul(RESIDENT_MANIFOLD_POINTS)
@@ -158,6 +189,10 @@ impl ResidentNormalContacts {
                 model.body_count as u32,
                 model.shape_count as u32,
                 RESIDENT_MANIFOLD_POINTS,
+                u32::from(regularized_friction),
+                0,
+                0,
+                0,
             ]),
             true,
         );

@@ -176,12 +176,13 @@ impl RuntimeDamping {
         }))
     }
 
-    pub(super) fn prepare_frame(
+    pub(super) fn encode_prepare_frame(
         &mut self,
         engine: &Engine,
         scene: &RigidScene,
         state: &State,
         dt: Real,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         let narrow = |damping: Real| -> Result<f32> {
             let value = if damping > 0. {
@@ -215,10 +216,6 @@ impl RuntimeDamping {
             0,
             bytemuck::cast_slice(&self.bodies),
         );
-        let mut encoder = engine
-            .device()
-            .unwrap()
-            .create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(
             state.body_f.device_buffer_current()?,
             0,
@@ -226,8 +223,56 @@ impl RuntimeDamping {
             0,
             self.bodies.len() as u64 * 32,
         );
-        engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
+    }
+
+    pub(super) fn prepare_frame(
+        &mut self,
+        engine: &Engine,
+        scene: &RigidScene,
+        state: &State,
+        dt: Real,
+    ) -> Result<()> {
+        let mut encoder = engine
+            .device()
+            .unwrap()
+            .create_command_encoder(&Default::default());
+        self.encode_prepare_frame(engine, scene, state, dt, &mut encoder)?;
+        if self.enabled {
+            engine.queue().unwrap().submit([encoder.finish()]);
+        }
+        Ok(())
+    }
+
+    pub(super) fn encode_restore(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        state: &State,
+    ) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        encoder.copy_buffer_to_buffer(
+            &self.external,
+            0,
+            state.body_f.device_buffer_current()?,
+            0,
+            self.bodies.len() as u64 * 32,
+        );
+        Ok(())
+    }
+
+    pub(super) fn encode_dispatch(&self, encoder: &mut wgpu::CommandEncoder, side: usize) {
+        if !self.enabled {
+            return;
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("body damping"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.groups[side], &[]);
+        pass.dispatch_workgroups((self.bodies.len() as u32).div_ceil(64), 1, 1);
     }
 
     pub(super) fn dispatch(&self, engine: &Engine, side: usize) {
@@ -238,15 +283,7 @@ impl RuntimeDamping {
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("body damping"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.groups[side], &[]);
-            pass.dispatch_workgroups((self.bodies.len() as u32).div_ceil(64), 1, 1);
-        }
+        self.encode_dispatch(&mut encoder, side);
         engine.queue().unwrap().submit([encoder.finish()]);
     }
 }

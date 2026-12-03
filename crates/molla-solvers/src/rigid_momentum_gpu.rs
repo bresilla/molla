@@ -224,9 +224,9 @@ impl MomentumGpu {
         if !arts.iter().any(|a| a[2] != 0) {
             return Ok(None);
         }
-        if width > 64 {
+        if width > 128 {
             return Err(Error::Gpu(
-                "floating momentum articulation exceeds 64 joints".into(),
+                "floating momentum articulation exceeds 128 joints".into(),
             ));
         }
         let device = engine.device().unwrap();
@@ -471,7 +471,12 @@ impl MomentumGpu {
         }))
     }
 
+    #[allow(dead_code)]
     pub fn prepare(&self, engine: &Engine, dt: Real) {
+        self.prepare_with_correction(engine, dt, self.correction);
+    }
+
+    pub fn prepare_with_correction(&self, engine: &Engine, dt: Real, correction: bool) {
         molla_core::gpu_write_buffer!(
             engine.queue().unwrap(),
             &self.params,
@@ -479,7 +484,7 @@ impl MomentumGpu {
             bytemuck::cast_slice(&[
                 (dt as f32).to_bits(),
                 self.articulations,
-                u32::from(self.correction),
+                u32::from(self.correction && correction),
                 0,
             ]),
         );

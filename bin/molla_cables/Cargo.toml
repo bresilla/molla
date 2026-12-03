@@ -29,6 +29,14 @@ path = "src/space_docking.rs"
 name = "molla_starship"
 path = "src/starship.rs"
 
+[[bin]]
+name = "molla_arm_ik"
+path = "src/arm_ik.rs"
+
+[[bin]]
+name = "molla_arm_swarm"
+path = "src/arm_swarm.rs"
+
 [lints]
 workspace = true
 

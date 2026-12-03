@@ -76,7 +76,7 @@ const TARGET_VEL:  u32 = 2u;
 const TARGET_PV:   u32 = 3u;
 const TARGET_EFF:  u32 = 4u;
 
-const MAX_WIDE_JOINTS: u32 = 64u;
+const MAX_WIDE_JOINTS: u32 = 128u;
 const SCRATCH_STRIDE: u32 = 192u;
 const OFF_IA:    u32 = 0u;   // 36 floats
 const OFF_DINV6: u32 = 36u;  // 36 floats
@@ -98,6 +98,7 @@ const OFF_QDD:   u32 = 180u; // 6 floats
 const OFF_META:  u32 = 186u; // [0]=active_mask, [1]=n_dof, [2]=parent_j_plus1
 
 override local_position_rounding: bool = false;
+override use_workgroup_scratch: bool = false;
 
 @group(0) @binding(0)  var<storage, read> joint_type:             array<u32>;
 @group(0) @binding(1)  var<storage, read> joint_parent:           array<i32>;
@@ -161,18 +162,48 @@ override local_position_rounding: bool = false;
 @group(5) @binding(2) var<storage, read> joint_cable_c_lin:   array<f32>;
 @group(5) @binding(3) var<storage, read> joint_cable_c_bend:  array<f32>;
 @group(5) @binding(4) var<storage, read> joint_muscle_torque: array<f32>;
+@group(5) @binding(5) var<storage, read> joint_armature:      array<f32>;
 
 // ─── Scratch helpers ─────────────────────────────────────────────
 
+const WG_MAX_JOINTS: u32 = 32u;
+var<workgroup> wg_s: array<f32, 6784>;
+var<workgroup> wg_fac: array<f32, 36>;
+var<workgroup> wg_sol: array<f32, 6>;
+var<private> wg_j_begin: u32 = 0u;
+
+fn sc_base(j: u32) -> u32 {
+    if (use_workgroup_scratch) {
+        return (j - wg_j_begin) * SCRATCH_STRIDE;
+    }
+    return j * SCRATCH_STRIDE;
+}
+fn sc_get(idx: u32) -> f32 {
+    if (use_workgroup_scratch) { return wg_s[idx]; }
+    return wide_scratch[idx];
+}
+fn sc_set(idx: u32, val: f32) {
+    if (use_workgroup_scratch) { wg_s[idx] = val; } else { wide_scratch[idx] = val; }
+}
+
 fn load_v3(base: u32, off: u32) -> vec3<f32> {
     let idx = base + off;
+    if (use_workgroup_scratch) {
+        return vec3<f32>(wg_s[idx], wg_s[idx + 1u], wg_s[idx + 2u]);
+    }
     return vec3<f32>(wide_scratch[idx], wide_scratch[idx + 1u], wide_scratch[idx + 2u]);
 }
 fn store_v3(base: u32, off: u32, v: vec3<f32>) {
     let idx = base + off;
-    wide_scratch[idx]      = v.x;
-    wide_scratch[idx + 1u] = v.y;
-    wide_scratch[idx + 2u] = v.z;
+    if (use_workgroup_scratch) {
+        wg_s[idx]      = v.x;
+        wg_s[idx + 1u] = v.y;
+        wg_s[idx + 2u] = v.z;
+    } else {
+        wide_scratch[idx]      = v.x;
+        wide_scratch[idx + 1u] = v.y;
+        wide_scratch[idx + 2u] = v.z;
+    }
 }
 fn load_col(base: u32, off: u32, d: u32) -> vec3<f32> {
     return load_v3(base, off + d * 3u);
@@ -181,10 +212,54 @@ fn store_col(base: u32, off: u32, d: u32, v: vec3<f32>) {
     store_v3(base, off + d * 3u, v);
 }
 fn load_u32(base: u32, slot: u32) -> u32 {
-    return bitcast<u32>(wide_scratch[base + OFF_META + slot]);
+    return bitcast<u32>(sc_get(base + OFF_META + slot));
 }
 fn store_u32(base: u32, slot: u32, val: u32) {
-    wide_scratch[base + OFF_META + slot] = bitcast<f32>(val);
+    sc_set(base + OFF_META + slot, bitcast<f32>(val));
+}
+
+// Register-resident symmetric 6x6 spatial inertia: [a, b; transpose(b), c]
+struct SMat6 {
+    a: mat3x3<f32>,
+    b: mat3x3<f32>,
+    c: mat3x3<f32>,
+};
+
+struct SpatialPair {
+    lin: vec3<f32>,
+    ang: vec3<f32>,
+};
+
+fn store_smat6(base: u32, m: SMat6) {
+    store_v3(base, OFF_IA + 0u,  m.a[0]);
+    store_v3(base, OFF_IA + 3u,  m.a[1]);
+    store_v3(base, OFF_IA + 6u,  m.a[2]);
+    store_v3(base, OFF_IA + 9u,  m.b[0]);
+    store_v3(base, OFF_IA + 12u, m.b[1]);
+    store_v3(base, OFF_IA + 15u, m.b[2]);
+    store_v3(base, OFF_IA + 18u, m.c[0]);
+    store_v3(base, OFF_IA + 21u, m.c[1]);
+    store_v3(base, OFF_IA + 24u, m.c[2]);
+}
+
+fn load_smat6(base: u32) -> SMat6 {
+    return SMat6(
+        mat3x3<f32>(load_v3(base, OFF_IA + 0u),  load_v3(base, OFF_IA + 3u),  load_v3(base, OFF_IA + 6u)),
+        mat3x3<f32>(load_v3(base, OFF_IA + 9u),  load_v3(base, OFF_IA + 12u), load_v3(base, OFF_IA + 15u)),
+        mat3x3<f32>(load_v3(base, OFF_IA + 18u), load_v3(base, OFF_IA + 21u), load_v3(base, OFF_IA + 24u)),
+    );
+}
+
+fn add_smat6(base: u32, m: SMat6) {
+    store_v3(base, OFF_IA + 0u,  load_v3(base, OFF_IA + 0u)  + m.a[0]);
+    store_v3(base, OFF_IA + 3u,  load_v3(base, OFF_IA + 3u)  + m.a[1]);
+    store_v3(base, OFF_IA + 6u,  load_v3(base, OFF_IA + 6u)  + m.a[2]);
+    store_v3(base, OFF_IA + 9u,  load_v3(base, OFF_IA + 9u)  + m.b[0]);
+    store_v3(base, OFF_IA + 12u, load_v3(base, OFF_IA + 12u) + m.b[1]);
+    store_v3(base, OFF_IA + 15u, load_v3(base, OFF_IA + 15u) + m.b[2]);
+    store_v3(base, OFF_IA + 18u, load_v3(base, OFF_IA + 18u) + m.c[0]);
+    store_v3(base, OFF_IA + 21u, load_v3(base, OFF_IA + 21u) + m.c[1]);
+    store_v3(base, OFF_IA + 24u, load_v3(base, OFF_IA + 24u) + m.c[2]);
 }
 
 // ─── Math & kinematic helpers ────────────────────────────────────
@@ -358,45 +433,40 @@ fn spatial_cross_dual_ang(va: vec3<f32>, wa: vec3<f32>, vb: vec3<f32>, wb: vec3<
     return cross(wa, wb) + cross(va, vb);
 }
 
-fn smat6_mul_sv(m: array<f32, 36>, v_lin: vec3<f32>, v_ang: vec3<f32>) -> array<f32, 6> {
-    let x = array<f32, 6>(v_lin.x, v_lin.y, v_lin.z, v_ang.x, v_ang.y, v_ang.z);
-    var out: array<f32, 6>;
-    for (var i = 0u; i < 6u; i = i + 1u) {
-        var s = 0.0;
-        for (var j = 0u; j < 6u; j = j + 1u) {
-            s += m[i * 6u + j] * x[j];
-        }
-        out[i] = s;
-    }
-    return out;
+fn smat6_mul_sv(m: SMat6, v_lin: vec3<f32>, v_ang: vec3<f32>) -> SpatialPair {
+    return SpatialPair(
+        m.a * v_lin + m.b * v_ang,
+        transpose(m.b) * v_lin + m.c * v_ang,
+    );
 }
 
-fn smat6_from_body(mass: f32, com: vec3<f32>, i_world: mat3x3<f32>) -> array<f32, 36> {
-    var m: array<f32, 36>;
-    for (var i = 0u; i < 36u; i = i + 1u) { m[i] = 0.0; }
-    m[0u] = mass; m[7u] = mass; m[14u] = mass;
-    let sx = mat3x3<f32>(
-        vec3<f32>(0.0, com.z, -com.y),
-        vec3<f32>(-com.z, 0.0, com.x),
-        vec3<f32>(com.y, -com.x, 0.0),
+fn smat6_sub_outer(m: SMat6, ul: vec3<f32>, ua: vec3<f32>, vl: vec3<f32>, va: vec3<f32>) -> SMat6 {
+    return SMat6(
+        m.a - mat3x3<f32>(ul * vl.x, ul * vl.y, ul * vl.z),
+        m.b - mat3x3<f32>(ul * va.x, ul * va.y, ul * va.z),
+        m.c - mat3x3<f32>(ua * va.x, ua * va.y, ua * va.z),
     );
-    let s2 = sx * sx;
-    m[3u]  = -mass * sx[0][0]; m[4u]  = -mass * sx[1][0]; m[5u]  = -mass * sx[2][0];
-    m[9u]  = -mass * sx[0][1]; m[10u] = -mass * sx[1][1]; m[11u] = -mass * sx[2][1];
-    m[15u] = -mass * sx[0][2]; m[16u] = -mass * sx[1][2]; m[17u] = -mass * sx[2][2];
-    m[18u] =  mass * sx[0][0]; m[19u] =  mass * sx[1][0]; m[20u] =  mass * sx[2][0];
-    m[24u] =  mass * sx[0][1]; m[25u] =  mass * sx[1][1]; m[26u] =  mass * sx[2][1];
-    m[30u] =  mass * sx[0][2]; m[31u] =  mass * sx[1][2]; m[32u] =  mass * sx[2][2];
-    m[21u] = i_world[0][0] - mass * s2[0][0];
-    m[22u] = i_world[1][0] - mass * s2[1][0];
-    m[23u] = i_world[2][0] - mass * s2[2][0];
-    m[27u] = i_world[0][1] - mass * s2[0][1];
-    m[28u] = i_world[1][1] - mass * s2[1][1];
-    m[29u] = i_world[2][1] - mass * s2[2][1];
-    m[33u] = i_world[0][2] - mass * s2[0][2];
-    m[34u] = i_world[1][2] - mass * s2[1][2];
-    m[35u] = i_world[2][2] - mass * s2[2][2];
-    return m;
+}
+
+fn smat6_from_body(mass: f32, com: vec3<f32>, i_world: mat3x3<f32>) -> SMat6 {
+    let a = mat3x3<f32>(
+        vec3<f32>(mass, 0.0, 0.0),
+        vec3<f32>(0.0, mass, 0.0),
+        vec3<f32>(0.0, 0.0, mass),
+    );
+    let mc = mass * com;
+    let b = mat3x3<f32>(
+        vec3<f32>(0.0, -mc.z, mc.y),
+        vec3<f32>(mc.z, 0.0, -mc.x),
+        vec3<f32>(-mc.y, mc.x, 0.0),
+    );
+    let c2 = dot(com, com);
+    let c = i_world + mass * mat3x3<f32>(
+        vec3<f32>(c2 - com.x * com.x, -com.x * com.y, -com.x * com.z),
+        vec3<f32>(-com.y * com.x, c2 - com.y * com.y, -com.y * com.z),
+        vec3<f32>(-com.z * com.x, -com.z * com.y, c2 - com.z * com.z),
+    );
+    return SMat6(a, b, c);
 }
 
 fn advance_kinematic(child: u32) {
@@ -423,16 +493,500 @@ fn advance_kinematic(child: u32) {
     );
 }
 
+const MAX_WIDE_FEEDBACK: u32 = 16u;
+const MAX_WIDE_PROBES:   u32 = 140u;
+const ART_FB_STRIDE:     u32 = 640u;
+const FB_OFF_MAT:        u32 = 0u;   // 16 * 16 = 256 floats
+const FB_OFF_RHS:        u32 = 256u; // 16 floats
+const FB_OFF_LIM:        u32 = 272u; // 16 floats
+const FB_OFF_TRQ:        u32 = 288u; // 16 floats
+const FB_OFF_PROBES:     u32 = 304u; // 140 u32s packed as (k << 3) | d
+const FB_OFF_CHAIN:      u32 = 444u; // 64 u32s for ancestor chain walk
+const OFF_RESP_FORCE:    u32 = 0u;   // inside OFF_IA[0..6]
+const OFF_RESP_OUT:      u32 = 6u;   // inside OFF_IA[6..12]
+const OFF_RESP_CORR:     u32 = 12u;  // inside OFF_IA[12..18]
+
+// Exact diagonal effective inverse inertia M^{-1}[(cur_k, cur_d), (cur_k, cur_d)]
+// computed by walking only the ancestor chain of `cur_k` (O(depth) instead of O(n)).
+fn wide_unit_diag_response(fb_chain: u32, j_begin: u32, cur_k: u32, cur_d: u32) -> f32 {
+    var depth = 0u;
+    var cur_j = j_begin + cur_k;
+    var pl = vec3<f32>(0.0);
+    var pa = vec3<f32>(0.0);
+    loop {
+        let base = sc_base(cur_j);
+        if ((body_flags[u32(joint_child[cur_j])] & 3u) != 0u) {
+            break;
+        }
+        sc_set(fb_chain + depth, bitcast<f32>(cur_j));
+        depth = depth + 1u;
+        let active_mask = load_u32(base, 0u);
+        let n_dof = load_u32(base, 1u);
+        let parent_j_plus1 = load_u32(base, 2u);
+        let is_leaf = depth == 1u;
+        for (var d = 0u; d < n_dof; d = d + 1u) {
+            if ((active_mask & (1u << d)) != 0u) {
+                let f_d = select(0.0, 1.0, is_leaf && d == cur_d);
+                sc_set(base + OFF_UTAU + d, f_d
+                    - dot(load_col(base, OFF_SLIN, d), pl)
+                    - dot(load_col(base, OFF_SANG, d), pa));
+            } else {
+                sc_set(base + OFF_UTAU + d, 0.0);
+            }
+        }
+        var prop_l = pl;
+        var prop_a = pa;
+        for (var d = 0u; d < n_dof; d = d + 1u) {
+            if ((active_mask & (1u << d)) == 0u) { continue; }
+            var sc = 0.0;
+            for (var c = 0u; c < n_dof; c = c + 1u) {
+                sc += sc_get(base + OFF_DINV6 + d * 6u + c) * sc_get(base + OFF_UTAU + c);
+            }
+            prop_l += load_col(base, OFF_ULIN, d) * sc;
+            prop_a += load_col(base, OFF_UANG, d) * sc;
+        }
+        pl = prop_l;
+        pa = prop_a;
+        if (parent_j_plus1 == 0u || depth >= MAX_WIDE_JOINTS) { break; }
+        cur_j = parent_j_plus1 - 1u;
+    }
+    var par_l = vec3<f32>(0.0);
+    var par_a = vec3<f32>(0.0);
+    var out_diag = 0.0;
+    for (var s = 0u; s < depth; s = s + 1u) {
+        let idx = depth - 1u - s;
+        let j = bitcast<u32>(sc_get(fb_chain + idx));
+        let base = sc_base(j);
+        let active_mask = load_u32(base, 0u);
+        let n_dof = load_u32(base, 1u);
+        var al_k = par_l;
+        var aa_k = par_a;
+        for (var d = 0u; d < n_dof; d = d + 1u) {
+            var res_d = 0.0;
+            if ((active_mask & (1u << d)) != 0u) {
+                for (var c = 0u; c < n_dof; c = c + 1u) {
+                    if ((active_mask & (1u << c)) != 0u) {
+                        let val = sc_get(base + OFF_UTAU + c)
+                            - dot(load_col(base, OFF_ULIN, c), par_l)
+                            - dot(load_col(base, OFF_UANG, c), par_a);
+                        res_d += sc_get(base + OFF_DINV6 + d * 6u + c) * val;
+                    }
+                }
+                al_k += load_col(base, OFF_SLIN, d) * res_d;
+                aa_k += load_col(base, OFF_SANG, d) * res_d;
+            }
+            if (idx == 0u && d == cur_d) {
+                out_diag = res_d;
+            }
+        }
+        par_l = al_k;
+        par_a = aa_k;
+    }
+    return out_diag;
+}
+
+fn wide_clear_resp_force(j_begin: u32, n: u32) {
+    for (var k = 0u; k < n; k = k + 1u) {
+        let base = sc_base(j_begin + k);
+        for (var d = 0u; d < 6u; d = d + 1u) {
+            sc_set(base + OFF_IA + OFF_RESP_FORCE + d, 0.0);
+        }
+    }
+}
+
+fn wide_mass_response(j_begin: u32, n: u32) {
+    for (var k = 0u; k < n; k = k + 1u) {
+        let base = sc_base(j_begin + k);
+        store_v3(base, OFF_PLIN, vec3<f32>(0.0));
+        store_v3(base, OFF_PANG, vec3<f32>(0.0));
+    }
+    for (var ki = 0u; ki < n; ki = ki + 1u) {
+        let k = n - 1u - ki;
+        let j = j_begin + k;
+        let base = sc_base(j);
+        if ((body_flags[u32(joint_child[j])] & 3u) != 0u) {
+            continue;
+        }
+        let active_mask = load_u32(base, 0u);
+        let n_dof = load_u32(base, 1u);
+        let parent_j_plus1 = load_u32(base, 2u);
+        let pl = load_v3(base, OFF_PLIN);
+        let pa = load_v3(base, OFF_PANG);
+        var prop_l = pl;
+        var prop_a = pa;
+        if (n_dof == 1u) {
+            if ((active_mask & 1u) != 0u) {
+                let u0 = sc_get(base + OFF_IA + OFF_RESP_FORCE)
+                    - dot(load_col(base, OFF_SLIN, 0u), pl)
+                    - dot(load_col(base, OFF_SANG, 0u), pa);
+                sc_set(base + OFF_UTAU, u0);
+                let sc = sc_get(base + OFF_DINV6) * u0;
+                prop_l += load_col(base, OFF_ULIN, 0u) * sc;
+                prop_a += load_col(base, OFF_UANG, 0u) * sc;
+            } else {
+                sc_set(base + OFF_UTAU, 0.0);
+            }
+        } else {
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                if ((active_mask & (1u << d)) != 0u) {
+                    sc_set(base + OFF_UTAU + d, sc_get(base + OFF_IA + OFF_RESP_FORCE + d)
+                        - dot(load_col(base, OFF_SLIN, d), pl)
+                        - dot(load_col(base, OFF_SANG, d), pa));
+                } else {
+                    sc_set(base + OFF_UTAU + d, 0.0);
+                }
+            }
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                if ((active_mask & (1u << d)) == 0u) { continue; }
+                var sc = 0.0;
+                for (var c = 0u; c < n_dof; c = c + 1u) {
+                    sc += sc_get(base + OFF_DINV6 + d * 6u + c) * sc_get(base + OFF_UTAU + c);
+                }
+                prop_l += load_col(base, OFF_ULIN, d) * sc;
+                prop_a += load_col(base, OFF_UANG, d) * sc;
+            }
+        }
+        if (parent_j_plus1 > 0u) {
+            let p_base = sc_base(parent_j_plus1 - 1u);
+            store_v3(p_base, OFF_PLIN, load_v3(p_base, OFF_PLIN) + prop_l);
+            store_v3(p_base, OFF_PANG, load_v3(p_base, OFF_PANG) + prop_a);
+        }
+    }
+    for (var k = 0u; k < n; k = k + 1u) {
+        let j = j_begin + k;
+        let base = sc_base(j);
+        if ((body_flags[u32(joint_child[j])] & 3u) != 0u) {
+            store_v3(base, OFF_ALIN, vec3<f32>(0.0));
+            store_v3(base, OFF_AANG, vec3<f32>(0.0));
+            for (var d = 0u; d < 6u; d = d + 1u) {
+                sc_set(base + OFF_IA + OFF_RESP_OUT + d, 0.0);
+            }
+            continue;
+        }
+        let active_mask = load_u32(base, 0u);
+        let n_dof = load_u32(base, 1u);
+        let parent_j_plus1 = load_u32(base, 2u);
+        var par_l = vec3<f32>(0.0);
+        var par_a = vec3<f32>(0.0);
+        if (parent_j_plus1 > 0u) {
+            let p_base = sc_base(parent_j_plus1 - 1u);
+            par_l = load_v3(p_base, OFF_ALIN);
+            par_a = load_v3(p_base, OFF_AANG);
+        }
+        var al_k = par_l;
+        var aa_k = par_a;
+        if (n_dof == 1u) {
+            var res_0 = 0.0;
+            if ((active_mask & 1u) != 0u) {
+                let val = sc_get(base + OFF_UTAU)
+                    - dot(load_col(base, OFF_ULIN, 0u), par_l)
+                    - dot(load_col(base, OFF_UANG, 0u), par_a);
+                res_0 = sc_get(base + OFF_DINV6) * val;
+                al_k += load_col(base, OFF_SLIN, 0u) * res_0;
+                aa_k += load_col(base, OFF_SANG, 0u) * res_0;
+            }
+            sc_set(base + OFF_IA + OFF_RESP_OUT, res_0);
+        } else {
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                var res_d = 0.0;
+                if ((active_mask & (1u << d)) != 0u) {
+                    for (var c = 0u; c < n_dof; c = c + 1u) {
+                        if ((active_mask & (1u << c)) != 0u) {
+                            let val = sc_get(base + OFF_UTAU + c)
+                                - dot(load_col(base, OFF_ULIN, c), par_l)
+                                - dot(load_col(base, OFF_UANG, c), par_a);
+                            res_d += sc_get(base + OFF_DINV6 + d * 6u + c) * val;
+                        }
+                    }
+                    al_k += load_col(base, OFF_SLIN, d) * res_d;
+                    aa_k += load_col(base, OFF_SANG, d) * res_d;
+                }
+                sc_set(base + OFF_IA + OFF_RESP_OUT + d, res_d);
+            }
+        }
+        store_v3(base, OFF_ALIN, al_k);
+        store_v3(base, OFF_AANG, aa_k);
+    }
+}
+
+fn wide_apply_all_feedback(art: u32, j_begin: u32, n: u32) -> bool {
+    let fb_base = select(uniforms.joint_count * SCRATCH_STRIDE + art * ART_FB_STRIDE, WG_MAX_JOINTS * SCRATCH_STRIDE, use_workgroup_scratch);
+    let fb_mat = fb_base + FB_OFF_MAT;
+    let fb_rhs = fb_base + FB_OFF_RHS;
+    let fb_lim = fb_base + FB_OFF_LIM;
+    let fb_trq = fb_base + FB_OFF_TRQ;
+    let fb_probes = fb_base + FB_OFF_PROBES;
+    let fb_chain = fb_base + FB_OFF_CHAIN;
+
+    let stage_count = select(2u, 3u, uniforms.stable_motor_feedback != 0u);
+    for (var stage = 0u; stage < stage_count; stage = stage + 1u) {
+        var probe_count = 0u;
+        var changed = false;
+        if (stage < 2u) {
+            for (var k = 0u; k < n; k = k + 1u) {
+                let base = sc_base(j_begin + k);
+                for (var d = 0u; d < 6u; d = d + 1u) {
+                    sc_set(base + OFF_IA + OFF_RESP_CORR + d, 0.0);
+                }
+            }
+        }
+        for (var k = 0u; k < n; k = k + 1u) {
+            let j = j_begin + k;
+            let base = sc_base(j);
+            if ((body_flags[u32(joint_child[j])] & 3u) != 0u || joint_enabled[j] == 0u) { continue; }
+            let active_mask = load_u32(base, 0u);
+            let n_dof = load_u32(base, 1u);
+            let dof0 = joint_dof_offset[j];
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                let dof = dof0 + d;
+                var keep = false;
+                if (stage == 0u) {
+                    if ((active_mask & (1u << d)) == 0u) { continue; }
+                    let mode = joint_target_mode[dof];
+                    let pd = mode >= TARGET_POS && mode <= TARGET_PV;
+                    let accel_model = joint_motor_model[dof] == 1u;
+                    let deferred = pd && (uniforms.stable_motor_feedback != 0u || accel_model);
+                    let damping = joint_brake[dof];
+                    if (mode == TARGET_VEL && !accel_model && uniforms.stable_motor_feedback != 0u && damping == 0.0) {
+                        continue;
+                    }
+                    if (!deferred && damping == 0.0) { continue; }
+                    if (!(damping >= 0.0 && damping <= 3.402823e38)) { return false; }
+                    if (abs(joint_limit_upper[dof] - joint_limit_lower[dof]) < 1e-12) { continue; }
+                    let kp = joint_target_kp[dof];
+                    let kd = joint_target_kd[dof];
+                    if (!(kp >= 0.0 && kp <= 3.402823e38 && kd >= 0.0 && kd <= 3.402823e38)) { return false; }
+                    if (!(joint_motor_max_force[dof] >= 0.0)) { return false; }
+                    if (kp == 0.0 && kd == 0.0 && damping == 0.0) { continue; }
+                    keep = true;
+                } else if (stage == 1u) {
+                    let c = joint_compliance[dof];
+                    if (c.enabled == 0u) { continue; }
+                    if (c.enabled != 1u || joint_type[j] != JOINT_D6 || n_dof != 6u
+                        || !(c.lower <= c.upper) || !(c.lower <= 3.402823e38) || !(c.upper >= -3.402823e38)
+                        || !(c.natural_frequency >= 0.0 && c.natural_frequency <= 3.402823e38)
+                        || !(c.damping_ratio >= 0.0 && c.damping_ratio <= 3.402823e38)) { return false; }
+                    if (c.natural_frequency == 0.0) { continue; }
+                    let pos = motor_coordinate(j, d);
+                    if (c.lower != c.upper && pos >= c.lower && pos <= c.upper) { continue; }
+                    keep = true;
+                } else {
+                    if ((active_mask & (1u << d)) == 0u) { continue; }
+                    if (joint_target_mode[dof] != TARGET_VEL || joint_target_kd[dof] <= 0.0
+                        || joint_motor_model[dof] == 1u
+                        || joint_brake[dof] > 0.0
+                        || abs(joint_limit_upper[dof] - joint_limit_lower[dof]) < 1e-12) { continue; }
+                    if (!(joint_target_kd[dof] > 0.0 && joint_target_kd[dof] <= 3.402823e38)) { return false; }
+                    if (!(joint_motor_max_force[dof] >= 0.0)) { return false; }
+                    keep = true;
+                }
+                if (keep) {
+                    let cap_probes = select(MAX_WIDE_PROBES, MAX_WIDE_FEEDBACK, stage == 2u);
+                    if (probe_count == cap_probes) { return false; }
+                    sc_set(fb_probes + probe_count, bitcast<f32>((k << 3u) | d));
+                    probe_count = probe_count + 1u;
+                }
+            }
+        }
+        if (probe_count == 0u) { continue; }
+
+        if (stage == 2u) {
+            wide_clear_resp_force(j_begin, n);
+        }
+        // Unified probe + apply loop with a single wide_mass_response call site.
+        for (var step = 0u; step <= probe_count; step = step + 1u) {
+            var cur_k = 0u;
+            var cur_d = 0u;
+            var diag_resp = 0.0;
+            if (step < probe_count) {
+                let packed = bitcast<u32>(sc_get(fb_probes + step));
+                cur_k = packed >> 3u;
+                cur_d = packed & 7u;
+                if (stage < 2u) {
+                    diag_resp = wide_unit_diag_response(fb_chain, j_begin, cur_k, cur_d);
+                } else {
+                    let base = sc_base(j_begin + cur_k);
+                    sc_set(base + OFF_IA + OFF_RESP_FORCE + cur_d, 1.0);
+                    wide_mass_response(j_begin, n);
+                    sc_set(base + OFF_IA + OFF_RESP_FORCE + cur_d, 0.0);
+                }
+            } else {
+                if (stage < 2u) {
+                    wide_clear_resp_force(j_begin, n);
+                }
+                if (stage < 2u) {
+                    if (!changed) { break; }
+                    for (var k = 0u; k < n; k = k + 1u) {
+                        let base = sc_base(j_begin + k);
+                        for (var d = 0u; d < 6u; d = d + 1u) {
+                            sc_set(base + OFF_IA + OFF_RESP_FORCE + d, sc_get(base + OFF_IA + OFF_RESP_CORR + d));
+                        }
+                    }
+                } else {
+                    // Symmetrize matrix, add 1/kd compliance diagonal, prepare RHS & limits.
+                    for (var r = 0u; r < probe_count; r = r + 1u) {
+                        for (var c = 0u; c < r; c = c + 1u) {
+                            let v = 0.5 * (sc_get(fb_mat + r * probe_count + c) + sc_get(fb_mat + c * probe_count + r));
+                            sc_set(fb_mat + r * probe_count + c, v);
+                            sc_set(fb_mat + c * probe_count + r, v);
+                        }
+                        let packed = bitcast<u32>(sc_get(fb_probes + r));
+                        let rk = packed >> 3u;
+                        let rd = packed & 7u;
+                        let j = j_begin + rk;
+                        let base = sc_base(j);
+                        let dof = joint_dof_offset[j] + rd;
+                        let kd = joint_target_kd[dof];
+                        sc_set(fb_lim + r, joint_motor_max_force[dof]);
+                        let pred_rate = joint_qd[dof] + uniforms.dt * sc_get(base + OFF_QDD + rd);
+                        sc_set(fb_rhs + r, joint_target_vel[dof] - pred_rate);
+                        sc_set(fb_trq + r, 0.0);
+                        let diag = sc_get(fb_mat + r * probe_count + r) + 1.0 / kd;
+                        if (!(diag > 0.0 && diag <= 3.402823e38)) { return false; }
+                        sc_set(fb_mat + r * probe_count + r, diag);
+                    }
+                    // Box-constrained Projected Gauss-Seidel on the strictly SPD velocity matrix.
+                    for (var iter = 0u; iter < 64u; iter = iter + 1u) {
+                        var max_diff = 0.0;
+                        var max_mag = 1.0;
+                        for (var r = 0u; r < probe_count; r = r + 1u) {
+                            let lim = sc_get(fb_lim + r);
+                            if (lim == 0.0) { continue; }
+                            let diag = sc_get(fb_mat + r * probe_count + r);
+                            var sum = sc_get(fb_rhs + r);
+                            for (var c = 0u; c < probe_count; c = c + 1u) {
+                                if (c != r) {
+                                    sum -= sc_get(fb_mat + r * probe_count + c) * sc_get(fb_trq + c);
+                                }
+                            }
+                            let old_x = sc_get(fb_trq + r);
+                            let new_x = clamp_or_passthrough(sum / diag, lim);
+                            if (!(abs(new_x) <= 3.402823e38)) { return false; }
+                            sc_set(fb_trq + r, new_x);
+                            max_diff = max(max_diff, abs(new_x - old_x));
+                            max_mag = max(max_mag, abs(new_x));
+                        }
+                        if (max_diff <= 1e-6 * max_mag) { break; }
+                    }
+                    for (var r = 0u; r < probe_count; r = r + 1u) {
+                        let trq = sc_get(fb_trq + r);
+                        if (!(abs(trq) <= 3.402823e38)) { return false; }
+                        let packed = bitcast<u32>(sc_get(fb_probes + r));
+                        let r_base = sc_base(j_begin + (packed >> 3u));
+                        sc_set(r_base + OFF_IA + OFF_RESP_FORCE + (packed & 7u), trq);
+                    }
+                }
+                wide_mass_response(j_begin, n);
+            }
+
+            if (step < probe_count) {
+                let j = j_begin + cur_k;
+                let base = sc_base(j);
+                let dof = joint_dof_offset[j] + cur_d;
+                if (stage == 0u) {
+                    let inv_inertia = diag_resp;
+                    if (!(inv_inertia >= 0.0 && inv_inertia <= 3.402823e38)) { return false; }
+                    if (inv_inertia == 0.0) { continue; }
+                    let mode = joint_target_mode[dof];
+                    let pd = mode >= TARGET_POS && mode <= TARGET_PV;
+                    let accel_model = joint_motor_model[dof] == 1u;
+                    let deferred = pd && (uniforms.stable_motor_feedback != 0u || accel_model);
+                    let damping = joint_brake[dof];
+                    let kp = joint_target_kp[dof];
+                    let kd = joint_target_kd[dof];
+                    let kind = joint_type[j];
+                    var q = 0.0;
+                    if (mode == TARGET_POS || mode == TARGET_PV || kind == JOINT_CABLE) { q = motor_coordinate(j, cur_d); }
+                    let qd = joint_qd[dof];
+                    let qdd_free = sc_get(base + OFF_QDD + cur_d);
+                    let drive = drive_torque(mode, q, qd, kp, kd, joint_target_pos[dof], joint_target_vel[dof]);
+                    var scale = 1.0;
+                    if (accel_model && pd) { scale = 1.0 / inv_inertia; }
+                    let stiffness = select(kp, 0.0, mode == TARGET_VEL);
+                    var stabilized = drive * scale;
+                    let drive_load = (kd + stiffness * uniforms.dt) * scale * uniforms.dt * inv_inertia;
+                    let brake_load = damping * uniforms.dt * inv_inertia;
+                    if (!(drive_load >= 0.0 && drive_load <= 3.402823e38 && brake_load >= 0.0 && brake_load <= 3.402823e38)) { return false; }
+                    if (uniforms.stable_motor_feedback != 0u && pd) {
+                        let denom = 1.0 + drive_load + brake_load;
+                        if (!(denom >= 1.0 && denom <= 3.402823e38)) { return false; }
+                        let load_term = ((kd + stiffness * uniforms.dt) * scale + damping) * uniforms.dt * qdd_free;
+                        let total = ((drive - stiffness * uniforms.dt * qd) * scale - damping * qd - load_term) / denom;
+                        stabilized = total + damping * (qd + uniforms.dt * (qdd_free + inv_inertia * total));
+                    }
+                    let cap = joint_motor_max_force[dof];
+                    let motor = clamp_or_passthrough(stabilized, cap);
+                    let brake = -damping * (qd + uniforms.dt * (qdd_free + inv_inertia * motor)) / (1.0 + brake_load);
+                    var cable = 0.0;
+                    if (kind == JOINT_CABLE) {
+                        let spring = select(joint_cable_k_lin[j], joint_cable_k_bend[j], cur_d != 0u);
+                        let damper = select(joint_cable_c_lin[j], joint_cable_c_bend[j], cur_d != 0u);
+                        cable = -spring * q - damper * qd;
+                    }
+                    let before = joint_force[dof] + select(clamp_or_passthrough(drive, cap), 0.0, deferred)
+                        - joint_friction[dof] * qd + cable + joint_muscle_torque[dof];
+                    let after = joint_force[dof] + motor + brake
+                        - joint_friction[dof] * qd + cable + joint_muscle_torque[dof];
+                    let delta = clamp_or_passthrough(after, joint_effort_limit[dof])
+                        - clamp_or_passthrough(before, joint_effort_limit[dof]);
+                    if (!(abs(drive) <= 3.402823e38 && abs(stabilized) <= 3.402823e38
+                        && abs(before) <= 3.402823e38 && abs(after) <= 3.402823e38 && abs(delta) <= 3.402823e38)) {
+                        return false;
+                    }
+                    sc_set(base + OFF_IA + OFF_RESP_CORR + cur_d, delta);
+                    changed = changed || delta != 0.0;
+                } else if (stage == 1u) {
+                    let mobility = diag_resp;
+                    if (!(mobility >= 0.0 && mobility <= 3.402823e38)) { return false; }
+                    if (mobility == 0.0) { continue; }
+                    let c = joint_compliance[dof];
+                    let pos = motor_coordinate(j, cur_d);
+                    let rate = joint_qd[dof];
+                    let omega = 6.283185307179586 * c.natural_frequency;
+                    let stiffness = omega * omega;
+                    let damping = 2.0 * c.damping_ratio * omega;
+                    let denom = 1.0 + damping * uniforms.dt + stiffness * uniforms.dt * uniforms.dt;
+                    let eq = clamp(pos, c.lower, c.upper);
+                    var effort = ((-stiffness * (pos - eq) - (damping + stiffness * uniforms.dt) * rate) / denom) / mobility;
+                    if (c.lower != c.upper) {
+                        effort = select(min(effort, 0.0), max(effort, 0.0), pos < c.lower);
+                    }
+                    if (!(abs(effort) <= 3.402823e38)) { return false; }
+                    sc_set(base + OFF_IA + OFF_RESP_CORR + cur_d, effort);
+                    changed = changed || effort != 0.0;
+                } else {
+                    for (var r = 0u; r < probe_count; r = r + 1u) {
+                        let packed = bitcast<u32>(sc_get(fb_probes + r));
+                        let r_base = sc_base(j_begin + (packed >> 3u));
+                        sc_set(fb_mat + r * probe_count + step, uniforms.dt * sc_get(r_base + OFF_IA + OFF_RESP_OUT + (packed & 7u)));
+                    }
+                }
+            } else {
+                for (var k = 0u; k < n; k = k + 1u) {
+                    let base = sc_base(j_begin + k);
+                    let n_dof = load_u32(base, 1u);
+                    for (var d = 0u; d < n_dof; d = d + 1u) {
+                        let next_qdd = sc_get(base + OFF_QDD + d) + sc_get(base + OFF_IA + OFF_RESP_OUT + d);
+                        if (!(abs(next_qdd) <= 3.402823e38)) { return false; }
+                        sc_set(base + OFF_QDD + d, next_qdd);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // ─── Main compute kernel ─────────────────────────────────────────
 
-@compute @workgroup_size(64)
+@compute @workgroup_size(1)
 fn featherstone_step(
-    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(workgroup_id) wid: vec3<u32>,
     @builtin(local_invocation_index) _lane: u32,
 ) {
     let _rounding = local_position_rounding;
     if (atomicLoad(&stop_status) != 0u) { return; }
-    let art = gid.x;
+    let art = wid.x;
     if (art >= uniforms.articulation_count) { return; }
     if (active_articulations[art] == 0u) { return; }
 
@@ -444,6 +998,7 @@ fn featherstone_step(
         atomicOr(&stop_status, 32u);
         return;
     }
+    wg_j_begin = j_begin;
 
     let spatial_origin = body_q[u32(joint_child[j_begin])].position.xyz;
     let position_only = uniforms.drift_only == 2u;
@@ -470,7 +1025,7 @@ fn featherstone_step(
         // ── Pass 1: FK + body kinematics + motion subspace + spatial inertia ──
         for (var k = 0u; k < n; k = k + 1u) {
             let j = j_begin + k;
-            let base = j * SCRATCH_STRIDE;
+            let base = sc_base(j);
             let parent = joint_parent[j];
             let child  = u32(joint_child[j]);
             let dof    = joint_dof_offset[j];
@@ -513,7 +1068,7 @@ fn featherstone_step(
             for (var d = 0u; d < 6u; d = d + 1u) {
                 store_col(base, OFF_SLIN, d, vec3<f32>(0.0));
                 store_col(base, OFF_SANG, d, vec3<f32>(0.0));
-                wide_scratch[base + OFF_QDD + d] = 0.0;
+                sc_set(base + OFF_QDD + d, 0.0);
             }
 
             var n_dof = 0u;
@@ -604,7 +1159,7 @@ fn featherstone_step(
             var vp_l = vec3<f32>(0.0);
             var vp_a = vec3<f32>(0.0);
             if (parent_j_plus1 > 0u) {
-                let p_base = (parent_j_plus1 - 1u) * SCRATCH_STRIDE;
+                let p_base = sc_base(parent_j_plus1 - 1u);
                 vp_l = load_v3(p_base, OFF_VLIN);
                 vp_a = load_v3(p_base, OFF_VANG);
             }
@@ -635,16 +1190,18 @@ fn featherstone_step(
             let i_local = mat3_from_cols(body_inertia[child]);
             let i_world = rotate_inertia(cw.rotation, i_local);
             let i_s = smat6_from_body(body_mass[child], com_world, i_world);
-            for (var idx = 0u; idx < 36u; idx = idx + 1u) {
-                wide_scratch[base + OFF_IA + idx] = i_s[idx];
-                wide_scratch[base + OFF_DINV6 + idx] = 0.0;
+            store_smat6(base, i_s);
+            if (n_dof > 1u) {
+                for (var idx = 0u; idx < 36u; idx = idx + 1u) {
+                    sc_set(base + OFF_DINV6 + idx, 0.0);
+                }
+            } else {
+                sc_set(base + OFF_DINV6, 0.0);
             }
 
             let isv = smat6_mul_sv(i_s, vi_l, vi_a);
-            let isv_l = vec3<f32>(isv[0u], isv[1u], isv[2u]);
-            let isv_a = vec3<f32>(isv[3u], isv[4u], isv[5u]);
-            let bias_l = spatial_cross_dual_lin(vi_a, isv_l);
-            let bias_a = spatial_cross_dual_ang(vi_l, vi_a, isv_l, isv_a);
+            let bias_l = spatial_cross_dual_lin(vi_a, isv.lin);
+            let bias_a = spatial_cross_dual_ang(vi_l, vi_a, isv.lin, isv.ang);
             let world_idx = max(body_world[child], 0);
             let g = gravity[u32(world_idx)].xyz;
             let f_g_lin = g * body_mass[child];
@@ -668,7 +1225,7 @@ fn featherstone_step(
         for (var ki = 0u; ki < n; ki = ki + 1u) {
             let k = n - 1u - ki;
             let j = j_begin + k;
-            let base = j * SCRATCH_STRIDE;
+            let base = sc_base(j);
             let jt = joint_type[j];
             let active_mask = load_u32(base, 0u);
             let n_dof = load_u32(base, 1u);
@@ -676,48 +1233,57 @@ fn featherstone_step(
             let supported = (jt != JOINT_FIXED) && (n_dof > 0u);
             let dof = joint_dof_offset[j];
 
-            var i_orig: array<f32, 36>;
-            var i_curr: array<f32, 36>;
-            for (var idx = 0u; idx < 36u; idx = idx + 1u) {
-                let v = wide_scratch[base + OFF_IA + idx];
-                i_orig[idx] = v;
-                i_curr[idx] = v;
-            }
+            let i_orig = load_smat6(base);
+            var i_curr = i_orig;
             let p_l = load_v3(base, OFF_PLIN);
             let p_a = load_v3(base, OFF_PANG);
 
             for (var d = 0u; d < n_dof; d = d + 1u) {
                 if ((active_mask & (1u << d)) == 0u) {
-                    wide_scratch[base + OFF_DINV + d] = 0.0;
-                    wide_scratch[base + OFF_UTAU + d] = 0.0;
+                    sc_set(base + OFF_DINV + d, 0.0);
+                    sc_set(base + OFF_UTAU + d, 0.0);
                     continue;
                 }
                 let s_l = load_col(base, OFF_SLIN, d);
                 let s_a = load_col(base, OFF_SANG, d);
-                var inertia = i_curr;
-                if (rigorous) { inertia = i_orig; }
-                let u_arr = smat6_mul_sv(inertia, s_l, s_a);
-                let u_l = vec3<f32>(u_arr[0u], u_arr[1u], u_arr[2u]);
-                let u_a = vec3<f32>(u_arr[3u], u_arr[4u], u_arr[5u]);
-                let dval = dot(s_l, u_l) + dot(s_a, u_a);
+                let u_pair = smat6_mul_sv(i_curr, s_l, s_a);
+                var u_l = u_pair.lin;
+                var u_a = u_pair.ang;
+                if (rigorous && n_dof > 1u) {
+                    let u_rig = smat6_mul_sv(i_orig, s_l, s_a);
+                    u_l = u_rig.lin;
+                    u_a = u_rig.ang;
+                }
+                let dval = dot(s_l, u_l) + dot(s_a, u_a) + joint_armature[dof + d];
                 let d_i = select(0.0, 1.0 / dval, abs(dval) > 1e-12);
                 store_col(base, OFF_ULIN, d, u_l);
                 store_col(base, OFF_UANG, d, u_a);
-                wide_scratch[base + OFF_DINV + d] = d_i;
-                wide_scratch[base + OFF_DINV6 + d * 6u + d] = d_i;
+                sc_set(base + OFF_DINV + d, d_i);
+                sc_set(base + OFF_DINV6 + d * 6u + d, d_i);
 
                 let dof_g = dof + d;
                 let qd_now = joint_qd[dof_g];
                 let mode = joint_target_mode[dof_g];
+                if (joint_brake[dof_g] < 0.0 || !(joint_brake[dof_g] <= 3.402823e38)
+                    || (!rigorous && joint_brake[dof_g] != 0.0)
+                    || joint_motor_model[dof_g] > 1u
+                    || (!rigorous && joint_motor_model[dof_g] == 1u && mode >= TARGET_POS && mode <= TARGET_PV)) {
+                    atomicOr(&stop_status, 32u);
+                    return;
+                }
                 var q_now = 0.0;
                 if (mode == TARGET_POS || mode == TARGET_PV || jt == JOINT_CABLE) {
                     q_now = motor_coordinate(j, d);
                 }
-                let drv = drive_torque(
+                var drv = drive_torque(
                     mode, q_now, qd_now,
                     joint_target_kp[dof_g], joint_target_kd[dof_g],
                     joint_target_pos[dof_g], joint_target_vel[dof_g],
                 );
+                if (mode >= TARGET_POS && mode <= TARGET_PV
+                    && (uniforms.stable_motor_feedback != 0u || joint_motor_model[dof_g] == 1u)) {
+                    drv = 0.0;
+                }
                 let mu_jt = joint_friction[dof_g];
                 var cable_tau = 0.0;
                 if (jt == JOINT_CABLE) {
@@ -728,25 +1294,18 @@ fn featherstone_step(
                 let muscle_tau = joint_muscle_torque[dof_g];
                 let motor_cap = joint_motor_max_force[dof_g];
                 let motor_torque = clamp(drv, -motor_cap, motor_cap);
-                let brake_tau = -joint_brake[dof_g] * qd_now;
-                let tau_raw = joint_force[dof_g] + motor_torque + brake_tau - mu_jt * qd_now
+                let tau_raw = joint_force[dof_g] + motor_torque - mu_jt * qd_now
                     + cable_tau + muscle_tau;
                 let tau_app = clamp_or_passthrough(tau_raw, joint_effort_limit[dof_g]);
-                wide_scratch[base + OFF_UTAU + d] = tau_app - (dot(s_l, p_l) + dot(s_a, p_a));
+                sc_set(base + OFF_UTAU + d, tau_app - (dot(s_l, p_l) + dot(s_a, p_a)));
 
                 if (!rigorous || n_dof == 1u) {
-                    let ua = array<f32, 6>(u_l.x, u_l.y, u_l.z, u_a.x, u_a.y, u_a.z);
-                    for (var rr = 0u; rr < 6u; rr = rr + 1u) {
-                        for (var cc = 0u; cc < 6u; cc = cc + 1u) {
-                            i_curr[rr * 6u + cc] -= ua[rr] * ua[cc] * d_i;
-                        }
-                    }
+                    i_curr = smat6_sub_outer(i_curr, u_l, u_a, u_l * d_i, u_a * d_i);
                 }
             }
 
             if (rigorous && supported && n_dof > 1u) {
-                var factor: array<f32, 36>;
-                for (var idx = 0u; idx < 36u; idx = idx + 1u) { factor[idx] = 0.0; }
+                for (var idx = 0u; idx < 36u; idx = idx + 1u) { wg_fac[idx] = 0.0; }
                 var positive = true;
                 for (var r = 0u; r < n_dof; r = r + 1u) {
                     let s_rl = load_col(base, OFF_SLIN, r);
@@ -758,20 +1317,21 @@ fn featherstone_step(
                         if (r_act && c_act) {
                             value = dot(s_rl, load_col(base, OFF_ULIN, c))
                                 + dot(s_ra, load_col(base, OFF_UANG, c));
+                            if (r == c) { value += joint_armature[dof + r]; }
                         } else if (r == c) {
                             value = 1.0;
                         }
                         for (var dd = 0u; dd < c; dd = dd + 1u) {
-                            value -= factor[r * 6u + dd] * factor[c * 6u + dd];
+                            value -= wg_fac[r * 6u + dd] * wg_fac[c * 6u + dd];
                         }
                         if (r == c) {
                             if (!(value > 0.0 && value <= 3.402823e38)) {
                                 positive = false;
                                 break;
                             }
-                            factor[r * 6u + c] = sqrt(value);
+                            wg_fac[r * 6u + c] = sqrt(value);
                         } else {
-                            factor[r * 6u + c] = value / factor[c * 6u + c];
+                            wg_fac[r * 6u + c] = value / wg_fac[c * 6u + c];
                         }
                     }
                     if (!positive) { break; }
@@ -781,57 +1341,48 @@ fn featherstone_step(
                     return;
                 }
                 for (var c = 0u; c < n_dof; c = c + 1u) {
-                    var sol: array<f32, 6>;
                     for (var r = 0u; r < n_dof; r = r + 1u) {
                         var value = select(0.0, 1.0, r == c);
                         for (var dd = 0u; dd < r; dd = dd + 1u) {
-                            value -= factor[r * 6u + dd] * sol[dd];
+                            value -= wg_fac[r * 6u + dd] * wg_sol[dd];
                         }
-                        sol[r] = value / factor[r * 6u + r];
+                        wg_sol[r] = value / wg_fac[r * 6u + r];
                     }
                     for (var back = 0u; back < n_dof; back = back + 1u) {
                         let r = n_dof - 1u - back;
-                        var value = sol[r];
+                        var value = wg_sol[r];
                         for (var dd = r + 1u; dd < n_dof; dd = dd + 1u) {
-                            value -= factor[dd * 6u + r] * sol[dd];
+                            value -= wg_fac[dd * 6u + r] * wg_sol[dd];
                         }
-                        sol[r] = value / factor[r * 6u + r];
-                        let entry = select(0.0, sol[r], ((active_mask & (1u << r)) != 0u) && ((active_mask & (1u << c)) != 0u));
-                        wide_scratch[base + OFF_DINV6 + r * 6u + c] = entry;
+                        wg_sol[r] = value / wg_fac[r * 6u + r];
+                        let entry = select(0.0, wg_sol[r], ((active_mask & (1u << r)) != 0u) && ((active_mask & (1u << c)) != 0u));
+                        sc_set(base + OFF_DINV6 + r * 6u + c, entry);
                     }
                 }
                 for (var c = 0u; c < n_dof; c = c + 1u) {
                     var wl = vec3<f32>(0.0);
                     var wa = vec3<f32>(0.0);
                     for (var d = 0u; d < n_dof; d = d + 1u) {
-                        let inv_dc = wide_scratch[base + OFF_DINV6 + d * 6u + c];
+                        let inv_dc = sc_get(base + OFF_DINV6 + d * 6u + c);
                         wl += load_col(base, OFF_ULIN, d) * inv_dc;
                         wa += load_col(base, OFF_UANG, d) * inv_dc;
                     }
-                    let uc_l = load_col(base, OFF_ULIN, c);
-                    let uc_a = load_col(base, OFF_UANG, c);
-                    let u6 = array<f32, 6>(uc_l.x, uc_l.y, uc_l.z, uc_a.x, uc_a.y, uc_a.z);
-                    let v6 = array<f32, 6>(wl.x, wl.y, wl.z, wa.x, wa.y, wa.z);
-                    for (var rr = 0u; rr < 6u; rr = rr + 1u) {
-                        for (var dd = 0u; dd < 6u; dd = dd + 1u) {
-                            i_curr[rr * 6u + dd] -= u6[rr] * v6[dd];
-                        }
-                    }
+                    i_curr = smat6_sub_outer(i_curr, load_col(base, OFF_ULIN, c), load_col(base, OFF_UANG, c), wl, wa);
                 }
             }
 
             let c_l = load_v3(base, OFF_CLIN);
             let c_a = load_v3(base, OFF_CANG);
             let cv = smat6_mul_sv(i_curr, c_l, c_a);
-            var p_art_l = p_l + vec3<f32>(cv[0u], cv[1u], cv[2u]);
-            var p_art_a = p_a + vec3<f32>(cv[3u], cv[4u], cv[5u]);
+            var p_art_l = p_l + cv.lin;
+            var p_art_a = p_a + cv.ang;
             for (var d = 0u; d < n_dof; d = d + 1u) {
                 if ((active_mask & (1u << d)) == 0u) { continue; }
-                var scale_u = wide_scratch[base + OFF_UTAU + d] * wide_scratch[base + OFF_DINV + d];
+                var scale_u = sc_get(base + OFF_UTAU + d) * sc_get(base + OFF_DINV + d);
                 if (rigorous && n_dof > 1u) {
                     scale_u = 0.0;
                     for (var c = 0u; c < n_dof; c = c + 1u) {
-                        scale_u += wide_scratch[base + OFF_DINV6 + d * 6u + c] * wide_scratch[base + OFF_UTAU + c];
+                        scale_u += sc_get(base + OFF_DINV6 + d * 6u + c) * sc_get(base + OFF_UTAU + c);
                     }
                 }
                 p_art_l += load_col(base, OFF_ULIN, d) * scale_u;
@@ -839,10 +1390,8 @@ fn featherstone_step(
             }
 
             if (parent_j_plus1 > 0u && (body_flags[u32(joint_child[j])] & 3u) == 0u) {
-                let p_base = (parent_j_plus1 - 1u) * SCRATCH_STRIDE;
-                for (var rr = 0u; rr < 36u; rr = rr + 1u) {
-                    wide_scratch[p_base + OFF_IA + rr] += i_curr[rr];
-                }
+                let p_base = sc_base(parent_j_plus1 - 1u);
+                add_smat6(p_base, i_curr);
                 store_v3(p_base, OFF_PLIN, load_v3(p_base, OFF_PLIN) + p_art_l);
                 store_v3(p_base, OFF_PANG, load_v3(p_base, OFF_PANG) + p_art_a);
             }
@@ -851,7 +1400,7 @@ fn featherstone_step(
         // ── Pass 3: forward acceleration solve ───────────────────────
         for (var k = 0u; k < n; k = k + 1u) {
             let j = j_begin + k;
-            let base = j * SCRATCH_STRIDE;
+            let base = sc_base(j);
             let child = u32(joint_child[j]);
             if ((body_flags[child] & 3u) != 0u) {
                 if ((body_flags[child] & 2u) == 0u) {
@@ -875,7 +1424,7 @@ fn featherstone_step(
             var ap_l = vec3<f32>(0.0);
             var ap_a = vec3<f32>(0.0);
             if (parent_j_plus1 > 0u) {
-                let p_base = (parent_j_plus1 - 1u) * SCRATCH_STRIDE;
+                let p_base = sc_base(parent_j_plus1 - 1u);
                 ap_l = load_v3(p_base, OFF_ALIN);
                 ap_a = load_v3(p_base, OFF_AANG);
             }
@@ -887,28 +1436,34 @@ fn featherstone_step(
             if (supported) {
                 for (var d = 0u; d < n_dof; d = d + 1u) {
                     if ((active_mask & (1u << d)) == 0u) {
-                        wide_scratch[base + OFF_QDD + d] = 0.0;
+                        sc_set(base + OFF_QDD + d, 0.0);
                         continue;
                     }
-                    var q_dd_d = (wide_scratch[base + OFF_UTAU + d]
+                    var q_dd_d = (sc_get(base + OFF_UTAU + d)
                         - (dot(load_col(base, OFF_ULIN, d), ap_l) + dot(load_col(base, OFF_UANG, d), ap_a)))
-                        * wide_scratch[base + OFF_DINV + d];
+                        * sc_get(base + OFF_DINV + d);
                     if (rigorous && n_dof > 1u) {
                         q_dd_d = 0.0;
                         for (var c = 0u; c < n_dof; c = c + 1u) {
-                            let rhs = wide_scratch[base + OFF_UTAU + c]
+                            let rhs = sc_get(base + OFF_UTAU + c)
                                 - dot(load_col(base, OFF_ULIN, c), ap_l)
                                 - dot(load_col(base, OFF_UANG, c), ap_a);
-                            q_dd_d += wide_scratch[base + OFF_DINV6 + d * 6u + c] * rhs;
+                            q_dd_d += sc_get(base + OFF_DINV6 + d * 6u + c) * rhs;
                         }
                     }
-                    wide_scratch[base + OFF_QDD + d] = q_dd_d;
+                    sc_set(base + OFF_QDD + d, q_dd_d);
                     s_qdd_l += load_col(base, OFF_SLIN, d) * q_dd_d;
                     s_qdd_a += load_col(base, OFF_SANG, d) * q_dd_d;
                 }
             }
             store_v3(base, OFF_ALIN, ap_l + s_qdd_l);
             store_v3(base, OFF_AANG, ap_a + s_qdd_a);
+        }
+
+        // ── Post-ABA implicit motor feedback, joint compliance, and velocity drives ──
+        if (!wide_apply_all_feedback(art, j_begin, n)) {
+            atomicOr(&stop_status, 32u);
+            return;
         }
     }
 
@@ -917,7 +1472,7 @@ fn featherstone_step(
         let damp = max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
         for (var k = 0u; k < n; k = k + 1u) {
             let j = j_begin + k;
-            let base = j * SCRATCH_STRIDE;
+            let base = sc_base(j);
             let jt = joint_type[j];
             let coord = joint_coord_offset[j];
             let dof = joint_dof_offset[j];
@@ -952,7 +1507,7 @@ fn featherstone_step(
                     joint_qd[dof] = select(0.0, previous[0u], position_only);
                     continue;
                 }
-                let qdd = select(0.0, wide_scratch[base + OFF_QDD], uniforms.drift_only == 0u);
+                let qdd = select(0.0, sc_get(base + OFF_QDD), uniforms.drift_only == 0u);
                 let qd_damped = select(joint_qd[dof], (joint_qd[dof] + qdd * uniforms.dt) * damp, !position_only);
                 var qd_after = select(rate_cap(dof, qd_damped), qd_damped, position_only || uniforms.external_scalar_bounds != 0u);
                 var q_next = joint_q[coord] + qd_after * uniforms.dt;
@@ -972,7 +1527,7 @@ fn featherstone_step(
                 joint_q[coord] = q_next;
             } else if (jt == JOINT_CABLE) {
                 for (var dd = 0u; dd < 2u; dd = dd + 1u) {
-                    let qdd = select(0.0, wide_scratch[base + OFF_QDD + dd], uniforms.drift_only == 0u);
+                    let qdd = select(0.0, sc_get(base + OFF_QDD + dd), uniforms.drift_only == 0u);
                     let qd_damped = select(joint_qd[dof + dd], (joint_qd[dof + dd] + qdd * uniforms.dt) * damp, !position_only);
                     var qd_after = select(rate_cap(dof + dd, qd_damped), qd_damped, position_only || uniforms.external_scalar_bounds != 0u);
                     var q_next = joint_q[coord + dd] + qd_after * uniforms.dt;
@@ -995,7 +1550,7 @@ fn featherstone_step(
                 var omega = vec3<f32>(joint_qd[dof], joint_qd[dof + 1u], joint_qd[dof + 2u]);
                 if (!position_only) {
                     for (var d = 0u; d < 3u; d = d + 1u) {
-                        let qdd = select(0.0, wide_scratch[base + OFF_QDD + d], uniforms.drift_only == 0u);
+                        let qdd = select(0.0, sc_get(base + OFF_QDD + d), uniforms.drift_only == 0u);
                         omega[d] = (omega[d] + qdd * uniforms.dt) * damp;
                         if (uniforms.external_scalar_bounds == 0u) {
                             omega[d] = rate_cap(dof + d, omega[d]);
@@ -1013,8 +1568,8 @@ fn featherstone_step(
                 var omega = vec3<f32>(joint_qd[dof + 3u], joint_qd[dof + 4u], joint_qd[dof + 5u]);
                 if (!position_only) {
                     for (var d = 0u; d < 3u; d = d + 1u) {
-                        let qdd_v = select(0.0, wide_scratch[base + OFF_QDD + d], uniforms.drift_only == 0u);
-                        let qdd_w = select(0.0, wide_scratch[base + OFF_QDD + d + 3u], uniforms.drift_only == 0u);
+                        let qdd_v = select(0.0, sc_get(base + OFF_QDD + d), uniforms.drift_only == 0u);
+                        let qdd_w = select(0.0, sc_get(base + OFF_QDD + d + 3u), uniforms.drift_only == 0u);
                         v[d] = (v[d] + qdd_v * uniforms.dt) * damp;
                         omega[d] = (omega[d] + qdd_w * uniforms.dt) * damp;
                         if (uniforms.external_scalar_bounds == 0u) {

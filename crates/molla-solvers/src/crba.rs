@@ -111,6 +111,7 @@ fn matrix<const FILTER_LOCKED: bool>(
     let body_com = model.body_com.host()?;
     let limit_lower = model.joint_limit_lower.host()?;
     let limit_upper = model.joint_limit_upper.host()?;
+    let joint_armature = model.joint_armature.host()?;
 
     // ── Local indexing within this articulation ──────────────────
     // For each local joint k, find its parent's local index (or None
@@ -231,10 +232,14 @@ fn matrix<const FILTER_LOCKED: bool>(
     let mut m_out = vec![0.0_f64; n * n];
     for k in 0..n_joints {
         let dof_k = local_dof_offset[k];
+        let gbase = joint_dof_offset[j_begin + k] as usize;
         for a in 0..dof_width[k] {
             let f = composite[k].mul_sv(s_cols_per_joint[k][a]);
             for b in 0..=a {
-                let value = spatial_dot(s_cols_per_joint[k][b], f);
+                let mut value = spatial_dot(s_cols_per_joint[k][b], f);
+                if a == b && s_cols_per_joint[k][a] != SpatialVector::ZERO {
+                    value += joint_armature.get(gbase + a).copied().unwrap_or(0.0);
+                }
                 m_out[(dof_k + a) * n + (dof_k + b)] = value;
                 m_out[(dof_k + b) * n + (dof_k + a)] = value;
             }

@@ -492,6 +492,7 @@ pub struct ModelBuilder {
     joint_limit_lower: Vec<Real>,
     joint_limit_upper: Vec<Real>,
     joint_friction: Vec<Real>,
+    joint_armature: Vec<Real>,
     joint_effort_limit: Vec<Real>,
     joint_velocity_limit: Vec<Real>,
     joint_compliance: Vec<crate::joint_control::JointCompliance>,
@@ -2293,6 +2294,7 @@ impl ModelBuilder {
             self.joint_limit_lower.push(Real::NAN);
             self.joint_limit_upper.push(Real::NAN);
             self.joint_friction.push(0.0);
+            self.joint_armature.push(0.0);
             self.joint_effort_limit.push(Real::NAN);
             self.joint_velocity_limit.push(Real::NAN);
             self.joint_compliance
@@ -2436,6 +2438,27 @@ impl ModelBuilder {
             )));
         }
         self.joint_friction[start..end].copy_from_slice(friction);
+        Ok(())
+    }
+
+    /// Set per-DOF reflected rotor inertia (armature, kg·m² or kg). Values must be finite and >= 0.
+    pub fn set_joint_armature(&mut self, joint: JointId, armature: &[Real]) -> Result<()> {
+        let (start, end) = self.joint_dof_range(joint, "set_joint_armature")?;
+        let n = end - start;
+        if armature.len() != n {
+            return Err(Error::Build(format!(
+                "set_joint_armature: joint {joint:?} has {n} DOFs, got {}",
+                armature.len()
+            )));
+        }
+        for (k, &a) in armature.iter().enumerate() {
+            if !a.is_finite() || a < 0.0 {
+                return Err(Error::Build(format!(
+                    "set_joint_armature: joint {joint:?} dof {k} armature {a} must be finite and >= 0"
+                )));
+            }
+        }
+        self.joint_armature[start..end].copy_from_slice(armature);
         Ok(())
     }
 
@@ -3301,6 +3324,7 @@ impl ModelBuilder {
             joint_limit_references: Buffer::from_vec(Vec::new(), s),
             joint_frame_references: Buffer::from_vec(Vec::new(), s),
             joint_friction: Buffer::from_vec(self.joint_friction, s),
+            joint_armature: Buffer::from_vec(self.joint_armature, s),
             joint_effort_limit: Buffer::from_vec(self.joint_effort_limit, s),
             joint_velocity_limit: Buffer::from_vec(self.joint_velocity_limit, s),
             joint_compliance: Buffer::from_vec(self.joint_compliance, s),

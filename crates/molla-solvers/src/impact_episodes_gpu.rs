@@ -288,6 +288,12 @@ impl ResidentImpactEpisodes {
         }
     }
 
+    /// Clear onset and impact row buffers when onset contact impacts are disabled.
+    pub fn encode_clear(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.onsets, 0, None);
+        encoder.clear_buffer(&self.impacts, 0, None);
+    }
+
     /// Save episode history at the frame transaction boundary, before any substep.
     pub fn encode_checkpoint(&self, encoder: &mut wgpu::CommandEncoder) {
         encoder.copy_buffer_to_buffer(&self.history, 0, &self.checkpoint, 0, self.history.size());

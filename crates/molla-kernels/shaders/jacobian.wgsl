@@ -34,7 +34,7 @@ const JOINT_PRISMATIC: u32 = 0u;
 const JOINT_REVOLUTE:  u32 = 1u;
 const JOINT_FIXED:     u32 = 3u;
 
-const MAX_JOINTS_PER_ART: u32 = 64u;
+const MAX_JOINTS_PER_ART: u32 = 128u;
 
 // Group 0 — Model
 @group(0) @binding(0) var<storage, read> joint_type:        array<u32>;

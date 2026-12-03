@@ -69,6 +69,7 @@ mod actuator_pipeline_pd;
 mod actuator_pipeline_pid;
 #[cfg(feature = "gpu")]
 mod barrier_newton;
+pub mod batch_ik;
 #[cfg(feature = "gpu")]
 mod bsr_solve;
 #[cfg(feature = "gpu")]
@@ -236,6 +237,8 @@ mod tire_vehicle;
 #[cfg(feature = "gpu")]
 mod vbd_cloth;
 #[cfg(feature = "gpu")]
+pub mod world_reset;
+#[cfg(feature = "gpu")]
 mod xpbd;
 #[cfg(feature = "gpu")]
 mod xpbd_equality;
@@ -259,6 +262,13 @@ pub use actuator_pipeline_pid::ActuatorPipelinePidKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
     BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
+};
+#[cfg(feature = "gpu")]
+pub use batch_ik::BatchIkKernel;
+#[cfg(feature = "gpu")]
+pub use world_reset::WorldResetKernel;
+pub use batch_ik::{
+    CompiledIkChain, GpuIkJoint, GpuIkQuery, GpuIkResult, GpuIkSphere, MAX_IK_DOFS, MAX_IK_SPHERES,
 };
 #[cfg(feature = "gpu")]
 pub use bsr_solve::{BsrCgResult, BsrGmresResult, bsr_cg_gpu, bsr_gmres_gpu};

@@ -156,11 +156,11 @@ impl JacobianKernel {
                 .unwrap_or_else(|_| vec![0u32, joint_count])
         };
 
-        if art_offsets.windows(2).any(|r| r[1] - r[0] > 64)
+        if art_offsets.windows(2).any(|r| r[1] - r[0] > 128)
             || model.joint_type.host()?.iter().any(|&k| k > 7)
         {
             return Err(Error::Gpu(
-                "Jacobian supports at most 64 joints per articulation and joint kinds 0..7".into(),
+                "Jacobian supports at most 128 joints per articulation and joint kinds 0..7".into(),
             ));
         }
         // Cumulative DOF offsets per articulation.

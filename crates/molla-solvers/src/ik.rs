@@ -18,9 +18,13 @@
 //! orientation constraints).
 
 use crate::core::{Error, Result};
+pub use crate::ik_batch::{
+    BatchIkConfig, BatchIkSolver, CompiledChain, IkSphereObstacle, IkTarget, halton, halton_seeds,
+};
+use crate::ik_batch::rot_error_vec;
 use crate::jacobian::jacobian;
 use crate::math::{
-    Real, Vec3,
+    Quat, Real, Vec3,
     dense_solve::{dense_chol_solve, dense_psd_pinv_solve},
     robust_loss::{RobustLoss, norm_huber_grad},
 };
@@ -82,6 +86,22 @@ pub enum IkObjective {
         point_local: Vec3,
         target_world: Vec3,
         weight: Real,
+    },
+    /// Orientation objective — drive `body`'s world rotation to
+    /// `target_world` using the shortest-arc SO(3) log map (3 residual rows).
+    Rotation {
+        body: usize,
+        target_world: Quat,
+        weight: Real,
+    },
+    /// Combined 6-DOF SE(3) pose objective (3 position + 3 orientation rows).
+    Pose {
+        body: usize,
+        point_local: Vec3,
+        target_pos: Vec3,
+        target_rot: Quat,
+        pos_weight: Real,
+        rot_weight: Real,
     },
     /// Joint-limit penalty: each violated `q[dof]` past `[lo, hi]`
     /// adds a residual `weight · violation` (1 row per limit).
@@ -353,6 +373,36 @@ impl IkSolver {
                     out.push(r.y);
                     out.push(r.z);
                 }
+                IkObjective::Rotation {
+                    body,
+                    target_world,
+                    weight,
+                } => {
+                    let cw = body_q[body];
+                    let r = rot_error_vec(cw.rotation, target_world.normalize()) * weight;
+                    out.push(r.x);
+                    out.push(r.y);
+                    out.push(r.z);
+                }
+                IkObjective::Pose {
+                    body,
+                    point_local,
+                    target_pos,
+                    target_rot,
+                    pos_weight,
+                    rot_weight,
+                } => {
+                    let cw = body_q[body];
+                    let p_world = cw.position + cw.rotation * point_local;
+                    let rp = (p_world - target_pos) * pos_weight;
+                    let rr = rot_error_vec(cw.rotation, target_rot.normalize()) * rot_weight;
+                    out.push(rp.x);
+                    out.push(rp.y);
+                    out.push(rp.z);
+                    out.push(rr.x);
+                    out.push(rr.y);
+                    out.push(rr.z);
+                }
                 IkObjective::JointLimit {
                     dof,
                     lo,
@@ -394,7 +444,8 @@ impl IkSolver {
             .objectives
             .iter()
             .map(|o| match o {
-                IkObjective::Position { .. } => 3,
+                IkObjective::Position { .. } | IkObjective::Rotation { .. } => 3,
+                IkObjective::Pose { .. } => 6,
                 IkObjective::JointLimit { .. } => 1,
                 IkObjective::SphereAvoid { .. } => 1,
             })
@@ -418,6 +469,34 @@ impl IkSolver {
                         }
                     }
                     row += 3;
+                }
+                IkObjective::Rotation { body, weight, .. } => {
+                    let jcols = jacobian(model, state, self.config.articulation, body, Vec3::ZERO)?;
+                    for r in 0..3 {
+                        for k in 0..dof_total {
+                            j[(row + r) * dof_total + k] =
+                                weight * jcols[(r + 3) * dof_total + k];
+                        }
+                    }
+                    row += 3;
+                }
+                IkObjective::Pose {
+                    body,
+                    point_local,
+                    pos_weight,
+                    rot_weight,
+                    ..
+                } => {
+                    let jcols =
+                        jacobian(model, state, self.config.articulation, body, point_local)?;
+                    for r in 0..3 {
+                        for k in 0..dof_total {
+                            j[(row + r) * dof_total + k] = pos_weight * jcols[r * dof_total + k];
+                            j[(row + 3 + r) * dof_total + k] =
+                                rot_weight * jcols[(r + 3) * dof_total + k];
+                        }
+                    }
+                    row += 6;
                 }
                 IkObjective::JointLimit { dof, weight, .. } => {
                     // ∂(q[dof])/∂(q[k]) = δ_{dof,k}.
@@ -509,10 +588,158 @@ fn write_q(model: &Model, state: &mut State, articulation: usize, q: &[Real]) ->
 
 #[cfg(feature = "gpu")]
 impl IkSolver {
-    /// GPU IK solve. Mirrors [`IkSolver::solve`] but uses the GPU
-    /// `JacobianKernel` to assemble J at every iteration. Caller must
-    /// have uploaded `model` + `state` to the GPU beforehand
-    /// (`upload_to_device`).
+    /// Extract a fused GPU-resident `BatchIkSolver` target when the objectives
+    /// represent a single-EE serial chain problem with L2 loss.
+    fn try_fused_batch(
+        &self,
+        engine: &Engine,
+        model: &Model,
+        state: &State,
+    ) -> Result<Option<(BatchIkSolver, IkTarget)>> {
+        if !matches!(self.config.loss, RobustLoss::L2) {
+            return Ok(None);
+        }
+        let mut ee_body: Option<usize> = None;
+        let mut target_pos: Option<Vec3> = None;
+        let mut target_rot: Option<Quat> = None;
+        let mut point_local = Vec3::ZERO;
+        let mut pos_weight = 0.0;
+        let mut rot_weight = 0.0;
+        let mut sphere_weight = 20.0;
+        let mut raw_spheres = Vec::new();
+        let mut limits: Vec<(usize, Real, Real)> = Vec::new();
+
+        for obj in &self.objectives {
+            match *obj {
+                IkObjective::Position {
+                    body,
+                    point_local: pl,
+                    target_world,
+                    weight,
+                } => {
+                    if target_pos.is_some() || ee_body.is_some_and(|b| b != body) {
+                        return Ok(None);
+                    }
+                    ee_body = Some(body);
+                    point_local = pl;
+                    target_pos = Some(target_world);
+                    pos_weight = weight;
+                }
+                IkObjective::Rotation {
+                    body,
+                    target_world,
+                    weight,
+                } => {
+                    if target_rot.is_some() || ee_body.is_some_and(|b| b != body) {
+                        return Ok(None);
+                    }
+                    ee_body = Some(body);
+                    target_rot = Some(target_world);
+                    rot_weight = weight;
+                }
+                IkObjective::Pose {
+                    body,
+                    point_local: pl,
+                    target_pos: tp,
+                    target_rot: tr,
+                    pos_weight: pw,
+                    rot_weight: rw,
+                } => {
+                    if target_pos.is_some()
+                        || target_rot.is_some()
+                        || ee_body.is_some_and(|b| b != body)
+                    {
+                        return Ok(None);
+                    }
+                    ee_body = Some(body);
+                    point_local = pl;
+                    target_pos = Some(tp);
+                    target_rot = Some(tr);
+                    pos_weight = pw;
+                    rot_weight = rw;
+                }
+                IkObjective::SphereAvoid {
+                    body,
+                    point_local: pl,
+                    center,
+                    radius,
+                    margin,
+                    weight,
+                } => {
+                    sphere_weight = weight;
+                    raw_spheres.push((body, pl, center, radius, margin));
+                }
+                IkObjective::JointLimit { dof, lo, hi, .. } => {
+                    limits.push((dof, lo, hi));
+                }
+            }
+        }
+
+        let Some(body) = ee_body else {
+            return Ok(None);
+        };
+        let Ok(mut batch) = BatchIkSolver::new_gpu(engine, model, self.config.articulation, body)
+        else {
+            return Ok(None);
+        };
+        if batch.chain.n_dofs() != batch.chain.articulation_dofs {
+            return Ok(None);
+        }
+        let enforce_limits = !limits.is_empty();
+        for (dof, lo, hi) in limits {
+            if let Some(pos) = batch.chain.dof_indices.iter().position(|&d| d == dof) {
+                batch.set_limit(pos, lo, hi);
+            }
+        }
+        let mut spheres = Vec::with_capacity(raw_spheres.len());
+        for (sb, pl, center, radius, margin) in raw_spheres {
+            let Some(lidx) = batch.chain.link_index_for_body(sb) else {
+                return Ok(None);
+            };
+            spheres.push(IkSphereObstacle {
+                link_index: lidx,
+                point_local: pl,
+                center,
+                radius,
+                margin,
+            });
+        }
+        let base_pose = if batch.chain.root_body >= 0 {
+            state.body_q.host()?[batch.chain.root_body as usize]
+        } else {
+            crate::math::Transform::IDENTITY
+        };
+        batch.config = BatchIkConfig {
+            max_iter: self.config.max_iter,
+            hjcd_sweeps: 0,
+            seeds_per_query: 1,
+            use_halton: false,
+            halton_offset: 0,
+            pos_tol: self.config.residual_tol,
+            rot_tol: self.config.residual_tol,
+            step_tol: self.config.step_tol,
+            damping_init: self.config.damping_init,
+            damping_grow: self.config.damping_grow,
+            damping_shrink: self.config.damping_shrink,
+            enforce_joint_limits: enforce_limits,
+            posture_weight: 0.0,
+            sphere_weight,
+        };
+        let target = IkTarget {
+            base_pose,
+            target_pos: target_pos.unwrap_or(Vec3::ZERO),
+            target_rot,
+            point_local,
+            pos_weight,
+            rot_weight,
+            spheres,
+        };
+        Ok(Some((batch, target)))
+    }
+
+    /// GPU IK solve. Uses the fused single-dispatch GPU HJCD-LM kernel when the
+    /// objectives fit a single serial chain, falling back to `JacobianKernel`
+    /// for multi-body or non-L2 IRLS problems.
     pub fn solve_gpu(
         &self,
         engine: &Engine,
@@ -528,6 +755,13 @@ impl IkSolver {
                 q0.len(),
                 dof_total
             )));
+        }
+
+        if let Some((mut batch, target)) = self.try_fused_batch(engine, model, state)? {
+            let res = batch.solve_batch_gpu(&[target], &[q0])?.pop().unwrap();
+            write_q(model, state, cfg.articulation, &res.q)?;
+            crate::sim::eval_fk(model, state)?;
+            return Ok(res);
         }
 
         let kernel = crate::kernels::JacobianKernel::new(engine, model)?;
@@ -556,7 +790,10 @@ impl IkSolver {
             .filter(|o| {
                 matches!(
                     o,
-                    IkObjective::Position { .. } | IkObjective::SphereAvoid { .. }
+                    IkObjective::Position { .. }
+                        | IkObjective::Rotation { .. }
+                        | IkObjective::Pose { .. }
+                        | IkObjective::SphereAvoid { .. }
                 )
             })
             .count();
@@ -580,13 +817,20 @@ impl IkSolver {
             let mut requests: Vec<crate::kernels::JacobianRequest> = Vec::with_capacity(n_pos);
             let mut block_idx = 0u32;
             for obj in &self.objectives {
-                if let IkObjective::Position {
-                    body, point_local, ..
-                }
-                | IkObjective::SphereAvoid {
-                    body, point_local, ..
-                } = *obj
-                {
+                let req_opt = match *obj {
+                    IkObjective::Position {
+                        body, point_local, ..
+                    }
+                    | IkObjective::Pose {
+                        body, point_local, ..
+                    }
+                    | IkObjective::SphereAvoid {
+                        body, point_local, ..
+                    } => Some((body, point_local)),
+                    IkObjective::Rotation { body, .. } => Some((body, Vec3::ZERO)),
+                    IkObjective::JointLimit { .. } => None,
+                };
+                if let Some((body, point_local)) = req_opt {
                     requests.push(crate::kernels::JacobianRequest {
                         articulation: cfg.articulation as u32,
                         target_body: body as u32,
@@ -621,6 +865,34 @@ impl IkSolver {
                             }
                         }
                         row += 3;
+                        block_idx += 1;
+                    }
+                    IkObjective::Rotation { weight, .. } => {
+                        let off = block_idx * block_floats;
+                        for r in 0..3 {
+                            for k in 0..dof_total {
+                                j[(row + r) * dof_total + k] =
+                                    weight * (j_blocks[off + (r + 3) * dof_total + k] as Real);
+                            }
+                        }
+                        row += 3;
+                        block_idx += 1;
+                    }
+                    IkObjective::Pose {
+                        pos_weight,
+                        rot_weight,
+                        ..
+                    } => {
+                        let off = block_idx * block_floats;
+                        for r in 0..3 {
+                            for k in 0..dof_total {
+                                j[(row + r) * dof_total + k] =
+                                    pos_weight * (j_blocks[off + r * dof_total + k] as Real);
+                                j[(row + 3 + r) * dof_total + k] =
+                                    rot_weight * (j_blocks[off + (r + 3) * dof_total + k] as Real);
+                            }
+                        }
+                        row += 6;
                         block_idx += 1;
                     }
                     IkObjective::JointLimit { dof, weight, .. } => {
@@ -755,17 +1027,6 @@ impl IkSolver {
         }
         let cfg = &self.config;
         let dof_total = articulation_dof_total(model, cfg.articulation)?;
-        if self
-            .objectives
-            .iter()
-            .any(|o| matches!(o, IkObjective::SphereAvoid { .. }))
-        {
-            return Err(Error::Build(
-                "ik::solve_gpu_with_seeds: SphereAvoid objectives are not supported in \
-                 the multi-seed GPU path yet — use solve() or solve_gpu()"
-                    .into(),
-            ));
-        }
         for (i, s) in seeds.iter().enumerate() {
             if s.len() != dof_total {
                 return Err(Error::Build(format!(
@@ -773,6 +1034,26 @@ impl IkSolver {
                     s.len()
                 )));
             }
+        }
+
+        if let Some((mut batch, target)) = self.try_fused_batch(engine, model, state)? {
+            batch.config.hjcd_sweeps = 2;
+            let res = batch.solve_gpu_explicit_seeds(&target, seeds)?;
+            write_q(model, state, cfg.articulation, &res.q)?;
+            crate::sim::eval_fk(model, state)?;
+            return Ok(res);
+        }
+
+        if self
+            .objectives
+            .iter()
+            .any(|o| matches!(o, IkObjective::SphereAvoid { .. }))
+        {
+            return Err(Error::Build(
+                "ik::solve_gpu_with_seeds: SphereAvoid objectives are not supported in \
+                 the fallback multi-seed GPU path yet — use solve() or BatchIkSolver"
+                    .into(),
+            ));
         }
 
         let kernel = crate::kernels::JacobianKernel::new(engine, model)?;
@@ -788,7 +1069,14 @@ impl IkSolver {
         let n_pos = self
             .objectives
             .iter()
-            .filter(|o| matches!(o, IkObjective::Position { .. }))
+            .filter(|o| {
+                matches!(
+                    o,
+                    IkObjective::Position { .. }
+                        | IkObjective::Rotation { .. }
+                        | IkObjective::Pose { .. }
+                )
+            })
             .count();
         let block_floats = 6 * dof_total;
         let n_seeds = seeds.len();
@@ -869,10 +1157,17 @@ impl IkSolver {
                     continue;
                 }
                 for obj in &self.objectives {
-                    if let IkObjective::Position {
-                        body, point_local, ..
-                    } = *obj
-                    {
+                    let req_opt = match *obj {
+                        IkObjective::Position {
+                            body, point_local, ..
+                        }
+                        | IkObjective::Pose {
+                            body, point_local, ..
+                        } => Some((body, point_local)),
+                        IkObjective::Rotation { body, .. } => Some((body, Vec3::ZERO)),
+                        IkObjective::JointLimit { .. } | IkObjective::SphereAvoid { .. } => None,
+                    };
+                    if let Some((body, point_local)) = req_opt {
                         requests.push(crate::kernels::JacobianRequest {
                             articulation: cfg.articulation as u32,
                             target_body: body as u32,
@@ -918,6 +1213,34 @@ impl IkSolver {
                                 }
                             }
                             row += 3;
+                            block_idx_local += 1;
+                        }
+                        IkObjective::Rotation { weight, .. } => {
+                            let off = block_idx_local * block_floats;
+                            for r in 0..3 {
+                                for k in 0..dof_total {
+                                    j_mat[(row + r) * dof_total + k] =
+                                        weight * (j_blocks[off + (r + 3) * dof_total + k] as Real);
+                                }
+                            }
+                            row += 3;
+                            block_idx_local += 1;
+                        }
+                        IkObjective::Pose {
+                            pos_weight,
+                            rot_weight,
+                            ..
+                        } => {
+                            let off = block_idx_local * block_floats;
+                            for r in 0..3 {
+                                for k in 0..dof_total {
+                                    j_mat[(row + r) * dof_total + k] =
+                                        pos_weight * (j_blocks[off + r * dof_total + k] as Real);
+                                    j_mat[(row + 3 + r) * dof_total + k] = rot_weight
+                                        * (j_blocks[off + (r + 3) * dof_total + k] as Real);
+                                }
+                            }
+                            row += 6;
                             block_idx_local += 1;
                         }
                         IkObjective::JointLimit { dof, weight, .. } => {
