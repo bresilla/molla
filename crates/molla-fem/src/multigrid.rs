@@ -91,7 +91,7 @@ pub struct MeshHierarchy {
     /// `laplacians[i]` is the P1 scalar Laplacian on `meshes[i]`, with
     /// the level-`i` pinned vertices applied (row + symmetric column
     /// elimination — same trick as
-    /// [`super::eddy_current::pin_aux_vertex`]).
+    /// `eddy_current::pin_aux_vertex`).
     pub laplacians: Vec<BsrMatrix>,
     /// `prolongations[i]` maps level `i` (coarse) → level `i+1` (fine).
     /// Size: `(n_verts[i+1] × n_verts[i])`. Built from P1 barycentric

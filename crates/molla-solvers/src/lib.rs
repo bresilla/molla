@@ -5,8 +5,6 @@
 //! depend only on the core/math/sim data crates.
 
 pub use molla_actuators as actuators;
-#[cfg(feature = "autograd")]
-pub use molla_autograd as autograd;
 #[cfg(feature = "gpu")]
 pub use molla_compute as compute;
 pub use molla_core as core;
@@ -32,6 +30,9 @@ mod contact_friction;
 pub mod coupling;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
+pub mod convex_constraints;
+#[cfg(feature = "gpu")]
+pub mod convex_island_gpu;
 #[cfg(feature = "gpu")]
 pub mod contact_publication_gpu;
 #[cfg(feature = "gpu")]
@@ -40,8 +41,6 @@ mod contact_reaction_gpu;
 pub mod contact_response_gpu;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
-#[cfg(feature = "gpu")]
-pub mod coupled_constraint_gpu;
 pub mod coupled_constraints;
 pub mod crba;
 pub mod devices;
@@ -103,6 +102,7 @@ pub mod strands;
 pub mod sph;
 pub mod sph_diff;
 pub mod sph_oracle;
+pub mod sph_scene;
 pub mod track_forces;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
@@ -121,6 +121,7 @@ pub use arm_control::{
     gravity_compensation_torques,
 };
 pub use barrier_solver::BarrierSolver;
+pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{FeatherstoneSolver, JointEffort};
 pub use ik::{
@@ -143,6 +144,13 @@ pub use vbd_soft_contact::{
     gather_vt_contacts, project_soft_contacts,
 };
 pub use xpbd::XpbdSolver;
+
+pub mod actuation;
+pub mod passive;
+pub mod tendon_forces;
+pub use actuation::{Actuation, apply_actuation_cpu};
+pub use passive::{apply_passive_forces_cpu, ellipsoid_fluid, inertia_box_fluid, passive_forces};
+pub use tendon_forces::{apply_tendon_forces_cpu, tendon_forces, tendon_passive_force};
 
 use molla_core::Result;
 use molla_math::Real;

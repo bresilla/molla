@@ -3,7 +3,7 @@
 //! Stage-21 deliverable per `PLAN.md` §21 / `GAP.md` §4. Voxelises a
 //! [`molla_sim::TriMesh`] into a 3D grid of signed distances suitable
 //! for SDF-based contact (hydroelastic, Stage 22) and for the
-//! marching-cubes round trip in [`super::marching_cubes`].
+//! marching-cubes round trip in [`crate::marching_cubes()`].
 //!
 //! The existing `SdfShape` enum is *analytic* (torus / sphere) — this
 //! file introduces a separate **`SdfGrid`** type for sampled fields.

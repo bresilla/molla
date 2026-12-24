@@ -1,5 +1,15 @@
 //! Oriented elastic fiber volumes, progressive bonds, transactional cuts, and rigid-body
 //! coupling: fibers pin to and collide with bodies owned by another solver ([`step_coupled`]).
+//!
+//! Strands are the rod model: each fiber is a rigid convex cell with mass, inertia and
+//! orientation, and each bond carries stretch, shear, bend and twist with force limits,
+//! damage and cuts. Rope bridges, plank chains, branches, tethers and cables that must
+//! twist, break or carry bodies belong here.
+//!
+//! The VBD cable (`ModelBuilder::add_cable` with the `vbd` solver) is a particle rope:
+//! point masses with stretch and bending only, solved together with VBD cloth and soft
+//! bodies. Use it for ropes that drape on or tie into cloth and soft bodies, and for
+//! large counts of thin ropes where twist and fracture do not matter.
 
 mod bundle;
 mod contact;

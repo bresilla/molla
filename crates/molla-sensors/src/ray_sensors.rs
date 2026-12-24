@@ -1,13 +1,12 @@
-//! Ray-based sensors on the owned scene: distance, light and radar.
+//! Ray-based sensors on the owned scene: distance and light.
 //!
 //! Distance sensors cast a cone of rays and reduce them as a laser, an
 //! infra-red emitter or a sonar would. Light sensors add direct light from
-//! host-described sources that a ray finds unblocked, plus sky light. Radars
-//! list host-named target bodies inside their field of view, range and line
-//! of sight, with radial speed and radar-equation received power. All of
-//! them take sensor world poses from the host and cast through a
-//! [`RayQuery`]: the GPU [`SceneRays`] on a [`SensorScene`], the CPU
+//! host-described sources that a ray finds unblocked, plus sky light. Both
+//! take sensor world poses from the host and cast through a [`RayQuery`]:
+//! the GPU [`SceneRays`] on a [`SensorScene`], the CPU
 //! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
+//! Radar echoes live in [`crate::radar`].
 
 use crate::ray_query::RayQuery;
 #[cfg(feature = "gpu")]
@@ -16,7 +15,8 @@ use crate::{ray_query::NearestHit, raycast::Raycaster, scene::SensorScene};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Model, State};
+#[cfg(feature = "gpu")]
+use molla_sim::State;
 
 /// [`RayQuery`] on a [`SensorScene`] with a GPU [`Raycaster`]; each cast
 /// waits for the device.
@@ -439,208 +439,6 @@ impl LightSensors {
     }
 }
 
-/// A radar looking along its frame's +X.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RadarSpec {
-    pub min_range: Real,
-    pub max_range: Real,
-    pub horizontal_fov: Real,
-    pub vertical_fov: Real,
-    /// Targets slower than this (absolute radial speed, m/s) are dropped.
-    pub min_radial_speed: Real,
-    pub frequency_ghz: Real,
-    pub transmitted_power_dbm: Real,
-    /// Drop targets whose line of sight is blocked.
-    pub occlusion: bool,
-}
-
-impl Default for RadarSpec {
-    fn default() -> Self {
-        Self {
-            min_range: 1.0,
-            max_range: 50.0,
-            horizontal_fov: 0.78,
-            vertical_fov: 0.1,
-            min_radial_speed: 0.0,
-            frequency_ghz: 24.0,
-            transmitted_power_dbm: 1.0,
-            occlusion: true,
-        }
-    }
-}
-
-/// A body a radar can detect and its radar cross-section (m²).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RadarTarget {
-    pub body: BodyId,
-    pub cross_section: Real,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RadarDetection {
-    pub body: BodyId,
-    pub distance: Real,
-    /// Angle left of +X in the sensor's XY plane (rad).
-    pub azimuth: Real,
-    /// Angle above the sensor's XY plane (rad).
-    pub elevation: Real,
-    /// Rate at which the target moves away (m/s).
-    pub radial_speed: Real,
-    pub received_power_dbm: Real,
-}
-
-/// Radar target lists against the owned scene.
-pub struct Radars {
-    #[cfg(feature = "gpu")]
-    raycaster: Option<Raycaster>,
-    capacity: usize,
-}
-
-fn host_arrays(
-    model: &Model,
-    state: &State,
-) -> Result<(Vec<Transform>, Vec<molla_math::SpatialVector>, Vec<Vec3>)> {
-    Ok((
-        state.body_q.host()?.to_vec(),
-        state.body_qd.host()?.to_vec(),
-        model.body_com.host()?.to_vec(),
-    ))
-}
-
-impl Radars {
-    /// Radars that cast on the GPU sensor scene with [`Self::update`];
-    /// `max_targets` bounds the candidates per update.
-    #[cfg(feature = "gpu")]
-    pub fn new(engine: &Engine, max_targets: usize) -> Result<Self> {
-        Ok(Self {
-            raycaster: Some(Raycaster::new(engine, max_targets.max(1) as u32)?),
-            capacity: max_targets.max(1),
-        })
-    }
-
-    /// Radars that cast through a host [`RayQuery`] with [`Self::update_with`].
-    pub fn host() -> Self {
-        Self {
-            #[cfg(feature = "gpu")]
-            raycaster: None,
-            capacity: usize::MAX,
-        }
-    }
-
-    /// Detections on the GPU.
-    #[allow(clippy::too_many_arguments)]
-    #[cfg(feature = "gpu")]
-    pub fn update(
-        &mut self,
-        engine: &Engine,
-        scene: &SensorScene,
-        model: &Model,
-        state: &State,
-        spec: &RadarSpec,
-        pose: Transform,
-        mount: BodyId,
-        targets: &[RadarTarget],
-    ) -> Result<Vec<RadarDetection>> {
-        let mut raycaster = self.raycaster.take();
-        let out = with_scene_rays(&mut raycaster, engine, scene, state, |rays| {
-            self.update_with(rays, model, state, spec, pose, mount, targets)
-        });
-        self.raycaster = raycaster;
-        out
-    }
-
-    /// Detections of `targets` for a radar at `pose` riding on `mount`
-    /// (`BodyId::NONE` for a fixed radar), nearest first. Reads body poses
-    /// and velocities from host-resident `state` and `model`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn update_with(
-        &self,
-        query: &mut dyn RayQuery,
-        model: &Model,
-        state: &State,
-        spec: &RadarSpec,
-        pose: Transform,
-        mount: BodyId,
-        targets: &[RadarTarget],
-    ) -> Result<Vec<RadarDetection>> {
-        if targets.len() > self.capacity {
-            return Err(Error::Build(
-                "radar: more targets than the batch holds".into(),
-            ));
-        }
-        let (body_q, body_qd, com) = host_arrays(model, state)?;
-        let point_velocity = |body: BodyId, at: Vec3| -> Vec3 {
-            let i = body.index();
-            match (body_q.get(i), body_qd.get(i), com.get(i)) {
-                (Some(q), Some(qd), Some(c)) if body != BodyId::NONE => {
-                    qd.linear + qd.angular.cross(at - q.transform_point(*c))
-                }
-                _ => Vec3::ZERO,
-            }
-        };
-        let sensor_velocity = point_velocity(mount, pose.position);
-        let inverse = pose.rotation.inverse();
-        let lambda = 0.299_792_458 / spec.frequency_ghz.max(1e-6);
-        let mut candidates = Vec::new();
-        for target in targets {
-            let i = target.body.index();
-            let (Some(q), Some(c)) = (body_q.get(i), com.get(i)) else {
-                continue;
-            };
-            let centre = q.transform_point(*c);
-            let offset = centre - pose.position;
-            let distance = offset.length();
-            if !(spec.min_range..=spec.max_range).contains(&distance) || distance == 0.0 {
-                continue;
-            }
-            let local = inverse * offset;
-            let azimuth = local.y.atan2(local.x);
-            let elevation = local.z.atan2(local.x.hypot(local.y));
-            if azimuth.abs() > 0.5 * spec.horizontal_fov
-                || elevation.abs() > 0.5 * spec.vertical_fov
-            {
-                continue;
-            }
-            let direction = offset / distance;
-            let radial_speed =
-                (point_velocity(target.body, centre) - sensor_velocity).dot(direction);
-            if radial_speed.abs() < spec.min_radial_speed {
-                continue;
-            }
-            let gain = lambda * lambda * target.cross_section.max(0.0)
-                / ((4.0 * std::f64::consts::PI).powi(3) * distance.powi(4));
-            candidates.push(RadarDetection {
-                body: target.body,
-                distance,
-                azimuth,
-                elevation,
-                radial_speed,
-                received_power_dbm: spec.transmitted_power_dbm + 10.0 * gain.max(1e-300).log10(),
-            });
-        }
-        if spec.occlusion && !candidates.is_empty() {
-            let origins = vec![pose.position; candidates.len()];
-            let directions: Vec<Vec3> = candidates
-                .iter()
-                .map(|d| {
-                    let i = d.body.index();
-                    (body_q[i].transform_point(com[i]) - pose.position) / d.distance
-                })
-                .collect();
-            let hits = query.cast(&origins, &directions, spec.max_range)?;
-            let keep: Vec<bool> = candidates
-                .iter()
-                .zip(&hits)
-                .map(|(d, h)| h.body == d.body || h.t >= d.distance - 1e-3)
-                .collect();
-            let mut kept = keep.into_iter();
-            candidates.retain(|_| kept.next().unwrap_or(false));
-        }
-        candidates.sort_by(|a, b| a.distance.total_cmp(&b.distance));
-        Ok(candidates)
-    }
-}
-
 /// Range finder (depth camera): a tiled camera that traces only depth,
 /// metres along each pixel ray.
 #[cfg(feature = "gpu")]
@@ -667,26 +465,17 @@ mod tests {
     use molla_geometry::raycast_cpu::CpuRaycaster;
     use molla_sim::runtime::RigidScene;
 
-    /// A wall slab at x = 5 and a ball at (10, 5, 0) moving along +X, cast
-    /// on the CPU: the distance sensor ranges the wall, the wall shadows a
-    /// low sun but not a high one, and the radar sees the ball past the wall.
+    /// A wall slab at x = 5 cast on the CPU: the distance sensor ranges the
+    /// wall, and the wall shadows a low sun but not a high one.
     #[test]
     fn host_ray_queries_drive_the_sensor_models() {
-        use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry};
+        use molla_sim::runtime::{ColliderDesc, ColliderGeometry};
         let mut scene = RigidScene::new().unwrap();
         let mut wall = ColliderDesc::new(ColliderGeometry::Cuboid {
             half_extents: Vec3::new(0.1, 2.0, 2.0),
         });
         wall.pose = Transform::from_translation(Vec3::new(5.1, 0.0, 0.0));
         scene.insert_collider(wall).unwrap();
-        let mut body = BodyDesc::default();
-        body.params.pose = Transform::from_translation(Vec3::new(10.0, 5.0, 0.0));
-        body.velocity = molla_math::SpatialVector::new(Vec3::X, Vec3::ZERO);
-        let handle = scene.insert_body(body).unwrap();
-        let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.5 });
-        ball.parent = Some(handle);
-        scene.insert_collider(ball).unwrap();
-        let ball = scene.body_index(handle).unwrap();
         let mut caster = CpuRaycaster::default();
         let mut rays = RigidRays {
             scene: &scene,
@@ -720,31 +509,6 @@ mod tests {
         assert!(
             lit.visible == 1 && (lit.direct - 100.0 * 0.5f64.sqrt()).abs() < 1e-9,
             "{lit:?}"
-        );
-
-        let radar = RadarSpec {
-            horizontal_fov: 1.2,
-            ..Default::default()
-        };
-        let target = [RadarTarget {
-            body: ball,
-            cross_section: 1.0,
-        }];
-        let seen = Radars::host()
-            .update_with(
-                &mut rays,
-                scene.model(),
-                scene.state(),
-                &radar,
-                at,
-                BodyId::NONE,
-                &target,
-            )
-            .unwrap();
-        let d = 125f64.sqrt();
-        assert_eq!(seen.len(), 1, "{seen:?}");
-        assert!(
-            (seen[0].distance - d).abs() < 1e-9 && (seen[0].radial_speed - 10.0 / d).abs() < 1e-9
         );
     }
 

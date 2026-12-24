@@ -7,7 +7,7 @@ with MLS-MPM and affine (APIC) transfers on a dense background grid.
 | Piece | What it does |
 |---|---|
 | `GranularWorld` | particle and grid buffers, CFL-limited substeps, readback |
-| `GranularMaterial` | density, Young's modulus, Poisson ratio, friction angle, optional hardening; `dry_sand()` preset |
+| `GranularMaterial` | density, Young's modulus, Poisson ratio, friction angle, optional hardening, cohesion and tensile strength; `dry_sand()` and `damp_sand()` presets |
 | `Emitter` | nozzle that seeds jittered layers at a given speed |
 | `Collider` | analytic half-space, sphere, box, capsule, cylinder or sampled SDF grid, with Coulomb friction |
 | `Body` | collider integrated on the GPU against the grains (`body_update`) |
@@ -21,7 +21,9 @@ with MLS-MPM and affine (APIC) transfers on a dense background grid.
 Each point carries an elastic deformation gradient. Stress follows Hencky
 elasticity; plastic flow is a Drucker-Prager return mapping on the principal
 log-strains. A stored volume correction lets separated grains carry no stress
-until they touch again.
+until they touch again. Cohesion shifts the cone into tension, matched to
+Mohr-Coulomb in triaxial compression, and a cap on the mean stress bounds how
+hard damp sand can be pulled apart.
 
 ## Stepping
 
@@ -81,4 +83,5 @@ wrench goes through the persistent body force, not a host force callback.
 | `make test-granular-bodies` | resting box load, penetration against impact energy |
 | `make test-granular-wheel` | plate sinkage and wheel loads against Wong-Reece |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
+| `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |

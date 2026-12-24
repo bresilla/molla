@@ -14,6 +14,7 @@
 //! use the center sample. Owned [`SensorScene`] queries share compiled mesh
 //! BVHs and include triangle/heightfield conversion.
 
+use crate::camera_model::{CameraModel, Intrinsics, Lens};
 use crate::{
     CameraStorageUsage, TiledCameraLimits,
     device_results::{
@@ -141,6 +142,49 @@ pub struct TiledCameraConfig {
     /// (`lens_diameter == 0`); downstream sim-to-real pipelines can
     /// set these to match a real lens.
     pub optics: PhysicalOptics,
+    /// Pixel intrinsics; `None` derives square pixels centred on the image from the
+    /// field of view (or from `optics` focal length and sensor width).
+    pub intrinsics: Option<Intrinsics>,
+    /// Lens distortion of the projection.
+    pub lens: Lens,
+}
+
+impl TiledCameraConfig {
+    /// Projection used for ray generation and by host `project`/`unproject`.
+    pub fn camera_model(&self) -> CameraModel {
+        let aspect = self.width as f32 / self.height as f32;
+        CameraModel {
+            width: self.width,
+            height: self.height,
+            intrinsics: self.intrinsics.unwrap_or_else(|| {
+                Intrinsics::from_fov_y(
+                    self.width,
+                    self.height,
+                    Real::from(effective_fov_y(self, aspect)),
+                )
+            }),
+            lens: self.lens,
+        }
+    }
+
+    /// Kernel ray-generation parameters of the pinhole (centre aperture) sample.
+    pub fn rays_params(&self, camera_count: u32) -> CameraRaysParams {
+        let model = self.camera_model();
+        let k = model.intrinsics;
+        let (lens, coefficients) = model.lens.packed();
+        CameraRaysParams {
+            width: self.width,
+            height: self.height,
+            camera_count,
+            intrinsics: [k.fx as f32, k.fy as f32, k.cx as f32, k.cy as f32],
+            lens,
+            coefficients,
+            near: self.near,
+            lens_radius: 0.0,
+            focal_distance: self.optics.focal_distance_m,
+            aperture_offset: [0.0, 0.0],
+        }
+    }
 }
 
 /// Physical intrinsics and deterministic thin-lens aperture sampling.
@@ -202,6 +246,8 @@ impl Default for TiledCameraConfig {
             max_distance: 100.0,
             near: 0.05,
             optics: PhysicalOptics::default(),
+            intrinsics: None,
+            lens: Lens::Pinhole,
         }
     }
 }
@@ -559,7 +605,6 @@ impl TiledCamera {
                     self.dispatch_stats.rays_preparations += 1;
                 }
                 let rays_bindings = self.rays_bindings.as_ref().expect("prepared camera rays");
-                let aspect = self.config.width as f32 / self.config.height as f32;
                 let lens_radius = self.config.optics.lens_diameter_m * 0.5;
                 let use_accumulation = lens_radius > 0.0
                     && self.config.optics.aperture_samples > 1
@@ -602,19 +647,13 @@ impl TiledCamera {
                         rays_bindings,
                         sample,
                         CameraRaysParams {
-                            width: self.config.width,
-                            height: self.config.height,
-                            camera_count: self.num_cameras,
-                            fov_y: effective_fov_y(&self.config, aspect),
-                            aspect,
-                            near: self.config.near,
                             lens_radius,
-                            focal_distance: self.config.optics.focal_distance_m,
                             aperture_offset: if sample == 0 {
                                 [0.0, 0.0]
                             } else {
                                 concentric_disc_sample(sample, samples)
                             },
+                            ..self.config.rays_params(self.num_cameras)
                         },
                     )?;
                     dispatches += self.raycaster.encode_camera_sample(
@@ -897,7 +936,6 @@ impl TiledCamera {
             self.dispatch_stats.rays_preparations += 1;
         }
         let rays_bindings = self.rays_bindings.as_ref().expect("prepared ray bindings");
-        let aspect = self.config.width as f32 / self.config.height as f32;
         let lens_radius = self.config.optics.lens_diameter_m * 0.5;
         let use_accumulation = lens_radius > 0.0
             && self.config.optics.aperture_samples > 1
@@ -946,19 +984,13 @@ impl TiledCamera {
                 rays_bindings,
                 sample,
                 CameraRaysParams {
-                    width: self.config.width,
-                    height: self.config.height,
-                    camera_count: self.num_cameras,
-                    fov_y: effective_fov_y(&self.config, aspect),
-                    aspect,
-                    near: self.config.near,
                     lens_radius,
-                    focal_distance: self.config.optics.focal_distance_m,
                     aperture_offset: if sample == 0 {
                         [0.0, 0.0]
                     } else {
                         concentric_disc_sample(sample, samples)
                     },
+                    ..self.config.rays_params(self.num_cameras)
                 },
             )?;
             self.raycaster.encode_camera_sample(
@@ -1286,11 +1318,14 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     }
     let aspect = config.width as f32 / config.height as f32;
     let effective = effective_fov_y(config, aspect);
-    if !effective.is_finite() || effective <= 0.0 || effective >= std::f32::consts::PI {
+    if config.intrinsics.is_none()
+        && (!effective.is_finite() || effective <= 0.0 || effective >= std::f32::consts::PI)
+    {
         return Err(Error::Solver(
             "camera: invalid effective field of view".into(),
         ));
     }
+    config.camera_model().validate()?;
     Ok(())
 }
 

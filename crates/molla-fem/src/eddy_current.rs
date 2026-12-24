@@ -1637,13 +1637,12 @@ pub fn solve_eddy_current_frequency_sweep(
 /// Steady-state eddy-current solve via block-real GMRES + AMS-MG
 /// preconditioning (Stage 48 v3).
 ///
-/// Same arguments as [`solve_eddy_current_steady_ams`] plus
-/// `base_mesh` and `n_refines`: the AMS auxiliary block uses a
-/// `n_refines + 1`-level geometric multigrid V-cycle on a uniformly-
-/// refined hierarchy built from `base_mesh`. The caller is responsible
-/// for ensuring `mesh == base_mesh.refine_uniform()^n_refines` (i.e.
-/// the outer-system mesh is the finest level of the hierarchy) — the
-/// helper [`build_eddy_hierarchy_from_base`] enforces this contract.
+/// Same arguments as [`solve_eddy_current_steady_ams`], with `mesh`
+/// replaced by `base_mesh` and `n_refines`: the outer system is solved
+/// on `base_mesh` refined uniformly `n_refines` times, and the AMS
+/// auxiliary block uses a `n_refines + 1`-level geometric multigrid
+/// V-cycle on that hierarchy. Per-cell inputs and `bcs` refer to the
+/// finest mesh.
 ///
 /// At `n_refines = 0` the hierarchy is a single level and the V-cycle
 /// degenerates to a direct dense Cholesky solve on the finest level —

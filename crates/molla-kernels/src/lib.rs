@@ -3,7 +3,6 @@
 #[cfg(feature = "gpu")]
 pub mod constitutive;
 
-pub use molla_autograd as autograd;
 #[cfg(feature = "gpu")]
 pub use molla_compute as compute;
 pub use molla_core as core;
@@ -88,8 +87,6 @@ mod clamping_max_effort;
 #[cfg(feature = "gpu")]
 mod clamping_position_based;
 #[cfg(feature = "gpu")]
-mod cloth_diff;
-#[cfg(feature = "gpu")]
 mod contact_sensor;
 #[cfg(feature = "gpu")]
 mod crba;
@@ -100,9 +97,6 @@ mod dahl_oracle;
 mod dense3;
 #[cfg(feature = "gpu")]
 mod featherstone;
-mod featherstone_adjoint;
-#[cfg(feature = "gpu")]
-mod featherstone_adjoint_gpu;
 #[cfg(feature = "gpu")]
 mod fft;
 #[cfg(feature = "gpu")]
@@ -238,8 +232,6 @@ pub use clamping_max_effort::ClampingMaxEffortKernel;
 #[cfg(feature = "gpu")]
 pub use clamping_position_based::ClampingPositionBasedKernel;
 #[cfg(feature = "gpu")]
-pub use cloth_diff::{ClothDiffGpu, ClothSpring, SoftTet};
-#[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
 pub use contact_terrain::{
@@ -258,15 +250,6 @@ pub use dahl_oracle::{DahlConfig, dahl_oracle_step};
 pub use dense3::{Dense3Kernel, Dense3Op, Dense3Result};
 #[cfg(feature = "gpu")]
 pub use featherstone::{FeatherstoneExecution, FeatherstoneKernel, FeatherstoneRounding};
-pub use featherstone_adjoint::{
-    AdjointBackend, AdjointResult, FeatherstoneAdjointDispatcher, MultiAdjointBatch,
-    MultiAdjointInput, MultiAdjointOutput, time_forward_us,
-};
-#[cfg(feature = "gpu")]
-pub use featherstone_adjoint_gpu::{
-    FeatherstoneAdjointGpuKernel, GpuChainInput, GpuChainJacobian, MAX_LINKS as ADJ_MAX_LINKS,
-    OUT_STRIDE as ADJ_OUT_STRIDE,
-};
 #[cfg(feature = "gpu")]
 pub use fft::{Complex32, FftKernel};
 #[cfg(feature = "gpu")]
@@ -280,7 +263,7 @@ pub use integrate_bodies::IntegrateBodiesKernel;
 #[cfg(feature = "gpu")]
 pub use jacobian::{JacobianDispatch, JacobianKernel, JacobianRequest, jacobian_gpu};
 #[cfg(feature = "gpu")]
-pub use lidar_scan::{LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
+pub use lidar_scan::{LIDAR_SCAN_BUFFERS, LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
 #[cfg(feature = "gpu")]
 pub use molla_compute_primitives::{
     RadixSortDispatch, RadixSortKernel, RadixSortKernel64, radix_sort_pairs, radix_sort_pairs_u64,

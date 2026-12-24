@@ -31,7 +31,6 @@ gpu = [
 molla-core = { path = "../molla-core", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 molla-compute-primitives = { path = "../molla-compute-primitives", default-features = false }
-molla-autograd = { path = "../molla-autograd" }
 molla-geometry = { path = "../molla-geometry", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-optim = { path = "../molla-optim" }
