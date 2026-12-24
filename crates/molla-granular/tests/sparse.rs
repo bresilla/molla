@@ -136,6 +136,15 @@ fn outgrown_steps_are_redone_on_the_grown_grid() {
         cfg.cell_size = CELL;
         cfg.block_capacity = capacity;
         let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world
+            .spawn_box(
+                [-0.45, 0.0, -0.45],
+                [-0.35, 0.05, -0.35],
+                MaterialId(0),
+                0,
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap();
         world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.4, 1.0));
         let substeps: Vec<u32> = (0..6).map(|_| world.step(FRAME).unwrap()).collect();
         (world, substeps)
