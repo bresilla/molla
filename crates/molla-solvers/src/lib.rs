@@ -107,6 +107,7 @@ pub mod sph_scene;
 #[cfg(feature = "gpu")]
 pub mod tire_gpu;
 pub mod track_forces;
+pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;

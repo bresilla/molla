@@ -1779,14 +1779,14 @@ test-radar-sonar-gpu:
 	@set -e; for t in $(ECHO_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t RELEASE=1 A='--test-threads=1'; done
 
 # --- V1 vehicles ---
-VEHICLE_SCENES := car_slalom car_abs tractor_pull diff_split_mu vehicle_terrain
+VEHICLE_SCENES := car_slalom car_abs tractor_pull diff_split_mu tracked_skid_steer vehicle_terrain
 PRIMITIVE_CPU_LANES += test-vehicles
 PRIMITIVE_GPU_LANES += test-vehicles-gpu
 .PHONY: test-vehicles test-vehicles-gpu verify-vehicle-gallery
 
 test-vehicles:
 	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked'
 
 test-vehicles-gpu:
 	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu
