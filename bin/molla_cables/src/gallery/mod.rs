@@ -125,6 +125,7 @@ scenes! {
     sand_footprint,
     ilqr_cartpole,
     ilqr_arm,
+    tendon_rig,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
