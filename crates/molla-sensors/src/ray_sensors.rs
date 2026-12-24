@@ -8,43 +8,15 @@
 //! of sight, with radial speed and radar-equation received power. All of
 //! them take sensor world poses from the host and cast through a
 //! [`RayQuery`]: the GPU [`SceneRays`] on a [`SensorScene`], the CPU
-//! [`RigidRays`] on a live rigid scene, or the host's own.
+//! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
 
 use crate::raycast::Raycaster;
 use crate::scene::SensorScene;
 use molla_compute::Engine;
+use crate::ray_query::{NearestHit, RayQuery};
 use molla_core::{BodyId, Error, Result};
-use molla_geometry::raycast_cpu::CpuRaycaster;
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::runtime::RigidScene;
 use molla_sim::{Model, State};
-
-/// Nearest hit of one ray: distance (infinite for a miss) and body
-/// (`BodyId::NONE` for static geometry or a miss).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NearestHit {
-    pub t: Real,
-    pub body: BodyId,
-}
-
-impl NearestHit {
-    pub const MISS: Self = Self {
-        t: Real::INFINITY,
-        body: BodyId::NONE,
-    };
-}
-
-/// Ray casting for the ray sensors.
-pub trait RayQuery {
-    /// Nearest hits of rays from `origins` along unit `directions` within
-    /// `max_distance`, one per ray.
-    fn cast(
-        &mut self,
-        origins: &[Vec3],
-        directions: &[Vec3],
-        max_distance: Real,
-    ) -> Result<Vec<NearestHit>>;
-}
 
 /// [`RayQuery`] on a [`SensorScene`] with a GPU [`Raycaster`]; each cast
 /// waits for the device.
@@ -77,40 +49,6 @@ impl RayQuery for SceneRays<'_> {
                 body: h.body_id,
             })
             .collect())
-    }
-}
-
-/// [`RayQuery`] on a live rigid scene on the CPU, for the few rays of
-/// these sensors without a device round trip. Keep `caster` between calls
-/// so prepared collider geometry is reused.
-pub struct RigidRays<'a> {
-    pub scene: &'a RigidScene,
-    pub caster: &'a mut CpuRaycaster,
-}
-
-impl RayQuery for RigidRays<'_> {
-    fn cast(
-        &mut self,
-        origins: &[Vec3],
-        directions: &[Vec3],
-        max_distance: Real,
-    ) -> Result<Vec<NearestHit>> {
-        origins
-            .iter()
-            .zip(directions)
-            .map(|(&origin, &direction)| {
-                let hit = self
-                    .caster
-                    .cast_ray(self.scene, origin, direction, max_distance)?;
-                Ok(hit.map_or(NearestHit::MISS, |h| NearestHit {
-                    t: h.distance,
-                    body: h
-                        .body
-                        .and_then(|b| self.scene.body_index(b))
-                        .unwrap_or(BodyId::NONE),
-                }))
-            })
-            .collect()
     }
 }
 
@@ -741,6 +679,9 @@ pub fn range_finder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ray_query::RigidRays;
+    use molla_geometry::raycast_cpu::CpuRaycaster;
+    use molla_sim::runtime::RigidScene;
 
     /// A wall slab at x = 5 and a ball at (10, 5, 0) moving along +X, cast
     /// on the CPU: the distance sensor ranges the wall, the wall shadows a

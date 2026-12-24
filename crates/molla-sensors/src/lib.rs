@@ -37,6 +37,16 @@ pub mod contact;
 #[cfg(feature = "gpu")]
 pub mod dataset;
 pub mod environment;
+pub mod noise;
+pub use noise::{Noise, SensorRng, Timing};
+pub mod ray_query;
+pub use ray_query::{NearestHit, RayQuery, RigidRays};
+pub mod rig;
+pub mod space;
+pub use rig::{
+    Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
+    Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
+};
 pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
@@ -50,8 +60,8 @@ pub use molla_geometry::raycast_cpu::CpuRaycaster;
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, JointReading, LightEnvironment,
-    LightReading, LightSensors, LightSource, NearestHit, RadarDetection, RadarSpec, RadarTarget,
-    Radars, RayQuery, RigidRays, SceneRays, cone_rays, joint_reading, lookup, range_finder,
+    LightReading, LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars,
+    SceneRays, cone_rays, joint_reading, lookup, range_finder,
 };
 pub mod recognition;
 pub use recognition::{RecognizedObject, recognize};
