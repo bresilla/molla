@@ -18,7 +18,7 @@ sent) is a plain input from the host application.
 | Radar | `Radars` | target bodies and cross-sections |
 | RangeFinder | `range_finder(...)` → `TiledCameraConfig` with the depth channel only | — |
 | Receiver (and Emitter) | `RadioMedium` | queued packets, endpoint poses, line of sight |
-| TouchSensor | `TouchSensor` (bumper, force, force-3d) | contact forces this step |
+| TouchSensor | `SensorRig` touch and contact sensors | `WorldReadout` contacts with forces |
 | Camera | `TiledCamera`, `CameraBatch` | — |
 | Recognition | `recognize(...)` over a camera's shape-index and depth channels | shape → object mapping |
 | Lidar | `LidarBatch` | — |
