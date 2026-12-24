@@ -8,15 +8,14 @@ fn rate_product(a: vec2<f32>, b: f32) -> vec2<f32> {
     let high=position_round(rate_rounding_child,a.x*b);
     return position_sum(rate_rounding_child,high,fma(a.x,b,-high)+a.y*b);
 }
-fn rate_integrate(j: u32, k: u32, d: u32, acceleration: f32, damp: f32) -> f32 {
+fn rate_integrate(j: u32, k: u32, d: u32, acceleration: f32) -> f32 {
     if uniforms.paired_rates==0u || uniforms.drift_only==2u {
-        return mixed_integrated_rate(j,k,d,acceleration)*damp;
+        return mixed_integrated_rate(j,k,d,acceleration);
     }
     let index=joint_dof_offset[j]+d;
     if uniforms.drift_only!=0u { return paired_rates[index].x; }
     var predicted=rate_add(paired_rates[index],rate_product(vec2<f32>(acceleration,0.0),uniforms.dt));
     if mixed_velocity_enabled { predicted=vec2<f32>(mixed_velocity[k][d],mixed_velocity_low[k][d]); }
-    predicted=rate_product(predicted,damp);
     paired_rates[index]=predicted;
     return predicted.x;
 }

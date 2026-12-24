@@ -65,7 +65,7 @@ impl Run {
             next,
             contacts: Contacts::with_capacity(64),
             pipeline: CollisionPipeline::new(),
-            solver: XpbdSolver::new().with_iterations(8),
+            solver: XpbdSolver::new_cpu().with_iterations(8),
         }
     }
 

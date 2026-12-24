@@ -9,7 +9,7 @@ use molla_geometry::{
     Aabb, CollisionPipeline,
     collider_query::{self, ColliderShapeView},
 };
-use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
+use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::Contacts;
 use molla_sim::runtime::{BodyHandle, ColliderHandle, RigidScene, SceneStamp};
 
@@ -31,6 +31,8 @@ pub use settling::SleepSettings;
 #[path = "rigid_breakage.rs"]
 mod breakage;
 use breakage::BreakableForceStep;
+
+mod model_solver;
 pub use breakage::JointBreakEvent;
 
 #[cfg(feature = "gpu")]
@@ -84,6 +86,7 @@ pub struct RigidWorld {
     contact_epoch: u64,
     islands: Mutex<Option<CachedIslands>>,
     joint_islands: Option<(SceneStamp, Arc<crate::rigid_islands::RigidIslands>)>,
+    model_import: Option<molla_sim::runtime::ModelImport>,
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::RuntimeGpu>,
 }
@@ -106,7 +109,6 @@ impl RigidWorld {
         Ok(Self {
             scene,
             solver: FeatherstoneSolver::new_cpu()
-                .with_rigorous_d_solve(true)
                 .with_stable_motor_feedback(true)
                 .with_substeps(8),
             wheels: crate::wheel_forces::WheelForces::default(),
@@ -132,6 +134,7 @@ impl RigidWorld {
             contact_epoch: 0,
             islands: Mutex::new(None),
             joint_islands: None,
+            model_import: None,
             #[cfg(feature = "gpu")]
             gpu: None,
         })
@@ -574,20 +577,16 @@ impl RigidWorld {
                         .body_index(id)
                         .ok_or_else(|| Error::Solver("missing damping body".into()))?
                         .index();
-                    let coefficient = |d: Real| {
-                        if d > 0.0 {
-                            1.0 / (1.0 / d + sub_dt)
-                        } else {
-                            0.0
-                        }
-                    };
-                    let linear = coefficient(desc.linear_damping);
-                    let angular = coefficient(desc.angular_damping);
-                    let rotation = Mat3::from_quat(poses[i].rotation);
-                    wrenches[i].linear -= velocities[i].linear * (masses[i] * linear);
-                    wrenches[i].angular -= (rotation * inertias[i] * rotation.transpose())
-                        * velocities[i].angular
-                        * angular;
+                    wrenches[i] = wrenches[i]
+                        + crate::body_wrenches::damping(
+                            masses[i],
+                            inertias[i],
+                            poses[i].rotation,
+                            velocities[i],
+                            desc.linear_damping,
+                            desc.angular_damping,
+                            sub_dt,
+                        );
                 }
                 let mut response =
                     crate::articulated_response::ArticulatedResponse::new(scene.model(), state);

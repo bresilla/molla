@@ -161,19 +161,12 @@ fn run_xpbd_smoke(model: &Model, label: &str) {
 
 /// Run Featherstone on CPU.
 fn run_featherstone_smoke(model: &Model, label: &str) {
-    run_featherstone_smoke_with(model, label, 0.0, false);
-}
-
-/// Run Featherstone on CPU, with custom damping + rigorous-D-solve flag.
-fn run_featherstone_smoke_with(model: &Model, label: &str, damping: f64, rigorous_d: bool) {
     let mut s_a = model.state().expect("state_a");
     let mut s_b = model.state().expect("state_b");
     let control = model.control();
     let mut contacts = Contacts::with_capacity(2048);
     let mut pair_buf = Vec::new();
-    let mut solver = FeatherstoneSolver::new_cpu()
-        .with_damping(damping)
-        .with_rigorous_d_solve(rigorous_d);
+    let mut solver = FeatherstoneSolver::new_cpu();
     for _ in 0..SMOKE_STEPS {
         collide(model, &s_a, &mut contacts, &mut pair_buf).expect("collide");
         Solver::step(
@@ -192,19 +185,18 @@ fn run_featherstone_smoke_with(model: &Model, label: &str, damping: f64, rigorou
     assert_counts_match(model, &s_a, label);
 }
 
-/// Run VBD on CPU. Soft scenes get fewer substeps (60 = 0.25 s) since
-/// the particle workload is heavier.
+/// Run VBD on CPU with no rigid contacts (VBD collides particles against
+/// the model shapes itself). Soft scenes get fewer substeps (60 = 0.25 s)
+/// since the particle workload is heavier.
 fn run_vbd_smoke(model: &Model, label: &str, steps: usize) {
     let mut s_a = model.state().expect("state_a");
     let mut s_b = model.state().expect("state_b");
     let control = model.control();
-    let mut contacts = Contacts::with_capacity(2048);
-    let mut pair_buf = Vec::new();
+    let contacts = Contacts::with_capacity(0);
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(4)
         .with_contact_stiffness(1.0e5);
     for _ in 0..steps {
-        collide(model, &s_a, &mut contacts, &mut pair_buf).expect("collide");
         Solver::step(
             &mut solver,
             model,
@@ -1770,9 +1762,7 @@ fn build_joint_sampler_smoke() -> Model {
 
 #[test]
 fn scene_27_joint_sampler_smoke() {
-    // Ball joints with a non-diagonal D-block need the dense
-    // `rigorous_d_solve`; the default rank-1 deflation goes NaN here.
-    run_featherstone_smoke_with(&build_joint_sampler_smoke(), "27 JointSampler", 0.1, true);
+    run_featherstone_smoke(&build_joint_sampler_smoke(), "27 JointSampler");
 }
 
 // ── Scene 28: Heightfield (waves + dropped primitives) ──────────────
@@ -2280,7 +2270,7 @@ fn scene_38_cartpole_swarm_smoke() {
     run_featherstone_smoke(&build_cartpole_swarm_smoke(), "38 CartPoleSwarm");
 }
 
-// ── Scene 39: FourBar (4-bar JointMimic linkage) ────────────────────
+// ── Scene 39: FourBar (4-bar joint-equality linkage) ────────────────
 
 const FOURBAR_BAR_RADIUS: f64 = 0.04;
 const FOURBAR_BASE_Y: f64 = 2.5;
@@ -2356,8 +2346,10 @@ fn build_fourbar_smoke() -> Model {
             Vec3::Z,
         )
         .unwrap();
-    let _ = b.add_equality_joint_mimic(driver_id, coupler_id, [0.0, -1.0, 0.0, 0.0, 0.0]);
-    let _ = b.add_equality_joint_mimic(driver_id, rocker_id, [0.0, 1.0, 0.0, 0.0, 0.0]);
+    b.add_equality_joint(coupler_id, driver_id, [0.0, -1.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    b.add_equality_joint(rocker_id, driver_id, [0.0, 1.0, 0.0, 0.0, 0.0])
+        .unwrap();
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
         .unwrap();
     b.build().expect("fourbar model")

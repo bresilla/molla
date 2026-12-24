@@ -36,9 +36,19 @@ pub(crate) struct DeformableGeometry {
     pub shapes: DeformableShapes,
     tris: wgpu::Buffer,
     spheres: wgpu::Buffer,
+    worlds: wgpu::Buffer,
     tri_count: u32,
     sphere_count: u32,
     particle_count: usize,
+}
+
+fn world_storage(device: &wgpu::Device, worlds: &[i32]) -> wgpu::Buffer {
+    let contents: &[i32] = if worlds.is_empty() { &[-1] } else { worlds };
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("molla::scene deformable worlds"),
+        contents: bytemuck::cast_slice(contents),
+        usage: wgpu::BufferUsages::STORAGE,
+    })
 }
 
 fn storage(device: &wgpu::Device, label: &str, words: &[[u32; 4]]) -> wgpu::Buffer {
@@ -84,6 +94,11 @@ impl DeformableGeometry {
         } else {
             source.particle_radius.host()?
         };
+        let world_of = if n == 0 {
+            &[][..]
+        } else {
+            source.particle_world.host()?
+        };
         let spheres: Vec<[u32; 4]> = (0..n)
             .filter(|&p| !covered[p] && radii.get(p).is_some_and(|&r| r > 0.0 && r.is_finite()))
             .map(|p| [p as u32, particle_id, (radii[p] as f32).to_bits(), 0])
@@ -91,6 +106,12 @@ impl DeformableGeometry {
         if tris.is_empty() && spheres.is_empty() {
             return Ok(None);
         }
+        let particle_world = |p: u32| world_of.get(p as usize).copied().unwrap_or(-1).max(-1);
+        let worlds: Vec<i32> = tris
+            .iter()
+            .map(|tri| particle_world(tri[0]))
+            .chain(spheres.iter().map(|sphere| particle_world(sphere[0])))
+            .collect();
         let too_many = |_| Error::Build("sensor scene: too many deformable primitives".into());
         Ok(Some(Self {
             shapes: DeformableShapes {
@@ -102,12 +123,13 @@ impl DeformableGeometry {
             sphere_count: u32::try_from(spheres.len()).map_err(too_many)?,
             tris: storage(device, "molla::scene deformable tris", &tris),
             spheres: storage(device, "molla::scene deformable spheres", &spheres),
+            worlds: world_storage(device, &worlds),
             particle_count: n,
         }))
     }
 
     pub fn device_bytes(&self) -> u64 {
-        self.tris.size() + self.spheres.size()
+        self.tris.size() + self.spheres.size() + self.worlds.size()
     }
 
     pub fn preflight(&self, device: &Arc<wgpu::Device>, state: &State) -> Result<()> {
@@ -123,11 +145,13 @@ impl DeformableGeometry {
 
 /// Spheres of one radius at the first `count` `vec4<f32>` positions (xyz, w ignored) of a
 /// storage buffer on the scene's device, such as the particles of a granular world.
+/// The spheres belong to `world`, -1 sharing them with every world.
 #[derive(Debug, Clone)]
 pub struct ParticleCloud {
     pub positions: wgpu::Buffer,
     pub count: u32,
     pub radius: f32,
+    pub world: i32,
 }
 
 impl ParticleCloud {
@@ -136,6 +160,12 @@ impl ParticleCloud {
             return Err(Error::Build(
                 "particle cloud: radius must be positive and finite".into(),
             ));
+        }
+        if !(-1..=crate::MAX_RAY_WORLD).contains(&self.world) {
+            return Err(Error::Build(format!(
+                "particle cloud: world must lie in -1..={}",
+                crate::MAX_RAY_WORLD
+            )));
         }
         if !self.positions.usage().contains(wgpu::BufferUsages::STORAGE) {
             return Err(Error::Build(
@@ -189,7 +219,7 @@ fn overlay(
     cache: &mut BindingsCache<SceneDeformableBindings>,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    sources: [&wgpu::Buffer; 3],
+    sources: [&wgpu::Buffer; 4],
     bounds: &wgpu::Buffer,
     outputs: &[wgpu::Buffer],
     counts: &DeformableCounts,
@@ -199,6 +229,7 @@ fn overlay(
         sources[0],
         sources[1],
         sources[2],
+        sources[3],
         &outputs[0],
         &outputs[1],
         bounds,
@@ -290,7 +321,12 @@ impl DeformableTrace {
                 &mut self.bindings,
                 device,
                 encoder,
-                [particles, &geometry.tris, &geometry.spheres],
+                [
+                    particles,
+                    &geometry.tris,
+                    &geometry.spheres,
+                    &geometry.worlds,
+                ],
                 bounds,
                 outputs,
                 &counts,
@@ -322,14 +358,14 @@ impl DeformableTrace {
                 max_distance,
                 tris: 0,
                 spheres: cloud.count,
-                cloud: Some((shape, cloud.radius)),
+                cloud: Some((shape, cloud.radius, cloud.world)),
             };
             add(overlay(
                 &self.kernel,
                 &mut scratch.bindings,
                 device,
                 encoder,
-                [&cloud.positions, &self.empty, &self.empty],
+                [&cloud.positions, &self.empty, &self.empty, &self.empty],
                 scratch.bounds.as_ref().expect("allocated cloud bounds"),
                 outputs,
                 &counts,

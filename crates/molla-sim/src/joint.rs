@@ -3,8 +3,8 @@
 //! Mirrors Newton's `JointType` shape (see
 //! `xtra/newton/newton/_src/sim/enums.py`). Supports `Revolute`,
 //! `Prismatic`, `Fixed`, `Free`, `Ball`, `Distance`, and `D6`.
-//! [`EqualityType`] covers ball-weld, weld, and joint-mimic
-//! equality constraints (Stage 32).
+//! [`EqualityType`] covers connect, weld and joint-coupling
+//! equality constraints.
 
 use molla_math::Real;
 
@@ -18,31 +18,29 @@ pub enum EqualityType {
     Connect = 0,
     /// Fixed weld — pin position AND orientation. 6 constraints.
     Weld = 1,
-    /// Joint-mimic (Newton's `JOINT` equality kind) — constrains one
-    /// joint coordinate as a polynomial of another:
+    /// Joint coupling — one joint coordinate as a quartic polynomial
+    /// of another:
     ///
     /// ```text
-    /// q_driven = poly[0] + poly[1]·q_driver + poly[2]·q_driver²
-    ///          + poly[3]·q_driver³ + poly[4]·q_driver⁴
+    /// q[driven] = c0 + c1*q[driver] + c2*q[driver]^2 + c3*q[driver]^3 + c4*q[driver]^4
     /// ```
     ///
-    /// Used for closed kinematic loops (4-bar linkage), gear
-    /// couplings, and mimic-axis grippers (e.g. Robotiq 2-finger).
-    /// The driver and driven joint indices + the polynomial live in
-    /// the parallel `Model.mimic_*` arrays (one slot per equality
-    /// constraint; only consulted when `equality_type == JointMimic`).
-    /// Stage 32.
-    JointMimic = 2,
+    /// Both joints are 1-DoF (`Revolute` or `Prismatic`). The joint
+    /// indices live in `Model.equality_joint_driver` /
+    /// `equality_joint_driven` and the coefficients in
+    /// `Model.equality_polycoef` (5 per row).
+    Joint = 2,
 }
 
 impl EqualityType {
-    /// Decode a `u32` to the enum, defaulting to `Connect`.
+    /// Decode a `u32` to the enum; `None` for unknown values.
     #[must_use]
-    pub fn from_u32(v: u32) -> Self {
+    pub fn from_u32(v: u32) -> Option<Self> {
         match v {
-            1 => Self::Weld,
-            2 => Self::JointMimic,
-            _ => Self::Connect,
+            0 => Some(Self::Connect),
+            1 => Some(Self::Weld),
+            2 => Some(Self::Joint),
+            _ => None,
         }
     }
 }
@@ -112,10 +110,10 @@ pub enum JointType {
     Fixed = 3,
     /// 6 DoF unconstrained motion (7 coord — quaternion + translation, 6 dof).
     Free = 4,
-    /// 6-DoF "soft" distance joint: like `Free` but with `min_distance`
-    /// / `max_distance` between the joint anchors enforced by XPBD.
-    /// Storage matches `Free` (7 coord, 6 dof); the limits live in
-    /// the joint's per-DOF limit arrays.
+    /// 6-DoF distance joint: storage matches `Free` (7 coord, 6 dof).
+    /// The first DOF's lower/upper limits bound the anchor separation;
+    /// Featherstone and `RigidWorld` enforce them as radial
+    /// stops. XPBD rejects it.
     Distance = 5,
     /// 6-DoF joint with per-axis lock/unlock + per-axis limits. The
     /// per-DOF axis lock pattern is encoded via the existing
@@ -143,6 +141,22 @@ pub enum JointType {
 }
 
 impl JointType {
+    /// The joint kind stored as `v` in `Model::joint_type`.
+    #[must_use]
+    pub fn from_u32(v: u32) -> Option<Self> {
+        Some(match v {
+            0 => Self::Prismatic,
+            1 => Self::Revolute,
+            2 => Self::Ball,
+            3 => Self::Fixed,
+            4 => Self::Free,
+            5 => Self::Distance,
+            6 => Self::D6,
+            7 => Self::Cable,
+            _ => return None,
+        })
+    }
+
     /// `(coord_count, dof_count)` — coord is the size in `joint_q`,
     /// dof is the size in `joint_qd`. They differ for joints whose
     /// orientation is parameterised by a quaternion.

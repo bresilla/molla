@@ -7,10 +7,9 @@
 //! through forward kinematics.
 //!
 //! Supported: revolute, prismatic and fixed joints; explicit PD and effort
-//! drives with motor caps, viscous joint friction, armature, joint damping,
-//! effort and velocity caps, and world-frame body wrenches from `State` and
-//! `Control`. Every other feature returns an error instead of a wrong
-//! gradient.
+//! drives with motor caps, viscous joint friction, armature, effort and
+//! velocity caps, and world-frame body wrenches from `State` and `Control`.
+//! Every other feature returns an error instead of a wrong gradient.
 
 use crate::differentiable::{ControlGrad, Differentiable, ModelGrad, StateGrad, StepGrads};
 use molla_core::{Error, Result};
@@ -20,7 +19,7 @@ use molla_math::{
     spatial_cross_dual,
 };
 use molla_sim::{BodyFlags, Contacts, Control, JointTargetMode, Model, State, eval_fk};
-use molla_solvers::{FeatherstoneSolver, Solver};
+use molla_solvers::{FeatherstoneSolver, Integrator, Solver};
 
 const PRISMATIC: u32 = 0;
 const REVOLUTE: u32 = 1;
@@ -59,7 +58,6 @@ pub struct FeatherstoneRecord {
     external: bool,
     drives: Vec<Drive>,
     dt: Real,
-    damping: Real,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -122,11 +120,17 @@ fn validate(
     if solver.stable_motor_feedback {
         return Err(unsupported("stable motor feedback"));
     }
+    if solver.integrator != Integrator::Euler {
+        return Err(unsupported("RK4 integration"));
+    }
     if contacts.count > 0 {
         return Err(unsupported("contact"));
     }
-    if model.mimic_count > 0 || model.equality_count > 0 {
+    if model.equality_count > 0 {
         return Err(unsupported("an equality constraint"));
+    }
+    if model.linear_damping != 0.0 || model.angular_damping != 0.0 {
+        return Err(unsupported("global body damping"));
     }
     if model.muscle_count > 0 {
         return Err(unsupported("a muscle"));
@@ -583,7 +587,6 @@ impl Differentiable for FeatherstoneSolver {
             external,
             drives: read_drives(model, control)?,
             dt: h,
-            damping: self.joint_damping,
         })
     }
 
@@ -633,7 +636,6 @@ impl Differentiable for FeatherstoneSolver {
             ..ControlGrad::default()
         };
         let world = model.body_world.host()?;
-        let fac = (1.0 - record.damping * record.dt).max(0.0);
         for step in record.substeps.iter().rev() {
             let tree = Tree::build(model, &step.poses, &step.q)?;
             let efforts: Vec<Effort> = (0..n)
@@ -647,9 +649,9 @@ impl Differentiable for FeatherstoneSolver {
             let qdd = dense_chol_solve(&mut m.clone(), &rhs, n)?;
             let mut adj_qdd = vec![0.0; n];
             for d in 0..n {
-                let velocity = (step.qd[d] + qdd[d] * record.dt) * fac;
+                let velocity = step.qd[d] + qdd[d] * record.dt;
                 let (_, cap) = clamp_mask(velocity, record.drives[d].velocity_cap);
-                let g = (adj_qd[d] + record.dt * adj_q[d]) * cap * fac;
+                let g = (adj_qd[d] + record.dt * adj_q[d]) * cap;
                 adj_qd[d] = g;
                 adj_qdd[d] = g * record.dt;
             }

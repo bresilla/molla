@@ -447,9 +447,7 @@ fn exercise_rate_program_profile(
                     input,
                     &control,
                     &Contacts::with_capacity(0),
-                    0.,
                     dt as f64,
-                    true,
                     true,
                     output,
                     None,
@@ -703,9 +701,7 @@ fn exercise_rate_program_profile(
                     input,
                     &control,
                     &Contacts::with_capacity(0),
-                    0.,
                     dt as f64,
-                    true,
                     true,
                     output,
                     None
@@ -741,7 +737,7 @@ fn exercise_rate_program_profile(
 
 #[test]
 #[ignore = "requires real GPU"]
-fn paired_prediction_arithmetic_preserves_force_increment_and_damping() {
+fn paired_prediction_arithmetic_preserves_force_increment() {
     let engine = Engine::new_gpu().unwrap();
     assert!(!engine.adapter_info().unwrap().is_software);
     let device = engine.device().unwrap();
@@ -765,7 +761,7 @@ fn rate_probe() {
     }
     for (var d=0u; d<6u; d++) {
         let previous=paired_rates[d];
-        joint_qd[d]=rate_integrate(0u,0u,d,1e-6,uniforms.joint_damping);
+        joint_qd[d]=rate_integrate(0u,0u,d,1e-6);
         if d==1u { joint_qd[d]=rate_cap(d,joint_qd[d]); }
         if d==2u { joint_qd[d]=0.0; }
         rate_finish(d,previous,d==2u);
@@ -821,10 +817,8 @@ fn rate_probe() {
     let pair_delta = allocate(&[0; 48], false);
     let mut uniforms = Uniforms {
         dt: 0.001,
-        joint_damping: 1.0,
         joint_count: 1,
         articulation_count: 1,
-        rigorous_d_solve: 1,
         rigorous_distance: 1,
         drift_only: 0,
         stable_motor_feedback: 0,
@@ -867,7 +861,6 @@ fn rate_probe() {
         .collect();
     let mut expected = [1.0 + 2f64.powi(-30); 6];
     for step in 0..8 {
-        uniforms.joint_damping = if step < 4 { 1.0 } else { 0.999f32 };
         queue.write_buffer(&params, 0, bytemuck::bytes_of(&uniforms));
         let mut encoder = device.create_command_encoder(&Default::default());
         {
@@ -883,8 +876,7 @@ fn rate_probe() {
         let increments = precise(device, queue, &pair_delta);
         for d in 0..6 {
             let previous = expected[d];
-            expected[d] =
-                (previous + 1e-6f32 as f64 * uniforms.dt as f64) * uniforms.joint_damping as f64;
+            expected[d] = previous + 1e-6f32 as f64 * uniforms.dt as f64;
             if d == 1 {
                 expected[d] = expected[d].min(1.0);
             }

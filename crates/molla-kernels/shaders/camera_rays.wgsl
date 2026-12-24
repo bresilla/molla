@@ -8,6 +8,7 @@
 // point on the focal plane `focal_distance` along the optical axis.
 //
 // Camera-local frame: +X right, +Y up, looking down -Z; image rows run downwards.
+// Camera pose position w carries the camera world plus one into every ray origin w.
 
 struct Transform {
     position: vec4<f32>,
@@ -106,10 +107,10 @@ fn generate_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
         let jittered_dir_local = normalize(focal_point_local - lens_offset_local);
         let jittered_dir_world = quat_rotate(pose.rotation, jittered_dir_local);
         let lens_offset_world = quat_rotate(pose.rotation, lens_offset_local);
-        ray_origin[idx]    = vec4<f32>(pose.position.xyz + lens_offset_world, 0.0);
+        ray_origin[idx]    = vec4<f32>(pose.position.xyz + lens_offset_world, pose.position.w);
         ray_direction[idx] = vec4<f32>(jittered_dir_world, 0.0);
     } else {
-        ray_origin[idx]    = vec4<f32>(pose.position.xyz, 0.0);
+        ray_origin[idx]    = vec4<f32>(pose.position.xyz, pose.position.w);
         ray_direction[idx] = vec4<f32>(quat_rotate(pose.rotation, dir_local), 0.0);
     }
 }

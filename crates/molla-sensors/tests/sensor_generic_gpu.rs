@@ -8,7 +8,7 @@ use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::{
     DistanceKind, DistanceSensors, DistanceSpec, LightEnvironment, LightSensors, LightSource,
-    SensorScene, SensorSceneOptions, cone_rays,
+    LightSpec, SensorScene, SensorSceneOptions, cone_rays,
 };
 use molla_sim::{BodyParams, ModelBuilder, State};
 use std::sync::Mutex;
@@ -69,6 +69,7 @@ fn distance_sensors_reduce_their_cones_like_laser_and_infrared() {
         max_range: 20.0,
         gaussian_width: 1.0,
         lookup: vec![[0.0, 0.0], [10.0, 1000.0]],
+        ..Default::default()
     };
     let mut sensors = DistanceSensors::new(
         &engine,
@@ -137,7 +138,12 @@ fn light_sensors_add_unblocked_sun_and_sky_by_facing() {
     };
     let mut sensors = LightSensors::new(
         &engine,
-        vec![Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]],
+        [Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]]
+            .map(|lookup| LightSpec {
+                lookup,
+                ..Default::default()
+            })
+            .to_vec(),
         1,
     )
     .unwrap();
