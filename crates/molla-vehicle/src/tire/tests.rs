@@ -86,6 +86,7 @@ fn numeric_brush(t: &BrushTire, s: &TireSlip) -> TireForces {
     let mu = t.mu_at(fz, s.friction);
     let rolling = 1.0 + s.kappa;
     let (sx, sy) = (s.kappa / rolling, -s.alpha.tan() / rolling);
+    let along = sx.hypot(sy);
     let n = 40_000;
     let dx = 2.0 * a / n as f64;
     let (mut fx, mut fy, mut mz) = (0.0, 0.0, 0.0);
@@ -97,7 +98,7 @@ fn numeric_brush(t: &BrushTire, s: &TireSlip) -> TireForces {
         let size = stuck[0].hypot(stuck[1]);
         sliding |= size > mu * q;
         let f = if sliding && size > 0.0 {
-            [stuck[0] * mu * q / size, stuck[1] * mu * q / size]
+            [sx * mu * q / along, sy * mu * q / along]
         } else {
             stuck
         };
@@ -171,7 +172,15 @@ fn brush_has_textbook_small_slip_and_sliding_limits() {
         ..TireSlip::rolling(4000.0, 10.0)
     });
     assert!((sliding.fx.hypot(sliding.fy) - 0.9 * 4000.0).abs() < 1.0e-6);
+    assert!((sliding.fy / sliding.fx + 0.6f64.tan() / 0.9).abs() < 1.0e-12);
     assert_eq!(sliding.mz, 0.0);
+    let locked = tyre.forces(&TireSlip {
+        kappa: -1.0,
+        alpha: 0.1,
+        ..TireSlip::rolling(4000.0, 10.0)
+    });
+    assert!((locked.fx.hypot(locked.fy) - 0.9 * 4000.0).abs() < 1.0e-6);
+    assert!((locked.fy / locked.fx - 0.1f64.tan()).abs() < 1.0e-12);
 }
 
 #[test]
