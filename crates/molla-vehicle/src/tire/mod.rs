@@ -90,6 +90,17 @@ pub trait TireModel: Send + Sync {
     fn low_speed(&self) -> Real {
         1.0
     }
+    /// Parameters of a built-in model; `None` for any other model.
+    fn params(&self) -> Option<TireParams> {
+        None
+    }
+}
+
+/// Parameter set of a built-in tyre model.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TireParams {
+    Brush(BrushTire),
+    MagicFormula(Box<MfCoefficients>),
 }
 
 /// Lagged contact-patch slip of one wheel (first-order relaxation-length model).

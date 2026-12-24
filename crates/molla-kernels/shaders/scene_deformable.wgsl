@@ -1,13 +1,15 @@
 // Closest-hit overlay of particle-driven geometry on traced scene hits: soft-surface
 // triangles and particle spheres read live from `particles`. Primitives are bounded in
 // chunks of 32 consecutive entries and chunks in groups of 32, recomputed every frame.
-// Bounds layout: triangle chunks, sphere chunks, triangle groups, sphere groups.
+// Bounds layout: triangle chunks, sphere chunks, triangle groups, sphere groups. In cloud
+// mode sphere k is particle k with the uniform cloud shape id and radius.
 
 const FAN: u32 = 32u;
 
 struct Params {
     count: u32, max_distance: f32, tri_count: u32, sphere_count: u32,
     tri_chunks: u32, sphere_chunks: u32, tri_groups: u32, sphere_groups: u32,
+    cloud: u32, cloud_shape: u32, cloud_radius: f32, pad: u32,
 };
 struct Bounds { lo: vec4<f32>, hi: vec4<f32> };
 struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
@@ -26,6 +28,14 @@ struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
 @group(0) @binding(9) var<storage, read_write> hit_normal: array<vec4<f32>>;
 @group(1) @binding(0) var<uniform> params: Params;
 
+// Particle index, shape id and radius bits of sphere k.
+fn sphere(k: u32) -> vec3<u32> {
+    if (params.cloud != 0u) {
+        return vec3<u32>(k, params.cloud_shape, bitcast<u32>(params.cloud_radius));
+    }
+    return spheres[k].xyz;
+}
+
 fn tri_bounds(k: u32) -> Bounds {
     let tri = tris[k];
     let a = particles[tri.x].xyz;
@@ -35,7 +45,7 @@ fn tri_bounds(k: u32) -> Bounds {
 }
 
 fn sphere_bounds(k: u32) -> Bounds {
-    let s = spheres[k];
+    let s = sphere(k);
     let p = particles[s.x].xyz;
     let r = vec3<f32>(bitcast<f32>(s.z));
     return Bounds(vec4<f32>(p - r, 0.0), vec4<f32>(p + r, 0.0));
@@ -91,11 +101,12 @@ fn crosses(o: vec3<f32>, inv: vec3<f32>, b: Bounds, limit: f32) -> bool {
 }
 
 fn sphere_hit(o: vec3<f32>, d: vec3<f32>, k: u32) -> f32 {
-    let s = spheres[k];
+    let s = sphere(k);
     let r = bitcast<f32>(s.z);
     let oc = o - particles[s.x].xyz;
     let b = dot(oc, d);
-    let disc = b * b - (dot(oc, oc) - r * r);
+    let perpendicular = oc - b * d;
+    let disc = r * r - dot(perpendicular, perpendicular);
     if (disc < 0.0) { return -1.0; }
     let root = sqrt(disc);
     return select(-b + root, -b - root, -b - root > 0.0);
@@ -128,7 +139,7 @@ fn trace_spheres(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, best: Candidate) ->
             for (var k = c * FAN; k < min(c * FAN + FAN, params.sphere_count); k++) {
                 let t = sphere_hit(o, d, k);
                 if (t > 0.0 && t < out.t) {
-                    let s = spheres[k];
+                    let s = sphere(k);
                     out = Candidate(t, i32(s.y), o + d * t - particles[s.x].xyz);
                 }
             }

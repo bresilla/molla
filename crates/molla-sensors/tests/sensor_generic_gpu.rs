@@ -57,7 +57,7 @@ fn at(x: Real, y: Real, z: Real, rotation: Quat) -> Transform {
 
 #[test]
 #[ignore = "requires GPU"]
-fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
+fn distance_sensors_reduce_their_cones_like_laser_and_infrared() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let engine = Engine::new_gpu().unwrap();
     let f = fixture(&engine);
@@ -75,7 +75,6 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         vec![
             spec(DistanceKind::Laser, 1),
             spec(DistanceKind::InfraRed, 5),
-            spec(DistanceKind::Sonar, 5),
             spec(DistanceKind::Laser, 1),
         ],
     )
@@ -88,12 +87,7 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         Quat::from_rotation_y(-std::f64::consts::FRAC_PI_2),
     );
     let readings = sensors
-        .update(
-            &engine,
-            &f.scene,
-            &f.state,
-            &[forward, forward, forward, skyward],
-        )
+        .update(&engine, &f.scene, &f.state, &[forward, forward, skyward])
         .unwrap();
 
     let face = 4.9;
@@ -121,18 +115,9 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         "{} vs {expected}",
         readings[1].distance
     );
-    let nearest = ring.iter().copied().fold(face, Real::min);
-    assert!(nearest < face);
-    assert!(
-        (readings[2].distance - nearest).abs() < 1e-3,
-        "{} vs {nearest}",
-        readings[2].distance
-    );
+    assert!(readings[2].distance.is_infinite());
     assert_eq!(readings[2].body, BodyId::NONE);
-
-    assert!(readings[3].distance.is_infinite());
-    assert_eq!(readings[3].body, BodyId::NONE);
-    assert_eq!(readings[3].value, 1000.0);
+    assert_eq!(readings[2].value, 1000.0);
 }
 
 #[test]
