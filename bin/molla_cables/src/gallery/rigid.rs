@@ -259,10 +259,46 @@ pub fn body_colour(world: &RigidWorld, body: BodyHandle, index: usize) -> Option
     }
 }
 
+/// Move kinematic `body` along its velocity for `dt`.
+pub fn glide(world: &mut RigidWorld, body: BodyHandle, dt: f64) -> Result<()> {
+    let pose = world.scene.body_pose(body)?;
+    let velocity = world.scene.body_velocity(body)?;
+    let position = pose.position + velocity.linear * dt;
+    world
+        .scene
+        .set_body_pose(body, Transform::new(position, pose.rotation))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molla_math::Quat;
+    use molla_math::{Quat, SpatialVector};
+
+    #[test]
+    fn glide_moves_a_kinematic_body_by_its_velocity() {
+        let mut world = RigidWorld::new().unwrap();
+        let start = Transform::new(Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
+        let body = world
+            .scene
+            .insert_body(BodyDesc {
+                kind: BodyKind::Kinematic,
+                params: molla_sim::BodyParams::new().with_pose(start),
+                ..Default::default()
+            })
+            .unwrap();
+        let velocity = SpatialVector::new(Vec3::new(0.7, -0.2, 0.3), Vec3::ZERO);
+        world.scene.set_body_velocity(body, velocity).unwrap();
+        for _ in 0..4 {
+            world.step(0.25).unwrap();
+            glide(&mut world, body, 0.25).unwrap();
+        }
+        let pose = world.scene.body_pose(body).unwrap();
+        assert!((pose.position - Vec3::new(1.7, 1.8, 3.3)).length() < 1e-12);
+        assert!(pose.rotation.angle_between(start.rotation) < 1e-12);
+        let after = world.scene.body_velocity(body).unwrap();
+        assert!((after.linear - velocity.linear).length() < 1e-12);
+    }
 
     #[test]
     fn lowest_point_of_rotated_primitives() {

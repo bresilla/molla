@@ -135,6 +135,9 @@ scenes! {
     ilqr_cartpole,
     ilqr_arm,
     tendon_rig,
+    radar_traffic,
+    ultrasonic_barn,
+    sonar_survey,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
