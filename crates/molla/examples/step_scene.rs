@@ -30,8 +30,27 @@ pub struct StepScene {
     pub block: BodyHandle,
     pub bob_imu: ImuId,
     pub block_imu: ImuId,
-    pub support: TouchSensor,
+    pub rig: SensorRig,
+    pub readout: WorldReadout,
+    pub support: SupportSensors,
     pub time: Real,
+}
+
+/// Rig channels on the box: summed normal force, net contact force, contact count.
+pub struct SupportSensors {
+    pub touch: SensorId,
+    pub net: SensorId,
+    pub found: SensorId,
+}
+
+/// Contact readings on the box.
+pub struct Support {
+    /// Summed normal contact force (touch).
+    pub force: Real,
+    /// Net contact force on the box, world axes.
+    pub net: Vec3,
+    /// Contacts found on the box.
+    pub contacts: usize,
 }
 
 /// One row of readings after a step.
@@ -47,7 +66,7 @@ pub struct Sample {
     pub rod_force: Option<Vec3>,
     pub block_position: Vec3,
     pub block_specific_force: Vec3,
-    pub block_support: TouchReading,
+    pub block_support: Support,
 }
 
 fn solid_ball(mass: Real, radius: Real) -> MassProperties {
@@ -140,6 +159,35 @@ pub fn build() -> Result<StepScene> {
         .scene
         .body_index(block)
         .ok_or_else(|| Error::Build("box has no body index".into()))?;
+    let model = world.scene.model();
+    let mut rig = SensorRig::new(model, 0)?;
+    let on_box = ContactMatch::Body(block_id);
+    let support = SupportSensors {
+        touch: rig.add(
+            model,
+            SensorKind::Touch {
+                body: block_id,
+                zone: None,
+            },
+        )?,
+        net: rig.add(
+            model,
+            SensorKind::ContactForce {
+                sensing: on_box,
+                counterpart: ContactMatch::Any,
+            },
+        )?,
+        found: rig.add(
+            model,
+            SensorKind::Contact {
+                first: on_box,
+                second: ContactMatch::Any,
+                num: 1,
+                data: ContactData::FOUND,
+                reduce: ContactReduce::None,
+            },
+        )?,
+    };
     Ok(StepScene {
         world,
         hinge,
@@ -147,7 +195,9 @@ pub fn build() -> Result<StepScene> {
         block,
         bob_imu,
         block_imu,
-        support: TouchSensor::new(block_id, TouchKind::Force3d),
+        rig,
+        readout: WorldReadout::new(),
+        support,
         time: 0.0,
     })
 }
@@ -155,27 +205,19 @@ pub fn build() -> Result<StepScene> {
 impl StepScene {
     pub fn step(&mut self) -> Result<()> {
         self.world.step(DT)?;
+        self.readout.capture(&self.world, DT)?;
+        self.rig.evaluate(self.readout.frame(&self.world))?;
         self.time += DT;
         Ok(())
     }
 
-    /// Frame-mean contact force on each body, from every substep sample.
-    fn contact_forces(&self) -> Vec<ContactForceSample> {
-        let mut forces = Vec::new();
-        for pair in self.world.contact_pairs() {
-            for point in &pair.points {
-                let force = point.force_on_b * (point.sample_dt / DT);
-                for (body, sign) in point.bodies.into_iter().zip([-1.0, 1.0]) {
-                    let Some(body) = body else { continue };
-                    forces.push(ContactForceSample {
-                        body,
-                        point: point.point,
-                        force: force * sign,
-                    });
-                }
-            }
+    fn support(&self) -> Support {
+        let net = self.rig.read(self.support.net);
+        Support {
+            force: self.rig.read(self.support.touch)[0],
+            net: Vec3::new(net[0], net[1], net[2]),
+            contacts: self.rig.read(self.support.found)[0] as usize,
         }
-        forces
     }
 
     pub fn sample(&self) -> Result<Sample> {
@@ -206,9 +248,7 @@ impl StepScene {
             rod_force,
             block_position: block_pose.position,
             block_specific_force: block_imu.specific_force,
-            block_support: self
-                .support
-                .sample(block_pose.rotation, &self.contact_forces()),
+            block_support: self.support(),
         })
     }
 
@@ -316,7 +356,7 @@ fn main() -> Result<()> {
     }
     println!(
         "resting box: accelerometer z {:.4} m/s^2 (g = {GRAVITY}), support force {:.3} N \
-         from {} substep contact samples (m g = {:.3} N), height {:.4} m (half size {BOX_HALF})",
+         from {} contacts (m g = {:.3} N), height {:.4} m (half size {BOX_HALF})",
         last.block_specific_force.z,
         last.block_support.force,
         last.block_support.contacts,

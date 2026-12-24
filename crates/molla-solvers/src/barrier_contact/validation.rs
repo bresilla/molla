@@ -337,7 +337,9 @@ fn segment_triangle(p0: Vec3, q0: Vec3, a: Vec3, b0: Vec3, c0: Vec3, shared: [bo
     };
     let end_eps = 4.0 * eps / (q - p).length().max(eps);
     let retained = |t: Real| {
-        t >= 0.0 && t <= 1.0 && !(shared[0] && t <= end_eps) && !(shared[1] && t >= 1.0 - end_eps)
+        (0.0..=1.0).contains(&t)
+            && !(shared[0] && t <= end_eps)
+            && !(shared[1] && t >= 1.0 - end_eps)
     };
     if d0.abs() > plane_eps || d1.abs() > plane_eps {
         let t = d0 / (d0 - d1);

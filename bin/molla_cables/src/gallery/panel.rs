@@ -1,0 +1,226 @@
+//! Image panels composited beside the 3-D view: sensor images, range maps and plots.
+
+use super::look::palette;
+use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
+
+/// Fill of pixels that hold no value (misses, NaN, out of plot).
+pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
+
+/// One titled RGBA image, row-major, row 0 at the top.
+#[derive(Clone)]
+pub struct Panel {
+    pub title: String,
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<Color32>,
+}
+
+impl Panel {
+    pub fn new(title: impl Into<String>, width: usize, height: usize, pixels: Vec<Color32>) -> Self {
+        assert_eq!(pixels.len(), width * height, "panel pixel count");
+        Self {
+            title: title.into(),
+            width,
+            height,
+            pixels,
+        }
+    }
+
+    /// Scalar image mapped through `map` over `range`; non-finite values are left empty.
+    pub fn scalar(
+        title: impl Into<String>,
+        width: usize,
+        height: usize,
+        values: &[f64],
+        range: (f64, f64),
+        map: fn(f64) -> Color32,
+    ) -> Self {
+        let span = (range.1 - range.0).max(f64::MIN_POSITIVE);
+        let pixels = values
+            .iter()
+            .map(|&v| {
+                if v.is_finite() {
+                    map(((v - range.0) / span).clamp(0.0, 1.0))
+                } else {
+                    EMPTY
+                }
+            })
+            .collect();
+        Self::new(title, width, height, pixels)
+    }
+
+    /// Label image: equal ids share a colour, `miss` is left empty.
+    pub fn labels(
+        title: impl Into<String>,
+        width: usize,
+        height: usize,
+        ids: &[u32],
+        miss: u32,
+    ) -> Self {
+        let pixels = ids
+            .iter()
+            .map(|&id| if id == miss { EMPTY } else { label(id) })
+            .collect();
+        Self::new(title, width, height, pixels)
+    }
+
+    /// Dots of `radius` pixels at `(x, y, colour)` in plot units over `x_range` by `y_range`,
+    /// y growing upwards; later dots paint over earlier ones.
+    pub fn scatter(
+        title: impl Into<String>,
+        width: usize,
+        height: usize,
+        dots: &[(f64, f64, Color32)],
+        x_range: (f64, f64),
+        y_range: (f64, f64),
+        radius: usize,
+    ) -> Self {
+        let mut pixels = vec![EMPTY; width * height];
+        let r = radius as isize;
+        for &(x, y, colour) in dots {
+            let u = (x - x_range.0) / (x_range.1 - x_range.0) * width as f64;
+            let v = (y_range.1 - y) / (y_range.1 - y_range.0) * height as f64;
+            if !(u.is_finite() && v.is_finite()) {
+                continue;
+            }
+            let (cx, cy) = (u.floor() as isize, v.floor() as isize);
+            for dy in -r..=r {
+                for dx in -r..=r {
+                    let (px, py) = (cx + dx, cy + dy);
+                    if dx * dx + dy * dy <= r * r
+                        && (0..width as isize).contains(&px)
+                        && (0..height as isize).contains(&py)
+                    {
+                        pixels[py as usize * width + px as usize] = colour;
+                    }
+                }
+            }
+        }
+        Self::new(title, width, height, pixels)
+    }
+}
+
+/// Distinct colour of a label id.
+pub fn label(id: u32) -> Color32 {
+    let mut h = u64::from(id).wrapping_add(0x9e37_79b9_7f4a_7c15);
+    h = (h ^ (h >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    h ^= h >> 27;
+    let base = palette::cycle((id % 7) as usize);
+    let shade = 0.55 + 0.45 * ((h >> 40) & 0xff) as f64 / 255.0;
+    let scale = |c: u8| (f64::from(c) * shade).round() as u8;
+    Color32::from_rgb(scale(base.r()), scale(base.g()), scale(base.b()))
+}
+
+/// Turbo colour map (Mikhailov 2019 polynomial fit), `t` in 0..1.
+pub fn turbo(t: f64) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let poly = |c: [f64; 6]| {
+        let v = c[0] + t * (c[1] + t * (c[2] + t * (c[3] + t * (c[4] + t * c[5]))));
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    Color32::from_rgb(
+        poly([0.13572138, 4.61539260, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
+        poly([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
+        poly([0.10667330, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973]),
+    )
+}
+
+/// Grey ramp, `t` in 0..1.
+pub fn grey(t: f64) -> Color32 {
+    let v = (t.clamp(0.0, 1.0) * 255.0).round() as u8;
+    Color32::from_rgb(v, v, v)
+}
+
+/// Grid of panels: two columns from three panels up.
+pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let columns = if count >= 3 { 2 } else { 1 };
+    let rows = count.div_ceil(columns);
+    let cell = egui::vec2(area.width() / columns as f32, area.height() / rows as f32);
+    (0..count)
+        .map(|i| {
+            let min = area.min + egui::vec2((i % columns) as f32 * cell.x, (i / columns) as f32 * cell.y);
+            Rect::from_min_size(min, cell)
+        })
+        .collect()
+}
+
+/// Paint `panels` into `area`, each fitted into its grid cell under its title.
+pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rect) {
+    const TITLE: f32 = 26.0;
+    const GAP: f32 = 10.0;
+    for (i, (panel, cell)) in panels.iter().zip(grid(panels.len(), area)).enumerate() {
+        let cell = cell.shrink(GAP);
+        let room = egui::vec2(cell.width(), cell.height() - TITLE);
+        let scale = (room.x / panel.width as f32).min(room.y / panel.height as f32);
+        let size = egui::vec2(panel.width as f32, panel.height as f32) * scale;
+        let top = egui::pos2(cell.center().x - size.x / 2.0, cell.top() + TITLE);
+        let image = Rect::from_min_size(top, size);
+        let texture = ui.ctx().load_texture(
+            format!("gallery panel {i}"),
+            egui::ColorImage::new([panel.width, panel.height], panel.pixels.clone()),
+            TextureOptions::NEAREST,
+        );
+        painter.rect_filled(image.expand(2.0), 3.0, Color32::from_rgb(44, 52, 66));
+        painter.image(
+            texture.id(),
+            image,
+            Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+        painter.text(
+            egui::pos2(image.left(), cell.top() + 2.0),
+            Align2::LEFT_TOP,
+            &panel.title,
+            FontId::monospace(17.0),
+            Color32::from_rgb(196, 206, 222),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scalar_maps_range_ends_and_leaves_gaps_empty() {
+        let p = Panel::scalar("d", 4, 1, &[1.0, 3.0, f64::NAN, 9.0], (1.0, 3.0), turbo);
+        assert_eq!(p.pixels[0], turbo(0.0));
+        assert_eq!(p.pixels[1], turbo(1.0));
+        assert_eq!(p.pixels[2], EMPTY);
+        assert_eq!(p.pixels[3], turbo(1.0));
+        assert_ne!(turbo(0.0), turbo(1.0));
+    }
+
+    #[test]
+    fn labels_share_colours_by_id() {
+        let p = Panel::labels("s", 4, 1, &[3, 5, 3, u32::MAX], u32::MAX);
+        assert_eq!(p.pixels[0], p.pixels[2]);
+        assert_ne!(p.pixels[0], p.pixels[1]);
+        assert_eq!(p.pixels[3], EMPTY);
+    }
+
+    #[test]
+    fn scatter_places_dots_with_y_up() {
+        let red = Color32::RED;
+        let p = Panel::scatter("c", 10, 10, &[(0.25, 0.85, red)], (0.0, 1.0), (0.0, 1.0), 0);
+        let at: Vec<_> = (0..100).filter(|&i| p.pixels[i] == red).collect();
+        assert_eq!(at, vec![10 + 2]);
+    }
+
+    #[test]
+    fn grid_tiles_the_area_without_overlap() {
+        let area = Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(800.0, 600.0));
+        let cells = grid(4, area);
+        assert_eq!(cells.len(), 4);
+        for (i, a) in cells.iter().enumerate() {
+            assert!(area.contains_rect(*a));
+            for b in &cells[i + 1..] {
+                assert!(a.intersect(*b).area() < 1e-3);
+            }
+        }
+        assert_eq!(grid(1, area), vec![area]);
+    }
+}

@@ -9,7 +9,6 @@
 
 #[allow(dead_code)]
 mod draw;
-#[allow(dead_code)]
 mod foliage_layout;
 #[allow(dead_code)]
 mod scene;

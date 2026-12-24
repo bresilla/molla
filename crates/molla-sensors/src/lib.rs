@@ -66,8 +66,6 @@ pub use ray_sensors::{
 pub use ray_sensors::{SceneRays, range_finder};
 pub mod recognition;
 pub use recognition::{RecognizedObject, recognize};
-pub mod touch;
-pub use touch::{ContactForceSample, TouchKind, TouchReading, TouchSensor};
 #[cfg(feature = "gpu")]
 pub mod frame_transform;
 #[cfg(feature = "gpu")]

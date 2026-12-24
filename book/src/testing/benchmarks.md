@@ -89,8 +89,6 @@ verifies it.
 
 | Bench                  | Measures                                         |
 |------------------------|--------------------------------------------------|
-| `bench_mpm_explicit`   | Stage 24d v1 explicit MPM                        |
-| `bench_mpm_implicit`   | Stage 39A implicit Bingham MPM                   |
 | `bench_mpm_diff`       | Stage 38.1 differentiable-MPM forward + backward |
 
 ### Stage G — soft contact (Stage 33 family)

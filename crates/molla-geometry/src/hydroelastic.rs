@@ -77,8 +77,8 @@
 //! // 4. Feed the manifold into the integrator + Dahl friction kernel.
 //! ```
 //!
-//! See `crates/molla/shaders/hydroelastic.wgsl` for the GPU
-//! counterpart (used by [`HydroelasticKernel`] when the `gpu`
+//! See `crates/molla-geometry/shaders/hydroelastic.wgsl` for the GPU
+//! counterpart (used by `HydroelasticKernel` when the `gpu`
 //! feature is on).
 
 use molla_math::{Real, Transform, Vec3};

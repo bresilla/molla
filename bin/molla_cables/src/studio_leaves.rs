@@ -2,10 +2,15 @@
 use crate::foliage_layout as layout;
 use eframe::wgpu;
 
+#[allow(dead_code)]
 pub const MIRROR: u32 = 1;
+#[allow(dead_code)]
 pub const DROOP: u32 = 2;
+#[allow(dead_code)]
 pub const CAMBER: u32 = 4;
+#[allow(dead_code)]
 pub const PLATE: u32 = 8;
+#[allow(dead_code)]
 pub const PETIOLE: u32 = 16;
 /// Segments along the canonical blade.
 const SEGMENTS: usize = 8;
