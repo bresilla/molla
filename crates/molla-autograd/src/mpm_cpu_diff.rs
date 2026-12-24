@@ -1,24 +1,11 @@
 //! Stage 38.1 — **CPU-only differentiable MPM** forward pass + tape.
 //!
-//! This is the host-side counterpart of [`crate::compute::mpm`]: a
-//! deliberately minimal explicit MPM (APIC transfer, quadratic B-spline
-//! weights, co-rotated Saint-Venant Kirchhoff elasticity, no
-//! plasticity) that runs on plain `Vec<Real>` and records a per-step
-//! tape so the reverse pass in
-//! [`crate::autograd::mpm_adjoint`](super::super::autograd::mpm_adjoint)
-//! can walk it backwards to produce `dJ/dE` (or `dJ/dv₀`).
-//!
-//! # Why a separate module from `mpm.rs`?
-//!
-//! - `mpm.rs` is GPU-only (`#[cfg(feature = "gpu")]`) and `f32`. The
-//!   adjoint is doubly sensitive to float rounding, so we need `f64`.
-//! - The forward there scatters into atomics, clamps singular values,
-//!   adds a Drucker-Prager / Stomakhin return mapping, and supports
-//!   two-way rigid coupling. All useful, all expensive to differentiate.
-//!   v1 strips back to the **essential** math: smooth-everywhere PK1
-//!   so the chain rule applies without case splits.
-//! - GPU port comes later (Stage 38.2+). The point of this module is
-//!   the math chain.
+//! A minimal explicit MPM (APIC transfer, quadratic B-spline weights,
+//! co-rotated Saint-Venant Kirchhoff elasticity, no plasticity) in `f64`
+//! on plain `Vec<Real>`. It records a per-step tape so the reverse pass
+//! in [`crate::mpm_adjoint`] can walk it backwards to produce `dJ/dE`
+//! (or `dJ/dv₀`). The PK1 stress is smooth everywhere, so the chain rule
+//! applies without case splits.
 //!
 //! # Forward pipeline (one substep)
 //!
@@ -392,7 +379,7 @@ pub fn frob_dot(a: Mat3, b: Mat3) -> Real {
 
 /// Run `steps` substeps of CPU diff-MPM forward, recording the full
 /// tape. The caller can then call into
-/// [`crate::autograd::mpm_adjoint::mpm_backward_e`] to get `dJ/dE` for
+/// [`crate::mpm_adjoint::backward`] to get `dJ/dE` for
 /// a loss defined on the **final** particle positions.
 pub fn forward_with_tape(
     cfg: &MpmCpuConfig,
