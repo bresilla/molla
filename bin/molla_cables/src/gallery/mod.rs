@@ -106,6 +106,12 @@ scenes! {
     box_pyramid,
     brick_wall,
     chain_stairs,
+    vehicle_terrain,
+    ik_arm,
+    vbd_cable,
+    jelly_cube,
+    rope_bridge,
+    quadrotor,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
