@@ -18,7 +18,6 @@ pub mod semi_implicit;
 pub mod stam_diff;
 pub mod tape;
 pub mod trajopt;
-pub mod xpbd_adjoint;
 
 pub use diff_arm::DiffArm;
 pub use differentiable::{
@@ -35,7 +34,3 @@ pub use gradcheck::{GradCheckConfig, GradCheckReport, Input, check_rollout};
 pub use mpm_adjoint::{StateAdjoint, centroid_loss_and_grad, forward_backward_e_centroid_loss};
 pub use semi_implicit::SemiImplicitRecord;
 pub use tape::{Tape, TapeCheckpoint, TapeId, TapeOp};
-pub use xpbd_adjoint::{
-    DistanceConstraintAdjoint, distance_chain_grad_initial_pos, distance_chain_grad_stiffness,
-    smooth_plane_contact_step_with_grad, xpbd_distance_step_with_grad,
-};
