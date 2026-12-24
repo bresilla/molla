@@ -497,7 +497,7 @@ fn epa_pair(i: u32) {
         var free = MAX_FACES - f_count;
         for (var k: u32 = 0u; k < f_count; k = k + 1u) {
             if (f_alive[k] == 0u) { free += 1u; continue; }
-            if (dot(f_normal[k], v_w[new_idx] - v_w[f_i0[k]]) > 0.0) {
+            if (dot(f_normal[k], v_w[new_idx] - v_w[f_i0[k]]) > -tolerance) {
                 f_alive[k] = 2u;
                 free += 1u;
                 _ = push_edge(f_i0[k], f_i1[k]);

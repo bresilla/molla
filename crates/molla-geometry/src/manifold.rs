@@ -1251,6 +1251,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn offset_boxes_with_coplanar_supports_keep_the_face_normal() {
+        let pyramid = (
+            0.1,
+            Transform::new(
+                Vec3::new(0.11, 0.0, 0.09999337162162163),
+                Quat::from_xyzw(0.0, 2.2783753502001184e-20, 0.0, 1.0),
+            ),
+            Vec3::new(0.0, 0.0, 0.29975475000000007),
+            Vec3::Z,
+        );
+        let scaled = (
+            0.5,
+            Transform::IDENTITY,
+            Vec3::new(-0.55, 0.0, 0.9988068918918921),
+            Vec3::Z,
+        );
+        for (half, lower, upper, up) in [pyramid, scaled] {
+            let cube = ShapeGeometry::Box {
+                half_extents: Vec3::splat(half),
+            };
+            let a = convex(cube, lower);
+            let b = convex(cube, Transform::from_translation(upper));
+            let depth = 2.0 * half - (upper - lower.position).dot(up);
+            let GjkResult::Overlap(simplex) = gjk_maps(&a.core, &b.core) else {
+                panic!("{half}: disjoint");
+            };
+            let epa = epa_maps(&a.core, &b.core, &simplex).unwrap();
+            assert!((epa.normal - up).length() < 1e-12, "{epa:?}");
+            assert!((epa.depth - depth).abs() < 1e-12, "{epa:?}");
+            let mut out = Vec::new();
+            convex_manifold(&a, &b, 0.0, &mut out);
+            assert_eq!(out.len(), 4, "{half}: {out:?}");
+            for c in &out {
+                assert!((c.normal - up).length() < 1e-12, "{c:?}");
+                assert!((c.separation + depth).abs() < 1e-12, "{c:?}");
+            }
+        }
+    }
+
     fn lying_capsule(radius: Real, xf: Transform) -> Convex<'static> {
         let lying = xf.rotation * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2);
         convex(
@@ -1269,11 +1309,13 @@ mod tests {
             1e-3,
             Transform::new(Vec3::new(0.0, 1.5e-3, 0.0), Quat::from_rotation_y(0.01)),
         );
-        let mut out = Vec::new();
-        convex_manifold(&a, &b, 0.0, &mut out);
-        assert_eq!(out.len(), 1, "{out:?}");
-        assert!((out[0].separation + 5e-4).abs() < 1e-12, "{out:?}");
-        assert!(out[0].point_a.x.abs() < 1e-9, "{out:?}");
+        for max_dist in [0.0, 2e-3] {
+            let mut out = Vec::new();
+            convex_manifold(&a, &b, max_dist, &mut out);
+            assert_eq!(out.len(), 1, "{max_dist}: {out:?}");
+            assert!((out[0].separation + 5e-4).abs() < 1e-12, "{out:?}");
+            assert!(out[0].point_a.x.abs() < 1e-9, "{out:?}");
+        }
     }
 
     #[test]

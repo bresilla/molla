@@ -95,7 +95,7 @@ pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
         let mut directed: Vec<(usize, usize)> = Vec::new();
         let mut visible = Vec::new();
         for (i, f) in faces.iter().enumerate() {
-            if f.normal.dot(new.w - vertices[f.indices[0]].w) > 0.0 {
+            if f.normal.dot(new.w - vertices[f.indices[0]].w) > -tolerance {
                 visible.push(i);
                 for k in 0..3 {
                     let (s, e) = (f.indices[k], f.indices[(k + 1) % 3]);

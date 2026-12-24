@@ -146,6 +146,7 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
         ]),
     );
     let output = staging(device, 9 * 36);
+    let eligible = staging(device, 4);
     let mut encoder = device.create_command_encoder(&Default::default());
     for step in 0..9_u64 {
         if step != 6 {
@@ -181,9 +182,16 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
         stage.encode(&mut encoder, 0).unwrap();
         encoder.copy_buffer_to_buffer(&status, 0, &output, step * 36, 4);
         encoder.copy_buffer_to_buffer(stage.force_buffer(), 0, &output, step * 36 + 4, 32);
+        if step == 8 {
+            encoder.copy_buffer_to_buffer(stage.row_buffer(), 44, &eligible, 0, 4);
+        }
     }
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
+    assert_eq!(
+        bytemuck::pod_read_unaligned::<f32>(&read(device, &eligible)),
+        0.0
+    );
     for (step, bytes) in words.chunks_exact(36).enumerate() {
         let expected = match step {
             0 | 7 | 8 => 0,

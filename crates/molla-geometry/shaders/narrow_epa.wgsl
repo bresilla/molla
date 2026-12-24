@@ -339,8 +339,7 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
         let skin = pair_skin(i);
         let normal = vec3<f32>(epa_out[base], epa_out[base + 1u], epa_out[base + 2u]);
         let point_a = vec3<f32>(epa_out[base + 4u], epa_out[base + 5u], epa_out[base + 6u]) - normal * skin.y;
-        let separation = skin.y - epa_out[base + 3u];
         write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
-        convex_manifold(i, normal, point_a, separation, skin);
+        convex_manifold(i, normal, point_a, skin);
     }
 }

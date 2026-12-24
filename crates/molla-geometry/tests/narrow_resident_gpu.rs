@@ -96,6 +96,18 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
             (0.0, 0.0),
         ),
         (
+            "box coplanar supports",
+            Transform::from_translation(Vec3::new(0.0, 0.0, 0.29975475000000007)),
+            8,
+            (0.0, 0.0),
+        ),
+        (
+            "thin capsules gap band",
+            Transform::new(Vec3::new(0.0, 1.5e-3, 0.0), Quat::from_rotation_y(0.01)),
+            9,
+            (0.0, 2e-3),
+        ),
+        (
             "box turned",
             Transform::new(Vec3::new(0.05, 0.99, -0.1), tilt),
             0,
@@ -188,6 +200,14 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
             builder.add_shape_capsule(lower, 0.4, 0.5, Transform::new(Vec3::ZERO, lying))
         } else if kind == 7 {
             builder.add_shape_ellipsoid(lower, Vec3::new(0.6, 0.5, 0.4), Transform::IDENTITY)
+        } else if kind == 8 {
+            let pose = Transform::new(
+                Vec3::new(0.11, 0.0, 0.09999337162162163),
+                Quat::from_xyzw(0.0, 2.2783753502001184e-20, 0.0, 1.0),
+            );
+            builder.add_shape_box(lower, Vec3::splat(0.1), pose)
+        } else if kind == 9 {
+            builder.add_shape_capsule(lower, 0.5, 1e-3, Transform::new(Vec3::ZERO, lying))
         } else {
             builder.add_shape_box(lower, Vec3::splat(0.5), Transform::IDENTITY)
         }
@@ -199,6 +219,8 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
             2 => builder.add_shape_cylinder(body, 0.3, 0.3, Transform::IDENTITY),
             3 => builder.add_shape_capsule(body, 0.4, 0.3, Transform::IDENTITY),
             4 => builder.add_shape_cone(body, 0.3, 0.3, Transform::IDENTITY),
+            8 => builder.add_shape_box(body, Vec3::splat(0.1), Transform::IDENTITY),
+            9 => builder.add_shape_capsule(body, 0.5, 1e-3, Transform::new(Vec3::ZERO, lying)),
             _ => builder.add_shape_ellipsoid(body, Vec3::new(0.3, 0.2, 0.25), Transform::IDENTITY),
         }
         .unwrap();

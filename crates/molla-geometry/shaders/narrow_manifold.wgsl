@@ -677,9 +677,9 @@ fn curved_kind(kind: u32) -> bool {
 }
 
 // Manifold of an overlapping convex pair from its EPA contact: `start`
-// from A toward B, `point_a` on A and the signed `start_separation`.
-// Curved pairs refine the normal first.
-fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, start_separation: f32, skin: vec2<f32>) {
+// from A toward B and `point_a` on A. Curved pairs refine the normal
+// first; the separation is the support depth along the final normal.
+fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>) {
     let sa = pair_a[i];
     let sb = pair_b[i];
     let ka = shape_geom_kind[sa];
@@ -693,16 +693,15 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, start_separatio
     }
     let ra = core_radius(ka, da) / scale;
     let rb = core_radius(kb, db) / scale;
+    let ca = framed_core(sa, point_a, scale);
+    let cb = framed_core(sb, point_a, scale);
     var normal = start;
-    var separation = start_separation / scale;
     var witness = vec3<f32>(0.0);
     if (curved_kind(ka) || curved_kind(kb)) {
-        let ca = framed_core(sa, point_a, scale);
-        let cb = framed_core(sb, point_a, scale);
         normal = refine_normal(ca, cb, start, -start * ra);
-        separation = -core_depth(ca, cb, normal) - ra - rb;
         witness = refined_witness + normal * ra;
     }
+    let separation = -core_depth(ca, cb, normal) - ra - rb;
     raw_count = 0u;
     if (separation <= skin.y / scale) {
         let fa = framed_feature(sa, normal, point_a, scale);
