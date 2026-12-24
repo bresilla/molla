@@ -57,7 +57,7 @@ impl Prepared {
             u64::from(count) * 32,
             (positions.len() as u64 + 1) * 4,
         ] {
-            if bytes > u64::from(limits.max_storage_buffer_binding_size)
+            if bytes > limits.max_storage_buffer_binding_size
                 || bytes > limits.max_buffer_size
             {
                 return Err(invalid("storage capacity exceeded"));
@@ -90,7 +90,7 @@ impl Prepared {
             if strain_count > 0 { springs.len() as u64*16 } else { 0 },
             if strain_count > 0 { tets.len() as u64*32 } else { 0 },
         ] {
-            if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size as u64 {
+            if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
                 return Err(invalid("strain storage capacity exceeded"));
             }
         }

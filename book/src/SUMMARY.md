@@ -83,10 +83,7 @@
 - [Semi-implicit integrator](./solvers/semi_implicit.md)
 - [XPBD](./solvers/xpbd.md)
 - [VBD](./solvers/vbd.md)
-- [MPM](./solvers/mpm.md)
-  - [Explicit](./solvers/mpm_explicit.md)
-  - [Semi-implicit](./solvers/mpm_semi_implicit.md)
-  - [Implicit Bingham](./solvers/mpm_implicit.md)
+- [Granular media](./solvers/granular.md)
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
 
 ---
@@ -165,9 +162,9 @@
 
 # Differentiable Physics
 
+- [Differentiable stepping](./autograd/differentiable.md)
 - [Tape-based autograd](./autograd/tape.md)
 - [Featherstone reverse adjoint](./autograd/featherstone.md)
-- [XPBD / VBD adjoint](./autograd/xpbd_vbd.md)
 - [MPM adjoint](./autograd/mpm.md)
 - [FEM adjoint](./autograd/fem.md)
 - [Raycast adjoint](./autograd/raycast.md)

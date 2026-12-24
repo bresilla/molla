@@ -101,54 +101,6 @@ pub struct IlqrResult {
 pub struct IlqrSolver;
 
 impl IlqrSolver {
-    /// Compute finite-difference dynamics Jacobians `(fx, fu)` around `(x, u)`.
-    pub fn linearize_dynamics_fd<F>(
-        x: &[Real],
-        u: &[Real],
-        t: usize,
-        eps: Real,
-        mut step_fn: F,
-    ) -> (Vec<Real>, Vec<Real>)
-    where
-        F: FnMut(&[Real], &[Real], usize) -> Vec<Real>,
-    {
-        let nx = x.len();
-        let nu = u.len();
-        let mut fx = vec![0.0; nx * nx];
-        let mut fu = vec![0.0; nx * nu];
-        let mut xp = x.to_vec();
-        let mut xm = x.to_vec();
-        for j in 0..nx {
-            let h = eps * (1.0 + x[j].abs());
-            xp[j] = x[j] + h;
-            xm[j] = x[j] - h;
-            let fp = step_fn(&xp, u, t);
-            let fm = step_fn(&xm, u, t);
-            xp[j] = x[j];
-            xm[j] = x[j];
-            let inv = 0.5 / h;
-            for i in 0..nx {
-                fx[i * nx + j] = (fp[i] - fm[i]) * inv;
-            }
-        }
-        let mut up = u.to_vec();
-        let mut um = u.to_vec();
-        for j in 0..nu {
-            let h = eps * (1.0 + u[j].abs());
-            up[j] = u[j] + h;
-            um[j] = u[j] - h;
-            let fp = step_fn(x, &up, t);
-            let fm = step_fn(x, &um, t);
-            up[j] = u[j];
-            um[j] = u[j];
-            let inv = 0.5 / h;
-            for i in 0..nx {
-                fu[i * nu + j] = (fp[i] - fm[i]) * inv;
-            }
-        }
-        (fx, fu)
-    }
-
     /// Solve a finite-horizon nonlinear optimal control problem from `x0` and initial controls `u_init`.
     #[allow(clippy::too_many_arguments)]
     pub fn solve<FS, FC, FT, FL, FTL>(
@@ -504,14 +456,7 @@ fn matmul(a: &[Real], m: usize, k: usize, b: &[Real], n: usize) -> Vec<Real> {
 }
 
 /// Computes `out += Aᵀ * B`, where `A` is `rows × cols_a` and `B` is `rows × cols_b`.
-fn add_at_b(
-    a: &[Real],
-    rows: usize,
-    cols_a: usize,
-    b: &[Real],
-    cols_b: usize,
-    out: &mut [Real],
-) {
+fn add_at_b(a: &[Real], rows: usize, cols_a: usize, b: &[Real], cols_b: usize, out: &mut [Real]) {
     for r in 0..rows {
         let ar = &a[r * cols_a..(r + 1) * cols_a];
         let br = &b[r * cols_b..(r + 1) * cols_b];
@@ -640,11 +585,12 @@ mod tests {
             step,
             stage_cost,
             term_cost,
-            |x, u, t| {
-                let (fx, fu) = IlqrSolver::linearize_dynamics_fd(x, u, t, 1e-6, step);
+            |x, u, _t| {
+                let dw_dth = -dt * (g / l) * x[0].cos();
+                let dw_dw = 1.0 - 0.1 * dt;
                 IlqrLinearization {
-                    fx,
-                    fu,
+                    fx: vec![1.0 + dt * dw_dth, dt * dw_dw, dw_dth, dw_dw],
+                    fu: vec![dt * dt, dt],
                     lx: vec![0.0, 0.0],
                     lu: vec![0.01 * u[0]],
                     lxx: vec![0.0, 0.0, 0.0, 0.0],
@@ -666,6 +612,10 @@ mod tests {
             "pendulum swing-up missed: xf={xf:?}, cost={}",
             res.cost
         );
-        assert!(res.us.iter().all(|u| u[0] >= -6.0 - 1e-12 && u[0] <= 6.0 + 1e-12));
+        assert!(
+            res.us
+                .iter()
+                .all(|u| u[0] >= -6.0 - 1e-12 && u[0] <= 6.0 + 1e-12)
+        );
     }
 }

@@ -299,6 +299,82 @@ pub fn record_upload(_bytes: u64) {}
 #[inline(always)]
 pub fn record_readback(_bytes: u64) {}
 
+#[cfg(all(feature = "gpu", not(feature = "gpu-metrics")))]
+mod disabled {
+    use crate::{Error, Result};
+    use std::{marker::PhantomData, rc::Rc};
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DispatchCounts {
+        pub encoded_dispatches: u64,
+        pub overflowed: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct DeviceCounts {
+        pub observations: u64,
+        pub peak_buffer_bytes: u64,
+        pub peak_buffers: u64,
+        pub peak_native_allocations: Option<u64>,
+        pub invalid: bool,
+    }
+
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub struct TransferCounts {
+        pub upload_bytes: u64,
+        pub readback_bytes: u64,
+        pub overflowed: bool,
+    }
+
+    fn unavailable() -> Error {
+        Error::Gpu("GPU metrics scopes require the gpu-metrics feature".into())
+    }
+
+    /// Device scope placeholder; `start` fails without `gpu-metrics`.
+    pub struct DeviceScope(PhantomData<Rc<()>>);
+
+    impl DeviceScope {
+        pub fn start() -> Result<Self> {
+            Err(unavailable())
+        }
+
+        pub fn finish(self) -> DeviceCounts {
+            DeviceCounts::default()
+        }
+    }
+
+    /// Transfer scope placeholder; `start` fails without `gpu-metrics`.
+    pub struct TransferScope(PhantomData<Rc<()>>);
+
+    impl TransferScope {
+        pub fn start() -> Result<Self> {
+            Err(unavailable())
+        }
+
+        pub fn finish(self) -> TransferCounts {
+            TransferCounts::default()
+        }
+    }
+
+    /// Dispatch scope placeholder; `start` fails without `gpu-metrics`.
+    pub struct DispatchScope(PhantomData<Rc<()>>);
+
+    impl DispatchScope {
+        pub fn start() -> Result<Self> {
+            Err(unavailable())
+        }
+
+        pub fn finish(self) -> DispatchCounts {
+            DispatchCounts::default()
+        }
+    }
+}
+
+#[cfg(all(feature = "gpu", not(feature = "gpu-metrics")))]
+pub use disabled::{
+    DeviceCounts, DeviceScope, DispatchCounts, DispatchScope, TransferCounts, TransferScope,
+};
+
 #[inline(always)]
 pub fn upload_slice(bytes: &[u8]) -> &[u8] {
     record_upload(bytes.len() as u64);

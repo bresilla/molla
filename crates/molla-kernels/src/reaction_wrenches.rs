@@ -421,7 +421,7 @@ mod tests {
     fn validates_empty_multidof_and_capacity_layouts() {
         let empty = ModelBuilder::new().build().unwrap();
         assert_eq!(layout(&empty).unwrap().2, [0, 0, 0, 0]);
-        for count in [1, 64, 65] {
+        for count in [1, 128, 129] {
             let mut builder = ModelBuilder::new();
             builder.begin_articulation();
             let mut parent = BodyId::NONE;
@@ -432,7 +432,7 @@ mod tests {
                     .unwrap();
                 parent = child;
             }
-            assert_eq!(layout(&builder.build().unwrap()).is_ok(), count <= 64);
+            assert_eq!(layout(&builder.build().unwrap()).is_ok(), count <= 128);
         }
         let mut builder = ModelBuilder::new();
         let child = builder.add_body(BodyParams::new());

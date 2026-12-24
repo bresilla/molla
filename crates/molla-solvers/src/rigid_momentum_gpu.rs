@@ -239,9 +239,8 @@ impl MomentumGpu {
             if device.limits().max_storage_buffers_per_shader_stage < 21
                 || device.limits().max_compute_workgroup_storage_size < 4
                 || count > device.limits().max_compute_workgroups_per_dimension as usize
-                || records.len() as u64 * 192
-                    > device.limits().max_storage_buffer_binding_size as u64
-                || count as u64 * 16 > device.limits().max_storage_buffer_binding_size as u64
+                || records.len() as u64 * 192 > device.limits().max_storage_buffer_binding_size
+                || count as u64 * 16 > device.limits().max_storage_buffer_binding_size
                 || !check(delta, rates)
                 || correction.is_some_and(|b| !check(b, rates))
                 || !check(p.active, count as u64 * 4)
@@ -449,7 +448,7 @@ impl MomentumGpu {
             }
             Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("floating momentum group"),
-                layout: &layout,
+                layout,
                 entries: &buffers
                     .iter()
                     .enumerate()

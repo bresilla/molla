@@ -142,7 +142,7 @@ impl VectorizedArmEnv {
             &model,
             arts,
             BodyId(ee_bodies[0] as u32),
-            cfg.ik_config.clone(),
+            cfg.ik_config,
             pd,
         )?;
 
@@ -210,7 +210,7 @@ impl VectorizedArmEnv {
             &model,
             arts,
             BodyId(ee_bodies[0] as u32),
-            cfg.ik_config.clone(),
+            cfg.ik_config,
             pd,
         )?;
 
