@@ -2467,7 +2467,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose bench-granular capture-sand-pour verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse bench-granular capture-sand-pour verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -2476,6 +2476,9 @@ test-granular-gpu:
 
 test-granular-repose:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test repose -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-collapse:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test collapse -- --ignored --nocapture --test-threads=1 $(A)
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
@@ -2578,6 +2581,7 @@ help:
 	@echo "  test-granular Granular CPU unit tests"
 	@echo "  test-granular-gpu Granular GPU parity, free fall, rest and emitter checks (A=filter)"
 	@echo "  test-granular-repose Poured-heap angle of repose against the friction angle (about 1 min)"
+	@echo "  test-granular-collapse Column collapse runout against Lube et al. 2005 (about 15 s)"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
