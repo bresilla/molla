@@ -165,3 +165,25 @@ fn outgrown_steps_are_redone_on_the_grown_grid() {
     assert_eq!(tight.time(), roomy.time());
     assert!(gap < 1e-4, "redone steps moved the grains by {gap} m");
 }
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn a_lone_grain_activates_only_the_blocks_under_its_stencil() {
+    let engine = engine();
+    let blocks = |node: f32| {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.4; 3]);
+        cfg.cell_size = CELL;
+        cfg.gravity = [0.0; 3];
+        let o = cfg.grid_origin();
+        let p = o.map(|c| c + node * CELL);
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world.spawn(&[p], [0.0; 3], MaterialId(0), 0).unwrap();
+        run(&mut world, 1);
+        world.grid_usage().peak_blocks
+    };
+    let (inside, straddling) = (blocks(13.0), blocks(15.0));
+    println!(
+        "blocks under a grain at node 13 (stencil 12..14): {inside}; at node 15 (stencil 14..16): {straddling}"
+    );
+    assert_eq!((inside, straddling), (1, 8));
+}
