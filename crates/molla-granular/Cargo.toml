@@ -49,3 +49,7 @@ required-features = ["gpu"]
 [[example]]
 name = "sand_collapse"
 required-features = ["gpu"]
+
+[[example]]
+name = "sand_silo"
+required-features = ["gpu"]
