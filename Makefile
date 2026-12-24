@@ -1711,3 +1711,8 @@ test-sensor-rig:
 
 test-sensor-rig-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-sensors --features gpu --test sensor_rig_gpu --test sensor_contact_gpu --test sensor_aux_device_gpu -- --ignored --test-threads=1
+
+# --- C2 coupled fluids ---
+.PHONY: test-strands-rigid
+test-strands-rigid:
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
