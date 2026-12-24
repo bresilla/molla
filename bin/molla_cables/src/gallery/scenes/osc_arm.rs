@@ -10,14 +10,14 @@ use molla_solvers::{FeatherstoneSolver, Solver};
 pub const SPEC: Spec = Spec {
     name: "osc_arm",
     about: "7-DOF arm on Featherstone tracking a moving target by operational-space control: a \
-            task-space PD through the site Jacobian and M(q), with J̇q̇ and gravity from the \
-            analysis queries.",
+            task-space PD through the site Jacobian and M(q), with the Jacobian-rate term and \
+            gravity from the analysis queries.",
     look_for: "the tool tip rides the glowing target around a tilted figure eight while the \
                spare joints hold their posture; a sideways push on the forearm at 8 s knocks it \
                off by a few millimetres and it recovers; the plot shows the tracking error.",
     view: View::Orbit {
-        start: camera([0.55, 0.85, 0.0], 2.2, 0.55, 0.3),
-        rate: 0.03,
+        start: camera([0.85, 0.4, 0.0], 2.0, 0.95, 0.3),
+        rate: 0.02,
     },
     seconds: 14.0,
     build,
@@ -49,6 +49,7 @@ const RECOVER: f64 = 1.0;
 const PUSH: Vec3 = Vec3::new(0.0, 30.0, 0.0);
 const PUSHED: usize = 3;
 const TRAIL: usize = 120;
+const STYLUS: f64 = 0.08;
 
 /// Target position, velocity and acceleration at `t`: a figure eight faded in over `RAMP`.
 fn reference(centre: Vec3, t: f64) -> (Vec3, Vec3, Vec3) {
@@ -175,7 +176,7 @@ fn build_model() -> Result<(Model, SiteId)> {
     let tool = b.add_site(
         "tool",
         parent,
-        Transform::from_translation(Vec3::X * LENGTHS[DOFS - 1]),
+        Transform::from_translation(Vec3::X * (LENGTHS[DOFS - 1] + STYLUS)),
     )?;
     Ok((b.build()?, tool))
 }
@@ -364,7 +365,7 @@ impl Scene for OscArm {
         let curve: Vec<Vec3> = self.curve.iter().map(|p| z_up(*p)).collect();
         canvas.polyline(
             &curve,
-            0.002,
+            0.003,
             palette::mix(palette::VIOLET, palette::GRAPHITE, 0.5),
         );
         let stride = (self.trail.len() / TRAIL).max(1);
@@ -379,10 +380,12 @@ impl Scene for OscArm {
         let hit = self.error < 0.003;
         canvas.ball(
             z_up(target),
-            0.022,
+            0.03,
             if hit { palette::LIME } else { palette::CORAL },
         );
-        if let Some(tip) = self.trail.last() {
+        if let (Some(tip), Some(hand)) = (self.trail.last(), poses.get(DOFS - 1)) {
+            let root = hand.position + hand.rotation * Vec3::X * LENGTHS[DOFS - 1];
+            canvas.cylinder(z_up(root), z_up(*tip), 0.008, palette::IVORY);
             canvas.ball(z_up(*tip), 0.012, palette::IVORY);
         }
         if Self::pushing(self.time)
