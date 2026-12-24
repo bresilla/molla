@@ -1631,7 +1631,7 @@ pub(crate) fn cpu_step(
     let membrane_viscosity = membrane_viscosities(model)?;
     let mem_off = model.vertex_adjacent_membranes_offsets.host()?;
     let mem_adj = model.vertex_adjacent_membranes.host()?;
-    let bending = bending::HingeBending::new(model)?;
+    let mut bending = bending::HingeBending::new(model)?;
     let mut hinge_terms = Vec::new();
     // Cable bending state (Stage 20.2).
     let cable_off = model.cable_particle_offsets.host()?;
@@ -1739,6 +1739,7 @@ pub(crate) fn cpu_step(
     // Outer iterations × colours × per-vertex block solve.
     for it in 0..iterations.max(1) {
         let last = it + 1 == iterations.max(1);
+        bending.refresh(&x);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
         // is fine: the per-vertex Newton step is small (sub-mm), so
@@ -2039,6 +2040,7 @@ pub(crate) fn cpu_step(
                 // Newton step: x ← x + H⁻¹ f.
                 if let Some(dx) = solve_3x3(h, f) {
                     x[v] += dx;
+                    bending.moved(&x, v);
                 }
             }
         }
