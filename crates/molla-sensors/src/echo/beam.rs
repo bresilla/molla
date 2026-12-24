@@ -29,6 +29,9 @@ pub struct Beam {
 /// Argument of `(2 J1(u) / u)^2` where it falls to one half.
 const PISTON_HALF_POWER: Real = 1.616_339_948_31;
 
+/// First zero of `J1`, where `(2 J1(u) / u)^2` has its first null.
+pub const PISTON_FIRST_NULL: Real = 3.831_705_970_21;
+
 impl Beam {
     pub fn gaussian(azimuth: Real, elevation: Real) -> Self {
         Self {
@@ -74,12 +77,9 @@ impl Beam {
                 (-LN_2 * q).exp()
             }
             BeamShape::Piston => {
-                let direction = direction(azimuth, elevation);
-                if direction.x <= 0.0 {
+                let Some(u) = self.piston_argument(azimuth, elevation) else {
                     return 0.0;
-                }
-                let lateral = [direction.y / half[0].sin(), direction.z / half[1].sin()];
-                let u = PISTON_HALF_POWER * lateral[0].hypot(lateral[1]);
+                };
                 let lobe = if u < 1e-8 {
                     1.0
                 } else {
@@ -88,6 +88,25 @@ impl Beam {
                 lobe * lobe
             }
         }
+    }
+
+    /// [`Self::power`] inside the first null of a piston, zero past it.
+    pub fn main_lobe_power(&self, azimuth: Real, elevation: Real) -> Real {
+        match (self.shape, self.piston_argument(azimuth, elevation)) {
+            (BeamShape::Piston, Some(u)) if u >= PISTON_FIRST_NULL => 0.0,
+            _ => self.power(azimuth, elevation),
+        }
+    }
+
+    /// Argument `u` of a piston pattern towards `azimuth`, `elevation`; `None` behind it.
+    fn piston_argument(&self, azimuth: Real, elevation: Real) -> Option<Real> {
+        let direction = direction(azimuth, elevation);
+        if direction.x <= 0.0 {
+            return None;
+        }
+        let half = [0.5 * self.width[0], 0.5 * self.width[1]];
+        let lateral = [direction.y / half[0].sin(), direction.z / half[1].sin()];
+        Some(PISTON_HALF_POWER * lateral[0].hypot(lateral[1]))
     }
 }
 
@@ -146,8 +165,10 @@ pub struct BeamRay {
     pub extent: [Real; 2],
     pub azimuth: Real,
     pub elevation: Real,
-    /// One-way beam power gain of this ray, which is also its two-way amplitude gain.
+    /// One-way beam power gain at the ray, which is also its two-way amplitude gain.
     pub gain: Real,
+    /// Change of `gain` across the tube along `across` and `up`, edge to edge.
+    pub gain_slope: [Real; 2],
     /// Azimuth cell of the ray (the receive beam of a fan sonar).
     pub column: u32,
     /// Elevation cell of the ray.
@@ -169,6 +190,22 @@ impl BeamGrid {
 
     pub fn is_empty(&self) -> bool {
         self.rays.is_empty()
+    }
+
+    /// Set every ray's gain and its slope across the tube from `pattern(azimuth, elevation)`.
+    pub fn set_gains(&mut self, pattern: impl Fn(Real, Real) -> Real) {
+        for ray in &mut self.rays {
+            let (az, el) = (ray.azimuth, ray.elevation);
+            let half = [
+                0.5 * ray.extent[0] / el.cos().max(1e-9),
+                0.5 * ray.extent[1],
+            ];
+            ray.gain = pattern(az, el);
+            ray.gain_slope = [
+                pattern(az + half[0], el) - pattern(az - half[0], el),
+                pattern(az, el + half[1]) - pattern(az, el - half[1]),
+            ];
+        }
     }
 
     /// Neighbours of ray `i` before and after it along `across` (axis 0) and `up` (axis 1).
@@ -214,17 +251,20 @@ pub fn ray_grid_about(fov: [Real; 2], count: [u32; 2], centre: [Real; 2], beam: 
                 extent: [step[0] * elevation.cos(), step[1]],
                 azimuth,
                 elevation,
-                gain: beam.power(azimuth, elevation),
+                gain: 0.0,
+                gain_slope: [0.0; 2],
                 column,
                 row,
             });
         }
     }
-    BeamGrid {
+    let mut grid = BeamGrid {
         rays,
         columns: na,
         rows: ne,
-    }
+    };
+    grid.set_gains(|azimuth, elevation| beam.power(azimuth, elevation));
+    grid
 }
 
 #[cfg(test)]

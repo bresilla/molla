@@ -279,6 +279,7 @@ impl Radar {
             multipath: self.spec.multipath,
             seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
             exclude: mount,
+            cell_spread: None,
         }
     }
 

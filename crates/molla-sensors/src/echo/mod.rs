@@ -13,7 +13,7 @@ pub mod medium;
 pub mod query;
 pub mod scatter;
 
-pub use beam::{Beam, BeamGrid, BeamRay, BeamShape, ray_grid, ray_grid_about};
+pub use beam::{Beam, BeamGrid, BeamRay, BeamShape, PISTON_FIRST_NULL, ray_grid, ray_grid_about};
 pub use material::{EchoMaterial, EchoSurfaces, MaterialClass, db_to_linear, linear_to_db};
 pub use medium::{LIGHT_SPEED, Medium};
 #[cfg(feature = "gpu")]
