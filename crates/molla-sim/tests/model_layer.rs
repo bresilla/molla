@@ -517,7 +517,7 @@ fn filter_exact_step_response_is_exponential() {
         assert!((bank.actuators[0].activation - expect).abs() < 1e-12);
     }
     a.dynamics = ActuatorDynamics::Filter { tau };
-    let rate = a.activation_rate(1.0);
+    let rate = a.activation_rate(1.0, 0.0);
     assert!((a.next_activation(rate, dt) - dt / tau).abs() < 1e-15);
 }
 
@@ -756,4 +756,128 @@ fn muscle_curves_and_activation_follow_mujoco() {
     let mut m = GeneralActuator::muscle("m", Transmission::Joint(JointId(0)), curve, range);
     m.activation = 0.5;
     assert!((m.force(1.0, 0.35, 0.0, 0.01) + 50.0).abs() < 1e-12);
+}
+
+#[test]
+fn pid_integrates_the_error_with_anti_windup() {
+    let (b, _, joints, _) = arm();
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    set_state(&model, &mut state, &[0.2, 0.0], &[0.5, 0.0]);
+    let joint = Transmission::Joint(joints[0]);
+    let mut bank = GeneralActuatorBank::new(vec![GeneralActuator::pid(
+        "pid", joint, 10.0, 4.0, 2.0, 0.05,
+    )]);
+    let mut control = model.control();
+    let dt = 0.01;
+    let mut step = |u: Real| bank.apply(&model, &state, &[u], dt, &mut control).unwrap()[0];
+    let first = step(1.0);
+    assert!((first.activation - 0.008).abs() < 1e-15);
+    assert!((first.force - (10.0 * 0.8 + 4.0 * 0.008 - 2.0 * 0.5)).abs() < 1e-12);
+    let mut held = first;
+    for _ in 0..100 {
+        held = step(1.0);
+    }
+    assert!((held.activation - 0.05).abs() < 1e-15);
+    assert!((held.force - (10.0 * 0.8 + 4.0 * 0.05 - 2.0 * 0.5)).abs() < 1e-12);
+    let unwound = step(-0.8);
+    assert!((unwound.activation - 0.04).abs() < 1e-15);
+    for (ki, imax) in [(-1.0, 1.0), (1.0, 0.0), (Real::NAN, 1.0)] {
+        let bad = GeneralActuator::pid("bad", joint, 1.0, ki, 0.0, imax);
+        assert!(bad.validate(&model).is_err());
+    }
+}
+
+#[test]
+fn delay_lags_the_control_by_whole_steps() {
+    let (b, _, joints, _) = arm();
+    let model = b.build().unwrap();
+    let state = model.state().unwrap();
+    let mut control = model.control();
+    let mut run = |delay: usize| {
+        let motor = GeneralActuator::motor("m", Transmission::Joint(joints[0])).with_delay(delay);
+        let mut bank = GeneralActuatorBank::new(vec![motor]);
+        (0..7)
+            .map(|k| {
+                let u = [10.0 + k as Real];
+                bank.apply(&model, &state, &u, 0.01, &mut control).unwrap()[0].force
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(run(3), vec![10.0, 10.0, 10.0, 10.0, 11.0, 12.0, 13.0]);
+    assert_eq!(run(1), vec![10.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
+    assert_eq!(run(0), vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]);
+}
+
+#[test]
+fn dc_motor_and_table_limits_bound_the_force() {
+    use molla_sim::ActuatorLimit;
+    let dc = ActuatorLimit::DcMotor {
+        stall: 20.0,
+        no_load_speed: 4.0,
+        corner_velocity: 3.0,
+    };
+    assert_eq!(dc.apply(100.0, 0.0, 1.0), 15.0);
+    assert_eq!(dc.apply(-100.0, 0.0, 1.0), -25.0);
+    assert_eq!(dc.apply(100.0, 0.0, 10.0), 5.0);
+    assert_eq!(dc.apply(-100.0, 0.0, -10.0), -5.0);
+    assert_eq!(dc.apply(3.0, 0.0, 1.0), 3.0);
+    let table = ActuatorLimit::Table {
+        lengths: vec![-1.0, 0.0, 1.0],
+        efforts: vec![2.0, 10.0, 4.0],
+    };
+    assert_eq!(table.apply(50.0, 0.5, 0.0), 7.0);
+    assert_eq!(table.apply(-50.0, -0.25, 0.0), -8.0);
+    assert_eq!(table.apply(50.0, 3.0, 0.0), 4.0);
+    assert_eq!(table.apply(50.0, -3.0, 0.0), 2.0);
+    assert_eq!(table.apply(1.5, 0.0, 0.0), 1.5);
+
+    let (b, _, joints, _) = arm();
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    set_state(&model, &mut state, &[0.0, 0.0], &[2.0, 0.0]);
+    let motor = GeneralActuator::motor("m", Transmission::Joint(joints[0]))
+        .with_force_range(-12.0, 12.0)
+        .with_limit(dc);
+    let mut bank = GeneralActuatorBank::new(vec![motor.clone()]);
+    let mut control = model.control();
+    let up = bank
+        .apply(&model, &state, &[100.0], 0.01, &mut control)
+        .unwrap();
+    assert_eq!(up[0].force, 10.0);
+    let down = bank
+        .apply(&model, &state, &[-100.0], 0.01, &mut control)
+        .unwrap();
+    assert_eq!(down[0].force, -12.0);
+    let bad = [
+        ActuatorLimit::DcMotor {
+            stall: 0.0,
+            no_load_speed: 1.0,
+            corner_velocity: 1.0,
+        },
+        ActuatorLimit::DcMotor {
+            stall: 1.0,
+            no_load_speed: Real::INFINITY,
+            corner_velocity: 1.0,
+        },
+        ActuatorLimit::Table {
+            lengths: vec![0.0, 0.0],
+            efforts: vec![1.0, 1.0],
+        },
+        ActuatorLimit::Table {
+            lengths: vec![0.0],
+            efforts: vec![-1.0],
+        },
+        ActuatorLimit::Table {
+            lengths: vec![0.0, 1.0],
+            efforts: vec![1.0],
+        },
+        ActuatorLimit::Table {
+            lengths: vec![],
+            efforts: vec![],
+        },
+    ];
+    for limit in bad {
+        assert!(motor.clone().with_limit(limit).validate(&model).is_err());
+    }
 }

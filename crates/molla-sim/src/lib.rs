@@ -67,8 +67,9 @@ pub mod tendon;
 pub mod tendon_wrap;
 
 pub use actuator::{
-    ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorState, ActuatorTransmission,
-    AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve, Transmission,
+    ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorLimit, ActuatorState,
+    ActuatorTransmission, AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve,
+    Transmission,
 };
 pub use fluid::ShapeFluid;
 pub use keyframe::Keyframe;
