@@ -266,7 +266,5 @@ pub struct VbdSolver {
 
 ## Differentiability
 
-VBD's per-vertex Newton block is locally smooth; the reverse pass is
-exposed via [`crate::autograd::vbd_adjoint`](../autograd/xpbd_vbd.md).
-Stage 23.x ships the cloth + spring + tet adjoint; contact gradients
-follow the soft-penalty smoothing pattern.
+`VbdSolver` has no adjoint. The solvers that do are listed in
+[Differentiable stepping](../autograd/differentiable.md).

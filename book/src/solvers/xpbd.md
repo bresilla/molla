@@ -189,9 +189,7 @@ contact stacks the right pattern is external (collide + step in a
 loop). See `tests/xpbd_boxes.rs::external_substeps_box_stack` for the
 recommended pattern.
 
-## Differentiability (Stage 23.x)
+## Differentiability
 
-XPBD's position-projection passes are piecewise-differentiable through
-the soft Lagrangian formulation. The forward-mode tape records each
-constraint's projection; reverse pass walks contributions back through
-the Lagrange multipliers. See [XPBD adjoint](../autograd/xpbd_vbd.md).
+`XpbdSolver` has no adjoint. The solvers that do are listed in
+[Differentiable stepping](../autograd/differentiable.md).

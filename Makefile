@@ -1716,3 +1716,13 @@ test-sensor-rig-gpu:
 .PHONY: test-strands-rigid
 test-strands-rigid:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
+
+# --- G1 autograd ---
+AUTOGRAD_TESTS := semi_implicit_adjoint trajopt_ilqr
+PRIMITIVE_CPU_LANES += test-autograd
+.PHONY: test-autograd
+
+test-autograd:
+	@$(MAKE) test APP_TARGET='-p molla-autograd --lib'
+	@set -e; for t in $(AUTOGRAD_TESTS); do $(MAKE) test APP_TARGET="-p molla-autograd --test $$t"; done
+	@$(MAKE) test APP_TARGET='-p molla-optim --lib'
