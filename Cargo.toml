@@ -50,3 +50,4 @@ needless_range_loop = "allow"
 # (clamp panics on NaN bounds; max/min chains propagate) — unsafe to
 # bulk-apply across FP physics code paths.
 manual_clamp = "allow"
+neg_cmp_op_on_partial_ord = "allow"
