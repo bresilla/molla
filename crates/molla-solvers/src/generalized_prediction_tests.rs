@@ -175,12 +175,13 @@ fn model() -> Model {
 
 #[test]
 #[ignore = "requires f64 GPU, timestamps and resource counters"]
+#[allow(clippy::assertions_on_constants)]
 fn generalized_prediction_gpu_physical_contract() {
     use crate::{
         math::{Quat, SpatialVector, Vec3},
         sim::State,
     };
-    const { assert!(molla_core::gpu_metrics::ENABLED) };
+    assert!(molla_core::gpu_metrics::ENABLED);
     let capture =
         std::path::PathBuf::from(std::env::var_os("MOLLA_GENERALIZED_PREDICTION_CAPTURE").unwrap());
     std::fs::create_dir(&capture).unwrap();
