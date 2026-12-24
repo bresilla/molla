@@ -1763,7 +1763,7 @@ test-model-layer-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
 
 # --- V1 vehicles ---
-VEHICLE_SCENES := car_slalom car_abs tractor_pull vehicle_terrain
+VEHICLE_SCENES := car_slalom car_abs tractor_pull diff_split_mu vehicle_terrain
 PRIMITIVE_CPU_LANES += test-vehicles
 PRIMITIVE_GPU_LANES += test-vehicles-gpu
 .PHONY: test-vehicles test-vehicles-gpu verify-vehicle-gallery
