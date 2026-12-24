@@ -2,7 +2,7 @@
 //! [`solve_eddy_current_steady`](crate::eddy_current::solve_eddy_current_steady):
 //! the block-real system is assembled host-side (as in the CPU path),
 //! then the GMRES solve runs on the device via
-//! [`bsr_gmres_gpu`](molla_kernels::bsr_gmres_gpu) — the sparse mat-vecs
+//! [`bsr_gmres_gpu`] — the sparse mat-vecs
 //! that dominate the iteration cost now execute on the GPU. Jacobi
 //! (diagonal) preconditioning matches the CPU solver.
 

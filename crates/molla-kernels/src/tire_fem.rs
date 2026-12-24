@@ -1498,7 +1498,7 @@ struct BrushHubUniforms {
 
 /// Shader-layout-compatible hub parameters for one tire in a fused atlas.
 ///
-/// This mirrors [`HubUniforms`], but lives in a storage row so the atlas hub
+/// This mirrors `HubUniforms`, but lives in a storage row so the atlas hub
 /// kernel can launch one workgroup per tire without rebinding uniforms in a
 /// host loop.
 #[repr(C)]
@@ -6122,8 +6122,8 @@ impl TireFemGpuKernel {
     }
 
     /// Stage (f) ext — read back the 3-DOF hub state. Returns
-    /// `(x, y, z, v_y, v_x, v_z, _, _)` matching `hub_state` slots [0]
-    /// and [1].
+    /// `(x, y, z, v_y, v_x, v_z, _, _)` matching `hub_state` slots `[0]`
+    /// and `[1]`.
     /// F2a — seed the resident spin state: `hub_state[1].zw = (ω, θ)`.
     /// GPU analogue of `TetraTireFem::set_hub_spin` (vehicles hand
     /// wheels over at road speed). The xy slots (hub XZ velocity) are

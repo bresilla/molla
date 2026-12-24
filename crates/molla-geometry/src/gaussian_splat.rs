@@ -990,8 +990,8 @@ pub fn fd_grad_sh_band3_one_splat(
 ///   `color(d) = diffuse + Σ_{l=1..3, m=−l..l} sh_view[k] · Y_lm(d)`
 ///
 /// Backward (per pixel):
-///   ∂L/∂diffuse        = ∂L/∂color                (unmodulated)
-///   ∂L/∂sh_view[k]_ch  = ∂L/∂color_ch · Y_lm(d)
+///   `∂L/∂diffuse        = ∂L/∂color`                (unmodulated)
+///   `∂L/∂sh_view[k]_ch  = ∂L/∂color_ch · Y_lm(d)`
 ///
 /// Equivalent to a band-3 [`GaussianSplatShBand3d`] with
 /// `sh[0] = (diffuse − Σ...)·1/SH_C0`, but keeps the band-0

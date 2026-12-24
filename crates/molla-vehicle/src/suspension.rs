@@ -16,7 +16,7 @@
 //! the kinds would diverge further once a fuller chassis lands.
 
 /// Suspension geometry template. Each variant maps to a distinct
-/// vertical-plane linkage character (see [`SuspensionKind::geometry`]);
+/// vertical-plane linkage character (see `SuspensionKind::geometry`);
 /// the wheel-rate shape, damping character, and bump-stop travel differ
 /// per kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

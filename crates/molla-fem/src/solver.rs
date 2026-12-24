@@ -504,7 +504,7 @@ pub const NEWMARK_GAMMA_DEFAULT: Real = 0.5;
 ///
 /// 1. **Predictor** `u_pred = u_old + Δt·v_old + (½ − β)·Δt²·a_old`.
 /// 2. **Solve** `(M / (β·Δt²) + K) · u_new = (M / (β·Δt²)) · u_pred`
-///    using `cg_solve` (CSR LHS materialised via [`add_csr_scaled`]).
+///    using `cg_solve` (CSR LHS materialised via `add_csr_scaled`).
 /// 3. **Corrector**
 ///    `a_new = (u_new − u_pred) / (β·Δt²)`,
 ///    `v_new = v_old + Δt · ((1 − γ)·a_old + γ·a_new)`.
@@ -1302,7 +1302,7 @@ impl TransientStepperGpu {
 
 /// Stage 36.5 — GPU port of [`solve_steady_state`].
 ///
-/// Wraps the [`crate::kernels::FemGpuKernel::matvec_blocking`] entry
+/// Wraps the [`crate::FemGpuKernel::matvec_blocking`] entry
 /// in a closure for the CPU [`cg_solve`] driver. Each CG iteration
 /// dispatches one matvec + reads the result back into host f64.
 ///
@@ -1595,7 +1595,7 @@ pub fn solve_steady_state_gpu_resident_pcg(
 }
 
 /// Vector-aware steady-state solve. Identical to
-/// [`solve_steady_state`] except it routes through [`apply_bcs`] so
+/// [`solve_steady_state`] except it routes through [`crate::apply_bcs`] so
 /// `BoundaryCondition::DirichletVector` and `NeumannTraction` are
 /// honoured. `dim` is the per-vertex DoF count (1 for scalar fields,
 /// 2 / 3 for vector elasticity); `vertices` is the mesh vertex array
