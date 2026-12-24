@@ -288,7 +288,11 @@ impl SoftVtContactKernel {
                 "molla::soft_vt_contact load values",
                 owners * u64::from(SLOTS) * 4,
             ),
-            load_count: scratch("molla::soft_vt_contact load count", (owners + 1) * 4),
+            load_count: upload(
+                "molla::soft_vt_contact load count",
+                &vec![0u8; ((owners + 1) * 4).max(16) as usize],
+                storage | wgpu::BufferUsages::COPY_SRC,
+            ),
             clearance: scratch("molla::soft_vt_contact clearance", n * 4),
             frames: scratch("molla::soft_vt_contact frames", n * 16),
             capped: scratch("molla::soft_vt_contact capped", 16),
