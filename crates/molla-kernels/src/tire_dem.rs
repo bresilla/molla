@@ -1,7 +1,6 @@
 //! GPU tire-contact impulse transfer for DEM/granular particles.
 //!
-//! This is the first GPU counterpart to `GranularBed::apply_tire_contact`:
-//! tire contact cells are converted into world-space localized force patches,
+//! Tire contact cells are converted into world-space localized force patches,
 //! and each grain gathers the impulses from nearby patches without atomics.
 //! The module also contains a correctness-first O(N²) GPU DEM step and a
 //! cell-grid broadphase GPU DEM step that add grain-grain and floor contacts
