@@ -35,7 +35,7 @@ impl Emitter {
             material: MaterialId(0),
             tag: 0,
             enabled: true,
-            jitter: 1.0,
+            jitter: 0.15,
         }
     }
 
@@ -52,20 +52,21 @@ pub(crate) struct EmitterState {
     pub layers: u64,
 }
 
-/// Seed positions of one nozzle layer: a square lattice clipped to the disc,
-/// jittered by `jitter` with a deterministic hash of `(layer, index)`,
-/// and shifted by `offset`.
+/// Seed positions of one nozzle layer: a square lattice moved by a hashed
+/// in-plane shift of up to one cell per layer, clipped to the disc, jittered by
+/// `jitter` with a deterministic hash of `(layer, index)`, and shifted by `offset`.
 pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, offset: Vec3) -> Vec<Vec3> {
     let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y);
     let a = d.any_orthonormal_vector();
     let b = d.cross(a);
     let n = (e.radius / spacing).floor() as i32;
-    let shift = if layer.is_multiple_of(2) { 0.0 } else { 0.5 };
+    let s = hash3(layer as u32, 0x9e37_79b9, (layer >> 32) as u32);
+    let (su, sv) = (unit(s) + 0.5, unit(s >> 8) + 0.5);
     let mut out = Vec::new();
     for i in -n - 1..=n {
         for j in -n - 1..=n {
-            let u = (i as f32 + shift) * spacing;
-            let v = (j as f32 + shift) * spacing;
+            let u = (i as f32 + su) * spacing;
+            let v = (j as f32 + sv) * spacing;
             if u * u + v * v > e.radius * e.radius {
                 continue;
             }
@@ -137,19 +138,38 @@ mod tests {
     fn successive_layers_do_not_stack_into_rows() {
         let e = Emitter::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 0.05, 1.0);
         let s = 0.005;
-        let a = nozzle_layer(&e, s, 4, Vec3::ZERO);
-        let b = nozzle_layer(&e, s, 6, Vec3::ZERO);
-        assert_eq!(a.len(), b.len());
-        let shift = a
-            .iter()
-            .zip(&b)
-            .map(|(p, q)| ((p.x - q.x).powi(2) + (p.z - q.z).powi(2)).sqrt())
-            .sum::<f32>()
-            / a.len() as f32;
+        let layers: Vec<Vec<Vec3>> = (0..16)
+            .map(|k| nozzle_layer(&e, s, k, Vec3::ZERO))
+            .collect();
+        let mut gap = 0.0;
+        for pair in layers.windows(2) {
+            let near = |p: &Vec3| {
+                pair[0]
+                    .iter()
+                    .map(|q| ((p.x - q.x).powi(2) + (p.z - q.z).powi(2)).sqrt())
+                    .fold(f32::MAX, f32::min)
+            };
+            gap += pair[1].iter().map(near).sum::<f32>() / pair[1].len() as f32 / 15.0;
+        }
         assert!(
-            shift > 0.4 * s,
-            "seeds repeat across layers: mean shift {shift}"
+            gap > 0.25 * s,
+            "seeds repeat across layers: mean in-plane gap {gap}"
         );
+    }
+
+    #[test]
+    fn layer_seeds_keep_apart() {
+        let e = Emitter::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 0.05, 1.0);
+        let s = 0.005;
+        for k in 0..8 {
+            let pts = nozzle_layer(&e, s, k, Vec3::ZERO);
+            let closest = pts
+                .iter()
+                .enumerate()
+                .flat_map(|(i, p)| pts[i + 1..].iter().map(move |q| (*p - *q).length()))
+                .fold(f32::MAX, f32::min);
+            assert!(closest > 0.6 * s, "layer {k}: seeds {closest} apart");
+        }
     }
 
     #[test]
