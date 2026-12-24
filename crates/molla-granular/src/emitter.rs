@@ -77,16 +77,19 @@ pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, offset: Vec3) 
     out
 }
 
-/// Lattice points of spacing `spacing` filling the box `[min, max]`.
+/// Points filling the box `[min, max]`, one placed anywhere in each lattice cell
+/// of size `spacing`; the placement hashes the cell index in world lattice units.
 pub(crate) fn box_lattice(min: Vec3, max: Vec3, spacing: f32) -> Vec<Vec3> {
     let n = ((max - min) / spacing + 1e-3).floor();
     let (nx, ny, nz) = (n.x as u32, n.y as u32, n.z as u32);
+    let o = (min / spacing).round();
+    let (ox, oy, oz) = (o.x as i32 as u32, o.y as i32 as u32, o.z as i32 as u32);
     let mut out = Vec::with_capacity((nx * ny * nz) as usize);
     for k in 0..nz {
         for j in 0..ny {
             for i in 0..nx {
-                let h = hash3(i, j, k);
-                let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * (0.15 * spacing);
+                let h = hash3(i.wrapping_add(ox), j.wrapping_add(oy), k.wrapping_add(oz));
+                let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * spacing;
                 out.push(min + (Vec3::new(i as f32, j as f32, k as f32) + 0.5) * spacing + jitter);
             }
         }
@@ -153,5 +156,33 @@ mod tests {
     fn box_lattice_counts() {
         let pts = box_lattice(Vec3::ZERO, Vec3::new(0.1, 0.05, 0.02), 0.005);
         assert_eq!(pts.len(), 20 * 10 * 4);
+    }
+
+    #[test]
+    fn box_seeds_fill_their_cells_and_differ_between_boxes() {
+        let s = 0.005;
+        let a = box_lattice(Vec3::ZERO, Vec3::new(0.1, 0.05, 0.02), s);
+        let b = box_lattice(Vec3::new(0.0, 0.05, 0.0), Vec3::new(0.1, 0.1, 0.02), s);
+        let mut widest = 0.0f32;
+        for (n, p) in a.iter().enumerate() {
+            let cell = Vec3::new((n % 20) as f32, ((n / 20) % 10) as f32, (n / 200) as f32);
+            let off = *p / s - cell - Vec3::splat(0.5);
+            assert!(off.abs().max_element() <= 0.5 + 1e-4, "{off}");
+            widest = widest.max(off.abs().max_element());
+        }
+        assert!(
+            widest > 0.45,
+            "seeds stay near the lattice: widest offset {widest}"
+        );
+        let same = a
+            .iter()
+            .zip(&b)
+            .filter(|(p, q)| ((**q - **p) - Vec3::new(0.0, 0.05, 0.0)).length() < 1e-5)
+            .count();
+        assert!(
+            same < a.len() / 10,
+            "{same} of {} seeds repeat between stacked boxes",
+            a.len()
+        );
     }
 }
