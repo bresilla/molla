@@ -144,8 +144,13 @@ pub use vbd_soft_contact::{
 };
 pub use xpbd::XpbdSolver;
 
+pub mod actuator_constants;
 pub mod passive;
 pub mod tendon_forces;
+pub use actuator_constants::{
+    LengthRangeMode, LengthRangeOptions, actuator_acc0, actuator_length_range,
+    compile_actuator_constants, set_actuator_constants,
+};
 pub use passive::{apply_passive_forces_cpu, ellipsoid_fluid, inertia_box_fluid, passive_forces};
 pub use tendon_forces::{apply_tendon_forces_cpu, tendon_forces, tendon_passive_force};
 

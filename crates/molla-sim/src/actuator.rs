@@ -11,6 +11,11 @@
 //! next one with `act_early`) and is clamped to `force_range` and then to the
 //! state-dependent `limit`, and the activation is integrated over the step
 //! (exactly for `FilterExact`) and clamped to `act_range`.
+//!
+//! Muscles read the actuator length range, and a muscle with a negative
+//! `force` has a peak force of `scale / acc0`. Both constants are computed by
+//! `molla_solvers::set_actuator_constants` (MuJoCo `mj_setConst` and
+//! `mj_setLengthRange`) or set by hand.
 
 use molla_core::{BodyId, Error, JointId, Result, ShapeId, SiteId, TendonId};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Vec3};
@@ -101,8 +106,10 @@ impl ActuatorDynamics {
 pub struct MuscleCurve {
     /// Operating range of normalized length `[low, high]`.
     pub range: [Real; 2],
-    /// Peak active force (N).
+    /// Peak active force (N); a negative value means `scale / acc0`.
     pub force: Real,
+    /// Peak force times `acc0`, used when `force` is negative.
+    pub scale: Real,
     /// Lower normalized length where the active force vanishes.
     pub lmin: Real,
     /// Upper normalized length where the active force vanishes.
@@ -115,19 +122,41 @@ pub struct MuscleCurve {
     pub fvmax: Real,
 }
 
-impl MuscleCurve {
-    /// MuJoCo defaults with a peak force of `force`.
-    #[must_use]
-    pub fn with_force(force: Real) -> Self {
+impl Default for MuscleCurve {
+    /// MuJoCo defaults: the peak force is `200 / acc0`.
+    fn default() -> Self {
         Self {
             range: [0.75, 1.05],
-            force,
+            force: -1.0,
+            scale: 200.0,
             lmin: 0.5,
             lmax: 1.6,
             vmax: 1.5,
             fpmax: 1.3,
             fvmax: 1.2,
         }
+    }
+}
+
+impl MuscleCurve {
+    /// MuJoCo defaults with a peak force of `force`.
+    #[must_use]
+    pub fn with_force(force: Real) -> Self {
+        Self {
+            force,
+            ..Self::default()
+        }
+    }
+
+    /// Curve with the peak force resolved for an actuator with `acc0`.
+    #[must_use]
+    pub fn resolved(&self, acc0: Real) -> Self {
+        let force = if self.force < 0.0 {
+            self.scale / acc0.max(MINVAL)
+        } else {
+            self.force
+        };
+        Self { force, ..*self }
     }
 
     fn optimum_length(&self, length_range: [Real; 2]) -> Real {
@@ -365,6 +394,9 @@ pub struct GeneralActuator {
     pub act_range: Option<[Real; 2]>,
     /// Actuator length range, read by muscles.
     pub length_range: [Real; 2],
+    /// Acceleration norm of a unit actuator force in the initial configuration
+    /// (MuJoCo `actuator_acc0`), set with the actuator constants.
+    pub acc0: Real,
     /// Use the next activation in the force (removes the one-step lag).
     pub act_early: bool,
     /// Evaluations by which the control lags.
@@ -395,6 +427,7 @@ impl GeneralActuator {
             force_range: None,
             act_range: None,
             length_range: [0.0, 0.0],
+            acc0: 0.0,
             act_early: false,
             delay: 0,
             limit: ActuatorLimit::None,
@@ -623,6 +656,40 @@ impl GeneralActuator {
         self
     }
 
+    fn muscle_curves(&self) -> [Option<MuscleCurve>; 2] {
+        [
+            match self.gain {
+                ActuatorGain::Muscle(c) => Some(c),
+                _ => None,
+            },
+            match self.bias {
+                ActuatorBias::Muscle(c) => Some(c),
+                _ => None,
+            },
+        ]
+    }
+
+    /// Check the constants a muscle reads: its length range, and `acc0` for a scaled force.
+    pub fn check_constants(&self) -> Result<()> {
+        let bad = |m: &str| {
+            Err(Error::Solver(format!(
+                "actuator '{}': {m}; set it or compute the actuator constants",
+                self.name
+            )))
+        };
+        for c in self.muscle_curves().iter().flatten() {
+            if !(self.length_range.iter().all(|v| v.is_finite())
+                && self.length_range[0] < self.length_range[1])
+            {
+                return bad("muscles need a length range with low < high");
+            }
+            if c.force < 0.0 && !(self.acc0 > 0.0 && self.acc0.is_finite()) {
+                return bad("a scaled muscle force needs acc0 > 0");
+            }
+        }
+        Ok(())
+    }
+
     /// Check parameters against the model.
     pub fn validate(&self, model: &Model) -> Result<()> {
         let bad = |m: String| Err(Error::Build(format!("actuator '{}': {m}", self.name)));
@@ -660,31 +727,16 @@ impl GeneralActuator {
         if let Err(m) = self.limit.validate() {
             return bad(m.into());
         }
-        let curves = [
-            match self.gain {
-                ActuatorGain::Muscle(c) => Some(c),
-                _ => None,
-            },
-            match self.bias {
-                ActuatorBias::Muscle(c) => Some(c),
-                _ => None,
-            },
-        ];
-        for c in curves.iter().flatten() {
-            if !(c.force > 0.0
+        for c in self.muscle_curves().iter().flatten() {
+            if !((c.force > 0.0 || (c.force < 0.0 && c.scale > 0.0))
                 && c.range[0] < c.range[1]
                 && c.lmin < 1.0
                 && c.lmax > 1.0
                 && c.vmax > 0.0)
             {
-                return bad(
-                    "muscle curve needs force > 0, range low < high, lmin < 1 < lmax".into(),
-                );
-            }
-            if !self.length_range.iter().all(|v| v.is_finite())
-                || self.length_range[0] >= self.length_range[1]
-            {
-                return bad("muscles need a length range with low < high".into());
+                return bad("muscle curve needs force > 0 or force < 0 with scale > 0, \
+                     range low < high, lmin < 1 < lmax"
+                    .into());
             }
         }
         let joint_ok = |j: JointId| j.index() < model.joint_count;
@@ -801,12 +853,16 @@ impl GeneralActuator {
         let gain = match self.gain {
             ActuatorGain::Fixed(g) => g,
             ActuatorGain::Affine(p) => p[0] + p[1] * length + p[2] * velocity,
-            ActuatorGain::Muscle(c) => muscle_gain(&c, length, velocity, self.length_range),
+            ActuatorGain::Muscle(c) => {
+                muscle_gain(&c.resolved(self.acc0), length, velocity, self.length_range)
+            }
         };
         let bias = match self.bias {
             ActuatorBias::None => 0.0,
             ActuatorBias::Affine(p) => p[0] + p[1] * length + p[2] * velocity,
-            ActuatorBias::Muscle(c) => muscle_bias(&c, length, self.length_range),
+            ActuatorBias::Muscle(c) => {
+                muscle_bias(&c.resolved(self.acc0), length, self.length_range)
+            }
         };
         let f = gain * input + bias + integral;
         let f = match self.force_range {
@@ -1098,6 +1154,9 @@ pub fn evaluate_actuators(
     if !(dt.is_finite() && dt > 0.0) {
         return Err(Error::Solver("actuators: dt must be positive".into()));
     }
+    for actuator in actuators.iter() {
+        actuator.check_constants()?;
+    }
     let bad = ctrl.iter().any(|u| !u.is_finite());
     let mut states = Vec::with_capacity(actuators.len());
     for (actuator, &u) in actuators.iter_mut().zip(ctrl) {
@@ -1293,5 +1352,10 @@ impl Model {
     #[must_use]
     pub fn actuators(&self) -> &[GeneralActuator] {
         &self.layer.actuators
+    }
+
+    /// Compiled actuators, for setting their constants.
+    pub fn actuators_mut(&mut self) -> &mut [GeneralActuator] {
+        &mut self.layer.actuators
     }
 }
