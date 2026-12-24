@@ -10,7 +10,7 @@ use crate::scene_trace::SceneTrace;
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Model, ShapeGeometry, State, TriMesh};
+use molla_sim::{Model, SdfShape, ShapeGeometry, State, TriMesh};
 use molla_storage::{Buffer, BufferUsage};
 use std::{
     collections::HashMap,
@@ -219,6 +219,10 @@ impl SensorScene {
                     mesh_source = Some((3, hull_id));
                     None
                 }
+                ShapeGeometry::Sdf { sdf_id } if (sdf_id as usize) < source.sdfs.len() => {
+                    mesh_source = Some((4, sdf_id));
+                    None
+                }
                 ShapeGeometry::RoundCylinder {
                     half_height,
                     radius,
@@ -357,6 +361,17 @@ impl SensorScene {
                                 vertices: hull.vertices,
                                 indices: hull.faces,
                             }
+                        }
+                        ShapeGeometry::Sdf { sdf_id } => {
+                            let mesh = sdf_mesh(source.sdfs[sdf_id as usize])?;
+                            check_budget(
+                                vertices,
+                                triangles,
+                                mesh.vertices.len(),
+                                mesh.indices.len(),
+                                options,
+                            )?;
+                            mesh
                         }
                         _ => unreachable!(),
                     };
@@ -582,4 +597,55 @@ fn radial(height: Real, radius: Real, zero_height: bool) -> Result<Vec3> {
         ));
     }
     Ok(Vec3::new(height, radius, 0.0))
+}
+
+/// Cells along the longest axis when an SDF shape is meshed for ray casting.
+const SDF_CELLS: Real = 48.0;
+
+/// Local half extents of an analytic SDF shape.
+fn sdf_half_extents(sdf: SdfShape) -> Vec3 {
+    match sdf {
+        SdfShape::Torus { major, minor } => Vec3::new(major + minor, minor, major + minor),
+        SdfShape::Sphere { r } => Vec3::splat(r),
+        SdfShape::HelicalThread {
+            major,
+            minor,
+            half_height,
+            ..
+        } => Vec3::new(major + minor, half_height + minor, major + minor),
+    }
+}
+
+/// Zero level set of an analytic SDF shape as a triangle mesh in its local frame.
+fn sdf_mesh(sdf: SdfShape) -> Result<TriMesh> {
+    let half = sdf_half_extents(sdf);
+    if !half.is_finite() || half.min_element() <= 0.0 {
+        return Err(Error::Build("sensor scene: invalid SDF shape".into()));
+    }
+    let cell = 2.0 * half.max_element() / SDF_CELLS;
+    let origin = -half - Vec3::splat(2.0 * cell);
+    let count = |h: Real| (2.0 * h / cell).ceil() as u32 + 5;
+    let (nx, ny, nz) = (count(half.x), count(half.y), count(half.z));
+    let mut data = Vec::with_capacity((nx * ny * nz) as usize);
+    for z in 0..nz {
+        for y in 0..ny {
+            for x in 0..nx {
+                let p = origin + Vec3::new(x as Real, y as Real, z as Real) * cell;
+                data.push(sdf.signed_distance(p));
+            }
+        }
+    }
+    let grid = molla_geometry::sdf_bake::SdfGrid {
+        nx,
+        ny,
+        nz,
+        origin,
+        cell_size: cell,
+        data,
+    };
+    let mesh = molla_geometry::marching_cubes::marching_cubes(&grid, 0.0);
+    if mesh.indices.is_empty() {
+        return Err(Error::Build("sensor scene: SDF shape has no surface".into()));
+    }
+    Ok(mesh)
 }
