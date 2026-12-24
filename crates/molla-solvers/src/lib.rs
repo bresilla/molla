@@ -30,6 +30,9 @@ mod contact_friction;
 pub mod coupling;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
+pub mod convex_constraints;
+#[cfg(feature = "gpu")]
+pub mod convex_island_gpu;
 #[cfg(feature = "gpu")]
 pub mod contact_publication_gpu;
 #[cfg(feature = "gpu")]
@@ -38,8 +41,6 @@ mod contact_reaction_gpu;
 pub mod contact_response_gpu;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
-#[cfg(feature = "gpu")]
-pub mod coupled_constraint_gpu;
 pub mod coupled_constraints;
 pub mod crba;
 pub mod devices;
@@ -118,6 +119,7 @@ pub use arm_control::{
     gravity_compensation_torques,
 };
 pub use barrier_solver::BarrierSolver;
+pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{FeatherstoneSolver, JointEffort};
 pub use ik::{

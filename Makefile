@@ -975,10 +975,6 @@ test-primitives-friction-ten-second-gpu:
 	@echo "static hold hz=$(PRIMITIVE_FRICTION_HZ) wall_budget_seconds=$(PRIMITIVE_FRICTION_TIMEOUT)"
 	@PRIMITIVE_FRICTION_HZ=$(PRIMITIVE_FRICTION_HZ) timeout --kill-after=10s "$(PRIMITIVE_FRICTION_TIMEOUT)" $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_friction_contract gpu_loaded_static_friction_holds_ten_seconds_at_three_step_sizes -- --exact --ignored --nocapture --test-threads=1
 
-.PHONY: test-primitives-coupled-constraints-gpu
-test-primitives-coupled-constraints-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --lib coupled_constraint_gpu::tests -- --ignored --nocapture --test-threads=1
-
 .PHONY: test-primitives-coupled-constraints-cpu
 test-primitives-coupled-constraints-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --lib coupled_constraints -- --nocapture'
@@ -1055,7 +1051,7 @@ test-primitives-contact-pipeline-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=normal_contact_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_drift_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-friction-gpu
-	@$(MAKE) test-primitives-coupled-constraints-gpu
+	@$(MAKE) test-gpu P=molla-solvers T=convex_island_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-coupled-response-gpu
 	@$(MAKE) test-primitives-mixed-contacts-gpu
 	@$(MAKE) test-primitives-contact-islands-gpu
