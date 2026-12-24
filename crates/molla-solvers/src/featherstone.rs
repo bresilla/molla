@@ -56,6 +56,9 @@ mod singular_root;
 #[path = "featherstone_integrate.rs"]
 mod integration;
 
+#[path = "featherstone_rk4.rs"]
+mod rk4;
+
 /// Maximum DOFs in any single joint — Free/Distance/D6 hit 6.
 pub(crate) const MAX_JOINT_DOFS: usize = 6;
 
@@ -89,6 +92,16 @@ pub struct JointEffort {
     pub brake: Real,
 }
 
+/// Time integration of the articulated CPU substep.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Integrator {
+    /// Semi-implicit Euler: rates from the substep acceleration, then coordinates from the new rates.
+    #[default]
+    Euler,
+    /// Classic fourth-order Runge-Kutta over four dynamics evaluations per substep.
+    Rk4,
+}
+
 /// Forward-dynamics solver for articulated rigid bodies.
 /// State and control body wrenches add once per substep, in world axes at COM.
 /// Control wrenches are not accumulated into the output state's force buffer.
@@ -112,6 +125,8 @@ pub struct FeatherstoneSolver {
     /// Arrest each new contact with a velocity impact and a position projection
     /// after the substep, beside its penalty force. Default `true`.
     pub contact_impacts: bool,
+    /// Time integration of the CPU backend; the GPU backend steps [`Integrator::Euler`] only.
+    pub integrator: Integrator,
     backend: FeatherstoneBackend,
 }
 
@@ -131,6 +146,7 @@ impl FeatherstoneSolver {
             rigorous_distance: true,
             momentum_transport: true,
             contact_impacts: true,
+            integrator: Integrator::Euler,
             backend: FeatherstoneBackend::Cpu,
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
@@ -251,6 +267,7 @@ impl FeatherstoneSolver {
             rigorous_distance: true,
             momentum_transport: true,
             contact_impacts: true,
+            integrator: Integrator::Euler,
             backend: FeatherstoneBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -661,6 +678,7 @@ impl FeatherstoneSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        self.require_gpu_integration(model)?;
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(
@@ -802,6 +820,28 @@ impl FeatherstoneSolver {
     pub fn with_substeps(mut self, n: usize) -> Self {
         self.substeps = n.max(1);
         self
+    }
+
+    /// Select the time integration of the CPU backend.
+    #[must_use]
+    pub fn with_integrator(mut self, integrator: Integrator) -> Self {
+        self.integrator = integrator;
+        self
+    }
+
+    /// Rejects what the GPU backend does not integrate: RK4 and global body damping.
+    pub(crate) fn require_gpu_integration(&self, model: &Model) -> Result<()> {
+        if self.integrator != Integrator::Euler {
+            return Err(Error::Solver(
+                "GPU Featherstone integrates with Euler only".into(),
+            ));
+        }
+        if model.angular_damping != 0.0 || model.linear_damping != 0.0 {
+            return Err(Error::Solver(
+                "GPU Featherstone does not apply global body damping".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Select coupled radial response or standalone position clamping.
@@ -1398,6 +1438,9 @@ impl FeatherstoneSolver {
         defer_constraints: bool,
     ) -> Result<()> {
         self.contact_forces.clear();
+        if self.is_gpu() {
+            self.require_gpu_integration(model)?;
+        }
         if self.is_gpu() && control.joint_motor_model.host()?.iter().any(|&m| m > 1) {
             return Err(crate::core::Error::Solver("unknown GPU motor model".into()));
         }
@@ -1415,6 +1458,7 @@ impl FeatherstoneSolver {
         match &mut self.backend {
             FeatherstoneBackend::Cpu => {
                 cpu_step(
+                    self.integrator,
                     model,
                     state_in,
                     control,
@@ -1620,10 +1664,64 @@ pub(crate) fn build_motion_subspace(
     }
 }
 
-/// One Featherstone substep. `mass_seed` brings matrices recorded at `state_in`
-/// and takes back every matrix the step used there.
+/// One Featherstone substep with `integrator`. `mass_seed` brings matrices recorded
+/// at `state_in` and takes back every matrix the step used there.
 #[allow(clippy::too_many_arguments)]
 fn cpu_step<'m>(
+    integrator: Integrator,
+    model: &'m Model,
+    state_in: &State,
+    control: &Control,
+    contacts: &Contacts,
+    dt: Real,
+    state_out: &mut State,
+    stable_motor_feedback: bool,
+    rigorous_distance: bool,
+    contact_forces: &mut Vec<crate::penalty_contact::ContactForce>,
+    efforts: &mut Vec<JointEffort>,
+    activation: Option<&activation::ActiveSet>,
+    mass_seed: &mut crate::joint_mass::MassSeed<'m>,
+    defer_constraints: bool,
+) -> Result<()> {
+    match integrator {
+        Integrator::Euler => cpu_euler_step(
+            model,
+            state_in,
+            control,
+            contacts,
+            dt,
+            state_out,
+            stable_motor_feedback,
+            rigorous_distance,
+            contact_forces,
+            efforts,
+            activation,
+            mass_seed,
+            defer_constraints,
+        ),
+        Integrator::Rk4 => rk4::step(
+            &rk4::Stages {
+                model,
+                control,
+                contacts,
+                dt,
+                stable_motor_feedback,
+                rigorous_distance,
+                activation,
+                defer_constraints,
+            },
+            state_in,
+            state_out,
+            contact_forces,
+            efforts,
+            mass_seed,
+        ),
+    }
+}
+
+/// One semi-implicit Euler substep.
+#[allow(clippy::too_many_arguments)]
+fn cpu_euler_step<'m>(
     model: &'m Model,
     state_in: &State,
     control: &Control,
@@ -1781,6 +1879,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     let body_q = state_out.body_q.host()?.to_vec();
     let mut body_f_in = state_in.body_f.host()?.to_vec();
     crate::body_wrenches::add_control(control, &mut body_f_in)?;
+    crate::body_wrenches::add_global_damping(model, state_out, dt, &mut body_f_in)?;
     crate::joint_compliance::apply(model, state_out, &motor_inertias, dt, &mut body_f_in)?;
     *contact_forces =
         crate::penalty_contact::eval_normal_contacts(model, state_out, contacts, &mut body_f_in)?;

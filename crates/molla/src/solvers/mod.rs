@@ -31,7 +31,7 @@ mod xpbd;
 
 pub use crate::math::robust_loss::RobustLoss;
 pub use crba::mass_matrix;
-pub use featherstone::FeatherstoneSolver;
+pub use featherstone::{FeatherstoneSolver, Integrator};
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,

@@ -186,7 +186,7 @@ pub use arm_control::{
 };
 pub use barrier_solver::BarrierSolver;
 pub use crba::{mass_matrix, response_mass_matrix};
-pub use featherstone::{FeatherstoneSolver, JointEffort};
+pub use featherstone::{FeatherstoneSolver, Integrator, JointEffort};
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,

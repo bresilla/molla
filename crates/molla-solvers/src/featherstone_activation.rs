@@ -295,6 +295,7 @@ impl FeatherstoneSolver {
             scratch.body_f.host_mut()?.copy_from_slice(&applied);
             self.contact_forces.clear();
             cpu_step(
+                self.integrator,
                 model,
                 &scratch,
                 control,
@@ -359,6 +360,7 @@ impl FeatherstoneSolver {
         for step in 0..count {
             self.contact_forces.clear();
             cpu_step(
+                self.integrator,
                 model,
                 &scratch,
                 control,

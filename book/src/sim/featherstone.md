@@ -83,16 +83,20 @@ For each joint i:
     a_i = a_p + Σ_k S_k · q̈_k + c_i
 ```
 
-### Pass 4 — symplectic integration
+### Pass 4 — integration
 
 ```text
 q̇_new = q̇_old + dt · q̈
 q_new  = q_old + dt · q̇_new        (or quaternion update for Ball/Free)
 ```
 
-Symplectic (not just plain forward) Euler — the velocity is updated
-**before** the position, so energy drift is bounded for a wide range
-of `dt`.
+The default is semi-implicit Euler: the rate is updated before the
+coordinate. It is first order, and on chains whose mass matrix depends
+on `q` (a double pendulum) its energy error shrinks linearly with `dt`.
+`with_integrator(Integrator::Rk4)` runs the classic fourth-order
+Runge-Kutta scheme instead: four dynamics evaluations per substep, each
+stage starting from the substep's coordinates moved by the previous
+stage rate. The GPU backend runs Euler only.
 
 ### Pass 5 — refresh body poses
 

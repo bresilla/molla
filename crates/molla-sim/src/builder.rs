@@ -536,7 +536,7 @@ pub struct ModelBuilder {
     // Per-world arrays.
     world_gravity: Vec<Vec3>,
 
-    // Solver knobs (defaults match Newton's `SemiImplicitSolver`).
+    // Solver knobs.
     angular_damping: Real,
     linear_damping: Real,
     particle_velocity_max: Real,
@@ -565,7 +565,7 @@ impl ModelBuilder {
     pub fn new() -> Self {
         Self {
             world_gravity: vec![Vec3::new(0.0, -molla_math::GRAVITY, 0.0)],
-            angular_damping: 0.05,
+            angular_damping: 0.0,
             linear_damping: 0.0,
             contact_margin: 0.01,
             default_friction: 0.5,
@@ -2657,7 +2657,7 @@ impl ModelBuilder {
         self.world_gravity[w] = gravity;
     }
 
-    /// Set the global angular-damping coefficient (1/s) applied each step.
+    /// Set the global angular-damping coefficient (1/s) applied each step. Default 0.
     pub fn set_angular_damping(&mut self, damping: Real) {
         self.angular_damping = damping;
     }

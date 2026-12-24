@@ -294,6 +294,9 @@ fn validate(scene: &RigidScene) -> Result<()> {
     if control.joint_motor_model.host()?.iter().any(|&v| v > 1) {
         return Err(unsupported("unknown motor model"));
     }
+    if model.angular_damping != 0.0 || model.linear_damping != 0.0 {
+        return Err(unsupported("global body damping"));
+    }
     Ok(())
 }
 
@@ -537,6 +540,9 @@ impl RigidWorld {
         validate(&self.scene)?;
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
+        }
+        if self.solver.integrator != crate::Integrator::Euler {
+            return Err(unsupported("RK4 integration"));
         }
         if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
             soil.validate_step(&self.scene)?;

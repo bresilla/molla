@@ -14,7 +14,6 @@ const LINKS: usize = 3;
 
 fn build_chain_batch() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.05);
     for chain in 0..CHAINS {
         b.begin_articulation();
         let base_x = (chain as Real - (CHAINS as Real - 1.0) * 0.5) * 0.8;
@@ -70,7 +69,6 @@ fn configure_targets(control: &mut Control) -> Vec<Real> {
 
 fn build_quadruped_like_tree() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.05);
     b.begin_articulation();
 
     let root_pos = Vec3::new(0.0, 1.2, 0.0);
@@ -157,8 +155,6 @@ fn build_quadruped_like_tree() -> Model {
 
 fn build_contact_quadruped_like_tree(floor_fixture: bool) -> Model {
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-    b.set_angular_damping(0.08);
     if floor_fixture {
         b.set_default_friction(0.7).unwrap();
     }
@@ -260,7 +256,6 @@ fn build_contact_quadruped_like_tree(floor_fixture: bool) -> Model {
 
 fn build_humanoid_like_tree() -> Model {
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.06);
     b.begin_articulation();
 
     let root_pos = Vec3::new(0.0, 1.35, 0.0);

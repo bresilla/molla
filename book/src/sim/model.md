@@ -177,8 +177,8 @@ outermost dimension. Newton's "worlds" concept maps directly.
 ### Global solver knobs
 
 ```rust,ignore
-pub angular_damping: Real,        // applied per step
-pub linear_damping:  Real,
+pub angular_damping: Real,        // body spin damping (1/s), default 0
+pub linear_damping:  Real,        // body and particle velocity damping (1/s), default 0
 pub particle_velocity_max: Real,  // stability cap
 pub contact_margin: Real,         // broad-phase AABB slack
 pub default_friction:    Real,

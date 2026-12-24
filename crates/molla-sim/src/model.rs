@@ -871,12 +871,10 @@ pub struct Model {
     pub gravity: Buffer<Vec3>,
 
     // ── Global solver knobs ─────────────────────────────────────────
-    /// Angular damping coefficient applied each step (1/s).
+    /// Angular damping coefficient (1/s) on body spin. Default 0.
     pub angular_damping: Real,
-    /// Linear damping coefficient applied to body velocities each step
-    /// (1/s). Models air drag / rolling resistance crudely:
-    /// `v *= exp(-linear_damping · dt)`. Default 0 — keeps existing
-    /// tests bit-identical.
+    /// Linear damping coefficient (1/s) on body and particle velocities,
+    /// a crude air drag. Default 0.
     pub linear_damping: Real,
     /// Velocity cap applied to particles (m/s) for stability.
     pub particle_velocity_max: Real,
