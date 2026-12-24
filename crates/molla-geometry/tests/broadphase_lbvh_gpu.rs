@@ -273,19 +273,10 @@ fn lbvh_perf_beats_cpu_sap_on_10k_scene() {
 
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn lbvh_100k_shape_stress_build_under_30ms() {
-    // Stage 19.1 stress test: ~47^3 ≈ 103823 spheres in a 25-m cube.
-    // Sparse layout (radius small relative to spacing) so the pair
-    // count stays representative of robotics-scale scenes — we want
-    // to demonstrate the GPU radix-sort + build pipeline scales
-    // past where Stage 19 v1 wallclock-dominated.
-    //
-    // PLAN.md DoD: 100k builds in < 30 ms. With Stage 19.1's GPU
-    // radix sort the build is GPU-resident end to end; the only
-    // host-side per-frame cost is the AABB collection + Morton
-    // codegen.
-    let (mut model, state) = build_sphere_shower(47, 25.0, 0.10);
-    eprintln!("100k stress: {} shapes", model.shape_count);
+fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
+    // 47^3 = 103823 spheres in a 25 m cube whose AABBs overlap their grid
+    // neighbours. Build timing for 100k shapes is in benches/bench_lbvh_build.rs.
+    let (mut model, state) = build_sphere_shower(47, 25.0, 0.30);
     let engine = Engine::new_gpu().expect("gpu");
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
@@ -293,40 +284,24 @@ fn lbvh_100k_shape_stress_build_under_30ms() {
 
     let mut lbvh =
         LbvhBroadPhase::new(device.clone(), queue.clone(), 131_072, 4_194_304).expect("lbvh init");
+    let cpu_set = collect_sap_pairs(&model, &state);
+    assert!(!cpu_set.is_empty());
 
-    // Warm-up.
-    let _ = lbvh
-        .dispatch_from_model(&model, &state, model.contact_margin)
-        .expect("warm-up");
-
-    let mut best_us = u128::MAX;
-    let mut last_pair_count = 0usize;
+    // Repeated full rebuilds on the same buffers must keep the exact pair set.
     for _ in 0..3 {
-        let t0 = std::time::Instant::now();
         let pairs = lbvh
             .dispatch_from_model(&model, &state, model.contact_margin)
             .expect("dispatch");
-        let dt = t0.elapsed().as_micros();
-        last_pair_count = pairs.a.len();
-        eprintln!(
-            "lbvh 100k: {} pairs, {:.2} ms",
+        assert!(
+            !pairs.overflowed,
+            "pair buffer overflowed (got {} pairs, cap {})",
             pairs.a.len(),
-            dt as f64 / 1000.0
+            lbvh.pair_capacity()
         );
-        if dt < best_us {
-            best_us = dt;
-        }
+        let gpu_set = collect_gpu_pairs(&pairs);
+        assert_eq!(cpu_set.len(), gpu_set.len(), "pair count mismatch");
+        assert_eq!(cpu_set, gpu_set, "pair set mismatch");
     }
-    eprintln!(
-        "lbvh 100k best: {:.2} ms ({} pairs)",
-        best_us as f64 / 1000.0,
-        last_pair_count
-    );
-    assert!(
-        best_us <= 30_000,
-        "GPU LBVH 100k build should be ≤ 30 ms; got {} us",
-        best_us,
-    );
 }
 
 #[test]
