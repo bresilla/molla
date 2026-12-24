@@ -101,6 +101,10 @@ name = "soil_tractor_resident"
 required-features = ["gpu"]
 
 [[example]]
+name = "soil_settling"
+required-features = ["gpu"]
+
+[[example]]
 name = "check_primitives_shaders"
 required-features = ["gpu"]
 
