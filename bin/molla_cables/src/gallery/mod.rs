@@ -117,6 +117,7 @@ scenes! {
     quadrotor,
     sensor_arm,
     collision_pour,
+    hammock,
     sand_pour,
     sand_collapse,
     sand_silo,

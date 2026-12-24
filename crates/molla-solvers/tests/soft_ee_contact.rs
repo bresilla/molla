@@ -12,7 +12,7 @@ use molla_core::WorldId;
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Vec3};
 use molla_sim::{
-    MaterialNeoHookean, ModelBuilder, compute_surface_edges, compute_tet_surface_triangles,
+    TetMaterial, ModelBuilder, compute_surface_edges, compute_tet_surface_triangles,
 };
 use molla_solvers::{EeContact, SoftContact, gather_ee_contacts, gather_soft_contacts};
 
@@ -154,7 +154,7 @@ fn build_strip_crossing_block_scene() -> (molla_sim::Model, molla_sim::State, u3
             }
         }
     }
-    let mat = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let mat = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; block_tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&block_tets, &mat, &mat_idx, None)

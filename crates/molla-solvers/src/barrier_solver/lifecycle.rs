@@ -113,7 +113,7 @@ impl TetStates {
                 .any(|m| *m != Mat3::ZERO)
         {
             return Err(Error::Solver(
-                "barrier solver: legacy plastic tet state is not integrated".into(),
+                "barrier solver: plastic tet state is not integrated".into(),
             ));
         }
         if self.validated.len() == 4 {
