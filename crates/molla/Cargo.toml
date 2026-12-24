@@ -27,9 +27,6 @@ gpu = [
     "molla-fem/gpu",
     "molla-granular/gpu",
 ]
-batched-soil-projection = ["gpu", "molla-solvers/batched-soil-projection"]
-ordered-sticking-nodes = ["gpu", "molla-solvers/ordered-sticking-nodes"]
-row-parallel-newton-preparation = ["gpu", "molla-solvers/row-parallel-newton-preparation"]
 # Dense LU direct solver in molla-fem (`fem::DirectSolver`).
 russell = ["molla-fem/russell"]
 

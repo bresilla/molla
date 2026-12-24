@@ -1830,10 +1830,8 @@ dependencies = [
  "molla-sim",
  "molla-storage",
  "molla-vehicle",
- "naga 29.0.4",
  "naga 30.0.0",
  "serde_json",
- "spirv-tools",
  "tracing",
  "wgpu 30.0.0",
 ]
@@ -3116,24 +3114,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f"
 dependencies = [
  "bitflags 2.11.1",
-]
-
-[[package]]
-name = "spirv-tools"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "43bbd243a64a3ac7f87f8f026977285fc578698627337bd65a309576e89ad00f"
-dependencies = [
- "spirv-tools-sys",
-]
-
-[[package]]
-name = "spirv-tools-sys"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3dbb2c54a9c790946820dd59163c63155e00204e0cbdc4d18374bee4d868ae66"
-dependencies = [
- "cc",
 ]
 
 [[package]]
