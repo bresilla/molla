@@ -13,6 +13,39 @@ pub fn deformable_bounds_len(tri_count: u32, sphere_count: u32) -> u32 {
     tc + sc + tc.div_ceil(DEFORMABLE_FAN) + sc.div_ceil(DEFORMABLE_FAN)
 }
 
+/// Ray count, range and primitives of one overlay pass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DeformableCounts {
+    pub rays: u32,
+    pub max_distance: f32,
+    pub tris: u32,
+    pub spheres: u32,
+    /// Shape id and radius shared by spheres `0..spheres`, read as particles `0..spheres`
+    /// instead of entries of the sphere buffer.
+    pub cloud: Option<(u32, f32)>,
+}
+
+impl DeformableCounts {
+    fn parameters(&self) -> [u32; 12] {
+        let [tc, sc] = [self.tris, self.spheres].map(|n| n.div_ceil(DEFORMABLE_FAN));
+        let (shape, radius) = self.cloud.unwrap_or((0, 0.0));
+        [
+            self.rays,
+            self.max_distance.to_bits(),
+            self.tris,
+            self.spheres,
+            tc,
+            sc,
+            tc.div_ceil(DEFORMABLE_FAN),
+            sc.div_ceil(DEFORMABLE_FAN),
+            u32::from(self.cloud.is_some()),
+            shape,
+            radius.to_bits(),
+            0,
+        ]
+    }
+}
+
 pub struct SceneDeformableKernel {
     chunks: wgpu::ComputePipeline,
     groups: wgpu::ComputePipeline,
@@ -24,13 +57,14 @@ pub struct SceneDeformableKernel {
 pub struct SceneDeformableBindings {
     buffers: [wgpu::Buffer; BINDINGS],
     groups: [wgpu::BindGroup; 2],
-    parameters: [u32; 8],
+    parameters: [u32; 12],
 }
 
 impl SceneDeformableBindings {
-    /// Same buffers, ray count, range and primitive counts.
-    pub fn matches(&self, buffers: [&wgpu::Buffer; BINDINGS], probe: [u32; 4]) -> bool {
-        self.parameters[..4] == probe && self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
+    /// Same buffers and counts.
+    pub fn matches(&self, buffers: [&wgpu::Buffer; BINDINGS], counts: &DeformableCounts) -> bool {
+        self.parameters == counts.parameters()
+            && self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
 
@@ -105,28 +139,14 @@ impl SceneDeformableKernel {
 
     /// Buffers: particle positions, triangles `[a, b, c, shape]`, spheres
     /// `[particle, shape, radius bits, 0]`, ray origins, ray directions, bounds scratch, then
-    /// hit distance, shape, point and normal. Parameters: ray count, range bits, triangle and
-    /// sphere counts; the chunk and group counts are derived.
+    /// hit distance, shape, point and normal.
     pub fn prepare(
         &self,
         device: &wgpu::Device,
         buffers: [&wgpu::Buffer; BINDINGS],
-        rays: u32,
-        max_distance: f32,
-        tri_count: u32,
-        sphere_count: u32,
+        counts: &DeformableCounts,
     ) -> SceneDeformableBindings {
-        let [tc, sc] = [tri_count, sphere_count].map(|n| n.div_ceil(DEFORMABLE_FAN));
-        let parameters = [
-            rays,
-            max_distance.to_bits(),
-            tri_count,
-            sphere_count,
-            tc,
-            sc,
-            tc.div_ceil(DEFORMABLE_FAN),
-            sc.div_ceil(DEFORMABLE_FAN),
-        ];
+        let parameters = counts.parameters();
         let entries = std::array::from_fn::<_, BINDINGS, _>(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: buffers[i].as_entire_binding(),

@@ -48,13 +48,7 @@ impl SceneTrace {
         );
         let device = engine.device().expect("checked engine");
         let kernel = SceneTraceKernel::new(device)?;
-        let deformable = match &scene.deformable {
-            Some(geometry) => {
-                geometry.preflight(device, state)?;
-                Some(DeformableTrace::new(device, geometry)?)
-            }
-            None => None,
-        };
+        let deformable = DeformableTrace::new(device, scene, state)?;
         Ok(Self {
             stamp: scene.stamp(),
             acceleration,
@@ -146,18 +140,18 @@ impl SceneTrace {
             },
         );
         self.kernel.encode(encoder, bindings);
-        let (overlay, overlay_prepared) = match (&mut self.deformable, &scene.deformable) {
-            (Some(trace), Some(geometry)) => trace.encode(
+        let (overlay, overlay_prepared) = match &mut self.deformable {
+            Some(trace) => trace.encode(
                 engine.device().expect("checked engine"),
                 encoder,
-                geometry,
+                scene,
                 state,
                 outputs,
                 count,
                 max_distance,
                 refresh_bounds,
             )?,
-            _ => (0, 0),
+            None => (0, 0),
         };
         Ok((
             1 + overlay + after.kernel_dispatches - before.kernel_dispatches + rebuild_dispatches,

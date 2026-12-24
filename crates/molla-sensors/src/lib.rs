@@ -110,7 +110,7 @@ pub mod scene_acceleration;
 #[cfg(feature = "gpu")]
 mod scene_deformable;
 #[cfg(feature = "gpu")]
-pub use scene_deformable::DeformableShapes;
+pub use scene_deformable::{DeformableShapes, ParticleCloud};
 #[cfg(feature = "gpu")]
 mod scene_geometry;
 #[cfg(feature = "gpu")]
