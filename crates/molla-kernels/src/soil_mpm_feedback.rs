@@ -125,7 +125,7 @@ fn uniform(params: &TireMpmGpuInPlaceParams, contacts: u32) -> TireMpmUniforms {
 fn validate_storage(device: &wgpu::Device, buffer: &wgpu::Buffer, bytes: u64) -> Result<()> {
     if !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
         || buffer.size() < bytes
-        || buffer.size() > u64::from(device.limits().max_storage_buffer_binding_size)
+        || buffer.size() > device.limits().max_storage_buffer_binding_size
     {
         return Err(invalid("storage usage, size or binding limit mismatch"));
     }
@@ -233,7 +233,7 @@ impl TireMpmGpuKernel {
         let particles = [positions, velocities, compaction];
         validate_particles(device, particles, particle_capacity)?;
         let contact_bytes = u64::from(contact_capacity.max(1)) * 32;
-        if contact_bytes > u64::from(device.limits().max_storage_buffer_binding_size)
+        if contact_bytes > device.limits().max_storage_buffer_binding_size
             || contact_bytes > device.limits().max_buffer_size
         {
             return Err(invalid("contact capacity exceeds device limits"));

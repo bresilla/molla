@@ -1,11 +1,11 @@
-//! H5 — Cone sub-ray sampling (multi-return) tests.
+//! Cone sub-ray sampling (multi-return) tests.
 //!
-//! Verifies the H5 layer above [`Raycaster`]:
+//! Verifies the sub-ray layer above [`Raycaster`]:
 //!
 //!   * `subray_count > 1` fires the central ray plus `K - 1`
 //!     Fibonacci-spiral cone samples per cell.
-//!   * The per-cell `first_hit_at` / `last_hit_at` / `sub_hits_at`
-//!     selectors mirror helios's first / last / all-hit filters.
+//!   * The per-pulse `first_hit` / `last_hit` / `sub_hits` selectors
+//!     mirror helios's first / last / all-hit filters.
 //!   * Increasing the beam-divergence cone widens the per-cell hit
 //!     footprint on a fine-detail target — the macroscopic
 //!     "divergence > 0 widens the per-cell hit count" acceptance
