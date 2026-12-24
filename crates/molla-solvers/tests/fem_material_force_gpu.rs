@@ -578,7 +578,9 @@ fn rotated_thin_tet_increment_matches_projected_force() {
             );
             let mu = project(model.tet_mu.host().unwrap()[0]);
             let lam = project(model.tet_lambda.host().unwrap()[0]);
-            let mut stress = (f - cof) * mu + cof * (lam * (f.determinant() - 1.0));
+            let elastic_stress = ((f - cof) * mu + cof * (lam * (f.determinant() - 1.0)))
+                * plastic.inverse().transpose();
+            let mut viscous_stress = Mat3::ZERO;
             if viscous {
                 let strain = (previous.transpose() * increment
                     + increment.transpose() * previous
@@ -588,8 +590,9 @@ fn rotated_thin_tet_increment_matches_projected_force() {
                 let rate_stress = (strain - Mat3::IDENTITY * (trace / 3.0))
                     * (2.0 * project(material.viscosity.shear))
                     + Mat3::IDENTITY * (project(material.viscosity.bulk) * trace);
-                stress += total_f * rate_stress * (1.0 / h);
+                viscous_stress = total_f * rate_stress * (1.0 / h);
             }
+            let stress = elastic_stress + viscous_stress;
             let rows = inverse.transpose();
             let gradients = [
                 -(rows.x_axis + rows.y_axis + rows.z_axis),

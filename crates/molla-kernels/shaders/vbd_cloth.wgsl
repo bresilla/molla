@@ -797,6 +797,8 @@ fn tet_neo_hookean_block(
     } else {
         m = vec3<f32>(dm_inv[0].z, dm_inv[1].z, dm_inv[2].z);
     }
+    // Elastic stress sees F_e = F Fp^-1 (gradient Fp^-T m); viscous stress sees the total F.
+    let total_gradient = m;
     m = m * fp_inverse;
 
     // Force = -P · m (column-major reduction).
@@ -868,7 +870,7 @@ fn tet_neo_hookean_block(
     let viscosity = tet_viscosity[tet_id];
     if (viscosity.x > 0.0 || viscosity.y > 0.0) {
         let viscous = tet_viscous_increment_block(
-            previous, increment, m, viscosity.x, viscosity.y, 1.0 / u.dt, rest_vol,
+            previous, increment, total_gradient, viscosity.x, viscosity.y, 1.0 / u.dt, rest_vol,
         );
         *out_force += viscous.force;
         *out_hess += viscous.tangent;
