@@ -1,0 +1,347 @@
+//! Narrow adapter through which strands, SPH and airflow read and push [`RigidWorld`] bodies.
+//!
+//! Coupled solvers read a body's pose, velocity and inertia here, turn its colliders into
+//! their own shapes, and hand impulses and wrenches back through the world's public force
+//! and impulse application.
+
+use crate::rigid_world::RigidWorld;
+use crate::strands::{
+    BodyFeedback, CoupledReport, ProxyCollider, ProxyShape, RigidCoupling, RigidProxy, StepConfig,
+    StrandModel,
+};
+use molla_core::{Error, Result};
+use molla_geometry::convex_cut::{CellFace, ConvexCell, FaceOrigin};
+use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
+use molla_sim::runtime::{BodyHandle, BodyKind, ColliderGeometry};
+
+fn invalid(message: &str) -> Error {
+    Error::Solver(format!("coupling: {message}"))
+}
+
+/// Pose, velocity and inertia of one rigid body.
+#[derive(Clone, Copy, Debug)]
+pub struct BodyState {
+    pub pose: Transform,
+    /// Centre of mass in the body frame.
+    pub local_com: Vec3,
+    /// Centre-of-mass velocity.
+    pub linear_velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub mass: Real,
+    /// Zero unless the body is dynamic.
+    pub inverse_mass: Real,
+    /// Body-frame inverse inertia about the centre of mass; zero unless dynamic.
+    pub inverse_inertia: Mat3,
+}
+
+impl BodyState {
+    pub fn com(&self) -> Vec3 {
+        self.pose.transform_point(self.local_com)
+    }
+
+    pub fn velocity_at(&self, point: Vec3) -> Vec3 {
+        self.linear_velocity + self.angular_velocity.cross(point - self.com())
+    }
+}
+
+/// One collider of a body, posed in the body frame.
+#[derive(Clone, Debug)]
+pub struct BodyCollider {
+    pub geometry: ColliderGeometry,
+    pub local: Transform,
+    pub friction: Real,
+}
+
+pub fn body_state(world: &RigidWorld, body: BodyHandle) -> Result<BodyState> {
+    let scene = &world.scene;
+    let desc = scene.body(body).ok_or_else(|| invalid("unknown body"))?;
+    let mass = scene.body_mass_properties(body)?;
+    let velocity = scene.body_velocity(body)?;
+    let dynamic = desc.kind == BodyKind::Dynamic && desc.enabled && mass.mass > 0.0;
+    Ok(BodyState {
+        pose: scene.body_pose(body)?,
+        local_com: mass.local_com,
+        linear_velocity: velocity.linear,
+        angular_velocity: velocity.angular,
+        mass: mass.mass,
+        inverse_mass: if dynamic { mass.mass.recip() } else { 0.0 },
+        inverse_inertia: if dynamic {
+            mass.inverse_inertia()?
+        } else {
+            Mat3::ZERO
+        },
+    })
+}
+
+/// Enabled, non-sensor colliders of `body` in the body frame.
+pub fn body_colliders(world: &RigidWorld, body: BodyHandle) -> Result<Vec<BodyCollider>> {
+    let scene = &world.scene;
+    let mut colliders = Vec::new();
+    for handle in scene.body_colliders(body) {
+        let desc = scene
+            .collider(handle)
+            .ok_or_else(|| invalid("unknown collider"))?;
+        if desc.enabled && !desc.sensor {
+            colliders.push(BodyCollider {
+                geometry: desc.geometry.clone(),
+                local: desc.pose,
+                friction: desc.friction,
+            });
+        }
+    }
+    Ok(colliders)
+}
+
+/// Colliders that never move: those without a parent and those on fixed bodies, in world
+/// coordinates.
+pub fn static_colliders(world: &RigidWorld) -> Result<Vec<BodyCollider>> {
+    let scene = &world.scene;
+    let mut colliders = Vec::new();
+    for (handle, desc) in scene.colliders() {
+        let fixed = desc
+            .parent
+            .is_none_or(|b| scene.body(b).is_some_and(|b| b.kind == BodyKind::Fixed));
+        if fixed && desc.enabled && !desc.sensor {
+            colliders.push(BodyCollider {
+                geometry: desc.geometry.clone(),
+                local: scene.collider_world_pose(handle)?,
+                friction: desc.friction,
+            });
+        }
+    }
+    Ok(colliders)
+}
+
+/// Apply an impulse and an angular impulse about the centre of mass now.
+pub fn apply_impulse(
+    world: &mut RigidWorld,
+    body: BodyHandle,
+    linear: Vec3,
+    angular: Vec3,
+) -> Result<()> {
+    world.apply_body_impulse(body, SpatialVector::new(linear, angular))
+}
+
+/// Add a force and a torque about the centre of mass to the body's accumulated wrench.
+pub fn add_wrench(
+    world: &mut RigidWorld,
+    body: BodyHandle,
+    force: Vec3,
+    torque: Vec3,
+) -> Result<()> {
+    world
+        .scene
+        .add_body_wrench(body, SpatialVector::new(force, torque))
+}
+
+/// Clear the body's accumulated wrench.
+pub fn clear_wrench(world: &mut RigidWorld, body: BodyHandle) -> Result<()> {
+    world.scene.reset_body_forces(body)
+}
+
+/// Closed box cell with outward faces.
+pub fn box_cell(half: Vec3) -> Result<ConvexCell> {
+    let vertices = (0..8)
+        .map(|i| {
+            Vec3::new(
+                if i & 1 == 0 { -half.x } else { half.x },
+                if i & 2 == 0 { -half.y } else { half.y },
+                if i & 4 == 0 { -half.z } else { half.z },
+            )
+        })
+        .collect();
+    let faces = [
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+    ]
+    .into_iter()
+    .map(|v| CellFace {
+        vertices: v.to_vec(),
+        origin: FaceOrigin::Exterior,
+    })
+    .collect();
+    ConvexCell::new(vertices, faces)
+}
+
+/// Prism of `sides` faces along the local Y axis.
+fn cylinder_cell(half_height: Real, radius: Real, sides: usize) -> Result<ConvexCell> {
+    let prism = ConvexCell::prism(radius, 2.0 * half_height, sides)?;
+    let turn = Quat::from_rotation_x(-std::f64::consts::FRAC_PI_2);
+    ConvexCell::new(
+        prism.vertices().iter().map(|&v| turn * v).collect(),
+        prism.faces().to_vec(),
+    )
+}
+
+fn hull_cell(points: &[Vec3]) -> Result<ConvexCell> {
+    let hull = molla_geometry::hull::convex_hull(points);
+    ConvexCell::new(
+        hull.vertices,
+        hull.faces
+            .into_iter()
+            .map(|f| CellFace {
+                vertices: f.to_vec(),
+                origin: FaceOrigin::Exterior,
+            })
+            .collect(),
+    )
+}
+
+/// Strand contact shapes of a collider, each posed in the collider frame.
+pub fn proxy_shapes(geometry: &ColliderGeometry) -> Result<Vec<(ProxyShape, Transform)>> {
+    const SIDES: usize = 32;
+    Ok(match geometry {
+        ColliderGeometry::Ball { radius } => {
+            vec![(ProxyShape::Ball { radius: *radius }, Transform::IDENTITY)]
+        }
+        ColliderGeometry::Cuboid { half_extents } => {
+            vec![(
+                ProxyShape::Polytope(box_cell(*half_extents)?),
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        } => vec![(
+            ProxyShape::Capsule {
+                half_height: *half_height,
+                radius: *radius,
+            },
+            Transform::IDENTITY,
+        )],
+        ColliderGeometry::CapsuleEndpoints { a, b, radius } => vec![(
+            ProxyShape::Capsule {
+                half_height: 0.5 * a.distance(*b),
+                radius: *radius,
+            },
+            geometry.geometry_transform()?,
+        )],
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        } => vec![(
+            ProxyShape::Polytope(cylinder_cell(*half_height, *radius, SIDES)?),
+            Transform::IDENTITY,
+        )],
+        ColliderGeometry::RoundCylinder {
+            half_height,
+            radius,
+            border_radius,
+        } => vec![(
+            ProxyShape::Polytope(cylinder_cell(
+                half_height + border_radius,
+                radius + border_radius,
+                SIDES,
+            )?),
+            Transform::IDENTITY,
+        )],
+        ColliderGeometry::ConvexHull(points) => {
+            vec![(
+                ProxyShape::Polytope(hull_cell(points)?),
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::ConvexParts(parts) => parts
+            .iter()
+            .map(|p| Ok((ProxyShape::Polytope(hull_cell(p)?), Transform::IDENTITY)))
+            .collect::<Result<_>>()?,
+        ColliderGeometry::TriMesh(_) | ColliderGeometry::Heightfield(_) => {
+            return Err(invalid(
+                "strand contact supports primitive and convex colliders only",
+            ));
+        }
+    })
+}
+
+fn proxy_colliders(colliders: &[BodyCollider]) -> Result<Vec<ProxyCollider>> {
+    let mut out = Vec::new();
+    for collider in colliders {
+        for (shape, local) in proxy_shapes(&collider.geometry)? {
+            out.push(ProxyCollider {
+                shape,
+                local: collider.local.compose(&local),
+                friction: collider.friction,
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Strand proxy of `body` with its colliders, mass and current velocity.
+pub fn strand_proxy(world: &RigidWorld, body: BodyHandle) -> Result<RigidProxy> {
+    let state = body_state(world, body)?;
+    Ok(RigidProxy {
+        pose: state.pose,
+        local_com: state.local_com,
+        linear_velocity: state.linear_velocity,
+        angular_velocity: state.angular_velocity,
+        inverse_mass: state.inverse_mass,
+        inverse_inertia: state.inverse_inertia,
+        colliders: proxy_colliders(&body_colliders(world, body)?)?,
+    })
+}
+
+/// One immovable proxy holding every static collider of the world, or none if there are none.
+pub fn strand_static_proxy(world: &RigidWorld) -> Result<Option<RigidProxy>> {
+    let colliders = proxy_colliders(&static_colliders(world)?)?;
+    Ok((!colliders.is_empty())
+        .then(|| RigidProxy::kinematic(Transform::IDENTITY, Vec3::ZERO, Vec3::ZERO, colliders)))
+}
+
+/// Strands coupled to rigid bodies of a [`RigidWorld`].
+///
+/// Each [`StrandRigid::step`] steps the world first, solves the strands against proxies of
+/// `bodies` (and of the static colliders, appended last) at the world's end state, then
+/// applies the strands' impulse to every dynamic body.
+#[derive(Clone, Debug)]
+pub struct StrandRigid {
+    pub bodies: Vec<BodyHandle>,
+    pub pins: Vec<crate::strands::BodyPin>,
+    pub contact_margin: Real,
+    pub static_colliders: bool,
+}
+
+impl StrandRigid {
+    /// Proxies of the coupled bodies at the world's current state.
+    pub fn coupling(&self, world: &RigidWorld) -> Result<RigidCoupling> {
+        let mut bodies = self
+            .bodies
+            .iter()
+            .map(|&b| strand_proxy(world, b))
+            .collect::<Result<Vec<_>>>()?;
+        if self.static_colliders
+            && let Some(proxy) = strand_static_proxy(world)?
+        {
+            bodies.push(proxy);
+        }
+        Ok(RigidCoupling {
+            bodies,
+            pins: self.pins.clone(),
+            contact_margin: self.contact_margin,
+        })
+    }
+
+    pub fn step(
+        &self,
+        world: &mut RigidWorld,
+        model: &mut StrandModel,
+        config: StepConfig,
+    ) -> Result<CoupledReport> {
+        world.step(config.dt)?;
+        let mut coupling = self.coupling(world)?;
+        let report = crate::strands::step_coupled(model, config, &mut coupling)?;
+        for (&body, feedback) in self.bodies.iter().zip(&report.bodies) {
+            let BodyFeedback {
+                linear_impulse,
+                angular_impulse,
+            } = *feedback;
+            apply_impulse(world, body, linear_impulse, angular_impulse)?;
+        }
+        Ok(report)
+    }
+}

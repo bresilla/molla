@@ -29,6 +29,7 @@ mod constraint_allocation;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
 mod contact_friction;
+pub mod coupling;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
 #[cfg(feature = "gpu")]

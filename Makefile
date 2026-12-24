@@ -2582,3 +2582,8 @@ capture-gallery-all:
 
 verify-gallery:
 	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)
+
+# --- C2 coupled fluids ---
+.PHONY: test-strands-rigid
+test-strands-rigid:
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'

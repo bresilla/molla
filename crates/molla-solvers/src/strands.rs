@@ -1,4 +1,5 @@
-//! Oriented elastic fiber volumes, progressive bonds, and transactional cuts.
+//! Oriented elastic fiber volumes, progressive bonds, transactional cuts, and rigid-body
+//! coupling: fibers pin to and collide with bodies owned by another solver ([`step_coupled`]).
 
 mod bundle;
 mod contact;
@@ -8,6 +9,7 @@ mod cpu;
 mod gpu;
 mod model;
 mod patch;
+mod rigid;
 mod splinter;
 mod topology;
 
@@ -18,6 +20,10 @@ pub use cpu::{ConstraintRow, PointGrab, StepConfig, StepReport, bond_rows, step_
 pub use gpu::{CoupledDiagnostics, GpuStrandLimits, GpuStrands};
 pub use model::{Bond, BondMaterial, Fiber, Pin, StrandModel};
 pub use patch::BondPatch;
+pub use rigid::{
+    BodyFeedback, BodyPin, CoupledReport, PinLoad, ProxyCollider, ProxyShape, RigidCoupling,
+    RigidProxy, step_coupled,
+};
 pub use splinter::{SplinterReport, SplinterTransaction};
 pub use topology::{CutReport, CutTransaction};
 
