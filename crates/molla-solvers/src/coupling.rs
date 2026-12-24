@@ -250,12 +250,73 @@ pub fn proxy_shapes(geometry: &ColliderGeometry) -> Result<Vec<(ProxyShape, Tran
             .iter()
             .map(|p| Ok((ProxyShape::Polytope(hull_cell(p)?), Transform::IDENTITY)))
             .collect::<Result<_>>()?,
-        ColliderGeometry::TriMesh(_) | ColliderGeometry::Heightfield(_) => {
+        ColliderGeometry::Cone {
+            half_height,
+            radius,
+        } => {
+            let mut points = ring_points(-*half_height, *radius, SIDES);
+            points.push(Vec3::Y * *half_height);
+            vec![(
+                ProxyShape::Polytope(hull_cell(&points)?),
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::Ellipsoid { half_axes } => {
+            let bands = SIDES / 4;
+            let mut points = vec![Vec3::Y * half_axes.y, -Vec3::Y * half_axes.y];
+            for k in 1..bands {
+                let polar = std::f64::consts::PI * k as Real / bands as Real;
+                let ring = ring_points(polar.cos(), polar.sin(), SIDES / 2);
+                points.extend(ring.into_iter().map(|p| p * *half_axes));
+            }
+            vec![(
+                ProxyShape::Polytope(hull_cell(&points)?),
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::Plane { normal } => {
+            if !normal.is_finite() || normal.length() == 0.0 {
+                return Err(invalid("plane collider needs a non-zero normal"));
+            }
+            vec![(
+                ProxyShape::HalfSpace {
+                    normal: normal.normalize(),
+                },
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::Triangle { v0, v1, v2 } => {
+            let n = (*v1 - *v0).cross(*v2 - *v0).normalize_or_zero() * 1e-3;
+            if n == Vec3::ZERO {
+                return Err(invalid("degenerate triangle collider"));
+            }
+            let points: Vec<Vec3> = [*v0, *v1, *v2]
+                .iter()
+                .flat_map(|v| [*v + n, *v - n])
+                .collect();
+            vec![(
+                ProxyShape::Polytope(hull_cell(&points)?),
+                Transform::IDENTITY,
+            )]
+        }
+        ColliderGeometry::TriMesh(_)
+        | ColliderGeometry::Heightfield(_)
+        | ColliderGeometry::Sdf(_) => {
             return Err(invalid(
-                "strand contact supports primitive and convex colliders only",
+                "strand contact supports primitive, plane and convex colliders only",
             ));
         }
     })
+}
+
+/// `count` points on the circle of `radius` at height `y` around Y.
+fn ring_points(y: Real, radius: Real, count: usize) -> Vec<Vec3> {
+    (0..count)
+        .map(|k| {
+            let a = std::f64::consts::TAU * k as Real / count as Real;
+            Vec3::new(radius * a.cos(), y, radius * a.sin())
+        })
+        .collect()
 }
 
 fn proxy_colliders(colliders: &[BodyCollider]) -> Result<Vec<ProxyCollider>> {

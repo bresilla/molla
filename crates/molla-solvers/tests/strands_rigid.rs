@@ -503,3 +503,71 @@ fn rope_drapes_over_a_static_cylinder_without_passing_through() {
         "both ends hang down"
     );
 }
+
+#[test]
+fn rope_dropped_on_a_plane_collider_rests_on_it() {
+    let mut world = RigidWorld::new().unwrap();
+    let mut desc = ColliderDesc::new(ColliderGeometry::Plane { normal: Vec3::Y });
+    desc.pose = Transform::from_translation(Vec3::new(0.0, 0.2, 0.0));
+    desc.friction = 0.8;
+    world.scene.insert_collider(desc).unwrap();
+    let flat = Quat::from_rotation_arc(Vec3::Z, Vec3::X);
+    let (count, length, radius) = (10, 0.06, 0.012);
+    let fibers: Vec<_> = (0..count)
+        .map(|i| {
+            let x = (i as f64 + 0.5) * length;
+            Fiber::new(
+                i as u64,
+                ConvexCell::prism(radius, length, 8).unwrap(),
+                1100.0,
+                Transform::new(Vec3::new(x, 0.5, 0.0), flat),
+            )
+            .unwrap()
+        })
+        .collect();
+    let bonds = (1..count)
+        .map(|i| {
+            let joint = Vec3::new(i as f64 * length, 0.5, 0.0);
+            let anchors = [
+                fibers[i - 1].rest.inverse_transform_point(joint),
+                fibers[i].rest.inverse_transform_point(joint),
+            ];
+            Bond::new(
+                i as u64,
+                [&fibers[i - 1], &fibers[i]],
+                anchors,
+                rope_material(),
+            )
+            .unwrap()
+        })
+        .collect();
+    let mut model = StrandModel::new(fibers, bonds).unwrap();
+    let coupled = StrandRigid {
+        bodies: Vec::new(),
+        pins: Vec::new(),
+        contact_margin: 0.005,
+        static_colliders: true,
+    };
+    let mut lowest = f64::INFINITY;
+    for _ in 0..480 {
+        coupled.step(&mut world, &mut model, still_air()).unwrap();
+        for fiber in model.fibers() {
+            for v in fiber.shape.vertices() {
+                lowest = lowest.min(fiber.motion.pose.transform_point(*v).y);
+            }
+        }
+    }
+    let rest: f64 = model.fibers().iter().map(|f| f.center().y).sum::<f64>() / count as f64;
+    let speed = model
+        .fibers()
+        .iter()
+        .map(|f| f.motion.linear_velocity.length())
+        .fold(0.0, f64::max);
+    println!("plane: lowest vertex {lowest:.5} m, rope centre {rest:.5} m, speed {speed:.2e} m/s");
+    assert!(
+        lowest > 0.2 - 1e-3,
+        "rope sank to {lowest} below the plane at 0.2"
+    );
+    assert!((rest - (0.2 + radius)).abs() < 2e-3, "rope rests at {rest}");
+    assert!(speed < 1e-2, "rope still moves at {speed} m/s");
+}

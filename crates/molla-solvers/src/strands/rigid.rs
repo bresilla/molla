@@ -29,6 +29,10 @@ pub enum ProxyShape {
         radius: Real,
     },
     Polytope(ConvexCell),
+    /// Solid behind the plane through the collider origin; unit `normal` points out of it.
+    HalfSpace {
+        normal: Vec3,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -111,6 +115,9 @@ impl RigidProxy {
                         && *radius > 0.0
                 }
                 ProxyShape::Polytope(cell) => cell.validate().is_ok(),
+                ProxyShape::HalfSpace { normal } => {
+                    normal.is_finite() && (normal.length() - 1.0).abs() < 1e-9
+                }
             };
             if !valid
                 || !collider.local.position.is_finite()
@@ -410,6 +417,9 @@ fn collider_bounds(collider: &ProxyCollider, pose: Transform) -> (Vec3, Vec3) {
         ProxyShape::Polytope(cell) => {
             bounds(cell.vertices().iter().map(|&v| pose.transform_point(v)))
         }
+        ProxyShape::HalfSpace { .. } => {
+            (Vec3::splat(Real::NEG_INFINITY), Vec3::splat(Real::INFINITY))
+        }
     }
 }
 
@@ -521,6 +531,16 @@ impl Coupled {
                                     sphere_cell(&fiber.shape, pose, center, *radius, margin)
                                 {
                                     push(n, a, b);
+                                }
+                            }
+                        }
+                        ProxyShape::HalfSpace { normal } => {
+                            let n = world.rotation * *normal;
+                            for &v in fiber.shape.vertices() {
+                                let a = pose.transform_point(v);
+                                let height = n.dot(a - world.position);
+                                if height <= margin {
+                                    push(-n, a, a - n * height);
                                 }
                             }
                         }
