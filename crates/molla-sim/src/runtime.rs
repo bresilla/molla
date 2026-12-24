@@ -4,10 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 mod builder;
+mod import;
 mod readout;
 mod tree;
 
 pub use builder::RigidSceneBuilder;
+pub use import::ModelImport;
 
 pub use crate::joint_control::{
     DistanceLimits, JointBreakLimits, JointBreakTrigger, SphericalConeLimits,
