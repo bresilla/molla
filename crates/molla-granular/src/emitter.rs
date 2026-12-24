@@ -49,8 +49,9 @@ pub(crate) struct EmitterState {
 }
 
 /// Seed positions of one nozzle layer: a square lattice clipped to the disc,
-/// jittered by a deterministic hash of `(layer, index)`.
-pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, advance: f32) -> Vec<Vec3> {
+/// jittered by up to a quarter spacing with a deterministic hash of `(layer, index)`,
+/// and shifted by `offset`.
+pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, offset: Vec3) -> Vec<Vec3> {
     let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y);
     let a = d.any_orthonormal_vector();
     let b = d.cross(a);
@@ -65,8 +66,8 @@ pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, advance: f32) 
                 continue;
             }
             let h = hash3(layer as u32, i as u32, j as u32);
-            let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * (0.15 * spacing);
-            out.push(Vec3::from(e.position) + a * u + b * v + d * advance + jitter);
+            let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * (0.5 * spacing);
+            out.push(Vec3::from(e.position) + a * u + b * v + offset + jitter);
         }
     }
     out
@@ -111,7 +112,7 @@ mod tests {
     fn layer_fills_disc_at_lattice_density() {
         let e = Emitter::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 0.05, 1.0);
         let s = 0.005;
-        let pts = nozzle_layer(&e, s, 0, 0.0);
+        let pts = nozzle_layer(&e, s, 0, Vec3::ZERO);
         let area = std::f32::consts::PI * 0.05 * 0.05;
         let expected = area / (s * s);
         assert!(
@@ -120,8 +121,8 @@ mod tests {
             pts.len()
         );
         for p in &pts {
-            assert!((p.y - 1.0).abs() < 0.2 * s);
-            assert!((p.x * p.x + p.z * p.z).sqrt() < 0.05 + s);
+            assert!((p.y - 1.0).abs() <= 0.251 * s, "{}", p.y);
+            assert!((p.x * p.x + p.z * p.z).sqrt() < 0.05 + 0.5 * s);
         }
     }
 

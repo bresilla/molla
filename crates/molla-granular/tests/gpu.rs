@@ -42,6 +42,7 @@ fn gpu_matches_cpu_reference_through_impact() {
             velocity: p.v.to_array(),
             material: MaterialId(0),
             tag: i as u32,
+            id: 0,
         })
         .collect();
     let mut gpu = GranularWorld::new(&engine, cfg, material).unwrap();
@@ -58,6 +59,10 @@ fn gpu_matches_cpu_reference_through_impact() {
     gpu.step_substeps(dt, steps).unwrap();
     let out = by_tag(&gpu.read_particles().unwrap());
     assert_eq!(out.len(), cpu.particles.len());
+    assert!(
+        out.iter().all(|p| p.id == p.tag),
+        "spawn ids did not follow their particles through reordering"
+    );
 
     let mut worst_x = 0.0f32;
     let mut worst_v = 0.0f32;
@@ -189,5 +194,47 @@ fn emitter_delivers_its_volume_rate() {
             .iter()
             .all(|p| p.iter().all(|c| c.is_finite()) && p[1] >= 0.0 && p[1] <= 0.4),
         "particle escaped the domain"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn emitted_stream_follows_its_ballistic_path() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.1, 0.0, -0.1], [0.1, 0.6, 0.1]);
+    cfg.max_particles = 1 << 15;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let (y0, v0) = (0.5f32, 0.5f32);
+    world.add_emitter(Emitter::new([0.0, y0, 0.0], [0.0, -1.0, 0.0], 0.02, v0));
+    let frames = 6;
+    let dt = 1.0 / 30.0;
+    for _ in 0..frames {
+        world.step(dt).unwrap();
+    }
+    let t = frames as f32 * dt;
+    let s = cfg.particle_spacing();
+    let layers = (v0 * t / s + 1e-3).floor() as usize;
+    let ideal = (1..=layers)
+        .map(|k| {
+            let age = t - k as f32 * s / v0;
+            y0 - v0 * age - 0.5 * 9.81 * age * age
+        })
+        .sum::<f32>()
+        / layers as f32;
+    let ps = world.read_particles().unwrap();
+    let mean = ps.iter().map(|p| p.position[1]).sum::<f32>() / ps.len() as f32;
+    let fastest = ps.iter().map(|p| -p.velocity[1]).fold(0.0f32, f32::max);
+    println!(
+        "{} particles in {layers} layers: mean height {mean:.5} m, ideal {ideal:.5} m, fastest {fastest:.3} m/s",
+        ps.len()
+    );
+    assert!(
+        (mean - ideal).abs() < 0.15 * s,
+        "stream mean height {mean} m, ideal {ideal} m"
+    );
+    let oldest = v0 + 9.81 * (t - s / v0);
+    assert!(
+        (fastest - oldest).abs() < 0.02,
+        "fastest grain {fastest} m/s, oldest layer {oldest} m/s"
     );
 }

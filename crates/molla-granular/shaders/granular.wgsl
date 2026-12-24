@@ -47,6 +47,7 @@ struct Collider {
 @group(1) @binding(2) var<storage, read_write> pc: array<mat3x3<f32>>;
 @group(1) @binding(3) var<storage, read_write> pf: array<mat3x3<f32>>;
 @group(1) @binding(4) var<storage, read_write> ps: array<vec4<f32>>;
+@group(1) @binding(5) var<storage, read_write> pid: array<u32>;
 
 @group(2) @binding(0) var<storage, read_write> grid: array<GridAtom>;
 @group(2) @binding(1) var<storage, read_write> gv: array<vec4<f32>>;
@@ -60,6 +61,7 @@ struct Collider {
 @group(3) @binding(4) var<storage, read_write> qc: array<mat3x3<f32>>;
 @group(3) @binding(5) var<storage, read_write> qf: array<mat3x3<f32>>;
 @group(3) @binding(6) var<storage, read_write> qs: array<vec4<f32>>;
+@group(3) @binding(7) var<storage, read_write> qid: array<u32>;
 
 fn thread_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * WG;
@@ -542,4 +544,5 @@ fn permute(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroup
     qf[i] = pf[s];
     qs[2u * i] = ps[2u * s];
     qs[2u * i + 1u] = ps[2u * s + 1u];
+    qid[i] = pid[s];
 }

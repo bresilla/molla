@@ -53,6 +53,9 @@ pub struct Particle {
     pub material: MaterialId,
     /// User tag given at spawn time (24 bits).
     pub tag: u32,
+    /// Spawn order, stable across reordering; assigned by the world and
+    /// ignored by [`GranularWorld::spawn_particles`](crate::GranularWorld::spawn_particles).
+    pub id: u32,
 }
 
 /// Largest tag; tags are stored as exact `f32` integers.

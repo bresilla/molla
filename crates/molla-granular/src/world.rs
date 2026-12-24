@@ -86,6 +86,7 @@ struct ParticleSet {
     c: wgpu::Buffer,
     f: wgpu::Buffer,
     s: wgpu::Buffer,
+    id: wgpu::Buffer,
 }
 
 impl ParticleSet {
@@ -97,11 +98,12 @@ impl ParticleSet {
             c: make("granular C", 48),
             f: make("granular F", 48),
             s: make("granular stress", 32),
+            id: make("granular id", 4),
         }
     }
 
-    fn buffers(&self) -> [&wgpu::Buffer; 5] {
-        [&self.x, &self.v, &self.c, &self.f, &self.s]
+    fn buffers(&self) -> [&wgpu::Buffer; 6] {
+        [&self.x, &self.v, &self.c, &self.f, &self.s, &self.id]
     }
 }
 
@@ -221,6 +223,7 @@ pub struct GranularWorld {
     colliders: Vec<Collider>,
     emitters: Vec<(Emitter, EmitterState)>,
     count: u32,
+    next_id: u32,
     time: f64,
     substeps: u64,
     wrench_time: f32,
@@ -289,7 +292,7 @@ impl GranularWorld {
         });
         let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular particles"),
-            entries: &(0..5).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..6).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let layout_grid = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular grid"),
@@ -297,7 +300,7 @@ impl GranularWorld {
         });
         let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular sort"),
-            entries: &(0..7).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..8).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("granular"),
@@ -393,7 +396,7 @@ impl GranularWorld {
                 &device,
                 &layout_sort,
                 &[
-                    &sort_keys, &sort_ids, dst[0], dst[1], dst[2], dst[3], dst[4],
+                    &sort_keys, &sort_ids, dst[0], dst[1], dst[2], dst[3], dst[4], dst[5],
                 ],
             )
         });
@@ -426,6 +429,7 @@ impl GranularWorld {
             colliders: Vec::new(),
             emitters: Vec::new(),
             count: 0,
+            next_id: 0,
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
@@ -475,6 +479,11 @@ impl GranularWorld {
     /// Per-particle `vec4<f32>` velocities, same order as [`position_buffer`](Self::position_buffer).
     pub fn velocity_buffer(&self) -> &wgpu::Buffer {
         &self.sets[self.current].v
+    }
+
+    /// Per-particle `u32` spawn ids, same order as [`position_buffer`](Self::position_buffer).
+    pub fn id_buffer(&self) -> &wgpu::Buffer {
+        &self.sets[self.current].id
     }
 
     /// Grid node `vec4<f32>` (velocity, mass) after the last grid update, x fastest.
@@ -554,6 +563,7 @@ impl GranularWorld {
                 velocity,
                 material,
                 tag,
+                id: 0,
             })
             .collect();
         self.spawn_particles(&particles)
@@ -607,10 +617,18 @@ impl GranularWorld {
         molla_core::gpu_write_buffer!(q, &set.c, base * 48, bytemuck::cast_slice(&c));
         molla_core::gpu_write_buffer!(q, &set.f, base * 48, bytemuck::cast_slice(&f));
         molla_core::gpu_write_buffer!(q, &set.s, base * 32, bytemuck::cast_slice(&s));
+        let ids: Vec<u32> = (0..n as u32)
+            .map(|k| self.next_id.wrapping_add(k))
+            .collect();
+        molla_core::gpu_write_buffer!(q, &set.id, base * 4, bytemuck::cast_slice(&ids));
+        self.next_id = self.next_id.wrapping_add(n as u32);
         self.count += n as u32;
         Ok(n as u32)
     }
 
+    /// Add a nozzle. A step seeds every layer it emits at the start, placed and
+    /// timed so that free flight brings it to where it would be had it left the
+    /// opening at its own emission instant.
     pub fn add_emitter(&mut self, emitter: Emitter) -> EmitterId {
         self.emitters.push((emitter, EmitterState::default()));
         EmitterId(self.emitters.len() - 1)
@@ -939,21 +957,25 @@ impl GranularWorld {
 
     fn emit(&mut self, dt: f32) -> Result<()> {
         let spacing = self.config.particle_spacing();
+        let gravity = Vec3::from(self.config.gravity);
         for i in 0..self.emitters.len() {
             let (e, mut state) = self.emitters[i];
             if !e.enabled || e.speed <= 0.0 || e.radius <= 0.0 {
                 continue;
             }
             state.travelled += f64::from(e.speed * dt);
-            let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y) * e.speed;
+            let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y);
             while (state.layers + 1) as f64 * f64::from(spacing) <= state.travelled {
                 state.layers += 1;
-                let advance = (state.travelled - state.layers as f64 * f64::from(spacing)) as f32;
-                let points: Vec<[f32; 3]> = nozzle_layer(&e, spacing, state.layers, advance)
+                let ahead = (state.travelled - state.layers as f64 * f64::from(spacing)) as f32;
+                let delay = (dt - ahead / e.speed).max(0.0);
+                let offset = -d * (e.speed * delay) + gravity * (0.5 * delay * delay);
+                let velocity = d * e.speed - gravity * delay;
+                let points: Vec<[f32; 3]> = nozzle_layer(&e, spacing, state.layers, offset)
                     .iter()
                     .map(|p| p.to_array())
                     .collect();
-                if self.spawn(&points, d.to_array(), e.material, e.tag)? == 0 {
+                if self.spawn(&points, velocity.to_array(), e.material, e.tag)? == 0 {
                     break;
                 }
             }
@@ -1023,6 +1045,8 @@ impl GranularWorld {
         let x = self.read_buffer(&set.x, n * 16)?;
         let v = self.read_buffer(&set.v, n * 16)?;
         let s = self.read_buffer(&set.s, n * 32)?;
+        let id = self.read_buffer(&set.id, n * 4)?;
+        let id: &[u32] = bytemuck::cast_slice(&id);
         let x: &[[f32; 4]] = bytemuck::cast_slice(&x);
         let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
         let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
@@ -1032,6 +1056,7 @@ impl GranularWorld {
                 velocity: [v[i][0], v[i][1], v[i][2]],
                 material: MaterialId(s[i][7] as u32),
                 tag: x[i][3] as u32,
+                id: id[i],
             })
             .collect())
     }
