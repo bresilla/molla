@@ -33,6 +33,7 @@ pub mod material;
 pub mod measure;
 pub mod plasticity;
 pub mod terramechanics;
+pub mod wheel;
 #[cfg(feature = "gpu")]
 mod world;
 
@@ -41,6 +42,7 @@ pub use collider::{Collider, ColliderShape, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig};
 pub use emitter::Emitter;
 pub use material::{GranularMaterial, Hardening, drucker_prager_alpha};
+pub use wheel::{DrivenWheel, WheelReport};
 #[cfg(feature = "gpu")]
 pub use world::{EmitterId, GranularWorld, StepProfile, engine};
 
