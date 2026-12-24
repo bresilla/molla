@@ -807,6 +807,22 @@ fn delay_lags_the_control_by_whole_steps() {
     assert_eq!(run(3), vec![10.0, 10.0, 10.0, 10.0, 11.0, 12.0, 13.0]);
     assert_eq!(run(1), vec![10.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0]);
     assert_eq!(run(0), vec![10.0, 11.0, 12.0, 13.0, 14.0, 15.0, 16.0]);
+
+    let motor = GeneralActuator::motor("m", Transmission::Joint(joints[0])).with_delay(2);
+    let mut bank = GeneralActuatorBank::new(vec![motor]);
+    let mut force = |bank: &mut GeneralActuatorBank, u: Real| {
+        bank.apply(&model, &state, &[u], 0.01, &mut control)
+            .unwrap()[0]
+            .force
+    };
+    for u in [1.0, 2.0, 3.0] {
+        force(&mut bank, u);
+    }
+    bank.actuators[0].delay = 0;
+    assert_eq!(force(&mut bank, 4.0), 4.0);
+    bank.actuators[0].delay = 2;
+    assert_eq!(force(&mut bank, 5.0), 5.0);
+    assert_eq!(force(&mut bank, 6.0), 5.0);
 }
 
 #[test]
