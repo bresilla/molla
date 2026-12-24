@@ -123,6 +123,7 @@ scenes! {
     sand_impact,
     sand_wheel,
     sand_footprint,
+    tendon_rig,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
