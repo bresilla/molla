@@ -32,6 +32,7 @@ pub mod emitter;
 pub mod material;
 pub mod measure;
 pub mod plasticity;
+pub mod terramechanics;
 #[cfg(feature = "gpu")]
 mod world;
 
