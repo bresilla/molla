@@ -838,7 +838,7 @@ pub struct NavierStokesGpuConfig {
     /// Stage 41 v6 — opt-in fully-fused single-pass CG iter. When
     /// `true`, the three inner-CG instances (Schur action `A⁻¹·f`,
     /// `A⁻¹·Bᵀ·q`, and the velocity recovery solve) route through
-    /// [`crate::kernels::FemCgGpuKernel::cg_solve_resident_fused`],
+    /// [`crate::FemCgGpuKernel::cg_solve_resident_fused`],
     /// which collapses each CG iter from v5's 7 dispatches down to 3
     /// (matvec+atomic-pap, alpha+x/r+atomic-rr, beta+p+save). Same
     /// `cg_check_period` semantics for the residual readback cadence

@@ -1,11 +1,11 @@
-//! H5 — Cone sub-ray sampling (multi-return) tests.
+//! Cone sub-ray sampling (multi-return) tests.
 //!
-//! Verifies the H5 layer above [`Raycaster`]:
+//! Verifies the sub-ray layer above [`Raycaster`]:
 //!
 //!   * `subray_count > 1` fires the central ray plus `K - 1`
 //!     Fibonacci-spiral cone samples per cell.
-//!   * The per-cell `first_hit_at` / `last_hit_at` / `sub_hits_at`
-//!     selectors mirror helios's first / last / all-hit filters.
+//!   * The per-pulse `first_hit` / `last_hit` / `sub_hits` selectors
+//!     mirror helios's first / last / all-hit filters.
 //!   * Increasing the beam-divergence cone widens the per-cell hit
 //!     footprint on a fine-detail target — the macroscopic
 //!     "divergence > 0 widens the per-cell hit count" acceptance
@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 use molla_compute::Engine;
 use molla_math::{Transform, Vec3};
-use molla_sensors::{Lidar, ScanMetadata};
+use molla_sensors::{Lidar, LidarScan, ScanMetadata};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 
 static GPU_LOCK: Mutex<()> = Mutex::new(());
@@ -67,9 +67,11 @@ fn cone_sub_rays_share_surface_when_target_is_large() {
     scan.beam_divergence = 0.05; // ~3°
     scan.max_distance = 100.0;
 
-    let result = lidar.cast(&engine, &model, &state, &scan).unwrap();
+    let result = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, scan))
+        .unwrap();
     assert_eq!(result.len(), subray_count as usize);
-    let subs = result.sub_hits_at(0, 0);
+    let subs = result.sub_hits(result.pulse(0, 0));
     assert_eq!(subs.len(), subray_count as usize);
     // Every sub-ray hits the sphere.
     assert!(
@@ -77,9 +79,9 @@ fn cone_sub_rays_share_surface_when_target_is_large() {
         "expected all sub-rays to hit shape 0, got {:?}",
         subs.iter().map(|h| h.shape_id).collect::<Vec<_>>()
     );
-    // Sub-rays must agree on `first_hit_at <= last_hit_at`.
-    let first = result.first_hit_at(0, 0).unwrap();
-    let last = result.last_hit_at(0, 0).unwrap();
+    // Sub-rays must agree on `first_hit <= last_hit`.
+    let first = result.first_hit(0).unwrap();
+    let last = result.last_hit(0).unwrap();
     assert!(first.t <= last.t, "first.t {} > last.t {}", first.t, last.t);
     // Coverage helpers.
     assert_eq!(result.hit_count(), 1);
@@ -121,8 +123,12 @@ fn larger_cone_widens_hit_footprint_on_small_target() {
     };
 
     // Tiny "no-divergence" cone — sub-rays are effectively coincident.
-    let narrow = lidar.cast(&engine, &model, &state, &base(0.0)).unwrap();
-    let wide = lidar.cast(&engine, &model, &state, &base(0.02)).unwrap();
+    let narrow = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, base(0.0)))
+        .unwrap();
+    let wide = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, base(0.02)))
+        .unwrap();
 
     let narrow_cells = narrow.hit_count();
     let wide_cells = wide.hit_count();

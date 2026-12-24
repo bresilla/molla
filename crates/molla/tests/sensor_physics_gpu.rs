@@ -174,18 +174,18 @@ fn external_device_gpu_physics_lidar_without_an_intermediate_wait() {
             },
         )
         .unwrap();
-    let scans = [LidarScan {
-        sensor_id: 1,
-        pattern: LidarPattern::Terrestrial(ScanMetadata {
+    let scans = [LidarScan::grid(
+        1,
+        ScanMetadata {
             forward: Vec3::NEG_Y,
             up: Vec3::Z,
             theta_range: (1.2, 1.9),
             phi_range: (-0.4, 0.4),
             max_distance: 30.0,
             ..ScanMetadata::new(Vec3::new(0.5, 12.0, 0.0), 32, 32)
-        }),
-    }];
-    let LidarPattern::Terrestrial(scan) = &scans[0].pattern else {
+        },
+    )];
+    let LidarPattern::Grid(scan) = &scans[0].pattern else {
         unreachable!()
     };
     let mut ring = ReadbackRing::new(

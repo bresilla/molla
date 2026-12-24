@@ -146,10 +146,10 @@ scan-sequence identity; packed input records preserve their existing IDs even
 when multiple source scans are combined in one job. Job stamps/layouts describe
 the submitted group and do not retag packed points.
 
-Terrestrial rows/columns/sub-rays map back to the original grid; theta/phi describe
+Grid rows/columns/sub-rays map back to the original grid; theta/phi describe
 the source cell, while `direction` is the actual divergent sub-ray direction.
 Aerial records use row zero, column=pulse and the original sub-ray index; they do
-not fabricate terrestrial angles. The source index includes the original LiDAR
+not fabricate grid angles. The source index includes the original LiDAR
 batch ray offset. Rigid transforms affect position, normal and direction only;
 the acquisition distance, angles and source metadata remain unchanged.
 

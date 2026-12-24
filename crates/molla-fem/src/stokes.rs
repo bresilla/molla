@@ -36,8 +36,8 @@
 //!
 //! - **Velocity**: `Dirichlet` (no-slip / lid-velocity) — pin velocity
 //!   DoFs on the boundary at every component. The applier
-//!   [`apply_stokes_bcs`] handles vector Dirichlet on the P2 velocity
-//!   space + a single-vertex pressure pin.
+//!   [`apply_stokes_velocity_bcs`] handles vector Dirichlet on the P2 velocity
+//!   space; the single-vertex pressure pin is applied on the Schur system.
 //! - **Pressure**: pin one DoF (the system has a constant null space
 //!   without it).
 //!
@@ -1146,7 +1146,7 @@ fn solve_inner_cg(a: &BsrMatrix, b: &[Real], x0: &[Real], cfg: &StokesSimpleConf
 }
 
 /// Collect (DoF, value) pairs from a list of [`StokesBc`].
-/// Re-export of the internal [`collect_velocity_pins`] helper so the
+/// Re-export of the internal `collect_velocity_pins` helper so the
 /// GPU dispatcher (`crates/molla-fem/src/stokes_gpu.rs`) can build the
 /// same `(DoF, value)` pin list as the CPU solver. Kept as a separate
 /// `pub` symbol so the internal name stays free for refactors.

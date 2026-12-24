@@ -11,6 +11,8 @@ pub use annotation::{
 
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
+pub mod camera_model;
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,
@@ -37,6 +39,7 @@ pub mod contact_summary;
 pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
+pub mod echo;
 pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
@@ -44,13 +47,14 @@ pub mod ray_query;
 pub use ray_query::{NearestHit, RayQuery, RigidRays};
 pub mod rig;
 pub mod space;
-pub use rig::{
-    Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
-    Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
-};
 pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
+};
+pub mod radar;
+pub use rig::{
+    Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
+    Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
 };
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
@@ -58,7 +62,7 @@ pub mod ray_sensors;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars, cone_rays, lookup,
+    LightSensors, LightSource, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};
@@ -83,14 +87,15 @@ pub use image_processing::{
 };
 #[cfg(feature = "gpu")]
 pub mod device_results;
-#[cfg(feature = "gpu")]
 pub mod lidar;
-#[cfg(feature = "gpu")]
-pub mod lidar_batch;
+pub use lidar::{
+    AerialScanMetadata, Beam, Firing, HostScan, LidarPattern, LidarScan, PulseLayout, RangeNoise,
+    ScanMetadata, ScanMotion, cast_host,
+};
 #[cfg(feature = "gpu")]
 pub mod lidar_storage;
 #[cfg(feature = "gpu")]
-pub use lidar_storage::{LidarBatchLimits, LidarBatchStorage, LidarLayoutLimits};
+pub use lidar_storage::{LidarBatchLimits, LidarBatchStorage};
 #[cfg(feature = "gpu")]
 pub mod pointcloud;
 #[cfg(feature = "gpu")]
@@ -161,11 +166,9 @@ pub use frame_transform::{FrameDeviceReadings, FrameReading, FrameTarget, FrameT
 #[cfg(feature = "gpu")]
 pub use imu::{EncodedImuSample, ImuDeviceReadings, ImuMount, ImuReading, ImuSensor};
 #[cfg(feature = "gpu")]
-pub use lidar::{AerialLidar, AerialScan, AerialScanMetadata, Lidar, Scan, ScanMetadata};
-#[cfg(feature = "gpu")]
-pub use lidar_batch::{
-    EncodedLidarBatch, LidarBatch, LidarBatchStats, LidarDeviceBatch, LidarPattern, LidarScan,
-    LidarScanRange,
+pub use lidar::device::{
+    EncodedLidarBatch, LIDAR_CHANNELS, Lidar, LidarBatch, LidarBatchStats, LidarDeviceBatch,
+    LidarScanRange, Scan,
 };
 #[cfg(feature = "gpu")]
 pub use pointcloud::{

@@ -227,8 +227,8 @@ impl<'a> NonconformingField<'a> {
     /// Internally:
     /// 1. Compute the RHS `b = M_st · u_source` (sparse matvec).
     /// 2. Solve `M_tt · u_target = b` with CG starting from a zero
-    ///    initial guess (tolerance [`DEFAULT_CG_TOL`], max
-    ///    [`DEFAULT_CG_MAX_ITERS`] iterations).
+    ///    initial guess (tolerance `DEFAULT_CG_TOL`, max
+    ///    `DEFAULT_CG_MAX_ITERS` iterations).
     ///
     /// Panics on a length mismatch between `u_source` and the source
     /// mesh's DoF count (treat as a programming error — projection
@@ -266,7 +266,7 @@ impl<'a> NonconformingField<'a> {
     /// Implementation: the scalar L² projector commutes with the
     /// component-wise extraction (the cross-mesh mass matrix `M_st`
     /// doesn't couple components — see the v2 storage-choice note in
-    /// the module header). So we deinterleave, run [`project_with`] on
+    /// the module header). So we deinterleave, run [`project_with`](Self::project_with) on
     /// each scalar component, and reinterleave the results. The CG
     /// solves share the cached `M_tt` so the work is `dim ·` the
     /// scalar path with zero re-assembly.
@@ -278,7 +278,7 @@ impl<'a> NonconformingField<'a> {
     }
 
     /// Same as [`project_vector`](Self::project_vector) but exposes the
-    /// CG tolerance / iteration cap (matches [`project_with`] for the
+    /// CG tolerance / iteration cap (matches [`project_with`](Self::project_with) for the
     /// scalar path).
     #[must_use]
     pub fn project_vector_with(
@@ -346,7 +346,7 @@ impl<'a> NonconformingField<'a> {
 /// (one component at a time — see the storage-choice note in the
 /// module header). Newton's third law is exact because
 /// `1ᵀ M_tt 1 = 1ᵀ M_st 1` (both reproduce the target volume) — see
-/// the [`tests::constant_projection_preserves_total_mass`] check in
+/// the `tests::constant_projection_preserves_total_mass` check in
 /// v1.
 ///
 /// **Caveat (v2 scope):** the integration is still over the **target
@@ -386,7 +386,7 @@ impl<'a> NonconformingPenaltyContact<'a> {
     /// side. Returns `(f_source, f_target)` — both interleaved 3D
     /// nodal forces — with `Σ f_source + Σ f_target = 0` (Newton's
     /// third law, exact to round-off because `M_stᵀ · 1 = M_tt · 1` on
-    /// the target side, see [`tests::constant_projection_preserves_total_mass`]
+    /// the target side, see `tests::constant_projection_preserves_total_mass`
     /// in v1).
     #[must_use]
     pub fn compute_penalty_forces(

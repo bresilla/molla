@@ -16,7 +16,7 @@
 //! and Givens rotations only, no Householder reflections (the latter
 //! need conditional compaction that's painful in WGSL). The matching
 //! WGSL kernel lives in `shaders/dense3_svd.wgsl` and is dispatched by
-//! [`crate::kernels::Dense3Kernel`].
+//! `molla_kernels::Dense3Kernel`.
 //!
 //! Convention: matrices are [`crate::Mat3`] (= `glam::DMat3`),
 //! which stores columns left-to-right. We treat `m.col(i)` as the
@@ -412,7 +412,7 @@ pub fn adj_polar(f: Mat3, r: Mat3, s: Mat3, adj_r: Mat3, adj_s: Mat3) -> Mat3 {
 /// `σ_max / σ_min`. Returns `Real::INFINITY` if `σ_min` is exactly
 /// zero (numerically singular).
 ///
-/// Used by [`crate::solvers::ik`] to decide whether to fall back from
+/// Used by `molla_solvers::ik` to decide whether to fall back from
 /// Cholesky to SVD-based pseudoinverse.
 pub fn cond2_3(m: Mat3) -> Real {
     let (_, sigma, _) = svd3(m);

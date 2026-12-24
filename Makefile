@@ -689,30 +689,6 @@ test-soil-gpu:
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
-.PHONY: test-soil-brush-terrain test-soil-brush-terrain-gpu
-.PHONY: test-soil-prepared-chassis test-soil-prepared-chassis-gpu
-.PHONY: test-soil-prepared-fem test-soil-prepared-fem-gpu
-test-soil-prepared-fem:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_vehicle_fem_byte_contract -- --nocapture'
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test tire_fem_gpu --no-run'
-
-test-soil-prepared-fem-gpu: test-soil-prepared-fem
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_fem_gpu tire_fem_resident_vehicle_fem_atlas_owner_steps_gpu -- --ignored --nocapture --test-threads=1
-
-test-soil-prepared-chassis:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_chassis_step_budget_and_uniform_contract -- --nocapture'
-	@$(MAKE) test-soil-brush-terrain
-
-test-soil-prepared-chassis-gpu: test-soil-prepared-chassis
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu resident_terrain_ -- --ignored --nocapture --test-threads=1
-
-test-soil-brush-terrain:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_brush_terrain_buffer_contract -- --nocapture'
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu --no-run'
-
-test-soil-brush-terrain-gpu: test-soil-brush-terrain
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu resident_terrain_ -- --ignored --nocapture --test-threads=1
-
 test-soil-terrain-queries:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib soil_terrain_query_layout_and_source -- --nocapture'
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test soil_terrain_queries_gpu --no-run'
