@@ -7,8 +7,7 @@
 // — gradient, Hessian-vector products, the PCG vector work and dot
 // reductions, the conservative TOI, the trial-energy evaluation and
 // the min-gap invariant scan — runs on device. All gathers are
-// CSR-based and race-free (bit-deterministic, same discipline as
-// cloth_diff.wgsl).
+// CSR-based and race-free (bit-deterministic).
 //
 // Scalars buffer layout (all f32):
 //   [0] dot result a   [1] dot result b   [2] cg alpha  [3] cg beta

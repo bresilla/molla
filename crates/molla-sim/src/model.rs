@@ -675,7 +675,7 @@ pub struct Model {
     // ── Per-shape visual material (Stage 14 — camera sensors) ──────
     /// Per-shape base RGB colour, in linear space. Default white
     /// `(1, 1, 1)`. Consumed by the GPU camera-trace kernel
-    /// ([`crate::sensors::TiledCamera`]); ignored by collision /
+    /// (`molla_sensors::TiledCamera`); ignored by collision /
     /// dynamics. Length = `shape_count`.
     pub shape_color: Buffer<Vec3>,
     /// Per-shape PBR-style metallic factor in `[0, 1]`. Default `0`.
@@ -872,7 +872,7 @@ pub struct Model {
     /// `muscle_count`.
     pub muscle_v_max: Buffer<Real>,
     /// Per-muscle filtered activation, `a ∈ [0, 1]`. Updated each
-    /// step by [`crate::actuators::update_muscle_activation`] from
+    /// step by `molla_actuators::update_muscle_activation` from
     /// the neural drive in `muscle_excitation`. Length =
     /// `muscle_count`.
     pub muscle_activation: Buffer<Real>,
@@ -924,6 +924,10 @@ pub struct Model {
     /// Default restitution applied to fresh contacts when shapes
     /// don't carry a per-shape material.
     pub default_restitution: Real,
+
+    // ── Modelling layer: sites, keyframes, tendons, actuators, passive ──
+    /// Sites, keyframes, tendons, actuators and passive force parameters.
+    pub layer: crate::layer::ModelLayer,
 }
 
 impl Model {
@@ -1305,6 +1309,8 @@ impl Model {
             contact_margin: 0.01,
             default_friction: 0.5,
             default_restitution: 0.0,
+
+            layer: crate::layer::ModelLayer::default(),
         }
     }
 

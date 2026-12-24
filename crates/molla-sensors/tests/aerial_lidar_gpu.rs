@@ -1,4 +1,4 @@
-//! H7 — AerialLidar integration tests (GPU).
+//! Aerial LiDAR integration tests (GPU).
 //!
 //! Verifies the aerial-LiDAR sensor: pulse origins distributed over a
 //! footprint AABB, nadir-or-cone directions, dispatched through the
@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Transform, Vec3};
-use molla_sensors::{AerialLidar, AerialScanMetadata};
+use molla_sensors::{AerialScanMetadata, Lidar, LidarScan};
 use molla_sim::{Model, ModelBuilder, State, TriMesh};
 
 static GPU_LOCK: Mutex<()> = Mutex::new(());
@@ -67,9 +67,11 @@ fn nadir_aerial_pass_hits_ground_every_pulse() {
         4.0, // 400 pulses
     );
     let expected_pulses = meta.pulse_count();
-    let mut aerial = AerialLidar::new(&engine, expected_pulses * 2).unwrap();
+    let mut aerial = Lidar::new(&engine, expected_pulses * 2).unwrap();
 
-    let scan = aerial.cast(&engine, &model, &state, &meta).unwrap();
+    let scan = aerial
+        .cast(&engine, &model, &state, &LidarScan::aerial(0, meta))
+        .unwrap();
     assert_eq!(scan.pulse_count(), expected_pulses);
     assert_eq!(scan.hit_count(), expected_pulses as usize);
     // Each pulse fired straight down from y = 50; the hit should be
@@ -105,8 +107,10 @@ fn pulse_origins_lie_inside_the_footprint() {
         setup(model).expect("GPU adapter required for this test (gated by #[ignore])");
 
     let meta = AerialScanMetadata::new(Vec3::new(-3.0, 40.0, -3.0), Vec3::new(3.0, 40.0, 3.0), 2.0);
-    let mut aerial = AerialLidar::new(&engine, meta.ray_count() * 2).unwrap();
-    let scan = aerial.cast(&engine, &model, &state, &meta).unwrap();
+    let mut aerial = Lidar::new(&engine, meta.ray_count() * 2).unwrap();
+    let scan = aerial
+        .cast(&engine, &model, &state, &LidarScan::aerial(0, meta))
+        .unwrap();
     for o in &scan.origins {
         assert!(
             o.x >= -3.0 && o.x <= 3.0,

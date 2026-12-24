@@ -5,6 +5,8 @@
 
 use glam::{Mat3, Vec3};
 
+use crate::material::{GranularMaterial, drucker_prager_alpha, drucker_prager_intercept};
+
 /// Singular value decomposition `F = U diag(sigma) V^T` with rotations `U`, `V`.
 /// `sigma` is sorted descending; only `sigma.z` can be negative (inverted `F`).
 #[derive(Clone, Copy, Debug)]
@@ -89,15 +91,44 @@ pub struct Projection {
     pub plastic: f32,
 }
 
-/// Elastic constants of the return mapping.
+/// Constants of the return mapping onto `|dev tau| <= alpha (-tr tau) + k`
+/// with the mean stress `tr tau / 3` capped at `tension`.
 #[derive(Clone, Copy, Debug)]
 pub struct Cone {
     pub mu: f32,
     pub lambda: f32,
     pub alpha: f32,
+    /// Cohesive intercept of the cone, Pa.
+    pub k: f32,
+    /// Mean tensile stress cap, Pa, no higher than the apex `k / (3 alpha)`.
+    pub tension: f32,
+}
+
+impl Cone {
+    /// Cone of `material` at friction angle `phi` in degrees.
+    pub fn new(material: &GranularMaterial, phi: f32) -> Self {
+        let (mu, lambda) = material.lame();
+        let alpha = drucker_prager_alpha(phi);
+        let k = drucker_prager_intercept(phi, material.cohesion);
+        let tension = if alpha > 0.0 {
+            material.tensile_strength.min(k / (3.0 * alpha))
+        } else {
+            material.tensile_strength
+        };
+        Self {
+            mu,
+            lambda,
+            alpha,
+            k,
+            tension,
+        }
+    }
 }
 
 /// Return mapping of principal stretches `sigma` with stored volume correction `vc`.
+///
+/// A trace beyond the tension cap is clamped to it and the excess is stored
+/// as separation; the deviatoric part then returns radially onto the cone.
 pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
     let eps = Vec3::new(
         sigma.x.abs().max(1e-4).ln(),
@@ -105,28 +136,32 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
         sigma.z.abs().max(1e-4).ln(),
     ) + Vec3::splat(vc / 3.0);
     let tr = eps.x + eps.y + eps.z;
-    if tr >= 0.0 {
-        return Projection {
-            log_strain: Vec3::ZERO,
-            volume_correction: tr,
-            plastic: eps.length(),
-        };
-    }
+    let cap = cone.tension / (cone.lambda + 2.0 * cone.mu / 3.0);
+    let (tr_e, excess) = if tr >= cap {
+        (cap, tr - cap)
+    } else {
+        (tr, 0.0)
+    };
     let dev = eps - Vec3::splat(tr / 3.0);
     let norm = dev.length();
     let kappa = (3.0 * cone.lambda + 2.0 * cone.mu) / (2.0 * cone.mu);
-    let dgamma = norm + kappa * tr * cone.alpha;
-    if dgamma <= 0.0 || norm <= 0.0 {
+    let dgamma = (norm + kappa * tr_e * cone.alpha - cone.k / (2.0 * cone.mu)).max(0.0);
+    if excess == 0.0 && (dgamma == 0.0 || norm <= 0.0) {
         return Projection {
             log_strain: eps,
             volume_correction: 0.0,
             plastic: 0.0,
         };
     }
+    let shrink = if norm > 0.0 {
+        dgamma.min(norm) / norm
+    } else {
+        0.0
+    };
     Projection {
-        log_strain: eps - dev * (dgamma / norm),
-        volume_correction: 0.0,
-        plastic: dgamma,
+        log_strain: dev * (1.0 - shrink) + Vec3::splat(tr_e / 3.0),
+        volume_correction: excess,
+        plastic: (dgamma * dgamma + excess * excess / 3.0).sqrt(),
     }
 }
 
@@ -143,21 +178,113 @@ pub fn kirchhoff_tensor(u: Mat3, tau: Vec3) -> Mat3 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::material::{GranularMaterial, drucker_prager_alpha};
 
     fn cone() -> Cone {
-        let (mu, lambda) = GranularMaterial::dry_sand().lame();
-        Cone {
-            mu,
-            lambda,
-            alpha: drucker_prager_alpha(33.0),
-        }
+        Cone::new(&GranularMaterial::dry_sand(), 33.0)
+    }
+
+    fn damp() -> Cone {
+        Cone::new(&GranularMaterial::damp_sand(), 33.0)
     }
 
     fn yield_value(eps: Vec3, c: Cone) -> f32 {
         let tr = eps.x + eps.y + eps.z;
         let dev = eps - Vec3::splat(tr / 3.0);
         dev.length() + (3.0 * c.lambda + 2.0 * c.mu) / (2.0 * c.mu) * tr * c.alpha
+            - c.k / (2.0 * c.mu)
+    }
+
+    /// `|dev tau| - alpha (-tr tau) - k` and the mean stress of log strains `eps`.
+    fn stress_yield(eps: Vec3, c: Cone) -> (f32, f32) {
+        let tau = hencky_kirchhoff(eps, c.mu, c.lambda);
+        let tr = tau.x + tau.y + tau.z;
+        let dev = tau - Vec3::splat(tr / 3.0);
+        (dev.length() - c.alpha * (-tr) - c.k, tr / 3.0)
+    }
+
+    fn strain_of(tau: Vec3, c: Cone) -> Vec3 {
+        let tr = tau.x + tau.y + tau.z;
+        let bulk = c.lambda + 2.0 * c.mu / 3.0;
+        (tau - Vec3::splat(tr / 3.0)) / (2.0 * c.mu) + Vec3::splat(tr / (9.0 * bulk))
+    }
+
+    #[test]
+    fn cohesive_cone_meets_mohr_coulomb_in_triaxial_compression() {
+        let m = GranularMaterial::damp_sand();
+        let c = Cone::new(&m, m.friction_angle);
+        let phi = m.friction_angle.to_radians();
+        let kp = (std::f32::consts::FRAC_PI_4 + phi / 2.0).tan().powi(2);
+        for confining in [0.0f32, 200.0, 2000.0] {
+            let major = confining * kp + 2.0 * m.cohesion * kp.sqrt();
+            let tau = -Vec3::new(major, confining, confining);
+            let tr = tau.x + tau.y + tau.z;
+            let dev = (tau - Vec3::splat(tr / 3.0)).length();
+            let f = dev - c.alpha * (-tr) - c.k;
+            assert!(
+                f.abs() < 1e-3 * c.k,
+                "confining {confining}: f {f}, k {}",
+                c.k
+            );
+        }
+        assert_eq!(Cone::new(&GranularMaterial::dry_sand(), 33.0).k, 0.0);
+    }
+
+    #[test]
+    fn tension_cap_stops_at_the_cone_apex() {
+        let mut m = GranularMaterial::damp_sand();
+        m.tensile_strength = 1e9;
+        let c = Cone::new(&m, m.friction_angle);
+        let apex = m.cohesion / m.friction_angle.to_radians().tan();
+        assert!(
+            (c.tension - apex).abs() < 1e-3 * apex,
+            "{} vs {apex}",
+            c.tension
+        );
+        assert_eq!(damp().tension, 500.0);
+        assert_eq!(cone().tension, 0.0);
+    }
+
+    #[test]
+    fn cohesion_holds_mild_tension_elastically() {
+        let c = damp();
+        let eps = strain_of(Vec3::new(300.0, 250.0, 200.0), c);
+        let sigma = Vec3::new(eps.x.exp(), eps.y.exp(), eps.z.exp());
+        let p = project(sigma, 0.0, c);
+        assert_eq!(p.plastic, 0.0);
+        assert_eq!(p.volume_correction, 0.0);
+        assert!((p.log_strain - eps).abs().max_element() < 1e-7);
+        let dry = project(sigma, 0.0, cone());
+        assert_eq!(dry.log_strain, Vec3::ZERO);
+        assert!(dry.volume_correction > 0.0);
+    }
+
+    #[test]
+    fn tension_beyond_the_cap_is_clamped_and_stored() {
+        let c = damp();
+        let p = project(Vec3::splat(1.01), 0.0, c);
+        let (f, mean) = stress_yield(p.log_strain, c);
+        assert!((mean - c.tension).abs() < 1e-3 * c.tension, "mean {mean}");
+        assert!(f <= 1e-3 * c.k);
+        let cap = c.tension / (c.lambda + 2.0 * c.mu / 3.0);
+        assert!((p.volume_correction - (3.0 * 1.01f32.ln() - cap)).abs() < 1e-6);
+        let q = project(Vec3::splat(0.999), p.volume_correction, c);
+        assert!(q.volume_correction < p.volume_correction);
+        assert!(stress_yield(q.log_strain, c).1 <= c.tension * (1.0 + 1e-3));
+    }
+
+    #[test]
+    fn sheared_cohesive_state_lands_on_the_shifted_cone() {
+        let c = damp();
+        let tau = Vec3::new(-4000.0, -1000.0, 2000.0);
+        let eps = strain_of(tau, c);
+        let sigma = Vec3::new(eps.x.exp(), eps.y.exp(), eps.z.exp());
+        let p = project(sigma, 0.0, c);
+        assert!(p.plastic > 0.0);
+        let (f, _) = stress_yield(p.log_strain, c);
+        assert!(f.abs() < 2e-3 * c.k, "f {f}");
+        let tr_in = eps.x + eps.y + eps.z;
+        let tr_out = p.log_strain.x + p.log_strain.y + p.log_strain.z;
+        assert!((tr_in - tr_out).abs() < 1e-6);
     }
 
     #[test]

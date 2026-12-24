@@ -129,7 +129,7 @@ pub struct TireDemResidentTerrainParams {
 /// GPU-resident DEM-to-FEM terrain raster.
 ///
 /// The buffers use the same row-major terrain contract as
-/// `TireFemContactTerrain`: `heights` and `sinkage` are `f32` rows, while
+/// `ContactTerrain`: `heights` and `sinkage` are `f32` rows, while
 /// `surface_velocity_rows` are `(vx, vy, vz, contributing_grain_count)`.
 /// Downstream GPU FEM feedback can consume these buffers directly; tests and
 /// viewer telemetry should cross the explicit readback seam.
@@ -196,7 +196,7 @@ impl TireDemResidentTerrainOutput {
         &self,
         friction: f32,
         soil_rolling_resistance_scale: f32,
-    ) -> Result<crate::tire_fem::TireFemContactFeedbackGpuTerrain<'_>> {
+    ) -> Result<crate::contact_terrain::ContactTerrainGpu<'_>> {
         if !friction.is_finite() || friction < 0.0 {
             return Err(Error::Solver(
                 "tire_dem_resident_terrain: friction must be finite and non-negative".into(),
@@ -208,7 +208,7 @@ impl TireDemResidentTerrainOutput {
                     .into(),
             ));
         }
-        Ok(crate::tire_fem::TireFemContactFeedbackGpuTerrain {
+        Ok(crate::contact_terrain::ContactTerrainGpu {
             origin: self.params.origin,
             spacing: self.params.spacing,
             nx: self.params.nx,
@@ -610,7 +610,7 @@ impl TireDemResidentOutput {
 /// Only grains close to the top visible layer of each cell contribute, so
 /// buried grains do not dominate the surface velocity seen by a tire contact
 /// patch. This is a CPU/export helper for sparse DEM owners; GPU FEM contact
-/// can consume `rows` as `TireFemContactTerrain::surface_velocity_map`.
+/// can consume `rows` as `ContactTerrain::surface_velocity_map`.
 #[derive(Clone, Debug, Default)]
 pub struct TireDemSurfaceVelocityMap {
     pub origin: [f32; 2],
@@ -628,7 +628,7 @@ pub struct TireDemSurfaceVelocityMap {
 /// This owner keeps a DEM grain cloud as the source of truth, rasterizes the
 /// visible top layer into FEM contact terrain height/sinkage rows, and attaches
 /// the top-layer velocity raster through
-/// `tire_fem_contact_terrain_with_dem_surface_velocity`. It is intentionally a
+/// `contact_terrain_with_dem_surface_velocity`. It is intentionally a
 /// small bridge object: DEM stepping can still come from the sparse-LBVH,
 /// grid, or GPU paths, while FEM tire contact receives one consistent terrain
 /// shape instead of viewer-local slip or rut math.
@@ -821,8 +821,8 @@ impl TireDemFemTerrainOwner {
         }
     }
 
-    pub fn fem_contact_terrain(&self) -> Result<crate::tire_fem::TireFemContactTerrain> {
-        let terrain = crate::tire_fem::TireFemContactTerrain {
+    pub fn fem_contact_terrain(&self) -> Result<crate::contact_terrain::ContactTerrain> {
+        let terrain = crate::contact_terrain::ContactTerrain {
             origin: self.origin,
             spacing: self.spacing,
             nx: self.nx,
@@ -838,7 +838,7 @@ impl TireDemFemTerrainOwner {
             sdf_primitives: Vec::new(),
             triangles: Vec::new(),
         };
-        crate::tire_fem::tire_fem_contact_terrain_with_dem_surface_velocity(
+        crate::contact_terrain::contact_terrain_with_dem_surface_velocity(
             terrain,
             &self.surface_velocity_map,
         )

@@ -1,46 +1,60 @@
-//! Persistent batched scan-layout and sub-ray selection pipelines.
+//! Batched LiDAR pulse generation (patterns, firing times, sensor motion) and per-pulse
+//! return selection.
 
+/// One scan of a batch; layout shared with `shaders/lidar_scan.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct LidarScanDescriptor {
+    /// Ray offset, pulse offset, pulse count, sub-rays per pulse.
     pub counts: [u32; 4],
+    /// Columns, rows, pattern (0 grid, 1 aerial), firing (0 columns, 1 sequential, 2 simultaneous).
     pub grid: [u32; 4],
+    /// Scan origin, maximum range.
     pub origin: [f32; 4],
+    /// Forward axis, beam divergence.
     pub forward: [f32; 4],
+    /// Up axis, aerial cone angle.
     pub up: [f32; 4],
+    /// Right axis, intensity attenuation (1/m).
     pub right: [f32; 4],
+    /// Zenith range, azimuth range.
     pub angles: [f32; 4],
+    /// Aerial footprint size (x, z), range-noise seed (u32 bits), minimum range.
     pub extent: [f32; 4],
+    /// Sensor linear velocity, scan duration.
+    pub linear: [f32; 4],
+    /// Sensor angular velocity, range-noise standard deviation (m).
+    pub angular: [f32; 4],
+    /// Beam table offset and length, beam origin radius and height (f32 bits).
+    pub beams: [u32; 4],
 }
 
 pub struct LidarScanKernel {
     generate: wgpu::ComputePipeline,
     reduce: wgpu::ComputePipeline,
-    groups: [wgpu::BindGroup; 4],
     layouts: Vec<wgpu::BindGroupLayout>,
     uniform: wgpu::Buffer,
 }
 
+/// Buffers in binding order: descriptors, beams, colors; ray origin, direction; hit distance,
+/// shape, point, normal, intensity; pulse first, last, count, time, strongest.
+pub const LIDAR_SCAN_BUFFERS: usize = 15;
+
 pub struct LidarScanBindings {
     groups: [wgpu::BindGroup; 4],
-    buffers: [wgpu::Buffer; 9],
+    buffers: [wgpu::Buffer; LIDAR_SCAN_BUFFERS],
 }
 
 impl LidarScanBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 9]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; LIDAR_SCAN_BUFFERS]) -> bool {
         self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
 
+const GROUP_SIZES: [usize; 4] = [4, 2, 5, 5];
+
 impl LidarScanKernel {
-    /// Bind descriptors, ray origins/directions, hit t/shape/point/normal, and first/last/count.
-    pub fn new(
-        device: &wgpu::Device,
-        descriptors: &wgpu::Buffer,
-        rays: [&wgpu::Buffer; 2],
-        hits: [&wgpu::Buffer; 4],
-        selections: [&wgpu::Buffer; 3],
-    ) -> Self {
+    pub fn new(device: &wgpu::Device) -> Self {
         let uniform = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -50,15 +64,12 @@ impl LidarScanKernel {
                 mapped_at_creation: false,
             }
         );
-        let buffers: [&[&wgpu::Buffer]; 4] = [&[descriptors, &uniform], &rays, &hits, &selections];
-        let layouts: Vec<_> = buffers
+        let layouts: Vec<_> = GROUP_SIZES
             .iter()
             .enumerate()
-            .map(|(group, buffers)| {
-                let entries: Vec<_> = buffers
-                    .iter()
-                    .enumerate()
-                    .map(|(binding, _)| wgpu::BindGroupLayoutEntry {
+            .map(|(group, &count)| {
+                let entries: Vec<_> = (0..count)
+                    .map(|binding| wgpu::BindGroupLayoutEntry {
                         binding: binding as u32,
                         visibility: wgpu::ShaderStages::COMPUTE,
                         ty: wgpu::BindingType::Buffer {
@@ -81,21 +92,6 @@ impl LidarScanKernel {
                 })
             })
             .collect();
-        let groups = std::array::from_fn(|group| {
-            let entries: Vec<_> = buffers[group]
-                .iter()
-                .enumerate()
-                .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                    binding: binding as u32,
-                    resource: buffer.as_entire_binding(),
-                })
-                .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("molla::lidar bindings"),
-                layout: &layouts[group],
-                entries: &entries,
-            })
-        });
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("molla::lidar pipeline"),
             bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
@@ -118,20 +114,22 @@ impl LidarScanKernel {
         Self {
             generate: pipeline("generate"),
             reduce: pipeline("reduce"),
-            groups,
             layouts,
             uniform,
         }
     }
 
-    /// Bind generated rays, hit channels and pulse selections to another output set.
-    pub fn prepare(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 9]) -> LidarScanBindings {
-        let slices = [&buffers[0..2], &buffers[2..6], &buffers[6..9]];
+    /// Bind one descriptor/beam/color set and one output set, in [`LIDAR_SCAN_BUFFERS`] order.
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        buffers: [&wgpu::Buffer; LIDAR_SCAN_BUFFERS],
+    ) -> LidarScanBindings {
+        let inputs = [buffers[0], &self.uniform, buffers[1], buffers[2]];
+        let slices: [&[&wgpu::Buffer]; 4] =
+            [&inputs, &buffers[3..5], &buffers[5..10], &buffers[10..15]];
         let groups = std::array::from_fn(|i| {
-            if i == 0 {
-                return self.groups[0].clone();
-            }
-            let entries: Vec<_> = slices[i - 1]
+            let entries: Vec<_> = slices[i]
                 .iter()
                 .enumerate()
                 .map(|(binding, buffer)| wgpu::BindGroupEntry {
@@ -140,7 +138,7 @@ impl LidarScanKernel {
                 })
                 .collect();
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("molla::lidar direct bindings"),
+                label: Some("molla::lidar bindings"),
                 layout: &self.layouts[i],
                 entries: &entries,
             })
@@ -151,90 +149,41 @@ impl LidarScanKernel {
         }
     }
 
-    pub fn encode_generate_prepared(
-        &self,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        bindings: &LidarScanBindings,
-        scans: u32,
-        rays: u32,
-        pulses: u32,
-    ) {
-        molla_core::gpu_write_buffer!(
-            queue,
-            &self.uniform,
-            0,
-            bytemuck::cast_slice(&[scans, rays, pulses, 0]),
-        );
-        self.encode_groups(encoder, &self.generate, &bindings.groups, rays);
-    }
-
-    pub fn encode_reduce_prepared(
-        &self,
-        encoder: &mut wgpu::CommandEncoder,
-        bindings: &LidarScanBindings,
-        pulses: u32,
-    ) {
-        self.encode_groups(encoder, &self.reduce, &bindings.groups, pulses);
-    }
-
-    pub fn generate(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        scans: u32,
-        rays: u32,
-        pulses: u32,
-    ) {
-        molla_core::gpu_write_buffer!(
-            queue,
-            &self.uniform,
-            0,
-            bytemuck::cast_slice(&[scans, rays, pulses, 0]),
-        );
-        self.submit(device, queue, &self.generate, rays);
-    }
-
-    pub fn reduce(&self, device: &wgpu::Device, queue: &wgpu::Queue, pulses: u32) {
-        self.submit(device, queue, &self.reduce, pulses);
-    }
-
-    /// Encode layout generation; submit generation/query/reduction before reuse.
+    /// Encode pulse generation; `colors` is the bound color count. Submit before the next write.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode_generate(
         &self,
         queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
+        bindings: &LidarScanBindings,
         scans: u32,
         rays: u32,
         pulses: u32,
+        colors: u32,
     ) {
         molla_core::gpu_write_buffer!(
             queue,
             &self.uniform,
             0,
-            bytemuck::cast_slice(&[scans, rays, pulses, 0]),
+            bytemuck::cast_slice(&[scans, rays, pulses, colors]),
         );
-        self.encode_count(encoder, &self.generate, rays);
+        self.encode(encoder, &self.generate, bindings, rays);
     }
 
-    pub fn encode_reduce(&self, encoder: &mut wgpu::CommandEncoder, pulses: u32) {
-        self.encode_count(encoder, &self.reduce, pulses);
-    }
-
-    fn encode_count(
+    pub fn encode_reduce(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        pipeline: &wgpu::ComputePipeline,
-        count: u32,
+        bindings: &LidarScanBindings,
+        pulses: u32,
     ) {
-        self.encode_groups(encoder, pipeline, &self.groups, count);
+        self.encode(encoder, &self.reduce, bindings, pulses);
     }
 
-    fn encode_groups(
+    fn encode(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::ComputePipeline,
-        groups: &[wgpu::BindGroup; 4],
+        bindings: &LidarScanBindings,
         count: u32,
     ) {
         if count == 0 {
@@ -245,26 +194,9 @@ impl LidarScanKernel {
             timestamp_writes: None,
         });
         pass.set_pipeline(pipeline);
-        for (index, group) in groups.iter().enumerate() {
+        for (index, group) in bindings.groups.iter().enumerate() {
             pass.set_bind_group(index as u32, group, &[]);
         }
         pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
-    }
-
-    fn submit(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        pipeline: &wgpu::ComputePipeline,
-        count: u32,
-    ) {
-        if count == 0 {
-            return;
-        }
-        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("molla::lidar scan"),
-        });
-        self.encode_count(&mut encoder, pipeline, count);
-        queue.submit([encoder.finish()]);
     }
 }

@@ -3,7 +3,7 @@
 use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_storage::{Buffer, BufferUsage};
 
-/// Mutable state advanced by a [`crate::solvers::Solver`] each step.
+/// Mutable state advanced by a `molla_solvers::Solver` each step.
 #[derive(Debug)]
 pub struct State {
     /// Particle positions (m).

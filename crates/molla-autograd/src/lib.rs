@@ -8,9 +8,8 @@
 
 pub use molla_math as math;
 
-pub mod diff_arm;
 pub mod differentiable;
-pub mod featherstone_adjoint;
+pub mod featherstone;
 pub mod gradcheck;
 pub mod mpm_adjoint;
 pub mod mpm_cpu_diff;
@@ -18,17 +17,12 @@ pub mod semi_implicit;
 pub mod tape;
 pub mod trajopt;
 
-pub use diff_arm::DiffArm;
 pub use differentiable::{
     ControlField, ControlGrad, Differentiable, Linearization, ModelField, ModelGrad, Rollout,
     StateField, StateGrad, StepGrads, TrajectoryGrads, backward, clone_control, final_seeds,
     pack_control, pack_state, rollout, unpack_control, unpack_state,
 };
-pub use featherstone_adjoint::{
-    AutogradError, FeatherstoneRevoluteChain, FeatherstoneStepTrace, FeatherstoneTrace,
-    JacobianScratch, JacobianStrategy, JointKind, JointProjection, RevoluteLink,
-    SmoothGroundContact, TrajectoryGradients, record_featherstone_step,
-};
+pub use featherstone::FeatherstoneRecord;
 pub use gradcheck::{GradCheckConfig, GradCheckReport, Input, check_rollout};
 pub use mpm_adjoint::{StateAdjoint, centroid_loss_and_grad, forward_backward_e_centroid_loss};
 pub use semi_implicit::SemiImplicitRecord;

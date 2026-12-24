@@ -135,7 +135,6 @@ verifies it.
 
 | Bench                       | Measures                                          |
 |-----------------------------|---------------------------------------------------|
-| `bench_autograd_featherstone` | Featherstone reverse adjoint cost              |
 | `bench_autograd_tape`       | Tape replay forward + backward                    |
 
 ### Stage M — sparse grid

@@ -169,9 +169,7 @@ impl ParticleRasterKernel {
             }
         }
         for bytes in [bins_bytes, members_bytes] {
-            if bytes > limits.max_buffer_size
-                || bytes > limits.max_storage_buffer_binding_size
-            {
+            if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
                 return Err(Error::Solver(
                     "soil raster: scratch exceeds device limits".into(),
                 ));
@@ -237,7 +235,8 @@ impl ParticleRasterKernel {
                 );
                 uniform
                     .slice(..)
-                    .get_mapped_range_mut().expect("mapped GPU buffer range")
+                    .get_mapped_range_mut()
+                    .expect("mapped GPU buffer range")
                     .copy_from_slice(bytemuck::bytes_of(&data));
                 uniform.unmap();
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

@@ -120,7 +120,7 @@
 - [Geometry, frames and numerical contracts](./sensors/contracts.md)
 - [Raycaster](./sensors/raycaster.md)
 - [Sensor geometry snapshots](./sensors/scene.md)
-- [Device-resident LiDAR batches](./sensors/lidar_batch.md)
+- [LiDAR](./sensors/lidar.md)
 - [TiledCamera](./sensors/tiled_camera.md)
 - [GPU image processing](./sensors/image_processing.md)
 - [GPU point-cloud processing](./sensors/cloud_processing.md)
@@ -165,12 +165,11 @@
 
 - [Differentiable stepping](./autograd/differentiable.md)
 - [Tape-based autograd](./autograd/tape.md)
-- [Featherstone reverse adjoint](./autograd/featherstone.md)
+- [Featherstone adjoint](./autograd/featherstone.md)
 - [MPM adjoint](./autograd/mpm.md)
 - [FEM adjoint](./autograd/fem.md)
 - [Raycast adjoint](./autograd/raycast.md)
 - [Differentiable Gaussian splat renderer](./autograd/splat.md)
-- [GPU cloth & softbody adjoints](./autograd/cloth_softbody_gpu.md)
 
 ---
 

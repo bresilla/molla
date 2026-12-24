@@ -1,23 +1,10 @@
-//! V5 — terramechanics: deformable terrain.
-//!
-//! A [`DeformableTerrain`] is a heightfield that plastically sinks
-//! under wheel load: each loaded cell is pressed down by a
-//! Bekker-style pressure-sinkage relation and stays down, so a driven
-//! vehicle leaves a rut. The sinkage also feeds back a rolling
-//! resistance onto each wheel — the "soft soil costs you" drawbar
-//! effect. It implements [`Terrain`], so any [`Vehicle`] drives on it
-//! unchanged.
-//!
-//! This is a pragmatic 2.5-D soil model. Full particle-soil coupling
-//! (the vehicle two-way-coupled to molla's MPM Drucker-Prager sand) is
-//! the deeper version and is left as a follow-up — see `PLAN_ENGINE.md`.
+//! Deformable ground: a heightfield that sinks plastically under wheel load
+//! by a Bekker pressure-sinkage law and keeps the rut. The rut depth feeds
+//! back as motion resistance through [`Terrain::sinkage`].
 
-use crate::real_tire::{
-    RealTireContact, RealTireParams, RealTireTelemetrySample, RealWheelState, SurfaceMaterial,
-    evaluate_brush_tire, solve_loaded_tire_hub_height,
-};
-use crate::terrain::{FlatTerrain, Terrain};
-use crate::vehicle::Vehicle;
+use crate::real_tire::{RealTireContact, RealWheelState};
+use crate::terrain::Terrain;
+use crate::tire::TireOutput;
 
 /// Summary returned when a tire contact patch plastically deforms a soil
 /// heightfield.
@@ -33,36 +20,6 @@ pub struct TireSoilFeedback {
     pub shear_sinkage_m: f64,
     /// Bekker-style motion resistance estimate from the produced rut.
     pub rolling_resistance_n: f64,
-}
-
-/// One deterministic deformable-soil tire-rig sample.
-///
-/// This is the deformable counterpart to the brush/material tire-rig matrix:
-/// it evaluates a tire contact patch, applies that patch into a cloned Bekker
-/// heightfield, and records both the contact telemetry and the resulting rut
-/// feedback.
-#[derive(Clone, Debug)]
-pub struct TireSoilRutRigPoint {
-    pub slip_ratio_command: f64,
-    pub load_n: f64,
-    pub speed_m_per_s: f64,
-    pub hub_height_m: f64,
-    pub contact: RealTireTelemetrySample,
-    pub feedback: TireSoilFeedback,
-}
-
-impl TireSoilRutRigPoint {
-    pub fn is_finite(&self) -> bool {
-        self.slip_ratio_command.is_finite()
-            && self.load_n.is_finite()
-            && self.speed_m_per_s.is_finite()
-            && self.hub_height_m.is_finite()
-            && self.contact.is_finite()
-            && self.feedback.max_sinkage_m.is_finite()
-            && self.feedback.normal_sinkage_m.is_finite()
-            && self.feedback.shear_sinkage_m.is_finite()
-            && self.feedback.rolling_resistance_n.is_finite()
-    }
 }
 
 /// A heightfield that deforms plastically under wheel loads.
@@ -275,18 +232,10 @@ impl DeformableTerrain {
         feedback
     }
 
-    /// Deform under every wheel of `vehicle` and update each corner's
-    /// rolling resistance from the local sinkage. Call once per control
-    /// tick, before [`Vehicle::step`].
-    pub fn apply_wheel_loads(&mut self, vehicle: &mut Vehicle) {
-        for i in 0..vehicle.corners.len() {
-            let p = vehicle.corner_world_pos(i);
-            let fz = vehicle.corners[i].fz;
-            self.apply_load(p[0], p[2], fz);
-            let sink = self.sinkage_at(p[0], p[2]);
-            let radius = vehicle.corners[i].wheel_radius;
-            // Bekker-style motion resistance: deeper rut, more drag.
-            vehicle.corners[i].rolling_resistance = fz * sink / radius;
+    /// Press every wheel in contact into the soil at its contact point.
+    pub fn apply_wheel_loads(&mut self, wheels: &[TireOutput]) {
+        for wheel in wheels.iter().filter(|w| w.in_contact) {
+            self.apply_load(wheel.contact_point.x, wheel.contact_point.z, wheel.fz);
         }
     }
 
@@ -326,115 +275,78 @@ impl Terrain for DeformableTerrain {
     fn friction(&self) -> f64 {
         self.friction
     }
-}
 
-/// Deterministic tire-rig matrix for Bekker-style deformable soil.
-///
-/// Every slip point starts from the same `soil_template`, so the returned
-/// samples compare how rolling vs sliding contact changes the produced rut
-/// under identical initial soil conditions. This is still the native
-/// 2.5-D Bekker heightfield model, not DEM/MPM coupling.
-pub fn tire_soil_rut_matrix(
-    params: &RealTireParams,
-    soil_template: &DeformableTerrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    slip_ratios: &[f64],
-) -> Vec<TireSoilRutRigPoint> {
-    let mut out = Vec::with_capacity(slip_ratios.len());
-    let load_n = if load_n.is_finite() {
-        load_n.max(0.0)
-    } else {
-        0.0
-    };
-    let speed_m_per_s = if speed_m_per_s.is_finite() {
-        speed_m_per_s
-    } else {
-        0.0
-    };
-    for &slip in slip_ratios {
-        let slip = if slip.is_finite() { slip } else { 0.0 };
-        let mut soil = soil_template.clone();
-        let rigid_reference = FlatTerrain::new(soil.height(0.0, 0.0), soil.friction());
-        let hub_height_m = solve_loaded_tire_hub_height(params, &rigid_reference, 0.0, 0.0, load_n);
-        let wheel = RealWheelState {
-            hub_pos: [0.0, hub_height_m, 0.0],
-            hub_vel: [speed_m_per_s, 0.0, 0.0],
-            heading: [1.0, 0.0, 0.0],
-            omega: speed_m_per_s * (1.0 + slip) / params.radius.max(1.0e-6),
-        };
-        let contact = evaluate_brush_tire(params, &wheel, &rigid_reference, material);
-        let feedback = soil.apply_tire_contact(&wheel, &contact, params.radius);
-        out.push(TireSoilRutRigPoint {
-            slip_ratio_command: slip,
-            load_n,
-            speed_m_per_s,
-            hub_height_m,
-            contact: contact.telemetry_sample(0.0),
-            feedback,
-        });
+    fn sinkage(&self, x: f64, z: f64) -> f64 {
+        self.sinkage_at(x, z)
     }
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::powertrain::{DriverInput, Powertrain};
+    use crate::real_tire::{
+        RealTireParams, SurfaceMaterial, evaluate_brush_tire, solve_loaded_tire_hub_height,
+    };
+    use crate::terrain::FlatTerrain;
+    use crate::test_wheel::QuarterCar;
+    use crate::tire::wheel_ground_wrench;
 
     #[test]
-    fn driven_vehicle_ruts_the_soil_and_is_slowed_by_it() {
-        let mut pt = Powertrain::default();
-        let go = DriverInput {
-            throttle: 1.0,
-            ..Default::default()
-        };
-
-        // Drive a car across a deformable soil patch.
+    fn driven_wheel_ruts_the_soil_and_is_slowed_by_it() {
+        let (drive, dt) = (250.0, 1.0e-3);
         let mut soil = DeformableTerrain::flat([-10.0, -10.0], 0.5, 80, 80, 0.0, 6.0e5, 0.9);
-        let mut car = Vehicle::car();
+        let mut on_soil = QuarterCar::car(0.0, 0.0);
         for _ in 0..4000 {
-            soil.apply_wheel_loads(&mut car);
-            car.apply_driver(&mut pt, &go);
-            car.step(&soil, 1.0e-3);
+            let out = on_soil.step(&soil, drive, dt);
+            soil.apply_wheel_loads(&[out]);
         }
-
-        // A rut formed and every sinkage is bounded.
         let mut max_sink = 0.0_f64;
-        for i in 0..soil.heights.len() {
-            let s = soil.rest_heights[i] - soil.heights[i];
+        for (rest, now) in soil.rest_heights.iter().zip(&soil.heights) {
+            let s = rest - now;
             assert!(
-                s >= -1e-9 && s <= soil.max_sinkage + 1e-9,
+                (-1e-9..=soil.max_sinkage + 1e-9).contains(&s),
                 "sinkage {s} out of range"
             );
             max_sink = max_sink.max(s);
         }
         assert!(max_sink > 1.0e-3, "no rut formed (max sinkage {max_sink})");
+        assert!(on_soil.hub.is_finite());
         assert!(
-            car.pos.iter().all(|c| c.is_finite()),
-            "vehicle state went non-finite"
-        );
-        // Drawbar pull is non-zero — the car pulled itself forward.
-        assert!(
-            car.pos[0] > 1.0,
-            "car made no forward progress on soil: x = {}",
-            car.pos[0]
+            on_soil.hub.x > 1.0,
+            "no progress on soil: x = {}",
+            on_soil.hub.x
         );
 
-        // The same car on rigid flat ground travels further — the soft
-        // soil measurably impeded it.
-        let mut flat_car = Vehicle::car();
         let flat = FlatTerrain::new(0.0, 0.9);
+        let mut on_flat = QuarterCar::car(0.0, 0.0);
         for _ in 0..4000 {
-            flat_car.apply_driver(&mut pt, &go);
-            flat_car.step(&flat, 1.0e-3);
+            on_flat.step(&flat, drive, dt);
         }
         assert!(
-            car.pos[0] < flat_car.pos[0],
-            "soft soil did not impede the car: soil x={} flat x={}",
-            car.pos[0],
-            flat_car.pos[0]
+            on_soil.hub.x < on_flat.hub.x,
+            "soil x={} flat x={}",
+            on_soil.hub.x,
+            on_flat.hub.x
+        );
+    }
+
+    #[test]
+    fn rut_depth_resists_rolling_by_load_times_depth_over_radius() {
+        let depth = 0.03;
+        let mut soil = DeformableTerrain::flat([-5.0, -5.0], 0.5, 21, 21, 0.0, 6.0e5, 0.9);
+        soil.heights.fill(-depth);
+        let flat = FlatTerrain::new(-depth, 0.9);
+        let mut wheel = QuarterCar::car(0.0, -depth);
+        wheel.velocity.x = 5.0;
+        wheel.spin = 5.0 / (wheel.radius - (wheel.hub.y + depth - wheel.radius).abs() / 3.0);
+        let contact = wheel.contact();
+        let rutted = wheel_ground_wrench(&contact, &soil, &wheel.tire, None);
+        let smooth = wheel_ground_wrench(&contact, &flat, &wheel.tire, None);
+        assert!((rutted.fz - smooth.fz).abs() < 1.0e-9);
+        let drag = smooth.force.x - rutted.force.x;
+        assert!(
+            (drag - rutted.fz * depth / wheel.radius).abs() < 1.0e-9,
+            "drag {drag}"
         );
     }
 
@@ -505,50 +417,6 @@ mod tests {
         assert!(
             slip_feedback.shear_sinkage_m > roll_feedback.shear_sinkage_m,
             "sliding tire should report shear sinkage"
-        );
-    }
-
-    #[test]
-    fn tire_soil_rut_matrix_reports_slip_dependent_rutting() {
-        let params = RealTireParams::offroad_soft().with_segments(96);
-        let mut soil = DeformableTerrain::flat([-2.0, -2.0], 0.20, 21, 21, 0.0, 1.6e6, 0.55);
-        soil.bekker_n = 0.82;
-        soil.shear_strength = 10_000.0;
-        soil.shear_sinkage_gain = 0.055;
-        let matrix = tire_soil_rut_matrix(
-            &params,
-            &soil,
-            &SurfaceMaterial::soft_soil(),
-            4_800.0,
-            2.5,
-            &[0.0, 0.35, 1.2],
-        );
-        assert_eq!(matrix.len(), 3);
-        assert!(matrix.iter().all(TireSoilRutRigPoint::is_finite));
-        let rolling = &matrix[0];
-        let moderate = &matrix[1];
-        let high_slip = &matrix[2];
-        assert!(
-            rolling.feedback.compacted_cells > 0,
-            "rolling tire should compact soil: {rolling:?}"
-        );
-        assert!(
-            high_slip.feedback.max_sinkage_m > rolling.feedback.max_sinkage_m + 1.0e-4,
-            "sliding should produce a deeper rut: rolling={:?} high={:?}",
-            rolling.feedback,
-            high_slip.feedback
-        );
-        assert!(
-            high_slip.feedback.shear_sinkage_m > moderate.feedback.shear_sinkage_m
-                && moderate.feedback.shear_sinkage_m >= rolling.feedback.shear_sinkage_m,
-            "shear sinkage should grow with slip: rolling={:?} moderate={:?} high={:?}",
-            rolling.feedback,
-            moderate.feedback,
-            high_slip.feedback
-        );
-        assert!(
-            high_slip.feedback.rolling_resistance_n >= rolling.feedback.rolling_resistance_n,
-            "deeper rut should not reduce Bekker rolling resistance"
         );
     }
 

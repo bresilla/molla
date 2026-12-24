@@ -210,6 +210,8 @@ fn small_camera_config() -> TiledCameraConfig {
         max_distance: 100.0,
         near: 0.05,
         optics: Default::default(),
+        intrinsics: None,
+        lens: Default::default(),
     }
 }
 

@@ -14,7 +14,7 @@ pub const RESIDENT_MANIFOLD_POINTS: u32 = 12;
 pub struct ResidentCollisionOptions<'a> {
     pub include_sensor_overlaps: bool,
     pub extra_shape_exclusions: &'a [(u32, u32)],
-    /// Optional per-pose vec4<f32> body translation residues for analytic contact depths.
+    /// Optional per-pose `vec4<f32>` body translation residues for analytic contact depths.
     /// Convex GJK/EPA and published world witnesses use the high pose components.
     pub plane_position_residues: &'a [&'a wgpu::Buffer],
 }

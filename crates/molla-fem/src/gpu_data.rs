@@ -233,7 +233,7 @@ impl FemGpuData {
     }
 
     /// Zero out the CSR `values` buffer in place. Used by
-    /// [`crate::kernels::FemGpuKernel::assemble`] before scattering
+    /// [`crate::FemGpuKernel::assemble`] before scattering
     /// fresh element contributions so repeated assembles don't
     /// accumulate.
     pub fn clear_csr_values(&self, queue: &wgpu::Queue) {

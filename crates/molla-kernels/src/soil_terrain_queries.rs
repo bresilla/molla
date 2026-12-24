@@ -1,4 +1,4 @@
-use super::{Error, Result, TireFemContactFeedbackGpuTerrain, terrain_feedback};
+use super::{ContactTerrainGpu, Error, Result, terrain_feedback};
 use molla_compute::{DeviceHealth, Engine};
 use std::sync::Arc;
 
@@ -16,7 +16,7 @@ pub struct SoilTerrainSample {
 
 fn shader() -> String {
     let mut result = include_str!("../shaders/soil_terrain_queries.wgsl").to_owned();
-    let original = include_str!("../shaders/tire_fem_contact_feedback.wgsl");
+    let original = include_str!("../shaders/contact_feedback.wgsl");
     for name in [
         "safe_normalize",
         "sample_terrain_height",
@@ -61,7 +61,7 @@ impl PreparedSoilTerrainQueries {
 
     pub fn new(
         engine: &Engine,
-        terrain: &TireFemContactFeedbackGpuTerrain<'_>,
+        terrain: &ContactTerrainGpu<'_>,
         queries: &wgpu::Buffer,
         count: u32,
         max_owned_bytes: u64,
