@@ -1,11 +1,10 @@
-//! Stage 20.2 — VBD tetrahedral / volumetric soft body + CABLE bending
-//! integration tests.
+//! GPU VBD tetrahedral soft bodies and cables; `materials` covers multi-material tets,
+//! plasticity and rigid SDF contact, `collision` tet-vs-tet contact, kinematic hardening
+//! and baked SDF shapes.
 //!
-//! All `#[ignore]` because they need a real wgpu adapter
-//! (`nixVulkan cargo test -p molla --features gpu --test vbd_tets_gpu
-//! -- --ignored`).
+//! Run with `cargo test -p molla-solvers --features gpu --test vbd_tets_gpu -- --ignored`.
 //!
-//! Three regression scenarios:
+//! Scenarios in this file:
 //!
 //! 1. `jelly_cube_drops_and_settles` — 4×4×4 tet jelly cube falls onto
 //!    a kinematic plane, deforms elastically, then settles. Asserts
@@ -20,6 +19,9 @@
 //!    higher `k_b` produces less mid-span sag than lower `k_b`.
 
 #![cfg(feature = "gpu")]
+
+mod collision;
+mod materials;
 
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
