@@ -13,6 +13,7 @@ pub mod featherstone_adjoint;
 pub mod gradcheck;
 pub mod mpm_adjoint;
 pub mod mpm_cpu_diff;
+pub mod semi_implicit;
 pub mod stam_diff;
 pub mod tape;
 pub mod xpbd_adjoint;
@@ -30,6 +31,7 @@ pub use featherstone_adjoint::{
 };
 pub use gradcheck::{GradCheckConfig, GradCheckReport, Input, check_rollout};
 pub use mpm_adjoint::{StateAdjoint, centroid_loss_and_grad, forward_backward_e_centroid_loss};
+pub use semi_implicit::SemiImplicitRecord;
 pub use tape::{Tape, TapeCheckpoint, TapeId, TapeOp};
 pub use xpbd_adjoint::{
     DistanceConstraintAdjoint, distance_chain_grad_initial_pos, distance_chain_grad_stiffness,
