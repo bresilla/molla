@@ -2,12 +2,16 @@ use crate::draw::{Camera, Triangle};
 use eframe::{egui, egui_wgpu, wgpu};
 use wgpu::util::DeviceExt;
 
+#[allow(dead_code)]
 #[path = "studio_vapor.rs"]
 mod vapor;
+#[allow(unused_imports)]
 pub use vapor::paint as paint_vapor;
 
+#[allow(dead_code)]
 #[path = "studio_spray.rs"]
 mod spray;
+#[allow(unused_imports)]
 pub use spray::paint as paint_spray;
 
 #[allow(dead_code)]

@@ -179,11 +179,11 @@ impl Spray {
             cells(from.min(to), from.max(to), |key| {
                 if let Some(indices) = grid.get(&key) {
                     for &i in indices {
-                        if let Some(contact) = leaf_hit(from, to, &leaves[i], dt) {
-                            if contact.t < first {
-                                first = contact.t;
-                                hit = Some((i, contact));
-                            }
+                        if let Some(contact) = leaf_hit(from, to, &leaves[i], dt)
+                            && contact.t < first
+                        {
+                            first = contact.t;
+                            hit = Some((i, contact));
                         }
                     }
                 }
