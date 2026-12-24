@@ -1,0 +1,474 @@
+//! Driveline of a wheeled machine: engine torque curve, automatic clutch,
+//! gearbox, a tree of open, locked or limited-slip differentials, threshold
+//! ABS and Ackermann steering geometry.
+//!
+//! Speeds are in rad/s, torques in N·m and inertias in kg·m². Wheel speeds and
+//! torques are signed positive in the forward rolling direction.
+
+use molla_math::Real;
+
+/// Full-load engine torque against crank speed, linearly interpolated.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TorqueCurve {
+    points: Vec<[Real; 2]>,
+}
+
+impl TorqueCurve {
+    /// Builds a curve from `[speed, torque]` points with increasing speeds.
+    pub fn new(points: Vec<[Real; 2]>) -> Result<Self, &'static str> {
+        if points.is_empty() {
+            return Err("torque curve needs at least one point");
+        }
+        if points.iter().flatten().any(|v| !v.is_finite()) {
+            return Err("torque curve points must be finite");
+        }
+        if points.windows(2).any(|w| w[1][0] <= w[0][0]) || points[0][0] < 0.0 {
+            return Err("torque curve speeds must be nonnegative and increasing");
+        }
+        Ok(Self { points })
+    }
+
+    /// Torque at `speed`, held at the end values outside the table.
+    pub fn torque(&self, speed: Real) -> Real {
+        let p = &self.points;
+        let i = p.partition_point(|q| q[0] <= speed);
+        if i == 0 {
+            return p[0][1];
+        }
+        if i == p.len() {
+            return p[p.len() - 1][1];
+        }
+        let [s0, t0] = p[i - 1];
+        let [s1, t1] = p[i];
+        t0 + (t1 - t0) * (speed - s0) / (s1 - s0)
+    }
+
+    pub fn peak(&self) -> Real {
+        self.points.iter().map(|p| p[1]).fold(Real::MIN, Real::max)
+    }
+}
+
+/// Combustion engine with an idle governor, a rev limiter and closed-throttle drag.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Engine {
+    pub curve: TorqueCurve,
+    pub inertia: Real,
+    pub idle: Real,
+    pub redline: Real,
+    /// Drag torque per crank speed at closed throttle, N·m·s/rad.
+    pub drag: Real,
+}
+
+impl Engine {
+    /// Crank torque at `speed` for a throttle in [0, 1].
+    pub fn torque(&self, speed: Real, throttle: Real) -> Real {
+        let governor = ((self.idle - speed) / (0.1 * self.idle)).clamp(0.0, 1.0);
+        let throttle = throttle.clamp(0.0, 1.0).max(governor);
+        let fuel = if speed < self.redline {
+            self.curve.torque(speed.max(0.0))
+        } else {
+            0.0
+        };
+        throttle * fuel - (1.0 - throttle) * self.drag * speed.max(0.0)
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        let finite = [self.inertia, self.idle, self.redline, self.drag];
+        if finite.iter().any(|v| !v.is_finite()) || self.inertia <= 0.0 || self.drag < 0.0 {
+            return Err("engine inertia must be positive and drag nonnegative");
+        }
+        if self.idle <= 0.0 || self.redline <= self.idle {
+            return Err("engine idle must be positive and below the redline");
+        }
+        Ok(())
+    }
+}
+
+/// Friction clutch that engages with crank speed, as an automatic launch clutch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Clutch {
+    /// Torque per unit slip speed when fully engaged, N·m·s/rad.
+    pub stiffness: Real,
+    /// Largest torque the engaged clutch carries, N·m.
+    pub capacity: Real,
+    /// Crank speeds where engagement starts and where it is complete.
+    pub engage: [Real; 2],
+}
+
+impl Clutch {
+    /// Engagement in [0, 1] at a crank speed.
+    pub fn engagement(&self, speed: Real) -> Real {
+        let t = ((speed - self.engage[0]) / (self.engage[1] - self.engage[0])).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
+
+/// Selected gear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gear {
+    Reverse,
+    Neutral,
+    /// Forward gear, starting at 1.
+    Forward(usize),
+}
+
+/// Stepped gearbox with final drive and speed-based automatic shifting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gearbox {
+    /// Forward ratios, crank speed over output speed, decreasing.
+    pub forward: Vec<Real>,
+    pub reverse: Real,
+    pub final_drive: Real,
+    pub efficiency: Real,
+    /// Crank speeds that trigger an automatic up and down shift.
+    pub shift_up: Real,
+    pub shift_down: Real,
+    /// Shortest time between automatic shifts, s.
+    pub shift_time: Real,
+}
+
+impl Gearbox {
+    /// Signed crank-to-differential ratio of a gear; zero in neutral.
+    pub fn ratio(&self, gear: Gear) -> Real {
+        match gear {
+            Gear::Reverse => -self.reverse * self.final_drive,
+            Gear::Neutral => 0.0,
+            Gear::Forward(n) => self.forward[n - 1] * self.final_drive,
+        }
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        let ratios = self
+            .forward
+            .iter()
+            .chain([&self.reverse, &self.final_drive]);
+        if self.forward.is_empty() || ratios.clone().any(|r| !r.is_finite() || *r <= 0.0) {
+            return Err("gear ratios must be positive");
+        }
+        if !(self.efficiency > 0.0 && self.efficiency <= 1.0) {
+            return Err("gearbox efficiency must be in (0, 1]");
+        }
+        if !(self.shift_down > 0.0 && self.shift_down < self.shift_up && self.shift_time >= 0.0) {
+            return Err("shift speeds must satisfy 0 < down < up");
+        }
+        Ok(())
+    }
+}
+
+/// Coupling between the two outputs of a differential.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Differential {
+    Open,
+    Locked,
+    /// Moves up to `(preload + |T|·(bias − 1)/(bias + 1)) / 2` from the faster output to the slower.
+    LimitedSlip {
+        preload: Real,
+        bias: Real,
+    },
+}
+
+/// One output shaft of a differential.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Output {
+    /// Index into the wheel slice the driveline is stepped with.
+    Wheel(usize),
+    Diff(Box<DiffNode>),
+}
+
+/// A differential splitting its carrier torque between two outputs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DiffNode {
+    pub kind: Differential,
+    /// Torque fraction sent to `a` before locking.
+    pub share: Real,
+    pub a: Output,
+    pub b: Output,
+}
+
+/// Wheel state the driveline reads, about the wheel axle.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WheelShaft {
+    pub speed: Real,
+    pub inertia: Real,
+    /// External torque on the wheel this step, mainly from the tyre.
+    pub load: Real,
+}
+
+#[derive(Clone, Copy)]
+struct Branch {
+    speed: Real,
+    inertia: Real,
+    load: Real,
+}
+
+impl Output {
+    fn branch(&self, wheels: &[WheelShaft]) -> Branch {
+        match self {
+            Output::Wheel(i) => {
+                let w = wheels[*i];
+                Branch {
+                    speed: w.speed,
+                    inertia: w.inertia,
+                    load: w.load,
+                }
+            }
+            Output::Diff(node) => node.branch(wheels),
+        }
+    }
+
+    fn distribute(&self, torque: Real, wheels: &[WheelShaft], dt: Real, out: &mut [Real]) {
+        match self {
+            Output::Wheel(i) => out[*i] += torque,
+            Output::Diff(node) => node.distribute(torque, wheels, dt, out),
+        }
+    }
+
+    fn wheels(&self, found: &mut Vec<usize>) {
+        match self {
+            Output::Wheel(i) => found.push(*i),
+            Output::Diff(node) => node.wheels(found),
+        }
+    }
+}
+
+impl DiffNode {
+    pub fn new(kind: Differential, a: Output, b: Output) -> Self {
+        Self {
+            kind,
+            share: 0.5,
+            a,
+            b,
+        }
+    }
+
+    /// Two wheels on one axle.
+    pub fn axle(kind: Differential, left: usize, right: usize) -> Self {
+        Self::new(kind, Output::Wheel(left), Output::Wheel(right))
+    }
+
+    /// Carrier speed, inertia and load seen through the two outputs.
+    fn branch(&self, wheels: &[WheelShaft]) -> Branch {
+        let (a, b, s) = (self.a.branch(wheels), self.b.branch(wheels), self.share);
+        let speed = s * a.speed + (1.0 - s) * b.speed;
+        let inertia = if self.kind == Differential::Locked {
+            a.inertia + b.inertia
+        } else {
+            1.0 / (s * s / a.inertia + (1.0 - s) * (1.0 - s) / b.inertia)
+        };
+        let load = if self.kind == Differential::Locked {
+            a.load + b.load
+        } else {
+            inertia * (s * a.load / a.inertia + (1.0 - s) * b.load / b.inertia)
+        };
+        Branch {
+            speed,
+            inertia,
+            load,
+        }
+    }
+
+    /// Torque on each output; locking aims both output speeds to meet after `dt`.
+    fn split(&self, torque: Real, wheels: &[WheelShaft], dt: Real) -> [Real; 2] {
+        let (ta, tb) = (self.share * torque, (1.0 - self.share) * torque);
+        if self.kind == Differential::Open {
+            return [ta, tb];
+        }
+        let (a, b) = (self.a.branch(wheels), self.b.branch(wheels));
+        let gap =
+            (b.speed - a.speed) + dt * ((tb + b.load) / b.inertia - (ta + a.load) / a.inertia);
+        let lock = gap / (dt * (1.0 / a.inertia + 1.0 / b.inertia));
+        let lock = match self.kind {
+            Differential::LimitedSlip { preload, bias } => {
+                let cap = 0.5 * (preload + torque.abs() * (bias - 1.0) / (bias + 1.0));
+                lock.clamp(-cap, cap)
+            }
+            _ => lock,
+        };
+        [ta + lock, tb - lock]
+    }
+
+    fn distribute(&self, torque: Real, wheels: &[WheelShaft], dt: Real, out: &mut [Real]) {
+        let [ta, tb] = self.split(torque, wheels, dt);
+        self.a.distribute(ta, wheels, dt, out);
+        self.b.distribute(tb, wheels, dt, out);
+    }
+
+    fn wheels(&self, found: &mut Vec<usize>) {
+        self.a.wheels(found);
+        self.b.wheels(found);
+    }
+
+    fn validate(&self, wheel_count: usize) -> Result<(), &'static str> {
+        if !(self.share > 0.0 && self.share < 1.0) {
+            return Err("differential share must be in (0, 1)");
+        }
+        if let Differential::LimitedSlip { preload, bias } = self.kind
+            && !(preload >= 0.0 && preload.is_finite() && bias >= 1.0 && bias.is_finite())
+        {
+            return Err("limited-slip preload must be >= 0 and bias >= 1");
+        }
+        let mut found = Vec::new();
+        self.wheels(&mut found);
+        let mut sorted = found.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        if sorted.len() != found.len() || found.iter().any(|&i| i >= wheel_count) {
+            return Err("differential wheels must be distinct and in range");
+        }
+        Ok(())
+    }
+}
+
+/// Engine, clutch, gearbox and differential tree.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Driveline {
+    pub engine: Engine,
+    pub clutch: Clutch,
+    pub gearbox: Gearbox,
+    pub diff: DiffNode,
+}
+
+/// Driveline state carried between steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DrivelineState {
+    pub engine_speed: Real,
+    pub gear: Gear,
+    pub automatic: bool,
+    pub since_shift: Real,
+    /// Torque the clutch carried in the last step.
+    pub clutch_torque: Real,
+}
+
+impl DrivelineState {
+    pub fn idling(engine: &Engine, gear: Gear, automatic: bool) -> Self {
+        Self {
+            engine_speed: engine.idle,
+            gear,
+            automatic,
+            since_shift: 0.0,
+            clutch_torque: 0.0,
+        }
+    }
+}
+
+impl Driveline {
+    pub fn validate(&self, wheel_count: usize) -> Result<(), &'static str> {
+        self.engine.validate()?;
+        self.gearbox.validate()?;
+        let c = self.clutch;
+        if !(c.stiffness > 0.0 && c.capacity > 0.0 && c.engage[0] < c.engage[1]) {
+            return Err("clutch stiffness and capacity must be positive and engage increasing");
+        }
+        self.diff.validate(wheel_count)
+    }
+
+    /// Advances the engine over `dt` and adds the drive torque of each wheel to `torques`.
+    ///
+    /// Clutch torque comes from a backward-Euler step of the crank and the
+    /// differential carrier coupled through the clutch, capped by its capacity.
+    pub fn step(
+        &self,
+        state: &mut DrivelineState,
+        throttle: Real,
+        wheels: &[WheelShaft],
+        dt: Real,
+        torques: &mut [Real],
+    ) {
+        let ratio = self.gearbox.ratio(state.gear);
+        let eta = self.gearbox.efficiency;
+        let carrier = self.diff.branch(wheels);
+        let engine = &self.engine;
+        let crank = engine.torque(state.engine_speed, throttle);
+        let engaged = if state.gear == Gear::Neutral {
+            0.0
+        } else {
+            self.clutch.engagement(state.engine_speed)
+        };
+        let k = engaged * self.clutch.stiffness;
+        let slip = state.engine_speed - ratio * carrier.speed
+            + dt * (crank / engine.inertia - ratio * carrier.load / carrier.inertia);
+        let compliance = 1.0 / engine.inertia + ratio * ratio * eta / carrier.inertia;
+        let clutch = (k * slip / (1.0 + k * dt * compliance)).clamp(
+            -engaged * self.clutch.capacity,
+            engaged * self.clutch.capacity,
+        );
+        state.clutch_torque = clutch;
+        state.engine_speed = (state.engine_speed + dt * (crank - clutch) / engine.inertia).max(0.0);
+        state.since_shift += dt;
+        if state.automatic {
+            self.shift(state, carrier.speed);
+        }
+        if state.gear != Gear::Neutral {
+            self.diff
+                .distribute(ratio * eta * clutch, wheels, dt, torques);
+        }
+    }
+
+    fn shift(&self, state: &mut DrivelineState, carrier_speed: Real) {
+        let Gear::Forward(n) = state.gear else {
+            return;
+        };
+        if state.since_shift < self.gearbox.shift_time {
+            return;
+        }
+        let implied = self.gearbox.ratio(state.gear) * carrier_speed;
+        let next = if implied > self.gearbox.shift_up && n < self.gearbox.forward.len() {
+            n + 1
+        } else if implied < self.gearbox.shift_down && n > 1 {
+            n - 1
+        } else {
+            return;
+        };
+        state.gear = Gear::Forward(next);
+        state.since_shift = 0.0;
+    }
+}
+
+/// Threshold anti-lock braking: per-wheel brake pressure ramps down while the
+/// wheel slips past `target_slip` and back up otherwise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Abs {
+    pub target_slip: Real,
+    /// Pressure fraction released and reapplied per second.
+    pub release_rate: Real,
+    pub apply_rate: Real,
+    /// Ground speed below which the brakes are not modulated, m/s.
+    pub min_speed: Real,
+}
+
+impl Default for Abs {
+    fn default() -> Self {
+        Self {
+            target_slip: 0.12,
+            release_rate: 12.0,
+            apply_rate: 6.0,
+            min_speed: 1.0,
+        }
+    }
+}
+
+impl Abs {
+    /// Updates a wheel's pressure fraction from its slip ratio and returns it.
+    pub fn modulate(&self, pressure: &mut Real, slip_ratio: Real, speed: Real, dt: Real) -> Real {
+        *pressure = if speed.abs() < self.min_speed {
+            1.0
+        } else if slip_ratio < -self.target_slip {
+            (*pressure - self.release_rate * dt).max(0.0)
+        } else {
+            (*pressure + self.apply_rate * dt).min(1.0)
+        };
+        *pressure
+    }
+}
+
+/// Road-wheel angle that rolls a wheel about the turn centre of a bicycle
+/// steer angle, for a wheel `along` ahead of the unsteered axle and `lateral`
+/// toward the side positive steering turns to.
+pub fn ackermann(steer: Real, wheelbase: Real, along: Real, lateral: Real) -> Real {
+    let t = steer.tan();
+    (along * t).atan2((wheelbase - lateral * t).max(0.0))
+}
+
+#[cfg(test)]
+#[path = "driveline_tests.rs"]
+mod tests;

@@ -44,7 +44,7 @@ impl BufferElement for TetViscosity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MaterialNeoHookean, ModelBuilder};
+    use crate::{ModelBuilder, TetMaterial};
     use molla_core::WorldId;
     use molla_math::Vec3;
     #[test]
@@ -89,36 +89,28 @@ mod tests {
                 builder.add_particle(offset + p, 1.0, 0.01, WorldId(0));
             }
         }
-        let zero = MaterialNeoHookean::elastic(2000.0, 0.3);
+        let zero = TetMaterial::neo_hookean(2000.0, 0.3).unwrap();
         assert_eq!(zero.viscosity, TetViscosity::default());
-        assert_eq!(
-            MaterialNeoHookean::plastic(2000.0, 0.3, 10.0, 0.0).viscosity,
-            zero.viscosity
-        );
-        assert_eq!(
-            MaterialNeoHookean::plastic_kinematic(2000.0, 0.3, 10.0, 0.0, 1.0).viscosity,
-            zero.viscosity
-        );
-        let invalid = MaterialNeoHookean {
-            viscosity: TetViscosity {
-                shear: -1.0,
-                bulk: 0.0,
-            },
-            ..zero
-        };
+        let plastic = zero.with_plasticity(molla_math::constitutive::VonMises {
+            yield_stress: 10.0,
+            hardening: 0.0,
+            kinematic_hardening: 1.0,
+        });
+        assert_eq!(plastic.viscosity, zero.viscosity);
+        let invalid = zero.with_viscosity(TetViscosity {
+            shear: -1.0,
+            bulk: 0.0,
+        });
         let tets = [[0, 1, 2, 3], [4, 5, 6, 7]];
         assert!(
             builder
                 .add_tet_mesh_per_material(&tets, &[zero, invalid], &[0, 1], None)
                 .is_err()
         );
-        let viscous = MaterialNeoHookean {
-            viscosity: TetViscosity {
-                shear: 3.0,
-                bulk: 7.0,
-            },
-            ..zero
-        };
+        let viscous = zero.with_viscosity(TetViscosity {
+            shear: 3.0,
+            bulk: 7.0,
+        });
         builder
             .add_tet_mesh_per_material(&tets, &[zero, viscous], &[1, 0], None)
             .unwrap();

@@ -16,7 +16,7 @@ use std::sync::Mutex;
 use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Transform, Vec3};
-use molla_sensors::{Lidar, ScanMetadata};
+use molla_sensors::{Lidar, LidarScan, ScanMetadata};
 use molla_sim::{Model, ModelBuilder, State, TriMesh};
 
 /// Serialise wgpu adapter lifetime across the tests in this binary —
@@ -82,7 +82,9 @@ fn downward_hemisphere_scan_hits_ground_at_every_cell() {
     scan.phi_range = (0.0, 2.0 * std::f64::consts::PI);
     scan.max_distance = 100.0;
 
-    let result = lidar.cast(&engine, &model, &state, &scan).unwrap();
+    let result = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, scan))
+        .unwrap();
     assert_eq!(result.len(), (n_theta * n_phi) as usize);
 
     // Every ray in this steep cone hits the ground quad.
@@ -137,7 +139,7 @@ fn scan_exceeding_capacity_errors() {
 
     let mut lidar = Lidar::new(&engine, 16).unwrap();
     let scan = ScanMetadata::new(Vec3::new(0.0, 5.0, 0.0), 8, 8); // 64 cells > 16.
-    let res = lidar.cast(&engine, &model, &state, &scan);
+    let res = lidar.cast(&engine, &model, &state, &LidarScan::grid(0, scan));
     assert!(res.is_err(), "expected an over-capacity error, got Ok");
 }
 
@@ -169,7 +171,9 @@ fn scan_hit_at_back_pointer_is_consistent() {
     scan.phi_range = (0.0, 2.0 * std::f64::consts::PI - 0.1);
     scan.max_distance = 100.0;
 
-    let result = lidar.cast(&engine, &model, &state, &scan).unwrap();
+    let result = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, scan.clone()))
+        .unwrap();
     assert_eq!(result.len(), (n_theta * n_phi) as usize);
     let mut tested = 0u32;
     for row in 0..n_theta {

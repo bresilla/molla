@@ -39,7 +39,7 @@ fn nonwaking_mass_rebuild_preserves_sleeping_tyre_state_and_resumes_normally() {
             .wheels
             .samples(&world.scene)
             .iter()
-            .all(|sample| sample.dt > 0.0 && sample.output.force.iter().all(|f| f.is_finite()))
+            .all(|sample| sample.dt > 0.0 && sample.output.force.is_finite())
     );
 }
 

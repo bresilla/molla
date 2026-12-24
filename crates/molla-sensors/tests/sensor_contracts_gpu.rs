@@ -4,8 +4,8 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{GpuTransform, Quat, Transform, Vec3};
 use molla_sensors::{
-    CameraChannels, LidarBatch, LidarPattern, LidarScan, Raycaster, ScanMetadata, SensorScene,
-    TiledCamera, TiledCameraConfig,
+    CameraChannels, LidarBatch, LidarScan, Raycaster, ScanMetadata, SensorScene, TiledCamera,
+    TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackRing},
 };
 use molla_sim::{ModelBuilder, TriMesh};
@@ -342,15 +342,7 @@ fn terrestrial_azimuth_uses_up_cross_forward_on_cpu_and_gpu() {
         scan.up = rotation * Vec3::Y;
         scan.theta_range = (std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
         let result = lidar
-            .dispatch_scene(
-                &engine,
-                &scene,
-                &state,
-                &[LidarScan {
-                    sensor_id: 1,
-                    pattern: LidarPattern::Terrestrial(scan),
-                }],
-            )
+            .dispatch_scene(&engine, &scene, &state, &[LidarScan::grid(1, scan.clone())])
             .unwrap();
         let ticket = ring
             .try_enqueue(

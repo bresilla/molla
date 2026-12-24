@@ -27,7 +27,8 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder, State, TriMesh};
+use molla_math::constitutive::VonMises;
+use molla_sim::{Contacts, TetMaterial, ModelBuilder, State, TriMesh};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Same helper as `vbd_tets_v3_gpu.rs`.
@@ -58,7 +59,7 @@ fn add_cube(
     centre: Vec3,
     side: Real,
     n: u32,
-    material: MaterialNeoHookean,
+    material: TetMaterial,
 ) -> (u32, u32) {
     let dx = side / (n as Real - 1.0);
     let origin = centre - Vec3::splat(side * 0.5);
@@ -108,7 +109,7 @@ fn add_cube(
 #[test]
 #[ignore = "needs a real wgpu adapter"]
 fn two_jelly_cubes_dont_penetrate() {
-    let mat = MaterialNeoHookean::elastic(1.0e5, 0.4);
+    let mat = TetMaterial::neo_hookean(1.0e5, 0.4).unwrap();
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.6);
     let n = 3u32;
@@ -246,13 +247,13 @@ fn kinematic_hardening_alpha_accumulates() {
     // Plastic + kinematic-hardening material. `kinematic_hardening = 5e3`
     // is small relative to youngs (1e4) so the back-stress accumulates
     // visibly without saturating the cap (100·σ_y0 = 5000).
-    let mat = MaterialNeoHookean::plastic_kinematic(
-        1.0e4, // youngs
-        0.3,   // poisson
-        50.0,  // yield_stress
-        100.0, // hardening
-        5.0e3, // kinematic_hardening (Stage 20.4 — c)
-    );
+    let mat = TetMaterial::neo_hookean(1.0e4, 0.3)
+        .unwrap()
+        .with_plasticity(VonMises {
+            yield_stress: 50.0,
+            hardening: 100.0,
+            kinematic_hardening: 5.0e3,
+        });
     b.add_tet_mesh_per_material(&[[p0, p1, p2, p3]], &[mat], &[0], None)
         .unwrap();
     b.pin_particle(p0);
@@ -427,7 +428,7 @@ fn tet_drops_onto_baked_sdf_torus() {
         centre,
         side,
         n,
-        MaterialNeoHookean::elastic(1.0e5, 0.4),
+        TetMaterial::neo_hookean(1.0e5, 0.4).unwrap(),
     );
     let mut model = b.build().expect("build cube");
 

@@ -7,7 +7,7 @@ use molla_kernels::soft_rigid_solve::{
     SoftRigidSolveBindings, SoftRigidSolveKernel, SoftRigidSolveSettings,
 };
 use molla_math::{Mat3, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, TetViscosity};
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, TetViscosity};
 use molla_solvers::{Solver, VbdSolver};
 use wgpu::util::DeviceExt;
 
@@ -34,7 +34,7 @@ fn model(pinned: bool, viscous: bool) -> Model {
         };
         builder.add_particle(p * 0.02, mass, 0.0, WorldId(0));
     }
-    let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+    let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
     if viscous {
         material.viscosity = TetViscosity {
             shear: 1379.3103448275863,
@@ -945,7 +945,7 @@ fn trajectory_force_oracle(
     let viscosity = model.tet_viscosity.host().unwrap()[0];
     let viscous = (strain - Mat3::IDENTITY * (trace / 3.0)) * (2.0 * project(viscosity.shear))
         + Mat3::IDENTITY * (trace * project(viscosity.bulk));
-    let stress = (f - cof) * mu + cof * ((lambda + mu) * (f.determinant() - 1.0)) + f * viscous / h;
+    let stress = (f - cof) * mu + cof * (lambda * (f.determinant() - 1.0)) + f * viscous / h;
     let rows = inverse.transpose();
     let gradients = [
         -(rows.x_axis + rows.y_axis + rows.z_axis),

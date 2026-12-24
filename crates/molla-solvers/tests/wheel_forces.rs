@@ -8,7 +8,7 @@ use molla_sim::runtime::{
 use molla_sim::{BodyParams, Heightfield, JointTargetMode, JointType, MassProperties, TriMesh};
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
-use molla_vehicle::{RigidTire, TireModel};
+use molla_vehicle::{BrushTire, TireCompliance, TireForces, TireModel, TireSlip};
 
 #[path = "wheel_forces/sleep.rs"]
 mod sleep;
@@ -102,10 +102,9 @@ fn descriptor(chassis: BodyHandle, wheel: BodyHandle, spin: JointHandle) -> Whee
         radius: 0.5,
         normal_stiffness: 100_000.0,
         normal_damping: 0.0,
-        tire: Arc::new(RigidTire {
-            c_kappa: 1000.0,
-            c_alpha: 1000.0,
-        }),
+        tire: Arc::new(BrushTire::from_slip_stiffness(
+            0.5, 1000.0, 0.05, 1.0, 1.0, 1.0,
+        )),
     }
 }
 
@@ -142,8 +141,8 @@ fn contact_force_reacts_against_wheel_spin_without_a_second_spin_integrator() {
     w.scene.state_mut().joint_qd.host_mut().unwrap()[offset] = 10.0;
     w.solver.substeps = 1;
     w.step(0.001).unwrap();
-    let force = w.wheels.samples(&w.scene)[0].output.force[0];
-    assert!((force - 500.0).abs() < 1e-8);
+    let force = w.wheels.samples(&w.scene)[0].output.force.x;
+    assert!(force > 1.0, "spinning wheel pushed with {force} N");
     assert!(
         (w.scene.body_velocity(chassis).unwrap().linear.x - force / 110.0 * 0.001).abs() < 1e-9
     );
@@ -154,7 +153,7 @@ fn contact_force_reacts_against_wheel_spin_without_a_second_spin_integrator() {
 }
 
 #[test]
-fn tyre_friction_stops_slip_without_reversing_it() {
+fn tyre_friction_stops_slip_without_injecting_energy() {
     for dt in [0.005, 0.01, 0.1] {
         for direction in [-1.0, 1.0] {
             let (mut w, chassis, _, spin, _) = fixture(true);
@@ -163,20 +162,69 @@ fn tyre_friction_stops_slip_without_reversing_it() {
             let initial_spin = 0.01 * direction;
             w.scene.state_mut().joint_qd.host_mut().unwrap()[offset] = initial_spin;
             w.solver.substeps = 1;
-            w.step(dt).unwrap();
+            let initial = initial_spin * initial_spin;
+            let (mut speed, mut rate) = (0.0, initial_spin);
+            for _ in 0..(6.0 / dt) as usize {
+                w.step(dt).unwrap();
+                speed = w.scene.body_velocity(chassis).unwrap().linear.x;
+                rate = w.scene.state().joint_qd.host().unwrap()[offset];
+                let energy = 110.0 * speed * speed + rate * rate;
+                assert!(
+                    energy <= initial * (1.0 + 1e-9),
+                    "dt {dt}: energy {energy} > {initial}"
+                );
+            }
             let sample = &w.wheels.samples(&w.scene)[0];
-            let impulse = sample.output.force[0] * dt;
-            let expected = initial_spin * 0.5 / (1.0 / 110.0 + 0.25);
-            assert!((impulse - expected).abs() < 1e-10);
-            assert!((sample.output.fz - 1000.0).abs() < 1e-8);
-            let speed = w.scene.body_velocity(chassis).unwrap().linear.x;
-            let spin = w.scene.state().joint_qd.host().unwrap()[offset];
-            assert!((speed - impulse / 110.0).abs() < 1e-10);
-            assert!((spin - initial_spin + 0.5 * impulse).abs() < 1e-10);
-            assert!((spin * 0.5 - speed).abs() < 1e-10);
-            assert!(110.0 * speed * speed + spin * spin < initial_spin * initial_spin);
+            assert!((sample.output.fz - 1000.0).abs() < 1e-6);
+            let slip = rate * (0.5 - 0.01 / 3.0) - speed;
+            assert!(
+                slip.abs() < 1e-3 * initial_spin.abs(),
+                "dt {dt}: slip {slip}"
+            );
+            assert!(speed * direction > 0.0);
         }
     }
+}
+
+#[test]
+fn a_braked_wheel_holds_a_constant_pull_without_creeping() {
+    let (mut w, chassis, wheel, spin, _) = fixture(true);
+    let mut desc = descriptor(chassis, wheel, spin);
+    desc.tire = Arc::new(BrushTire::from_slip_stiffness(
+        0.5, 1000.0, 0.05, 15.0, 10.0, 1.0,
+    ));
+    w.wheels.insert(&w.scene, desc).unwrap();
+    w.scene.set_gravity(Vec3::new(-2.0, 0.0, 0.0)).unwrap();
+    w.scene
+        .set_joint_motor(
+            spin,
+            JointAxis::AngX,
+            JointMotor {
+                mode: JointTargetMode::Position,
+                target_position: 0.0,
+                stiffness: 1.0e7,
+                damping: 1.0e5,
+                max_force: 1.0e4,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let mut held = [0.0; 2];
+    for x in &mut held {
+        for _ in 0..600 {
+            w.step(1.0 / 120.0).unwrap();
+        }
+        *x = w.scene.body_pose(chassis).unwrap().position.x;
+    }
+    let deflection = 110.0 * 2.0 / (15_000.0 / 0.05);
+    let v = w.scene.body_velocity(chassis).unwrap().linear.x;
+    assert!(held[0].abs() < 2.0 * deflection, "deflected {} m", held[0]);
+    assert!(
+        (held[1] - held[0]).abs() < 1.0e-4,
+        "crept {} m",
+        held[1] - held[0]
+    );
+    assert!(v.abs() < 1.0e-4, "still moving at {v} m/s");
 }
 
 #[test]
@@ -214,11 +262,9 @@ fn joint_drive_torque_spins_the_wheel_and_drives_the_carrier() {
 fn straight_velocity_drive_with_traction_control_accelerates() {
     let (mut w, chassis, wheel, spin, _) = fixture(true);
     let mut desc = descriptor(chassis, wheel, spin);
-    desc.tire = Arc::new(molla_vehicle::TmSimpleTire {
-        c_kappa: 10_000.0,
-        c_alpha: 8_000.0,
-        pneumatic_trail: 0.015,
-    });
+    desc.tire = Arc::new(BrushTire::from_slip_stiffness(
+        0.5, 1000.0, 0.045, 10.0, 8.0, 1.0,
+    ));
     w.wheels.insert(&w.scene, desc).unwrap();
     for _ in 0..120 {
         let speed = w.scene.body_velocity(chassis).unwrap().linear.x;
@@ -308,11 +354,14 @@ fn tractor_straight_speed(substeps: usize, direction: f64) -> f64 {
         let mut desc = descriptor(chassis, wheel, spin);
         desc.radius = radius;
         desc.normal_stiffness = load / (0.04 * radius);
-        desc.tire = Arc::new(molla_vehicle::TmSimpleTire {
-            c_kappa: 10.0 * load,
-            c_alpha: 8.0 * load,
-            pneumatic_trail: 0.03 * radius,
-        });
+        desc.tire = Arc::new(BrushTire::from_slip_stiffness(
+            radius,
+            load,
+            0.09 * radius,
+            10.0,
+            8.0,
+            1.0,
+        ));
         w.wheels.insert(&w.scene, desc).unwrap();
         wheels.push((wheel, spin, radius));
     }
@@ -364,7 +413,7 @@ fn cell_friction_and_pair_filters_control_tyre_forces() {
     w.step(0.0001).unwrap();
     let sample = &w.wheels.samples(&w.scene)[0];
     assert_eq!(sample.friction, 0.8);
-    assert!((sample.output.force[0] - 800.0).abs() < 1e-8);
+    assert!((sample.output.force.x - 800.0).abs() < 1e-8);
     w.scene
         .set_body_pose(
             chassis,
@@ -434,8 +483,18 @@ fn triangle_mesh_surface_and_disabled_terrain_have_live_readout() {
 
 struct InvalidTire;
 impl TireModel for InvalidTire {
-    fn evaluate(&self, _: f64, _: f64, _: f64, _: f64) -> (f64, f64, f64) {
-        (f64::NAN, 0.0, 0.0)
+    fn forces(&self, _: &TireSlip) -> TireForces {
+        TireForces {
+            fx: f64::NAN,
+            ..Default::default()
+        }
+    }
+    fn compliance(&self, _: &TireSlip) -> TireCompliance {
+        TireCompliance {
+            slip_stiffness: [1.0; 2],
+            relaxation_length: [0.1; 2],
+            grip: 1.0e3,
+        }
     }
 }
 
@@ -735,7 +794,7 @@ fn shear_fixture() -> (
 fn pressure_shear_survives_unrelated_rebuild_and_failed_steps() {
     let (mut reference, _, _, _, _) = shear_fixture();
     reference.step(0.001).unwrap();
-    let expected = reference.wheels.samples(&reference.scene)[0].output.force[0];
+    let expected = reference.wheels.samples(&reference.scene)[0].output.force.x;
     assert!(
         expected > 0.1,
         "static shear must survive zero spin: {expected}"
@@ -758,7 +817,7 @@ fn pressure_shear_survives_unrelated_rebuild_and_failed_steps() {
         .is_err()
     );
     w.step(0.001).unwrap();
-    let actual = w.wheels.samples(&w.scene)[0].output.force[0];
+    let actual = w.wheels.samples(&w.scene)[0].output.force.x;
     assert!(
         (actual - expected).abs() < 1e-10,
         "shear changed across rebuild/rollback {actual} != {expected}"
@@ -791,7 +850,7 @@ fn pressure_shear_clears_on_teleport_and_ground_loss() {
                 .unwrap();
         }
         w.step(0.001).unwrap();
-        let force = w.wheels.samples(&w.scene)[0].output.force[0];
+        let force = w.wheels.samples(&w.scene)[0].output.force.x;
         assert!(
             force.abs() < 1e-10,
             "teleport={teleport} residual force={force}"
@@ -1005,7 +1064,10 @@ fn a_wheel_reads_the_ground_beneath_it_among_others() {
     slab(&mut w, -2.0, 0.2, 3.0);
     slab(&mut w, 8.0, 0.2, -2.0);
     w.scene
-        .set_body_pose(chassis, Transform::from_translation(Vec3::new(3.0, 0.49, -2.0)))
+        .set_body_pose(
+            chassis,
+            Transform::from_translation(Vec3::new(3.0, 0.49, -2.0)),
+        )
         .unwrap();
     w.step(0.001).unwrap();
     let samples = w.wheels.samples(&w.scene);

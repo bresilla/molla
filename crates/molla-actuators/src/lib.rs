@@ -43,6 +43,11 @@ pub use controller_pipeline_pd::{ControllerPipelinePd, ControllerPipelinePdConfi
 pub use controller_pipeline_pid::{ControllerPipelinePid, ControllerPipelinePidConfig};
 #[cfg(feature = "gpu")]
 pub use delay::{Delay, DelayConfig};
+pub use molla_sim::actuator::{
+    ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorState, ActuatorTransmission,
+    AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve, Transmission,
+    actuator_transmission, evaluate_actuators,
+};
 pub use muscle::{
     DEFAULT_TAU_ACTIVATION, DEFAULT_TENDON_STIFFNESS_RATIO, Muscle, MuscleConfig, force_length,
     force_velocity, tendon_force, update_muscle_activation,

@@ -26,10 +26,12 @@ struct Params {
 }
 
 struct Material {
-    // mu, lambda, density, alpha
+    // mu, lambda, density, friction angle in degrees
     elastic: vec4<f32>,
     // hardening h0, h1, h2, h3 in degrees; h0 < 0 disables hardening
     hardening: vec4<f32>,
+    // cohesion, tensile strength (Pa), unused, unused
+    cohesion: vec4<f32>,
 }
 
 struct Collider {
@@ -537,22 +539,49 @@ fn dp_alpha(phi_deg: f32) -> f32 {
     return sqrt(2.0 / 3.0) * 2.0 * s / (3.0 - s);
 }
 
+fn dp_intercept(phi_deg: f32, cohesion: f32) -> f32 {
+    let r = radians(phi_deg);
+    return sqrt(2.0 / 3.0) * 6.0 * cohesion * cos(r) / (3.0 - sin(r));
+}
+
+struct Cone {
+    alpha: f32,
+    k: f32,
+    tension: f32,
+}
+
+fn cone_of(phi_deg: f32, cohesion: vec4<f32>) -> Cone {
+    let alpha = dp_alpha(phi_deg);
+    let k = dp_intercept(phi_deg, cohesion.x);
+    let tension = select(cohesion.y, min(cohesion.y, k / (3.0 * alpha)), alpha > 0.0);
+    return Cone(alpha, k, tension);
+}
+
 struct Projection {
     eps: vec3<f32>,
     vc: f32,
     plastic: f32,
 }
 
-fn project(sigma: vec3<f32>, vc: f32, mu: f32, lambda: f32, alpha: f32) -> Projection {
+// Mean stress capped at the tension limit, excess stored as separation;
+// deviatoric part returned radially onto the shifted cone.
+fn project(sigma: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Projection {
     let eps = log(max(abs(sigma), vec3<f32>(1e-4))) + vec3<f32>(vc / 3.0);
     let tr = eps.x + eps.y + eps.z;
-    if tr >= 0.0 { return Projection(vec3<f32>(0.0), tr, length(eps)); }
+    let cap = cone.tension / (lambda + 2.0 * mu / 3.0);
+    let tr_e = min(tr, cap);
+    let excess = max(tr - cap, 0.0);
     let dev = eps - vec3<f32>(tr / 3.0);
     let norm = length(dev);
     let kappa = (3.0 * lambda + 2.0 * mu) / (2.0 * mu);
-    let dgamma = norm + kappa * tr * alpha;
-    if dgamma <= 0.0 || norm <= 0.0 { return Projection(eps, 0.0, 0.0); }
-    return Projection(eps - dev * (dgamma / norm), 0.0, dgamma);
+    let dgamma = max(norm + kappa * tr_e * cone.alpha - cone.k / (2.0 * mu), 0.0);
+    if excess == 0.0 && (dgamma == 0.0 || norm <= 0.0) { return Projection(eps, 0.0, 0.0); }
+    let shrink = select(0.0, min(dgamma, norm) / norm, norm > 0.0);
+    return Projection(
+        dev * (1.0 - shrink) + vec3<f32>(tr_e / 3.0),
+        excess,
+        sqrt(dgamma * dgamma + excess * excess / 3.0),
+    );
 }
 
 @compute @workgroup_size(WG)
@@ -592,13 +621,13 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let mu = mat.elastic.x;
     let lambda = mat.elastic.y;
     let s0 = ps[2u * p];
-    var alpha = mat.elastic.w;
+    var phi = mat.elastic.w;
     if mat.hardening.x >= 0.0 {
         let h = mat.hardening;
-        alpha = dp_alpha(h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w));
+        phi = h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w);
     }
     let svd = svd3(f_trial);
-    let pr = project(svd.s, pv[p].w, mu, lambda, alpha);
+    let pr = project(svd.s, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
     let f_new = svd.u * mat3x3<f32>(
         vec3<f32>(exp(pr.eps.x), 0.0, 0.0),
         vec3<f32>(0.0, exp(pr.eps.y), 0.0),

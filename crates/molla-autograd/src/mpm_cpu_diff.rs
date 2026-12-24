@@ -1,11 +1,12 @@
 //! Stage 38.1 — **CPU-only differentiable MPM** forward pass + tape.
 //!
-//! A minimal explicit MPM (APIC transfer, quadratic B-spline weights,
-//! co-rotated Saint-Venant Kirchhoff elasticity, no plasticity) in `f64`
-//! on plain `Vec<Real>`. It records a per-step tape so the reverse pass
-//! in [`crate::mpm_adjoint`] can walk it backwards to produce `dJ/dE`
-//! (or `dJ/dv₀`). The PK1 stress is smooth everywhere, so the chain rule
-//! applies without case splits.
+//! A minimal explicit MPM on host `f64` (APIC transfer, quadratic
+//! B-spline weights, co-rotated Saint-Venant Kirchhoff elasticity, no
+//! plasticity) that records a per-step tape, so the reverse pass in
+//! [`crate::mpm_adjoint`] can walk it backwards to produce `dJ/dE` (or
+//! `dJ/dv₀`). The GPU granular solver with Drucker-Prager plasticity is
+//! `molla-granular`; it uses the same weights and node lattice but has
+//! no adjoint.
 //!
 //! # Forward pipeline (one substep)
 //!
@@ -210,7 +211,7 @@ pub fn lame(youngs: Real, poisson: Real) -> (Real, Real) {
 
 /// Quadratic B-spline weights at offset `fx ∈ [0.5, 1.5)`. Returns
 /// `(w0, w1, w2)` covering the three nodes of the stencil. Matches the
-/// `quad_weights` helper in `shaders/mpm.wgsl`:
+/// `bspline` helper in molla-granular's `granular.wgsl`:
 ///
 /// ```text
 /// w0 = 0.5 · (1.5 − fx)²
@@ -379,7 +380,7 @@ pub fn frob_dot(a: Mat3, b: Mat3) -> Real {
 
 /// Run `steps` substeps of CPU diff-MPM forward, recording the full
 /// tape. The caller can then call into
-/// [`crate::mpm_adjoint::backward`] to get `dJ/dE` for
+/// [`crate::mpm_adjoint::backward`] to get the Lamé-constant gradient for
 /// a loss defined on the **final** particle positions.
 pub fn forward_with_tape(
     cfg: &MpmCpuConfig,
@@ -476,15 +477,7 @@ fn step_once_record(
                     let Some(ci) = cell_idx(cfg, ix, iy, iz) else {
                         continue;
                     };
-                    // Grid node at `ix · dx + origin` (integer lattice — the
-                    // matches `shaders/mpm.wgsl`'s convention exactly
-                    // (see the comment around line 386 of that shader).
-                    // The first-moment partition is not exactly zero
-                    // under this convention — the GPU forward
-                    // compensates via the clamped-σ Neo-Hookean stress
-                    // bound. For the diff-MPM forward we accept the
-                    // small drift in exchange for byte-identical
-                    // behaviour with `shaders/mpm.wgsl::p2g/g2p`.
+                    // Grid node at `ix · dx + origin` on the integer lattice.
                     let node_pos = origin + Vec3::new(ix as Real, iy as Real, iz as Real) * dx;
                     let xn_xp = node_pos - pos;
                     let aff = c * xn_xp;

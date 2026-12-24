@@ -297,6 +297,22 @@ impl<'a> Convex<'a> {
         (points, self.radius)
     }
 
+    /// World face normals of a box or merged hull core; empty for others.
+    fn face_normals(&self) -> Vec<Vec3> {
+        let Core::Shape(s) = self.core else {
+            return Vec::new();
+        };
+        match (s.geom, self.polytope) {
+            (ShapeGeometry::Box { .. }, _) => [Vec3::X, Vec3::Y, Vec3::Z]
+                .map(|axis| s.xf.rotation * axis)
+                .to_vec(),
+            (ShapeGeometry::ConvexHull { .. }, Some(p)) => {
+                p.faces.iter().map(|f| s.xf.rotation * f.0).collect()
+            }
+            _ => Vec::new(),
+        }
+    }
+
     fn curved(&self) -> bool {
         match self.core {
             Core::Point(_) | Core::Segment(..) => false,
@@ -445,6 +461,9 @@ pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<Contact
     let depth_along = |n: Vec3| (a.core.support(n) - b.core.support(-n)).dot(n);
     let towards = b.core.centre() - a.core.centre();
     let mut candidates = vec![-normal, towards.normalize_or_zero()];
+    for n in a.face_normals().into_iter().chain(b.face_normals()) {
+        candidates.push(if n.dot(towards) < 0.0 { -n } else { n });
+    }
     if let (Core::Segment(a0, a1), Core::Segment(b0, b1)) = (a.core, b.core) {
         let across = (a1 - a0).cross(b1 - b0).normalize_or_zero();
         candidates.push(if across.dot(towards) < 0.0 {
@@ -1197,6 +1216,48 @@ mod tests {
         for c in &out {
             assert!((c.separation + 0.03).abs() < 1e-12, "{c:?}");
             assert!((c.normal - Vec3::Y).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn boxes_overlapping_by_microns_keep_the_face_normal() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let lower = Transform::new(
+            Vec3::new(
+                -0.4400117052964188,
+                1.2248957879632992e-11,
+                0.6989876802714853,
+            ),
+            Quat::from_xyzw(
+                2.9554800693617216e-12,
+                -3.651953225078582e-5,
+                -2.6736944327236317e-11,
+                0.9999999993331619,
+            )
+            .normalize(),
+        );
+        let upper = Transform::new(
+            Vec3::new(
+                -0.550015230636229,
+                1.4721112895391516e-11,
+                0.8989647354055819,
+            ),
+            Quat::from_xyzw(
+                2.2373613381744432e-11,
+                5.329536896429985e-5,
+                -4.691696515081553e-11,
+                0.9999999985798018,
+            )
+            .normalize(),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&convex(cube, lower), &convex(cube, upper), 0.0, &mut out);
+        assert_eq!(out.len(), 4, "{out:?}");
+        for c in &out {
+            assert!(c.normal.z > 0.9999, "{c:?}");
+            assert!((-1.0e-4..=0.0).contains(&c.separation), "{c:?}");
         }
     }
 

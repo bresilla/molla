@@ -259,6 +259,7 @@ fn normal_contact_rows_and_com_wrenches_match_cpu_materials_and_boundaries() {
                         CoefficientCombineRule::Multiply,
                         CoefficientCombineRule::Max,
                     ][i % 4],
+                    ..ContactMaterial::default()
                 },
             )
             .unwrap();

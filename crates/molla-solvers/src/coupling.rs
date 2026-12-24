@@ -358,7 +358,7 @@ pub fn strand_static_proxy(world: &RigidWorld) -> Result<Option<RigidProxy>> {
 ///
 /// Each [`StrandRigid::step`] steps the world first, solves the strands against proxies of
 /// `bodies` (and of the static colliders, appended last) at the world's end state, then
-/// applies the strands' impulse to every dynamic body.
+/// moves every dynamic body to its corrected proxy pose and applies the strands' impulse.
 #[derive(Clone, Debug)]
 pub struct StrandRigid {
     pub bodies: Vec<BodyHandle>,
@@ -396,7 +396,12 @@ impl StrandRigid {
         world.step(config.dt)?;
         let mut coupling = self.coupling(world)?;
         let report = crate::strands::step_coupled(model, config, &mut coupling)?;
-        for (&body, feedback) in self.bodies.iter().zip(&report.bodies) {
+        for ((&body, feedback), proxy) in
+            self.bodies.iter().zip(&report.bodies).zip(&coupling.bodies)
+        {
+            if proxy.inverse_mass > 0.0 {
+                world.scene.set_body_pose(body, proxy.pose)?;
+            }
             let BodyFeedback {
                 linear_impulse,
                 angular_impulse,
@@ -404,5 +409,351 @@ impl StrandRigid {
             apply_impulse(world, body, linear_impulse, angular_impulse)?;
         }
         Ok(report)
+    }
+}
+
+/// Fluid boundary samples of one collider in its own frame, sunk
+/// [`crate::sph_scene::BOUNDARY_INSET`] spacings below the surface.
+pub fn fluid_samples(geometry: &ColliderGeometry, spacing: Real) -> Result<Vec<Vec3>> {
+    use crate::sph_scene::{
+        BOUNDARY_INSET, surface_box, surface_capsule, surface_cylinder, surface_sphere,
+    };
+    let inset = BOUNDARY_INSET * spacing;
+    let shrink = |r: Real| {
+        if r > inset {
+            Ok(r - inset)
+        } else {
+            Err(invalid("collider is thinner than the fluid boundary inset"))
+        }
+    };
+    Ok(match geometry {
+        ColliderGeometry::Ball { radius } => surface_sphere(shrink(*radius)?, spacing),
+        ColliderGeometry::Cuboid { half_extents } => surface_box(
+            Vec3::new(
+                shrink(half_extents.x)?,
+                shrink(half_extents.y)?,
+                shrink(half_extents.z)?,
+            ),
+            spacing,
+        ),
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        } => surface_capsule(shrink(*radius)?, *half_height, spacing),
+        ColliderGeometry::CapsuleEndpoints { a, b, radius } => {
+            let pose = geometry.geometry_transform()?;
+            surface_capsule(shrink(*radius)?, 0.5 * a.distance(*b), spacing)
+                .into_iter()
+                .map(|p| pose.transform_point(p))
+                .collect()
+        }
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        } => surface_cylinder(shrink(*radius)?, shrink(*half_height)?, spacing),
+        ColliderGeometry::RoundCylinder {
+            half_height,
+            radius,
+            border_radius,
+        } => surface_cylinder(
+            shrink(radius + border_radius)?,
+            shrink(half_height + border_radius)?,
+            spacing,
+        ),
+        _ => {
+            return Err(invalid(
+                "fluid boundaries support ball, cuboid, capsule and cylinder colliders",
+            ));
+        }
+    })
+}
+
+/// Body-frame fluid boundary samples of every collider on `body`.
+pub fn body_fluid_samples(
+    world: &RigidWorld,
+    body: BodyHandle,
+    spacing: Real,
+) -> Result<Vec<Vec3>> {
+    let mut out = Vec::new();
+    for collider in body_colliders(world, body)? {
+        for p in fluid_samples(&collider.geometry, spacing)? {
+            out.push(collider.local.transform_point(p));
+        }
+    }
+    Ok(out)
+}
+
+/// World-space fluid boundary samples of every static collider.
+pub fn static_fluid_samples(world: &RigidWorld, spacing: Real) -> Result<Vec<[f32; 3]>> {
+    let mut out = Vec::new();
+    for collider in static_colliders(world)? {
+        for p in fluid_samples(&collider.geometry, spacing)? {
+            let p = collider.local.transform_point(p);
+            out.push([p.x as f32, p.y as f32, p.z as f32]);
+        }
+    }
+    Ok(out)
+}
+
+/// Couples [`crate::sph::SphSimulation`] rigid bodies to [`RigidWorld`] bodies:
+/// body `i` of the simulation follows `bodies[i]`. Each [`Self::step`] runs
+/// the fluid on the bodies' current state, then steps the world with the
+/// mean fluid wrench applied for that one step.
+#[cfg(feature = "gpu")]
+#[derive(Clone, Debug)]
+pub struct SphRigid {
+    pub bodies: Vec<BodyHandle>,
+}
+
+#[cfg(feature = "gpu")]
+impl SphRigid {
+    /// Fluid-side bodies sampled from the colliders of `bodies` at `spacing`, at their current state.
+    pub fn sample(
+        world: &RigidWorld,
+        bodies: Vec<BodyHandle>,
+        spacing: Real,
+    ) -> Result<(Self, Vec<crate::sph::SphRigidBody>)> {
+        let coupled = Self { bodies };
+        let samples = coupled
+            .bodies
+            .iter()
+            .map(|&b| {
+                let mut body =
+                    crate::sph::SphRigidBody::new(body_fluid_samples(world, b, spacing)?);
+                set_fluid_body(&mut body, &body_state(world, b)?);
+                Ok(body)
+            })
+            .collect::<Result<_>>()?;
+        Ok((coupled, samples))
+    }
+
+    /// Copy every body's pose and velocity into the simulation.
+    pub fn sync(&self, world: &RigidWorld, sim: &mut crate::sph::SphSimulation) -> Result<()> {
+        if sim.body_count() != self.bodies.len() {
+            return Err(invalid(
+                "simulation and coupling disagree on the body count",
+            ));
+        }
+        for (i, &body) in self.bodies.iter().enumerate() {
+            set_fluid_body(sim.body_mut(i), &body_state(world, body)?);
+        }
+        Ok(())
+    }
+
+    /// `substeps` fluid steps of `dt`, then one world step of `dt * substeps`
+    /// under the mean fluid wrench. Returns those wrenches.
+    pub fn step(
+        &self,
+        world: &mut RigidWorld,
+        sim: &mut crate::sph::SphSimulation,
+        engine: &crate::compute::Engine,
+        dt: f32,
+        substeps: u32,
+    ) -> Result<Vec<crate::sph::SphWrench>> {
+        self.sync(world, sim)?;
+        let wrenches = sim.step_fsi(engine, dt, substeps)?;
+        for (&body, w) in self.bodies.iter().zip(&wrenches) {
+            add_wrench(world, body, w.force, w.torque)?;
+        }
+        world.step(dt as Real * substeps as Real)?;
+        for (&body, w) in self.bodies.iter().zip(&wrenches) {
+            add_wrench(world, body, -w.force, -w.torque)?;
+        }
+        Ok(wrenches)
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn set_fluid_body(body: &mut crate::sph::SphRigidBody, state: &BodyState) {
+    body.pose = state.pose;
+    body.com = state.com();
+    body.linear_velocity = state.linear_velocity;
+    body.angular_velocity = state.angular_velocity;
+}
+
+/// Area of `geometry` projected on the plane normal to the unit `direction`,
+/// both in the collider frame.
+pub fn projected_area(geometry: &ColliderGeometry, direction: Vec3) -> Result<Real> {
+    let pi = std::f64::consts::PI;
+    let axial = |radius: Real, half_height: Real, capped: bool| {
+        let side = (1.0 - direction.y * direction.y).max(0.0).sqrt();
+        let caps = if capped {
+            pi * radius * radius
+        } else {
+            direction.y.abs() * pi * radius * radius
+        };
+        caps + side * 4.0 * radius * half_height
+    };
+    Ok(match geometry {
+        ColliderGeometry::Ball { radius } => pi * radius * radius,
+        ColliderGeometry::Cuboid { half_extents: h } => {
+            4.0 * (direction.x.abs() * h.y * h.z
+                + direction.y.abs() * h.x * h.z
+                + direction.z.abs() * h.x * h.y)
+        }
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        } => axial(*radius, *half_height, true),
+        ColliderGeometry::CapsuleEndpoints { a, b, radius } => {
+            let along = geometry.geometry_transform()?.rotation.inverse() * direction;
+            let side = (1.0 - along.y * along.y).max(0.0).sqrt();
+            pi * radius * radius + side * 2.0 * radius * a.distance(*b)
+        }
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        } => axial(*radius, *half_height, false),
+        ColliderGeometry::RoundCylinder {
+            half_height,
+            radius,
+            border_radius,
+        } => axial(radius + border_radius, half_height + border_radius, false),
+        ColliderGeometry::Ellipsoid { half_axes: h } => {
+            let scaled = Vec3::new(
+                h.y * h.z * direction.x,
+                h.x * h.z * direction.y,
+                h.x * h.y * direction.z,
+            );
+            pi * scaled.length()
+        }
+        ColliderGeometry::Cone {
+            half_height,
+            radius,
+        } => {
+            let along = radius * direction.y.abs();
+            let apex = 2.0 * half_height * (1.0 - direction.y * direction.y).max(0.0).sqrt();
+            if apex <= along {
+                pi * radius * along
+            } else {
+                let wedge = (apex * apex - along * along).sqrt() * radius;
+                pi * radius * along + wedge - radius * along * (along / apex).acos()
+            }
+        }
+        _ => {
+            return Err(invalid(
+                "air drag supports ball, cuboid, capsule, cylinder, ellipsoid and cone colliders",
+            ));
+        }
+    })
+}
+
+/// Drag force on a body at `point`; the air receives `-force` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DragLoad {
+    pub body: BodyHandle,
+    pub point: Vec3,
+    pub force: Vec3,
+}
+
+/// Quadratic air drag `F = rho Cd A |u| u / 2` on every collider of `bodies`,
+/// with `u` the air velocity relative to the collider centre and `A` the
+/// area projected across `u`. Air velocity is sampled at [`Self::sample_points`].
+#[derive(Clone, Debug)]
+pub struct AirDrag {
+    pub bodies: Vec<BodyHandle>,
+    pub coefficient: Real,
+}
+
+impl AirDrag {
+    fn colliders(&self, world: &RigidWorld) -> Result<Vec<(BodyHandle, BodyState, BodyCollider)>> {
+        let mut out = Vec::new();
+        for &body in &self.bodies {
+            let state = body_state(world, body)?;
+            for collider in body_colliders(world, body)? {
+                out.push((body, state, collider));
+            }
+        }
+        Ok(out)
+    }
+
+    /// World centre of every collider, in the order [`Self::loads`] expects air velocities.
+    pub fn sample_points(&self, world: &RigidWorld) -> Result<Vec<Vec3>> {
+        Ok(self
+            .colliders(world)?
+            .iter()
+            .map(|(_, state, c)| state.pose.transform_point(c.local.position))
+            .collect())
+    }
+
+    /// Drag on each collider over a step of `dt`, given the air velocity at each sample point.
+    /// The force is semi-implicit in the body's own velocity, so light bodies do not overshoot.
+    pub fn loads(
+        &self,
+        world: &RigidWorld,
+        air: &[Vec3],
+        density: Real,
+        dt: Real,
+    ) -> Result<Vec<DragLoad>> {
+        let colliders = self.colliders(world)?;
+        if air.len() != colliders.len() {
+            return Err(invalid("one air velocity per collider is required"));
+        }
+        if !(density >= 0.0 && self.coefficient >= 0.0 && dt > 0.0) {
+            return Err(invalid("drag needs non-negative density and coefficient"));
+        }
+        let mut loads = Vec::with_capacity(air.len());
+        for ((body, state, collider), wind) in colliders.iter().zip(air) {
+            let point = state.pose.transform_point(collider.local.position);
+            let relative = *wind - state.velocity_at(point);
+            let speed = relative.length();
+            if !speed.is_finite() {
+                return Err(invalid("non-finite air velocity"));
+            }
+            let mut force = Vec3::ZERO;
+            if speed > 0.0 {
+                let local =
+                    (state.pose.rotation * collider.local.rotation).inverse() * (relative / speed);
+                let gain = 0.5
+                    * density
+                    * self.coefficient
+                    * projected_area(&collider.geometry, local)?
+                    * speed;
+                force = relative * gain / (1.0 + dt * gain * state.inverse_mass);
+            }
+            loads.push(DragLoad {
+                body: *body,
+                point,
+                force,
+            });
+        }
+        Ok(loads)
+    }
+
+    /// Step the world by `dt` under the drag of `air`, then deposit the
+    /// reactions inside the grid of `reactions`, if given.
+    pub fn step(
+        &self,
+        world: &mut RigidWorld,
+        air: &[Vec3],
+        density: Real,
+        dt: Real,
+        reactions: Option<&mut crate::airflow::AirForces>,
+    ) -> Result<Vec<DragLoad>> {
+        let loads = self.loads(world, air, density, dt)?;
+        let mut wrenches = Vec::with_capacity(self.bodies.len());
+        for &body in &self.bodies {
+            let com = body_state(world, body)?.com();
+            let (force, torque) = loads
+                .iter()
+                .filter(|l| l.body == body)
+                .fold((Vec3::ZERO, Vec3::ZERO), |(f, t), l| {
+                    (f + l.force, t + (l.point - com).cross(l.force))
+                });
+            add_wrench(world, body, force, torque)?;
+            wrenches.push((body, force, torque));
+        }
+        world.step(dt)?;
+        for (body, force, torque) in wrenches {
+            add_wrench(world, body, -force, -torque)?;
+        }
+        if let Some(reactions) = reactions {
+            for load in &loads {
+                if reactions.covers(load.point) {
+                    reactions.add(load.point, -load.force)?;
+                }
+            }
+        }
+        Ok(loads)
     }
 }

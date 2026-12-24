@@ -2,12 +2,12 @@ use crate::gallery::prelude::*;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
 use molla_solvers::wheel_forces::WheelDesc;
-use molla_vehicle::TmSimpleTire;
+use molla_vehicle::BrushTire;
 use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "vehicle_terrain",
-    about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, TMsimple tyres).",
+    about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, brush tyres).",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Orbit {
         start: camera([-0.75, 0.3, 0.0], 16.0, 0.6, 0.7),
@@ -195,11 +195,14 @@ fn build() -> Result<Box<dyn Scene>> {
                 radius: RADIUS,
                 normal_stiffness: load / (0.06 * RADIUS),
                 normal_damping: 0.15 * (load / (0.06 * RADIUS) * load / 9.81).sqrt(),
-                tire: Arc::new(TmSimpleTire {
-                    c_kappa: 10.0 * load,
-                    c_alpha: 8.0 * load,
-                    pneumatic_trail: 0.03 * RADIUS,
-                }),
+                tire: Arc::new(BrushTire::from_slip_stiffness(
+                    RADIUS,
+                    load,
+                    0.09 * RADIUS,
+                    10.0,
+                    8.0,
+                    1.0,
+                )),
             },
         )?;
         wheels.push(Wheel {
