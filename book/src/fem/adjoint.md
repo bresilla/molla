@@ -219,5 +219,5 @@ gradients to ~1e-3 relative.
 - [Element kernels](./elements.md#linear-isotropic-elasticity) — the
   per-cell elasticity stiffness that `compute_grad_youngs`
   re-assembles per element.
-- [Autograd](../autograd/overview.md) (when documented) — the upper
+- [Tape-based autograd](../autograd/tape.md) — the upper
   layer that wraps adjoint solves into a tape.

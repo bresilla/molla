@@ -2624,3 +2624,25 @@ help:
 	@echo
 
 h: help
+
+# --- E1 gallery ---
+GALLERY_OUT ?= target/gallery
+GALLERY_RUN = $(CARGO) run -q --release -p molla_cables --bin molla_gallery --
+
+.PHONY: capture-gallery capture-gallery-all verify-gallery
+
+capture-gallery:
+	@test -n "$(SCENE)" || { echo "usage: make capture-gallery SCENE=<name>"; exit 2; }
+	@mkdir -p '$(GALLERY_OUT)'
+	@rm -f '$(GALLERY_OUT)/$(SCENE).mp4' '$(GALLERY_OUT)/$(SCENE).txt'
+	@$(RUN_WITH) $(GALLERY_RUN) --scene $(SCENE) --video '$(GALLERY_OUT)/$(SCENE).mp4'
+
+capture-gallery-all:
+	@mkdir -p '$(GALLERY_OUT)'
+	@for scene in $$($(GALLERY_RUN) --list | cut -f1); do \
+		rm -f "$(GALLERY_OUT)/$$scene.mp4" "$(GALLERY_OUT)/$$scene.txt"; \
+		$(RUN_WITH) $(GALLERY_RUN) --scene $$scene --video "$(GALLERY_OUT)/$$scene.mp4" || exit 1; \
+	done
+
+verify-gallery:
+	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)

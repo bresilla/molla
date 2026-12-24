@@ -110,7 +110,7 @@ produce face-matched periodic geometry on their axes. For
 unstructured meshes the caller has to ensure the face pairs match up
 exactly.
 
-The viewer scene `DgBurgersShock` (#96) uses this to roll a shock
+A periodic Burgers shock uses this to roll the shock
 periodically; the algorithm correctness is checked by the
 `periodic_face_pairs_finds_matching_boundary_edges_on_grid` unit
 test.

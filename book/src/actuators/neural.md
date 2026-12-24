@@ -16,7 +16,7 @@ the [composable actuator pipeline](./pipeline.md) via the
 so downstream clamping (effort cap, DC-motor envelope, etc.) sees
 the policy's output just like any other controller's.
 
-Source: `crates/molla/src/actuators/controller_neural_mlp.rs`,
+Source: `crates/molla-actuators/src/controller_neural_mlp.rs`,
 `controller_neural_lstm.rs`. Shaders:
 `shaders/actuator_neural_mlp.wgsl` + `actuator_neural_mlp_scatter.wgsl`,
 `shaders/actuator_neural_lstm.wgsl`.

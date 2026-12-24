@@ -1,10 +1,10 @@
 # Shape primitives
 
 The collision pipeline is parameterised over a single enum
-([`ShapeGeometry`](https://github.com/anthropics/molla/blob/main/crates/molla/src/sim/builder.rs#L17)
-in `crates/molla/src/sim/builder.rs:17`) covering every primitive
+([`ShapeGeometry`](https://github.com/anthropics/molla/blob/main/crates/molla-sim/src/builder.rs#L17)
+in `crates/molla-sim/src/builder.rs:17`) covering every primitive
 molla knows how to collide. Each variant ships a closed-form support
-function (`crates/molla/src/geometry/support.rs`) so GJK
+function (`crates/molla-geometry/src/support.rs`) so GJK
 ([GJK](./gjk.md)), EPA ([EPA](./epa.md)), and MPR ([MPR](./mpr.md))
 can drive every convex shape uniformly.
 
@@ -32,7 +32,7 @@ pub enum ShapeGeometry {
 
 Every convex variant has an analytic
 `support(direction) -> point` map declared in
-`crates/molla/src/geometry/support.rs`. The signatures (slightly
+`crates/molla-geometry/src/support.rs`. The signatures (slightly
 abridged):
 
 ```rust
@@ -57,7 +57,7 @@ pub fn support_minkowski  (
 The public `support` rotates `dir_world` into shape-local space via
 `xf.rotation.conjugate()`, evaluates the analytic map, and rotates
 the result back. Degenerate (zero-length) directions short-circuit
-to the shape origin (`crates/molla/src/geometry/support.rs:29-34`).
+to the shape origin (`crates/molla-geometry/src/support.rs:29-34`).
 
 ### Per-shape formulas
 

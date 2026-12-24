@@ -14,7 +14,7 @@ with:
    into a 6-DoF wrench per registered rigid body.
 
 ```rust,ignore
-use molla::compute::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
+use molla::solvers::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
 
 let mut cfg = MpmConfig::sand_calibrated();
 cfg.time_step = MpmTimeStep::Implicit { jacobi_iters: 3 };
@@ -203,7 +203,7 @@ to the legacy global-atomic path; correctness is preserved either way.
 into a single command encoder + single `queue.submit`**, sharing
 pre-allocated uniform + readback staging buffers. The legacy
 `MpmSimulation::step` is now a back-compat wrapper that calls
-`step_n(_, _, 1)`. The viewer + perf tests use the batched path;
+`step_n(_, _, 1)`. The perf tests use the batched path;
 `tests/mpm_perf.rs::mpm_step_n_beats_individual_steps` proves the
 **9.1× speedup at 60 substeps** (well above the 2× DoD).
 

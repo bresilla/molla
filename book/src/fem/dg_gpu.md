@@ -61,7 +61,7 @@ that can be ping-ponged into the next GPU flux sweep.
 Per the precedents in the FEM stack (elasticity assembly, transient
 stepper) the GPU port should deliver:
 
-- ~10-15× per-step throughput on the SWE dam-break viewer scene at
+- ~10-15× per-step throughput on the SWE dam-break problem at
   64×64 grid (target hardware: RTX 4080).
 - Lower memory bandwidth than the CPU version because the per-face
   flux only reads 6–20 DoFs (two cells × 3–10 DoFs each) and writes

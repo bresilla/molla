@@ -168,9 +168,7 @@ pub fn build_cavity_bcs_2d(mesh: &FemMesh, th: &MixedTaylorHood, lid_velocity: R
 
 builds the canonical Stokes / NS test: zero velocity on three walls,
 \\( (u_{\text{lid}}, 0) \\) on the top wall, pressure anchored at the
-bottom-left corner. The viewer scene `StokesCavity2D` runs this and
-the resulting streamlines match Ghia-Ghia-Shin's 1982 reference at
-Re = 100.
+bottom-left corner.
 
 ## FFT-Poisson fractional-step (`fft_ns.rs`)
 
@@ -200,9 +198,6 @@ with the constant nullspace gauge-fixed at \\( \mathbf{k} = 0 \\). The
 staggered-grid gradients) and the wide stencil (for collocated
 central-difference gradients) — passing the wrong one produces
 checkerboard divergence on the odd-even mode.
-
-This is the path the `WarpNavierStokesFftDemo` viewer scene uses
-because it gets to a working 2D NS in two screens of code.
 
 ## GPU port — `stokes_gpu.rs`
 

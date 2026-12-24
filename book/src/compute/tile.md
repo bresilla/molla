@@ -4,7 +4,7 @@ Stage 37.8 bundled together a small suite of reusable compute
 primitives — workgroup-tiled GEMM, separable convolution, named
 filters, block-Cholesky factorisation, stream compaction, and a
 Monte-Carlo gradient estimator. They live in
-`crates/molla/src/compute/tile_*.rs` and share two conventions:
+`crates/molla-compute-primitives/src/tile_*.rs` and share two conventions:
 
 - A **CPU reference** function (`*_cpu`) that's the precision oracle
   and the no-feature fallback.
@@ -59,7 +59,7 @@ pub fn convolve_separable_cpu(
 
 Two-pass separable 5-tap convolution with clamp-to-edge boundary.
 The GPU side wires two pipelines (`conv_horiz`, `conv_vert`) and
-chains them through a scratch buffer. Used by viewer post-processing,
+chains them through a scratch buffer. Used for post-processing,
 preview filters, and the Stage 37.x wave-equation experiments.
 
 ## `tile_filtering` — named filter wrappers

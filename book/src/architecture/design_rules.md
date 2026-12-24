@@ -17,7 +17,7 @@ Concrete consequences:
   and a WGSL device implementation. They produce the same output
   modulo float-op ordering nondeterminism.
 - Every solver exposes `new_cpu()` and `new_gpu(&engine)` constructors.
-  The viewer can swap backends at runtime by dropping the old solver
+  An application can swap backends at runtime by dropping the old solver
   and constructing the new one.
 - Every kernel has a `tests/<name>_gpu.rs` parity test that runs
   both backends on identical inputs and asserts trajectory agreement
@@ -185,7 +185,7 @@ host until the substep is done.
 ## 7. Errors are typed, no `anyhow` in the engine
 
 `molla::core::Error` is a `thiserror`-derived enum. Library code
-never uses `anyhow::Result` — that's reserved for the viewer and
+never uses `anyhow::Result` — that is reserved for
 applications. The reason is the standard library-hygiene one:
 applications want to add context; libraries want to be exhaustively
 matchable.

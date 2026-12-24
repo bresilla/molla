@@ -8,7 +8,7 @@ the values needed to evaluate its adjoint; `Tape::backward(seed)`
 walks the recorded list in reverse and accumulates per-`TapeId`
 gradients.
 
-Source: `crates/molla/src/autograd/tape.rs`.
+Source: `crates/molla-autograd/src/tape.rs`.
 
 ## Why CPU only (for now)
 

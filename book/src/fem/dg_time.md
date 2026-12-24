@@ -111,8 +111,7 @@ log-log slope of error vs `dt`. Expected slopes:
 
 The test fixture is intentionally trivial — the goal is to verify
 the time integrator in isolation. Validation against full DG spatial
-problems (Burgers shock, SWE dam-break) happens in the viewer scenes
-which compare against analytic reference solutions.
+problems (Burgers shock, SWE dam-break) lives in `crates/molla-fem/tests/fem_dg_*.rs`.
 
 ## CFL guidance
 
@@ -124,8 +123,8 @@ bound is roughly
 \\]
 
 — so DG-P2 typically asks for ~5× smaller \\( \Delta t \\) than DG-P0
-at the same `h`, and ~3× smaller than DG-P1. The advection-dominated
-viewer scenes set `dt` based on the dominant wave speed; SWE scenes
+at the same `h`, and ~3× smaller than DG-P1. For advection-dominated
+problems set `dt` from the dominant wave speed; for SWE
 include the gravity-wave contribution \\( \sqrt{gh} \\).
 
 ## Cross-references

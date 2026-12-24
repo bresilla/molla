@@ -12,7 +12,7 @@ Three variants ship today, all configurable via the
   table, useful for joints whose available effort drops near hard
   limits.
 
-Source: `crates/molla/src/actuators/clamping/`. Shaders:
+Source: `crates/molla-actuators/src/clamping/`. Shaders:
 `shaders/clamping_*.wgsl`. Every clamp reads its inputs, computes
 the clipped effort, and writes it back into the same
 `joint_force[dof]` slot — no auxiliary buffers, no host
