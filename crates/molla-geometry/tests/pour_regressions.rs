@@ -788,6 +788,34 @@ fn hull_over_heightfield_edge_reports_no_false_depth() {
     run("heightfield / hull #41", ground, hull, false);
 }
 
+/// Box just outside the heightfield's x = 4 border and above the height of
+/// border vertex (4, 0), which the cell's first triangle meets only at that
+/// vertex: no contact may be closer than the box's clearance to the field.
+#[test]
+fn box_beside_heightfield_border_vertex_keeps_its_clearance() {
+    let height = field_height(4.0, 0.0);
+    let cuboid = Side {
+        solid: Solid::Cuboid(Vec3::new(0.1, 0.1, 0.03)),
+        ground: None,
+        pose: pose([4.104, height + 0.104, 0.0], [0.0, 0.0, 0.0, 1.0]),
+    };
+    let ground = Side {
+        solid: Solid::Triangle([Vec3::ZERO; 3]),
+        ground: Some(Ground::Field(grid((32, 24), 0.0, field_height))),
+        pose: Transform::IDENTITY,
+    };
+    let (overlap, axis) = bound(&ground, &cuboid);
+    println!(
+        "box beside the border: clearance {:.4} mm along {axis:.4?}",
+        -1000.0 * overlap
+    );
+    assert!(
+        overlap < -0.004 && overlap > -0.006,
+        "box no longer 4-6 mm clear of the field's border: {overlap}"
+    );
+    run("heightfield / box beside the border", ground, cuboid, false);
+}
+
 /// Cylinder #7 against hull #20 at t = 1.8292 s, overlapping 0.02 mm: the
 /// depth stays within that overlap and the normal points from cylinder to hull.
 #[test]
