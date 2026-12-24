@@ -3,7 +3,9 @@
 use molla_core::{Error, Result};
 use molla_sim::Model;
 
-use crate::math::constitutive::{HingeTerm, VertexBlock, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block};
+use crate::math::constitutive::{
+    HingeTerm, VertexBlock, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block,
+};
 use crate::math::{Real, Vec3};
 
 /// Host copy of the hinge arrays of a model.
@@ -40,7 +42,9 @@ impl HingeBending {
             || bending.coupling_stiffness.len() != couplings
             || bending.vertex_offsets.len() != model.particle_count + 1
         {
-            return Err(Error::Solver("VBD: hinge arrays do not match hinge_count".into()));
+            return Err(Error::Solver(
+                "VBD: hinge arrays do not match hinge_count".into(),
+            ));
         }
         Ok(bending)
     }
@@ -57,23 +61,36 @@ impl HingeBending {
         if a == b {
             return self.stiffness[a as usize];
         }
-        let (lo, hi) = (self.coupling_offsets[a as usize] as usize, self.coupling_offsets[a as usize + 1] as usize);
+        let (lo, hi) = (
+            self.coupling_offsets[a as usize] as usize,
+            self.coupling_offsets[a as usize + 1] as usize,
+        );
         (lo..hi)
             .find(|&slot| self.coupling_hinges[slot] == b)
             .map_or(0.0, |slot| self.coupling_stiffness[slot])
     }
 
     /// Bending force and Gauss-Newton tangent at particle `v`.
-    pub(crate) fn vertex_block(&self, x: &[Vec3], v: usize, terms: &mut Vec<HingeTerm>) -> VertexBlock {
+    pub(crate) fn vertex_block(
+        &self,
+        x: &[Vec3],
+        v: usize,
+        terms: &mut Vec<HingeTerm>,
+    ) -> VertexBlock {
         terms.clear();
-        for slot in (self.vertex_offsets[v] as usize..self.vertex_offsets[v + 1] as usize).step_by(2) {
+        for slot in
+            (self.vertex_offsets[v] as usize..self.vertex_offsets[v + 1] as usize).step_by(2)
+        {
             let hinge = self.vertex_hinges[slot] as usize;
             let Some((theta, gradient)) = dihedral_angle_gradient(self.corners(hinge, x)) else {
                 continue;
             };
             let mut moment = self.stiffness[hinge] * (theta - self.rest[hinge]);
-            for c in self.coupling_offsets[hinge] as usize..self.coupling_offsets[hinge + 1] as usize {
-                moment += self.coupling_stiffness[c] * self.offset(self.coupling_hinges[c] as usize, x);
+            for c in
+                self.coupling_offsets[hinge] as usize..self.coupling_offsets[hinge + 1] as usize
+            {
+                moment +=
+                    self.coupling_stiffness[c] * self.offset(self.coupling_hinges[c] as usize, x);
             }
             terms.push(HingeTerm {
                 hinge: hinge as u32,
@@ -87,12 +104,17 @@ impl HingeBending {
     /// Total bending energy.
     #[cfg(test)]
     pub(crate) fn energy(&self, x: &[Vec3]) -> Real {
-        let offsets: Vec<Real> = (0..self.stiffness.len()).map(|h| self.offset(h, x)).collect();
+        let offsets: Vec<Real> = (0..self.stiffness.len())
+            .map(|h| self.offset(h, x))
+            .collect();
         let mut energy = 0.0;
         for h in 0..offsets.len() {
             energy += 0.5 * self.stiffness[h] * offsets[h] * offsets[h];
             for c in self.coupling_offsets[h] as usize..self.coupling_offsets[h + 1] as usize {
-                energy += 0.5 * self.coupling_stiffness[c] * offsets[h] * offsets[self.coupling_hinges[c] as usize];
+                energy += 0.5
+                    * self.coupling_stiffness[c]
+                    * offsets[h]
+                    * offsets[self.coupling_hinges[c] as usize];
             }
         }
         energy
@@ -108,12 +130,23 @@ mod tests {
     #[test]
     fn vertex_forces_match_finite_differences_of_the_energy() {
         let mut b = ModelBuilder::new();
-        let material = ClothMaterial::neo_hookean(1.0e5, 0.3, 1.0e-3, 0.2).unwrap().with_bending(0.02);
-        b.add_cloth_sheet(Vec3::ZERO, Vec3::X * 0.04, Vec3::Z * 0.03, 5, 4, material, 0.0, WorldId(0))
-            .unwrap();
+        let material = ClothMaterial::neo_hookean(1.0e5, 0.3, 1.0e-3, 0.2)
+            .unwrap()
+            .with_bending(0.02);
+        b.add_cloth_sheet(
+            Vec3::ZERO,
+            Vec3::X * 0.04,
+            Vec3::Z * 0.03,
+            5,
+            4,
+            material,
+            0.0,
+            WorldId(0),
+        )
+        .unwrap();
         let model = b.build().unwrap();
         let bending = HingeBending::new(&model).unwrap();
-        assert!(bending.coupling_hinges.len() > 0);
+        assert!(!bending.coupling_hinges.is_empty());
         let x: Vec<Vec3> = model
             .initial_particle_q
             .host()
@@ -130,7 +163,11 @@ mod tests {
                 plus[v][a] += eps;
                 minus[v][a] -= eps;
                 let fd = -(bending.energy(&plus) - bending.energy(&minus)) / (2.0 * eps);
-                assert!((fd - block.force[a]).abs() < 1.0e-6, "v={v} a={a}: {fd} != {}", block.force[a]);
+                assert!(
+                    (fd - block.force[a]).abs() < 1.0e-6,
+                    "v={v} a={a}: {fd} != {}",
+                    block.force[a]
+                );
             }
         }
     }
