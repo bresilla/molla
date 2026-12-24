@@ -11,8 +11,8 @@
 //! and slips for any pseudo-gravity above it.
 
 use molla_core::WorldId;
-use molla_math::{Real, Vec3};
-use molla_sim::{ClothMeshId, Contacts, ModelBuilder, TetMaterial};
+use molla_math::{GRAVITY, Real, Vec3};
+use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Contact margin of the cloth tests; blocks start 1 mm outside it.
@@ -388,154 +388,111 @@ fn restitution_zero_no_bounce() {
     );
 }
 
-/// e = 0.8 cube dropped on a kinematic tet "ramp" block (also
-/// e = 0.8) — first bounce must reach ≥ 50 % of the drop height.
-/// Uses a thick pinned tet block instead of a cloth so the impact
-/// can't tunnel through (cloth has zero thickness; the contact
-/// pipeline's tunneling regime kicks in even at modest velocities).
+/// Restitution of the slab and the sheet in the rebound tests.
+const REBOUND_E: Real = 0.8;
+/// Top face of the pinned slab under the rebound sheet.
+const SLAB_TOP: Real = 1.0;
+/// Height of the released sheet above the slab.
+const SHEET_DROP: Real = 0.1;
+/// Contact margin of the rebound tests.
+const REBOUND_MARGIN: Real = 0.01;
+
+/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, both with
+/// restitution `REBOUND_E`; returns the model and the sheet's first particle and count.
+fn sheet_over_slab() -> (Model, u32, u32) {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.0);
+    let lo = Vec3::new(-0.25, SLAB_TOP - 0.05, -0.25);
+    let hi = Vec3::new(0.25, SLAB_TOP, 0.25);
+    let mut corners = Vec::with_capacity(8);
+    for z in [lo.z, hi.z] {
+        for y in [lo.y, hi.y] {
+            for x in [lo.x, hi.x] {
+                corners.push(b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0)));
+            }
+        }
+    }
+    let slab = b
+        .add_tet_mesh(
+            &cube_to_six_tets(corners.try_into().unwrap()),
+            1.0e6,
+            0.3,
+            None,
+        )
+        .unwrap();
+    b.set_tet_mesh_restitution(slab, REBOUND_E);
+    let n = 7;
+    let (first, _, _) = b.add_cloth_grid(
+        Vec3::new(-0.15, SLAB_TOP + SHEET_DROP, -0.15),
+        Vec3::new(0.3, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.3),
+        n,
+        n,
+        0.01,
+        0.005,
+        1.0e-6,
+        0.05,
+        WorldId(0),
+    );
+    b.set_cloth_restitution(ClothMeshId(0), REBOUND_E);
+    (b.build().unwrap(), first, n * n)
+}
+
+/// Rise of the first rebound apex over the fall, both measured from the lowest point of the
+/// sheet's mean height `y`.
+fn rebound_ratio(y: &[Real]) -> Real {
+    let bottom = (1..y.len() - 1)
+        .find(|&i| y[i] < y[i - 1] && y[i] <= y[i + 1])
+        .expect("sheet never landed");
+    let apex = (bottom + 1..y.len() - 1)
+        .find(|&i| y[i] >= y[i - 1] && y[i] > y[i + 1])
+        .expect("sheet never rebounded");
+    (y[apex] - y[bottom]) / (SLAB_TOP + SHEET_DROP - y[bottom])
+}
+
+/// Bound on `|ratio - e²|` at step `dt` for the fall `d` to the margin at speed `v`: implicit
+/// Euler lowers the landing `v²` by `g v dt` and the rise by `e v dt / 2`, and the impact step
+/// starts up to `v dt` above the lowest point.
+fn rebound_bound(dt: Real) -> Real {
+    let fall = SHEET_DROP - REBOUND_MARGIN;
+    let speed = (2.0 * GRAVITY * fall).sqrt();
+    (1.5 * REBOUND_E * REBOUND_E + 0.5 * REBOUND_E) * speed * dt / fall
+}
+/// A flat sheet dropped on a pinned slab, both with restitution `e`, rises to `e²` of its fall:
+/// every vertex lands in the same step and leaves at `e` times its closing speed. The gap to
+/// `e²` stays inside `rebound_bound` at 1/240 s and 1/960 s steps.
 #[test]
-fn restitution_high_bounces() {
-    let drop_height: Real = 0.10;
-    let floor_y: Real = 1.0;
-    let mut b_owned = ModelBuilder::new();
-    b_owned.set_linear_damping(0.0);
-
-    // Kinematic tet floor block: a thick (0.5 m × 0.05 m × 0.5 m)
-    // slab with all 8 corner particles pinned. The 8 corners are
-    // tetraised into 6 tets sharing the cube diagonal.
-    let floor_lo = Vec3::new(-0.25, floor_y - 0.05, -0.25);
-    let floor_hi = Vec3::new(0.25, floor_y, 0.25);
-    let mut floor_verts: Vec<u32> = Vec::with_capacity(8);
-    for &z in &[floor_lo.z, floor_hi.z] {
-        for &y in &[floor_lo.y, floor_hi.y] {
-            for &x in &[floor_lo.x, floor_hi.x] {
-                let id = b_owned.add_particle(
-                    Vec3::new(x, y, z),
-                    0.0, // mass = 0 → pinned
-                    0.02,
-                    WorldId(0),
-                );
-                floor_verts.push(id);
-            }
+fn flat_sheet_rebounds_to_e_squared_of_its_fall() {
+    for dt in [1.0 / 240.0, 1.0 / 960.0] {
+        let (model, first, count) = sheet_over_slab();
+        let mut solver = VbdSolver::new_cpu()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut heights = Vec::new();
+        for _ in 0..(0.6 / dt) as usize {
+            Solver::step(&mut solver, &model, &a, &control, &contacts, dt, &mut b).unwrap();
+            std::mem::swap(&mut a, &mut b);
+            let q = a.particle_q.host().unwrap();
+            heights.push(
+                (first..first + count)
+                    .map(|i| q[i as usize].y)
+                    .sum::<Real>()
+                    / Real::from(count),
+            );
         }
+        let (ratio, e2) = (rebound_ratio(&heights), REBOUND_E * REBOUND_E);
+        eprintln!(
+            "dt {dt:.5}: rebound {ratio:.4}, e² {e2:.4}, bound {:.4}",
+            rebound_bound(dt)
+        );
+        assert!(
+            (ratio - e2).abs() < rebound_bound(dt),
+            "dt {dt}: rebound {ratio}, e² {e2}"
+        );
     }
-    let fv: [u32; 8] = floor_verts.as_slice().try_into().unwrap();
-    let floor_tets = cube_to_six_tets(fv);
-    let floor_id = b_owned
-        .add_tet_mesh(&floor_tets, 1.0e6, 0.3, None)
-        .expect("floor tet block");
-    // Bouncy floor.
-    b_owned.set_tet_mesh_restitution(floor_id, 0.8);
-    b_owned.set_tet_mesh_friction(floor_id, 0.4);
-
-    // Tet block above the floor (the falling cube).
-    let nx: u32 = 2;
-    let dx: Real = 0.10;
-    let cube_first: u32 = 8; // floor used 8 particles
-    let cube_origin = Vec3::new(-dx * 0.5, floor_y + drop_height, -dx * 0.5);
-    for kk in 0..nx {
-        for jj in 0..nx {
-            for ii in 0..nx {
-                let p = cube_origin + Vec3::new(ii as Real * dx, jj as Real * dx, kk as Real * dx);
-                b_owned.add_particle(p, 0.05, dx * 0.5, WorldId(0));
-            }
-        }
-    }
-    let v_at = |i: u32, j: u32, k: u32| -> u32 { cube_first + (k * nx + j) * nx + i };
-    let mut tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..nx - 1 {
-        for jj in 0..nx - 1 {
-            for ii in 0..nx - 1 {
-                let c = [
-                    v_at(ii, jj, kk),
-                    v_at(ii + 1, jj, kk),
-                    v_at(ii, jj + 1, kk),
-                    v_at(ii + 1, jj + 1, kk),
-                    v_at(ii, jj, kk + 1),
-                    v_at(ii + 1, jj, kk + 1),
-                    v_at(ii, jj + 1, kk + 1),
-                    v_at(ii + 1, jj + 1, kk + 1),
-                ];
-                tets.extend_from_slice(&cube_to_six_tets(c));
-            }
-        }
-    }
-    // Use a stiff material so the cube doesn't deform much during
-    // the bounce.
-    let materials = vec![TetMaterial::neo_hookean(2.0e6, 0.3).unwrap()];
-    let mat_idx: Vec<u32> = vec![0; tets.len()];
-    let tet_id = b_owned
-        .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
-        .expect("tet mesh");
-    b_owned.set_tet_mesh_friction(tet_id, 0.4);
-    b_owned.set_tet_mesh_restitution(tet_id, 0.8);
-
-    let model = b_owned.build().unwrap();
-    let n_cube_verts = nx * nx * nx;
-    let mut solver = VbdSolver::new_cpu()
-        .with_iterations(8)
-        .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
-    let mut s_a = model.state().unwrap();
-    let mut s_b = model.state().unwrap();
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-
-    let dt: Real = 1.0 / 240.0;
-    // Track the cube's bottom Y over time. The first bounce peak
-    // is the LOCAL MAX after the first contact (when the cube
-    // re-launches upward). Run long enough to capture this.
-    let mut history: Vec<Real> = Vec::new();
-    for _ in 0..500 {
-        Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-        std::mem::swap(&mut s_a, &mut s_b);
-        history.push(cube_min_y(
-            s_a.particle_q.host().unwrap(),
-            cube_first,
-            n_cube_verts,
-        ));
-    }
-    // Find the first local minimum (impact bottom), then the next
-    // local maximum (first bounce peak).
-    let n = history.len();
-    let mut impact_step = 0;
-    for i in 1..n - 1 {
-        if history[i] < history[i - 1] && history[i] < history[i + 1] {
-            impact_step = i;
-            break;
-        }
-    }
-    assert!(
-        impact_step > 0,
-        "no impact (local min) detected in history of length {n}"
-    );
-    let impact_y = history[impact_step];
-    let mut peak_y = impact_y;
-    for i in (impact_step + 1)..n {
-        if history[i] > peak_y {
-            peak_y = history[i];
-        }
-        // Stop at the first downturn after a clear peak.
-        if i > impact_step + 5
-            && i + 1 < n
-            && history[i] > history[i + 1]
-            && history[i] > peak_y - 1.0e-6
-        {
-            break;
-        }
-    }
-    // The cube's bottom started at `floor_y + drop_height`, so
-    // its drop distance is `drop_height`. With `e = 0.8` the
-    // first bounce peak should reach at least 50 % of that
-    // (allowing for energy lost to internal jelly oscillation +
-    // numerical damping). i.e. peak_y ≥ floor_y + 0.5 · drop_height.
-    let half_bounce = floor_y + 0.5 * drop_height;
-    assert!(
-        peak_y >= half_bounce,
-        "first bounce too small for e = 0.8: peak_y = {peak_y} < {half_bounce}, \
-         impact_y = {impact_y}, drop_height = {drop_height}"
-    );
 }
 
 /// Block on a 25° ramp with μ = 1 on both surfaces, above tan 25° = 0.47: it holds,

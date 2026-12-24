@@ -737,14 +737,7 @@ impl Solver for VbdSolver {
                         .host_mut()?
                         .copy_from_slice(&alpha);
                 }
-                // Stage 20.4 — host-side tet-vs-tet contact projection
-                // (only when ≥ 2 tet meshes are registered) + host-side
-                // SDF backing projection (always — no-op when no
-                // backings are registered).
-                if model.tet_count > 0 && model.tet_mesh_count >= 2 && self.contact_stiffness > 0.0
-                {
-                    project_tet_tet_contacts(model, state_out)?;
-                }
+                // Host-side SDF backing projection.
                 if !self.sdf_backings.is_empty() {
                     let radius_vec = model.particle_radius.host()?.to_vec();
                     let inv_mass_vec = model.particle_inv_mass.host()?.to_vec();
@@ -1106,34 +1099,12 @@ impl VbdSolver {
             self.last_vt_contact_count = count as usize;
             state_out.particle_qd.mark_device_dirty();
         }
-        // Stage 20.4 — host-side fallbacks for tet-vs-tet (when
-        // ≥ 2 tet meshes register but soft surfaces don't yet
-        // expose them as the unified registry) + SDF backings.
-        // These STILL require a `particle_q.download → upload`
-        // round-trip until they're ported (Stage 33.2 spec
-        // explicitly leaves rigid-SDF backings as CPU-only).
-        let has_tet_tet = model.tet_count > 0
-            && model.tet_mesh_count >= 2
-            && self.contact_stiffness > 0.0
-            // Don't double-process: when soft surfaces cover
-            // the same tet meshes, the GPU VT pipeline above
-            // already handled them.
-            && !has_vt;
-        if has_tet_tet || !self.sdf_backings.is_empty() {
+        // SDF backings run on the host through a position download and upload.
+        if !self.sdf_backings.is_empty() {
             state_out.particle_q.download(&device, &queue)?;
-            if has_tet_tet {
-                project_tet_tet_contacts(model, state_out)?;
-            }
-            if !self.sdf_backings.is_empty() {
-                let radius_vec = model.particle_radius.host()?.to_vec();
-                let inv_mass_vec = model.particle_inv_mass.host()?.to_vec();
-                project_sdf_backings(&self.sdf_backings, state_out, &radius_vec, &inv_mass_vec)?;
-            }
-            // VT contacts are handled by the GPU kernel above
-            // (Stage 33.2 dropped the CPU bounce). EE contacts
-            // (Stage 33.1) and friction (Stage 33.5) are CPU-only
-            // and only run on the CPU VBD backend; the GPU path
-            // skips them in v1.
+            let radius_vec = model.particle_radius.host()?.to_vec();
+            let inv_mass_vec = model.particle_inv_mass.host()?.to_vec();
+            project_sdf_backings(&self.sdf_backings, state_out, &radius_vec, &inv_mass_vec)?;
             state_out.particle_q.ensure_device(&device)?;
             state_out.particle_q.upload(&queue)?;
         }
@@ -1392,142 +1363,6 @@ fn sample_sdf_grid_gradient(grid: &crate::geometry::SdfGrid, p: Vec3) -> Option<
         }
         None
     }
-}
-
-/// Stage 20.4 — host-side tet-vs-tet collision projection.
-///
-/// Walks every particle that belongs to one tet mesh and projects it
-/// out of any tet from a different mesh that contains it. Uses the
-/// per-tet AABB list for broad-phase culling + `tet_closest_face` for
-/// the narrow-phase signed-distance + outward-normal query.
-///
-/// Multiple Jacobi-style sweeps stack — for the v1 workload (two
-/// jelly cubes), one pass typically resolves all penetrations because
-/// each substep's pre-impact velocity is small. We run 3 sweeps to be
-/// safe for the corner cases where one vertex pokes simultaneously
-/// into multiple opposite tets. CPU host-side; called between substeps
-/// with the host-side particle positions current.
-pub(crate) fn project_tet_tet_contacts(model: &Model, state: &mut State) -> Result<()> {
-    use crate::geometry::tet_bvh::{
-        TetAabb, recompute_tet_aabbs, tet_closest_face, tet_meshes_aabb_overlap,
-    };
-    let n_tets = model.tet_count;
-    let n_meshes = model.tet_mesh_count;
-    if n_tets == 0 || n_meshes < 2 {
-        return Ok(());
-    }
-    let tet_indices = model.tet_indices.host()?;
-    let tet_mesh_offsets = model.tet_mesh_offsets.host()?;
-    let inv_mass = model.particle_inv_mass.host()?;
-    let radius = model.particle_radius.host()?;
-    let n = model.particle_count;
-
-    // Pre-compute per-particle mesh ownership.
-    let mut owner = vec![-1_i32; n];
-    for m in 0..n_meshes {
-        let lo = tet_mesh_offsets[m] as usize;
-        let hi = tet_mesh_offsets[m + 1] as usize;
-        for t in lo..hi {
-            for k in 0..4 {
-                let v = tet_indices[t * 4 + k] as usize;
-                if owner[v] == -1 {
-                    owner[v] = m as i32;
-                } else if owner[v] != m as i32 {
-                    owner[v] = -2; // shared — skip
-                }
-            }
-        }
-    }
-
-    let mut q = state.particle_q.host_mut()?.to_vec();
-    let mut aabbs = vec![TetAabb::from_corners(0, Vec3::ZERO, Vec3::ZERO); n_tets];
-    // Eight Jacobi sweeps. Each sweep refits AABBs from the current
-    // (already-projected) positions, rebuilds the mesh-pair overlap
-    // table, and applies one round of position projection. Multiple
-    // sweeps are essential when both meshes deform (each sweep moves
-    // one particle out at a time, but the partner's vertices may then
-    // poke through the corrected position; iterating to convergence
-    // tightens the residual).
-    for _sweep in 0..8 {
-        recompute_tet_aabbs(tet_indices, &q, 0.005, &mut aabbs);
-        // Build mesh-pair overlap table.
-        let mut pairs: Vec<Vec<u32>> = vec![Vec::new(); n_meshes];
-        for m_a in 0..n_meshes {
-            let lo_a = tet_mesh_offsets[m_a] as usize;
-            let hi_a = tet_mesh_offsets[m_a + 1] as usize;
-            if hi_a == lo_a {
-                continue;
-            }
-            for m_b in (m_a + 1)..n_meshes {
-                let lo_b = tet_mesh_offsets[m_b] as usize;
-                let hi_b = tet_mesh_offsets[m_b + 1] as usize;
-                if hi_b == lo_b {
-                    continue;
-                }
-                if tet_meshes_aabb_overlap(&aabbs[lo_a..hi_a], &aabbs[lo_b..hi_b]) {
-                    pairs[m_a].push(m_b as u32);
-                    pairs[m_b].push(m_a as u32);
-                }
-            }
-        }
-        let mut any_projected = false;
-        for v in 0..n {
-            let o = owner[v];
-            if o < 0 {
-                continue;
-            }
-            // Pinned particles are anchored — they project the *other*
-            // particle out (via Newton's third law on the collision
-            // partner), but their own position is fixed. Skip.
-            if inv_mass[v] <= 0.0 {
-                continue;
-            }
-            let pr = radius[v];
-            let pos = q[v];
-            // Find the *deepest* penetration across all candidate tets
-            // and project along its normal. (A "first-found" projection
-            // can flip-flop a vertex between two adjacent tets sharing
-            // a face when the penetration spans them.)
-            let mut deepest_pen: Real = 0.0;
-            let mut deepest_normal = Vec3::ZERO;
-            for &m_other in &pairs[o as usize] {
-                let lo_t = tet_mesh_offsets[m_other as usize] as usize;
-                let hi_t = tet_mesh_offsets[m_other as usize + 1] as usize;
-                for t in lo_t..hi_t {
-                    let aabb = &aabbs[t];
-                    let inflated = aabb.inflated(pr);
-                    if !inflated.contains_point(pos) {
-                        continue;
-                    }
-                    let i0 = tet_indices[t * 4] as usize;
-                    let i1 = tet_indices[t * 4 + 1] as usize;
-                    let i2 = tet_indices[t * 4 + 2] as usize;
-                    let i3 = tet_indices[t * 4 + 3] as usize;
-                    if let Some((signed, n_dir)) = tet_closest_face(pos, q[i0], q[i1], q[i2], q[i3])
-                    {
-                        // signed < 0 ⇒ inside the tet (penetration depth = -signed).
-                        // We treat any signed < pr as a contact so the
-                        // particle gets a `pr` clearance buffer — but
-                        // only positive pen drives projection.
-                        let push_dist = pr - signed;
-                        if push_dist > deepest_pen {
-                            deepest_pen = push_dist;
-                            deepest_normal = n_dir;
-                        }
-                    }
-                }
-            }
-            if deepest_pen > 0.0 && deepest_normal.length_squared() > 1.0e-12 {
-                q[v] = pos + deepest_normal * deepest_pen;
-                any_projected = true;
-            }
-        }
-        if !any_projected {
-            break;
-        }
-    }
-    state.particle_q.host_mut()?.copy_from_slice(&q);
-    Ok(())
 }
 
 /// Map XPBD compliance `α` (m/N) onto an equivalent stiffness
