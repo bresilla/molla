@@ -206,8 +206,7 @@ fn native_prediction_drift_gpu_contract() {
     }
     eprintln!("native prediction: drift program begin");
     let mut solver = FeatherstoneSolver::new_gpu_for_native_prediction(&engine, &model)
-        .unwrap()
-        .with_damping(0.01);
+        .unwrap();
     solver
         .prepare_gpu_coordinate_compensation(&states.each_ref())
         .unwrap();
@@ -258,9 +257,7 @@ fn native_prediction_drift_gpu_contract() {
                 .is_err()
         );
     }
-    let mut reference = FeatherstoneSolver::new()
-        .with_rigorous_d_solve(true)
-        .with_damping(0.01);
+    let mut reference = FeatherstoneSolver::new_cpu();
     let mut worst = 0.0f64;
     for step in 0..20 {
         let index = step % 2;

@@ -16,6 +16,7 @@ use crate::echo::{
     trace, trace_many,
 };
 use crate::noise::SensorRng;
+use crate::ray_query::RayFilter;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
 pub use process::{
@@ -262,12 +263,12 @@ impl Radar {
         &self.grid
     }
 
-    /// Echo setup of a radar at `pose` moving at `velocity`, mounted on `mount`.
+    /// Echo setup of a radar at `pose` moving at `velocity`, casting with `filter`.
     pub fn setup<'a>(
         &self,
         pose: Transform,
         velocity: Vec3,
-        mount: BodyId,
+        filter: RayFilter,
         surfaces: &'a EchoSurfaces,
     ) -> EchoSetup<'a> {
         EchoSetup {
@@ -279,7 +280,7 @@ impl Radar {
             surfaces,
             multipath: self.spec.multipath,
             seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            exclude: mount,
+            filter,
             cell_spread: None,
         }
     }
@@ -292,8 +293,9 @@ impl Radar {
         mount: BodyId,
         surfaces: &EchoSurfaces,
     ) -> Result<RadarFrame> {
-        let velocity = query.motion()?.point_velocity(mount, pose.position);
-        let setup = self.setup(pose, velocity, mount, surfaces);
+        let motion = query.motion()?;
+        let velocity = motion.point_velocity(mount, pose.position);
+        let setup = self.setup(pose, velocity, motion.mounted(mount), surfaces);
         let echoes = trace(query, &self.grid, &setup)?;
         Ok(self.process(echoes))
     }
@@ -313,7 +315,10 @@ impl Radar {
             .zip(mounts)
             .map(|(radar, &(pose, mount))| {
                 let velocity = motion.point_velocity(mount, pose.position);
-                (&radar.grid, radar.setup(pose, velocity, mount, surfaces))
+                (
+                    &radar.grid,
+                    radar.setup(pose, velocity, motion.mounted(mount), surfaces),
+                )
             })
             .collect();
         let echoes = trace_many(query, &sensors)?;

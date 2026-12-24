@@ -2,7 +2,7 @@
 
 use super::RigidWorld;
 use super::{ConstraintReadings, DistanceBound};
-use crate::{FeatherstoneSolver, Solver};
+use crate::FeatherstoneSolver;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::{GpuSpatialVector, GpuTransform, Real, SpatialVector, Vec3};
@@ -163,6 +163,15 @@ fn unsupported(what: &str) -> Error {
 
 fn validate(scene: &RigidScene) -> Result<()> {
     crate::kinematic_motion::validate_gpu(scene.model())?;
+    if scene
+        .joints()
+        .any(|(_, joint)| joint.kind == molla_sim::JointType::Cable)
+    {
+        return Err(unsupported("cable joints"));
+    }
+    if scene.joint_equalities().next().is_some() {
+        return Err(unsupported("joint equalities"));
+    }
     if scene.loop_joints().any(|(id, j)| {
         crate::distance_constraints::enabled(scene, id, j)
             && j.kind != molla_sim::JointType::Distance
@@ -235,6 +244,9 @@ fn validate(scene: &RigidScene) -> Result<()> {
     let control = scene.control();
     if control.joint_motor_model.host()?.iter().any(|&v| v > 1) {
         return Err(unsupported("unknown motor model"));
+    }
+    if model.angular_damping != 0.0 || model.linear_damping != 0.0 {
+        return Err(unsupported("global body damping"));
     }
     Ok(())
 }
@@ -476,6 +488,9 @@ impl RigidWorld {
         validate(&self.scene)?;
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
+        }
+        if self.solver.integrator != crate::Integrator::Euler {
+            return Err(unsupported("RK4 integration"));
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
@@ -970,13 +985,10 @@ impl RuntimeGpu {
         let mut created = created?;
         trace("featherstone validated");
         created.substeps = solver.substeps;
-        created.joint_damping = solver.joint_damping;
-        created.rigorous_d_solve = self.native_prediction.is_some() || solver.rigorous_d_solve;
         created.rigorous_distance = solver.rigorous_distance;
         created.stable_motor_feedback = solver.stable_motor_feedback;
         created.contact_impacts = solver.contact_impacts;
         created.momentum_transport = solver.momentum_transport;
-        created.regularized_friction = solver.regularized_friction;
         let mut states = [scene.state().clone_host()?, scene.state().clone_host()?];
         for state in &mut states {
             state.upload_to_device(device, queue)?;
@@ -1445,10 +1457,6 @@ impl RuntimeGpu {
         let fast_no_contacts = no_host_contacts
             && compiled.reactions.is_none()
             && !solver.gpu_uses_paired_rates();
-        let regularized_only = solver.regularized_friction
-            && !solver.contact_impacts
-            && compiled.reactions.is_none()
-            && !solver.gpu_uses_paired_rates();
         #[cfg(test)]
         let has_probe = self.fail_after_substep.is_some();
         #[cfg(not(test))]
@@ -1811,7 +1819,7 @@ impl RuntimeGpu {
                         sub_dt,
                     )?;
                 } else {
-                    solver.step(
+                    solver.step_unchecked(
                         scene.model(),
                         input,
                         scene.control(),
@@ -1822,7 +1830,7 @@ impl RuntimeGpu {
                 }
                 let copy_contacts = !no_host_contacts;
                 if let Some(contacts) = &mut compiled.contacts {
-                    if fast_no_contacts || regularized_only {
+                    if fast_no_contacts {
                         if compiled.loops.is_some() || (use_momentum && compiled.momentum.is_some()) {
                             let mut encoder = device.create_command_encoder(&Default::default());
                             if let Some(loops) = &compiled.loops {
@@ -2259,7 +2267,7 @@ impl RuntimeGpu {
                 return Err(Error::Solver("nonfinite GPU cone reaction".into()));
             }
         }
-        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0) || regularized_only;
+        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0);
         let contacts = if skip_contact_readback {
             Vec::new()
         } else {

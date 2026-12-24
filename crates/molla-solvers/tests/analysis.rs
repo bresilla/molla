@@ -467,7 +467,6 @@ fn forward(model: &Model, state: &State, tau: &[Real], wrench: SpatialVector) ->
     let mut out = model.state().unwrap();
     let dt = 1e-4;
     FeatherstoneSolver::new_cpu()
-        .with_rigorous_d_solve(true)
         .step(
             model,
             state,
@@ -560,7 +559,6 @@ fn coordinates_integrate_and_differentiate_back() {
         let dt = 1e-3;
         let mut out = model.state().unwrap();
         FeatherstoneSolver::new_cpu()
-            .with_rigorous_d_solve(true)
             .step(
                 &model,
                 &state,

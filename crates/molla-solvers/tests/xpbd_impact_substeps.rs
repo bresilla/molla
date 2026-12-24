@@ -55,7 +55,7 @@ fn restitution_zero_drop_settles_under_internal_substeps() {
         let control = model.control();
         let mut contacts = Contacts::with_capacity(64);
         let mut pipeline = CollisionPipeline::new();
-        let mut solver = XpbdSolver::new().with_iterations(8).with_substeps(substeps);
+        let mut solver = XpbdSolver::new_cpu().with_iterations(8).with_substeps(substeps);
         let dt: Real = 0.005;
         let mut max_y_after_touch = 0.0_f64;
         let mut touched = false;

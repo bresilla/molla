@@ -139,6 +139,7 @@ struct Field {
     surface_error: f64,
     grain_error: f64,
     cloth_penetration: f64,
+    cloth_drift: f64,
 }
 
 fn index(i: u32, j: u32, k: u32) -> u32 {
@@ -192,14 +193,14 @@ fn add_jelly(b: &mut ModelBuilder) -> Result<()> {
     Ok(())
 }
 
-/// Square cloth just above the crate top; returns its first particle.
-fn add_cloth(b: &mut ModelBuilder) -> u32 {
+/// Square cloth just above the crate top, held on it by contact friction.
+fn add_cloth(b: &mut ModelBuilder) {
     let corner = Vec3::new(
         CRATE_AT.x - CLOTH_SIZE * 0.5,
         CRATE_AT.y + CRATE_HALF.y + 0.05,
         CRATE_AT.z - CLOTH_SIZE * 0.5,
     );
-    let (first, _, _) = b.add_cloth_grid(
+    b.add_cloth_grid(
         corner,
         Vec3::X * CLOTH_SIZE,
         Vec3::Z * CLOTH_SIZE,
@@ -211,7 +212,6 @@ fn add_cloth(b: &mut ModelBuilder) -> u32 {
         0.1,
         WorldId(0),
     );
-    first
 }
 
 fn add_ground(b: &mut ModelBuilder, statics: &[(Vec3, Vec3)]) -> Result<()> {
@@ -337,10 +337,7 @@ fn build() -> Result<Box<dyn Scene>> {
     )?;
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.45);
-    let first = add_cloth(&mut b);
-    for (i, j) in [(6, 6), (6, 7), (7, 6), (7, 7)] {
-        b.pin_particle(first + j * CLOTH_NODES + i);
-    }
+    add_cloth(&mut b);
     add_ground(&mut b, &STATICS[..1])?;
     let cloth = Soft::new(
         b.build()?,
@@ -366,6 +363,7 @@ fn build() -> Result<Box<dyn Scene>> {
         surface_error: 0.0,
         grain_error: 0.0,
         cloth_penetration: 0.0,
+        cloth_drift: 0.0,
     };
     field.sense()?;
     Ok(Box::new(field))
@@ -423,6 +421,7 @@ impl Field {
                 positions: self.sand.world.position_buffer().clone(),
                 count: self.sand.world.particle_count(),
                 radius,
+                world: -1,
             }),
         )?;
         let forward = pose.rotation * Vec3::X;
@@ -548,9 +547,13 @@ impl Scene for Field {
         self.cloth.step(dt)?;
         self.sand.step(dt)?;
         self.time += dt;
-        for p in self.cloth.points()? {
+        let points = self.cloth.points()?;
+        for p in points {
             self.cloth_penetration = self.cloth_penetration.max(-crate_distance(*p));
         }
+        let centre = points.iter().copied().sum::<Vec3>() / points.len().max(1) as f64;
+        let offset = Vec3::new(centre.x - CRATE_AT.x, 0.0, centre.z - CRATE_AT.z);
+        self.cloth_drift = self.cloth_drift.max(offset.length());
         self.sense()
     }
 
@@ -670,6 +673,12 @@ impl Scene for Field {
                 "cloth penetration into the crate",
                 self.cloth_penetration,
                 0.02,
+                "m",
+            ),
+            Check::at_most(
+                "cloth centre drift off the crate",
+                self.cloth_drift,
+                0.05,
                 "m",
             ),
             Check::at_least(

@@ -63,7 +63,7 @@ fn rope_does_not_penetrate_floor() {
     let mut contacts = Contacts::with_capacity(256);
     let mut pair_buf = Vec::new();
 
-    let mut solver = XpbdSolver::new().with_iterations(10);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(10);
     let dt = 1.0 / 600.0;
     // 6 simulated seconds — long enough for rope to settle.
     for _ in 0..3600 {
@@ -107,7 +107,7 @@ fn rope_chain_stays_taut_under_gravity() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(256);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(10);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(10);
     let dt = 1.0 / 600.0;
     for _ in 0..1200 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();
@@ -184,7 +184,7 @@ fn tower_does_not_explode_at_rest() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(2048);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 240.0;
     for _ in 0..600 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();
@@ -259,7 +259,7 @@ fn pyramid_does_not_explode_at_rest() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(8192);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 240.0;
     for _ in 0..400 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();
@@ -337,7 +337,7 @@ fn brick_wall_stands_without_projectile() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(2048);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 240.0;
     for _ in 0..600 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();
@@ -412,7 +412,7 @@ fn conveyor_belt_drags_box_via_friction() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 240.0;
     let belt_vx = 1.0_f64;
     let mut start_x = None;
@@ -478,7 +478,7 @@ fn pile_bodies_stay_above_floor() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(2048);
     let mut pair_buf = Vec::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 240.0;
     for _ in 0..400 {
         collide(&model, &s_a, &mut contacts, &mut pair_buf).unwrap();

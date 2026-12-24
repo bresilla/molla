@@ -79,6 +79,9 @@ spheres/planes; it is not a triangle-query fallback.
 Its finite nonzero ray directions are also normalized for metric distances.
 Unlike the GPU sensor's `Result` API, invalid CPU adjoint rays return infinity.
 
+`cast_in`, `dispatch_in` and the `_scene_in` variants take one world per ray (empty for
+every world); see [worlds](scene.md#worlds).
+
 ## API
 
 ```rust

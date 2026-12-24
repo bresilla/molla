@@ -424,6 +424,7 @@ fn run(
     let (model, mut state, scene) = fixture(engine);
     let specs: Vec<_> = (0..case.count)
         .map(|i| CameraSpec {
+            world: -1,
             sensor_id: i as u64,
             pose: Transform::from_translation(
                 Vec3::X * (i as f64 - (case.count - 1) as f64 * 0.5) * 0.3,

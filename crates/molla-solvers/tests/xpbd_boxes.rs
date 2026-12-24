@@ -49,7 +49,7 @@ fn box_settles_on_plane() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..800 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -104,7 +104,7 @@ fn per_shape_material_overrides_default() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..200 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -152,7 +152,7 @@ fn sphere_on_box() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..800 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -202,7 +202,7 @@ fn external_substeps_box_stack() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(512);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(4);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(4);
 
     let dt = 0.005;
     let n_sub = 4;
@@ -263,7 +263,7 @@ fn box_stack_settles() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(512);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(16);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(16);
 
     let dt = 0.005;
     let mut max_top_y_after_warmup = 0.0_f64;
@@ -367,7 +367,7 @@ fn brick_wall_high_contact_stays_finite_and_bounded() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(4096);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(14);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(14);
 
     let dt = 0.004;
     let mut max_contacts_after_warmup = 0u32;
@@ -486,7 +486,7 @@ fn sphere_pyramid_high_contact_stays_finite_and_supported() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(4096);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(12);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(12);
 
     let dt = 0.004;
     let mut max_contacts_after_warmup = 0u32;

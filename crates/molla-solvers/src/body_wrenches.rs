@@ -1,6 +1,73 @@
 use molla_core::{Error, Result};
-use molla_math::SpatialVector;
-use molla_sim::Control;
+use molla_math::{Mat3, Quat, Real, SpatialVector};
+use molla_sim::{BodyFlags, Control, Model, State};
+
+/// Damping rate `d / (1 + d dt)`: one explicit step under `-rate v` scales `v` by `1 / (1 + d dt)`.
+fn damping_rate(damping: Real, dt: Real) -> Real {
+    if damping > 0.0 {
+        1.0 / (1.0 / damping + dt)
+    } else {
+        0.0
+    }
+}
+
+/// Wrench at the COM damping a body's COM velocity and spin with coefficients in 1/s.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn damping(
+    mass: Real,
+    inertia: Mat3,
+    rotation: Quat,
+    velocity: SpatialVector,
+    linear: Real,
+    angular: Real,
+    dt: Real,
+) -> SpatialVector {
+    let rotation = Mat3::from_quat(rotation);
+    SpatialVector::new(
+        velocity.linear * -(mass * damping_rate(linear, dt)),
+        (rotation * inertia * rotation.transpose()) * velocity.angular * -damping_rate(angular, dt),
+    )
+}
+
+/// Adds the model's global linear and angular damping to every dynamic body.
+pub(crate) fn add_global_damping(
+    model: &Model,
+    state: &State,
+    dt: Real,
+    forces: &mut [SpatialVector],
+) -> Result<()> {
+    let (linear, angular) = (model.linear_damping, model.angular_damping);
+    if !(linear >= 0.0 && linear.is_finite() && angular >= 0.0 && angular.is_finite()) {
+        return Err(Error::Solver(
+            "global body damping must be finite and nonnegative".into(),
+        ));
+    }
+    if linear == 0.0 && angular == 0.0 {
+        return Ok(());
+    }
+    let masses = model.body_mass.host()?;
+    let inertias = model.body_inertia.host()?;
+    let flags = model.body_flags.host()?;
+    let poses = state.body_q.host()?;
+    let velocities = state.body_qd.host()?;
+    for (i, force) in forces.iter_mut().enumerate() {
+        if masses[i] <= 0.0 || flags[i] & (BodyFlags::IMMOVABLE | BodyFlags::KINEMATIC_DRIVEN) != 0
+        {
+            continue;
+        }
+        *force = *force
+            + damping(
+                masses[i],
+                inertias[i],
+                poses[i].rotation,
+                velocities[i],
+                linear,
+                angular,
+                dt,
+            );
+    }
+    Ok(())
+}
 
 pub(crate) fn add_control(control: &Control, forces: &mut [SpatialVector]) -> Result<()> {
     if control.body_external_f.is_empty() {

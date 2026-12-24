@@ -319,11 +319,13 @@ fn camera_batches_feed_processing_and_snapshot_consumers_without_host_intermedia
     };
     let specs = [
         CameraSpec {
+            world: -1,
             sensor_id: 80,
             config,
             pose: Transform::new(Vec3::Z * 2.0, Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 2,
             config: TiledCameraConfig {
                 width: 9,
