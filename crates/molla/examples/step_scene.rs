@@ -316,7 +316,7 @@ fn main() -> Result<()> {
     }
     println!(
         "resting box: accelerometer z {:.4} m/s^2 (g = {GRAVITY}), support force {:.3} N \
-         over {} contacts (m g = {:.3} N), height {:.4} m (half size {BOX_HALF})",
+         from {} substep contact samples (m g = {:.3} N), height {:.4} m (half size {BOX_HALF})",
         last.block_specific_force.z,
         last.block_support.force,
         last.block_support.contacts,
