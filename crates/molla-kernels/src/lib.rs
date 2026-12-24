@@ -119,8 +119,6 @@ mod gmres;
 #[cfg(feature = "gpu")]
 mod hydroelastic;
 #[cfg(feature = "gpu")]
-mod implicit_mpm;
-#[cfg(feature = "gpu")]
 mod imu;
 #[cfg(feature = "gpu")]
 mod integrate_bodies;
@@ -191,23 +189,7 @@ mod soil_gpu_identity;
 #[cfg(feature = "gpu")]
 pub use soil_gpu_identity::validate_soil_device;
 #[cfg(feature = "gpu")]
-mod soil_mpm_observation;
-#[cfg(feature = "gpu")]
 mod soil_mpm_raster;
-#[cfg(feature = "gpu")]
-mod soil_mpm_snapshot;
-#[cfg(feature = "gpu")]
-mod soil_mpm_summary;
-#[cfg(feature = "gpu")]
-mod soil_surface;
-#[cfg(feature = "gpu")]
-pub use soil_mpm_observation::{
-    PreparedTireMpmCompactionReadback, TireMpmCompactionObservation, TireMpmCompactionReadbackStats,
-};
-#[cfg(feature = "gpu")]
-pub use soil_surface::{
-    PreparedSoilSurface, SoilSurfaceConfig, SoilSurfaceObservation, SoilSurfaceSnapshot,
-};
 #[cfg(feature = "gpu")]
 mod soil_particle_raster;
 #[cfg(feature = "gpu")]
@@ -224,10 +206,6 @@ mod tire_mpm;
 pub use soil_dem_raster::PreparedTireDemRaster;
 #[cfg(feature = "gpu")]
 pub use soil_mpm_raster::PreparedTireMpmRaster;
-#[cfg(feature = "gpu")]
-pub use soil_mpm_snapshot::{
-    PreparedTireMpmTerrainReadback, TireMpmCompactionSummary, TireMpmTerrainSnapshot,
-};
 #[cfg(feature = "gpu")]
 mod tire_thermal;
 #[cfg(feature = "gpu")]
@@ -313,19 +291,6 @@ pub use frame_transform::{FrameTransformBindings, FrameTransformKernel};
 pub use gmres::{GpuGmres, GpuGmresDiagnostics, GpuGmresSettings};
 #[cfg(feature = "gpu")]
 pub use hydroelastic::HydroelasticKernel;
-#[cfg(feature = "gpu")]
-pub use implicit_mpm::{
-    GpuStepState as ImplicitMpmGpuStepState, ImplicitMpmKernel,
-    StepUniforms as ImplicitMpmStepUniforms, readback_flat_f32 as implicit_mpm_readback_flat_f32,
-    readback_g_mass_f32 as implicit_mpm_readback_g_mass_f32,
-    readback_g_momentum_f32 as implicit_mpm_readback_g_momentum_f32,
-    readback_v_grid_f32 as implicit_mpm_readback_v_grid_f32,
-    readback_v_pred_f32 as implicit_mpm_readback_v_pred_f32,
-    readback_vec3_f32 as implicit_mpm_readback_vec3_f32,
-    readback_vec3_real as implicit_mpm_readback_vec3_real,
-    upload_storage_f32 as implicit_mpm_upload_storage_f32,
-    upload_storage_vec3_f32 as implicit_mpm_upload_storage_vec3_f32,
-};
 #[cfg(feature = "gpu")]
 pub use imu::{ImuBindings, ImuKernel};
 #[cfg(feature = "gpu")]
