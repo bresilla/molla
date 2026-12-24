@@ -124,7 +124,7 @@ fn drive(
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(4);
     let flag = stop.clone();
-    std::thread::Builder::new()
+    let worker_thread = std::thread::Builder::new()
         .name(format!("gallery {}", spec.name))
         .spawn(move || worker(spec, frames, draw, flag, tx))?;
     let mut monitor = Monitor::default();
@@ -151,6 +151,7 @@ fn drive(
             Ok(Event::Halted(reason)) => halted = Some(reason),
             Ok(Event::Checks(checks)) => {
                 scene_checks = Some(checks);
+                let _ = worker_thread.join();
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
