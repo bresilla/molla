@@ -110,23 +110,25 @@ pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
         if visible.is_empty() {
             return Some(extract_contact(&vertices, &face));
         }
-        for &i in visible.iter().rev() {
-            faces.swap_remove(i);
-        }
+        let mut added = Vec::with_capacity(directed.len());
         for (s, e) in directed {
             let (vs, ve, vn) = (vertices[s].w, vertices[e].w, vertices[new_idx].w);
             let raw = (ve - vs).cross(vn - vs);
             let len = raw.length();
-            if !(len > 0.0) {
-                continue;
+            if !(len > 1e-12 * scale * scale) {
+                return Some(extract_contact(&vertices, &face));
             }
             let normal = raw / len;
-            faces.push(Face {
+            added.push(Face {
                 indices: [s, e, new_idx],
                 normal,
                 distance: vs.dot(normal).max(0.0),
             });
         }
+        for &i in visible.iter().rev() {
+            faces.swap_remove(i);
+        }
+        faces.extend(added);
         if faces.is_empty() {
             return None;
         }
@@ -231,7 +233,12 @@ fn tetra_faces(vertices: &[SupportPoint]) -> Option<Vec<Face>> {
         return None;
     }
     let mut faces = Vec::with_capacity(4);
-    for (mut idx, opp) in [([0, 1, 2], 3), ([0, 2, 3], 1), ([0, 3, 1], 2), ([1, 3, 2], 0)] {
+    for (mut idx, opp) in [
+        ([0, 1, 2], 3),
+        ([0, 2, 3], 1),
+        ([0, 3, 1], 2),
+        ([1, 3, 2], 0),
+    ] {
         let v0 = vertices[idx[0]].w;
         let mut n = (vertices[idx[1]].w - v0).cross(vertices[idx[2]].w - v0);
         let len = n.length();
@@ -295,7 +302,11 @@ mod tests {
             &Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
         );
         assert!((c.depth - 0.5).abs() < 5e-2, "depth {}", c.depth);
-        assert!((c.normal - Vec3::X).length() < 5e-2, "normal {:?}", c.normal);
+        assert!(
+            (c.normal - Vec3::X).length() < 5e-2,
+            "normal {:?}",
+            c.normal
+        );
     }
 
     #[test]
@@ -310,7 +321,11 @@ mod tests {
             &Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
         );
         assert!((c.depth - 0.5).abs() < 1e-12, "depth {}", c.depth);
-        assert!((c.normal - Vec3::X).length() < 1e-12, "normal {:?}", c.normal);
+        assert!(
+            (c.normal - Vec3::X).length() < 1e-12,
+            "normal {:?}",
+            c.normal
+        );
     }
 
     #[test]

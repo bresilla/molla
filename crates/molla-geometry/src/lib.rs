@@ -4,7 +4,6 @@ pub mod aabb;
 pub mod broad_phase;
 pub mod cell_contact;
 pub mod collider_query;
-pub mod contact_extras;
 pub mod contact_reduction;
 pub mod convex_cut;
 pub mod decimate;
@@ -20,6 +19,7 @@ pub mod hull;
 pub mod hydroelastic;
 #[cfg(feature = "gpu")]
 mod lbvh;
+pub mod manifold;
 pub mod marching_cubes;
 #[cfg(feature = "gpu")]
 mod marching_cubes_gpu;
@@ -28,13 +28,13 @@ pub mod mesh_bvh;
 #[cfg(feature = "gpu")]
 mod mesh_bvh_raycast_gpu;
 mod mesh_cache;
-pub mod parallel;
 pub mod mpr;
 #[cfg(feature = "gpu")]
 mod mpr_gpu;
 pub mod narrow_phase;
 #[cfg(feature = "gpu")]
 mod narrow_resident_gpu;
+pub mod parallel;
 pub mod pipeline;
 pub mod raycast_cpu;
 pub mod sdf_bake;
@@ -60,7 +60,6 @@ mod vbd_ccd_gpu;
 
 pub use aabb::Aabb;
 pub use broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
-pub use contact_extras::{build_contact_id_table, contact_id, match_contacts, reduce_contacts};
 pub use contact_reduction::{
     Contact as ReducedContact, reduce_contacts as reduce_contacts_per_pair, reduce_with_history,
 };
@@ -97,6 +96,10 @@ pub use hydroelastic::{
 };
 #[cfg(feature = "gpu")]
 pub use lbvh::{LbvhBroadPhase, LbvhDiagnostics, LbvhPairs, collect_shape_aabbs};
+pub use manifold::{
+    ContactPoint, Convex, Polytope, closest_contact, convex_manifold, plane_manifold,
+    triangle_manifold,
+};
 pub use marching_cubes::marching_cubes;
 #[cfg(feature = "gpu")]
 pub use marching_cubes_gpu::marching_cubes_gpu;
@@ -109,14 +112,14 @@ pub use mpr_gpu::{
     MPR_DEFAULT_TOLERANCE, MPR_OUT_STRIDE, MPR_STATUS_FALLBACK, MPR_STATUS_NONE, MPR_STATUS_OK,
     MprKernel, MprPairResult, decode_mpr_out,
 };
-pub use narrow_phase::{ContactManifold, MAX_MANIFOLD_POINTS, pair_contact};
+pub use narrow_phase::{ContactManifold, MAX_MANIFOLD_POINTS, pair_contact, pair_margin_gap};
 #[cfg(feature = "gpu")]
 pub use narrow_resident_gpu::{
     NARROW_FAULT_CAPACITY, NARROW_FAULT_EPA, NARROW_FAULT_GJK, NARROW_FAULT_INDEX,
     NARROW_FAULT_NONFINITE, RESIDENT_MANIFOLD_POINTS, ResidentCollisionOptions,
     ResidentNarrowPhase,
 };
-pub use pipeline::{CollisionPipeline, NarrowPhaseBackend, STATIC_BODY, collide};
+pub use pipeline::{CollisionPipeline, STATIC_BODY, collide};
 pub use sdf_bake::{SdfGrid, bake_mesh_to_sdf, closest_point_on_triangle};
 #[cfg(feature = "gpu")]
 pub use sdf_bake_gpu::{SdfBakeKernel, bake_mesh_to_sdf_gpu};

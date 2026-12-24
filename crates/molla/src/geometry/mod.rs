@@ -20,7 +20,6 @@
 
 mod aabb;
 mod broad_phase;
-pub mod contact_extras;
 pub mod contact_reduction;
 mod decimate;
 mod epa;
@@ -42,7 +41,6 @@ pub mod sparse_grid;
 mod support;
 pub mod tet_bvh;
 
-pub use contact_extras::{build_contact_id_table, contact_id, match_contacts, reduce_contacts};
 // Stage 28: alternative narrow-phase + standalone contact-reduction primitive.
 pub use contact_reduction::{
     Contact as ReducedContact, reduce_contacts as reduce_contacts_per_pair, reduce_with_history,
@@ -54,7 +52,7 @@ pub use broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
 pub use epa::{EpaContact, epa};
 pub use molla_geometry::{cell_contact, convex_cut};
 pub use narrow_phase::{ContactManifold, MAX_MANIFOLD_POINTS, pair_contact};
-pub use pipeline::{CollisionPipeline, NarrowPhaseBackend, STATIC_BODY, collide};
+pub use pipeline::{CollisionPipeline, STATIC_BODY, collide};
 // ── Stage 44 v1: 3D Gaussian splat primitive for the differentiable
 // raytrace renderer (forward-only). ───────────────────────────────
 pub use gaussian_splat::{

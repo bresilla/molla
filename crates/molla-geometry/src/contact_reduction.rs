@@ -1,43 +1,19 @@
-//! Contact reduction — coalesce many narrow-phase contacts on the
-//! same shape pair into a small canonical manifold.
+//! Contact reduction: at most N contacts per shape pair, keeping the
+//! deepest and the points that span the contact patch most widely.
 //!
-//! Reference: Newton's `solvers/contact/contact_reduction_global.py`
-//! and `geometry/contact_match.py`. The classic policy is "keep the
-//! deepest contact + the points that span the contact patch as widely
-//! as possible". For a typical box-on-box face contact you only need
-//! 4 contacts to capture the manifold cleanly; emitting all 8 vertex
-//! intersections is wasteful and gives the solver redundant work.
-//!
-//! This module operates on a slice-of-`Contact` API (immutable input
-//! → owned `Vec` output) so it composes outside the live `sim::Contacts`
-//! buffer that `geometry::contact_extras::reduce_contacts` mutates.
-//! The two are complementary: `contact_extras::reduce_contacts` is the
-//! voxel-bin pruner that runs in the per-frame pipeline; this module's
-//! reducer is a generic max-N-per-pair primitive that callers can use
-//! standalone (oracle tests, MPR fixtures, custom narrow-phase
-//! variants, etc.).
-//!
-//! Two entry points:
-//!
-//! * [`reduce_contacts`] — single-frame reduction. Groups contacts by
-//!   `(shape_a, shape_b)` and per group keeps `max_per_pair` canonical
-//!   contacts (deepest first, then the points that maximise spread).
-//!
-//! * [`reduce_with_history`] — temporal-coherence variant that re-uses
-//!   stable contact IDs from the previous frame so per-contact warm
-//!   starts (XPBD `λ_n`, friction direction) survive sub-stepping.
-//!
-//! All routines are pure CPU; GPU port deferred to Stage 28.1.
+//! * [`spread_indices`] picks the points; the narrow phase reduces every
+//!   pair's manifold with it.
+//! * [`reduce_contacts`] groups a flat contact list by `(shape_a, shape_b)`
+//!   and reduces each group.
+//! * [`reduce_with_history`] does the same and carries ids over from the
+//!   previous frame's contacts that lie close to the new ones.
 
 use molla_math::{Real, Vec3};
 
 /// One narrow-phase contact in a shape-agnostic struct-of-fields
 /// layout. This is the slice element [`reduce_contacts`] consumes.
 ///
-/// `id` is opaque to the reducer — it's preserved on the output so
-/// callers can match warm-start data across frames. Set it to
-/// whatever stable hash you want (Newton uses `(a_shape, b_shape,
-/// voxel(point))`; molla's pipeline uses [`super::contact_extras::contact_id`]).
+/// `id` is opaque to the reducer and preserved on the output.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct Contact {
     /// Shape-A identifier. Used only to group contacts during reduction.
@@ -57,35 +33,19 @@ pub struct Contact {
     pub depth: Real,
 }
 
-/// Reduce per-pair contacts to ≤ `max_per_pair` canonical points.
-///
-/// Algorithm (Newton-style "keep deepest + furthest"):
-/// 1. Group contacts by `(a_shape, b_shape)`.
-/// 2. For each group, always keep the deepest contact.
-/// 3. Greedily add the contact whose minimum distance to any
-///    already-kept point is maximal — i.e. expand the convex hull of
-///    the kept set as fast as possible. This produces a
-///    well-conditioned manifold (4 corners of a face, not 4 points
-///    clustered at one corner).
-/// 4. Stop when the group hits `max_per_pair` or runs out of
-///    candidates.
-///
-/// Edge cases:
-/// * `max_per_pair == 0` → empty output.
-/// * `contacts.is_empty()` → empty output.
-/// * `contacts.len() <= max_per_pair` per group → all contacts pass
-///   through unchanged (but possibly reordered: deepest first, then
-///   greedy spread).
-///
-/// The output is **owned** (caller-friendly) and the order is
-/// deterministic for a given input (greedy tie-breaks fall on lower
-/// input index).
+/// Reduce each `(a_shape, b_shape)` group to at most `max_per_pair`
+/// contacts chosen by [`spread_indices`]. Groups come out in key order;
+/// `max_per_pair == 0` gives nothing.
 #[must_use]
 pub fn reduce_contacts(contacts: &[Contact], max_per_pair: usize) -> Vec<Contact> {
     reduce_contacts_tolerant(contacts, max_per_pair, None)
 }
 
-pub(crate) fn reduce_contacts_tolerant(contacts: &[Contact], max_per_pair: usize, tolerance: Option<Real>) -> Vec<Contact> {
+pub(crate) fn reduce_contacts_tolerant(
+    contacts: &[Contact],
+    max_per_pair: usize,
+    tolerance: Option<Real>,
+) -> Vec<Contact> {
     if contacts.is_empty() || max_per_pair == 0 {
         return Vec::new();
     }
@@ -122,82 +82,103 @@ fn reduce_one_pair(
     if indices.is_empty() {
         return;
     }
-    let n = indices.len();
-    let cap = max_per_pair.min(n);
-
-    // 1) Deepest contact.
-    let mut deepest_local = 0usize;
-    let mut deepest_depth = contacts[indices[0]].depth;
-    for (li, &gi) in indices.iter().enumerate().skip(1) {
-        let d = contacts[gi].depth;
-        if d > deepest_depth + tolerance.unwrap_or(0.0) {
-            deepest_depth = d;
-            deepest_local = li;
-        }
+    let points: Vec<Vec3> = indices.iter().map(|&i| contacts[i].point).collect();
+    let depths: Vec<Real> = indices.iter().map(|&i| contacts[i].depth).collect();
+    let deepest =
+        (1..depths.len()).fold(0, |best, i| if depths[i] > depths[best] { i } else { best });
+    let normal = contacts[indices[deepest]].normal;
+    let tolerance = tolerance.unwrap_or(0.0);
+    for local in spread_indices(&points, &depths, normal, max_per_pair, tolerance) {
+        out.push(contacts[indices[local]]);
     }
-    let mut kept_local: Vec<usize> = Vec::with_capacity(cap);
-    kept_local.push(deepest_local);
-    let epsilon = tolerance.unwrap_or(1e-12);
+}
 
-    // 2) Greedy farthest-point sweep until we have `cap` contacts.
-    //    For each remaining candidate compute `min_dist_to_kept`,
-    //    then take the candidate maximising that quantity. O(n²·cap)
-    //    but cap is tiny (≤ 4) and n is small (rarely > 16 per pair).
-    while kept_local.len() < cap {
-        let mut best_local: Option<usize> = None;
-        let mut best_min_dist = -1.0;
-        for li in 0..n {
-            if kept_local.contains(&li) {
-                continue;
+/// Indices of at most `cap` points spanning the widest area across
+/// `normal`. The first is the point farthest from the centroid among those
+/// within `tolerance` of the greatest depth; then the point farthest from
+/// it, the point making the largest triangle with those two, and the point
+/// adding the most area outside that triangle; past four, the point
+/// farthest from every kept one. Ties go to the deeper, then the earlier
+/// point.
+#[must_use]
+pub fn spread_indices(
+    points: &[Vec3],
+    depths: &[Real],
+    normal: Vec3,
+    cap: usize,
+    tolerance: Real,
+) -> Vec<usize> {
+    let count = points.len().min(depths.len());
+    if cap == 0 || count == 0 {
+        return Vec::new();
+    }
+    let flat: Vec<Vec3> = points[..count]
+        .iter()
+        .map(|p| *p - normal * p.dot(normal))
+        .collect();
+    let centroid = flat.iter().copied().sum::<Vec3>() / count as Real;
+    let max_depth = depths[..count]
+        .iter()
+        .copied()
+        .fold(Real::NEG_INFINITY, Real::max);
+    let first = (0..count)
+        .filter(|&i| depths[i] >= max_depth - tolerance)
+        .fold(None, |best: Option<(usize, Real)>, i| {
+            let reach = (flat[i] - centroid).length_squared();
+            let Some((j, r)) = best else {
+                return Some((i, reach));
+            };
+            let eps = 1e-12 * r.max(reach);
+            if reach > r + eps || ((reach - r).abs() <= eps && depths[i] > depths[j]) {
+                Some((i, reach))
+            } else {
+                Some((j, r))
             }
-            let p = contacts[indices[li]].point;
-            // Distance to nearest already-kept contact.
-            let mut min_d = Real::INFINITY;
-            for &kli in &kept_local {
-                let d = (p - contacts[indices[kli]].point).length();
-                if d < min_d {
-                    min_d = d;
+        })
+        .map_or(0, |(i, _)| i);
+    let mut kept = vec![first];
+    while kept.len() < cap.min(count) {
+        let k = &kept;
+        let area = |a: Vec3, b: Vec3, c: Vec3| (b - a).cross(c - a).dot(normal);
+        let score = |i: usize| -> Real {
+            let p = flat[i];
+            match k.len() {
+                1 => (p - flat[k[0]]).length_squared(),
+                2 => area(flat[k[0]], flat[k[1]], p).abs(),
+                3 => {
+                    let (a, b, c) = (flat[k[0]], flat[k[1]], flat[k[2]]);
+                    let winding = area(a, b, c).signum();
+                    [(a, b), (b, c), (c, a)]
+                        .iter()
+                        .map(|&(u, v)| -winding * area(u, v, p))
+                        .fold(Real::NEG_INFINITY, Real::max)
                 }
+                _ => k
+                    .iter()
+                    .map(|&j| (p - flat[j]).length_squared())
+                    .fold(Real::INFINITY, Real::min),
             }
-            // Tie-break (and fully-coincident points, min_d == 0):
-            // prefer deeper contact, then lower input index.
-            let cur_depth = contacts[indices[li]].depth;
-            let pick = match best_local {
+        };
+        let mut best: Option<(usize, Real)> = None;
+        for i in (0..count).filter(|i| !kept.contains(i)) {
+            let s = score(i);
+            let better = match best {
                 None => true,
-                Some(_) => {
-                    if min_d > best_min_dist + epsilon {
-                        true
-                    } else if (min_d - best_min_dist).abs() <= epsilon {
-                        // Tie on spread → deeper wins; lower index breaks.
-                        let bli = best_local.unwrap();
-                        let bdepth = contacts[indices[bli]].depth;
-                        if cur_depth > bdepth + epsilon {
-                            true
-                        } else if (cur_depth - bdepth).abs() <= epsilon {
-                            li < bli
-                        } else {
-                            false
-                        }
-                    } else {
-                        false
-                    }
+                Some((j, t)) => {
+                    let eps = 1e-12 * s.abs().max(t.abs());
+                    s > t + eps || ((s - t).abs() <= eps && depths[i] > depths[j] + tolerance)
                 }
             };
-            if pick {
-                best_local = Some(li);
-                best_min_dist = min_d;
+            if better {
+                best = Some((i, s));
             }
         }
-        match best_local {
-            Some(li) => kept_local.push(li),
+        match best {
+            Some((i, _)) => kept.push(i),
             None => break,
         }
     }
-
-    // Emit kept contacts (in selection order — deepest first).
-    for li in kept_local {
-        out.push(contacts[indices[li]]);
-    }
+    kept
 }
 
 /// Reduce `current` while threading IDs from `prev` so persistent

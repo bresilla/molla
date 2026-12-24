@@ -362,8 +362,8 @@ fn box_sdf_sphere_contact_has_expected_normal_and_depth() {
         "box->SDF contact normal {normal:?} did not point inward toward the SDF sphere"
     );
     assert!(
-        (point - V3::X * sdf_radius).length() < 1.0e-6,
-        "SDF surface point {point:?} did not lie on the analytic sphere +X surface"
+        (point - V3::X * (sdf_radius - expected_depth * 0.5)).length() < 1.0e-6,
+        "contact point {point:?} did not lie midway between the box face and the sphere surface"
     );
 }
 
