@@ -57,40 +57,65 @@ impl Prepared {
             u64::from(count) * 32,
             (positions.len() as u64 + 1) * 4,
         ] {
-            if bytes > u64::from(limits.max_storage_buffer_binding_size)
-                || bytes > limits.max_buffer_size
-            {
+            if bytes > limits.max_storage_buffer_binding_size || bytes > limits.max_buffer_size {
                 return Err(invalid("storage capacity exceeded"));
             }
         }
-        let strain_count = elements.iter().filter(|e| e.strain_limit().is_some()).count();
-        let mut strain_neighbors = vec![[0;2];strain_count];
+        let strain_count = elements
+            .iter()
+            .filter(|e| e.strain_limit().is_some())
+            .count();
+        let mut strain_neighbors = vec![[0; 2]; strain_count];
         if strain_count > 0 {
-            let stencils: Vec<_> = elements.iter().map(|e| e.vertices().to_vec())
-                .chain(springs.iter().map(|s| vec![s.a,s.b]))
-                .chain(tets.iter().map(|t| t.0.to_vec())).collect();
-            let faces: Vec<_> = elements.iter().filter(|e| e.strain_limit().is_some())
-                .map(|e| { let ids = e.vertices(); [ids[0],ids[1],ids[2]] }).collect();
-            let neighbors = molla_sim::elastic_stencil_neighborhoods(positions.len(), &stencils, &faces)?;
-            for (i,neighbors) in neighbors.into_iter().enumerate() {
-                let start = u32::try_from(strain_neighbors.len()).map_err(|_| invalid("strain adjacency overflow"))?;
-                let len = u32::try_from(neighbors.len()).map_err(|_| invalid("strain adjacency overflow"))?;
-                strain_neighbors[i] = [start,len];
+            let stencils: Vec<_> = elements
+                .iter()
+                .map(|e| e.vertices().to_vec())
+                .chain(springs.iter().map(|s| vec![s.a, s.b]))
+                .chain(tets.iter().map(|t| t.0.to_vec()))
+                .collect();
+            let faces: Vec<_> = elements
+                .iter()
+                .filter(|e| e.strain_limit().is_some())
+                .map(|e| {
+                    let ids = e.vertices();
+                    [ids[0], ids[1], ids[2]]
+                })
+                .collect();
+            let neighbors =
+                molla_sim::elastic_stencil_neighborhoods(positions.len(), &stencils, &faces)?;
+            for (i, neighbors) in neighbors.into_iter().enumerate() {
+                let start = u32::try_from(strain_neighbors.len())
+                    .map_err(|_| invalid("strain adjacency overflow"))?;
+                let len = u32::try_from(neighbors.len())
+                    .map_err(|_| invalid("strain adjacency overflow"))?;
+                strain_neighbors[i] = [start, len];
                 for j in neighbors {
                     let j = j as usize;
-                    strain_neighbors.push(if j < elements.len() { [0,j as u32] }
-                        else if j < elements.len()+springs.len() { [1,(j-elements.len()) as u32] }
-                        else { [2,(j-elements.len()-springs.len()) as u32] });
+                    strain_neighbors.push(if j < elements.len() {
+                        [0, j as u32]
+                    } else if j < elements.len() + springs.len() {
+                        [1, (j - elements.len()) as u32]
+                    } else {
+                        [2, (j - elements.len() - springs.len()) as u32]
+                    });
                 }
             }
         }
         for bytes in [
-            (elements.len() as u64+strain_count as u64)*400,
-            strain_neighbors.len() as u64*8,
-            if strain_count > 0 { springs.len() as u64*16 } else { 0 },
-            if strain_count > 0 { tets.len() as u64*32 } else { 0 },
+            (elements.len() as u64 + strain_count as u64) * 400,
+            strain_neighbors.len() as u64 * 8,
+            if strain_count > 0 {
+                springs.len() as u64 * 16
+            } else {
+                0
+            },
+            if strain_count > 0 {
+                tets.len() as u64 * 32
+            } else {
+                0
+            },
         ] {
-            if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size as u64 {
+            if bytes > limits.max_buffer_size || bytes > limits.max_storage_buffer_binding_size {
                 return Err(invalid("strain storage capacity exceeded"));
             }
         }
@@ -123,7 +148,9 @@ impl Prepared {
             if let Some(limit) = e.strain_limit() {
                 rest[0][3] = limit.strain as f32;
                 rest[1][3] = e.strain_mass() as f32;
-                if rest[0][3] <= 0.0 || rest[1][3] <= 0.0 { return Err(invalid("strain parameters underflow f32")); }
+                if rest[0][3] <= 0.0 || rest[1][3] <= 0.0 {
+                    return Err(invalid("strain parameters underflow f32"));
+                }
             }
             if !rest
                 .iter()
@@ -172,9 +199,16 @@ impl Prepared {
                 vertices,
                 rest,
                 material,
-                config: [e.dimensions() as u32, e.material().model as u32, strain_index, 0],
+                config: [
+                    e.dimensions() as u32,
+                    e.material().model as u32,
+                    strain_index,
+                    0,
+                ],
             });
-            if e.strain_limit().is_some() { strain_index += 1; }
+            if e.strain_limit().is_some() {
+                strain_index += 1;
+            }
         }
         for i in 1..offsets.len() {
             offsets[i] = offsets[i]
@@ -195,11 +229,20 @@ impl Prepared {
             adjacency,
             strain_neighbors,
             strain_count: strain_count as u32,
-            springs: if strain_count == 0 { vec![] } else {
-                springs.iter().map(|s| [s.a,s.b,s.rest.to_bits(),s.k.to_bits()]).collect()
+            springs: if strain_count == 0 {
+                vec![]
+            } else {
+                springs
+                    .iter()
+                    .map(|s| [s.a, s.b, s.rest.to_bits(), s.k.to_bits()])
+                    .collect()
             },
-            tets: if strain_count == 0 { vec![] } else {
-                tets.iter().map(|(ids,k)| [ids[0],ids[1],ids[2],ids[3],k.to_bits(),0,0,0]).collect()
+            tets: if strain_count == 0 {
+                vec![]
+            } else {
+                tets.iter()
+                    .map(|(ids, k)| [ids[0], ids[1], ids[2], ids[3], k.to_bits(), 0, 0, 0])
+                    .collect()
             },
         }))
     }
@@ -307,9 +350,16 @@ impl Materials {
         );
         let elements = prepared.records.len() as u32;
         let strain_count = prepared.strain_count;
-        let neighbors = (!prepared.strain_neighbors.is_empty()).then(|| upload("bn.strain.neighbors",bytemuck::cast_slice(&prepared.strain_neighbors)));
-        let springs = (!prepared.springs.is_empty()).then(|| upload("bn.strain.springs",bytemuck::cast_slice(&prepared.springs)));
-        let tets = (!prepared.tets.is_empty()).then(|| upload("bn.strain.tets",bytemuck::cast_slice(&prepared.tets)));
+        let neighbors = (!prepared.strain_neighbors.is_empty()).then(|| {
+            upload(
+                "bn.strain.neighbors",
+                bytemuck::cast_slice(&prepared.strain_neighbors),
+            )
+        });
+        let springs = (!prepared.springs.is_empty())
+            .then(|| upload("bn.strain.springs", bytemuck::cast_slice(&prepared.springs)));
+        let tets = (!prepared.tets.is_empty())
+            .then(|| upload("bn.strain.tets", bytemuck::cast_slice(&prepared.tets)));
         let vertices = prepared.offsets.len() as u32 - 1;
         let scratch = |label, count, stride| {
             molla_core::gpu_create_buffer!(
@@ -322,7 +372,7 @@ impl Materials {
                 }
             )
         };
-        let cache = scratch("bn.material.tangents", elements+strain_count, 400);
+        let cache = scratch("bn.material.tangents", elements + strain_count, 400);
         let work = scratch("bn.material.scratch", elements, 48);
         let group = |index: usize, buffers: &[&wgpu::Buffer]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -340,8 +390,18 @@ impl Materials {
         };
         let groups = [
             group(0, &[uniforms]),
-            group(1, &[&records, &offsets, &adjacency, pinned,
-                neighbors.as_ref().unwrap_or(&records), springs.as_ref().unwrap_or(&records), tets.as_ref().unwrap_or(&records)]),
+            group(
+                1,
+                &[
+                    &records,
+                    &offsets,
+                    &adjacency,
+                    pinned,
+                    neighbors.as_ref().unwrap_or(&records),
+                    springs.as_ref().unwrap_or(&records),
+                    tets.as_ref().unwrap_or(&records),
+                ],
+            ),
             group(2, &state),
             group(
                 3,
@@ -382,7 +442,7 @@ impl Materials {
         self.bind(pass);
         self.dispatch(pass, first, self.elements.div_ceil(64));
         if name == "gradient" && self.strain_count > 0 {
-            self.dispatch(pass,"element_strain",self.elements.div_ceil(64));
+            self.dispatch(pass, "element_strain", self.elements.div_ceil(64));
         }
         self.dispatch(
             pass,
