@@ -1754,7 +1754,7 @@ test-model-layer-gpu:
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar
 PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
-CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu
 .PHONY: test-cameras-lidar test-cameras-lidar-gpu
 
 test-cameras-lidar:

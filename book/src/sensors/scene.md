@@ -152,6 +152,7 @@ ray/output memory budgets.
 | SDF (analytic torus, sphere, helical thread) | Zero level set meshed once by marching cubes, 48 cells along the longest axis |
 | Soft surfaces (cloth, tet-mesh boundaries) | Triangles over live `State::particle_q`, see [deformables](#deformables) |
 | Particles outside soft surfaces | Spheres of `particle_radius` at live `State::particle_q` |
+| Granular grains and other particle buffers | Spheres of one radius per [particle cloud](#particle-clouds) |
 
 Heightfields preserve the simulation grid's X-max/Z-min to X-min/Z-max diagonal,
 origin and separate X/Z cell sizes. The one-time conversion creates `nx * nz`
@@ -197,12 +198,45 @@ and the primitives inside crossed chunks. A deformable hit replaces the traced
 rigid hit only when strictly nearer, and rays with an invalid scene pose stay
 invalid. Legacy raw-model queries do not see deformables.
 
-Granular (`molla-granular`) particles live outside `Model` and are not traced.
-
 `scene_deformable_gpu` checks ray distances, ids and normals on cloth from above
 and below, tet-cube faces, particle spheres, a rigid box hiding the cube, live
 moves of the cloth and a particle without a rebuild, per-pixel camera depth,
 segmentation and albedo of every id, and LiDAR intensity from a cloth color.
+
+### Particle clouds
+
+Particles that live outside `Model`, such as the grains of a `molla-granular`
+world, are traced as particle clouds: spheres of one radius at the first `count`
+`vec4<f32>` positions (xyz, w ignored) of a storage buffer on the scene's device.
+`SensorSceneOptions::particle_clouds` reserves slots when the scene is compiled.
+Each slot has one shape id after the deformable ids
+(`scene.particle_cloud_shape(slot)`), included in `shape_id_count()`, the
+colors and `resolve_body` like a deformable id.
+
+```rust
+let options = SensorSceneOptions { particle_clouds: 1, ..Default::default() };
+let mut scene = SensorScene::from_model(&engine, &model, options)?;
+// after every granular step: the buffer is swapped when grains are re-sorted
+scene.set_particle_cloud(0, Some(ParticleCloud {
+    positions: world.position_buffer().clone(),
+    count: world.particle_count(),
+    radius: 0.5 * world.config().particle_spacing(),
+}))?;
+```
+
+The scene reads the buffer when a query is encoded, so the cloud must be set
+again whenever its buffer or count changes; `None` stops tracing the slot. Cloud
+bounds use the same 32-wide chunks and groups as the deformable layer, are
+recomputed on every query, and the bounds scratch grows with the buffer. Slots
+and their clouds survive `replace_model`. Sphere hits use the ray-sphere form of
+Haines et al., *Ray Tracing Gems* ch. 7, `r^2 - |oc - (oc.d) d|^2`, which keeps
+millimetre grains accurate in single precision from metres away.
+
+`scene_particle_cloud_gpu` checks analytic hits, ids and normals of two clouds
+around a rigid box, the count limit, buffer swaps, in-place writes and bounds growth
+without a scene rebuild, clouds kept across `replace_model`, and granular sand read back from a
+`GranularWorld` against a double-precision trace: every camera pixel and every
+ray from 8 m away agree in id and distance (1e-5 and 2e-5 m).
 
 ## Legacy model queries
 

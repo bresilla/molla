@@ -260,7 +260,8 @@ pub use scan::ScanKernel;
 pub use scene_bounds::{SceneBoundsBindings, SceneBoundsKernel};
 #[cfg(feature = "gpu")]
 pub use scene_deformable::{
-    DEFORMABLE_FAN, SceneDeformableBindings, SceneDeformableKernel, deformable_bounds_len,
+    DEFORMABLE_FAN, DeformableCounts, SceneDeformableBindings, SceneDeformableKernel,
+    deformable_bounds_len,
 };
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::SceneRebuildKernel;
