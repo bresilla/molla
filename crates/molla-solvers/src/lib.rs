@@ -31,6 +31,7 @@ pub mod constraint_rows_gpu;
 mod contact_friction;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
+pub mod convex_constraints;
 #[cfg(feature = "gpu")]
 pub mod contact_publication_gpu;
 #[cfg(feature = "gpu")]
@@ -185,6 +186,7 @@ pub use arm_control::{
     gravity_compensation_torques,
 };
 pub use barrier_solver::BarrierSolver;
+pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{FeatherstoneSolver, JointEffort};
 pub use ik::{
