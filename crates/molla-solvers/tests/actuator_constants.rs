@@ -330,3 +330,127 @@ fn acc0_of_a_site_on_a_free_body_uses_the_world_inertia() {
     let got = actuator_acc0(&model, &push).unwrap();
     assert!(close(got, want, 1e-12), "{got} vs {want}");
 }
+
+#[test]
+fn acc0_of_a_double_pendulum_uses_the_coupled_mass_matrix() {
+    let (a1, l1, a2) = (0.3, 0.8, 0.5);
+    let (m1, m2) = (MASS, 1.5);
+    let (i1, i2) = (INERTIA[1], 0.2);
+    let mut b = ModelBuilder::new();
+    b.begin_articulation();
+    let link = |b: &mut ModelBuilder, m: Real, i: Real| {
+        b.add_body(
+            BodyParams::new()
+                .with_mass(m)
+                .with_inertia(Mat3::from_diagonal(Vec3::new(i, i, i))),
+        )
+    };
+    let up = |z: Real| Transform::from_translation(Vec3::new(0.0, 0.0, z));
+    let upper = link(&mut b, m1, i1);
+    let shoulder = b
+        .add_joint_revolute(BodyId::NONE, upper, Transform::IDENTITY, up(a1), Vec3::Y)
+        .unwrap();
+    let lower = link(&mut b, m2, i2);
+    let elbow = b
+        .add_joint_revolute(upper, lower, up(a1 - l1), up(a2), Vec3::Y)
+        .unwrap();
+    let model = b.build().unwrap();
+    let m11 = i1 + m1 * a1 * a1 + i2 + m2 * (l1 + a2) * (l1 + a2);
+    let m12 = i2 + m2 * (a2 * a2 + l1 * a2);
+    let m22 = i2 + m2 * a2 * a2;
+    let det = m11 * m22 - m12 * m12;
+    let want = [
+        (m22 * m22 + m12 * m12).sqrt() / det,
+        (m12 * m12 + m11 * m11).sqrt() / det,
+    ];
+    for (joint, want) in [shoulder, elbow].into_iter().zip(want) {
+        let got = actuator_acc0(&model, &motor("m", joint, 1.0)).unwrap();
+        assert!(close(got, want, 1e-10), "{got} vs {want}");
+    }
+}
+
+#[test]
+fn push_runs_without_gravity_damping_or_effort_limits() {
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::new(0.0, 0.0, -9.81));
+    b.begin_articulation();
+    let lift = body(&mut b);
+    let slide = b
+        .add_joint_prismatic(
+            BodyId::NONE,
+            lift,
+            Transform::IDENTITY,
+            Transform::IDENTITY,
+            Vec3::Z,
+        )
+        .unwrap();
+    b.set_joint_limits(slide, &[-0.3], &[0.3]).unwrap();
+    b.set_joint_friction(slide, &[1000.0]).unwrap();
+    b.set_joint_effort_limit(slide, &[0.01]).unwrap();
+    let mut model = b.build().unwrap();
+    let friction = model.joint_friction.host().unwrap().to_vec();
+    let effort = model.joint_effort_limit.host().unwrap().to_vec();
+    let opt = LengthRangeOptions {
+        accel: 5.0,
+        ..LengthRangeOptions::default()
+    };
+    let range = actuator_length_range(&mut model, &motor("lift", slide, 1.0), &opt).unwrap();
+    assert!(
+        close(range[0], -0.3, 1e-9) && close(range[1], 0.3, 1e-9),
+        "{range:?}"
+    );
+    assert_eq!(model.joint_friction.host().unwrap(), friction.as_slice());
+    assert_eq!(model.joint_effort_limit.host().unwrap(), effort.as_slice());
+}
+
+#[test]
+fn length_range_rejects_zero_span_and_copies_tendon_limits() {
+    let (mut b, j) = joints();
+    let tendon = b
+        .add_fixed_tendon(
+            FixedTendon::new("t", vec![(j[0], 1.0), (j[2], 1.0)], WorldId(0))
+                .with_limits(-0.4, 0.6),
+        )
+        .unwrap();
+    let cup = b.add_body(BodyParams::new().with_mass(1.0));
+    let mut model = b.build().unwrap();
+    let opt = LengthRangeOptions {
+        use_limit: true,
+        ..LengthRangeOptions::default()
+    };
+    let pull = GeneralActuator::motor("t", Transmission::Tendon(tendon)).with_gear(-2.0);
+    assert_eq!(
+        actuator_length_range(&mut model, &pull, &opt).unwrap(),
+        [-1.2, 0.8]
+    );
+    let suction = GeneralActuator::adhesion("cup", cup, 5.0, 1.0);
+    assert!(actuator_length_range(&mut model, &suction, &opt).is_err());
+    assert_eq!(actuator_acc0(&model, &suction).unwrap(), 0.0);
+}
+
+#[test]
+fn scaled_muscles_need_a_scale_and_acc0() {
+    let (mut b, j) = joints();
+    let flat = MuscleCurve {
+        scale: 0.0,
+        ..MuscleCurve::default()
+    };
+    let muscle =
+        |c: MuscleCurve| GeneralActuator::muscle("m", Transmission::Joint(j[0]), c, [-1.0, 1.0]);
+    assert!(b.add_actuator(muscle(flat)).is_ok());
+    assert!(b.build().is_err());
+    let (b, _) = joints();
+    let model = b.build().unwrap();
+    let state = model.state().unwrap();
+    let mut control = model.control();
+    let mut bank = GeneralActuatorBank::new(vec![muscle(MuscleCurve::default())]);
+    assert!(
+        bank.apply(&model, &state, &[1.0], 0.01, &mut control)
+            .is_err()
+    );
+    bank.actuators[0].acc0 = 2.0;
+    assert!(
+        bank.apply(&model, &state, &[1.0], 0.01, &mut control)
+            .is_ok()
+    );
+}
