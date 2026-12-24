@@ -1,0 +1,1136 @@
+//! GPU granular world: buffers, pipelines and stepping.
+
+use std::sync::Arc;
+
+use bytemuck::{Pod, Zeroable};
+use glam::{Quat, Vec3};
+use molla_compute::Engine;
+use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
+use molla_core::{Error, Result};
+
+use crate::collider::{Collider, GpuCollider, Wrench};
+use crate::config::GranularConfig;
+use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
+use crate::material::{GranularMaterial, drucker_prager_alpha};
+use crate::{MAX_TAG, MaterialId, Particle};
+
+const WG: u32 = 128;
+const MAX_MATERIALS: usize = 16;
+const MAX_COLLIDERS: usize = 64;
+const MAX_SUBSTEPS: usize = 1024;
+const PARAM_STRIDE: u64 = 256;
+const SORT_BUCKET: u32 = 1 << 15;
+const SUBMIT_CHUNK: u32 = 16;
+
+/// Handle to an emitter of a [`GranularWorld`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct EmitterId(pub usize);
+
+/// GPU engine for granular work, with native float atomics when the adapter has them.
+pub fn engine() -> Result<Engine> {
+    let atomics = wgpu::Features::SHADER_FLOAT32_ATOMIC;
+    Engine::new_gpu_with_features(atomics | wgpu::Features::TIMESTAMP_QUERY)
+        .or_else(|_| Engine::new_gpu_with_features(atomics))
+        .or_else(|_| Engine::new_gpu())
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct Params {
+    origin: [f32; 3],
+    dx: f32,
+    dims: [u32; 3],
+    count: u32,
+    gravity: [f32; 3],
+    dt: f32,
+    domain_min: [f32; 3],
+    inv_dx: f32,
+    domain_max: [f32; 3],
+    wall_friction: f32,
+    particle_volume: f32,
+    time: f32,
+    colliders: u32,
+    sort_len: u32,
+    stamp: u32,
+    _pad: [u32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+struct GpuMaterial {
+    elastic: [f32; 4],
+    hardening: [f32; 4],
+}
+
+impl GpuMaterial {
+    fn new(m: &GranularMaterial) -> Self {
+        let (mu, lambda) = m.lame();
+        let hardening = m
+            .hardening
+            .map_or([-1.0, 0.0, 0.0, 0.0], |h| [h.h0, h.h1, h.h2, h.h3]);
+        Self {
+            elastic: [
+                mu,
+                lambda,
+                m.density,
+                drucker_prager_alpha(m.friction_angle),
+            ],
+            hardening,
+        }
+    }
+}
+
+struct ParticleSet {
+    x: wgpu::Buffer,
+    v: wgpu::Buffer,
+    c: wgpu::Buffer,
+    f: wgpu::Buffer,
+    s: wgpu::Buffer,
+}
+
+impl ParticleSet {
+    fn new(device: &wgpu::Device, capacity: u64) -> Self {
+        let make = |label, stride: u64| storage(device, label, capacity * stride);
+        Self {
+            x: make("granular x", 16),
+            v: make("granular v", 16),
+            c: make("granular C", 48),
+            f: make("granular F", 48),
+            s: make("granular stress", 32),
+        }
+    }
+
+    fn buffers(&self) -> [&wgpu::Buffer; 5] {
+        [&self.x, &self.v, &self.c, &self.f, &self.s]
+    }
+}
+
+fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
+    molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some(label),
+            size: size.max(16),
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }
+    )
+}
+
+fn layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+fn bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: &[&wgpu::Buffer],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = buffers
+        .iter()
+        .enumerate()
+        .map(|(i, b)| wgpu::BindGroupEntry {
+            binding: i as u32,
+            resource: b.as_entire_binding(),
+        })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("granular"),
+        layout,
+        entries: &entries,
+    })
+}
+
+fn shader_prelude(native: bool) -> &'static str {
+    if native {
+        "alias GridAtom = atomic<f32>;\n\
+         fn grid_add(i: u32, v: f32) { atomicAdd(&grid[i], v); }\n\
+         fn grid_get(i: u32) -> f32 { return atomicLoad(&grid[i]); }\n\
+         fn grid_zero(i: u32) { atomicStore(&grid[i], 0.0); }\n\
+         fn wrench_add(i: u32, v: f32) { atomicAdd(&wrench[i], v); }\n"
+    } else {
+        "alias GridAtom = atomic<u32>;\n\
+         fn grid_add(i: u32, v: f32) {\n\
+             var old = atomicLoad(&grid[i]);\n\
+             loop {\n\
+                 let r = atomicCompareExchangeWeak(&grid[i], old, bitcast<u32>(bitcast<f32>(old) + v));\n\
+                 if r.exchanged { break; }\n\
+                 old = r.old_value;\n\
+             }\n\
+         }\n\
+         fn grid_get(i: u32) -> f32 { return bitcast<f32>(atomicLoad(&grid[i])); }\n\
+         fn grid_zero(i: u32) { atomicStore(&grid[i], 0u); }\n\
+         fn wrench_add(i: u32, v: f32) {\n\
+             var old = atomicLoad(&wrench[i]);\n\
+             loop {\n\
+                 let r = atomicCompareExchangeWeak(&wrench[i], old, bitcast<u32>(bitcast<f32>(old) + v));\n\
+                 if r.exchanged { break; }\n\
+                 old = r.old_value;\n\
+             }\n\
+         }\n"
+    }
+}
+
+struct Pipelines {
+    p2g: wgpu::ComputePipeline,
+    grid: wgpu::ComputePipeline,
+    g2p: wgpu::ComputePipeline,
+    keys: wgpu::ComputePipeline,
+    permute: wgpu::ComputePipeline,
+}
+
+/// Particle reordering by grid block through the shared radix sort.
+struct Sorter {
+    kernel: RadixSortKernel,
+    keys: wgpu::Buffer,
+    ids: wgpu::Buffer,
+    prepared: Option<(u32, RadixSortDispatch)>,
+}
+
+/// A granular medium simulated on the GPU.
+pub struct GranularWorld {
+    device: Arc<wgpu::Device>,
+    queue: Arc<wgpu::Queue>,
+    config: GranularConfig,
+    native_atomics: bool,
+    materials: Vec<GranularMaterial>,
+    material_buf: wgpu::Buffer,
+    collider_buf: wgpu::Buffer,
+    params: wgpu::Buffer,
+    sets: [ParticleSet; 2],
+    current: usize,
+    grid_velocity: wgpu::Buffer,
+    wrench: wgpu::Buffer,
+    bg_params: wgpu::BindGroup,
+    bg_particles: [wgpu::BindGroup; 2],
+    bg_grid: wgpu::BindGroup,
+    bg_sort: [wgpu::BindGroup; 2],
+    pipelines: Pipelines,
+    sorter: Sorter,
+    colliders: Vec<Collider>,
+    emitters: Vec<(Emitter, EmitterState)>,
+    count: u32,
+    time: f64,
+    substeps: u64,
+    wrench_time: f32,
+}
+
+impl GranularWorld {
+    /// World with `material` as [`MaterialId(0)`](MaterialId).
+    pub fn new(
+        engine: &Engine,
+        config: GranularConfig,
+        material: GranularMaterial,
+    ) -> Result<Self> {
+        config.validate()?;
+        material.validate()?;
+        let device = engine
+            .device()
+            .ok_or_else(|| Error::Gpu("granular world needs a GPU engine".into()))?
+            .clone();
+        let queue = engine
+            .queue()
+            .ok_or_else(|| Error::Gpu("granular world needs a GPU engine".into()))?
+            .clone();
+        let native_atomics = device
+            .features()
+            .contains(wgpu::Features::SHADER_FLOAT32_ATOMIC);
+        let limits = device.limits();
+        let capacity = u64::from(config.max_particles);
+        let nodes = config.node_count();
+        if capacity * 48 > limits.max_storage_buffer_binding_size
+            || nodes * 16 > limits.max_storage_buffer_binding_size
+        {
+            return Err(Error::Gpu(format!(
+                "granular buffers exceed the device binding limit of {} bytes",
+                limits.max_storage_buffer_binding_size
+            )));
+        }
+
+        let source = format!(
+            "{}{}",
+            shader_prelude(native_atomics),
+            include_str!("../shaders/granular.wgsl")
+        );
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("molla::granular"),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+
+        let layout_params = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("granular params"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: true,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<Params>() as u64
+                        ),
+                    },
+                    count: None,
+                },
+                layout_entry(1, true),
+                layout_entry(2, true),
+            ],
+        });
+        let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("granular particles"),
+            entries: &(0..5).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+        });
+        let layout_grid = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("granular grid"),
+            entries: &(0..4).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+        });
+        let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("granular sort"),
+            entries: &(0..7).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("granular"),
+            bind_group_layouts: &[
+                Some(&layout_params),
+                Some(&layout_particles),
+                Some(&layout_grid),
+                Some(&layout_sort),
+            ],
+            immediate_size: 0,
+        });
+        let pipeline = |entry: &str| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pipelines = Pipelines {
+            p2g: pipeline("p2g"),
+            grid: pipeline("grid_update"),
+            g2p: pipeline("g2p"),
+            keys: pipeline("sort_keys"),
+            permute: pipeline("permute"),
+        };
+
+        let params = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("granular params"),
+                size: PARAM_STRIDE * MAX_SUBSTEPS as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        let material_buf = storage(
+            &device,
+            "granular materials",
+            (MAX_MATERIALS * std::mem::size_of::<GpuMaterial>()) as u64,
+        );
+        let collider_buf = storage(
+            &device,
+            "granular colliders",
+            (MAX_COLLIDERS * std::mem::size_of::<GpuCollider>()) as u64,
+        );
+        let sets = [
+            ParticleSet::new(&device, capacity),
+            ParticleSet::new(&device, capacity),
+        ];
+        let grid = storage(&device, "granular grid", nodes * 16);
+        let block_count = u64::from(config.block_count());
+        let blocks = storage(&device, "granular active blocks", block_count * 4);
+        let grid_velocity = storage(&device, "granular grid velocity", nodes * 16);
+        let wrench = storage(&device, "granular wrench", (MAX_COLLIDERS * 32) as u64);
+        let sort_keys = storage(&device, "granular sort keys", capacity * 4);
+        let sort_ids = storage(&device, "granular sort ids", capacity * 4);
+
+        let bg_params = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("granular params"),
+            layout: &layout_params,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: &params,
+                        offset: 0,
+                        size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+                    }),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: material_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: collider_buf.as_entire_binding(),
+                },
+            ],
+        });
+        let bg_particles =
+            [0, 1].map(|i| bind_group(&device, &layout_particles, &sets[i].buffers()));
+        let bg_grid = bind_group(
+            &device,
+            &layout_grid,
+            &[&grid, &grid_velocity, &wrench, &blocks],
+        );
+        let bg_sort = [0, 1].map(|i| {
+            let dst = sets[1 - i].buffers();
+            bind_group(
+                &device,
+                &layout_sort,
+                &[
+                    &sort_keys, &sort_ids, dst[0], dst[1], dst[2], dst[3], dst[4],
+                ],
+            )
+        });
+        let kernel = RadixSortKernel::new(device.clone(), queue.clone(), SORT_BUCKET as usize)?;
+
+        let mut world = Self {
+            device,
+            queue,
+            config,
+            native_atomics,
+            materials: Vec::new(),
+            material_buf,
+            collider_buf,
+            params,
+            sets,
+            current: 0,
+            grid_velocity,
+            wrench,
+            bg_params,
+            bg_particles,
+            bg_grid,
+            bg_sort,
+            pipelines,
+            sorter: Sorter {
+                kernel,
+                keys: sort_keys,
+                ids: sort_ids,
+                prepared: None,
+            },
+            colliders: Vec::new(),
+            emitters: Vec::new(),
+            count: 0,
+            time: 0.0,
+            substeps: 0,
+            wrench_time: 0.0,
+        };
+        world.add_material(material)?;
+        Ok(world)
+    }
+
+    pub fn config(&self) -> &GranularConfig {
+        &self.config
+    }
+
+    /// Whether grid transfers use native `f32` atomics instead of compare-exchange loops.
+    pub fn uses_native_atomics(&self) -> bool {
+        self.native_atomics
+    }
+
+    pub fn device(&self) -> &Arc<wgpu::Device> {
+        &self.device
+    }
+
+    pub fn queue(&self) -> &Arc<wgpu::Queue> {
+        &self.queue
+    }
+
+    pub fn particle_count(&self) -> u32 {
+        self.count
+    }
+
+    /// Simulated time, s.
+    pub fn time(&self) -> f64 {
+        self.time
+    }
+
+    /// Substeps advanced since creation.
+    pub fn substeps(&self) -> u64 {
+        self.substeps
+    }
+
+    /// Per-particle `vec4<f32>` positions with the tag in `w`, valid for the first
+    /// [`particle_count`](Self::particle_count) entries. The buffer changes when
+    /// particles are reordered, so fetch it again after every step.
+    pub fn position_buffer(&self) -> &wgpu::Buffer {
+        &self.sets[self.current].x
+    }
+
+    /// Per-particle `vec4<f32>` velocities, same order as [`position_buffer`](Self::position_buffer).
+    pub fn velocity_buffer(&self) -> &wgpu::Buffer {
+        &self.sets[self.current].v
+    }
+
+    /// Grid node `vec4<f32>` (velocity, mass) after the last grid update, x fastest.
+    pub fn grid_velocity_buffer(&self) -> &wgpu::Buffer {
+        &self.grid_velocity
+    }
+
+    pub fn materials(&self) -> &[GranularMaterial] {
+        &self.materials
+    }
+
+    pub fn add_material(&mut self, material: GranularMaterial) -> Result<MaterialId> {
+        material.validate()?;
+        if self.materials.len() >= MAX_MATERIALS {
+            return Err(Error::Build(format!(
+                "granular world holds at most {MAX_MATERIALS} materials"
+            )));
+        }
+        let id = MaterialId(self.materials.len() as u32);
+        self.materials.push(material);
+        self.upload_material(id);
+        Ok(id)
+    }
+
+    pub fn set_material(&mut self, id: MaterialId, material: GranularMaterial) -> Result<()> {
+        material.validate()?;
+        let slot = self
+            .materials
+            .get_mut(id.0 as usize)
+            .ok_or_else(|| Error::Build(format!("unknown material {id:?}")))?;
+        *slot = material;
+        self.upload_material(id);
+        Ok(())
+    }
+
+    fn upload_material(&self, id: MaterialId) {
+        let row = GpuMaterial::new(&self.materials[id.0 as usize]);
+        molla_core::gpu_write_buffer!(
+            self.queue,
+            &self.material_buf,
+            u64::from(id.0) * std::mem::size_of::<GpuMaterial>() as u64,
+            bytemuck::bytes_of(&row)
+        );
+    }
+
+    /// Fill the box `[min, max]` with particles at the configured spacing.
+    pub fn spawn_box(
+        &mut self,
+        min: [f32; 3],
+        max: [f32; 3],
+        material: MaterialId,
+        tag: u32,
+        velocity: [f32; 3],
+    ) -> Result<u32> {
+        let points = box_lattice(
+            Vec3::from(min),
+            Vec3::from(max),
+            self.config.particle_spacing(),
+        );
+        let points: Vec<[f32; 3]> = points.iter().map(|p| p.to_array()).collect();
+        self.spawn(&points, velocity, material, tag)
+    }
+
+    /// Add particles at `positions` (each representing one particle volume).
+    /// Returns how many fitted in the remaining capacity.
+    pub fn spawn(
+        &mut self,
+        positions: &[[f32; 3]],
+        velocity: [f32; 3],
+        material: MaterialId,
+        tag: u32,
+    ) -> Result<u32> {
+        let particles: Vec<Particle> = positions
+            .iter()
+            .map(|&position| Particle {
+                position,
+                velocity,
+                material,
+                tag,
+            })
+            .collect();
+        self.spawn_particles(&particles)
+    }
+
+    /// Add undeformed particles with individual velocities, materials and tags.
+    /// Returns how many fitted in the remaining capacity.
+    pub fn spawn_particles(&mut self, particles: &[Particle]) -> Result<u32> {
+        for p in particles {
+            if p.material.0 as usize >= self.materials.len() {
+                return Err(Error::Build(format!("unknown material {:?}", p.material)));
+            }
+            if p.tag > MAX_TAG {
+                return Err(Error::Build(format!(
+                    "particle tag {} exceeds {MAX_TAG}",
+                    p.tag
+                )));
+            }
+        }
+        let free = (self.config.max_particles - self.count) as usize;
+        let n = particles.len().min(free);
+        if n == 0 {
+            return Ok(0);
+        }
+        let lo = Vec3::from(self.config.domain_min);
+        let hi = Vec3::from(self.config.domain_max);
+        let particles = &particles[..n];
+        let x: Vec<[f32; 4]> = particles
+            .iter()
+            .map(|p| {
+                let q = Vec3::from(p.position).clamp(lo, hi);
+                [q.x, q.y, q.z, p.tag as f32]
+            })
+            .collect();
+        let v: Vec<[f32; 4]> = particles
+            .iter()
+            .map(|p| [p.velocity[0], p.velocity[1], p.velocity[2], 0.0])
+            .collect();
+        let c: Vec<[f32; 12]> = vec![[0.0; 12]; n];
+        let f: Vec<[f32; 12]> =
+            vec![[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0]; n];
+        let s: Vec<[f32; 8]> = particles
+            .iter()
+            .map(|p| [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, p.material.0 as f32])
+            .collect();
+        let set = &self.sets[self.current];
+        let base = u64::from(self.count);
+        let q = &self.queue;
+        molla_core::gpu_write_buffer!(q, &set.x, base * 16, bytemuck::cast_slice(&x));
+        molla_core::gpu_write_buffer!(q, &set.v, base * 16, bytemuck::cast_slice(&v));
+        molla_core::gpu_write_buffer!(q, &set.c, base * 48, bytemuck::cast_slice(&c));
+        molla_core::gpu_write_buffer!(q, &set.f, base * 48, bytemuck::cast_slice(&f));
+        molla_core::gpu_write_buffer!(q, &set.s, base * 32, bytemuck::cast_slice(&s));
+        self.count += n as u32;
+        Ok(n as u32)
+    }
+
+    pub fn add_emitter(&mut self, emitter: Emitter) -> EmitterId {
+        self.emitters.push((emitter, EmitterState::default()));
+        EmitterId(self.emitters.len() - 1)
+    }
+
+    pub fn emitter_mut(&mut self, id: EmitterId) -> Option<&mut Emitter> {
+        self.emitters.get_mut(id.0).map(|(e, _)| e)
+    }
+
+    /// Replace the collider set. Colliders move with their velocities during a
+    /// step and their poses are advanced at its end.
+    pub fn set_colliders(&mut self, colliders: &[Collider]) -> Result<()> {
+        if colliders.len() > MAX_COLLIDERS {
+            return Err(Error::Build(format!(
+                "granular world holds at most {MAX_COLLIDERS} colliders"
+            )));
+        }
+        self.colliders = colliders.to_vec();
+        Ok(())
+    }
+
+    pub fn colliders(&self) -> &[Collider] {
+        &self.colliders
+    }
+
+    /// Largest stable substep from the wave speed and the known boundary speeds.
+    pub fn stable_substep(&self) -> f32 {
+        let wave = self
+            .materials
+            .iter()
+            .map(GranularMaterial::wave_speed)
+            .fold(0.0f32, f32::max);
+        let mut speed = 3.0f32;
+        for (e, _) in &self.emitters {
+            if e.enabled {
+                speed = speed.max(e.speed);
+            }
+        }
+        for c in &self.colliders {
+            let reach = match c.shape {
+                crate::ColliderShape::HalfSpace => 0.0,
+                crate::ColliderShape::Sphere { radius } => radius,
+                crate::ColliderShape::Box { half_extents } => Vec3::from(half_extents).length(),
+                crate::ColliderShape::Capsule {
+                    radius,
+                    half_height,
+                }
+                | crate::ColliderShape::Cylinder {
+                    radius,
+                    half_height,
+                } => radius + half_height,
+            };
+            let v = Vec3::from(c.linear_velocity).length()
+                + Vec3::from(c.angular_velocity).length() * reach;
+            speed = speed.max(v);
+        }
+        (self.config.cfl * self.config.cell_size / (wave + speed)).min(self.config.max_substep)
+    }
+
+    /// Advance by `dt` using as many substeps as stability needs. Returns the substep count.
+    pub fn step(&mut self, dt: f32) -> Result<u32> {
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(Error::Solver(format!("invalid granular step {dt}")));
+        }
+        let n = (dt / self.stable_substep()).ceil().max(1.0) as u32;
+        self.step_substeps(dt / n as f32, n)?;
+        Ok(n)
+    }
+
+    /// Advance `n` substeps of `substep` seconds each in one submission.
+    pub fn step_substeps(&mut self, substep: f32, n: u32) -> Result<()> {
+        self.run_substeps(substep, n, None)
+    }
+
+    /// Advance like [`step_substeps`](Self::step_substeps) and measure GPU time per stage.
+    /// Needs a device with `TIMESTAMP_QUERY`; at most 128 substeps.
+    pub fn profile_substeps(&mut self, substep: f32, n: u32) -> Result<StepProfile> {
+        if !self
+            .device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+        {
+            return Err(Error::Gpu("profiling needs TIMESTAMP_QUERY".into()));
+        }
+        if n > 128 {
+            return Err(Error::Solver("profile at most 128 substeps".into()));
+        }
+        let capacity = 8 * n;
+        let set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("granular profile"),
+            ty: wgpu::QueryType::Timestamp,
+            count: capacity,
+        });
+        let mut stamps = Stamps {
+            set,
+            next: 0,
+            spans: Vec::new(),
+        };
+        self.run_substeps(substep, n, Some(&mut stamps))?;
+        let resolve = molla_core::gpu_create_buffer!(
+            self.device,
+            &wgpu::BufferDescriptor {
+                label: Some("granular profile resolve"),
+                size: u64::from(capacity) * 8,
+                usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("granular profile resolve"),
+            });
+        encoder.resolve_query_set(&stamps.set, 0..stamps.next, &resolve, 0);
+        self.queue.submit(Some(encoder.finish()));
+        let raw = self.read_buffer(&resolve, u64::from(stamps.next) * 8)?;
+        let ticks: &[u64] = bytemuck::cast_slice(&raw);
+        let period = f64::from(self.queue.get_timestamp_period()) * 1e-6;
+        let mut profile = StepProfile {
+            substeps: n,
+            ..Default::default()
+        };
+        for &(stage, begin, end) in &stamps.spans {
+            let ms = ticks[end as usize].saturating_sub(ticks[begin as usize]) as f64 * period;
+            match stage {
+                Stage::Sort => {
+                    profile.sort_ms += ms;
+                    profile.sorts += 1;
+                }
+                Stage::P2g => profile.p2g_ms += ms,
+                Stage::Grid => profile.grid_ms += ms,
+                Stage::G2p => profile.g2p_ms += ms,
+            }
+        }
+        let n = f64::from(n);
+        profile.sort_ms /= n;
+        profile.p2g_ms /= n;
+        profile.grid_ms /= n;
+        profile.g2p_ms /= n;
+        Ok(profile)
+    }
+
+    fn run_substeps(
+        &mut self,
+        substep: f32,
+        n: u32,
+        mut stamps: Option<&mut Stamps>,
+    ) -> Result<()> {
+        if !(substep.is_finite() && substep > 0.0) || n == 0 {
+            return Err(Error::Solver(format!(
+                "invalid granular substeps {n} x {substep}"
+            )));
+        }
+        let total = n as f32 * substep;
+        self.emit(total)?;
+        let gpu: Vec<GpuCollider> = self.colliders.iter().map(Collider::gpu).collect();
+        if !gpu.is_empty() {
+            molla_core::gpu_write_buffer!(
+                self.queue,
+                &self.collider_buf,
+                0,
+                bytemuck::cast_slice(&gpu)
+            );
+        }
+        let sort_len = self.count.div_ceil(SORT_BUCKET).max(1) * SORT_BUCKET;
+        let sort_len = sort_len.min(self.config.max_particles);
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("granular step"),
+            });
+        encoder.clear_buffer(&self.wrench, 0, None);
+        let mut done = 0u32;
+        while done < n {
+            let batch = (n - done).min(MAX_SUBSTEPS as u32);
+            let params: Vec<u8> = (0..batch)
+                .flat_map(|k| {
+                    let mut bytes = vec![0u8; PARAM_STRIDE as usize];
+                    let stamp = (self.substeps + u64::from(k) + 1) as u32;
+                    let p = self.params_at(substep, (done + k) as f32 * substep, sort_len, stamp);
+                    bytes[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
+                    bytes
+                })
+                .collect();
+            if done > 0 {
+                self.queue.submit(Some(encoder.finish()));
+                encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                        label: Some("granular step"),
+                    });
+            }
+            molla_core::gpu_write_buffer!(self.queue, &self.params, 0, &params);
+            for k in 0..batch {
+                if k > 0 && k % SUBMIT_CHUNK == 0 {
+                    let full = std::mem::replace(
+                        &mut encoder,
+                        self.device
+                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                                label: Some("granular step"),
+                            }),
+                    );
+                    self.queue.submit(Some(full.finish()));
+                }
+                let offset = (u64::from(k) * PARAM_STRIDE) as u32;
+                if self
+                    .substeps
+                    .is_multiple_of(u64::from(self.config.sort_interval))
+                    && self.count > 1
+                {
+                    self.encode_sort(&mut encoder, offset, sort_len, stamps.as_deref_mut())?;
+                }
+                let stages = [
+                    (Stage::P2g, &self.pipelines.p2g, self.count.div_ceil(WG)),
+                    (Stage::Grid, &self.pipelines.grid, self.config.block_count()),
+                    (Stage::G2p, &self.pipelines.g2p, self.count.div_ceil(WG)),
+                ];
+                match stamps.as_deref_mut() {
+                    None => {
+                        let mut pass = begin_pass(&mut encoder, "granular substep", None);
+                        self.bind(&mut pass, offset);
+                        for (_, pipeline, groups) in stages {
+                            pass.set_pipeline(pipeline);
+                            dispatch_groups(&mut pass, groups);
+                        }
+                    }
+                    Some(s) => {
+                        for (stage, pipeline, groups) in stages {
+                            let (begin, end) = s.span(stage);
+                            let mut pass = begin_pass(
+                                &mut encoder,
+                                "granular stage",
+                                Some((&s.set, begin, end)),
+                            );
+                            self.bind(&mut pass, offset);
+                            pass.set_pipeline(pipeline);
+                            dispatch_groups(&mut pass, groups);
+                        }
+                    }
+                }
+                self.substeps += 1;
+            }
+            done += batch;
+        }
+        self.queue.submit(Some(encoder.finish()));
+        self.time += f64::from(total);
+        self.wrench_time = total;
+        self.advance_colliders(total);
+        Ok(())
+    }
+
+    fn params_at(&self, dt: f32, time: f32, sort_len: u32, stamp: u32) -> Params {
+        let c = &self.config;
+        Params {
+            origin: c.grid_origin(),
+            dx: c.cell_size,
+            dims: c.grid_dims(),
+            count: self.count,
+            gravity: c.gravity,
+            dt,
+            domain_min: c.domain_min,
+            inv_dx: 1.0 / c.cell_size,
+            domain_max: c.domain_max,
+            wall_friction: c.wall_friction,
+            particle_volume: c.particle_volume(),
+            time,
+            colliders: self.colliders.len() as u32,
+            sort_len,
+            stamp,
+            _pad: [0; 3],
+        }
+    }
+
+    fn bind(&self, pass: &mut wgpu::ComputePass<'_>, offset: u32) {
+        pass.set_bind_group(0, &self.bg_params, &[offset]);
+        pass.set_bind_group(1, &self.bg_particles[self.current], &[]);
+        pass.set_bind_group(2, &self.bg_grid, &[]);
+        pass.set_bind_group(3, &self.bg_sort[self.current], &[]);
+    }
+
+    fn encode_sort(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        offset: u32,
+        sort_len: u32,
+        stamps: Option<&mut Stamps>,
+    ) -> Result<()> {
+        if self.sorter.prepared.as_ref().map(|(len, _)| *len) != Some(sort_len) {
+            let dispatch = self.sorter.kernel.prepare_parallel(
+                &self.sorter.keys,
+                &self.sorter.ids,
+                sort_len as usize,
+            )?;
+            self.sorter.prepared = Some((sort_len, dispatch));
+        }
+        let span = stamps.map(|s| {
+            let (begin, end) = s.span(Stage::Sort);
+            (&s.set, begin, end)
+        });
+        {
+            let mut pass = begin_pass(
+                encoder,
+                "granular sort keys",
+                span.map(|(q, b, _)| (q, b, u32::MAX)),
+            );
+            self.bind(&mut pass, offset);
+            pass.set_pipeline(&self.pipelines.keys);
+            dispatch(&mut pass, sort_len);
+        }
+        if let Some((_, sort)) = &self.sorter.prepared {
+            sort.encode(encoder);
+        }
+        {
+            let mut pass = begin_pass(
+                encoder,
+                "granular permute",
+                span.map(|(q, _, e)| (q, u32::MAX, e)),
+            );
+            self.bind(&mut pass, offset);
+            pass.set_pipeline(&self.pipelines.permute);
+            dispatch(&mut pass, self.count);
+        }
+        self.current = 1 - self.current;
+        Ok(())
+    }
+
+    fn emit(&mut self, dt: f32) -> Result<()> {
+        let spacing = self.config.particle_spacing();
+        for i in 0..self.emitters.len() {
+            let (e, mut state) = self.emitters[i];
+            if !e.enabled || e.speed <= 0.0 || e.radius <= 0.0 {
+                continue;
+            }
+            state.travelled += f64::from(e.speed * dt);
+            let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y) * e.speed;
+            while (state.layers + 1) as f64 * f64::from(spacing) <= state.travelled {
+                state.layers += 1;
+                let advance = (state.travelled - state.layers as f64 * f64::from(spacing)) as f32;
+                let points: Vec<[f32; 3]> = nozzle_layer(&e, spacing, state.layers, advance)
+                    .iter()
+                    .map(|p| p.to_array())
+                    .collect();
+                if self.spawn(&points, d.to_array(), e.material, e.tag)? == 0 {
+                    break;
+                }
+            }
+            self.emitters[i].1 = state;
+        }
+        Ok(())
+    }
+
+    fn advance_colliders(&mut self, dt: f32) {
+        for c in &mut self.colliders {
+            let p = Vec3::from(c.position) + Vec3::from(c.linear_velocity) * dt;
+            c.position = p.to_array();
+            let w = Vec3::from(c.angular_velocity);
+            if w.length() > 0.0 {
+                let q = Quat::from_scaled_axis(w * dt) * Quat::from_array(c.rotation);
+                c.rotation = q.normalize().to_array();
+            }
+        }
+    }
+
+    /// Block until all submitted work has finished.
+    pub fn wait(&self) -> Result<()> {
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map(|_| ())
+            .map_err(|e| Error::Gpu(format!("granular wait: {e:?}")))
+    }
+
+    fn read_buffer(&self, buffer: &wgpu::Buffer, bytes: u64) -> Result<Vec<u8>> {
+        if bytes == 0 {
+            return Ok(Vec::new());
+        }
+        let staging = molla_core::gpu_create_buffer!(
+            self.device,
+            &wgpu::BufferDescriptor {
+                label: Some("granular readback"),
+                size: bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("granular readback"),
+            });
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        self.queue.submit(Some(encoder.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.wait()?;
+        rx.recv()
+            .map_err(|e| Error::Gpu(format!("granular readback: {e}")))?
+            .map_err(|e| Error::Gpu(format!("granular readback: {e:?}")))?;
+        let data = molla_core::gpu_readback!(slice).to_vec();
+        staging.unmap();
+        Ok(data)
+    }
+
+    /// Blocking readback of every particle.
+    pub fn read_particles(&self) -> Result<Vec<Particle>> {
+        let n = u64::from(self.count);
+        let set = &self.sets[self.current];
+        let x = self.read_buffer(&set.x, n * 16)?;
+        let v = self.read_buffer(&set.v, n * 16)?;
+        let s = self.read_buffer(&set.s, n * 32)?;
+        let x: &[[f32; 4]] = bytemuck::cast_slice(&x);
+        let v: &[[f32; 4]] = bytemuck::cast_slice(&v);
+        let s: &[[f32; 8]] = bytemuck::cast_slice(&s);
+        Ok((0..self.count as usize)
+            .map(|i| Particle {
+                position: [x[i][0], x[i][1], x[i][2]],
+                velocity: [v[i][0], v[i][1], v[i][2]],
+                material: MaterialId(s[i][7] as u32),
+                tag: x[i][3] as u32,
+            })
+            .collect())
+    }
+
+    /// Blocking readback of particle positions.
+    pub fn read_positions(&self) -> Result<Vec<[f32; 3]>> {
+        let x = self.read_buffer(&self.sets[self.current].x, u64::from(self.count) * 16)?;
+        Ok(bytemuck::cast_slice::<u8, [f32; 4]>(&x)
+            .iter()
+            .map(|p| [p[0], p[1], p[2]])
+            .collect())
+    }
+
+    /// Average force and torque on each collider over the last step.
+    pub fn read_wrenches(&self) -> Result<Vec<Wrench>> {
+        let n = self.colliders.len() as u64;
+        let raw = self.read_buffer(&self.wrench, n * 32)?;
+        let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
+        let inv = if self.wrench_time > 0.0 {
+            1.0 / self.wrench_time
+        } else {
+            0.0
+        };
+        Ok(raw
+            .iter()
+            .map(|w| Wrench {
+                force: [w[0] * inv, w[1] * inv, w[2] * inv],
+                torque: [w[4] * inv, w[5] * inv, w[6] * inv],
+            })
+            .collect())
+    }
+}
+
+fn dispatch(pass: &mut wgpu::ComputePass<'_>, threads: u32) {
+    dispatch_groups(pass, threads.div_ceil(WG));
+}
+
+fn dispatch_groups(pass: &mut wgpu::ComputePass<'_>, groups: u32) {
+    if groups == 0 {
+        return;
+    }
+    let x = groups.min(65_535);
+    pass.dispatch_workgroups(x, groups.div_ceil(x), 1);
+    molla_core::gpu_metrics::record_dispatch();
+}
+
+fn begin_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    label: &str,
+    stamps: Option<(&wgpu::QuerySet, u32, u32)>,
+) -> wgpu::ComputePass<'e> {
+    let writes = stamps.map(|(query_set, begin, end)| wgpu::ComputePassTimestampWrites {
+        query_set,
+        beginning_of_pass_write_index: (begin != u32::MAX).then_some(begin),
+        end_of_pass_write_index: (end != u32::MAX).then_some(end),
+    });
+    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+        label: Some(label),
+        timestamp_writes: writes,
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Sort,
+    P2g,
+    Grid,
+    G2p,
+}
+
+struct Stamps {
+    set: wgpu::QuerySet,
+    next: u32,
+    spans: Vec<(Stage, u32, u32)>,
+}
+
+impl Stamps {
+    fn span(&mut self, stage: Stage) -> (u32, u32) {
+        let begin = self.next;
+        self.next += 2;
+        self.spans.push((stage, begin, begin + 1));
+        (begin, begin + 1)
+    }
+}
+
+/// GPU time per substep stage, averaged over the profiled substeps, ms.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StepProfile {
+    pub substeps: u32,
+    /// Reorderings performed (key build, radix sort and permutation).
+    pub sorts: u32,
+    pub sort_ms: f64,
+    pub p2g_ms: f64,
+    pub grid_ms: f64,
+    pub g2p_ms: f64,
+}
+
+impl StepProfile {
+    pub fn total_ms(&self) -> f64 {
+        self.sort_ms + self.p2g_ms + self.grid_ms + self.g2p_ms
+    }
+}

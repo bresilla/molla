@@ -1731,6 +1731,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-granular"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "image",
+ "molla-compute",
+ "molla-compute-primitives",
+ "molla-core",
+ "pollster",
+ "wgpu 30.0.0",
+]
+
+[[package]]
 name = "molla-kernels"
 version = "0.0.1"
 dependencies = [

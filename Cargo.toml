@@ -17,6 +17,7 @@ members = [
     "crates/molla-fem",
     "crates/molla-compute-primitives",
     "crates/molla-vehicle",
+    "crates/molla-granular",
     "crates/molla",
 ]
 exclude = ["xtra"]
