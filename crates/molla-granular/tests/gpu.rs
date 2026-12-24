@@ -347,3 +347,48 @@ fn moving_plate_lifts_grains_with_it() {
         "grains move at {mean_vy} m/s on a {speed} m/s plate"
     );
 }
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn sliding_plate_torque_is_taken_about_its_moving_centre() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.25, 0.0, -0.05], [0.45, 0.2, 0.05]);
+    cfg.cell_size = 0.005;
+    cfg.wall_friction = 0.0;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let speed = 1.0;
+    let plate = Collider::new(
+        ColliderShape::Box {
+            half_extents: [0.2, 0.025, 0.1],
+        },
+        [0.0, 0.025, 0.0],
+    )
+    .with_velocity([speed, 0.0, 0.0], [0.0; 3]);
+    world.set_colliders(&[plate]).unwrap();
+    world
+        .spawn_box(
+            [-0.05, 0.05, -0.05],
+            [0.05, 0.07, 0.05],
+            MaterialId(0),
+            0,
+            [speed, 0.0, 0.0],
+        )
+        .unwrap();
+    let mut lever = Vec::new();
+    for _ in 0..6 {
+        world.step(1.0 / 60.0).unwrap();
+        let w = world.read_wrenches().unwrap()[0];
+        lever.push(w.torque[2] / -w.force[1]);
+    }
+    let ps = world.read_particles().unwrap();
+    let centroid = ps.iter().map(|p| p.position[0]).sum::<f32>() / ps.len() as f32;
+    let offset = centroid - world.colliders()[0].position[0];
+    let worst = lever.iter().fold(0.0f32, |a, &b| a.max((b - offset).abs()));
+    println!(
+        "load lever arm per step {lever:?} m, layer centroid {offset:.5} m ahead of the plate centre"
+    );
+    assert!(
+        worst < 0.002,
+        "torque lever arm departs from the layer centroid by {worst} m"
+    );
+}
