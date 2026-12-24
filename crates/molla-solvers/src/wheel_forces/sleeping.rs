@@ -134,22 +134,33 @@ impl WheelForces {
             .filter(|w| bodies.contains(&w.body) && active(scene, w))
         {
             let hub = scene.body_pose(w.body)?.transform_point(w.local_hub);
-            let Some(hit) =
-                query_ground(&mut self.queries, scene, &self.grounds, &self.ground_bounds, range, hub, |id| {
-                    !excluded(Some(w.body), scene.collider(id).and_then(|c| c.parent))
-                })?
+            let Some(hit) = query_ground(
+                &mut self.queries,
+                scene,
+                &self.grounds,
+                &self.ground_bounds,
+                range,
+                hub,
+                |id| !excluded(Some(w.body), scene.collider(id).and_then(|c| c.parent)),
+            )?
             else {
                 continue;
             };
+            let joint = scene
+                .joint_index(w.spin_joint)
+                .ok_or_else(|| Error::Build("missing wheel joint".into()))?
+                .index();
+            let rotation = scene.body_pose(w.body)?.rotation;
             let contact = WheelContact {
-                hub_pos: hub.to_array(),
-                hub_vel: [0.0; 3],
-                heading: (scene.body_pose(w.heading_body)?.rotation * w.local_heading.normalize())
-                    .to_array(),
+                hub,
+                hub_velocity: Vec3::ZERO,
+                heading: scene.body_pose(w.heading_body)?.rotation * w.local_heading.normalize(),
+                axle: super::wheel_axle(scene.model(), joint, rotation)? * w.spin_sign,
                 spin: 0.0,
                 radius: w.radius,
                 normal_stiffness: w.normal_stiffness,
                 normal_damping: w.normal_damping,
+                contact_mass: 0.0,
             };
             let (output, pressure) = if let Some(state) = self.pressure_states.get(&w.body) {
                 let friction_at = |point| hit.surface.sample(point);
@@ -175,11 +186,12 @@ impl WheelForces {
                             friction: hit.friction,
                         },
                         w.tire.as_ref(),
+                        None,
                     ),
                     None,
                 )
             };
-            if output.force.iter().any(|v| !v.is_finite())
+            if !output.force.is_finite()
                 || !output.fz.is_finite()
                 || !output.slip_ratio.is_finite()
                 || !output.slip_angle.is_finite()

@@ -14,9 +14,9 @@ use molla_solvers::pressure_tire::PressureTireConfig;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::track_forces::TrackDesc;
 use molla_solvers::wheel_forces::WheelDesc;
+use molla_vehicle::BrushTire;
 use molla_vehicle::real_tire::RealTireParams;
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
-use molla_vehicle::RigidTire;
 
 fn gpu_engine() -> Arc<Engine> {
     Arc::new(Engine::new_gpu().expect("GPU adapter required"))
@@ -26,7 +26,13 @@ fn wheel_scene(
     constrained: bool,
     with_break_limit: Option<f64>,
     use_cuboid_ground: bool,
-) -> (RigidScene, BodyHandle, BodyHandle, JointHandle, molla_sim::runtime::ColliderHandle) {
+) -> (
+    RigidScene,
+    BodyHandle,
+    BodyHandle,
+    JointHandle,
+    molla_sim::runtime::ColliderHandle,
+) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
     let mut make_body = |mass| {
@@ -108,14 +114,16 @@ fn wheel_desc(chassis: BodyHandle, wheel: BodyHandle, spin: JointHandle) -> Whee
         radius: 0.5,
         normal_stiffness: 100_000.0,
         normal_damping: 0.0,
-        tire: Arc::new(RigidTire {
-            c_kappa: 1000.0,
-            c_alpha: 1000.0,
-        }),
+        tire: Arc::new(BrushTire::from_slip_stiffness(
+            0.5, 1000.0, 0.05, 1.0, 1.0, 1.0,
+        )),
     }
 }
 
-fn track_scene(ground: bool, friction: f64) -> (RigidScene, BodyHandle, [BodyHandle; 2], Vec<TrackDesc>) {
+fn track_scene(
+    ground: bool,
+    friction: f64,
+) -> (RigidScene, BodyHandle, [BodyHandle; 2], Vec<TrackDesc>) {
     let mut scene = RigidScene::new().unwrap();
     scene
         .set_gravity(if ground { -Vec3::Y * 9.81 } else { Vec3::ZERO })
@@ -197,11 +205,15 @@ fn gpu_wheel_forces_match_cpu_with_heightfield_exclusion_and_traction() {
     let mut cpu = RigidWorld::from_scene(scene_cpu).unwrap();
     let mut gpu = RigidWorld::from_scene_gpu(scene_gpu, engine).unwrap();
 
-    cpu.wheels.register_ground(&cpu.scene, ground_c, None).unwrap();
+    cpu.wheels
+        .register_ground(&cpu.scene, ground_c, None)
+        .unwrap();
     cpu.wheels
         .insert(&cpu.scene, wheel_desc(chassis_c, wheel_c, spin_c))
         .unwrap();
-    gpu.wheels.register_ground(&gpu.scene, ground_g, None).unwrap();
+    gpu.wheels
+        .register_ground(&gpu.scene, ground_g, None)
+        .unwrap();
     gpu.wheels
         .insert(&gpu.scene, wheel_desc(chassis_g, wheel_g, spin_g))
         .unwrap();
@@ -223,14 +235,20 @@ fn gpu_wheel_forces_match_cpu_with_heightfield_exclusion_and_traction() {
     }
 
     // No double contact between wheel ball collider and heightfield ground on GPU.
-    assert!(gpu.contact_pairs().is_empty(), "GPU wheel must exclude terrain contact");
+    assert!(
+        gpu.contact_pairs().is_empty(),
+        "GPU wheel must exclude terrain contact"
+    );
     assert_eq!(gpu.wheels.samples(&gpu.scene).len(), 4);
 
     let cpu_pos = cpu.scene.body_pose(chassis_c).unwrap().position;
     let gpu_pos = gpu.scene.body_pose(chassis_g).unwrap().position;
     let cpu_vel = cpu.scene.body_velocity(chassis_c).unwrap().linear;
     let gpu_vel = gpu.scene.body_velocity(chassis_g).unwrap().linear;
-    assert!(gpu_pos.x > 0.03, "GPU wheel should propel chassis forward: {gpu_pos:?}");
+    assert!(
+        gpu_pos.x > 0.03,
+        "GPU wheel should propel chassis forward: {gpu_pos:?}"
+    );
     assert!(
         (cpu_pos - gpu_pos).length() < 1e-3,
         "wheel chassis pose mismatch: cpu={cpu_pos:?} gpu={gpu_pos:?}"
@@ -264,7 +282,9 @@ fn gpu_wheel_pressure_tire_and_motor_device_and_breakage() {
     let engine = gpu_engine();
     let (scene, chassis, wheel, spin, ground) = wheel_scene(true, Some(150.0), true);
     let mut gpu = RigidWorld::from_scene_gpu(scene, engine).unwrap();
-    gpu.wheels.register_ground(&gpu.scene, ground, None).unwrap();
+    gpu.wheels
+        .register_ground(&gpu.scene, ground, None)
+        .unwrap();
     gpu.wheels
         .insert(&gpu.scene, wheel_desc(chassis, wheel, spin))
         .unwrap();
@@ -285,7 +305,9 @@ fn gpu_wheel_pressure_tire_and_motor_device_and_breakage() {
             },
         )
         .unwrap();
-    gpu.wheels.set_pressures(&gpu.scene, &[(wheel, 250_000.0)]).unwrap();
+    gpu.wheels
+        .set_pressures(&gpu.scene, &[(wheel, 250_000.0)])
+        .unwrap();
 
     // Attach a motor device to the wheel spin joint to verify devices + wheels + breakage together.
     gpu.devices
@@ -372,7 +394,10 @@ fn gpu_track_forces_match_cpu_propulsion_and_pivot() {
         (delta_cpu - delta_gpu).length() < 0.05,
         "track displacement mismatch: cpu={delta_cpu:?} gpu={delta_gpu:?}"
     );
-    assert!(delta_gpu.x.abs() < 0.05 && delta_gpu.y.abs() < 0.05, "{delta_gpu:?}");
+    assert!(
+        delta_gpu.x.abs() < 0.05 && delta_gpu.y.abs() < 0.05,
+        "{delta_gpu:?}"
+    );
 
     // Verify opposed tracks pivot in place on GPU.
     gpu.tracks.set_speed(rotors_g[0], 0.4).unwrap();
@@ -381,7 +406,10 @@ fn gpu_track_forces_match_cpu_propulsion_and_pivot() {
         gpu.step(1.0 / 120.0).unwrap();
     }
     let vel = gpu.scene.body_velocity(chassis_g).unwrap();
-    assert!(vel.angular.y.abs() > 0.03, "GPU opposed tracks should yaw: {vel:?}");
+    assert!(
+        vel.angular.y.abs() > 0.03,
+        "GPU opposed tracks should yaw: {vel:?}"
+    );
 
     // Verify rollback on invalid dt preserves track samples and chassis state.
     let sample_before = gpu.tracks.sample(&gpu.scene, rotors_g[0]).unwrap();
