@@ -359,3 +359,217 @@ fn inactive_drive_is_pruned_and_sleep_cannot_skip_motor_commands() {
     assert!(w.tracks.sample(&w.scene, rotors[0]).is_none());
     assert!(w.tracks.set_speed(rotors[0], 0.4).is_err());
 }
+
+/// Replaces the fixture motors with ones strong enough to slide the belts.
+fn strong_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2]) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor = TrackMotor {
+            max_torque: 3000.0,
+            max_power: 1e5,
+            speed_gain: 2000.0,
+        };
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+fn weight(w: &RigidWorld) -> f64 {
+    w.scene
+        .bodies()
+        .map(|(id, _)| w.scene.body_mass_properties(id).unwrap().mass)
+        .sum::<f64>()
+        * 9.81
+}
+
+#[test]
+fn slow_full_slip_pulls_mu_w_without_chatter() {
+    for belt in [0.1, 0.3, 0.6] {
+        let (mut w, chassis, rotors) = fixture(true, 1.0);
+        strong_motors(&mut w, rotors);
+        run(&mut w, 120);
+        let index = w.scene.body_index(chassis).unwrap().index();
+        let anchor = w.scene.body_pose(chassis).unwrap().position.z;
+        for r in rotors {
+            w.tracks.set_speed(r, belt).unwrap();
+        }
+        let mut pulls = Vec::new();
+        for _ in 0..480 {
+            let mut pull = 0.0;
+            w.step_with_forces(
+                1.0 / 120.0,
+                |_, _| false,
+                |_, state, _, forces| {
+                    let pose = state.body_q.host()?[index];
+                    let twist = state.body_qd.host()?[index];
+                    let force = -4e5 * (pose.position.z - anchor) - 2e4 * twist.linear.z;
+                    pull = -force;
+                    forces[index].linear += Vec3::Z * force;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            pulls.push(pull);
+        }
+        let late = &pulls[360..];
+        let mean = late.iter().sum::<f64>() / late.len() as f64;
+        let jump = late
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0.0, f64::max);
+        let want = 0.85 * weight(&w);
+        eprintln!("belt {belt} m/s: pull {mean} N, mu W {want} N, jump {jump} N");
+        assert!(
+            (mean / want - 1.0).abs() < 0.02,
+            "belt {belt} m/s: pull {mean} N vs mu W {want} N"
+        );
+        assert!(jump < 1e-3 * want, "belt {belt} m/s: pull jumps {jump} N");
+        for r in rotors {
+            let s = w.tracks.sample(&w.scene, r).unwrap();
+            let servo = 2000.0 * (belt / 0.111 - s.angular_velocity);
+            assert!(
+                (s.motor_torque / servo - 1.0).abs() < 0.01,
+                "belt {belt} m/s: servo torque {} vs gain times error {servo}",
+                s.motor_torque
+            );
+        }
+    }
+}
+
+#[test]
+fn held_tracks_stand_on_slopes_below_the_friction_angle() {
+    for (name, slope, axis, mu) in [
+        ("uphill", 25f64.to_radians(), Vec3::Z, 0.85),
+        ("sideways", 20f64.to_radians(), Vec3::X, 0.65),
+    ] {
+        assert!(slope.tan() < mu);
+        let (mut w, chassis, rotors) = fixture(true, 1.0);
+        strong_motors(&mut w, rotors);
+        lock_motors(&mut w, rotors);
+        w.scene
+            .set_gravity((-Vec3::Y * slope.cos() - axis * slope.sin()) * 9.81)
+            .unwrap();
+        for r in rotors {
+            w.tracks.set_speed(r, 0.0).unwrap();
+        }
+        run(&mut w, 240);
+        let start = w.scene.body_pose(chassis).unwrap().position;
+        run(&mut w, 1200);
+        let creep = w.scene.body_pose(chassis).unwrap().position - start;
+        eprintln!("{name}: creep {} m over 10 s", creep.length());
+        assert!(
+            creep.length() < 5e-4,
+            "{name}: held tracks creep {creep:?} m over 10 s"
+        );
+    }
+}
+
+/// Makes the sprocket servos stiff enough to stand for a locked sprocket.
+fn lock_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2]) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor.speed_gain = 1e7;
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+/// Gives both sprockets of the fixture the servo `motor`.
+fn set_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2], motor: TrackMotor) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor = motor;
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+#[test]
+fn servo_caps_set_the_stall_pull_and_the_power_limited_speed() {
+    let radius = 0.111;
+    let (mut w, chassis, rotors) = fixture(true, 1.0);
+    let cap = 150.0;
+    set_motors(
+        &mut w,
+        rotors,
+        TrackMotor {
+            max_torque: cap,
+            max_power: 1e6,
+            speed_gain: 2000.0,
+        },
+    );
+    run(&mut w, 120);
+    let index = w.scene.body_index(chassis).unwrap().index();
+    let anchor = w.scene.body_pose(chassis).unwrap().position.z;
+    for r in rotors {
+        w.tracks.set_speed(r, 0.5).unwrap();
+    }
+    let mut pull = 0.0;
+    for _ in 0..480 {
+        w.step_with_forces(
+            1.0 / 120.0,
+            |_, _| false,
+            |_, state, _, forces| {
+                let pose = state.body_q.host()?[index];
+                let twist = state.body_qd.host()?[index];
+                let force = -4e5 * (pose.position.z - anchor) - 2e4 * twist.linear.z;
+                pull = -force;
+                forces[index].linear += Vec3::Z * force;
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    let stall = 2.0 * cap / radius;
+    eprintln!("stall pull {pull} N vs 2 cap / r {stall} N");
+    assert!(
+        (pull / stall - 1.0).abs() < 1e-3,
+        "stall pull {pull} N vs {stall} N"
+    );
+    for r in rotors {
+        let torque = w.tracks.sample(&w.scene, r).unwrap().motor_torque;
+        assert!((torque - cap).abs() < 1e-9, "stalled servo torque {torque}");
+    }
+
+    let (mut w, chassis, rotors) = fixture(true, 1.0);
+    let (power, drag) = (500.0, 2000.0);
+    set_motors(
+        &mut w,
+        rotors,
+        TrackMotor {
+            max_torque: 1e4,
+            max_power: power,
+            speed_gain: 1e5,
+        },
+    );
+    run(&mut w, 120);
+    let index = w.scene.body_index(chassis).unwrap().index();
+    for r in rotors {
+        w.tracks.set_speed(r, 2.0).unwrap();
+    }
+    for _ in 0..720 {
+        w.step_with_forces(
+            1.0 / 120.0,
+            |_, _| false,
+            |_, state, _, forces| {
+                let twist = state.body_qd.host()?[index];
+                forces[index].linear.z -= drag * twist.linear.z;
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    let speed = w.scene.body_velocity(chassis).unwrap().linear.z;
+    let want = (2.0 * power / drag).sqrt();
+    eprintln!("power-limited speed {speed} m/s vs sqrt(2 P / c) {want} m/s");
+    assert!(
+        (speed / want - 1.0).abs() < 0.01,
+        "power-limited speed {speed} m/s vs {want} m/s"
+    );
+    for r in rotors {
+        let s = w.tracks.sample(&w.scene, r).unwrap();
+        let limit = power / s.angular_velocity.abs();
+        assert!(
+            (s.motor_torque / limit - 1.0).abs() < 0.01,
+            "servo torque {} vs P / omega {limit}",
+            s.motor_torque
+        );
+    }
+}

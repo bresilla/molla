@@ -4,7 +4,6 @@
 pub struct TrackMaterial {
     pub longitudinal_friction: f64,
     pub lateral_friction: f64,
-    pub slip_damping: f64,
 }
 
 impl Default for TrackMaterial {
@@ -12,20 +11,15 @@ impl Default for TrackMaterial {
         Self {
             longitudinal_friction: 0.85,
             lateral_friction: 0.65,
-            slip_damping: 8000.0,
         }
     }
 }
 
 impl TrackMaterial {
     pub fn is_valid(self) -> bool {
-        [
-            self.longitudinal_friction,
-            self.lateral_friction,
-            self.slip_damping,
-        ]
-        .iter()
-        .all(|x| x.is_finite() && *x >= 0.0)
+        [self.longitudinal_friction, self.lateral_friction]
+            .iter()
+            .all(|x| x.is_finite() && *x >= 0.0)
     }
 
     /// Tangential contact force from the sticking force `desired` and the belt
@@ -91,14 +85,14 @@ impl TrackMotor {
             .all(|x| x.is_finite() && *x >= 0.0)
     }
 
-    pub fn torque(self, target_omega: f64, omega: f64) -> f64 {
-        if !self.is_valid() || !target_omega.is_finite() || !omega.is_finite() {
+    /// Largest servo torque at relative sprocket speed `omega`: the torque
+    /// limit, or the power limit once it is lower.
+    pub fn cap(self, omega: f64) -> f64 {
+        if !self.is_valid() || !omega.is_finite() {
             return 0.0;
         }
-        let cap = self
-            .max_torque
-            .min(self.max_power / omega.abs().max(1.0e-12));
-        ((target_omega - omega) * self.speed_gain).clamp(-cap, cap)
+        self.max_torque
+            .min(self.max_power / omega.abs().max(1.0e-12))
     }
 }
 
@@ -140,15 +134,20 @@ mod tests {
     }
 
     #[test]
-    fn drive_and_brake_respect_torque_and_power() {
+    fn cap_is_the_torque_limit_until_the_power_limit_is_lower() {
         let motor = TrackMotor::default();
         for omega in [-100.0, -2.0, 0.0, 2.0, 100.0] {
-            for target in [-1000.0, 0.0, 1000.0] {
-                let torque = motor.torque(target, omega);
-                assert!(torque.abs() <= motor.max_torque);
-                assert!((torque * omega).abs() <= motor.max_power + 1e-9);
-                assert!(torque * (target - omega) >= 0.0);
-            }
+            let cap = motor.cap(omega);
+            assert_eq!(
+                cap,
+                motor
+                    .max_torque
+                    .min(motor.max_power / omega.abs().max(1e-12))
+            );
+            assert!(cap <= motor.max_torque && cap * omega.abs() <= motor.max_power + 1e-9);
         }
+        assert_eq!(motor.cap(100.0), 50.0);
+        assert_eq!(motor.cap(2.0), 300.0);
+        assert_eq!(motor.cap(f64::NAN), 0.0);
     }
 }
