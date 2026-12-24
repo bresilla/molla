@@ -131,6 +131,7 @@ scenes! {
     ilqr_arm,
     tendon_rig,
     muscle_arm,
+    osc_arm,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
