@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Wrecking ball on a hinge, held for 1 s then released into a running-bond wall of 52 bricks.",
     look_for: "the wall stands perfectly still until the ball arrives, then bricks fly and tumble; nothing passes through anything.",
     view: View::Orbit {
-        start: camera([0.2, 1.1, 0.0], 7.6, 0.95, 0.22),
+        start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
         rate: 0.03,
     },
     seconds: 10.0,
