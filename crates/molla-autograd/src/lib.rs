@@ -3,7 +3,8 @@
 //! [`Differentiable`] is the one contract every adjoint implements: the
 //! solver's own forward step plus a vector-Jacobian product over
 //! `Model` / `State` / `Control`. [`gradcheck`] checks any of them against
-//! finite differences of the same solver object.
+//! finite differences of the same solver object, and [`trajopt`] runs iLQR on
+//! the adjoint's step Jacobians.
 
 pub use molla_math as math;
 
@@ -16,6 +17,7 @@ pub mod mpm_cpu_diff;
 pub mod semi_implicit;
 pub mod stam_diff;
 pub mod tape;
+pub mod trajopt;
 pub mod xpbd_adjoint;
 
 pub use diff_arm::DiffArm;
