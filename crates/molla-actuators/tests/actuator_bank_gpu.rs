@@ -81,7 +81,7 @@ fn actuators(j: [JointId; 5]) -> Vec<GeneralActuator> {
             .with_limit(ActuatorLimit::DcMotor {
                 stall: 5.0,
                 no_load_speed: 3.0,
-                corner_velocity: 2.5,
+                corner_velocity: 1.0,
             }),
         GeneralActuator::intvelocity("integrating", joint(j[4]), 8.0, 0.3, [-0.4, 0.4]),
     ]
@@ -95,11 +95,11 @@ fn controls(k: usize) -> Vec<Real> {
         0.3 + 0.2 * t.sin(),
         0.5 * (1.5 * t).cos(),
         1.2 * t.sin(),
-        2.0 + t.cos(),
-        8.0 * (5.0 * t).sin(),
-        0.6 * (0.7 * t).cos(),
         1.0 + 0.8 * t.sin(),
         2.0 * (1.3 * t).cos(),
+        2.0 + t.cos(),
+        8.0 * (5.0 * t).sin(),
+        6.0 * (0.7 * t).cos(),
     ]
 }
 
@@ -248,6 +248,37 @@ fn gpu_bank_rejects_actuators_it_cannot_run() {
         );
     }
     assert!(GpuActuatorBank::new(&engine, &model, &[]).is_err());
+
+    let mut b = ModelBuilder::new();
+    b.begin_articulation();
+    let link = b.add_body(BodyParams::new().with_mass(1.0));
+    let hinge = b
+        .add_joint_revolute(
+            BodyId::NONE,
+            link,
+            Transform::IDENTITY,
+            Transform::IDENTITY,
+            Vec3::Y,
+        )
+        .unwrap();
+    let hinged = b.build().unwrap();
+    let slow = GeneralActuator {
+        dynamics: ActuatorDynamics::Muscle {
+            tau_act: 0.01,
+            tau_deact: 0.04,
+            tau_smooth: 0.0,
+        },
+        ..GeneralActuator::motor("slow", Transmission::Joint(hinge))
+    };
+    for a in [GeneralActuator::adhesion("pad", link, 5.0, 1.0), slow] {
+        let name = a.name.clone();
+        assert!(
+            GpuActuatorBank::new(&engine, &hinged, &[a]).is_err(),
+            "{name} accepted"
+        );
+    }
+    let motor = GeneralActuator::motor("ok", Transmission::Joint(hinge));
+    assert!(GpuActuatorBank::new(&engine, &hinged, &[motor]).is_ok());
 }
 
 #[test]
