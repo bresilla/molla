@@ -187,7 +187,7 @@ impl Reference {
                 + Mat3::IDENTITY * (self.bulk * trace))
             / h;
         let stress = (current - cofactor) * self.mu
-            + cofactor * ((self.lambda + self.mu) * (j - 1.0))
+            + cofactor * (self.lambda * (j - 1.0))
             + viscous;
         let gradients = [
             -self.inverse.row(0) - self.inverse.row(1) - self.inverse.row(2),
