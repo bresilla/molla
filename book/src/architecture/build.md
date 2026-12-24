@@ -2,9 +2,9 @@
 
 The Makefile at the repository root is the canonical entry point for
 building, testing, and running. GPU-touching targets go through the
-`RUN_WITH` wrapper (default `nixVulkan`) so the `wgpu` Vulkan loader is
-reachable from the nix devShell; outside the devShell, override it with
-`RUN_WITH=` (empty) to run plain `cargo`.
+`RUN_WITH` wrapper. It is empty on NixOS, where the devShell Vulkan
+loader finds the host driver in `/run/opengl-driver`, and `nixVulkan`
+on other hosts.
 
 ## Quick reference
 
