@@ -142,9 +142,9 @@ pub(crate) mod tests {
         let contacts = SensorArrayStorage::for_contact(5).unwrap();
         assert_eq!(
             contacts.host_bytes,
-            5 * (4 + size_of::<Real>() + 2 * size_of::<Vec3>()) as u64
+            5 * (4 + 2 * size_of::<Real>() + 3 * size_of::<Vec3>()) as u64
         );
-        assert_eq!(contacts.device_bytes, 5 * 40);
+        assert_eq!(contacts.device_bytes, 5 * 60);
         let frames = SensorArrayStorage::for_frames(3, true).unwrap();
         assert_eq!(frames, SensorArrayStorage::for_frames(4, false).unwrap());
         assert_eq!(
