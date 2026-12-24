@@ -2459,6 +2459,40 @@ release:
 clean:
 	@$(CARGO) clean
 
+# Granular media (crates/molla-granular). GPU lanes use the system Vulkan ICD
+# when it exists and fall back to RUN_WITH; extra args go in A.
+#   make test-granular-gpu A=free_fall
+#   make capture-sand-pour GRANULAR_VIDEO_DIR=/tmp/videos
+#   make verify-granular-video V=target/granular/sand_pour.mp4
+GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
+GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
+GRANULAR_VIDEO_DIR ?= target/granular
+.PHONY: test-granular test-granular-gpu test-granular-repose bench-granular capture-sand-pour verify-granular-video
+test-granular:
+	@$(CARGO) test -p molla-granular $(A)
+
+test-granular-gpu:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test gpu -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-repose:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test repose -- --ignored --nocapture --test-threads=1 $(A)
+
+bench-granular:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
+
+capture-sand-pour:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_pour -- $(GRANULAR_VIDEO_DIR)/sand_pour.mp4 $(A)
+
+verify-granular-video:
+	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
+	@ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,width,height,nb_frames,avg_frame_rate,bit_rate -show_entries format=duration -of default=nw=1 "$(V)"
+	@out="$(dir $(V))frames/$(basename $(notdir $(V)))"; mkdir -p "$$out"; \
+	dur=$$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$(V)"); \
+	for f in 0.05 0.25 0.5 0.75 0.95; do \
+		t=$$(awk -v d="$$dur" -v f="$$f" 'BEGIN { printf "%.2f", d * f }'); \
+		ffmpeg -v error -y -ss "$$t" -i "$(V)" -frames:v 1 "$$out/t$$t.png"; \
+	done; ls "$$out"
+
 help:
 	@echo
 	@echo "Usage: make [target]"
@@ -2541,6 +2575,12 @@ help:
 	@echo "  bench        Run benchmarks (BENCH_ARGS=)"
 	@echo "  bench-primitives Run the live CPU/GPU primitive scale matrix (A=)"
 	@echo "  test-primitives-benchmark-smoke Run all primitive fixtures on CPU/GPU at smoke scale"
+	@echo "  test-granular Granular CPU unit tests"
+	@echo "  test-granular-gpu Granular GPU parity, free fall, rest and emitter checks (A=filter)"
+	@echo "  test-granular-repose Poured-heap angle of repose against the friction angle (about 1 min)"
+	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
+	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
+	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
 	@echo "  sensor-bench-info Print source fingerprint, toolchain and device metadata"
