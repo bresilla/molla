@@ -262,7 +262,7 @@ fn force_sensor_reads_the_weight_hanging_below_it() {
 #[test]
 fn torque_sensor_reads_the_moment_holding_a_cantilever() {
     let mut world = RigidWorld::new().unwrap();
-    let anchor = Vec3::new(0.0, 2.0, 0.0);
+    let anchor = Vec3::new(1.5, 2.0, -0.7);
     let arm = body(&mut world, anchor + Vec3::X * 0.5, 1.0, Vec3::splat(0.01));
     joint(&mut world, None, arm, JointType::Fixed, anchor, Vec3::Z);
     let mut b = Bench::new(world, 1);
