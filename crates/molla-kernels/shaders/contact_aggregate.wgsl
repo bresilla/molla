@@ -1,11 +1,12 @@
 // One invocation per body reduces its contact CSR into count, maximum depth,
-// unweighted signed normals and mean world-space contact point.
+// unweighted signed normals, mean world-space contact point and, when contact
+// forces are bound, the net contact force and the summed pressing normal force.
 
 const B_SIDE_BIT: u32 = 0x80000000u;
 
 struct Uniforms {
     body_count: u32,
-    _pad0: u32,
+    has_forces: u32,
     _pad1: u32,
     _pad2: u32,
 };
@@ -17,11 +18,14 @@ struct Uniforms {
 @group(0) @binding(4) var<storage, read> contact_point:            array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read> body_contact_offsets:     array<u32>;
 @group(0) @binding(6) var<storage, read> body_contact_indices:     array<u32>;
+@group(0) @binding(7) var<storage, read> contact_force:            array<vec4<f32>>;
 
 @group(1) @binding(0) var<storage, read_write> out_count:    array<u32>;
 @group(1) @binding(1) var<storage, read_write> out_max_depth: array<f32>;
 @group(1) @binding(2) var<storage, read_write> out_normal_sum: array<vec4<f32>>;
 @group(1) @binding(3) var<storage, read_write> out_centroid:   array<vec4<f32>>;
+@group(1) @binding(4) var<storage, read_write> out_force:      array<vec4<f32>>;
+@group(1) @binding(5) var<storage, read_write> out_normal_force: array<f32>;
 
 @group(2) @binding(0) var<uniform> uniforms: Uniforms;
 
@@ -37,6 +41,8 @@ fn aggregate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     var max_d: f32 = 0.0;
     var n_sum: vec3<f32> = vec3<f32>(0.0);
     var p_sum: vec3<f32> = vec3<f32>(0.0);
+    var f_sum: vec3<f32> = vec3<f32>(0.0);
+    var press: f32 = 0.0;
 
     for (var i: u32 = begin; i < end; i = i + 1u) {
         let packed = body_contact_indices[i];
@@ -52,11 +58,19 @@ fn aggregate_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
         let signed_n = select(-n, n, is_b);
         n_sum = n_sum + signed_n;
         p_sum = p_sum + p;
+        if (uniforms.has_forces != 0u) {
+            // Forces act on side b; side a receives the opposite.
+            let f = contact_force[c].xyz;
+            f_sum = f_sum + select(-f, f, is_b);
+            press = press + max(dot(f, n), 0.0);
+        }
     }
 
     out_count[tid] = count;
     out_max_depth[tid] = max_d;
     out_normal_sum[tid] = vec4<f32>(n_sum, 0.0);
+    out_force[tid] = vec4<f32>(f_sum, 0.0);
+    out_normal_force[tid] = press;
     if (count > 0u) {
         out_centroid[tid] = vec4<f32>(p_sum / f32(count), 0.0);
     } else {

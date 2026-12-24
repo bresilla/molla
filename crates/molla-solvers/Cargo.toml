@@ -39,6 +39,7 @@ molla-autograd = { path = "../molla-autograd", optional = true }
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-sim = { path = "../molla-sim", default-features = false }
+molla-sensors = { path = "../molla-sensors", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 molla-geometry = { path = "../molla-geometry", default-features = false }
 molla-granular = { path = "../molla-granular", default-features = false, optional = true }

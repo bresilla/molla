@@ -95,8 +95,6 @@ mod clamping_position_based;
 #[cfg(feature = "gpu")]
 mod cloth_diff;
 #[cfg(feature = "gpu")]
-mod contact_reduction;
-#[cfg(feature = "gpu")]
 mod contact_sensor;
 #[cfg(feature = "gpu")]
 mod crba;
@@ -116,8 +114,6 @@ mod fft;
 mod frame_transform;
 #[cfg(feature = "gpu")]
 mod gmres;
-#[cfg(feature = "gpu")]
-mod hydroelastic;
 #[cfg(feature = "gpu")]
 mod imu;
 #[cfg(feature = "gpu")]
@@ -243,8 +239,6 @@ pub use barrier_newton::{
 };
 #[cfg(feature = "gpu")]
 pub use batch_ik::BatchIkKernel;
-#[cfg(feature = "gpu")]
-pub use world_reset::WorldResetKernel;
 pub use batch_ik::{
     CompiledIkChain, GpuIkJoint, GpuIkQuery, GpuIkResult, GpuIkSphere, MAX_IK_DOFS, MAX_IK_SPHERES,
 };
@@ -258,11 +252,6 @@ pub use clamping_max_effort::ClampingMaxEffortKernel;
 pub use clamping_position_based::ClampingPositionBasedKernel;
 #[cfg(feature = "gpu")]
 pub use cloth_diff::{ClothDiffGpu, ClothSpring, SoftTet};
-#[cfg(feature = "gpu")]
-pub use contact_reduction::{
-    CONTACT_STRIDE, ContactReductionKernel, MAX_OUT_PER_GROUP, MAX_PER_GROUP, pack_groups_host,
-    unpack_output_host,
-};
 #[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
@@ -289,8 +278,6 @@ pub use fft::{Complex32, FftKernel};
 pub use frame_transform::{FrameTransformBindings, FrameTransformKernel};
 #[cfg(feature = "gpu")]
 pub use gmres::{GpuGmres, GpuGmresDiagnostics, GpuGmresSettings};
-#[cfg(feature = "gpu")]
-pub use hydroelastic::HydroelasticKernel;
 #[cfg(feature = "gpu")]
 pub use imu::{ImuBindings, ImuKernel};
 #[cfg(feature = "gpu")]
@@ -469,6 +456,8 @@ pub use tire_vehicle::{
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};
+#[cfg(feature = "gpu")]
+pub use world_reset::WorldResetKernel;
 #[cfg(feature = "gpu")]
 pub use xpbd::XpbdKernel;
 #[cfg(feature = "gpu")]

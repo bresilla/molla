@@ -166,6 +166,7 @@ fn model() -> Model {
 
 #[test]
 #[ignore = "requires f64 GPU, timestamps and resource counters"]
+#[allow(clippy::assertions_on_constants)]
 fn generalized_prediction_gpu_physical_contract() {
     use crate::{
         math::{Quat, SpatialVector, Vec3},

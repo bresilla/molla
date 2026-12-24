@@ -296,7 +296,6 @@ fn gpu_wheel_pressure_tire_and_motor_device_and_breakage() {
             MotorSpec {
                 limits: MotorLimits::default(),
                 max_force: 200.0,
-                ..Default::default()
             },
         )
         .unwrap();

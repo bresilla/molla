@@ -122,7 +122,7 @@ impl Sand {
                     }
                     let tag = ((f64::from(tags[index(c)]) / f64::from(n)).round() as usize)
                         % colors.len();
-                    let shade = (i * 73_856_093 ^ j * 19_349_663 ^ k * 83_492_791) % 1000;
+                    let shade = ((i * 73_856_093) ^ (j * 19_349_663) ^ (k * 83_492_791)) % 1000;
                     let color =
                         palette::mix(colors[tag], Color32::BLACK, 0.12 * shade as f64 / 1000.0);
                     let lo = Vec3::new(

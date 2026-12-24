@@ -17,7 +17,6 @@ pub use camera_batch::{
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
 
-#[cfg(feature = "gpu")]
 pub mod camera_post;
 #[cfg(feature = "gpu")]
 pub mod cloud_export;
@@ -34,29 +33,37 @@ pub use cloud_grid::{
 pub mod cloud_processing;
 #[cfg(feature = "gpu")]
 pub mod contact;
+pub mod contact_summary;
+pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
 pub mod environment;
+pub mod noise;
+pub use noise::{Noise, SensorRng, Timing};
+pub mod ray_query;
+pub use ray_query::{NearestHit, RayQuery, RigidRays};
+pub mod rig;
+pub mod space;
+pub use rig::{
+    Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
+    Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
+};
 pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
 };
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
-#[cfg(feature = "gpu")]
 pub mod ray_sensors;
-#[cfg(feature = "gpu")]
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
-#[cfg(feature = "gpu")]
 pub use ray_sensors::{
-    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, JointReading, LightEnvironment,
-    LightReading, LightSensors, LightSource, NearestHit, RadarDetection, RadarSpec, RadarTarget,
-    Radars, RayQuery, RigidRays, SceneRays, cone_rays, joint_reading, lookup, range_finder,
+    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
+    LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars, cone_rays, lookup,
 };
+#[cfg(feature = "gpu")]
+pub use ray_sensors::{SceneRays, range_finder};
 pub mod recognition;
 pub use recognition::{RecognizedObject, recognize};
-pub mod touch;
-pub use touch::{ContactForceSample, TouchKind, TouchReading, TouchSensor};
 #[cfg(feature = "gpu")]
 pub mod frame_transform;
 #[cfg(feature = "gpu")]
@@ -140,14 +147,13 @@ pub mod tiled_camera;
 #[cfg(feature = "gpu")]
 pub use camera_storage::{CameraStorageUsage, TiledCameraLimits};
 
-#[cfg(feature = "gpu")]
 pub use camera_post::{
     apply_brightness_contrast, apply_exposure, apply_gamma, apply_gamma_srgb, apply_gray_world_wb,
     apply_reinhard_tone_map, apply_reinhard_white_point, apply_saturation, apply_srgb_to_linear,
     apply_white_patch_wb, linear_to_srgb, pack_rgba8, srgb_to_linear, unpack_rgba8,
 };
 #[cfg(feature = "gpu")]
-pub use contact::{BodyContactReading, ContactDeviceReadings, ContactSensor};
+pub use contact::{ContactDeviceReadings, ContactSensor};
 #[cfg(feature = "gpu")]
 pub use dataset::{AnnotationFrame, BoundingBox2D, Dataset, MISS_SHAPE_ID};
 #[cfg(feature = "gpu")]

@@ -294,10 +294,10 @@ mod tests {
                 .contains("solver diverged")
         );
         assert!((failed.seconds - 2.0 / 30.0).abs() < 1e-12);
-        let starved = verify(&crate::gallery::SCENES[0], 1.0, 0.0).unwrap();
+        let starved = verify(crate::gallery::SCENES[0], 1.0, 0.0).unwrap();
         assert!(!starved.pass());
         assert!(starved.halted.as_deref().unwrap().contains("wall budget"));
-        let full = verify(&crate::gallery::SCENES[0], 0.5, BUDGET).unwrap();
+        let full = verify(crate::gallery::SCENES[0], 0.5, BUDGET).unwrap();
         assert!(
             full.halted.is_none() && full.checks[0].pass(),
             "{:?}",

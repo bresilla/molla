@@ -118,10 +118,11 @@ pub mod prelude {
     };
 
     pub use molla_sensors::{
-        CompassReading, ContactForceSample, GeoReference, Geodetic, Gps, GpsReading,
-        InertialReading, TouchKind, TouchReading, TouchSensor, WorldFrame, compass, inertial_unit,
+        CompassReading, ContactData, ContactMatch, ContactReduce, GeoReference, Geodetic, Gps,
+        GpsReading, InertialReading, Mount, Sensor, SensorId, SensorKind, SensorRig, WorldFrame,
+        Zone, compass, inertial_unit,
     };
-    pub use molla_solvers::devices::{ImuId, ImuReading, ImuSpec};
+    pub use molla_solvers::devices::{ImuId, ImuReading, ImuSpec, WorldReadout};
 
     pub use molla_solvers::pressure_tire::PressureTireConfig;
     pub use molla_solvers::wheel_forces::{WheelDesc, WheelForces, WheelSample};

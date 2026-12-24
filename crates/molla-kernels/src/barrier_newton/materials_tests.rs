@@ -142,8 +142,8 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
         .sum();
     let status = read(device, queue, &scalars);
     assert_eq!(status[13].to_bits(), 0);
-    let mut expected_g = vec![Vec3::ZERO; 5];
-    let mut expected_h = vec![Vec3::ZERO; 5];
+    let mut expected_g = [Vec3::ZERO; 5];
+    let mut expected_h = [Vec3::ZERO; 5];
     let mut expected_e = 0.0;
     let mut bound = 1.0f64;
     let newton: Vec<_> = newton

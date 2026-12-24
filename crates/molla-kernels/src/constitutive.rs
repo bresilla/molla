@@ -169,7 +169,7 @@ impl ConstitutiveKernel {
         }
         for (buffer, size) in [input, output].into_iter().zip(sizes) {
             if buffer.size() < size
-                || size > u64::from(limits.max_storage_buffer_binding_size)
+                || size > limits.max_storage_buffer_binding_size
                 || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
             {
                 return Err(Error::Solver(
