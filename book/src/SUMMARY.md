@@ -165,9 +165,9 @@
 
 # Differentiable Physics
 
+- [Differentiable stepping](./autograd/differentiable.md)
 - [Tape-based autograd](./autograd/tape.md)
 - [Featherstone reverse adjoint](./autograd/featherstone.md)
-- [XPBD / VBD adjoint](./autograd/xpbd_vbd.md)
 - [MPM adjoint](./autograd/mpm.md)
 - [FEM adjoint](./autograd/fem.md)
 - [Raycast adjoint](./autograd/raycast.md)
