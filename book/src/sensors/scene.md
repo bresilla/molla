@@ -259,6 +259,8 @@ everything, which is the default for every query.
 | `TiledCamera::set_camera_world`, `CameraSpec::world` | per camera, in one batched dispatch |
 | `LidarScan::with_world` | per scan, in one batched dispatch |
 | `RayQuery::cast_filtered(.., RayFilter)` | per call, on the GPU `SceneRays` or the CPU `RigidRays` |
+| `RayQuery::cast_each(.., &[RayFilter])` | per ray |
+| `DistanceSpec`, `LightSpec` | `world`, or the `mount` body's world by default |
 | rig rangefinder | its mount body's world, skipping the mount body (`RayFilter::mounted`) |
 
 Sensors take their world from the mount body with `body_world(model, body)`.
