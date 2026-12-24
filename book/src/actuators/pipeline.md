@@ -13,7 +13,7 @@ It mirrors Newton's `Actuator` class
 [`DC-motor clamping`](./dc_motor.md) controllers all plug into. The
 orchestrator type is `molla::actuators::Actuator`.
 
-Source: `crates/molla/src/actuators/actuator.rs`. Each stage lives
+Source: `crates/molla-actuators/src/actuator.rs`. Each stage lives
 in its own file (`delay.rs`, `controller_*.rs`,
 `clamping/*.rs`) and has its own WGSL kernel
 (`shaders/actuator_*.wgsl`, `shaders/clamping_*.wgsl`).

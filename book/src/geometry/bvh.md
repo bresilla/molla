@@ -8,7 +8,7 @@ workload:
 | [`Bvh`](#broad-phase-bvh) | `geometry/bvh.rs` | shape AABBs (broad phase) | rebuild |
 | [`MeshBvh`](#per-mesh-bvh) | `geometry/mesh_bvh.rs` | per-mesh triangle AABBs | static |
 | [`TetBvh`](#tet-bvh-stage-204) | `geometry/tet_bvh.rs` | per-tet AABBs (deformable) | CPU BVH + flat GPU AABBs |
-| GPU [LBVH](#gpu-lbvh) | `molla-geometry/src/lbvh.rs` + `molla-geometry/shaders/lbvh.wgsl` | shape AABBs (broad phase) | radix-rebuild |
+| GPU [LBVH](#gpu-lbvh) | `molla-geometry/src/lbvh.rs` + `molla-geometry/shaders/lbvh_balanced.wgsl` | shape AABBs (broad phase) | radix-rebuild |
 
 ## Broad-phase `Bvh`
 
@@ -144,7 +144,7 @@ behind the rigid-vs-rigid LBVH that's already in production.
 
 ## GPU LBVH
 
-`crates/molla-geometry/src/lbvh.rs` + `crates/molla-geometry/shaders/lbvh.wgsl` implement
+`crates/molla-geometry/src/lbvh.rs` + `crates/molla-geometry/shaders/lbvh_balanced.wgsl` implement
 the standard Karras parallel LBVH:
 
 1. **Morton-code AABB centroids** via the existing 64-bit radix

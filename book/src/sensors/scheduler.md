@@ -129,5 +129,5 @@ Host tests cover phase/rate arithmetic, late samples, pause, resets, atomic
 errors, large epochs, counter exhaustion and retained batch storage. GPU tests
 schedule IMU, frames and contacts at independent rates after real GPU integration,
 compare readings across render cadences, and reject pre-reset pending results
-without hidden sensor readback. This is not viewer integration or a physics
+without hidden sensor readback. This is not a renderer integration or a physics
 snapshot adapter for Gearbox.

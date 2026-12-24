@@ -499,7 +499,7 @@ pub fn paint_space(
     rect: egui::Rect,
     triangles: Vec<Triangle>,
 ) {
-    paint_internal(painter, camera, rect, triangles, Vec::new(), true, 0);
+    paint_internal(painter, camera, rect, triangles, Vec::new(), true, 0, 3.0);
 }
 
 /// Paint triangles in vacuum/space mode into a specific viewport slot (`0` or `1`)
@@ -512,7 +512,7 @@ pub fn paint_space_slot(
     triangles: Vec<Triangle>,
     slot: usize,
 ) {
-    paint_internal(painter, camera, rect, triangles, Vec::new(), true, slot.min(1));
+    paint_internal(painter, camera, rect, triangles, Vec::new(), true, slot.min(1), 3.0);
 }
 
 /// Paint triangles and instanced leaves in one shaded and shadowed pass.
@@ -523,9 +523,21 @@ pub fn paint_leaves(
     triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
 ) {
-    paint_internal(painter, camera, rect, triangles, leaves, false, 0);
+    paint_internal(painter, camera, rect, triangles, leaves, false, 0, 3.0);
 }
 
+/// Paint triangles on the gallery floor: metre checker tiles with grid lines.
+#[allow(dead_code)]
+pub fn paint_gallery(
+    painter: &egui::Painter,
+    camera: &Camera,
+    rect: egui::Rect,
+    triangles: Vec<Triangle>,
+) {
+    paint_internal(painter, camera, rect, triangles, Vec::new(), false, 0, 16.0);
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_internal(
     painter: &egui::Painter,
     camera: &Camera,
@@ -534,6 +546,7 @@ fn paint_internal(
     leaves: Vec<LeafInstance>,
     space: bool,
     slot: usize,
+    ground_material: f32,
 ) {
     use molla_math::Vec3;
     let shadow_vertices = (triangles.len() * 3) as u32;
@@ -554,7 +567,7 @@ fn paint_internal(
             triangles.push(Triangle {
                 p: ids.map(|i| ground[i]),
                 color: egui::Color32::from_rgb(65, 75, 90),
-                material: 3.0,
+                material: ground_material,
                 surface: None,
             });
         }

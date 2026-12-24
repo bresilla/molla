@@ -2,7 +2,7 @@
 
 The narrow phase consumes the broad-phase pair list and produces
 real contacts. Entry point is `pair_contact` in
-`crates/molla/src/geometry/narrow_phase.rs:48`:
+`crates/molla-geometry/src/narrow_phase.rs:48`:
 
 ```rust
 pub fn pair_contact(

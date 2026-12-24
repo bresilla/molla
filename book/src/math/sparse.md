@@ -9,18 +9,18 @@ overhead of carrying parallel CSR and BSR codebases.
 
 Three layers stack on top of each other:
 
-1. **CPU BSR matrix** — `crates/molla/src/math/sparse.rs`. Construction
+1. **CPU BSR matrix** — `crates/molla-math/src/sparse.rs`. Construction
    from triplets, matvec, axpy, transpose, basic SpGEMM, plus three
    iterative solvers (CG, BiCGSTAB, restartable GMRES) implemented
    against a [`LinearOperator`] trait so callers can plug in a closure
    or a custom matrix-free operator. See [BsrMatrix (CPU)](./bsr_cpu.md).
-2. **GPU BSR mirror** — `crates/molla/src/math/sparse_gpu.rs`. Three
+2. **GPU BSR mirror** — `crates/molla-kernels/src/sparse_gpu.rs`. Three
    storage buffers (`row_offsets`, `col_indices`, `values`) holding the
    CSR layout with `f32` values; a single `BsrAlgebraKernel` owns the
    compiled pipelines for matvec, axpy, transpose, SpGEMM, and SpGEMM's
    on-device symbolic phase. See [BsrGpu (GPU)](./bsr_gpu.md).
 3. **Closure-driven iterative solvers** —
-   `crates/molla/src/math/iterative.rs`. A second copy of CG, PCG, and
+   `crates/molla-math/src/iterative.rs`. A second copy of CG, PCG, and
    BiCGSTAB with a matrix-free API (`F: Fn(&[Real]) -> Vec<Real>`),
    plus a built-in Jacobi preconditioner. See
    [Iterative solvers](./iterative.md).
@@ -73,12 +73,12 @@ operations route through SpGEMM or rebuild on the host. See
 molla ships two near-duplicate sets of CG/BiCGSTAB:
 
 - The **trait-driven** path
-  (`crates/molla/src/math/sparse.rs::{cg, bicgstab, gmres}`) takes a
+  (`crates/molla-math/src/sparse.rs::{cg, bicgstab, gmres}`) takes a
   `&dyn LinearOperator` plus `&mut x` and writes in place. This is
   what the FEM solvers, MPM implicit pass, and any code that already
   has a custom `LinearOperator` impl call.
 - The **closure-driven** path
-  (`crates/molla/src/math/iterative.rs::{cg_solve, pcg_solve,
+  (`crates/molla-math/src/iterative.rs::{cg_solve, pcg_solve,
   bicgstab_solve}`) takes `F: Fn(&[Real]) -> Vec<Real>` and returns a
   fresh `CgResult` struct. Ad-hoc consumers and tests use this.
 

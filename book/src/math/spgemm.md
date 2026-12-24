@@ -7,7 +7,7 @@ the right layout. molla ships two paths and picks at dispatch time;
 this page explains both.
 
 The entry point is `BsrAlgebraKernel::spgemm(a, b)` in
-`crates/molla/src/math/sparse_gpu.rs`. The cutover threshold:
+`crates/molla-kernels/src/sparse_gpu.rs`. The cutover threshold:
 
 ```rust
 /// Below this matrix dimension (in scalar B = 1 units) `spgemm`

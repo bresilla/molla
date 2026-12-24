@@ -15,10 +15,11 @@
 //! - `normal_sum` — unweighted signed normals, negative on the a-side
 //!   and positive on the b-side of each contact.
 //! - `centroid` — mean contact point in world frame.
+//! - `force` — net contact force on the body (world), from forces given with
+//!   [`ContactSensor::set_forces`]; zero without them.
+//! - `normal_force` — summed pressing normal force (MuJoCo touch without a zone).
 //!
-//! This GPU sensor reports geometry, not forces. CPU Featherstone exposes
-//! penalty forces through `FeatherstoneSolver::contact_forces`; `RigidWorld`
-//! groups those readings by stable collider pair.
+//! [`crate::summarize_contacts`] is the CPU twin of this sensor.
 
 use crate::device_results::{
     EncodedSensorFrame, SensorChannelSpec, SensorCommandBatch, SensorFramePool,
@@ -26,6 +27,7 @@ use crate::device_results::{
 };
 use crate::dispatch::{BindingsCache, SensorDispatchStats};
 use crate::readback::{DeviceBuffer, ReadbackConfig, ReadbackRing, ReadbackStamp, ReadbackStats};
+use crate::contact_summary::BodyContactReading;
 use crate::{SensorArrayLimits, SensorArrayStorage};
 use molla_compute::Engine;
 use molla_core::{Error, Result};
@@ -40,21 +42,8 @@ pub struct ContactDeviceReadings<'a> {
     pub max_depth: &'a DeviceBuffer<Real>,
     pub normal_sum: &'a DeviceBuffer<Vec3>,
     pub centroid: &'a DeviceBuffer<Vec3>,
-}
-
-/// Per-body contact summary returned by [`ContactSensor::update`].
-#[derive(Debug, Clone, Copy, Default)]
-pub struct BodyContactReading {
-    /// Number of contacts this body participates in this frame.
-    pub count: u32,
-    /// Largest penetration depth across the body's contacts (m).
-    /// Zero when the body has no contacts.
-    pub max_depth: Real,
-    /// Unweighted signed normals, negative on the a-side and positive
-    /// on the b-side. Zero when the body has no contacts; not a force sum.
-    pub normal_sum: Vec3,
-    /// Mean contact point in world frame. Zero when no contacts.
-    pub centroid: Vec3,
+    pub force: &'a DeviceBuffer<Vec3>,
+    pub normal_force: &'a DeviceBuffer<Real>,
 }
 
 /// Fixed-size GPU contact sensor; recreate after body remapping or count changes.
@@ -69,8 +58,15 @@ pub struct ContactSensor {
     out_max_depth: DeviceBuffer<Real>,
     out_normal_sum: DeviceBuffer<Vec3>,
     out_centroid: DeviceBuffer<Vec3>,
+    out_force: DeviceBuffer<Vec3>,
+    out_normal_force: DeviceBuffer<Real>,
+    forces: DeviceBuffer<Vec3>,
+    force_count: Option<usize>,
     readback: Option<ReadbackRing>,
 }
+
+/// Bytes read back per body: count, depth, normal sum, centroid, force, normal force.
+const READBACK_BYTES_PER_BODY: u64 = 4 + 4 + 16 + 16 + 16 + 4;
 
 impl ContactSensor {
     pub fn new(engine: &Engine, model: &Model) -> Result<Self> {
@@ -102,6 +98,11 @@ impl ContactSensor {
             DeviceBuffer::from_host(engine, crate::host_arrays::filled(n, Vec3::ZERO)?, usage)?;
         let out_centroid =
             DeviceBuffer::from_host(engine, crate::host_arrays::filled(n, Vec3::ZERO)?, usage)?;
+        let out_force =
+            DeviceBuffer::from_host(engine, crate::host_arrays::filled(n, Vec3::ZERO)?, usage)?;
+        let out_normal_force =
+            DeviceBuffer::from_host(engine, crate::host_arrays::filled(n, 0.0)?, usage)?;
+        let forces = DeviceBuffer::from_host(engine, vec![Vec3::ZERO], BufferUsage::Storage)?;
 
         Ok(Self {
             kernel: ContactAggregateKernel::new(&device),
@@ -114,8 +115,44 @@ impl ContactSensor {
             out_max_depth,
             out_normal_sum,
             out_centroid,
+            out_force,
+            out_normal_force,
+            forces,
+            force_count: None,
             readback: None,
         })
+    }
+
+    /// Per-contact forces on each contact's side b (world, N), indexed like the
+    /// contacts of the next update; their count must equal the contact count.
+    pub fn set_forces(&mut self, engine: &Engine, forces: &[Vec3]) -> Result<()> {
+        if forces.iter().any(|f| !f.is_finite()) {
+            return Err(Error::Solver("contact sensor: non-finite contact force".into()));
+        }
+        if forces.len() > self.forces.len() {
+            self.forces =
+                DeviceBuffer::from_host(engine, forces.to_vec(), BufferUsage::Storage)?;
+        } else {
+            self.forces.host_mut()?[..forces.len()].copy_from_slice(forces);
+            self.forces.upload()?;
+        }
+        self.force_count = Some(forces.len());
+        Ok(())
+    }
+
+    /// Stop aggregating forces; force outputs read zero.
+    pub fn clear_forces(&mut self) {
+        self.force_count = None;
+    }
+
+    fn check_forces(&self, contacts: &Contacts) -> Result<bool> {
+        match self.force_count {
+            None => Ok(false),
+            Some(n) if n == contacts.count as usize => Ok(true),
+            Some(_) => Err(Error::Solver(
+                "contact sensor: force count differs from contact count".into(),
+            )),
+        }
     }
 
     /// Number of bodies covered by the sensor (= `model.body_count`
@@ -142,7 +179,7 @@ impl ContactSensor {
             return Ok(Vec::new());
         }
         if self.readback.is_none() {
-            let bytes = n as u64 * 40;
+            let bytes = (n as u64 * READBACK_BYTES_PER_BODY).next_multiple_of(8);
             self.readback = Some(ReadbackRing::new(
                 engine,
                 ReadbackConfig {
@@ -158,6 +195,8 @@ impl ContactSensor {
             self.out_max_depth.readback_source(0..n)?,
             self.out_normal_sum.readback_source(0..n)?,
             self.out_centroid.readback_source(0..n)?,
+            self.out_force.readback_source(0..n)?,
+            self.out_normal_force.readback_source(0..n)?,
         ];
         let ticket = ring
             .try_enqueue(&sources, ReadbackStamp::default())?
@@ -174,15 +213,30 @@ impl ContactSensor {
             .zip(frame.channel_iter::<Real>(1)?)
             .zip(frame.channel_iter::<Vec3>(2)?)
             .zip(frame.channel_iter::<Vec3>(3)?)
+            .zip(frame.channel_iter::<Vec3>(4)?)
+            .zip(frame.channel_iter::<Real>(5)?)
             .map(
-                |(((count, max_depth), normal_sum), centroid)| BodyContactReading {
-                    count,
-                    max_depth,
-                    normal_sum,
-                    centroid,
+                |(((((count, max_depth), normal_sum), centroid), force), normal_force)| {
+                    BodyContactReading {
+                        count,
+                        max_depth,
+                        normal_sum,
+                        centroid,
+                        force,
+                        normal_force,
+                    }
                 },
             )
             .collect())
+    }
+
+    fn mark_outputs_dirty(&mut self) {
+        self.out_count.mark_device_dirty();
+        self.out_max_depth.mark_device_dirty();
+        self.out_normal_sum.mark_device_dirty();
+        self.out_centroid.mark_device_dirty();
+        self.out_force.mark_device_dirty();
+        self.out_normal_force.mark_device_dirty();
     }
 
     /// Submit aggregation without readback. Contacts and their CSR must be current
@@ -206,6 +260,7 @@ impl ContactSensor {
             .queue()
             .ok_or_else(|| Error::Gpu("contact sensor: engine has no GPU queue".into()))?
             .clone();
+        let has_forces = self.check_forces(contacts)?;
 
         if self.body_count == 0 {
             if contacts.count != 0 {
@@ -222,16 +277,15 @@ impl ContactSensor {
                 self.out_max_depth.device_buffer()?,
                 self.out_normal_sum.device_buffer()?,
                 self.out_centroid.device_buffer()?,
+                self.out_force.device_buffer()?,
+                self.out_normal_force.device_buffer()?,
             ] {
                 encoder.clear_buffer(buffer, 0, None);
             }
             queue.submit([encoder.finish()]);
             self.dispatch_stats.submissions += 1;
             self.dispatch_stats.output_clears += 1;
-            self.out_count.mark_device_dirty();
-            self.out_max_depth.mark_device_dirty();
-            self.out_normal_sum.mark_device_dirty();
-            self.out_centroid.mark_device_dirty();
+            self.mark_outputs_dirty();
         } else {
             let count = contacts.count as usize;
             if count > contacts.capacity
@@ -255,10 +309,13 @@ impl ContactSensor {
                 contacts.point.device_buffer_current()?,
                 contacts.body_contact_offsets.device_buffer_current()?,
                 contacts.body_contact_indices.device_buffer_current()?,
+                self.forces.device_buffer()?,
                 self.out_count.device_buffer()?,
                 self.out_max_depth.device_buffer()?,
                 self.out_normal_sum.device_buffer()?,
                 self.out_centroid.device_buffer()?,
+                self.out_force.device_buffer()?,
+                self.out_normal_force.device_buffer()?,
             ];
             let (bindings, prepared) = self.bindings.get_or_prepare(
                 |binding| binding.matches(buffers),
@@ -268,35 +325,42 @@ impl ContactSensor {
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("molla::contact sensor aggregate"),
             });
-            self.kernel
-                .encode_prepared(&queue, &mut encoder, bindings, self.body_count);
+            self.kernel.encode_prepared(
+                &queue,
+                &mut encoder,
+                bindings,
+                self.body_count,
+                has_forces,
+            );
             queue.submit([encoder.finish()]);
             self.dispatch_stats.submissions += 1;
             self.dispatch_stats.kernel_dispatches += 1;
-            self.out_count.mark_device_dirty();
-            self.out_max_depth.mark_device_dirty();
-            self.out_normal_sum.mark_device_dirty();
-            self.out_centroid.mark_device_dirty();
+            self.mark_outputs_dirty();
         }
         Ok(ContactDeviceReadings {
             count: &self.out_count,
             max_depth: &self.out_max_depth,
             normal_sum: &self.out_normal_sum,
             centroid: &self.out_centroid,
+            force: &self.out_force,
+            normal_force: &self.out_normal_force,
         })
     }
 
-    fn output_specs(&self) -> [SensorChannelSpec; 4] {
+    fn output_specs(&self) -> [SensorChannelSpec; 6] {
         let count = self.body_count as usize;
         [
             SensorChannelSpec::of::<u32>(count),
             SensorChannelSpec::of::<Real>(count),
             SensorChannelSpec::of::<Vec3>(count),
             SensorChannelSpec::of::<Vec3>(count),
+            SensorChannelSpec::of::<Vec3>(count),
+            SensorChannelSpec::of::<Real>(count),
         ]
     }
 
-    /// Fixed-capacity channels: count, maximum depth, signed normals, centroid.
+    /// Fixed-capacity channels: count, maximum depth, signed normals, centroid,
+    /// net force, pressing normal force.
     pub fn output_pool(
         &self,
         engine: &Engine,
@@ -340,6 +404,7 @@ impl ContactSensor {
         if !std::sync::Arc::ptr_eq(device, &self.out_count.device) {
             return Err(Error::Gpu("contact sensor: foreign engine".into()));
         }
+        let has_forces = self.check_forces(contacts)?;
         let count = contacts.count as usize;
         let inputs = if count == 0 {
             None
@@ -366,10 +431,11 @@ impl ContactSensor {
                 contacts.point.device_buffer_for(device)?,
                 contacts.body_contact_offsets.device_buffer_for(device)?,
                 contacts.body_contact_indices.device_buffer_for(device)?,
+                self.forces.device_buffer()?,
             ])
         };
         let specs = self.output_specs();
-        let ranges = std::array::from_fn::<_, 4, _>(|_| 0..self.body_count as usize);
+        let ranges = std::array::from_fn::<_, 6, _>(|_| 0..self.body_count as usize);
         batch.encode_output(
             pool,
             &specs,
@@ -387,10 +453,13 @@ impl ContactSensor {
                     inputs[4],
                     inputs[5],
                     inputs[6],
+                    inputs[7],
                     &outputs[0],
                     &outputs[1],
                     &outputs[2],
                     &outputs[3],
+                    &outputs[4],
+                    &outputs[5],
                 ];
                 let (bindings, prepared) = self.leased_bindings.get_or_prepare(
                     |binding| binding.matches(buffers),
@@ -398,7 +467,7 @@ impl ContactSensor {
                 );
                 self.dispatch_stats.binding_preparations += u64::from(prepared);
                 self.kernel
-                    .encode_prepared(queue, encoder, bindings, self.body_count);
+                    .encode_prepared(queue, encoder, bindings, self.body_count, has_forces);
                 Ok(1)
             },
         )
@@ -441,6 +510,8 @@ mod tests {
                     buffer_bytes(&sensor.out_max_depth.buffer),
                     buffer_bytes(&sensor.out_normal_sum.buffer),
                     buffer_bytes(&sensor.out_centroid.buffer),
+                    buffer_bytes(&sensor.out_force.buffer),
+                    buffer_bytes(&sensor.out_normal_force.buffer),
                 ],
             );
         }

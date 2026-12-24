@@ -1,6 +1,6 @@
 # Mesh decimation
 
-`crates/molla/src/geometry/decimate.rs` implements Garland-Heckbert
+`crates/molla-geometry/src/decimate.rs` implements Garland-Heckbert
 Quadric Error Metric (QEM) edge-collapse decimation. Stage-21
 deliverable per `PLAN.md` §21 — produces LOD chains for collision
 vs render meshes (e.g. render mesh keeps 100k tris, collider drops

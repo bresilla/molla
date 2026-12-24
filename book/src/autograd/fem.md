@@ -10,7 +10,7 @@ sparse-matrix infrastructure (BSR + CG) and exposes a single
 
 Source: `crates/molla-fem/src/adjoint.rs`. Forward solver:
 `crates/molla-fem/src/elasticity_gpu.rs` / `crates/molla-fem/src/solver.rs`. Glue with optimisers:
-`molla::math::optim::Adam`.
+`molla::optim::{AdamConfig, AdamState}`.
 
 ## Algorithm (textbook recap)
 
@@ -95,19 +95,20 @@ at the free end of a beam. Two practical tricks:
    where SGD would need 500.
 
 ```rust
-use molla::math::optim::Adam;
+use molla::optim::{AdamConfig, AdamState};
 
-let mut opt = Adam::new(/* lr = */ 0.05);
-let mut xi = (e_initial.ln(),);   // single-parameter Adam state
+let cfg = AdamConfig { lr: 0.05, ..Default::default() };
+let mut opt = AdamState::new(1);
+let mut xi = [e_initial.ln()];
 for _ in 0..n_iters {
-    let e = xi.0.exp();
+    let e = xi[0].exp();
     let u = solve_elasticity(&mesh, &bcs, e, nu, traction)?;
     let j = loss(&u);
     let dj_du = grad_loss_u(&u);
     let lambda = solve_adjoint(&mesh, &bcs, e, nu, &dj_du)?;
     let grad_e = compute_grad_youngs(&mesh, &bcs, e, nu, &u, &lambda);
     let grad_xi = grad_e * e;
-    opt.step(&mut xi.0, grad_xi);
+    opt.step(&mut xi, &[grad_xi], &cfg);
 }
 ```
 

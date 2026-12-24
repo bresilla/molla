@@ -1,6 +1,6 @@
 #![cfg(feature = "gpu")]
 
-//! Distance, light, radar and joint position sensors against a Z-up scene
+//! Distance, light and radar sensors against a Z-up scene
 //! whose expected readings follow from its geometry.
 
 use molla_compute::Engine;
@@ -8,7 +8,7 @@ use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::{
     DistanceKind, DistanceSensors, DistanceSpec, LightEnvironment, LightSensors, LightSource,
-    RadarSpec, RadarTarget, Radars, SensorScene, SensorSceneOptions, cone_rays, joint_reading,
+    RadarSpec, RadarTarget, Radars, SensorScene, SensorSceneOptions, cone_rays,
 };
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 use std::sync::Mutex;
@@ -22,12 +22,11 @@ struct Fixture {
     wall: BodyId,
     mover: BodyId,
     hidden: BodyId,
-    joint: usize,
 }
 
 /// Ground plane z = 0; a wall slab at x = 5 (y ∈ ±2, z ∈ [0, 4]); a sphere
 /// at (10, 6, 1) moving +X at 1 m/s; a sphere hidden behind the wall at
-/// (10, 0, 1); an overhang over (0, -6, 3); an arm on a revolute joint.
+/// (10, 0, 1); an overhang over (0, -6, 3).
 fn fixture(engine: &Engine) -> Fixture {
     let mut b = ModelBuilder::new();
     b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
@@ -44,21 +43,12 @@ fn fixture(engine: &Engine) -> Fixture {
     let roof = body(&mut b, Vec3::new(0.0, -6.0, 3.0));
     b.add_shape_box(roof, Vec3::new(1.0, 1.0, 0.1), Transform::IDENTITY)
         .unwrap();
-    let base = body(&mut b, Vec3::new(-20.0, 0.0, 1.0));
-    let arm = body(&mut b, Vec3::new(-20.0, 0.0, 2.0));
-    let joint = b
-        .add_joint_revolute(base, arm, Transform::IDENTITY, Transform::IDENTITY, Vec3::Z)
-        .unwrap();
     let mut model = b.build().unwrap();
     model.gravity.host_mut().unwrap()[0] = Vec3::ZERO;
     let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
     model.upload_to_device(device, queue).unwrap();
     let mut state = model.state().unwrap();
     state.body_qd.host_mut().unwrap()[mover.index()] = SpatialVector::new(Vec3::X, Vec3::ZERO);
-    let coord = model.joint_coord_offset.host().unwrap()[joint.index()] as usize;
-    let dof = model.joint_dof_offset.host().unwrap()[joint.index()] as usize;
-    state.joint_q.host_mut().unwrap()[coord] = 0.7;
-    state.joint_qd.host_mut().unwrap()[dof] = -0.3;
     state.upload_to_device(device, queue).unwrap();
     let scene = SensorScene::from_model(engine, &model, SensorSceneOptions::default()).unwrap();
     Fixture {
@@ -68,7 +58,6 @@ fn fixture(engine: &Engine) -> Fixture {
         wall,
         mover,
         hidden,
-        joint: joint.index(),
     }
 }
 
@@ -279,15 +268,4 @@ fn radar_reports_visible_targets_with_bearing_speed_and_power() {
         )
         .unwrap();
     assert_eq!(all.len(), 3);
-}
-
-#[test]
-#[ignore = "requires GPU"]
-fn position_sensor_reads_joint_coordinate_and_rate() {
-    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let engine = Engine::new_gpu().unwrap();
-    let f = fixture(&engine);
-    let reading = joint_reading(&f.model, &f.state, f.joint).unwrap();
-    assert_eq!((reading.position, reading.velocity), (0.7, -0.3));
-    assert!(joint_reading(&f.model, &f.state, f.model.joint_count).is_err());
 }

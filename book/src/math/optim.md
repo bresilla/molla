@@ -1,6 +1,6 @@
 # Optimizers
 
-`crates/molla/src/optim/` ships the two canonical first-order
+`crates/molla-optim/src/` ships the two canonical first-order
 optimizers — **Adam** and **SGD with momentum / Nesterov / weight
 decay** — both as plain Rust state structs that consume `f64` slices.
 Differentiable physics, parameter ID, and policy-learning code paths

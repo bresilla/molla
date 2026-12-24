@@ -1,12 +1,8 @@
-//! Scene-correctness regression tests for the viewer scenes.
+//! Scene-correctness regression tests for `ModelBuilder` scenes.
 //!
-//! These tests build the same `Model` as the corresponding viewer
-//! `build_*_model` function and run the CPU XPBD/Featherstone/VBD
+//! Each test builds a `Model` and runs the CPU XPBD/Featherstone/VBD
 //! pipeline far enough to assert a scene-specific physical property
 //! (e.g. "rope particles do not penetrate the floor").
-//!
-//! Keeping them in the engine crate (not the viewer) means we can
-//! exercise the solver without spinning up Bevy / wgpu at all.
 
 use molla::geometry::collide;
 use molla::math::{Mat3, Quat, SpatialVector};

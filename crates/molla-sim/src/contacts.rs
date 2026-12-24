@@ -49,6 +49,13 @@ pub struct Contacts {
     pub torsional_friction: Buffer<Real>,
     /// Restitution coefficient at this contact.
     pub restitution: Buffer<Real>,
+    /// Signed distance between the surfaces (m), negative while they
+    /// overlap. Host-side, one entry per contact the collision pipeline
+    /// wrote; contacts with `depth < 0` lie in the gap and carry no force.
+    pub dist: Vec<Real>,
+    /// Identifier that a contact keeps across steps while its shapes stay
+    /// in touch at the same place. Host-side, alongside `dist`.
+    pub id: Vec<u32>,
 
     /// CSR offsets into `body_contact_indices`, length `body_count + 1`.
     /// Body `i` owns entries `body_contact_indices[offsets[i]..offsets[i+1]]`.
@@ -94,6 +101,8 @@ impl Contacts {
             rolling_friction: Buffer::from_vec(vec![0.0; capacity], StorageReadWrite),
             torsional_friction: Buffer::from_vec(vec![0.0; capacity], StorageReadWrite),
             restitution: Buffer::from_vec(vec![0.0; capacity], StorageReadWrite),
+            dist: Vec::new(),
+            id: Vec::new(),
             body_contact_offsets: Buffer::from_vec(Vec::new(), StorageReadWrite),
             body_contact_indices: Buffer::from_vec(Vec::new(), StorageReadWrite),
         }
@@ -103,6 +112,8 @@ impl Contacts {
     /// are not zeroed — the solver should only consume `0..count`.
     pub fn clear(&mut self) {
         self.count = 0;
+        self.dist.clear();
+        self.id.clear();
     }
 
     /// Allocate device buffers and upload host data. Re-uploads every

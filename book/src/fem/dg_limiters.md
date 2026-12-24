@@ -121,7 +121,7 @@ the wave-speed denominators are clamped and the limiter falls back to
 conservative-variable BJ for that face.
 
 This produces noticeably **sharper** contacts than scalar BJ on the
-dam-break test (`DgShallowWaterDamBreak`, viewer scene #97): the post-
+SWE dam-break test: the post-
 shock height drop is captured in 1–2 cells instead of 3–5.
 
 ## Limiter sanity tests

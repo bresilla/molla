@@ -1,10 +1,8 @@
 # Stage history
 
 molla was built in numbered stages. Each stage is a self-contained
-deliverable with tests + benches + (usually) a viewer scene. This
-chapter is the chronological roll-up grouped by family. The
-authoritative source is `PLAN.md` at the repository root; this is
-the human-readable index.
+deliverable with tests + benches + (usually) a demo scene in the since-removed Bevy app. This
+chapter is the chronological roll-up grouped by family.
 
 ## Family 0 — scaffolding (Stage 0–2)
 
@@ -267,7 +265,7 @@ the human-readable index.
 
 Each row is a single brick on the wall. The total count is **597
 commits** on `main` at the time of this snapshot, spanning Stage 0
-through Stage 51. 132 viewer scenes (numbered through #124, plus
+through Stage 51. 132 demo scenes (numbered through #124, plus
 unnumbered extras) correspond to a subset of these stages (some
 stages don't add a scene, e.g. infra work).
 
@@ -276,9 +274,6 @@ For the chronological commit log run:
 ```bash
 git log --oneline main
 ```
-
-For the per-stage long-form rationale, design rationale,
-deliverable list, and DoD (definition-of-done), open `PLAN.md`.
 
 ## Open items and out-of-scope
 

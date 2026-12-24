@@ -8,9 +8,9 @@ gradients for Young's modulus, initial positions, and initial
 velocities. With Adam on top, a 64-particle / 30-step demo fits
 `E` from a target final-state centroid to FD parity `4.14e−6`.
 
-Source: `crates/molla/src/autograd/mpm_adjoint.rs`. Forward + tape
-in `crates/molla/src/compute/mpm_cpu_diff.rs`. Shared math in
-`crates/molla/src/math/dense3.rs` (`adj_svd3`).
+Source: `crates/molla-autograd/src/mpm_adjoint.rs`. Forward + tape
+in `crates/molla-autograd/src/mpm_cpu_diff.rs`. Shared math in
+`crates/molla-math/src/dense3.rs` (`adj_svd3`).
 
 ## Why CPU-only
 
@@ -101,21 +101,19 @@ The 64-particle / 30-step / 16³-grid demo:
 ## End-to-end example — fitting Young's modulus
 
 ```rust
-use molla::compute::mpm_cpu_diff::{
-    mpm_cpu_diff, MpmCpuConfig, MpmTape,
-};
+use molla::autograd::mpm_cpu_diff::{forward_with_tape, MpmCpuConfig, ParticleState};
 use molla::autograd::mpm_adjoint::{backward, forward_backward_e_centroid_loss};
 
-let mut tape = MpmTape::default();
-let cfg = MpmCpuConfig { /* dt, dx, gravity, floor, damp, ... */ };
-let mut state = /* initial particles */;
+let cfg = MpmCpuConfig { /* grid_size, cell_size, gravity_y, youngs, poisson, floor_y, ... */ };
+let state0 = ParticleState::new(&positions, &velocities);
 
-// One forward step records into `tape` and updates `state`:
-mpm_cpu_diff(&cfg, &mut state, &mut tape);
+// Forward rollout that records every step:
+let tape = forward_with_tape(&cfg, &state0, dt, n_steps);
+// `backward(&tape, &grad_pos_final)` returns the state adjoint.
 
 // Compute J = ‖centroid(state_T) − target‖² and ∂J/∂E in one call.
 let (loss, grad_e) = forward_backward_e_centroid_loss(
-    &cfg, &state0, target_centroid, n_steps,
+    &cfg, &state0, dt, n_steps, target_centroid, &interior,
 );
 
 // Adam step on E (in log space — see fem.md for the same trick).

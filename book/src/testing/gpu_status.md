@@ -80,7 +80,8 @@ Notation:
 | GJK                         | yes | yes | `gjk_gpu.rs`               |                                |
 | EPA                         | yes | yes | (CPU oracle in narrow_phase) | Stage 6                      |
 | MPR                         | yes | yes | `mpr_gpu.rs`               | Stage 28.1                     |
-| Contact reduction           | yes | yes | `contact_reduction_gpu.rs` | Stage 28.1                     |
+| Contact reduction           | yes | CPU-only | `contact_reduction.rs` | Per pair in the narrow phase   |
+| Hydroelastic pressure + anchor | yes | yes | `hydroelastic_gpu.rs` (geometry) |                        |
 | LBVH (build + refit)        | (CPU oracle) | yes | `broadphase_lbvh_gpu.rs` | GPU-first                  |
 | Mesh-BVH raycast            | yes | yes | (covered by sensor tests)  |                                |
 | Sparse grid                 | yes | yes | `sparse_grid_v3.rs`, `v4.rs` | Stage 24e                    |

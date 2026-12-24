@@ -1,165 +1,60 @@
 //! End-to-end CPU collision pipeline. `collide` runs broad + narrow
-//! phase against the current state and writes the active contact set
-//! into `Contacts`.
+//! phase against the current state and writes the contact set into
+//! `Contacts`.
+
+use std::collections::HashMap;
 
 use molla_core::Result;
-#[cfg(feature = "gpu")]
-use molla_math::Real;
+use molla_math::{Real, Vec3};
 use molla_sim::{Contacts, Model, ShapeGeometry, State};
-use molla_storage::BufferUsage;
+use molla_storage::{Buffer, BufferUsage};
 
 use super::broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
+use super::mesh_cache::ShapeCache;
 use super::narrow_phase::{ContactManifold, pair_contact, pair_contact_cached};
-use super::shape_world::shape_world_transform;
+use super::shape_world::{shape_world_aabb, shape_world_transform};
 
-/// Selectable narrow-phase backend used by [`CollisionPipeline`].
-///
-/// The default is [`NarrowPhaseBackend::Gjk`] — the legacy CPU GJK +
-/// EPA path. Two opt-in alternatives are available since Stage 28.1:
-///
-/// * [`NarrowPhaseBackend::MprCpu`] — runs the CPU MPR portal
-///   refinement ([`super::mpr_collide`]) on convex pairs. Prefer
-///   for deep-penetration scenes (cloth reset states, MPM
-///   couplings) where EPA's polytope expansion can stall.
-/// * [`NarrowPhaseBackend::MprGpu`] — batches all eligible convex
-///   pairs into a single dispatch on the [`molla_geometry::MprKernel`].
-///   Prefer for high pair counts (≥ 256) on a `gpu`-feature build
-///   where the per-pair work amortizes the launch + readback.
-///
-/// Pairs the chosen backend cannot resolve (Plane / TriMesh /
-/// Heightfield / SDF / Triangle / GPU-status `FALLBACK`) transparently
-/// fall through to the CPU GJK + EPA path so callers always get a
-/// complete manifold set.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub enum NarrowPhaseBackend {
-    /// CPU GJK + EPA (default). Robust, no GPU dependency, exhaustive
-    /// shape-type support via the existing `pair_contact` dispatch.
-    #[default]
-    Gjk,
-    /// CPU MPR portal refinement. One algorithm for both overlap and
-    /// penetration depth — preferred when EPA's polytope grows
-    /// numerically unstable. Falls back to GJK + EPA on shape pairs
-    /// MPR's support map can't handle (Plane / TriMesh / Heightfield /
-    /// SDF / Triangle on either side).
-    MprCpu,
-    /// GPU MPR portal refinement ([`molla_geometry::MprKernel`]).
-    /// Batches all convex pairs through one dispatch and only re-runs
-    /// the FALLBACK / unsupported pairs through CPU. Requires the
-    /// `gpu` feature.
-    MprGpu,
-}
+/// Largest distance, in the first shape's frame, a contact may move
+/// between queries and keep its identifier.
+const MATCH_DISTANCE: Real = 5e-4;
+/// Smallest cosine between old and new normals for a contact to keep
+/// its identifier.
+const MATCH_NORMAL_DOT: Real = 0.9;
 
-/// Stateful CPU collision pipeline: caches the SAP scratch buffers
-/// across frames. Use this in real simulations; [`collide`] still
-/// exists as a stateless brute-force entry-point for tests.
+/// Stateful CPU collision pipeline: keeps the broad-phase scratch, the
+/// mesh and hull data the narrow phase searches, and the contact
+/// identifiers of the previous query.
 ///
-/// # Backend selection
-///
-/// The narrow-phase backend is selectable at runtime via
-/// [`Self::set_narrow_phase_backend`] / [`Self::with_narrow_phase_backend`]:
-///
-/// * [`NarrowPhaseBackend::Gjk`] (default) — CPU GJK + EPA via
-///   [`pair_contact`]. Best general-purpose choice; no GPU dependency
-///   and exhaustive shape-type support.
-/// * [`NarrowPhaseBackend::MprCpu`] — CPU MPR portal refinement.
-///   Prefer for deep-penetration scenes where EPA polytope expansion
-///   stalls; not generally faster than GJK on shallow contact.
-/// * [`NarrowPhaseBackend::MprGpu`] — GPU MPR batch dispatch. Wins
-///   on large pair counts (≥ 256) where the per-dispatch overhead is
-///   amortized; otherwise the CPU paths are cheaper.
-///
-/// Selecting `MprCpu` or `MprGpu` is independent of the existing GPU
-/// prefilter / full GPU GJK+EPA narrow phase. When the full GPU
-/// narrow phase is enabled it takes precedence over the MPR backend
-/// choice (both run on the GPU, but only one at a time).
+/// Each shape pair reports contacts out to the larger margin plus the
+/// larger gap of its shapes. With [`Self::set_speculative_time`], the
+/// distance each pair can close within that time is added on top, so
+/// fast bodies meet their contacts before they pass through.
 #[derive(Default)]
 pub struct CollisionPipeline {
     extra_shape_exclusions: std::collections::BTreeSet<(u32, u32)>,
     include_sensor_overlaps: bool,
     broad: BroadPhase,
     pair_buf: Vec<ShapePair>,
-    /// The pairs the CPU narrow phase takes, kept for its storage.
+    /// The pairs the narrow phase takes, kept for its storage.
     narrow_pairs: Vec<ShapePair>,
     manifolds: Vec<ContactManifold>,
-    mesh_cache: crate::mesh_cache::MeshBvhCache,
-    /// Narrow-phase algorithm used for each pair. Defaults to
-    /// [`NarrowPhaseBackend::Gjk`] so existing behaviour is unchanged.
-    narrow_phase_backend: NarrowPhaseBackend,
-    /// Lazily-constructed MPR GPU state. Created on the first
-    /// `collide` call when `narrow_phase_backend == MprGpu` and the
-    /// pipeline has been configured via `enable_mpr_gpu_backend`.
-    #[cfg(feature = "gpu")]
-    mpr_gpu_state: Option<MprGpuState>,
-    #[cfg(feature = "gpu")]
-    gpu_prefilter: Option<GpuPrefilterState>,
-    #[cfg(feature = "gpu")]
-    gpu_full_np: Option<GpuFullNarrowPhase>,
-    /// Stage-19 GPU LBVH broad phase. When set, replaces the CPU SAP
-    /// pair generator. Output flows into `pair_buf` exactly the same
-    /// way SAP would, and the rest of the pipeline (prefilter / full
-    /// narrow phase / CPU NP fallback) is unchanged.
+    shapes: ShapeCache,
+    ids: ContactIds,
+    speculative_time: Real,
+    shape_speed: Vec<Real>,
+    /// GPU LBVH broad phase. When set, replaces the CPU SAP pair
+    /// generator.
     #[cfg(feature = "gpu")]
     gpu_broad: Option<GpuBroadPhaseState>,
-    /// Number of times the CPU narrow-phase `pair_contact` was
-    /// invoked on the most recent `collide` call. Useful for
-    /// asserting that a fully-GPU pipeline doesn't fall back to CPU
-    /// in steady state.
-    last_cpu_np_calls: usize,
-    /// Number of pairs returned by the broad phase on the most
-    /// recent `collide` call (post-filter). Surfaces in the GPU
-    /// broad-phase demo so the user can compare CPU SAP vs GPU LBVH
-    /// pair counts side-by-side.
+    last_narrow_pairs: usize,
     last_broad_phase_pairs: usize,
-}
-
-#[cfg(feature = "gpu")]
-struct MprGpuState {
-    device: std::sync::Arc<wgpu::Device>,
-    queue: std::sync::Arc<wgpu::Queue>,
-    kernel: crate::MprKernel,
-    body_q: molla_storage::Buffer<molla_math::Transform>,
-    pair_a: molla_storage::Buffer<u32>,
-    pair_b: molla_storage::Buffer<u32>,
-    mpr_out: molla_storage::Buffer<Real>,
-    capacity: usize,
-    tolerance: f32,
 }
 
 #[cfg(feature = "gpu")]
 struct GpuBroadPhaseState {
     lbvh: crate::LbvhBroadPhase,
-    /// If `true`, reuse the previous frame's tree topology and only
-    /// re-run refit + pair-finder. Useful for cloth / soft-body
-    /// scenes where shape topology is fixed across frames.
+    /// Reuse the previous frame's tree topology and only refit.
     refit_only: bool,
-}
-
-#[cfg(feature = "gpu")]
-struct GpuPrefilterState {
-    device: std::sync::Arc<wgpu::Device>,
-    queue: std::sync::Arc<wgpu::Queue>,
-    kernel: crate::GjkKernel,
-    /// Reusable on-device buffers for the GJK pre-filter dispatch.
-    body_q: molla_storage::Buffer<molla_math::Transform>,
-    pair_a: molla_storage::Buffer<u32>,
-    pair_b: molla_storage::Buffer<u32>,
-    overlap: molla_storage::Buffer<u32>,
-    capacity: usize,
-}
-
-#[cfg(feature = "gpu")]
-struct GpuFullNarrowPhase {
-    device: std::sync::Arc<wgpu::Device>,
-    queue: std::sync::Arc<wgpu::Queue>,
-    gjk: crate::GjkKernel,
-    epa: crate::EpaKernel,
-    body_q: molla_storage::Buffer<molla_math::Transform>,
-    pair_a: molla_storage::Buffer<u32>,
-    pair_b: molla_storage::Buffer<u32>,
-    overlap: molla_storage::Buffer<u32>,
-    simplex: molla_storage::Buffer<molla_math::Vec3>,
-    epa_out: molla_storage::Buffer<molla_math::Real>,
-    capacity: usize,
 }
 
 impl CollisionPipeline {
@@ -170,7 +65,7 @@ impl CollisionPipeline {
 
     /// Number of triangle-mesh BVHs built by this pipeline since construction.
     pub fn mesh_bvh_build_count(&self) -> usize {
-        self.mesh_cache.builds()
+        self.shapes.builds()
     }
 
     /// Include sensor geometry for overlap queries or solvers that suppress sensor forces.
@@ -179,185 +74,22 @@ impl CollisionPipeline {
         self
     }
 
-    /// Select the narrow-phase backend. Pairs the backend can't
-    /// resolve (Plane / TriMesh / Heightfield / SDF / Triangle on
-    /// either side, or GPU `FALLBACK`) fall through to CPU GJK + EPA.
-    pub fn set_narrow_phase_backend(&mut self, backend: NarrowPhaseBackend) {
-        self.narrow_phase_backend = backend;
+    /// Look ahead `time` seconds: each pair also reports contacts out to
+    /// the distance its shapes can close in that time at their current
+    /// velocities plus what gravity adds. Zero (the default) disables it.
+    pub fn set_speculative_time(&mut self, time: Real) {
+        self.speculative_time = if time.is_finite() { time.max(0.0) } else { 0.0 };
     }
 
-    /// Fluent variant of [`Self::set_narrow_phase_backend`] for use at
-    /// construction.
+    /// Shape pairs the narrow phase examined on the most recent query.
     #[must_use]
-    pub fn with_narrow_phase_backend(mut self, backend: NarrowPhaseBackend) -> Self {
-        self.narrow_phase_backend = backend;
-        self
+    pub fn last_narrow_phase_pairs(&self) -> usize {
+        self.last_narrow_pairs
     }
 
-    /// Currently-selected narrow-phase backend.
-    #[must_use]
-    pub fn narrow_phase_backend(&self) -> NarrowPhaseBackend {
-        self.narrow_phase_backend
-    }
-
-    /// Pre-allocate the GPU MPR resources so the first `collide` call
-    /// with `narrow_phase_backend == MprGpu` doesn't pay the
-    /// initialization cost. Optional — `collide` will lazily
-    /// initialize on first use if this hasn't been called.
-    #[cfg(feature = "gpu")]
-    pub fn enable_mpr_gpu_backend(
-        &mut self,
-        engine: &molla_compute::Engine,
-        initial_capacity: usize,
-        tolerance: f32,
-    ) -> Result<()> {
-        let device = engine
-            .device()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU device".into()))?
-            .clone();
-        let queue = engine
-            .queue()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU queue".into()))?
-            .clone();
-        let kernel = crate::MprKernel::new(&device);
-        let cap = initial_capacity.max(1);
-        let (pair_a, pair_b) = crate::MprKernel::alloc_pairs(&device, &queue, cap)?;
-        let mpr_out = crate::MprKernel::alloc_out(&device, &queue, cap)?;
-        let mut body_q = molla_storage::Buffer::from_vec(
-            vec![molla_math::Transform::IDENTITY; 1],
-            BufferUsage::Storage,
-        );
-        body_q.ensure_device(&device)?;
-        body_q.upload(&queue)?;
-        self.mpr_gpu_state = Some(MprGpuState {
-            device,
-            queue,
-            kernel,
-            body_q,
-            pair_a,
-            pair_b,
-            mpr_out,
-            capacity: cap,
-            tolerance,
-        });
-        Ok(())
-    }
-
-    /// Number of pairs that fell back to the CPU narrow phase on the
-    /// most recent `collide` call. With `enable_full_gpu_narrow_phase`
-    /// active and a fully GPU-supported scene, this should be 0
-    /// (Plane / TriMesh / Heightfield / SDF and any iter-cap or
-    /// polytope-cap fallbacks bump it).
-    #[must_use]
-    pub fn last_cpu_narrow_phase_calls(&self) -> usize {
-        self.last_cpu_np_calls
-    }
-
-    /// Enable the GPU GJK pre-filter for the broad-phase candidate
-    /// list. After SAP produces candidate pairs, the kernel runs in
-    /// parallel and reports definite-overlap / definite-disjoint /
-    /// fall-back. Pairs the kernel marks definite-disjoint skip the
-    /// CPU narrow-phase entirely. `model` must already have its
-    /// shape data uploaded to the device.
-    #[cfg(feature = "gpu")]
-    pub fn enable_gpu_prefilter(
-        &mut self,
-        engine: &molla_compute::Engine,
-        initial_capacity: usize,
-    ) -> Result<()> {
-        let device = engine
-            .device()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU device".into()))?
-            .clone();
-        let queue = engine
-            .queue()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU queue".into()))?
-            .clone();
-        let kernel = crate::GjkKernel::new(&device);
-        let cap = initial_capacity.max(1);
-        let (mut pair_a, mut pair_b, mut overlap) =
-            crate::GjkKernel::alloc_io(&device, &queue, cap)?;
-        let _ = (&mut pair_a, &mut pair_b, &mut overlap);
-        // body_q buffer — sized by the caller's first dispatch.
-        let mut body_q = molla_storage::Buffer::from_vec(
-            vec![molla_math::Transform::IDENTITY; 1],
-            BufferUsage::Storage,
-        );
-        body_q.ensure_device(&device)?;
-        body_q.upload(&queue)?;
-        self.gpu_prefilter = Some(GpuPrefilterState {
-            device,
-            queue,
-            kernel,
-            body_q,
-            pair_a,
-            pair_b,
-            overlap,
-            capacity: cap,
-        });
-        Ok(())
-    }
-
-    /// Enable the **full GPU narrow phase**: GJK + EPA on the device
-    /// produce contact manifolds for every Sphere/Box/Capsule/Cylinder/
-    /// Cone pair. Plane, TriMesh, Heightfield, SDF, ConvexHull, and
-    /// Triangle pairs still flow through the CPU narrow phase (the
-    /// device-side support functions don't cover them). When this is
-    /// active, `enable_gpu_prefilter` is irrelevant — the GJK pass run
-    /// here doubles as the prefilter.
-    #[cfg(feature = "gpu")]
-    pub fn enable_full_gpu_narrow_phase(
-        &mut self,
-        engine: &molla_compute::Engine,
-        initial_capacity: usize,
-    ) -> Result<()> {
-        let device = engine
-            .device()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU device".into()))?
-            .clone();
-        let queue = engine
-            .queue()
-            .ok_or_else(|| molla_core::Error::Gpu("no GPU queue".into()))?
-            .clone();
-        let gjk = crate::GjkKernel::new(&device);
-        let epa = crate::EpaKernel::new(&device);
-        let cap = initial_capacity.max(1);
-        let (pair_a, pair_b, overlap) = crate::GjkKernel::alloc_io(&device, &queue, cap)?;
-        let simplex = crate::GjkKernel::alloc_simplex(&device, &queue, cap)?;
-        let epa_out = crate::EpaKernel::alloc_out(&device, &queue, cap)?;
-        let mut body_q = molla_storage::Buffer::from_vec(
-            vec![molla_math::Transform::IDENTITY; 1],
-            BufferUsage::Storage,
-        );
-        body_q.ensure_device(&device)?;
-        body_q.upload(&queue)?;
-        self.gpu_full_np = Some(GpuFullNarrowPhase {
-            device,
-            queue,
-            gjk,
-            epa,
-            body_q,
-            pair_a,
-            pair_b,
-            overlap,
-            simplex,
-            epa_out,
-            capacity: cap,
-        });
-        Ok(())
-    }
-
-    /// Enable the **full GPU broad phase** (Stage 19): replace the
-    /// CPU SAP pair generator with a GPU LBVH (Linear BVH) build +
-    /// pair-finder. The output (`pair_buf`) is identical in content
-    /// to SAP — same set of overlapping AABB pairs, just sorted in a
-    /// different order. The narrow phase / GPU prefilter / full GPU
-    /// narrow phase all consume the result transparently.
-    ///
-    /// Set `refit_only` to `true` for scenes where shape topology is
-    /// fixed but per-shape AABBs change every frame (cloth, soft
-    /// bodies, deformable particles) — saves the Morton-sort + tree
-    /// build cost.
+    /// Enable the GPU LBVH broad phase in place of CPU SAP. Set
+    /// `refit_only` for scenes whose shape topology is fixed so each
+    /// frame only refits the tree.
     #[cfg(feature = "gpu")]
     pub fn enable_full_gpu_broad_phase(
         &mut self,
@@ -393,17 +125,14 @@ impl CollisionPipeline {
         }
     }
 
-    /// Number of pairs returned by the broad phase on the most
-    /// recent `collide` call (post pair-filter dedup, excluding the
-    /// plane-vs-everything implicit set when GPU broad phase is on,
-    /// which contributes to this count via the LBVH path's natural
-    /// pair output).
+    /// Number of pairs returned by the broad phase on the most recent
+    /// query, after filtering.
     #[must_use]
     pub fn last_broad_phase_pair_count(&self) -> usize {
         self.last_broad_phase_pairs
     }
 
-    /// Run the SAP broad phase + narrow phase, write into `contacts`.
+    /// Run the broad and narrow phase and write into `contacts`.
     /// Returns the contact count.
     pub fn collide(
         &mut self,
@@ -456,36 +185,35 @@ impl CollisionPipeline {
         bounds: Option<&crate::shape_world::PreparedShapeBounds<'_>>,
     ) -> Result<usize> {
         contacts.clear();
-        self.last_cpu_np_calls = 0;
+        self.last_narrow_pairs = 0;
         self.last_broad_phase_pairs = 0;
-        self.mesh_cache.begin_query(model.meshes.len(), bounds.and_then(|bounds| bounds.stamp()));
+        self.manifolds.clear();
+        self.shapes.begin_query(
+            model.meshes.len(),
+            model.hulls.len(),
+            bounds.and_then(|bounds| bounds.stamp()),
+        );
         if model.shape_count < 2 {
-            // No pairs possible; still write an empty body-contact
-            // CSR so `body_contact_offsets` / `body_contact_indices`
-            // get sized for `body_count`. Solvers + sensors bind
-            // these unconditionally and would otherwise hit "no
-            // device mirror" on first dispatch.
-            push_contacts_into(contacts, &[], model)?;
+            // Solvers bind the body CSR unconditionally, so size it anyway.
+            self.ids.assign(model, state, &[]);
+            push_contacts_into(contacts, &[], &[], model)?;
             return Ok(0);
         }
+        self.measure_shape_speeds(model, state, bounds)?;
+        let reach = broad_reach(model, self.speculative_time, &self.shape_speed);
 
         let broad_span = tracing::debug_span!("collision_broad_phase").entered();
-        // Pick GPU LBVH broad phase if enabled, otherwise CPU SAP.
         #[cfg(feature = "gpu")]
-        let used_gpu_broad = self.run_gpu_broad_phase(model, state)?;
+        let used_gpu_broad = self.run_gpu_broad_phase(model, state, reach)?;
         #[cfg(not(feature = "gpu"))]
         let used_gpu_broad = false;
         if !used_gpu_broad {
             if let Some(bounds) = bounds {
-                self.broad.sap_pairs_prepared(
-                    bounds,
-                    state,
-                    model.contact_margin,
-                    &mut self.pair_buf,
-                );
+                self.broad
+                    .sap_pairs_prepared(bounds, state, reach, &mut self.pair_buf);
             } else {
                 self.broad
-                    .sap_pairs(model, state, model.contact_margin, &mut self.pair_buf);
+                    .sap_pairs(model, state, reach, &mut self.pair_buf);
             }
         }
         drop(broad_span);
@@ -510,47 +238,9 @@ impl CollisionPipeline {
             model.combined_shape_friction_coefficients(pair.a as usize, pair.b as usize)?;
         }
 
-        // Full GPU narrow phase takes precedence over the prefilter.
-        #[cfg(feature = "gpu")]
-        if self.gpu_full_np.is_some() {
-            self.manifolds.clear();
-            self.run_gpu_full_narrow_phase(model, state)?;
-            push_contacts_into(contacts, &self.manifolds, model)?;
-            return Ok(self.manifolds.len());
-        }
-
-        // Optional GPU GJK pre-filter — kicks pairs the kernel can
-        // definitely resolve (Sphere/Box/Capsule/Cylinder/Cone) out
-        // of the candidate list. Pairs flagged "fall back" (Plane,
-        // TriMesh, ConvexHull, iter-cap) stay in for CPU narrow phase.
-        #[cfg(feature = "gpu")]
-        let prefilter_mask: Option<Vec<u32>> = self.run_gpu_prefilter(model, state)?;
-        #[cfg(not(feature = "gpu"))]
-        let prefilter_mask: Option<Vec<u32>> = None;
-
-        self.manifolds.clear();
-
-        // GPU MPR backend: batch all MPR-eligible pairs through the
-        // kernel in a single dispatch. Ineligible pairs (and FALLBACK
-        // status from the kernel) drop to the CPU GJK + EPA path.
-        #[cfg(feature = "gpu")]
-        if self.narrow_phase_backend == NarrowPhaseBackend::MprGpu {
-            self.run_mpr_gpu_backend(model, state, prefilter_mask.as_ref())?;
-            push_contacts_into(contacts, &self.manifolds, model)?;
-            return Ok(self.manifolds.len());
-        }
-
-        // Pairs that survive the optional prefilter mask and the
-        // heightfield reach test, then their meshes, then the pairs
-        // themselves across the pool, gathered back in order.
         let mut pairs = std::mem::take(&mut self.narrow_pairs);
         pairs.clear();
-        for (i, &pair) in self.pair_buf.iter().enumerate() {
-            if let Some(mask) = &prefilter_mask
-                && mask.get(i).copied().unwrap_or(2) == 0
-            {
-                continue;
-            }
+        for &pair in &self.pair_buf {
             if !used_gpu_broad
                 && bounds.is_some_and(|bounds| {
                     !bounds.heightfield_may_contact(
@@ -568,511 +258,95 @@ impl CollisionPipeline {
             }
             pairs.push(pair);
         }
-        prepare_meshes(&mut self.mesh_cache, model, &pairs);
-        let (backend, cache) = (self.narrow_phase_backend, &self.mesh_cache);
+        prepare_shapes(&mut self.shapes, model, &pairs);
+        let (cache, time, speed) = (&self.shapes, self.speculative_time, &self.shape_speed);
         let parts = crate::parallel::map_chunks(&pairs, |_, chunk| {
             let mut out = Vec::new();
-            let calls = chunk
-                .iter()
-                .filter(|&&pair| dispatch_pair_cpu(backend, model, state, pair, cache, &mut out))
-                .count();
-            (out, calls)
+            for &pair in chunk {
+                let _span =
+                    tracing::debug_span!("collision_pair", a = pair.a, b = pair.b).entered();
+                let ahead = speculative_distance(time, speed, pair);
+                pair_contact_cached(
+                    model,
+                    state,
+                    pair,
+                    model.default_restitution,
+                    ahead,
+                    &mut out,
+                    Some(cache),
+                );
+            }
+            out
         });
-        for (out, calls) in parts {
+        for out in parts {
             self.manifolds.extend(out);
-            self.last_cpu_np_calls += calls;
         }
+        self.last_narrow_pairs = pairs.len();
         self.narrow_pairs = pairs;
 
         let _span = tracing::debug_span!("collision_contact_output").entered();
-        push_contacts_into(contacts, &self.manifolds, model)?;
+        let ids = self.ids.assign(model, state, &self.manifolds);
+        push_contacts_into(contacts, &self.manifolds, &ids, model)?;
         Ok(self.manifolds.len())
     }
 
-    /// Run the GPU MPR backend: batch all MPR-eligible pairs through
-    /// one kernel dispatch, then translate per-pair results back into
-    /// `ContactManifold`s. Pairs flagged FALLBACK / NONE (or that the
-    /// kernel can't handle) drop to CPU.
-    ///
-    /// Requires [`Self::enable_mpr_gpu_backend`] to have been called.
-    /// When the GPU state isn't initialised this transparently falls
-    /// back to the CPU MPR backend so callers never get a silent
-    /// no-op contact list.
-    #[cfg(feature = "gpu")]
-    fn run_mpr_gpu_backend(
+    /// Upper bound on each shape's surface speed over the look-ahead: its
+    /// body's linear speed, plus angular speed times the reach of the
+    /// shape from the body's centre of mass, plus the speed gravity adds
+    /// in that time. Left empty without a speculative time.
+    fn measure_shape_speeds(
         &mut self,
         model: &Model,
         state: &State,
-        prefilter_mask: Option<&Vec<u32>>,
+        bounds: Option<&crate::shape_world::PreparedShapeBounds<'_>>,
     ) -> Result<()> {
-        prepare_meshes(&mut self.mesh_cache, model, &self.pair_buf);
-        if self.mpr_gpu_state.is_none() {
-            // No GPU state — degrade to CPU MPR semantics. The caller
-            // saw the failure via `enable_mpr_gpu_backend` (or didn't
-            // call it). Equivalent to `MprCpu` for this frame.
-            for (i, &pair) in self.pair_buf.iter().enumerate() {
-                if let Some(mask) = prefilter_mask
-                    && mask.get(i).copied().unwrap_or(2) == 0
-                {
-                    continue;
-                }
-                let mpr = NarrowPhaseBackend::MprCpu;
-                if dispatch_pair_cpu(mpr, model, state, pair, &self.mesh_cache, &mut self.manifolds) {
-                    self.last_cpu_np_calls += 1;
-                }
-            }
+        self.shape_speed.clear();
+        if !(self.speculative_time > 0.0) {
             return Ok(());
         }
-
-        // Partition pairs into MPR-GPU-eligible and CPU-fallback.
-        let mut gpu_pairs: Vec<usize> = Vec::with_capacity(self.pair_buf.len());
-        let mut cpu_pairs: Vec<usize> = Vec::with_capacity(self.pair_buf.len());
-        for (i, p) in self.pair_buf.iter().enumerate() {
-            if let Some(mask) = prefilter_mask
-                && mask.get(i).copied().unwrap_or(2) == 0
-            {
-                continue;
-            }
-            let ka = model.shape_geometry[p.a as usize];
-            let kb = model.shape_geometry[p.b as usize];
-            if mpr_gpu_eligible(ka) && mpr_gpu_eligible(kb) {
-                gpu_pairs.push(i);
+        let shape_body = model.shape_body.host()?;
+        let body_q = state.body_q.host()?;
+        let body_qd = state.body_qd.host()?;
+        let body_com = model.body_com.host()?;
+        let body_world = model.body_world.host()?;
+        let gravity = model.gravity.host()?;
+        for shape in 0..model.shape_count {
+            let body = shape_body[shape];
+            let speed = if body < 0 || body as usize >= body_qd.len() {
+                0.0
             } else {
-                cpu_pairs.push(i);
-            }
-        }
-
-        // CPU-fallback pairs first — these stay on the original
-        // pair_contact path (Plane / TriMesh / Heightfield / SDF /
-        // Triangle / ConvexHull / Ellipsoid).
-        for &i in &cpu_pairs {
-            let pair = self.pair_buf[i];
-            pair_contact_cached(
-                model,
-                state,
-                pair,
-                model.default_friction,
-                model.default_restitution,
-                &mut self.manifolds,
-                Some(&self.mesh_cache),
-            );
-            self.last_cpu_np_calls += 1;
-        }
-
-        if gpu_pairs.is_empty() {
-            return Ok(());
-        }
-
-        let n = gpu_pairs.len();
-        let state_ref = self.mpr_gpu_state.as_mut().expect("mpr_gpu_state");
-
-        if n > state_ref.capacity {
-            let cap = (n * 2).max(64);
-            let (pa, pb) = crate::MprKernel::alloc_pairs(&state_ref.device, &state_ref.queue, cap)?;
-            state_ref.pair_a = pa;
-            state_ref.pair_b = pb;
-            state_ref.mpr_out =
-                crate::MprKernel::alloc_out(&state_ref.device, &state_ref.queue, cap)?;
-            state_ref.capacity = cap;
-        }
-
-        {
-            let pa_h = state_ref.pair_a.host_mut()?;
-            let pb_h = state_ref.pair_b.host_mut()?;
-            for (slot, &i) in gpu_pairs.iter().enumerate() {
-                let p = self.pair_buf[i];
-                pa_h[slot] = p.a;
-                pb_h[slot] = p.b;
-            }
-        }
-        state_ref.pair_a.upload(&state_ref.queue)?;
-        state_ref.pair_b.upload(&state_ref.queue)?;
-
-        // Mirror state.body_q.
-        let body_count = state.body_q.host()?.len();
-        if state_ref.body_q.host()?.len() < body_count {
-            state_ref.body_q = molla_storage::Buffer::from_vec(
-                vec![molla_math::Transform::IDENTITY; body_count.max(1)],
-                BufferUsage::Storage,
-            );
-            state_ref.body_q.ensure_device(&state_ref.device)?;
-        }
-        {
-            let dst = state_ref.body_q.host_mut()?;
-            let src = state.body_q.host()?;
-            dst[..src.len()].copy_from_slice(src);
-        }
-        state_ref.body_q.upload(&state_ref.queue)?;
-
-        let body_q_buf = state_ref
-            .body_q
-            .device_buffer()
-            .ok_or_else(|| molla_core::Error::Gpu("body_q device_buffer".into()))?;
-
-        state_ref.kernel.dispatch(
-            &state_ref.device,
-            &state_ref.queue,
-            model,
-            body_q_buf,
-            &state_ref.pair_a,
-            &state_ref.pair_b,
-            &mut state_ref.mpr_out,
-            n as u32,
-            state_ref.tolerance,
-        )?;
-        state_ref
-            .mpr_out
-            .download(&state_ref.device, &state_ref.queue)?;
-        let host = state_ref.mpr_out.host()?;
-        let results = crate::decode_mpr_out(host, n);
-
-        for (slot, &i) in gpu_pairs.iter().enumerate() {
-            let pair = self.pair_buf[i];
-            let res = results[slot];
-
-            // Anything but a clean OK goes back to CPU GJK + EPA so we
-            // never silently drop a contact the kernel struggled with.
-            if res.status != crate::MPR_STATUS_OK
-                || !res.normal.length_squared().is_finite()
-                || res.normal.length_squared() < 1e-12
-                || res.depth <= 0.0
-            {
-                if res.status == crate::MPR_STATUS_NONE {
-                    // Disjoint — no contact.
-                    continue;
-                }
-                // FALLBACK / NaN / non-positive depth: re-run on CPU.
-                pair_contact_cached(
-                    model,
-                    state,
-                    pair,
-                    model.default_friction,
-                    model.default_restitution,
-                    &mut self.manifolds,
-                    Some(&self.mesh_cache),
-                );
-                self.last_cpu_np_calls += 1;
-                continue;
-            }
-
-            let normal = res.normal.normalize();
-            let point = (res.point_a + res.point_b) * 0.5;
-            let pair_friction = model.combined_shape_friction(pair.a as usize, pair.b as usize)?;
-            let pair_restitution = pair_material(
-                model.shape_restitution.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                model.default_restitution,
-            );
-            let pair_rolling = pair_material(
-                model.shape_rolling_friction.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                0.0,
-            );
-            let pair_torsional = pair_material(
-                model.shape_torsional_friction.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                0.0,
-            );
-
-            self.manifolds.push(ContactManifold {
-                a_shape: pair.a,
-                b_shape: pair.b,
-                point,
-                normal,
-                depth: res.depth as Real,
-                friction: pair_friction,
-                rolling_friction: pair_rolling,
-                torsional_friction: pair_torsional,
-                restitution: pair_restitution,
-            });
-        }
-
-        Ok(())
-    }
-
-    /// Run the full GPU narrow phase. Splits pairs into:
-    ///   * **GPU-eligible** — both shapes are Sphere/Box/Capsule/
-    ///     Cylinder/Cone. GJK + EPA on device produces manifolds
-    ///     directly. EPA fallbacks (status==2) are re-run on CPU.
-    ///   * **CPU-only** — at least one shape is Plane / TriMesh /
-    ///     Heightfield / SDF / ConvexHull / Triangle. Routed to the
-    ///     existing CPU `pair_contact`.
-    #[cfg(feature = "gpu")]
-    fn run_gpu_full_narrow_phase(&mut self, model: &Model, state: &State) -> Result<()> {
-        prepare_meshes(&mut self.mesh_cache, model, &self.pair_buf);
-        // Partition pair indices into GPU vs CPU. Borrow the buffer
-        // before taking a mutable reference into `gpu_full_np`.
-        let mut gpu_indices: Vec<usize> = Vec::with_capacity(self.pair_buf.len());
-        let mut cpu_indices: Vec<usize> = Vec::with_capacity(self.pair_buf.len());
-        for (i, p) in self.pair_buf.iter().enumerate() {
-            let ka = model.shape_geometry[p.a as usize];
-            let kb = model.shape_geometry[p.b as usize];
-            if is_gpu_eligible(ka) && is_gpu_eligible(kb) {
-                gpu_indices.push(i);
-            } else {
-                cpu_indices.push(i);
-            }
-        }
-
-        // CPU-only pairs run first (cheap; many bound to fall through
-        // sphere/box fast paths). Tracks the call counter.
-        for &i in &cpu_indices {
-            let pair = self.pair_buf[i];
-            pair_contact_cached(
-                model,
-                state,
-                pair,
-                model.default_friction,
-                model.default_restitution,
-                &mut self.manifolds,
-                Some(&self.mesh_cache),
-            );
-            self.last_cpu_np_calls += 1;
-        }
-
-        // GPU pairs: dispatch GJK with simplex + EPA, then translate
-        // each device contact back into a `ContactManifold` and push.
-        if gpu_indices.is_empty() {
-            return Ok(());
-        }
-        let n = gpu_indices.len();
-        let pf = self.gpu_full_np.as_mut().expect("gpu_full_np");
-        if n > pf.capacity {
-            let cap = (n * 2).max(64);
-            let (pa, pb, ov) = crate::GjkKernel::alloc_io(&pf.device, &pf.queue, cap)?;
-            pf.pair_a = pa;
-            pf.pair_b = pb;
-            pf.overlap = ov;
-            pf.simplex = crate::GjkKernel::alloc_simplex(&pf.device, &pf.queue, cap)?;
-            pf.epa_out = crate::EpaKernel::alloc_out(&pf.device, &pf.queue, cap)?;
-            pf.capacity = cap;
-        }
-        {
-            let pa_h = pf.pair_a.host_mut()?;
-            let pb_h = pf.pair_b.host_mut()?;
-            for (slot, &i) in gpu_indices.iter().enumerate() {
-                let p = self.pair_buf[i];
-                pa_h[slot] = p.a;
-                pb_h[slot] = p.b;
-            }
-        }
-        pf.pair_a.upload(&pf.queue)?;
-        pf.pair_b.upload(&pf.queue)?;
-
-        // Mirror state.body_q.
-        let body_count = state.body_q.host()?.len();
-        if pf.body_q.host()?.len() < body_count {
-            pf.body_q = molla_storage::Buffer::from_vec(
-                vec![molla_math::Transform::IDENTITY; body_count.max(1)],
-                BufferUsage::Storage,
-            );
-            pf.body_q.ensure_device(&pf.device)?;
-        }
-        {
-            let dst = pf.body_q.host_mut()?;
-            let src = state.body_q.host()?;
-            dst[..src.len()].copy_from_slice(src);
-        }
-        pf.body_q.upload(&pf.queue)?;
-
-        let body_q_buf = pf
-            .body_q
-            .device_buffer()
-            .ok_or_else(|| molla_core::Error::Gpu("body_q device_buffer".into()))?;
-
-        pf.gjk.dispatch_with_simplex(
-            &pf.device,
-            &pf.queue,
-            model,
-            body_q_buf,
-            &pf.pair_a,
-            &pf.pair_b,
-            &mut pf.overlap,
-            &mut pf.simplex,
-            n as u32,
-        )?;
-        pf.epa.dispatch(
-            &pf.device,
-            &pf.queue,
-            model,
-            body_q_buf,
-            &pf.pair_a,
-            &pf.pair_b,
-            &pf.overlap,
-            &pf.simplex,
-            &mut pf.epa_out,
-            n as u32,
-        )?;
-        pf.overlap.download(&pf.device, &pf.queue)?;
-        pf.epa_out.download(&pf.device, &pf.queue)?;
-
-        let overlap = pf.overlap.host()?[..n].to_vec();
-        let epa_host = pf.epa_out.host()?;
-        let results = crate::decode_epa_out(epa_host, n);
-
-        for (slot, &i) in gpu_indices.iter().enumerate() {
-            let pair = self.pair_buf[i];
-            let ov = overlap[slot];
-            let res = results[slot];
-            if ov == 0 {
-                continue; // disjoint
-            }
-            // Either ov == 2 (GJK fell back) or status == FALLBACK
-            // (EPA polytope cap / iter cap). Re-run on CPU.
-            if ov == 2
-                || res.status == crate::EPA_STATUS_FALLBACK
-                || res.status == crate::EPA_STATUS_NONE
-            {
-                pair_contact_cached(
-                    model,
-                    state,
-                    pair,
-                    model.default_friction,
-                    model.default_restitution,
-                    &mut self.manifolds,
-                    Some(&self.mesh_cache),
-                );
-                self.last_cpu_np_calls += 1;
-                continue;
-            }
-            // Build a `ContactManifold` from the GPU EPA result. The
-            // contact-point convention matches CPU EPA: midpoint
-            // between point_a and point_b.
-            let pair_friction = model.combined_shape_friction(pair.a as usize, pair.b as usize)?;
-            let pair_restitution = pair_material(
-                model.shape_restitution.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                model.default_restitution,
-            );
-            let pair_rolling = pair_material(
-                model.shape_rolling_friction.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                0.0,
-            );
-            let pair_torsional = pair_material(
-                model.shape_torsional_friction.host()?,
-                pair.a as usize,
-                pair.b as usize,
-                0.0,
-            );
-            let normal_len_sq = res.normal.length_squared();
-            if normal_len_sq < 1e-12 {
-                continue;
-            }
-            let normal = res.normal.normalize();
-            let point = (res.point_a + res.point_b) * 0.5;
-            self.manifolds.push(ContactManifold {
-                a_shape: pair.a,
-                b_shape: pair.b,
-                point,
-                normal,
-                depth: res.depth as molla_math::Real,
-                friction: pair_friction,
-                rolling_friction: pair_rolling,
-                torsional_friction: pair_torsional,
-                restitution: pair_restitution,
-            });
+                let b = body as usize;
+                let world = body_world.get(b).copied().unwrap_or(0).max(0) as usize;
+                let fall = gravity.get(world).map_or(0.0, |g| g.length()) * self.speculative_time;
+                let twist = body_qd[b];
+                let com = body_q[b].transform_point(body_com.get(b).copied().unwrap_or(Vec3::ZERO));
+                let aabb = match bounds {
+                    Some(bounds) => bounds.world_aabb(state, shape, 0.0),
+                    None => shape_world_aabb(model, state, shape, 0.0),
+                };
+                let reach = (aabb.min - com).abs().max((aabb.max - com).abs()).length();
+                let reach = if reach.is_finite() { reach } else { 0.0 };
+                let speed = twist.linear.length() + twist.angular.length() * reach + fall;
+                if speed.is_finite() { speed } else { 0.0 }
+            };
+            self.shape_speed.push(speed);
         }
         Ok(())
     }
 
+    /// GPU LBVH broad phase: build (or refit) and find pairs, then apply
+    /// the same pair filters as SAP. True when it ran.
     #[cfg(feature = "gpu")]
-    fn run_gpu_prefilter(&mut self, model: &Model, state: &State) -> Result<Option<Vec<u32>>> {
-        if self.pair_buf.is_empty() {
-            return Ok(None);
-        }
-        let pf = match self.gpu_prefilter.as_mut() {
-            Some(p) => p,
-            None => return Ok(None),
-        };
-        let n = self.pair_buf.len();
-        // Grow the IO buffers if the candidate list got bigger.
-        if n > pf.capacity {
-            let cap = (n * 2).max(64);
-            let (pa, pb, ov) = crate::GjkKernel::alloc_io(&pf.device, &pf.queue, cap)?;
-            pf.pair_a = pa;
-            pf.pair_b = pb;
-            pf.overlap = ov;
-            pf.capacity = cap;
-        }
-        // Push the SAP pair list into the device buffers.
-        {
-            let pa = pf.pair_a.host_mut()?;
-            let pb = pf.pair_b.host_mut()?;
-            for (i, p) in self.pair_buf.iter().enumerate() {
-                pa[i] = p.a;
-                pb[i] = p.b;
-            }
-        }
-        pf.pair_a.upload(&pf.queue)?;
-        pf.pair_b.upload(&pf.queue)?;
-
-        // Mirror state.body_q into the prefilter's own buffer (the
-        // pipeline doesn't own the simulation state, so we can't
-        // re-use the solver's). For body-light scenes this is a tiny
-        // copy.
-        let body_count = state.body_q.host()?.len();
-        if pf.body_q.host()?.len() < body_count {
-            pf.body_q = molla_storage::Buffer::from_vec(
-                vec![molla_math::Transform::IDENTITY; body_count.max(1)],
-                BufferUsage::Storage,
-            );
-            pf.body_q.ensure_device(&pf.device)?;
-        }
-        {
-            let dst = pf.body_q.host_mut()?;
-            let src = state.body_q.host()?;
-            dst[..src.len()].copy_from_slice(src);
-        }
-        pf.body_q.upload(&pf.queue)?;
-
-        let body_q_buf = pf
-            .body_q
-            .device_buffer()
-            .ok_or_else(|| molla_core::Error::Gpu("body_q device_buffer".into()))?;
-        pf.kernel.dispatch(
-            &pf.device,
-            &pf.queue,
-            model,
-            body_q_buf,
-            &pf.pair_a,
-            &pf.pair_b,
-            &mut pf.overlap,
-            n as u32,
-        )?;
-        pf.overlap.download(&pf.device, &pf.queue)?;
-        let mask = pf.overlap.host()?[..n].to_vec();
-        Ok(Some(mask))
-    }
-
-    /// Stage-19 GPU LBVH broad phase. Runs the LBVH build (or refit)
-    /// + pair-finder, then post-filters the raw AABB pairs through
-    ///   `pair_passes_filters` (collision groups, self-collision,
-    ///   world-id partitioning) so the downstream narrow phase sees the
-    ///   same set the CPU SAP would. Returns `true` if the GPU broad
-    ///   phase ran (so the caller can skip CPU SAP).
-    #[cfg(feature = "gpu")]
-    fn run_gpu_broad_phase(&mut self, model: &Model, state: &State) -> Result<bool> {
+    fn run_gpu_broad_phase(&mut self, model: &Model, state: &State, reach: Real) -> Result<bool> {
         let bp = match self.gpu_broad.as_mut() {
             Some(b) => b,
             None => return Ok(false),
         };
         let pairs = if bp.refit_only {
-            bp.lbvh
-                .refit_from_model(model, state, model.contact_margin)?
+            bp.lbvh.refit_from_model(model, state, reach)?
         } else {
-            bp.lbvh
-                .dispatch_from_model(model, state, model.contact_margin)?
+            bp.lbvh.dispatch_from_model(model, state, reach)?
         };
-
-        // Apply the same pair-level filters CPU SAP applies (collision
-        // groups, world-id partitioning, explicit exclusions, static-
-        // pair drop). Order pairs as `(min, max)` to match SAP output.
         self.pair_buf.clear();
         let shape_body = model.shape_body.host()?;
         let body_world = model.body_world.host()?;
@@ -1091,12 +365,125 @@ impl CollisionPipeline {
     }
 }
 
-/// Top-level CPU collision pipeline. Mutates `contacts` in place;
-/// returns the number of contacts found.
+/// Broad-phase slack covering every pair's detection distance.
+fn broad_reach(model: &Model, time: Real, speed: &[Real]) -> Real {
+    let widest = |values: &[Real]| values.iter().copied().fold(0.0, Real::max);
+    let fastest = widest(speed);
+    model.contact_margin.max(0.0)
+        + widest(&model.shape_margin)
+        + widest(&model.shape_gap)
+        + 2.0 * time * fastest
+}
+
+/// Distance the shapes of `pair` can close within `time`.
+fn speculative_distance(time: Real, speed: &[Real], pair: ShapePair) -> Real {
+    let of = |shape: u32| speed.get(shape as usize).copied().unwrap_or(0.0);
+    time * (of(pair.a) + of(pair.b))
+}
+
+/// Identifiers carried from one query to the next by matching each
+/// pair's contacts against its previous ones.
+#[derive(Default)]
+struct ContactIds {
+    previous: HashMap<(u32, u32), Vec<Anchor>>,
+    next: u32,
+}
+
+/// A contact seen in the frame of the pair's first shape.
+#[derive(Copy, Clone)]
+struct Anchor {
+    point: Vec3,
+    normal: Vec3,
+    id: u32,
+}
+
+impl ContactIds {
+    fn assign(&mut self, model: &Model, state: &State, manifolds: &[ContactManifold]) -> Vec<u32> {
+        let mut current: HashMap<(u32, u32), Vec<Anchor>> = HashMap::new();
+        let mut ids = Vec::with_capacity(manifolds.len());
+        let mut start = 0;
+        while start < manifolds.len() {
+            let key = (manifolds[start].a_shape, manifolds[start].b_shape);
+            let end = start
+                + manifolds[start..]
+                    .iter()
+                    .take_while(|m| (m.a_shape, m.b_shape) == key)
+                    .count();
+            let frame = shape_world_transform(model, state, key.0 as usize);
+            let previous = self.previous.get(&key).map_or(&[][..], Vec::as_slice);
+            let mut used = vec![false; previous.len()];
+            let anchors = current.entry(key).or_default();
+            for m in &manifolds[start..end] {
+                let point = frame.inverse_transform_point(m.point);
+                let normal = frame.rotation.conjugate() * m.normal;
+                let matched = previous
+                    .iter()
+                    .enumerate()
+                    .filter(|(k, old)| {
+                        !used[*k]
+                            && old.normal.dot(normal) > MATCH_NORMAL_DOT
+                            && (old.point - point).length() < MATCH_DISTANCE
+                    })
+                    .min_by(|(_, x), (_, y)| {
+                        (x.point - point)
+                            .length_squared()
+                            .total_cmp(&(y.point - point).length_squared())
+                    })
+                    .map(|(k, old)| (k, old.id));
+                let id = match matched {
+                    Some((k, id)) => {
+                        used[k] = true;
+                        id
+                    }
+                    None => {
+                        let id = self.next;
+                        self.next = self.next.wrapping_add(1);
+                        id
+                    }
+                };
+                anchors.push(Anchor { point, normal, id });
+                ids.push(id);
+            }
+            start = end;
+        }
+        self.previous = current;
+        ids
+    }
+}
+
+/// Bring the mesh BVHs and hull faces the narrow phase will search for
+/// `pairs` up to date for this query.
+fn prepare_shapes(cache: &mut ShapeCache, model: &Model, pairs: &[ShapePair]) {
+    for pair in pairs {
+        let ga = model.shape_geometry[pair.a as usize];
+        let gb = model.shape_geometry[pair.b as usize];
+        for (geom, other) in [(ga, gb), (gb, ga)] {
+            match geom {
+                ShapeGeometry::TriMesh { mesh_id }
+                    if !matches!(
+                        other,
+                        ShapeGeometry::Plane { .. } | ShapeGeometry::Sdf { .. }
+                    ) =>
+                {
+                    if let Some(mesh) = model.meshes.get(mesh_id as usize) {
+                        cache.prepare(mesh_id as usize, mesh);
+                    }
+                }
+                ShapeGeometry::ConvexHull { hull_id } => {
+                    if let Some(points) = model.hulls.get(hull_id as usize) {
+                        cache.prepare_hull(hull_id as usize, points);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Stateless brute-force pipeline: every pair against every other.
+/// Mutates `contacts` in place and returns the number of contacts.
 ///
-/// `pair_buf` is a scratch vector reused across calls — pass an
-/// empty `Vec` once and re-pass the same one each frame to avoid
-/// reallocating.
+/// `pair_buf` is a scratch vector reused across calls.
 pub fn collide(
     model: &Model,
     state: &State,
@@ -1104,26 +491,15 @@ pub fn collide(
     pair_buf: &mut Vec<ShapePair>,
 ) -> Result<usize> {
     contacts.clear();
-
     if model.shape_count < 2 {
-        // No pairs possible; still build an **empty** body-contact CSR
-        // so `body_contact_offsets` / `body_contact_indices` get sized
-        // for `body_count` (and gain a GPU device buffer on the next
-        // `upload_to_device`). Solvers / sensors that bind these
-        // unconditionally would otherwise hit "no device mirror".
-        push_contacts_into(contacts, &[], model)?;
+        push_contacts_into(contacts, &[], &[], model)?;
         return Ok(0);
     }
-
-    // Generate AABB-overlap pairs.
-    brute_force_pairs(model, state, model.contact_margin, pair_buf);
+    brute_force_pairs(model, state, broad_reach(model, 0.0, &[]), pair_buf);
     let flags = model.shape_flags.host()?;
     pair_buf.retain(|p| {
         (flags[p.a as usize] | flags[p.b as usize]) & molla_sim::ShapeFlags::SENSOR == 0
     });
-
-    // Narrow phase + push into Contacts. Each pair can yield 0..N
-    // manifolds (boxes can give up to 4).
     let mut manifolds: Vec<ContactManifold> = Vec::with_capacity(pair_buf.len());
     for &pair in pair_buf.iter() {
         model.combined_shape_friction_coefficients(pair.a as usize, pair.b as usize)?;
@@ -1136,69 +512,47 @@ pub fn collide(
             &mut manifolds,
         );
     }
-
-    push_contacts_into(contacts, &manifolds, model)?;
+    let ids: Vec<u32> = (0..manifolds.len() as u32).collect();
+    push_contacts_into(contacts, &manifolds, &ids, model)?;
     Ok(manifolds.len())
 }
 
 fn push_contacts_into(
     contacts: &mut Contacts,
     manifolds: &[ContactManifold],
+    ids: &[u32],
     model: &Model,
 ) -> Result<()> {
     let n = manifolds.len();
-
-    // If we'd overflow the existing capacity, regrow the buffers.
     if n > contacts.capacity {
         let cap = (n.max(64)).next_power_of_two();
+        let rw = BufferUsage::StorageReadWrite;
         contacts.capacity = cap;
-        contacts.a_index =
-            molla_storage::Buffer::from_vec(vec![0u32; cap], BufferUsage::StorageReadWrite);
-        contacts.b_index =
-            molla_storage::Buffer::from_vec(vec![0u32; cap], BufferUsage::StorageReadWrite);
-        contacts.a_shape =
-            molla_storage::Buffer::from_vec(vec![u32::MAX; cap], BufferUsage::StorageReadWrite);
-        contacts.b_shape =
-            molla_storage::Buffer::from_vec(vec![u32::MAX; cap], BufferUsage::StorageReadWrite);
-        contacts.point = molla_storage::Buffer::from_vec(
-            vec![molla_math::Vec3::ZERO; cap],
-            BufferUsage::StorageReadWrite,
-        );
-        contacts.normal = molla_storage::Buffer::from_vec(
-            vec![molla_math::Vec3::ZERO; cap],
-            BufferUsage::StorageReadWrite,
-        );
-        contacts.depth =
-            molla_storage::Buffer::from_vec(vec![0.0; cap], BufferUsage::StorageReadWrite);
-        contacts.friction =
-            molla_storage::Buffer::from_vec(vec![0.0; cap], BufferUsage::StorageReadWrite);
-        contacts.static_friction = molla_storage::Buffer::from_vec(
-            vec![molla_math::Real::NAN; cap],
-            BufferUsage::StorageReadWrite,
-        );
-        contacts.rolling_friction =
-            molla_storage::Buffer::from_vec(vec![0.0; cap], BufferUsage::StorageReadWrite);
-        contacts.torsional_friction =
-            molla_storage::Buffer::from_vec(vec![0.0; cap], BufferUsage::StorageReadWrite);
-        contacts.restitution =
-            molla_storage::Buffer::from_vec(vec![0.0; cap], BufferUsage::StorageReadWrite);
+        contacts.a_index = Buffer::from_vec(vec![0u32; cap], rw);
+        contacts.b_index = Buffer::from_vec(vec![0u32; cap], rw);
+        contacts.a_shape = Buffer::from_vec(vec![u32::MAX; cap], rw);
+        contacts.b_shape = Buffer::from_vec(vec![u32::MAX; cap], rw);
+        contacts.point = Buffer::from_vec(vec![Vec3::ZERO; cap], rw);
+        contacts.normal = Buffer::from_vec(vec![Vec3::ZERO; cap], rw);
+        contacts.depth = Buffer::from_vec(vec![0.0; cap], rw);
+        contacts.friction = Buffer::from_vec(vec![0.0; cap], rw);
+        contacts.static_friction = Buffer::from_vec(vec![Real::NAN; cap], rw);
+        contacts.rolling_friction = Buffer::from_vec(vec![0.0; cap], rw);
+        contacts.torsional_friction = Buffer::from_vec(vec![0.0; cap], rw);
+        contacts.restitution = Buffer::from_vec(vec![0.0; cap], rw);
     }
 
     let shape_body = model.shape_body.host()?;
-
     let a_index = contacts.a_index.host_mut()?;
     let b_index = contacts.b_index.host_mut()?;
     let a_shape = contacts.a_shape.host_mut()?;
     let b_shape = contacts.b_shape.host_mut()?;
     for (i, m) in manifolds.iter().enumerate() {
-        // Translate shape→body so solvers can apply impulses to the
-        // owning body. -1 (static) stays as a sentinel.
         a_index[i] = body_or_static(shape_body[m.a_shape as usize]);
         b_index[i] = body_or_static(shape_body[m.b_shape as usize]);
         a_shape[i] = m.a_shape;
         b_shape[i] = m.b_shape;
     }
-
     let point = contacts.point.host_mut()?;
     for (i, m) in manifolds.iter().enumerate() {
         point[i] = m.point;
@@ -1233,38 +587,32 @@ fn push_contacts_into(
     for (i, m) in manifolds.iter().enumerate() {
         rest[i] = m.restitution;
     }
-
+    contacts.dist.clear();
+    contacts.dist.extend(manifolds.iter().map(|m| m.separation));
+    contacts.id.clear();
+    contacts.id.extend_from_slice(ids);
     contacts.count = n as u32;
 
-    // Build the per-body CSR that the GPU XPBD solver consumes.
-    // Two passes: count, then scatter.
     build_body_contact_csr(contacts, model)?;
     Ok(())
 }
 
+/// Per-body CSR of contact indices for the GPU XPBD solver: count, then scatter.
 fn build_body_contact_csr(contacts: &mut Contacts, model: &Model) -> Result<()> {
     let body_count = model.body_count;
     let n = contacts.count as usize;
-
-    // Count per-body contact participation. Skip STATIC_BODY peers —
-    // there's no body slot to update.
     let mut counts = vec![0u32; body_count];
     {
         let a = contacts.a_index.host()?;
         let b = contacts.b_index.host()?;
         for c in 0..n {
-            let ai = a[c];
-            let bi = b[c];
-            if ai != STATIC_BODY && (ai as usize) < body_count {
-                counts[ai as usize] += 1;
-            }
-            if bi != STATIC_BODY && (bi as usize) < body_count {
-                counts[bi as usize] += 1;
+            for body in [a[c], b[c]] {
+                if body != STATIC_BODY && (body as usize) < body_count {
+                    counts[body as usize] += 1;
+                }
             }
         }
     }
-
-    // Prefix-sum into offsets [body_count + 1].
     let mut offsets = Vec::with_capacity(body_count + 1);
     offsets.push(0u32);
     let mut acc = 0u32;
@@ -1273,31 +621,21 @@ fn build_body_contact_csr(contacts: &mut Contacts, model: &Model) -> Result<()> 
         offsets.push(acc);
     }
     let total = acc as usize;
-
-    // Scatter — use a per-body cursor to fill `indices`.
     let mut indices = vec![0u32; total];
     let mut cursor = vec![0u32; body_count];
     {
         let a = contacts.a_index.host()?;
         let b = contacts.b_index.host()?;
         for c in 0..n {
-            let ai = a[c];
-            let bi = b[c];
-            let c32 = c as u32;
-            if ai != STATIC_BODY && (ai as usize) < body_count {
-                let ix = offsets[ai as usize] + cursor[ai as usize];
-                indices[ix as usize] = c32; // top bit clear → a-side
-                cursor[ai as usize] += 1;
-            }
-            if bi != STATIC_BODY && (bi as usize) < body_count {
-                let ix = offsets[bi as usize] + cursor[bi as usize];
-                indices[ix as usize] = c32 | Contacts::B_SIDE_BIT;
-                cursor[bi as usize] += 1;
+            for (body, tag) in [(a[c], 0), (b[c], Contacts::B_SIDE_BIT)] {
+                if body != STATIC_BODY && (body as usize) < body_count {
+                    let ix = offsets[body as usize] + cursor[body as usize];
+                    indices[ix as usize] = c as u32 | tag;
+                    cursor[body as usize] += 1;
+                }
             }
         }
     }
-
-    // Resize buffers if needed and write.
     let need_offsets = body_count + 1;
     if contacts.body_contact_offsets.len() != need_offsets {
         contacts.body_contact_offsets = Buffer::from_vec(offsets, BufferUsage::StorageReadWrite);
@@ -1308,7 +646,6 @@ fn build_body_contact_csr(contacts: &mut Contacts, model: &Model) -> Result<()> 
             .copy_from_slice(&offsets);
     }
     if contacts.body_contact_indices.len() < total.max(1) {
-        // Round up so we don't reallocate every frame on minor jitter.
         let cap = total.max(1).next_power_of_two();
         let mut buf = vec![0u32; cap];
         buf[..total].copy_from_slice(&indices);
@@ -1317,7 +654,6 @@ fn build_body_contact_csr(contacts: &mut Contacts, model: &Model) -> Result<()> 
         let dst = contacts.body_contact_indices.host_mut()?;
         dst[..total].copy_from_slice(&indices);
     }
-
     Ok(())
 }
 
@@ -1330,188 +666,50 @@ fn body_or_static(idx: i32) -> u32 {
 /// to know they should skip updating that side.
 pub const STATIC_BODY: u32 = u32::MAX;
 
-#[allow(unused_imports)]
-use molla_storage::Buffer; // referenced via fully-qualified paths above
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_math::Transform;
 
-#[cfg(feature = "gpu")]
-fn is_gpu_eligible(g: molla_sim::ShapeGeometry) -> bool {
-    use molla_sim::ShapeGeometry as G;
-    matches!(
-        g,
-        G::Sphere { .. } | G::Box { .. } | G::Capsule { .. } | G::Cylinder { .. } | G::Cone { .. }
-    )
-}
-
-/// Shapes the CPU MPR portal-loop can handle via `ShapeSupport` /
-/// `support_with_hulls`. Plane / TriMesh / Heightfield / SDF have no
-/// usable support function for portal refinement and must fall back to
-/// the existing CPU GJK + EPA path (which has bespoke handling for
-/// each). Triangle is technically supported by `support_with_hulls`
-/// but degenerate in volume — keep it on the CPU mesh-tri pipeline so
-/// triangle-vs-mesh paths stay consistent.
-fn mpr_eligible(g: ShapeGeometry) -> bool {
-    matches!(
-        g,
-        ShapeGeometry::Sphere { .. }
-            | ShapeGeometry::Box { .. }
-            | ShapeGeometry::Capsule { .. }
-            | ShapeGeometry::Cylinder { .. }
-            | ShapeGeometry::Cone { .. }
-            | ShapeGeometry::Ellipsoid { .. }
-            | ShapeGeometry::ConvexHull { .. }
-    )
-}
-
-/// Subset of [`mpr_eligible`] supported by the GPU MPR kernel. The
-/// kernel only ships analytic support maps for the 5 primitives
-/// (Sphere / Box / Capsule / Cylinder / Cone) — Ellipsoid and
-/// ConvexHull stay on CPU even with the GPU backend active.
-#[cfg(feature = "gpu")]
-fn mpr_gpu_eligible(g: ShapeGeometry) -> bool {
-    matches!(
-        g,
-        ShapeGeometry::Sphere { .. }
-            | ShapeGeometry::Box { .. }
-            | ShapeGeometry::Capsule { .. }
-            | ShapeGeometry::Cylinder { .. }
-            | ShapeGeometry::Cone { .. }
-    )
-}
-
-/// Bring the BVH of each mesh the narrow phase will search for `pairs` up to
-/// date for this query; a mesh against a plane is tested without one.
-fn prepare_meshes(cache: &mut crate::mesh_cache::MeshBvhCache, model: &Model, pairs: &[ShapePair]) {
-    for pair in pairs {
-        let mesh = match (model.shape_geometry[pair.a as usize], model.shape_geometry[pair.b as usize]) {
-            (ShapeGeometry::TriMesh { .. }, ShapeGeometry::Plane { .. })
-            | (ShapeGeometry::Plane { .. }, ShapeGeometry::TriMesh { .. }) => None,
-            (ShapeGeometry::TriMesh { mesh_id }, _) | (_, ShapeGeometry::TriMesh { mesh_id }) => Some(mesh_id),
-            _ => None,
-        };
-        if let Some(mesh) = mesh.and_then(|id| model.meshes.get(id as usize).map(|mesh| (id, mesh))) {
-            cache.prepare(mesh.0 as usize, mesh.1);
+    fn manifold(a: u32, b: u32, point: Vec3) -> ContactManifold {
+        ContactManifold {
+            a_shape: a,
+            b_shape: b,
+            point,
+            normal: Vec3::Y,
+            depth: 0.0,
+            separation: 0.0,
+            friction: 0.0,
+            rolling_friction: 0.0,
+            torsional_friction: 0.0,
+            restitution: 0.0,
         }
     }
-}
 
-/// Dispatch a single pair through the configured CPU narrow-phase
-/// backend into `out`. Routes MPR-eligible convex pairs to
-/// [`super::mpr_collide`] when [`NarrowPhaseBackend::MprCpu`] is
-/// selected; everything else (Gjk backend, MPR-ineligible pairs,
-/// MPR disjoint result) goes through the existing CPU
-/// [`pair_contact`] dispatch. True when it took the CPU GJK + EPA path.
-fn dispatch_pair_cpu(
-    backend: NarrowPhaseBackend,
-    model: &Model,
-    state: &State,
-    pair: ShapePair,
-    cache: &crate::mesh_cache::MeshBvhCache,
-    out: &mut Vec<ContactManifold>,
-) -> bool {
-    let _span = tracing::debug_span!("collision_pair", a = pair.a, b = pair.b).entered();
-    let geom_a = model.shape_geometry[pair.a as usize];
-    let geom_b = model.shape_geometry[pair.b as usize];
-    if backend == NarrowPhaseBackend::MprCpu && mpr_eligible(geom_a) && mpr_eligible(geom_b) {
-        // On overlap, a manifold; on disjoint, nothing (as CPU GJK+EPA).
-        out.extend(cpu_mpr_manifold(model, state, pair, geom_a, geom_b));
-        return false;
+    #[test]
+    fn contact_ids_follow_points_that_stay_and_renew_those_that_move() {
+        let mut model = Model::empty();
+        model.shape_count = 2;
+        model.shape_body = Buffer::from_vec(vec![-1, -1], BufferUsage::Storage);
+        model.shape_transform =
+            Buffer::from_vec(vec![Transform::IDENTITY; 2], BufferUsage::Storage);
+        model.shape_geometry = vec![ShapeGeometry::Sphere { radius: 1.0 }; 2];
+        let state = model.state().unwrap();
+        let mut ids = ContactIds::default();
+        let first = ids.assign(
+            &model,
+            &state,
+            &[manifold(0, 1, Vec3::X), manifold(0, 1, Vec3::Z)],
+        );
+        assert_eq!(first, vec![0, 1]);
+        let near = Vec3::Z + Vec3::splat(1e-4);
+        let second = ids.assign(
+            &model,
+            &state,
+            &[manifold(0, 1, near), manifold(0, 1, Vec3::X * 2.0)],
+        );
+        assert_eq!(second, vec![1, 2]);
+        let swapped = ids.assign(&model, &state, &[manifold(1, 0, near)]);
+        assert_eq!(swapped, vec![3]);
     }
-    pair_contact_cached(
-        model,
-        state,
-        pair,
-        model.default_friction,
-        model.default_restitution,
-        out,
-        Some(cache),
-    );
-    true
-}
-
-/// Run CPU MPR on a pair and translate the result into a
-/// [`ContactManifold`] with the standard pair-material rules applied.
-/// Returns `None` on a disjoint pair (no contact emitted). MPR's
-/// normal convention is "A → B", same as CPU GJK + EPA, so no flip.
-fn cpu_mpr_manifold(
-    model: &Model,
-    state: &State,
-    pair: ShapePair,
-    geom_a: ShapeGeometry,
-    geom_b: ShapeGeometry,
-) -> Option<ContactManifold> {
-    let xf_a = shape_world_transform(model, state, pair.a as usize);
-    let xf_b = shape_world_transform(model, state, pair.b as usize);
-    let sa = super::mpr::ShapeSupport::with_hulls(geom_a, &xf_a, &model.hulls);
-    let sb = super::mpr::ShapeSupport::with_hulls(geom_b, &xf_b, &model.hulls);
-    let m = super::mpr::mpr_collide(&sa, &sb, 1e-8, 64)?;
-    if m.depth <= 0.0 || !m.normal.length_squared().is_finite() {
-        return None;
-    }
-    let normal_len_sq = m.normal.length_squared();
-    if normal_len_sq < 1e-12 {
-        return None;
-    }
-    let normal = m.normal / normal_len_sq.sqrt();
-    let point = (m.point_a + m.point_b) * 0.5;
-    let pair_friction = model
-        .combined_shape_friction(pair.a as usize, pair.b as usize)
-        .expect("shape friction material");
-    let pair_restitution = pair_material(
-        model.shape_restitution.host().expect("shape_restitution"),
-        pair.a as usize,
-        pair.b as usize,
-        model.default_restitution,
-    );
-    let pair_rolling = pair_material(
-        model
-            .shape_rolling_friction
-            .host()
-            .expect("shape_rolling_friction"),
-        pair.a as usize,
-        pair.b as usize,
-        0.0,
-    );
-    let pair_torsional = pair_material(
-        model
-            .shape_torsional_friction
-            .host()
-            .expect("shape_torsional_friction"),
-        pair.a as usize,
-        pair.b as usize,
-        0.0,
-    );
-    Some(ContactManifold {
-        a_shape: pair.a,
-        b_shape: pair.b,
-        point,
-        normal,
-        depth: m.depth,
-        friction: pair_friction,
-        rolling_friction: pair_rolling,
-        torsional_friction: pair_torsional,
-        restitution: pair_restitution,
-    })
-}
-
-fn pair_material(
-    arr: &[molla_math::Real],
-    a: usize,
-    b: usize,
-    default: molla_math::Real,
-) -> molla_math::Real {
-    // Per-shape material arrays are guaranteed finite by `ModelBuilder`
-    // (NaN sentinels are substituted with defaults at finalize). A NaN
-    // here would corrupt the pair friction/restitution silently — let
-    // debug builds catch it.
-    let ma = arr.get(a).copied().unwrap_or(default);
-    let mb = arr.get(b).copied().unwrap_or(default);
-    debug_assert!(
-        ma.is_finite(),
-        "pair_material: shape {a} material is not finite ({ma})"
-    );
-    debug_assert!(
-        mb.is_finite(),
-        "pair_material: shape {b} material is not finite ({mb})"
-    );
-    ma.max(mb)
 }

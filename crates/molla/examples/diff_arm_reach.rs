@@ -1,12 +1,11 @@
-//! Stage 23 demo — trajectory optimisation on a 2-link planar arm
-//! via gradient descent on an open-loop torque sequence.
+//! Trajectory optimisation on a 2-link planar arm via gradient descent on
+//! an open-loop torque sequence.
 //!
-//! The arm dynamics + closed-form adjoint live in
-//! [`molla::autograd::DiffArm`] so the example, the lib tests, and
-//! the viewer's `Scene::DiffArm` can all share the same primitive.
+//! The arm dynamics and closed-form adjoint live in
+//! [`molla::autograd::DiffArm`].
 //!
 //! Run:
-//!     cargo run -p molla --example diff_arm_reach --features gpu
+//!     cargo run -p molla --example diff_arm_reach
 //!
 //! Expected output: the residual converges below 5 cm within ~20
 //! iterations of GD with the default arm and `lr = 5.0`.

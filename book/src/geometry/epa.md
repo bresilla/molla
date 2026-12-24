@@ -10,7 +10,7 @@ the face normal is the **contact normal**.
 Reference: van den Bergen, *Proximity Queries and Penetration
 Depth Computation on 3D Game Objects* (2001).
 
-CPU implementation: `crates/molla/src/geometry/epa.rs`.
+CPU implementation: `crates/molla-geometry/src/epa.rs`.
 GPU port (Stage 15): `crates/molla-geometry/shaders/epa.wgsl`.
 
 ## Public API

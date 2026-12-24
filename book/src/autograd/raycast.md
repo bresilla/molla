@@ -8,8 +8,8 @@ pose to match a target depth image, mirroring Warp's
 `example_diffray.py`) and serves as the oracle for the future
 analytic version.
 
-Source: `crates/molla/src/sensors/raycast_adjoint.rs`. Forward
-(GPU): `crates/molla/src/sensors/raycast.rs` (see
+Source: `crates/molla-sensors/src/raycast_adjoint.rs`. Forward
+(GPU): `crates/molla-sensors/src/raycast.rs` (see
 [`Raycaster`](../sensors/raycaster.md)).
 
 ## CPU-only by design
@@ -84,8 +84,8 @@ demo scenes.
 ## Use case — pose recovery from a depth image
 
 ```rust
-use molla::sensors::{Ray, RayScene, compute_grad_raycast, forward_with_loss};
-use molla::math::optim::Adam;
+use molla::sensors::{RayScene, compute_grad_raycast, forward_with_loss};
+use molla::optim::{AdamConfig, AdamState};
 
 let mut scene = RayScene::new();
 let sphere_off = scene.n_params();
@@ -95,12 +95,13 @@ let rays = build_orthographic_ray_grid(64, 64);
 let target_image: Vec<f64> = /* reference depth image */;
 
 let mut params = vec![0.0, 0.0, 0.0];   // initial sphere centre
-let mut opt = Adam::new(0.02);
+let cfg = AdamConfig { lr: 0.02, ..Default::default() };
+let mut opt = AdamState::new(params.len());
 
 for _ in 0..200 {
     let (_, loss) = forward_with_loss(&scene, &params, &rays, &target_image, 100.0);
     let grad = compute_grad_raycast(&scene, &params, &rays, &target_image, 100.0, 1e-4);
-    opt.step_vec(&mut params, &grad);
+    opt.step(&mut params, &grad, &cfg);
     println!("loss = {loss:.6}");
 }
 ```

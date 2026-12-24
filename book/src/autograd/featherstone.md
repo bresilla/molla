@@ -7,7 +7,7 @@ rollout. The implementation is hybrid (analytic chain rule over the
 integrator + per-step Jacobian) and ships in four iterative cuts
 within Stage 23.1, plus a robust-loss extension at Stage 24b.
 
-Source: `crates/molla/src/autograd/featherstone_adjoint.rs`. Shader
+Source: `crates/molla-autograd/src/featherstone_adjoint.rs`. Shader
 (GPU scaffold): `crates/molla-kernels/shaders/featherstone_adjoint_jacobians.wgsl`.
 
 ## What it solves
