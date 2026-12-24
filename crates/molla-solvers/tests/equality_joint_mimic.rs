@@ -6,7 +6,7 @@
 use molla_core::{BodyId, JointId};
 use molla_geometry::CollisionPipeline;
 use molla_math::{Real, SpatialInertia, Transform, Vec3};
-use molla_sim::{BodyParams, Contacts, JointTargetMode, Model, ModelBuilder, State};
+use molla_sim::{BodyParams, Contacts, JointTargetMode, Model, ModelBuilder, State, eval_fk};
 use molla_solvers::{FeatherstoneSolver, Solver};
 
 #[derive(Copy, Clone)]
@@ -117,25 +117,32 @@ fn offset_coupling_holds_from_the_first_step() {
     assert!(q > 0.1, "driver did not move: {q}");
 }
 
+/// Two pendulums whose bobs scrape the floor at the bottom of the swing;
+/// the driven one starts off the coupling and is released by gravity
+/// together with the driver.
 #[test]
 fn coupling_survives_floor_contacts() {
     let c = [0.0, 1.0, 0.0, 0.0, 0.0];
+    let (radius, length) = (0.08, 0.5);
+    let pivot = length + radius - 0.005;
     let mut b = ModelBuilder::new();
     b.set_default_friction(0.6).unwrap();
     let mut joints = Vec::new();
-    for x in [-0.4, 0.4] {
+    for x in [-0.6, 0.6] {
         if x > 0.0 {
             b.begin_articulation();
         }
-        let ball = b.add_body(
+        let bob = b.add_body(
             BodyParams::new()
-                .with_spatial_inertia(SpatialInertia::sphere(1.0, 0.08))
-                .with_position(Vec3::new(x, 0.04, 0.0)),
+                .with_spatial_inertia(SpatialInertia::sphere(1.0, radius))
+                .with_position(Vec3::new(x, pivot - length, 0.0)),
         );
-        b.add_shape_sphere(ball, 0.08, Transform::IDENTITY).unwrap();
-        let mount = Transform::from_translation(Vec3::new(x, 0.04, 0.0));
+        b.add_shape_sphere(bob, radius, Transform::IDENTITY)
+            .unwrap();
+        let mount = Transform::from_translation(Vec3::new(x, pivot, 0.0));
+        let child = Transform::from_translation(Vec3::new(0.0, length, 0.0));
         joints.push(
-            b.add_joint_revolute(BodyId::NONE, ball, mount, Transform::IDENTITY, Vec3::Z)
+            b.add_joint_revolute(BodyId::NONE, bob, mount, child, Vec3::Z)
                 .unwrap(),
         );
     }
@@ -148,15 +155,16 @@ fn coupling_survives_floor_contacts() {
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     {
-        let qd = s_a.joint_qd.host_mut().unwrap();
-        qd[driver.index()] = 2.0;
-        qd[driven.index()] = -1.0;
+        let q = s_a.joint_q.host_mut().unwrap();
+        q[driver.index()] = 0.6;
+        q[driven.index()] = -0.25;
     }
+    eval_fk(&model, &mut s_a).unwrap();
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
     let mut solver = FeatherstoneSolver::new_cpu();
-    let mut max_contacts = 0_u32;
+    let (mut max_contacts, mut min_q) = (0_u32, Real::INFINITY);
     for _ in 0..240 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
         max_contacts = max_contacts.max(contacts.count);
@@ -164,7 +172,16 @@ fn coupling_survives_floor_contacts() {
             .step(&model, &s_a, &control, &contacts, 1.0 / 240.0, &mut s_b)
             .unwrap();
         assert_coupled(&model, &s_b, driver, driven, c);
+        min_q = min_q.min(coordinates(&model, &s_b, driver).0);
         std::mem::swap(&mut s_a, &mut s_b);
     }
-    assert!(max_contacts > 0, "test did not exercise contact");
+    assert!(
+        max_contacts >= 2,
+        "both bobs did not touch the floor: {max_contacts}"
+    );
+    let touch = ((pivot - radius) / length).acos();
+    assert!(
+        min_q < touch,
+        "driver did not swing into the floor contact zone |q| < {touch}: {min_q}"
+    );
 }
