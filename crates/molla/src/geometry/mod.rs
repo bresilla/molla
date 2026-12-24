@@ -49,7 +49,7 @@ pub use contact_extras::{build_contact_id_table, contact_id, match_contacts, red
 pub use contact_reduction::{
     Contact as ReducedContact, reduce_contacts as reduce_contacts_per_pair, reduce_with_history,
 };
-pub use mpr::{Manifold as MprManifold, ShapeSupport, SupportFn, mpr_collide};
+pub use mpr::{Manifold as MprManifold, mpr_collide};
 
 pub use aabb::Aabb;
 pub use broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
@@ -102,8 +102,8 @@ pub use soft_surface::{
 pub use shape_world::{shape_world_aabb, shape_world_transform};
 pub use soft_ccd::{vt_ccd, vt_ccd_normal};
 pub use support::{
-    support, support_box, support_capsule, support_cone, support_convex_hull, support_cylinder,
-    support_minkowski, support_sphere, support_with_hulls,
+    Placed, SupportMap, support, support_box, support_capsule, support_cone, support_convex_hull,
+    support_cylinder, support_minkowski, support_sphere, support_with_hulls,
 };
 
 // ── Stage 21: mesh authoring tools ─────────────────────────────────

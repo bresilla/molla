@@ -1441,8 +1441,16 @@ fn cpu_mpr_manifold(
 ) -> Option<ContactManifold> {
     let xf_a = shape_world_transform(model, state, pair.a as usize);
     let xf_b = shape_world_transform(model, state, pair.b as usize);
-    let sa = super::mpr::ShapeSupport::with_hulls(geom_a, &xf_a, &model.hulls);
-    let sb = super::mpr::ShapeSupport::with_hulls(geom_b, &xf_b, &model.hulls);
+    let sa = crate::support::Placed {
+        geom: geom_a,
+        xf: xf_a,
+        hulls: &model.hulls,
+    };
+    let sb = crate::support::Placed {
+        geom: geom_b,
+        xf: xf_b,
+        hulls: &model.hulls,
+    };
     let m = super::mpr::mpr_collide(&sa, &sb, 1e-8, 64)?;
     if m.depth <= 0.0 || !m.normal.length_squared().is_finite() {
         return None;

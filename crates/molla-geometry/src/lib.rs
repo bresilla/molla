@@ -106,7 +106,7 @@ pub use marching_cubes_gpu::marching_cubes_gpu;
 pub use mesh_bvh::{BvhNode as MeshBvhNode, MeshBvh};
 #[cfg(feature = "gpu")]
 pub use mesh_bvh_raycast_gpu::{MeshBvhGpu, MeshBvhRaycastBindings, MeshBvhRaycastKernel};
-pub use mpr::{Manifold as MprManifold, ShapeSupport, SupportFn, mpr_collide};
+pub use mpr::{Manifold as MprManifold, mpr_collide};
 #[cfg(feature = "gpu")]
 pub use mpr_gpu::{
     MPR_DEFAULT_TOLERANCE, MPR_OUT_STRIDE, MPR_STATUS_FALLBACK, MPR_STATUS_NONE, MPR_STATUS_OK,
@@ -142,8 +142,9 @@ pub use sparse_grid::{
 };
 pub use spatial_hash::SpatialHashGrid;
 pub use support::{
-    support, support_box, support_capsule, support_cone, support_convex_hull, support_cylinder,
-    support_ellipsoid, support_minkowski, support_sphere, support_triangle, support_with_hulls,
+    Placed, SupportMap, support, support_box, support_capsule, support_cone, support_convex_hull,
+    support_cylinder, support_ellipsoid, support_minkowski, support_sphere, support_triangle,
+    support_with_hulls,
 };
 pub use tet_bvh::{
     TetAabb, TetBvh, TetBvhNode, recompute_tet_aabbs, tet_closest_face, tet_mesh_root_aabb,
