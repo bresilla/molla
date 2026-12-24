@@ -37,13 +37,7 @@ pub use breakage::JointBreakEvent;
 #[path = "rigid_world_gpu.rs"]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::{
-    GpuBodyRenderView, GpuContactCapacity, GpuRuntimeDiagnostics, MpmSoilBodyContactMotion,
-    MpmSoilBodyImpulse, MpmSoilBodyWrench, MpmSoilContactMotionFrame, MpmSoilFrameLoadObservation,
-    MpmSoilFrameLoads, MpmSoilFrameProfile, MpmSoilMachineTiming, MpmSoilMotionInfo,
-    MpmSoilNewtonWork, MpmSoilReactionInfo, MpmSoilRuntimeStats, MpmSoilSurfaceFrame,
-    MpmSoilTransferInfo, MpmSoilWrenchFrame,
-};
+pub use gpu::{GpuBodyRenderView, GpuContactCapacity, GpuRuntimeDiagnostics};
 
 #[cfg(test)]
 #[path = "rigid_bounds_tests.rs"]
@@ -508,7 +502,7 @@ impl RigidWorld {
         mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
         mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
         custom_forces: bool,
-        mut shared: Option<&mut BreakableForceStep>,
+        shared: Option<&mut BreakableForceStep>,
     ) -> Result<()> {
         let _span = tracing::debug_span!("rigid_step").entered();
         let is_shared = shared.is_some();
@@ -537,7 +531,7 @@ impl RigidWorld {
                 substep: 0,
             })
         };
-        let acc = shared.as_deref_mut().or(local.as_mut()).unwrap();
+        let acc = shared.or(local.as_mut()).unwrap();
         let excluded = std::cell::RefCell::new(&mut excluded);
         let wheels = &mut self.wheels;
         let devices = &mut self.devices;

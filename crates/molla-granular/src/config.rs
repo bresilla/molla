@@ -1,0 +1,140 @@
+//! Domain, grid and stepping configuration.
+
+use molla_core::{Error, Result};
+
+/// Grid nodes kept outside the domain box on every side.
+pub const GRID_MARGIN: u32 = 3;
+
+/// Simulation domain and solver settings.
+///
+/// The domain is an axis-aligned box whose six faces are frictional walls; the
+/// floor is `domain_min.y`. The background grid covers the box plus
+/// [`GRID_MARGIN`] cells on each side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GranularConfig {
+    pub domain_min: [f32; 3],
+    pub domain_max: [f32; 3],
+    /// Grid spacing, m.
+    pub cell_size: f32,
+    /// Particles per cell along each axis; seeded spacing is `cell_size / particles_per_axis`.
+    pub particles_per_axis: u32,
+    pub gravity: [f32; 3],
+    pub max_particles: u32,
+    /// Coulomb friction coefficient of the domain side walls and ceiling.
+    pub wall_friction: f32,
+    /// Coulomb friction coefficient of the floor, the `domain_min` y face.
+    pub floor_friction: f32,
+    /// Courant number on the dilatational wave speed.
+    pub cfl: f32,
+    /// Upper bound on one substep, s.
+    pub max_substep: f32,
+    /// Substeps between particle reorderings by grid block.
+    pub sort_interval: u32,
+}
+
+impl GranularConfig {
+    /// Box `[min, max]` with 1 cm cells, two particles per cell axis and Earth gravity.
+    pub fn new(domain_min: [f32; 3], domain_max: [f32; 3]) -> Self {
+        Self {
+            domain_min,
+            domain_max,
+            cell_size: 0.01,
+            particles_per_axis: 2,
+            gravity: [0.0, -9.81, 0.0],
+            max_particles: 1 << 20,
+            wall_friction: 0.5,
+            floor_friction: 0.5,
+            cfl: 0.45,
+            max_substep: 2.0e-3,
+            sort_interval: 16,
+        }
+    }
+
+    /// Seeded particle spacing, m.
+    pub fn particle_spacing(&self) -> f32 {
+        self.cell_size / self.particles_per_axis as f32
+    }
+
+    /// Rest volume represented by one particle, m^3.
+    pub fn particle_volume(&self) -> f32 {
+        self.particle_spacing().powi(3)
+    }
+
+    /// World position of grid node `(0, 0, 0)`.
+    pub fn grid_origin(&self) -> [f32; 3] {
+        let m = GRID_MARGIN as f32 * self.cell_size;
+        [
+            self.domain_min[0] - m,
+            self.domain_min[1] - m,
+            self.domain_min[2] - m,
+        ]
+    }
+
+    /// Grid nodes along each axis.
+    pub fn grid_dims(&self) -> [u32; 3] {
+        std::array::from_fn(|a| {
+            let span = self.domain_max[a] - self.domain_min[a];
+            (span / self.cell_size - 1e-3).ceil() as u32 + 2 * GRID_MARGIN + 1
+        })
+    }
+
+    pub fn node_count(&self) -> u64 {
+        self.grid_dims().iter().map(|&n| u64::from(n)).product()
+    }
+
+    /// Number of 4x4x4 node blocks covering the grid.
+    pub fn block_count(&self) -> u32 {
+        self.grid_dims().iter().map(|&n| n.div_ceil(4)).product()
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        let finite = self
+            .domain_min
+            .iter()
+            .chain(&self.domain_max)
+            .chain(&self.gravity)
+            .all(|v| v.is_finite());
+        let spans = (0..3).all(|a| self.domain_max[a] - self.domain_min[a] >= self.cell_size);
+        let ok = finite
+            && spans
+            && self.cell_size.is_finite()
+            && self.cell_size > 0.0
+            && self.particles_per_axis > 0
+            && self.max_particles > 0
+            && self.wall_friction >= 0.0
+            && self.floor_friction >= 0.0
+            && self.cfl > 0.0
+            && self.cfl <= 1.0
+            && self.max_substep > 0.0
+            && self.sort_interval > 0
+            && self.node_count() < u64::from(u32::MAX / 4);
+        if ok {
+            Ok(())
+        } else {
+            Err(Error::Build(format!("invalid granular config {self:?}")))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_covers_domain_with_margin() {
+        let c = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.4, 0.5]);
+        assert_eq!(c.grid_dims(), [107, 47, 107]);
+        let o = c.grid_origin();
+        assert!((o[1] + 0.03).abs() < 1e-6);
+        let top = o[1] + (c.grid_dims()[1] - 1) as f32 * c.cell_size;
+        assert!(top >= c.domain_max[1] + 0.029);
+        assert!((c.particle_volume() - 1.25e-7).abs() < 1e-12);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn degenerate_domain_is_rejected() {
+        let c = GranularConfig::new([0.0; 3], [1.0, 0.001, 1.0]);
+        assert!(c.validate().is_err());
+    }
+}

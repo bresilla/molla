@@ -10,9 +10,8 @@ pub const DEFAULT_TENDON_STIFFNESS_RATIO: Real = 30.0;
 
 /// Configuration for a single Hill-type muscle attached to one cable joint.
 ///
-/// This lives in `molla-sim` because the builder copies these parameters into
-/// `Model::muscle_*` buffers. The actuator implementation consumes the model
-/// buffers and re-exports this type for the old `molla::actuators` path.
+/// `ModelBuilder::add_muscle` copies these parameters into the
+/// `Model::muscle_*` buffers.
 #[derive(Debug, Clone, Copy)]
 pub struct MuscleConfig {
     pub f_max: Real,

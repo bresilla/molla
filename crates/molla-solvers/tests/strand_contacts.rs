@@ -1,3 +1,5 @@
+#![cfg_attr(not(feature = "gpu"), allow(unused_imports))]
+
 use molla_geometry::{
     cell_contact::cell_manifold,
     convex_cut::{ConvexCell, CutPlane},

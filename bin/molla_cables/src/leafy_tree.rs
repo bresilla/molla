@@ -10,6 +10,7 @@ mod branch_draw;
 #[allow(dead_code)]
 mod draw;
 mod grab_handle;
+#[allow(dead_code)]
 mod leafy_draw;
 mod leafy_model;
 mod leafy_probe;
@@ -134,9 +135,9 @@ impl Foliage {
                 if t >= 1.5 || self.tree.grab.is_none() {
                     self.shake = None;
                     self.tree.release_grab();
-                } else {
+                } else if let Some(grab) = self.tree.grab.as_mut() {
                     let envelope = (std::f64::consts::PI * t / 1.5).sin();
-                    self.tree.grab.as_mut().unwrap().target = point
+                    grab.target = point
                         + molla_math::Quat::from_rotation_y(self.shake_angle)
                             * Vec3::new(
                                 0.17 * (t * 18.0).sin(),
@@ -327,7 +328,7 @@ impl eframe::App for App {
                 modifiers: Default::default(),
             });
         }
-        if matches!(self.frame, 270 | 271 | 272)
+        if matches!(self.frame, 270..=272)
             && let Some(rect) = self.interaction.viewport
         {
             let p = *self
@@ -448,7 +449,7 @@ impl eframe::App for App {
             let maximum=self.world.coefficients.iter().map(|a|a.strength).fold(0.0,f64::max)*self.world.strength*1000.0;
             ui.label(format!("Individual strengths: {minimum:.1}–{maximum:.1} mN"));
             ui.separator();
-            if ui.button(if self.paused {"Play [Space]"}else{"Pause [Space]"}).clicked(){self.paused=!self.paused;}
+            if ui.button(if self.paused {"Play [Space]"}else{"Pause [Space]"}).clicked(){self.paused = !self.paused;}
             if ui.button("Reset tree + leaves [R]").clicked(){self.reset();}
             ui.label("Right-drag: orbit · wheel: zoom");
             ui.add_space(10.0);ui.small(format!("GPU wood + leaves: {:.1} ms\nSimulation speed: {:.2}×",self.step_ms,self.playback));

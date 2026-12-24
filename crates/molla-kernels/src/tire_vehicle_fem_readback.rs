@@ -196,12 +196,12 @@ impl PreparedTireVehicleFemReadback {
         drop(data);
         self.stage.unmap();
         self.failed = false;
-        if let Some(status) = self.frame.cavity_status {
-            if status[0] != 0 || status[1] != 1 || status[2] == 0 || status[3] != 0 {
-                return Err(Error::Solver(format!(
-                    "vehicle FEM cavity frame not admitted: {status:?}"
-                )));
-            }
+        if let Some(status) = self.frame.cavity_status
+            && (status[0] != 0 || status[1] != 1 || status[2] == 0 || status[3] != 0)
+        {
+            return Err(Error::Solver(format!(
+                "vehicle FEM cavity frame not admitted: {status:?}"
+            )));
         }
         Ok(&self.frame)
     }
