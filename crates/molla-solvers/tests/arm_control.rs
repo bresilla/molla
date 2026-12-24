@@ -62,7 +62,7 @@ fn gravity_compensation_eliminates_horizontal_arm_sag_cpu() {
         ctrl_arm.configure_drives(&mut control).unwrap();
         ctrl_arm.set_joint_targets(&[0.0; 7], &mut control).unwrap();
 
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         let contacts = Contacts::with_capacity(0);
         for _ in 0..120 {
             ctrl_arm
@@ -108,7 +108,7 @@ fn stable_motor_feedback_does_not_double_count_gravity_feedforward() {
     ctrl_arm.configure_drives(&mut control).unwrap();
     ctrl_arm.set_joint_targets(&[0.0; 7], &mut control).unwrap();
 
-    let mut solver = FeatherstoneSolver::new().with_stable_motor_feedback(true);
+    let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
     let contacts = Contacts::with_capacity(0);
     for _ in 0..120 {
         ctrl_arm
@@ -170,7 +170,7 @@ fn arm_controller_tracks_cartesian_pose_waypoints_under_gravity_cpu() {
         ik_res[0].residual
     );
 
-    let mut solver = FeatherstoneSolver::new();
+    let mut solver = FeatherstoneSolver::new_cpu();
     let contacts = Contacts::with_capacity(0);
     for _ in 0..720 {
         ctrl_arm

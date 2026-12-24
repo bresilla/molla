@@ -40,7 +40,7 @@ fn sphere_settles_on_triangle() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -95,7 +95,7 @@ fn sphere_on_trimesh_quad_floor() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();

@@ -102,7 +102,7 @@ fn solvers_reject_unsupported() {
     let (resting, contacts) = resting_sphere(false);
     let touching = format!("{} contacts", contacts.count);
 
-    let mut xpbd = XpbdSolver::new();
+    let mut xpbd = XpbdSolver::new_cpu();
     let mut semi = SemiImplicitSolver::new_cpu();
     let mut vbd = VbdSolver::new_cpu();
     let mut barrier = BarrierSolver::new();
@@ -145,9 +145,9 @@ fn solvers_reject_unsupported() {
         &none,
     );
 
-    step(&mut XpbdSolver::new(), &connected, &connected_contacts)
+    step(&mut XpbdSolver::new_cpu(), &connected, &connected_contacts)
         .expect("XPBD steps a Free joint, contacts and Connect");
-    step(&mut XpbdSolver::new(), &resting, &contacts).expect("XPBD steps contacts");
+    step(&mut XpbdSolver::new_cpu(), &resting, &contacts).expect("XPBD steps contacts");
     step(&mut FeatherstoneSolver::new_cpu(), &joint_row(), &none)
         .expect("Featherstone steps a Joint row");
 }

@@ -563,7 +563,7 @@ fn newton_joint_drive_prismatic_one_step() {
     control.joint_target_kd.host_mut().unwrap()[0] = kd;
 
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new();
+    let mut solver = FeatherstoneSolver::new_cpu();
     solver
         .step(&model, &s_a, &control, &contacts, dt, &mut s_b)
         .unwrap();

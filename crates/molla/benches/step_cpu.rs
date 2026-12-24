@@ -31,7 +31,7 @@ fn bench_step(c: &mut Criterion) {
         let mut s_b = model.state().unwrap();
         let control = model.control();
         let contacts = Contacts::with_capacity(0);
-        let mut solver = SemiImplicitSolver::new();
+        let mut solver = SemiImplicitSolver::new_cpu();
 
         group.bench_with_input(BenchmarkId::from_parameter(n), &n, |bencher, _| {
             bencher.iter(|| {

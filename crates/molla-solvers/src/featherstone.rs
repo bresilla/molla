@@ -138,12 +138,6 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Backwards-compat shim — same as [`Self::new_cpu`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_cpu()
-    }
-
     /// GPU backend. Caller must already have uploaded `model` /
     /// `state` / `control` device mirrors before stepping.
     #[cfg(feature = "gpu")]

@@ -84,12 +84,6 @@ impl SemiImplicitSolver {
         }
     }
 
-    /// Backwards-compatible alias for [`Self::new_cpu`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_cpu()
-    }
-
     /// GPU backend. The provided [`crate::compute::Engine`] must have
     /// been constructed with `Engine::new_gpu()`.
     #[cfg(feature = "gpu")]

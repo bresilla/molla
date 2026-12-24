@@ -52,7 +52,7 @@ fn gpu_pipeline_box_stack_settles_within_5mm_vs_cpu() {
     let control = model_cpu.control();
     let mut pl_cpu = CollisionPipeline::new();
     let mut contacts_cpu = Contacts::with_capacity(256);
-    let mut solver_cpu = XpbdSolver::new().with_iterations(8);
+    let mut solver_cpu = XpbdSolver::new_cpu().with_iterations(8);
     let dt = 1.0 / 60.0;
     for _ in 0..120 {
         pl_cpu.collide(&model_cpu, &s_a, &mut contacts_cpu).unwrap();
@@ -83,7 +83,7 @@ fn gpu_pipeline_box_stack_settles_within_5mm_vs_cpu() {
     let mut pl_gpu = CollisionPipeline::new();
     pl_gpu.enable_full_gpu_narrow_phase(&engine, 256).unwrap();
     let mut contacts_gpu = Contacts::with_capacity(256);
-    let mut solver_g = XpbdSolver::new().with_iterations(8);
+    let mut solver_g = XpbdSolver::new_cpu().with_iterations(8);
     for _ in 0..120 {
         pl_gpu.collide(&model_gpu, &g_a, &mut contacts_gpu).unwrap();
         solver_g

@@ -124,12 +124,6 @@ impl XpbdSolver {
         }
     }
 
-    /// Backwards-compat shim. Same as [`Self::new_cpu`].
-    #[must_use]
-    pub fn new() -> Self {
-        Self::new_cpu()
-    }
-
     /// GPU backend. The kernel is built for `body_count` bodies; if
     /// the model later grows, rebuild the solver. Uploads are done by
     /// the caller (`Model::upload_to_device`, etc.).
