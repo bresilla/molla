@@ -304,19 +304,23 @@ fn floor_friction_is_set_apart_from_the_walls() {
     );
 }
 
-#[test]
-#[ignore = "needs a GPU adapter"]
-fn moving_plate_lifts_grains_with_it() {
-    let engine = engine();
+/// Gap under the grains and their mean rise speed on a plate lifted at `speed`,
+/// either kinematic or a body with every axis locked.
+fn lift(engine: &Engine, speed: f32, as_body: bool) -> (f32, f32) {
     let mut cfg = GranularConfig::new([-0.1, 0.0, -0.1], [0.1, 0.4, 0.1]);
     cfg.cell_size = 0.005;
     cfg.wall_friction = 0.0;
-    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let mut world = GranularWorld::new(engine, cfg, GranularMaterial::dry_sand()).unwrap();
     let half = [0.2, 0.025, 0.2];
-    let speed = 1.0;
     let plate = Collider::new(ColliderShape::Box { half_extents: half }, [0.0, 0.025, 0.0])
         .with_velocity([0.0, speed, 0.0], [0.0; 3]);
-    world.set_colliders(&[plate]).unwrap();
+    let body = if as_body {
+        let locked = Body::new(plate, 1.0, [1.0; 3]).with_free_axes([false; 3], [false; 3]);
+        Some(world.add_body(locked).unwrap())
+    } else {
+        world.set_colliders(&[plate]).unwrap();
+        None
+    };
     world
         .spawn_box(
             [-0.1, 0.05, -0.1],
@@ -329,22 +333,37 @@ fn moving_plate_lifts_grains_with_it() {
     for _ in 0..6 {
         world.step(1.0 / 60.0).unwrap();
     }
-    let top = world.colliders()[0].position[1] + half[1];
+    let center = match body {
+        Some(id) => world.body(id).unwrap().collider.position[1],
+        None => world.colliders()[0].position[1],
+    };
+    let top = center + half[1];
     let ps = world.read_particles().unwrap();
     let lowest = ps.iter().map(|p| p.position[1]).fold(f32::MAX, f32::min);
     let mean_vy = ps.iter().map(|p| p.velocity[1]).sum::<f32>() / ps.len() as f32;
-    let gap = lowest - top;
+    (lowest - top, mean_vy)
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn moving_plate_lifts_grains_with_it() {
+    let engine = engine();
+    let speed = 1.0;
+    let (gap, mean_vy) = lift(&engine, speed, false);
+    let (body_gap, body_vy) = lift(&engine, speed, true);
     println!(
-        "plate top {top:.4} m, lowest grain {lowest:.4} m (gap {:.2} mm), mean grain speed {mean_vy:.4} m/s",
-        1e3 * gap
+        "gap {:.3} mm, speed {mean_vy:.4} m/s; as a locked body gap {:.3} mm, speed {body_vy:.4} m/s",
+        1e3 * gap,
+        1e3 * body_gap
     );
-    assert!(
-        gap.abs() < cfg.cell_size,
-        "grains sit {gap} m off the plate"
-    );
+    assert!(gap.abs() < 0.005, "grains sit {gap} m off the plate");
     assert!(
         (mean_vy - speed).abs() < 0.02,
         "grains move at {mean_vy} m/s on a {speed} m/s plate"
+    );
+    assert!(
+        (body_gap - gap).abs() < 2e-4 && (body_vy - mean_vy).abs() < 1e-3,
+        "a locked body lifts grains unlike its kinematic twin"
     );
 }
 
