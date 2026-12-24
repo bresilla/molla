@@ -985,7 +985,7 @@ fn spring_force_hessian(
         id[1] - outer_scaled[1],
         id[2] - outer_scaled[2],
     );
-    let l0_over_l = rest / len;
+    let l0_over_l = min(rest / len, 1.0);
     let h = mat3x3<f32>(
         k * (id[0] - l0_over_l * bracket[0]),
         k * (id[1] - l0_over_l * bracket[1]),

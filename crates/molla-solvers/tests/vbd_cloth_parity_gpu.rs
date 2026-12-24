@@ -1,5 +1,5 @@
 //! CPU and GPU VBD agree on FEM membranes, membrane viscosity, coupled plate bending,
-//! stretch caps and lagged friction against moving shapes.
+//! stretch caps, compressed springs and lagged friction against moving shapes.
 
 #![cfg(feature = "gpu")]
 
@@ -212,6 +212,32 @@ fn membranes_bending_and_viscosity_match_the_cpu() {
     let (gap, travel) = compare(hanging_sheet, 30);
     eprintln!("hanging sheet: CPU-GPU gap {gap:.3e} m over {travel:.3} m travel");
     assert!(travel > 0.05, "sheet barely moved: {travel}");
+    assert!(gap < TOLERANCE, "CPU-GPU gap {gap}");
+}
+
+fn compressed_pair() -> Scene {
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
+    b.set_linear_damping(2.0);
+    let a = b.add_particle(Vec3::new(-0.5, 1.0, 0.0), 0.1, 0.01, WorldId(0));
+    let p = b.add_particle(Vec3::new(0.0, 1.01, 0.0), 0.1, 0.01, WorldId(0));
+    let c = b.add_particle(Vec3::new(0.5, 1.0, 0.0), 0.1, 0.01, WorldId(0));
+    b.pin_particle(a);
+    b.pin_particle(c);
+    b.add_distance_constraint(a, p, 1.0, 1.0e-3, 10.0);
+    b.add_distance_constraint(p, c, 1.0, 1.0e-3, 10.0);
+    Scene {
+        model: b.build().unwrap(),
+        body_velocity: None,
+    }
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-deformables-gpu"]
+fn compressed_springs_buckle_like_the_cpu() {
+    let (gap, travel) = compare(compressed_pair, 120);
+    eprintln!("compressed pair: CPU-GPU gap {gap:.3e} m over {travel:.3} m travel");
+    assert!(travel > 0.8, "pair did not buckle: {travel}");
     assert!(gap < TOLERANCE, "CPU-GPU gap {gap}");
 }
 

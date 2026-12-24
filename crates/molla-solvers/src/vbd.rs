@@ -1836,7 +1836,7 @@ pub(crate) fn cpu_step(
                     let inv_l2 = 1.0 / (len * len);
                     let outer_scaled = mat3_scale(outer, inv_l2);
                     let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
-                    let l0_l = rest / len;
+                    let l0_l = (rest / len).min(1.0);
                     let h_self =
                         mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
                     f += f_self;
