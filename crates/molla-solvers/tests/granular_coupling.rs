@@ -268,3 +268,70 @@ fn off_centre_foot_tips_the_body_over_its_centre_of_mass() {
     );
     assert!(torque > 0.0, "mean sand torque about z is {torque}");
 }
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn swung_paddle_drag_opposes_its_motion() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let (mut sand, surface) = bed(&engine, [0.3, 0.25, 0.3], 0.05, CELL as f32);
+    let mut rigid = RigidWorld::new().unwrap();
+    let (paddle, arm) = (Vec3::new(0.01, 0.015, 0.03), Vec3::new(0.07, 0.0, 0.0));
+    let at = Vec3::new(0.15, surface - 0.022, 0.15);
+    let id = body(&mut rigid, at, 0.5, Vec3::splat(2e-3));
+    let joint = rigid
+        .scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: id,
+            kind: JointType::Revolute,
+            frame_parent: Transform::from_translation(at),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::Y,
+        })
+        .unwrap();
+    let spin = 3.0;
+    rigid
+        .scene
+        .set_joint_motor(
+            joint,
+            JointAxis::AngX,
+            JointMotor {
+                mode: JointTargetMode::Velocity,
+                target_velocity: spin,
+                damping: 50.0,
+                max_force: 50.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let shape = ColliderShape::Box {
+        half_extents: [paddle.x as f32, paddle.y as f32, paddle.z as f32],
+    };
+    let link = GranularLink::new(id, shape)
+        .with_local(Transform::from_translation(arm))
+        .with_friction(0.5);
+    let mut coupling = GranularCoupling::new(&rigid, &mut sand, vec![link], EXCHANGES).unwrap();
+    let (mut along, mut across, mut omega) = (0.0, 0.0, 0.0);
+    for frame in 0..30 {
+        coupling.step(&mut rigid, &mut sand, FRAME).unwrap();
+        if frame >= 10 {
+            let pose = rigid.scene.body_pose(id).unwrap();
+            let w = rigid.scene.body_velocity(id).unwrap().angular;
+            let lever = pose.rotation * arm;
+            let heading = w.cross(lever).normalize();
+            let force = coupling.load(0).unwrap().force;
+            along += force.dot(heading) / 20.0;
+            across += (force - heading * force.dot(heading)).length() / 20.0;
+            omega += w.y / 20.0;
+        }
+    }
+    println!(
+        "paddle at {:.0} mm swung at {omega:.2} rad/s: drag {along:+.3} N along its motion, {across:.3} N across",
+        1e3 * arm.x
+    );
+    assert!(omega > 0.5 * spin, "paddle turns at {omega} rad/s");
+    assert!(
+        along < -0.2,
+        "sand drag along the paddle motion is {along} N"
+    );
+}
