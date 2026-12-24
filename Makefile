@@ -2608,3 +2608,13 @@ test-sensor-rig:
 
 test-sensor-rig-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-sensors --features gpu --test sensor_rig_gpu --test sensor_contact_gpu --test sensor_aux_device_gpu -- --ignored --test-threads=1
+
+# --- G1 autograd ---
+AUTOGRAD_TESTS := semi_implicit_adjoint trajopt_ilqr
+PRIMITIVE_CPU_LANES += test-autograd
+.PHONY: test-autograd
+
+test-autograd:
+	@$(MAKE) test APP_TARGET='-p molla-autograd --lib'
+	@set -e; for t in $(AUTOGRAD_TESTS); do $(MAKE) test APP_TARGET="-p molla-autograd --test $$t"; done
+	@$(MAKE) test APP_TARGET='-p molla-optim --lib'
