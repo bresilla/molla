@@ -2561,6 +2561,22 @@ help:
 
 h: help
 
+# --- B1 collision ---
+COLLISION_GEOMETRY_TESTS := pair_matrix collider_kinds cpu_scene_queries runtime_shapes mesh_utils mesh_utils_hardened collision_mesh_cache prepared_bounds contact_materials contact_reduction mpr
+COLLISION_SOLVER_TESTS := collision_contacts heightfield_and_sdf xpbd_trimesh xpbd_boxes cone_and_hull ellipsoid_collision runtime_capsule_manifold
+COLLISION_GPU_TESTS := mpr_gpu sdf_bake_gpu hydroelastic_gpu
+PRIMITIVE_CPU_LANES += test-collision-cpu
+PRIMITIVE_GPU_LANES += test-collision-gpu
+.PHONY: test-collision-cpu test-collision-gpu
+test-collision-cpu:
+	@$(MAKE) test APP_TARGET='-p molla-geometry --lib'
+	@set -e; for t in $(COLLISION_GEOMETRY_TESTS); do $(MAKE) test APP_TARGET="-p molla-geometry --test $$t"; done
+	@set -e; for t in $(COLLISION_SOLVER_TESTS); do $(MAKE) test APP_TARGET="-p molla-solvers --test $$t"; done
+	@$(MAKE) test APP_TARGET='-p molla --test oracle_newton'
+
+test-collision-gpu:
+	@set -e; for t in $(COLLISION_GPU_TESTS); do $(MAKE) test-gpu P=molla-geometry T=$$t A='--nocapture --test-threads=1'; done
+
 # --- E1 gallery ---
 GALLERY_OUT ?= target/gallery
 GALLERY_RUN = $(CARGO) run -q --release -p molla_cables --bin molla_gallery --

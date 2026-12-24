@@ -95,8 +95,8 @@ fn local_height_bounds_preserve_contacts_across_shapes_frames_and_tile_edges() {
                                 optimized.last_broad_phase_pair_count(),
                                 oracle.last_broad_phase_pair_count()
                             );
-                            pruned += oracle.last_cpu_narrow_phase_calls()
-                                - optimized.last_cpu_narrow_phase_calls();
+                            pruned += oracle.last_narrow_phase_pairs()
+                                - optimized.last_narrow_phase_pairs();
                             contacts += a.count;
                         }
                     }
@@ -148,10 +148,10 @@ fn scene_tile_cache_refreshes_when_local_peaks_change() {
         equal_contacts(&a, &b);
         assert_eq!(a.count > 0, height > 0.0);
         assert_eq!(
-            optimized.last_cpu_narrow_phase_calls(),
+            optimized.last_narrow_phase_pairs(),
             usize::from(height > 0.0)
         );
-        assert_eq!(oracle.last_cpu_narrow_phase_calls(), 1);
+        assert_eq!(oracle.last_narrow_phase_pairs(), 1);
         assert_eq!(optimized.last_broad_phase_pair_count(), 1);
     }
 }

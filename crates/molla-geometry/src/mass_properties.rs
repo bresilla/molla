@@ -3,11 +3,13 @@
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Real, Vec3};
 use molla_sim::runtime::{
-    BodyHandle, ColliderDesc, ColliderGeometry, RigidScene, validate_convex_points,
+    BodyHandle, ColliderDesc, ColliderGeometry, RigidScene, validate_convex_points, validate_sdf,
+    validate_triangle,
 };
-use molla_sim::{ColliderMass, MassProperties};
+use molla_sim::{ColliderMass, MassProperties, SdfShape};
 use parry3d_f64::{math::Vector, shape::SharedShape};
 use std::collections::BTreeMap;
+use std::f64::consts::PI;
 
 /// Properties in the authored collider frame, before its local pose is applied.
 /// Rounded cylinders use the inner cylinder; compound pieces contribute additively.
@@ -149,8 +151,100 @@ fn unit_properties(geometry: &ColliderGeometry) -> Result<MassProperties> {
             field.validate()?;
             return Ok(MassProperties::ZERO);
         }
+        ColliderGeometry::Cone {
+            half_height,
+            radius,
+        } => {
+            positive(*half_height)?;
+            positive(*radius)?;
+            SharedShape::cone(*half_height, *radius)
+        }
+        ColliderGeometry::Ellipsoid { half_axes: h } => {
+            for value in h.to_array() {
+                positive(value)?;
+            }
+            let mass = 4.0 / 3.0 * PI * h.x * h.y * h.z;
+            let sq = *h * *h;
+            let moments = Vec3::new(sq.y + sq.z, sq.x + sq.z, sq.x + sq.y) * (mass / 5.0);
+            return checked(mass, Vec3::ZERO, Mat3::from_diagonal(moments));
+        }
+        ColliderGeometry::Plane { normal } => {
+            positive(normal.length())?;
+            return Ok(MassProperties::ZERO);
+        }
+        ColliderGeometry::Triangle { v0, v1, v2 } => {
+            validate_triangle([*v0, *v1, *v2])?;
+            return Ok(MassProperties::ZERO);
+        }
+        ColliderGeometry::Sdf(sdf) => {
+            validate_sdf(*sdf)?;
+            return sdf_properties(*sdf);
+        }
     };
     from_parry(shape.mass_properties(1.0))
+}
+
+fn checked(mass: Real, local_com: Vec3, inertia: Mat3) -> Result<MassProperties> {
+    let result = MassProperties {
+        mass,
+        local_com,
+        inertia,
+    };
+    result.validate()?;
+    Ok(result)
+}
+
+fn sdf_properties(sdf: SdfShape) -> Result<MassProperties> {
+    match sdf {
+        SdfShape::Sphere { r } => from_parry(SharedShape::ball(r).mass_properties(1.0)),
+        SdfShape::Torus { major, minor } => {
+            let mass = 2.0 * PI * PI * major * minor * minor;
+            let axial = mass * (major * major + 0.75 * minor * minor);
+            let across = mass * (0.5 * major * major + 0.625 * minor * minor);
+            checked(
+                mass,
+                Vec3::ZERO,
+                Mat3::from_diagonal(Vec3::new(across, axial, across)),
+            )
+        }
+        SdfShape::HelicalThread {
+            major,
+            minor,
+            half_height,
+            ..
+        } => {
+            let reach = Vec3::new(major + minor, half_height, major + minor);
+            sampled_properties(-reach, reach, |p| sdf.signed_distance(p) <= 0.0)
+        }
+    }
+}
+
+/// Midpoint-rule volume integrals of the region `inside` over `lo..hi`.
+fn sampled_properties(lo: Vec3, hi: Vec3, inside: impl Fn(Vec3) -> bool) -> Result<MassProperties> {
+    const CELLS: usize = 64;
+    let cell = (hi - lo) / CELLS as Real;
+    let volume = cell.x * cell.y * cell.z;
+    let outer = |a: Vec3, b: Vec3| Mat3::from_cols(a * b.x, a * b.y, a * b.z);
+    let (mut mass, mut first, mut second) = (0.0, Vec3::ZERO, Mat3::ZERO);
+    for i in 0..CELLS {
+        for j in 0..CELLS {
+            for k in 0..CELLS {
+                let p = lo + cell * Vec3::new(i as Real + 0.5, j as Real + 0.5, k as Real + 0.5);
+                if inside(p) {
+                    mass += volume;
+                    first += p * volume;
+                    second = second + outer(p, p) * volume;
+                }
+            }
+        }
+    }
+    if mass <= 0.0 {
+        return Err(Error::Build("sdf encloses no sampled volume".into()));
+    }
+    let com = first / mass;
+    let spread = second - outer(com, com) * mass;
+    let trace = spread.x_axis.x + spread.y_axis.y + spread.z_axis.z;
+    checked(mass, com, Mat3::from_diagonal(Vec3::splat(trace)) - spread)
 }
 
 fn mesh_properties(points: &[Vec3], indices: Option<&[[u32; 3]]>) -> Result<MassProperties> {

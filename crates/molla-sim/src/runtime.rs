@@ -18,7 +18,8 @@ use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 
 use crate::{
     BodyFlags, BodyParams, CoefficientCombineRule, ColliderMass, ContactMaterial, Control,
-    Heightfield, JointType, MassProperties, Model, ModelBuilder, ShapeFlags, State, TriMesh,
+    Heightfield, JointType, MassProperties, Model, ModelBuilder, SdfShape, ShapeFlags, State,
+    TriMesh,
 };
 
 macro_rules! handle {
@@ -124,6 +125,26 @@ pub enum ColliderGeometry {
     ConvexParts(Vec<Vec<Vec3>>),
     TriMesh(TriMesh),
     Heightfield(Heightfield),
+    /// Apex at `+half_height` on Y, base disc of `radius` at `-half_height`.
+    Cone {
+        half_height: Real,
+        radius: Real,
+    },
+    Ellipsoid {
+        half_axes: Vec3,
+    },
+    /// Half-space behind the plane through the collider origin; `normal`
+    /// points out of the solid.
+    Plane {
+        normal: Vec3,
+    },
+    /// One triangle, solid on both sides and without volume.
+    Triangle {
+        v0: Vec3,
+        v1: Vec3,
+        v2: Vec3,
+    },
+    Sdf(SdfShape),
 }
 
 impl ColliderGeometry {
@@ -1012,7 +1033,12 @@ impl RigidScene {
     }
 
     pub fn body_colliders(&self, id: BodyHandle) -> impl Iterator<Item = ColliderHandle> + '_ {
-        self.snapshot.body_colliders.get(&id).into_iter().flatten().copied()
+        self.snapshot
+            .body_colliders
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .copied()
     }
 
     pub fn set_body_damping(&mut self, id: BodyHandle, linear: Real, angular: Real) -> Result<()> {
@@ -1774,7 +1800,9 @@ impl RigidScene {
         effort: Real,
     ) -> Result<()> {
         if !effort.is_finite() {
-            return Err(Error::Build("joint feedforward effort must be finite".into()));
+            return Err(Error::Build(
+                "joint feedforward effort must be finite".into(),
+            ));
         }
         axis.dof(self.joint(id).ok_or_else(|| missing("joint"))?.kind)?;
         let dof = self.snapshot.joint_layouts[&id][axis as usize].expect("validated joint axis");
@@ -1796,7 +1824,9 @@ impl RigidScene {
         efforts: &[Real],
     ) -> Result<()> {
         if efforts.iter().any(|v| !v.is_finite()) {
-            return Err(Error::Build("articulation feedforward must be finite".into()));
+            return Err(Error::Build(
+                "articulation feedforward must be finite".into(),
+            ));
         }
         let model = &self.snapshot.model;
         let (j_begin, j_end) = if model.articulation_count == 0 {
@@ -1809,7 +1839,10 @@ impl RigidScene {
             if articulation + 1 >= starts.len() {
                 return Err(Error::Build("articulation out of range".into()));
             }
-            (starts[articulation] as usize, starts[articulation + 1] as usize)
+            (
+                starts[articulation] as usize,
+                starts[articulation + 1] as usize,
+            )
         };
         let offsets = model.joint_dof_offset.host()?;
         let dof_begin = offsets[j_begin] as usize;
@@ -2698,8 +2731,54 @@ fn add_shapes(
             let field = builder.add_heightfield(field.clone());
             builder.add_shape_heightfield(body, field, pose)
         }
+        ColliderGeometry::Cone {
+            half_height,
+            radius,
+        } => builder.add_shape_cone(body, *half_height, *radius, pose),
+        ColliderGeometry::Ellipsoid { half_axes } => {
+            builder.add_shape_ellipsoid(body, *half_axes, pose)
+        }
+        ColliderGeometry::Plane { normal } => builder.add_shape_plane(body, *normal, pose),
+        ColliderGeometry::Triangle { v0, v1, v2 } => {
+            validate_triangle([*v0, *v1, *v2])?;
+            builder.add_shape_triangle(body, *v0, *v1, *v2, pose)
+        }
+        ColliderGeometry::Sdf(sdf) => {
+            validate_sdf(*sdf)?;
+            let sdf = builder.add_sdf(*sdf);
+            builder.add_shape_sdf(body, sdf, pose)
+        }
     }?;
     Ok(vec![shape])
+}
+
+/// Finite corners spanning a nonzero area.
+pub fn validate_triangle(corners: [Vec3; 3]) -> Result<()> {
+    let [a, b, c] = corners;
+    let area = (b - a).cross(c - a).length();
+    if !corners.iter().all(|p| p.is_finite()) || !area.is_finite() || area <= 0.0 {
+        return Err(Error::Build("invalid runtime triangle".into()));
+    }
+    Ok(())
+}
+
+/// Positive finite dimensions; a torus or thread tube no wider than its ring.
+pub fn validate_sdf(sdf: SdfShape) -> Result<()> {
+    let positive = |values: &[Real]| values.iter().all(|v| v.is_finite() && *v > 0.0);
+    let valid = match sdf {
+        SdfShape::Sphere { r } => positive(&[r]),
+        SdfShape::Torus { major, minor } => positive(&[major, minor]) && minor <= major,
+        SdfShape::HelicalThread {
+            major,
+            minor,
+            pitch,
+            half_height,
+        } => positive(&[major, minor, pitch, half_height]) && minor <= major,
+    };
+    if !valid {
+        return Err(Error::Build(format!("invalid runtime sdf {sdf:?}")));
+    }
+    Ok(())
 }
 
 fn add_joint(
@@ -2803,7 +2882,11 @@ fn seed_joint(model: &Model, state: &mut State, joint: JointId) -> Result<()> {
         x if x == JointType::Revolute as u32 => {
             let axis = model.joint_axis.host()?[j];
             // The angle reads from the quaternion's w >= 0 half, in [-pi, pi].
-            let r = if relative.rotation.w < 0.0 { -relative.rotation } else { relative.rotation };
+            let r = if relative.rotation.w < 0.0 {
+                -relative.rotation
+            } else {
+                relative.rotation
+            };
             q[c] = 2.0 * Vec3::new(r.x, r.y, r.z).dot(axis).atan2(r.w);
             qd[v] = angular.dot(axis);
         }

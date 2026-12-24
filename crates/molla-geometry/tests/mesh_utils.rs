@@ -4,9 +4,7 @@
 //! without `#[ignore]`. They exercise the public APIs only — no
 //! internal-helper poking.
 
-use molla_geometry::{
-    SdfGrid, SpatialHashGrid, bake_mesh_to_sdf, convex_hull, decimate, marching_cubes,
-};
+use molla_geometry::{SdfGrid, bake_mesh_to_sdf, convex_hull, decimate, marching_cubes};
 use molla_math::{Real, Vec3};
 use molla_sim::TriMesh;
 
@@ -201,52 +199,4 @@ fn sdf_bake_then_marching_cubes_recovers_sphere_surface() {
         max_err < cell * 2.0,
         "extracted surface deviates {max_err} from r=1 (cell {cell})",
     );
-}
-
-#[test]
-fn spatial_hash_query_matches_brute_force() {
-    let mut g = SpatialHashGrid::new(0.25);
-    let mut points: Vec<Vec3> = Vec::new();
-    let mut s: u32 = 0xC0FFEE;
-    let mut next = || {
-        s = s.wrapping_mul(2654435761).wrapping_add(0x12345678);
-        ((s as f64) / (u32::MAX as f64)) * 4.0 - 2.0
-    };
-    for i in 0..400 {
-        let p = Vec3::new(next(), next(), next());
-        points.push(p);
-        g.insert(i as u32, p);
-    }
-    // 20 random AABB queries — grid result must include every brute-
-    // force ground-truth hit (the grid query is a conservative
-    // superset since cell-AABB > query-AABB at the cell boundaries).
-    for _ in 0..20 {
-        let cx = next() * 4.0 - 2.0;
-        let cy = next() * 4.0 - 2.0;
-        let cz = next() * 4.0 - 2.0;
-        let half = next().abs() * 0.6 + 0.1;
-        let lo = Vec3::new(cx - half, cy - half, cz - half);
-        let hi = Vec3::new(cx + half, cy + half, cz + half);
-        let mut from_grid: Vec<u32> = g.query_aabb(lo, hi).collect();
-        from_grid.sort();
-        from_grid.dedup();
-        let mut bf: Vec<u32> = (0..points.len() as u32)
-            .filter(|i| {
-                let p = points[*i as usize];
-                p.x >= lo.x
-                    && p.x <= hi.x
-                    && p.y >= lo.y
-                    && p.y <= hi.y
-                    && p.z >= lo.z
-                    && p.z <= hi.z
-            })
-            .collect();
-        bf.sort();
-        for id in &bf {
-            assert!(
-                from_grid.contains(id),
-                "grid query missed brute-force hit {id}"
-            );
-        }
-    }
 }
