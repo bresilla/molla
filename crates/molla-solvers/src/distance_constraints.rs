@@ -822,6 +822,108 @@ pub(crate) fn apply_selected(
     Ok(readings)
 }
 
+/// Gauss-Newton velocity step on the bilateral position rows at the drifted pose in `output`.
+/// Adds the step to `output.joint_qd` and the impulses to `readings`; true when the caller
+/// must drift again.
+pub(crate) fn close_equalities(
+    scene: &RigidScene,
+    output: &mut State,
+    dt: Real,
+    selected: Option<&[bool]>,
+    readings: &mut ConstraintReadings,
+) -> Result<bool> {
+    let (groups, _) = prepare(scene, output, dt, selected)?;
+    let model = scene.model();
+    let starts = model.articulation_start.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let children = model.joint_child.host()?;
+    let mut delta = vec![0.0; model.joint_dof_total];
+    let mut changed = false;
+    let mut response = ArticulatedResponse::new(model, output);
+    for ((arts, _), rows) in groups {
+        let rows: Vec<_> = rows
+            .into_iter()
+            .filter(|r| {
+                r.bound == DistanceBound::Equality && r.feedback.is_none() && !r.velocity_only
+            })
+            .collect();
+        if rows.iter().all(|r| r.target == 0.0) {
+            continue;
+        }
+        let count = rows.len();
+        let mut gram = vec![0.0; count * count];
+        let mut projected_arts = Vec::new();
+        for &art in &arts {
+            let begin = starts[art] as usize;
+            let end = starts[art + 1] as usize;
+            let first = offsets[begin] as usize;
+            let n = offsets[end] as usize - first;
+            if n == 0 {
+                continue;
+            }
+            let mut projected = vec![vec![0.0; n]; count];
+            for (r, row) in rows.iter().enumerate() {
+                for &(body, wrench) in &row.ends {
+                    if !children[begin..end].contains(&(body as i32)) {
+                        continue;
+                    }
+                    let j = response.jacobian(art, body)?;
+                    for (c, p) in projected[r].iter_mut().enumerate() {
+                        *p += j[c] * wrench.linear.x
+                            + j[n + c] * wrench.linear.y
+                            + j[2 * n + c] * wrench.linear.z
+                            + j[3 * n + c] * wrench.angular.x
+                            + j[4 * n + c] * wrench.angular.y
+                            + j[5 * n + c] * wrench.angular.z;
+                    }
+                }
+            }
+            response.add_gram(art, n, &projected, &mut gram)?;
+            projected_arts.push((art, first, projected));
+        }
+        let targets: Vec<_> = rows.iter().map(|r| r.target).collect();
+        let bounds = vec![[Real::NEG_INFINITY, Real::INFINITY]; count];
+        let impulses = crate::loop_forces::bounded_solve(&gram, &targets, &bounds)?;
+        for (row, &impulse) in rows.iter().zip(&impulses) {
+            let Some(joint) = row.joint else {
+                continue;
+            };
+            let force = row.direction * (impulse / dt);
+            if row.rigid {
+                if let Some(reading) = readings.rigid.get_mut(&joint) {
+                    if row.cone {
+                        reading.angular += force;
+                    } else {
+                        reading.linear += force;
+                    }
+                }
+            } else if row.cone {
+                if let Some(reading) = readings.cones.get_mut(&joint) {
+                    reading.torque += force;
+                }
+            } else if let Some(reading) = readings.distance.get_mut(&joint) {
+                reading.force += force;
+            }
+        }
+        for (art, first, projected) in projected_arts {
+            let n = projected[0].len();
+            let load: Vec<_> = (0..n)
+                .map(|c| (0..count).map(|r| projected[r][c] * impulses[r]).sum())
+                .collect();
+            for (c, step) in response.solve(art, &load)?.into_iter().enumerate() {
+                delta[first + c] += step;
+                changed |= step != 0.0;
+            }
+        }
+    }
+    if changed {
+        for (qd, step) in output.joint_qd.host_mut()?.iter_mut().zip(delta) {
+            *qd += step;
+        }
+    }
+    Ok(changed)
+}
+
 pub(crate) fn refresh_readings(
     scene: &RigidScene,
     output: &State,
