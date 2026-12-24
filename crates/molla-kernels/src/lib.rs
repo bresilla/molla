@@ -174,15 +174,7 @@ pub use soil_gpu_identity::validate_soil_device;
 #[cfg(feature = "gpu")]
 mod contact_terrain;
 #[cfg(feature = "gpu")]
-mod soil_mpm_raster;
-#[cfg(feature = "gpu")]
-mod soil_particle_raster;
-#[cfg(feature = "gpu")]
 mod tire_bekker;
-#[cfg(feature = "gpu")]
-mod tire_mpm;
-#[cfg(feature = "gpu")]
-pub use soil_mpm_raster::PreparedTireMpmRaster;
 #[cfg(feature = "gpu")]
 mod vbd_cloth;
 #[cfg(feature = "gpu")]
@@ -322,12 +314,6 @@ pub use tire_bekker::{
     TireBekkerContactCell, TireBekkerFemTerrainOwner, TireBekkerGpuInput, TireBekkerGpuKernel,
     TireBekkerGpuOutput, TireBekkerGpuResidentTerrain, TireBekkerResidentOutput,
     tire_bekker_reference_writeback,
-};
-#[cfg(feature = "gpu")]
-pub use tire_mpm::{
-    PreparedTireMpmFeedback, TireMpmContactCell, TireMpmFemTerrainOwner, TireMpmGpuInPlaceParams,
-    TireMpmGpuInput, TireMpmGpuKernel, TireMpmGpuOutput, TireMpmResidentFeedback,
-    TireMpmTerrainRasterGpuOutput, TireMpmTerrainRasterParams, tire_mpm_reference_feedback,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};
