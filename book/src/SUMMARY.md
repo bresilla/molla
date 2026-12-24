@@ -137,7 +137,6 @@
 - [Leased GPU snapshots](./sensors/snapshot.md)
 - [Direct leased sensor outputs](./sensors/device_results.md)
 - [Simulation-time scheduling](./sensors/scheduler.md)
-- [Viewer sensor integration](./sensors/viewer.md)
 - [Per-frame sensor latency measurements](./sensors/latency_benchmarks.md)
 - [Camera and processing-chain latency](./sensors/camera_latency_benchmarks.md)
 - [LiDAR cloud/grid-chain latency](./sensors/cloud_latency_benchmarks.md)
@@ -178,11 +177,9 @@
 
 ---
 
-# Viewer
+# Examples
 
-- [Bevy adapter](./adapters/bevy.md)
-- [Viewer overview](./viewer/overview.md)
-- [Scene catalog (#1-124)](./viewer/scenes.md)
+- [Examples and gallery](./examples/overview.md)
 
 ---
 

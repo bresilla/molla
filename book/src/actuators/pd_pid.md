@@ -13,7 +13,7 @@ const-effort plumbing. They come in two flavours:
   identically; they're the controllers the
   [composable pipeline](./pipeline.md) plugs into.
 
-Source: `crates/molla/src/actuators/controller_pd.rs`,
+Source: `crates/molla-actuators/src/controller_pd.rs`,
 `controller_pid.rs`, `controller_pipeline_*.rs`. Shaders:
 `shaders/actuator_pd.wgsl`, `shaders/actuator_pid.wgsl`,
 `shaders/actuator_pipeline_*.wgsl`. Per molla's GPU-first rule, all

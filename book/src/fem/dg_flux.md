@@ -236,8 +236,8 @@ needs the entropy fix to stay robust at transonic rarefactions.
 | `Hllc`     | Better     | Very good  | Dam-break / wet-bed contact resolution   |
 | `RoeSwe`   | Best       | Good (with entropy fix) | Smooth flow + isolated shocks |
 
-The `DgShallowWaterDamBreak` viewer scene (#97) exercises all three on
-the same dam-break geometry — comparing the height profile shows the
+Running all three on
+the same dam-break geometry and comparing the height profile shows the
 expected contact-sharpening progression.
 
 ## Face enumeration helpers

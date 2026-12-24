@@ -11,7 +11,7 @@ References:
 * Ericson, *Real-Time Collision Detection* (2005), §9.5.
 * van den Bergen, *A Fast and Robust GJK Implementation* (1999).
 
-CPU implementation: `crates/molla/src/geometry/gjk.rs`. GPU
+CPU implementation: `crates/molla-geometry/src/gjk.rs`. GPU
 boolean-overlap port: `crates/molla-geometry/shaders/gjk.wgsl` (Stage 15).
 
 ## Public API

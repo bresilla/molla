@@ -11,10 +11,10 @@ SoftSurface  ──▶  SoftBvh  ──▶  VT / EE contact gather
    └── ClothMeshId / TetMeshId    └── soft_ccd::vt_ccd → root-finder
 ```
 
-Raw registry descriptors live under `crates/molla/src/sim/soft_surface.rs`
+Raw registry descriptors live under `crates/molla-sim/src/soft_surface.rs`
 because they are model data. Geometry re-exports those descriptors for
 compatibility and owns the derived acceleration/contact pieces in
-`crates/molla/src/geometry/`: `soft_surface.rs` (`boundary_facets`),
+`crates/molla-geometry/src/`: `soft_surface.rs` (`boundary_facets`),
 `soft_bvh.rs`, and `soft_ccd.rs`.
 
 ## `SoftSurface` registry

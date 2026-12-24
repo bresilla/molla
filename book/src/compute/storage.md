@@ -1,6 +1,6 @@
 # Storage abstractions
 
-`crates/molla/src/storage/` defines `Buffer<T>` — a homogeneous array
+`crates/molla-storage/src/` defines `Buffer<T>` — a homogeneous array
 that mirrors itself across host and device memory. Both halves are
 functional under the `gpu` feature; without it only the host half
 exists, so all tests against the math + sim layer can drive the
@@ -34,7 +34,7 @@ Implementations cover every math type that ever lives in a buffer:
 | `u32`            | `u32`                    | 4            |
 | `i32`            | `i32`                    | 4            |
 
-The `Gpu` mirrors live in `crates/molla/src/math/gpu.rs`. `GpuMat3`
+The `Gpu` mirrors live in `crates/molla-math/src/gpu.rs`. `GpuMat3`
 stores three `vec4`-padded columns to match WGSL's `mat3x3<f32>`
 column alignment of 16. `GpuTransform` and `GpuSpatialVector` each
 hold two padded `vec3`s. The `gpu_struct_sizes_match_wgsl_expectations`
@@ -160,7 +160,7 @@ conversion-aware comparison.
 ## Test coverage
 
 The buffer module ships a small test set in
-`crates/molla/src/storage/buffer.rs` that pins the round-trip
+`crates/molla-storage/src/buffer.rs` that pins the round-trip
 behaviour without needing a GPU. End-to-end GPU tests run against
 specific kernel pipelines (`fem_gpu_parity`, `sparse_gpu_parity`,
 `mpm_gpu_parity`) and exercise the upload/download path indirectly.

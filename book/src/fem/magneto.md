@@ -214,8 +214,7 @@ pub fn integrate_field_along_edges<F>(mesh, map, field: F) -> Vec<Real>;
 ```
 
 `compute_curl_per_cell` recovers \\( \mathbf{B} = \nabla \times \mathbf{A} \\)
-as one `Vec3` per cell — used by the
-`Magnetostatics` viewer scene (#101) to render a B-field arrow at
+as one `Vec3` per cell, e.g. to draw a B-field arrow at
 every cell centroid.
 
 `project_field_on_edges` projects a vector field given as a closure

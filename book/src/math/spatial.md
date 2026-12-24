@@ -1,6 +1,6 @@
 # Spatial algebra
 
-`crates/molla/src/math/spatial.rs` ships molla's 6-component spatial
+`crates/molla-math/src/spatial.rs` ships molla's 6-component spatial
 algebra primitives — the workhorses of Featherstone's articulated-body
 algorithms (ABA, CRBA, RNEA). All types use the `[linear; angular]`
 ordering, matching Warp's `wp.spatial_vector` (`spatial_top` = linear).

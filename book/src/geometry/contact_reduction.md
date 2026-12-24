@@ -10,9 +10,9 @@ contacts on the same shape pair into a small canonical manifold
 
 Two implementations cohabit:
 
-* `crates/molla/src/geometry/contact_extras.rs` — the **voxel-bin
+* `crates/molla-geometry/src/contact_extras.rs` — the **voxel-bin
   pruner**. Per-frame, in the live `Contacts` buffer.
-* `crates/molla/src/geometry/contact_reduction.rs` — the
+* `crates/molla-geometry/src/contact_reduction.rs` — the
   **slice-API reducer** + temporal warm-start. Generic
   max-N-per-pair primitive.
 

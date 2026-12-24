@@ -80,7 +80,7 @@ pub struct TiledCameraConfig {
 
 `Default` produces a 128×96 pinhole at 60° vertical FOV with a
 warm-white directional light and a soft blue ambient — useful for a
-viewer thumbnail without wiring custom lighting.
+preview thumbnail without wiring custom lighting.
 
 Width / height / camera count are fixed at construction time because
 the output buffers are sized then. Everything else can be flipped at
