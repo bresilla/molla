@@ -182,7 +182,7 @@ pub struct SingleBeamSpec {
 
 impl SingleBeamSpec {
     /// 40 kHz rangefinder in air with a 16 mm transducer (HC-SR04 class), 8-cycle
-    /// burst, and a threshold that hears a flat wall to about 5 m.
+    /// burst, and a threshold that hears a flat wall out to its 4 m range.
     pub fn ultrasonic() -> Self {
         let medium = Medium::AIR;
         let beam = Beam::piston_of(0.008, medium.wavelength(40e3));
