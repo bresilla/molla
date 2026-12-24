@@ -3,7 +3,8 @@
 //! A [`PointKinematics`] walks from a body up its joint chain and yields the
 //! motion columns that move a world point on that body. The same walk gives
 //! point velocities (`J q̇`) and maps world wrenches to generalized forces
-//! (`Jᵀ f`), so both directions agree by construction. Joint columns follow
+//! (`Jᵀ f`), so both directions agree by construction, and the column rates
+//! (`J̇`) follow from the same joint axes. Joint columns follow
 //! [`crate::eval_body_velocities`]; a body that is not the child of any joint
 //! moves with its own six world dofs (COM velocity, angular velocity).
 
@@ -112,6 +113,16 @@ impl GeneralizedForce {
     }
 }
 
+/// Unit motion of one joint dof about `origin`; `slide` is the origin's rate
+/// relative to the body carrying the joint frame.
+struct JointAxis {
+    dof: usize,
+    linear: Vec3,
+    angular: Vec3,
+    origin: Vec3,
+    slide: Vec3,
+}
+
 /// Host view of a model and state for point Jacobian queries.
 pub struct PointKinematics<'a> {
     model: &'a Model,
@@ -124,6 +135,7 @@ pub struct PointKinematics<'a> {
     mass: &'a [Real],
     parent_joint: Vec<i32>,
     joint_parent: &'a [i32],
+    joint_reversed: &'a [u32],
     joint_type: &'a [u32],
     joint_axis: &'a [Vec3],
     joint_enabled: &'a [u32],
@@ -154,6 +166,7 @@ impl<'a> PointKinematics<'a> {
             mass: model.body_mass.host()?,
             parent_joint,
             joint_parent: model.joint_parent.host()?,
+            joint_reversed: model.joint_reversed.host()?,
             joint_type: model.joint_type.host()?,
             joint_axis: model.joint_axis.host()?,
             joint_enabled: model.joint_enabled.host()?,
@@ -255,7 +268,13 @@ impl<'a> PointKinematics<'a> {
                 }
                 return out;
             }
-            self.joint_columns(j as usize, point, &mut out.dofs);
+            let mut axes = Vec::new();
+            self.joint_axes(j as usize, &mut axes);
+            out.dofs.extend(axes.iter().map(|a| DofColumn {
+                dof: a.dof,
+                linear: a.linear + a.angular.cross(point - a.origin),
+                angular: a.angular,
+            }));
             let parent = self.joint_parent[j as usize];
             if parent < 0 {
                 return out;
@@ -264,7 +283,51 @@ impl<'a> PointKinematics<'a> {
         }
     }
 
-    fn joint_columns(&self, j: usize, point: Vec3, out: &mut Vec<DofColumn>) {
+    /// Time derivatives of the [`Self::chain`] joint columns at the state's velocities.
+    #[must_use]
+    pub fn chain_rate(&self, body: BodyId, point: Vec3) -> Vec<DofColumn> {
+        let mut out = Vec::new();
+        if body == BodyId::NONE {
+            return out;
+        }
+        let point_rate = self.point_velocity(body, point);
+        let mut b = body.index();
+        let mut axes = Vec::new();
+        while self.flags[b] & BodyFlags::IMMOVABLE == 0 && self.parent_joint[b] >= 0 {
+            let j = self.parent_joint[b] as usize;
+            let base = if self.joint_reversed[j] != 0 {
+                b as i32
+            } else {
+                self.joint_parent[j]
+            };
+            let base = if base < 0 {
+                BodyId::NONE
+            } else {
+                BodyId::from_index(base as usize)
+            };
+            let spin = self.angular_velocity(base);
+            axes.clear();
+            self.joint_axes(j, &mut axes);
+            for a in &axes {
+                let origin_rate = self.point_velocity(base, a.origin) + a.slide;
+                let arm = point - a.origin;
+                out.push(DofColumn {
+                    dof: a.dof,
+                    linear: spin.cross(a.linear)
+                        + spin.cross(a.angular).cross(arm)
+                        + a.angular.cross(point_rate - origin_rate),
+                    angular: spin.cross(a.angular),
+                });
+            }
+            if self.joint_parent[j] < 0 {
+                break;
+            }
+            b = self.joint_parent[j] as usize;
+        }
+        out
+    }
+
+    fn joint_axes(&self, j: usize, out: &mut Vec<JointAxis>) {
         if self.joint_enabled[j] == 0 {
             return;
         }
@@ -275,54 +338,60 @@ impl<'a> PointKinematics<'a> {
         let c = self.coord_offset[j] as usize;
         let r = frame.rotation;
         let mut origin = frame.position;
+        let mut slide = Vec3::ZERO;
         let locked = |k: usize| {
             self.lower[v + k].is_finite()
                 && self.upper[v + k].is_finite()
                 && (self.upper[v + k] - self.lower[v + k]).abs() < 1e-12
         };
-        let mut push = |dof: usize, lin: Vec3, ang: Vec3, origin: Vec3| {
-            let lin = lin * direction;
-            let ang = ang * direction;
-            out.push(DofColumn {
+        let axes = [r * Vec3::X, r * Vec3::Y, r * Vec3::Z];
+        let kind = joint_type_from_u32(self.joint_type[j]);
+        if matches!(kind, JointType::Free | JointType::Distance | JointType::D6) {
+            slide = r * Vec3::new(self.qd[v], self.qd[v + 1], self.qd[v + 2]);
+        }
+        let mut push = |dof: usize, lin: Vec3, ang: Vec3, origin: Vec3, slide: Vec3| {
+            out.push(JointAxis {
                 dof,
-                linear: lin + ang.cross(point - origin),
-                angular: ang,
+                linear: lin * direction,
+                angular: ang * direction,
+                origin,
+                slide,
             });
         };
-        let axes = [r * Vec3::X, r * Vec3::Y, r * Vec3::Z];
-        match joint_type_from_u32(self.joint_type[j]) {
+        match kind {
             JointType::Revolute if !locked(0) => {
-                push(v, Vec3::ZERO, r * self.joint_axis[j], origin);
+                push(v, Vec3::ZERO, r * self.joint_axis[j], origin, slide);
             }
             JointType::Prismatic if !locked(0) => {
-                push(v, r * self.joint_axis[j], Vec3::ZERO, origin);
+                push(v, r * self.joint_axis[j], Vec3::ZERO, origin, slide);
             }
             JointType::Ball if !(0..3).all(locked) => {
                 for (k, a) in axes.into_iter().enumerate() {
-                    push(v + k, Vec3::ZERO, a, origin);
+                    push(v + k, Vec3::ZERO, a, origin, slide);
                 }
             }
             JointType::Free | JointType::Distance => {
                 for (k, a) in axes.into_iter().enumerate() {
-                    push(v + k, a, Vec3::ZERO, origin);
-                    push(v + 3 + k, Vec3::ZERO, a, origin);
+                    push(v + k, a, Vec3::ZERO, origin, slide);
+                    push(v + 3 + k, Vec3::ZERO, a, origin, slide);
                 }
             }
             JointType::D6 => {
                 let fully_locked = (3..6).all(locked);
                 for (k, a) in axes.into_iter().enumerate() {
                     if !locked(k) {
-                        push(v + k, a, Vec3::ZERO, origin);
+                        push(v + k, a, Vec3::ZERO, origin, slide);
                     }
                     if !fully_locked {
-                        push(v + 3 + k, Vec3::ZERO, a, origin);
+                        push(v + 3 + k, Vec3::ZERO, a, origin, slide);
                     }
                 }
             }
             JointType::Cable => {
                 origin += r * Vec3::Z * self.q[c];
-                push(v, r * Vec3::Z, Vec3::ZERO, origin);
-                push(v + 1, Vec3::ZERO, r * Vec3::X, origin);
+                slide = r * Vec3::Z * self.qd[v];
+                push(v, r * Vec3::Z, Vec3::ZERO, origin, slide);
+                push(v + 1, Vec3::ZERO, r * Vec3::X, origin, slide);
             }
             _ => {}
         }

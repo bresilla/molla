@@ -73,6 +73,7 @@
   - [Joint mimic](./sim/joints_mimic.md)
 - [Articulation (Featherstone ABA)](./sim/featherstone.md)
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
+- [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
 
 ---
