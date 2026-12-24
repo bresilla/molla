@@ -43,7 +43,11 @@ fn fixture_with_mimic(ids: &[usize], mimic: bool) -> (Model, State, Control) {
     }
     if mimic {
         builder
-            .add_mimic_constraint(molla_core::JointId(1), molla_core::JointId(3), 0.1, -1.0)
+            .add_equality_joint(
+                molla_core::JointId(1),
+                molla_core::JointId(3),
+                [0.1, -1.0, 0.0, 0.0, 0.0],
+            )
             .unwrap();
     }
     let mut model = builder.build().unwrap();

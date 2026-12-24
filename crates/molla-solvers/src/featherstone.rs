@@ -37,8 +37,8 @@ use crate::math::{
     spatial_cross_dual,
 };
 use crate::sim::{
-    BodyFlags, Contacts, Control, JointTargetMode, JointType, Model, State, eval_body_velocities,
-    eval_fk,
+    BodyFlags, Contacts, Control, EqualityType, JointTargetMode, JointType, Model, State,
+    eval_body_velocities, eval_fk,
 };
 
 use super::Solver;
@@ -390,6 +390,18 @@ impl FeatherstoneSolver {
                 &mut qd,
             )?;
         }
+        let selected_joints = selected.map(|mask| {
+            let mut joints = vec![true; model.joint_count];
+            for (art, &active) in mask.iter().enumerate() {
+                if model.articulation_count == 0 {
+                    joints.fill(active);
+                } else {
+                    joints[starts[art] as usize..starts[art + 1] as usize].fill(active);
+                }
+            }
+            joints
+        });
+        apply_joint_equalities(model, &mut q, &mut qd, selected_joints.as_deref())?;
         state_out.joint_q.host_mut()?.copy_from_slice(&q);
         state_out.joint_qd.host_mut()?.copy_from_slice(&qd);
         drift_kinematic(model, state_in, dt, state_out)?;
@@ -1774,35 +1786,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     let mut q_in = state_in.joint_q.host()?.to_vec();
     let mut qd_in = state_in.joint_qd.host()?.to_vec();
 
-    // ── Pre-step: apply mimic constraints (q_a = c0 + c1·q_b) ──
-    if model.mimic_count > 0 {
-        let m_a = model.mimic_joint_a.host()?;
-        let m_b = model.mimic_joint_b.host()?;
-        let m_c0 = model.mimic_c0.host()?;
-        let m_c1 = model.mimic_c1.host()?;
-        let m_en = model.mimic_enabled.host()?;
-        let coord_off = model.joint_coord_offset.host()?;
-        let dof_off = model.joint_dof_offset.host()?;
-        for c in 0..model.mimic_count {
-            if m_en[c] == 0 {
-                continue;
-            }
-            let a = m_a[c] as usize;
-            let b = m_b[c] as usize;
-            if a >= model.joint_count || b >= model.joint_count {
-                continue;
-            }
-            if activation.is_some_and(|active| !active.joints[a]) {
-                continue;
-            }
-            let coord_a = coord_off[a] as usize;
-            let coord_b = coord_off[b] as usize;
-            let dof_a = dof_off[a] as usize;
-            let dof_b = dof_off[b] as usize;
-            q_in[coord_a] = m_c0[c] + m_c1[c] * q_in[coord_b];
-            qd_in[dof_a] = m_c1[c] * qd_in[dof_b];
-        }
-    }
+    let active_joints = activation.map(|active| active.joints.as_slice());
+    apply_joint_equalities(model, &mut q_in, &mut qd_in, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_in);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_in);
     state_out
@@ -2749,6 +2734,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     }
 
     let _finalize_span = tracing::debug_span!("aba_finalize").entered();
+    apply_joint_equalities(model, &mut q_new, &mut qd_new, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q_new);
     state_out.joint_qd.host_mut()?.copy_from_slice(&qd_new);
     drift_kinematic(model, state_in, dt, state_out)?;
@@ -2769,6 +2755,59 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         .body_f
         .host_mut()?
         .copy_from_slice(state_in.body_f.host()?);
+    Ok(())
+}
+
+/// Driver-authoritative joint coupling (the driver gets no reaction force):
+/// for each enabled `EqualityType::Joint` row in order, `q[driven] = poly(q[driver])`
+/// and `qd[driven] = poly'(q[driver]) * qd[driver]`. Rows whose driven joint is
+/// inactive in `active_joints` are skipped.
+pub(crate) fn apply_joint_equalities(
+    model: &Model,
+    q: &mut [Real],
+    qd: &mut [Real],
+    active_joints: Option<&[bool]>,
+) -> Result<()> {
+    if model.equality_count == 0 {
+        return Ok(());
+    }
+    let count = model.equality_count;
+    let kinds = model.equality_type.host()?;
+    let enabled = model.equality_enabled.host()?;
+    let drivers = model.equality_joint_driver.host()?;
+    let driven = model.equality_joint_driven.host()?;
+    let coefficients = model.equality_polycoef.host()?;
+    if [kinds.len(), enabled.len(), drivers.len(), driven.len()]
+        .into_iter()
+        .any(|len| len < count)
+        || coefficients.len() < count * 5
+    {
+        return Err(Error::Solver("joint equality arrays are incomplete".into()));
+    }
+    let coord_offset = model.joint_coord_offset.host()?;
+    let dof_offset = model.joint_dof_offset.host()?;
+    for row in 0..count {
+        if enabled[row] == 0 || kinds[row] != EqualityType::Joint as u32 {
+            continue;
+        }
+        let (Ok(target), Ok(source)) =
+            (usize::try_from(driven[row]), usize::try_from(drivers[row]))
+        else {
+            continue;
+        };
+        if target >= model.joint_count || source >= model.joint_count {
+            continue;
+        }
+        if active_joints.is_some_and(|active| !active[target]) {
+            continue;
+        }
+        let c = &coefficients[row * 5..row * 5 + 5];
+        let x = q[coord_offset[source] as usize];
+        let value = (((c[4] * x + c[3]) * x + c[2]) * x + c[1]) * x + c[0];
+        let slope = ((4.0 * c[4] * x + 3.0 * c[3]) * x + 2.0 * c[2]) * x + c[1];
+        q[coord_offset[target] as usize] = value;
+        qd[dof_offset[target] as usize] = slope * qd[dof_offset[source] as usize];
+    }
     Ok(())
 }
 
@@ -3949,9 +3988,9 @@ mod tests {
         assert!(drift < 0.05, "substep result diverged: {drift}");
     }
 
-    /// Mimic constraint (`q_a = c0 + c1·q_b`).
+    /// Joint equality row (`q_driven = -q_driver`).
     #[test]
-    fn mimic_constraint_couples_two_joints() {
+    fn joint_equality_couples_two_joints() {
         let mut b = ModelBuilder::new();
         let l0 = b.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
             mass: 1.0,
@@ -3982,7 +4021,8 @@ mod tests {
                 V3::Z,
             )
             .unwrap();
-        b.add_mimic_constraint(driven, driver, 0.0, -1.0).unwrap();
+        b.add_equality_joint(driven, driver, [0.0, -1.0, 0.0, 0.0, 0.0])
+            .unwrap();
 
         let model = b.build().unwrap();
         let mut s_a = model.state().unwrap();
@@ -4000,8 +4040,8 @@ mod tests {
         let q = s_a.joint_q.host().unwrap();
         let drift = (q[0] + q[1]).abs();
         assert!(
-            drift < 1e-3,
-            "mimic broke: driver={} driven={} sum={drift}",
+            drift < 1e-12,
+            "joint equality broke: driver={} driven={} sum={drift}",
             q[0],
             q[1]
         );

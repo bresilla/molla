@@ -2321,7 +2321,7 @@ fn scene_38_cartpole_swarm_smoke() {
     run_featherstone_smoke(&build_cartpole_swarm_smoke(), "38 CartPoleSwarm");
 }
 
-// ── Scene 39: FourBar (4-bar JointMimic linkage) ────────────────────
+// ── Scene 39: FourBar (4-bar joint-equality linkage) ────────────────
 
 const FOURBAR_BAR_RADIUS: f64 = 0.04;
 const FOURBAR_BASE_Y: f64 = 2.5;
@@ -2397,8 +2397,10 @@ fn build_fourbar_smoke() -> Model {
             Vec3::Z,
         )
         .unwrap();
-    let _ = b.add_equality_joint_mimic(driver_id, coupler_id, [0.0, -1.0, 0.0, 0.0, 0.0]);
-    let _ = b.add_equality_joint_mimic(driver_id, rocker_id, [0.0, 1.0, 0.0, 0.0, 0.0]);
+    b.add_equality_joint(coupler_id, driver_id, [0.0, -1.0, 0.0, 0.0, 0.0])
+        .unwrap();
+    b.add_equality_joint(rocker_id, driver_id, [0.0, 1.0, 0.0, 0.0, 0.0])
+        .unwrap();
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
         .unwrap();
     b.build().expect("fourbar model")

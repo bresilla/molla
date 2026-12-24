@@ -459,22 +459,12 @@ pub struct ModelBuilder {
     equality_anchor_b: Vec<Vec3>,
     equality_relative_rotation: Vec<molla_math::Quat>,
     equality_enabled: Vec<u32>,
-    equality_constraint_world: Vec<i32>,
-    // Joint-mimic side-tables (Stage 32) — per-equality driver/driven
-    // joint + 5-coeff polynomial. Length matches `equality_type`; the
-    // entries are only consulted when the constraint's type is
-    // `EqualityType::JointMimic`. Non-mimic slots store `(-1, -1, [0; 5])`.
-    equality_mimic_driver_joint: Vec<i32>,
-    equality_mimic_driven_joint: Vec<i32>,
-    equality_mimic_poly: Vec<Real>, // 5 entries per equality, flat
-
-    // Mimic-constraint arrays.
-    mimic_joint_a: Vec<i32>,
-    mimic_joint_b: Vec<i32>,
-    mimic_c0: Vec<Real>,
-    mimic_c1: Vec<Real>,
-    mimic_enabled: Vec<u32>,
-    mimic_constraint_world: Vec<i32>,
+    equality_world: Vec<i32>,
+    // Joint rows: driver/driven joint and 5 coefficients per row;
+    // Connect/Weld rows store `(-1, -1, [0; 5])`.
+    equality_joint_driver: Vec<i32>,
+    equality_joint_driven: Vec<i32>,
+    equality_polycoef: Vec<Real>,
 
     // Joint arrays.
     joint_type: Vec<u32>,
@@ -515,8 +505,6 @@ pub struct ModelBuilder {
     joint_reversed: Vec<u32>,
     /// Per-joint ancestor index in the articulation tree.
     joint_ancestor: Vec<i32>,
-    /// Per-DOF static joint stiffness (default 0).
-    joint_target_ke: Vec<Real>,
     /// Per-joint linear (stretch) stiffness for CABLE joints (N/m).
     /// Length = joint_count; 0 for non-cable joints.
     joint_cable_stiffness_linear: Vec<Real>,
@@ -2319,10 +2307,6 @@ impl ModelBuilder {
             }
         }
         self.joint_ancestor.push(ancestor);
-        // Per-DOF static stiffness defaults to 0.
-        for _ in 0..dc {
-            self.joint_target_ke.push(0.0);
-        }
         // Stage 39E — per-joint CABLE parameters. Pushed for *every*
         // joint (one row per joint, not per DoF) so the parallel
         // buffers stay length `joint_count`. Defaults to 0 for non-
@@ -2507,20 +2491,6 @@ impl ModelBuilder {
         Ok(())
     }
 
-    /// Per-DOF static joint stiffness (e.g. for spring-style drives).
-    pub fn set_joint_target_ke(&mut self, joint: JointId, ke: &[Real]) -> Result<()> {
-        let (start, end) = self.joint_dof_range(joint, "set_joint_target_ke")?;
-        let n = end - start;
-        if ke.len() != n {
-            return Err(Error::Build(format!(
-                "set_joint_target_ke: joint {joint:?} has {n} DOFs, got {}",
-                ke.len()
-            )));
-        }
-        self.joint_target_ke[start..end].copy_from_slice(ke);
-        Ok(())
-    }
-
     /// Set per-DOF velocity cap (rad/s or m/s). Pass `Real::INFINITY`
     /// (or `NaN` as a back-compat alias — substituted at finalize)
     /// for unlimited; finite values must be ≥ 0.
@@ -2592,14 +2562,10 @@ impl ModelBuilder {
         } else {
             0
         };
-        self.equality_constraint_world.push(world);
-        // Stage-32 joint-mimic side-tables stay length-aligned with the
-        // equality arrays. Non-mimic constraints get the sentinel
-        // `(-1, -1, [0; 5])` — the kernel branches on `equality_type`
-        // and never touches these for Connect / Weld.
-        self.equality_mimic_driver_joint.push(-1);
-        self.equality_mimic_driven_joint.push(-1);
-        self.equality_mimic_poly.extend_from_slice(&[0.0; 5]);
+        self.equality_world.push(world);
+        self.equality_joint_driver.push(-1);
+        self.equality_joint_driven.push(-1);
+        self.equality_polycoef.extend_from_slice(&[0.0; 5]);
         id
     }
 
@@ -2620,49 +2586,51 @@ impl ModelBuilder {
         id
     }
 
-    /// Add a JOINT-mimic equality constraint (Newton's third equality
-    /// kind, Stage 32): force the driven joint's coordinate to be a
-    /// polynomial of the driver's coordinate,
+    /// Add a JOINT equality row coupling `driven` to a quartic polynomial
+    /// of `driver`:
     ///
     /// ```text
-    /// q_driven = poly[0] + poly[1]·q_dr + poly[2]·q_dr²
-    ///          + poly[3]·q_dr³ + poly[4]·q_dr⁴
+    /// q[driven] = c0 + c1*q[driver] + c2*q[driver]^2 + c3*q[driver]^3 + c4*q[driver]^4
     /// ```
     ///
-    /// Both joints must be 1-DoF (revolute or prismatic) — only the
-    /// joint's first coordinate is read / written. Use
-    /// `[0, 1, 0, 0, 0]` for an identity mimic (`q_driven = q_driver`),
-    /// `[0, -1, 0, 0, 0]` for an antisymmetric Robotiq-style coupling.
-    ///
-    /// The constraint is projected during XPBD's equality-projection
-    /// step (one scalar Lagrange-multiplier solve per pair) — see
-    /// `crate::solvers::xpbd::equality_projection_pass` (private). Joint limits
-    /// on the *driven* joint are NOT enforced by this constraint:
-    /// `q_driven` follows the polynomial verbatim, even past its own
-    /// limit. The driver's limits / friction / effort caps are still
-    /// applied by the joint subsystem.
-    ///
-    /// Returns the newly-allocated equality-constraint slot (same
-    /// numbering as `add_equality_connect` / `add_equality_weld`).
-    pub fn add_equality_joint_mimic(
+    /// Both joints must exist, differ, and be 1-DoF (`Revolute` or
+    /// `Prismatic`); coefficients must be finite. `[0, 1, 0, 0, 0]` is an
+    /// identity coupling, `[0, -1, 0, 0, 0]` an antiparallel gripper.
+    /// The row's world is the driven joint's world. Returns the equality
+    /// row index (shared numbering with Connect/Weld rows).
+    pub fn add_equality_joint(
         &mut self,
-        driver_joint: JointId,
-        driven_joint: JointId,
-        polynomial: [Real; 5],
+        driven: JointId,
+        driver: JointId,
+        polycoef: [Real; 5],
     ) -> Result<usize> {
-        if driver_joint.index() >= self.joint_type.len()
-            || driven_joint.index() >= self.joint_type.len()
-        {
+        let joints = self.joint_type.len();
+        if driven.index() >= joints || driver.index() >= joints {
             return Err(Error::Build(
-                "add_equality_joint_mimic: joint id out of range".to_string(),
+                "add_equality_joint: joint id out of range".into(),
             ));
         }
-        // Allocate the equality slot. Bodies / anchors / relrot are
-        // unused for JointMimic but the parallel arrays still need a
-        // length-matched entry so per-equality indexing stays valid.
+        if driven == driver {
+            return Err(Error::Build(
+                "add_equality_joint: driven and driver are the same joint".into(),
+            ));
+        }
+        let one_dof = |joint: JointId| {
+            let kind = self.joint_type[joint.index()];
+            kind == super::JointType::Revolute as u32 || kind == super::JointType::Prismatic as u32
+        };
+        if !one_dof(driven) || !one_dof(driver) {
+            return Err(Error::Build(
+                "add_equality_joint: both joints must be Revolute or Prismatic".into(),
+            ));
+        }
+        if polycoef.iter().any(|c| !c.is_finite()) {
+            return Err(Error::Build(
+                "add_equality_joint: coefficients must be finite".into(),
+            ));
+        }
         let id = self.equality_type.len();
-        self.equality_type
-            .push(super::EqualityType::JointMimic as u32);
+        self.equality_type.push(super::EqualityType::Joint as u32);
         self.equality_body_a.push(-1);
         self.equality_body_b.push(-1);
         self.equality_anchor_a.push(Vec3::ZERO);
@@ -2670,43 +2638,11 @@ impl ModelBuilder {
         self.equality_relative_rotation
             .push(molla_math::Quat::IDENTITY);
         self.equality_enabled.push(1);
-        let world = self
-            .joint_world
-            .get(driver_joint.index())
-            .copied()
-            .unwrap_or(0);
-        self.equality_constraint_world.push(world);
-        // Mimic side-table.
-        self.equality_mimic_driver_joint.push(driver_joint.0 as i32);
-        self.equality_mimic_driven_joint.push(driven_joint.0 as i32);
-        self.equality_mimic_poly.extend_from_slice(&polynomial);
-        Ok(id)
-    }
-
-    /// Add a mimic constraint: forces `q_driven = c0 + c1 · q_driver`.
-    /// Both joints must already exist. The Featherstone solver
-    /// applies this in a pre-step pass — disabling the driven
-    /// joint's dynamics for that DOF.
-    pub fn add_mimic_constraint(
-        &mut self,
-        driven: JointId,
-        driver: JointId,
-        c0: Real,
-        c1: Real,
-    ) -> Result<usize> {
-        if driven.index() >= self.joint_type.len() || driver.index() >= self.joint_type.len() {
-            return Err(Error::Build(
-                "add_mimic_constraint: joint id out of range".to_string(),
-            ));
-        }
-        let id = self.mimic_joint_a.len();
-        self.mimic_joint_a.push(driven.0 as i32);
-        self.mimic_joint_b.push(driver.0 as i32);
-        self.mimic_c0.push(c0);
-        self.mimic_c1.push(c1);
-        self.mimic_enabled.push(1);
-        let world = self.joint_world.get(driver.index()).copied().unwrap_or(0);
-        self.mimic_constraint_world.push(world);
+        let world = self.joint_world.get(driven.index()).copied().unwrap_or(0);
+        self.equality_world.push(world);
+        self.equality_joint_driver.push(driver.0 as i32);
+        self.equality_joint_driven.push(driven.0 as i32);
+        self.equality_polycoef.extend_from_slice(&polycoef);
         Ok(id)
     }
 
@@ -3294,18 +3230,10 @@ impl ModelBuilder {
             equality_anchor_b: Buffer::from_vec(self.equality_anchor_b, s),
             equality_relative_rotation: Buffer::from_vec(self.equality_relative_rotation, s),
             equality_enabled: Buffer::from_vec(self.equality_enabled, s),
-            equality_constraint_world: Buffer::from_vec(self.equality_constraint_world, s),
-            equality_mimic_driver_joint: Buffer::from_vec(self.equality_mimic_driver_joint, s),
-            equality_mimic_driven_joint: Buffer::from_vec(self.equality_mimic_driven_joint, s),
-            equality_mimic_poly: Buffer::from_vec(self.equality_mimic_poly, s),
-
-            mimic_count: self.mimic_joint_a.len(),
-            mimic_joint_a: Buffer::from_vec(self.mimic_joint_a, s),
-            mimic_joint_b: Buffer::from_vec(self.mimic_joint_b, s),
-            mimic_c0: Buffer::from_vec(self.mimic_c0, s),
-            mimic_c1: Buffer::from_vec(self.mimic_c1, s),
-            mimic_enabled: Buffer::from_vec(self.mimic_enabled, s),
-            mimic_constraint_world: Buffer::from_vec(self.mimic_constraint_world, s),
+            equality_world: Buffer::from_vec(self.equality_world, s),
+            equality_joint_driver: Buffer::from_vec(self.equality_joint_driver, s),
+            equality_joint_driven: Buffer::from_vec(self.equality_joint_driven, s),
+            equality_polycoef: Buffer::from_vec(self.equality_polycoef, s),
 
             joint_count: self.joint_type.len(),
             joint_type: Buffer::from_vec(self.joint_type, s),
@@ -3337,7 +3265,6 @@ impl ModelBuilder {
             joint_motion_flags: Buffer::from_vec(Vec::new(), s),
             joint_reversed: Buffer::from_vec(self.joint_reversed, s),
             joint_ancestor: Buffer::from_vec(self.joint_ancestor, s),
-            joint_target_ke: Buffer::from_vec(self.joint_target_ke, s),
             joint_cable_stiffness_linear: Buffer::from_vec(self.joint_cable_stiffness_linear, s),
             joint_cable_stiffness_bend: Buffer::from_vec(self.joint_cable_stiffness_bend, s),
             joint_cable_damping_linear: Buffer::from_vec(self.joint_cable_damping_linear, s),

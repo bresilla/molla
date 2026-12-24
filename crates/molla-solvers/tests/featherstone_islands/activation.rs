@@ -444,7 +444,7 @@ fn mimic_dependencies_are_closed_and_inactive_coordinates_retained() {
         )
         .unwrap();
     assert_state(&output, &expected);
-    model.mimic_enabled.host_mut().unwrap()[0] = 0;
+    model.equality_enabled.host_mut().unwrap()[0] = 0;
     solver
         .step_active_articulations(
             &model,
@@ -596,7 +596,7 @@ fn malformed_activation_dependencies_return_errors() {
             .is_err()
     );
     model.articulation_start.host_mut().unwrap()[1] = 2;
-    model.mimic_count = 1;
+    model.equality_count = 1;
     assert!(
         solver
             .step_active_articulations(

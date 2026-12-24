@@ -48,7 +48,7 @@ fn seeded_steps_match_fresh_mass_after_mimic_fk_and_singular_changes() {
             }
             if mimic {
                 builder
-                    .add_mimic_constraint(JointId(1), JointId(3), 0.1, -1.0)
+                    .add_equality_joint(JointId(1), JointId(3), [0.1, -1.0, 0.0, 0.0, 0.0])
                     .unwrap();
             }
             let model = builder.build().unwrap();

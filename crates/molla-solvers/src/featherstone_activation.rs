@@ -1,7 +1,7 @@
 use super::{FeatherstoneSolver, cpu_step};
 use molla_core::{Error, Result};
 use molla_math::{Real, Vec3};
-use molla_sim::{BodyFlags, Contacts, Control, Model, ShapeFlags, State};
+use molla_sim::{BodyFlags, Contacts, Control, EqualityType, Model, ShapeFlags, State};
 
 pub(super) struct ActiveSet {
     pub(super) articulations: Vec<bool>,
@@ -52,31 +52,26 @@ impl ActiveSet {
                     .ok_or_else(|| invalid("invalid articulation child"))? = active;
             }
         }
-        let a = model.mimic_joint_a.host()?;
-        let b = model.mimic_joint_b.host()?;
-        let enabled = model.mimic_enabled.host()?;
-        if [
-            a.len(),
-            b.len(),
-            enabled.len(),
-            model.mimic_c0.len(),
-            model.mimic_c1.len(),
-        ]
-        .into_iter()
-        .any(|len| len < model.mimic_count)
+        let kinds = model.equality_type.host()?;
+        let driver = model.equality_joint_driver.host()?;
+        let driven = model.equality_joint_driven.host()?;
+        let enabled = model.equality_enabled.host()?;
+        if [kinds.len(), driver.len(), driven.len(), enabled.len()]
+            .into_iter()
+            .any(|len| len < model.equality_count)
         {
-            return Err(invalid("invalid activation mimic arrays"));
+            return Err(invalid("invalid activation equality arrays"));
         }
-        for i in 0..model.mimic_count {
-            if enabled[i] == 0 {
+        for row in 0..model.equality_count {
+            if enabled[row] == 0 || kinds[row] != EqualityType::Joint as u32 {
                 continue;
             }
             if let (Some(a), Some(b)) = (
-                result.joints.get(a[i] as usize),
-                result.joints.get(b[i] as usize),
+                result.joints.get(driven[row] as usize),
+                result.joints.get(driver[row] as usize),
             ) && a != b
             {
-                return Err(invalid("activation splits a mimic dependency"));
+                return Err(invalid("activation splits a joint equality"));
             }
         }
         result.validate_contacts(model, contacts)?;
@@ -335,7 +330,7 @@ impl FeatherstoneSolver {
     }
 
     /// CPU advancement of selected whole articulations; inactive rigid state is retained.
-    /// Mixed active/inactive dynamic contacts and mimic links are rejected.
+    /// Mixed active/inactive dynamic contacts and joint equalities are rejected.
     /// The caller supplies force-coupling closure and wake policy; this does not detect sleep.
     /// Contacts are held constant across substeps. Inactive velocities are not zeroed.
     pub fn step_active_articulations(
