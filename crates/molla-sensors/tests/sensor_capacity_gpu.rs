@@ -220,11 +220,13 @@ fn camera_storage_budget_covers_all_channels_optics_and_heterogeneous_groups() {
     assert_eq!(camera.dispatch_stats().accumulator_buffer_allocations, 2);
     let specs = [
         CameraSpec {
+            world: -1,
             sensor_id: 1,
             config,
             pose: Transform::IDENTITY,
         },
         CameraSpec {
+            world: -1,
             sensor_id: 2,
             config: TiledCameraConfig {
                 fov_y_radians: 0.8,
@@ -250,6 +252,7 @@ fn camera_storage_budget_covers_all_channels_optics_and_heterogeneous_groups() {
         specs[0],
         specs[1],
         CameraSpec {
+            world: -1,
             sensor_id: 3,
             config: TiledCameraConfig {
                 fov_y_radians: 0.7,

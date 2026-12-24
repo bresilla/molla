@@ -85,6 +85,7 @@ fn cloud(positions: &wgpu::Buffer, count: u32, radius: f32) -> Option<ParticleCl
         positions: positions.clone(),
         count,
         radius,
+        world: -1,
     })
 }
 
@@ -354,6 +355,7 @@ fn granular_sand_seen_by_a_camera_and_from_eight_meters() {
                 positions: world.position_buffer().clone(),
                 count: world.particle_count(),
                 radius,
+                world: -1,
             }),
         )
         .unwrap();

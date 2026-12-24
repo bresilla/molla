@@ -32,20 +32,21 @@ pub struct RaycastKernel {
 
 /// Retained bindings for one primitive query input/output buffer set.
 pub struct RaycastBindings {
-    buffers: [wgpu::Buffer; 11],
+    buffers: [wgpu::Buffer; 12],
     groups: [wgpu::BindGroup; 4],
     uniform: wgpu::Buffer,
 }
 
 impl RaycastBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 11]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 12]) -> bool {
         self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
 
 impl RaycastKernel {
-    /// Bind shape kind/data/body/pose, body poses, rays, then t/shape/point/normal.
-    pub fn prepare(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 11]) -> RaycastBindings {
+    /// Bind shape kind/data/body/pose, body poses and worlds, rays, then t/shape/point/normal.
+    /// Body worlds are read only for rays of a world, so a body-free model may bind any buffer.
+    pub fn prepare(&self, device: &wgpu::Device, buffers: [&wgpu::Buffer; 12]) -> RaycastBindings {
         let uniform = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -72,9 +73,9 @@ impl RaycastKernel {
         };
         RaycastBindings {
             groups: [
-                make_group(&self.layout_model, &buffers[..5]),
-                make_group(&self.layout_rays, &buffers[5..7]),
-                make_group(&self.layout_hits, &buffers[7..]),
+                make_group(&self.layout_model, &buffers[..6]),
+                make_group(&self.layout_rays, &buffers[6..8]),
+                make_group(&self.layout_hits, &buffers[8..]),
                 make_group(&self.layout_uniforms, &[&uniform]),
             ],
             buffers: std::array::from_fn(|i| buffers[i].clone()),
@@ -130,11 +131,11 @@ impl RaycastKernel {
             ),
         });
 
-        // 5 read-only storage buffers in the model bind group:
-        //   shape_geom_kind, shape_geom_data, shape_body, shape_transform, body_q
+        // 6 read-only storage buffers in the model bind group:
+        //   shape_geom_kind, shape_geom_data, shape_body, shape_transform, body_q, body_world
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::raycast model"),
-            entries: &storage_entries(5, true),
+            entries: &storage_entries(6, true),
         });
         // 2 read-only storage buffers: ray_origin, ray_direction.
         let layout_rays = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -273,6 +274,14 @@ impl RaycastKernel {
                     binding: 4,
                     resource: body_q.as_entire_binding(),
                 },
+                buffer_entry(
+                    5,
+                    model
+                        .body_world
+                        .device_buffer()
+                        .filter(|_| model.body_count != 0)
+                        .or(model.shape_body.device_buffer()),
+                )?,
             ],
         });
         let bg_rays = device.create_bind_group(&wgpu::BindGroupDescriptor {

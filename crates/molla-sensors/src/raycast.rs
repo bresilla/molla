@@ -9,6 +9,7 @@ use crate::device_results::{
     EncodedSensorFrame, SensorChannelSpec, SensorCommandBatch, SensorFramePool,
     SensorFramePoolConfig,
 };
+use crate::ray_query::{check_ray_worlds, shape_world, world_tag};
 use crate::readback::{DeviceBuffer, ReadbackConfig, ReadbackRing, ReadbackStamp, ReadbackStats};
 use crate::scene::{SceneStamp, SensorScene, SharedTrace};
 use crate::scene_trace::SceneTrace;
@@ -431,6 +432,35 @@ impl Raycaster {
         pool: &mut SensorFramePool,
         stamp: ReadbackStamp,
     ) -> Result<Option<EncodedRayQuery>> {
+        self.encode_scene_in(
+            batch,
+            engine,
+            scene,
+            state,
+            origins,
+            directions,
+            &[],
+            max_distance,
+            pool,
+            stamp,
+        )
+    }
+
+    /// [`Self::encode_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_scene_in<'a>(
+        &'a mut self,
+        batch: &mut SensorCommandBatch<'a>,
+        engine: &Engine,
+        scene: &'a SensorScene,
+        state: &'a State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        worlds: &[i32],
+        max_distance: Real,
+        pool: &mut SensorFramePool,
+        stamp: ReadbackStamp,
+    ) -> Result<Option<EncodedRayQuery>> {
         batch.check_engine(engine)?;
         scene.check_engine(engine)?;
         let device = engine.device().expect("checked engine");
@@ -442,6 +472,7 @@ impl Raycaster {
                 "raycaster: ray lengths differ or exceed capacity".into(),
             ));
         }
+        check_ray_worlds(worlds, origins.len())?;
         if !(max_distance as f32).is_finite() || max_distance as f32 <= 0.0 {
             return Err(Error::Solver(
                 "raycaster: max_distance must be positive and finite in f32".into(),
@@ -483,8 +514,9 @@ impl Raycaster {
                 }
                 for (i, (origin, direction)) in origins.iter().zip(directions).enumerate() {
                     let direction = (*direction / direction.abs().max_element()).normalize();
+                    let world = world_tag(worlds.get(i).copied().unwrap_or(-1));
                     self.upload_origins[i] =
-                        [origin.x as f32, origin.y as f32, origin.z as f32, 0.0];
+                        [origin.x as f32, origin.y as f32, origin.z as f32, world];
                     self.upload_directions[i] = [
                         direction.x as f32,
                         direction.y as f32,
@@ -574,7 +606,8 @@ impl Raycaster {
             refresh_bounds = true;
         }
         let trace = self.scene_trace.as_ref().expect("initialized trace");
-        let (dispatches, prepared, refit_prepared, rebuilt, quality_checked) = lock_trace(trace)?.encode(
+        let (dispatches, prepared, refit_prepared, rebuilt, quality_checked) = lock_trace(trace)?
+            .encode(
             engine,
             encoder,
             scene,
@@ -606,6 +639,21 @@ impl Raycaster {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<RayDeviceHits<'_>> {
+        self.dispatch_in(engine, model, state, origins, directions, &[], max_distance)
+    }
+
+    /// [`Self::dispatch`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_in(
+        &mut self,
+        engine: &Engine,
+        model: &Model,
+        state: &State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        worlds: &[i32],
+        max_distance: Real,
+    ) -> Result<RayDeviceHits<'_>> {
         engine.check_device()?;
         self.dispatch_for_model(
             engine,
@@ -613,6 +661,7 @@ impl Raycaster {
             state,
             origins,
             directions,
+            worlds,
             max_distance,
             None,
         )
@@ -627,6 +676,21 @@ impl Raycaster {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<RayDeviceHits<'_>> {
+        self.dispatch_scene_in(engine, scene, state, origins, directions, &[], max_distance)
+    }
+
+    /// [`Self::dispatch_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_scene_in(
+        &mut self,
+        engine: &Engine,
+        scene: &SensorScene,
+        state: &State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        worlds: &[i32],
+        max_distance: Real,
+    ) -> Result<RayDeviceHits<'_>> {
         scene.check_engine(engine)?;
         if !origins.is_empty() {
             self.preflight_rebuild(scene)?;
@@ -637,6 +701,7 @@ impl Raycaster {
             state,
             origins,
             directions,
+            worlds,
             max_distance,
             Some(scene),
         )
@@ -650,6 +715,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
+        worlds: &[i32],
         max_distance: Real,
         scene: Option<&SensorScene>,
     ) -> Result<RayDeviceHits<'_>> {
@@ -667,6 +733,7 @@ impl Raycaster {
                 "raycaster: ray lengths differ or exceed capacity".into(),
             ));
         }
+        check_ray_worlds(worlds, origins.len())?;
         if !(max_distance as f32).is_finite() || max_distance as f32 <= 0.0 {
             return Err(Error::Solver(
                 "raycaster: max_distance must be positive and finite in f32".into(),
@@ -690,6 +757,20 @@ impl Raycaster {
             }
             self.ray_origin.upload()?;
             self.ray_direction.upload()?;
+            if !worlds.is_empty() {
+                let queue = engine
+                    .queue()
+                    .ok_or_else(|| Error::Gpu("raycaster requires queue".into()))?;
+                for (i, (origin, &world)) in origins.iter().zip(worlds).enumerate() {
+                    let p = origin.as_vec3();
+                    self.upload_origins[i] = [p.x, p.y, p.z, world_tag(world)];
+                }
+                queue.write_buffer(
+                    self.ray_origin.device_buffer()?,
+                    0,
+                    bytemuck::cast_slice(&self.upload_origins[..n]),
+                );
+            }
         }
         self.query_uploaded(engine, model, state, n, max_distance, scene)
     }
@@ -859,6 +940,11 @@ impl Raycaster {
                     model.shape_body.device_buffer_current()?,
                     model.shape_transform.device_buffer_current()?,
                     body_q,
+                    if model.body_count == 0 {
+                        model.shape_body.device_buffer_current()?
+                    } else {
+                        model.body_world.device_buffer_current()?
+                    },
                     self.ray_origin.device_buffer()?,
                     self.ray_direction.device_buffer()?,
                     self.hit_t.device_buffer()?,
@@ -923,7 +1009,30 @@ impl Raycaster {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<Vec<RayHit>> {
-        self.dispatch(engine, model, state, origins, directions, max_distance)?;
+        self.cast_in(engine, model, state, origins, directions, &[], max_distance)
+    }
+
+    /// [`Self::cast`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_in(
+        &mut self,
+        engine: &Engine,
+        model: &Model,
+        state: &State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        worlds: &[i32],
+        max_distance: Real,
+    ) -> Result<Vec<RayHit>> {
+        self.dispatch_in(
+            engine,
+            model,
+            state,
+            origins,
+            directions,
+            worlds,
+            max_distance,
+        )?;
         self.collect_hits(engine, model, origins.len())
     }
 
@@ -937,7 +1046,30 @@ impl Raycaster {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<Vec<RayHit>> {
-        self.dispatch_scene(engine, scene, state, origins, directions, max_distance)?;
+        self.cast_scene_in(engine, scene, state, origins, directions, &[], max_distance)
+    }
+
+    /// [`Self::cast_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    #[allow(clippy::too_many_arguments)]
+    pub fn cast_scene_in(
+        &mut self,
+        engine: &Engine,
+        scene: &SensorScene,
+        state: &State,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        worlds: &[i32],
+        max_distance: Real,
+    ) -> Result<Vec<RayHit>> {
+        self.dispatch_scene_in(
+            engine,
+            scene,
+            state,
+            origins,
+            directions,
+            worlds,
+            max_distance,
+        )?;
         self.collect_hits(engine, &scene.model, origins.len())
     }
 
@@ -1132,6 +1264,7 @@ impl Raycaster {
                 max_distance,
                 key,
                 body_id,
+                shape_world(model, shape_id),
             );
             self.mesh_hit_t.mark_device_dirty();
             self.mesh_hit_tri.mark_device_dirty();

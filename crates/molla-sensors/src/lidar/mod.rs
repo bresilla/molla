@@ -553,6 +553,8 @@ pub struct LidarScan {
     /// Atmospheric attenuation of return intensity (1/m).
     pub attenuation: Real,
     pub noise: RangeNoise,
+    /// World the scan sees with shared shapes, -1 for every world; see [`crate::body_world`].
+    pub world: i32,
 }
 
 impl LidarScan {
@@ -564,6 +566,7 @@ impl LidarScan {
             motion: ScanMotion::STILL,
             attenuation: 0.004,
             noise: RangeNoise::default(),
+            world: -1,
         }
     }
 
@@ -587,6 +590,12 @@ impl LidarScan {
         self
     }
 
+    #[must_use]
+    pub fn with_world(mut self, world: i32) -> Self {
+        self.world = world;
+        self
+    }
+
     pub fn validate(&self) -> Result<()> {
         match &self.pattern {
             LidarPattern::Grid(s) => s.validate()?,
@@ -595,6 +604,7 @@ impl LidarScan {
         if !self.motion.linear.is_finite() || !self.motion.angular.is_finite() {
             return Err(Error::Solver("lidar scan: motion must be finite".into()));
         }
+        crate::ray_query::check_ray_worlds(&[self.world], 1)?;
         if !self.attenuation.is_finite() || self.attenuation < 0.0 {
             return Err(Error::Solver(
                 "lidar scan: attenuation must be non-negative".into(),
@@ -752,7 +762,12 @@ impl HostScan {
 pub fn cast_host(scan: &LidarScan, rays: &mut dyn RayQuery) -> Result<HostScan> {
     let layout = scan.layout()?;
     let (min, max) = scan.range();
-    let mut hits = rays.cast(&layout.origins, &layout.directions, max)?;
+    let mut hits = rays.cast_filtered(
+        &layout.origins,
+        &layout.directions,
+        max,
+        crate::ray_query::RayFilter::world(scan.world),
+    )?;
     let std = scan.noise.std();
     for (i, hit) in hits.iter_mut().enumerate() {
         if !(hit.t > min && hit.t < max) {

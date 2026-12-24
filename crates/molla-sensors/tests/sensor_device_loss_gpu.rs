@@ -233,6 +233,7 @@ fn known_loss_rejects_sensor_and_processing_work_before_resource_use() {
     };
     let mut camera = TiledCamera::new(&engine, camera_config, 1).unwrap();
     let specs = [CameraSpec {
+        world: -1,
         sensor_id: 1,
         config: camera_config,
         pose: Transform::IDENTITY,

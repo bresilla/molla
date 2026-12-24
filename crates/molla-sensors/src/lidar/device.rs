@@ -693,6 +693,7 @@ fn prepare(
     descriptor.forward[3] = divergence as f32;
     descriptor.extent[2] = f32::from_bits(scan.noise.seed);
     descriptor.extent[3] = min_distance as f32;
+    descriptor.world = [(scan.world.max(-1) + 1) as u32, 0, 0, 0];
     descriptor.linear = vector(scan.motion.linear, scan_time)?;
     descriptor.angular = vector(scan.motion.angular, scan.noise.std())?;
     let (rays, pulses, subrays) = (scan.ray_count()?, scan.pulse_count()?, scan.subray_count());

@@ -44,7 +44,10 @@ pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
 pub mod ray_query;
-pub use ray_query::{NearestHit, RayQuery, RigidRays};
+pub use ray_query::{
+    MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world, collider_filter,
+    shape_in_world, shape_world, world_sees,
+};
 pub mod rig;
 pub mod space;
 pub use environment::{
