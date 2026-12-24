@@ -2467,7 +2467,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse bench-granular capture-sand-pour verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse bench-granular capture-sand-pour capture-sand-collapse verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -2485,6 +2485,9 @@ bench-granular:
 
 capture-sand-pour:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_pour -- $(GRANULAR_VIDEO_DIR)/sand_pour.mp4 $(A)
+
+capture-sand-collapse:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_collapse -- $(GRANULAR_VIDEO_DIR)/sand_collapse.mp4
 
 verify-granular-video:
 	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
@@ -2584,6 +2587,7 @@ help:
 	@echo "  test-granular-collapse Column collapse runout against Lube et al. 2005 (about 15 s)"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
+	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
