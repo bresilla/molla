@@ -1,9 +1,12 @@
-use molla_core::{BodyId, WorldId};
+use molla_core::{BodyId, JointId, ShapeId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_sim::runtime::{
     BodyDesc, CableParams, JointDesc, JointEquality, RigidScene, RigidSceneBuilder,
 };
-use molla_sim::{BodyParams, EqualityType, JointType, Model, ModelBuilder, SdfShape};
+use molla_sim::{
+    BodyParams, EllipsoidFluid, EqualityType, FixedTendon, FluidMedium, JointType, Keyframe, Model,
+    ModelBuilder, SdfShape,
+};
 
 fn cube(half: Real) -> Vec<Vec3> {
     let mut points = Vec::new();
@@ -284,6 +287,83 @@ fn from_model_rejects_what_the_scene_cannot_hold() {
         .err()
         .unwrap();
     assert!(err.to_string().contains("particles"), "{err}");
+}
+
+/// A box pendulum on one revolute joint.
+fn pendulum() -> (ModelBuilder, BodyId, JointId, ShapeId) {
+    let mut b = ModelBuilder::new();
+    let body = b.add_body(BodyParams::new().with_position(Vec3::new(0.0, -1.0, 0.0)));
+    let shape = b
+        .add_shape_box(body, Vec3::splat(0.1), Transform::IDENTITY)
+        .unwrap();
+    let joint = b
+        .add_joint_revolute(
+            BodyId::NONE,
+            body,
+            Transform::IDENTITY,
+            Transform::from_translation(Vec3::Y),
+            Vec3::Z,
+        )
+        .unwrap();
+    (b, body, joint, shape)
+}
+
+#[test]
+fn from_model_rejects_a_model_layer() {
+    let (plain, ..) = pendulum();
+    assert!(RigidScene::from_model(&plain.build().unwrap()).is_ok());
+
+    type Edit = fn(&mut ModelBuilder, BodyId, JointId, ShapeId);
+    let cases: [(Edit, &str); 7] = [
+        (
+            |b, body, _, _| {
+                b.add_site("tip", body, Transform::IDENTITY).unwrap();
+            },
+            "sites",
+        ),
+        (
+            |b, _, _, _| {
+                b.add_keyframe(Keyframe::from_joint_q("rest", vec![0.0]))
+                    .unwrap();
+            },
+            "keyframes",
+        ),
+        (
+            |b, _, joint, _| {
+                b.add_fixed_tendon(FixedTendon::new("t", vec![(joint, 1.0)], WorldId(0)))
+                    .unwrap();
+            },
+            "tendons",
+        ),
+        (
+            |b, body, _, _| b.set_body_gravcomp(body, 0.5).unwrap(),
+            "gravity compensation",
+        ),
+        (
+            |b, _, _, _| {
+                b.set_fluid_medium(FluidMedium {
+                    density: 1.2,
+                    ..FluidMedium::default()
+                })
+                .unwrap();
+            },
+            "a fluid medium",
+        ),
+        (
+            |b, _, _, shape| b.set_shape_fluid(shape, EllipsoidFluid::default()).unwrap(),
+            "shape fluid models",
+        ),
+        (
+            |b, _, joint, _| b.set_joint_stiffness(joint, 3.0).unwrap(),
+            "joint springs",
+        ),
+    ];
+    for (edit, what) in cases {
+        let (mut b, body, joint, shape) = pendulum();
+        edit(&mut b, body, joint, shape);
+        let err = RigidScene::from_model(&b.build().unwrap()).err().unwrap();
+        assert!(err.to_string().contains(what), "{what}: {err}");
+    }
 }
 
 fn body_in(world: u32, x: Real) -> BodyDesc {

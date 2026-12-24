@@ -43,6 +43,32 @@ fn reject_unsupported(model: &Model) -> Result<()> {
     if !model.elastic_elements().is_empty() {
         return Err(unsupported("elastic elements"));
     }
+    // Model layer items the scene does not author.
+    let layer = &model.layer;
+    let passive = &layer.passive;
+    for (present, what) in [
+        (!layer.sites.is_empty(), "sites"),
+        (!layer.keyframes.is_empty(), "keyframes"),
+        (!layer.tendons.is_empty(), "tendons"),
+        (!layer.actuators.is_empty(), "general actuators"),
+        (!passive.medium.is_inert(), "a fluid medium"),
+        (
+            passive.body_gravcomp.iter().any(|&g| g != 0.0),
+            "gravity compensation",
+        ),
+        (
+            passive.shape_fluid.iter().any(Option::is_some),
+            "shape fluid models",
+        ),
+        (
+            passive.joint_stiffness.iter().any(|&k| k != 0.0),
+            "joint springs",
+        ),
+    ] {
+        if present {
+            return Err(unsupported(what));
+        }
+    }
     Ok(())
 }
 
