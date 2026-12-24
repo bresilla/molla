@@ -139,7 +139,12 @@ impl CpuGranular {
                 let mut n = Vec3::ZERO;
                 n[a] = 1.0;
                 if x[a] <= cfg.domain_min[a] + eps {
-                    v = friction_project(v, n, cfg.wall_friction);
+                    let mu = if a == 1 {
+                        cfg.floor_friction
+                    } else {
+                        cfg.wall_friction
+                    };
+                    v = friction_project(v, n, mu);
                 }
                 if x[a] >= cfg.domain_max[a] - eps {
                     v = friction_project(v, -n, cfg.wall_friction);

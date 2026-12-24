@@ -20,8 +20,10 @@ pub struct GranularConfig {
     pub particles_per_axis: u32,
     pub gravity: [f32; 3],
     pub max_particles: u32,
-    /// Coulomb friction coefficient of the domain walls and floor.
+    /// Coulomb friction coefficient of the domain side walls and ceiling.
     pub wall_friction: f32,
+    /// Coulomb friction coefficient of the floor, the `domain_min` y face.
+    pub floor_friction: f32,
     /// Courant number on the dilatational wave speed.
     pub cfl: f32,
     /// Upper bound on one substep, s.
@@ -41,6 +43,7 @@ impl GranularConfig {
             gravity: [0.0, -9.81, 0.0],
             max_particles: 1 << 20,
             wall_friction: 0.5,
+            floor_friction: 0.5,
             cfl: 0.45,
             max_substep: 2.0e-3,
             sort_interval: 16,
@@ -99,6 +102,7 @@ impl GranularConfig {
             && self.particles_per_axis > 0
             && self.max_particles > 0
             && self.wall_friction >= 0.0
+            && self.floor_friction >= 0.0
             && self.cfl > 0.0
             && self.cfl <= 1.0
             && self.max_substep > 0.0

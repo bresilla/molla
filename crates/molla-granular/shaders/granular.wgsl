@@ -21,6 +21,7 @@ struct Params {
     colliders: u32,
     sort_len: u32,
     stamp: u32,
+    floor_friction: f32,
 }
 
 struct Material {
@@ -338,7 +339,7 @@ fn grid_update(
     for (var a = 0; a < 3; a++) {
         var n = vec3<f32>(0.0);
         n[a] = 1.0;
-        if x[a] <= P.domain_min[a] + eps { v = friction_project(v, n, P.wall_friction); }
+        if x[a] <= P.domain_min[a] + eps { v = friction_project(v, n, select(P.wall_friction, P.floor_friction, a == 1)); }
         if x[a] >= P.domain_max[a] - eps { v = friction_project(v, -n, P.wall_friction); }
     }
     for (var i = 0u; i < P.colliders; i++) {

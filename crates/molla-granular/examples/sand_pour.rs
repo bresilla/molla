@@ -24,6 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cfg = GranularConfig::new([-0.6, 0.0, -0.6], [0.6, 0.6, 0.6]);
     cfg.cell_size = 0.008;
     cfg.wall_friction = 0.6;
+    cfg.floor_friction = 0.6;
     cfg.max_particles = 700_000;
     let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand())?;
     let nozzle = world.add_emitter(Emitter::new(NOZZLE, [0.0, -1.0, 0.0], 0.035, 0.6));

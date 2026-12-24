@@ -52,7 +52,8 @@ struct Params {
     colliders: u32,
     sort_len: u32,
     stamp: u32,
-    _pad: [u32; 3],
+    floor_friction: f32,
+    _pad: [u32; 2],
 }
 
 #[repr(C)]
@@ -898,7 +899,8 @@ impl GranularWorld {
             colliders: self.colliders.len() as u32,
             sort_len,
             stamp,
-            _pad: [0; 3],
+            floor_friction: c.floor_friction,
+            _pad: [0; 2],
         }
     }
 

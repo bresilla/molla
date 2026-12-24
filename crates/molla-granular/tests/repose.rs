@@ -13,6 +13,7 @@ fn pour_heap(friction_angle: f32) -> HeapSlope {
     let mut cfg = GranularConfig::new([-0.25, 0.0, -0.25], [0.25, 0.2, 0.25]);
     cfg.cell_size = 0.005;
     cfg.wall_friction = 2.0;
+    cfg.floor_friction = 2.0;
     cfg.max_particles = 1 << 18;
     let material = GranularMaterial {
         friction_angle,
