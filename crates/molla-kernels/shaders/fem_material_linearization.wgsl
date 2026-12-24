@@ -21,7 +21,7 @@ fn material_stress_action(tet: u32, previous: mat3x3<f32>, increment: mat3x3<f32
     let dj = dot(df[0],cof[0]) + dot(f[0],dcof[0]);
     let j_minus_one = tet_dot_minus_one(f[0],cof[0]);
     let mu = tet_mu[tet];
-    let lambda = tet_lambda[tet] + mu;
+    let lambda = tet_lambda[tet];
     var dp = (df-dcof)*mu + (cof*dj+dcof*j_minus_one)*lambda;
     let viscosity = tet_viscosity[tet];
     if any(viscosity > vec2<f32>(0.0)) {

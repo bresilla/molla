@@ -1,82 +1,55 @@
-//! Vertex Block Descent (VBD) cloth + Augmented VBD soft-on-rigid
-//! coupling — Stage 20 (P1).
-//!
-//! ## Why VBD over Style3D
-//!
-//! Newton ships two specialised soft-body backends:
-//!
-//! - **Style3D** — cloth-only projective dynamics with a global PCG
-//!   linear solve. Strong on garment / drape workloads, smaller scope.
-//! - **VBD + Augmented VBD** — broader: cloth + soft-on-rigid coupling
-//!   + cable joints + persistent self-contact.
-//!
-//! For molla v1 we picked **VBD** because:
-//! 1. Its rigid coupling story (Augmented VBD) unblocks soft-on-rigid
-//!    demos that Style3D can't do.
-//! 2. The vertex-block structure parallelises naturally onto WGSL —
-//!    every vertex is a small (3×3) Newton block, dispatched in
-//!    colour passes that mirror the existing XPBD particles kernel.
-//! 3. The CABLE joint (rope + bend) is on the roadmap; keeping the
-//!    door open for it is more valuable than Style3D's garment focus.
-//!
-//! The choice is recorded in `PLAN.md` Stage 20 + Decision Log.
+//! Vertex Block Descent (VBD) for cloth, cables and soft bodies, with rigid bodies as
+//! 6-DoF blocks of the same sweep.
 //!
 //! ## Algorithm
 //!
-//! Implicit Euler: each substep solves
-//!   `(M/dt² + Σ Hₑ(x)) Δx = M/dt² (y - x) + Σ fₑ(x)`
+//! Implicit Euler: each substep minimises
+//!   `½ |x - y|²_M / dt² + E(x)`
 //! where `y = x_n + dt·(v_n + dt·g)` is the inertial target.
 //!
-//! VBD's trick is to do this with **per-vertex** Gauss-Seidel sweeps:
-//! at each outer iteration, every vertex assembles the 3×3 row of
-//! the Hessian + residual that it owns, inverts it locally, and
-//! writes back `x_v ← x_v + H_v⁻¹ g_v`. Within a colour, no two
-//! vertices share a constraint, so the sweep is race-free in WGSL.
+//! Every outer iteration sweeps the particle colours; each vertex assembles its 3×3
+//! block (inertia, springs, Stable Neo-Hookean membranes and tets from
+//! `molla_math::constitutive`, plate bending hinges, soft and rigid contacts) and takes
+//! one Newton step `x_v ← x_v + H_v⁻¹ f_v`. No two vertices of a colour share an
+//! element, so the sweep is race-free on the GPU.
 //!
-//! Compared to XPBD:
-//! - VBD inherits the **stiffness scale** correctly (it's a true
-//!   implicit integrator); high-k cloth doesn't explode at modest
-//!   substep counts.
-//! - VBD doesn't suffer XPBD's "more iterations ⇒ effectively stiffer"
-//!   coupling — convergence improves cloth fidelity without changing
-//!   material behaviour.
+//! ## Elements
 //!
-//! ## Augmented VBD (rigid coupling)
+//! - Springs with optional strain caps, projected outward from the pins after the sweep.
+//! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
+//!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
+//! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
 //!
-//! For v1 the rigid-side support is the simplest AVBD variant: a
-//! quadratic penalty `½ k_c · max(pen, 0)²` against each rigid SDF,
-//! folded into the per-vertex block as an extra force/Hessian
-//! contribution. No augmented-Lagrangian dual updates, no friction.
-//! That's enough for the deliverable demo (cloth wrapping a kinematic
-//! sphere); friction + dual updates land in a follow-up stage along
-//! with the CABLE joint and Dahl friction.
+//! ## Rigid bodies
 //!
-//! ## Out of scope for v1 (deferred per `PLAN.md` Stage 20)
-//!
-//! - CABLE joint constraints (stretch + bend on rope-like structures).
-//! - Dahl hysteresis friction (smooth stick-slip; needed by CABLE).
-//! - Hard-mode AVBD with augmented-Lagrangian dual updates.
-//! - MPM coupling.
-//! - Tetrahedral / volumetric soft bodies (only triangle-cloth + spring
-//!   constraints in v1; the per-vertex block is built to extend
-//!   trivially when tet adjacency is wired through).
+//! Particles contact the model's shapes with a penalty normal force, damping over the
+//! penetration gained in the substep and regularised Coulomb friction against the
+//! surface motion, bounded by the normal force at the end of the previous substep so both sides
+//! see the same friction load. Dynamic bodies are solved after each particle sweep as 6-DoF
+//! blocks against their inertial target, the equal and opposite particle reactions and the
+//! collision pipeline's `Contacts`, re-evaluated from anchors in each body's frame;
+//! kinematic and fixed bodies hold their pose and move contacts by their velocity.
+//! Hard mode adds an augmented-Lagrangian normal force per particle.
 //!
 //! ## References
 //!
 //! - Chen, Liu, Yang & Yuksel (2024). *Vertex Block Descent.* SIGGRAPH.
 //! - Giles, Diaz & Yuksel (2025). *Augmented Vertex Block Descent.*
 //!   ACM Trans. Graph. 44(4).
-//! - `xtra/newton/newton/_src/solvers/vbd/` — reference implementation; we
-//!   mirror its structure but reimplement clean.
 
 #[cfg(feature = "gpu")]
 use crate::core::Error;
 use crate::core::Result;
+use crate::math::constitutive::{
+    ElasticMaterial, ElasticModel, PlasticStep, VonMises, shape_gradient,
+};
 use crate::math::{Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
 
 use super::Solver;
 
+mod bending;
+mod bodies;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
@@ -166,10 +139,16 @@ pub struct VbdSolver {
     /// Substeps per outer `step`. Like XPBD, more small steps beats
     /// a few big ones when stiffness is high.
     pub substeps: usize,
+    /// Gauss-Seidel sweeps of the edge stretch-limit projection per substep.
+    pub stretch_limit_sweeps: usize,
     /// Soft contact stiffness against rigid SDFs (N/m). 0 disables
     /// rigid coupling entirely. Recommended ~1e5 for a 1cm-radius
     /// cloth particle dropping onto a kinematic sphere.
     pub contact_stiffness: f64,
+    /// Damping on penetration gained within a substep at rigid contacts (N·s/m).
+    pub contact_damping: Real,
+    /// Slip velocity (m/s) below which rigid-contact friction is regularised.
+    pub friction_epsilon: Real,
     /// Cap on per-spring stiffness derived from XPBD compliance. We
     /// build VBD on top of the existing cloth model (which stores
     /// XPBD `α` per spring) so the user can swap solvers without
@@ -218,6 +197,8 @@ pub struct VbdSolver {
     pub last_ccd_invocations: usize,
     /// Stage 33.4 — diagnostic counter: vertices snapped by CCD.
     pub last_ccd_snaps: usize,
+    /// Normal forces of particle-shape contacts at the end of the last substep.
+    friction_loads: Option<bodies::FrictionLoads>,
     /// Stage 33.5 — last substep's VT contact set (warm-starts
     /// friction across substeps via
     /// [`super::vbd_soft_contact::warm_start_friction`]).
@@ -244,7 +225,10 @@ impl VbdSolver {
         Self {
             iterations: 8,
             substeps: 1,
+            stretch_limit_sweeps: 4,
             contact_stiffness: 1.0e5,
+            contact_damping: 0.0,
+            friction_epsilon: 1.0e-2,
             max_spring_stiffness: 1.0e7,
             vbd_mode: VbdMode::Soft,
             sdf_backings: Vec::new(),
@@ -256,6 +240,7 @@ impl VbdSolver {
             ccd_velocity_threshold: 1.0,
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
+            friction_loads: None,
             prev_vt_contacts: Vec::new(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
@@ -310,7 +295,10 @@ impl VbdSolver {
         Ok(Self {
             iterations: 8,
             substeps: 1,
+            stretch_limit_sweeps: 4,
             contact_stiffness: 1.0e5,
+            contact_damping: 0.0,
+            friction_epsilon: 1.0e-2,
             max_spring_stiffness: max_k,
             vbd_mode: VbdMode::Soft,
             sdf_backings: Vec::new(),
@@ -322,6 +310,7 @@ impl VbdSolver {
             ccd_velocity_threshold: 1.0,
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
+            friction_loads: None,
             prev_vt_contacts: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
@@ -378,11 +367,29 @@ impl VbdSolver {
         self.substeps = n.max(1);
         self
     }
+    /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
+    #[must_use]
+    pub fn with_stretch_limit_sweeps(mut self, n: usize) -> Self {
+        self.stretch_limit_sweeps = n;
+        self
+    }
     /// Penalty stiffness applied at vertex-vs-collider contacts (N/m).
     /// Defaults to `1.0e5`.
     #[must_use]
     pub fn with_contact_stiffness(mut self, k: f64) -> Self {
         self.contact_stiffness = k.max(0.0);
+        self
+    }
+    /// Damping on penetration gained within a substep at rigid contacts (N·s/m).
+    #[must_use]
+    pub fn with_contact_damping(mut self, damping: Real) -> Self {
+        self.contact_damping = damping.max(0.0);
+        self
+    }
+    /// Slip velocity (m/s) below which rigid-contact friction is regularised.
+    #[must_use]
+    pub fn with_friction_epsilon(mut self, epsilon: Real) -> Self {
+        self.friction_epsilon = epsilon.max(0.0);
         self
     }
     /// Cap on per-spring stiffness used to derive the GPU stiffness
@@ -506,15 +513,11 @@ impl Solver for VbdSolver {
         model: &Model,
         state_in: &State,
         _control: &Control,
-        _contacts: &Contacts,
+        contacts: &Contacts,
         dt: Real,
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
-        // VBD operates on particles + springs only in v1. Bodies pass
-        // through untouched (the demo scenes use kinematic-rigid
-        // shapes, which the soft-contact pass reads via the model
-        // shape arrays — no body integration needed here).
         if model.particle_count == 0 {
             return Ok(());
         }
@@ -541,6 +544,14 @@ impl Solver for VbdSolver {
                      would silently tunnel on the GPU backend. Use `Vbd::cpu()` for \
                      CCD scenes, or disable CCD for this solver."
                         .into(),
+                ));
+            }
+            if tet_materials(model)?
+                .iter()
+                .any(|m| m.model != ElasticModel::StableNeoHookean)
+            {
+                return Err(Error::Solver(
+                    "VBD GPU backend evaluates stable Neo-Hookean tets only".into(),
                 ));
             }
             if n_sub == 1 {
@@ -583,10 +594,14 @@ impl Solver for VbdSolver {
                 // the final value reflects the whole step.
                 self.last_ccd_invocations = 0;
                 self.last_ccd_snaps = 0;
-                let body_q_in = if model.body_count > 0 {
-                    state_in.body_q.host()?.to_vec()
-                } else {
-                    Vec::new()
+                let mut body_q = state_in.body_q.host()?.to_vec();
+                let mut body_qd = state_in.body_qd.host()?.to_vec();
+                let body_f = state_in.body_f.host()?.to_vec();
+                let pairs = bodies::pair_contacts(model, contacts, &body_q)?;
+                let law = bodies::ContactLaw {
+                    stiffness: self.contact_stiffness,
+                    damping: self.contact_damping,
+                    friction_epsilon: self.friction_epsilon,
                 };
                 for _ in 0..n_sub {
                     // Stage 33.4 — pre-substep CCD pass. Runs only when
@@ -616,20 +631,30 @@ impl Solver for VbdSolver {
                         self.last_ccd_invocations += inv;
                         self.last_ccd_snaps += snaps;
                     }
+                    let mut rigid =
+                        bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
+                    let loads = match &mut self.friction_loads {
+                        Some(loads) if loads.len() == model.particle_count => loads,
+                        slot => slot.insert(bodies::FrictionLoads::new(model.particle_count)),
+                    };
                     cpu_step(
                         model,
                         &p_in,
                         &v_in,
-                        &body_q_in,
+                        &mut rigid,
+                        loads,
                         &fp,
                         dt_sub,
                         self.iterations,
-                        self.contact_stiffness,
+                        law,
                         self.max_spring_stiffness,
                         self.vbd_mode,
+                        self.stretch_limit_sweeps,
                         &mut p_out,
                         &mut v_out,
                     )?;
+                    body_qd = rigid.velocities(&body_qd, dt_sub);
+                    body_q = rigid.poses().to_vec();
                     // Plasticity return-mapping pass per tet (uses the
                     // post-step positions). Mutates `fp`, `eps_p`, `alpha`.
                     if model.tet_count > 0 {
@@ -699,11 +724,8 @@ impl Solver for VbdSolver {
                     self.last_vt_contact_count = new_contacts.len();
                     self.prev_vt_contacts = new_contacts;
                 }
-                // Body state passes through.
-                let q_in = state_in.body_q.host()?.to_vec();
-                let qd_in = state_in.body_qd.host()?.to_vec();
-                state_out.body_q.host_mut()?.copy_from_slice(&q_in);
-                state_out.body_qd.host_mut()?.copy_from_slice(&qd_in);
+                state_out.body_q.host_mut()?.copy_from_slice(&body_q);
+                state_out.body_qd.host_mut()?.copy_from_slice(&body_qd);
             }
             #[cfg(feature = "gpu")]
             VbdBackend::Gpu(_) => {
@@ -1538,17 +1560,19 @@ pub(crate) fn cpu_step(
     model: &Model,
     particle_q_in: &[Vec3],
     particle_qd_in: &[Vec3],
-    body_q_in: &[crate::math::Transform],
+    rigid: &mut bodies::Bodies,
+    loads: &mut bodies::FrictionLoads,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
-    contact_stiffness: f64,
+    law: bodies::ContactLaw,
     max_spring_stiffness: f64,
     mode: VbdMode,
+    stretch_limit_sweeps: usize,
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
 ) -> Result<()> {
-    use crate::math::{Mat3, Quat, Transform};
+    use crate::math::{Mat3, Quat};
 
     let n = model.particle_count;
     let inv_mass = model.particle_inv_mass.host()?;
@@ -1556,6 +1580,7 @@ pub(crate) fn cpu_step(
     let world_idx = model.particle_world.host()?;
     let gravity = model.gravity.host()?;
     let lin_damp = model.linear_damping;
+    let contact_stiffness = law.stiffness;
 
     // Predict: y = x + dt·(v + dt·g) and snapshot x_prev = x.
     let mut x: Vec<Vec3> = particle_q_in.to_vec();
@@ -1569,10 +1594,7 @@ pub(crate) fn cpu_step(
         }
         let world = world_idx[i].max(0) as usize;
         let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
-        let mut v = particle_qd_in[i] + g * dt;
-        if lin_damp > 0.0 {
-            v *= (1.0 - lin_damp * dt).max(0.0);
-        }
+        let v = particle_qd_in[i] * (1.0 - lin_damp * dt).max(0.0) + g * dt;
         y[i] = x_prev[i] + v * dt;
         x[i] = y[i]; // warm-start from inertial target
     }
@@ -1588,17 +1610,29 @@ pub(crate) fn cpu_step(
     let pcol_off = model.particle_color_offsets.host()?;
     let pcol_idx = model.particle_indices_by_color.host()?;
     let color_count = model.particle_color_count;
-    // Tet topology + Neo-Hookean material (Stage 20.2). All optional —
-    // a model with zero tets just skips the per-vertex tet sum.
     let tet_indices = model.tet_indices.host()?;
     let tet_dm_inv = model.tet_dm_inv.host()?;
     let tet_rest_volume = model.tet_rest_volume.host()?;
-    let tet_mu = model.tet_mu.host()?;
-    let tet_lambda = model.tet_lambda.host()?;
+    let tet_materials = tet_materials(model)?;
+    let tet_inverse_rest: Vec<Mat3> = (0..model.tet_count)
+        .map(|t| match tet_f_plastic.get(t) {
+            Some(fp) => tet_dm_inv[t] * fp.inverse(),
+            None => tet_dm_inv[t],
+        })
+        .collect();
     model.validate_tet_viscosity()?;
     let tet_viscosity = model.tet_viscosity.host()?;
     let vadj_tets_off = model.vertex_adjacent_tets_offsets.host()?;
     let vadj_tets = model.vertex_adjacent_tets.host()?;
+    let membrane_indices = model.membrane_indices.host()?;
+    let membrane_inverse_rest = model.membrane_inverse_rest.host()?;
+    let membrane_measure = model.membrane_measure.host()?;
+    let membrane_materials = membrane_materials(model)?;
+    let membrane_viscosity = membrane_viscosities(model)?;
+    let mem_off = model.vertex_adjacent_membranes_offsets.host()?;
+    let mem_adj = model.vertex_adjacent_membranes.host()?;
+    let bending = bending::HingeBending::new(model)?;
+    let mut hinge_terms = Vec::new();
     // Cable bending state (Stage 20.2).
     let cable_off = model.cable_particle_offsets.host()?;
     let cable_particles = model.cable_particles.host()?;
@@ -1697,33 +1731,14 @@ pub(crate) fn cpu_step(
     // the viewer pane independently in a future stage.
     let tet_contact_stiffness = contact_stiffness * 0.5;
 
-    // Pre-compute world-frame shape transforms once per substep.
-    let body_q = state_body_transforms(model, body_q_in, n)?;
-    let mut shape_xforms: Vec<Transform> = Vec::with_capacity(model.shape_count);
-    let shape_body = model.shape_body.host()?;
-    let shape_xf = model.shape_transform.host()?;
-    let shape_kind = model.shape_geom_kind.host()?;
-    let shape_data = model.shape_geom_data.host()?;
-    for s in 0..model.shape_count {
-        let local = shape_xf[s];
-        let body = shape_body[s];
-        let world_xf = if body < 0 {
-            local
-        } else {
-            let bq = body_q
-                .get(body as usize)
-                .copied()
-                .unwrap_or(Transform::IDENTITY);
-            Transform::new(
-                bq.position + bq.rotation * local.position,
-                bq.rotation * local.rotation,
-            )
-        };
-        shape_xforms.push(world_xf);
-    }
+    let shapes = bodies::RigidShapes::new(model)?;
+    let mut shape_xforms = shapes.world_transforms(rigid);
+    let shape_kind = &shapes.kind;
+    let shape_data = &shapes.data;
 
     // Outer iterations × colours × per-vertex block solve.
-    for _it in 0..iterations.max(1) {
+    for it in 0..iterations.max(1) {
+        let last = it + 1 == iterations.max(1);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
         // is fine: the per-vertex Newton step is small (sub-mm), so
@@ -1806,43 +1821,30 @@ pub(crate) fn cpu_step(
                     h = mat3_add(h, h_self);
                 }
 
-                // Tet (Neo-Hookean) contributions over incident tets.
-                // Each entry in `vadj_tets` is a (tet_id, v_order) pair.
-                // The kernel below mirrors Newton's
-                // `evaluate_volumetric_neo_hookean_force_and_hessian`
-                // for the per-vertex 3×3 block.
+                // Elastic tet energies on F_e = Ds Dm^-1 Fp^-1 over incident (tet, order) pairs.
                 let to_lo = vadj_tets_off[v] as usize;
                 let to_hi = vadj_tets_off[v + 1] as usize;
                 for slot in (to_lo..to_hi).step_by(2) {
                     let tet = vadj_tets[slot] as usize;
                     let order = vadj_tets[slot + 1] as usize;
-                    // Stage 20.3 — F_p reference. When a tet has been
-                    // unloaded after plastic flow, F_p is non-identity
-                    // and the elastic energy is evaluated on
-                    // `F_e = F · F_p⁻¹` so the tet wants to return to
-                    // its plastically-deformed configuration rather
-                    // than the original rest state.
-                    let fp_tet = if tet_f_plastic.is_empty() {
-                        crate::math::Mat3::IDENTITY
-                    } else {
-                        tet_f_plastic[tet]
-                    };
-                    let (f_t, h_t) = neo_hookean_vertex_block(
-                        tet,
-                        order,
-                        &x,
-                        tet_indices,
-                        tet_dm_inv,
-                        tet_rest_volume,
-                        tet_mu,
-                        tet_lambda,
-                        fp_tet,
-                    );
-                    f += f_t;
-                    h = mat3_add(h, h_t);
+                    let ids = &tet_indices[tet * 4..tet * 4 + 4];
+                    let corner: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize]);
+                    let inverse_rest = tet_inverse_rest[tet];
+                    let elastic = Mat3::from_cols(
+                        corner[1] - corner[0],
+                        corner[2] - corner[0],
+                        corner[3] - corner[0],
+                    ) * inverse_rest;
+                    let block = tet_materials[tet].vertex_block(
+                        elastic,
+                        shape_gradient(inverse_rest, 3, order),
+                        tet_rest_volume[tet],
+                        3,
+                    )?;
+                    f += block.force;
+                    h = mat3_add(h, block.hessian);
                     let visc = tet_viscosity[tet];
                     if visc.shear > 0.0 || visc.bulk > 0.0 {
-                        let ids = &tet_indices[tet * 4..tet * 4 + 4];
                         let p: [Vec3; 4] = std::array::from_fn(|i| x_prev[ids[i] as usize]);
                         let d: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize] - p[i]);
                         let dm = tet_dm_inv[tet];
@@ -1852,11 +1854,7 @@ pub(crate) fn cpu_step(
                         let increment =
                             crate::math::Mat3::from_cols(d[1] - d[0], d[2] - d[0], d[3] - d[0])
                                 * dm;
-                        let gradient = if order == 0 {
-                            -dm.transpose() * Vec3::ONE
-                        } else {
-                            dm.row(order - 1)
-                        };
+                        let gradient = shape_gradient(dm, 3, order);
                         let block = viscosity::increment_block(
                             previous,
                             increment,
@@ -1875,6 +1873,50 @@ pub(crate) fn cpu_step(
                         h += block.tangent;
                     }
                 }
+
+                // Membrane energies of incident cloth triangles.
+                for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
+                    let tri = mem_adj[slot] as usize;
+                    let ids = &membrane_indices[tri * 3..tri * 3 + 3];
+                    let inverse_rest = membrane_inverse_rest[tri];
+                    let origin = x[ids[0] as usize];
+                    let deformation = Mat3::from_cols(
+                        x[ids[1] as usize] - origin,
+                        x[ids[2] as usize] - origin,
+                        Vec3::ZERO,
+                    ) * inverse_rest;
+                    let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
+                    let block = membrane_materials[tri].vertex_block(
+                        deformation,
+                        gradient,
+                        membrane_measure[tri],
+                        2,
+                    )?;
+                    f += block.force;
+                    h += block.hessian;
+                    if membrane_viscosity[tri] > 0.0 {
+                        let origin = x_prev[ids[0] as usize];
+                        let previous = Mat3::from_cols(
+                            x_prev[ids[1] as usize] - origin,
+                            x_prev[ids[2] as usize] - origin,
+                            Vec3::ZERO,
+                        ) * inverse_rest;
+                        let block = crate::math::constitutive::membrane_viscous_block(
+                            deformation,
+                            previous,
+                            gradient,
+                            membrane_viscosity[tri],
+                            dt,
+                        );
+                        f += block.force * membrane_measure[tri];
+                        h += block.hessian * membrane_measure[tri];
+                    }
+                }
+
+                // Plate bending of incident hinges.
+                let block = bending.vertex_block(&x, v, &mut hinge_terms);
+                f += block.force;
+                h += block.hessian;
 
                 // Cable bending contributions: for every cable that
                 // includes `v` as an *interior* particle (not an
@@ -1963,36 +2005,33 @@ pub(crate) fn cpu_step(
                     }
                 }
 
-                // Rigid contact term. Soft-mode = quadratic penalty
-                // (Stage-20 v1). Hard-mode = augmented-Lagrangian:
-                // adds `λ · n` to the force where `λ` is the per-
-                // particle dual variable updated at the end of the
-                // outer iteration. Per Giles, Diaz & Yuksel (2025,
-                // §4.2), the per-iteration block residual is
-                //   f_c = (λ + k_c · pen) · n,
-                //   H_c = k_c · n nᵀ.
+                // Rigid shape contacts with damping and friction; hard mode adds the dual force.
                 if contact_stiffness > 0.0 && model.shape_count > 0 {
-                    let pr = radius[v];
-                    let lam = lambda[v];
+                    let extra = if hard { lambda[v] } else { 0.0 };
                     for s in 0..model.shape_count {
-                        let kind = shape_kind[s];
-                        if kind == 0xff {
-                            continue;
-                        }
-                        let xf = shape_xforms[s];
-                        let data = shape_data[s];
-                        let nd = shape_signed_distance(kind, xf, data, x[v]);
-                        let pen = pr - nd.1;
-                        if pen > 0.0 {
-                            let normal = nd.0;
-                            let mag = if hard {
-                                lam + contact_stiffness * pen
-                            } else {
-                                contact_stiffness * pen
-                            };
-                            f += normal * mag;
-                            let n_outer = mat3_outer(normal, normal);
-                            h = mat3_add(h, mat3_scale(n_outer, contact_stiffness));
+                        if let Some(c) = shapes.contact(
+                            s,
+                            &shape_xforms[s],
+                            rigid,
+                            x[v],
+                            x_prev[v],
+                            radius[v],
+                            dt,
+                        ) {
+                            let (fc, hc) = law.evaluate(
+                                c.depth,
+                                c.normal,
+                                c.slip,
+                                shapes.friction[s],
+                                extra,
+                                loads.load(v, s),
+                                dt,
+                            );
+                            if last {
+                                loads.record(v, s, law.normal_force(c.depth, extra));
+                            }
+                            f += fc;
+                            h += hc;
                         }
                     }
                 }
@@ -2032,7 +2071,26 @@ pub(crate) fn cpu_step(
                 lambda[v] = new_lam.max(0.0);
             }
         }
+
+        if contact_stiffness > 0.0
+            && shapes.solve_bodies(
+                rigid,
+                &shape_xforms,
+                law,
+                &x,
+                &x_prev,
+                radius,
+                if hard { lambda.as_slice() } else { &[] },
+                loads,
+                dt,
+            )
+        {
+            shape_xforms = shapes.world_transforms(rigid);
+        }
     }
+    loads.advance();
+
+    project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
 
     // Velocity recovery.
     for i in 0..n {
@@ -2049,26 +2107,50 @@ pub(crate) fn cpu_step(
     Ok(())
 }
 
-/// Resolve body transforms from the input state, falling back to
-/// `model.initial_body_q` for older call sites / empty snapshots. Returns at
-/// most `model.body_count` transforms; size is passed in so callers can avoid
-/// the buffer download when they know the model has no bodies.
-fn state_body_transforms(
+/// Shortens every limited edge longer than `rest * (1 + max)` back to that length, batch by
+/// batch outward from pinned particles, moving only the endpoint farther from an anchor.
+pub(crate) fn project_stretch_limits(
     model: &Model,
-    body_q_in: &[crate::math::Transform],
-    _particle_count: usize,
-) -> Result<Vec<crate::math::Transform>> {
-    if body_q_in.len() >= model.body_count {
-        return Ok(body_q_in[..model.body_count].to_vec());
+    inv_mass: &[Real],
+    x: &mut [Vec3],
+    sweeps: usize,
+) -> Result<()> {
+    if model.stretch_limit_count == 0 {
+        return Ok(());
     }
-    let q = model.initial_body_q.host()?;
-    Ok(q.to_vec())
+    let ids = model.stretch_limit_indices.host()?;
+    let rest = model.stretch_limit_rest.host()?;
+    let max = model.stretch_limit_max.host()?;
+    let upstream = model.stretch_limit_upstream.host()?;
+    let batches = model.stretch_limit_batch_offsets.host()?;
+    for _ in 0..sweeps {
+        for batch in batches.windows(2) {
+            for l in batch[0] as usize..batch[1] as usize {
+                let (a, b) = (ids[2 * l] as usize, ids[2 * l + 1] as usize);
+                let (wa, wb) = match upstream[l] {
+                    1 => (0.0, inv_mass[b]),
+                    2 => (inv_mass[a], 0.0),
+                    _ => (inv_mass[a], inv_mass[b]),
+                };
+                let w = wa + wb;
+                let d = x[b] - x[a];
+                let length = d.length();
+                let cap = rest[l] * (1.0 + max[l]);
+                if w <= 0.0 || length <= cap {
+                    continue;
+                }
+                let correction = d * ((length - cap) / (length * w));
+                x[a] += correction * wa;
+                x[b] -= correction * wb;
+            }
+        }
+    }
+    Ok(())
 }
 
-/// Per-shape signed-distance + outward normal at world-space point
-/// `p`. Returns `(normal, signed_distance)`. Mirrors the WGSL
-/// `shape_sd` helper in `vbd_cloth.wgsl`.
-fn shape_signed_distance(
+/// Signed distance and outward normal of shape kind `kind` (0 sphere, 1 plane, 2 box,
+/// 3 capsule, 4 cylinder; `data` packed as in `Model::shape_geom_data`) at world point `p`.
+pub(crate) fn shape_signed_distance(
     kind: u32,
     xf: crate::math::Transform,
     data: Vec3,
@@ -2128,6 +2210,31 @@ fn shape_signed_distance(
                 sd,
             )
         }
+        3 => {
+            let local = xf.rotation.conjugate() * (p - xf.position);
+            let d = local - Vec3::new(0.0, local.y.clamp(-data.x, data.x), 0.0);
+            let len = d.length();
+            let n_local = if len > 1.0e-9 { d / len } else { Vec3::X };
+            (xf.rotation * n_local, len - data.y)
+        }
+        4 => {
+            let local = xf.rotation.conjugate() * (p - xf.position);
+            let radial = Vec3::new(local.x, 0.0, local.z);
+            let r = radial.length();
+            let radial = if r > 1.0e-9 { radial / r } else { Vec3::X };
+            let axial = Vec3::new(0.0, if local.y < 0.0 { -1.0 } else { 1.0 }, 0.0);
+            let (dx, dy) = (r - data.y, local.y.abs() - data.x);
+            let (ox, oy) = (dx.max(0.0), dy.max(0.0));
+            let outside = (ox * ox + oy * oy).sqrt();
+            let n_local = if outside > 1.0e-9 {
+                (radial * ox + axial * oy) / outside
+            } else if dx > dy {
+                radial
+            } else {
+                axial
+            };
+            (xf.rotation * n_local, outside + dx.max(dy).min(0.0))
+        }
         _ => (Vec3::Y, 1.0e6),
     }
 }
@@ -2158,193 +2265,68 @@ fn mat3_outer(u: Vec3, v: Vec3) -> crate::math::Mat3 {
     crate::math::Mat3::from_cols(u * v.x, u * v.y, u * v.z)
 }
 
-/// Neo-Hookean force + 3×3 Hessian on vertex `order ∈ {0..3}` of tet
-/// `tet_id`. Mirrors Newton's
-/// `evaluate_volumetric_neo_hookean_force_and_hessian` (CPU port).
-///
-/// The Neo-Hookean energy density is
-///   `Ψ(F) = (μ/2)·(I_C - 3) - μ·log(J) + (λ/2)·log²(J)`
-/// where `F = Ds · Dm⁻¹` is the deformation gradient and
-/// `Ds = [v1-v0 | v2-v0 | v3-v0]` is the current basis. Newton uses
-/// the Smith et al. 2018 stable-NH reparameterisation
-/// `μ_NH = μ_Lamé`, `λ_NH = λ_Lamé + μ_Lamé`, and *drops* the
-/// `s · ∂²J/∂F²` term in the Hessian — the per-vertex 3×3 block
-/// from that term cancels out by Levi-Civita antisymmetry, and what
-/// remains is SPD by inspection (no further projection needed).
-///
-/// Returns `(force, hessian)` for the Newton step. We multiply `H`
-/// by the per-tet rest volume so the solver sees the physical units
-/// (N/m for the diagonal). The hessian is symmetric-positive-(semi)-
-/// definite for this term (the inertia + spring contributions in the
-/// outer assembly add a positive `m/dt²·I` so the full block is
-/// always SPD).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn neo_hookean_vertex_block(
-    tet_id: usize,
-    order: usize,
-    x: &[Vec3],
-    tet_indices: &[u32],
-    tet_dm_inv: &[crate::math::Mat3],
-    tet_rest_volume: &[Real],
-    tet_mu: &[Real],
-    tet_lambda: &[Real],
-    fp: crate::math::Mat3,
-) -> (Vec3, crate::math::Mat3) {
-    use crate::math::Mat3;
-    let v0 = x[tet_indices[tet_id * 4] as usize];
-    let v1 = x[tet_indices[tet_id * 4 + 1] as usize];
-    let v2 = x[tet_indices[tet_id * 4 + 2] as usize];
-    let v3 = x[tet_indices[tet_id * 4 + 3] as usize];
-    let dm_inv = tet_dm_inv[tet_id];
-    let rest_vol = tet_rest_volume[tet_id];
-    let mu_l = tet_mu[tet_id];
-    let lam_l = tet_lambda[tet_id];
-
-    // Stable-NH reparameterisation (Smith et al. 2018).
-    let mu = mu_l;
-    let lam = lam_l + mu_l;
-
-    // Deformation gradient F = Ds · Dm⁻¹. The *elastic* deformation
-    // gradient is F_e = F · F_p⁻¹ (multiplicative split). For purely
-    // elastic tets, F_p = I so F_e = F. The Neo-Hookean kernel below
-    // is identical to Stage 20.2 except it evaluates the energy on
-    // F_e instead of F.
-    let ds = Mat3::from_cols(v1 - v0, v2 - v0, v3 - v0);
-    let f_full = ds * dm_inv;
-    // Compute F_p⁻¹. We *could* invert each call, but for elastic-only
-    // tets F_p = I so the inverse is trivial; for plastic tets we do
-    // a real inverse. The branch is on a determinant check (cheaper
-    // than a full inverse + matrix multiply on the trivial path).
-    //
-    // F_p is maintained by the von-Mises return mapping, which clamps
-    // its singular values to `[0.5, 2.0]` — `det(F_p)` is therefore
-    // bounded in `[0.125, 8.0]` and always finite. A NaN / singular
-    // F_p here means the upstream return mapping accepted a bad step;
-    // catch it loudly in debug builds.
-    let fp_det = fp.determinant();
-    debug_assert!(
-        fp_det.is_finite(),
-        "neo_hookean_plastic: non-finite det(F_p) ({fp_det})"
-    );
-    let f_mat = if (fp_det - 1.0).abs() < 1.0e-9 {
-        // F_p = I (or numerically indistinguishable) — skip the inverse.
-        f_full
-    } else if fp_det.abs() > 1.0e-12 {
-        f_full * fp.inverse()
-    } else {
-        // Singular F_p — should not happen with the singular-value
-        // clamp in `apply_vonmises_return_mapping`. Fall back to the
-        // pure-elastic gradient so the per-tet step doesn't blow up,
-        // but make this path loud in debug.
-        debug_assert!(false, "neo_hookean_plastic: singular F_p (det={fp_det})");
-        f_full
-    };
-
-    // Useful quantities.
-    let j = f_mat.determinant();
-    let lam_safe = if lam.abs() > 1.0e-6 {
-        lam
-    } else {
-        1.0e-6_f64.copysign(lam.signum())
-    };
-    let alpha = 1.0 + mu / lam_safe;
-
-    // Cofactor matrix (adjugate) — numerically stable when J ≈ 0.
-    let cof = cofactor3(f_mat);
-
-    // First Piola-Kirchhoff stress P = μ·F + s·cof(F), with
-    // s = λ · (J - α). Multiplied by rest volume.
-    let s = lam * (j - alpha);
-    let p_mat = mat3_add(mat3_scale(f_mat, mu), mat3_scale(cof, s));
-    let p_vec = mat3_scale(p_mat, rest_vol);
-
-    // Per-vertex gradient column `m` from `Dm⁻¹` — Newton's
-    // `compute_G_matrix` equivalent. Newton/Warp uses row-major
-    // `Dm_inv[i, j]` (row i, column j); glam stores `Mat3` as
-    // column-major (`dm_inv.x_axis` is column 0). Concretely:
-    //   - v_order = 0:
-    //       `m_a = -(Dm⁻¹[0, a] + Dm⁻¹[1, a] + Dm⁻¹[2, a])`
-    //            = -(sum of column `a` in row-major terms)
-    //            = -(sum of `dm_inv.col(a)`'s components)
-    //   - v_order ∈ {1, 2, 3}:
-    //       `m = (Dm⁻¹[r, 0], Dm⁻¹[r, 1], Dm⁻¹[r, 2])`, with
-    //       `r = v_order - 1`. In glam's column-major basis,
-    //       `Dm⁻¹[r, c] = dm_inv.col(c)[r]` so the row-vector
-    //       reads `(x_axis[r], y_axis[r], z_axis[r])`.
-    let m: Vec3 = match order {
-        0 => Vec3::new(
-            -(dm_inv.x_axis.x + dm_inv.x_axis.y + dm_inv.x_axis.z),
-            -(dm_inv.y_axis.x + dm_inv.y_axis.y + dm_inv.y_axis.z),
-            -(dm_inv.z_axis.x + dm_inv.z_axis.y + dm_inv.z_axis.z),
-        ),
-        1 => Vec3::new(dm_inv.x_axis.x, dm_inv.y_axis.x, dm_inv.z_axis.x),
-        2 => Vec3::new(dm_inv.x_axis.y, dm_inv.y_axis.y, dm_inv.z_axis.y),
-        _ => Vec3::new(dm_inv.x_axis.z, dm_inv.y_axis.z, dm_inv.z_axis.z),
-    };
-
-    // Force = -P·m. P is a 3×3 written column-major; multiplying by
-    // the per-vertex gradient `m` is the standard reduction in
-    // Newton's `assemble_tet_vertex_force_and_hessian`.
-    let f_clean = -(p_vec.x_axis * m.x + p_vec.y_axis * m.y + p_vec.z_axis * m.z);
-
-    // Hessian = rest_vol · (μ · I9 + λ · cof_vec ⊗ cof_vec) projected
-    // onto the per-vertex 3×3 block.
-    //
-    // For a single vertex `i` with gradient `m`, the projection is
-    //   H_v = m·mᵀ · (μ · I3 + λ · (cof · cof)?)
-    // ...but the precise form per Newton's
-    // `assemble_tet_vertex_force_and_hessian` is more involved. We
-    // implement it directly: given the 9×9 Hessian
-    //   H = rest_vol · (μ · I9 + λ · cof_vec ⊗ cof_vec),
-    // the per-vertex 3×3 block is
-    //   H_v[a, b] = sum over (i, j) of m[i] · H[3i+a, 3j+b] · m[j].
-    // For this Neo-Hookean form (μ on the diagonal + λ · outer), the
-    // per-vertex 3×3 block reduces to:
-    //   H_v = m·mᵀ · (μ + λ · |cof_block ⊗ m|²) — but more precisely:
-    //   H_v_diag = (μ · |m|² + λ · (cof · m)·(cof · m)ᵀ) · rest_vol
-    // where (cof · m) is the 3-vector formed by treating cof as 3×3.
-    //
-    // We implement it directly from the vec9 outer-product form:
-    let cof_m = cof.x_axis * m.x + cof.y_axis * m.y + cof.z_axis * m.z;
-    let mu_term = mat3_scale(Mat3::IDENTITY, mu * m.dot(m));
-    let lam_term = crate::math::Mat3::from_cols(cof_m * cof_m.x, cof_m * cof_m.y, cof_m * cof_m.z);
-    let h_block = mat3_scale(mat3_add(mu_term, mat3_scale(lam_term, lam)), rest_vol);
-
-    // Tikhonov-projection safety net: clamp the diagonal to a tiny
-    // positive floor so the per-vertex Hessian is strictly SPD even
-    // when an inverted tet would otherwise produce a sign-indefinite
-    // contribution. Negligible compared to the inertia + spring
-    // diagonals; documented in `solvers/vbd.rs` module docs.
-    let h_floor = 1.0e-8_f64 * rest_vol.max(1.0e-12);
-    let h_block = crate::math::Mat3::from_cols(
-        Vec3::new(
-            h_block.x_axis.x.max(h_floor),
-            h_block.x_axis.y,
-            h_block.x_axis.z,
-        ),
-        Vec3::new(
-            h_block.y_axis.x,
-            h_block.y_axis.y.max(h_floor),
-            h_block.y_axis.z,
-        ),
-        Vec3::new(
-            h_block.z_axis.x,
-            h_block.z_axis.y,
-            h_block.z_axis.z.max(h_floor),
-        ),
-    );
-
-    (f_clean, h_block)
+/// Elastic material of every cloth membrane, validated for 2-D use.
+pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElasticMaterial>> {
+    let models = model.membrane_model.host()?;
+    let mu = model.membrane_mu.host()?;
+    let lambda = model.membrane_lambda.host()?;
+    let n = model.membrane_count;
+    if models.len() != n || mu.len() != n || lambda.len() != n || model.membrane_measure.len() != n
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: membrane arrays do not match membrane_count".into(),
+        ));
+    }
+    (0..n)
+        .map(|t| {
+            let material = ElasticMaterial {
+                model: ElasticModel::try_from(models[t])?,
+                mu: mu[t],
+                lambda: lambda[t],
+            };
+            material.validate(2)?;
+            Ok(material)
+        })
+        .collect()
 }
 
-/// Determinant gradient, including singular matrices.
-#[inline]
-fn cofactor3(m: crate::math::Mat3) -> crate::math::Mat3 {
-    crate::math::Mat3::from_cols(
-        m.y_axis.cross(m.z_axis),
-        m.z_axis.cross(m.x_axis),
-        m.x_axis.cross(m.y_axis),
-    )
+/// Viscosity of every cloth membrane, checked finite and non-negative.
+pub(crate) fn membrane_viscosities(model: &Model) -> Result<Vec<Real>> {
+    let viscosity = model.membrane_viscosity.host()?;
+    if viscosity.len() != model.membrane_count
+        || viscosity.iter().any(|v| !v.is_finite() || *v < 0.0)
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: membrane viscosity must be finite, non-negative and per membrane".into(),
+        ));
+    }
+    Ok(viscosity.to_vec())
+}
+
+/// Elastic material of every tet, validated for 3-D use.
+pub(crate) fn tet_materials(model: &Model) -> Result<Vec<ElasticMaterial>> {
+    let models = model.tet_model.host()?;
+    let mu = model.tet_mu.host()?;
+    let lambda = model.tet_lambda.host()?;
+    if models.len() != model.tet_count
+        || mu.len() != model.tet_count
+        || lambda.len() != model.tet_count
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: tet material arrays do not match tet_count".into(),
+        ));
+    }
+    (0..model.tet_count)
+        .map(|t| {
+            let material = ElasticMaterial {
+                model: ElasticModel::try_from(models[t])?,
+                mu: mu[t],
+                lambda: lambda[t],
+            };
+            material.validate(3)?;
+            Ok(material)
+        })
+        .collect()
 }
 
 /// Discrete hinge bending energy on a CABLE triple `(v_prev, v_mid,
@@ -2407,31 +2389,7 @@ fn solve_3x3(h: crate::math::Mat3, f: Vec3) -> Option<Vec3> {
     Some(h.inverse() * f)
 }
 
-/// Stage 20.3 — per-tet von Mises return-mapping pass (CPU oracle).
-///
-/// For each tet:
-///  1. Compute trial `F = Ds · Dm⁻¹` from the post-step positions.
-///  2. Compute trial elastic gradient `F_e_trial = F · F_p⁻¹` and SVD
-///     it: `F_e_trial = U · Σ · Vᵀ`.
-///  3. Take Hencky log strains `ε = log(σ)`, split into mean +
-///     deviator, and form the trial deviatoric Kirchhoff stress
-///     `s = 2μ · dev(ε)`.
-///  4. Check yield: `f = ‖s‖ - sqrt(2/3) · σ_y(ε_p)` with
-///     `σ_y(ε_p) = σ_y0 + H · ε_p`. If `f ≤ 0` → elastic, no update.
-///  5. Else: compute plastic multiplier
-///     `Δγ = f / (2μ + (2/3)·H)`; pull dev_ε back along the trial
-///     direction by `Δγ`; reconstruct `Σ_e = exp(ε_new)` and
-///     `F_e_new = U · Σ_e · Vᵀ`; set `F_p_new = F_e_new⁻¹ · F` and
-///     `ε_p ← ε_p + sqrt(2/3)·Δγ`.
-///
-/// Numerical guards:
-/// - Singular values clamped to `[1e-3, 1e3]` to keep `log(σ)` finite
-///   on a near-pancaked tet.
-/// - Plastic multiplier capped to half the trial deviator norm to
-///   avoid the classic "overshoot the yield surface and oscillate"
-///   pathology (line-search is overkill; this is enough damping).
-/// - `F_p` clamped to `det(F_p) ∈ [0.05, 20]` so a misbehaving tet
-///   doesn't propagate Inf into the next step.
+/// Logs the first dropped plastic step of the process.
 fn log_plasticity_dropped(reason: &'static str) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static LOGGED: AtomicBool = AtomicBool::new(false);
@@ -2444,6 +2402,7 @@ fn log_plasticity_dropped(reason: &'static str) {
     }
 }
 
+/// Applies the von Mises return map of every plastic tet to the substep's end positions.
 pub(crate) fn cpu_plasticity_return_map(
     model: &Model,
     particle_q: &[Vec3],
@@ -2451,273 +2410,41 @@ pub(crate) fn cpu_plasticity_return_map(
     eps_p: &mut [Real],
     alpha: &mut [crate::math::Mat3],
 ) -> Result<()> {
-    use crate::math::{Mat3, dense3::svd3};
+    use crate::math::Mat3;
     let tet_indices = model.tet_indices.host()?;
     let tet_dm_inv = model.tet_dm_inv.host()?;
     let tet_mu = model.tet_mu.host()?;
     let tet_yield = model.tet_yield_stress.host()?;
     let tet_hard = model.tet_hardening.host()?;
-    // Stage 20.4 — kinematic-hardening modulus c (Pa). When 0, the
-    // back-stress α stays at zero throughout (the per-tet update
-    // collapses to Stage 20.3's pure isotropic-hardening return map).
     let tet_kin_hard = model.tet_kinematic_hardening.host()?;
-    let n_tets = model.tet_count;
-
-    let sqrt_2_3 = (2.0_f64 / 3.0).sqrt();
-    for tet in 0..n_tets {
-        let sigma_y0 = tet_yield[tet];
-        // Pure-elastic short-circuit (back-compat path; F_p stays I).
-        if !sigma_y0.is_finite() || sigma_y0 > 1.0e29 {
+    for tet in 0..model.tet_count {
+        let plasticity = VonMises {
+            yield_stress: tet_yield[tet],
+            hardening: tet_hard[tet],
+            kinematic_hardening: tet_kin_hard[tet],
+        };
+        if plasticity.is_elastic() {
             continue;
         }
-        let mu = tet_mu[tet];
-        let h = tet_hard[tet];
-        // Stage 20.4 — per-tet kinematic-hardening modulus c. When the
-        // material was added with `MaterialNeoHookean::plastic` (no
-        // kinematic field), this stays 0 and the back-stress evolution
-        // is a no-op (Stage 20.3 back-compat).
-        let c_kin = tet_kin_hard.get(tet).copied().unwrap_or(0.0);
-
-        let v0 = particle_q[tet_indices[tet * 4] as usize];
-        let v1 = particle_q[tet_indices[tet * 4 + 1] as usize];
-        let v2 = particle_q[tet_indices[tet * 4 + 2] as usize];
-        let v3 = particle_q[tet_indices[tet * 4 + 3] as usize];
-        let dm_inv = tet_dm_inv[tet];
-        let ds = Mat3::from_cols(v1 - v0, v2 - v0, v3 - v0);
-        let f_full = ds * dm_inv;
-
-        let fp_old = fp[tet];
-        let fp_det = fp_old.determinant();
-        if !fp_det.is_finite() || fp_det.abs() < 1.0e-12 {
-            // Degenerate F_p_prev. The singular-value clamp below
-            // bounds det(F_p) ∈ [0.125, 8] so reaching this branch
-            // means F_p was poisoned upstream — likely a non-finite
-            // particle position or a kernel that bypassed the clamp.
-            // Loud in debug; in release we reset F_p and emit a
-            // one-shot trace so the next step is well-defined.
-            debug_assert!(
-                false,
-                "von_mises_return_mapping: degenerate F_p_prev (det={fp_det}) tet={tet}"
-            );
-            log_plasticity_dropped("F_p_prev degenerate");
-            fp[tet] = Mat3::IDENTITY;
-            continue;
-        }
-        let fe_trial = f_full * fp_old.inverse();
-
-        let (u_mat, sigma_raw, v_mat) = svd3(fe_trial);
-        // Clamp singular values to keep log finite. A pancaked tet
-        // (σ near 0) would otherwise drive trace_eps → -∞ and the
-        // return mapping would project back to a degenerate state.
-        let sigma = crate::math::Vec3::new(
-            sigma_raw.x.clamp(1.0e-3, 1.0e3),
-            sigma_raw.y.clamp(1.0e-3, 1.0e3),
-            sigma_raw.z.clamp(1.0e-3, 1.0e3),
-        );
-        let eps = crate::math::Vec3::new(sigma.x.ln(), sigma.y.ln(), sigma.z.ln());
-        let trace_eps = eps.x + eps.y + eps.z;
-        let mean = trace_eps / 3.0;
-        let dev = crate::math::Vec3::new(eps.x - mean, eps.y - mean, eps.z - mean);
-
-        // Stage 20.4 — kinematic-hardening (Prager / Ziegler) back-stress.
-        //
-        // The yield function shifts from `‖dev(τ)‖` (Stage 20.3) to
-        // `‖dev(τ) - α‖` where `α` is a 3×3 symmetric tensor evolved
-        // per Prager. We work in the trial-strain principal frame
-        // (the SVD's `U` rotation, equivalently `Vᵀ` for symmetric
-        // strain): project `α` into that frame as `α_local = Uᵀ·α·U`,
-        // take the diagonal as the principal back-stress vector
-        // (off-diagonals are physically zero in the principal frame
-        // for an aligned load; non-zero only when the load axis
-        // rotates between substeps — small dt keeps that bounded).
-        // After the return mapping updates the principal back-stress
-        // diagonal we rotate it back: `α_new = U·diag(α_local_diag)·Uᵀ`,
-        // preserving symmetry by construction.
-        //
-        // Trial Kirchhoff deviator (principal): `s_p = 2μ · dev`.
-        // Project α into the principal frame.
-        let alpha_old = alpha[tet];
-        // α_local = Uᵀ · α · U. In glam (column-major) `m.transpose()`
-        // gives Uᵀ, so `Uᵀ · α · U` reads `u_mat.transpose() * α * u_mat`.
-        let alpha_local: Mat3 = u_mat.transpose() * alpha_old * u_mat;
-        // Principal back-stress vector (diagonal). Symmetrise via
-        // diag-only — the off-diagonals carry no useful physical
-        // information for the von-Mises projection.
-        let alpha_p = crate::math::Vec3::new(
-            alpha_local.x_axis.x,
-            alpha_local.y_axis.y,
-            alpha_local.z_axis.z,
-        );
-        // Shifted principal deviator: ξ = 2μ·dev - α_p.
-        let two_mu = 2.0 * mu;
-        let xi = crate::math::Vec3::new(
-            two_mu * dev.x - alpha_p.x,
-            two_mu * dev.y - alpha_p.y,
-            two_mu * dev.z - alpha_p.z,
-        );
-        let xi_norm = xi.length();
-        // Trial state norm reused below for damping (unused after the
-        // back-stress refactor; kept for the existing two-tier
-        // plasticity damping call signature).
-        let _dev_norm = dev.length();
-
-        // von Mises yield: f = ‖ξ‖ - √(2/3)·σ_y. Note ξ already
-        // carries 2μ·dev so the test is in stress units.
-        let sigma_y = sigma_y0 + h * eps_p[tet];
-        let f_yield = xi_norm - sqrt_2_3 * sigma_y;
-        if f_yield <= 0.0 || xi_norm < 1.0e-12 {
-            continue;
-        }
-        // Closed-form plastic multiplier for linear isotropic +
-        // kinematic hardening (consistent return mapping):
-        //   Δγ = f_yield / (2μ + (2/3)·H + (2/3)·c)
-        // Notes:
-        // - The kinematic-hardening contribution (2/3)·c grows the
-        //   denominator the same way `H` does, so any positive `c`
-        //   shrinks the per-step plastic flow — desirable, this is
-        //   what makes back-stress "well-behaved" under cyclic loading.
-        // - When c = 0 the expression collapses to Stage 20.3.
-        let denom = two_mu + (2.0 / 3.0) * h + (2.0 / 3.0) * c_kin;
-        let dgamma = (f_yield / denom).max(0.0);
-        // Damping caps (overshoot defuse). Same two-tier cap structure
-        // as Stage 20.3 — the closed-form return map is a single Newton
-        // step on the non-linear yield function and can oscillate.
-        //   (a) Δγ ≤ 0.1 · ‖ξ‖ / (2μ)  — proportional to trial.
-        //   (b) Δγ ≤ 0.01 (abs absolute strain-rate cap).
-        let dgamma = dgamma.min(0.1 * xi_norm / two_mu.max(1.0)).min(0.01);
-        // Plastic strain increment (the actual logarithmic-strain
-        // pull-back along the shifted-deviator direction).
-        let dev_strain_increment = dgamma;
-        // Plastic flow direction in the principal frame: n̂ = ξ / ‖ξ‖.
-        let n_hat = xi / xi_norm;
-        // Pull the *shifted* deviator back: dev ← dev - Δγ · n̂.
-        // (Equivalent to `2μ·dev - 2μ·Δγ·n̂` then re-divide by 2μ;
-        // the back-stress evolves separately.)
-        let new_dev = dev - n_hat * dev_strain_increment;
-        let new_eps = crate::math::Vec3::new(new_dev.x + mean, new_dev.y + mean, new_dev.z + mean);
-        let new_sigma = crate::math::Vec3::new(
-            new_eps.x.exp().clamp(0.05, 20.0),
-            new_eps.y.exp().clamp(0.05, 20.0),
-            new_eps.z.exp().clamp(0.05, 20.0),
-        );
-        let sigma_diag = Mat3::from_cols(
-            Vec3::new(new_sigma.x, 0.0, 0.0),
-            Vec3::new(0.0, new_sigma.y, 0.0),
-            Vec3::new(0.0, 0.0, new_sigma.z),
-        );
-        let fe_new = u_mat * sigma_diag * v_mat.transpose();
-        let fe_det = fe_new.determinant();
-        if !fe_det.is_finite() || fe_det.abs() < 1.0e-12 {
-            // F_e_new collapsed to a degenerate (or NaN) state — the
-            // singular values were clamped to [0.05, 20] above so this
-            // requires a non-finite Δγ or u_mat / v_mat. Loud in debug;
-            // in release we skip the plastic update for this tet.
-            debug_assert!(
-                false,
-                "von_mises_return_mapping: degenerate F_e_new (det={fe_det}) tet={tet}"
-            );
-            log_plasticity_dropped("F_e_new degenerate");
-            continue;
-        }
-        // F = F_e · F_p ⇒ F_p_new = F_e_new⁻¹ · F.
-        let fp_new = fe_new.inverse() * f_full;
-        // Sanity-clamp det(F_p) so a misbehaving step doesn't poison
-        // the next one. det(F_p) ≈ 1 corresponds to volume-preserving
-        // plastic flow (the von Mises model is volume-preserving by
-        // construction; small drift is from the discrete return map).
-        let fp_new_det = fp_new.determinant();
-        if !fp_new_det.is_finite() || fp_new_det.abs() < 0.05 || fp_new_det.abs() > 20.0 {
-            // F_p drifted outside the volume-preserving envelope —
-            // either a NaN (upstream bug) or a return-mapping
-            // overshoot. Loud in debug; in release we keep the prior
-            // F_p so the next step is well-defined.
-            debug_assert!(
-                false,
-                "von_mises_return_mapping: F_p_new det out of bounds ({fp_new_det}) tet={tet}"
-            );
-            log_plasticity_dropped("F_p_new det out of bounds");
-            continue;
-        }
-        // Robust per-singular-value clamp on F_p_new: the next step's
-        // elastic computation `F · F_p⁻¹` blows up when σ_min(F_p) is
-        // small and produces near-degenerate F_e when σ_max is large.
-        // Clamp σ ∈ [0.5, 2.0] in place — much cheaper than a full
-        // line search on Δγ, and bounded enough that the multi-step
-        // plastic flow accumulates correctly. We force F_p to
-        // det > 0 by taking |σ| in the SVD and flipping the smallest
-        // |σ|-column of the reconstruction if it ended up reflective.
-        let (fp_u, fp_sigma, fp_v) = svd3(fp_new);
-        let fp_sigma_clamped = crate::math::Vec3::new(
-            fp_sigma.x.abs().clamp(0.5, 2.0),
-            fp_sigma.y.abs().clamp(0.5, 2.0),
-            fp_sigma.z.abs().clamp(0.5, 2.0),
-        );
-        let fp_diag = Mat3::from_cols(
-            Vec3::new(fp_sigma_clamped.x, 0.0, 0.0),
-            Vec3::new(0.0, fp_sigma_clamped.y, 0.0),
-            Vec3::new(0.0, 0.0, fp_sigma_clamped.z),
-        );
-        let mut fp_clamped = fp_u * fp_diag * fp_v.transpose();
-        if fp_clamped.determinant() < 0.0 {
-            let mut min_i = 0;
-            if fp_sigma_clamped.y < fp_sigma_clamped[min_i] {
-                min_i = 1;
+        let x: [Vec3; 4] = std::array::from_fn(|i| particle_q[tet_indices[tet * 4 + i] as usize]);
+        let f = Mat3::from_cols(x[1] - x[0], x[2] - x[0], x[3] - x[0]) * tet_dm_inv[tet];
+        match plasticity.return_map(tet_mu[tet], f, fp[tet], eps_p[tet], alpha[tet]) {
+            PlasticStep::Elastic => {}
+            PlasticStep::Flow {
+                f_plastic,
+                plastic_strain,
+                back_stress,
+            } => {
+                fp[tet] = f_plastic;
+                eps_p[tet] = plastic_strain;
+                alpha[tet] = back_stress;
             }
-            if fp_sigma_clamped.z < fp_sigma_clamped[min_i] {
-                min_i = 2;
-            }
-            // Flip column `min_i`.
-            let mut cols = [fp_clamped.x_axis, fp_clamped.y_axis, fp_clamped.z_axis];
-            cols[min_i] = -cols[min_i];
-            fp_clamped = Mat3::from_cols(cols[0], cols[1], cols[2]);
-        }
-        fp[tet] = fp_clamped;
-        // Equivalent plastic strain accumulator: classic √(2/3)·Δγ.
-        eps_p[tet] = (eps_p[tet] + sqrt_2_3 * dev_strain_increment).min(10.0);
-
-        // ── Stage 20.4 — back-stress evolution (Prager rule) ─────
-        // `α_p_new = α_p + (2/3)·c·Δγ·n̂` in the principal frame,
-        // then rotate back to world via `α = U·diag(α_p_new)·Uᵀ`.
-        // No-op when c == 0 (Stage 20.3 path: α stays 0).
-        if c_kin > 0.0 {
-            let dalpha_p = n_hat * ((2.0 / 3.0) * c_kin * dev_strain_increment);
-            let alpha_p_new = alpha_p + dalpha_p;
-            // Cap the magnitude of α to prevent runaway accumulation
-            // (the yield surface itself is bounded by the
-            // Tikhonov-style F_p clamp upstream; back-stress doesn't
-            // need to exceed the absolute material strength). Cap is
-            // generous — `100·σ_y0` lets the canonical Bauschinger
-            // demo accumulate without saturation.
-            let alpha_cap = (100.0 * sigma_y0).max(1.0e6);
-            let alpha_p_clamped = crate::math::Vec3::new(
-                alpha_p_new.x.clamp(-alpha_cap, alpha_cap),
-                alpha_p_new.y.clamp(-alpha_cap, alpha_cap),
-                alpha_p_new.z.clamp(-alpha_cap, alpha_cap),
-            );
-            let alpha_diag = Mat3::from_cols(
-                Vec3::new(alpha_p_clamped.x, 0.0, 0.0),
-                Vec3::new(0.0, alpha_p_clamped.y, 0.0),
-                Vec3::new(0.0, 0.0, alpha_p_clamped.z),
-            );
-            let alpha_world = u_mat * alpha_diag * u_mat.transpose();
-            // Symmetrise — guard against numerical drift introducing
-            // antisymmetric components.
-            let alpha_sym = mat3_scale(mat3_add(alpha_world, alpha_world.transpose()), 0.5);
-            // Final sanity check on the back-stress diagonal: NaN here
-            // means the kinematic-hardening update derailed (e.g. a
-            // non-finite n_hat). Loud in debug; in release we skip the
-            // back-stress write so the next step uses the prior α.
-            let alpha_finite = alpha_sym.x_axis.x.is_finite()
-                && alpha_sym.y_axis.y.is_finite()
-                && alpha_sym.z_axis.z.is_finite();
-            debug_assert!(
-                alpha_finite,
-                "von_mises_return_mapping: non-finite back-stress diag at tet={tet}"
-            );
-            if alpha_finite {
-                alpha[tet] = alpha_sym;
-            } else {
-                log_plasticity_dropped("back-stress non-finite");
+            PlasticStep::Dropped(reason) => {
+                log_plasticity_dropped(reason);
+                let det = fp[tet].determinant();
+                if !det.is_finite() || det.abs() < 1.0e-12 {
+                    fp[tet] = Mat3::IDENTITY;
+                }
             }
         }
     }
@@ -2730,31 +2457,6 @@ mod tests {
     use crate::core::WorldId;
     use crate::math::Real;
     use crate::sim::{Contacts, ModelBuilder};
-
-    #[test]
-    fn cofactor_matches_determinant_gradient() {
-        use crate::math::Mat3;
-        for f in [
-            Mat3::from_cols(
-                Vec3::new(1.2, 0.3, -0.2),
-                Vec3::new(0.1, 0.8, 0.4),
-                Vec3::new(-0.3, 0.2, 1.1),
-            ),
-            Mat3::from_cols(Vec3::X, Vec3::Y, Vec3::X + Vec3::Y),
-        ] {
-            let gradient = cofactor3(f).to_cols_array();
-            for i in 0..9 {
-                let mut plus = f.to_cols_array();
-                let mut minus = plus;
-                plus[i] += 1e-6;
-                minus[i] -= 1e-6;
-                let derivative = (Mat3::from_cols_array(&plus).determinant()
-                    - Mat3::from_cols_array(&minus).determinant())
-                    / 2e-6;
-                assert!((gradient[i] - derivative).abs() < 1e-8);
-            }
-        }
-    }
 
     /// Smoke: CPU VBD on a 4×4 cloth runs end-to-end without NaNs
     /// and the cloth actually falls.
@@ -2895,7 +2597,7 @@ mod tests {
     /// without any tet's F_p going degenerate. Cheap; no GPU adapter.
     #[test]
     fn cpu_jelly_cube_plastic_compress_release() {
-        use crate::sim::MaterialNeoHookean;
+        use crate::sim::TetMaterial;
         let n = 3u32;
         let side = 0.3_f64;
         let mut b = ModelBuilder::new();
@@ -2959,14 +2661,13 @@ mod tests {
                 }
             }
         }
-        let materials = [MaterialNeoHookean {
-            viscosity: Default::default(),
-            youngs: 5.0e3,
-            poisson: 0.3,
-            yield_stress: 5.0e1,
-            hardening: 1.0e3,
-            kinematic_hardening: 0.0,
-        }];
+        let materials = [TetMaterial::neo_hookean(5.0e3, 0.3)
+            .unwrap()
+            .with_plasticity(VonMises {
+                yield_stress: 5.0e1,
+                hardening: 1.0e3,
+                kinematic_hardening: 0.0,
+            })];
         let mat_idx: Vec<u32> = vec![0; tets.len()];
         b.add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
             .unwrap();
@@ -3036,7 +2737,7 @@ mod tests {
     /// no spatial discretisation, just one tet.
     #[test]
     fn cpu_single_tet_yields_and_retains_set() {
-        use crate::sim::MaterialNeoHookean;
+        use crate::sim::TetMaterial;
         let mut b = ModelBuilder::new();
         b.set_linear_damping(0.4);
         b.set_world_gravity(WorldId(0), Vec3::ZERO);
@@ -3045,14 +2746,13 @@ mod tests {
         let p1 = b.add_particle(Vec3::new(1.0, 0.0, 0.0), 0.05, 0.01, WorldId(0));
         let p2 = b.add_particle(Vec3::new(0.0, 1.0, 0.0), 0.05, 0.01, WorldId(0));
         let p3 = b.add_particle(Vec3::new(0.0, 0.0, 1.0), 0.05, 0.01, WorldId(0));
-        let mat = MaterialNeoHookean {
-            viscosity: Default::default(),
-            youngs: 1.0e4,
-            poisson: 0.3,
-            yield_stress: 50.0,
-            hardening: 100.0,
-            kinematic_hardening: 0.0,
-        };
+        let mat = TetMaterial::neo_hookean(1.0e4, 0.3)
+            .unwrap()
+            .with_plasticity(VonMises {
+                yield_stress: 50.0,
+                hardening: 100.0,
+                kinematic_hardening: 0.0,
+            });
         b.add_tet_mesh_per_material(&[[p0, p1, p2, p3]], &[mat], &[0], None)
             .unwrap();
         // Pin all four particles so we can write-driven deform.

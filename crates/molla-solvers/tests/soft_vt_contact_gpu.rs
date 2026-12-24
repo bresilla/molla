@@ -10,7 +10,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, State};
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Six-tet decomposition of a unit cube — same layout as the CPU
@@ -99,7 +99,7 @@ fn build_jelly_drop_scene() -> (Model, u32, u32) {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -176,7 +176,7 @@ fn build_small_jelly_on_cloth() -> (Model, u32, u32) {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)

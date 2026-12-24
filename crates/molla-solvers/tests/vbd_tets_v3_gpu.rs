@@ -26,7 +26,8 @@
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder};
+use molla_math::constitutive::VonMises;
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Tetrahedrise a single axis-aligned cube cell into 6 tets sharing
@@ -64,7 +65,7 @@ fn build_multi_material_cube<F>(
     centre: Vec3,
     side: Real,
     n: u32,
-    materials: &[MaterialNeoHookean],
+    materials: &[TetMaterial],
     mut pick_material: F,
     drop_floor: bool,
 ) -> (Model, u32, u32)
@@ -142,8 +143,8 @@ fn multi_material_jelly_cube() {
     let cube_b_centre = Vec3::new(0.5, 0.0, 0.0);
     // Material 0: soft (E = 1e3). Material 1: stiff (E = 1e7).
     let materials = [
-        MaterialNeoHookean::elastic(1.0e3, 0.3),
-        MaterialNeoHookean::elastic(1.0e7, 0.3),
+        TetMaterial::neo_hookean(1.0e3, 0.3).unwrap(),
+        TetMaterial::neo_hookean(1.0e7, 0.3).unwrap(),
     ];
 
     let mut b = ModelBuilder::new();
@@ -342,14 +343,13 @@ fn plasticity_yield_holds_permanent_set() {
     // enough that ε_p hits the saturation cap reasonably quickly,
     // which simplifies the test assertion (no need to chase a moving
     // yield surface).
-    let materials = [MaterialNeoHookean {
-        viscosity: Default::default(),
-        youngs: 5.0e3,
-        poisson: 0.3,
-        yield_stress: 5.0e1,
-        hardening: 1.0e3,
-        kinematic_hardening: 0.0,
-    }];
+    let materials = [TetMaterial::neo_hookean(5.0e3, 0.3)
+        .unwrap()
+        .with_plasticity(VonMises {
+            yield_stress: 5.0e1,
+            hardening: 1.0e3,
+            kinematic_hardening: 0.0,
+        })];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     b.add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
         .unwrap();
@@ -520,7 +520,7 @@ fn tet_vs_rigid_sphere_no_penetration() {
     let centre = Vec3::new(0.0, 1.5, 0.0);
     let side = 0.4_f64;
     let n = 3u32;
-    let materials = [MaterialNeoHookean::elastic(1.0e5, 0.4)];
+    let materials = [TetMaterial::neo_hookean(1.0e5, 0.4).unwrap()];
 
     // We build the model directly in the block below (the helper
     // doesn't expose the sphere shape).

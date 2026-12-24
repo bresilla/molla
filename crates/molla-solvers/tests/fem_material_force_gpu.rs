@@ -4,7 +4,7 @@ use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_kernels::soft_rigid_solve::SoftMaterialIterationKernel;
 use molla_math::{Mat3, Quat, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, TetViscosity};
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, TetViscosity};
 use molla_solvers::{Solver, VbdSolver};
 use wgpu::util::DeviceExt;
 
@@ -34,7 +34,7 @@ fn model(pinned: bool, viscous: bool) -> Model {
             WorldId(0),
         );
     }
-    let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+    let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
     if viscous {
         material.viscosity = TetViscosity {
             shear: 1379.3103448275863,
@@ -413,7 +413,7 @@ fn translated_thin_tet_force_matches_projected_geometry() {
         builder
             .add_tet_mesh_per_material(
                 &[[0, 1, 2, 3]],
-                &[MaterialNeoHookean::elastic(2e6, 0.45)],
+                &[TetMaterial::neo_hookean(2e6, 0.45).unwrap()],
                 &[0],
                 None,
             )
@@ -447,7 +447,7 @@ fn translated_thin_tet_force_matches_projected_geometry() {
         );
         let mu = project(model.tet_mu.host().unwrap()[0]);
         let lam = project(model.tet_lambda.host().unwrap()[0]);
-        let stress = (f - cof) * mu + cof * ((lam + mu) * (f.determinant() - 1.0));
+        let stress = (f - cof) * mu + cof * (lam * (f.determinant() - 1.0));
         let volume = project(model.tet_rest_volume.host().unwrap()[0]);
         let inverse_mass = project(model.particle_inv_mass.host().unwrap()[0]);
         let rows = inverse.transpose();
@@ -517,7 +517,7 @@ fn rotated_thin_tet_increment_matches_projected_force() {
             for p in points {
                 builder.add_particle(p, 0.00005, 0.0, WorldId(0));
             }
-            let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+            let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
             if viscous {
                 material.viscosity = TetViscosity {
                     shear: 1379.3103448275863,
@@ -578,7 +578,9 @@ fn rotated_thin_tet_increment_matches_projected_force() {
             );
             let mu = project(model.tet_mu.host().unwrap()[0]);
             let lam = project(model.tet_lambda.host().unwrap()[0]);
-            let mut stress = (f - cof) * mu + cof * ((lam + mu) * (f.determinant() - 1.0));
+            let elastic_stress = ((f - cof) * mu + cof * (lam * (f.determinant() - 1.0)))
+                * plastic.inverse().transpose();
+            let mut viscous_stress = Mat3::ZERO;
             if viscous {
                 let strain = (previous.transpose() * increment
                     + increment.transpose() * previous
@@ -588,8 +590,9 @@ fn rotated_thin_tet_increment_matches_projected_force() {
                 let rate_stress = (strain - Mat3::IDENTITY * (trace / 3.0))
                     * (2.0 * project(material.viscosity.shear))
                     + Mat3::IDENTITY * (project(material.viscosity.bulk) * trace);
-                stress += total_f * rate_stress * (1.0 / h);
+                viscous_stress = total_f * rate_stress * (1.0 / h);
             }
+            let stress = elastic_stress + viscous_stress;
             let rows = inverse.transpose();
             let gradients = [
                 -(rows.x_axis + rows.y_axis + rows.z_axis),

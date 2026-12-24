@@ -4,7 +4,7 @@ use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_kernels::VbdClothKernel;
 use molla_math::{Mat3, Vec3};
-use molla_sim::{MaterialNeoHookean, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{TetMaterial, Model, ModelBuilder, State, TetViscosity};
 
 #[path = "common/gpu_readback.rs"]
 #[allow(dead_code)]
@@ -18,7 +18,7 @@ fn model(tets: usize) -> Model {
         builder.add_particle(p * 0.02, 0.002, 0.0, WorldId(0));
     }
     if tets > 0 {
-        let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+        let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
         material.viscosity = TetViscosity {
             shear: 1379.3103448275863,
             bulk: 13333.333333333336,
