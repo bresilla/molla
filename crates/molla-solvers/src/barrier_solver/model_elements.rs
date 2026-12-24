@@ -9,7 +9,7 @@ fn invalid(detail: &str) -> Error {
     Error::Solver(format!("barrier solver: {detail}"))
 }
 
-fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
+fn tet_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     let count = m.tet_count;
     if m.tet_indices.len()
         != count
@@ -21,6 +21,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     for length in [
         m.tet_dm_inv.len(),
         m.tet_rest_volume.len(),
+        m.tet_model.len(),
         m.tet_mu.len(),
         m.tet_lambda.len(),
         m.tet_viscosity.len(),
@@ -37,6 +38,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     let ids = m.tet_indices.host()?;
     let inverse = m.tet_dm_inv.host()?;
     let volume = m.tet_rest_volume.host()?;
+    let model = m.tet_model.host()?;
     let mu = m.tet_mu.host()?;
     let lambda = m.tet_lambda.host()?;
     let viscosity = m.tet_viscosity.host()?;
@@ -49,7 +51,7 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     for t in 0..count {
         viscosity[t].validate()?;
         if viscosity[t].shear != 0.0 || viscosity[t].bulk != 0.0 {
-            return Err(invalid("legacy tet viscosity is not integrated"));
+            return Err(invalid("tet viscosity is not integrated"));
         }
         if yield_stress[t] != f64::INFINITY
             || hardening[t] != 0.0
@@ -57,19 +59,16 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
             || plastic[t] != Mat3::IDENTITY
             || strain[t] != 0.0
         {
-            return Err(invalid("legacy tet plasticity is not integrated"));
-        }
-        if !lambda[t].is_finite() {
-            return Err(invalid("nonfinite tet lambda"));
+            return Err(invalid("tet plasticity is not integrated"));
         }
         elements.push(ElasticElement::from_rest_coordinates(
             &ids[4 * t..4 * t + 4],
             inverse[t],
             volume[t],
             ElasticMaterial {
-                model: ElasticModel::StableNeoHookean,
+                model: ElasticModel::try_from(model[t])?,
                 mu: mu[t],
-                lambda: lambda[t] + mu[t],
+                lambda: lambda[t],
             },
         )?);
     }
@@ -77,16 +76,16 @@ fn legacy_elements(m: &Model) -> Result<Vec<ElasticElement>> {
 }
 
 pub(super) fn extract(m: &Model) -> Result<(ElasticElementSet, Vec<[u32; 3]>)> {
-    let mut legacy = legacy_elements(m)?;
-    let elements = if legacy.is_empty() {
+    let mut tets = tet_elements(m)?;
+    let elements = if tets.is_empty() {
         m.elastic_elements().clone()
     } else {
-        legacy.extend_from_slice(m.elastic_elements().as_slice());
+        tets.extend_from_slice(m.elastic_elements().as_slice());
         let initial = m.initial_particle_q.host()?;
         if initial.len() != m.particle_count {
             return Err(invalid("invalid initial particle length"));
         }
-        ElasticElementSet::new(initial, legacy)?
+        ElasticElementSet::new(initial, tets)?
     };
     let mut from_tets = vec![false; m.soft_surface_tris.len()];
     for surface in &m.soft_surfaces {

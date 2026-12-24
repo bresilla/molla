@@ -1,6 +1,6 @@
 use crate::gallery::prelude::*;
 use molla_core::{BodyId, WorldId};
-use molla_sim::{Contacts, Control, MaterialNeoHookean, Model, ModelBuilder, State};
+use molla_sim::{Contacts, Control, TetMaterial, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
@@ -133,7 +133,7 @@ fn build() -> Result<Box<dyn Scene>> {
             }
         }
     }
-    let materials = [MaterialNeoHookean::elastic(YOUNG, POISSON)];
+    let materials = [TetMaterial::neo_hookean(YOUNG, POISSON)?];
     b.add_tet_mesh_per_material(&tets, &materials, &vec![0; tets.len()], None)?;
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)?;
     let model = b.build()?;

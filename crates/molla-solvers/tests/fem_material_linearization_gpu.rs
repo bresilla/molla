@@ -3,7 +3,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Vec3};
-use molla_sim::{MaterialNeoHookean, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{TetMaterial, Model, ModelBuilder, State, TetViscosity};
 use molla_solvers::VbdSolver;
 use wgpu::util::DeviceExt;
 
@@ -107,7 +107,7 @@ fn model(viscous: bool, pinned: bool) -> Model {
             WorldId(0),
         );
     }
-    let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+    let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
     if viscous {
         material.viscosity = TetViscosity {
             shear: 1379.3103448275863,
@@ -154,7 +154,7 @@ fn residual(
     let cof = cofactor(f);
     let mu = scalar(model.tet_mu.host().unwrap()[0]);
     let lambda = scalar(model.tet_lambda.host().unwrap()[0]);
-    let mut stress = mu * (f - cof) + (lambda + mu) * (f.determinant() - 1.0) * cof;
+    let mut stress = mu * (f - cof) + lambda * (f.determinant() - 1.0) * cof;
     let viscosity = model.tet_viscosity.host().unwrap()[0];
     let strain = (previous.transpose() * increment
         + increment.transpose() * previous

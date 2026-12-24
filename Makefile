@@ -1690,6 +1690,18 @@ capture-gallery-all:
 verify-gallery:
 	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)
 
+# --- C1 deformables ---
+DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_extended_gpu vbd_tets_gpu vbd_tets_v3_gpu vbd_tets_v4_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+.PHONY: test-deformables test-deformables-gpu
+test-deformables:
+	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements
+	@$(CARGO) test --release -p molla-solvers --lib vbd
+	@$(CARGO) test --release --no-fail-fast -p molla-solvers $(foreach t,$(DEFORMABLE_CPU_TESTS),--test $(t))
+
+test-deformables-gpu:
+	@$(RUN_WITH) $(CARGO) test --release --no-fail-fast -p molla-solvers --features $(GPU_FEATURES) $(foreach t,$(DEFORMABLE_GPU_TESTS),--test $(t)) -- --ignored --test-threads=1 $(A)
+
 # --- D1 sensors ---
 .PHONY: test-sensor-rig test-sensor-rig-gpu
 
@@ -1745,10 +1757,10 @@ PRIMITIVE_GPU_LANES += test-model-layer-gpu
 
 test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants'
 
 test-model-layer-gpu:
-	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1
 
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar

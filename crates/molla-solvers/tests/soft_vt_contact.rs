@@ -6,7 +6,7 @@
 use molla_core::WorldId;
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder, compute_tet_surface_triangles};
+use molla_sim::{Contacts, TetMaterial, ModelBuilder, compute_tet_surface_triangles};
 use molla_solvers::{Solver, VbdSolver, gather_vt_contacts};
 
 /// Six-tet decomposition of a unit-cell cube. Vertex order:
@@ -165,7 +165,7 @@ fn tet_vertex_on_cloth_triangle_penalty_holds_under_gravity() {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -313,7 +313,7 @@ fn viewer_softbody_drop_scene_jelly_rests_on_cloth() {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -515,7 +515,7 @@ fn tet_cube_on_pinned_tet_block_softbody_contact() {
         0.0, // pinned tet block
         dx * 0.25,
     );
-    let lower_materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let lower_materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let lower_mat_idx = vec![0; lower_tets.len()];
     b.add_tet_mesh_per_material(&lower_tets, &lower_materials, &lower_mat_idx, None)
         .expect("lower pinned tet block");
@@ -528,7 +528,7 @@ fn tet_cube_on_pinned_tet_block_softbody_contact() {
         0.05,
         dx * 0.25,
     );
-    let upper_materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let upper_materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let upper_mat_idx = vec![0; upper_tets.len()];
     b.add_tet_mesh_per_material(&upper_tets, &upper_materials, &upper_mat_idx, None)
         .expect("upper dynamic tet cube");
