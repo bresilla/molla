@@ -7,7 +7,7 @@ use molla_sensors::echo::{
     Beam, EchoMaterial, EchoSetup, EchoSurfaces, Medium, ray_grid, scatter::trace,
 };
 use molla_sensors::radar::{Radar, RadarSpec, Window};
-use molla_sensors::{CpuRaycaster, RigidRays};
+use molla_sensors::{CpuRaycaster, RayFilter, RigidRays};
 use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry, RigidScene};
 use std::f64::consts::PI;
 
@@ -37,7 +37,7 @@ fn setup(surfaces: &EchoSurfaces, wavelength: Real) -> EchoSetup<'_> {
         surfaces,
         multipath: None,
         seed: 1,
-        exclude: BodyId::NONE,
+        filter: RayFilter::ALL,
         cell_spread: None,
     }
 }
