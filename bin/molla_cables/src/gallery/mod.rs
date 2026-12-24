@@ -138,6 +138,9 @@ scenes! {
     tendon_rig,
     muscle_arm,
     osc_arm,
+    radar_traffic,
+    ultrasonic_barn,
+    sonar_survey,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
