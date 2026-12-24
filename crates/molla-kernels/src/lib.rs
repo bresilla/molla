@@ -48,19 +48,11 @@ mod annotation;
 pub use annotation::{AnnotationBindings, AnnotationKernel};
 
 #[cfg(feature = "gpu")]
-mod actuator_delay;
+mod actuator_bank;
 #[cfg(feature = "gpu")]
 mod actuator_neural_lstm;
 #[cfg(feature = "gpu")]
 mod actuator_neural_mlp;
-#[cfg(feature = "gpu")]
-mod actuator_pd;
-#[cfg(feature = "gpu")]
-mod actuator_pid;
-#[cfg(feature = "gpu")]
-mod actuator_pipeline_pd;
-#[cfg(feature = "gpu")]
-mod actuator_pipeline_pid;
 #[cfg(feature = "gpu")]
 mod barrier_newton;
 pub mod batch_ik;
@@ -80,12 +72,6 @@ pub use cloud_process::{CloudDescriptor, CloudProcessBindings, CloudProcessKerne
 mod cloud_grid;
 #[cfg(feature = "gpu")]
 pub use cloud_grid::{CloudGridBindings, CloudGridKernel, CloudGridParams};
-#[cfg(feature = "gpu")]
-mod clamping_dc_motor;
-#[cfg(feature = "gpu")]
-mod clamping_max_effort;
-#[cfg(feature = "gpu")]
-mod clamping_position_based;
 #[cfg(feature = "gpu")]
 mod contact_sensor;
 #[cfg(feature = "gpu")]
@@ -135,6 +121,8 @@ mod robust_loss;
 mod scan;
 #[cfg(feature = "gpu")]
 mod scene_bounds;
+#[cfg(feature = "gpu")]
+mod scene_deformable;
 #[cfg(feature = "gpu")]
 mod scene_rebuild;
 #[cfg(feature = "gpu")]
@@ -201,19 +189,14 @@ mod xpbd_equality;
 mod xpbd_particles;
 
 #[cfg(feature = "gpu")]
-pub use actuator_delay::ActuatorDelayKernel;
+pub use actuator_bank::{
+    ACTUATOR_BANK_INFO, ACTUATOR_BANK_PARAMS, ActuatorBankBuffers, ActuatorBankKernel,
+    ActuatorBankShape,
+};
 #[cfg(feature = "gpu")]
 pub use actuator_neural_lstm::ActuatorNeuralLstmKernel;
 #[cfg(feature = "gpu")]
 pub use actuator_neural_mlp::ActuatorNeuralMlpKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pd::ActuatorPdKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pid::ActuatorPidKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pipeline_pd::ActuatorPipelinePdKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pipeline_pid::ActuatorPipelinePidKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
     BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
@@ -225,12 +208,6 @@ pub use batch_ik::{
 };
 #[cfg(feature = "gpu")]
 pub use bsr_solve::{BsrCgResult, BsrGmresResult, bsr_cg_gpu, bsr_gmres_gpu};
-#[cfg(feature = "gpu")]
-pub use clamping_dc_motor::ClampingDcMotorKernel;
-#[cfg(feature = "gpu")]
-pub use clamping_max_effort::ClampingMaxEffortKernel;
-#[cfg(feature = "gpu")]
-pub use clamping_position_based::ClampingPositionBasedKernel;
 #[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
@@ -296,6 +273,10 @@ pub use robust_loss::{LossPair, RobustLossKernel};
 pub use scan::ScanKernel;
 #[cfg(feature = "gpu")]
 pub use scene_bounds::{SceneBoundsBindings, SceneBoundsKernel};
+#[cfg(feature = "gpu")]
+pub use scene_deformable::{
+    DEFORMABLE_FAN, SceneDeformableBindings, SceneDeformableKernel, deformable_bounds_len,
+};
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::SceneRebuildKernel;
 #[cfg(feature = "gpu")]

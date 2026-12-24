@@ -149,7 +149,9 @@ ray/output memory budgets.
 | Heightfield | Full local triangulation at snapshot compilation |
 | ConvexHull | Triangulated once at snapshot compilation; degenerate (fewer than four non-coplanar points) hulls are unsupported |
 | RoundCylinder | Approximated by its dilated cylinder (`half_height + border_radius`, `radius + border_radius`); the rounded rim is not modelled |
-| SDF | Unsupported; rejected by default |
+| SDF (analytic torus, sphere, helical thread) | Zero level set meshed once by marching cubes, 48 cells along the longest axis |
+| Soft surfaces (cloth, tet-mesh boundaries) | Triangles over live `State::particle_q`, see [deformables](#deformables) |
+| Particles outside soft surfaces | Spheres of `particle_radius` at live `State::particle_q` |
 
 Heightfields preserve the simulation grid's X-max/Z-min to X-min/Z-max diagonal,
 origin and separate X/Z cell sizes. The one-time conversion creates `nx * nz`
@@ -167,6 +169,40 @@ To inspect a partially supported scene, explicitly choose
 `scene.unsupported_shapes()` for original shape indices and unsupported kinds.
 Those omitted shapes cannot occlude rays. A miss in such a scene is not proof of
 free space. `Reject` is the default so omission is not silently enabled.
+
+### Deformables
+
+Every owned-scene query (raycaster, cameras, LiDAR) also traces the model's
+particle-driven geometry against the `State` it is given:
+
+- each `Model::soft_surfaces` entry (cloth tessellations and tet-mesh boundary
+  triangles from `soft_surface_tris`) as triangles over `State::particle_q`;
+- every particle outside a soft surface's vertex range with a positive
+  `particle_radius` as a sphere.
+
+`scene.deformable_shapes()` returns their shape ids, which follow the model
+shapes: soft surface `k` reports `first_surface + k` and all free particles share
+`particles`. `shape_id_count()` is the model shape count plus these ids;
+`set_shape_colors` takes one color per id (deformables start at
+`DEFORMABLE_COLOR`), and cameras and LiDAR intensity use them like shape colors.
+`resolve_body` returns `BodyId::NONE` for a deformable id.
+
+Positions are read from the device copy of `particle_q` on every query, so
+moving cloth, soft bodies and particles needs no scene rebuild; the state's
+particle count must match the model the scene was compiled from. Primitives are
+bounded in chunks of 32 consecutive triangles or spheres and chunks in groups of
+32; the bounds are recomputed from live positions on the first aperture sample
+of each query, then every ray tests the groups, the chunks inside crossed groups
+and the primitives inside crossed chunks. A deformable hit replaces the traced
+rigid hit only when strictly nearer, and rays with an invalid scene pose stay
+invalid. Legacy raw-model queries do not see deformables.
+
+Granular (`molla-granular`) particles live outside `Model` and are not traced.
+
+`scene_deformable_gpu` checks ray distances, ids and normals on cloth from above
+and below, tet-cube faces, particle spheres, a rigid box hiding the cube, live
+moves of the cloth and a particle without a rebuild, per-pixel camera depth,
+segmentation and albedo of every id, and LiDAR intensity from a cloth color.
 
 ## Legacy model queries
 

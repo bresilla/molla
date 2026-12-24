@@ -1,6 +1,6 @@
 use molla_core::WorldId;
 use molla_math::{Mat3, Quat, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, State, TetViscosity};
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State, TetViscosity};
 use molla_solvers::{Solver, VbdSolver};
 
 #[cfg(feature = "gpu")]
@@ -21,10 +21,9 @@ fn model(viscosity: TetViscosity) -> Model {
     for point in REST {
         builder.add_particle(point, 1.0, 0.01, WorldId(0));
     }
-    let material = MaterialNeoHookean {
-        viscosity,
-        ..MaterialNeoHookean::elastic(2000.0, 0.3)
-    };
+    let material = TetMaterial::neo_hookean(2000.0, 0.3)
+        .unwrap()
+        .with_viscosity(viscosity);
     builder
         .add_tet_mesh_per_material(&[[0, 1, 2, 3]], &[material], &[0], None)
         .unwrap();

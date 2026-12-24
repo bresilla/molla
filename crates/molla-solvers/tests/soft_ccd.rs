@@ -7,7 +7,7 @@
 use molla_core::WorldId;
 use molla_geometry::vt_ccd;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder};
+use molla_sim::{Contacts, TetMaterial, ModelBuilder};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Six-tet decomposition of a unit-cell cube — same vertex order as
@@ -200,7 +200,7 @@ fn fast_soft_impact_no_tunnel() {
                 }
             }
         }
-        let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+        let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
         let mat_idx: Vec<u32> = vec![0; tets.len()];
         let _ = b
             .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -390,7 +390,7 @@ fn ccd_velocity_threshold_skips_slow() {
     ];
     let cell_tets = cube_to_six_tets(c);
     tets.extend_from_slice(&cell_tets);
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)

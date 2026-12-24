@@ -358,7 +358,7 @@ pub fn strand_static_proxy(world: &RigidWorld) -> Result<Option<RigidProxy>> {
 ///
 /// Each [`StrandRigid::step`] steps the world first, solves the strands against proxies of
 /// `bodies` (and of the static colliders, appended last) at the world's end state, then
-/// applies the strands' impulse to every dynamic body.
+/// moves every dynamic body to its corrected proxy pose and applies the strands' impulse.
 #[derive(Clone, Debug)]
 pub struct StrandRigid {
     pub bodies: Vec<BodyHandle>,
@@ -396,7 +396,12 @@ impl StrandRigid {
         world.step(config.dt)?;
         let mut coupling = self.coupling(world)?;
         let report = crate::strands::step_coupled(model, config, &mut coupling)?;
-        for (&body, feedback) in self.bodies.iter().zip(&report.bodies) {
+        for ((&body, feedback), proxy) in
+            self.bodies.iter().zip(&report.bodies).zip(&coupling.bodies)
+        {
+            if proxy.inverse_mass > 0.0 {
+                world.scene.set_body_pose(body, proxy.pose)?;
+            }
             let BodyFeedback {
                 linear_impulse,
                 angular_impulse,

@@ -44,7 +44,7 @@ fn elastic_energy(mesh: &RubberBeltMesh, model: &Model, q: &[Vec3]) -> Real {
             let [a, b, c, d] = tet.map(|v| q[v as usize]);
             let f = Mat3::from_cols(b - a, c - a, d - a) * inv[i];
             let j = f.determinant();
-            let bulk = lambda[i] + mu[i];
+            let bulk = lambda[i];
             let alpha = 1.0 + mu[i] / bulk;
             mesh.volumes[i]
                 * (0.5 * mu[i] * (f.to_cols_array().iter().map(|v| v * v).sum::<Real>() - 3.0)

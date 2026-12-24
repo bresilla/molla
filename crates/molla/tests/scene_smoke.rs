@@ -1576,7 +1576,7 @@ fn build_jelly_smoke() -> Model {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(JELLY_YOUNGS, JELLY_POISSON)];
+    let materials = vec![TetMaterial::neo_hookean(JELLY_YOUNGS, JELLY_POISSON).unwrap()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
         .expect("tet mesh");
@@ -2564,7 +2564,7 @@ fn build_softbody_drop_smoke() -> Model {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let cube_id = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -2685,7 +2685,7 @@ fn build_fast_soft_impact_smoke() -> Model {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let _ = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -2785,7 +2785,7 @@ fn build_soft_brake_smoke() -> Model {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; block_tets.len()];
     let block_id = b
         .add_tet_mesh_per_material(&block_tets, &materials, &mat_idx, None)
