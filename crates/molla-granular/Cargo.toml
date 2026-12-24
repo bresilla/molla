@@ -41,3 +41,7 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 [[example]]
 name = "sand_bench"
 required-features = ["gpu"]
+
+[[example]]
+name = "sand_pour"
+required-features = ["gpu"]
