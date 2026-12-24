@@ -802,7 +802,7 @@ fn full_output_and_input_capacity_preserves_completion_leases_and_inline_iterati
     assert_eq!(frames.len(), 64);
     let first = frames.next().unwrap();
     assert_eq!(frames.len(), 63);
-    assert_eq!(first.channel_count(), 5);
+    assert_eq!(first.channel_count(), 6);
     drop(frames);
     engine
         .device()
