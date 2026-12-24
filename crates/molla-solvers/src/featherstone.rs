@@ -503,7 +503,7 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Per-body xyz translation residues in vec4<f32>; checkpoint with body poses.
+    /// Per-body xyz translation residues in `vec4<f32>`; checkpoint with body poses.
     #[cfg(feature = "gpu")]
     pub fn gpu_position_compensation_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         match &self.backend {
