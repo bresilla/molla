@@ -112,8 +112,8 @@ impl<'a> CloudInput<'a> {
             .scans
             .get(scan)
             .ok_or_else(|| Error::Solver("cloud: unknown LiDAR scan".into()))?;
-        let (rows, columns, angles) = match range.scan.pattern {
-            LidarPattern::Terrestrial(meta) => (
+        let (rows, columns, angles) = match &range.scan.pattern {
+            LidarPattern::Grid(meta) => (
                 meta.n_theta,
                 meta.n_phi,
                 Some([meta.theta_range, meta.phi_range]),
@@ -196,8 +196,8 @@ impl<'a> PendingCloudInput<'a> {
             .checked_add(range.ray_count as usize)
             .filter(|end| *end <= batch.ray_count)
             .ok_or_else(|| Error::Solver("cloud: ray range exceeds active hits".into()))?;
-        let (rows, columns, angles) = match range.scan.pattern {
-            LidarPattern::Terrestrial(meta) => (
+        let (rows, columns, angles) = match &range.scan.pattern {
+            LidarPattern::Grid(meta) => (
                 meta.n_theta,
                 meta.n_phi,
                 Some([meta.theta_range, meta.phi_range]),

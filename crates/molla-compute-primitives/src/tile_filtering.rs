@@ -15,7 +15,7 @@
 //!   tests as a smoke test that the kernel infrastructure round-trips.
 //!
 //! GPU helpers (gated on the `gpu` feature) take the same arguments
-//! plus a [`wgpu::Device`] / [`wgpu::Queue`] / [`TileConvolutionKernel`]
+//! plus a [`wgpu::Device`] / [`wgpu::Queue`] / `tile_convolution::TileConvolutionKernel`
 //! and run the WGSL kernel under the hood.
 
 use crate::tile_convolution::{Kernel5, convolve_separable_cpu};

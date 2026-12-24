@@ -9,7 +9,7 @@
 use bytemuck::{Pod, Zeroable};
 use molla_core::{Error, Result};
 
-use crate::tire_fem::TireFemContactTerrain;
+use crate::contact_terrain::ContactTerrain;
 
 #[path = "soil_mpm_feedback.rs"]
 mod feedback;
@@ -82,7 +82,7 @@ impl TireMpmTerrainRasterGpuOutput {
         friction: f32,
         soil_rolling_resistance_scale: f32,
         surface_velocity: [f32; 3],
-    ) -> Result<TireFemContactTerrain> {
+    ) -> Result<ContactTerrain> {
         let n = params.validate()?;
         if self.heights.len() != n
             || self.sinkage.len() != n
@@ -92,7 +92,7 @@ impl TireMpmTerrainRasterGpuOutput {
                 "MPM terrain snapshot: raster row count mismatch".into(),
             ));
         }
-        Ok(TireFemContactTerrain {
+        Ok(ContactTerrain {
             origin: params.origin,
             spacing: params.spacing,
             nx: params.nx,
@@ -339,9 +339,9 @@ impl TireMpmFemTerrainOwner {
         )
     }
 
-    pub fn fem_contact_terrain(&self) -> TireFemContactTerrain {
+    pub fn fem_contact_terrain(&self) -> ContactTerrain {
         let (heights, sinkage, surface_velocity_map) = self.raster_height_sinkage_velocity();
-        TireFemContactTerrain {
+        ContactTerrain {
             origin: self.origin,
             spacing: self.spacing,
             nx: self.nx,

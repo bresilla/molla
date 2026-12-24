@@ -763,7 +763,12 @@ fn automatic_break_works_with_motors_and_thrusters_and_rolls_back_atomically() {
 
     // Atomic rollback if a later substep errors after a mid-frame break.
     let (mut r, a, ja, b, _jb, thruster) = build();
-    let prop_before = r.devices.thrusters.reading(thruster).unwrap().propellant_remaining;
+    let prop_before = r
+        .devices
+        .thrusters
+        .reading(thruster)
+        .unwrap()
+        .propellant_remaining;
     let mut calls = 0;
     let err = r.step_with_forces(
         0.04,
@@ -783,20 +788,24 @@ fn automatic_break_works_with_motors_and_thrusters_and_rolls_back_atomically() {
     assert_eq!(r.scene.body_velocity(a).unwrap().linear, Vec3::ZERO);
     assert_eq!(r.scene.body_velocity(b).unwrap().angular, Vec3::ZERO);
     assert_eq!(
-        r.devices.thrusters.reading(thruster).unwrap().propellant_remaining,
+        r.devices
+            .thrusters
+            .reading(thruster)
+            .unwrap()
+            .propellant_remaining,
         prop_before
     );
 }
 
 #[test]
 fn automatic_break_works_with_wheels_and_tracks() {
-    use std::sync::Arc;
     use molla_sim::runtime::{ColliderDesc, ColliderGeometry};
     use molla_sim::{BodyParams, Heightfield};
     use molla_solvers::track_forces::TrackDesc;
     use molla_solvers::wheel_forces::WheelDesc;
-    use molla_vehicle::RigidTire;
+    use molla_vehicle::BrushTire;
     use molla_vehicle::track::{TrackMaterial, TrackMotor};
+    use std::sync::Arc;
 
     // Wheel fixture: wheel spin joint breaks under an applied load on substep 0.
     let mut w = world();
@@ -859,10 +868,9 @@ fn automatic_break_works_with_wheels_and_tracks() {
                 radius: 0.5,
                 normal_stiffness: 50_000.0,
                 normal_damping: 2_000.0,
-                tire: Arc::new(RigidTire {
-                    c_kappa: 1000.0,
-                    c_alpha: 1000.0,
-                }),
+                tire: Arc::new(BrushTire::from_slip_stiffness(
+                    0.5, 1000.0, 0.05, 1.0, 1.0, 1.0,
+                )),
             },
         )
         .unwrap();

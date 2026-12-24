@@ -7,7 +7,7 @@
 //! a per-component gradient estimate. This is the "SPSA" recipe of
 //! Spall (1992) — one of the cheapest stochastic gradient
 //! approximations and a useful complement to molla's tape autograd
-//! ([`molla_autograd::tape`]) when the loss isn't tape-recordable.
+//! (`molla_autograd::tape`) when the loss isn't tape-recordable.
 //!
 //! The Monte Carlo path is **noisy** by design: an `n_samples = 64`
 //! estimator on a smooth quadratic typically lands within ~5% of

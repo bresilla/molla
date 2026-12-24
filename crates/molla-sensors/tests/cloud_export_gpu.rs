@@ -5,7 +5,7 @@ use molla_core::BodyId;
 use molla_math::{Transform, Vec3};
 use molla_sensors::{
     CloudFilter, CloudInput, CloudJob, CloudPoint, CloudProcessor, CloudProcessorConfig,
-    CloudReadLimits, CloudSummary, LidarBatch, LidarPattern, LidarScan, ScanMetadata, SensorScene,
+    CloudReadLimits, CloudSummary, LidarBatch, LidarScan, ScanMetadata, SensorScene,
     SensorSceneOptions,
     cloud_export::{read_cloud_ply, write_cloud_ply, write_cloud_xyz_rgb},
     readback::{DeviceBuffer, ReadbackConfig, ReadbackRing, ReadbackStamp},
@@ -193,18 +193,9 @@ fn lidar_device_cloud_exports_empty_and_hit_scans_with_full_metadata() {
     up.phi_range = (-1., 1.);
     up.subray_count = 2;
     up.beam_divergence = 0.01;
-    let mut down = up;
+    let mut down = up.clone();
     down.theta_range = (2., 2.8);
-    let scans = [
-        LidarScan {
-            sensor_id: 7,
-            pattern: LidarPattern::Terrestrial(up),
-        },
-        LidarScan {
-            sensor_id: u64::MAX,
-            pattern: LidarPattern::Terrestrial(down),
-        },
-    ];
+    let scans = [LidarScan::grid(7, up), LidarScan::grid(u64::MAX, down)];
     let mut lidar = LidarBatch::new(&engine, 2, 60).unwrap();
     let lidar_frame = lidar
         .dispatch_scene(&engine, &scene, &state, &scans)

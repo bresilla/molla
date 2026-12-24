@@ -59,7 +59,7 @@ struct Uniforms {
     _pad1: u32,
 }
 
-/// One emitted VT contact (GPU mirror of [`crate::solvers::VtContact`]).
+/// One emitted VT contact (GPU mirror of `molla_solvers::VtContact`).
 /// 48 bytes — `(u32, u32, u32, u32) + vec4<f32> + vec4<f32>`.
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
