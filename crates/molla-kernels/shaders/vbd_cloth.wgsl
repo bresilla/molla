@@ -1400,9 +1400,10 @@ fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hes
         slip += particle_delta[ids[r]].xyz * w[r];
     }
     let nn = outer3(n, n);
-    let normal_force = u.contact_stiffness * depth;
+    let barrier = pair_barrier(depth, u.vt_margin, u.contact_stiffness);
+    let normal_force = barrier.x;
     var force = n * normal_force;
-    var hess = nn * u.contact_stiffness;
+    var hess = nn * barrier.y;
     let stroke = max(min(-dot(n, slip), depth), 0.0);
     if stroke > 0.0 && u.contact_damping > 0.0 {
         force += n * (u.contact_damping / u.dt * stroke);

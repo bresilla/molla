@@ -15,7 +15,7 @@ mod soft_snap;
 #[ignore = "needs a real wgpu adapter"]
 fn gpu_spring_snapped_patch_stops_under_an_unpaired_sheet() {
     for iterations in [1, 8] {
-        let (model, patch, count) = soft_snap::patch_under_sheet();
+        let (model, patch, count) = soft_snap::patch_under_sheet(500.0);
         let (mut highest, mut fastest, mut rest) =
             (Real::NEG_INFINITY, 0.0 as Real, Real::NEG_INFINITY);
         soft_snap::run(model, true, iterations, 1.0 / 60.0, 60, |q, qd| {
@@ -36,6 +36,33 @@ fn gpu_spring_snapped_patch_stops_under_an_unpaired_sheet() {
         assert!(
             rest > -0.01,
             "GPU patch rests at y = {rest}, out of contact, at {iterations} iterations"
+        );
+    }
+}
+
+/// Pressed into the sheet with 1.6e6 N in all, at 1 and 8 iterations, no patch vertex comes
+/// within one f32 step at the scene's 2 m extent of it, and the patch ends in contact, within a
+/// margin under it.
+#[test]
+#[ignore = "needs a real wgpu adapter"]
+fn gpu_patch_pressed_with_1_6_meganewton_stays_under_the_sheet() {
+    for iterations in [1, 8] {
+        let (model, patch, count) = soft_snap::patch_under_sheet(soft_snap::pressing(1.6e6));
+        let (mut highest, mut rest) = (Real::NEG_INFINITY, Real::NEG_INFINITY);
+        soft_snap::run(model, true, iterations, 1.0 / 60.0, 120, |q, _| {
+            rest = (patch..patch + count)
+                .map(|i| q[i as usize].y)
+                .fold(Real::NEG_INFINITY, Real::max);
+            highest = highest.max(rest);
+        });
+        eprintln!("iterations {iterations}: GPU highest {highest:.3e} m, rest {rest:.3e} m");
+        assert!(
+            highest < -2.0 * Real::from(f32::EPSILON),
+            "GPU pressed patch reached y = {highest} at {iterations} iterations"
+        );
+        assert!(
+            rest > -0.01,
+            "GPU pressed patch rests at y = {rest}, out of contact, at {iterations} iterations"
         );
     }
 }

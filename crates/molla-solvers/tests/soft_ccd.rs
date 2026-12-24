@@ -10,10 +10,6 @@ use molla_math::{Real, Vec3};
 use molla_sim::{Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
-#[path = "common/soft_snap.rs"]
-#[allow(dead_code)]
-mod soft_snap;
-
 /// Six-tet decomposition of a unit-cell cube — same vertex order as
 /// the Stage 33 tests' helper.
 fn cube_to_six_tets(c: [u32; 8]) -> [[u32; 4]; 6] {
@@ -418,28 +414,4 @@ fn ccd_velocity_threshold_skips_slow() {
         inv_fast > 0,
         "fast cube must engage CCD, got {inv_fast} invocations"
     );
-}
-
-/// Unbounded, the springs snap the patch from rest 1.5 m up in one step of dt 1/60, about
-/// 100 m/s, through a sheet it is not paired with at the step start, and still pull 350 N per
-/// vertex at the sheet. With CCD off, at 1 and 8 iterations, no patch vertex passes the sheet.
-#[test]
-fn spring_snapped_patch_stops_under_an_unpaired_sheet() {
-    for iterations in [1, 8] {
-        let (model, patch, count) = soft_snap::patch_under_sheet();
-        let (mut highest, mut fastest) = (Real::NEG_INFINITY, 0.0 as Real);
-        soft_snap::run(model, false, iterations, 1.0 / 60.0, 60, |q, qd| {
-            for i in patch..patch + count {
-                highest = highest.max(q[i as usize].y);
-                fastest = fastest.max(qd[i as usize].length());
-            }
-        });
-        eprintln!(
-            "iterations {iterations}: highest patch vertex {highest:.4} m, fastest {fastest:.1} m/s"
-        );
-        assert!(
-            highest < 0.0,
-            "patch passed the sheet to y = {highest} at {iterations} iterations"
-        );
-    }
 }

@@ -6,10 +6,10 @@ use molla_math::{Real, Vec3};
 use molla_sim::{Contacts, Model, ModelBuilder};
 use molla_solvers::{Solver, VbdSolver};
 
-/// A 2×2 cloth patch 0.9 m under a pinned 2 m sheet, tied by tension-only springs of 500 N/m
-/// and rest length 0.5 m to anchors 1.2 m above the sheet; returns the model and the patch's
-/// first particle and count.
-pub fn patch_under_sheet() -> (Model, u32, u32) {
+/// A 2×2 cloth patch 0.9 m under a pinned 2 m sheet, tied by tension-only springs of
+/// `stiffness` and rest length 0.5 m to anchors 1.2 m above the sheet; returns the model and the
+/// patch's first particle and count.
+pub fn patch_under_sheet(stiffness: Real) -> (Model, u32, u32) {
     let mut b = ModelBuilder::new();
     b.set_world_gravity(WorldId(0), Vec3::ZERO);
     let n = 9;
@@ -47,10 +47,16 @@ pub fn patch_under_sheet() -> (Model, u32, u32) {
             -0.05 + 0.1 * Real::from(i / 2),
         );
         let anchor = b.add_particle(at, 0.0, 0.005, WorldId(0));
-        b.add_tension_element(patch + i, anchor, 0.5, 500.0)
+        b.add_tension_element(patch + i, anchor, 0.5, stiffness)
             .unwrap();
     }
     (b.build().unwrap(), patch, 4)
+}
+
+/// Spring stiffness of [`patch_under_sheet`] that pushes the patch into the sheet with `push` in
+/// all, 0.7 m past rest.
+pub fn pressing(push: Real) -> Real {
+    push / (4.0 * 0.7)
 }
 
 /// A 2 m pinned strip along x at y = 0, 1 cm wide, and 0.9 m below it a free strip along z,

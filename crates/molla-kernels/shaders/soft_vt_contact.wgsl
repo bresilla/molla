@@ -335,7 +335,7 @@ fn record_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     let s = atomicAdd(&load_count[owner], 1u);
     if s < u.slots {
         load_keys[owner * u.slots + s] = pair.key.z;
-        load_values[owner * u.slots + s] = u.stiffness * depth;
+        load_values[owner * u.slots + s] = pair_barrier(depth, u.margin, u.stiffness).x;
     }
     atomicAdd(&load_count[u.particle_count + u.edge_count], 1u);
 }

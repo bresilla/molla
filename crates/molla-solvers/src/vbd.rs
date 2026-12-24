@@ -689,7 +689,7 @@ impl Solver for VbdSolver {
                         for pair in &vt.pairs {
                             if let Some(gap) = vt.gap(pair, &p_out, &p_in) {
                                 self.vt_loads
-                                    .insert(pair.key, law.normal_force(gap.depth, 0.0));
+                                    .insert(pair.key, law.barrier(gap.depth, vt.margin).0);
                             }
                         }
                         self.last_vt_contact_count = self.vt_loads.len();
@@ -1924,12 +1924,12 @@ pub(crate) fn cpu_step(
                 for &(k, role) in soft.of(v) {
                     let pair = &soft.pairs[k as usize];
                     if let Some(gap) = soft.gap(pair, &x, &x_prev) {
-                        let (fc, hc) = law.evaluate(
+                        let (fc, hc) = law.respond(
+                            law.barrier(gap.depth, soft.margin),
                             gap.depth,
                             gap.normal,
                             gap.slip,
                             pair.friction,
-                            0.0,
                             pair.load,
                             dt,
                         );

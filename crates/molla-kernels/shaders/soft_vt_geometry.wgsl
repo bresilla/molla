@@ -11,6 +11,20 @@ struct SoftPair {
     material: vec4<f32>,
 };
 
+// Normal force and its stiffness for a soft pair of stiffness `k` at penetration `depth` into
+// `margin`: the penalty down to half the margin, then a log barrier, then the barrier's
+// second-order expansion below min(10 µm, margin / 4).
+fn pair_barrier(depth: f32, margin: f32, k: f32) -> vec2<f32> {
+    let distance = margin - depth;
+    let half = 0.5 * margin;
+    if distance >= half { return vec2<f32>(k * depth, k); }
+    let scale = k * half * half;
+    let floor = min(1.0e-5, 0.5 * half);
+    if distance > floor { return vec2<f32>(scale / distance, scale / (distance * distance)); }
+    let curvature = scale / (floor * floor);
+    return vec2<f32>(curvature * (2.0 * floor - distance), curvature);
+}
+
 // Whether particle `role` of a pair of kind `kind` lies on the side its normal points to.
 fn pair_ahead(kind: u32, role: u32) -> bool {
     return select(role == 3u, role < 2u, kind == 1u);
