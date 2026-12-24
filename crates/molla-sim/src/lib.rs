@@ -65,6 +65,7 @@ pub mod fluid;
 mod keyframe;
 pub mod kinematics;
 mod layer;
+mod names;
 mod site;
 pub mod tendon;
 pub mod tendon_wrap;
@@ -78,6 +79,7 @@ pub use fluid::ShapeFluid;
 pub use keyframe::Keyframe;
 pub use kinematics::{DofColumn, GeneralizedForce, PointChain, PointKinematics, rotvec};
 pub use layer::{EllipsoidFluid, FluidMedium, ModelLayer, PassiveParams};
+pub use names::glob_match;
 pub use site::Site;
 pub use tendon::{
     FixedTendon, SpatialTendon, Tendon, TendonArc, TendonKinematics, TendonProperties, TendonState,
