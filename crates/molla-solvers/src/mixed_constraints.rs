@@ -104,6 +104,7 @@ pub(crate) fn apply(
     forces: &mut [ContactForce],
     selected: Option<&[bool]>,
     seed: Option<&MassSeed<'_>>,
+    implicit: Option<&[Real]>,
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -143,7 +144,9 @@ pub(crate) fn apply(
         }
     }
     if angular.is_empty() {
-        return apply_iteration(scene, input, output, dt, forces, selected, None, seed);
+        return apply_iteration(
+            scene, input, output, dt, forces, selected, None, seed, implicit,
+        );
     }
     let base = output.joint_qd.host()?.to_vec();
     let mut prediction = base.clone();
@@ -161,6 +164,7 @@ pub(crate) fn apply(
             selected,
             Some(&prediction),
             seed,
+            implicit,
         )?;
         prediction.copy_from_slice(output.joint_qd.host()?);
         let q = input.joint_q.host()?;
@@ -194,6 +198,7 @@ fn apply_iteration(
     selected: Option<&[bool]>,
     prediction: Option<&[Real]>,
     seed: Option<&MassSeed<'_>>,
+    implicit: Option<&[Real]>,
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -296,6 +301,9 @@ fn apply_iteration(
         Some(seed) => ArticulatedResponse::seeded(model, input, seed)?,
         None => ArticulatedResponse::new(model, input),
     };
+    if let Some(inertia) = implicit {
+        response = response.plus_joint_inertia(inertia);
+    }
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
     for (contact_ids, scalar_ids) in islands.into_values() {

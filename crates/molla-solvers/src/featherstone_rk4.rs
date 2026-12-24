@@ -258,6 +258,8 @@ impl Readings {
         for (sum, effort) in self.efforts.iter_mut().zip(efforts) {
             sum.drive += weight * effort.drive;
             sum.brake += weight * effort.brake;
+            sum.drive_gain += weight * effort.drive_gain;
+            sum.brake_gain += weight * effort.brake_gain;
         }
     }
 
@@ -272,6 +274,8 @@ impl Readings {
         for effort in efforts.iter_mut() {
             effort.drive /= total;
             effort.brake /= total;
+            effort.drive_gain /= total;
+            effort.brake_gain /= total;
         }
     }
 }
