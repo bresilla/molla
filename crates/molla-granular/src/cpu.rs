@@ -5,7 +5,7 @@ use glam::{Mat3, Vec3};
 use crate::collider::Collider;
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
-use crate::material::{GranularMaterial, drucker_prager_alpha};
+use crate::material::GranularMaterial;
 use crate::plasticity::{Cone, hencky_kirchhoff, kirchhoff_tensor, project, svd3};
 use crate::sdf::SdfGrid;
 
@@ -211,15 +211,7 @@ impl CpuGranular {
                 .hardening
                 .map_or(m.friction_angle, |h| h.friction_angle(p.plastic));
             let s = svd3(f_trial);
-            let pr = project(
-                s.sigma,
-                p.volume_correction,
-                Cone {
-                    mu,
-                    lambda,
-                    alpha: drucker_prager_alpha(phi),
-                },
-            );
+            let pr = project(s.sigma, p.volume_correction, Cone::new(&m, phi));
             let e = pr.log_strain;
             let f = s.u
                 * Mat3::from_diagonal(Vec3::new(e.x.exp(), e.y.exp(), e.z.exp()))
