@@ -5,7 +5,8 @@
 use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
-    Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle,
+    Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId,
+    Particle,
 };
 
 fn engine() -> Engine {
@@ -300,5 +301,49 @@ fn floor_friction_is_set_apart_from_the_walls() {
     assert!(
         (rough - expected).abs() < 0.08,
         "mu 0.5 floor gives {rough} m/s, Coulomb {expected} m/s"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn moving_plate_lifts_grains_with_it() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.1, 0.0, -0.1], [0.1, 0.4, 0.1]);
+    cfg.cell_size = 0.005;
+    cfg.wall_friction = 0.0;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let half = [0.2, 0.025, 0.2];
+    let speed = 1.0;
+    let plate = Collider::new(ColliderShape::Box { half_extents: half }, [0.0, 0.025, 0.0])
+        .with_velocity([0.0, speed, 0.0], [0.0; 3]);
+    world.set_colliders(&[plate]).unwrap();
+    world
+        .spawn_box(
+            [-0.1, 0.05, -0.1],
+            [0.1, 0.07, 0.1],
+            MaterialId(0),
+            0,
+            [0.0, speed, 0.0],
+        )
+        .unwrap();
+    for _ in 0..6 {
+        world.step(1.0 / 60.0).unwrap();
+    }
+    let top = world.colliders()[0].position[1] + half[1];
+    let ps = world.read_particles().unwrap();
+    let lowest = ps.iter().map(|p| p.position[1]).fold(f32::MAX, f32::min);
+    let mean_vy = ps.iter().map(|p| p.velocity[1]).sum::<f32>() / ps.len() as f32;
+    let gap = lowest - top;
+    println!(
+        "plate top {top:.4} m, lowest grain {lowest:.4} m (gap {:.2} mm), mean grain speed {mean_vy:.4} m/s",
+        1e3 * gap
+    );
+    assert!(
+        gap.abs() < cfg.cell_size,
+        "grains sit {gap} m off the plate"
+    );
+    assert!(
+        (mean_vy - speed).abs() < 0.02,
+        "grains move at {mean_vy} m/s on a {speed} m/s plate"
     );
 }
