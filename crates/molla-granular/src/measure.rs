@@ -66,6 +66,25 @@ pub fn radial_profile(
     top
 }
 
+/// Extent of a deposit spreading along +x from `start`: the far edge of the first
+/// unbroken run of columns `bin` wide that each hold at least `min_count` points.
+pub fn deposit_front(points: &[[f32; 3]], start: f32, bin: f32, min_count: usize) -> f32 {
+    let mut counts: Vec<usize> = Vec::new();
+    for p in points {
+        let i = ((p[0] - start) / bin).floor();
+        if i < 0.0 {
+            continue;
+        }
+        let i = i as usize;
+        if i >= counts.len() {
+            counts.resize(i + 1, 0);
+        }
+        counts[i] += 1;
+    }
+    let run = counts.iter().take_while(|&&c| c >= min_count).count();
+    start + run as f32 * bin
+}
+
 /// Straight-line fit of a heap flank.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeapSlope {
@@ -144,6 +163,20 @@ mod tests {
             }
         }
         pts
+    }
+
+    #[test]
+    fn front_stops_at_the_first_gap() {
+        let mut pts = Vec::new();
+        for i in 0..100 {
+            for k in 0..4 {
+                pts.push([i as f32 * 0.001, 0.0, k as f32 * 0.001]);
+            }
+        }
+        pts.push([0.2, 0.0, 0.0]);
+        pts.extend((0..8).map(|k| [0.15, 0.0, k as f32 * 0.001]));
+        let front = deposit_front(&pts, 0.0, 0.002, 4);
+        assert!((front - 0.1).abs() < 1e-6, "{front}");
     }
 
     #[test]
