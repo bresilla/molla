@@ -95,7 +95,7 @@ fn direct_imu_and_contact_bindings_stay_warm_across_four_slots_and_two_inputs() 
         assert_eq!(cp.available_slots().unwrap(), 4);
     }
     assert_eq!(ip.stats().buffer_allocations, 8);
-    assert_eq!(cp.stats().buffer_allocations, 16);
+    assert_eq!(cp.stats().buffer_allocations, 24);
     assert_eq!(imu.dispatch_stats().submissions, 0);
     assert_eq!(contact.dispatch_stats().submissions, 0);
     assert_eq!(imu.readback_stats().copied_bytes, 0);
@@ -262,9 +262,19 @@ fn contact_values(engine: &Engine, frame: &SensorFrame) -> ReadbackFrame {
                 .unwrap()
                 .readback_source(0..n)
                 .unwrap(),
+            frame
+                .channel::<Vec3>(4)
+                .unwrap()
+                .readback_source(0..n)
+                .unwrap(),
+            frame
+                .channel::<Real>(5)
+                .unwrap()
+                .readback_source(0..n)
+                .unwrap(),
         ],
         frame.stamp(),
-        n as u64 * 40,
+        n as u64 * 60 + 16,
     )
 }
 
@@ -702,7 +712,7 @@ fn contact_empty_frames_clear_reused_outputs_and_zero_body_frames_have_empty_cha
         .unwrap()
         .unwrap();
     assert_eq!(batch.stats().kernel_dispatches, 0);
-    assert_eq!(batch.stats().output_clears, 4);
+    assert_eq!(batch.stats().output_clears, 6);
     let submitted = batch.submit().unwrap();
     let cpu = contact_values(&engine, submitted.frame(&receipt).unwrap());
     assert!(cpu.channel::<u32>(0).unwrap().iter().all(|v| *v == 0));
@@ -719,13 +729,20 @@ fn contact_empty_frames_clear_reused_outputs_and_zero_body_frames_have_empty_cha
             .iter()
             .all(|v| *v == Vec3::ZERO)
     );
+    assert!(
+        cpu.channel::<Vec3>(4)
+            .unwrap()
+            .iter()
+            .all(|v| *v == Vec3::ZERO)
+    );
+    assert!(cpu.channel::<Real>(5).unwrap().iter().all(|v| *v == 0.0));
     let mut empty_sensor = ContactSensor::new(&engine, &Model::empty()).unwrap();
     let mut empty_pool = empty_sensor
         .output_pool(
             &engine,
             SensorFramePoolConfig {
                 slots: 1,
-                max_total_bytes: 40,
+                max_total_bytes: 60,
             },
         )
         .unwrap();
