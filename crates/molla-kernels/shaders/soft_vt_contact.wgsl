@@ -1,7 +1,11 @@
-// Soft vertex-triangle pairs of one step. Before the VBD solve `swept_tri_aabbs`, the LBVH
-// refit and `gather_pairs` collect every pair the free-flight motion can bring within twice the
-// margin; the solve reads them. After it `record_loads` keeps the normal force of each pair in
-// contact for the next step and `restitute` restores the closing speed of restitutive pairs.
+// Soft contact pairs of one step. Before the VBD solve `padded_tri_aabbs`, the LBVH refit,
+// `gather_pairs` and `gather_edges` pair every vertex with the triangles and every edge with the
+// edges whose clearance, the distance at the start less the reach of both sides, is under two
+// margins; primitives under four margins bound the travel of their particles, which
+// `finalize_frames` writes with the reference positions. In redetect mode the start is the
+// current iterate and the reach zero. After the solve `record_loads` keeps the normal force of
+// each pair in contact for the next step and `restitute` restores the closing speed of
+// restitutive pairs.
 
 struct Aabb {
     min: vec4<f32>,
@@ -24,16 +28,20 @@ struct Uniforms {
     slots: u32,
     pair_capacity: u32,
     primitive_count: u32,
-    pad0: u32,
-    pad1: u32,
+    edge_count: u32,
+    redetect: u32,
     dt: f32,
     margin: f32,
     stiffness: f32,
-    pad2: f32,
+    damping: f32,
 };
 
 const NONE: u32 = 0xffffffffu;
 const TRUNCATION: f32 = 0.85;
+const SLACK: f32 = 0.25;
+const PAIR_CLEARANCE: f32 = 2.0;
+const QUERY_CLEARANCE: f32 = 4.0;
+const UNBOUNDED: f32 = 3.0e38;
 
 @group(0) @binding(0) var<storage, read> q_in: array<vec4<f32>>;
 @group(0) @binding(1) var<storage, read> qd_in: array<vec4<f32>>;
@@ -49,31 +57,47 @@ const TRUNCATION: f32 = 0.85;
 @group(1) @binding(1) var<storage, read> surfaces: array<vec4<u32>>;
 /// Friction and restitution of each surface.
 @group(1) @binding(2) var<storage, read> materials: array<vec4<f32>>;
-@group(1) @binding(3) var<storage, read> incident_offsets: array<u32>;
-@group(1) @binding(4) var<storage, read> incident: array<u32>;
+/// Ends, lowest containing triangle and surface of each soft edge.
+@group(1) @binding(3) var<storage, read> edges: array<vec4<u32>>;
+/// Edges of each soft triangle.
+@group(1) @binding(4) var<storage, read> tri_edges: array<vec4<u32>>;
 
 @group(2) @binding(0) var<storage, read_write> tri_aabbs: array<Aabb>;
 @group(2) @binding(1) var<storage, read> bvh_nodes: array<LbvhNode>;
 @group(2) @binding(2) var<storage, read> bvh_sorted_idx: array<u32>;
 @group(2) @binding(3) var<storage, read> bvh_pair_count: array<u32>;
 
-@group(3) @binding(0) var<storage, read_write> pairs: array<VtPair>;
-/// `slots` entries per particle of pair index * 4 + role (3 vertex, 0..3 corner).
+@group(3) @binding(0) var<storage, read_write> pairs: array<SoftPair>;
+/// `slots` entries per particle of pair index * 4 + role.
 @group(3) @binding(1) var<storage, read_write> slots: array<u32>;
 /// Entries per particle, then the pair count.
 @group(3) @binding(2) var<storage, read_write> slot_count: array<atomic<u32>>;
-/// Per vertex, triangles of last step's pairs in contact and their normal forces.
+/// Per load owner (vertices, then edges), keys of last step's pairs in contact and their loads.
 @group(3) @binding(3) var<storage, read_write> load_keys: array<u32>;
 @group(3) @binding(4) var<storage, read_write> load_values: array<f32>;
-/// Loads per vertex, then the count of pairs in contact.
+/// Loads per owner, then the count of pairs in contact.
 @group(3) @binding(5) var<storage, read_write> load_count: array<atomic<u32>>;
 @group(3) @binding(6) var<uniform> u: Uniforms;
+/// Clearance bits of each particle to its nearest unpaired primitive.
+@group(3) @binding(7) var<storage, read_write> clearance: array<atomic<u32>>;
+/// Reference offset from the step start and travel bound of each particle.
+@group(3) @binding(8) var<storage, read_write> frames: array<vec4<f32>>;
+/// Flag the solve raises when the bound shortens a step.
+@group(3) @binding(9) var<storage, read_write> capped: array<atomic<u32>>;
+
+fn start(i: u32) -> vec3<f32> {
+    return select(q_in[i].xyz, q_out[i].xyz, u.redetect != 0u);
+}
 
 fn predicted(i: u32) -> vec3<f32> {
-    let x = q_in[i].xyz;
-    if inv_mass[i] <= 0.0 { return x; }
+    let x = start(i);
+    if inv_mass[i] <= 0.0 || u.redetect != 0u { return x; }
     let g = gravity[u32(max(particle_world[i], 0))].xyz;
-    return x + (qd_in[i].xyz + g * u.dt) * u.dt;
+    return x + (qd_in[i].xyz * max(1.0 - u.damping * u.dt, 0.0) + g * u.dt) * u.dt;
+}
+
+fn reach(i: u32) -> f32 {
+    return length(predicted(i) - start(i));
 }
 
 fn vertex_surface(v: u32) -> u32 {
@@ -84,37 +108,49 @@ fn vertex_surface(v: u32) -> u32 {
     return NONE;
 }
 
+fn pinned(ids: vec4<u32>) -> bool {
+    return inv_mass[ids.x] <= 0.0 && inv_mass[ids.y] <= 0.0 && inv_mass[ids.z] <= 0.0 && inv_mass[ids.w] <= 0.0;
+}
+
 @compute @workgroup_size(64)
-fn swept_tri_aabbs(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn padded_tri_aabbs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let t = gid.x;
     if t >= u.tri_count { return; }
     let tri = tris[t];
-    var lo = q_in[tri.x].xyz;
+    var lo = start(tri.x);
     var hi = lo;
+    var pad = 0.0;
     for (var k = 0u; k < 3u; k++) {
-        let i = tri[k];
-        let a = q_in[i].xyz;
-        let b = predicted(i);
-        lo = min(lo, min(a, b));
-        hi = max(hi, max(a, b));
+        let p = start(tri[k]);
+        lo = min(lo, p);
+        hi = max(hi, p);
+        pad = max(pad, reach(tri[k]));
     }
-    tri_aabbs[t] = Aabb(vec4<f32>(lo, 0.0), vec4<f32>(hi, 0.0));
+    tri_aabbs[t] = Aabb(vec4<f32>(lo - vec3<f32>(pad), 0.0), vec4<f32>(hi + vec3<f32>(pad), 0.0));
 }
 
 @compute @workgroup_size(64)
 fn clear_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x <= u.particle_count { atomicStore(&slot_count[gid.x], 0u); }
+    let i = gid.x;
+    if i > u.particle_count { return; }
+    atomicStore(&slot_count[i], 0u);
+    if i == u.particle_count {
+        atomicStore(&capped[0], 0u);
+        return;
+    }
+    let open = select(UNBOUNDED, QUERY_CLEARANCE * u.margin, vertex_surface(i) != NONE);
+    atomicStore(&clearance[i], bitcast<u32>(open));
 }
 
 @compute @workgroup_size(64)
 fn clear_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if gid.x <= u.particle_count { atomicStore(&load_count[gid.x], 0u); }
+    if gid.x <= u.particle_count + u.edge_count { atomicStore(&load_count[gid.x], 0u); }
 }
 
-fn lagged_load(v: u32, t: u32) -> f32 {
-    let count = min(atomicLoad(&load_count[v]), u.slots);
+fn lagged_load(owner: u32, key: u32) -> f32 {
+    let count = min(atomicLoad(&load_count[owner]), u.slots);
     for (var k = 0u; k < count; k++) {
-        if load_keys[v * u.slots + k] == t { return load_values[v * u.slots + k]; }
+        if load_keys[owner * u.slots + k] == key { return load_values[owner * u.slots + k]; }
     }
     return -1.0;
 }
@@ -124,60 +160,101 @@ fn add_slot(p: u32, entry: u32) {
     if s < u.slots { slots[p * u.slots + s] = entry; }
 }
 
-fn consider(v: u32, own: u32, t: u32, start: vec3<f32>, reach: f32) {
-    let tri = tris[t];
-    if tri.x == v || tri.y == v || tri.z == v { return; }
-    let other = tri.w;
-    if other == own {
-        if surfaces[own].z == 0u { return; }
-        for (var k = incident_offsets[v]; k < incident_offsets[v + 1u]; k++) {
-            if incident[k] == t { return; }
+// Pairs `ids` of kind `kind` when their clearance `gap` is under two margins, else bounds the
+// travel of the four particles by it.
+fn emit(kind: u32, ids: vec4<u32>, owner: u32, key: u32, mine: u32, theirs: u32, gap: f32) {
+    if gap >= PAIR_CLEARANCE * u.margin {
+        for (var r = 0u; r < 4u; r++) {
+            atomicMin(&clearance[ids[r]], bitcast<u32>(gap));
         }
-    }
-    if inv_mass[v] <= 0.0 && inv_mass[tri.x] <= 0.0 && inv_mass[tri.y] <= 0.0 && inv_mass[tri.z] <= 0.0 {
         return;
     }
-    let a = q_in[tri.x].xyz;
-    let b = q_in[tri.y].xyz;
-    let c = q_in[tri.z].xyz;
-    let q = closest_point_on_triangle(start, a, b, c);
-    let diff = start - q;
+    let points = array<vec3<f32>, 4>(start(ids.x), start(ids.y), start(ids.z), start(ids.w));
+    var w: vec4<f32>;
+    let diff = pair_offset(kind, points[0], points[1], points[2], points[3], &w);
     let dist = length(diff);
-    let corner_reach = max(length(predicted(tri.x) - a), max(length(predicted(tri.y) - b), length(predicted(tri.z) - c)));
-    if !(dist < 2.0 * u.margin + reach + corner_reach) { return; }
     var normal = vec3<f32>(0.0, 1.0, 0.0);
     if dist > 1.0e-12 {
         normal = diff / dist;
     } else {
-        let face = cross(b - a, c - a);
+        let face = select(
+            cross(points[1] - points[0], points[2] - points[0]),
+            cross(points[1] - points[0], points[3] - points[2]),
+            kind == 1u,
+        );
         if length(face) > 0.0 { normal = normalize(face); }
     }
-    let mid = (start + q) * 0.5;
-    let room = vec4<f32>(dot(normal, mid - a), dot(normal, mid - b), dot(normal, mid - c), 0.5 * dist) * TRUNCATION;
-    let mine = materials[own];
-    let theirs = materials[other];
-    let friction = sqrt(max(mine.x, 0.0) * max(theirs.x, 0.0));
-    let restitution = clamp(min(mine.y, theirs.y), 0.0, 1.0);
+    var lead = vec3<f32>(0.0);
+    for (var r = 0u; r < 4u; r++) {
+        if pair_ahead(kind, r) { lead += points[r] * w[r]; }
+    }
+    let mid = lead - diff * 0.5;
+    var room = vec4<f32>(0.0);
+    for (var r = 0u; r < 4u; r++) {
+        let side = dot(normal, points[r] - mid);
+        room[r] = TRUNCATION * max(select(-side, side, pair_ahead(kind, r)), 0.0);
+    }
+    let a = materials[mine];
+    let b = materials[theirs];
+    let friction = sqrt(max(a.x, 0.0) * max(b.x, 0.0));
+    let restitution = clamp(min(a.y, b.y), 0.0, 1.0);
     let k = atomicAdd(&slot_count[u.particle_count], 1u);
     if k >= u.pair_capacity { return; }
-    pairs[k] = VtPair(vec4<u32>(v, t, 0u, 0u), vec4<f32>(normal, lagged_load(v, t)), room, vec4<f32>(friction, restitution, 0.0, 0.0));
-    add_slot(v, 4u * k + 3u);
-    add_slot(tri.x, 4u * k);
-    add_slot(tri.y, 4u * k + 1u);
-    add_slot(tri.z, 4u * k + 2u);
+    pairs[k] = SoftPair(
+        ids,
+        vec4<u32>(kind, owner, key, 0u),
+        vec4<f32>(normal, lagged_load(owner, key)),
+        room,
+        vec4<f32>(friction, restitution, 0.0, 0.0),
+    );
+    for (var r = 0u; r < 4u; r++) {
+        add_slot(ids[r], 4u * k + r);
+    }
 }
 
-@compute @workgroup_size(64)
-fn gather_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let v = gid.x;
-    if v >= u.particle_count || u.primitive_count == 0u { return; }
-    let own = vertex_surface(v);
-    if own == NONE { return; }
-    let start = q_in[v].xyz;
-    let end = predicted(v);
-    let reach = length(end - start);
-    let lo = min(start, end) - vec3<f32>(2.0 * u.margin);
-    let hi = max(start, end) + vec3<f32>(2.0 * u.margin);
+fn consider_tri(v: u32, own: u32, t: u32) {
+    let tri = tris[t];
+    if tri.x == v || tri.y == v || tri.z == v { return; }
+    let other = tri.w;
+    if other == own && surfaces[own].z == 0u { return; }
+    let ids = vec4<u32>(tri.x, tri.y, tri.z, v);
+    if pinned(ids) { return; }
+    let q = closest_point_on_triangle(start(v), start(tri.x), start(tri.y), start(tri.z));
+    let dist = length(start(v) - q);
+    let far = max(reach(tri.x), max(reach(tri.y), reach(tri.z)));
+    let gap = dist - reach(v) - far;
+    if !(gap < QUERY_CLEARANCE * u.margin) { return; }
+    emit(0u, ids, v, t, own, other, gap);
+}
+
+fn consider_edges(ea: u32, t: u32) {
+    let a = edges[ea];
+    let p0 = start(a.x);
+    let p1 = start(a.y);
+    let reach_a = max(reach(a.x), reach(a.y));
+    let own = tri_edges[t];
+    for (var k = 0u; k < 3u; k++) {
+        let eb = own[k];
+        if eb == NONE || eb <= ea { continue; }
+        let b = edges[eb];
+        if b.z != t { continue; }
+        if b.x == a.x || b.x == a.y || b.y == a.x || b.y == a.y { continue; }
+        if a.w == b.w && surfaces[a.w].z == 0u { continue; }
+        let ids = vec4<u32>(a.x, a.y, b.x, b.y);
+        if pinned(ids) { continue; }
+        let q0 = start(b.x);
+        let q1 = start(b.y);
+        let st = segment_closest(p0, p1, q0, q1);
+        let dist = length(p0 + (p1 - p0) * st.x - (q0 + (q1 - q0) * st.y));
+        let gap = dist - reach_a - max(reach(b.x), reach(b.y));
+        if !(gap < QUERY_CLEARANCE * u.margin) { continue; }
+        emit(1u, ids, u.particle_count + ea, eb, a.w, b.w, gap);
+    }
+}
+
+// Visits the LBVH leaves whose boxes meet [lo, hi], for vertex `v` of surface `own`, or for edge
+// `edge` when it is not NONE.
+fn traverse(lo: vec3<f32>, hi: vec3<f32>, v: u32, own: u32, edge: u32) {
     var stack: array<u32, 64>;
     var sp = 1;
     stack[0] = bvh_pair_count[1];
@@ -186,7 +263,10 @@ fn gather_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
         sp -= 1;
         let node = stack[sp];
         if node < u.primitive_count {
-            consider(v, own, bvh_sorted_idx[node], start, reach);
+            let t = bvh_sorted_idx[node];
+            let leaf = tri_aabbs[t];
+            if any(leaf.min.xyz > hi) || any(leaf.max.xyz < lo) { continue; }
+            if edge == NONE { consider_tri(v, own, t); } else { consider_edges(edge, t); }
             continue;
         }
         let box = bvh_nodes[node];
@@ -199,24 +279,46 @@ fn gather_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+@compute @workgroup_size(64)
+fn gather_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let v = gid.x;
+    if v >= u.particle_count || u.primitive_count == 0u { return; }
+    let own = vertex_surface(v);
+    if own == NONE { return; }
+    let grow = vec3<f32>(QUERY_CLEARANCE * u.margin + reach(v));
+    traverse(start(v) - grow, start(v) + grow, v, own, NONE);
+}
+
+@compute @workgroup_size(64)
+fn gather_edges(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let e = gid.x;
+    if e >= u.edge_count || u.primitive_count == 0u { return; }
+    let a = edges[e];
+    let grow = vec3<f32>(QUERY_CLEARANCE * u.margin + max(reach(a.x), reach(a.y)));
+    traverse(min(start(a.x), start(a.y)) - grow, max(start(a.x), start(a.y)) + grow, NONE, NONE, e);
+}
+
+@compute @workgroup_size(64)
+fn finalize_frames(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= u.particle_count { return; }
+    let gap = bitcast<f32>(atomicLoad(&clearance[i]));
+    let bound = select(reach(i) + SLACK * gap, UNBOUNDED, gap >= UNBOUNDED);
+    frames[i] = vec4<f32>(start(i) - q_in[i].xyz, bound);
+}
+
 fn pair_count() -> u32 {
     return min(atomicLoad(&slot_count[u.particle_count]), u.pair_capacity);
 }
 
 // Penetration depth (0 outside the margin), normal and weights of pair `k` at the end of the step.
-fn final_gap(k: u32, normal: ptr<function, vec3<f32>>, bary: ptr<function, vec3<f32>>) -> f32 {
+fn final_gap(k: u32, normal: ptr<function, vec3<f32>>, w: ptr<function, vec4<f32>>) -> f32 {
     let pair = pairs[k];
-    let tri = tris[pair.ids.y];
-    let x = q_out[pair.ids.x].xyz;
-    let a = q_out[tri.x].xyz;
-    let b = q_out[tri.y].xyz;
-    let c = q_out[tri.z].xyz;
-    let q = closest_point_on_triangle(x, a, b, c);
-    let diff = x - q;
+    let ids = pair.ids;
+    let diff = pair_offset(pair.key.x, q_out[ids.x].xyz, q_out[ids.y].xyz, q_out[ids.z].xyz, q_out[ids.w].xyz, w);
     let dist = length(diff);
     if dist <= 1.0e-12 || dist >= u.margin { return 0.0; }
     *normal = diff / dist;
-    *bary = barycentric(q, a, b, c);
     return u.margin - dist;
 }
 
@@ -225,17 +327,17 @@ fn record_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     let k = gid.x;
     if k >= pair_count() { return; }
     var normal: vec3<f32>;
-    var bary: vec3<f32>;
-    let depth = final_gap(k, &normal, &bary);
+    var w: vec4<f32>;
+    let depth = final_gap(k, &normal, &w);
     if depth <= 0.0 { return; }
     let pair = pairs[k];
-    let v = pair.ids.x;
-    let s = atomicAdd(&load_count[v], 1u);
+    let owner = pair.key.y;
+    let s = atomicAdd(&load_count[owner], 1u);
     if s < u.slots {
-        load_keys[v * u.slots + s] = pair.ids.y;
-        load_values[v * u.slots + s] = u.stiffness * depth;
+        load_keys[owner * u.slots + s] = pair.key.z;
+        load_values[owner * u.slots + s] = u.stiffness * depth;
     }
-    atomicAdd(&load_count[u.particle_count], 1u);
+    atomicAdd(&load_count[u.particle_count + u.edge_count], 1u);
 }
 
 fn closing(ids: vec4<u32>, w: vec4<f32>, n: vec3<f32>, initial: bool) -> f32 {
@@ -253,11 +355,9 @@ fn restitute() {
         let pair = pairs[k];
         if pair.material.y <= 0.0 { continue; }
         var normal: vec3<f32>;
-        var bary: vec3<f32>;
-        if final_gap(k, &normal, &bary) <= 0.0 { continue; }
-        let tri = tris[pair.ids.y];
-        let ids = vec4<u32>(tri.x, tri.y, tri.z, pair.ids.x);
-        let w = vec4<f32>(-bary, 1.0);
+        var w: vec4<f32>;
+        if final_gap(k, &normal, &w) <= 0.0 { continue; }
+        let ids = pair.ids;
         let before = closing(ids, w, normal, true);
         if before >= 0.0 { continue; }
         let deficit = -pair.material.y * before - closing(ids, w, normal, false);

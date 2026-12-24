@@ -130,7 +130,7 @@ pub struct VbdClothKernel {
     /// Soft vertex-triangle pairs of the next dispatch.
     soft_pairs: Option<SoftPairBinding>,
     /// Placeholders bound at the soft pair slots without pairs.
-    pair_dummies: [wgpu::Buffer; 4],
+    pair_dummies: [wgpu::Buffer; 5],
     /// Per shape surface velocity in the shape frame and friction coefficient.
     shape_material: wgpu::Buffer,
     contact_damping: f32,
@@ -199,7 +199,7 @@ impl VbdClothKernel {
         // and body index at 5 and 6, the soft pairs at 7 to 10).
         let layout_out = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth out"),
-            entries: &storage_entries(11, false),
+            entries: &storage_entries(12, false),
         });
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth uniforms"),
@@ -360,7 +360,7 @@ impl VbdClothKernel {
                 device,
                 &wgpu::BufferDescriptor {
                     label: Some("molla::vbd_cloth soft pair placeholder"),
-                    size: 64,
+                    size: 128,
                     usage: wgpu::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 }
@@ -546,6 +546,36 @@ impl VbdClothKernel {
         contact_stiffness: f32,
         hard_mode: bool,
     ) -> Result<()> {
+        self.dispatch_with(
+            device,
+            queue,
+            model,
+            state_in,
+            state_out,
+            dt,
+            iterations,
+            contact_stiffness,
+            hard_mode,
+            &mut |_| Ok(()),
+        )
+    }
+
+    /// [`Self::dispatch`] that encodes `between` after the start and after every outer
+    /// iteration but the last while soft pairs are set.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dispatch_with(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        model: &Model,
+        state_in: &State,
+        state_out: &mut State,
+        dt: Real,
+        iterations: u32,
+        contact_stiffness: f32,
+        hard_mode: bool,
+        between: &mut dyn FnMut(&mut wgpu::CommandEncoder) -> Result<()>,
+    ) -> Result<()> {
         self.dispatch_inner(
             device,
             queue,
@@ -557,6 +587,7 @@ impl VbdClothKernel {
             contact_stiffness,
             hard_mode,
             DispatchMode::Step,
+            between,
         )
     }
 
@@ -704,7 +735,17 @@ impl VbdClothKernel {
             ));
         }
         self.dispatch_inner(
-            device, queue, model, state_in, state_out, dt, iterations, 0.0, false, mode,
+            device,
+            queue,
+            model,
+            state_in,
+            state_out,
+            dt,
+            iterations,
+            0.0,
+            false,
+            mode,
+            &mut |_| Ok(()),
         )
     }
 
@@ -744,6 +785,7 @@ impl VbdClothKernel {
             0.0,
             false,
             DispatchMode::ForceResidual,
+            &mut |_| Ok(()),
         )?;
         Ok(self.inertia_y.device_buffer().unwrap())
     }
@@ -809,6 +851,7 @@ impl VbdClothKernel {
             0.0,
             false,
             DispatchMode::Linearization,
+            &mut |_| Ok(()),
         )?;
         let linearization = self.linearization.as_ref().unwrap();
         Ok((&linearization.residual, &linearization.action))
@@ -940,6 +983,7 @@ impl VbdClothKernel {
         contact_stiffness: f32,
         hard_mode: bool,
         mode: DispatchMode,
+        between: &mut dyn FnMut(&mut wgpu::CommandEncoder) -> Result<()>,
     ) -> Result<()> {
         let hinge_offsets = model.vertex_adjacent_hinges_offsets.host()?;
         if hinge_offsets
@@ -1192,7 +1236,8 @@ impl VbdClothKernel {
                 &pairs.pairs,
                 &pairs.entries,
                 &pairs.entry_count,
-                &pairs.tris,
+                &pairs.frames,
+                &pairs.capped,
             ],
             None => self.pair_dummies.each_ref(),
         };
@@ -1213,6 +1258,7 @@ impl VbdClothKernel {
                     buffer_entry(8, Some(pair_buffers[1]))?,
                     buffer_entry(9, Some(pair_buffers[2]))?,
                     buffer_entry(10, Some(pair_buffers[3]))?,
+                    buffer_entry(11, Some(pair_buffers[4]))?,
                 ],
             },
         );
@@ -1807,6 +1853,29 @@ impl VbdClothKernel {
                     }
                     dispatch(&mut pass, &self.pipe_seed_start, 2, particle_count_u);
                 }
+                let redetect = mode == DispatchMode::Step && vt_slots > 0;
+                macro_rules! between {
+                    () => {
+                        drop(pass);
+                        between(&mut encoder)?;
+                        pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                            label: Some("molla::vbd_cloth"),
+                            timestamp_writes: None,
+                        });
+                        for (i, group) in [
+                            (0, &bg_state),
+                            (1, &bg_topo),
+                            (2, &bg_out),
+                            (4, &bg_shapes),
+                            (5, &bg_tets),
+                        ] {
+                            pass.set_bind_group(i, group, &[]);
+                        }
+                    };
+                }
+                if redetect && iterations > 0 {
+                    between!();
+                }
                 // Outer iterations × colours. Soft rigid contacts are
                 // baked into `solve_color` so each per-vertex Newton
                 // block sees the contact force + Hessian directly. In
@@ -1832,6 +1901,9 @@ impl VbdClothKernel {
                     }
                     if hard_mode {
                         dispatch(&mut pass, &self.pipe_update_dual, dual, particle_count_u);
+                    }
+                    if redetect && iteration + 1 < iterations {
+                        between!();
                     }
                 }
                 idx = dual + usize::from(hard_mode);

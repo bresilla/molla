@@ -10,6 +10,10 @@ use molla_math::{Real, Vec3};
 use molla_sim::{Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
+#[path = "common/soft_snap.rs"]
+#[allow(dead_code)]
+mod soft_snap;
+
 /// Six-tet decomposition of a unit-cell cube — same vertex order as
 /// the Stage 33 tests' helper.
 fn cube_to_six_tets(c: [u32; 8]) -> [[u32; 4]; 6] {
@@ -416,87 +420,20 @@ fn ccd_velocity_threshold_skips_slow() {
     );
 }
 
-/// A 2×2 cloth patch 0.9 m under a pinned 2 m sheet, tied by tension-only springs of 500 N/m
-/// and rest length 0.5 m to anchors 1.2 m above the sheet; returns the model and the patch's
-/// first particle and count.
-fn patch_under_sheet() -> (molla_sim::Model, u32, u32) {
-    let mut b = ModelBuilder::new();
-    b.set_world_gravity(WorldId(0), Vec3::ZERO);
-    let n = 9;
-    let (sheet, _, _) = b.add_cloth_grid(
-        Vec3::new(-1.0, 0.0, -1.0),
-        Vec3::new(2.0, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 2.0),
-        n,
-        n,
-        0.01,
-        0.005,
-        1.0e-6,
-        0.05,
-        WorldId(0),
-    );
-    for i in 0..n * n {
-        b.pin_particle(sheet + i);
-    }
-    let (patch, _, _) = b.add_cloth_grid(
-        Vec3::new(-0.05, -0.9, -0.05),
-        Vec3::new(0.1, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 0.1),
-        2,
-        2,
-        0.01,
-        0.005,
-        1.0e-6,
-        0.05,
-        WorldId(0),
-    );
-    for i in 0..4 {
-        let at = Vec3::new(
-            -0.05 + 0.1 * Real::from(i % 2),
-            1.2,
-            -0.05 + 0.1 * Real::from(i / 2),
-        );
-        let anchor = b.add_particle(at, 0.0, 0.005, WorldId(0));
-        b.add_tension_element(patch + i, anchor, 0.5, 500.0)
-            .unwrap();
-    }
-    (b.build().unwrap(), patch, 4)
-}
-
 /// Unbounded, the springs snap the patch from rest 1.5 m up in one step of dt 1/60, about
 /// 100 m/s, through a sheet it is not paired with at the step start, and still pull 350 N per
 /// vertex at the sheet. With CCD off, at 1 and 8 iterations, no patch vertex passes the sheet.
 #[test]
 fn spring_snapped_patch_stops_under_an_unpaired_sheet() {
     for iterations in [1, 8] {
-        let (model, patch, count) = patch_under_sheet();
-        let mut solver = VbdSolver::new_cpu()
-            .with_iterations(iterations)
-            .with_contact_stiffness(1.0e5)
-            .with_vt_contact_margin(0.01);
-        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
-        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
-        let mut highest = Real::NEG_INFINITY;
-        let mut fastest: Real = 0.0;
-        for _ in 0..60 {
-            Solver::step(
-                &mut solver,
-                &model,
-                &a,
-                &control,
-                &contacts,
-                1.0 / 60.0,
-                &mut b,
-            )
-            .unwrap();
-            std::mem::swap(&mut a, &mut b);
-            let q = a.particle_q.host().unwrap();
-            let qd = a.particle_qd.host().unwrap();
+        let (model, patch, count) = soft_snap::patch_under_sheet();
+        let (mut highest, mut fastest) = (Real::NEG_INFINITY, 0.0 as Real);
+        soft_snap::run(model, false, iterations, 1.0 / 60.0, 60, |q, qd| {
             for i in patch..patch + count {
                 highest = highest.max(q[i as usize].y);
                 fastest = fastest.max(qd[i as usize].length());
             }
-        }
+        });
         eprintln!(
             "iterations {iterations}: highest patch vertex {highest:.4} m, fastest {fastest:.1} m/s"
         );

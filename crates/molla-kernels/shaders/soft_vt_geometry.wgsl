@@ -1,13 +1,59 @@
-// Vertex-triangle pair of one step: the vertex and the triangle, the unit direction from the
-// triangle's closest point to the vertex at the step start with the lagged normal force in w
-// (-1 without one), the room of corners 0..2 and of the vertex toward the division plane, and
-// friction and restitution.
-struct VtPair {
+// Soft contact pair of four particles, vertex-triangle (the corners, then the vertex) or
+// edge-edge (both edges in turn). `key` holds the kind (0 vertex-triangle, 1 edge-edge), the
+// owner of its load and the load key. `normal` is the unit direction at detection toward the
+// vertex or the first edge, with the lagged normal force in w (-1 without one); `room` the
+// distance each particle may move toward the division plane; `material` friction and restitution.
+struct SoftPair {
     ids: vec4<u32>,
+    key: vec4<u32>,
     normal: vec4<f32>,
     room: vec4<f32>,
     material: vec4<f32>,
 };
+
+// Whether particle `role` of a pair of kind `kind` lies on the side its normal points to.
+fn pair_ahead(kind: u32, role: u32) -> bool {
+    return select(role == 3u, role < 2u, kind == 1u);
+}
+
+// Parameters of the closest points of segments a0 a1 and b0 b1.
+fn segment_closest(a0: vec3<f32>, a1: vec3<f32>, b0: vec3<f32>, b1: vec3<f32>) -> vec2<f32> {
+    let d1 = a1 - a0;
+    let d2 = b1 - b0;
+    let r = a0 - b0;
+    let a = dot(d1, d1);
+    let e = dot(d2, d2);
+    let f = dot(d2, r);
+    if a <= 1.0e-24 && e <= 1.0e-24 { return vec2<f32>(0.0); }
+    if a <= 1.0e-24 { return vec2<f32>(0.0, clamp(f / e, 0.0, 1.0)); }
+    let c = dot(d1, r);
+    if e <= 1.0e-24 { return vec2<f32>(clamp(-c / a, 0.0, 1.0), 0.0); }
+    let b = dot(d1, d2);
+    let denom = a * e - b * b;
+    var s = select(0.0, clamp((b * f - c * e) / denom, 0.0, 1.0), denom > 1.0e-6 * a * e);
+    var t = (b * s + f) / e;
+    if t < 0.0 {
+        t = 0.0;
+        s = clamp(-c / a, 0.0, 1.0);
+    } else if t > 1.0 {
+        t = 1.0;
+        s = clamp((b - c) / a, 0.0, 1.0);
+    }
+    return vec2<f32>(s, t);
+}
+
+// Offset between the closest points of a pair of kind `kind` over its points, and in `w` the
+// weights with which it sums them.
+fn pair_offset(kind: u32, p0: vec3<f32>, p1: vec3<f32>, p2: vec3<f32>, p3: vec3<f32>, w: ptr<function, vec4<f32>>) -> vec3<f32> {
+    if kind == 0u {
+        let q = closest_point_on_triangle(p3, p0, p1, p2);
+        *w = vec4<f32>(-barycentric(q, p0, p1, p2), 1.0);
+        return p3 - q;
+    }
+    let st = segment_closest(p0, p1, p2, p3);
+    *w = vec4<f32>(1.0 - st.x, st.x, st.y - 1.0, -st.y);
+    return p0 + (p1 - p0) * st.x - (p2 + (p3 - p2) * st.y);
+}
 
 // Closest point of triangle (a, b, c) to `p` by Voronoi regions.
 fn closest_point_on_triangle(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {

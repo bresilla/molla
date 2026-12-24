@@ -1,11 +1,13 @@
-//! Soft vertex-triangle pairs on the GPU, solved inside the VBD iterations.
+//! Soft contact pairs on the GPU, solved inside the VBD iterations.
 //!
-//! Before a step [`SoftVtContactKernel::gather`] writes swept triangle bounds into the
-//! [`SoftBvhGpu`] primitives, refits it and collects every pair the free-flight motion can bring
-//! within twice the margin, with the room each particle has toward the pair's division plane
-//! and last step's normal force. [`SoftVtContactKernel::binding`] hands the pairs to the VBD
-//! kernel. After the step [`SoftVtContactKernel::finish`] records the normal forces of pairs in
-//! contact and restores the closing speed of restitutive pairs.
+//! Before a step [`SoftVtContactKernel::gather`] writes padded triangle bounds into the
+//! [`SoftBvhGpu`] primitives, refits it and pairs every vertex with the triangles and every edge
+//! with the edges whose clearance is under two margins, with each particle's room toward the
+//! pair's division plane, its travel bound and last step's normal force.
+//! [`SoftVtContactKernel::binding`] hands the pairs to the VBD kernel, and
+//! [`SoftVtContactKernel::encode_redetect`] gathers them again from the current iterate when the
+//! solve raised the capped flag. After the step [`SoftVtContactKernel::finish`] records the
+//! normal forces of pairs in contact and restores the closing speed of restitutive pairs.
 
 use std::sync::Arc;
 
@@ -17,6 +19,9 @@ use super::SoftBvhGpu;
 const WORKGROUP_SIZE: u32 = 64;
 /// Pair entries each particle holds; further pairs of the particle are dropped.
 const SLOTS: u32 = 32;
+/// Bytes of one pair record.
+const PAIR_BYTES: u64 = 80;
+const NONE: u32 = u32::MAX;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -27,13 +32,30 @@ struct Uniforms {
     slots: u32,
     pair_capacity: u32,
     primitive_count: u32,
-    pad0: u32,
-    pad1: u32,
+    edge_count: u32,
+    redetect: u32,
     dt: f32,
     margin: f32,
     stiffness: f32,
-    pad2: f32,
+    damping: f32,
 }
+
+const PLAN: &str = "
+@group(0) @binding(0) var<storage, read_write> capped: array<atomic<u32>>;
+@group(0) @binding(1) var<storage, read_write> plan: array<u32>;
+@group(0) @binding(2) var<uniform> work: vec4<u32>;
+
+@compute @workgroup_size(1)
+fn plan_redetect() {
+    let on = atomicExchange(&capped[0], 0u) != 0u;
+    plan[0] = select(0u, work.x, on);
+    plan[1] = 1u;
+    plan[2] = 1u;
+    plan[3] = select(0u, work.y, on);
+    plan[4] = 1u;
+    plan[5] = 1u;
+}
+";
 
 /// Device buffers of the pairs of one step, as the VBD kernel binds them.
 #[derive(Clone, Debug)]
@@ -41,36 +63,54 @@ pub struct SoftPairBinding {
     pub pairs: wgpu::Buffer,
     pub entries: wgpu::Buffer,
     pub entry_count: wgpu::Buffer,
-    pub tris: wgpu::Buffer,
+    pub frames: wgpu::Buffer,
+    pub capped: wgpu::Buffer,
     pub slots: u32,
     pub margin: f32,
 }
 
-/// Gathers soft vertex-triangle pairs before a VBD step and keeps their loads after it.
+/// Bind groups of one step's re-detection from the iterate in its output state.
+pub struct RedetectGroups {
+    groups: [wgpu::BindGroup; 4],
+    plan: wgpu::BindGroup,
+}
+
+/// Gathers soft contact pairs before a VBD step, again within it, and keeps their loads after it.
 pub struct SoftVtContactKernel {
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     layouts: [wgpu::BindGroupLayout; 4],
-    pipe_swept: wgpu::ComputePipeline,
+    plan_layout: wgpu::BindGroupLayout,
+    pipe_padded: wgpu::ComputePipeline,
     pipe_clear_pairs: wgpu::ComputePipeline,
     pipe_gather: wgpu::ComputePipeline,
+    pipe_gather_edges: wgpu::ComputePipeline,
+    pipe_frames: wgpu::ComputePipeline,
     pipe_clear_loads: wgpu::ComputePipeline,
     pipe_record: wgpu::ComputePipeline,
     pipe_restitute: wgpu::ComputePipeline,
+    pipe_plan: wgpu::ComputePipeline,
     surfaces: wgpu::Buffer,
     materials: wgpu::Buffer,
-    incident_offsets: wgpu::Buffer,
-    incident: wgpu::Buffer,
+    edges: wgpu::Buffer,
+    tri_edges: wgpu::Buffer,
     pairs: wgpu::Buffer,
     slots: wgpu::Buffer,
     slot_count: wgpu::Buffer,
     load_keys: wgpu::Buffer,
     load_values: wgpu::Buffer,
     load_count: wgpu::Buffer,
+    clearance: wgpu::Buffer,
+    frames: wgpu::Buffer,
+    capped: wgpu::Buffer,
+    indirect: wgpu::Buffer,
+    work: wgpu::Buffer,
     uniforms: wgpu::Buffer,
+    redetect_uniforms: wgpu::Buffer,
     /// Output positions and velocities bound while gathering.
     placeholders: [wgpu::Buffer; 2],
     particle_count: u32,
+    edge_count: u32,
     pair_capacity: u32,
     margin: f32,
 }
@@ -78,6 +118,7 @@ pub struct SoftVtContactKernel {
 impl SoftVtContactKernel {
     pub fn new(device: Arc<wgpu::Device>, queue: Arc<wgpu::Queue>, model: &Model) -> Result<Self> {
         let particle_count = model.particle_count as u32;
+        let edge_count = model.soft_surface_edges.len() as u32;
         let pair_capacity = particle_count.saturating_mul(SLOTS / 4).max(1024);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::soft_vt_contact"),
@@ -110,9 +151,12 @@ impl SoftVtContactKernel {
             layout("molla::soft_vt_contact bvh", &[Write, Read, Read, Read]),
             layout(
                 "molla::soft_vt_contact pairs",
-                &[Write, Write, Write, Write, Write, Write, Uniform],
+                &[
+                    Write, Write, Write, Write, Write, Write, Uniform, Write, Write, Write,
+                ],
             ),
         ];
+        let plan_layout = layout("molla::soft_vt_contact plan", &[Write, Write, Uniform]);
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("molla::soft_vt_contact layout"),
             bind_group_layouts: &layouts.iter().map(Some).collect::<Vec<_>>(),
@@ -128,6 +172,23 @@ impl SoftVtContactKernel {
                 cache: None,
             })
         };
+        let plan_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("molla::soft_vt_contact plan"),
+            source: wgpu::ShaderSource::Wgsl(PLAN.into()),
+        });
+        let plan_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("molla::soft_vt_contact plan layout"),
+            bind_group_layouts: &[Some(&plan_layout)],
+            immediate_size: 0,
+        });
+        let pipe_plan = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("molla::soft_vt_contact plan"),
+            layout: Some(&plan_pipeline_layout),
+            module: &plan_shader,
+            entry_point: Some("plan_redetect"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            cache: None,
+        });
         let surfaces: Vec<[u32; 4]> = model
             .soft_surfaces
             .iter()
@@ -145,14 +206,16 @@ impl SoftVtContactKernel {
             .iter()
             .map(|s| [s.friction as f32, s.restitution as f32, 0.0, 0.0])
             .collect();
-        let n = particle_count as u64;
-        let upload = |label: &str, bytes: &[u8]| {
+        let (edges, tri_edges) = edge_tables(model);
+        let n = u64::from(particle_count);
+        let owners = n + u64::from(edge_count);
+        let upload = |label: &str, bytes: &[u8], usage: wgpu::BufferUsages| {
             let buffer = molla_core::gpu_create_buffer!(
                 device,
                 &wgpu::BufferDescriptor {
                     label: Some(label),
                     size: (bytes.len() as u64).max(16),
-                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    usage: usage | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }
             );
@@ -161,77 +224,116 @@ impl SoftVtContactKernel {
             }
             buffer
         };
-        let scratch = |label: &str, size: u64| upload(label, &vec![0u8; size.max(16) as usize]);
-        Ok(Self {
-            pipe_swept: make("swept_tri_aabbs"),
-            pipe_clear_pairs: make("clear_pairs"),
-            pipe_gather: make("gather_pairs"),
-            pipe_clear_loads: make("clear_loads"),
-            pipe_record: make("record_loads"),
-            pipe_restitute: make("restitute"),
-            surfaces: upload(
-                "molla::soft_vt_contact surfaces",
-                bytemuck::cast_slice(&surfaces),
-            ),
-            materials: upload(
-                "molla::soft_vt_contact materials",
-                bytemuck::cast_slice(&materials),
-            ),
-            incident_offsets: upload(
-                "molla::soft_vt_contact incident offsets",
-                bytemuck::cast_slice(&model.soft_vertex_incident_tris_offsets),
-            ),
-            incident: upload(
-                "molla::soft_vt_contact incident",
-                bytemuck::cast_slice(&model.soft_vertex_incident_tris),
-            ),
-            pairs: scratch(
-                "molla::soft_vt_contact pairs",
-                u64::from(pair_capacity) * 64,
-            ),
-            slots: scratch("molla::soft_vt_contact slots", n * u64::from(SLOTS) * 4),
-            slot_count: scratch("molla::soft_vt_contact slot count", (n + 1) * 4),
-            load_keys: scratch("molla::soft_vt_contact load keys", n * u64::from(SLOTS) * 4),
-            load_values: scratch(
-                "molla::soft_vt_contact load values",
-                n * u64::from(SLOTS) * 4,
-            ),
-            load_count: scratch("molla::soft_vt_contact load count", (n + 1) * 4),
-            uniforms: molla_core::gpu_create_buffer!(
+        let storage = wgpu::BufferUsages::STORAGE;
+        let scratch =
+            |label: &str, size: u64| upload(label, &vec![0u8; size.max(16) as usize], storage);
+        let uniform = |label: &str| {
+            molla_core::gpu_create_buffer!(
                 device,
                 &wgpu::BufferDescriptor {
-                    label: Some("molla::soft_vt_contact uniforms"),
+                    label: Some(label),
                     size: std::mem::size_of::<Uniforms>() as u64,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }
+            )
+        };
+        let work = [
+            (particle_count + 1).div_ceil(WORKGROUP_SIZE),
+            edge_count.div_ceil(WORKGROUP_SIZE),
+            0,
+            0,
+        ];
+        Ok(Self {
+            pipe_padded: make("padded_tri_aabbs"),
+            pipe_clear_pairs: make("clear_pairs"),
+            pipe_gather: make("gather_pairs"),
+            pipe_gather_edges: make("gather_edges"),
+            pipe_frames: make("finalize_frames"),
+            pipe_clear_loads: make("clear_loads"),
+            pipe_record: make("record_loads"),
+            pipe_restitute: make("restitute"),
+            pipe_plan,
+            surfaces: upload(
+                "molla::soft_vt_contact surfaces",
+                bytemuck::cast_slice(&surfaces),
+                storage,
             ),
+            materials: upload(
+                "molla::soft_vt_contact materials",
+                bytemuck::cast_slice(&materials),
+                storage,
+            ),
+            edges: upload(
+                "molla::soft_vt_contact edges",
+                bytemuck::cast_slice(&edges),
+                storage,
+            ),
+            tri_edges: upload(
+                "molla::soft_vt_contact triangle edges",
+                bytemuck::cast_slice(&tri_edges),
+                storage,
+            ),
+            pairs: scratch(
+                "molla::soft_vt_contact pairs",
+                u64::from(pair_capacity) * PAIR_BYTES,
+            ),
+            slots: scratch("molla::soft_vt_contact slots", n * u64::from(SLOTS) * 4),
+            slot_count: scratch("molla::soft_vt_contact slot count", (n + 1) * 4),
+            load_keys: scratch(
+                "molla::soft_vt_contact load keys",
+                owners * u64::from(SLOTS) * 4,
+            ),
+            load_values: scratch(
+                "molla::soft_vt_contact load values",
+                owners * u64::from(SLOTS) * 4,
+            ),
+            load_count: scratch("molla::soft_vt_contact load count", (owners + 1) * 4),
+            clearance: scratch("molla::soft_vt_contact clearance", n * 4),
+            frames: scratch("molla::soft_vt_contact frames", n * 16),
+            capped: scratch("molla::soft_vt_contact capped", 16),
+            indirect: upload(
+                "molla::soft_vt_contact redetect dispatch",
+                &[0u8; 32],
+                storage | wgpu::BufferUsages::INDIRECT,
+            ),
+            work: upload(
+                "molla::soft_vt_contact redetect work",
+                bytemuck::cast_slice(&work),
+                wgpu::BufferUsages::UNIFORM,
+            ),
+            uniforms: uniform("molla::soft_vt_contact uniforms"),
+            redetect_uniforms: uniform("molla::soft_vt_contact redetect uniforms"),
             placeholders: [
                 scratch("molla::soft_vt_contact output placeholder", 16),
                 scratch("molla::soft_vt_contact output placeholder", 16),
             ],
             layouts,
+            plan_layout,
             device,
             queue,
             particle_count,
+            edge_count,
             pair_capacity,
             margin: 0.0,
         })
     }
 
     /// Pairs of the last [`Self::gather`] for the VBD kernel.
-    pub fn binding(&self, model: &Model) -> Result<SoftPairBinding> {
-        Ok(SoftPairBinding {
+    pub fn binding(&self) -> SoftPairBinding {
+        SoftPairBinding {
             pairs: self.pairs.clone(),
             entries: self.slots.clone(),
             entry_count: self.slot_count.clone(),
-            tris: soft_tris(model)?.clone(),
+            frames: self.frames.clone(),
+            capped: self.capped.clone(),
             slots: SLOTS,
             margin: self.margin,
-        })
+        }
     }
 
-    /// Collects the pairs of a step of length `dt` from `state_in`.
+    /// Collects the pairs of a step of length `dt` with linear damping `damping` from
+    /// `state_in`.
     pub fn gather(
         &mut self,
         model: &Model,
@@ -239,21 +341,111 @@ impl SoftVtContactKernel {
         soft_bvh: &mut SoftBvhGpu,
         margin: f32,
         dt: f32,
+        damping: f32,
     ) -> Result<()> {
         self.margin = margin;
-        self.write_uniforms(model, soft_bvh, dt, 0.0);
-        let groups = self.groups(model, state_in, None, soft_bvh)?;
+        self.write_uniforms(&self.uniforms, model, soft_bvh, dt, 0.0, damping, false);
+        self.write_uniforms(
+            &self.redetect_uniforms,
+            model,
+            soft_bvh,
+            dt,
+            0.0,
+            damping,
+            true,
+        );
+        let groups = self.groups(model, state_in, None, soft_bvh, &self.uniforms)?;
         let tri_count = model.soft_surface_tris.len() as u32;
-        self.encode(&groups, &[(&self.pipe_swept, tri_count)]);
+        self.encode(&groups, &[(&self.pipe_padded, tri_count)]);
         soft_bvh.refit(model)?;
-        let groups = self.groups(model, state_in, None, soft_bvh)?;
         self.encode(
             &groups,
             &[
                 (&self.pipe_clear_pairs, self.particle_count + 1),
                 (&self.pipe_gather, self.particle_count),
+                (&self.pipe_gather_edges, self.edge_count),
+                (&self.pipe_frames, self.particle_count),
             ],
         );
+        Ok(())
+    }
+
+    /// Bind groups for [`Self::encode_redetect`] within the step from `state_in` to
+    /// `state_out`.
+    pub fn redetect_groups(
+        &self,
+        model: &Model,
+        state_in: &State,
+        state_out: &State,
+        soft_bvh: &SoftBvhGpu,
+    ) -> Result<RedetectGroups> {
+        let groups = self.groups(
+            model,
+            state_in,
+            Some(state_out),
+            soft_bvh,
+            &self.redetect_uniforms,
+        )?;
+        let plan = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("molla::soft_vt_contact plan bg"),
+            layout: &self.plan_layout,
+            entries: &[&self.capped, &self.indirect, &self.work]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: b.as_entire_binding(),
+                })
+                .collect::<Vec<_>>(),
+        });
+        Ok(RedetectGroups { groups, plan })
+    }
+
+    /// Encodes a gather from the iterate of the output state with zero reach, run only when the
+    /// solve raised the capped flag since the last detection.
+    pub fn encode_redetect(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        redetect: &RedetectGroups,
+        soft_bvh: &SoftBvhGpu,
+    ) -> Result<()> {
+        let tri_count = model.soft_surface_tris.len() as u32;
+        {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("molla::soft_vt_contact redetect plan"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&self.pipe_plan);
+            pass.set_bind_group(0, &redetect.plan, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+            for (i, group) in redetect.groups.iter().enumerate() {
+                pass.set_bind_group(i as u32, group, &[]);
+            }
+            if tri_count > 0 {
+                pass.set_pipeline(&self.pipe_padded);
+                pass.dispatch_workgroups(tri_count.div_ceil(WORKGROUP_SIZE), 1, 1);
+            }
+        }
+        if tri_count > 0 {
+            soft_bvh.lbvh().encode_refit(encoder, tri_count)?;
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("molla::soft_vt_contact redetect"),
+            timestamp_writes: None,
+        });
+        for (i, group) in redetect.groups.iter().enumerate() {
+            pass.set_bind_group(i as u32, group, &[]);
+        }
+        for (pipeline, offset) in [
+            (&self.pipe_clear_pairs, 0),
+            (&self.pipe_gather, 0),
+            (&self.pipe_gather_edges, 12),
+            (&self.pipe_frames, 0),
+        ] {
+            pass.set_pipeline(pipeline);
+            pass.dispatch_workgroups_indirect(&self.indirect, offset);
+        }
         Ok(())
     }
 
@@ -268,12 +460,15 @@ impl SoftVtContactKernel {
         stiffness: f32,
         dt: f32,
     ) -> Result<u32> {
-        self.write_uniforms(model, soft_bvh, dt, stiffness);
-        let groups = self.groups(model, state_in, Some(state_out), soft_bvh)?;
+        self.write_uniforms(&self.uniforms, model, soft_bvh, dt, stiffness, 0.0, false);
+        let groups = self.groups(model, state_in, Some(state_out), soft_bvh, &self.uniforms)?;
         self.encode(
             &groups,
             &[
-                (&self.pipe_clear_loads, self.particle_count + 1),
+                (
+                    &self.pipe_clear_loads,
+                    self.particle_count + self.edge_count + 1,
+                ),
                 (&self.pipe_record, self.pair_capacity),
             ],
         );
@@ -281,7 +476,17 @@ impl SoftVtContactKernel {
         self.read_count()
     }
 
-    fn write_uniforms(&self, model: &Model, soft_bvh: &SoftBvhGpu, dt: f32, stiffness: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn write_uniforms(
+        &self,
+        target: &wgpu::Buffer,
+        model: &Model,
+        soft_bvh: &SoftBvhGpu,
+        dt: f32,
+        stiffness: f32,
+        damping: f32,
+        redetect: bool,
+    ) {
         let u = Uniforms {
             particle_count: self.particle_count,
             tri_count: model.soft_surface_tris.len() as u32,
@@ -289,14 +494,14 @@ impl SoftVtContactKernel {
             slots: SLOTS,
             pair_capacity: self.pair_capacity,
             primitive_count: soft_bvh.tri_count() as u32,
-            pad0: 0,
-            pad1: 0,
+            edge_count: self.edge_count,
+            redetect: u32::from(redetect),
             dt,
             margin: self.margin,
             stiffness,
-            pad2: 0.0,
+            damping,
         };
-        molla_core::gpu_write_buffer!(self.queue, &self.uniforms, 0, bytemuck::bytes_of(&u));
+        molla_core::gpu_write_buffer!(self.queue, target, 0, bytemuck::bytes_of(&u));
     }
 
     fn groups(
@@ -305,6 +510,7 @@ impl SoftVtContactKernel {
         state_in: &State,
         state_out: Option<&State>,
         soft_bvh: &SoftBvhGpu,
+        uniforms: &wgpu::Buffer,
     ) -> Result<[wgpu::BindGroup; 4]> {
         let device = |b: Option<&wgpu::Buffer>, name: &str| {
             b.cloned()
@@ -331,8 +537,8 @@ impl SoftVtContactKernel {
                 soft_tris(model)?.clone(),
                 self.surfaces.clone(),
                 self.materials.clone(),
-                self.incident_offsets.clone(),
-                self.incident.clone(),
+                self.edges.clone(),
+                self.tri_edges.clone(),
             ],
             vec![
                 lbvh.primitive_aabb_buffer().clone(),
@@ -347,7 +553,10 @@ impl SoftVtContactKernel {
                 self.load_keys.clone(),
                 self.load_values.clone(),
                 self.load_count.clone(),
-                self.uniforms.clone(),
+                uniforms.clone(),
+                self.clearance.clone(),
+                self.frames.clone(),
+                self.capped.clone(),
             ],
         ];
         let mut out = Vec::with_capacity(4);
@@ -412,7 +621,7 @@ impl SoftVtContactKernel {
             });
         encoder.copy_buffer_to_buffer(
             &self.load_count,
-            u64::from(self.particle_count) * 4,
+            u64::from(self.particle_count + self.edge_count) * 4,
             &staging,
             0,
             4,
@@ -435,6 +644,42 @@ impl SoftVtContactKernel {
         staging.unmap();
         Ok(count)
     }
+}
+
+/// Per soft edge its ends, lowest containing triangle and surface; per soft triangle its edges.
+fn edge_tables(model: &Model) -> (Vec<[u32; 4]>, Vec<[u32; 4]>) {
+    let edges = &model.soft_surface_edges;
+    let mut lookup = std::collections::HashMap::with_capacity(edges.len());
+    let mut table: Vec<[u32; 4]> = edges.iter().map(|e| [e[0], e[1], NONE, 0]).collect();
+    for (s, surface) in model.soft_surfaces.iter().enumerate() {
+        let lo = surface.edge_offset as usize;
+        for row in &mut table[lo..lo + surface.edge_count as usize] {
+            row[3] = s as u32;
+        }
+    }
+    for (i, e) in edges.iter().enumerate() {
+        lookup.insert((e[0].min(e[1]), e[0].max(e[1])), i as u32);
+    }
+    let tri_edges = model
+        .soft_surface_tris
+        .iter()
+        .enumerate()
+        .map(|(t, tri)| {
+            let mut row = [NONE; 4];
+            for (k, (a, b)) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(&e) = lookup.get(&(a.min(b), a.max(b))) {
+                    row[k] = e;
+                    let owner = &mut table[e as usize][2];
+                    *owner = (*owner).min(t as u32);
+                }
+            }
+            row
+        })
+        .collect();
+    (table, tri_edges)
 }
 
 fn soft_tris(model: &Model) -> Result<&wgpu::Buffer> {

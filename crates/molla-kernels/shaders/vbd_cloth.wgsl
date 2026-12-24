@@ -135,12 +135,14 @@ const IDENTITY3 = mat3x3<f32>(
 /// Body count, body of each particle (NO_BODY for lone particles), body offsets and the
 /// particles of each body.
 @group(2) @binding(6) var<storage, read_write> seed_bodies: array<u32>;
-/// Soft vertex-triangle pairs of the step, `vt_slots` entries per particle of pair index * 4 +
-/// role (3 vertex, 0..3 corner), the entry count per particle and the soft triangles.
-@group(2) @binding(7) var<storage, read_write> vt_pairs: array<VtPair>;
+/// Soft contact pairs of the step, `vt_slots` entries per particle of pair index * 4 + role, the
+/// entry count per particle, each particle's reference offset and travel bound, and the flag
+/// raised when the bound shortens a step.
+@group(2) @binding(7) var<storage, read_write> vt_pairs: array<SoftPair>;
 @group(2) @binding(8) var<storage, read_write> vt_entries: array<u32>;
 @group(2) @binding(9) var<storage, read_write> vt_entry_count: array<u32>;
-@group(2) @binding(10) var<storage, read_write> vt_tris: array<vec4<u32>>;
+@group(2) @binding(10) var<storage, read_write> vt_frames: array<vec4<f32>>;
+@group(2) @binding(11) var<storage, read_write> vt_capped: array<atomic<u32>>;
 
 // ── Group 3: per-dispatch uniforms ──────────────────────────────────
 @group(3) @binding(0) var<uniform>             u: Uniforms;
@@ -371,7 +373,7 @@ fn seed_start(@builtin(global_invocation_id) gid: vec3<u32>) {
             delta = inertia_y[i].xyz - fall + seed_step(drift + down * lift, fall);
         }
     }
-    delta *= vt_fraction(i, delta);
+    delta = vt_truncate(i, delta);
     particle_delta[i] = vec4<f32>(delta, 0.0);
     particle_q[i] = vec4<f32>(particle_q_in[i].xyz + delta, 0.0);
 }
@@ -1347,7 +1349,7 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
         let dx_len = length(dx_raw);
         let dx = select(dx_raw, dx_raw * (0.5 / dx_len), dx_len > 0.5);
         let step = particle_delta[v].xyz + dx;
-        particle_delta[v] = vec4<f32>(step * vt_fraction(v, step), 0.0);
+        particle_delta[v] = vec4<f32>(vt_truncate(v, step), 0.0);
         particle_q[v] = vec4<f32>(particle_q_in[v].xyz + particle_delta[v].xyz, 0.0);
     }
 }
@@ -1357,38 +1359,46 @@ fn vt_count(v: u32) -> u32 {
     return min(vt_entry_count[v], u.vt_slots);
 }
 
-// Largest fraction of displacement `step` of particle `p` that keeps it within its room toward
-// the division plane of each of its soft pairs.
-fn vt_fraction(p: u32, step: vec3<f32>) -> f32 {
+// Moves displacement `delta` of particle `p` back along its offset from the reference into the
+// room toward every division plane of its soft pairs and into its travel bound, raising the
+// capped flag when the bound shortens it.
+fn vt_truncate(p: u32, delta: vec3<f32>) -> vec3<f32> {
+    if u.vt_slots == 0u { return delta; }
+    let frame = vt_frames[p];
+    let step = delta - frame.xyz;
     var t = 1.0;
     for (var e = 0u; e < vt_count(p); e++) {
         let entry = vt_entries[p * u.vt_slots + e];
         let pair = vt_pairs[entry >> 2u];
         let role = entry & 3u;
         let toward = dot(pair.normal.xyz, step);
-        let approach = select(toward, -toward, role == 3u);
+        let approach = select(toward, -toward, pair_ahead(pair.key.x, role));
         let room = pair.room[role];
         if approach > room { t = min(t, room / approach); }
     }
-    return t;
+    let travel = length(step) * t;
+    if travel > frame.w {
+        t *= frame.w / travel;
+        atomicStore(&vt_capped[0], 1u);
+    }
+    if t >= 1.0 { return delta; }
+    return frame.xyz + step * t;
 }
 
-// Penalty, damping and lagged friction of soft pair `k` on its vertex (role 3) or corner `role`.
+// Penalty, damping and lagged friction of soft pair `k` on its particle `role`.
 fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) -> bool {
     let pair = vt_pairs[k];
-    let tri = vt_tris[pair.ids.y];
-    let v = pair.ids.x;
-    let a = cloth_point(tri.x);
-    let b = cloth_point(tri.y);
-    let c = cloth_point(tri.z);
-    let q = closest_point_on_triangle(cloth_point(v), a, b, c);
-    let diff = cloth_point(v) - q;
+    let ids = pair.ids;
+    var w: vec4<f32>;
+    let diff = pair_offset(pair.key.x, cloth_point(ids.x), cloth_point(ids.y), cloth_point(ids.z), cloth_point(ids.w), &w);
     let dist = length(diff);
     if dist <= 1.0e-12 || dist >= u.vt_margin { return false; }
     let depth = u.vt_margin - dist;
     let n = diff / dist;
-    let bary = barycentric(q, a, b, c);
-    let slip = particle_delta[v].xyz - (particle_delta[tri.x].xyz * bary.x + particle_delta[tri.y].xyz * bary.y + particle_delta[tri.z].xyz * bary.z);
+    var slip = vec3<f32>(0.0);
+    for (var r = 0u; r < 4u; r++) {
+        slip += particle_delta[ids[r]].xyz * w[r];
+    }
     let nn = outer3(n, n);
     let normal_force = u.contact_stiffness * depth;
     var force = n * normal_force;
@@ -1409,7 +1419,7 @@ fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hes
         force -= tangential * scale;
         hess += (IDENTITY3 - nn) * scale;
     }
-    let weight = select(-bary[min(role, 2u)], 1.0, role == 3u);
+    let weight = w[role];
     seed_touch = seed_touch || (seed_pass && weight != 0.0);
     *out_force = force * weight;
     *out_hess = hess * (weight * weight);
@@ -1499,7 +1509,12 @@ fn velocity_recovery(@builtin(global_invocation_id) gid: vec3<u32>) {
         particle_qd[i] = vec4<f32>(0.0);
         return;
     }
-    let dx = particle_delta[i].xyz;
+    var dx = particle_delta[i].xyz;
+    if u.vt_slots != 0u {
+        dx = vt_truncate(i, dx);
+        particle_delta[i] = vec4<f32>(dx, 0.0);
+        particle_q[i] = vec4<f32>(particle_q_in[i].xyz + dx, 0.0);
+    }
     particle_qd[i] = vec4<f32>(dx / u.dt, 0.0);
     seed_scratch[4u * i + 3u] = vec4<f32>((dx / u.dt - particle_qd_in[i].xyz) / u.dt, 1.0);
 }

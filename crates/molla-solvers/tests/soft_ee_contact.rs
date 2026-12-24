@@ -15,6 +15,10 @@ use molla_math::{Real, Vec3};
 use molla_sim::{ModelBuilder, TetMaterial, compute_surface_edges, compute_tet_surface_triangles};
 use molla_solvers::{EeContact, SoftContact, gather_ee_contacts, gather_soft_contacts};
 
+#[path = "common/soft_snap.rs"]
+#[allow(dead_code)]
+mod soft_snap;
+
 /// Six-tet decomposition of a unit cube — same convention as
 /// `tests/soft_vt_contact.rs`. Vertex order:
 ///   0 = (0,0,0), 1 = (1,0,0), 2 = (0,1,0), 3 = (1,1,0),
@@ -190,82 +194,19 @@ fn strip_threaded_through_a_block_is_refused() {
     assert!(strip_across_block(0.6).0.build().is_ok());
 }
 
-/// A 2 m pinned strip along x at y = 0, 1 cm wide, and 0.9 m below it a free strip along z,
-/// 1 cm wide, tied by tension-only springs of 500 N/m and rest length 0.5 m to anchors 1.2 m
-/// above the pinned one. Only the strips' long edges can meet: neither strip's vertices lie
-/// over the other strip. Returns the model and the free strip's first particle.
-fn crosswise_strips() -> (molla_sim::Model, u32) {
-    let mut b = ModelBuilder::new();
-    b.set_world_gravity(WorldId(0), Vec3::ZERO);
-    let (fixed, _, _) = b.add_cloth_grid(
-        Vec3::new(-1.0, 0.0, -0.005),
-        Vec3::new(2.0, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 0.01),
-        2,
-        2,
-        0.01,
-        0.002,
-        1.0e-6,
-        0.05,
-        WorldId(0),
-    );
-    for i in 0..4 {
-        b.pin_particle(fixed + i);
-    }
-    let (free, _, _) = b.add_cloth_grid(
-        Vec3::new(-0.005, -0.9, -1.0),
-        Vec3::new(0.01, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 2.0),
-        2,
-        2,
-        0.01,
-        0.002,
-        1.0e-6,
-        0.05,
-        WorldId(0),
-    );
-    for i in 0..4 {
-        let at = Vec3::new(
-            -0.005 + 0.01 * Real::from(i % 2),
-            1.2,
-            -1.0 + 2.0 * Real::from(i / 2),
-        );
-        let anchor = b.add_particle(at, 0.0, 0.002, WorldId(0));
-        b.add_tension_element(free + i, anchor, 0.5, 500.0).unwrap();
-    }
-    (b.build().unwrap(), free)
-}
-
 /// Unbounded, the springs snap the free strip from rest 1.5 m up in one step of dt 1/60, about
 /// 100 m/s, from outside every pair through the pinned strip. At 8 and 32 iterations and dt 1/60
 /// and 1/240, each long edge of the free strip stays below each long edge of the pinned strip
 /// where they cross.
 #[test]
 fn snapped_strip_stops_at_a_crosswise_strip() {
-    use molla_sim::Contacts;
-    use molla_solvers::{Solver, VbdSolver};
     for dt in [1.0 / 60.0, 1.0 / 240.0] {
         for iterations in [8, 32] {
-            let (model, free) = crosswise_strips();
-            let mut solver = VbdSolver::new_cpu()
-                .with_iterations(iterations)
-                .with_contact_stiffness(1.0e5)
-                .with_vt_contact_margin(0.01);
-            let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
-            let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+            let (model, free) = soft_snap::crosswise_strips();
             let mut highest = Real::NEG_INFINITY;
-            for _ in 0..(1.0 / dt) as usize {
-                Solver::step(&mut solver, &model, &a, &control, &contacts, dt, &mut b).unwrap();
-                std::mem::swap(&mut a, &mut b);
-                let q = a.particle_q.host().unwrap();
-                for side in 0..2 {
-                    let (p0, p1) = (q[(free + side) as usize], q[(free + 2 + side) as usize]);
-                    for z in [-0.005, 0.005] {
-                        let t = (z - p0.z) / (p1.z - p0.z);
-                        highest = highest.max(p0.y + (p1.y - p0.y) * t);
-                    }
-                }
-            }
+            soft_snap::run(model, false, iterations, dt, (1.0 / dt) as usize, |q, _| {
+                highest = highest.max(soft_snap::crossing_height(q, free));
+            });
             eprintln!("dt {dt:.5}, {iterations} iterations: highest crossing {highest:.6} m");
             assert!(
                 highest < 0.0,

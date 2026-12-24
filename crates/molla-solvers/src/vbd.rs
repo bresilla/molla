@@ -1009,8 +1009,8 @@ impl VbdSolver {
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
         );
-        // Soft vertex-triangle pairs are gathered from the swept motion before the solve and
-        // their loads and restitution handled after it.
+        // Soft contact pairs are gathered before the solve, again within it when the travel bound
+        // shortened a step, and their loads and restitution handled after it.
         let has_vt = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
         if has_vt {
             if gpu.soft_bvh_gpu.is_none() {
@@ -1035,12 +1035,20 @@ impl VbdSolver {
                 soft_bvh,
                 self.vt_contact_margin as f32,
                 dt as f32,
+                model.linear_damping as f32,
             )?;
-            gpu.kernel.set_soft_pairs(Some(pairs.binding(model)?));
+            gpu.kernel.set_soft_pairs(Some(pairs.binding()));
         } else {
             gpu.kernel.set_soft_pairs(None);
         }
-        gpu.kernel.dispatch(
+        let redetect = match (&gpu.soft_vt_kernel, &gpu.soft_bvh_gpu) {
+            (Some(pairs), Some(soft_bvh)) if has_vt => {
+                Some(pairs.redetect_groups(model, state_in, state_out, soft_bvh)?)
+            }
+            _ => None,
+        };
+        let (pairs, soft_bvh) = (gpu.soft_vt_kernel.as_ref(), gpu.soft_bvh_gpu.as_ref());
+        gpu.kernel.dispatch_with(
             &device,
             &queue,
             model,
@@ -1050,6 +1058,12 @@ impl VbdSolver {
             self.iterations as u32,
             contact_k,
             hard,
+            &mut |encoder| match (&redetect, pairs, soft_bvh) {
+                (Some(groups), Some(pairs), Some(soft_bvh)) => {
+                    pairs.encode_redetect(encoder, model, groups, soft_bvh)
+                }
+                _ => Ok(()),
+            },
         )?;
         if has_vt {
             let soft_bvh = gpu.soft_bvh_gpu.as_ref().unwrap();
