@@ -102,17 +102,19 @@ sound speed reads ranges scaled by `c_assumed / c`.
 ## Many sensors and worlds
 
 `echo::trace_many` traces several sensors with one cast of all their rays,
-then one cast of all their mirror bounces. Each ray carries its own excluded
-mount body, and each sensor keeps its own range limit, so sensor `i` gets
-exactly the echoes `echo::trace` gives it alone. Three methods wrap it:
-`Radar::scan_many`, `SingleBeam::ping_many` and `ImagingSonar::ping_many`.
-Each takes one `(pose, mount)` per sensor.
+then one cast of all their mirror bounces. Each ray carries its sensor's
+`RayFilter`. The filter excludes the mount body and keeps the shapes of the
+mount's world plus the shared ones: static shapes and bodies of world -1. A
+sensor with no mount (`BodyId::NONE`) sees every world. Each sensor keeps its
+own range limit, so sensor `i` gets exactly the echoes `echo::trace` gives it
+alone. Three methods wrap it: `Radar::scan_many`, `SingleBeam::ping_many` and
+`ImagingSonar::ping_many`. Each takes one `(pose, mount)` per sensor, and the
+mount's world comes from the model's `body_world`.
 
 On the GPU sensor scene this is one ray dispatch for every sensor in every
-world, plus the re-casts past excluded mounts. Size the `Raycaster` for the
-sum of the sensors' `grid().len()`. Casts do not filter by `body_world`, so
-lay batched worlds apart in space, beyond every sensor's range and field of
-view.
+world, filtered by world on the device, plus the re-casts past excluded
+mounts. Size the `Raycaster` for the sum of the sensors' `grid().len()`.
+Batched worlds can overlap in space. The CPU `RigidScene` holds world 0 only.
 
 ## Tests
 
@@ -147,5 +149,8 @@ The CPU lane runs the `echo::`, `radar::` and `sonar::` unit tests with
 - `echo_gpu` checks:
   - one scene scanned through the GPU sensor scene and through the CPU rigid
     scene, comparing the detections;
-  - radars in three worlds of one GPU scene, cast in one batch, against each
-    radar scanned alone and against its world on the CPU.
+  - three worlds overlapping at one origin, with a radar behind a bumper on
+    each world's mount and one unmounted radar, cast in one batch. Each
+    mounted radar sees its own world's target and the shared shapes, never
+    another world's. Every frame equals the radar scanned alone, and matches
+    a CPU scene that holds only what the radar's world sees.
