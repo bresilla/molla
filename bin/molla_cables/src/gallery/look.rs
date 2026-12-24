@@ -1,5 +1,6 @@
 //! Shared look of the gallery: palette, shaded primitives and the captioned frame.
 
+use super::panel::{self, Panel};
 use crate::draw::{Camera, Surface, Triangle};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
@@ -46,16 +47,22 @@ pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
 }
 
-/// Triangles and HUD text of one frame.
+/// Triangles, HUD text and image panels of one frame.
 #[derive(Default)]
 pub struct Canvas {
     pub triangles: Vec<Triangle>,
     pub hud: Vec<String>,
+    pub panels: Vec<Panel>,
 }
 
 impl Canvas {
     pub fn text(&mut self, line: impl Into<String>) {
         self.hud.push(line.into());
+    }
+
+    /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
+    pub fn panel(&mut self, panel: Panel) {
+        self.panels.push(panel);
     }
 
     /// Field-by-field copy of the frame.
@@ -72,6 +79,7 @@ impl Canvas {
                 })
                 .collect(),
             hud: self.hud.clone(),
+            panels: self.panels.clone(),
         }
     }
 
@@ -258,7 +266,20 @@ pub fn paint(
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 0.0, BACKDROP);
-    crate::studio::paint_gallery(&painter, camera, rect, canvas.triangles);
+    let (view, panels) = if canvas.panels.is_empty() {
+        (rect, None)
+    } else {
+        let split = rect.left() + rect.width() * 0.5;
+        let (view, mut right) = rect.split_left_right_at_x(split);
+        right.min.y += 24.0;
+        right.max.y -= 56.0;
+        right.max.x -= 24.0;
+        (view, Some(right))
+    };
+    crate::studio::paint_gallery(&painter, camera, view, canvas.triangles);
+    if let Some(area) = panels {
+        panel::paint(ui, &painter, &canvas.panels, area);
+    }
     let left = rect.left_top() + egui::vec2(48.0, 40.0);
     painter.text(
         left,
