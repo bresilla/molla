@@ -17,6 +17,7 @@ pub use molla_storage as storage;
 
 mod articulated_response;
 pub mod airflow;
+pub mod analysis;
 pub mod arm_control;
 pub mod attachments;
 pub mod barrier_contact;
