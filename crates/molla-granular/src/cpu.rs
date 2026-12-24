@@ -7,6 +7,7 @@ use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
 use crate::material::{GranularMaterial, drucker_prager_alpha};
 use crate::plasticity::{Cone, hencky_kirchhoff, kirchhoff_tensor, project, svd3};
+use crate::sdf::SdfGrid;
 
 /// Host-side material point state.
 #[derive(Clone, Copy, Debug)]
@@ -26,6 +27,8 @@ pub struct CpuGranular {
     pub config: GranularConfig,
     pub materials: Vec<GranularMaterial>,
     pub colliders: Vec<Collider>,
+    /// Grids for [`ColliderShape::Grid`](crate::ColliderShape::Grid) colliders, by [`SdfId`](crate::SdfId).
+    pub grids: Vec<SdfGrid>,
     pub particles: Vec<CpuParticle>,
     grid: Vec<[f32; 4]>,
 }
@@ -57,6 +60,7 @@ impl CpuGranular {
             config,
             materials: vec![material],
             colliders: Vec::new(),
+            grids: Vec::new(),
             particles: Vec::new(),
         }
     }
@@ -156,7 +160,7 @@ impl CpuGranular {
                     (Vec3::from(col.position) + Vec3::from(col.linear_velocity) * time).to_array();
                 let spin = glam::Quat::from_scaled_axis(Vec3::from(col.angular_velocity) * time);
                 moved.rotation = (spin * glam::Quat::from_array(col.rotation)).to_array();
-                let (d, n) = moved.distance(x);
+                let (d, n) = moved.distance_in(&self.grids, x);
                 if d > 0.0 {
                     continue;
                 }

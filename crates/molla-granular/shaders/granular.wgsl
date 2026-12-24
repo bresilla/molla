@@ -39,9 +39,16 @@ struct Collider {
     dims: vec4<f32>,
 }
 
+struct SdfHead {
+    origin_cell: vec4<f32>,
+    dims_offset: vec4<u32>,
+}
+
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> materials: array<Material>;
 @group(0) @binding(2) var<storage, read> colliders: array<Collider>;
+@group(0) @binding(3) var<storage, read> sdf_heads: array<SdfHead>;
+@group(0) @binding(4) var<storage, read> sdf_values: array<f32>;
 
 @group(1) @binding(0) var<storage, read_write> px: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> pv: array<vec4<f32>>;
@@ -271,6 +278,52 @@ fn any_orthonormal(v: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(b, s + v.y * v.y * a, -v.y);
 }
 
+fn sdf_at(h: SdfHead, c: vec3<i32>) -> f32 {
+    let n = vec3<i32>(h.dims_offset.xyz);
+    let i = vec3<u32>(clamp(c, vec3<i32>(0), n - 1));
+    return sdf_values[h.dims_offset.w + i.x + h.dims_offset.x * (i.y + h.dims_offset.y * i.z)];
+}
+
+// trilinear sample of grid h at local point p clamped into the grid box
+fn sdf_sample(h: SdfHead, p: vec3<f32>) -> f32 {
+    let n = vec3<i32>(h.dims_offset.xyz);
+    let size = vec3<f32>(n - 1) * h.origin_cell.w;
+    let u = clamp(p - h.origin_cell.xyz, vec3<f32>(0.0), size) / h.origin_cell.w;
+    let b = max(min(vec3<i32>(floor(u)), n - 2), vec3<i32>(0));
+    let f = u - vec3<f32>(b);
+    let x00 = mix(sdf_at(h, b), sdf_at(h, b + vec3<i32>(1, 0, 0)), f.x);
+    let x10 = mix(sdf_at(h, b + vec3<i32>(0, 1, 0)), sdf_at(h, b + vec3<i32>(1, 1, 0)), f.x);
+    let x01 = mix(sdf_at(h, b + vec3<i32>(0, 0, 1)), sdf_at(h, b + vec3<i32>(1, 0, 1)), f.x);
+    let x11 = mix(sdf_at(h, b + vec3<i32>(0, 1, 1)), sdf_at(h, b + vec3<i32>(1, 1, 1)), f.x);
+    return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
+
+// distance from the trilinear sample, normal from central differences one cell
+// apart, computed only on contact; outside the grid box the distance to the box
+// is added to the nearest boundary sample
+fn sdf_surface(g: u32, p: vec3<f32>) -> Surface {
+    let h = sdf_heads[g];
+    let c = h.origin_cell.w;
+    let size = vec3<f32>(vec3<i32>(h.dims_offset.xyz) - 1) * c;
+    let q = p - h.origin_cell.xyz;
+    let away = max(q - size, vec3<f32>(0.0)) - max(-q, vec3<f32>(0.0));
+    let gap = length(away);
+    let value = sdf_sample(h, p);
+    var s = Surface(value, vec3<f32>(0.0, 1.0, 0.0));
+    if gap > 0.0 {
+        s = Surface(max(value, 0.0) + gap, away / gap);
+    } else if value <= 0.0 {
+        let grad = vec3<f32>(
+            sdf_sample(h, p + vec3<f32>(c, 0.0, 0.0)) - sdf_sample(h, p - vec3<f32>(c, 0.0, 0.0)),
+            sdf_sample(h, p + vec3<f32>(0.0, c, 0.0)) - sdf_sample(h, p - vec3<f32>(0.0, c, 0.0)),
+            sdf_sample(h, p + vec3<f32>(0.0, 0.0, c)) - sdf_sample(h, p - vec3<f32>(0.0, 0.0, c)),
+        );
+        let l = length(grad);
+        if l > 1e-12 { s.normal = grad / l; }
+    }
+    return s;
+}
+
 fn local_surface(kind: u32, d: vec3<f32>, p: vec3<f32>) -> Surface {
     switch kind {
         case 0u: {
@@ -294,6 +347,9 @@ fn local_surface(kind: u32, d: vec3<f32>, p: vec3<f32>) -> Surface {
             let e = p - vec3<f32>(0.0, clamp(p.y, -d.y, d.y), 0.0);
             let l = length(e);
             return Surface(l - d.x, select(vec3<f32>(1.0, 0.0, 0.0), e / l, l > 1e-12));
+        }
+        case 5u: {
+            return sdf_surface(u32(d.x + 0.5), p);
         }
         default: {
             let rl = length(p.xz);

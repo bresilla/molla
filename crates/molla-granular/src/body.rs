@@ -45,10 +45,10 @@ impl Body {
     }
 
     /// Body with the mass and inertia of a uniform solid of `density` filling `collider`.
-    /// Half-spaces have no finite mass and are rejected.
+    /// Half-spaces and grids have no analytic mass and are rejected.
     pub fn solid(collider: Collider, density: f32) -> Option<Self> {
         let (mass, inertia) = match collider.shape {
-            ColliderShape::HalfSpace => return None,
+            ColliderShape::HalfSpace | ColliderShape::Grid { .. } => return None,
             ColliderShape::Sphere { radius } => {
                 let m = density * 4.0 / 3.0 * std::f32::consts::PI * radius.powi(3);
                 (m, [0.4 * m * radius * radius; 3])

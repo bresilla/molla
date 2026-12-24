@@ -3,6 +3,8 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec3};
 
+use crate::sdf::{SdfGrid, SdfId};
+
 /// Collider geometry in its local frame.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ColliderShape {
@@ -23,6 +25,11 @@ pub enum ColliderShape {
     Cylinder {
         radius: f32,
         half_height: f32,
+    },
+    /// Sampled signed-distance grid registered with
+    /// [`GranularWorld::add_sdf`](crate::GranularWorld::add_sdf).
+    Grid {
+        sdf: SdfId,
     },
 }
 
@@ -76,11 +83,23 @@ impl Collider {
         self
     }
 
-    /// Signed distance and outward unit normal at world point `x`.
+    /// Signed distance and outward unit normal at world point `x`. A
+    /// [`ColliderShape::Grid`] needs its grid: use [`Collider::distance_in`].
     pub fn distance(&self, x: Vec3) -> (f32, Vec3) {
+        self.distance_in(&[], x)
+    }
+
+    /// Signed distance and outward normal at `x`, with `grids` indexed by [`SdfId`].
+    /// A grid shape whose grid is missing reports no contact.
+    pub fn distance_in(&self, grids: &[SdfGrid], x: Vec3) -> (f32, Vec3) {
         let q = Quat::from_array(self.rotation).normalize();
         let p = q.inverse() * (x - Vec3::from(self.position));
-        let (d, n) = local_distance(self.shape, p);
+        let (d, n) = match self.shape {
+            ColliderShape::Grid { sdf } => grids
+                .get(sdf.0 as usize)
+                .map_or((f32::INFINITY, Vec3::Y), |g| g.distance(p)),
+            shape => local_distance(shape, p),
+        };
         (d, q * n)
     }
 
@@ -103,6 +122,7 @@ impl Collider {
                 radius,
                 half_height,
             } => (4.0, [radius, half_height, 0.0]),
+            ColliderShape::Grid { sdf } => (5.0, [sdf.0 as f32, 0.0, 0.0]),
         };
         let q = Quat::from_array(self.rotation).normalize();
         GpuCollider {
@@ -128,6 +148,7 @@ impl Collider {
 fn local_distance(shape: ColliderShape, p: Vec3) -> (f32, Vec3) {
     match shape {
         ColliderShape::HalfSpace => (p.y, Vec3::Y),
+        ColliderShape::Grid { .. } => (f32::INFINITY, Vec3::Y),
         ColliderShape::Sphere { radius } => {
             let l = p.length();
             let n = if l > 1e-12 { p / l } else { Vec3::Y };

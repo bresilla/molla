@@ -63,13 +63,14 @@ impl Shape {
         }
     }
 
-    /// Meshes for a collider at its current pose; half-spaces are left to the ground plane.
+    /// Meshes for a collider at its current pose; half-spaces are left to the ground
+    /// plane and grids to the caller.
     pub fn from_collider(c: &Collider, color: [f32; 3]) -> Vec<Shape> {
         let pose =
             Mat4::from_rotation_translation(Quat::from_array(c.rotation), Vec3::from(c.position));
         let scaled = |kind, s: Vec3| Shape::new(kind, pose * Mat4::from_scale(s), color);
         match c.shape {
-            ColliderShape::HalfSpace => Vec::new(),
+            ColliderShape::HalfSpace | ColliderShape::Grid { .. } => Vec::new(),
             ColliderShape::Sphere { radius } => {
                 vec![scaled(ShapeKind::Sphere, Vec3::splat(radius))]
             }

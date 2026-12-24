@@ -9,10 +9,11 @@ use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
 use crate::body::{Body, BodyId};
-use crate::collider::{Collider, GpuCollider, Wrench};
+use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::material::{GranularMaterial, drucker_prager_alpha};
+use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{MAX_TAG, MaterialId, Particle};
 
 const WG: u32 = 128;
@@ -122,6 +123,33 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     )
 }
 
+/// Bind group 0: params at a dynamic offset, materials, colliders and SDF grids.
+fn params_bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    buffers: [&wgpu::Buffer; 5],
+) -> wgpu::BindGroup {
+    let mut entries = vec![wgpu::BindGroupEntry {
+        binding: 0,
+        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: buffers[0],
+            offset: 0,
+            size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
+        }),
+    }];
+    for (b, buffer) in buffers.iter().enumerate().skip(1) {
+        entries.push(wgpu::BindGroupEntry {
+            binding: b as u32,
+            resource: buffer.as_entire_binding(),
+        });
+    }
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("granular params"),
+        layout,
+        entries: &entries,
+    })
+}
+
 fn layout_entry(binding: u32, read_only: bool) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
@@ -215,7 +243,11 @@ pub struct GranularWorld {
     current: usize,
     grid_velocity: wgpu::Buffer,
     wrench: wgpu::Buffer,
+    layout_params: wgpu::BindGroupLayout,
     bg_params: wgpu::BindGroup,
+    sdfs: Vec<SdfGrid>,
+    sdf_heads: wgpu::Buffer,
+    sdf_values: wgpu::Buffer,
     bg_particles: [wgpu::BindGroup; 2],
     bg_grid: wgpu::BindGroup,
     bg_sort: [wgpu::BindGroup; 2],
@@ -291,6 +323,8 @@ impl GranularWorld {
                 },
                 layout_entry(1, true),
                 layout_entry(2, true),
+                layout_entry(3, true),
+                layout_entry(4, true),
             ],
         });
         let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -364,28 +398,19 @@ impl GranularWorld {
         let sort_keys = storage(&device, "granular sort keys", capacity * 4);
         let sort_ids = storage(&device, "granular sort ids", capacity * 4);
 
-        let bg_params = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("granular params"),
-            layout: &layout_params,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                        buffer: &params,
-                        offset: 0,
-                        size: wgpu::BufferSize::new(std::mem::size_of::<Params>() as u64),
-                    }),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: material_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: collider_buf.as_entire_binding(),
-                },
+        let sdf_heads = storage(&device, "granular sdf heads", 32);
+        let sdf_values = storage(&device, "granular sdf values", 16);
+        let bg_params = params_bind_group(
+            &device,
+            &layout_params,
+            [
+                &params,
+                &material_buf,
+                &collider_buf,
+                &sdf_heads,
+                &sdf_values,
             ],
-        });
+        );
         let bg_particles =
             [0, 1].map(|i| bind_group(&device, &layout_particles, &sets[i].buffers()));
         let bg_grid = bind_group(
@@ -418,7 +443,11 @@ impl GranularWorld {
             current: 0,
             grid_velocity,
             wrench,
+            layout_params,
             bg_params,
+            sdfs: Vec::new(),
+            sdf_heads,
+            sdf_values,
             bg_particles,
             bg_grid,
             bg_sort,
@@ -651,8 +680,83 @@ impl GranularWorld {
                 "granular world holds at most {MAX_COLLIDERS} colliders and bodies"
             )));
         }
+        for c in colliders {
+            self.check_shape(c)?;
+        }
         self.colliders = colliders.to_vec();
         Ok(())
+    }
+
+    fn check_shape(&self, c: &Collider) -> Result<()> {
+        match c.shape {
+            ColliderShape::Grid { sdf } if sdf.0 as usize >= self.sdfs.len() => {
+                Err(Error::Build(format!(
+                    "granular collider uses SDF grid {} that was never added",
+                    sdf.0
+                )))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Register a signed-distance grid for [`ColliderShape::Grid`] colliders.
+    pub fn add_sdf(&mut self, grid: SdfGrid) -> Result<SdfId> {
+        let samples = grid.dims.iter().map(|&d| d as usize).product::<usize>();
+        if grid.dims.iter().any(|&d| d < 2)
+            || grid.values.len() != samples
+            || grid.cell.is_nan()
+            || grid.cell <= 0.0
+            || grid.values.iter().any(|v| !v.is_finite())
+        {
+            return Err(Error::Build(
+                "granular SDF grid needs at least 2 samples per axis, finite values and a positive cell"
+                    .into(),
+            ));
+        }
+        self.sdfs.push(grid);
+        let mut heads = Vec::with_capacity(self.sdfs.len());
+        let mut values: Vec<f32> = Vec::new();
+        for g in &self.sdfs {
+            heads.push(g.head(values.len() as u32));
+            values.extend_from_slice(&g.values);
+        }
+        let bytes = (values.len() * 4) as u64;
+        if bytes > self.device.limits().max_storage_buffer_binding_size {
+            self.sdfs.pop();
+            return Err(Error::Gpu(format!(
+                "granular SDF grids need {bytes} bytes, above the device binding limit"
+            )));
+        }
+        self.sdf_heads = storage(
+            &self.device,
+            "granular sdf heads",
+            (heads.len() * 32) as u64,
+        );
+        self.sdf_values = storage(&self.device, "granular sdf values", bytes);
+        let heads: &[GpuSdfHead] = &heads;
+        molla_core::gpu_write_buffer!(self.queue, &self.sdf_heads, 0, bytemuck::cast_slice(heads));
+        molla_core::gpu_write_buffer!(
+            self.queue,
+            &self.sdf_values,
+            0,
+            bytemuck::cast_slice(&values)
+        );
+        self.bg_params = params_bind_group(
+            &self.device,
+            &self.layout_params,
+            [
+                &self.params,
+                &self.material_buf,
+                &self.collider_buf,
+                &self.sdf_heads,
+                &self.sdf_values,
+            ],
+        );
+        Ok(SdfId(self.sdfs.len() as u32 - 1))
+    }
+
+    pub fn sdfs(&self) -> &[SdfGrid] {
+        &self.sdfs
     }
 
     pub fn colliders(&self) -> &[Collider] {
@@ -667,6 +771,7 @@ impl GranularWorld {
                 "granular world holds at most {MAX_COLLIDERS} colliders and bodies"
             )));
         }
+        self.check_shape(&body.collider)?;
         if !(body.mass > 0.0 && body.inertia.iter().all(|&i| i > 0.0)) {
             return Err(Error::Build(
                 "granular body needs positive mass and inertia".into(),
@@ -724,6 +829,13 @@ impl GranularWorld {
                     radius,
                     half_height,
                 } => radius + half_height,
+                crate::ColliderShape::Grid { sdf } => {
+                    self.sdfs.get(sdf.0 as usize).map_or(0.0, |g| {
+                        let lo = Vec3::from(g.origin);
+                        let n = Vec3::new(g.dims[0] as f32, g.dims[1] as f32, g.dims[2] as f32);
+                        lo.abs().max((lo + n * g.cell).abs()).length()
+                    })
+                }
             };
             let v = Vec3::from(c.linear_velocity).length()
                 + Vec3::from(c.angular_velocity).length() * reach;
