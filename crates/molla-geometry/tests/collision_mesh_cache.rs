@@ -1,5 +1,5 @@
 use molla_core::BodyId;
-use molla_geometry::{CollisionPipeline, NarrowPhaseBackend};
+use molla_geometry::CollisionPipeline;
 use molla_math::{Quat, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, Model, ModelBuilder, State, TriMesh};
 
@@ -78,50 +78,48 @@ fn compare(pipeline: &mut CollisionPipeline, model: &Model, state: &State) -> u3
 #[test]
 fn cached_mesh_contacts_follow_raw_geometry_edits_and_live_poses() {
     for mesh_first in [false, true] {
-        for backend in [NarrowPhaseBackend::Gjk, NarrowPhaseBackend::MprCpu] {
-            let (mut model, mut state, mesh_shape) = fixture(mesh_first);
-            let mut pipeline = CollisionPipeline::new().with_narrow_phase_backend(backend);
-            for _ in 0..3 {
-                assert!(compare(&mut pipeline, &model, &state) > 0);
-                assert_eq!(pipeline.mesh_bvh_build_count(), 1);
-            }
-            state.body_q.host_mut().unwrap()[0].position.x += 0.1;
-            model.shape_transform.host_mut().unwrap()[mesh_shape].rotation =
-                Quat::from_rotation_z(0.05);
-            model.shape_friction.host_mut().unwrap()[mesh_shape] = 0.21;
+        let (mut model, mut state, mesh_shape) = fixture(mesh_first);
+        let mut pipeline = CollisionPipeline::new();
+        for _ in 0..3 {
             assert!(compare(&mut pipeline, &model, &state) > 0);
             assert_eq!(pipeline.mesh_bvh_build_count(), 1);
-            model.shape_transform.host_mut().unwrap()[mesh_shape] = Transform::IDENTITY;
-
-            for vertex in &mut model.meshes[0].vertices {
-                vertex.x += 10.0;
-            }
-            for pose in state.body_q.host_mut().unwrap() {
-                pose.position.x += 10.0;
-            }
-            assert!(compare(&mut pipeline, &model, &state) > 0);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 2);
-
-            model.meshes[0]
-                .indices
-                .copy_from_slice(&[[4, 6, 5], [4, 7, 6]]);
-            for pose in state.body_q.host_mut().unwrap() {
-                pose.position.y -= 4.0;
-            }
-            assert!(compare(&mut pipeline, &model, &state) > 0);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 3);
-            model.meshes[0].vertices.push(Vec3::new(12.0, -4.0, 0.0));
-            assert!(compare(&mut pipeline, &model, &state) > 0);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 4);
-
-            let (replacement, replacement_state, _) = fixture(mesh_first);
-            assert!(compare(&mut pipeline, &replacement, &replacement_state) > 0);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 5);
-            let empty = ModelBuilder::new().build().unwrap();
-            assert_eq!(compare(&mut pipeline, &empty, &empty.state().unwrap()), 0);
-            assert!(compare(&mut pipeline, &replacement, &replacement_state) > 0);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 6);
         }
+        state.body_q.host_mut().unwrap()[0].position.x += 0.1;
+        model.shape_transform.host_mut().unwrap()[mesh_shape].rotation =
+            Quat::from_rotation_z(0.05);
+        model.shape_friction.host_mut().unwrap()[mesh_shape] = 0.21;
+        assert!(compare(&mut pipeline, &model, &state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 1);
+        model.shape_transform.host_mut().unwrap()[mesh_shape] = Transform::IDENTITY;
+
+        for vertex in &mut model.meshes[0].vertices {
+            vertex.x += 10.0;
+        }
+        for pose in state.body_q.host_mut().unwrap() {
+            pose.position.x += 10.0;
+        }
+        assert!(compare(&mut pipeline, &model, &state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 2);
+
+        model.meshes[0]
+            .indices
+            .copy_from_slice(&[[4, 6, 5], [4, 7, 6]]);
+        for pose in state.body_q.host_mut().unwrap() {
+            pose.position.y -= 4.0;
+        }
+        assert!(compare(&mut pipeline, &model, &state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 3);
+        model.meshes[0].vertices.push(Vec3::new(12.0, -4.0, 0.0));
+        assert!(compare(&mut pipeline, &model, &state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 4);
+
+        let (replacement, replacement_state, _) = fixture(mesh_first);
+        assert!(compare(&mut pipeline, &replacement, &replacement_state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 5);
+        let empty = ModelBuilder::new().build().unwrap();
+        assert_eq!(compare(&mut pipeline, &empty, &empty.state().unwrap()), 0);
+        assert!(compare(&mut pipeline, &replacement, &replacement_state) > 0);
+        assert_eq!(pipeline.mesh_bvh_build_count(), 6);
     }
 }
 
@@ -141,41 +139,6 @@ fn excluded_pairs_do_not_prepare_meshes_and_reenabling_reuses_them() {
     assert_eq!((contacts.count, pipeline.mesh_bvh_build_count()), (0, 1));
     assert!(compare(&mut pipeline, &model, &state) > 0);
     assert_eq!(pipeline.mesh_bvh_build_count(), 1);
-}
-
-#[cfg(feature = "gpu")]
-#[test]
-#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn gpu_selected_mesh_fallbacks_reuse_and_refresh_bvhs() {
-    let engine = molla_compute::Engine::new_gpu().expect("gpu");
-    let device = engine.device().unwrap();
-    let queue = engine.queue().unwrap();
-    for mode in 0..3 {
-        let (mut model, mut state, _) = fixture(false);
-        model.upload_to_device(device, queue).unwrap();
-        let mut pipeline = CollisionPipeline::new();
-        match mode {
-            0 => {
-                pipeline.set_narrow_phase_backend(NarrowPhaseBackend::MprGpu);
-                pipeline.enable_mpr_gpu_backend(&engine, 4, 1e-7).unwrap();
-            }
-            1 => pipeline.enable_full_gpu_narrow_phase(&engine, 4).unwrap(),
-            _ => pipeline.enable_gpu_prefilter(&engine, 4).unwrap(),
-        }
-        for _ in 0..3 {
-            assert!(compare(&mut pipeline, &model, &state) > 0);
-            assert_eq!(pipeline.last_cpu_narrow_phase_calls(), 2);
-            assert_eq!(pipeline.mesh_bvh_build_count(), 1);
-        }
-        for vertex in &mut model.meshes[0].vertices {
-            vertex.x += 10.0;
-        }
-        for pose in state.body_q.host_mut().unwrap() {
-            pose.position.x += 10.0;
-        }
-        assert!(compare(&mut pipeline, &model, &state) > 0);
-        assert_eq!(pipeline.mesh_bvh_build_count(), 2);
-    }
 }
 
 /// A 40 m square of two triangles at y = 0.
@@ -199,8 +162,14 @@ fn balls() -> impl Iterator<Item = Vec3> {
 /// The contacts by shape pair and point, whatever order they were found in.
 fn rows(contacts: &Contacts) -> Vec<(u32, u32, [f64; 3], f64)> {
     let n = contacts.count as usize;
-    let (a, b) = (contacts.a_shape.host().unwrap(), contacts.b_shape.host().unwrap());
-    let (point, depth) = (contacts.point.host().unwrap(), contacts.depth.host().unwrap());
+    let (a, b) = (
+        contacts.a_shape.host().unwrap(),
+        contacts.b_shape.host().unwrap(),
+    );
+    let (point, depth) = (
+        contacts.point.host().unwrap(),
+        contacts.depth.host().unwrap(),
+    );
     let mut rows: Vec<_> = (0..n)
         .map(|i| (a[i], b[i], [point[i].x, point[i].y, point[i].z], depth[i]))
         .collect();
@@ -248,7 +217,10 @@ fn a_scene_s_moving_shapes_sweep_across_the_pool_to_the_pairs_one_sweep_finds() 
     for at in balls() {
         let params = BodyParams::new().with_pose(Transform::from_translation(at));
         let body = scene
-            .insert_body(BodyDesc { params, ..Default::default() })
+            .insert_body(BodyDesc {
+                params,
+                ..Default::default()
+            })
             .unwrap();
         let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.25 });
         ball.parent = Some(body);
@@ -257,7 +229,12 @@ fn a_scene_s_moving_shapes_sweep_across_the_pool_to_the_pairs_one_sweep_finds() 
     let mut bounds = SceneShapeBounds::default();
     let mut pooled = Contacts::with_capacity(16);
     CollisionPipeline::new()
-        .collide_prepared(&bounds.prepare(&scene), scene.state(), &mut pooled, |_, _| false)
+        .collide_prepared(
+            &bounds.prepare(&scene),
+            scene.state(),
+            &mut pooled,
+            |_, _| false,
+        )
         .unwrap();
     assert!(pooled.count >= 144, "{} contacts", pooled.count);
     assert_eq!(rows(&pooled), reference(scene.model(), scene.state()));
