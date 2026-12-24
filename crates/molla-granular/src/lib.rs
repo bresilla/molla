@@ -42,7 +42,7 @@ pub use body::{Body, BodyId};
 pub use collider::{Collider, ColliderShape, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig};
 pub use emitter::Emitter;
-pub use material::{GranularMaterial, Hardening, drucker_prager_alpha};
+pub use material::{GranularMaterial, Hardening, drucker_prager_alpha, drucker_prager_intercept};
 pub use sdf::{SdfGrid, SdfId};
 pub use wheel::{DrivenWheel, WheelReport};
 #[cfg(feature = "gpu")]

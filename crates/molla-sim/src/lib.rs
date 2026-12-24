@@ -38,6 +38,7 @@ mod elastic_element;
 mod elastic_element_set;
 mod elastic_neighborhood;
 pub use contact_material::{CoefficientCombineRule, ContactMaterial, FrictionCoefficients};
+pub use contact_material::{ContactConeDim, SolImp, SolRef};
 pub use contacts::Contacts;
 pub use control::Control;
 pub use elastic_element::ElasticElement;

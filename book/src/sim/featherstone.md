@@ -207,20 +207,9 @@ pass 2.
 
 ## Differentiable Featherstone
 
-Stage 23.1 added a **forward-mode tape recorder** that captures each
-step's `(q, q̇, τ)` inputs:
-
-```rust,ignore
-solver.step_with_tape(&model, &state_in, &control, &contacts, dt, &mut state_out,
-    &mut tape, &chain, q_id, qd_id, tau_id)?;
-```
-
-The reverse pass walks the tape backwards via
-`FeatherstoneRevoluteChain::reverse` to compute `dJ/dq`, `dJ/dq̇`,
-`dJ/dτ`. v1 supports serial revolute chains only — multi-DoF joints
-are gated behind the differentiability follow-up. See
-[Featherstone adjoint](../autograd/featherstone.md) for the full
-adjoint chapter.
+`FeatherstoneSolver` implements `molla_autograd::Differentiable`: its own
+`step` is the forward and the VJP differentiates the step through RNEA tangents.
+See [Featherstone adjoint](../autograd/featherstone.md).
 
 ## Forward kinematics shortcut
 

@@ -77,13 +77,6 @@ variants — `L1Loss`, `SmoothL2Loss`, `HuberLoss`, `PseudoHuberLoss`,
 chain used by the inverse-rendering / system-ID loops without
 forcing a CPU-side recompute.
 
-Stage 23.1 added three "Featherstone-sweep" chunks
-(`FeatherstoneFwdKinematics`, `FeatherstoneUpwardInertia`,
-`FeatherstoneDownwardAccel`) that *don't* dispatch through the
-generic backward — see [`Featherstone reverse adjoint`](./featherstone.md).
-The chunks are recorded so a future GPU port can iterate the tape and swap each
-sweep for its own kernel.
-
 ## Custom adjoints — `wp.func_grad` pattern
 
 Recording every elementary op into the tape is the **slow path**.
@@ -93,9 +86,8 @@ entirely. These live in their own modules:
 
 - [`semi_implicit`](./differentiable.md) — the adjoint of
   `SemiImplicitSolver`'s rigid-body step.
-- [`featherstone_adjoint`](./featherstone.md) — tape-recorded
-  three-sweep ABA adjoint with a hybrid analytic / finite-difference
-  per-step Jacobian.
+- [`featherstone`](./featherstone.md) — the adjoint of `FeatherstoneSolver`'s
+  step (RNEA tangents and the semi-implicit update).
 - [`mpm_adjoint`](./mpm.md) — particle / grid adjoint for
   diff-MPM.
 - `fem::adjoint::solve_adjoint` ([FEM adjoint](./fem.md)) —
@@ -124,8 +116,8 @@ gradients across runs (verified by the
 
 ## Cross-references
 
-- [`Featherstone reverse adjoint`](./featherstone.md) — Stage 23.1
-  three-sweep ABA adjoint.
+- [`Featherstone adjoint`](./featherstone.md) — adjoint of the
+  real Featherstone step.
 - [`Differentiable stepping`](./differentiable.md) — the solver
   adjoint contract and the shared gradient checker.
 - [`MPM adjoint`](./mpm.md) — particle-grid diff-MPM tape.

@@ -50,6 +50,12 @@ impl GranularConfig {
         }
     }
 
+    /// Sizes the cells so one seeded particle stands for one grain of `diameter`.
+    pub fn with_grain_size(mut self, diameter: f32) -> Self {
+        self.cell_size = diameter * self.particles_per_axis as f32;
+        self
+    }
+
     /// Seeded particle spacing, m.
     pub fn particle_spacing(&self) -> f32 {
         self.cell_size / self.particles_per_axis as f32
@@ -119,6 +125,15 @@ impl GranularConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grain_size_sets_the_seeded_spacing() {
+        let mut c = GranularConfig::new([0.0; 3], [1.0; 3]);
+        c.particles_per_axis = 3;
+        let c = c.with_grain_size(0.01);
+        assert!((c.particle_spacing() - 0.01).abs() < 1e-7);
+        assert!((c.cell_size - 0.03).abs() < 1e-7);
+    }
 
     #[test]
     fn grid_covers_domain_with_margin() {
