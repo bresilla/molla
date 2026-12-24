@@ -1,5 +1,4 @@
-//! Stage 0 smoke test — exercises math + storage + sim type construction
-//! without any GPU dependency.
+//! Smoke test for math, storage and sim type construction without a GPU.
 
 use molla::math::{Quat, SpatialInertia, Transform, Vec3};
 use molla::sim::{Contacts, Control, Model, State};
