@@ -28,7 +28,7 @@ fn ct_transpose_mul(c: &BsrMatrix, x: &[Real], n_dofs: usize) -> Vec<Real> {
 /// GPU counterpart of [`solve_augmented_system`](crate::signorini::solve_augmented_system):
 /// the frictionless Signorini Uzawa loop, with every inner SPD solve
 /// `K u = f + Cᵀλ` dispatched on the device via
-/// [`bsr_cg_gpu`](molla_kernels::bsr_cg_gpu). The projected-gradient
+/// [`bsr_cg_gpu`]. The projected-gradient
 /// dual update (active-set logic) stays host-side. Matches the CPU
 /// result within f32 tolerance.
 pub fn solve_augmented_system_gpu(

@@ -187,7 +187,7 @@ Frames do not attach those CPU tables automatically. Existing raw-model
 dispatch/cast paths remain unchanged.
 `LidarBatch::encode_scene` shares the owned-query implementation with generated
 GPU rays, followed by per-scan clipping and pulse selection; see
-[LiDAR batches](lidar_batch.md). `TiledCamera::encode_scene` composes generated-ray
+[LiDAR batches](lidar.md). `TiledCamera::encode_scene` composes generated-ray
 queries and aperture shading into leased camera outputs. `CameraBatch::encode_scene`
 preflights every heterogeneous group before encoding any of them, then appends
 all groups to the same submission. See [cameras](tiled_camera.md#heterogeneous-camera-batches)

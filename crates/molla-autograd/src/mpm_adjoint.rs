@@ -1,7 +1,7 @@
 //! Stage 38.1 — reverse-mode adjoint of the CPU diff-MPM forward pass.
 //!
 //! Hand-written adjoint for the pipeline in
-//! [`crate::compute::mpm_cpu_diff`]: P2G + grid update + G2P + APIC
+//! [`crate::mpm_cpu_diff`]: P2G + grid update + G2P + APIC
 //! `F` update. Walks the recorded [`MpmTape`] in reverse, threading
 //! adjoints through the elastic stress (which is the `E`-dependent
 //! channel) and into the Lamé constants.

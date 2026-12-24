@@ -5,7 +5,7 @@ use molla_core::BodyId;
 use molla_math::{Quat, Transform, Vec3};
 use molla_sensors::readback::{ReadbackConfig, ReadbackRing, ReadbackStamp};
 use molla_sensors::{
-    LidarBatch, LidarPattern, LidarScan, Raycaster, ScanMetadata, SensorScene, SensorSceneOptions,
+    LidarBatch, LidarScan, Raycaster, ScanMetadata, SensorScene, SensorSceneOptions,
     SensorSceneRemap, UnsupportedGeometryPolicy,
 };
 use molla_sim::{BodyParams, Control, Heightfield, Model, ModelBuilder, SdfShape, State, TriMesh};
@@ -715,15 +715,7 @@ fn terrain_triangles_capabilities_and_lidar_scene_stamps() {
     scan.up = Vec3::Z;
     scan.theta_range = (std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2);
     let result = batch
-        .dispatch_scene(
-            &engine,
-            &scene,
-            &state,
-            &[LidarScan {
-                sensor_id: 4,
-                pattern: LidarPattern::Terrestrial(scan),
-            }],
-        )
+        .dispatch_scene(&engine, &scene, &state, &[LidarScan::grid(4, scan)])
         .unwrap();
     assert_eq!(result.hits.scene_stamp, Some(scene.stamp()));
     let mut builder = ModelBuilder::new();
@@ -910,7 +902,11 @@ fn rays_hit_sdf_shapes_at_their_zero_level() {
     assert_eq!(hits[0].shape_id, Some(0));
     assert!((hits[0].t - 4.75).abs() < 0.01, "torus top {}", hits[0].t);
     assert!(hits[0].normal.dot(Vec3::Y) > 0.99, "{:?}", hits[0].normal);
-    assert_eq!(hits[1].shape_id, None, "ray through the hole hit {}", hits[1].t);
+    assert_eq!(
+        hits[1].shape_id, None,
+        "ray through the hole hit {}",
+        hits[1].t
+    );
     assert_eq!(hits[2].shape_id, Some(1));
     assert_eq!(hits[2].body_id, body);
     assert!((hits[2].t - 4.0).abs() < 0.01, "sphere top {}", hits[2].t);

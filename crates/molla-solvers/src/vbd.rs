@@ -432,8 +432,8 @@ impl VbdSolver {
     ///
     /// CPU-only (INSPECTION.md F14): CCD has no GPU kernel, so a GPU
     /// backend with CCD enabled and ≥ 2 soft surfaces refuses to step
-    /// (loud error) instead of silently tunneling. Use [`Vbd::cpu`]
-    /// (or the `new_cpu` constructor) for CCD scenes.
+    /// (loud error) instead of silently tunneling. Use
+    /// [`VbdSolver::new_cpu`] for CCD scenes.
     #[must_use]
     pub fn with_ccd(mut self, enabled: bool) -> Self {
         self.ccd_enabled = enabled;

@@ -1,5 +1,5 @@
-//! Stage 19 — LBVH full-build over N synthetic AABBs (random + clustered).
-//! GPU only.
+//! Stage 19 — LBVH full-build over N synthetic AABBs (random + clustered),
+//! plus GPU LBVH against CPU SAP on a 10k sphere grid. GPU only.
 //!
 //! ```bash
 //! cargo bench -p molla-geometry --bench bench_lbvh_build --features gpu
@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use molla_compute::{Backend, Engine};
-use molla_geometry::LbvhBroadPhase;
-use molla_math::Vec3;
+use molla_geometry::{BroadPhase, LbvhBroadPhase, ShapePair};
+use molla_math::{Mat3, SpatialInertia, Transform, Vec3};
+use molla_sim::{BodyParams, Model, ModelBuilder, State};
 
 /// Deterministic LCG so we don't pull `rand` for benches.
 fn lcg(seed: &mut u64) -> f64 {
@@ -93,5 +94,73 @@ fn bench_build(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_build);
+/// `side`^3 unit-mass spheres on a grid spanning `extent` metres per axis.
+fn sphere_grid(side: usize, extent: f64, radius: f64) -> (Model, State) {
+    let mut b = ModelBuilder::new();
+    let inertia = SpatialInertia {
+        mass: 1.0,
+        com: Vec3::ZERO,
+        inertia: Mat3::IDENTITY,
+    };
+    let coord = |i: usize| (i as f64 / (side - 1).max(1) as f64 - 0.5) * extent;
+    for ix in 0..side {
+        for iy in 0..side {
+            for iz in 0..side {
+                let body = b.add_body(
+                    BodyParams::new()
+                        .with_spatial_inertia(inertia)
+                        .with_position(Vec3::new(coord(ix), coord(iy), coord(iz))),
+                );
+                b.add_shape_sphere(body, radius, Transform::IDENTITY)
+                    .expect("sphere");
+            }
+        }
+    }
+    let model = b.build().expect("model");
+    let state = model.state().expect("state");
+    (model, state)
+}
+
+fn bench_vs_sap(c: &mut Criterion) {
+    let engine = match Engine::new(Backend::AutoGpu) {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("skipping bench_lbvh_build — no GPU: {e}");
+            return;
+        }
+    };
+    let device = engine.device().unwrap().clone();
+    let queue = engine.queue().unwrap().clone();
+
+    // 22^3 = 10648 sparse spheres, timed end to end through `dispatch_from_model`.
+    let (mut model, state) = sphere_grid(22, 12.0, 0.18);
+    model.upload_to_device(&device, &queue).expect("upload");
+    let margin = model.contact_margin;
+    let mut lbvh =
+        LbvhBroadPhase::new(device, queue, 16_384, 1_048_576).expect("LbvhBroadPhase::new");
+    let mut sap = BroadPhase::new();
+    let mut cpu_pairs: Vec<ShapePair> = Vec::new();
+
+    let mut group = c.benchmark_group("lbvh_vs_sap_spheres_n=10648");
+    group
+        .sample_size(20)
+        .measurement_time(Duration::from_secs(10));
+    group.bench_function("gpu_lbvh", |bencher| {
+        bencher.iter(|| {
+            let pairs = lbvh
+                .dispatch_from_model(&model, &state, margin)
+                .expect("dispatch");
+            black_box(pairs.a.len())
+        });
+    });
+    group.bench_function("cpu_sap", |bencher| {
+        bencher.iter(|| {
+            sap.sap_pairs(&model, &state, margin, &mut cpu_pairs);
+            black_box(cpu_pairs.len())
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, bench_build, bench_vs_sap);
 criterion_main!(benches);

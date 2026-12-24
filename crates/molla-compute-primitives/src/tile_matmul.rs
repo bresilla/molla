@@ -2,7 +2,7 @@
 //!
 //! Public API:
 //! - [`matmul_cpu`] — row-major reference implementation; used by tests
-//!   and as the fallback when the `gpu` feature is off or no [`Engine`]
+//!   and as the fallback when the `gpu` feature is off or no `molla_compute::Engine`
 //!   is available.
 //! - [`TileMatmulKernel`] (gpu only) — built once per [`wgpu::Device`],
 //!   then [`TileMatmulKernel::dispatch_blocking`] uploads `A` + `B`,

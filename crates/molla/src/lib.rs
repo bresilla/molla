@@ -126,7 +126,9 @@ pub mod prelude {
 
     pub use molla_solvers::pressure_tire::PressureTireConfig;
     pub use molla_solvers::wheel_forces::{WheelDesc, WheelForces, WheelSample};
-    pub use molla_vehicle::{Pac89Tire, RigidTire, TireModel, TireOutput, TmSimpleTire};
+    pub use molla_vehicle::{
+        BrushTire, MagicFormula, MfCoefficients, TireModel, TireOutput, TireSlip, WheelContact,
+    };
 
     #[cfg(feature = "gpu")]
     pub use molla_compute::{Backend, Engine};

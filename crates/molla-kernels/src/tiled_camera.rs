@@ -23,18 +23,38 @@ use molla_storage::Buffer;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
-struct RaysUniforms {
+pub(crate) struct RaysUniforms {
     width: u32,
     height: u32,
     camera_count: u32,
-    fov_y: f32,
-    aspect: f32,
+    lens: u32,
+    intrinsics: [f32; 4],
+    coefficients: [f32; 8],
     near: f32,
     lens_radius: f32,
     focal_distance: f32,
-    aperture_offset: [f32; 2],
     _pad0: f32,
-    _pad1: f32,
+    aperture_offset: [f32; 2],
+    _pad1: [f32; 2],
+}
+
+impl From<crate::CameraRaysParams> for RaysUniforms {
+    fn from(p: crate::CameraRaysParams) -> Self {
+        Self {
+            width: p.width,
+            height: p.height,
+            camera_count: p.camera_count,
+            lens: p.lens,
+            intrinsics: p.intrinsics,
+            coefficients: p.coefficients,
+            near: p.near,
+            lens_radius: p.lens_radius,
+            focal_distance: p.focal_distance,
+            _pad0: 0.0,
+            aperture_offset: p.aperture_offset,
+            _pad1: [0.0; 2],
+        }
+    }
 }
 
 const RAYS_WG_X: u32 = 8;
@@ -90,11 +110,8 @@ impl CameraRaysKernel {
 
     /// Generate `(camera_count × height × width)` rays, written into
     /// `ray_origin` / `ray_direction` row-major (camera-major outer).
-    /// Pinhole when `lens_radius == 0`; otherwise thin-lens
-    /// depth-of-field with the caller-supplied aperture sample
-    /// `(aperture_offset_x, aperture_offset_y)` in `[-1, 1]²` on the
-    /// disc.
-    #[allow(clippy::too_many_arguments)]
+    /// Pinhole optics when `lens_radius == 0`; otherwise thin-lens depth of field with the
+    /// aperture sample `aperture_offset` in `[-1, 1]^2` on the disc.
     pub fn dispatch(
         &self,
         device: &wgpu::Device,
@@ -102,33 +119,13 @@ impl CameraRaysKernel {
         camera_pose: &Buffer<Transform>,
         ray_origin: &mut Buffer<Vec3>,
         ray_direction: &mut Buffer<Vec3>,
-        width: u32,
-        height: u32,
-        camera_count: u32,
-        fov_y: f32,
-        aspect: f32,
-        near: f32,
-        lens_radius: f32,
-        focal_distance: f32,
-        aperture_offset: [f32; 2],
+        params: crate::CameraRaysParams,
     ) -> Result<()> {
+        let (width, height, camera_count) = (params.width, params.height, params.camera_count);
         if camera_count == 0 || width == 0 || height == 0 {
             return Ok(());
         }
-
-        let uniforms = RaysUniforms {
-            width,
-            height,
-            camera_count,
-            fov_y,
-            aspect,
-            near,
-            lens_radius,
-            focal_distance,
-            aperture_offset,
-            _pad0: 0.0,
-            _pad1: 0.0,
-        };
+        let uniforms = RaysUniforms::from(params);
         let uniform_buf = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
