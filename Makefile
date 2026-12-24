@@ -2467,7 +2467,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -2491,6 +2491,9 @@ test-granular-wheel:
 
 test-granular-footprint:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test footprint -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-coupling:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
@@ -2613,6 +2616,7 @@ help:
 	@echo "  test-granular-bodies Rigid bodies on sand: resting load and impact depth (about 30 s)"
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
+	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
 	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
