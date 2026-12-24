@@ -147,6 +147,8 @@ mod scan;
 #[cfg(feature = "gpu")]
 mod scene_bounds;
 #[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
 mod scene_rebuild;
 #[cfg(feature = "gpu")]
 mod scene_trace;
@@ -318,6 +320,10 @@ pub use robust_loss::{LossPair, RobustLossKernel};
 pub use scan::ScanKernel;
 #[cfg(feature = "gpu")]
 pub use scene_bounds::{SceneBoundsBindings, SceneBoundsKernel};
+#[cfg(feature = "gpu")]
+pub use scene_deformable::{
+    DEFORMABLE_FAN, SceneDeformableBindings, SceneDeformableKernel, deformable_bounds_len,
+};
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::SceneRebuildKernel;
 #[cfg(feature = "gpu")]
