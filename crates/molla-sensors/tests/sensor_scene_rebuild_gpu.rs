@@ -3,9 +3,9 @@
 use molla_compute::Engine;
 use molla_math::{GpuTransform, Real, Transform, Vec3};
 use molla_sensors::{
-    CameraBatch, CameraSpec, LidarBatch, LidarPattern, LidarScan, Raycaster, ScanMetadata,
-    SceneRebuildPolicy, SceneRebuildStorage, SensorCommandBatch, SensorFrame,
-    SensorFramePoolConfig, SensorScene, TiledCamera, TiledCameraConfig,
+    CameraBatch, CameraSpec, LidarBatch, LidarScan, Raycaster, ScanMetadata, SceneRebuildPolicy,
+    SceneRebuildStorage, SensorCommandBatch, SensorFrame, SensorFramePoolConfig, SensorScene,
+    TiledCamera, TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackRing},
 };
 use molla_sim::{ModelBuilder, State};
@@ -386,10 +386,7 @@ fn rebuild_budget_preflight_covers_ray_lidar_camera_and_independent_camera_group
         let mut lidar = LidarBatch::new(&engine, 1, 1).unwrap();
         lidar.set_scene_rebuild_policy(too_small).unwrap();
         let mut lp = lidar.output_pool(&engine, pool_config(1)).unwrap();
-        let scans = [LidarScan {
-            sensor_id: 5,
-            pattern: LidarPattern::Terrestrial(ScanMetadata::new(Vec3::Y * 10.0, 1, 1)),
-        }];
+        let scans = [LidarScan::grid(5, ScanMetadata::new(Vec3::Y * 10.0, 1, 1))];
         let mut batch = SensorCommandBatch::new(&engine).unwrap();
         assert!(
             lidar

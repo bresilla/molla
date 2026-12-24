@@ -320,7 +320,7 @@ pub use integrate_bodies::IntegrateBodiesKernel;
 #[cfg(feature = "gpu")]
 pub use jacobian::{JacobianDispatch, JacobianKernel, JacobianRequest, jacobian_gpu};
 #[cfg(feature = "gpu")]
-pub use lidar_scan::{LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
+pub use lidar_scan::{LIDAR_SCAN_BUFFERS, LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
 #[cfg(feature = "gpu")]
 pub use molla_compute_primitives::{
     RadixSortDispatch, RadixSortKernel, RadixSortKernel64, radix_sort_pairs, radix_sort_pairs_u64,

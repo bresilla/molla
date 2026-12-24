@@ -123,7 +123,7 @@
 - [Geometry, frames and numerical contracts](./sensors/contracts.md)
 - [Raycaster](./sensors/raycaster.md)
 - [Sensor geometry snapshots](./sensors/scene.md)
-- [Device-resident LiDAR batches](./sensors/lidar_batch.md)
+- [LiDAR](./sensors/lidar.md)
 - [TiledCamera](./sensors/tiled_camera.md)
 - [GPU image processing](./sensors/image_processing.md)
 - [GPU point-cloud processing](./sensors/cloud_processing.md)
