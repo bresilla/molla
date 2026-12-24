@@ -102,6 +102,7 @@ pub mod strands;
 pub mod sph;
 pub mod sph_diff;
 pub mod sph_oracle;
+pub mod sph_scene;
 pub mod track_forces;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
