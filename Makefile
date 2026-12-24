@@ -1483,7 +1483,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1534,6 +1534,15 @@ capture-sand-wheel:
 
 capture-sand-footprint:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_footprint -- $(GRANULAR_VIDEO_DIR)/sand_footprint.mp4
+
+capture-sand-castle:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_castle -- $(GRANULAR_VIDEO_DIR)/sand_castle.mp4
+
+capture-sand-mound:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_mound -- $(GRANULAR_VIDEO_DIR)/sand_mound.mp4
+
+capture-sand-stamp:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_stamp -- $(GRANULAR_VIDEO_DIR)/sand_stamp.mp4
 
 verify-granular-video:
 	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
@@ -1644,6 +1653,9 @@ help:
 	@echo "  capture-sand-impact Render steel balls dropped into a sand bed, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-wheel  Render a wheel driven at fixed slip through sand, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-footprint Render a shoe-sole SDF stamp pressed into sand, in section (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-castle Render dry and damp sand castles side by side (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-mound Render a steel ball driven through dry and damp mounds, in section (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-stamp Render a waffle stamp pressed into dry and damp beds (GRANULAR_VIDEO_DIR=)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
