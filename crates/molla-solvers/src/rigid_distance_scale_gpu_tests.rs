@@ -1,4 +1,5 @@
 use super::*;
+use crate::Solver;
 use std::time::Duration;
 
 #[path = "../benches/primitives/fixtures.rs"]

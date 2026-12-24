@@ -1,4 +1,5 @@
 use super::*;
+use crate::Solver;
 use crate::kernels::{FeatherstoneExecution, FeatherstoneRounding};
 use std::io::Write;
 
