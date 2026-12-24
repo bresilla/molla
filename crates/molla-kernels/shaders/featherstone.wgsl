@@ -153,6 +153,7 @@ fn drive_torque(mode: u32, q: f32, qd: f32, kp: f32, kd: f32, pos_t: f32, vel_t:
 @group(5) @binding(2) var<storage, read> joint_cable_c_lin:  array<f32>;
 @group(5) @binding(3) var<storage, read> joint_cable_c_bend: array<f32>;
 @group(5) @binding(4) var<storage, read> joint_muscle_torque: array<f32>;
+@group(5) @binding(5) var<storage, read> joint_armature: array<f32>;
 
 fn coordinate_round(coord: u32, value: f32) -> f32 {
     atomicStore(&coordinate_error[coord], bitcast<u32>(value));
@@ -1156,7 +1157,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             let u_arr = smat6_mul_sv(inertia, s_l, s_a);
             let u_l = vec3<f32>(u_arr[0u], u_arr[1u], u_arr[2u]);
             let u_a = vec3<f32>(u_arr[3u], u_arr[4u], u_arr[5u]);
-            let dval = dot(s_l, u_l) + dot(s_a, u_a);
+            let dval = dot(s_l, u_l) + dot(s_a, u_a) + joint_armature[dof + d];
             let d_i = select(0.0, 1.0 / dval, abs(dval) > 1e-12);
             u_lin[k][d] = u_l;
             u_ang[k][d] = u_a;
@@ -1230,8 +1231,12 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         }
 
         if rigorous && supported && n_dof > 1u {
-            let isolated_free = n == 1u && parent < 0 && n_dof == 6u;
-            let isolated_ball = n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
+            var has_armature = false;
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                has_armature = has_armature || (joint_armature[dof + d] > 0.0);
+            }
+            let isolated_free = !has_armature && n == 1u && parent < 0 && n_dof == 6u;
+            let isolated_ball = !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
             if isolated_ball {
                 let child=u32(joint_child[j]);
                 fk_pair_rounding=true;
@@ -1309,6 +1314,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                     var value = 0.0;
                     if dof_active_arr[k][r] != 0u && dof_active_arr[k][c] != 0u {
                         value = dot(s_lin[k][r], u_lin[k][c]) + dot(s_ang[k][r], u_ang[k][c]);
+                        if r == c { value += joint_armature[dof + r]; }
                     } else if r == c { value = 1.0; }
                     for (var d = 0u; d < c; d += 1u) { value -= factor[r*6u+d] * factor[c*6u+d]; }
                     if r == c {
@@ -1324,7 +1330,9 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 for (var r = 0u; r < n_dof; r++) {
                     for (var c = 0u; c < n_dof; c++) {
                         if dof_active_arr[k][r] != 0u && dof_active_arr[k][c] != 0u {
-                            matrix[r*6u+c] = dot(s_lin[k][r],u_lin[k][c])+dot(s_ang[k][r],u_ang[k][c]);
+                            var entry = dot(s_lin[k][r],u_lin[k][c])+dot(s_ang[k][r],u_ang[k][c]);
+                            if r == c { entry += joint_armature[dof + r]; }
+                            matrix[r*6u+c] = entry;
                         }
                     }
                 }

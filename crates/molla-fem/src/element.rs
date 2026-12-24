@@ -712,7 +712,7 @@ pub fn compute_element_neo_hookean_energy(
     lambda: Real,
     mu: Real,
 ) -> Real {
-    let (f, vol) = tet_deformation_gradient(cell, vertices, u_local, "Neo-Hookean");
+    let (f, vol) = cell_deformation_gradient(cell, vertices, u_local, "Neo-Hookean");
     let j = f.determinant();
     assert!(j > 0.0, "Neo-Hookean: inverted element with det(F) = {j}");
     let i1 = (f.transpose() * f).to_cols_array()[0]
@@ -742,7 +742,7 @@ pub fn compute_element_mooney_rivlin_energy(
     c01: Real,
     kappa: Real,
 ) -> Real {
-    let (f, vol) = tet_deformation_gradient(cell, vertices, u_local, "Mooney-Rivlin");
+    let (f, vol) = cell_deformation_gradient(cell, vertices, u_local, "Mooney-Rivlin");
     let j = f.determinant();
     assert!(j > 0.0, "Mooney-Rivlin: inverted element with det(F) = {j}");
     let c = f.transpose() * f;
@@ -819,41 +819,64 @@ pub fn compute_element_mooney_rivlin_tangent(
     })
 }
 
-fn tet_deformation_gradient(
+fn cell_deformation_gradient(
     cell: &FemCell,
     vertices: &[Vec3],
     u_local: &[Real],
     label: &str,
 ) -> (crate::math::Mat3, Real) {
-    let FemCell::Tet(idx) = cell else {
-        unimplemented!("{label}: only Tet cells are implemented");
-    };
-    assert_eq!(u_local.len(), 12, "{label}: u_local must be 12-component");
-    let p = [
-        vertices[idx[0] as usize],
-        vertices[idx[1] as usize],
-        vertices[idx[2] as usize],
-        vertices[idx[3] as usize],
-    ];
-    let vol = tet_signed_volume(&p);
-    let grads = tet_shape_grads(&p);
-    let mut f = crate::math::Mat3::IDENTITY;
-    for i in 0..4 {
-        let ux = u_local[3 * i];
-        let uy = u_local[3 * i + 1];
-        let uz = u_local[3 * i + 2];
-        let g = grads[i];
-        f.x_axis.x += ux * g.x;
-        f.y_axis.x += ux * g.y;
-        f.z_axis.x += ux * g.z;
-        f.x_axis.y += uy * g.x;
-        f.y_axis.y += uy * g.y;
-        f.z_axis.y += uy * g.z;
-        f.x_axis.z += uz * g.x;
-        f.y_axis.z += uz * g.y;
-        f.z_axis.z += uz * g.z;
+    match cell {
+        FemCell::Tet(idx) => {
+            assert_eq!(u_local.len(), 12, "{label}: Tet u_local must be 12-component");
+            let p = [
+                vertices[idx[0] as usize],
+                vertices[idx[1] as usize],
+                vertices[idx[2] as usize],
+                vertices[idx[3] as usize],
+            ];
+            let vol = tet_signed_volume(&p);
+            let grads = tet_shape_grads(&p);
+            let mut f = crate::math::Mat3::IDENTITY;
+            for i in 0..4 {
+                let ux = u_local[3 * i];
+                let uy = u_local[3 * i + 1];
+                let uz = u_local[3 * i + 2];
+                let g = grads[i];
+                f.x_axis.x += ux * g.x;
+                f.y_axis.x += ux * g.y;
+                f.z_axis.x += ux * g.z;
+                f.x_axis.y += uy * g.x;
+                f.y_axis.y += uy * g.y;
+                f.z_axis.y += uy * g.z;
+                f.x_axis.z += uz * g.x;
+                f.y_axis.z += uz * g.y;
+                f.z_axis.z += uz * g.z;
+            }
+            (f, vol)
+        }
+        FemCell::Tri(idx) => {
+            // 2D plane-strain embedding: F_3d = [[F_2d, 0], [0, 1]], measure = triangle area.
+            assert_eq!(u_local.len(), 6, "{label}: Tri u_local must be 6-component");
+            let p = [
+                vertices[idx[0] as usize],
+                vertices[idx[1] as usize],
+                vertices[idx[2] as usize],
+            ];
+            let area = tri_area_2d(&p);
+            let grads = tri_shape_grads_2d(&p);
+            let mut f = crate::math::Mat3::IDENTITY;
+            for i in 0..3 {
+                let ux = u_local[2 * i];
+                let uy = u_local[2 * i + 1];
+                let g = grads[i];
+                f.x_axis.x += ux * g[0];
+                f.y_axis.x += ux * g[1];
+                f.x_axis.y += uy * g[0];
+                f.y_axis.y += uy * g[1];
+            }
+            (f, area)
+        }
     }
-    (f, vol)
 }
 
 fn finite_difference_hyperelastic_force(
@@ -1201,5 +1224,41 @@ mod tests {
             let s: Real = (0..4).map(|j| k[i][j] * one[j]).sum();
             assert!(s.abs() < 1e-12, "row {i}: K·1 = {s}");
         }
+    }
+
+    #[test]
+    fn tri_hyperelastic_models_support_plane_strain_without_panicking() {
+        let cell = FemCell::Tri([0, 1, 2]);
+        let v = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+        ];
+        let zero = [0.0; 6];
+        let (lambda, mu) = (100.0, 50.0);
+        assert!(compute_element_neo_hookean_energy(&cell, &v, &zero, lambda, mu).abs() < 1e-12);
+        let f_zero = compute_element_neo_hookean_force(&cell, &v, &zero, lambda, mu);
+        assert_eq!(f_zero.len(), 6);
+        assert!(f_zero.iter().all(|x| x.abs() < 1e-7), "f_zero = {f_zero:?}");
+
+        // Uniaxial x-stretch of 5% on node 1 gives positive energy and symmetric 6x6 tangent.
+        let u = [0.0, 0.0, 0.05, 0.0, 0.0, 0.0];
+        let e_nh = compute_element_neo_hookean_energy(&cell, &v, &u, lambda, mu);
+        assert!(e_nh > 0.0);
+        let k_nh = compute_element_neo_hookean_tangent(&cell, &v, &u, lambda, mu);
+        assert_eq!(k_nh.len(), 6);
+        for i in 0..6 {
+            for j in 0..6 {
+                assert!((k_nh[i][j] - k_nh[j][i]).abs() < 1e-4, "NH tangent symmetry ({i},{j})");
+            }
+        }
+
+        // Mooney-Rivlin plane-strain on Tri.
+        assert!(compute_element_mooney_rivlin_energy(&cell, &v, &zero, 20.0, 5.0, 100.0).abs() < 1e-12);
+        let e_mr = compute_element_mooney_rivlin_energy(&cell, &v, &u, 20.0, 5.0, 100.0);
+        assert!(e_mr > 0.0);
+        let f_mr = compute_element_mooney_rivlin_force(&cell, &v, &u, 20.0, 5.0, 100.0);
+        assert_eq!(f_mr.len(), 6);
+        assert!(f_mr[2] > 0.0);
     }
 }

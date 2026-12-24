@@ -29,7 +29,21 @@ pub fn inverse_dynamics(
     articulation: usize,
     qdd: &[Real],
 ) -> Result<Vec<Real>> {
-    Ok(evaluate::<true>(model, state, articulation, qdd, None, None)?.efforts)
+    Ok(evaluate::<true, true>(model, state, articulation, qdd, None, None)?.efforts)
+}
+
+/// Static gravity compensation torques `G(q)` via RNEA with `qd = 0, qdd = 0`.
+pub fn gravity_torques(model: &Model, state: &State, articulation: usize) -> Result<Vec<Real>> {
+    let dof_total = articulation_dof_count(model, articulation)?;
+    let zeros = vec![0.0; dof_total];
+    Ok(evaluate::<true, false>(model, state, articulation, &zeros, None, None)?.efforts)
+}
+
+/// Bias torques `C(q, qd) * qd + G(q)` via RNEA with `qdd = 0` and live `qd`.
+pub fn bias_torques(model: &Model, state: &State, articulation: usize) -> Result<Vec<Real>> {
+    let dof_total = articulation_dof_count(model, articulation)?;
+    let zeros = vec![0.0; dof_total];
+    Ok(evaluate::<true, true>(model, state, articulation, &zeros, None, None)?.efforts)
 }
 
 pub(crate) fn inverse_dynamics_response(
@@ -38,7 +52,7 @@ pub(crate) fn inverse_dynamics_response(
     articulation: usize,
     qdd: &[Real],
 ) -> Result<Vec<Real>> {
-    Ok(evaluate::<false>(model, state, articulation, qdd, None, None)?.efforts)
+    Ok(evaluate::<false, true>(model, state, articulation, qdd, None, None)?.efforts)
 }
 
 /// Required child-side joint wrenches for supplied accelerations and external COM loads.
@@ -122,7 +136,7 @@ impl<'a> WrenchInputs<'a> {
         articulation: usize,
         qdd: &[Real],
     ) -> Result<InverseDynamicsWrenches> {
-        let result = evaluate::<false>(
+        let result = evaluate::<false, true>(
             self.model,
             state,
             articulation,
@@ -142,7 +156,7 @@ impl<'a> WrenchInputs<'a> {
     }
 }
 
-fn evaluate<const FILTER_LOCKED: bool>(
+fn evaluate<const FILTER_LOCKED: bool, const INCLUDE_VELOCITY: bool>(
     model: &Model,
     state: &State,
     articulation: usize,
@@ -289,13 +303,23 @@ fn evaluate<const FILTER_LOCKED: bool>(
         let mut v_j = SpatialVector::ZERO;
         let mut a_j = SpatialVector::ZERO;
         for a in 0..width {
-            let qd_a = joint_qd.get(gbase + a).copied().unwrap_or(0.0);
-            v_j = v_j + s_cols_per_joint[k][a].scale(qd_a);
+            if INCLUDE_VELOCITY {
+                let qd_a = joint_qd.get(gbase + a).copied().unwrap_or(0.0);
+                v_j = v_j + s_cols_per_joint[k][a].scale(qd_a);
+            }
             a_j = a_j + s_cols_per_joint[k][a].scale(qdd[lbase + a]);
         }
-        let mut v_i = v_p + v_j;
-        let mut a_i = a_p + a_j + spatial_cross(v_i, v_j);
-        if matches!(jt, JointType::Free | JointType::Distance | JointType::D6) {
+        let mut v_i = if INCLUDE_VELOCITY {
+            v_p + v_j
+        } else {
+            SpatialVector::ZERO
+        };
+        let mut a_i = if INCLUDE_VELOCITY {
+            a_p + a_j + spatial_cross(v_i, v_j)
+        } else {
+            a_p + a_j
+        };
+        if INCLUDE_VELOCITY && matches!(jt, JointType::Free | JointType::Distance | JointType::D6) {
             let translation =
                 xpw.rotation * Vec3::new(joint_qd[gbase], joint_qd[gbase + 1], joint_qd[gbase + 2]);
             a_i.linear -= v_j.angular.cross(translation);
@@ -304,7 +328,7 @@ fn evaluate<const FILTER_LOCKED: bool>(
             let g = gravity[body_world[child].max(0) as usize];
             v_i = SpatialVector::ZERO;
             a_i = SpatialVector::new(-g, Vec3::ZERO);
-            if body_flags[child] & BodyFlags::FIXED == 0 {
+            if INCLUDE_VELOCITY && body_flags[child] & BodyFlags::FIXED == 0 {
                 let velocity = state.body_qd.host()?[child];
                 let center =
                     (body_q[child].position - origin) + body_q[child].rotation * body_com[child];
@@ -349,6 +373,7 @@ fn evaluate<const FILTER_LOCKED: bool>(
         Vec::new()
     };
     let child_frames = model.joint_x_c.host()?;
+    let joint_armature = model.joint_armature.host()?;
     for k in (0..n_joints).rev() {
         let j = j_begin + k;
         if external.is_some() {
@@ -360,9 +385,15 @@ fn evaluate<const FILTER_LOCKED: bool>(
             );
         }
         let f_k = f_body[k];
-        // τ_k[a] = S_k[a]^T · f_k.
+        let gbase = joint_dof_offset[j] as usize;
+        // τ_k[a] = S_k[a]^T · f_k + armature[a] · q̈[a].
         for a in 0..dof_width[k] {
-            tau[local_dof_offset[k] + a] = spatial_dot(s_cols_per_joint[k][a], f_k);
+            let mut val = spatial_dot(s_cols_per_joint[k][a], f_k);
+            if s_cols_per_joint[k][a] != SpatialVector::ZERO {
+                val += joint_armature.get(gbase + a).copied().unwrap_or(0.0)
+                    * qdd[local_dof_offset[k] + a];
+            }
+            tau[local_dof_offset[k] + a] = val;
         }
 
         // Propagate force to parent.
@@ -427,6 +458,18 @@ fn decode_joint_type(v: u32) -> Result<JointType> {
         7 => Ok(JointType::Cable),
         _ => Err(Error::Build(format!("RNEA: unknown joint_type {v}"))),
     }
+}
+
+fn articulation_dof_count(model: &Model, articulation: usize) -> Result<usize> {
+    if model.joint_count == 0 {
+        if articulation != 0 {
+            return Err(Error::Build("RNEA: articulation out of range".into()));
+        }
+        return Ok(0);
+    }
+    let (j_begin, j_end) = articulation_range(model, articulation)?;
+    let joint_dof_offset = model.joint_dof_offset.host()?;
+    Ok((joint_dof_offset[j_end] - joint_dof_offset[j_begin]) as usize)
 }
 
 fn articulation_range(model: &Model, articulation: usize) -> Result<(usize, usize)> {

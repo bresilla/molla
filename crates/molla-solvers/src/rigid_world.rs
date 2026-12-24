@@ -30,6 +30,7 @@ pub use settling::SleepSettings;
 
 #[path = "rigid_breakage.rs"]
 mod breakage;
+use breakage::BreakableForceStep;
 pub use breakage::JointBreakEvent;
 
 #[cfg(feature = "gpu")]
@@ -494,29 +495,54 @@ impl RigidWorld {
     fn step_with_forces_inner(
         &mut self,
         dt: Real,
+        excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
+        custom_forces: bool,
+    ) -> Result<()> {
+        self.step_with_forces_core(dt, excluded, forces, custom_forces, None)
+    }
+
+    fn step_with_forces_core(
+        &mut self,
+        dt: Real,
         mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
         mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
         custom_forces: bool,
+        mut shared: Option<&mut BreakableForceStep>,
     ) -> Result<()> {
         let _span = tracing::debug_span!("rigid_step").entered();
+        let is_shared = shared.is_some();
         self.contact_revision = None;
-        self.wheels.invalidate();
-        if !dt.is_finite() || dt <= 0.0 {
-            return Err(Error::Solver("step dt must be positive and finite".into()));
+        if !is_shared {
+            self.wheels.invalidate();
+            if !dt.is_finite() || dt <= 0.0 {
+                return Err(Error::Solver("step dt must be positive and finite".into()));
+            }
+            self.quarantined = self.scene.quarantine_non_finite()?;
         }
-        self.quarantined = self.scene.quarantine_non_finite()?;
         let joint_islands = self.joint_islands()?;
         let scene = &self.scene;
-        self.pipeline
-            .set_extra_shape_exclusions(self.wheels.prepare(scene)?);
-        let mut wheel_step = self.wheels.begin_step();
-        self.tracks.prepare(scene);
-        let mut track_step = self.tracks.clone();
+        let mut local = if is_shared {
+            None
+        } else {
+            self.pipeline
+                .set_extra_shape_exclusions(self.wheels.prepare(scene)?);
+            let wheel_step = self.wheels.begin_step();
+            self.tracks.prepare(scene);
+            let track_step = self.tracks.clone();
+            Some(BreakableForceStep {
+                wheel_step,
+                track_step,
+                weight: 1.0 / self.solver.substeps.max(1) as Real,
+                substep: 0,
+            })
+        };
+        let acc = shared.as_deref_mut().or(local.as_mut()).unwrap();
         let excluded = std::cell::RefCell::new(&mut excluded);
         let wheels = &mut self.wheels;
         let devices = &mut self.devices;
-        let weight = 1.0 / self.solver.substeps.max(1) as Real;
-        let mut substep = 0usize;
+        let local_weight = 1.0 / self.solver.substeps.max(1) as Real;
+        let mut local_substep = 0usize;
         let mut next = scene.model().state()?;
         let mut readings = ConstraintReadings::default();
         let capture = self.reaction_readout;
@@ -576,7 +602,7 @@ impl RigidWorld {
                     &mut response,
                     sub_dt,
                     wrenches,
-                    &mut wheel_step,
+                    &mut acc.wheel_step,
                     |a, b| excluded.borrow_mut()(a, b),
                 )?;
                 let reactions = crate::loop_forces::apply(
@@ -586,13 +612,19 @@ impl RigidWorld {
                     sub_dt,
                     wrenches,
                 )?;
-                devices.record_reactions(&reactions, weight, substep == 0);
+                devices.record_reactions(
+                    &reactions,
+                    if is_shared { 1.0 } else { local_weight },
+                    local_substep == 0,
+                );
                 if capture {
                     *compliant.borrow_mut() = reactions;
                 }
-                devices.apply(scene, state, wrenches, weight)?;
-                substep += 1;
-                track_step.apply(scene, &mut response, contacts, sub_dt, wrenches)?;
+                devices.apply(scene, state, wrenches, sub_dt, acc.weight)?;
+                acc.substep += 1;
+                local_substep += 1;
+                acc.track_step
+                    .apply(scene, &mut response, contacts, sub_dt, wrenches)?;
                 forces(scene, state, sub_dt, wrenches)?;
                 if contact_impacts {
                     impacts.borrow_mut().prepare(scene, state, contacts)?;
@@ -658,7 +690,7 @@ impl RigidWorld {
                     )?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
-                readings.accumulate(next_readings, weight, dt);
+                readings.accumulate(next_readings, local_weight, dt);
                 Ok(())
             },
         )?;
@@ -668,18 +700,20 @@ impl RigidWorld {
         self.distance_readings = readings.distance;
         self.cone_readings = readings.cones;
         self.distance_stamp = Some(self.scene.dynamics_stamp());
-        self.devices
-            .after_step(&self.scene, self.solver.joint_efforts())?;
         if capture {
             self.reaction_frame = reaction_frame;
             self.reaction_stamp = Some(self.scene.dynamics_stamp());
         }
-        self.tracks = track_step;
         self.sleeping.clear();
         if custom_forces {
             self.settling.clear_windows();
         }
-        self.wheels.publish(&self.scene, wheel_step);
+        if let Some(local) = local {
+            self.devices
+                .after_step(&self.scene, self.solver.joint_efforts())?;
+            self.tracks = local.track_step;
+            self.wheels.publish(&self.scene, local.wheel_step);
+        }
         self.contacts_current();
         Ok(())
     }

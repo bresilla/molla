@@ -333,6 +333,7 @@ impl TetMeshId {
 /// finalises into typed [`Buffer`]s in [`ModelBuilder::build`].
 #[derive(Debug, Default)]
 pub struct ModelBuilder {
+    elastic_elements: Vec<crate::ElasticElement>,
     // Particle arrays.
     particle_mass: Vec<Real>,
     particle_inv_mass: Vec<Real>,
@@ -491,6 +492,7 @@ pub struct ModelBuilder {
     joint_limit_lower: Vec<Real>,
     joint_limit_upper: Vec<Real>,
     joint_friction: Vec<Real>,
+    joint_armature: Vec<Real>,
     joint_effort_limit: Vec<Real>,
     joint_velocity_limit: Vec<Real>,
     joint_compliance: Vec<crate::joint_control::JointCompliance>,
@@ -837,6 +839,42 @@ impl ModelBuilder {
         let materials = [MaterialNeoHookean::elastic(youngs_modulus, poisson_ratio)];
         let material_idx: Vec<u32> = vec![0; tets.len()];
         self.add_tet_mesh_per_material(tets, &materials, &material_idx, rest_volume)
+    }
+
+    /// Add material elements without replacing existing spring or tet energies.
+    pub fn add_elastic_elements(&mut self, elements: Vec<crate::ElasticElement>) -> Result<()> {
+        for element in &elements {
+            element.validate(&self.particle_q0)?;
+        }
+        self.elastic_elements.extend(elements);
+        Ok(())
+    }
+
+    /// Add spring-free membranes with rest coordinates from the authored particles.
+    pub fn add_elastic_membranes(
+        &mut self,
+        triangles: &[[u32; 3]],
+        thickness: Real,
+        material: molla_math::constitutive::ElasticMaterial,
+    ) -> Result<()> {
+        let elements = triangles
+            .iter()
+            .map(|t| crate::ElasticElement::membrane(&self.particle_q0, *t, thickness, material))
+            .collect::<Result<Vec<_>>>()?;
+        self.add_elastic_elements(elements)
+    }
+
+    /// Add solid material elements independently of the legacy Neo-Hookean registry.
+    pub fn add_elastic_tetrahedra(
+        &mut self,
+        tets: &[[u32; 4]],
+        material: molla_math::constitutive::ElasticMaterial,
+    ) -> Result<()> {
+        let elements = tets
+            .iter()
+            .map(|t| crate::ElasticElement::tetrahedron(&self.particle_q0, *t, material))
+            .collect::<Result<Vec<_>>>()?;
+        self.add_elastic_elements(elements)
     }
 
     /// Multi-material extension of [`Self::add_tet_mesh`] (Stage 20.3).
@@ -2256,6 +2294,7 @@ impl ModelBuilder {
             self.joint_limit_lower.push(Real::NAN);
             self.joint_limit_upper.push(Real::NAN);
             self.joint_friction.push(0.0);
+            self.joint_armature.push(0.0);
             self.joint_effort_limit.push(Real::NAN);
             self.joint_velocity_limit.push(Real::NAN);
             self.joint_compliance
@@ -2399,6 +2438,27 @@ impl ModelBuilder {
             )));
         }
         self.joint_friction[start..end].copy_from_slice(friction);
+        Ok(())
+    }
+
+    /// Set per-DOF reflected rotor inertia (armature, kg·m² or kg). Values must be finite and >= 0.
+    pub fn set_joint_armature(&mut self, joint: JointId, armature: &[Real]) -> Result<()> {
+        let (start, end) = self.joint_dof_range(joint, "set_joint_armature")?;
+        let n = end - start;
+        if armature.len() != n {
+            return Err(Error::Build(format!(
+                "set_joint_armature: joint {joint:?} has {n} DOFs, got {}",
+                armature.len()
+            )));
+        }
+        for (k, &a) in armature.iter().enumerate() {
+            if !a.is_finite() || a < 0.0 {
+                return Err(Error::Build(format!(
+                    "set_joint_armature: joint {joint:?} dof {k} armature {a} must be finite and >= 0"
+                )));
+            }
+        }
+        self.joint_armature[start..end].copy_from_slice(armature);
         Ok(())
     }
 
@@ -2716,6 +2776,10 @@ impl ModelBuilder {
 
     /// Finalise into a [`Model`].
     pub fn build(mut self) -> Result<Model> {
+        let elastic_elements = crate::ElasticElementSet::new(
+            &self.particle_q0,
+            std::mem::take(&mut self.elastic_elements),
+        )?;
         if self.body_flags.iter().any(|flags| {
             flags & BodyFlags::KINEMATIC_DRIVEN != 0
                 && flags & BodyFlags::IMMOVABLE != BodyFlags::KINEMATIC
@@ -3033,6 +3097,7 @@ impl ModelBuilder {
         };
 
         Ok(Model {
+            elastic_elements,
             particle_count,
             particle_mass: Buffer::from_vec(self.particle_mass, s),
             particle_inv_mass: Buffer::from_vec(self.particle_inv_mass, s),
@@ -3259,6 +3324,7 @@ impl ModelBuilder {
             joint_limit_references: Buffer::from_vec(Vec::new(), s),
             joint_frame_references: Buffer::from_vec(Vec::new(), s),
             joint_friction: Buffer::from_vec(self.joint_friction, s),
+            joint_armature: Buffer::from_vec(self.joint_armature, s),
             joint_effort_limit: Buffer::from_vec(self.joint_effort_limit, s),
             joint_velocity_limit: Buffer::from_vec(self.joint_velocity_limit, s),
             joint_compliance: Buffer::from_vec(self.joint_compliance, s),

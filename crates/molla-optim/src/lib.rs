@@ -46,7 +46,13 @@
 //! ```
 
 pub mod adam;
+pub mod ilqr;
+pub mod lbfgs;
+pub mod levenberg_marquardt;
 pub mod sgd;
 
 pub use adam::{AdamConfig, AdamState};
+pub use ilqr::{IlqrConfig, IlqrLinearization, IlqrResult, IlqrSolver, IlqrTerminal};
+pub use lbfgs::{LbfgsConfig, LbfgsResult, LbfgsSolver};
+pub use levenberg_marquardt::{LmConfig, LmResult, LmSolver};
 pub use sgd::{SgdConfig, SgdState};

@@ -52,6 +52,7 @@ pub struct MotorReading {
     pub brake_force: Real,
 }
 
+#[derive(Clone)]
 struct Motor {
     controller: MotorController,
     max_force: Real,
@@ -59,7 +60,7 @@ struct Motor {
 }
 
 /// Motors and brakes of a rigid world.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Motors {
     motors: BTreeMap<MotorKey, Motor>,
     brakes: BTreeMap<MotorKey, Real>,

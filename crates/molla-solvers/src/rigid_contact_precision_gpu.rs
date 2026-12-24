@@ -438,22 +438,19 @@ impl RuntimePrecision {
         }))
     }
 
-    pub(super) fn prepare_frame(
+    pub(super) fn encode_prepare_frame(
         &mut self,
         engine: &Engine,
         solver: &FeatherstoneSolver,
         states: &[State; 2],
         source: &State,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         let rate_transfers = self
             .rates
             .as_ref()
             .map(|rates| rates.plan(&self.layout, source))
             .transpose()?;
-        let mut encoder = engine
-            .device()
-            .unwrap()
-            .create_command_encoder(&Default::default());
         if let Some(checkpoints) = &self.checkpoints {
             if source.joint_q.host()? != self.published_q
                 || source.body_q.host()? != self.published_poses
@@ -478,7 +475,7 @@ impl RuntimePrecision {
                     ] {
                         copy_retained(
                             engine.queue().unwrap(),
-                            &mut encoder,
+                            encoder,
                             table,
                             [&checkpoints[0], &checkpoints[1]],
                             outputs,
@@ -502,7 +499,7 @@ impl RuntimePrecision {
                     }
                     copy_retained(
                         engine.queue().unwrap(),
-                        &mut encoder,
+                        encoder,
                         &transfers.coordinates,
                         [&checkpoints[0], &checkpoints[1]],
                         [
@@ -512,7 +509,7 @@ impl RuntimePrecision {
                     )?;
                     copy_retained(
                         engine.queue().unwrap(),
-                        &mut encoder,
+                        encoder,
                         &transfers.positions,
                         [&checkpoints[0], &checkpoints[1]],
                         [
@@ -548,15 +545,25 @@ impl RuntimePrecision {
             }
         }
         if let Some(rates) = &mut self.rates {
-            rates.prepare_frame(
-                engine,
-                &mut encoder,
-                rate_transfers.flatten(),
-                self.last_side,
-            )?;
+            rates.prepare_frame(engine, encoder, rate_transfers.flatten(), self.last_side)?;
         }
-        engine.queue().unwrap().submit([encoder.finish()]);
         self.prepared = true;
+        Ok(())
+    }
+
+    pub(super) fn prepare_frame(
+        &mut self,
+        engine: &Engine,
+        solver: &FeatherstoneSolver,
+        states: &[State; 2],
+        source: &State,
+    ) -> Result<()> {
+        let mut encoder = engine
+            .device()
+            .unwrap()
+            .create_command_encoder(&Default::default());
+        self.encode_prepare_frame(engine, solver, states, source, &mut encoder)?;
+        engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }
 

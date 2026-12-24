@@ -148,7 +148,31 @@ fn validate_ground(scene: &RigidScene, id: ColliderHandle) -> Result<()> {
     Ok(())
 }
 
+pub(crate) struct WheelRollback {
+    pressure_states: BTreeMap<BodyHandle, PressureTireState>,
+    shear: BTreeMap<BodyHandle, WheelShear>,
+    samples: Vec<WheelSample>,
+    sample_stamp: Option<SceneStamp>,
+}
+
 impl WheelForces {
+    pub(crate) fn snapshot_rollback(&self) -> WheelRollback {
+        WheelRollback {
+            pressure_states: self.pressure_states.clone(),
+            shear: self.shear.clone(),
+            samples: self.samples.clone(),
+            sample_stamp: self.sample_stamp.clone(),
+        }
+    }
+
+    pub(crate) fn restore_rollback(&mut self, snapshot: WheelRollback) {
+        self.pressure_states = snapshot.pressure_states;
+        self.shear = snapshot.shear;
+        self.samples = snapshot.samples;
+        self.sample_stamp = snapshot.sample_stamp;
+        self.prepared_stamp = None;
+    }
+
     pub(crate) fn activation_stamp(&self) -> (Arc<()>, u64) {
         (self.activation_identity.clone(), self.activation_revision)
     }
@@ -778,6 +802,7 @@ fn active(scene: &RigidScene, w: &WheelDesc) -> bool {
         .body(w.body)
         .is_some_and(|b| b.enabled && b.kind == BodyKind::Dynamic)
         && scene.body(w.heading_body).is_some_and(|b| b.enabled)
+        && scene.joint_settings(w.spin_joint).is_some_and(|s| s.enabled)
         && scene.joint_index(w.spin_joint).is_some()
 }
 

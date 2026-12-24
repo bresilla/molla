@@ -95,6 +95,7 @@ pub struct ConnectorReading {
     pub shear: Real,
 }
 
+#[derive(Clone)]
 struct Connector {
     spec: ConnectorSpec,
     locked: bool,
@@ -107,13 +108,14 @@ struct Connector {
     reading: ConnectorReading,
 }
 
+#[derive(Clone)]
 struct Link {
     parent: ConnectorId,
     child: ConnectorId,
 }
 
 /// Connectors of a rigid world and the links between them.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Connectors {
     next: u64,
     connectors: BTreeMap<ConnectorId, Connector>,

@@ -18,6 +18,9 @@ pub use molla_sim as sim;
 pub use molla_storage as storage;
 
 mod articulated_response;
+pub mod airflow;
+pub mod arm_control;
+pub mod attachments;
 pub mod barrier_contact;
 pub mod barrier_solver;
 mod body_wrenches;
@@ -52,6 +55,7 @@ pub mod fem_rigid_gpu;
 #[cfg(feature = "gpu")]
 pub mod generalized_prediction_gpu;
 pub mod ik;
+pub mod ik_batch;
 pub mod impact_constraints;
 #[cfg(feature = "gpu")]
 pub mod impact_constraints_gpu;
@@ -91,9 +95,11 @@ pub mod rigid_islands;
 mod rigid_loop_constraints;
 mod rigid_momentum;
 pub mod rigid_world;
+pub mod rl_arm_env;
 pub mod rnea;
 pub mod semi_implicit;
 pub mod soft_rigid_contact;
+pub mod strands;
 #[cfg(feature = "gpu")]
 pub mod soil_admm_geometry_gpu;
 #[cfg(feature = "gpu")]
@@ -168,13 +174,25 @@ pub mod track_forces;
 mod vbd;
 pub mod vbd_soft_contact;
 pub mod wheel_forces;
+pub mod world_reset;
 mod xpbd;
 
+#[cfg(feature = "gpu")]
+pub use arm_control::GpuGravityComp;
+pub use arm_control::{
+    ArmController, ArmPdConfig, apply_gravity_compensation,
+    apply_gravity_compensation_articulation, coriolis_gravity_torques,
+    gravity_compensation_torques,
+};
 pub use barrier_solver::BarrierSolver;
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{FeatherstoneSolver, JointEffort};
-pub use ik::{IkConfig, IkObjective, IkResult, IkSolver, ik_solver_health};
+pub use ik::{
+    BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
+    IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,
+};
 pub use jacobian::jacobian;
+pub use world_reset::{WorldResetter, reset_worlds_cpu};
 pub use loop_forces::LoopReaction;
 pub use math::robust_loss::RobustLoss;
 #[cfg(feature = "gpu")]
@@ -207,7 +225,8 @@ pub use mpm_oracle::{
     rigid_body_cell_sample, rigid_body_velocity_at_cell, rigid_cell_imprint_wrench,
     sand_project_singular_values, snow_clamp_singular_values, viscous_damping_step,
 };
-pub use rnea::inverse_dynamics;
+pub use rl_arm_env::{ArmActionMode, ArmEnvConfig, ArmStepOutput, VectorizedArmEnv};
+pub use rnea::{bias_torques, gravity_torques, inverse_dynamics};
 pub use semi_implicit::SemiImplicitSolver;
 #[cfg(feature = "gpu")]
 pub use sph::{SphConfig, SphRigidBody, SphSimulation, box_tank_walls};
@@ -222,6 +241,16 @@ pub use xpbd::XpbdSolver;
 use molla_core::Result;
 use molla_math::Real;
 use molla_sim::{Contacts, Control, Model, State};
+
+fn require_no_elastic_elements(model: &Model) -> Result<()> {
+    if model.elastic_elements().is_empty() {
+        Ok(())
+    } else {
+        Err(molla_core::Error::Solver(
+            "this solver does not implement Model elastic elements; use BarrierSolver".into(),
+        ))
+    }
+}
 
 /// Common interface for every time-integration scheme.
 ///

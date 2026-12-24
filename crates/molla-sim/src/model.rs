@@ -287,6 +287,8 @@ impl TriMesh {
 /// and shared across many [`State`](super::State) instances.
 #[derive(Debug)]
 pub struct Model {
+    /// Additive material elements and derived surfaces; requires a supporting solver.
+    pub elastic_elements: crate::ElasticElementSet,
     // ── Particles ───────────────────────────────────────────────────
     /// Number of particles.
     pub particle_count: usize,
@@ -773,6 +775,9 @@ pub struct Model {
     /// Per-DOF Coulomb-style damping coefficient (N·m·s/rad or N·s/m).
     /// 0 = none. Damping torque each step is `−friction·qd`.
     pub joint_friction: Buffer<Real>,
+    /// Per-DOF reflected rotor inertia (armature, kg·m² or kg) added to the
+    /// diagonal of the joint-space inertia matrix `M(q)` / ABA `D`. Length = `joint_dof_total`.
+    pub joint_armature: Buffer<Real>,
     /// Per-DOF effort cap (N·m or N). `NaN` = unlimited. Applied
     /// torque (joint_force + drive + friction) is clamped to
     /// `[−effort_limit, +effort_limit]`.
@@ -916,6 +921,18 @@ pub struct Model {
 }
 
 impl Model {
+    /// Authored membrane/solid energies consumed by the barrier solver.
+    pub fn elastic_elements(&self) -> &crate::ElasticElementSet {
+        &self.elastic_elements
+    }
+
+    /// Replace material elements and derived collision triangles atomically.
+    pub fn set_elastic_elements(&mut self, elements: Vec<crate::ElasticElement>) -> Result<()> {
+        let replacement = crate::ElasticElementSet::new(self.initial_particle_q.host()?, elements)?;
+        self.elastic_elements = replacement;
+        Ok(())
+    }
+
     #[cfg(feature = "gpu")]
     fn refresh_joint_motion_flags(&mut self) -> Result<()> {
         if self.joint_motion_flags.len() != self.joint_count {
@@ -1091,6 +1108,7 @@ impl Model {
     pub fn empty() -> Self {
         let s = BufferUsage::Storage;
         Self {
+            elastic_elements: crate::ElasticElementSet::default(),
             particle_count: 0,
             particle_mass: Buffer::from_vec(Vec::new(), s),
             particle_inv_mass: Buffer::from_vec(Vec::new(), s),
@@ -1234,6 +1252,7 @@ impl Model {
             joint_limit_references: Buffer::from_vec(Vec::new(), s),
             joint_frame_references: Buffer::from_vec(Vec::new(), s),
             joint_friction: Buffer::from_vec(Vec::new(), s),
+            joint_armature: Buffer::from_vec(Vec::new(), s),
             joint_effort_limit: Buffer::from_vec(Vec::new(), s),
             joint_velocity_limit: Buffer::from_vec(Vec::new(), s),
             joint_compliance: Buffer::from_vec(Vec::new(), s),
@@ -1410,6 +1429,7 @@ impl Model {
         up!(joint_limit_references);
         up!(joint_frame_references);
         up!(joint_friction);
+        up!(joint_armature);
         up!(joint_effort_limit);
         up!(joint_velocity_limit);
         up!(joint_compliance);

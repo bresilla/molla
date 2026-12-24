@@ -739,6 +739,8 @@ impl RigidWorld {
                 &mut self.solver,
                 self.reaction_readout,
                 false,
+                &[],
+                &[],
             )?;
         }
         runtime.prepare(
@@ -790,6 +792,8 @@ impl RigidWorld {
                 &mut self.solver,
                 self.reaction_readout,
                 false,
+                &[],
+                &[],
             )?;
         }
         let compiled = gpu
@@ -1201,6 +1205,8 @@ impl RigidWorld {
                 &mut self.solver,
                 self.reaction_readout,
                 false,
+                &[],
+                &[],
             )?;
         }
         let soil = gpu

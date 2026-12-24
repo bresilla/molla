@@ -505,6 +505,47 @@ pub fn advance_rate_state_friction(
     (next, mu)
 }
 
+/// Stribeck rate-dependent friction parameters.
+///
+/// Models smooth breakaway from static (`mu_static`) to kinetic (`mu_dynamic`)
+/// friction over characteristic velocity `v_stribeck`, plus optional linear
+/// viscous drag:
+/// `μ(v) = μ_d + (μ_s - μ_d) exp(-(|v| / v_s)^p) + c_v |v|`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct StribeckFrictionParams {
+    pub mu_static: Real,
+    pub mu_dynamic: Real,
+    /// Characteristic Stribeck transition speed (m/s, strictly positive).
+    pub v_stribeck: Real,
+    /// Transition exponent `p` (typically 1.0 or 2.0, strictly positive).
+    pub exponent: Real,
+    /// Linear viscous friction slope `c_v` (s/m, nonnegative).
+    pub viscous: Real,
+}
+
+impl Default for StribeckFrictionParams {
+    fn default() -> Self {
+        Self {
+            mu_static: 0.6,
+            mu_dynamic: 0.4,
+            v_stribeck: 0.05,
+            exponent: 2.0,
+            viscous: 0.0,
+        }
+    }
+}
+
+/// Evaluate the Stribeck velocity-dependent friction coefficient at `slip_rate`.
+#[must_use]
+pub fn stribeck_friction_coeff(params: StribeckFrictionParams, slip_rate: Real) -> Real {
+    let v = slip_rate.abs();
+    let vs = params.v_stribeck.max(1.0e-12);
+    let p = params.exponent.max(1.0e-6);
+    let blend = (-(v / vs).powf(p)).exp();
+    let mu_base = params.mu_dynamic + (params.mu_static - params.mu_dynamic) * blend;
+    (mu_base + params.viscous.max(0.0) * v).max(0.0)
+}
+
 /// Convergence summary for [`solve_augmented_system_with_friction`].
 ///
 /// The dual is now split into a length-`n_active` normal vector and a
@@ -1948,5 +1989,26 @@ mod tests {
         recompute_active_delta(&old, &pivoted, &slave_dofs, &mut added, &mut released);
         assert_eq!(added, vec![10]);
         assert!(released.is_empty());
+    }
+
+    #[test]
+    fn stribeck_friction_transitions_smoothly_from_static_to_dynamic_plus_viscous() {
+        let p = StribeckFrictionParams {
+            mu_static: 0.7,
+            mu_dynamic: 0.3,
+            v_stribeck: 0.1,
+            exponent: 2.0,
+            viscous: 0.05,
+        };
+        let mu0 = stribeck_friction_coeff(p, 0.0);
+        let mu_mid = stribeck_friction_coeff(p, 0.1);
+        let mu_fast = stribeck_friction_coeff(p, 2.0);
+        assert!((mu0 - 0.7).abs() < 1e-12);
+        // At v = v_stribeck, exp(-1) blend + viscous * 0.1.
+        let expected_mid = 0.3 + 0.4 * (-1.0_f64).exp() + 0.005;
+        assert!((mu_mid - expected_mid).abs() < 1e-12);
+        // High speed approaches mu_dynamic + viscous * v.
+        assert!((mu_fast - (0.3 + 0.05 * 2.0)).abs() < 1e-9);
+        assert_eq!(stribeck_friction_coeff(p, -0.1), mu_mid);
     }
 }

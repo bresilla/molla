@@ -250,6 +250,7 @@ pub(crate) struct DistancePrecision<'a> {
 
 pub(crate) struct DistanceGpu {
     mass: [Option<MassMatrixDispatch>; 2],
+    mass_buffer: wgpu::Buffer,
     jacobian: [Option<JacobianDispatch>; 2],
     orientations: Option<[QuaternionFkDispatch; 2]>,
     pipeline: Option<wgpu::ComputePipeline>,
@@ -326,7 +327,7 @@ impl DistanceProgram {
                 .into(),
             ),
         });
-        let pipeline = (!export_rows).then(|| {
+        let pipeline = Some({
             #[cfg(test)]
             trace_prepare("standalone solve pipeline");
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -1474,6 +1475,7 @@ impl DistanceGpu {
         trace_prepare("ready");
         Ok(Some(Self {
             mass,
+            mass_buffer,
             jacobian,
             orientations,
             pipeline,
@@ -1760,19 +1762,90 @@ impl DistanceGpu {
         Ok(())
     }
 
-    pub fn dispatch(
+    pub fn prepare_batch_params(
         &self,
-        engine: &Engine,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        dt: Real,
+        substeps: usize,
+    ) -> Result<()> {
+        if self.pipeline.is_none() {
+            return Err(Error::Gpu(
+                "standalone distance solve is not prepared for coupled rows".into(),
+            ));
+        }
+        molla_core::gpu_write_buffer!(
+            queue,
+            &self.params,
+            0,
+            bytemuck::cast_slice(&[
+                (dt as f32).to_bits(),
+                (1.0 / substeps as f32).to_bits(),
+                1u32,
+                self.island_count,
+            ]),
+        );
+        encoder.clear_buffer(&self.samples, 0, None);
+        Ok(())
+    }
+
+    pub fn encode_dispatch_prepared(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input_index: usize,
+    ) -> Result<()> {
+        self.encode_dispatch_prepared_with_mass(encoder, input_index, None)
+    }
+
+    pub fn encode_dispatch_prepared_with_mass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        input_index: usize,
+        shared_mass: Option<&wgpu::Buffer>,
+    ) -> Result<()> {
+        let pipeline = self.pipeline.as_ref().ok_or_else(|| {
+            Error::Gpu("standalone distance solve is not prepared for coupled rows".into())
+        })?;
+        if let Some(orientations) = &self.orientations {
+            orientations[input_index].encode(encoder);
+        }
+        encoder.clear_buffer(&self.row_forces, 0, None);
+        if let Some(mass) = &self.mass[input_index] {
+            if let Some(src) = shared_mass
+                && src.size() == self.mass_buffer.size()
+            {
+                encoder.copy_buffer_to_buffer(src, 0, &self.mass_buffer, 0, src.size());
+            } else {
+                mass.encode(encoder);
+            }
+        }
+        if let Some(jacobian) = &self.jacobian[input_index] {
+            jacobian.encode(encoder);
+        }
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &self.groups[input_index], &[]);
+            pass.dispatch_workgroups(self.island_count.div_ceil(64).max(1), 1, 1);
+            molla_core::gpu_metrics::record_dispatch();
+        }
+        Ok(())
+    }
+
+    pub fn encode_dispatch(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
         input_index: usize,
         dt: Real,
         substeps: usize,
         substep: usize,
     ) -> Result<()> {
-        let pipeline = self.pipeline.as_ref().ok_or_else(|| {
-            Error::Gpu("standalone distance solve is not prepared for coupled rows".into())
-        })?;
-        let device = engine.device().unwrap();
-        let queue = engine.queue().unwrap();
+        if self.pipeline.is_none() {
+            return Err(Error::Gpu(
+                "standalone distance solve is not prepared for coupled rows".into(),
+            ));
+        }
         molla_core::gpu_write_buffer!(
             queue,
             &self.params,
@@ -1785,24 +1858,21 @@ impl DistanceGpu {
                 self.island_count,
             ]),
         );
+        self.encode_dispatch_prepared(encoder, input_index)
+    }
+
+    pub fn dispatch(
+        &self,
+        engine: &Engine,
+        input_index: usize,
+        dt: Real,
+        substeps: usize,
+        substep: usize,
+    ) -> Result<()> {
+        let device = engine.device().unwrap();
+        let queue = engine.queue().unwrap();
         let mut encoder = device.create_command_encoder(&Default::default());
-        if let Some(orientations) = &self.orientations {
-            orientations[input_index].encode(&mut encoder);
-        }
-        encoder.clear_buffer(&self.row_forces, 0, None);
-        if let Some(mass) = &self.mass[input_index] {
-            mass.encode(&mut encoder);
-        }
-        if let Some(jacobian) = &self.jacobian[input_index] {
-            jacobian.encode(&mut encoder);
-        }
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &self.groups[input_index], &[]);
-            pass.dispatch_workgroups(self.island_count.div_ceil(64).max(1), 1, 1);
-            molla_core::gpu_metrics::record_dispatch();
-        }
+        self.encode_dispatch(queue, &mut encoder, input_index, dt, substeps, substep)?;
         queue.submit([encoder.finish()]);
         Ok(())
     }

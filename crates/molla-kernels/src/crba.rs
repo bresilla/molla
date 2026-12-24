@@ -21,7 +21,7 @@ struct Uniforms {
     _pad2: u32,
 }
 
-const WORKGROUP_SIZE: u32 = 64;
+const WORKGROUP_SIZE: u32 = 1;
 
 /// Retained CRBA bindings for one model, state and output buffer.
 pub struct MassMatrixDispatch {
@@ -54,6 +54,7 @@ pub struct MassMatrixKernel {
     layout_uniforms: wgpu::BindGroupLayout,
     art_offsets_buf: wgpu::Buffer,
     mass_offsets_buf: wgpu::Buffer,
+    dummy_buf: wgpu::Buffer,
     /// Cumulative output offsets per articulation, length = `articulation_count + 1`.
     /// `mass_offsets_host[a + 1] - mass_offsets_host[a]` = `N_a²`.
     mass_offsets_host: Vec<u32>,
@@ -93,7 +94,7 @@ impl MassMatrixKernel {
 
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::crba model"),
-            entries: &storage_entries(16, true),
+            entries: &storage_entries(17, true),
         });
         let layout_arts = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::crba arts"),
@@ -146,11 +147,11 @@ impl MassMatrixKernel {
                 .unwrap_or_else(|_| vec![0u32, joint_count])
         };
         let articulation_count = (art_offsets.len().saturating_sub(1)) as u32;
-        if art_offsets.windows(2).any(|r| r[1] - r[0] > 64)
+        if art_offsets.windows(2).any(|r| r[1] - r[0] > 128)
             || model.joint_type.host()?.iter().any(|&k| k > 7)
         {
             return Err(Error::Gpu(
-                "CRBA supports at most 64 joints per articulation and joint kinds 0..7".into(),
+                "CRBA supports at most 128 joints per articulation and joint kinds 0..7".into(),
             ));
         }
 
@@ -205,6 +206,16 @@ impl MassMatrixKernel {
             bytemuck::cast_slice(&mass_offsets_host),
         );
 
+        let dummy_buf = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::crba dummy"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+
         Ok(Self {
             pipeline,
             layout_model,
@@ -212,6 +223,7 @@ impl MassMatrixKernel {
             layout_uniforms,
             art_offsets_buf,
             mass_offsets_buf,
+            dummy_buf,
             mass_offsets_host,
             articulation_count,
         })
@@ -327,6 +339,15 @@ impl MassMatrixKernel {
                 buffer_entry(13, model.body_flags.device_buffer())?,
                 buffer_entry(14, model.joint_limit_lower.device_buffer())?,
                 buffer_entry(15, model.joint_limit_upper.device_buffer())?,
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: model
+                        .joint_armature
+                        .device_buffer()
+                        .filter(|_| model.joint_dof_total > 0)
+                        .unwrap_or(&self.dummy_buf)
+                        .as_entire_binding(),
+                },
             ],
         });
 

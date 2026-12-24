@@ -154,12 +154,50 @@ pub struct ApicGpuState {
     cell_count: u32,
 }
 
+fn encode_apic_bcs(vert_count: usize, bcs: &[BoundaryCondition]) -> (Vec<u32>, Vec<[f32; 4]>) {
+    let mut bc_mask_data: Vec<u32> = vec![0; vert_count];
+    let mut bc_values_data: Vec<[f32; 4]> = vec![[0.0; 4]; vert_count];
+    for bc in bcs {
+        match bc {
+            BoundaryCondition::Dirichlet { vertex, value } => {
+                let idx = *vertex as usize;
+                if idx < vert_count {
+                    bc_mask_data[idx] = 1;
+                    bc_values_data[idx] = if *value == 0.0 {
+                        [0.0; 4]
+                    } else {
+                        [*value as f32, *value as f32, *value as f32, 0.0]
+                    };
+                }
+            }
+            BoundaryCondition::DirichletVector { vertex, values } => {
+                let idx = *vertex as usize;
+                if idx < vert_count && values.len() >= 3 {
+                    bc_mask_data[idx] = 1;
+                    bc_values_data[idx] =
+                        [values[0] as f32, values[1] as f32, values[2] as f32, 0.0];
+                }
+            }
+            _ => {}
+        }
+    }
+    (bc_mask_data, bc_values_data)
+}
+
 impl ApicGpuState {
+    /// Update Dirichlet boundary conditions on the GPU mid-simulation without
+    /// rebuilding pipelines or mesh buffers.
+    pub fn set_bcs(&self, bcs: &[BoundaryCondition]) {
+        let (mask, values) = encode_apic_bcs(self.vert_count as usize, bcs);
+        self.queue
+            .write_buffer(&self.g_bc_mask, 0, bytemuck::cast_slice(&mask));
+        self.queue
+            .write_buffer(&self.g_bc_values, 0, bytemuck::cast_slice(&values));
+    }
+
     /// Build a fresh GPU mirror for `hybrid`. Uploads the mesh,
-    /// particle state, and BC list. The BC list is cached — change
-    /// the BCs by rebuilding the state. (BCs typically don't change
-    /// during a sim; if they do, a follow-up `set_bcs` helper is a
-    /// trivial extension.)
+    /// particle state, and BC list. Call [`Self::set_bcs`] to update
+    /// boundary conditions dynamically between steps.
     pub fn new(engine: &Engine, hybrid: &ApicHybrid, bcs: &[BoundaryCondition]) -> Result<Self> {
         let device = engine
             .device()
@@ -421,34 +459,7 @@ impl ApicGpuState {
         });
 
         // BCs: mask + values arrays sized to vertex_count.
-        let mut bc_mask_data: Vec<u32> = vec![0; vert_count as usize];
-        let mut bc_values_data: Vec<[f32; 4]> = vec![[0.0; 4]; vert_count as usize];
-        for bc in bcs {
-            match bc {
-                BoundaryCondition::Dirichlet { vertex, value } => {
-                    let idx = *vertex as usize;
-                    if idx < vert_count as usize {
-                        bc_mask_data[idx] = 1;
-                        bc_values_data[idx] = [*value as f32; 4];
-                        bc_values_data[idx][3] = 0.0;
-                        // Scalar Dirichlet is treated as no-slip
-                        // when value == 0 by the CPU mirror.
-                        if *value == 0.0 {
-                            bc_values_data[idx] = [0.0; 4];
-                        }
-                    }
-                }
-                BoundaryCondition::DirichletVector { vertex, values } => {
-                    let idx = *vertex as usize;
-                    if idx < vert_count as usize && values.len() >= 3 {
-                        bc_mask_data[idx] = 1;
-                        bc_values_data[idx] =
-                            [values[0] as f32, values[1] as f32, values[2] as f32, 0.0];
-                    }
-                }
-                _ => {}
-            }
-        }
+        let (bc_mask_data, bc_values_data) = encode_apic_bcs(vert_count as usize, bcs);
         let g_bc_mask = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("apic.g_bc_mask"),
             contents: bytemuck::cast_slice(&bc_mask_data),
@@ -824,7 +835,7 @@ impl ApicGpuState {
             .map_err(|e| Error::Gpu(format!("apic pos poll: {e:?}")))?;
         rx.recv()
             .map_err(|e| Error::Gpu(format!("apic pos recv: {e:?}")))??;
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
         let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         self.stage_pos.unmap();
@@ -859,7 +870,7 @@ impl ApicGpuState {
             .map_err(|e| Error::Gpu(format!("apic vel poll: {e:?}")))?;
         rx.recv()
             .map_err(|e| Error::Gpu(format!("apic vel recv: {e:?}")))??;
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
         let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         self.stage_vel.unmap();
@@ -895,7 +906,7 @@ impl ApicGpuState {
             .map_err(|e| Error::Gpu(format!("apic c poll: {e:?}")))?;
         rx.recv()
             .map_err(|e| Error::Gpu(format!("apic c recv: {e:?}")))??;
-        let data = slice.get_mapped_range();
+        let data = slice.get_mapped_range().expect("mapped GPU buffer range");
         let raw: Vec<[f32; 4]> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         self.stage_c.unmap();

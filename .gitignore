@@ -1,4 +1,5 @@
 /target
+/artifacts/
 /.direnv
 Cargo.lock.bak
 *.rs.bk
@@ -7,3 +8,10 @@ Cargo.lock.bak
 assets/.molla_session_*.usda
 assets/.molla_tmp_*.usda
 book/book
+
+!/plans/
+/plans/*
+!/plans/PPF.md
+!/plans/STRAND_FRACTURE.md
+!/plans/DRONE_ORCHARD.md
+!/bin/molla_cables/data/

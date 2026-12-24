@@ -35,7 +35,7 @@ const JOINT_PRISMATIC: u32 = 0u;
 const JOINT_REVOLUTE:  u32 = 1u;
 const JOINT_FIXED:     u32 = 3u;
 
-const MAX_JOINTS_PER_ART: u32 = 64u;
+const MAX_JOINTS_PER_ART: u32 = 128u;
 
 // Group 0 — Model
 @group(0) @binding(0)  var<storage, read> joint_type:         array<u32>;
@@ -54,6 +54,7 @@ const MAX_JOINTS_PER_ART: u32 = 64u;
 @group(0) @binding(13) var<storage, read> body_flags: array<u32>;
 @group(0) @binding(14) var<storage, read> joint_limit_lower: array<f32>;
 @group(0) @binding(15) var<storage, read> joint_limit_upper: array<f32>;
+@group(0) @binding(16) var<storage, read> joint_armature: array<f32>;
 
 // Group 1 — Articulation CSR + output
 @group(1) @binding(0) var<storage, read>       art_offsets:  array<u32>;
@@ -119,99 +120,52 @@ fn jacobian_col_world_origin(jt: u32, axis_w: vec3<f32>, origin_w: vec3<f32>) ->
     return s;
 }
 
-// 6×6 spatial inertia at world origin, `[linear; angular]` order.
-//   I_s = [ m·I_3       -m·[c]×        ]
-//         [ m·[c]×       I_C - m·[c]×² ]
-fn smat6_world_origin(mass: f32, c: vec3<f32>, i_world: mat3x3<f32>) -> array<f32, 36> {
-    var m: array<f32, 36>;
-    for (var i = 0u; i < 36u; i = i + 1u) { m[i] = 0.0; }
-    // Top-left m·I.
-    m[0u]  = mass; m[7u]  = mass; m[14u] = mass;
-    // skew(c).
-    let sx00 = 0.0;   let sx01 = -c.z;  let sx02 = c.y;
-    let sx10 = c.z;   let sx11 = 0.0;   let sx12 = -c.x;
-    let sx20 = -c.y;  let sx21 = c.x;   let sx22 = 0.0;
-    // Top-right: -m · skew(c)
-    m[3u]  = -mass*sx00; m[4u]  = -mass*sx01; m[5u]  = -mass*sx02;
-    m[9u]  = -mass*sx10; m[10u] = -mass*sx11; m[11u] = -mass*sx12;
-    m[15u] = -mass*sx20; m[16u] = -mass*sx21; m[17u] = -mass*sx22;
-    // Bottom-left: +m · skew(c)
-    m[18u] = mass*sx00; m[19u] = mass*sx01; m[20u] = mass*sx02;
-    m[24u] = mass*sx10; m[25u] = mass*sx11; m[26u] = mass*sx12;
-    m[30u] = mass*sx20; m[31u] = mass*sx21; m[32u] = mass*sx22;
-    // skew(c) · skew(c).
-    let s2_00 = sx00*sx00 + sx01*sx10 + sx02*sx20;
-    let s2_01 = sx00*sx01 + sx01*sx11 + sx02*sx21;
-    let s2_02 = sx00*sx02 + sx01*sx12 + sx02*sx22;
-    let s2_10 = sx10*sx00 + sx11*sx10 + sx12*sx20;
-    let s2_11 = sx10*sx01 + sx11*sx11 + sx12*sx21;
-    let s2_12 = sx10*sx02 + sx11*sx12 + sx12*sx22;
-    let s2_20 = sx20*sx00 + sx21*sx10 + sx22*sx20;
-    let s2_21 = sx20*sx01 + sx21*sx11 + sx22*sx21;
-    let s2_22 = sx20*sx02 + sx21*sx12 + sx22*sx22;
-    // Bottom-right: I_C − m · s2.  I_world is column-major mat3.
-    m[21u] = i_world[0][0] - mass * s2_00;
-    m[22u] = i_world[1][0] - mass * s2_01;
-    m[23u] = i_world[2][0] - mass * s2_02;
-    m[27u] = i_world[0][1] - mass * s2_10;
-    m[28u] = i_world[1][1] - mass * s2_11;
-    m[29u] = i_world[2][1] - mass * s2_12;
-    m[33u] = i_world[0][2] - mass * s2_20;
-    m[34u] = i_world[1][2] - mass * s2_21;
-    m[35u] = i_world[2][2] - mass * s2_22;
-    return m;
-}
+// Compact 10-float spatial inertia at origin:
+//   [0]      = mass
+//   [1..4]   = h = mass * com_world
+//   [4..10]  = symmetric 3x3 I_0 = I_C + m * (|c|^2 I - c c^T)
+//              ordered (xx, xy, xz, yy, yz, zz)
+var<workgroup> wg_parent:   array<i32, MAX_JOINTS_PER_ART>;
+var<workgroup> wg_dof_off:  array<u32, MAX_JOINTS_PER_ART>;
+var<workgroup> wg_dof_w:    array<u32, MAX_JOINTS_PER_ART>;
+var<workgroup> wg_slin:     array<f32, 2304>; // 128 * 6 * 3
+var<workgroup> wg_sang:     array<f32, 2304>; // 128 * 6 * 3
+var<workgroup> wg_ia:       array<f32, 1280>; // 128 * 10
 
-fn smat6_mul_sv(m: array<f32, 36>, v_lin: vec3<f32>, v_ang: vec3<f32>) -> array<f32, 6> {
-    let x = array<f32, 6>(v_lin.x, v_lin.y, v_lin.z, v_ang.x, v_ang.y, v_ang.z);
-    var out: array<f32, 6>;
-    for (var i = 0u; i < 6u; i = i + 1u) {
-        var s = 0.0;
-        for (var j = 0u; j < 6u; j = j + 1u) {
-            s = s + m[i * 6u + j] * x[j];
-        }
-        out[i] = s;
-    }
-    return out;
+fn wg_load_slin(k: u32, d: u32) -> vec3<f32> {
+    let idx = (k * 6u + d) * 3u;
+    return vec3<f32>(wg_slin[idx], wg_slin[idx + 1u], wg_slin[idx + 2u]);
 }
-
-fn smat6_add(a: array<f32, 36>, b: array<f32, 36>) -> array<f32, 36> {
-    var o: array<f32, 36>;
-    for (var i = 0u; i < 36u; i = i + 1u) { o[i] = a[i] + b[i]; }
-    return o;
+fn wg_load_sang(k: u32, d: u32) -> vec3<f32> {
+    let idx = (k * 6u + d) * 3u;
+    return vec3<f32>(wg_sang[idx], wg_sang[idx + 1u], wg_sang[idx + 2u]);
 }
 
 // ─── Kernel ────────────────────────────────────────────────────────
 
-@compute @workgroup_size(64)
-fn crba_step(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let art = gid.x;
+@compute @workgroup_size(32)
+fn crba_step(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
+    let art = wid.x;
     if (art >= uniforms.articulation_count) { return; }
     let j_begin = art_offsets[art];
     let j_end   = art_offsets[art + 1u];
     let n = j_end - j_begin;
-    if (n == 0u) { return; }
-    if (n > MAX_JOINTS_PER_ART) { return; }
-
-    // Parent joint within articulation (-1 for root or unmatched).
-    var parent_local: array<i32, MAX_JOINTS_PER_ART>;
-    var s_lin:  array<array<vec3<f32>, 6>, MAX_JOINTS_PER_ART>;
-    var s_ang:  array<array<vec3<f32>, 6>, MAX_JOINTS_PER_ART>;
-    var dof_local_offset: array<u32, MAX_JOINTS_PER_ART>;
-    var dof_local_width:  array<u32, MAX_JOINTS_PER_ART>;
-    var i_a:    array<array<f32, 36>, MAX_JOINTS_PER_ART>;
+    if (n == 0u || n > MAX_JOINTS_PER_ART) { return; }
 
     let origin = body_q[u32(joint_child[j_begin])].position.xyz;
     let dof_base = joint_dof_offset[j_begin];
     let dof_total = joint_dof_offset[j_end] - dof_base;
-    // Motion columns and body inertia about the articulation origin.
-    for (var k = 0u; k < n; k = k + 1u) {
+
+    // Pass 1 — motion columns and compact body spatial inertia about articulation origin (warp-parallel).
+    for (var k = lid; k < n; k = k + 32u) {
         let j = j_begin + k;
         let jt = joint_type[j];
         let parent_body = joint_parent[j];
         let child = u32(joint_child[j]);
 
-        // Walk earlier joints in this articulation.
         var pl: i32 = -1;
         if (parent_body >= 0) {
             for (var kk = 0u; kk < k; kk = kk + 1u) {
@@ -221,66 +175,102 @@ fn crba_step(@builtin(global_invocation_id) gid: vec3<u32>) {
                 }
             }
         }
-        parent_local[k] = pl;
+        wg_parent[k] = pl;
 
         let dw = response_width(jt);
-        dof_local_offset[k] = joint_dof_offset[j] - dof_base;
-        dof_local_width[k]  = dw;
+        wg_dof_off[k] = joint_dof_offset[j] - dof_base;
+        wg_dof_w[k]   = dw;
         let frame = response_frame(j, 0u);
         for (var d = 0u; d < dw; d += 1u) {
             let column = response_column(j, d, frame, origin);
-            s_lin[k][d] = column.linear;
-            s_ang[k][d] = column.angular;
+            let idx = (k * 6u + d) * 3u;
+            wg_slin[idx]      = column.linear.x;
+            wg_slin[idx + 1u] = column.linear.y;
+            wg_slin[idx + 2u] = column.linear.z;
+            wg_sang[idx]      = column.angular.x;
+            wg_sang[idx + 1u] = column.angular.y;
+            wg_sang[idx + 2u] = column.angular.z;
         }
 
-        // Body spatial inertia at world origin.
         let cw = body_q[child];
-        let com_world = cw.position.xyz - origin + quat_rotate(cw.rotation, body_com[child].xyz);
-        let i_local = mat3_from_cols(body_inertia[child]);
-        let i_world = rotate_inertia(cw.rotation, i_local);
-        i_a[k] = smat6_world_origin(body_mass[child], com_world, i_world);
+        let m = body_mass[child];
+        let c = cw.position.xyz - origin + quat_rotate(cw.rotation, body_com[child].xyz);
+        let i_world = rotate_inertia(cw.rotation, mat3_from_cols(body_inertia[child]));
+        let ib = k * 10u;
+        wg_ia[ib]      = m;
+        wg_ia[ib + 1u] = m * c.x;
+        wg_ia[ib + 2u] = m * c.y;
+        wg_ia[ib + 3u] = m * c.z;
+        wg_ia[ib + 4u] = i_world[0][0] + m * (c.y * c.y + c.z * c.z);
+        wg_ia[ib + 5u] = i_world[1][0] - m * c.x * c.y;
+        wg_ia[ib + 6u] = i_world[2][0] - m * c.x * c.z;
+        wg_ia[ib + 7u] = i_world[1][1] + m * (c.x * c.x + c.z * c.z);
+        wg_ia[ib + 8u] = i_world[2][1] - m * c.y * c.z;
+        wg_ia[ib + 9u] = i_world[2][2] + m * (c.x * c.x + c.y * c.y);
     }
+    workgroupBarrier();
 
-    // Pass 2 — composite-inertia accumulation, leaf to root.
-    for (var ki = 0u; ki < n; ki = ki + 1u) {
-        let k = n - 1u - ki;
-        let pl = parent_local[k];
-        if (pl >= 0) {
-            i_a[u32(pl)] = smat6_add(i_a[u32(pl)], i_a[k]);
-        }
-    }
-
-    // Pass 3 — fill M.
+    // Pass 2 — composite-inertia accumulation, leaf to root (in-place 10-float add on lane 0).
     let n_dof = dof_total;
     let m_off = mass_offsets[art];
-    // Zero the output tile.
-    for (var i = 0u; i < n_dof; i = i + 1u) {
-        for (var jj = 0u; jj < n_dof; jj = jj + 1u) {
-            mass_matrix[m_off + i * n_dof + jj] = 0.0;
+    if (lid == 0u) {
+        for (var ki = 0u; ki < n; ki = ki + 1u) {
+            let k = n - 1u - ki;
+            let pl = wg_parent[k];
+            if (pl >= 0) {
+                let pb = u32(pl) * 10u;
+                let kb = k * 10u;
+                for (var s = 0u; s < 10u; s = s + 1u) {
+                    wg_ia[pb + s] += wg_ia[kb + s];
+                }
+            }
         }
     }
-    for (var k = 0u; k < n; k = k + 1u) {
-        let dof_k = dof_local_offset[k];
-        for (var a = 0u; a < dof_local_width[k]; a += 1u) {
-            let force = smat6_mul_sv(i_a[k], s_lin[k][a], s_ang[k][a]);
-            let linear = vec3<f32>(force[0], force[1], force[2]);
-            let angular = vec3<f32>(force[3], force[4], force[5]);
+    // Zero mass_matrix in parallel (lanes 0..31 after lane 0 finishes, or all lanes in parallel before Pass 3).
+    workgroupBarrier();
+    let total_m = n_dof * n_dof;
+    for (var i = lid; i < total_m; i = i + 32u) {
+        mass_matrix[m_off + i] = 0.0;
+    }
+    workgroupBarrier();
+
+    // Pass 3 — fill M in parallel across joints k (disjoint row/col pairs per k since ancestor p < k).
+    for (var k = lid; k < n; k = k + 32u) {
+        let dof_k = wg_dof_off[k];
+        let dw_k = wg_dof_w[k];
+        let kb = k * 10u;
+        let m  = wg_ia[kb];
+        let h  = vec3<f32>(wg_ia[kb + 1u], wg_ia[kb + 2u], wg_ia[kb + 3u]);
+        let ix = vec3<f32>(wg_ia[kb + 4u], wg_ia[kb + 5u], wg_ia[kb + 6u]);
+        let iy = vec3<f32>(wg_ia[kb + 5u], wg_ia[kb + 7u], wg_ia[kb + 8u]);
+        let iz = vec3<f32>(wg_ia[kb + 6u], wg_ia[kb + 8u], wg_ia[kb + 9u]);
+        let gbase = joint_dof_offset[j_begin + k];
+        for (var a = 0u; a < dw_k; a += 1u) {
+            let vl = wg_load_slin(k, a);
+            let va = wg_load_sang(k, a);
+            let active_a = dot(vl, vl) + dot(va, va) > 0.0;
+            let linear = m * vl - cross(h, va);
+            let angular = cross(h, vl) + vec3<f32>(dot(ix, va), dot(iy, va), dot(iz, va));
             for (var b = 0u; b <= a; b += 1u) {
-                let value = dot(s_lin[k][b], linear) + dot(s_ang[k][b], angular);
+                var value = dot(wg_load_slin(k, b), linear) + dot(wg_load_sang(k, b), angular);
+                if (a == b && active_a) {
+                    value += joint_armature[gbase + a];
+                }
                 mass_matrix[m_off + (dof_k + a) * n_dof + dof_k + b] = value;
                 mass_matrix[m_off + (dof_k + b) * n_dof + dof_k + a] = value;
             }
-            var cur = parent_local[k];
+            var cur = wg_parent[k];
             loop {
                 if cur < 0 { break; }
                 let p = u32(cur);
-                let dof_p = dof_local_offset[p];
-                for (var b = 0u; b < dof_local_width[p]; b += 1u) {
-                    let value = dot(s_lin[p][b], linear) + dot(s_ang[p][b], angular);
+                let dof_p = wg_dof_off[p];
+                let dw_p = wg_dof_w[p];
+                for (var b = 0u; b < dw_p; b += 1u) {
+                    let value = dot(wg_load_slin(p, b), linear) + dot(wg_load_sang(p, b), angular);
                     mass_matrix[m_off + (dof_k + a) * n_dof + dof_p + b] = value;
                     mass_matrix[m_off + (dof_p + b) * n_dof + dof_k + a] = value;
                 }
-                cur = parent_local[p];
+                cur = wg_parent[p];
             }
         }
     }

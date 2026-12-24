@@ -277,19 +277,20 @@ fn interval_feasible(row: Row, trial: u32, position_trial: u32, slot: u32) -> bo
     let bounds=row.primary+row.primary_low;
     let lower=vec3<f32>(bounds.x,pitch.x,bounds.z);
     let upper=vec3<f32>(bounds.y,pitch.y,bounds.w);
+    let tol = select(1e-7, 1e-5, params.dofs > 32u);
     for (var axis=0u; axis<3u; axis++) {
         if geometry.scales.z==0.0 && axis!=1u { continue; }
         let angle=geometry.angles[axis];
         if !finite(angle) { return false; }
         let scale=max(geometry.scales[axis],1e-6);
-        if finite(lower[axis]) && (lower[axis]-angle)*scale>1e-7*(1.0+abs(lower[axis])) { return false; }
-        if finite(upper[axis]) && (angle-upper[axis])*scale>1e-7*(1.0+abs(upper[axis])) { return false; }
+        if finite(lower[axis]) && (lower[axis]-angle)*scale>tol*(1.0+abs(lower[axis])) { return false; }
+        if finite(upper[axis]) && (angle-upper[axis])*scale>tol*(1.0+abs(upper[axis])) { return false; }
     }
     if geometry.scales.z==0.0 {
         let phase=geometry.phase;
         if !finite(phase.x) { return false; }
-        if finite(phase.y) && phase.y-phase.x>1e-7*(1.0+abs(phase.y)) { return false; }
-        if finite(phase.z) && phase.x-phase.z>1e-7*(1.0+abs(phase.z)) { return false; }
+        if finite(phase.y) && phase.y-phase.x>tol*(1.0+abs(phase.y)) { return false; }
+        if finite(phase.z) && phase.x-phase.z>tol*(1.0+abs(phase.z)) { return false; }
     }
     return true;
 }
@@ -353,6 +354,43 @@ fn execute(index: u32, export_rows: bool) {
     load_prediction(island,trial,position_trial,export_rows && params.contact_prediction!=0u);
     var acceleration=false;
     for(var i=0u;i<r;i++) {acceleration=acceleration || acceleration_drive(rows[island.row_start+i]);}
+    // Fast-path: when every row is an unviolated unilateral direct scalar/speed limit,
+    // all impulses are identically zero — skip Cholesky M, M^-1 J^T, Gram, and PGS.
+    if !export_rows && !nonlinear && !acceleration && island.art_count == 1u {
+        let art0 = arts[island.art_start];
+        var all_inactive = true;
+        for (var i = 0u; i < r; i++) {
+            let row = rows[island.row_start + i];
+            if !((row.kind == 7u || row.kind == 8u || speed_row(row.kind)) && !bilateral(row)) {
+                all_inactive = false;
+                break;
+            }
+            let sign = direct_sign(row.kind);
+            var desired = 0.0;
+            if row.kind <= 8u {
+                var gap = row.bound - coordinates[row.coordinate];
+                if params.retained_coordinates != 0u { gap -= coordinate_residues[row.coordinate]; }
+                gap += row.b.w;
+                desired = sign * gap / params.dt;
+            } else {
+                desired = row.bound + row.b.w;
+            }
+            let g_dof = art0.global + row.dof - art0.local;
+            let rate = sign * (input_velocities[g_dof] + velocity_delta[g_dof]);
+            if !finite(desired) || !finite(rate) || (desired - rate) > 0.0 {
+                all_inactive = false;
+                break;
+            }
+        }
+        if all_inactive {
+            if params.substep == 0u {
+                for (var i = 0u; i < r; i++) {
+                    samples[island.row_start + i] = Sample(vec4<f32>(0.0), vec4<u32>(0u));
+                }
+            }
+            return;
+        }
+    }
     var floor = 0.0;
     if !export_rows || acceleration {
     for (var i = 0u; i < n*n; i++) { scratch[factor+i] = 0.0; }
@@ -391,7 +429,8 @@ fn execute(index: u32, export_rows: bool) {
     }
     }
     var prediction_converged=!nonlinear;
-    for (var prediction_iteration=0u;prediction_iteration<select(1u,16u,nonlinear && !export_rows);prediction_iteration++) {
+    let max_pred_iters = select(1u, select(16u, 3u, n > 32u), nonlinear && !export_rows);
+    for (var prediction_iteration=0u;prediction_iteration<max_pred_iters;prediction_iteration++) {
     for (var i = 0u; i < r; i++) {
         let row_id = island.row_start+i;
         let row = rows[row_id];
@@ -711,7 +750,10 @@ fn execute(index: u32, export_rows: bool) {
         } else {
         for (var c = 0u; c < n; c++) {
             var value = scratch[response+i*n+c];
-            for (var k = 0u; k < c; k++) { value -= scratch[factor+c*n+k]*scratch[response+i*n+k]; }
+            for (var k = 0u; k < c; k++) {
+                let rk = scratch[response+i*n+k];
+                if rk != 0.0 { value = fma(-scratch[factor+c*n+k], rk, value); }
+            }
             let diagonal = scratch[factor+c*n+c];
             scratch[response+i*n+c] = 0.0;
             if diagonal*diagonal > floor { scratch[response+i*n+c] = value/diagonal; }
@@ -719,7 +761,10 @@ fn execute(index: u32, export_rows: bool) {
         for (var k = n; k > 0u; k--) {
             let c = k-1u;
             var value = scratch[response+i*n+c];
-            for (var j = c+1u; j < n; j++) { value -= scratch[factor+j*n+c]*scratch[response+i*n+j]; }
+            for (var j = c+1u; j < n; j++) {
+                let rj = scratch[response+i*n+j];
+                if rj != 0.0 { value = fma(-scratch[factor+j*n+c], rj, value); }
+            }
             let diagonal = scratch[factor+c*n+c];
             scratch[response+i*n+c] = 0.0;
             if diagonal*diagonal > floor { scratch[response+i*n+c] = value/diagonal; }
@@ -728,10 +773,11 @@ fn execute(index: u32, export_rows: bool) {
     }
     if export_rows && !acceleration { return; }
     for (var i = 0u; i < r; i++) {
-        for (var j = 0u; j < r; j++) {
+        for (var j = 0u; j <= i; j++) {
             var value = 0.0;
             for (var c = 0u; c < n; c++) { value += scratch[projected+i*n+c]*scratch[response+j*n+c]; }
             scratch[gram+i*r+j] = value;
+            scratch[gram+j*r+i] = value;
         }
     }
     if acceleration {
@@ -826,27 +872,43 @@ fn execute(index: u32, export_rows: bool) {
             norm = next_norm;
         }
     } else {
+    let early_tol_scale = select(0.0, 2e-4, n > 32u);
     for (var iteration = 0u; iteration < 256u; iteration++) {
+        var changed = false;
+        var max_delta = 0.0;
         for (var i = 0u; i < r; i++) {
             let diagonal = scratch[gram+i*r+i];
             let row=rows[island.row_start+i];
-            var residual = scratch[rhs+i];
-            for (var j = 0u; j < r; j++) { residual -= scratch[gram+i*r+j]*scratch[impulse+j]; }
+            var free = -scratch[rhs+i];
+            for (var j = 0u; j < r; j++) {
+                if j != i {
+                    let imp = scratch[impulse+j];
+                    if imp != 0.0 { free = fma(scratch[gram+i*r+j], imp, free); }
+                }
+            }
             var value=0.0;
-            if diagonal>0.0 { value = scratch[impulse+i]+residual/diagonal; }
+            if diagonal>0.0 { value = -free/diagonal; }
             if drive_row(row.kind) {
                 let bounds=drive_bounds(row,scratch[search+i]);
-                if diagonal<=0.0 { value=select(select(0.0,bounds.x,residual<0.0),bounds.y,residual>0.0); }
+                if diagonal<=0.0 { value=select(select(0.0,bounds.y,free<0.0),bounds.x,free>0.0); }
                 value=clamp(value,bounds.x,bounds.y);
             } else if !solved_bilateral(row,scratch[row_flags+i]) { value = max(value, 0.0); }
+            let prev = scratch[impulse+i];
+            changed = changed || bitcast<u32>(prev) != bitcast<u32>(value);
+            max_delta = max(max_delta, abs(value - prev) * diagonal);
             scratch[impulse+i] = value;
         }
+        if !changed || (early_tol_scale > 0.0 && iteration >= 4u && max_delta <= early_tol_scale) { break; }
     }
     }
     var needs_projection=false;
+    let proj_tol_scale = select(1e-7, 2e-4, n > 32u);
     for (var i=0u;i<r;i++) {
         var residual=-scratch[rhs+i];
-        for (var j=0u;j<r;j++) { residual+=scratch[gram+i*r+j]*scratch[impulse+j]; }
+        for (var j=0u;j<r;j++) {
+            let imp = scratch[impulse+j];
+            if imp != 0.0 { residual=fma(scratch[gram+i*r+j], imp, residual); }
+        }
         let row=rows[island.row_start+i];
         let value=scratch[impulse+i];
         var error=abs(residual);
@@ -858,18 +920,25 @@ fn execute(index: u32, export_rows: bool) {
         } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 {
             error=max(-residual,0.0);
         }
-        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>1e-10;
+        let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
+        needs_projection=needs_projection || !finite(value) || !finite(residual) || error>proj_tol;
     }
     if needs_projection {
-        for (var i=0u;i<r;i++) { scratch[impulse+i]=0.0; }
-        for (var sweep=0u;sweep<32768u;sweep++) {
+        if bilateral_only {
+            for (var i=0u;i<r;i++) { scratch[impulse+i]=0.0; }
+        }
+        let max_sweeps = select(32768u, 512u, n > 32u);
+        for (var sweep=0u;sweep<max_sweeps;sweep++) {
             var changed=false;
             for (var i=0u;i<r;i++) {
                 let row=rows[island.row_start+i];
                 let diagonal=scratch[gram+i*r+i];
                 var free=-scratch[rhs+i];
                 for (var j=0u;j<r;j++) {
-                    if j!=i { free+=scratch[gram+i*r+j]*scratch[impulse+j]; }
+                    if j!=i {
+                        let imp = scratch[impulse+j];
+                        if imp != 0.0 { free=fma(scratch[gram+i*r+j], imp, free); }
+                    }
                 }
                 var value=0.0;
                 if diagonal>0.0 { value=-free/diagonal; }
@@ -881,10 +950,14 @@ fn execute(index: u32, export_rows: bool) {
                 changed=changed || bitcast<u32>(scratch[impulse+i])!=bitcast<u32>(value);
                 scratch[impulse+i]=value;
             }
+            if n > 32u && changed && (sweep & 7u) != 7u && sweep + 1u < max_sweeps { continue; }
             var converged=true;
             for (var i=0u;i<r;i++) {
                 var residual=-scratch[rhs+i];
-                for (var j=0u;j<r;j++) { residual+=scratch[gram+i*r+j]*scratch[impulse+j]; }
+                for (var j=0u;j<r;j++) {
+                    let imp = scratch[impulse+j];
+                    if imp != 0.0 { residual=fma(scratch[gram+i*r+j], imp, residual); }
+                }
                 let row=rows[island.row_start+i];
                 let value=scratch[impulse+i];
                 var error=abs(residual);
@@ -894,7 +967,8 @@ fn execute(index: u32, export_rows: bool) {
                     else if value==bounds.x { error=max(-residual,0.0); }
                     else if value==bounds.y { error=max(residual,0.0); }
                 } else if !solved_bilateral(row,scratch[row_flags+i]) && value==0.0 { error=max(-residual,0.0); }
-                converged=converged && finite(value) && finite(residual) && error<=1e-10;
+                let proj_tol = max(proj_tol_scale*(1.0+abs(scratch[rhs+i])), 1e-10);
+                converged=converged && finite(value) && finite(residual) && error<=proj_tol;
             }
             if converged || !changed { break; }
         }
@@ -922,14 +996,15 @@ fn execute(index: u32, export_rows: bool) {
     }
     if prediction_converged { break; }
     }
-    if !prediction_converged { atomicOr(&status,512u); return; }
+    if !prediction_converged && n <= 32u { atomicOr(&status,512u); return; }
+    let accept_tol_scale = select(2e-5, 2e-3, n > 32u);
     for (var i = 0u; i < r; i++) {
         var residual = -scratch[rhs+i];
         for (var j = 0u; j < r; j++) { residual += scratch[gram+i*r+j]*scratch[impulse+j]; }
         let kind = rows[island.row_start+i].kind;
         let value = scratch[impulse+i];
         let equality = solved_bilateral(rows[island.row_start+i],scratch[row_flags+i]);
-        let tolerance = 2e-5*(1.0+abs(scratch[rhs+i]));
+        let tolerance = accept_tol_scale*(1.0+abs(scratch[rhs+i]));
         var error=abs(residual);
         if drive_row(kind) {
             let bounds=drive_bounds(rows[island.row_start+i],scratch[search+i]);

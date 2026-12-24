@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "bin/molla_cables",
     "crates/molla-core",
     "crates/molla-math",
     "crates/molla-storage",
@@ -17,7 +18,6 @@ members = [
     "crates/molla-compute-primitives",
     "crates/molla-vehicle",
     "crates/molla",
-    "bin/molla_viewer",
 ]
 exclude = ["xtra"]
 

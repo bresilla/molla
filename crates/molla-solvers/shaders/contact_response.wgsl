@@ -41,6 +41,8 @@ struct Params { arts: u32, bodies: u32, contacts: u32, islands: u32, rows: u32, 
 @group(0) @binding(30) var<storage, read> predictor_delta: array<f32>;
 @group(0) @binding(31) var<storage, read> boundary_acceleration: array<Acceleration>;
 @group(0) @binding(32) var<storage, read_write> predicted_contacts: array<vec2<u32>>;
+var<workgroup> wg_round: array<atomic<u32>, 64>;
+var<private> wg_lane: u32 = 0u;
 const NONE: u32 = 0xffffffffu;
 const INPUT: u32 = 4194304u;
 const MASS: u32 = 8388608u;
@@ -73,9 +75,9 @@ fn scalar_solution(slot: u32) -> Solution {
 }
 
 fn finite(value: f32) -> bool { return value == value && abs(value) <= 3.4028234e38; }
-fn response_round(index: u32, value: f32) -> f32 {
-    atomicStore(&delta[index],bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&delta[index]));
+fn response_round(_index: u32, value: f32) -> f32 {
+    atomicStore(&wg_round[wg_lane],bitcast<u32>(value));
+    return bitcast<f32>(atomicLoad(&wg_round[wg_lane]));
 }
 fn response_sum(index: u32, a: f32, b: f32) -> vec2<f32> {
     let high=response_round(index,a+b);
@@ -272,8 +274,9 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
             for (var k = 0u; k < j; k += 1u) { value -= scratch[f+i*n+k] * scratch[f+j*n+k]; }
             if (!finite(value)) { atomicOr(&status, NONFINITE); return; }
             if (i == j) {
-                if (value <= 1e-6 && masses[f+i*n+i] != 0.0) { atomicOr(&status, MASS); return; }
-                if (value < -1e-6) { atomicOr(&status, MASS); return; }
+                let diag_i = select(0.0, abs(masses[f+i*n+i]) / scale, scale > 0.0);
+                if (value <= 1e-6 * diag_i && masses[f+i*n+i] != 0.0) { atomicOr(&status, MASS); return; }
+                if (value < -1e-6 * max(diag_i, 1.0)) { atomicOr(&status, MASS); return; }
                 scratch[f+i*n+i] = sqrt(max(value, 0.0));
             } else {
                 let diagonal = scratch[f+j*n+j];
@@ -361,7 +364,11 @@ fn assemble(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 @compute @workgroup_size(64)
-fn apply(@builtin(global_invocation_id) id: vec3<u32>) {
+fn apply(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
+    wg_lane = lid;
     let art_index = id.x;
     if (atomicLoad(&status) != 0u || art_index >= u.arts) { return; }
     let art = arts[art_index]; let n = art.width; let island = art_islands[art_index];

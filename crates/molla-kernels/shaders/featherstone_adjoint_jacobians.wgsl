@@ -143,6 +143,12 @@ fn sv_add(a: SV, b: SV) -> SV {
     return r;
 }
 
+fn sv_sub(a: SV, b: SV) -> SV {
+    var r: SV;
+    for (var i = 0u; i < 6u; i = i + 1u) { r.v[i] = a.v[i] - b.v[i]; }
+    return r;
+}
+
 fn sv_scale(a: SV, s: f32) -> SV {
     var r: SV;
     for (var i = 0u; i < 6u; i = i + 1u) { r.v[i] = a.v[i] * s; }
@@ -217,21 +223,21 @@ fn si_from_body(mass: f32, com: vec3<f32>, i_world: mat3x3<f32>) -> SI {
     m.rows[0u * 6u + 0u] = mass;
     m.rows[1u * 6u + 1u] = mass;
     m.rows[2u * 6u + 2u] = mass;
-    // Top-right = -m · skew(com) (sign matches host: −skew · m for ω→linear).
+    // Top-right = -m · skew(com) (matches SpatialMatrix6::from_body: h_lin = m·v − m·(c × ω)).
     let cx = com.x; let cy = com.y; let cz = com.z;
-    m.rows[0u * 6u + 4u] = -mass * cz;
-    m.rows[0u * 6u + 5u] =  mass * cy;
-    m.rows[1u * 6u + 3u] =  mass * cz;
-    m.rows[1u * 6u + 5u] = -mass * cx;
-    m.rows[2u * 6u + 3u] = -mass * cy;
-    m.rows[2u * 6u + 4u] =  mass * cx;
-    // Bottom-left = -m · skew(com) (host convention; skew is antisymmetric → -skew = skewᵀ).
-    m.rows[3u * 6u + 1u] =  mass * cz;
-    m.rows[3u * 6u + 2u] = -mass * cy;
-    m.rows[4u * 6u + 0u] = -mass * cz;
-    m.rows[4u * 6u + 2u] =  mass * cx;
-    m.rows[5u * 6u + 0u] =  mass * cy;
-    m.rows[5u * 6u + 1u] = -mass * cx;
+    m.rows[0u * 6u + 4u] =  mass * cz;
+    m.rows[0u * 6u + 5u] = -mass * cy;
+    m.rows[1u * 6u + 3u] = -mass * cz;
+    m.rows[1u * 6u + 5u] =  mass * cx;
+    m.rows[2u * 6u + 3u] =  mass * cy;
+    m.rows[2u * 6u + 4u] = -mass * cx;
+    // Bottom-left = +m · skew(com) (matches SpatialMatrix6::from_body: h_ang = m·(c × v) + …).
+    m.rows[3u * 6u + 1u] = -mass * cz;
+    m.rows[3u * 6u + 2u] =  mass * cy;
+    m.rows[4u * 6u + 0u] =  mass * cz;
+    m.rows[4u * 6u + 2u] = -mass * cx;
+    m.rows[5u * 6u + 0u] = -mass * cy;
+    m.rows[5u * 6u + 1u] =  mass * cx;
     // Bottom-right = I_world + m · (com·comᵀ · I − com·comᵀ ?) — simpler:
     // I_world − m · skew(com) · skew(com).  Compute skew·skew first.
     // skew(c) · skew(c) = c·cᵀ − |c|² · I (standard identity).
@@ -286,10 +292,11 @@ fn link_kinematics(parent_pos: vec3<f32>, parent_rot: vec4<f32>, link: LinkParam
     var s_ang: vec3<f32> = vec3<f32>(0.0f, 0.0f, 0.0f);
     var axis_world: vec3<f32> = vec3<f32>(0.0f, 0.0f, 0.0f);
     if (link.kind == 0u) {
-        // Revolute
+        // Revolute (world-origin motion subspace: s_lin = axis × (-origin), s_ang = axis).
         let q_rot = quat_from_axis_angle(link.axis_local, q_j);
         body_rot = quat_normalize(quat_mul(pj_rot, q_rot));
         axis_world = quat_rotate_vec(pj_rot, link.axis_local);
+        s_lin = cross(axis_world, -pj_pos);
         s_ang = axis_world;
     } else {
         // Prismatic
@@ -518,21 +525,128 @@ fn jacobians(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // 2) dh/dq via central FD on RNEA at qdd_t.
+    // 2) Exact analytical dh/dq and dh/dqd via world-origin Lie-algebra tangent
+    //    sweeps (zero finite differences; matches CPU `dh_dq_analytic` and
+    //    `dh_dqd_analytic` in featherstone_adjoint.rs).
+    var s_cols: array<SV, MAX_LINKS>;
+    var com_world: array<vec3<f32>, MAX_LINKS>;
+    var masses: array<f32, MAX_LINKS>;
+    var i_s_arr: array<SI, MAX_LINKS>;
+    var v_arr: array<SV, MAX_LINKS>;
+    var a_arr: array<SV, MAX_LINKS>;
+    var i_v_arr: array<SV, MAX_LINKS>;
+    var i_a_arr: array<SV, MAX_LINKS>;
+    var f_sub: array<SV, MAX_LINKS>;
+
+    var parent_pos: vec3<f32> = vec3<f32>(0.0f, 0.0f, 0.0f);
+    var parent_rot: vec4<f32> = vec4<f32>(0.0f, 0.0f, 0.0f, 1.0f);
+    var v_parent: SV = sv_zero();
+    var a_parent: SV = sv_zero();
+    let g = header.gravity;
+    for (var j = 0u; j < n; j = j + 1u) {
+        let link = g_links[header.link_offset + j];
+        let kin = link_kinematics(parent_pos, parent_rot, link, q[j]);
+        let s_j = kin.s;
+        let v_j = sv_scale(s_j, qd[j]);
+        let v_i = sv_add(v_parent, v_j);
+        let a_i = sv_add(sv_add(a_parent, sv_scale(s_j, qdd[j])), sv_cross_motion(v_i, v_j));
+
+        let i_s = si_from_body(link.mass, kin.com_world, kin.i_world);
+        let i_v = si_mul_sv(i_s, v_i);
+        let i_a = si_mul_sv(i_s, a_i);
+        let f_g_lin = g * link.mass;
+        let f_g_ang = cross(kin.com_world, f_g_lin);
+        let f_grav = SV(array<f32, 6>(f_g_lin.x, f_g_lin.y, f_g_lin.z, f_g_ang.x, f_g_ang.y, f_g_ang.z));
+        let f_net_j = sv_sub(sv_add(i_a, sv_cross_dual(v_i, i_v)), f_grav);
+
+        s_cols[j] = s_j;
+        com_world[j] = kin.com_world;
+        masses[j] = link.mass;
+        i_s_arr[j] = i_s;
+        v_arr[j] = v_i;
+        a_arr[j] = a_i;
+        i_v_arr[j] = i_v;
+        i_a_arr[j] = i_a;
+        f_sub[j] = f_net_j;
+
+        parent_pos = kin.body_pos;
+        parent_rot = kin.body_rot;
+        v_parent = v_i;
+        a_parent = a_i;
+    }
+    if (n > 1u) {
+        for (var j = n - 1u; j > 0u; j = j - 1u) {
+            f_sub[j - 1u] = sv_add(f_sub[j - 1u], f_sub[j]);
+        }
+    }
+
     var did_dq: array<f32, MAX_LINKS2>;
     for (var i = 0u; i < MAX_LINKS2; i = i + 1u) { did_dq[i] = 0.0f; }
-    var tau_p: array<f32, MAX_LINKS>;
-    var tau_m: array<f32, MAX_LINKS>;
+    var ds_arr: array<SV, MAX_LINKS>;
+    var df_net: array<SV, MAX_LINKS>;
+    var df_acc: array<SV, MAX_LINKS>;
+
     for (var k = 0u; k < n; k = k + 1u) {
-        let saved = q[k];
-        q[k] = saved + FD_EPS;
-        rnea(header, &q, &qd, &qdd, &tau_p);
-        q[k] = saved - FD_EPS;
-        rnea(header, &q, &qd, &qdd, &tau_m);
-        q[k] = saved;
-        let inv_two_eps = 1.0f / (2.0f * FD_EPS);
-        for (var j = 0u; j < n; j = j + 1u) {
-            did_dq[j * MAX_LINKS + k] = (tau_p[j] - tau_m[j]) * inv_two_eps;
+        let s_k = s_cols[k];
+        let s_k_lin = vec3<f32>(s_k.v[0], s_k.v[1], s_k.v[2]);
+        let s_k_ang = vec3<f32>(s_k.v[3], s_k.v[4], s_k.v[5]);
+        var dv_prev = sv_zero();
+        var da_prev = sv_zero();
+
+        for (var i = k; i < n; i = i + 1u) {
+            var ds_i = sv_zero();
+            if (i > k) {
+                ds_i = sv_cross_motion(s_k, s_cols[i]);
+            }
+            ds_arr[i] = ds_i;
+            let v_j_i = sv_scale(s_cols[i], qd[i]);
+            let dv_j_i = sv_scale(ds_i, qd[i]);
+            let dv_i = sv_add(dv_prev, dv_j_i);
+            let da_i = sv_add(
+                sv_add(da_prev, sv_scale(ds_i, qdd[i])),
+                sv_add(sv_cross_motion(dv_i, v_j_i), sv_cross_motion(v_arr[i], dv_j_i)),
+            );
+
+            let d_iv = sv_add(
+                sv_sub(sv_cross_dual(s_k, i_v_arr[i]), si_mul_sv(i_s_arr[i], sv_cross_motion(s_k, v_arr[i]))),
+                si_mul_sv(i_s_arr[i], dv_i),
+            );
+            let d_ia = sv_add(
+                sv_sub(sv_cross_dual(s_k, i_a_arr[i]), si_mul_sv(i_s_arr[i], sv_cross_motion(s_k, a_arr[i]))),
+                si_mul_sv(i_s_arr[i], da_i),
+            );
+
+            let dc_i = cross(s_k_ang, com_world[i]) + s_k_lin;
+            let f_g_lin = g * masses[i];
+            let df_g_ang = cross(dc_i, f_g_lin);
+            let df_grav = SV(array<f32, 6>(0.0f, 0.0f, 0.0f, df_g_ang.x, df_g_ang.y, df_g_ang.z));
+
+            df_net[i] = sv_sub(
+                sv_add(d_ia, sv_add(sv_cross_dual(dv_i, i_v_arr[i]), sv_cross_dual(v_arr[i], d_iv))),
+                df_grav,
+            );
+
+            dv_prev = dv_i;
+            da_prev = da_i;
+        }
+
+        for (var j = 0u; j < n; j = j + 1u) { df_acc[j] = sv_zero(); }
+        var jj: u32 = n;
+        loop {
+            if (jj == 0u) { break; }
+            jj = jj - 1u;
+            var df_total = df_acc[jj];
+            if (jj >= k) {
+                df_total = sv_add(df_net[jj], df_total);
+            }
+            var d_proj: f32 = 0.0f;
+            if (jj > k) {
+                d_proj = sv_dot(ds_arr[jj], f_sub[jj]);
+            }
+            did_dq[jj * MAX_LINKS + k] = d_proj + sv_dot(s_cols[jj], df_total);
+            if (jj > 0u) {
+                df_acc[jj - 1u] = sv_add(df_acc[jj - 1u], df_total);
+            }
         }
     }
     // qdd_q = -inv_m · did_dq, written into the second n×n block.
@@ -547,19 +661,41 @@ fn jacobians(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
 
-    // 3) dh/dqd via central FD on RNEA.
+    // 3) Exact analytical dh/dqd via forward/backward tangent sweep.
     var did_dqd: array<f32, MAX_LINKS2>;
     for (var i = 0u; i < MAX_LINKS2; i = i + 1u) { did_dqd[i] = 0.0f; }
     for (var k = 0u; k < n; k = k + 1u) {
-        let saved = qd[k];
-        qd[k] = saved + FD_EPS;
-        rnea(header, &q, &qd, &qdd, &tau_p);
-        qd[k] = saved - FD_EPS;
-        rnea(header, &q, &qd, &qdd, &tau_m);
-        qd[k] = saved;
-        let inv_two_eps = 1.0f / (2.0f * FD_EPS);
-        for (var j = 0u; j < n; j = j + 1u) {
-            did_dqd[j * MAX_LINKS + k] = (tau_p[j] - tau_m[j]) * inv_two_eps;
+        let s_k = s_cols[k];
+        var dv_prev = sv_zero();
+        var da_prev = sv_zero();
+        for (var i = k; i < n; i = i + 1u) {
+            var dv_j = sv_zero();
+            if (i == k) {
+                dv_j = s_k;
+            }
+            let dv_i = sv_add(dv_prev, dv_j);
+            let v_j_i = sv_scale(s_cols[i], qd[i]);
+            let dc_i = sv_add(sv_cross_motion(dv_i, v_j_i), sv_cross_motion(v_arr[i], dv_j));
+            let da_i = sv_add(da_prev, dc_i);
+            let i_dv = si_mul_sv(i_s_arr[i], dv_i);
+            let dbias = sv_add(sv_cross_dual(dv_i, i_v_arr[i]), sv_cross_dual(v_arr[i], i_dv));
+            df_net[i] = sv_add(si_mul_sv(i_s_arr[i], da_i), dbias);
+            dv_prev = dv_i;
+            da_prev = da_i;
+        }
+        for (var j = 0u; j < n; j = j + 1u) { df_acc[j] = sv_zero(); }
+        var jj: u32 = n;
+        loop {
+            if (jj == 0u) { break; }
+            jj = jj - 1u;
+            var df_total = df_acc[jj];
+            if (jj >= k) {
+                df_total = sv_add(df_net[jj], df_total);
+            }
+            did_dqd[jj * MAX_LINKS + k] = sv_dot(s_cols[jj], df_total);
+            if (jj > 0u) {
+                df_acc[jj - 1u] = sv_add(df_acc[jj - 1u], df_total);
+            }
         }
     }
     let qdd_qd_off = oo + 2u * MAX_LINKS2;

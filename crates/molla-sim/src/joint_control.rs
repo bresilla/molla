@@ -385,6 +385,8 @@ pub struct JointAxisSettings {
     pub motor: Option<JointMotor>,
     /// Brake damping (N·m·s/rad or N·s/m); zero releases the brake.
     pub brake: Real,
+    /// Reflected rotor inertia (armature, kg·m² or kg) added to the joint-space inertia diagonal.
+    pub armature: Real,
 }
 
 #[cfg(test)]

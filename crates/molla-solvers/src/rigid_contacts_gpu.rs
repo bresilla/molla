@@ -67,6 +67,7 @@ pub(super) struct RuntimeContacts {
     offsets: [u64; 9],
     substeps: usize,
     shape_count: u32,
+    capacity_pairs: u32,
     body_count: usize,
     width: usize,
     pub(super) precision: Option<RuntimePrecision>,
@@ -87,6 +88,7 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 }
 
 impl RuntimeContacts {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         engine: &Engine,
         scene: &RigidScene,
@@ -96,6 +98,8 @@ impl RuntimeContacts {
         reactions: bool,
         previous: Option<&Self>,
         detachment: bool,
+        extra_shape_exclusions: &[(u32, u32)],
+        track_shape_owners: &[u32],
     ) -> Result<Option<(Self, Option<DistanceGpu>)>> {
         let model = scene.model();
         let source = scene.state();
@@ -153,6 +157,7 @@ impl RuntimeContacts {
             count,
             capacity.pairs,
             ResidentCollisionOptions {
+                extra_shape_exclusions,
                 plane_position_residues: &low,
                 ..Default::default()
             },
@@ -201,7 +206,7 @@ impl RuntimeContacts {
             velocities: s.body_qd.device_buffer().unwrap_or(&empty),
             external_forces: &external,
         });
-        let normal = ResidentNormalContacts::new(
+        let normal = ResidentNormalContacts::new_with_options(
             device,
             model,
             &normal_states,
@@ -212,6 +217,8 @@ impl RuntimeContacts {
             narrow.manifold_buffer(),
             narrow.status_buffer(),
             capacity.pairs,
+            track_shape_owners,
+            solver.regularized_friction,
         )?;
         let dt = storage(device, "runtime contact step size", 4);
         let response_states = [0, 1].map(|side| ContactResponseState {
@@ -282,8 +289,8 @@ impl RuntimeContacts {
                 impacts: ImpactGpuConfig {
                     island_capacity: islands,
                     blocks_per_island: width,
-                    max_iterations: 8192,
-                    velocity_tolerance: 1e-7,
+                    max_iterations: 512,
+                    velocity_tolerance: 1e-3,
                 },
             },
         )?;
@@ -311,8 +318,8 @@ impl RuntimeContacts {
                 disks: CoulombDiskConfig {
                     island_capacity: islands,
                     contacts_per_island: width,
-                    max_iterations: 8192,
-                    velocity_tolerance: 1e-7,
+                    max_iterations: 128,
+                    velocity_tolerance: 2e-3,
                 },
             },
         )?;
@@ -340,8 +347,8 @@ impl RuntimeContacts {
                 row_capacity: rows,
                 island_capacity: islands,
                 blocks_per_island: width,
-                max_iterations: 8192,
-                position_tolerance: 1e-7,
+                max_iterations: 512,
+                position_tolerance: 1e-3,
             },
         )?;
         position
@@ -453,6 +460,7 @@ impl RuntimeContacts {
                 offsets,
                 substeps,
                 shape_count: model.shape_count as u32,
+                capacity_pairs: capacity.pairs,
                 body_count: model.body_count,
                 width: width as usize,
                 precision,
@@ -481,7 +489,7 @@ impl RuntimeContacts {
         ))
     }
 
-    pub(super) fn prepare_frame(
+    pub(super) fn encode_prepare_frame(
         &mut self,
         engine: &Engine,
         solver: &FeatherstoneSolver,
@@ -489,6 +497,7 @@ impl RuntimeContacts {
         scene: &RigidScene,
         substeps: usize,
         dt: Real,
+        encoder: &mut wgpu::CommandEncoder,
     ) -> Result<()> {
         let device = engine.device().unwrap();
         let queue = engine.queue().unwrap();
@@ -508,8 +517,7 @@ impl RuntimeContacts {
             self.substeps = substeps;
         }
         molla_core::gpu_write_buffer!(queue, &self.dt, 0, bytemuck::bytes_of(&(dt as f32)));
-        let mut encoder = device.create_command_encoder(&Default::default());
-        self.episodes.encode_checkpoint(&mut encoder);
+        self.episodes.encode_checkpoint(encoder);
         for diagnostic in [
             self.impact.impacts().diagnostic_buffer(),
             self.response.disks().diagnostic_buffer(),
@@ -526,11 +534,27 @@ impl RuntimeContacts {
                 self.body_count as u64 * 32,
             );
         }
-        queue.submit([encoder.finish()]);
         self.episode_checkpoint = true;
         if let Some(precision) = &mut self.precision {
-            precision.prepare_frame(engine, solver, states, source)?;
+            precision.encode_prepare_frame(engine, solver, states, source, encoder)?;
         }
+        Ok(())
+    }
+
+    pub(super) fn prepare_frame(
+        &mut self,
+        engine: &Engine,
+        solver: &FeatherstoneSolver,
+        states: &[State; 2],
+        scene: &RigidScene,
+        substeps: usize,
+        dt: Real,
+    ) -> Result<()> {
+        let device = engine.device().unwrap();
+        let queue = engine.queue().unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        self.encode_prepare_frame(engine, solver, states, scene, substeps, dt, &mut encoder)?;
+        queue.submit([encoder.finish()]);
         Ok(())
     }
 
@@ -563,21 +587,129 @@ impl RuntimeContacts {
             .copied()
     }
 
-    pub(super) fn predict(
+    /// Pack host-detected manifolds (for scenes containing Heightfield, TriMesh,
+    /// ConvexHull, or RoundCylinder colliders) into the GPU narrow-phase buffers
+    /// so all normal, impact, Coulomb disk, and projection stages run on GPU.
+    pub(super) fn upload_host_contacts(
+        &self,
+        engine: &Engine,
+        model: &molla_sim::Model,
+        contacts: &molla_sim::Contacts,
+    ) -> Result<()> {
+        let queue = engine.queue().unwrap();
+        let (count_buf, pair_a_buf, pair_b_buf) = self.broad.pair_buffers();
+        let n = contacts.count as usize;
+        if n == 0 {
+            molla_core::gpu_write_buffer!(queue, count_buf, 0, bytemuck::bytes_of(&0u32));
+            return Ok(());
+        }
+        let sa = contacts.a_shape.host()?;
+        let sb = contacts.b_shape.host()?;
+        let pts = contacts.point.host()?;
+        let norms = contacts.normal.host()?;
+        let depths = contacts.depth.host()?;
+        let flags = model.shape_flags.host()?;
+        let mut grouped: std::collections::BTreeMap<(u32, u32), Vec<([f32; 4], [f32; 4], f32)>> =
+            std::collections::BTreeMap::new();
+        for i in 0..n {
+            let a = sa[i];
+            let b = sb[i];
+            if a == b || a as usize >= model.shape_count || b as usize >= model.shape_count {
+                continue;
+            }
+            if ((flags[a as usize] | flags[b as usize]) & molla_sim::ShapeFlags::SENSOR) != 0 {
+                continue;
+            }
+            let d = depths[i];
+            let p = pts[i];
+            let nrm = norms[i];
+            if !d.is_finite()
+                || d < 0.0
+                || !p.is_finite()
+                || !nrm.is_finite()
+                || nrm.length_squared() < 1e-12
+            {
+                continue;
+            }
+            let unit = nrm.normalize();
+            let depth_f = (d as f32).max(0.0);
+            grouped.entry((a, b)).or_default().push((
+                [unit.x as f32, unit.y as f32, unit.z as f32, depth_f],
+                [p.x as f32, p.y as f32, p.z as f32, 0.0],
+                depth_f,
+            ));
+        }
+        let pair_count = grouped.len();
+        if pair_count > self.capacity_pairs as usize {
+            return Err(Error::Gpu(format!(
+                "GPU contact pair capacity exceeded ({pair_count} > {})",
+                self.capacity_pairs
+            )));
+        }
+        let mut pair_a = Vec::with_capacity(pair_count);
+        let mut pair_b = Vec::with_capacity(pair_count);
+        let mut counts = Vec::with_capacity(pair_count);
+        let max_pts = RESIDENT_MANIFOLD_POINTS as usize;
+        let mut manifolds = vec![0.0f32; pair_count * max_pts * 16];
+        let valid_tag = f32::from_bits(1u32);
+        for (pair_idx, ((a, b), mut list)) in grouped.into_iter().enumerate() {
+            if list.len() > max_pts {
+                list.sort_by(|x, y| y.2.total_cmp(&x.2));
+                list.truncate(max_pts);
+            }
+            pair_a.push(a);
+            pair_b.push(b);
+            counts.push(list.len() as u32);
+            for (pt_idx, (normal_depth, pt, _)) in list.into_iter().enumerate() {
+                let base = (pair_idx * max_pts + pt_idx) * 16;
+                manifolds[base..base + 4].copy_from_slice(&normal_depth);
+                manifolds[base + 4..base + 8].copy_from_slice(&pt);
+                manifolds[base + 8..base + 12].copy_from_slice(&pt);
+                manifolds[base + 12] = valid_tag;
+            }
+        }
+        molla_core::gpu_write_buffer!(
+            queue,
+            count_buf,
+            0,
+            bytemuck::bytes_of(&(pair_count as u32))
+        );
+        if pair_count > 0 {
+            molla_core::gpu_write_buffer!(queue, pair_a_buf, 0, bytemuck::cast_slice(&pair_a));
+            molla_core::gpu_write_buffer!(queue, pair_b_buf, 0, bytemuck::cast_slice(&pair_b));
+            molla_core::gpu_write_buffer!(
+                queue,
+                self.narrow.manifold_count_buffer(),
+                0,
+                bytemuck::cast_slice(&counts)
+            );
+            molla_core::gpu_write_buffer!(
+                queue,
+                self.narrow.manifold_buffer(),
+                0,
+                bytemuck::cast_slice(&manifolds)
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn predict_uploaded(
         &self,
         engine: &Engine,
         side: usize,
         activation: Option<&super::activation::RuntimeActivation>,
+        contact_impacts: bool,
     ) -> Result<()> {
         let mut encoder = engine
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
-        self.bounds.encode(&mut encoder, side)?;
-        self.broad.encode_refit(&mut encoder, self.shape_count)?;
-        self.narrow.encode(&mut encoder, side)?;
         self.normal.encode_rows(&mut encoder, side)?;
-        self.episodes.encode(&mut encoder);
+        if contact_impacts {
+            self.episodes.encode(&mut encoder);
+        } else {
+            self.episodes.encode_clear(&mut encoder);
+        }
         if let Some(activation) = activation {
             activation.encode(&mut encoder, side)?;
         }
@@ -592,13 +724,53 @@ impl RuntimeContacts {
         Ok(())
     }
 
-    pub(super) fn correct(&self, engine: &Engine, side: usize, step: usize) -> Result<()> {
+    pub(super) fn predict(
+        &self,
+        engine: &Engine,
+        side: usize,
+        activation: Option<&super::activation::RuntimeActivation>,
+        contact_impacts: bool,
+    ) -> Result<()> {
+        let mut encoder = engine
+            .device()
+            .unwrap()
+            .create_command_encoder(&Default::default());
+        self.bounds.encode(&mut encoder, side)?;
+        self.broad.encode_refit(&mut encoder, self.shape_count)?;
+        self.narrow.encode(&mut encoder, side)?;
+        self.normal.encode_rows(&mut encoder, side)?;
+        if contact_impacts {
+            self.episodes.encode(&mut encoder);
+        } else {
+            self.episodes.encode_clear(&mut encoder);
+        }
+        if let Some(activation) = activation {
+            activation.encode(&mut encoder, side)?;
+        }
+        self.normal.encode_forces(&mut encoder, side)?;
+        if let Some(binding) = self.force_bindings[side] {
+            self.publication
+                .as_ref()
+                .unwrap()
+                .encode(&mut encoder, binding)?;
+        }
+        engine.queue().unwrap().submit([encoder.finish()]);
+        Ok(())
+    }
+
+    pub(super) fn correct(
+        &self,
+        engine: &Engine,
+        side: usize,
+        step: usize,
+        copy_contacts: bool,
+    ) -> Result<()> {
         let mut encoder = engine
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
         self.encode_response(&mut encoder, side, true)?;
-        self.encode_readout(&mut encoder, side, step)?;
+        self.encode_readout(&mut encoder, side, step, copy_contacts)?;
         engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }
@@ -629,12 +801,16 @@ impl RuntimeContacts {
         encoder: &mut wgpu::CommandEncoder,
         side: usize,
         step: usize,
+        copy_contacts: bool,
     ) -> Result<()> {
         if let Some(publication) = &self.scalar_publication {
             publication.encode(encoder);
         }
         if let Some(reactions) = &self.reactions {
             reactions.encode(encoder, side);
+        }
+        if !copy_contacts {
+            return Ok(());
         }
         for (i, buffer) in [
             self.normal.row_buffer(),
@@ -668,6 +844,7 @@ impl RuntimeContacts {
         dt: Real,
         substeps: usize,
         step: usize,
+        copy_contacts: bool,
     ) -> Result<()> {
         distance.retain_prediction_displacement(engine, None)?;
         for iteration in 0..16 {
@@ -690,7 +867,7 @@ impl RuntimeContacts {
             .device()
             .unwrap()
             .create_command_encoder(&Default::default());
-        self.encode_readout(&mut encoder, side, step)?;
+        self.encode_readout(&mut encoder, side, step, copy_contacts)?;
         engine.queue().unwrap().submit([encoder.finish()]);
         Ok(())
     }
@@ -795,6 +972,24 @@ impl RuntimeContacts {
         drop(mapped);
         readback.unmap();
         Ok(records.join("; "))
+    }
+
+    pub(super) fn encode_copy_projection_reference(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        solver: &FeatherstoneSolver,
+        input: &State,
+    ) -> Result<()> {
+        if self.body_count == 0 {
+            return Ok(());
+        }
+        let src_q = input.body_q.device_buffer_current()?;
+        let dst_q = self.projected.body_q.device_buffer_current()?;
+        encoder.copy_buffer_to_buffer(src_q, 0, dst_q, 0, src_q.size());
+        let src_low = solver.gpu_position_compensation_buffer(input)?;
+        let dst_low = solver.gpu_position_compensation_buffer(&self.projected)?;
+        encoder.copy_buffer_to_buffer(src_low, 0, dst_low, 0, src_low.size());
+        Ok(())
     }
 
     pub(super) fn projection_reference(&self) -> &State {

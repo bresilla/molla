@@ -118,6 +118,8 @@ pub use lbvh::{LbvhBroadPhase, LbvhPairs, collect_shape_aabbs};
 pub use molla_kernels::{
     ActuatorDelayKernel, ActuatorNeuralLstmKernel, ActuatorNeuralMlpKernel, ActuatorPdKernel,
     ActuatorPidKernel, ActuatorPipelinePdKernel, ActuatorPipelinePidKernel, AdamGpuKernel,
+    BatchIkKernel, CompiledIkChain, GpuIkJoint, GpuIkQuery, GpuIkResult, GpuIkSphere,
+    MAX_IK_DOFS, MAX_IK_SPHERES, WorldResetKernel,
     BrushTerrain, BrushTerrainGpu, BrushWheelInput, BrushWheelOutput, BsrAlgebraKernel, BsrGpu,
     CONTACT_STRIDE, CameraRaysKernel, CameraTraceKernel, ClampingDcMotorKernel,
     ClampingMaxEffortKernel, ClampingPositionBasedKernel, ContactAggregateKernel,

@@ -32,9 +32,24 @@ mod xpbd;
 pub use crate::math::robust_loss::RobustLoss;
 pub use crba::mass_matrix;
 pub use featherstone::FeatherstoneSolver;
-pub use ik::{IkConfig, IkObjective, IkResult, IkSolver, ik_solver_health};
+pub use ik::{
+    BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
+    IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,
+};
 pub use jacobian::jacobian;
+#[cfg(feature = "gpu")]
+pub use molla_solvers::GpuGravityComp;
+pub use molla_solvers::{
+    ArmActionMode, ArmController, ArmEnvConfig, ArmPdConfig, ArmStepOutput, VectorizedArmEnv,
+    WorldResetter, apply_gravity_compensation, apply_gravity_compensation_articulation,
+    arm_control, bias_torques, coriolis_gravity_torques, gravity_compensation_torques,
+    gravity_torques, reset_worlds_cpu, rl_arm_env,
+};
 pub use molla_solvers::Solver;
+pub use molla_solvers::airflow;
+pub use molla_solvers::attachments;
+pub use molla_solvers::devices;
+pub use molla_solvers::strands;
 pub use molla_solvers::{rigid_world, track_forces};
 #[cfg(feature = "gpu")]
 pub use molla_solvers::{

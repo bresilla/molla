@@ -7,10 +7,12 @@ struct Solution { impulse: vec4<f32>, velocity: vec4<f32>, diagnostics: vec4<u32
 @group(0) @binding(3) var<storage, read> counts: array<u32>;
 @group(0) @binding(4) var<storage, read> island_count: array<u32>;
 @group(0) @binding(5) var<storage, read_write> status: atomic<u32>;
-@group(0) @binding(6) var<storage, read_write> scratch: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read_write> scratch: array<f32>;
 @group(0) @binding(7) var<storage, read_write> solutions: array<Solution>;
 @group(0) @binding(8) var<storage, read_write> diagnostics: array<vec4<u32>>;
 @group(0) @binding(9) var<uniform> u: Params;
+var<workgroup> wg_round: array<atomic<u32>, 64>;
+var<private> wg_lane: u32 = 0u;
 const INPUT: u32 = 33554432u;
 const NONFINITE: u32 = 67108864u;
 const PSD: u32 = 134217728u;
@@ -24,9 +26,12 @@ fn norm2(v: vec2<f32>) -> f32 {
     if scale == 0.0 { return 0.0; }
     return scale * length(v / scale);
 }
-fn sread(i: u32) -> f32 { return bitcast<f32>(atomicLoad(&scratch[i])); }
-fn swrite(i: u32, v: f32) { atomicStore(&scratch[i], bitcast<u32>(v)); }
-fn rounded(i: u32, v: f32) -> f32 { swrite(i, v); return sread(i); }
+fn sread(i: u32) -> f32 { return scratch[i]; }
+fn swrite(i: u32, v: f32) { scratch[i] = v; }
+fn rounded(_i: u32, v: f32) -> f32 {
+    atomicStore(&wg_round[wg_lane], bitcast<u32>(v));
+    return bitcast<f32>(atomicLoad(&wg_round[wg_lane]));
+}
 fn fault(island: u32, code: u32) {
     diagnostics[island].x = code;
     atomicOr(&status, code);
@@ -39,12 +44,33 @@ fn normal_roundoff(impulse: f32, velocity: f32, diagonal: f32) -> f32 {
     if !finite(next) { return 0.0; }
     return 0.5*abs(next-impulse)*diagonal;
 }
+fn fast_physical_product(island: u32, n: u32, row: u32, x: u32, initial: f32) -> f32 {
+    let stride = 3u * u.blocks;
+    let row_base = island * stride * stride + row * stride;
+    var sum = initial;
+    for (var j = 0u; j < n; j += 1u) {
+        let b = sread(x + j);
+        if b == 0.0 { continue; }
+        sum = fma(gram[row_base + j], b, sum);
+    }
+    return sum;
+}
+fn fast_product(island: u32, n: u32, row: u32, x: u32, initial: f32) -> f32 {
+    let physical = fast_physical_product(island, n, row, x, initial);
+    let block = blocks[island * u.blocks + row / 3u];
+    if row % 3u == 0u && block.metadata.x == 3u {
+        return fma(block.contact.z, sread(x + row), physical);
+    }
+    return physical;
+}
 fn physical_product(island: u32, n: u32, row: u32, x: u32, initial: f32) -> f32 {
     let stride = 3u * u.blocks;
     let temp = (island + 1u) * u.scratch_stride - 1u;
     var sum = initial; var low = 0.0;
     for (var j = 0u; j < n; j += 1u) {
-        let a = gram[island*stride*stride + row*stride + j]; let b = sread(x+j);
+        let b = sread(x+j);
+        if b == 0.0 { continue; }
+        let a = gram[island*stride*stride + row*stride + j];
         let v = rounded(temp, a*b); let total = rounded(temp, sum+v);
         let virtual_v = rounded(temp, total-sum); let virtual_sum = rounded(temp, total-virtual_v);
         low += (sum-virtual_sum) + (v-virtual_v) + fma(a, b, -v);
@@ -60,46 +86,62 @@ fn product(island: u32, n: u32, row: u32, x: u32, initial: f32) -> f32 {
     }
     return physical;
 }
-fn disk_linear(a: vec3<f32>, v: vec2<f32>, shift: f32) -> vec2<f32> {
+struct TangentEigen {
+    scale: f32,
+    high: f32,
+    low: f32,
+    pad: f32,
+    first: vec2<f32>,
+    second: vec2<f32>,
+}
+fn eigen_tangent(a: vec3<f32>) -> TangentEigen {
     let scale = max(a.x, a.z);
     if scale == 0.0 {
-        if shift > 0.0 { return -v/shift; }
-        if all(v == vec2<f32>(0.0)) { return vec2<f32>(0.0); }
-        return vec2<f32>(MAX);
+        return TangentEigen(0.0, 0.0, 0.0, 0.0, vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0));
     }
-    let normalized = a/scale;
-    let high = 0.5*(normalized.x+normalized.z) + norm2(vec2<f32>(0.5*(normalized.x-normalized.z),normalized.y));
-    let low = max(fma(normalized.x,normalized.z,-normalized.y*normalized.y)/high,0.0);
-    var first = vec2<f32>(high-normalized.z,normalized.y);
-    if normalized.x < normalized.z { first = vec2<f32>(normalized.y,high-normalized.x); }
-    if all(first == vec2<f32>(0.0)) { first = vec2<f32>(1.0,0.0); }
+    let normalized = a / scale;
+    let high = 0.5 * (normalized.x + normalized.z) + norm2(vec2<f32>(0.5 * (normalized.x - normalized.z), normalized.y));
+    let low = max(fma(normalized.x, normalized.z, -normalized.y * normalized.y) / high, 0.0);
+    var first = vec2<f32>(high - normalized.z, normalized.y);
+    if normalized.x < normalized.z { first = vec2<f32>(normalized.y, high - normalized.x); }
+    if all(first == vec2<f32>(0.0)) { first = vec2<f32>(1.0, 0.0); }
     first /= norm2(first);
-    let second = vec2<f32>(-first.y,first.x);
-    let projected = vec2<f32>(dot(first,v),dot(second,v));
-    let denominator = vec2<f32>(high,low) + vec2<f32>(shift/scale);
-    var value = vec2<f32>(0.0);
-    for (var i = 0u; i < 2u; i += 1u) {
-        if denominator[i] == 0.0 {
-            if projected[i] != 0.0 { return vec2<f32>(MAX); }
-        } else { value[i] = -projected[i]/denominator[i]/scale; }
-    }
-    return first*value.x + second*value.y;
+    let second = vec2<f32>(-first.y, first.x);
+    return TangentEigen(scale, high, low, 0.0, first, second);
 }
-fn disk(a: vec3<f32>, v: vec2<f32>, radius: f32) -> vec2<f32> {
+fn disk_eigen(e: TangentEigen, v: vec2<f32>, radius: f32) -> vec2<f32> {
     if radius == 0.0 { return vec2<f32>(0.0); }
-    let trial = disk_linear(a, v, 0.0);
-    if all(abs(trial) < vec2<f32>(MAX)) && norm2(trial) <= radius { return trial; }
-    var low = 0.0; var high = norm2(v)/radius;
-    if high == 0.0 { return vec2<f32>(0.0); }
-    for (var i = 0u; i < 32u; i += 1u) {
-        let middle = 0.5*low + 0.5*high;
-        if middle == low || middle == high { break; }
-        if norm2(disk_linear(a, v, middle)) > radius { low = middle; } else { high = middle; }
+    if e.scale == 0.0 {
+        let nv = norm2(v);
+        if nv == 0.0 { return vec2<f32>(0.0); }
+        return -v * (radius / nv);
     }
-    return disk_linear(a, v, high);
+    let p_scaled = vec2<f32>(dot(e.first, v), dot(e.second, v)) / e.scale;
+    if e.high > 0.0 && (e.low > 0.0 || p_scaled.y == 0.0) {
+        let ux = -p_scaled.x / e.high;
+        let uy = select(0.0, -p_scaled.y / e.low, e.low > 0.0);
+        if norm2(vec2<f32>(ux, uy)) <= radius {
+            return e.first * ux + e.second * uy;
+        }
+    }
+    let q0 = abs(p_scaled.x) / radius;
+    let q1 = abs(p_scaled.y) / radius;
+    var lo = 0.0;
+    var hi = norm2(vec2<f32>(q0, q1));
+    if hi == 0.0 { return vec2<f32>(0.0); }
+    for (var i = 0u; i < 28u; i += 1u) {
+        let mid = 0.5 * lo + 0.5 * hi;
+        if mid == lo || mid == hi { break; }
+        let a0 = q0 / (e.high + mid);
+        let a1 = q1 / (e.low + mid);
+        if a0 * a0 + a1 * a1 > 1.0 { lo = mid; } else { hi = mid; }
+    }
+    let vx = -p_scaled.x / (e.high + hi);
+    let vy = -p_scaled.y / (e.low + hi);
+    return e.first * vx + e.second * vy;
 }
-fn evaluate(normal: f32, a: vec3<f32>, tangent: vec3<f32>, velocity: vec3<f32>, mu: f32) -> vec4<f32> {
-    let t = disk(tangent, velocity.yz + a.yz*normal, mu*normal);
+fn evaluate_eigen(normal: f32, a: vec3<f32>, e: TangentEigen, velocity: vec3<f32>, mu: f32) -> vec4<f32> {
+    let t = disk_eigen(e, velocity.yz + a.yz * normal, mu * normal);
     return vec4<f32>(normal, t, velocity.x + dot(a, vec3<f32>(normal, t)));
 }
 fn contact(island: u32, a: vec3<f32>, tangent: vec3<f32>, velocity: vec3<f32>, mu: f32) -> vec3<f32> {
@@ -107,35 +149,58 @@ fn contact(island: u32, a: vec3<f32>, tangent: vec3<f32>, velocity: vec3<f32>, m
     let scale = max(a.x, max(tangent.x, tangent.z));
     if scale == 0.0 || a.x == 0.0 { fault(island, CONVERGENCE); return vec3<f32>(0.0); }
     if mu == 0.0 || all(a.yz == vec2<f32>(0.0)) {
-        let normal = -velocity.x/a.x;
-        return vec3<f32>(normal, disk(tangent, velocity.yz, mu*normal));
+        let normal = -velocity.x / a.x;
+        if mu == 0.0 { return vec3<f32>(normal, 0.0, 0.0); }
+        return vec3<f32>(normal, disk_eigen(eigen_tangent(tangent), velocity.yz, mu * normal));
     }
     let speed = max(1.0, max(abs(velocity.x), max(abs(velocity.y), abs(velocity.z))));
-    let aa = a/scale; let tt = tangent/scale; let vv = velocity/speed;
-    var low = 0.0; var high = -vv.x/aa.x;
-    var best = evaluate(high, aa, tt, vv, mu);
+    let aa = a / scale; let tt = tangent / scale; let vv = velocity / speed;
+    let e = eigen_tangent(tt);
+    // Exact 3x3 sticking fast-path via Schur complement of T.
+    if e.scale > 0.0 && e.low > 1e-10 * e.high {
+        let pv = vec2<f32>(dot(e.first, vv.yz), dot(e.second, vv.yz)) / e.scale;
+        let pa = vec2<f32>(dot(e.first, aa.yz), dot(e.second, aa.yz)) / e.scale;
+        let tv = e.first * (-pv.x / e.high) + e.second * (-pv.y / e.low);
+        let ta = e.first * (-pa.x / e.high) + e.second * (-pa.y / e.low);
+        let schur = aa.x + dot(aa.yz, ta);
+        if schur > 1e-10 * aa.x {
+            let n_stick = -(vv.x + dot(aa.yz, tv)) / schur;
+            if n_stick > 0.0 {
+                let t_stick = tv + ta * n_stick;
+                if norm2(t_stick) <= mu * n_stick && finite(n_stick) && finite(t_stick.x) && finite(t_stick.y) {
+                    return vec3<f32>(n_stick, t_stick.x, t_stick.y) * (speed / scale);
+                }
+            }
+        }
+    }
+    var low = 0.0; var high = -vv.x / aa.x;
+    var best = evaluate_eigen(high, aa, e, vv, mu);
     var bracketed = best.w >= 0.0;
     for (var i = 0u; i < 64u && !bracketed; i += 1u) {
-        if abs(best.w)*speed <= u.tolerance*0.1 { return best.xyz*(speed/scale); }
+        if abs(best.w) * speed <= u.tolerance * 0.1 { return best.xyz * (speed / scale); }
         low = high; high *= 2.0;
-        best = evaluate(high, aa, tt, vv, mu);
+        best = evaluate_eigen(high, aa, e, vv, mu);
         if !finite3(best.xyz) || !finite(best.w) { fault(island, NONFINITE); return vec3<f32>(0.0); }
         bracketed = best.w >= 0.0;
     }
     if !bracketed { fault(island, CONVERGENCE); return vec3<f32>(0.0); }
-    for (var i = 0u; i < 64u; i += 1u) {
-        if abs(best.w)*speed <= u.tolerance*0.1 { break; }
-        let middle = 0.5*low + 0.5*high;
+    for (var i = 0u; i < 32u; i += 1u) {
+        if abs(best.w) * speed <= u.tolerance * 0.1 { break; }
+        let middle = 0.5 * low + 0.5 * high;
         if middle == low || middle == high { break; }
-        let value = evaluate(middle, aa, tt, vv, mu);
+        let value = evaluate_eigen(middle, aa, e, vv, mu);
         if abs(value.w) < abs(best.w) { best = value; }
         if value.w > 0.0 { high = middle; } else { low = middle; }
     }
-    return best.xyz*(speed/scale);
+    return best.xyz * (speed / scale);
 }
 
 @compute @workgroup_size(64)
-fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
+fn solve_impacts(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) lid: u32,
+) {
+    wg_lane = lid;
     let island = id.x;
     if island >= u.islands { return; }
     var empty: Solution;
@@ -191,31 +256,55 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
             var value = 0.0;
             if scale > 0.0 { value = gram[matrix+i*stride+j]/scale; }
             for (var k = 0u; k < j; k += 1u) { value -= sread(factor+i*stride+k)*sread(factor+j*stride+k); }
-            if !finite(value) || (i == j && value < -2e-5) { fault(island, PSD); return; }
-            if i == j { swrite(factor+i*stride+j, sqrt(max(value, 1e-7))); }
-            else { swrite(factor+i*stride+j, value/sread(factor+j*stride+j)); }
+            if !finite(value) || (i == j && value < -5e-3) { fault(island, PSD); return; }
+            if i == j {
+                swrite(factor+i*stride+j, select(0.0, sqrt(value), value > 1e-4));
+            } else {
+                let pivot = sread(factor+j*stride+j);
+                swrite(factor+i*stride+j, select(0.0, value/pivot, pivot > 0.0));
+            }
         }
     }
     var iterations = 0u;
-    for (var transition = 0u; transition <= count; transition += 1u) {
-        for (var i = 0u; i < n; i += 1u) { swrite(x+i, 0.0); }
+    for (var i = 0u; i < n; i += 1u) { swrite(x+i, 0.0); }
+    let max_transitions = min(count, 8u);
+    for (var transition = 0u; transition <= max_transitions; transition += 1u) {
         var converged = false; var residual = MAX;
+        var use_compensated = false;
         for (var sweep = 0u; sweep < u.iterations; sweep += 1u) {
             iterations += 1u;
+            var changed = false;
             for (var b = 0u; b < count; b += 1u) {
                 let block = blocks[island*u.blocks+b]; let r = 3u*b;
                 let a = vec3<f32>(gram[matrix+r*stride+r], gram[matrix+r*stride+r+1u], gram[matrix+r*stride+r+2u]);
                 if block.metadata.x == 0u {
+                    let old_x = vec3<f32>(sread(x+r), sread(x+r+1u), sread(x+r+2u));
                     let t = vec3<f32>(gram[matrix+(r+1u)*stride+r+1u], gram[matrix+(r+1u)*stride+r+2u], gram[matrix+(r+2u)*stride+r+2u]);
                     swrite(x+r, 0.0); swrite(x+r+1u, 0.0); swrite(x+r+2u, 0.0);
-                    let v = vec3<f32>(product(island,n,r,x,sread(shifted+r)), product(island,n,r+1u,x,sread(shifted+r+1u)), product(island,n,r+2u,x,sread(shifted+r+2u)));
+                    var v: vec3<f32>;
+                    if use_compensated {
+                        v = vec3<f32>(product(island,n,r,x,sread(shifted+r)), product(island,n,r+1u,x,sread(shifted+r+1u)), product(island,n,r+2u,x,sread(shifted+r+2u)));
+                    } else {
+                        v = vec3<f32>(fast_product(island,n,r,x,sread(shifted+r)), fast_product(island,n,r+1u,x,sread(shifted+r+1u)), fast_product(island,n,r+2u,x,sread(shifted+r+2u)));
+                    }
                     let mu = select(block.contact.x, block.contact.y, sread(modes+b) != 0.0);
                     let value = contact(island,a,t,v,mu);
                     if !finite3(value) { fault(island, NONFINITE); return; }
+                    if bitcast<u32>(value.x) != bitcast<u32>(old_x.x)
+                        || bitcast<u32>(value.y) != bitcast<u32>(old_x.y)
+                        || bitcast<u32>(value.z) != bitcast<u32>(old_x.z) {
+                        changed = true;
+                    }
                     swrite(x+r,value.x); swrite(x+r+1u,value.y); swrite(x+r+2u,value.z);
                 } else {
-                    let velocity = product(island,n,r,x,sread(shifted+r));
-                    var value = sread(x+r);
+                    let old_val = sread(x+r);
+                    var velocity = 0.0;
+                    if use_compensated {
+                        velocity = product(island,n,r,x,sread(shifted+r));
+                    } else {
+                        velocity = fast_product(island,n,r,x,sread(shifted+r));
+                    }
+                    var value = old_val;
                     var diagonal = a.x;
                     if block.metadata.x == 3u { diagonal += block.contact.z; }
                     if diagonal > 0.0 { value -= velocity/diagonal; }
@@ -227,10 +316,13 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
                     if block.metadata.x == 2u { value = max(value,0.0); }
                     if block.metadata.x == 3u { value = clamp(value,block.contact.x,block.contact.y); }
                     if !finite(value) { fault(island, NONFINITE); return; }
+                    if bitcast<u32>(value) != bitcast<u32>(old_val) { changed = true; }
                     swrite(x+r,value);
                 }
             }
             if atomicLoad(&status) != 0u { return; }
+            let check_residual = sweep < 8u || (sweep & 7u) == 7u || !changed || sweep + 1u == u.iterations;
+            if !check_residual { continue; }
             residual = 0.0;
             var excess = 0.0;
             for (var b = 0u; b < count; b += 1u) {
@@ -269,6 +361,10 @@ fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
                 residual = max(residual,error_t); excess = max(excess,error_t);
             }
             if excess <= u.tolerance { converged = true; break; }
+            if !changed {
+                if !use_compensated { use_compensated = true; }
+                else { break; }
+            }
         }
         diagnostics[island] = vec4<u32>(0u,iterations,bitcast<u32>(residual),0u);
         if !converged { fault(island, CONVERGENCE); return; }

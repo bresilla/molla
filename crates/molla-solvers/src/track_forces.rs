@@ -147,6 +147,25 @@ impl TrackForces {
             .retain(|_, track| track.desc.validate(scene).is_ok());
     }
 
+    #[cfg(feature = "gpu")]
+    pub(crate) fn contact_shape_owners(&self, scene: &RigidScene) -> Vec<u32> {
+        if self.tracks.is_empty() || scene.model().shape_count == 0 {
+            return Vec::new();
+        }
+        let mut owners = vec![0u32; scene.model().shape_count];
+        for (index, track) in self.tracks.values().enumerate() {
+            let tag = (index + 1) as u32;
+            for &collider in &track.desc.contact_colliders {
+                for &shape in scene.collider_indices(collider).unwrap_or_default() {
+                    if let Some(slot) = owners.get_mut(shape.index()) {
+                        *slot = tag;
+                    }
+                }
+            }
+        }
+        owners
+    }
+
     pub(crate) fn apply(
         &mut self,
         scene: &RigidScene,

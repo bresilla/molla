@@ -59,7 +59,7 @@ fn reaction_wrenches(@builtin(global_invocation_id) gid: vec3<u32>) {
     let begin = art_offsets[art];
     let end = art_offsets[art + 1u];
     let count = end - begin;
-    if count > 64u { atomicOr(&status, 2u); return; }
+    if count > 128u { atomicOr(&status, 2u); return; }
     if count == 0u { return; }
     for (var j = begin; j < end; j += 1u) {
         wrenches[j] = Wrench(vec4<f32>(0.0), vec4<f32>(0.0));
@@ -77,11 +77,11 @@ fn reaction_wrenches(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     let origin = body_q[u32(joint_child[begin])].position.xyz;
-    var parents: array<i32, 64>;
-    var frames: array<Transform, 64>;
-    var velocity: array<Spatial, 64>;
-    var motion_acceleration: array<Spatial, 64>;
-    var force: array<Spatial, 64>;
+    var parents: array<i32, 128>;
+    var frames: array<Transform, 128>;
+    var velocity: array<Spatial, 128>;
+    var motion_acceleration: array<Spatial, 128>;
+    var force: array<Spatial, 128>;
     for (var k = 0u; k < count; k += 1u) {
         let j = begin + k;
         let child = u32(joint_child[j]);

@@ -645,6 +645,135 @@ impl FeatherstoneSolver {
     }
 
     #[cfg(feature = "gpu")]
+    pub(crate) fn encode_refresh_gpu(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        state_out: &mut State,
+    ) -> Result<()> {
+        match &mut self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.encode_refresh(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                model,
+                state_in,
+                control,
+                state_out,
+            ),
+            _ => Err(Error::Gpu(
+                "GPU state refresh requires a GPU backend".into(),
+            )),
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn encode_step_gpu(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        dt: Real,
+        state_out: &mut State,
+    ) -> Result<()> {
+        crate::require_no_elastic_elements(model)?;
+        self.contact_forces.clear();
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(crate::core::Error::Solver(
+                "step dt must be positive and finite".into(),
+            ));
+        }
+        if control.joint_motor_model.host()?.iter().any(|&m| m > 1) {
+            return Err(crate::core::Error::Solver("unknown GPU motor model".into()));
+        }
+        if !self.rigorous_d_solve
+            && control
+                .joint_motor_model
+                .host()?
+                .iter()
+                .zip(control.joint_target_mode.host()?)
+                .any(|(&model, &mode)| model == 1 && (1..=3).contains(&mode))
+        {
+            return Err(crate::core::Error::Solver(
+                "GPU acceleration motors require rigorous dynamics".into(),
+            ));
+        }
+        if control
+            .joint_motor_max_force
+            .host()?
+            .iter()
+            .any(|cap| cap.is_nan() || *cap < 0.0)
+        {
+            return Err(crate::core::Error::Solver(
+                "motor-only caps must be nonnegative and not NaN".into(),
+            ));
+        }
+        match &mut self.backend {
+            FeatherstoneBackend::Gpu(gpu) => {
+                if gpu.muscle_kernel.is_some() {
+                    return Err(Error::Gpu(
+                        "batched GPU Featherstone step does not support muscles".into(),
+                    ));
+                }
+                gpu.kernel
+                    .set_stable_motor_feedback(self.stable_motor_feedback);
+                gpu.kernel.encode_dispatch(
+                    &gpu.device,
+                    &gpu.queue,
+                    encoder,
+                    model,
+                    state_in,
+                    control,
+                    &Contacts::with_capacity(0),
+                    self.joint_damping as f32,
+                    dt,
+                    self.rigorous_d_solve,
+                    self.rigorous_distance,
+                    state_out,
+                    None,
+                )
+            }
+            _ => Err(Error::Gpu(
+                "batched GPU Featherstone step requires a GPU backend".into(),
+            )),
+        }
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn encode_drift_gpu(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        dt: Real,
+        state_out: &mut State,
+    ) -> Result<()> {
+        if !dt.is_finite() || !(dt as f32).is_finite() || dt as f32 <= 0.0 {
+            return Err(Error::Solver("invalid articulated drift timestep".into()));
+        }
+        match &mut self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.encode_drift(
+                &gpu.device,
+                &gpu.queue,
+                encoder,
+                model,
+                state_in,
+                control,
+                dt,
+                self.rigorous_distance,
+                state_out,
+            ),
+            _ => Err(Error::Gpu(
+                "articulated drift requires a GPU backend".into(),
+            )),
+        }
+    }
+
+    #[cfg(feature = "gpu")]
     pub(crate) fn refresh_gpu(
         &mut self,
         model: &Model,
@@ -890,6 +1019,7 @@ impl Solver for FeatherstoneSolver {
         dt: Real,
         state_out: &mut State,
     ) -> Result<()> {
+        crate::require_no_elastic_elements(model)?;
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(
@@ -1773,6 +1903,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     let limit_lower = model.joint_limit_lower.host()?;
     let limit_upper = model.joint_limit_upper.host()?;
     let joint_friction = model.joint_friction.host()?;
+    let joint_armature = model.joint_armature.host()?;
     let effort_limit = model.joint_effort_limit.host()?;
     let cable_k_lin = model.joint_cable_stiffness_linear.host()?;
     let cable_k_bend = model.joint_cable_stiffness_bend.host()?;
@@ -2043,7 +2174,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                         };
                         // The generalised force the rest of the subtree, gravity
                         // and contacts put on this DOF.
-                        let load = -sv_dot(s_k, p_a[j]);
+                        let load = -sv_dot(s_k, p_a[j])
+                            + control_force.get(dof_g).copied().unwrap_or(0.0);
                         // Backward Euler over drive and brake together under that
                         // load; the brake takes −c·q̇⁺ of the predicted rate, the
                         // drive the rest.
@@ -2222,7 +2354,14 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             u_tau_packed[ai] = u_tau_per_dof[j][ki];
                             for aj in 0..n_act {
                                 let kj = active_idx[aj];
-                                d_mat[ai * n_act + aj] = sv_dot(s_ki, u_per_dof[j][kj]);
+                                let mut d_ij = sv_dot(s_ki, u_per_dof[j][kj]);
+                                if ai == aj {
+                                    d_ij += joint_armature
+                                        .get(dof_idx + ki)
+                                        .copied()
+                                        .unwrap_or(0.0);
+                                }
+                                d_mat[ai * n_act + aj] = d_ij;
                             }
                         }
 
@@ -2235,6 +2374,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             apply_rank1_backward(
                                 j,
                                 n_dof,
+                                dof_idx,
+                                joint_armature,
                                 &mut i_a,
                                 &mut p_a,
                                 &dof_active,
@@ -2318,6 +2459,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                         apply_rank1_backward(
                             j,
                             n_dof,
+                            dof_idx,
+                            joint_armature,
                             &mut i_a,
                             &mut p_a,
                             &dof_active,
@@ -3092,6 +3235,8 @@ fn back_sub_packed(l: &[Real], y: &[Real], n: usize) -> Vec<Real> {
 fn apply_rank1_backward<const LOCAL: bool>(
     j: usize,
     n_dof: usize,
+    dof_offset: usize,
+    joint_armature: &[Real],
     i_a: &mut JointScratch<SpatialMatrix6, LOCAL>,
     p_a: &mut JointScratch<SpatialVector, LOCAL>,
     dof_active: &JointScratch<[bool; MAX_JOINT_DOFS], LOCAL>,
@@ -3111,7 +3256,7 @@ fn apply_rank1_backward<const LOCAL: bool>(
         }
         let s_k = s_cols[j][k];
         let u_k = i_curr.mul_sv(s_k);
-        let d_k = sv_dot(s_k, u_k);
+        let d_k = sv_dot(s_k, u_k) + joint_armature.get(dof_offset + k).copied().unwrap_or(0.0);
         let d_inv_k = if d_k.abs() > 1e-12 { 1.0 / d_k } else { 0.0 };
         u_per_dof[j][k] = u_k;
         d_inv_per_dof[j][k] = d_inv_k;

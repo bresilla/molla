@@ -80,14 +80,14 @@ fn layout(model: &Model) -> Result<(Vec<u32>, Vec<u32>, [usize; 4])> {
         || (model.articulation_count != 0 && starts.len() != model.articulation_count + 1)
         || starts
             .windows(2)
-            .any(|range| range[0] > range[1] || range[1] - range[0] > 64)
+            .any(|range| range[0] > range[1] || range[1] - range[0] > 128)
         || dofs.len() != model.joint_count + 1
         || dofs.first() != Some(&0)
         || dofs.last().copied() != Some(model.joint_dof_total as u32)
         || kinds.len() != model.joint_count
     {
         return Err(Error::Gpu(
-            "invalid reaction layout or articulation above 64 joints".into(),
+            "invalid reaction layout or articulation above 128 joints".into(),
         ));
     }
     for (joint, &kind) in kinds.iter().enumerate() {

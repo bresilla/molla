@@ -678,3 +678,282 @@ fn automatic_break_refreshes_collision_policy_before_the_following_substep() {
         assert_eq!(world.contact_pairs().is_empty(), explicit);
     }
 }
+
+#[test]
+fn automatic_break_works_with_motors_and_thrusters_and_rolls_back_atomically() {
+    use molla_solvers::devices::{MotorCommand, MotorLimits, MotorSpec, ThrusterSpec};
+
+    let build = || {
+        let mut world = world();
+        let (a, ja) = fixed(&mut world);
+        let (b, old_b) = fixed(&mut world);
+        world.scene.remove_joint(old_b).unwrap();
+        let jb = world
+            .scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child: b,
+                kind: JointType::Revolute,
+                axis: Vec3::Z,
+                frame_parent: Transform::IDENTITY,
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        world
+            .scene
+            .set_joint_break_limits(ja, limits(Some(10.0), None))
+            .unwrap();
+        let thruster = world
+            .devices
+            .thrusters
+            .insert(
+                &world.scene,
+                ThrusterSpec {
+                    specific_impulse: Some(300.0),
+                    propellant_mass: 1.0,
+                    ..ThrusterSpec::ideal(a, Transform::IDENTITY, 12.0)
+                },
+            )
+            .unwrap();
+        world.devices.thrusters.set_throttle(thruster, 1.0).unwrap();
+        world
+            .devices
+            .motors
+            .insert(
+                &world.scene,
+                jb,
+                MotorSpec {
+                    limits: MotorLimits {
+                        max_velocity: 4.0,
+                        ..Default::default()
+                    },
+                    max_force: 50.0,
+                },
+            )
+            .unwrap();
+        world
+            .devices
+            .motors
+            .command(jb, MotorCommand::Velocity(2.0))
+            .unwrap();
+        world.solver.substeps = 4;
+        (world, a, ja, b, jb, thruster)
+    };
+
+    let (mut w, a, ja, b, jb, thruster) = build();
+    w.step(0.04).unwrap();
+    assert!(w.scene.joint_broken(ja).unwrap());
+    assert_eq!(w.joint_break_events().len(), 1);
+    assert_eq!(w.joint_break_events()[0].sample.substep, 0);
+    assert_eq!(w.joint_break_events()[0].trigger, JointBreakTrigger::Force);
+    assert!((w.joint_break_events()[0].sample.child.linear.x + 12.0).abs() < 1e-9);
+    // Body A was free for the remaining 3 substeps (0.03 s) under 12 N on 2 kg => a = 6 m/s^2.
+    assert!((w.scene.body_velocity(a).unwrap().linear.x - 0.18).abs() < 1e-6);
+    let tr = w.devices.thrusters.reading(thruster).unwrap();
+    assert!((tr.thrust - 12.0).abs() < 1e-9);
+    assert!(tr.propellant_remaining < 1.0);
+    let mr = w.devices.motors.reading(jb).unwrap();
+    // I = 4.0 kg*m^2, max_force = 50.0 N*m over dt = 0.04 s => omega = (50 / 4) * 0.04 = 0.5 rad/s.
+    assert!((mr.velocity - 0.5).abs() < 1e-3, "got {}", mr.velocity);
+    assert!(
+        (w.scene.body_velocity(b).unwrap().angular.z - 0.5).abs() < 1e-3,
+        "got {}",
+        w.scene.body_velocity(b).unwrap().angular.z
+    );
+
+    // Atomic rollback if a later substep errors after a mid-frame break.
+    let (mut r, a, ja, b, _jb, thruster) = build();
+    let prop_before = r.devices.thrusters.reading(thruster).unwrap().propellant_remaining;
+    let mut calls = 0;
+    let err = r.step_with_forces(
+        0.04,
+        |_, _| false,
+        |_, _, _, _| {
+            calls += 1;
+            if calls == 3 {
+                Err(molla_core::Error::Solver("injected substep failure".into()))
+            } else {
+                Ok(())
+            }
+        },
+    );
+    assert!(err.is_err());
+    assert!(!r.scene.joint_broken(ja).unwrap());
+    assert!(r.joint_break_events().is_empty());
+    assert_eq!(r.scene.body_velocity(a).unwrap().linear, Vec3::ZERO);
+    assert_eq!(r.scene.body_velocity(b).unwrap().angular, Vec3::ZERO);
+    assert_eq!(
+        r.devices.thrusters.reading(thruster).unwrap().propellant_remaining,
+        prop_before
+    );
+}
+
+#[test]
+fn automatic_break_works_with_wheels_and_tracks() {
+    use std::sync::Arc;
+    use molla_sim::runtime::{ColliderDesc, ColliderGeometry};
+    use molla_sim::{BodyParams, Heightfield};
+    use molla_solvers::track_forces::TrackDesc;
+    use molla_solvers::wheel_forces::WheelDesc;
+    use molla_vehicle::RigidTire;
+    use molla_vehicle::track::{TrackMaterial, TrackMotor};
+
+    // Wheel fixture: wheel spin joint breaks under an applied load on substep 0.
+    let mut w = world();
+    w.scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let ground = w
+        .scene
+        .insert_collider(ColliderDesc::new(ColliderGeometry::Heightfield(
+            Heightfield::from_scaled(2, 3, vec![0.0; 6], Vec3::new(20.0, 1.0, 10.0)).unwrap(),
+        )))
+        .unwrap();
+    w.wheels.register_ground(&w.scene, ground, None).unwrap();
+    let chassis = w
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * 0.49)),
+            additional_mass: Some(MassProperties {
+                mass: 50.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 10.0,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let wheel = w
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * 0.49)),
+            additional_mass: Some(MassProperties {
+                mass: 5.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let spin = w
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(chassis),
+            child: wheel,
+            kind: JointType::Revolute,
+            axis: -Vec3::Z,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    let mut wheel_col = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.5 });
+    wheel_col.parent = Some(wheel);
+    w.scene.insert_collider(wheel_col).unwrap();
+    w.wheels
+        .insert(
+            &w.scene,
+            WheelDesc {
+                body: wheel,
+                heading_body: chassis,
+                spin_joint: spin,
+                local_heading: Vec3::X,
+                local_hub: Vec3::ZERO,
+                spin_sign: 1.0,
+                radius: 0.5,
+                normal_stiffness: 50_000.0,
+                normal_damping: 2_000.0,
+                tire: Arc::new(RigidTire {
+                    c_kappa: 1000.0,
+                    c_alpha: 1000.0,
+                }),
+            },
+        )
+        .unwrap();
+    w.scene
+        .add_body_wrench(wheel, SpatialVector::new(Vec3::X * 500.0, Vec3::ZERO))
+        .unwrap();
+    w.scene
+        .set_joint_break_limits(spin, limits(Some(100.0), None))
+        .unwrap();
+    w.solver.substeps = 4;
+    w.step(0.02).unwrap();
+    assert!(w.scene.joint_broken(spin).unwrap());
+    assert_eq!(w.joint_break_events().len(), 1);
+    assert_eq!(w.joint_break_events()[0].joint, spin);
+
+    // Track fixture: sprocket joint breaks cleanly during a tracked step.
+    let mut tw = world();
+    tw.scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut tg = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.1, 20.0),
+    });
+    tg.pose = Transform::from_translation(-Vec3::Y * 0.1);
+    tw.scene.insert_collider(tg).unwrap();
+    let tchassis = tw
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * 0.2)),
+            additional_mass: Some(MassProperties {
+                mass: 200.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 40.0,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut belt = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(0.1, 0.06, 0.5),
+    });
+    belt.parent = Some(tchassis);
+    belt.pose = Transform::from_translation(Vec3::new(0.4, -0.08, 0.0));
+    belt.friction = 0.0;
+    let belt_col = tw.scene.insert_collider(belt).unwrap();
+    let sprocket = tw
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new()
+                .with_pose(Transform::from_translation(Vec3::new(0.4, 0.4, -0.3))),
+            additional_mass: Some(MassProperties {
+                mass: 8.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::IDENTITY * 0.3,
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let sjoint = tw
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(tchassis),
+            child: sprocket,
+            kind: JointType::Revolute,
+            axis: Vec3::X,
+            frame_parent: Transform::from_translation(Vec3::new(0.4, 0.2, -0.3)),
+            frame_child: Transform::IDENTITY,
+        })
+        .unwrap();
+    tw.tracks
+        .insert(
+            &tw.scene,
+            TrackDesc {
+                carrier: tchassis,
+                sprocket,
+                spin_joint: sjoint,
+                contact_colliders: vec![belt_col],
+                local_axle: Vec3::X,
+                local_forward: Vec3::Z,
+                pitch_radius: 0.111,
+                material: TrackMaterial::default(),
+                motor: TrackMotor::default(),
+            },
+        )
+        .unwrap();
+    tw.scene
+        .add_body_wrench(sprocket, SpatialVector::new(Vec3::X * 500.0, Vec3::ZERO))
+        .unwrap();
+    tw.scene
+        .set_joint_break_limits(sjoint, limits(Some(100.0), None))
+        .unwrap();
+    tw.solver.substeps = 4;
+    tw.step(0.02).unwrap();
+    assert!(tw.scene.joint_broken(sjoint).unwrap());
+    assert_eq!(tw.joint_break_events().len(), 1);
+    assert_eq!(tw.joint_break_events()[0].joint, sjoint);
+}
