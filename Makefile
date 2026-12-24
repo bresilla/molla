@@ -1757,7 +1757,7 @@ PRIMITIVE_GPU_LANES += test-model-layer-gpu
 
 test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants --test analysis'
 
 test-model-layer-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1
