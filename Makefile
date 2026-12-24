@@ -975,10 +975,6 @@ test-primitives-friction-ten-second-gpu:
 	@echo "static hold hz=$(PRIMITIVE_FRICTION_HZ) wall_budget_seconds=$(PRIMITIVE_FRICTION_TIMEOUT)"
 	@PRIMITIVE_FRICTION_HZ=$(PRIMITIVE_FRICTION_HZ) timeout --kill-after=10s "$(PRIMITIVE_FRICTION_TIMEOUT)" $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_friction_contract gpu_loaded_static_friction_holds_ten_seconds_at_three_step_sizes -- --exact --ignored --nocapture --test-threads=1
 
-.PHONY: test-primitives-coupled-constraints-gpu
-test-primitives-coupled-constraints-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --lib coupled_constraint_gpu::tests -- --ignored --nocapture --test-threads=1
-
 .PHONY: test-primitives-coupled-constraints-cpu
 test-primitives-coupled-constraints-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --lib coupled_constraints -- --nocapture'
@@ -1055,7 +1051,7 @@ test-primitives-contact-pipeline-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=normal_contact_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_drift_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-friction-gpu
-	@$(MAKE) test-primitives-coupled-constraints-gpu
+	@$(MAKE) test-gpu P=molla-solvers T=convex_island_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-coupled-response-gpu
 	@$(MAKE) test-primitives-mixed-contacts-gpu
 	@$(MAKE) test-primitives-contact-islands-gpu
@@ -1737,8 +1733,31 @@ test-sensor-rig-gpu:
 test-strands-rigid:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
 
+.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-fluids-gpu
+SPH_GPU = $(MAKE) test-gpu P=molla-solvers GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
+
+test-air-drag:
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test air_drag'
+
+test-sph:
+	@$(MAKE) test APP_TARGET='--release -p molla-solvers --lib sph_'
+
+test-sph-gpu:
+	@$(SPH_GPU) T=sph_gpu
+
+test-sph-boundary-gpu:
+	@$(SPH_GPU) T=sph_boundary_gpu
+
+test-sph-fsi-gpu:
+	@$(SPH_GPU) T=sph_fsi_gpu
+
+test-sph-granular-gpu:
+	@$(SPH_GPU) T=sph_granular_gpu
+
+test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu
+
 # --- G1 autograd ---
-AUTOGRAD_TESTS := semi_implicit_adjoint trajopt_ilqr
+AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
 PRIMITIVE_CPU_LANES += test-autograd
 .PHONY: test-autograd
 
@@ -1746,3 +1765,15 @@ test-autograd:
 	@$(MAKE) test APP_TARGET='-p molla-autograd --lib'
 	@set -e; for t in $(AUTOGRAD_TESTS); do $(MAKE) test APP_TARGET="-p molla-autograd --test $$t"; done
 	@$(MAKE) test APP_TARGET='-p molla-optim --lib'
+
+# --- A3 model layer ---
+PRIMITIVE_CPU_LANES += test-model-layer
+PRIMITIVE_GPU_LANES += test-model-layer-gpu
+.PHONY: test-model-layer test-model-layer-gpu
+
+test-model-layer:
+	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+
+test-model-layer-gpu:
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1

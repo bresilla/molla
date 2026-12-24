@@ -32,7 +32,7 @@ molla/
 │   ├── molla-vehicle/      terrain, tyres, suspension, powertrain, real-tyre FEM
 │   └── molla/              umbrella crate
 │       ├── src/lib.rs      `pub use molla_x as x;` per member, plus `prelude`
-│       ├── examples/       step_scene, arm_ik_gravcomp, arm_100_rl, diff_arm_reach
+│       ├── examples/       step_scene, arm_ik_gravcomp, arm_100_rl
 │       ├── tests/          prelude-level scenes, Newton oracles, step_scene checks
 │       └── benches/        step_cpu, step_gpu, sensor latency
 └── bin/

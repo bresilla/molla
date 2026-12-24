@@ -12,37 +12,6 @@ use molla_math::{Mat3, Quat, Real, SpatialInertia, SpatialVector, Transform, Vec
 use molla_sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State};
 use molla_solvers::{SemiImplicitSolver, Solver};
 
-/// The real solver, stepped through its own `Solver::step`.
-struct Semi(SemiImplicitSolver);
-
-impl Differentiable for Semi {
-    type Record = SemiImplicitRecord;
-
-    fn forward(
-        &mut self,
-        model: &Model,
-        state_in: &State,
-        control: &Control,
-        contacts: &Contacts,
-        dt: Real,
-        state_out: &mut State,
-    ) -> Result<SemiImplicitRecord> {
-        let record = semi_implicit::record(model, state_in, control, dt)?;
-        self.0
-            .step(model, state_in, control, contacts, dt, state_out)?;
-        Ok(record)
-    }
-
-    fn vjp(
-        &mut self,
-        model: &Model,
-        record: &SemiImplicitRecord,
-        adjoint: &StateGrad,
-    ) -> Result<StepGrads> {
-        semi_implicit::vjp(model, record, adjoint)
-    }
-}
-
 fn axis_angle(axis: [Real; 3], angle: Real) -> Quat {
     Quat::from_axis_angle(Vec3::from_array(axis).normalize(), angle)
 }
@@ -284,7 +253,7 @@ fn semi_implicit_gradcheck_through_solver_steps() {
         })
         .collect();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = Semi(SemiImplicitSolver::new_cpu());
+    let mut solver = SemiImplicitSolver::new_cpu();
     let inputs = [
         Input::State(StateField::BodyQ),
         Input::State(StateField::BodyQd),
@@ -322,7 +291,7 @@ fn semi_implicit_rollout_matches_plain_steps_bitwise() {
         .collect();
     let contacts = Contacts::with_capacity(0);
     let run = rollout(
-        &mut Semi(SemiImplicitSolver::new_cpu()),
+        &mut SemiImplicitSolver::new_cpu(),
         &model,
         &state,
         &controls,
@@ -355,7 +324,7 @@ fn semi_implicit_rollout_matches_plain_steps_bitwise() {
 fn semi_implicit_linearize_matches_fd_jacobian() {
     let (model, state, control) = tumbling_bodies();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = Semi(SemiImplicitSolver::new_cpu());
+    let mut solver = SemiImplicitSolver::new_cpu();
     let x = [StateField::BodyQ, StateField::BodyQd];
     let u = [ControlField::BodyExternalF];
     let mut out = state.clone_host().unwrap();
