@@ -6,7 +6,7 @@ use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
     Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId,
-    Particle,
+    Particle, SdfGrid,
 };
 
 fn engine() -> Engine {
@@ -390,5 +390,74 @@ fn sliding_plate_torque_is_taken_about_its_moving_centre() {
     assert!(
         worst < 0.0005,
         "torque lever arm departs from the layer centroid by {worst} m"
+    );
+}
+
+/// Grains sliding down a tilted plate: mean velocity and plate load after 0.3 s.
+fn slide_on(engine: &Engine, grid: bool) -> (glam::Vec3, glam::Vec3) {
+    let mut cfg = GranularConfig::new([-0.15, 0.0, -0.05], [0.15, 0.2, 0.05]);
+    cfg.cell_size = 0.005;
+    cfg.wall_friction = 0.0;
+    let mut world = GranularWorld::new(engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let half = glam::Vec3::new(0.2, 0.02, 0.1);
+    let shape = if grid {
+        let sdf = SdfGrid::from_fn([-0.21, -0.03, -0.11], [0.21, 0.03, 0.11], 0.0025, |p| {
+            let q = p.abs() - half;
+            q.max(glam::Vec3::ZERO).length() + q.max_element().min(0.0)
+        });
+        ColliderShape::Grid {
+            sdf: world.add_sdf(sdf).unwrap(),
+        }
+    } else {
+        ColliderShape::Box {
+            half_extents: half.to_array(),
+        }
+    };
+    let tilt = glam::Quat::from_rotation_z(-15f32.to_radians());
+    let plate = Collider::new(shape, [0.0, 0.05, 0.0])
+        .with_rotation(tilt.to_array())
+        .with_friction(0.2);
+    world.set_colliders(&[plate]).unwrap();
+    world
+        .spawn_box(
+            [-0.04, 0.09, -0.04],
+            [0.04, 0.12, 0.04],
+            MaterialId(0),
+            0,
+            [0.0; 3],
+        )
+        .unwrap();
+    let mut load = glam::Vec3::ZERO;
+    for _ in 0..18 {
+        world.step(1.0 / 60.0).unwrap();
+        load = glam::Vec3::from(world.read_wrenches().unwrap()[0].force);
+    }
+    let ps = world.read_particles().unwrap();
+    let v = ps
+        .iter()
+        .map(|p| glam::Vec3::from(p.velocity))
+        .sum::<glam::Vec3>()
+        / ps.len() as f32;
+    (v, load)
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn grid_collider_matches_its_analytic_twin() {
+    let engine = engine();
+    let (v_box, f_box) = slide_on(&engine, false);
+    let (v_grid, f_grid) = slide_on(&engine, true);
+    println!("tilted plate: box v {v_box} load {f_box}; grid v {v_grid} load {f_grid}");
+    assert!(
+        v_box.x > 0.1,
+        "grains do not slide on the analytic plate: {v_box}"
+    );
+    assert!(
+        (v_grid - v_box).length() < 0.03 * v_box.length(),
+        "{v_grid} vs {v_box}"
+    );
+    assert!(
+        (f_grid - f_box).length() < 0.03 * f_box.length(),
+        "{f_grid} vs {f_box}"
     );
 }
