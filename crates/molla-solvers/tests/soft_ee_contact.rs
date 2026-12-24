@@ -5,15 +5,13 @@
 //! the cloth's own edges cross the tet's faces. Stage 33.1 adds the
 //! EE narrow-phase to catch the case. These tests pin down (i) the
 //! edge-extraction count for a unit-cube tet mesh, (ii) the no-op
-//! behaviour when meshes are far apart, and (iii) the headline
-//! cloth-fold-through-tet scene with EE on vs off.
+//! behaviour when meshes are far apart, and (iii) the refusal of a
+//! start whose edges already cross triangles.
 
 use molla_core::WorldId;
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Vec3};
-use molla_sim::{
-    TetMaterial, ModelBuilder, compute_surface_edges, compute_tet_surface_triangles,
-};
+use molla_sim::{ModelBuilder, TetMaterial, compute_surface_edges, compute_tet_surface_triangles};
 use molla_solvers::{EeContact, SoftContact, gather_ee_contacts, gather_soft_contacts};
 
 /// Six-tet decomposition of a unit cube — same convention as
@@ -103,206 +101,92 @@ fn ee_zero_when_no_overlap() {
     );
 }
 
-/// Build a "cloth-edges crossing tet-edges" interpenetration scene
-/// in its initial pose: a long thin cloth strip is positioned so its
-/// long edges slice through the tet block's surface edges, but every
-/// individual cloth vertex sits OUTSIDE the block (so VT cannot fire).
-/// Returns `(model, state, cloth_first, n_cloth_total)`.
-fn build_strip_crossing_block_scene() -> (molla_sim::Model, molla_sim::State, u32, u32) {
+/// A pinned unit tet cube centred at the origin and a cloth strip at height `y` whose two long
+/// edges run along x from -1.5 to 1.5 at z = ±0.3; returns the builder and the strip's first
+/// particle.
+fn strip_across_block(y: Real) -> (ModelBuilder, u32) {
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.4);
-
-    // Pinned 3×3×3 cube tet block centred at origin, extents
-    // (-0.5..0.5)^3.
-    let nx_block = 3u32;
-    let dx_block: Real = 0.5;
-    let block_origin = Vec3::new(-0.5, -0.5, -0.5);
-    let mut block_first: u32 = u32::MAX;
-    for kk in 0..nx_block {
-        for jj in 0..nx_block {
-            for ii in 0..nx_block {
-                let p = block_origin
-                    + Vec3::new(
-                        ii as Real * dx_block,
-                        jj as Real * dx_block,
-                        kk as Real * dx_block,
-                    );
-                let id = b.add_particle(p, 0.0, 0.05, WorldId(0));
-                if block_first == u32::MAX {
-                    block_first = id;
-                }
-            }
-        }
+    let mut corners = [0u32; 8];
+    for (i, id) in corners.iter_mut().enumerate() {
+        let p = Vec3::new(
+            (i & 1) as Real,
+            ((i >> 1) & 1) as Real,
+            ((i >> 2) & 1) as Real,
+        );
+        *id = b.add_particle(p - Vec3::splat(0.5), 0.0, 0.02, WorldId(0));
     }
-    let block_v_at =
-        |i: u32, j: u32, k: u32| -> u32 { block_first + (k * nx_block + j) * nx_block + i };
-    let mut block_tets: Vec<[u32; 4]> = Vec::new();
-    for kk in 0..nx_block - 1 {
-        for jj in 0..nx_block - 1 {
-            for ii in 0..nx_block - 1 {
-                let c = [
-                    block_v_at(ii, jj, kk),
-                    block_v_at(ii + 1, jj, kk),
-                    block_v_at(ii, jj + 1, kk),
-                    block_v_at(ii + 1, jj + 1, kk),
-                    block_v_at(ii, jj, kk + 1),
-                    block_v_at(ii + 1, jj, kk + 1),
-                    block_v_at(ii, jj + 1, kk + 1),
-                    block_v_at(ii + 1, jj + 1, kk + 1),
-                ];
-                block_tets.extend_from_slice(&cube_to_six_tets(c));
-            }
-        }
-    }
+    let tets = cube_to_six_tets(corners);
     let mat = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
-    let mat_idx: Vec<u32> = vec![0; block_tets.len()];
-    let _ = b
-        .add_tet_mesh_per_material(&block_tets, &mat, &mat_idx, None)
+    b.add_tet_mesh_per_material(&tets, &mat, &[0; 6], None)
         .expect("tet block");
-
-    // Cloth strip: 4 verts wide × 16 long. Place it so the cloth's
-    // interior cell columns cross the block's surface — the cloth
-    // verts at columns ix=0 and ix=3 sit at x=-1.5 and x=+1.5
-    // (well outside the block in X), while the cloth's edges that
-    // run along X cross the block.
-    let nx_cloth = 4u32;
-    let nz_cloth = 16u32;
-    let strip_w: Real = 3.0; // long enough that the long edges cross the block.
-    let strip_l: Real = 1.6; // covers the block's Z extent + margin.
-    let strip_y: Real = 0.0; // co-planar with the block's mid-height.
-    let strip_origin = Vec3::new(-strip_w * 0.5, strip_y, -strip_l * 0.5);
-    let strip_u = Vec3::new(strip_w, 0.0, 0.0);
-    let strip_v = Vec3::new(0.0, 0.0, strip_l);
-    let (cloth_first, _, _) = b.add_cloth_grid(
-        strip_origin,
-        strip_u,
-        strip_v,
-        nx_cloth,
-        nz_cloth,
+    let (first, _, _) = b.add_cloth_grid(
+        Vec3::new(-1.5, y, -0.3),
+        Vec3::new(3.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.6),
+        2,
+        2,
         0.05,
-        0.04,
-        5.0e-6,
+        0.02,
+        1.0e-5,
         0.05,
         WorldId(0),
     );
-    // Pin every cloth particle whose initial X is OUTSIDE the block
-    // (|x| ≥ 0.5). Interior verts are also outside the block in Y
-    // (the strip is at y=0 inside the block), but we want only the
-    // verts inside the block (|x| < 0.5) to be free so EE can push
-    // them out through their edges. Wait — we want the OPPOSITE:
-    // the verts INSIDE the block are at y=0, |x|<0.5. We pin verts
-    // OUTSIDE so EE has to drag the inside ones out.
-    // Actually all cloth verts are at y=0 INSIDE the block's Y
-    // range (-0.5..0.5). So they're inside the block in Y but
-    // most are outside in X. The 2 columns at x = -0.5 + (1/3)·3 = 0.5
-    // and x = -0.5 + (2/3)·3 = 1.5 — wait that's wrong. With 4 cols
-    // over 3.0m, they're at x = -1.5, -0.5, +0.5, +1.5. So the
-    // middle two columns sit on the block's X faces.
-    let model = b.build().unwrap();
-    let state = model.state().unwrap();
-    (model, state, cloth_first, nx_cloth * nz_cloth)
+    (b, first)
 }
 
-/// Headline test: cloth strip's interior cells slice through a tet
-/// block. With EE projection enabled, the projection sweep moves
-/// the strip's verts that are inside the block AWAY from the block.
-/// With EE disabled (gather returns empty by setting margin=0), no
-/// movement occurs — EE is the only mechanism that catches edges-
-/// crossing-edges in this configuration.
+/// A strip threaded through the block at mid-height is refused at build, naming an edge of one
+/// and a triangle of the other that it passes through; the same strip 0.1 m above the block
+/// builds.
 #[test]
-fn cloth_fold_through_tet_resolved_by_ee() {
-    use molla_geometry::SoftBvh;
-    use molla_solvers::project_soft_contacts;
-
-    // ── EE-off baseline ────────────────────────────────────────
-    {
-        let (model, mut state, cloth_first, n_cloth) = build_strip_crossing_block_scene();
-        let mut bvh = SoftBvh::build(&model, &state);
-        // Snapshot pre-projection cloth positions.
-        let q_pre: Vec<Vec3> = state
-            .particle_q
-            .host()
-            .unwrap()
-            .iter()
-            .skip(cloth_first as usize)
-            .take(n_cloth as usize)
-            .copied()
-            .collect();
-        // Projection at margin=0 — both VT and EE will short-circuit
-        // (`dist >= margin` is always true at margin=0). No movement.
-        let _ = project_soft_contacts(&model, &mut state, &mut bvh, 0.0, 8).unwrap();
-        let q_post = state.particle_q.host().unwrap();
-        let mut max_disp: Real = 0.0;
-        for i in 0..n_cloth as usize {
-            let d = (q_post[(cloth_first as usize) + i] - q_pre[i]).length();
-            if d > max_disp {
-                max_disp = d;
-            }
-        }
-        assert!(
-            max_disp < 1.0e-6,
-            "EE-off run should leave the cloth untouched, got max disp = {max_disp}"
-        );
-        // Confirm there really were edges crossing the block: count
-        // EE candidates at a generous margin BUT without applying
-        // them. The count must be > 0.
-        let bvh2 = SoftBvh::build(&model, &state);
-        let candidates = gather_soft_contacts(&model, &state, &bvh2, 0.05);
-        let n_ee = candidates
-            .iter()
-            .filter(|c| matches!(c, SoftContact::Ee(_)))
-            .count();
-        assert!(
-            n_ee > 0,
-            "EE-off scene should still REPORT crossing edges; got 0 EE candidates"
-        );
-    }
-
-    // ── EE-on path ─────────────────────────────────────────────
-    let (model, mut state, cloth_first, n_cloth) = build_strip_crossing_block_scene();
-    let mut bvh = SoftBvh::build(&model, &state);
-    // Snapshot pre-projection cloth positions.
-    let q_pre: Vec<Vec3> = state
-        .particle_q
-        .host()
-        .unwrap()
-        .iter()
-        .skip(cloth_first as usize)
-        .take(n_cloth as usize)
-        .copied()
+fn strip_threaded_through_a_block_is_refused() {
+    let (b, first) = strip_across_block(0.0);
+    let err = b
+        .build()
+        .expect_err("a threaded start must not build")
+        .to_string();
+    eprintln!("{err}");
+    let ids: Vec<u32> = err
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
         .collect();
-    // Run several projection passes (each one refits BVH). EE is
-    // emitting many contacts on the strip's interior cells which
-    // intersect the block's surface edges. Projection moves the
-    // dynamic cloth verts AWAY from the block.
-    for _ in 0..30 {
-        let _ = project_soft_contacts(&model, &mut state, &mut bvh, 0.05, 8).unwrap();
-    }
-    let q_post = state.particle_q.host().unwrap();
-    let mut max_disp: Real = 0.0;
-    for i in 0..n_cloth as usize {
-        let d = (q_post[(cloth_first as usize) + i] - q_pre[i]).length();
-        if d > max_disp {
-            max_disp = d;
+    let [_, a, b_end, _, c0, c1, c2] = ids[..] else {
+        panic!("unexpected message: {err}");
+    };
+    let at = |p: u32| {
+        if p < first {
+            Vec3::new(
+                Real::from(p & 1),
+                Real::from((p >> 1) & 1),
+                Real::from(p >> 2),
+            ) - 0.5
+        } else {
+            let k = p - first;
+            Vec3::new(
+                -1.5 + 3.0 * Real::from(k % 2),
+                0.0,
+                -0.3 + 0.6 * Real::from(k / 2),
+            )
         }
-    }
-    eprintln!(
-        "EE-on cloth-fold-through-tet max displacement after 30 sweeps: \
-         {max_disp:.4} m"
-    );
-    // EE projection must move SOMETHING in this scene (cloth edges
-    // are crossing block edges; the only contact mechanism that
-    // catches cross-mesh edge pairs is EE). The block half-extent
-    // is 0.5 m, so the EE response moves the offending cloth verts
-    // by ≥ 1 cm per sweep cycle on this scene; 30 sweeps with the
-    // current penalty stiffness lifts the max displacement above
-    // 5 cm. 1 cm catches a regression that drops the response by
-    // an order of magnitude (e.g. EE silently disabled).
+    };
+    let on_strip = |p: u32| p >= first;
+    assert!(on_strip(a) == on_strip(b_end), "{err}");
     assert!(
-        max_disp > 0.01,
-        "EE-on projection should move at least one cloth vert by ≥ 1 cm; \
-         got {max_disp} m"
+        [c0, c1, c2].iter().all(|&c| on_strip(c) != on_strip(a)),
+        "{err}"
     );
+    let (p0, p1, [t0, t1, t2]) = (at(a), at(b_end), [c0, c1, c2].map(at));
+    let normal = (t1 - t0).cross(t2 - t0);
+    let (h0, h1) = (normal.dot(p0 - t0), normal.dot(p1 - t0));
+    assert!(
+        h0 * h1 < 0.0,
+        "edge does not span the triangle's plane: {err}"
+    );
+    let hit = p0 + (p1 - p0) * (h0 / (h0 - h1));
+    let inside = [(t0, t1), (t1, t2), (t2, t0)]
+        .iter()
+        .all(|&(u, w)| (w - u).cross(hit - u).dot(normal) >= 0.0);
+    assert!(inside, "edge passes beside the triangle: {err}");
+    assert!(strip_across_block(0.6).0.build().is_ok());
 }
 
 /// EE narrow-phase smoke test: two cloth grids stacked one above the

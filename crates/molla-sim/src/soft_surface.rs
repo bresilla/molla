@@ -130,3 +130,78 @@ pub fn compute_surface_edges(tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
     }
     out
 }
+
+/// First soft edge and soft triangle, by edge then triangle index, that cross at positions
+/// `q`. Only pairs that can come into contact count: an edge and a triangle of different
+/// surfaces, or of one self-colliding surface when they share no vertex.
+#[must_use]
+pub fn first_soft_crossing(
+    q: &[molla_math::Vec3],
+    surfaces: &[SoftSurface],
+    tris: &[[u32; 3]],
+    edges: &[[u32; 2]],
+) -> Option<(usize, usize)> {
+    use molla_math::Vec3;
+    let owner = |count: fn(&SoftSurface) -> (u32, u32), len: usize| {
+        let mut of = vec![0usize; len];
+        for (s, surface) in surfaces.iter().enumerate() {
+            let (lo, n) = count(surface);
+            of[lo as usize..(lo + n) as usize].fill(s);
+        }
+        of
+    };
+    let tri_surface = owner(|s| (s.tri_offset, s.tri_count), tris.len());
+    let edge_surface = owner(|s| (s.edge_offset, s.edge_count), edges.len());
+    let at = |i: u32| q[i as usize];
+    let mut order: Vec<(Real, Real, usize)> = tris
+        .iter()
+        .enumerate()
+        .map(|(t, tri)| {
+            let xs = tri.map(|i| at(i).x);
+            (xs[0].min(xs[1]).min(xs[2]), xs[0].max(xs[1]).max(xs[2]), t)
+        })
+        .collect();
+    order.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let widest = order.iter().map(|o| o.1 - o.0).fold(0.0, Real::max);
+    let crosses = |p0: Vec3, p1: Vec3, [a, b, c]: [Vec3; 3]| {
+        let (d, e1, e2) = (p1 - p0, b - a, c - a);
+        let h = d.cross(e2);
+        let det = e1.dot(h);
+        if det.abs() <= 1.0e-12 * d.length() * e1.length() * e2.length() {
+            return false;
+        }
+        let s = p0 - a;
+        let u = s.dot(h) / det;
+        let k = s.cross(e1);
+        let v = d.dot(k) / det;
+        let t = e2.dot(k) / det;
+        (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&t)
+    };
+    let mut first: Option<(usize, usize)> = None;
+    for (e, edge) in edges.iter().enumerate() {
+        let (p0, p1) = (at(edge[0]), at(edge[1]));
+        let (lo, hi) = (p0.x.min(p1.x), p0.x.max(p1.x));
+        let begin = order.partition_point(|o| o.0 < lo - widest);
+        let end = order.partition_point(|o| o.0 <= hi);
+        for &(min_x, max_x, t) in &order[begin..end] {
+            if max_x < lo || first.is_some_and(|f| f <= (e, t)) {
+                continue;
+            }
+            let (se, st) = (edge_surface[e], tri_surface[t]);
+            if se == st && !surfaces[se].self_collision {
+                continue;
+            }
+            let tri = tris[t];
+            if tri.contains(&edge[0]) || tri.contains(&edge[1]) || min_x > hi {
+                continue;
+            }
+            if crosses(p0, p1, tri.map(at)) {
+                first = Some((e, t));
+            }
+        }
+        if first.is_some_and(|f| f.0 == e) {
+            break;
+        }
+    }
+    first
+}
