@@ -58,6 +58,7 @@ pub(crate) use super::super::shared_conditioned_core as shared_core;
 #[path = "soil_newton_unit_division_tests.rs"]
 mod unit_division_tests;
 
+#[allow(clippy::assertions_on_constants)]
 pub(crate) fn new(
     engine: &Engine,
     input: SoilNewtonInputs<'_>,

@@ -114,10 +114,10 @@ fn admm_shared_iterate_layout_and_ownership() {
                 .count(),
             2
         );
-        if n == 10 {
-            if let Some(path) = std::env::var_os("MOLLA_ADMM_SHARED_ITERATE_ARTIFACT") {
-                std::fs::write(path, source).unwrap();
-            }
+        if n == 10
+            && let Some(path) = std::env::var_os("MOLLA_ADMM_SHARED_ITERATE_ARTIFACT")
+        {
+            std::fs::write(path, source).unwrap();
         }
     }
 }

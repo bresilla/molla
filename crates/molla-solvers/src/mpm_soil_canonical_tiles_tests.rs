@@ -277,7 +277,7 @@ fn canonical_gpu_capture_codec_reframe_restore_resume_and_writeback() {
             MpmSoilCanonicalTileArchive::from_bytes(&canonical.to_bytes(), 129).unwrap();
         assert_eq!(bytes(&select(&loaded, &evolved)), evolved.to_bytes());
         let origin = evolved.origin.map(|v| v + 0.000244140625);
-        let grid = evolved.soil.cfg.grid_origin.map(|v| v - 0.000244140625);
+        let grid = evolved.soil.cfg.grid_origin.map(|v| v - 0.000_244_140_63);
         let keys: Vec<_> = loaded.tiles().collect();
         let selected = loaded.select(&keys, 129, origin, grid).unwrap();
         let mut restored =

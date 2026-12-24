@@ -92,6 +92,7 @@ fn buffers(s: &Solver) -> [&wgpu::Buffer; 5] {
 }
 
 impl Shadow {
+    #[allow(clippy::assertions_on_constants)]
     pub(crate) fn new(
         engine: &Engine,
         input: SoilNewtonInputs<'_>,

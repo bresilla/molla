@@ -892,8 +892,8 @@ fn arithmetic_fixtures(engine: &Engine, arithmetic: NewtonVariant) {
     ] {
         let p = Reference::new(&f, f.free.iter().map(|&q| q as f64).collect());
         let zero = vec![0.0; 6 * p.contacts.len()];
-        let (op, _, _) = create_operator(&engine, &f, &p, &zero, &zero);
-        assert_eq!(encode(&engine, &op, true), 0);
+        let (op, _, _) = create_operator(engine, &f, &p, &zero, &zero);
+        assert_eq!(encode(engine, &op, true), 0);
         let solver = create_capacity_arithmetic(
             engine,
             &op,
@@ -901,8 +901,8 @@ fn arithmetic_fixtures(engine: &Engine, arithmetic: NewtonVariant) {
             capacity(p.free.len(), f.contacts.len()),
             arithmetic,
         );
-        let first = check(&engine, &solver, &f, &p);
-        assert_eq!(first, check(&engine, &solver, &f, &p));
+        let first = check(engine, &solver, &f, &p);
+        assert_eq!(first, check(engine, &solver, &f, &p));
     }
 }
 
@@ -1394,13 +1394,13 @@ fn wall_release_unequal_gaps(
             }
             let p = Reference::new(&f, vec![-f64::from(sign)]);
             let zero = vec![0.; 12];
-            let (op, _, _) = create_operator(&engine, &f, &p, &zero, &zero);
-            assert_eq!(encode(&engine, &op, true), 0);
-            let solver = create(&engine, &op, &p);
-            let x = check(&engine, &solver, &f, &p);
+            let (op, _, _) = create_operator(engine, &f, &p, &zero, &zero);
+            assert_eq!(encode(engine, &op, true), 0);
+            let solver = create(engine, &op, &p);
+            let x = check(engine, &solver, &f, &p);
             assert!(x[9 + axis].abs() <= 1e-6);
             assert!(f64::from(sign) * x[3 + axis] > 7.);
-            assert_eq!(x, check(&engine, &solver, &f, &p));
+            assert_eq!(x, check(engine, &solver, &f, &p));
         }
     }
 }
@@ -1876,13 +1876,13 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         );
         return;
     }
-    let mass = storage(&engine, &f.mass);
-    let free = storage(&engine, &pairs);
-    let rows = storage(&engine, &f.rows);
+    let mass = storage(engine, &f.mass);
+    let free = storage(engine, &pairs);
+    let rows = storage(engine, &f.rows);
     let response_values = response.clone();
-    let response = storage(&engine, &response);
-    let contacts = buffer(&engine, &f.contacts, 64);
-    let upstream = storage(&engine, &[0u32]);
+    let response = storage(engine, &response);
+    let contacts = buffer(engine, &f.contacts, 64);
+    let upstream = storage(engine, &[0u32]);
     #[cfg(all(feature = "stagnant-branch-newton", not(target_arch = "wasm32")))]
     if let Some(output) = std::env::var_os("MOLLA_NEWTON_CERTIFICATION_ISOLATED") {
         assert!(
@@ -1973,8 +1973,8 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         return;
     }
     if std::env::var_os("MOLLA_NEWTON_PUBLICATION_TRACE").is_some() {
-        let state = storage(&engine, &archived_state);
-        let status = storage(&engine, &archived_report);
+        let state = storage(engine, &archived_state);
+        let status = storage(engine, &archived_report);
         publication_trace_tests::trace(
             engine,
             crate::soil_newton_publish_gpu::SoilNewtonPublishInputs {
@@ -2174,7 +2174,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         constructor
     };
     let mut solver = constructor(
-        &engine,
+        engine,
         SoilNewtonInputs {
             mass: &mass,
             free_rates: &free,
@@ -2367,7 +2367,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         assert_eq!(archived_report[0], 0);
         assert!(std::env::var_os("MOLLA_NEWTON_FAILURE_TIMESTAMPS").is_some());
         cost_tests::compare_release_cost(
-            &engine,
+            engine,
             &solver,
             SoilNewtonInputs {
                 mass: &mass,
@@ -2387,7 +2387,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         );
     }
     if std::env::var_os("MOLLA_NEWTON_FAILURE_NO_PRECONDITIONER").is_some() {
-        solver.use_identity_preconditioner(&engine);
+        solver.use_identity_preconditioner(engine);
     }
     let warm = cpu_seed_gpu || std::env::var_os("MOLLA_NEWTON_FAILURE_WARM").is_some();
     assert!(
@@ -2469,7 +2469,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
     if advance > 0 {
         assert!(linear_probe && warm);
         for step in 0..advance {
-            let advanced = run(&engine, &solver, false);
+            let advanced = run(engine, &solver, false);
             eprintln!("FB advance step={step} report={advanced:?}");
             assert_eq!(advanced[0], 8);
             engine.queue().unwrap().write_buffer(
@@ -2480,7 +2480,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         }
     }
     if linear_probe && advance > 0 {
-        solver.use_linear_probe(&engine);
+        solver.use_linear_probe(engine);
     }
     assert!(captured_seed.is_none() || (!warm && !linear_probe && advance == 0));
     let execute = || {
@@ -2495,7 +2495,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
                 bytemuck::cast_slice(&[0u32; 8]),
             );
         }
-        run(&engine, &solver, !warm && captured_seed.is_none())
+        run(engine, &solver, !warm && captured_seed.is_none())
     };
     let status = execute();
     let repeats = std::env::var("MOLLA_NEWTON_FAILURE_REPEATS")
@@ -2512,7 +2512,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
     let expected_buffers: Vec<_> = if repeats > 1 {
         repeated_buffers
             .iter()
-            .map(|(_, buffer)| capture::read(&engine, buffer))
+            .map(|(_, buffer)| capture::read(engine, buffer))
             .collect()
     } else {
         Vec::new()
@@ -2521,7 +2521,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         assert_eq!(execute(), status);
         for ((name, buffer), expected) in repeated_buffers.iter().zip(&expected_buffers) {
             assert_eq!(
-                &capture::read(&engine, buffer),
+                &capture::read(engine, buffer),
                 expected,
                 "cold repeat {name}"
             );
@@ -2537,9 +2537,9 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         );
     }
     let publication: [u32; 8] = bytemuck::pod_read_unaligned(
-        &capture::read(&engine, solver.publication_status_buffer())[..32],
+        &capture::read(engine, solver.publication_status_buffer())[..32],
     );
-    let states = values(&engine, solver.state_buffer());
+    let states = values(engine, solver.state_buffer());
     if let Some(output) = std::env::var_os("MOLLA_NEWTON_BARRIER_FOLD_OUTPUT") {
         let folded = std::env::var_os("MOLLA_NEWTON_BARRIER_FOLD").is_some();
         let control = std::env::var_os("MOLLA_NEWTON_BARRIER_FOLD_CONTROL").is_some();
@@ -2591,10 +2591,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         assert_eq!(meta["method"], solver.failure_method().name());
         assert_eq!(status, archived_report);
         assert_eq!(publication, std::array::from_fn(|i| word(24 + i)));
-        assert_eq!(
-            capture::read(&engine, solver.state_buffer()),
-            archived_state
-        );
+        assert_eq!(capture::read(engine, solver.state_buffer()), archived_state);
         eprintln!("same-solve initial guess: exact archived report/publication/state");
     }
     if let Some(output) = std::env::var_os("MOLLA_NEWTON_PIVOT_INSPECT_OUTPUT") {
@@ -2602,12 +2599,9 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
             warm && conditioned && std::env::var_os("MOLLA_NEWTON_PIVOT_INSPECT_CONTACT").is_some()
         );
         assert_eq!(status[0], 8);
-        assert_eq!(
-            capture::read(&engine, solver.state_buffer()),
-            archived_state
-        );
-        let scratch = values(&engine, solver.precision_local_buffer());
-        let blocks = solver.logical_scratch_values(&engine, 0);
+        assert_eq!(capture::read(engine, solver.state_buffer()), archived_state);
+        let scratch = values(engine, solver.precision_local_buffer());
+        let blocks = solver.logical_scratch_values(engine, 0);
         let output = std::path::PathBuf::from(output);
         assert!(!output.exists(), "refusing to overwrite pivot inspection");
         let result = serde_json::json!({"acceptance": false, "report": status,
@@ -2642,7 +2636,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         let linear = Linearization::new(&reference, &x);
         let cpu_f = reference.residual(&x);
         let directions = solver.direction_buffer();
-        let paired_blocks = solver.logical_scratch_values(&engine, 0);
+        let paired_blocks = solver.logical_scratch_values(engine, 0);
         let blocks: Vec<f64> = paired_blocks
             .chunks_exact(114)
             .flat_map(|block| {
@@ -2653,8 +2647,8 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
                 )
             })
             .collect();
-        let directions = values(&engine, directions);
-        let basis = values(&engine, solver.basis_buffer());
+        let directions = values(engine, directions);
+        let basis = values(engine, solver.basis_buffer());
         let d: Vec<_> = p
             .contacts
             .iter()
@@ -2817,7 +2811,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
             64,
         );
         let assembled_d = apply_blocks(&assembled_pre, &assembled_y);
-        let inverse = solver.logical_scratch_values(&engine, 1);
+        let inverse = solver.logical_scratch_values(engine, 1);
         let gpu_pre: Vec<[[f64; 6]; 6]> = reference
             .contacts
             .iter()
@@ -2898,7 +2892,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         use crate::soil_newton_precise_tests::shader_clock::{TRACE_BYTES, phase_names};
         assert!(std::env::var_os("MOLLA_NEWTON_SUCCESS_EXACT").is_some());
         assert!(p.physical_error(&x) <= 1e-6);
-        let bytes = capture::read(&engine, solver.clock_buffer());
+        let bytes = capture::read(engine, solver.clock_buffer());
         assert_eq!(bytes.len() as u64, TRACE_BYTES);
         let words: &[u32] = bytemuck::cast_slice(&bytes);
         let phases: Vec<_> = phase_names()
@@ -2926,7 +2920,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
     if expected == 0 {
         assert_eq!(publication[0], 0);
         super::publication::verify_outputs(
-            &engine,
+            engine,
             solver.outputs_buffer(),
             solver.rates_buffer(),
             &f,
@@ -2945,7 +2939,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
             ] {
                 std::fs::write(
                     output.join(format!("{name}.bin")),
-                    capture::read(&engine, buffer),
+                    capture::read(engine, buffer),
                 )
                 .unwrap();
             }
@@ -3013,7 +3007,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
                     "newton_limit": word(5), "krylov_limit": word(6),
                     "physical_error": physical_error, "physical_limit": 1e-6,
                     "exact_repeats": repeats, "report": status, "publication": publication,
-                    "matches_archived_state": capture::read(&engine, solver.state_buffer()) == archived_state,
+                    "matches_archived_state": capture::read(engine, solver.state_buffer()) == archived_state,
                 });
                 std::fs::write(
                     output.join("profile.json"),
@@ -3024,10 +3018,7 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
         }
     } else {
         assert_eq!(&status[..4], &archived_report[..4]);
-        assert_eq!(
-            capture::read(&engine, solver.state_buffer()),
-            archived_state
-        );
+        assert_eq!(capture::read(engine, solver.state_buffer()), archived_state);
     }
     if std::env::var_os("MOLLA_NEWTON_FAILURE_CPU_CONTROL").is_some() {
         let mut alternate = Reference::new(&f, p.free.clone());
@@ -3117,24 +3108,24 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
                 0,
                 bytemuck::cast_slice(&[0u32; 8]),
             );
-            let released = run(&engine, &solver, false);
+            let released = run(engine, &solver, false);
             eprintln!("wall-release GPU control={released:?}");
             assert_eq!(released[0], 0);
             super::publication::verify_outputs(
-                &engine,
+                engine,
                 solver.outputs_buffer(),
                 solver.rates_buffer(),
                 &f,
-                &p,
+                p,
             );
         }
-        let (cpu, steps, inner) = solve(&p, control_seed).unwrap();
+        let (cpu, steps, inner) = solve(p, control_seed).unwrap();
         eprintln!(
             "CPU control from failed candidate steps={steps} inner={inner} physical={:e} residual={:e}",
             p.physical_error(&cpu),
             norm(&p.residual(&cpu))
         );
-        verify_solution(&f, &p, &cpu);
+        verify_solution(&f, p, &cpu);
         let mut seeds = vec![crate::soil_newton_operator_gpu::SoilNewtonState::default(); c.max(1)];
         for (contact, local) in p.contacts.iter().zip(cpu.chunks_exact(6)) {
             seeds[contact.index] = state(local);
@@ -3149,15 +3140,15 @@ fn replay_packet(root: &std::path::Path, shared_engine: Option<&Engine>) {
             0,
             bytemuck::cast_slice(&[0u32; 8]),
         );
-        let seeded = run(&engine, &solver, false);
+        let seeded = run(engine, &solver, false);
         eprintln!("CPU-seeded GPU control={seeded:?}");
         assert_eq!(seeded[0], 0);
         super::publication::verify_outputs(
-            &engine,
+            engine,
             solver.outputs_buffer(),
             solver.rates_buffer(),
             &f,
-            &p,
+            p,
         );
     }
 }
@@ -3223,17 +3214,17 @@ fn reuse_and_faults_on(engine: &Engine, arithmetic: NewtonVariant) {
     let f = spread_contacts(&articulated(65), 4096, 63);
     let p = Reference::new(&f, f.free.iter().map(|&q| q as f64).collect());
     let x = vec![0.0; 6 * p.contacts.len()];
-    let (op, _, _) = create_operator(&engine, &f, &p, &x, &x);
-    assert_eq!(encode(&engine, &op, true), 0);
+    let (op, _, _) = create_operator(engine, &f, &p, &x, &x);
+    assert_eq!(encode(engine, &op, true), 0);
     let solver = create_capacity_arithmetic(
-        &engine,
+        engine,
         &op,
         &p,
         capacity(p.free.len(), f.contacts.len()),
         arithmetic,
     );
-    let first = check(&engine, &solver, &f, &p);
-    let status = run(&engine, &solver, false);
+    let first = check(engine, &solver, &f, &p);
+    let status = run(engine, &solver, false);
     assert_eq!(&status[..2], &[0, 0]);
     for buffer in solver.scratch_buffers() {
         engine.queue().unwrap().write_buffer(
@@ -3242,36 +3233,36 @@ fn reuse_and_faults_on(engine: &Engine, arithmetic: NewtonVariant) {
             bytemuck::cast_slice(&vec![f32::NAN; buffer.size() as usize / 4]),
         );
     }
-    assert_eq!(first, check(&engine, &solver, &f, &p));
+    assert_eq!(first, check(engine, &solver, &f, &p));
     engine
         .queue()
         .unwrap()
         .write_buffer(op.status_buffer(), 0, bytemuck::bytes_of(&1u32));
-    assert_eq!(run(&engine, &solver, true)[0], 1);
+    assert_eq!(run(engine, &solver, true)[0], 1);
     assert!(
-        capture::read(&engine, solver.outputs_buffer())
+        capture::read(engine, solver.outputs_buffer())
             .iter()
             .all(|&b| b == 0)
     );
     assert!(
-        capture::read(&engine, solver.rates_buffer())
+        capture::read(engine, solver.rates_buffer())
             .iter()
             .all(|&b| b == 0)
     );
-    assert_eq!(encode(&engine, &op, true), 0);
-    assert_eq!(run(&engine, &solver, false)[0], 1);
-    assert_eq!(first, check(&engine, &solver, &f, &p));
+    assert_eq!(encode(engine, &op, true), 0);
+    assert_eq!(run(engine, &solver, false)[0], 1);
+    assert_eq!(first, check(engine, &solver, &f, &p));
     let contacts = op.point_inputs()[2];
-    let original = capture::read(&engine, contacts);
+    let original = capture::read(engine, contacts);
     engine
         .queue()
         .unwrap()
         .write_buffer(contacts, 0, bytemuck::bytes_of(&f32::NAN));
-    assert_eq!(run(&engine, &solver, true)[0], 1);
+    assert_eq!(run(engine, &solver, true)[0], 1);
     engine.queue().unwrap().write_buffer(contacts, 0, &original);
-    assert_eq!(first, check(&engine, &solver, &f, &p));
+    assert_eq!(first, check(engine, &solver, &f, &p));
     let bounded = create_capacity_arithmetic(
-        &engine,
+        engine,
         &op,
         &p,
         SoilNewtonCapacity {
@@ -3280,13 +3271,13 @@ fn reuse_and_faults_on(engine: &Engine, arithmetic: NewtonVariant) {
         },
         arithmetic,
     );
-    let status = run(&engine, &bounded, true);
+    let status = run(engine, &bounded, true);
     assert_eq!(&status[..2], &[8, 1]);
-    assert_eq!(run(&engine, &bounded, false), status);
+    assert_eq!(run(engine, &bounded, false), status);
     assert!(solver.shares_program_with(&bounded));
     assert_ne!(solver.state_buffer(), bounded.state_buffer());
     assert_ne!(solver.status_buffer(), bounded.status_buffer());
-    assert_eq!(first, check(&engine, &solver, &f, &p));
+    assert_eq!(first, check(engine, &solver, &f, &p));
 }
 
 #[test]
@@ -3456,23 +3447,22 @@ fn empty_and_mass_on(engine: &Engine, arithmetic: NewtonVariant) {
     f.contacts.clear();
     f.rows.clear();
     let mut p = Reference::new(&f, f.free.iter().map(|&q| q as f64).collect());
-    let (op, _, _) = create_operator(&engine, &f, &p, &[], &[]);
-    assert_eq!(encode(&engine, &op, true), 0);
-    let solver =
-        create_capacity_arithmetic(&engine, &op, &p, capacity(p.free.len(), 0), arithmetic);
-    assert!(check(&engine, &solver, &f, &p).is_empty());
-    assert_eq!(&run(&engine, &solver, false)[..2], &[0, 0]);
+    let (op, _, _) = create_operator(engine, &f, &p, &[], &[]);
+    assert_eq!(encode(engine, &op, true), 0);
+    let solver = create_capacity_arithmetic(engine, &op, &p, capacity(p.free.len(), 0), arithmetic);
+    assert!(check(engine, &solver, &f, &p).is_empty());
+    assert_eq!(&run(engine, &solver, false)[..2], &[0, 0]);
     p.mass[0] = f32::NAN;
     let invalid =
-        create_capacity_arithmetic(&engine, &op, &p, capacity(p.free.len(), 0), arithmetic);
-    assert_eq!(run(&engine, &invalid, true)[0], 1);
+        create_capacity_arithmetic(engine, &op, &p, capacity(p.free.len(), 0), arithmetic);
+    assert_eq!(run(engine, &invalid, true)[0], 1);
     assert!(
-        capture::read(&engine, invalid.outputs_buffer())
+        capture::read(engine, invalid.outputs_buffer())
             .iter()
             .all(|&b| b == 0)
     );
     assert!(
-        capture::read(&engine, invalid.rates_buffer())
+        capture::read(engine, invalid.rates_buffer())
             .iter()
             .all(|&b| b == 0)
     );

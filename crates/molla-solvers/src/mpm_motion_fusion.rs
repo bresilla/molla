@@ -14,7 +14,7 @@ fn fused_source() -> String {
 }
 
 impl MpmSimulation {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "parallel-indices-newton"))]
     pub(crate) fn inject_fused_motion_fault_at(&mut self, counter: u32) -> wgpu::ComputePipeline {
         let guard = self.motion_guard.as_ref().expect("prepared guard");
         assert!(guard.fuse_projection);
@@ -55,7 +55,7 @@ impl MpmSimulation {
         original
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "parallel-indices-newton"))]
     pub(crate) fn restore_fused_motion_pipeline(&mut self, pipeline: wgpu::ComputePipeline) {
         self.motion_guard.as_mut().unwrap().fusion = Some(pipeline);
     }
@@ -115,11 +115,11 @@ impl MpmSimulation {
                 self.motion_guard.as_mut().unwrap().fusion = Some(pipeline);
             }
         }
-        if let Some(guard) = &mut self.motion_guard {
-            if guard.fuse_projection != enabled {
-                guard.fuse_projection = enabled;
-                self.invalidate_prepared_steps();
-            }
+        if let Some(guard) = &mut self.motion_guard
+            && guard.fuse_projection != enabled
+        {
+            guard.fuse_projection = enabled;
+            self.invalidate_prepared_steps();
         }
         Ok(())
     }

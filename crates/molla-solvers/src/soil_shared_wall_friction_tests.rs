@@ -595,8 +595,8 @@ fn shared_wall_projected_merit_cancellation() {
 }
 
 fn validate_split_preparation(candidate: &str) {
-    let module = wgpu::naga::front::wgsl::parse_str(&candidate)
-        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&candidate)));
+    let module = wgpu::naga::front::wgsl::parse_str(candidate)
+        .unwrap_or_else(|e| panic!("{}", e.emit_to_string(candidate)));
     wgpu::naga::valid::Validator::new(
         wgpu::naga::valid::ValidationFlags::all(),
         wgpu::naga::valid::Capabilities::all(),
@@ -971,7 +971,7 @@ fn captured_fixture(root: &std::path::Path) -> Fixture {
     let contact_bytes = std::fs::read(root.join("contacts.bin")).unwrap();
     assert_eq!(row_bytes.len(), 16 * c.max(1) * n);
     assert_eq!(contact_bytes.len(), 64 * c.max(1));
-    let f = Fixture {
+    Fixture {
         mass: words("mass", n * n),
         free: words("free", n),
         rows: row_bytes
@@ -984,8 +984,7 @@ fn captured_fixture(root: &std::path::Path) -> Fixture {
             .take(c)
             .map(bytemuck::pod_read_unaligned)
             .collect(),
-    };
-    f
+    }
 }
 
 fn captured_probe(sweeps: u32, chunk: u32, prepare_only: bool, native: bool, split: bool) {

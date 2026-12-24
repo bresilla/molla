@@ -132,6 +132,7 @@ pub(crate) fn attach(engine: &Engine, owner: &mut ExperimentalSoilNewtonGpu) -> 
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants, clippy::nonminimal_bool)]
 fn newton_common_handoff_contract() {
     let nested = "fn probe() {\nif true {\n}\n}\nfn next() {}";
     assert_eq!(

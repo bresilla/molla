@@ -1474,7 +1474,7 @@ impl RuntimeGpu {
             self.native_prediction = Some((sub_dt, budget));
             native_substep_changed = true;
         }
-        if native_substep_changed
+        if (native_substep_changed
             || self.compiled.as_ref().is_none_or(|c| {
                 c.stamp != scene.model_stamp()
                     || c.extra_shape_exclusions != extra_shape_exclusions
@@ -1485,19 +1485,18 @@ impl RuntimeGpu {
                     || c.reactions
                         .as_ref()
                         .is_some_and(|r| r.substeps != solver.substeps.max(1))
-            })
-        {
-            if let Err(err) = self.compile(
+            }))
+            && let Err(err) = self.compile(
                 scene,
                 solver,
                 capture,
                 false,
                 extra_shape_exclusions,
                 track_shape_owners,
-            ) {
-                self.native_prediction = previous_native;
-                return Err(err);
-            }
+            )
+        {
+            self.native_prediction = previous_native;
+            return Err(err);
         }
         let device = self.engine.device().unwrap();
         let queue = self.engine.queue().unwrap();
@@ -1671,10 +1670,8 @@ impl RuntimeGpu {
                         compiled.contacts.as_ref().unwrap(),
                     )?;
                 }
-                if use_momentum {
-                    if let Some(momentum) = &compiled.momentum {
-                        momentum.prepare_with_correction(&self.engine, sub_dt, false);
-                    }
+                if use_momentum && let Some(momentum) = &compiled.momentum {
+                    momentum.prepare_with_correction(&self.engine, sub_dt, false);
                 }
                 if scene.model().joint_count != 0 && !skip_gpu_refresh {
                     let [input, scratch] = &mut compiled.states;
@@ -1715,10 +1712,11 @@ impl RuntimeGpu {
                 }
                 for i in 0..substeps {
                     let side = i % 2;
-                    if i > 0 && compiled.loops.is_none() {
-                        if let Some(damping) = &compiled.damping {
-                            damping.encode_restore(&mut encoder, &compiled.states[side])?;
-                        }
+                    if i > 0
+                        && compiled.loops.is_none()
+                        && let Some(damping) = &compiled.damping
+                    {
+                        damping.encode_restore(&mut encoder, &compiled.states[side])?;
                     }
                     if let Some(damping) = &compiled.damping {
                         damping.encode_dispatch(&mut encoder, side);
@@ -1739,12 +1737,11 @@ impl RuntimeGpu {
                     if let Some(loops) = &compiled.loops {
                         loops.encode_restore(&mut encoder, [input, output])?;
                     }
-                    if use_momentum {
-                        if let Some(contacts) = &compiled.contacts {
-                            if compiled.momentum.is_some() {
-                                contacts.encode_copy_projection_reference(&mut encoder, solver, input)?;
-                            }
-                        }
+                    if use_momentum
+                        && let Some(contacts) = &compiled.contacts
+                        && compiled.momentum.is_some()
+                    {
+                        contacts.encode_copy_projection_reference(&mut encoder, solver, input)?;
                     }
                     if let Some(distance) = &compiled.distance {
                         let shared_mass = compiled.loops.as_ref().map(|l| l.mass_buffer());
@@ -1760,10 +1757,8 @@ impl RuntimeGpu {
                             output,
                         )?;
                     }
-                    if use_momentum {
-                        if let Some(momentum) = &compiled.momentum {
-                            momentum.encode_profiled(&mut encoder, side, None);
-                        }
+                    if use_momentum && let Some(momentum) = &compiled.momentum {
+                        momentum.encode_profiled(&mut encoder, side, None);
                     }
                 }
                 let output = &compiled.states[substeps % 2];
@@ -1884,10 +1879,8 @@ impl RuntimeGpu {
             soil.begin_profile(queue, sub_dt as f32, substeps);
         }
         solver.substeps = 1;
-        if use_momentum {
-            if let Some(momentum) = &compiled.momentum {
-                momentum.prepare_with_correction(&self.engine, sub_dt, !fast_no_contacts);
-            }
+        if use_momentum && let Some(momentum) = &compiled.momentum {
+            momentum.prepare_with_correction(&self.engine, sub_dt, !fast_no_contacts);
         }
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = (|| {
@@ -2162,18 +2155,14 @@ impl RuntimeGpu {
                 };
                 if let Some(reactions) = &compiled.reactions {
                     reactions.dispatch_before_halt(&self.engine, i % 2, sub_dt, i, |encoder| {
-                        if use_momentum {
-                            if let Some(momentum) = &compiled.momentum {
-                                momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
-                            }
+                        if use_momentum && let Some(momentum) = &compiled.momentum {
+                            momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
                         }
                     });
-                } else if use_momentum {
-                    if let Some(momentum) = &compiled.momentum {
-                        let mut encoder = device.create_command_encoder(&Default::default());
-                        momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
-                        queue.submit([encoder.finish()]);
-                    }
+                } else if use_momentum && let Some(momentum) = &compiled.momentum {
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
+                    queue.submit([encoder.finish()]);
                 }
                 if let Some(soil) = &mut self.soil {
                     soil.profile_host_end(soil::ProfileHostStage::Corrections, corrections_start);

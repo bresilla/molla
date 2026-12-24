@@ -76,7 +76,7 @@ fn sizes(capacity: u32, limits: &wgpu::Limits, budget: u64) -> Result<[u64; 2]> 
     let sizes = [records, 16 + records];
     if sizes.iter().sum::<u64>() > budget
         || sizes.iter().any(|&n| n > limits.max_buffer_size)
-        || records > u64::from(limits.max_storage_buffer_binding_size)
+        || records > limits.max_storage_buffer_binding_size
     {
         return Err(Error::Solver(
             "soil quiescence exceeds budget/device limits".into(),

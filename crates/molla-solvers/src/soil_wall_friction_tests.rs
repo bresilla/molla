@@ -397,21 +397,21 @@ fn wall_friction_captured_floor_f64_roots() {
         for tangent in [-0.3, 0.0, 0.3] {
             for wall in [0.0, 0.5, 1.0] {
                 let seed = [lambda, tangent * lambda, 0.0, 0.0, wall * lambda, 0.0];
-                if let Some(root) = refine_f64(&input, seed) {
-                    if roots.iter().all(|other| {
+                if let Some(root) = refine_f64(&input, seed)
+                    && roots.iter().all(|other| {
                         other
                             .iter()
                             .zip(root)
                             .map(|(a, b)| (a - b).abs())
                             .fold(0.0, f64::max)
                             > 1e-6
-                    }) {
-                        println!(
-                            "seed={seed:?} root={root:?} residual={:?}",
-                            f64_residual(&input, root)
-                        );
-                        roots.push(root);
-                    }
+                    })
+                {
+                    println!(
+                        "seed={seed:?} root={root:?} residual={:?}",
+                        f64_residual(&input, root)
+                    );
+                    roots.push(root);
                 }
             }
         }

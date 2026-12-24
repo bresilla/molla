@@ -450,7 +450,7 @@ fn gpu_roundtrip(background: bool) {
     let store = MpmSoilCanonicalStore::open(&dir.0, limits()).unwrap();
     let keys: Vec<_> = store.tiles().unwrap().collect();
     let origin = source.origin.map(|v| v + 0.000244140625);
-    let grid = source.soil.cfg.grid_origin.map(|v| v - 0.000244140625);
+    let grid = source.soil.cfg.grid_origin.map(|v| v - 0.000_244_140_63);
     let (mut store, read, selected) = if background {
         let mut task = store.begin_read(&keys, bounds(129), origin, grid);
         let completion = tasks::tests::finish_read(&mut task);

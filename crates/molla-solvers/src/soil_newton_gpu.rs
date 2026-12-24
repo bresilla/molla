@@ -78,6 +78,7 @@ pub(crate) mod soa_scratch;
 
 #[cfg(all(any(test, feature = "grouped-sum-newton"), not(target_arch = "wasm32")))]
 #[path = "soil_newton_grouped_sum.rs"]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod grouped_sum;
 
 #[cfg(all(
@@ -104,6 +105,7 @@ mod retained_conditioned;
     not(target_arch = "wasm32")
 ))]
 #[path = "soil_newton_conditioned_projection_cache.rs"]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod conditioned_projection_cache;
 
 #[cfg(all(
@@ -111,6 +113,7 @@ pub(crate) mod conditioned_projection_cache;
     not(target_arch = "wasm32")
 ))]
 #[path = "soil_newton_shared_conditioned_core.rs"]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod shared_conditioned_core;
 
 #[cfg(all(
@@ -118,6 +121,7 @@ pub(crate) mod shared_conditioned_core;
     not(target_arch = "wasm32")
 ))]
 #[path = "soil_newton_stream_block.rs"]
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) mod stream_block;
 
 #[cfg(all(test, feature = "retained-local-newton", not(target_arch = "wasm32")))]
@@ -1028,6 +1032,8 @@ impl ExperimentalSoilNewtonGpu {
         lanes: u32,
         _capacity: SoilNewtonCapacity,
     ) -> String {
+        #[cfg(not(all(feature = "protected-newton", not(target_arch = "wasm32"))))]
+        let _ = (protected, lanes);
         let source = Self::stalled_release_source(source);
         #[cfg(test)]
         let source = if std::env::var_os("MOLLA_NEWTON_RELEASE_REVISIT").is_some() {
@@ -1071,6 +1077,7 @@ impl ExperimentalSoilNewtonGpu {
             source
         };
         #[cfg(test)]
+        #[allow(clippy::assertions_on_constants)]
         let source = if std::env::var_os("MOLLA_NEWTON_POST_RELEASE_SETTLE").is_some()
             || std::env::var_os("MOLLA_NEWTON_POST_RELEASE_PRIORITY").is_some()
             || std::env::var_os("MOLLA_NEWTON_STAGNANT_BRANCH").is_some()
@@ -1482,6 +1489,7 @@ impl ExperimentalSoilNewtonGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn pivot_inspect_source(mut source: String, selected: u32) -> String {
         let start = source.find("fn direct_contact(c:u32)->bool {").unwrap();
         let end = start + source[start..].find("\nfn direct_core()").unwrap();
@@ -2802,7 +2810,7 @@ fn inspect_conditioned_pivot() {{
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("resident Newton bindings"),
-            layout: &layout,
+            layout,
             entries: &bindings
                 .iter()
                 .enumerate()
@@ -3494,6 +3502,7 @@ fn inspect_conditioned_pivot() {{
         &self.scratch[2]
     }
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn inverse_buffer(&self) -> &wgpu::Buffer {
         assert!(
             !self.scratch_soa,

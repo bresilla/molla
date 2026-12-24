@@ -901,6 +901,7 @@ impl MpmSimulation {
         let shader_source = include_str!("../shaders/mpm.wgsl");
         #[cfg(test)]
         let shader_source = replay_tests::instrument_global_cas(shader_source);
+        #[cfg_attr(test, allow(clippy::useless_conversion))]
         let shader_source: std::borrow::Cow<'_, str> = if native_float_atomics {
             native_atomics::shader_source().into()
         } else {
@@ -908,7 +909,7 @@ impl MpmSimulation {
         };
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::mpm"),
-            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source),
         });
 
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2431,10 +2432,10 @@ impl MpmSimulation {
         }
         self.encode_quiescence_reset(encoder);
         #[cfg(test)]
-        if self.active_grid_needs_reset {
-            if let Some(transfer) = &self.compensated_active_transfer {
-                transfer.clear(encoder);
-            }
+        if self.active_grid_needs_reset
+            && let Some(transfer) = &self.compensated_active_transfer
+        {
+            transfer.clear(encoder);
         }
         if self.use_active_grid {
             self.encode_active_steps(encoder, substeps, jacobi_iters, profiled);

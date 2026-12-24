@@ -211,22 +211,22 @@ impl<'a> Linearization<'a> {
 fn regularized_direction(linear: &Linearization<'_>, f: &[f64], damping: f64) -> (Vec<f64>, usize) {
     let mut residual: Vec<_> = linear.transpose(f).iter().map(|v| -v).collect();
     let mut products = 1;
-    if linear.problem.condensed_damping {
-        if let Some(result) = condensed::regularized(linear, &residual, damping) {
-            let product = linear.transpose(&linear.product(&result));
-            products += 2;
-            let error = norm(
-                &product
-                    .iter()
-                    .zip(&result)
-                    .zip(&residual)
-                    .map(|((p, x), b)| p + damping * x - b)
-                    .collect::<Vec<_>>(),
-            ) / norm(&residual);
-            eprintln!("condensed damping={damping:e} normal_relative={error:e}");
-            if error <= 1e-8 {
-                return (result, products);
-            }
+    if linear.problem.condensed_damping
+        && let Some(result) = condensed::regularized(linear, &residual, damping)
+    {
+        let product = linear.transpose(&linear.product(&result));
+        products += 2;
+        let error = norm(
+            &product
+                .iter()
+                .zip(&result)
+                .zip(&residual)
+                .map(|((p, x), b)| p + damping * x - b)
+                .collect::<Vec<_>>(),
+        ) / norm(&residual);
+        eprintln!("condensed damping={damping:e} normal_relative={error:e}");
+        if error <= 1e-8 {
+            return (result, products);
         }
     }
     let mut direction = residual.clone();

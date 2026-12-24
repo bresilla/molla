@@ -142,7 +142,7 @@ fn newton_bounded_reset_covers_krylov_reads() {
             }
         }
         assert!((limit + 1) * 64 <= 4160);
-        assert!(limit + 1 <= 65);
+        assert!(limit < 65);
     }
     assert_eq!((8 + 1) * 64 + 8 + 1, 585);
     assert_eq!(4160 + 65, 4225);

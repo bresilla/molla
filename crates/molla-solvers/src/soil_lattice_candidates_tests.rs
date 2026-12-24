@@ -69,8 +69,7 @@ fn lattice_contact_gpu_candidates_decimal_window() {
     let mut expected = None;
     let mut records = Vec::new();
     for cells in [[0; 3], [-1, 0, 1], [1, 0, -1]] {
-        let local =
-            global.map(|p| std::array::from_fn(|axis| (p[axis] as i32 - cells[axis]) as u32));
+        let local = global.map(|p| std::array::from_fn(|axis| (p[axis] - cells[axis]) as u32));
         let mut grid = vec![[0.0_f32; 4]; 64_usize.pow(3)];
         for p in local {
             grid[flat(p)] = [0.0, 0.0, 0.0, 1.0];

@@ -15,6 +15,7 @@ pub struct MpmSoilStoreWritebackCompletion {
 
 type Request = (MpmSoilStore, MpmSoilStoreRead, MpmSoilCheckpoint);
 
+#[allow(clippy::large_enum_variant)]
 enum State {
     Pending(Receiver<MpmSoilStoreWritebackCompletion>),
     Ready(Option<MpmSoilStoreWritebackCompletion>),

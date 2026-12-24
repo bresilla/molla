@@ -1,6 +1,7 @@
 use super::*;
 
 #[cfg(all(feature = "protected-newton", not(target_arch = "wasm32")))]
+#[allow(clippy::assertions_on_constants)]
 pub(super) fn compare_delta_cost(
     engine: &Engine,
     baseline: &ExperimentalSoilNewtonGpu,
@@ -435,14 +436,14 @@ pub(super) fn compare_delta_cost(
             eprintln!("{label} sample={} variant={variant}", 2 * pair + order);
             assert_eq!(run(engine, solver, true), expected);
             assert_snapshot(snapshot(solver), &bytes);
-            if variant == 1 {
-                if let Some(expected) = expected_counts {
-                    assert_eq!(
-                        read_counts(),
-                        expected,
-                        "operation counts must repeat exactly"
-                    );
-                }
+            if variant == 1
+                && let Some(expected) = expected_counts
+            {
+                assert_eq!(
+                    read_counts(),
+                    expected,
+                    "operation counts must repeat exactly"
+                );
             }
             super::super::publication::verify_outputs(
                 engine,

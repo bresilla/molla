@@ -797,8 +797,8 @@ fn joint_normal_friction_matches_independent_dual_and_physical_checks() {
     let f = Fixture {
         mass: vec![8.0, 0.0, 0.0, 5.0],
         free: vec![2.0, 1.0],
-        rows: vec![[1.0, 0.0], [0.0, 0.0]].repeat(65),
-        normal_rows: vec![0.0, 1.0].repeat(65),
+        rows: [[1.0, 0.0], [0.0, 0.0]].repeat(65),
+        normal_rows: [0.0, 1.0].repeat(65),
         contacts: vec![
             SoilFrictionContact {
                 mass: 0.1,

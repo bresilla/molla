@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "resource-counters"), allow(dead_code, unused_imports))]
 use super::*;
 use crate::mpm::{MpmConfig, MpmSolidShape};
 use molla_math::{Mat3, SpatialVector, Vec3};

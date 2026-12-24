@@ -250,7 +250,7 @@ fn mpm_terrain_only_bridge_preserves_solver_state_and_reference_terrain() {
     let queue = engine.queue().unwrap();
     let mut cfg = MpmConfig::sand();
     cfg.max_particles = 512;
-    let mut sim = MpmSimulation::new(&engine, cfg.clone()).unwrap();
+    let mut sim = MpmSimulation::new(&engine, cfg).unwrap();
     let mut control = MpmSimulation::new(&engine, cfg).unwrap();
     let particles: Vec<_> = fill_box([-0.2, 0.3, -0.2], [0.2, 0.5, 0.2], 7, 42)
         .into_iter()

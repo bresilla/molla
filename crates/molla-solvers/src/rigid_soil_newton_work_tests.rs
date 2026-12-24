@@ -15,7 +15,7 @@ impl Trace {
             || selected.iter().any(|&i| i >= capacity)
             || selected.windows(2).any(|w| w[0] >= w[1])
             || packet_bytes < 128
-            || packet_bytes % 4 != 0
+            || !packet_bytes.is_multiple_of(4)
             || packet_bytes
                 .checked_mul(selected.len() as u64)
                 .and_then(|bytes| bytes.checked_add(capacity as u64 * 32))
@@ -214,6 +214,7 @@ fn write_trace_poses(
 
 #[test]
 #[ignore = "requires native/protected GPU; selected-frame cold profile inputs, not performance acceptance"]
+#[allow(clippy::assertions_on_constants)]
 fn newton_actual_cold_profile_trace() {
     assert!(!cfg!(feature = "warm-newton"));
     assert_eq!(
@@ -420,6 +421,7 @@ fn newton_actual_cold_profile_trace() {
 
 #[test]
 #[ignore = "requires native/protected/f64 GPU; bounded 50k workload attribution, not acceptance"]
+#[allow(clippy::assertions_on_constants)]
 fn newton_actual_workload_trace() {
     assert!(cfg!(feature = "shared-conditioned-core-newton"));
     assert!(!cfg!(feature = "warm-newton"));

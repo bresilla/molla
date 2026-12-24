@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "resource-counters"), allow(dead_code, unused_imports))]
 use super::*;
 use crate::mpm::{checkpoint::tests::fixture, replay_tests::read_words};
 use molla_vehicle::{SoilMaterialId, SoilParticleId, SoilTileLayout};
@@ -98,7 +99,7 @@ fn mapping_is_linear_exact_and_import_payload_contains_only_new_records() {
             for index in 0..count {
                 assert_eq!(
                     update.words[4 + index as usize],
-                    index / 2 | if index % 2 == 0 { 0 } else { IMPORT }
+                    (index / 2) | if index % 2 == 0 { 0 } else { IMPORT }
                 );
             }
             for (record, index) in (1..count as usize).step_by(2).enumerate() {

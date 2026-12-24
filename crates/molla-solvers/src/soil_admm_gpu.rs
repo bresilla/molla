@@ -316,11 +316,13 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn onchip_slots(dofs: u32) -> Result<u32> {
         shared_cache::slots(dofs)
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_global_staging_control(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -330,11 +332,13 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn response_cache_slots(dofs: u32) -> Result<u32> {
         response_cache::slots(dofs)
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_response_cache_probe(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -349,6 +353,7 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_shared_iterate_probe(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -363,6 +368,7 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_padded_probe(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -377,6 +383,7 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_onchip_probe(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -391,6 +398,7 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_full_staging_control(
         engine: &Engine,
         input: SoilAdmmInputs<'_>,
@@ -405,26 +413,31 @@ impl ExperimentalSoilAdmmGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn shares_program(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.program, &other.program)
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn diagnostic_buffers(&self) -> [&wgpu::Buffer; 2] {
         [&self._buffers[1], &self._buffers[2]]
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn active_indices_buffer(&self) -> &wgpu::Buffer {
         &self._buffers[4]
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn scratch_buffers(&self) -> [&wgpu::Buffer; 5] {
         [0, 1, 2, 4, 5].map(|i| &self._buffers[i])
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn encode_publication_probe(&self, encoder: &mut wgpu::CommandEncoder) {
         self.publication.encode(encoder);
     }

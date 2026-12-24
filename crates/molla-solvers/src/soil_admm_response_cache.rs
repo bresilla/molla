@@ -162,10 +162,10 @@ fn admm_response_cache_layout_and_order() {
             source.contains("dot(cached_response(first+offset,lane),staged_points[offset].xyz)")
         );
         assert!(source.contains("for(var slot=0u;slot<selected;slot++)"));
-        if n == 10 {
-            if let Some(path) = std::env::var_os("MOLLA_ADMM_RESPONSE_CACHE_ARTIFACT") {
-                std::fs::write(path, source).unwrap();
-            }
+        if n == 10
+            && let Some(path) = std::env::var_os("MOLLA_ADMM_RESPONSE_CACHE_ARTIFACT")
+        {
+            std::fs::write(path, source).unwrap();
         }
     }
 }

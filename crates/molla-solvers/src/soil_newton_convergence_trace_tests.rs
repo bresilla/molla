@@ -132,6 +132,7 @@ fn newton_conditioned_pivot_inspection_compiles() {
 }
 
 #[test]
+#[allow(clippy::nonminimal_bool)]
 fn newton_fallback_branch_preserves_limits_and_checks() {
     let baseline = ExperimentalSoilNewtonGpu::stalled_release_source(
         crate::soil_newton_gpu::shader_source_for(NewtonVariant::Fischer),

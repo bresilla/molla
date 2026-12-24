@@ -153,6 +153,7 @@ impl Probe {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn newton_distributed_source_contract() {
     let source = marked(base(shader_source_for(NewtonVariant::Fischer)));
     assert!(4132 * 8 <= 4160 * 8);

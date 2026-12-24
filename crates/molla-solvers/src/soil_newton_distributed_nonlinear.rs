@@ -208,7 +208,7 @@ fn newton_distributed_fused_source_contract() {
 #[test]
 fn newton_distributed_nonlinear_source_contract() {
     let s = source();
-    assert!(OUTER_OFFSET >= (4100 + 32) * 8 && OUTER_OFFSET + OUTER_BYTES <= 4160 * 8);
+    const { assert!(OUTER_OFFSET >= (4100 + 32) * 8 && OUTER_OFFSET + OUTER_BYTES <= 4160 * 8) };
     assert!(s.contains("used>=min(8u,params.iterations) || count==0u"));
     for entry in [
         "newton",

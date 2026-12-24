@@ -62,10 +62,10 @@ fn admm_padded_staging_layout_and_order() {
             .replace("axis*65u+lane", "axis*64u+lane")
             .replace("lane*65u+offset", "lane*64u+offset");
         assert_eq!(reversed, shader_source(dofs).unwrap());
-        if dofs == 10 {
-            if let Some(path) = std::env::var_os("MOLLA_ADMM_PADDED_ARTIFACT") {
-                std::fs::write(path, source).unwrap();
-            }
+        if dofs == 10
+            && let Some(path) = std::env::var_os("MOLLA_ADMM_PADDED_ARTIFACT")
+        {
+            std::fs::write(path, source).unwrap();
         }
     }
     assert_eq!(padded_source(32).unwrap(), shader_source(32).unwrap());
@@ -173,10 +173,10 @@ fn admm_shared_cache_layout_and_boundaries() {
         }
         assert!(source.contains("iteration<params.iterations"));
         assert!(source.contains("return uncached_free(c,normal);"));
-        if dofs == 10 {
-            if let Some(path) = std::env::var_os("MOLLA_ADMM_ONCHIP_ARTIFACT") {
-                std::fs::write(path, source).unwrap();
-            }
+        if dofs == 10
+            && let Some(path) = std::env::var_os("MOLLA_ADMM_ONCHIP_ARTIFACT")
+        {
+            std::fs::write(path, source).unwrap();
         }
     }
 }

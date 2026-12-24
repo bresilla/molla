@@ -552,10 +552,10 @@ pub(super) fn step_projected(
     let mut encoder = device.create_command_encoder(&Default::default());
     before(&mut encoder);
     #[cfg(test)]
-    if soil.active_grid_needs_reset {
-        if let Some(transfer) = &soil.compensated_active_transfer {
-            transfer.clear(&mut encoder);
-        }
+    if soil.active_grid_needs_reset
+        && let Some(transfer) = &soil.compensated_active_transfer
+    {
+        transfer.clear(&mut encoder);
     }
     if soil.use_active_grid {
         soil.initialize_active_grid(&mut encoder, profiled);

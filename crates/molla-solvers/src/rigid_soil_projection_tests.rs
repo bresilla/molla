@@ -38,6 +38,7 @@ fn newton_shadow_frame_count_contract() {
 #[cfg(all(feature = "active-publication-newton", not(target_arch = "wasm32")))]
 #[test]
 #[ignore = "requires native/protected GPU, shadow=1 and fresh SOIL_NEWTON_SHADOW_DIR; 14 or 33 frame 50k diagnostic"]
+#[allow(clippy::assertions_on_constants)]
 fn newton_tractor_equal_input_publication_shadow() {
     use std::io::Write;
     assert_eq!(
@@ -832,33 +833,33 @@ fn wall_runtime_step(
     fixed_walls: bool,
 ) -> Result<()> {
     let result = world.step(dt);
-    if result.is_err() && fixed_walls {
-        if let Some(path) = std::env::var_os("SOIL_WALL_RUNTIME_CAPTURE") {
-            let path = std::path::PathBuf::from(path);
-            std::fs::create_dir(&path).unwrap();
-            let projection = world
-                .gpu
-                .as_ref()
-                .unwrap()
-                .soil
-                .as_ref()
-                .unwrap()
-                .projection
-                .as_ref()
-                .unwrap();
-            for (parity, trace) in projection.wall_trace().iter().enumerate() {
-                for (name, buffer) in ["velocity", "contact", "wall", "conditional", "status"]
-                    .iter()
-                    .zip(trace)
-                {
-                    let bytes = wall_runtime_read(engine, buffer);
-                    std::fs::write(path.join(format!("parity-{parity}-{name}.bin")), bytes)
-                        .unwrap();
-                }
+    if result.is_err()
+        && fixed_walls
+        && let Some(path) = std::env::var_os("SOIL_WALL_RUNTIME_CAPTURE")
+    {
+        let path = std::path::PathBuf::from(path);
+        std::fs::create_dir(&path).unwrap();
+        let projection = world
+            .gpu
+            .as_ref()
+            .unwrap()
+            .soil
+            .as_ref()
+            .unwrap()
+            .projection
+            .as_ref()
+            .unwrap();
+        for (parity, trace) in projection.wall_trace().iter().enumerate() {
+            for (name, buffer) in ["velocity", "contact", "wall", "conditional", "status"]
+                .iter()
+                .zip(trace)
+            {
+                let bytes = wall_runtime_read(engine, buffer);
+                std::fs::write(path.join(format!("parity-{parity}-{name}.bin")), bytes).unwrap();
             }
-            std::fs::write(path.join("SCOPE.md"),"Post-error retained contact outputs and last conditional inputs, after frame rollback. Not a full pre-solve generalized-state replay.\n").unwrap();
-            eprintln!("wall runtime failure capture: {}", path.display());
         }
+        std::fs::write(path.join("SCOPE.md"),"Post-error retained contact outputs and last conditional inputs, after frame rollback. Not a full pre-solve generalized-state replay.\n").unwrap();
+        eprintln!("wall runtime failure capture: {}", path.display());
     }
     result
 }
@@ -978,7 +979,7 @@ fn projected_tractor_runtime_layout(
     cfg.youngs = 100.0;
     cfg.particle_mass = 0.5 / 65.0;
     cfg.particle_volume = cfg.particle_mass / 1600.0;
-    let boundary_cfg = cfg.clone();
+    let boundary_cfg = cfg;
     let initial_velocity = if friction {
         Vec3::new(1.0, 0.0, 0.5)
     } else {

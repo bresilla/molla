@@ -339,10 +339,10 @@ impl MpmSoilStore {
             return Err(invalid("store root must be an existing directory"));
         }
         let lock_path = root.join("LOCK");
-        if let Ok(meta) = fs::symlink_metadata(&lock_path) {
-            if !meta.is_file() {
-                return Err(invalid("store lock is not a regular file"));
-            }
+        if let Ok(meta) = fs::symlink_metadata(&lock_path)
+            && !meta.is_file()
+        {
+            return Err(invalid("store lock is not a regular file"));
         }
         let lock = OpenOptions::new()
             .read(true)

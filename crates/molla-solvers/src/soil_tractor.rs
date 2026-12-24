@@ -89,10 +89,10 @@ impl SoilTractorTransfer {
 
     pub fn validate_with_grid(self, particles: u32, grid_size: u32) -> Result<()> {
         self.validate(particles)?;
-        if let Self::GridReuse { max_gather_bytes } = self {
-            if max_gather_bytes < self.required_gather_bytes(particles, grid_size)? {
-                return Err(invalid("grid reuse gather scratch budget exceeded"));
-            }
+        if let Self::GridReuse { max_gather_bytes } = self
+            && max_gather_bytes < self.required_gather_bytes(particles, grid_size)?
+        {
+            return Err(invalid("grid reuse gather scratch budget exceeded"));
         }
         Ok(())
     }
@@ -164,12 +164,12 @@ impl Default for SoilTractorConfig {
 impl SoilTractorConfig {
     pub fn validate_grid_storage(self, storage: MpmGridStorage) -> Result<()> {
         self.validate()?;
-        if let MpmGridStorage::Compact { tile_capacity } = storage {
-            if tile_capacity == 0 || tile_capacity > self.grid_size.div_ceil(4).pow(3) {
-                return Err(invalid(
-                    "compact tile capacity must fit the configured grid",
-                ));
-            }
+        if let MpmGridStorage::Compact { tile_capacity } = storage
+            && (tile_capacity == 0 || tile_capacity > self.grid_size.div_ceil(4).pow(3))
+        {
+            return Err(invalid(
+                "compact tile capacity must fit the configured grid",
+            ));
         }
         Ok(())
     }

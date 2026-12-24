@@ -14,6 +14,7 @@ pub(crate) fn source(mut input: String) -> String {
     input
 }
 
+#[allow(clippy::assertions_on_constants)]
 pub(crate) fn baseline(input: String) -> String {
     assert!(cfg!(feature = "stagnant-branch-newton"));
     ExperimentalSoilNewtonGpu::conditioned_program(

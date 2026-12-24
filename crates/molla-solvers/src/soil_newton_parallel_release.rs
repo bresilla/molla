@@ -158,6 +158,7 @@ pub(crate) fn tiled_source(mut source: String) -> String {
 }
 
 #[test]
+#[allow(clippy::assertions_on_constants)]
 fn newton_tiled_core_source_contract() {
     use crate::soil_newton_gpu::{
         ExperimentalSoilNewtonGpu as Solver, NewtonVariant, shader_source_for,

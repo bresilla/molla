@@ -130,7 +130,7 @@ impl MpmSimulation {
             );
             molla_core::gpu_write_buffer!(queue, &self.rigid_vel, 0, bytemuck::cast_slice(&motion));
         }
-        if self.rigid_count != solids.len() as u32 || self.prescribed_solids != !solids.is_empty() {
+        if self.rigid_count != solids.len() as u32 || self.prescribed_solids == solids.is_empty() {
             self.invalidate_prepared_steps();
         }
         self.rigid_count = solids.len() as u32;

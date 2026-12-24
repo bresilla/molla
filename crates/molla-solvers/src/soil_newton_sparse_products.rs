@@ -74,6 +74,7 @@ pub(crate) fn source(mut source: String) -> String {
 }
 
 #[test]
+#[allow(clippy::nonminimal_bool)]
 fn newton_sparse_products_source_contract() {
     use crate::soil_newton_gpu::{
         ExperimentalSoilNewtonGpu as Solver, NewtonVariant, shader_source_for,

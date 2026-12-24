@@ -121,7 +121,7 @@ fn preparation_profile_valid(profile: &MpmStepProfile) -> bool {
         .contact_stages
         .iter()
         .filter(|s| s.stage == MpmProfileStage::ContactPreparation);
-    if profile.preparation_stages.len() % 8 != 0 {
+    if !profile.preparation_stages.len().is_multiple_of(8) {
         return false;
     }
     let epsilon = f64::from(profile.timestamp_period_ns) * 1e-6;
@@ -160,7 +160,7 @@ fn contact_profile_valid(profile: &MpmStepProfile) -> bool {
     if profile.contact_stages.is_empty() {
         return true;
     }
-    if profile.contact_stages.len() % 3 != 0 {
+    if !profile.contact_stages.len().is_multiple_of(3) {
         return false;
     }
     let mut parents = profile

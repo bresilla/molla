@@ -314,6 +314,7 @@ impl ExperimentalSoilNormalProjectionGpu {
         if let Some(capture) = &self.replay_capture {
             capture.arm(encoder);
         }
+        #[cfg_attr(not(test), allow(clippy::unused_enumerate_index))]
         for (_stage, (pipeline, groups)) in self
             .pipelines
             .iter()

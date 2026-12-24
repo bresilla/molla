@@ -1,7 +1,11 @@
 use super::*;
 
 fn order(pair: usize) -> [usize; 2] {
-    if pair % 2 == 0 { [0, 1] } else { [1, 0] }
+    if pair.is_multiple_of(2) {
+        [0, 1]
+    } else {
+        [1, 0]
+    }
 }
 
 #[test]

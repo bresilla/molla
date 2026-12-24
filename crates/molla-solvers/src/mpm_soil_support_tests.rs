@@ -381,7 +381,7 @@ fn quiescence_gpu_support_stencils_and_lifecycle() {
                     &vec![positions[3]; 129],
                     cfg.grid_origin,
                     cfg.cell_size,
-                    &vec![threshold == 2; 129]
+                    &[threshold == 2; 129]
                 )
             );
         }

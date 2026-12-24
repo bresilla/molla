@@ -13,7 +13,11 @@ mod prepared_cases;
 mod geometry_cases;
 
 fn order(pair: usize) -> [usize; 2] {
-    if pair % 2 == 0 { [0, 1] } else { [1, 0] }
+    if pair.is_multiple_of(2) {
+        [0, 1]
+    } else {
+        [1, 0]
+    }
 }
 
 fn median(values: impl Iterator<Item = f64>) -> f64 {

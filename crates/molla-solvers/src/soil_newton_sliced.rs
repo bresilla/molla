@@ -82,7 +82,7 @@ fn newton_sliced_source_contract() {
         candidate.matches("save_outer_slice(step);return;").count(),
         3
     );
-    assert!(OFFSET + BYTES <= 4160 * 8);
+    const { assert!(OFFSET + BYTES <= 4160 * 8) };
     for name in [
         "evaluate",
         "hybrid_direction",

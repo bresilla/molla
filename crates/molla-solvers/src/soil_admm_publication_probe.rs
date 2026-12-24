@@ -62,6 +62,7 @@ pub(super) fn sorted_source(source: String) -> String {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(super) fn check_sorted_sum_gpu(
     engine: &Engine,
     root: &std::path::Path,

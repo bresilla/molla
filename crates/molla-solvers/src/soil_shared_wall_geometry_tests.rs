@@ -358,7 +358,7 @@ impl Fixture {
         let impulses = read(engine, owner.contact_impulses_buffer());
         let walls = read(engine, owner.wall_impulses_buffer());
         let geometry = read(engine, owner.geometry_buffer());
-        let mut reaction = vec![0.0f64; 7];
+        let mut reaction = [0.0f64; 7];
         let mut linear = DVec3::ZERO;
         let mut angular = DVec3::ZERO;
         let mut energy = 0.0;
@@ -439,7 +439,7 @@ impl Fixture {
             }
             energy += 0.5 * m * (velocity.length_squared() - free.length_squared());
         }
-        let mut momentum = vec![0.0f64; 7];
+        let mut momentum = [0.0f64; 7];
         for i in 0..7 {
             for j in 0..7 {
                 momentum[i] +=

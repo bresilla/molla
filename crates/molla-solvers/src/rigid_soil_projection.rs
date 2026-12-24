@@ -86,6 +86,7 @@ pub(crate) enum Mode {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Coupling {
     Sticking(PreparedMpmMassCoupling),
     Unilateral(PreparedMpmUnilateralCoupling),
@@ -631,7 +632,7 @@ impl ProjectedSoil {
                     engine.clone(),
                     soil,
                     MpmUnilateralInputs {
-                        mass: &mass_buffer,
+                        mass: mass_buffer,
                         jacobians: &jacobian_buffer,
                         free_rates,
                         dofs: n as u32,
@@ -647,7 +648,7 @@ impl ProjectedSoil {
                     engine.clone(),
                     soil,
                     MpmMassCouplingInputs {
-                        mass: &mass_buffer,
+                        mass: mass_buffer,
                         jacobians: &jacobian_buffer,
                         free_rates: states[1 - current].joint_qd.device_buffer_current()?,
                         dofs: n as u32,
@@ -661,7 +662,7 @@ impl ProjectedSoil {
                         engine.clone(),
                         soil,
                         MpmUnilateralInputs {
-                            mass: &mass_buffer,
+                            mass: mass_buffer,
                             jacobians: &jacobian_buffer,
                             free_rates: states[1 - current].joint_qd.device_buffer_current()?,
                             dofs: n as u32,
@@ -680,7 +681,7 @@ impl ProjectedSoil {
                         engine.clone(),
                         soil,
                         MpmUnilateralInputs {
-                            mass: &mass_buffer,
+                            mass: mass_buffer,
                             jacobians: &jacobian_buffer,
                             free_rates,
                             dofs: n as u32,
@@ -694,7 +695,7 @@ impl ProjectedSoil {
                         engine.clone(),
                         soil,
                         MpmUnilateralInputs {
-                            mass: &mass_buffer,
+                            mass: mass_buffer,
                             jacobians: &jacobian_buffer,
                             free_rates,
                             dofs: n as u32,

@@ -14,6 +14,148 @@ pub(crate) struct MpmFrameBackup {
     rigid_epoch: Arc<()>,
 }
 
+fn invalid(message: &str) -> Error {
+    Error::Solver(format!("MPM frame backup: {message}"))
+}
+
+fn buffers(soil: &MpmSimulation) -> Vec<&wgpu::Buffer> {
+    soil.checkpoint_buffers()
+        .into_iter()
+        .chain([
+            &soil.g_mass,
+            &soil.g_momentum,
+            &soil.g_velocity,
+            &soil.g_rigid_mask,
+            &soil.g_kdiag,
+            &soil.g_velocity_prev,
+            &soil.rigid_center,
+            &soil.rigid_vel,
+            &soil.rigid_wrench,
+        ])
+        .chain(soil.use_active_grid.then_some(&soil.active_tiles.indirect))
+        .collect()
+}
+
+impl MpmFrameBackup {
+    pub(crate) fn new(engine: Arc<Engine>, soil: &MpmSimulation, max_bytes: u64) -> Result<Self> {
+        engine.check_device()?;
+        let device = engine.device().ok_or_else(|| invalid("GPU required"))?;
+        crate::kernels::validate_soil_device(device, &soil.device)?;
+        Self::validate_mode(soil)?;
+        let sources: Vec<_> = buffers(soil).into_iter().cloned().collect();
+        let bytes = sources
+            .iter()
+            .try_fold(0u64, |sum, b| sum.checked_add(b.size()))
+            .ok_or_else(|| invalid("capacity overflow"))?;
+        if bytes > max_bytes || bytes > device.limits().max_buffer_size {
+            return Err(invalid("backup exceeds budget or device capacity"));
+        }
+        let storage = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("MPM frame transaction"),
+                size: bytes,
+                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        Ok(Self {
+            engine,
+            sources,
+            storage,
+            armed: false,
+            reset: false,
+            dirty: None,
+            step_epoch: soil.step_epoch.clone(),
+            rigid_epoch: soil.rigid_epoch.clone(),
+        })
+    }
+
+    fn validate_mode(soil: &MpmSimulation) -> Result<()> {
+        if !matches!(soil.cfg.time_step, MpmTimeStep::Explicit) {
+            return Err(invalid("requires explicit soil"));
+        }
+        if soil.use_particle_order
+            && soil
+                .particle_order
+                .as_ref()
+                .is_none_or(|order| order.capacity < soil.particle_count)
+        {
+            return Err(invalid("particle count exceeds prepared ordering capacity"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bytes(&self) -> u64 {
+        self.storage.size()
+    }
+
+    fn same_storage(&self, soil: &MpmSimulation) -> bool {
+        let current = buffers(soil);
+        current.len() == self.sources.len()
+            && current.iter().zip(&self.sources).all(|(a, b)| *a == b)
+    }
+
+    pub(crate) fn begin(&mut self, soil: &MpmSimulation) -> Result<()> {
+        self.engine.check_device()?;
+        Self::validate_mode(soil)?;
+        if self.armed || !self.same_storage(soil) {
+            return Err(invalid("frame pending or soil storage replaced"));
+        }
+        self.reset = soil.active_grid_needs_reset;
+        self.dirty = soil.particle_material_dirty.clone();
+        self.step_epoch = soil.step_epoch.clone();
+        self.rigid_epoch = soil.rigid_epoch.clone();
+        self.copy(false);
+        self.armed = true;
+        Ok(())
+    }
+
+    fn copy(&self, restore: bool) {
+        let mut encoder = self
+            .engine
+            .device()
+            .unwrap()
+            .create_command_encoder(&Default::default());
+        let mut offset = 0;
+        for source in &self.sources {
+            if restore {
+                encoder.copy_buffer_to_buffer(&self.storage, offset, source, 0, source.size());
+            } else {
+                encoder.copy_buffer_to_buffer(source, 0, &self.storage, offset, source.size());
+            }
+            offset += source.size();
+        }
+        self.engine.queue().unwrap().submit([encoder.finish()]);
+    }
+
+    pub(crate) fn rollback(&mut self, soil: &mut MpmSimulation) -> Result<bool> {
+        self.engine.check_device()?;
+        if !self.armed {
+            return Ok(false);
+        }
+        Self::validate_mode(soil)?;
+        if !self.same_storage(soil)
+            || !Arc::ptr_eq(&self.step_epoch, &soil.step_epoch)
+            || !Arc::ptr_eq(&self.rigid_epoch, &soil.rigid_epoch)
+        {
+            return Err(invalid(
+                "soil storage or configuration changed during frame",
+            ));
+        }
+        self.copy(true);
+        soil.active_grid_needs_reset = self.reset;
+        soil.particle_material_dirty = self.dirty.take();
+        self.armed = false;
+        Ok(true)
+    }
+
+    pub(crate) fn commit(&mut self) {
+        self.armed = false;
+        self.dirty = None;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -226,147 +368,5 @@ mod tests {
         println!(
             "layout={layout} native={native} ordered={ordered} gather={gather}: frame streams including material index tail and active dispatch restored bit-exactly; pending materials restored; retained copies allocate/map zero buffers"
         );
-    }
-}
-
-fn invalid(message: &str) -> Error {
-    Error::Solver(format!("MPM frame backup: {message}"))
-}
-
-fn buffers(soil: &MpmSimulation) -> Vec<&wgpu::Buffer> {
-    soil.checkpoint_buffers()
-        .into_iter()
-        .chain([
-            &soil.g_mass,
-            &soil.g_momentum,
-            &soil.g_velocity,
-            &soil.g_rigid_mask,
-            &soil.g_kdiag,
-            &soil.g_velocity_prev,
-            &soil.rigid_center,
-            &soil.rigid_vel,
-            &soil.rigid_wrench,
-        ])
-        .chain(soil.use_active_grid.then_some(&soil.active_tiles.indirect))
-        .collect()
-}
-
-impl MpmFrameBackup {
-    pub(crate) fn new(engine: Arc<Engine>, soil: &MpmSimulation, max_bytes: u64) -> Result<Self> {
-        engine.check_device()?;
-        let device = engine.device().ok_or_else(|| invalid("GPU required"))?;
-        crate::kernels::validate_soil_device(device, &soil.device)?;
-        Self::validate_mode(soil)?;
-        let sources: Vec<_> = buffers(soil).into_iter().cloned().collect();
-        let bytes = sources
-            .iter()
-            .try_fold(0u64, |sum, b| sum.checked_add(b.size()))
-            .ok_or_else(|| invalid("capacity overflow"))?;
-        if bytes > max_bytes || bytes > device.limits().max_buffer_size {
-            return Err(invalid("backup exceeds budget or device capacity"));
-        }
-        let storage = molla_core::gpu_create_buffer!(
-            device,
-            &wgpu::BufferDescriptor {
-                label: Some("MPM frame transaction"),
-                size: bytes,
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }
-        );
-        Ok(Self {
-            engine,
-            sources,
-            storage,
-            armed: false,
-            reset: false,
-            dirty: None,
-            step_epoch: soil.step_epoch.clone(),
-            rigid_epoch: soil.rigid_epoch.clone(),
-        })
-    }
-
-    fn validate_mode(soil: &MpmSimulation) -> Result<()> {
-        if !matches!(soil.cfg.time_step, MpmTimeStep::Explicit) {
-            return Err(invalid("requires explicit soil"));
-        }
-        if soil.use_particle_order
-            && soil
-                .particle_order
-                .as_ref()
-                .is_none_or(|order| order.capacity < soil.particle_count)
-        {
-            return Err(invalid("particle count exceeds prepared ordering capacity"));
-        }
-        Ok(())
-    }
-
-    pub(crate) fn bytes(&self) -> u64 {
-        self.storage.size()
-    }
-
-    fn same_storage(&self, soil: &MpmSimulation) -> bool {
-        let current = buffers(soil);
-        current.len() == self.sources.len()
-            && current.iter().zip(&self.sources).all(|(a, b)| *a == b)
-    }
-
-    pub(crate) fn begin(&mut self, soil: &MpmSimulation) -> Result<()> {
-        self.engine.check_device()?;
-        Self::validate_mode(soil)?;
-        if self.armed || !self.same_storage(soil) {
-            return Err(invalid("frame pending or soil storage replaced"));
-        }
-        self.reset = soil.active_grid_needs_reset;
-        self.dirty = soil.particle_material_dirty.clone();
-        self.step_epoch = soil.step_epoch.clone();
-        self.rigid_epoch = soil.rigid_epoch.clone();
-        self.copy(false);
-        self.armed = true;
-        Ok(())
-    }
-
-    fn copy(&self, restore: bool) {
-        let mut encoder = self
-            .engine
-            .device()
-            .unwrap()
-            .create_command_encoder(&Default::default());
-        let mut offset = 0;
-        for source in &self.sources {
-            if restore {
-                encoder.copy_buffer_to_buffer(&self.storage, offset, source, 0, source.size());
-            } else {
-                encoder.copy_buffer_to_buffer(source, 0, &self.storage, offset, source.size());
-            }
-            offset += source.size();
-        }
-        self.engine.queue().unwrap().submit([encoder.finish()]);
-    }
-
-    pub(crate) fn rollback(&mut self, soil: &mut MpmSimulation) -> Result<bool> {
-        self.engine.check_device()?;
-        if !self.armed {
-            return Ok(false);
-        }
-        Self::validate_mode(soil)?;
-        if !self.same_storage(soil)
-            || !Arc::ptr_eq(&self.step_epoch, &soil.step_epoch)
-            || !Arc::ptr_eq(&self.rigid_epoch, &soil.rigid_epoch)
-        {
-            return Err(invalid(
-                "soil storage or configuration changed during frame",
-            ));
-        }
-        self.copy(true);
-        soil.active_grid_needs_reset = self.reset;
-        soil.particle_material_dirty = self.dirty.take();
-        self.armed = false;
-        Ok(true)
-    }
-
-    pub(crate) fn commit(&mut self) {
-        self.armed = false;
-        self.dirty = None;
     }
 }

@@ -437,7 +437,7 @@ fn scratch_capacity_paired_captured_benchmark() {
         mapped_at_creation: false,
     });
     const PASS_QUERIES: u32 = 10 * 34 * 10;
-    assert!(PASS_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES);
+    const { assert!(PASS_QUERIES <= wgpu::QUERY_SET_MAX_QUERIES) };
     let pass_profile: Option<[(wgpu::QuerySet, wgpu::Buffer); 2]> =
         match std::env::var("SOIL_PROJECTION_PASS_PROFILE") {
             Err(std::env::VarError::NotPresent) => None,

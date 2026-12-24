@@ -652,19 +652,16 @@ impl RocketPropulsion {
         }
         spec.axis_local = spec.axis_local.normalize();
         // Auto-capture dry mass if caller didn't explicitly register it yet.
-        if !self.dry_masses.contains_key(&spec.body) {
+        if let std::collections::btree_map::Entry::Vacant(e) = self.dry_masses.entry(spec.body) {
             let dry = scene.body_mass_properties(spec.body)?;
             let sv = scene.body_velocity(spec.body).ok();
-            self.dry_masses.insert(
-                spec.body,
-                BodyDryMass {
-                    dry,
-                    prev_vel_world: sv.map(|v| v.linear),
-                    prev_ang_vel_world: sv.map(|v| v.angular),
-                    specific_accel_world: Vec3::ZERO,
-                    ang_accel_world: Vec3::ZERO,
-                },
-            );
+            e.insert(BodyDryMass {
+                dry,
+                prev_vel_world: sv.map(|v| v.linear),
+                prev_ang_vel_world: sv.map(|v| v.angular),
+                specific_accel_world: Vec3::ZERO,
+                ang_accel_world: Vec3::ZERO,
+            });
         }
         self.next_tank += 1;
         let id = TankId(self.next_tank);

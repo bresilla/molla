@@ -33,8 +33,10 @@ pub struct ExperimentalSoilNewtonPublishGpu {
     status: wgpu::Buffer,
     bytes: u64,
     #[cfg(test)]
+    #[allow(dead_code)]
     parameters: wgpu::Buffer,
     #[cfg(test)]
+    #[allow(dead_code)]
     active_probe: bool,
 }
 
@@ -47,6 +49,7 @@ pub(crate) fn active_index_bytes(contacts: u32) -> u64 {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn check_sorted_sum_gpu(
     engine: &Engine,
     root: &std::path::Path,
@@ -178,6 +181,7 @@ impl ExperimentalSoilNewtonPublishGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn new_active_probe(
         engine: &Engine,
         input: SoilNewtonPublishInputs<'_>,
@@ -219,6 +223,7 @@ impl ExperimentalSoilNewtonPublishGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn set_active_probe(&self, engine: &Engine, enabled: bool) {
         assert!(self.active_probe);
         engine.queue().unwrap().write_buffer(
@@ -229,6 +234,7 @@ impl ExperimentalSoilNewtonPublishGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn set_numerical_probe(&self, engine: &Engine, enabled: bool) {
         assert!(self.active_probe);
         engine.queue().unwrap().write_buffer(

@@ -47,7 +47,7 @@ impl Drop for Pipeline<'_> {
 }
 
 fn words(bytes: &[u8]) -> Result<Vec<u32>> {
-    if bytes.len() < 20 || bytes.len() > 8 * 1024 * 1024 || bytes.len() % 4 != 0 {
+    if bytes.len() < 20 || bytes.len() > 8 * 1024 * 1024 || !bytes.len().is_multiple_of(4) {
         return Err("expected a bounded, word-aligned SPIR-V module".into());
     }
     let words: Vec<_> = bytes

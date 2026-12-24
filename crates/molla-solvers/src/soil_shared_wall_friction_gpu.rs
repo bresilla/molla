@@ -1299,6 +1299,7 @@ impl ExperimentalSoilSharedWallFrictionGpu {
             .trace
             .as_ref()
             .map(|trace| trace.before(encoder, &self.capture_inputs, self.capture_capacity));
+        #[cfg_attr(not(test), allow(clippy::unused_enumerate_index))]
         for (_index, (pipeline, groups)) in self.passes().enumerate() {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(pipeline);

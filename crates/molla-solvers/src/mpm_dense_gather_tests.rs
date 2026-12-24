@@ -67,9 +67,9 @@ fn native_gather_layouts_and_reconfiguration() {
     let mut sims: Vec<_> = (0..6)
         .map(|mode| {
             let mut sim = if mode / 2 == 2 {
-                MpmSimulation::new_native_sparse(&engine, cfg.clone(), 128).unwrap()
+                MpmSimulation::new_native_sparse(&engine, cfg, 128).unwrap()
             } else {
-                MpmSimulation::new_native_explicit(&engine, cfg.clone()).unwrap()
+                MpmSimulation::new_native_explicit(&engine, cfg).unwrap()
             };
             if mode / 2 == 1 {
                 sim.set_active_grid(true).unwrap();
@@ -451,12 +451,12 @@ fn dense_gather_native_evolved_transfer_pair() {
                     if field == 0 {
                         assert!(value >= 0.0);
                     }
-                    if let Some(first) = &baselines[mode] {
-                        if field != 2 || i % 4 != 3 {
-                            variation[mode][field] = variation[mode][field]
-                                .max((value - f64::from(f32::from_bits(first[field][i]))).abs());
-                            changed[mode][field] += usize::from(word != first[field][i]);
-                        }
+                    if let Some(first) = &baselines[mode]
+                        && (field != 2 || i % 4 != 3)
+                    {
+                        variation[mode][field] = variation[mode][field]
+                            .max((value - f64::from(f32::from_bits(first[field][i]))).abs());
+                        changed[mode][field] += usize::from(word != first[field][i]);
                     }
                 }
             }

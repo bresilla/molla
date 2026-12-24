@@ -485,17 +485,17 @@ impl SoilContactProjectionGpu {
             self.capacity.bodies.div_ceil(64),
         ];
         for (i, count) in work.into_iter().enumerate() {
-            if i == 3 {
-                if let Some(pipeline) = &self.boundary_pipeline {
-                    let descriptor = wgpu::ComputePassDescriptor::default();
-                    #[cfg(test)]
-                    let descriptor = self.profile_descriptor(descriptor, 3);
-                    let mut pass = encoder.begin_compute_pass(&descriptor);
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &self.group, &[]);
-                    pass.dispatch_workgroups(1, 1, 1);
-                    molla_core::gpu_metrics::record_dispatch();
-                }
+            if i == 3
+                && let Some(pipeline) = &self.boundary_pipeline
+            {
+                let descriptor = wgpu::ComputePassDescriptor::default();
+                #[cfg(test)]
+                let descriptor = self.profile_descriptor(descriptor, 3);
+                let mut pass = encoder.begin_compute_pass(&descriptor);
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &self.group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+                molla_core::gpu_metrics::record_dispatch();
             }
             let descriptor = wgpu::ComputePassDescriptor::default();
             #[cfg(test)]

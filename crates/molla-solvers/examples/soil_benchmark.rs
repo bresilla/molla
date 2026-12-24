@@ -24,6 +24,7 @@ fn run() -> Result<u8, String> {
         return frontier::run(args);
     }
     if command.as_deref() == Some("smoke") {
+        #[cfg_attr(not(feature = "gpu"), allow(unused_variables))]
         let backend = smoke::parse_backend(args)?;
         #[cfg(feature = "gpu")]
         {

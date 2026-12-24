@@ -66,8 +66,7 @@ pub(super) struct MotionGuard {
 impl MotionGuard {
     fn required_bytes(capacity: u32, limits: &wgpu::Limits) -> Result<u64> {
         let size = u64::from(capacity.max(1)) * 128;
-        if size > limits.max_buffer_size || size > u64::from(limits.max_storage_buffer_binding_size)
-        {
+        if size > limits.max_buffer_size || size > limits.max_storage_buffer_binding_size {
             return Err(Error::Solver(
                 "swept proposals exceed device storage limits".into(),
             ));
@@ -313,18 +312,18 @@ impl MpmSimulation {
         groups: u32,
         indirect: Option<&wgpu::Buffer>,
     ) {
-        if let Some(guard) = &self.motion_guard {
-            if guard.bounds.is_some() {
-                pass.set_bind_group(0, &guard.bindings, &[]);
-                pass.set_pipeline(if guard.fuse_projection {
-                    guard.fusion.as_ref().expect("prepared proposal fusion")
-                } else {
-                    &guard.pipeline
-                });
-                dispatch_particles(pass, groups, indirect);
-                pass.set_bind_group(0, &self.bg_uniforms, &[]);
-                return;
-            }
+        if let Some(guard) = &self.motion_guard
+            && guard.bounds.is_some()
+        {
+            pass.set_bind_group(0, &guard.bindings, &[]);
+            pass.set_pipeline(if guard.fuse_projection {
+                guard.fusion.as_ref().expect("prepared proposal fusion")
+            } else {
+                &guard.pipeline
+            });
+            dispatch_particles(pass, groups, indirect);
+            pass.set_bind_group(0, &self.bg_uniforms, &[]);
+            return;
         }
         pass.set_pipeline(&self.pipe_g2p);
         dispatch_particles(pass, groups, indirect);
@@ -340,33 +339,33 @@ impl MpmSimulation {
         groups: u32,
         indirect: Option<&wgpu::Buffer>,
     ) {
-        if let Some(guard) = &self.motion_guard {
-            if guard.bounds.is_some() {
-                pass.set_bind_group(0, &guard.bindings, &[]);
-                if !guard.fuse_projection {
-                    if let Some(cache) = guard
-                        .quiescence
-                        .as_ref()
-                        .and_then(|o| o.projection_cache.as_ref())
-                    {
-                        pass.set_bind_group(0, &cache.bindings, &[]);
-                        pass.set_pipeline(&cache.pipeline);
-                    } else {
-                        pass.set_bind_group(0, &guard.bindings, &[]);
-                        pass.set_pipeline(&guard.plasticity);
-                    }
-                    dispatch_particles(pass, groups, indirect);
-                }
-                if let Some(observer) = &guard.quiescence {
-                    pass.set_bind_group(0, &observer.bindings, &[]);
-                    pass.set_pipeline(&observer.pipeline);
+        if let Some(guard) = &self.motion_guard
+            && guard.bounds.is_some()
+        {
+            pass.set_bind_group(0, &guard.bindings, &[]);
+            if !guard.fuse_projection {
+                if let Some(cache) = guard
+                    .quiescence
+                    .as_ref()
+                    .and_then(|o| o.projection_cache.as_ref())
+                {
+                    pass.set_bind_group(0, &cache.bindings, &[]);
+                    pass.set_pipeline(&cache.pipeline);
                 } else {
-                    pass.set_pipeline(&guard.commit);
+                    pass.set_bind_group(0, &guard.bindings, &[]);
+                    pass.set_pipeline(&guard.plasticity);
                 }
                 dispatch_particles(pass, groups, indirect);
-                pass.set_bind_group(0, &self.bg_uniforms, &[]);
-                return;
             }
+            if let Some(observer) = &guard.quiescence {
+                pass.set_bind_group(0, &observer.bindings, &[]);
+                pass.set_pipeline(&observer.pipeline);
+            } else {
+                pass.set_pipeline(&guard.commit);
+            }
+            dispatch_particles(pass, groups, indirect);
+            pass.set_bind_group(0, &self.bg_uniforms, &[]);
+            return;
         }
         pass.set_pipeline(&self.pipe_plastic);
         dispatch_particles(pass, groups, indirect);

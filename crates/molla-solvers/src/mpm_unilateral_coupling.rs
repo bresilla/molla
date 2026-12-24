@@ -23,6 +23,7 @@ enum ContactMethod {
     Admm,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum ContactSolve {
     Normal {
         geometry: ExperimentalSoilContactGeometryGpu,

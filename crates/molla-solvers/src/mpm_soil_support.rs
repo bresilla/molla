@@ -142,7 +142,7 @@ fn sizes(capacity: u32, grid_size: u32, limits: &wgpu::Limits, budget: u64) -> R
         || sizes.iter().any(|&n| n > limits.max_buffer_size)
         || sizes[1..3]
             .iter()
-            .any(|&n| n > u64::from(limits.max_storage_buffer_binding_size))
+            .any(|&n| n > limits.max_storage_buffer_binding_size)
         || capacity.div_ceil(64) > limits.max_compute_workgroups_per_dimension
     {
         return Err(Error::Solver(

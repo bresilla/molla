@@ -10,6 +10,7 @@ pub struct MpmSoilStoreReadCompletion {
     pub result: Result<Option<MpmSoilStoreRead>>,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum State {
     Pending(Receiver<MpmSoilStoreReadCompletion>),
     Ready(Option<MpmSoilStoreReadCompletion>),

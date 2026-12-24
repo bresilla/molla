@@ -14,7 +14,7 @@ fn size(capacity: u32, budget: u64, limits: &wgpu::Limits) -> Result<u64> {
     if !(1..=64).contains(&capacity)
         || bytes > budget
         || bytes > limits.max_buffer_size
-        || bytes > u64::from(limits.max_storage_buffer_binding_size)
+        || bytes > limits.max_storage_buffer_binding_size
     {
         return Err(Error::Solver(
             "soil support region capacity/budget exceeded".into(),

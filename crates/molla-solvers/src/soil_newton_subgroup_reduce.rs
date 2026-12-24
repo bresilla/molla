@@ -113,7 +113,7 @@ fn newton_subgroup_reduction_gpu_edges() {
     for case in 0..32u32 {
         let mut values = vec![0f32; 512];
         for lane in 0..256 {
-            let sign = if (lane + case as usize) % 2 == 0 {
+            let sign = if (lane + case as usize).is_multiple_of(2) {
                 1.0
             } else {
                 -1.0

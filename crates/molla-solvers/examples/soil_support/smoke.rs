@@ -92,12 +92,14 @@ pub fn manifest() -> Value {
     value
 }
 
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn points() -> Vec<[f32; 3]> {
     (0..PARTICLES)
         .map(|i| [i % 8, i / 8 % 8, i / 64].map(|v| -0.15 + v as f32 * 0.04))
         .collect()
 }
 
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn physical_errors(
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
@@ -123,6 +125,7 @@ pub fn physical_errors(
     Ok(errors)
 }
 
+#[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub fn kinematic_errors(
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],

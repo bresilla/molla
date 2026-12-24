@@ -68,7 +68,7 @@ pub(crate) fn decode(bytes: &[u8]) -> Vec<[f32; 4]> {
     assert!(bytes.len() >= EXPORTED_BYTES, "truncated direct quality");
     let float = |i: usize| f32::from_le_bytes(bytes[4 * i..4 * i + 4].try_into().unwrap());
     let count = float(0);
-    assert!(count.is_finite() && count >= 0.0 && count <= 128.0 && count.fract() == 0.0);
+    assert!(count.is_finite() && (0.0..=128.0).contains(&count) && count.fract() == 0.0);
     assert_eq!(float(1), 0.0, "direct quality trace overflow");
     let records = (0..count as usize)
         .map(|i| {

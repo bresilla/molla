@@ -17,7 +17,7 @@ fn validate_shape(dofs: u32, capacity: usize) -> Result<()> {
 }
 
 fn decode(dofs: u32, raw: &[u8]) -> Result<serde_json::Value> {
-    if raw.len() % 32 != 0 {
+    if !raw.len().is_multiple_of(32) {
         return Err(invalid("ADMM work trace length"));
     }
     validate_shape(dofs, raw.len() / 32)?;

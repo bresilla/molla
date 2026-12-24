@@ -21,7 +21,7 @@ fn bytes(capacity: u32, limits: &wgpu::Limits, budget: u64) -> Result<u64> {
     let bytes = u64::from(capacity.max(1)) * 112;
     if bytes > budget
         || bytes > limits.max_buffer_size
-        || bytes > u64::from(limits.max_storage_buffer_binding_size)
+        || bytes > limits.max_storage_buffer_binding_size
     {
         return Err(Error::Solver(
             "soil projection cache exceeds budget/device limits".into(),

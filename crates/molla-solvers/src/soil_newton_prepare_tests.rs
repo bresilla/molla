@@ -717,7 +717,7 @@ fn preparation_fixtures(variant: u32, fixtures: Vec<Fixture>) {
     let engine = Engine::new_gpu_with_features(
         wgpu::Features::TIMESTAMP_QUERY
             | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-            | if matches!(variant, 11 | 12 | 13 | 14) {
+            | if matches!(variant, 11..=14) {
                 wgpu::Features::PASSTHROUGH_SHADERS
             } else {
                 wgpu::Features::empty()
@@ -825,7 +825,7 @@ fn preparation_fixtures(variant: u32, fixtures: Vec<Fixture>) {
             let candidate_status = run(&engine, &candidate, None, true);
             let reference_response = capture::read(&engine, reference.driver.response_buffer());
             let candidate_response = capture::read(&engine, candidate.driver.response_buffer());
-            let factors = if matches!(variant, 17 | 18 | 19) {
+            let factors = if matches!(variant, 17..=19) {
                 Some([
                     capture::read(&engine, reference.driver.factor_buffer()),
                     capture::read(&engine, candidate.driver.factor_buffer()),
@@ -1275,7 +1275,7 @@ fn newton_preparation_rows_runtime_label() {
 }
 
 fn preparation_faults(backend: Option<u32>) {
-    let engine = preparation_engine(if matches!(backend, Some(11 | 12 | 13)) {
+    let engine = preparation_engine(if matches!(backend, Some(11..=13)) {
         wgpu::Features::PASSTHROUGH_SHADERS
     } else {
         wgpu::Features::empty()

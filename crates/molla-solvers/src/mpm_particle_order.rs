@@ -248,10 +248,10 @@ impl MpmSimulation {
             ));
         }
         if enabled
-            && !self
+            && self
                 .particle_order
                 .as_ref()
-                .is_some_and(|o| o.capacity >= self.particle_count)
+                .is_none_or(|o| o.capacity < self.particle_count)
         {
             return Err(Error::Solver(
                 "MPM particle ordering must be prepared for the live count".into(),

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "resource-counters"), allow(dead_code, unused_imports))]
 use super::super::{checkpoint::tests::fixture, replay_tests::read_words};
 use super::*;
 use molla_vehicle::SoilTileLayout;

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "resource-counters"), allow(dead_code, unused_imports))]
 use super::*;
 use crate::mpm::replay_tests::read_words;
 

@@ -41,7 +41,7 @@ fn parameters(
         || config.halo_tiles > 4
         || cells.is_none_or(|n| n == 0 || n >= u64::from(u32::MAX))
         || slots.is_none()
-        || config.dimensions.iter().any(|&d| d == 0)
+        || config.dimensions.contains(&0)
         || (0..3).any(|a| {
             config.minimum.0[a] < -coordinate_limit
                 || config.minimum.0[a] > coordinate_limit

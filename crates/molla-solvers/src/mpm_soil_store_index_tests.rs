@@ -32,7 +32,10 @@ fn batch_edits_match_reference_without_duplicate_or_orphan_pages() {
             seed ^= seed >> 7;
             seed ^= seed << 17;
             let key = SoilTileCoord([((seed >> 16) % 512) as i64 - 256, (seed % 7) as i64 - 3, 0]);
-            edits.insert(key, (seed % 3 != 0).then(|| entry(iteration * 32 + i)));
+            edits.insert(
+                key,
+                (!seed.is_multiple_of(3)).then(|| entry(iteration * 32 + i)),
+            );
         }
         let edits: Vec<_> = edits.into_iter().collect();
         let mut serial = pages.clone();

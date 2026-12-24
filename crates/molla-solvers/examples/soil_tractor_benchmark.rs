@@ -1245,7 +1245,7 @@ fn run(options: &Options) -> Result<(), String> {
     manifest["visual_capture_scope"] = json!(
         "opt-in full-position readbacks after committed frames, outside wall/resource timing; not performance acceptance or restart checkpoints"
     );
-    manifest["fixed_grid_boundary_scope"] = json!(fixed_grid_boundary_scope(&options));
+    manifest["fixed_grid_boundary_scope"] = json!(fixed_grid_boundary_scope(options));
     manifest["frame_load_observation_enabled"] = json!(options.frame_loads);
     manifest["contact_motion_observation_enabled"] = json!(options.contact_motion);
     manifest["contact_motion_scope"] = json!(

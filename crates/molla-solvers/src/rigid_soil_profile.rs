@@ -27,7 +27,7 @@ pub(super) struct MachineProfile {
 }
 
 fn decode_work(bytes: &[u8]) -> Result<Vec<MpmSoilNewtonWork>> {
-    if bytes.len() % 32 != 0 {
+    if !bytes.len().is_multiple_of(32) {
         return Err(invalid("invalid Newton work profile size"));
     }
     bytes

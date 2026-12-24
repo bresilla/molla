@@ -268,7 +268,7 @@ pub(crate) fn instrument(words: &[u32]) -> Vec<u32> {
         let opcode = op[0] & 0xffff;
         if !inserted_extension && opcode != 17 {
             let mut extension = b"SPV_KHR_shader_clock\0".to_vec();
-            while extension.len() % 4 != 0 {
+            while !extension.len().is_multiple_of(4) {
                 extension.push(0);
             }
             output.push((((1 + extension.len() / 4) as u32) << 16) | 10);

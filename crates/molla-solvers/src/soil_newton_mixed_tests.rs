@@ -296,17 +296,17 @@ pub(super) fn compare(
             assert_eq!(report[0], 0);
             assert_eq!(snapshot(engine, solver), saved[variant], "mixed repeat");
             #[cfg(feature = "retained-local-newton")]
-            if let Some(expected) = &direct_quality {
-                if variant == 1 {
-                    assert_eq!(
-                        &crate::soil_newton_gpu::direct_quality::decode(&capture::read(
-                            engine,
-                            solver.precision_local_buffer()
-                        )),
-                        expected,
-                        "direct quality repeat"
-                    );
-                }
+            if let Some(expected) = &direct_quality
+                && variant == 1
+            {
+                assert_eq!(
+                    &crate::soil_newton_gpu::direct_quality::decode(&capture::read(
+                        engine,
+                        solver.precision_local_buffer()
+                    )),
+                    expected,
+                    "direct quality repeat"
+                );
             }
         }
     }

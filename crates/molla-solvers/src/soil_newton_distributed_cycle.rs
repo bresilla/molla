@@ -170,7 +170,7 @@ fn newton_distributed_refinement_source_contract() {
 #[test]
 fn newton_distributed_cycle_source_contract() {
     let s = source();
-    assert!(WORDS * 4 <= 4100 * 8);
+    const { assert!(WORDS * 4 <= 4100 * 8) };
     assert_eq!(
         s.matches("cycle_finish(checkpoint_estimate);return;")
             .count(),

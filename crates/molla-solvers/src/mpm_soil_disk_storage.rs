@@ -39,49 +39,6 @@ impl SelectionAdmission {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn disk_selection_admission_counts_replacements_migration_and_family_bytes() {
-        let old = SoilTileCoord([0; 3]);
-        let merged = SoilTileCoord([1; 3]);
-        let absent = SoilTileCoord([2; 3]);
-        let mut admission = SelectionAdmission {
-            entries: vec![(old, 2, true), (merged, 3, false), (absent, 0, false)],
-            max_particles: 9,
-            limits: MpmSoilStoreReadLimits {
-                tiles: 2,
-                particles: 9,
-                encoded_bytes: 2 * 1024 + 9 * 168,
-            },
-        };
-        let count = |tile| {
-            assert_ne!(tile, old, "replaced tile must not read stale counts");
-            Ok((tile == merged).then_some(4))
-        };
-        admission.validate(count, 1024, 168).unwrap();
-        assert!(admission.validate(count, 1052, 181).is_err());
-        admission.limits.encoded_bytes = 2 * 1052 + 9 * 181;
-        admission.validate(count, 1052, 181).unwrap();
-        admission.max_particles = 8;
-        assert!(admission.validate(count, 1052, 181).is_err());
-        admission.max_particles = 9;
-        admission.limits.particles = 8;
-        assert!(admission.validate(count, 1052, 181).is_err());
-        admission.limits.particles = 9;
-        admission.limits.tiles = 1;
-        assert!(admission.validate(count, 1052, 181).is_err());
-        admission.limits.tiles = 2;
-        assert!(
-            admission
-                .validate(|_| Err(invalid("manifest read failed")), 1052, 181)
-                .is_err()
-        );
-    }
-}
-
 pub(super) enum Store {
     Raw(MpmSoilStore),
     Canonical {
@@ -92,6 +49,7 @@ pub(super) enum Store {
     },
 }
 
+#[allow(clippy::large_enum_variant)]
 pub(super) enum Read {
     Raw(MpmSoilStoreRead),
     Canonical {
@@ -307,6 +265,7 @@ pub(super) struct ReadCompletion {
     pub store: Store,
     pub result: Result<Option<Read>>,
 }
+#[allow(clippy::large_enum_variant)]
 pub(super) enum ReadTask {
     Raw(MpmSoilStoreReadTask),
     Canonical {
@@ -400,5 +359,48 @@ impl WriteTask {
                 .map(Some)
                 .ok_or_else(|| invalid("disk write task already consumed")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disk_selection_admission_counts_replacements_migration_and_family_bytes() {
+        let old = SoilTileCoord([0; 3]);
+        let merged = SoilTileCoord([1; 3]);
+        let absent = SoilTileCoord([2; 3]);
+        let mut admission = SelectionAdmission {
+            entries: vec![(old, 2, true), (merged, 3, false), (absent, 0, false)],
+            max_particles: 9,
+            limits: MpmSoilStoreReadLimits {
+                tiles: 2,
+                particles: 9,
+                encoded_bytes: 2 * 1024 + 9 * 168,
+            },
+        };
+        let count = |tile| {
+            assert_ne!(tile, old, "replaced tile must not read stale counts");
+            Ok((tile == merged).then_some(4))
+        };
+        admission.validate(count, 1024, 168).unwrap();
+        assert!(admission.validate(count, 1052, 181).is_err());
+        admission.limits.encoded_bytes = 2 * 1052 + 9 * 181;
+        admission.validate(count, 1052, 181).unwrap();
+        admission.max_particles = 8;
+        assert!(admission.validate(count, 1052, 181).is_err());
+        admission.max_particles = 9;
+        admission.limits.particles = 8;
+        assert!(admission.validate(count, 1052, 181).is_err());
+        admission.limits.particles = 9;
+        admission.limits.tiles = 1;
+        assert!(admission.validate(count, 1052, 181).is_err());
+        admission.limits.tiles = 2;
+        assert!(
+            admission
+                .validate(|_| Err(invalid("manifest read failed")), 1052, 181)
+                .is_err()
+        );
     }
 }

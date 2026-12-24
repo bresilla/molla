@@ -493,22 +493,22 @@ fn normal_mass_gap_separation_and_continuity() {
             "scalar mass={machine} soil={soil} free={free} velocity={velocity} gap={gap} status={:?}",
             actual.3
         );
-        if actual.3[0] != 0 {
-            if let Some(path) = std::env::var_os("SOIL_NORMAL_SCALAR_TRACE_DIR") {
-                super::replay::trace_replay(
-                    &engine,
-                    &fixture.buffers,
-                    &fixture.projection,
-                    SoilNormalCapacity {
-                        dofs: 1,
-                        contacts: 1,
-                        max_iterations: 32,
-                        max_owned_bytes: u64::MAX,
-                    },
-                    false,
-                    &std::path::PathBuf::from(path),
-                );
-            }
+        if actual.3[0] != 0
+            && let Some(path) = std::env::var_os("SOIL_NORMAL_SCALAR_TRACE_DIR")
+        {
+            super::replay::trace_replay(
+                &engine,
+                &fixture.buffers,
+                &fixture.projection,
+                SoilNormalCapacity {
+                    dofs: 1,
+                    contacts: 1,
+                    max_iterations: 32,
+                    max_owned_bytes: u64::MAX,
+                },
+                false,
+                &std::path::PathBuf::from(path),
+            );
         }
         verify(&[machine], &[free], &[1.0], &contacts, &actual);
         let denominator = 1.0f64 / machine as f64 + 1.0 / soil as f64;

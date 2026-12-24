@@ -19,6 +19,7 @@ fn machine_values(scene: &RigidScene) -> Vec<f64> {
 
 #[test]
 #[ignore = "requires native/protected GPU and fresh SOIL_ORDERED_TRACTOR_DIR; actual 50k, 33 frames"]
+#[allow(clippy::assertions_on_constants)]
 fn ordered_tractor_full_trajectory_capture() {
     assert!(!cfg!(feature = "warm-newton"));
     assert!(std::env::vars().all(|(key, _)| !key.starts_with("MOLLA_NEWTON_")));

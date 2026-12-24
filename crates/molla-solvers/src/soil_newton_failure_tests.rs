@@ -160,6 +160,7 @@ fn newton_success_capture_lifecycle() {
 
 #[test]
 #[ignore = "requires GPU, warm-newton and MOLLA_NEWTON_CAPTURE_SUCCESS=1"]
+#[allow(clippy::assertions_on_constants)]
 fn newton_success_seed_latches_same_solve() {
     assert!(cfg!(feature = "warm-newton"));
     assert_eq!(
@@ -675,7 +676,7 @@ fn newton_failure_gpu_lifecycle() {
         assert_eq!(metadata["blake3"], blake3::hash(&packet).to_hex().as_str());
         assert_eq!(std::fs::read(directory.join("newton.bin")).unwrap(), packet);
         let seeded_directory = directory.join("seeded");
-        let mut seed = vec![0u8; 64 * c.max(1) as usize];
+        let mut seed = vec![0u8; 64 * c.max(1)];
         seed[..4].copy_from_slice(&1.25f32.to_le_bytes());
         let seed_buffer = storage(&engine, bytemuck::cast_slice::<u8, u32>(&seed));
         capture_failure_with_seed(
@@ -690,7 +691,7 @@ fn newton_failure_gpu_lifecycle() {
             serde_json::from_slice(&std::fs::read(seeded_directory.join("capture.json")).unwrap())
                 .unwrap();
         assert_eq!(
-            replay_seed(&seeded_directory, &seeded_meta, c as usize).unwrap(),
+            replay_seed(&seeded_directory, &seeded_meta, c).unwrap(),
             Some(seed)
         );
         assert_eq!(

@@ -341,6 +341,7 @@ impl ExperimentalSoilAdmmGeometryGpu {
     }
 
     #[cfg(test)]
+    #[allow(dead_code)]
     pub(crate) fn shares_program(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.program, &other.program)
     }

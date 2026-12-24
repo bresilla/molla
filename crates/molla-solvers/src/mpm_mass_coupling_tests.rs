@@ -88,6 +88,7 @@ fn fixture_layout(
     soil
 }
 
+#[allow(clippy::large_enum_variant)]
 enum FaultTestCoupling {
     Sticking(PreparedMpmMassCoupling),
     Unilateral(PreparedMpmUnilateralCoupling),

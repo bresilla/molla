@@ -590,7 +590,7 @@ fn mpm_active_tiles_match_dense_explicit_implicit_materials_and_rigids() {
     let queue = engine.queue().unwrap();
     for (size, implicit, two_pass) in [(32, false, true), (35, true, true), (32, true, false)] {
         let cfg = config(size, implicit);
-        let mut dense = MpmSimulation::new(&engine, cfg.clone()).unwrap();
+        let mut dense = MpmSimulation::new(&engine, cfg).unwrap();
         let mut tiled = MpmSimulation::new(&engine, cfg).unwrap();
         tiled.set_active_grid(true).unwrap();
         let points = particles(129, [0.24, 0.1, -0.2]);
@@ -648,7 +648,7 @@ fn mpm_active_tiles_retire_old_cells_and_survive_reseed_mode_switch_and_boundari
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let cfg = config(35, true);
-    let mut dense = MpmSimulation::new(&engine, cfg.clone()).unwrap();
+    let mut dense = MpmSimulation::new(&engine, cfg).unwrap();
     let mut tiled = MpmSimulation::new(&engine, cfg).unwrap();
     tiled.set_active_grid(true).unwrap();
     for (step, (count, location)) in [

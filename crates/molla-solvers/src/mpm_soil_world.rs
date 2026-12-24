@@ -705,11 +705,11 @@ impl MpmSoilWorld {
         });
         self.next_revision = next;
         self.horizon.request(None);
-        if let Some(pins) = &mut self.gpu_pins {
-            if let Err(error) = pins.submit(&self.simulation, revision) {
-                self.failure = Some(error.to_string());
-                return Err(error);
-            }
+        if let Some(pins) = &mut self.gpu_pins
+            && let Err(error) = pins.submit(&self.simulation, revision)
+        {
+            self.failure = Some(error.to_string());
+            return Err(error);
         }
         Ok(())
     }
@@ -787,6 +787,7 @@ impl MpmSoilWorld {
             pending.ticket.revision(),
             self.archive.layout(),
         )?;
+        #[allow(clippy::unnecessary_unwrap)]
         let pins = if gpu_tiles.is_some() && !self.horizon.has_swept_pins() {
             gpu_tiles.unwrap()
         } else {

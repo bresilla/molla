@@ -399,12 +399,12 @@ fn evolved_pair(fast: bool, compensated_control: bool) {
                     if field == 0 {
                         assert!(value >= 0.0);
                     }
-                    if let Some(base) = &baselines[mode] {
-                        if field != 2 || i % 4 != 3 {
-                            let error = (value - f64::from(f32::from_bits(base[field][i]))).abs();
-                            variation[mode][field] = variation[mode][field].max(error);
-                            changed[mode][field] += usize::from(word != base[field][i]);
-                        }
+                    if let Some(base) = &baselines[mode]
+                        && (field != 2 || i % 4 != 3)
+                    {
+                        let error = (value - f64::from(f32::from_bits(base[field][i]))).abs();
+                        variation[mode][field] = variation[mode][field].max(error);
+                        changed[mode][field] += usize::from(word != base[field][i]);
                     }
                 }
             }

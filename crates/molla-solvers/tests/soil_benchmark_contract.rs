@@ -8,6 +8,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[allow(clippy::approx_constant)]
 fn fixture() -> String {
     let mut log = String::from(
         "Finished `release` profile [optimized]\nadapter=Some(AdapterInfo { name: \"test GPU\", backend: \"Vulkan\", is_software: false, driver_info: \"1.0\" })\n",

@@ -87,7 +87,7 @@ fn spring_free_membranes_and_solids_follow_cpu_material_trajectories() {
                 &triangles,
                 &[],
                 &pins,
-                &[element.clone()],
+                std::slice::from_ref(&element),
                 BarrierGpuParams {
                     gravity: [0.0; 3],
                     max_newton_iters: 40,
@@ -150,7 +150,7 @@ fn solid_material_drop_keeps_contact_and_positive_orientation() {
         &triangles,
         &[],
         &[],
-        &[element.clone()],
+        std::slice::from_ref(&element),
         BarrierGpuParams::default(),
     )
     .unwrap();
@@ -191,7 +191,7 @@ fn material_overflow_is_transactional_and_invalid_setup_allocates_nothing() {
             &[],
             &[],
             &[],
-            &[element.clone()],
+            std::slice::from_ref(&element),
             BarrierGpuParams::default(),
         )
         .is_err()

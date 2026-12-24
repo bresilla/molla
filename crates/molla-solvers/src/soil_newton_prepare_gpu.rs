@@ -317,6 +317,7 @@ pub(crate) fn native_pair_source() -> String {
 }
 
 #[cfg(any(test, feature = "row-parallel-newton-preparation"))]
+#[cfg_attr(feature = "strict-rounding-newton-preparation", allow(dead_code))]
 pub(crate) fn row_parallel_source() -> String {
     let source = sparse_residual_source().replacen(
         &crate::soil_rate_encoding::sorted_arithmetic(64),
@@ -353,6 +354,7 @@ fn newton_preparation_row_parallel_contract() {
 }
 
 #[cfg(any(test, feature = "row-parallel-newton-preparation"))]
+#[cfg_attr(feature = "strict-rounding-newton-preparation", allow(dead_code))]
 pub(crate) fn row_factor_source() -> String {
     let source = row_parallel_source();
     let start = source
@@ -562,6 +564,7 @@ impl ExperimentalSoilNewtonPrepareGpu {
     }
 
     #[cfg(any(test, feature = "row-parallel-newton-preparation"))]
+    #[cfg_attr(feature = "strict-rounding-newton-preparation", allow(dead_code))]
     pub(crate) fn new_row_factor(
         engine: &Engine,
         input: SoilNewtonPrepareInputs<'_>,
@@ -723,6 +726,7 @@ impl ExperimentalSoilNewtonPrepareGpu {
     }
 
     #[cfg(any(test, feature = "axis-parallel-newton-preparation"))]
+    #[cfg_attr(feature = "strict-rounding-newton-preparation", allow(dead_code))]
     pub(crate) fn new_axis_parallel(
         engine: &Engine,
         input: SoilNewtonPrepareInputs<'_>,
@@ -999,6 +1003,7 @@ impl ExperimentalSoilNewtonPrepareGpu {
         )
     }
 
+    #[cfg_attr(feature = "strict-rounding-newton-preparation", allow(dead_code))]
     fn new_with_source(
         engine: &Engine,
         input: SoilNewtonPrepareInputs<'_>,

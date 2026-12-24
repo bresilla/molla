@@ -639,13 +639,13 @@ fn articulated_tractor_fixture(native: bool) {
 
 fn tractor_step_or_report_fault(tractor: &mut SoilTractor, engine: &Engine, dt: Real) {
     let result = tractor.step(dt, [300.0; 4]);
-    if let Err(error) = &result {
-        if engine.check_device().is_err() {
-            eprintln!(
-                "tractor GPU frame failed; exiting faulted test process without queue teardown: {error}"
-            );
-            std::process::exit(76);
-        }
+    if let Err(error) = &result
+        && engine.check_device().is_err()
+    {
+        eprintln!(
+            "tractor GPU frame failed; exiting faulted test process without queue teardown: {error}"
+        );
+        std::process::exit(76);
     }
     result.unwrap();
 }

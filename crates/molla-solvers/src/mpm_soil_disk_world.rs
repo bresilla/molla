@@ -20,6 +20,7 @@ pub enum MpmSoilDiskWorldStatus {
     Faulted,
 }
 
+#[allow(clippy::large_enum_variant)]
 enum Pending {
     Recenter(recentering::Recenter),
     Capture {
@@ -831,10 +832,10 @@ impl MpmSoilDiskWorld {
         });
         self.next_revision = next;
         self.horizon.request(None);
-        if let Some(pins) = &mut self.gpu_pins {
-            if let Err(error) = pins.submit(&self.simulation, revision) {
-                return Err(self.fault(error));
-            }
+        if let Some(pins) = &mut self.gpu_pins
+            && let Err(error) = pins.submit(&self.simulation, revision)
+        {
+            return Err(self.fault(error));
         }
         Ok(())
     }
@@ -845,6 +846,7 @@ impl MpmSoilDiskWorld {
         checkpoint: &MpmSoilCheckpoint,
         gpu_tiles: Option<Vec<SoilTileCoord>>,
     ) -> Result<(SoilResidencyPlan, SelectionAdmission)> {
+        #[allow(clippy::unnecessary_unwrap)]
         let pins = if gpu_tiles.is_some() && !self.horizon.has_swept_pins() {
             gpu_tiles.unwrap()
         } else {
