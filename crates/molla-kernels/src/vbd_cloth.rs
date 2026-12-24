@@ -6,6 +6,7 @@
 //!
 //! See `solvers/vbd.rs` for the algorithm description.
 
+use crate::SoftPairBinding;
 use molla_core::{Error, Result};
 use molla_math::{GpuMat3, Mat3, Real, Transform, Vec3};
 use molla_sim::{Model, State};
@@ -37,12 +38,16 @@ struct Uniforms {
     contact_damping: f32,
     friction_epsilon: f32,
     record_loads: u32,
-    _pad: [u32; 3],
+    vt_slots: u32,
+    vt_margin: f32,
+    _pad: u32,
 }
 
 const WORKGROUP_SIZE: u32 = 64;
 /// Bending hinges one particle block can hold; `MAX_VERTEX_HINGES` in vbd_cloth.wgsl.
 const MAX_VERTEX_HINGES: u32 = 24;
+/// Most workgroups of one `seed_body_means` dispatch; each loops over the bodies past it.
+const MAX_BODY_GROUPS: u32 = 65_535;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum DispatchMode {
@@ -67,6 +72,9 @@ pub struct VbdClothKernel {
     bindings: BindingCache,
     pipe_predict: wgpu::ComputePipeline,
     pipe_retarget: wgpu::ComputePipeline,
+    pipe_seed_forces: wgpu::ComputePipeline,
+    pipe_seed_bodies: wgpu::ComputePipeline,
+    pipe_seed_start: wgpu::ComputePipeline,
     pipe_cache_previous: wgpu::ComputePipeline,
     continuation: Option<MaterialContinuation>,
     force_samples_ready: bool,
@@ -111,6 +119,18 @@ pub struct VbdClothKernel {
     contact_lambda: Buffer<Real>,
     /// Two tables per particle of lagged friction loads (shape id + 1, normal force).
     friction_loads: wgpu::Buffer,
+    /// Seed steps, block Hessians and last accelerations per particle, then body means.
+    seed_scratch: wgpu::Buffer,
+    /// Connected bodies of the springs, membranes and tets; see `body_index`.
+    seed_bodies: wgpu::Buffer,
+    /// Spring, membrane and tet counts the body index was built for.
+    seed_topology: Option<(usize, usize, usize)>,
+    /// Bodies with more than one particle.
+    body_count: u32,
+    /// Soft vertex-triangle pairs of the next dispatch.
+    soft_pairs: Option<SoftPairBinding>,
+    /// Placeholders bound at the soft pair slots without pairs.
+    pair_dummies: [wgpu::Buffer; 4],
     /// Per shape surface velocity in the shape frame and friction coefficient.
     shape_material: wgpu::Buffer,
     contact_damping: f32,
@@ -153,6 +173,8 @@ impl VbdClothKernel {
                 concat!(
                     include_str!("../shaders/tet_viscosity.wgsl"),
                     "\n",
+                    include_str!("../shaders/soft_vt_geometry.wgsl"),
+                    "\n",
                     include_str!("../shaders/vbd_cloth.wgsl"),
                 )
                 .replace(
@@ -173,11 +195,11 @@ impl VbdClothKernel {
             label: Some("molla::vbd_cloth topo"),
             entries: &storage_entries(9, true),
         });
-        // Output / scratch group: 5 read-write (added contact_lambda
-        // at binding 4 for Stage 20.1 hard-mode AVBD).
+        // Output / scratch group: 11 read-write (contact_lambda at binding 4, the seed scratch
+        // and body index at 5 and 6, the soft pairs at 7 to 10).
         let layout_out = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth out"),
-            entries: &storage_entries(5, false),
+            entries: &storage_entries(11, false),
         });
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth uniforms"),
@@ -270,6 +292,9 @@ impl VbdClothKernel {
 
         let pipe_predict = make_pipeline("predict");
         let pipe_retarget = make_pipeline("retarget");
+        let pipe_seed_forces = make_pipeline("seed_forces");
+        let pipe_seed_bodies = make_pipeline("seed_body_means");
+        let pipe_seed_start = make_pipeline("seed_start");
         let pipe_cache_previous = make_pipeline("cache_previous_tets");
         let pipe_residual_seed = make_pipeline("residual_seed");
         let pipe_force_residual = make_pipeline("force_residual");
@@ -312,6 +337,35 @@ impl VbdClothKernel {
         let _ = inertia_y.upload(queue);
         let _ = contact_lambda.ensure_device(device);
         let _ = contact_lambda.upload(queue);
+        let seed_scratch = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth seed scratch"),
+                size: (pn as u64).max(1) * 80,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        let seed_bodies = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth seed bodies"),
+                size: 16,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        let pair_dummies = std::array::from_fn(|_| {
+            molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::vbd_cloth soft pair placeholder"),
+                    size: 64,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            )
+        });
         let friction_loads = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -362,6 +416,9 @@ impl VbdClothKernel {
             bindings: BindingCache::new(64),
             pipe_predict,
             pipe_retarget,
+            pipe_seed_forces,
+            pipe_seed_bodies,
+            pipe_seed_start,
             pipe_cache_previous,
             continuation: None,
             force_samples_ready: false,
@@ -387,6 +444,12 @@ impl VbdClothKernel {
             inertia_y,
             contact_lambda,
             friction_loads,
+            seed_scratch,
+            seed_bodies,
+            seed_topology: None,
+            body_count: 0,
+            soft_pairs: None,
+            pair_dummies,
             shape_material,
             contact_damping: 0.0,
             friction_epsilon: 0.0,
@@ -407,6 +470,11 @@ impl VbdClothKernel {
 
     /// Contact damping (N s/m per unit stiffness), friction regularisation velocity
     /// (m/s) and stretch-limit sweeps applied by later dispatches.
+    /// Soft vertex-triangle pairs the next dispatches solve with; `None` drops them.
+    pub fn set_soft_pairs(&mut self, pairs: Option<SoftPairBinding>) {
+        self.soft_pairs = pairs;
+    }
+
     pub fn set_contact_response(
         &mut self,
         damping: f32,
@@ -992,6 +1060,30 @@ impl VbdClothKernel {
             );
         }
 
+        let topology = (
+            model.spring_count,
+            model.membrane_indices.len() / 3,
+            model.tet_count,
+        );
+        if self.seed_topology != Some(topology) {
+            let (index, bodies) = body_index(model)?;
+            let bytes: &[u8] = bytemuck::cast_slice(&index);
+            if self.seed_bodies.size() < bytes.len() as u64 {
+                self.seed_bodies = molla_core::gpu_create_buffer!(
+                    device,
+                    &wgpu::BufferDescriptor {
+                        label: Some("molla::vbd_cloth seed bodies"),
+                        size: bytes.len() as u64,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }
+                );
+            }
+            queue.write_buffer(&self.seed_bodies, 0, bytes);
+            self.seed_topology = Some(topology);
+            self.body_count = bodies;
+        }
+
         // ── Bind groups ───────────────────────────────────────────
         let bg_state = self.bindings.storage_group(
             device,
@@ -1095,6 +1187,15 @@ impl VbdClothKernel {
             },
         );
 
+        let pair_buffers = match &self.soft_pairs {
+            Some(pairs) => [
+                &pairs.pairs,
+                &pairs.entries,
+                &pairs.entry_count,
+                &pairs.tris,
+            ],
+            None => self.pair_dummies.each_ref(),
+        };
         let bg_out = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -1106,6 +1207,12 @@ impl VbdClothKernel {
                     buffer_entry(2, Some(&self.particle_delta))?,
                     buffer_entry(3, self.inertia_y.device_buffer())?,
                     buffer_entry(4, self.contact_lambda.device_buffer())?,
+                    buffer_entry(5, Some(&self.seed_scratch))?,
+                    buffer_entry(6, Some(&self.seed_bodies))?,
+                    buffer_entry(7, Some(pair_buffers[0]))?,
+                    buffer_entry(8, Some(pair_buffers[1]))?,
+                    buffer_entry(9, Some(pair_buffers[2]))?,
+                    buffer_entry(10, Some(pair_buffers[3]))?,
                 ],
             },
         );
@@ -1497,6 +1604,10 @@ impl VbdClothKernel {
         };
 
         let is_hard_u: u32 = if hard_mode { 1 } else { 0 };
+        let (vt_slots, vt_margin) = match (&self.soft_pairs, residual_only) {
+            (Some(pairs), false) => (pairs.slots, pairs.margin),
+            _ => (0, 0.0),
+        };
         let tet_count_u = model.tet_count as u32;
         let base = |work_count: u32, color_index: u32, contact_k: f32| Uniforms {
             particle_count: particle_count_u,
@@ -1512,11 +1623,16 @@ impl VbdClothKernel {
             contact_damping,
             friction_epsilon,
             record_loads: 0,
-            _pad: [0; 3],
+            vt_slots,
+            vt_margin,
+            _pad: 0,
         };
 
-        // Predict.
+        // Predict, the seed force pass, and the seed start, flagged when the seed ran.
+        let seed = !reuse && model.gravity.host()?.iter().any(|g| *g != Vec3::ZERO);
         push_uniforms(&base(particle_count_u, 0, 0.0));
+        push_uniforms(&base(particle_count_u, 0, contact_stiffness));
+        push_uniforms(&base(particle_count_u, u32::from(seed), 0.0));
         // Per-colour uniforms of the outer iterations, then of the last one, which records friction loads.
         for record_loads in 0..2u32 {
             for k in 0..color_count {
@@ -1678,15 +1794,28 @@ impl VbdClothKernel {
                     idx,
                     particle_count_u,
                 );
+                if !reuse {
+                    if seed {
+                        dispatch(&mut pass, &self.pipe_seed_forces, 1, particle_count_u);
+                        let groups = self.body_count.min(MAX_BODY_GROUPS);
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_seed_bodies,
+                            0,
+                            groups * WORKGROUP_SIZE,
+                        );
+                    }
+                    dispatch(&mut pass, &self.pipe_seed_start, 2, particle_count_u);
+                }
                 // Outer iterations × colours. Soft rigid contacts are
                 // baked into `solve_color` so each per-vertex Newton
                 // block sees the contact force + Hessian directly. In
                 // hard mode we follow each outer iteration with an
                 // `update_dual` dispatch that bumps the per-particle λ
                 // by the residual penetration.
-                let dual = 1 + 2 * color_count as usize;
+                let dual = 3 + 2 * color_count as usize;
                 for iteration in 0..iterations {
-                    idx = 1 + usize::from(iteration + 1 == iterations) * color_count as usize;
+                    idx = 3 + usize::from(iteration + 1 == iterations) * color_count as usize;
                     for k in 0..color_count {
                         let lo = color_offsets_host[k as usize];
                         let hi = color_offsets_host[k as usize + 1];
@@ -1795,6 +1924,67 @@ impl VbdClothKernel {
     pub fn spring_count(&self) -> u32 {
         self.spring_count
     }
+}
+
+/// Body count, body of each particle (`u32::MAX` alone), body offsets and body particles,
+/// over the connected components of springs, membranes and tets with two or more particles.
+fn body_index(model: &Model) -> Result<(Vec<u32>, u32)> {
+    let n = model.particle_count;
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut join = |a: u32, b: u32| {
+        let (ra, rb) = (root(&mut parent, a as usize), root(&mut parent, b as usize));
+        if ra != rb {
+            parent[ra.max(rb)] = ra.min(rb);
+        }
+    };
+    let (spring_a, spring_b) = (model.spring_a.host()?, model.spring_b.host()?);
+    for (&a, &b) in spring_a.iter().zip(spring_b) {
+        join(a, b);
+    }
+    for cell in model.membrane_indices.host()?.chunks_exact(3) {
+        join(cell[0], cell[1]);
+        join(cell[0], cell[2]);
+    }
+    for cell in model.tet_indices.host()?.chunks_exact(4) {
+        join(cell[0], cell[1]);
+        join(cell[0], cell[2]);
+        join(cell[0], cell[3]);
+    }
+    let roots: Vec<usize> = (0..n).map(|i| root(&mut parent, i)).collect();
+    let mut size = vec![0u32; n];
+    for &r in &roots {
+        size[r] += 1;
+    }
+    let mut id = vec![u32::MAX; n];
+    let mut offsets = vec![0u32];
+    for r in 0..n {
+        if size[r] > 1 {
+            id[r] = (offsets.len() - 1) as u32;
+            offsets.push(offsets.last().unwrap() + size[r]);
+        }
+    }
+    let bodies = (offsets.len() - 1) as u32;
+    let body_of: Vec<u32> = roots.iter().map(|&r| id[r]).collect();
+    let mut fill: Vec<u32> = offsets[..offsets.len() - 1].to_vec();
+    let mut members = vec![0u32; *offsets.last().unwrap() as usize];
+    for (p, &b) in body_of.iter().enumerate() {
+        if b != u32::MAX {
+            members[fill[b as usize] as usize] = p as u32;
+            fill[b as usize] += 1;
+        }
+    }
+    let mut index = vec![bodies];
+    index.extend(body_of);
+    index.extend(offsets);
+    index.extend(members);
+    Ok((index, bodies))
 }
 
 fn gradient_scratch_bytes(particles: usize, tets: usize, limit: u64) -> Result<u64> {

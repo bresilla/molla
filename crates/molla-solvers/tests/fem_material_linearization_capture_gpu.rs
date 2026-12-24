@@ -22,6 +22,8 @@ fn captured_ceol_material_operator_preserves_state() {
     let source = concat!(
         include_str!("../../molla-kernels/shaders/tet_viscosity.wgsl"),
         "\n",
+        include_str!("../../molla-kernels/shaders/soft_vt_geometry.wgsl"),
+        "\n",
         include_str!("../../molla-kernels/shaders/vbd_cloth.wgsl"),
         "\n",
         include_str!("../../molla-kernels/shaders/fem_material_linearization.wgsl")

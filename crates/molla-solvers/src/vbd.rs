@@ -45,6 +45,7 @@ use crate::math::constitutive::{
 };
 use crate::math::{Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
+use std::collections::HashMap;
 
 use super::Solver;
 
@@ -199,10 +200,10 @@ pub struct VbdSolver {
     pub last_ccd_snaps: usize,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
-    /// Stage 33.5 — last substep's VT contact set (warm-starts
-    /// friction across substeps via
-    /// [`super::vbd_soft_contact::warm_start_friction`]).
-    pub(crate) prev_vt_contacts: Vec<super::vbd_soft_contact::VtContact>,
+    /// Normal forces of the soft vertex-triangle pairs at the end of the last substep.
+    vt_loads: HashMap<(u32, u32), Real>,
+    /// Particle accelerations over the last substep.
+    seed_accel: Vec<Vec3>,
     backend: VbdBackend,
     /// Device-resident scratch state for GPU multi-substep ping-pong
     /// (same pattern as `XpbdSolver::gpu_scratch`). Built lazily on
@@ -241,7 +242,8 @@ impl VbdSolver {
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
             friction_loads: None,
-            prev_vt_contacts: Vec::new(),
+            vt_loads: HashMap::new(),
+            seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
             gpu_scratch: None,
@@ -311,7 +313,8 @@ impl VbdSolver {
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
             friction_loads: None,
-            prev_vt_contacts: Vec::new(),
+            vt_loads: HashMap::new(),
+            seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -621,6 +624,9 @@ impl Solver for VbdSolver {
                     damping: self.contact_damping,
                     friction_epsilon: self.friction_epsilon,
                 };
+                let soft_contact = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
+                let inv_mass = model.particle_inv_mass.host()?.to_vec();
+                let mut vt_contact = vec![false; model.particle_count];
                 for _ in 0..n_sub {
                     // Stage 33.4 — pre-substep CCD pass. Runs only when
                     // ≥ 2 soft surfaces are registered (no cross-mesh
@@ -649,6 +655,23 @@ impl Solver for VbdSolver {
                         self.last_ccd_invocations += inv;
                         self.last_ccd_snaps += snaps;
                     }
+                    let vt = if soft_contact {
+                        let bvh = self.soft_bvh.get_or_insert_with(|| {
+                            crate::geometry::SoftBvh::build(model, state_in)
+                        });
+                        let predicted = predict_positions(model, &p_in, &v_in, dt_sub)?;
+                        super::vbd_soft_contact::gather_vt_pairs(
+                            model,
+                            bvh,
+                            &p_in,
+                            &predicted,
+                            &inv_mass,
+                            self.vt_contact_margin,
+                            &self.vt_loads,
+                        )
+                    } else {
+                        super::vbd_soft_contact::VtPairs::default()
+                    };
                     let mut rigid =
                         bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
                     let loads = match &mut self.friction_loads {
@@ -661,6 +684,8 @@ impl Solver for VbdSolver {
                         &v_in,
                         &mut rigid,
                         loads,
+                        &vt,
+                        &mut self.seed_accel,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -673,6 +698,24 @@ impl Solver for VbdSolver {
                     )?;
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
+                    if soft_contact {
+                        self.vt_loads.clear();
+                        vt_contact.fill(false);
+                        for pair in &vt.pairs {
+                            if let Some(gap) = vt.gap(pair, &p_out, &p_in) {
+                                self.vt_loads.insert(
+                                    (pair.vertex, pair.tri),
+                                    law.normal_force(gap.depth, 0.0),
+                                );
+                                vt_contact[pair.vertex as usize] = true;
+                                for &c in &pair.corners {
+                                    vt_contact[c as usize] = true;
+                                }
+                            }
+                        }
+                        self.last_vt_contact_count = self.vt_loads.len();
+                        vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
+                    }
                     // Plasticity return-mapping pass per tet (uses the
                     // post-step positions). Mutates `fp`, `eps_p`, `alpha`.
                     if model.tet_count > 0 {
@@ -723,24 +766,14 @@ impl Solver for VbdSolver {
                         self.soft_bvh = Some(crate::geometry::SoftBvh::build(model, state_out));
                     }
                     let bvh = self.soft_bvh.as_mut().unwrap();
-                    // Stage 33.5 friction needs the per-substep
-                    // tangential drift, so pass in the pre-step
-                    // positions (`state_in.particle_q`).
-                    let q_pre_step = state_in.particle_q.host()?.to_vec();
-                    let qd_pre_step = state_in.particle_qd.host()?.to_vec();
-                    let new_contacts = super::vbd_soft_contact::project_vt_contacts(
+                    super::vbd_soft_contact::project_ee_contacts(
                         model,
                         state_out,
                         bvh,
                         self.vt_contact_margin,
                         self.vt_contact_sweeps,
-                        dt,
-                        &self.prev_vt_contacts,
-                        &q_pre_step,
-                        &qd_pre_step,
+                        &vt_contact,
                     )?;
-                    self.last_vt_contact_count = new_contacts.len();
-                    self.prev_vt_contacts = new_contacts;
                 }
                 state_out.body_q.host_mut()?.copy_from_slice(&body_q);
                 state_out.body_qd.host_mut()?.copy_from_slice(&body_qd);
@@ -1024,27 +1057,10 @@ impl VbdSolver {
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
         );
-        gpu.kernel.dispatch(
-            &device,
-            &queue,
-            model,
-            state_in,
-            state_out,
-            dt,
-            self.iterations as u32,
-            contact_k,
-            hard,
-        )?;
-        // Stage 33.2 — soft-vs-soft VT contact via a fully-GPU
-        // pipeline. Replaces the Stage 33 host-side post-step
-        // round trip (`particle_q.download → CPU project → upload`)
-        // with three on-device dispatches: `compute_tri_aabbs`
-        // → `LBVH refit_in_place` → `gather_vt + apply_vt_penalty
-        // + commit_dq`. The only host bounce is a 4-byte read
-        // of the contact count between gather and apply.
+        // Soft vertex-triangle pairs are gathered from the swept motion before the solve and
+        // their loads and restitution handled after it.
         let has_vt = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
         if has_vt {
-            // Lazy construct the GPU BVH + VT kernel on first use.
             if gpu.soft_bvh_gpu.is_none() {
                 gpu.soft_bvh_gpu = Some(crate::kernels::SoftBvhGpu::new(
                     device.clone(),
@@ -1060,72 +1076,34 @@ impl VbdSolver {
                 )?);
             }
             let soft_bvh = gpu.soft_bvh_gpu.as_mut().unwrap();
-            let vt_kernel = gpu.soft_vt_kernel.as_ref().unwrap();
-            // Stage 33.2.1 — snapshot pre-substep state (q + qd)
-            // BEFORE the sweep loop. The position-form Coulomb
-            // friction in `apply_vt_penalty` reads the snapshot
-            // for tangential drift; `commit_velocity_recovery`
-            // reads it for restitution-aware bounce targets.
-            // Also resets the per-vertex friction/restitution/
-            // contact_normal_sum scratches.
-            vt_kernel.dispatch_snapshot_pre_step(state_in)?;
-            // Run the gather+apply+commit Jacobi-style sweep
-            // `vt_contact_sweeps` times per substep — matches
-            // the CPU `project_vt_contacts` semantics. Each
-            // sweep refits the BVH against the latest
-            // post-projection positions so successive contacts
-            // converge.
-            let n_sweeps = self.vt_contact_sweeps.max(1);
-            let mut last_count = 0u32;
-            for sweep_idx in 0..n_sweeps {
-                // 1) compute per-tri AABBs from the current
-                //    state.particle_q (writes directly into the
-                //    LBVH primitive_aabb buffer).
-                vt_kernel.dispatch_compute_tri_aabbs(model, state_out, soft_bvh)?;
-                // 2) refit the LBVH in place against those AABBs.
-                soft_bvh.refit(model)?;
-                // 3) gather + apply + commit_dq — fully GPU.
-                let stats = vt_kernel.dispatch_gather_and_apply(
-                    model,
-                    state_out,
-                    soft_bvh,
-                    self.vt_contact_margin,
-                    self.contact_stiffness,
-                    dt,
-                    sweep_idx == 0,
-                )?;
-                last_count = stats.contact_count;
-                if stats.contact_count == 0 {
-                    // No active contacts — early-out the rest
-                    // of the sweep (matches CPU
-                    // `project_vt_contacts` `break` on empty
-                    // contact list).
-                    break;
-                }
-            }
-            self.last_vt_contact_count = last_count as usize;
-            // Stage 33.2.1 — restitution-aware velocity recovery
-            // + Coulomb tangential damping (one-shot, after the
-            // sweep loop). No-op when no contacts engaged
-            // because the contact_normal_sum scratch stays at
-            // zero.
-            if last_count > 0 {
-                vt_kernel.dispatch_commit_velocity_recovery(
-                    model,
-                    state_out,
-                    soft_bvh,
-                    self.vt_contact_margin,
-                    self.contact_stiffness,
-                    dt,
-                )?;
-            }
-            // commit_dq mutated state_out.particle_q +
-            // particle_qd in place. The Buffer<Vec3> wrapper
-            // still thinks the host is canonical — mark them
-            // device-dirty so subsequent host reads trip the
-            // staleness check (and legitimate use cases call
-            // download).
-            state_out.particle_q.mark_device_dirty();
+            let pairs = gpu.soft_vt_kernel.as_mut().unwrap();
+            pairs.gather(
+                model,
+                state_in,
+                soft_bvh,
+                self.vt_contact_margin as f32,
+                dt as f32,
+            )?;
+            gpu.kernel.set_soft_pairs(Some(pairs.binding(model)?));
+        } else {
+            gpu.kernel.set_soft_pairs(None);
+        }
+        gpu.kernel.dispatch(
+            &device,
+            &queue,
+            model,
+            state_in,
+            state_out,
+            dt,
+            self.iterations as u32,
+            contact_k,
+            hard,
+        )?;
+        if has_vt {
+            let soft_bvh = gpu.soft_bvh_gpu.as_ref().unwrap();
+            let pairs = gpu.soft_vt_kernel.as_mut().unwrap();
+            let count = pairs.finish(model, state_in, state_out, soft_bvh, contact_k, dt as f32)?;
+            self.last_vt_contact_count = count as usize;
             state_out.particle_qd.mark_device_dirty();
         }
         // Stage 20.4 — host-side fallbacks for tet-vs-tet (when
@@ -1574,6 +1552,43 @@ fn derive_stiffness_table(model: &Model, max_k: f64) -> Result<Vec<Real>> {
     Ok(out)
 }
 
+/// Positions after one free substep, `x + dt v + dt² g`, with pinned particles held.
+fn predict_positions(model: &Model, x: &[Vec3], v: &[Vec3], dt: Real) -> Result<Vec<Vec3>> {
+    let inv_mass = model.particle_inv_mass.host()?;
+    let world = model.particle_world.host()?;
+    let gravity = model.gravity.host()?;
+    Ok((0..x.len())
+        .map(|i| {
+            if inv_mass[i] <= 0.0 {
+                return x[i];
+            }
+            let g = gravity
+                .get(world[i].max(0) as usize)
+                .copied()
+                .unwrap_or(Vec3::ZERO);
+            x[i] + (v[i] + g * dt) * dt
+        })
+        .collect())
+}
+
+/// Ratio r = dt² ĝᵀKĝ / m of a vertex block at which its seed weighs the explicit step and
+/// the block-Newton step along g equally; the explicit weight is 1 / (1 + r / r0).
+const SEED_STIFFNESS: Real = 10.0;
+
+/// Clamps a seed step, dt² times the explicit acceleration, to the ball whose diameter runs
+/// from zero to the free-fall step `fall`.
+fn seed_step(step: Vec3, fall: Vec3) -> Vec3 {
+    let centre = fall * 0.5;
+    let radius = centre.length();
+    let off = step - centre;
+    let length = off.length();
+    if length > radius {
+        centre + off * (radius / length)
+    } else {
+        step
+    }
+}
+
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
 /// outer-iters × (per-vertex Gauss-Seidel block solve + soft-contact
 /// pass) → velocity recovery.
@@ -1593,6 +1608,8 @@ pub(crate) fn cpu_step(
     particle_qd_in: &[Vec3],
     rigid: &mut bodies::Bodies,
     loads: &mut bodies::FrictionLoads,
+    soft: &super::vbd_soft_contact::VtPairs,
+    accel: &mut Vec<Vec3>,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1613,21 +1630,40 @@ pub(crate) fn cpu_step(
     let lin_damp = model.linear_damping;
     let contact_stiffness = law.stiffness;
 
-    // Predict: y = x + dt·(v + dt·g) and snapshot x_prev = x.
+    // Predict y = x + dt v + dt² g. A seed pass evaluates the forces at x; the solve starts
+    // from x + dt v + d, with d clamped to the ball spanned by zero and dt² g. Bodies with no
+    // pin and no contact take d = dt² g. Otherwise d is the body's mass-weighted last-substep
+    // step b when it is unpinned and in contact (else zero), plus along g a blend by block
+    // stiffness (SEED_STIFFNESS) of the explicit and the block-Newton steps relative to b.
+    // Soft-contact pairs truncate every displacement short of their division planes.
     let mut x: Vec<Vec3> = particle_q_in.to_vec();
     let x_prev: Vec<Vec3> = particle_q_in.to_vec();
     let mut y: Vec<Vec3> = vec![Vec3::ZERO; n];
+    let mut fall: Vec<Vec3> = vec![Vec3::ZERO; n];
     for i in 0..n {
         if inv_mass[i] <= 0.0 {
             y[i] = x_prev[i];
-            x[i] = x_prev[i];
             continue;
         }
         let world = world_idx[i].max(0) as usize;
         let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
         let v = particle_qd_in[i] * (1.0 - lin_damp * dt).max(0.0) + g * dt;
+        fall[i] = g * (dt * dt);
         y[i] = x_prev[i] + v * dt;
-        x[i] = y[i]; // warm-start from inertial target
+    }
+    let seed = fall.iter().any(|f| *f != Vec3::ZERO);
+    let mut start = y.clone();
+    let mut seeds: Vec<Option<(Vec3, Mat3)>> = vec![None; n];
+    let mut touching = vec![false; n];
+    let truncate = |p: usize, at: Vec3| {
+        let step = at - x_prev[p];
+        x_prev[p] + step * soft.fraction(p, step)
+    };
+    if !seed {
+        x.clone_from(&y);
+        for (p, at) in x.iter_mut().enumerate() {
+            *at = truncate(p, *at);
+        }
     }
 
     // Topology + colouring.
@@ -1768,8 +1804,10 @@ pub(crate) fn cpu_step(
     let shape_data = &shapes.data;
 
     // Outer iterations × colours × per-vertex block solve.
-    for it in 0..iterations.max(1) {
-        let last = it + 1 == iterations.max(1);
+    let passes = iterations.max(1) + usize::from(seed);
+    for pass in 0..passes {
+        let seeding = seed && pass == 0;
+        let last = pass + 1 == passes;
         bending.refresh(&x);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
@@ -1820,7 +1858,11 @@ pub(crate) fn cpu_step(
                 let m_over_dt2 = mass / dt2;
 
                 // Inertia term.
-                let mut f = (y[v] - x[v]) * m_over_dt2;
+                let mut f = if seeding {
+                    Vec3::ZERO
+                } else {
+                    (y[v] - x[v]) * m_over_dt2
+                };
                 let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
 
                 // Spring contributions over incident springs.
@@ -2062,18 +2104,135 @@ pub(crate) fn cpu_step(
                             if last {
                                 loads.record(v, s, law.normal_force(c.depth, extra));
                             }
+                            touching[v] |= seeding;
                             f += fc;
                             h += hc;
                         }
                     }
                 }
 
-                // Newton step: x ← x + H⁻¹ f.
+                // Soft vertex-triangle pairs, as the vertex or a triangle corner.
+                for &(k, role) in soft.of(v) {
+                    let pair = &soft.pairs[k as usize];
+                    if let Some(gap) = soft.gap(pair, &x, &x_prev) {
+                        let (fc, hc) = law.evaluate(
+                            gap.depth,
+                            gap.normal,
+                            gap.slip,
+                            pair.friction,
+                            0.0,
+                            pair.load,
+                            dt,
+                        );
+                        let weight = if role == 3 {
+                            1.0
+                        } else {
+                            -gap.bary[role as usize]
+                        };
+                        f += fc * weight;
+                        h += hc * (weight * weight);
+                        touching[v] |= seeding && weight != 0.0;
+                    }
+                }
+
+                if seeding {
+                    if fall[v] != Vec3::ZERO {
+                        seeds[v] = Some((fall[v] + f / m_over_dt2, h));
+                    }
+                    continue;
+                }
+
+                // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes.
                 if let Some(dx) = solve_3x3(h, f) {
-                    x[v] += dx;
+                    x[v] = truncate(v, x[v] + dx);
                     bending.moved(&x, v);
                 }
             }
+        }
+        if seeding {
+            let neighbours = |v: usize, visit: &mut dyn FnMut(usize)| {
+                for s_slot in vadj_off[v] as usize..vadj_off[v + 1] as usize {
+                    let s = vadj_idx[s_slot] as usize;
+                    visit(spring_a[s] as usize);
+                    visit(spring_b[s] as usize);
+                }
+                for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
+                    let tri = mem_adj[slot] as usize;
+                    for &u in &membrane_indices[tri * 3..tri * 3 + 3] {
+                        visit(u as usize);
+                    }
+                }
+                for slot in (vadj_tets_off[v] as usize..vadj_tets_off[v + 1] as usize).step_by(2) {
+                    let tet = vadj_tets[slot] as usize;
+                    for &u in &tet_indices[tet * 4..tet * 4 + 4] {
+                        visit(u as usize);
+                    }
+                }
+            };
+            // Bodies: connected particles, flagged when one is pinned or in contact.
+            let mut body = vec![usize::MAX; n];
+            let (mut fixed, mut touched) = (Vec::new(), Vec::new());
+            for first in 0..n {
+                if body[first] != usize::MAX {
+                    continue;
+                }
+                let id = fixed.len();
+                let (mut pinned, mut contact) = (false, false);
+                body[first] = id;
+                let mut stack = vec![first];
+                while let Some(v) = stack.pop() {
+                    pinned |= inv_mass[v] <= 0.0;
+                    contact |= touching[v];
+                    neighbours(v, &mut |u| {
+                        if body[u] == usize::MAX {
+                            body[u] = id;
+                            stack.push(u);
+                        }
+                    });
+                }
+                fixed.push(pinned);
+                touched.push(contact);
+            }
+            let mut drift = vec![Vec3::ZERO; fixed.len()];
+            let mut weight: Vec<Real> = vec![0.0; fixed.len()];
+            for v in 0..n {
+                if seeds[v].is_none() || fixed[body[v]] || !touched[body[v]] {
+                    continue;
+                }
+                let lagged = if accel.len() == n {
+                    accel[v] * dt2
+                } else {
+                    fall[v]
+                };
+                drift[body[v]] += lagged / inv_mass[v];
+                weight[body[v]] += 1.0 / inv_mass[v];
+            }
+            for (d, w) in drift.iter_mut().zip(&weight) {
+                if *w > 0.0 {
+                    *d /= *w;
+                }
+            }
+            for v in 0..n {
+                let Some((step, block)) = seeds[v] else {
+                    continue;
+                };
+                let b = body[v];
+                if !fixed[b] && !touched[b] {
+                    continue;
+                }
+                let inertia = 1.0 / (inv_mass[v] * dt2);
+                let gap = step - drift[b];
+                let down = fall[v].normalize();
+                let ratio = down.dot(block * down) / inertia - 1.0;
+                let explicit = 1.0 / (1.0 + ratio.max(0.0) / SEED_STIFFNESS);
+                let newton = solve_3x3(block, gap * inertia).unwrap_or(Vec3::ZERO);
+                let lift = explicit * gap.dot(down) + (1.0 - explicit) * newton.dot(down);
+                start[v] = y[v] - fall[v] + seed_step(drift[b] + down * lift, fall[v]);
+            }
+            for (p, at) in x.iter_mut().enumerate() {
+                *at = truncate(p, start[p]);
+            }
+            continue;
         }
 
         // Hard-mode AVBD dual update — once per outer iteration,
@@ -2134,6 +2293,10 @@ pub(crate) fn cpu_step(
         }
         particle_q_out[i] = x[i];
         particle_qd_out[i] = (x[i] - x_prev[i]) / dt;
+    }
+    accel.resize(n, Vec3::ZERO);
+    for i in 0..n {
+        accel[i] = (particle_qd_out[i] - particle_qd_in[i]) / dt;
     }
 
     let _ = (Quat::IDENTITY,);

@@ -26,6 +26,7 @@ use crate::core::Result;
 use crate::geometry::{SoftBvh, closest_point_on_triangle, vt_ccd, vt_ccd_normal};
 use crate::math::{Real, Vec3};
 use crate::sim::{Model, State};
+use std::collections::HashMap;
 
 /// One VT contact emitted by [`gather_vt_contacts`]. Both `vertex_*`
 /// and `tri_*` references are global indices (into the flat
@@ -45,8 +46,6 @@ pub struct VtContact {
     /// Stage 33.5 — restitution coefficient at the contact,
     /// `min(e_a, e_b)`.
     pub restitution: Real,
-    /// Stage 33.5 — warm-start tangential impulse (m/s units).
-    pub prev_friction_impulse: [Real; 3],
 }
 
 /// One EE (edge-edge) contact emitted by [`gather_ee_contacts`].
@@ -234,7 +233,6 @@ pub fn gather_vt_contacts(
                     depth,
                     friction: mu,
                     restitution,
-                    prev_friction_impulse: [0.0; 3],
                 };
                 let slot = &mut best_per_surface[tri_surface as usize];
                 match slot {
@@ -911,8 +909,6 @@ pub fn ccd_pass(
                 }
             }
             if let Some(toi) = best_toi {
-                let t_safe = (toi - SNAP_EPS).max(0.0);
-                let snapped = v_t0 + dv * t_safe;
                 let tri = tris[best_tri_idx as usize];
                 let a0 = q_in[tri[0] as usize];
                 let b0 = q_in[tri[1] as usize];
@@ -921,8 +917,15 @@ pub fn ccd_pass(
                 let b1 = q_t1[tri[1] as usize];
                 let c1 = q_t1[tri[2] as usize];
                 let normal = vt_ccd_normal(toi, dv, [a0, b0, c0], [a1, b1, c1]);
-                // Snap position to just before contact.
-                q_in[v_global] = snapped;
+                // Snap to where the vertex reaches the contact margin.
+                let approach = -dv.dot(normal);
+                let offset = if approach > 0.0 {
+                    margin / approach
+                } else {
+                    0.0
+                };
+                let t_safe = (toi - offset.max(SNAP_EPS)).max(0.0);
+                q_in[v_global] = v_t0 + dv * t_safe;
                 // Zero the velocity component diving INTO the contact
                 // (along `-normal`). Tangential motion is preserved.
                 let v_now = qd_in[v_global];
@@ -969,246 +972,278 @@ pub fn ccd_pass(
     (invocations, snaps)
 }
 
-// Stage 33.5 — friction + restitution (ported from the pre-rename
-// vbd_vt_contact.rs). The previous merge included a
-// `gather_vt_contacts_with_hint` shim that took a `prev_normal_lut`
-// argument and immediately discarded it; it has been removed because
-// `gather_vt_contacts` already performs the same-surface filter and
-// self-collision exclusion that the hint was meant to refine. A
-// future hint-aware gather (anti-tunneling normal sign refinement)
-// can ship as a new function rather than a silently-broken wrapper.
+/// Cross-surface vertex-triangle pair of one substep. It adds the penalty energy
+/// `½ k (margin - distance)²` and IPC friction to the vertex and the triangle corners.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VtPair {
+    pub vertex: u32,
+    pub tri: u32,
+    pub corners: [u32; 3],
+    /// Unit direction from the triangle's closest point to the vertex at the substep start.
+    pub normal: Vec3,
+    /// Distance each corner (0..3) and the vertex (3) may move toward the division plane
+    /// halfway between them at the substep start.
+    pub room: [Real; 4],
+    pub friction: Real,
+    pub restitution: Real,
+    /// Normal force of the pair at the end of the previous substep.
+    pub load: Option<Real>,
+}
 
-/// Stage 33.5 — copy `prev_friction_impulse` from `prev` into the
-/// matching contact in `current` (matched by `(vertex_global_id,
-/// tri_global_id)`).
-pub fn warm_start_friction(prev: &[VtContact], current: &mut [VtContact]) {
-    if prev.is_empty() || current.is_empty() {
-        return;
+/// Share of its distance to a pair's division plane a particle may cover in one substep.
+const TRUNCATION: Real = 0.85;
+
+/// Penetration, normal, relative slip and closest-point weights of a [`VtPair`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct VtGap {
+    pub depth: Real,
+    pub normal: Vec3,
+    pub slip: Vec3,
+    pub bary: Vec3,
+}
+
+/// Vertex-triangle pairs of one substep. `entries[offsets[v]..offsets[v + 1]]` lists the
+/// pairs particle `v` takes part in with its role: 3 for the vertex, 0..3 for a corner.
+#[derive(Debug, Default)]
+pub(crate) struct VtPairs {
+    pub pairs: Vec<VtPair>,
+    pub offsets: Vec<u32>,
+    pub entries: Vec<(u32, u8)>,
+    pub margin: Real,
+}
+
+impl VtPairs {
+    pub(crate) fn of(&self, v: usize) -> &[(u32, u8)] {
+        match (self.offsets.get(v), self.offsets.get(v + 1)) {
+            (Some(&lo), Some(&hi)) => &self.entries[lo as usize..hi as usize],
+            _ => &[],
+        }
     }
-    let mut lut: std::collections::HashMap<(u32, u32), usize> =
-        std::collections::HashMap::with_capacity(prev.len());
-    for (i, c) in prev.iter().enumerate() {
-        lut.insert((c.vertex_global_id, c.tri_global_id), i);
+
+    /// Gap of `pair` at positions `x`, the slip measured from the substep start `x0`;
+    /// `None` while the vertex is outside the margin.
+    pub(crate) fn gap(&self, pair: &VtPair, x: &[Vec3], x0: &[Vec3]) -> Option<VtGap> {
+        let v = pair.vertex as usize;
+        let [i0, i1, i2] = pair.corners.map(|i| i as usize);
+        let (q, bary) = closest_point_on_triangle_bary(x[v], x[i0], x[i1], x[i2]);
+        let diff = x[v] - q;
+        let dist = diff.length();
+        if dist <= 1.0e-12 || dist >= self.margin {
+            return None;
+        }
+        let (depth, normal) = (self.margin - dist, diff / dist);
+        let moved = |i: usize| x[i] - x0[i];
+        let slip = moved(v) - (moved(i0) * bary.x + moved(i1) * bary.y + moved(i2) * bary.z);
+        Some(VtGap {
+            depth,
+            normal,
+            slip,
+            bary,
+        })
     }
-    for c in current.iter_mut() {
-        if let Some(&i) = lut.get(&(c.vertex_global_id, c.tri_global_id)) {
-            c.prev_friction_impulse = prev[i].prev_friction_impulse;
+
+    /// Largest fraction of the displacement `step` of particle `p` over the substep that
+    /// keeps it within its room toward every division plane of its pairs.
+    pub(crate) fn fraction(&self, p: usize, step: Vec3) -> Real {
+        let mut t: Real = 1.0;
+        for &(k, role) in self.of(p) {
+            let pair = &self.pairs[k as usize];
+            let toward = pair.normal.dot(step);
+            let approach = if role == 3 { -toward } else { toward };
+            let room = pair.room[role as usize];
+            if approach > room {
+                t = t.min(room / approach);
+            }
+        }
+        t
+    }
+
+    /// Raises the closing normal velocity of each restitutive pair in contact at `x` to
+    /// `-e` times its value at the substep start, sharing the impulse by inverse mass.
+    pub(crate) fn restitute(
+        &self,
+        x: &[Vec3],
+        x0: &[Vec3],
+        v0: &[Vec3],
+        v: &mut [Vec3],
+        inv_mass: &[Real],
+    ) {
+        for pair in self.pairs.iter().filter(|p| p.restitution > 0.0) {
+            let Some(gap) = self.gap(pair, x, x0) else {
+                continue;
+            };
+            let ids = [
+                pair.corners[0],
+                pair.corners[1],
+                pair.corners[2],
+                pair.vertex,
+            ];
+            let ids = ids.map(|i| i as usize);
+            let w = [-gap.bary.x, -gap.bary.y, -gap.bary.z, 1.0];
+            let closing = |vel: &[Vec3]| {
+                let rel: Vec3 = ids.iter().zip(w).map(|(&i, b)| vel[i] * b).sum();
+                rel.dot(gap.normal)
+            };
+            let before = closing(v0);
+            if before >= 0.0 {
+                continue;
+            }
+            let deficit = -pair.restitution * before - closing(v);
+            let weight: Real = ids.iter().zip(w).map(|(&i, b)| inv_mass[i] * b * b).sum();
+            if deficit <= 0.0 || weight <= 0.0 {
+                continue;
+            }
+            for (&i, b) in ids.iter().zip(w) {
+                v[i] += gap.normal * (deficit * b * inv_mass[i] / weight);
+            }
         }
     }
 }
 
-/// Stage 33.5 — friction-aware VT projection + Stage 33.1 EE
-/// projection. Returns the substep's final VT contact set (with
-/// `prev_friction_impulse` populated) so the caller can persist it
-/// for warm-starting the next substep.
-///
-/// Each Jacobi sweep runs:
-/// 1. BVH refit against the latest positions.
-/// 2. VT gather + friction-aware position projection (Stage 33.5).
-/// 3. EE gather + position projection (Stage 33.1) — frictionless
-///    in v1; friction along an edge-edge contact is geometrically
-///    ambiguous and the EE pass exists primarily to stop ropes /
-///    cloth folds from threading through tet faces.
-///
-/// Both VT and EE feed the per-vertex `contact_normal_sum`, so the
-/// post-loop velocity recovery (restitution + Coulomb tangential
-/// damping) sees normals from both contact flavours.
-pub fn project_vt_contacts(
+/// Pairs each soft-surface vertex with every triangle of the other surfaces (and of its own
+/// surface with self-collision on, incident triangles excluded) that the motion from `start`
+/// to `predicted` can bring within twice the margin. `loads` holds the normal forces of the
+/// previous substep's pairs.
+pub(crate) fn gather_vt_pairs(
+    model: &Model,
+    bvh: &mut SoftBvh,
+    start: &[Vec3],
+    predicted: &[Vec3],
+    inv_mass: &[Real],
+    margin: Real,
+    loads: &HashMap<(u32, u32), Real>,
+) -> VtPairs {
+    let tris: &[[u32; 3]] = &model.soft_surface_tris;
+    let mut pairs = Vec::new();
+    if !tris.is_empty() {
+        bvh.refit_swept_arrays(start, predicted, tris);
+        let reach: Vec<Real> = start
+            .iter()
+            .zip(predicted)
+            .map(|(a, b)| (*b - *a).length())
+            .collect();
+        for (s_idx, s) in model.soft_surfaces.iter().enumerate() {
+            let lo = s.vertex_offset as usize;
+            for v in lo..lo + s.vertex_count as usize {
+                for tri in bvh.query_point_swept(start[v], predicted[v], 2.0 * margin) {
+                    let other = bvh.tri_to_surface[tri as usize] as usize;
+                    let corners = tris[tri as usize];
+                    if corners.contains(&(v as u32)) {
+                        continue;
+                    }
+                    if other == s_idx {
+                        let off = model.soft_vertex_incident_tris_offsets[v] as usize;
+                        let end = model.soft_vertex_incident_tris_offsets[v + 1] as usize;
+                        if !s.self_collision
+                            || model.soft_vertex_incident_tris[off..end].contains(&tri)
+                        {
+                            continue;
+                        }
+                    }
+                    if inv_mass[v] <= 0.0 && corners.iter().all(|&i| inv_mass[i as usize] <= 0.0) {
+                        continue;
+                    }
+                    let [a, b, c] = corners.map(|i| start[i as usize]);
+                    let (q, _) = closest_point_on_triangle_bary(start[v], a, b, c);
+                    let diff = start[v] - q;
+                    let dist = diff.length();
+                    let corner_reach = corners
+                        .iter()
+                        .map(|&i| reach[i as usize])
+                        .fold(0.0, Real::max);
+                    if !dist.is_finite() || dist >= 2.0 * margin + reach[v] + corner_reach {
+                        continue;
+                    }
+                    let normal = if dist > 1.0e-12 {
+                        diff / dist
+                    } else {
+                        (b - a).cross(c - a).normalize_or(Vec3::Y)
+                    };
+                    let mid = (start[v] + q) * 0.5;
+                    let behind = |i: u32| TRUNCATION * normal.dot(mid - start[i as usize]);
+                    let t = &model.soft_surfaces[other];
+                    pairs.push(VtPair {
+                        vertex: v as u32,
+                        tri,
+                        corners,
+                        normal,
+                        room: [
+                            behind(corners[0]),
+                            behind(corners[1]),
+                            behind(corners[2]),
+                            TRUNCATION * 0.5 * dist,
+                        ],
+                        friction: (s.friction.max(0.0) * t.friction.max(0.0)).sqrt(),
+                        restitution: s.restitution.min(t.restitution).clamp(0.0, 1.0),
+                        load: loads.get(&(v as u32, tri)).copied(),
+                    });
+                }
+            }
+        }
+    }
+    let n = start.len();
+    let mut offsets = vec![0u32; n + 1];
+    for p in &pairs {
+        offsets[p.vertex as usize + 1] += 1;
+        for &c in &p.corners {
+            offsets[c as usize + 1] += 1;
+        }
+    }
+    for i in 0..n {
+        offsets[i + 1] += offsets[i];
+    }
+    let mut cursor = offsets.clone();
+    let mut entries = vec![(0u32, 0u8); offsets[n] as usize];
+    for (k, p) in pairs.iter().enumerate() {
+        let roles = [
+            (p.vertex, 3u8),
+            (p.corners[0], 0),
+            (p.corners[1], 1),
+            (p.corners[2], 2),
+        ];
+        for (particle, role) in roles {
+            let slot = &mut cursor[particle as usize];
+            entries[*slot as usize] = (k as u32, role);
+            *slot += 1;
+        }
+    }
+    VtPairs {
+        pairs,
+        offsets,
+        entries,
+        margin,
+    }
+}
+
+/// Frictionless edge-edge projection over `sweeps` Jacobi sweeps. Edge pairs whose four
+/// endpoints all take part in a vertex-triangle contact (`vt_contact`) are left to it.
+pub(crate) fn project_ee_contacts(
     model: &Model,
     state: &mut State,
     bvh: &mut SoftBvh,
     margin: Real,
     sweeps: usize,
-    dt: Real,
-    prev_contacts: &[VtContact],
-    q_step_start: &[Vec3],
-    qd_step_start: &[Vec3],
-) -> Result<Vec<VtContact>> {
-    if model.soft_surfaces.is_empty() {
-        return Ok(Vec::new());
-    }
+    vt_contact: &[bool],
+) -> Result<()> {
     let inv_mass = model.particle_inv_mass.host()?.to_vec();
-    let n_sweeps = sweeps.max(1);
-
-    let qd_pre = qd_step_start.to_vec();
-    let q_pre = q_step_start.to_vec();
-    let mut contact_normal_sum: Vec<Vec3> = vec![Vec3::ZERO; model.particle_count];
-    let mut restitution_per_v: Vec<Real> = vec![0.0; model.particle_count];
-    let mut friction_per_v: Vec<Real> = vec![0.0; model.particle_count];
-    let v_eps: Real = 1.0e-3;
-
-    let mut final_contacts: Vec<VtContact> = Vec::new();
-
-    for sweep_idx in 0..n_sweeps {
+    let edges: &[[u32; 2]] = &model.soft_surface_edges;
+    let mut normal_sum = vec![Vec3::ZERO; model.particle_count];
+    for _ in 0..sweeps.max(1) {
         bvh.refit(model, state);
-        let mut contacts = gather_vt_contacts(model, state, bvh, margin);
-        if sweep_idx == 0 {
-            warm_start_friction(prev_contacts, &mut contacts);
-        } else {
-            warm_start_friction(&final_contacts, &mut contacts);
-        }
-        let ee_contacts = gather_ee_contacts(model, state, bvh, margin);
-        if contacts.is_empty() && ee_contacts.is_empty() {
+        let contacts = gather_ee_contacts(model, state, bvh, margin);
+        if contacts.is_empty() {
             break;
         }
         let q = state.particle_q.host_mut()?;
-        let tris: &[[u32; 3]] = &model.soft_surface_tris;
-        let edges: &[[u32; 2]] = &model.soft_surface_edges;
-        for c in contacts.iter_mut() {
-            let v = c.vertex_global_id as usize;
-            let tri = tris[c.tri_global_id as usize];
-            let i0 = tri[0] as usize;
-            let i1 = tri[1] as usize;
-            let i2 = tri[2] as usize;
-            let n_vec = Vec3::new(c.normal[0], c.normal[1], c.normal[2]);
-            contact_normal_sum[v] += n_vec;
-            contact_normal_sum[i0] -= n_vec;
-            contact_normal_sum[i1] -= n_vec;
-            contact_normal_sum[i2] -= n_vec;
-            for &i in &[v, i0, i1, i2] {
-                if c.restitution > restitution_per_v[i] {
-                    restitution_per_v[i] = c.restitution;
-                }
-                if c.friction > friction_per_v[i] {
-                    friction_per_v[i] = c.friction;
-                }
-            }
-            let w_v = inv_mass[v];
-            let w0 = inv_mass[i0];
-            let w1 = inv_mass[i1];
-            let w2 = inv_mass[i2];
-            let b0 = c.bary[0];
-            let b1 = c.bary[1];
-            let b2 = c.bary[2];
-            let w_tri_eff = b0 * b0 * w0 + b1 * b1 * w1 + b2 * b2 * w2;
-            let total = w_v + w_tri_eff;
-            if total <= 1.0e-20 {
-                continue;
-            }
-            let push = c.depth * 0.5;
-            let alpha = w_v / total;
-            let f0 = b0 * b0 * w0 / total;
-            let f1 = b1 * b1 * w1 / total;
-            let f2 = b2 * b2 * w2 / total;
-            if w_v > 0.0 {
-                q[v] += n_vec * (alpha * push);
-            }
-            if w0 > 0.0 {
-                q[i0] -= n_vec * (f0 * push);
-            }
-            if w1 > 0.0 {
-                q[i1] -= n_vec * (f1 * push);
-            }
-            if w2 > 0.0 {
-                q[i2] -= n_vec * (f2 * push);
-            }
-
-            // Position-form Coulomb friction (first sweep only).
-            if c.friction > 0.0 && sweep_idx == 0 {
-                let dq_v = q[v] - q_pre[v];
-                let dq_tri =
-                    (q[i0] - q_pre[i0]) * b0 + (q[i1] - q_pre[i1]) * b1 + (q[i2] - q_pre[i2]) * b2;
-                let mut dq_t = dq_v - dq_tri;
-                let dn = dq_t.dot(n_vec);
-                dq_t -= n_vec * dn;
-                let dq_t_len = dq_t.length();
-                if dq_t_len > 1.0e-9 {
-                    // Steady resting contacts can have very small penetration
-                    // correction (`push ≈ 0`) even while they must still
-                    // provide static friction against tangential body forces.
-                    // If the tangential cap is tied only to the normal
-                    // position push, a cube on cloth slowly creeps under a
-                    // force well below μ·mg. Add a conservative support-load
-                    // fallback in position units so static friction can cancel
-                    // the per-step tangential drift of a supported vertex.
-                    let support_cap = 20.0 * c.friction * 9.81 * dt * dt;
-                    let coulomb_max = (c.friction * push.abs()).max(support_cap);
-                    let smooth = (dq_t_len / (v_eps * dt.max(1.0e-6))).tanh();
-                    let mag = (dq_t_len * smooth).min(coulomb_max);
-                    let dir = dq_t / dq_t_len;
-                    let push_t = -dir * mag;
-                    if w_v > 0.0 {
-                        q[v] += push_t * alpha;
-                    }
-                    if w0 > 0.0 {
-                        q[i0] -= push_t * f0;
-                    }
-                    if w1 > 0.0 {
-                        q[i1] -= push_t * f1;
-                    }
-                    if w2 > 0.0 {
-                        q[i2] -= push_t * f2;
-                    }
-                    c.prev_friction_impulse = [push_t.x, push_t.y, push_t.z];
-                }
-            }
-        }
-        // EE projection — frictionless penalty for the case VT
-        // misses (rope / cloth fold thread through a tri without
-        // any vertex piercing the tri). Skip EE contacts whose
-        // four endpoints ALL already have a VT contact this sweep:
-        // those vertices are already being pushed apart along the
-        // VT normal, and adding the EE cross-product normal on top
-        // double-counts and tilts the resulting friction direction.
-        // The rope-through-tet case (the canonical EE win) has
-        // edge endpoints with NO VT contact (they're between tri
-        // faces, not on a vertex), so this filter preserves it.
-        for ee in &ee_contacts {
+        for ee in &contacts {
             let ea = edges[ee.edge_a_global_id as usize];
-            let eb = ee.edge_b_global_id as usize;
-            let eb = edges[eb];
-            let already_vt =
-                |idx: usize| -> bool { contact_normal_sum[idx].length_squared() > 1.0e-12 };
-            if already_vt(ea[0] as usize)
-                && already_vt(ea[1] as usize)
-                && already_vt(eb[0] as usize)
-                && already_vt(eb[1] as usize)
-            {
+            let eb = edges[ee.edge_b_global_id as usize];
+            let touching = |i: u32| vt_contact.get(i as usize).copied().unwrap_or(false);
+            if ea.iter().chain(&eb).all(|&i| touching(i)) {
                 continue;
             }
-            project_one_ee(ee, q, edges, &inv_mass, &mut contact_normal_sum);
-        }
-        final_contacts = contacts;
-    }
-
-    // Velocity recovery — restitution + Coulomb friction.
-    let any_contact = contact_normal_sum
-        .iter()
-        .any(|n| n.length_squared() > 1.0e-12);
-    if any_contact {
-        let qd = state.particle_qd.host_mut()?;
-        for i in 0..model.particle_count {
-            let n_sum = contact_normal_sum[i];
-            let n_len2 = n_sum.length_squared();
-            if n_len2 < 1.0e-12 || inv_mass[i] <= 0.0 {
-                continue;
-            }
-            let n = n_sum / n_len2.sqrt();
-            let vn_pre = qd_pre[i].dot(n);
-            let mut v_now = qd[i];
-            let vn_now = v_now.dot(n);
-            if vn_pre < 0.0 {
-                let e = restitution_per_v[i];
-                let target_vn = -e * vn_pre;
-                if vn_now < target_vn {
-                    v_now += n * (target_vn - vn_now);
-                }
-            } else if vn_now < 0.0 {
-                v_now -= n * vn_now;
-            }
-            let mu_v = friction_per_v[i];
-            if mu_v > 0.0 {
-                let v_t = v_now - n * v_now.dot(n);
-                let v_t_len = v_t.length();
-                if v_t_len > 1.0e-9 {
-                    let dv_t_max = mu_v * 9.81 * dt;
-                    let dv_t = dv_t_max.min(v_t_len);
-                    v_now -= (v_t / v_t_len) * dv_t;
-                }
-            }
-            qd[i] = v_now;
+            project_one_ee(ee, q, edges, &inv_mass, &mut normal_sum);
         }
     }
-
-    Ok(final_contacts)
+    Ok(())
 }

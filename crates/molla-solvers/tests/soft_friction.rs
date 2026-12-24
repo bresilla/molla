@@ -12,8 +12,11 @@
 
 use molla_core::WorldId;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, TetMaterial, ModelBuilder};
+use molla_sim::{ClothMeshId, Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
+
+/// Contact margin of the cloth tests; blocks start 1 mm outside it.
+const MARGIN: Real = 0.01;
 
 /// Six-tet decomposition of a unit-cell cube, sharing the cube
 /// diagonal `(0, 7)`. Same convention as `tests/soft_vt_contact.rs`.
@@ -59,6 +62,7 @@ fn build_block_on_cloth(
         0.05,
         WorldId(0),
     );
+    b.set_cloth_friction(ClothMeshId(0), cube_friction);
     // PIN every cloth particle so the cloth acts as a kinematic plane
     // (matches the spec's "kinematic horizontal cloth" requirement).
     for ix in 0..cloth_n {
@@ -156,7 +160,7 @@ fn coulomb_stick_below_threshold() {
     // applied horizontal force.
     let mu: Real = 0.5;
     let alpha: Real = 0.02; // 1/25 of μ — rock-solid stick regime
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     // Apply horizontal pseudo-gravity: gx = α · g; gy unchanged.
@@ -166,7 +170,7 @@ fn coulomb_stick_below_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
+        .with_vt_contact_margin(MARGIN)
         .with_vt_contact_sweeps(8);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
@@ -215,7 +219,7 @@ fn coulomb_slip_above_threshold() {
     // Drop from 1 mm above the cloth so contact engages with a
     // clear above-cloth normal (avoids the degenerate-distance
     // fallback that picks the cloth's geometric normal direction).
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -223,7 +227,7 @@ fn coulomb_slip_above_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
+        .with_vt_contact_margin(MARGIN)
         .with_vt_contact_sweeps(8);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
@@ -248,58 +252,80 @@ fn coulomb_slip_above_threshold() {
     );
 }
 
-/// Same horizontal pseudo-gravity, two friction coefficients. The low-μ
-/// block must slip measurably farther than the high-μ block. This catches
-/// regressions where the VT friction coefficient is ignored or inverted.
-#[test]
-fn coulomb_friction_strength_monotonically_reduces_soft_slip() {
-    fn run(mu: Real) -> Real {
-        let alpha: Real = 0.20;
-        let drop_height: Real = 0.001;
-        let (mut b, _cloth_first, cube_first, n_cube_verts) =
-            build_block_on_cloth(mu, 0.0, drop_height);
-        b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
-        let model = b.build().unwrap();
-
-        let mut solver = VbdSolver::new_cpu()
-            .with_iterations(8)
-            .with_contact_stiffness(1.0e5)
-            .with_vt_contact_margin(0.01)
-            .with_vt_contact_sweeps(8);
-        let mut s_a = model.state().unwrap();
-        let mut s_b = model.state().unwrap();
-        let control = model.control();
-        let contacts = Contacts::with_capacity(8);
-        let dt: Real = 1.0 / 240.0;
-
-        for _ in 0..60 {
-            Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-            std::mem::swap(&mut s_a, &mut s_b);
-        }
-        let (cx0, cz0) = cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts);
-        for _ in 0..240 {
-            Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-            std::mem::swap(&mut s_a, &mut s_b);
-        }
-        let (cx1, cz1) = cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts);
-        let dx = cx1 - cx0;
-        let dz = cz1 - cz0;
-        (dx * dx + dz * dz).sqrt()
+/// Centre x of a block on the pinned cloth under lateral gravity `alpha · g`, sampled
+/// every step for one second, with friction `mu` on both surfaces and no air damping.
+fn lateral_slide(mu: Real, alpha: Real, iterations: usize) -> Vec<Real> {
+    let (mut b, _cloth_first, cube_first, n_cube_verts) =
+        build_block_on_cloth(mu, 0.0, MARGIN + 0.001);
+    b.set_linear_damping(0.0);
+    b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
+    let model = b.build().unwrap();
+    let mut solver = VbdSolver::new_cpu()
+        .with_iterations(iterations)
+        .with_contact_stiffness(1.0e5)
+        .with_vt_contact_margin(MARGIN)
+        .with_friction_epsilon(1.0e-3);
+    let mut s_a = model.state().unwrap();
+    let mut s_b = model.state().unwrap();
+    let control = model.control();
+    let contacts = Contacts::with_capacity(8);
+    let mut x = Vec::with_capacity(240);
+    for _ in 0..240 {
+        Solver::step(
+            &mut solver,
+            &model,
+            &s_a,
+            &control,
+            &contacts,
+            1.0 / 240.0,
+            &mut s_b,
+        )
+        .unwrap();
+        std::mem::swap(&mut s_a, &mut s_b);
+        x.push(cube_center_xz(s_a.particle_q.host().unwrap(), cube_first, n_cube_verts).0);
     }
+    x
+}
 
-    let low_mu_drift = run(0.05);
-    let high_mu_drift = run(0.80);
-    eprintln!(
-        "soft friction monotonicity: μ=0.05 drift={low_mu_drift:.5}, μ=0.80 drift={high_mu_drift:.5}"
-    );
-    assert!(
-        low_mu_drift > high_mu_drift + 0.30,
-        "higher soft friction should reduce slip: low_mu={low_mu_drift}, high_mu={high_mu_drift}"
-    );
-    assert!(
-        high_mu_drift < low_mu_drift * 0.60,
-        "high soft friction should cut drift by at least 40%: low_mu={low_mu_drift}, high_mu={high_mu_drift}"
-    );
+/// Below the friction limit the block slides at `(α - μ) g`, measured by the second
+/// difference of its centre between 0.2, 0.5 and 0.8 s, at 8 and 32 iterations.
+#[test]
+fn soft_block_slides_at_the_coulomb_acceleration() {
+    let alpha = 0.2;
+    for iterations in [8, 32] {
+        for mu in [0.05, 0.1] {
+            let x = lateral_slide(mu, alpha, iterations);
+            let span: Real = 0.3;
+            let measured = (x[191] - 2.0 * x[119] + x[47]) / (span * span);
+            let expected = (alpha - mu) * 9.81;
+            eprintln!(
+                "slide μ {mu} at {iterations} iterations: {measured:.4} m/s², closed form {expected:.4}"
+            );
+            assert!(
+                (measured / expected - 1.0).abs() < 0.1,
+                "μ {mu} at {iterations} iterations slides at {measured} m/s², not {expected}"
+            );
+        }
+    }
+}
+
+/// At or above the friction limit the block holds: from 0.1 s to 1 s it creeps no more
+/// than the regularised IPC friction allows, `ε_v T (1 - sqrt(1 - α/μ))`, plus 2 mm.
+#[test]
+fn soft_block_sticks_when_friction_exceeds_the_load() {
+    let alpha: Real = 0.2;
+    for iterations in [8, 32] {
+        for mu in [0.3, 0.8] {
+            let x = lateral_slide(mu, alpha, iterations);
+            let creep = (x[239] - x[23]).abs();
+            let allowed = 1.0e-3 * 0.9 * (1.0 - (1.0 - alpha / mu).sqrt()) + 2.0e-3;
+            eprintln!("stick μ {mu} at {iterations} iterations: creep {creep:.5} m");
+            assert!(
+                creep < allowed,
+                "μ {mu} at {iterations} iterations creeps {creep} m, more than {allowed}"
+            );
+        }
+    }
 }
 
 /// e = 0.0: a tet block dropped from 0.5 m above a kinematic cloth
@@ -316,7 +342,7 @@ fn restitution_zero_no_bounce() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
+        .with_vt_contact_margin(MARGIN)
         .with_vt_contact_sweeps(8);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
@@ -512,22 +538,22 @@ fn restitution_high_bounces() {
     );
 }
 
-/// Stage 33.2.1 — CPU SoftBrake reference. Mirrors the viewer
-/// `Scene::SoftBrake` build (25° tilted ramp, μ = 1.0). Used as the
-/// parity oracle for the matching GPU test in
-/// `tests/soft_friction_gpu.rs::gpu_soft_brake_matches_cpu`.
-///
-/// NOTE — at μ = 1.0 the position-form Coulomb friction in the
-/// existing CPU pipeline does NOT fully arrest the slide on a 25°
-/// ramp (the cube creeps ~2.5 m/s after 1 s of sim time). This is a
-/// known limitation of the Stage 33.5 friction math (the per-substep
-/// `μ · g · dt` velocity decrement is too small to cancel the
-/// gravity-driven X-velocity build-up when contact is intermittent).
-/// The Stage 33.2.1 GPU port reproduces this CPU behavior exactly —
-/// the test asserts parity, not the (currently-unmet) physical
-/// expectation.
+/// Block on a 25° ramp with μ = 1 on both surfaces, above tan 25° = 0.47: it holds,
+/// creeping no more than 5 mm over one second at 8 and 32 iterations.
 #[test]
-fn cpu_soft_brake_high_mu_creeps() {
+fn soft_block_holds_on_a_high_friction_ramp() {
+    for iterations in [8, 32] {
+        let drift = soft_brake_drift(iterations);
+        eprintln!("soft brake at {iterations} iterations: drift {drift:.5} m");
+        assert!(
+            drift < 5.0e-3,
+            "block slides {drift} m on a ramp it should hold at {iterations} iterations"
+        );
+    }
+}
+
+/// Centre drift of the block on the ramp from 0.25 s to 1.25 s.
+fn soft_brake_drift(iterations: usize) -> Real {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.05);
     let ramp_tilt: Real = 25.0_f64.to_radians();
@@ -552,7 +578,7 @@ fn cpu_soft_brake_high_mu_creeps() {
     b.set_tet_mesh_friction(ramp_id, 1.0);
     let bnx: u32 = 3;
     let bdx: Real = 0.10;
-    let block_origin = Vec3::new(-0.50, 1.10 + 0.005, -bdx * (bnx as Real - 1.0) * 0.5);
+    let block_origin = Vec3::new(-0.50, 1.10 + 0.021, -bdx * (bnx as Real - 1.0) * 0.5);
     let block_first = 8u32;
     for kk in 0..bnx {
         for jj in 0..bnx {
@@ -591,7 +617,7 @@ fn cpu_soft_brake_high_mu_creeps() {
     let block_n_verts = bnx * bnx * bnx;
     let model = b.build().unwrap();
     let mut solver = VbdSolver::new_cpu()
-        .with_iterations(8)
+        .with_iterations(iterations)
         .with_contact_stiffness(2.0e5)
         .with_vt_contact_margin(0.02)
         .with_vt_contact_sweeps(10);
@@ -626,19 +652,5 @@ fn cpu_soft_brake_high_mu_creeps() {
     }
     cx /= block_n_verts as Real;
     cz /= block_n_verts as Real;
-    let drift = ((cx - cx0).powi(2) + (cz - cz0).powi(2)).sqrt();
-    eprintln!(
-        "CPU SoftBrake (μ=1.0) drift after 1 s: {drift:.4} m, \
-         settle=({cx0:.4}, {cz0:.4}), final=({cx:.4}, {cz:.4})"
-    );
-    // The block is expected to creep — assert we land in the
-    // CPU-reference window (1.4–4.0 m of slide). The lower bound is
-    // intentionally below the original 1.5 m reference because the
-    // position-form static-friction support fallback reduces the
-    // previous low-load creep without eliminating high-force sliding.
-    assert!(
-        (1.4..=4.0).contains(&drift),
-        "CPU SoftBrake creep is outside the 1.4–4.0 m reference window: \
-         drift={drift} m"
-    );
+    ((cx - cx0).powi(2) + (cz - cz0).powi(2)).sqrt()
 }

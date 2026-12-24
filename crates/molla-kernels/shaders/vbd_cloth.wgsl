@@ -58,8 +58,10 @@ struct Uniforms {
     friction_epsilon:  f32,
     /// 1 in the last outer iteration, which records the loads of the next substep.
     record_loads:      u32,
-    _pad0:             u32,
-    _pad1:             u32,
+    /// Soft pair entries per particle; 0 without soft pairs.
+    vt_slots:          u32,
+    /// Soft pair contact margin.
+    vt_margin:         f32,
     _pad2:             u32,
 };
 
@@ -67,6 +69,8 @@ const MAX_STRETCH_DISABLED: f32 = 1.0;
 const CACHE_PREVIOUS_TETS: bool = false;
 const LOCAL_MATERIAL_TRIAL: bool = false;
 var<private> material_trial_enabled: bool;
+var<private> seed_pass: bool;
+var<private> seed_touch: bool;
 var<private> material_trial_nodes: vec2<u32>;
 var<private> material_trial_delta: array<vec3<f32>, 2>;
 
@@ -124,6 +128,19 @@ const IDENTITY3 = mat3x3<f32>(
 /// contact normal). Updated once per outer iteration by
 /// `update_dual`. Soft mode leaves it untouched.
 @group(2) @binding(4) var<storage, read_write> contact_lambda: array<f32>;
+/// Per particle p: [4p] explicit seed step and contact flag (-1 unseeded, 0 free, 1 touching),
+/// [4p + 1] and [4p + 2] the upper block Hessian, [4p + 3] last substep's acceleration and
+/// whether it is set; then one mass-weighted mean seed step per body.
+@group(2) @binding(5) var<storage, read_write> seed_scratch: array<vec4<f32>>;
+/// Body count, body of each particle (NO_BODY for lone particles), body offsets and the
+/// particles of each body.
+@group(2) @binding(6) var<storage, read_write> seed_bodies: array<u32>;
+/// Soft vertex-triangle pairs of the step, `vt_slots` entries per particle of pair index * 4 +
+/// role (3 vertex, 0..3 corner), the entry count per particle and the soft triangles.
+@group(2) @binding(7) var<storage, read_write> vt_pairs: array<VtPair>;
+@group(2) @binding(8) var<storage, read_write> vt_entries: array<u32>;
+@group(2) @binding(9) var<storage, read_write> vt_entry_count: array<u32>;
+@group(2) @binding(10) var<storage, read_write> vt_tris: array<vec4<u32>>;
 
 // ── Group 3: per-dispatch uniforms ──────────────────────────────────
 @group(3) @binding(0) var<uniform>             u: Uniforms;
@@ -197,9 +214,8 @@ const KIND_SKIP:     u32 = 0xffu;
 const STATIC_BODY:   i32 = -1;
 
 // ─────────────────────────────────────────────────────────────────
-// Predict: inertial target y = x + dt·v + dt²·g.
-// Snapshot x_prev = x and store y; particle_q starts the iteration
-// at the warm-start `y` (Newton's `forward_step` does exactly this).
+// Predict: inertial target y = x + dt·v + dt²·g in inertia_y.xyz, with zero displacement for
+// `seed_forces`. `seed_body_means` and `seed_start` then set the start the CPU solver uses.
 // ─────────────────────────────────────────────────────────────────
 @compute @workgroup_size(64)
 fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -222,17 +238,142 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
         inertia_y[i]   = vec4<f32>(0.0);
         return;
     }
-    let world = max(particle_world[i], 0);
-    let g = gravity[u32(world)].xyz;
-    var v = particle_qd_in[i].xyz + g * u.dt;
-    if (u.linear_damping > 0.0) {
-        v = v * max(0.0, 1.0 - u.linear_damping * u.dt);
-    }
-    let y = v * u.dt;
+    let g = gravity[u32(max(particle_world[i], 0))].xyz;
+    let y = (particle_qd_in[i].xyz * max(0.0, 1.0 - u.linear_damping * u.dt) + g * u.dt) * u.dt;
     inertia_y[i]    = vec4<f32>(y, 0.0);
-    particle_delta[i] = vec4<f32>(y, 0.0);
-    particle_q[i]   = vec4<f32>(x + y, 0.0);
-    particle_qd[i]  = vec4<f32>(v, 0.0); // tentative; rewritten by velocity_recovery
+    particle_q[i]   = vec4<f32>(x, 0.0);
+    particle_qd[i]  = vec4<f32>(y / u.dt, 0.0); // tentative; rewritten by velocity_recovery
+}
+
+fn particle_fall(i: u32) -> vec3<f32> {
+    return gravity[u32(max(particle_world[i], 0))].xyz * (u.dt * u.dt);
+}
+
+@compute @workgroup_size(64)
+fn seed_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= u.particle_count { return; }
+    seed_pass = true;
+    seed_touch = false;
+    seed_scratch[4u * gid.x] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+    solve_vertex(gid.x, true, false);
+}
+
+const NO_BODY: u32 = 0xffffffffu;
+const SEED_STIFFNESS: f32 = 10.0;
+
+// Clamps a seed step to the ball whose diameter runs from zero to the free-fall step `fall`.
+fn seed_step(step: vec3<f32>, fall: vec3<f32>) -> vec3<f32> {
+    let centre = fall * 0.5;
+    let radius = length(centre);
+    let off = step - centre;
+    let len = length(off);
+    if len > radius { return centre + off * (radius / len); }
+    return step;
+}
+
+// Last substep's displacement increment dt² a, or the free fall without one.
+fn seed_lagged(i: u32) -> vec3<f32> {
+    let accel = seed_scratch[4u * i + 3u];
+    return select(particle_fall(i), accel.xyz * (u.dt * u.dt), accel.w > 0.5);
+}
+
+var<workgroup> seed_sum: array<vec4<f32>, 64>;
+var<workgroup> seed_marks: array<u32, 64>;
+var<workgroup> seed_total: u32;
+
+// One workgroup per body: whether it is pinned (bit 0) or touching (bit 1), and its mass-weighted
+// mean lagged step, kept only for unpinned bodies in contact.
+@compute @workgroup_size(64)
+fn seed_body_means(
+    @builtin(workgroup_id) wid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let n = u.particle_count;
+    if lane == 0u {
+        seed_total = seed_bodies[0];
+    }
+    let bodies = workgroupUniformLoad(&seed_total);
+    for (var b = wid.x; b < bodies; b += groups.x) {
+        let lo = seed_bodies[1u + n + b];
+        let hi = seed_bodies[2u + n + b];
+        var sum = vec4<f32>(0.0);
+        var flags = 0u;
+        for (var k = lo + lane; k < hi; k += 64u) {
+            let p = seed_bodies[2u + n + bodies + k];
+            let inv_m = particle_inv_mass[p];
+            if inv_m <= 0.0 {
+                flags |= 1u;
+                continue;
+            }
+            let seed = seed_scratch[4u * p].w;
+            if seed < 0.0 { continue; }
+            if seed > 0.5 { flags |= 2u; }
+            sum += vec4<f32>(seed_lagged(p), 1.0) / inv_m;
+        }
+        seed_sum[lane] = sum;
+        seed_marks[lane] = flags;
+        workgroupBarrier();
+        for (var stride = 32u; stride > 0u; stride = stride >> 1u) {
+            if lane < stride {
+                seed_sum[lane] += seed_sum[lane + stride];
+                seed_marks[lane] |= seed_marks[lane + stride];
+            }
+            workgroupBarrier();
+        }
+        if lane == 0u {
+            let total = seed_sum[0];
+            let marks = seed_marks[0];
+            var drift = vec3<f32>(0.0);
+            if marks == 2u && total.w > 0.0 {
+                drift = total.xyz / total.w;
+            }
+            seed_scratch[4u * n + b] = vec4<f32>(drift, f32(marks));
+        }
+        workgroupBarrier();
+    }
+}
+
+// Start of the solve: y for unseeded particles and free bodies; else the body's mean lagged step
+// plus, along g, the explicit and block-Newton steps relative to it, blended by block stiffness.
+@compute @workgroup_size(64)
+fn seed_start(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= u.particle_count || particle_inv_mass[i] <= 0.0 { return; }
+    var delta = inertia_y[i].xyz;
+    let seed = seed_scratch[4u * i];
+    if u.color_index == 1u && seed.w >= 0.0 {
+        let body = seed_bodies[1u + i];
+        var flags = select(0u, 2u, seed.w > 0.5);
+        var drift = select(vec3<f32>(0.0), seed_lagged(i), seed.w > 0.5);
+        if body != NO_BODY {
+            let mean = seed_scratch[4u * u.particle_count + body];
+            flags = u32(mean.w);
+            drift = mean.xyz;
+        }
+        if flags != 0u {
+            let fall = particle_fall(i);
+            let inertia = 1.0 / (particle_inv_mass[i] * u.dt * u.dt);
+            let r0 = seed_scratch[4u * i + 1u];
+            let r1 = seed_scratch[4u * i + 2u];
+            let block = mat3x3<f32>(
+                vec3<f32>(r0.x, r0.y, r0.z),
+                vec3<f32>(r0.y, r0.w, r1.x),
+                vec3<f32>(r0.z, r1.x, r1.y),
+            ) * (1.0 / inertia);
+            let gap = seed.xyz - drift;
+            let down = normalize(fall);
+            let ratio = dot(down, block * down) - 1.0;
+            let weight = 1.0 / (1.0 + max(ratio, 0.0) / SEED_STIFFNESS);
+            let det = determinant(block);
+            let newton = select(vec3<f32>(0.0), mat3_inverse(block) * gap, abs(det) >= 1e-20);
+            let lift = weight * dot(gap, down) + (1.0 - weight) * dot(newton, down);
+            delta = inertia_y[i].xyz - fall + seed_step(drift + down * lift, fall);
+        }
+    }
+    delta *= vt_fraction(i, delta);
+    particle_delta[i] = vec4<f32>(delta, 0.0);
+    particle_q[i] = vec4<f32>(particle_q_in[i].xyz + delta, 0.0);
 }
 
 @compute @workgroup_size(64)
@@ -1043,8 +1184,8 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
     let x = particle_q[v].xyz;
     let y = inertia_y[v].xyz;
 
-    // Inertia term in displacement coordinates.
-    var f = m_over_dt2 * (y - particle_delta[v].xyz);
+    // Inertia term in displacement coordinates; the seed pass takes the other forces only.
+    var f = select(m_over_dt2 * (y - particle_delta[v].xyz), vec3<f32>(0.0), seed_pass);
     var h = mat3x3<f32>(
         vec3<f32>(m_over_dt2, 0.0, 0.0),
         vec3<f32>(0.0, m_over_dt2, 0.0),
@@ -1153,6 +1294,25 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
         }
     }
 
+    for (var e = 0u; e < vt_count(v); e++) {
+        let entry = vt_entries[v * u.vt_slots + e];
+        var f_c: vec3<f32>;
+        var h_c: mat3x3<f32>;
+        if vt_pair_block(entry >> 2u, entry & 3u, &f_c, &h_c) {
+            f += f_c;
+            h += h_c;
+        }
+    }
+
+    if seed_pass {
+        let fall = particle_fall(v);
+        if dot(fall, fall) > 0.0 {
+            seed_scratch[4u * v] = vec4<f32>(fall + f / m_over_dt2, select(0.0, 1.0, seed_touch));
+            seed_scratch[4u * v + 1u] = vec4<f32>(h[0].x, h[0].y, h[0].z, h[1].y);
+            seed_scratch[4u * v + 2u] = vec4<f32>(h[1].z, h[2].z, 0.0, 0.0);
+        }
+        return;
+    }
     if residual_only {
         var value = length(f * (u.dt * inv_m));
         if !all(abs(f) <= vec3<f32>(3.402823e38)) || !(value <= 3.402823e38) {
@@ -1186,9 +1346,74 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
     if (dx_ok) {
         let dx_len = length(dx_raw);
         let dx = select(dx_raw, dx_raw * (0.5 / dx_len), dx_len > 0.5);
-        particle_delta[v] = vec4<f32>(particle_delta[v].xyz + dx, 0.0);
+        let step = particle_delta[v].xyz + dx;
+        particle_delta[v] = vec4<f32>(step * vt_fraction(v, step), 0.0);
         particle_q[v] = vec4<f32>(particle_q_in[v].xyz + particle_delta[v].xyz, 0.0);
     }
+}
+
+fn vt_count(v: u32) -> u32 {
+    if u.vt_slots == 0u { return 0u; }
+    return min(vt_entry_count[v], u.vt_slots);
+}
+
+// Largest fraction of displacement `step` of particle `p` that keeps it within its room toward
+// the division plane of each of its soft pairs.
+fn vt_fraction(p: u32, step: vec3<f32>) -> f32 {
+    var t = 1.0;
+    for (var e = 0u; e < vt_count(p); e++) {
+        let entry = vt_entries[p * u.vt_slots + e];
+        let pair = vt_pairs[entry >> 2u];
+        let role = entry & 3u;
+        let toward = dot(pair.normal.xyz, step);
+        let approach = select(toward, -toward, role == 3u);
+        let room = pair.room[role];
+        if approach > room { t = min(t, room / approach); }
+    }
+    return t;
+}
+
+// Penalty, damping and lagged friction of soft pair `k` on its vertex (role 3) or corner `role`.
+fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) -> bool {
+    let pair = vt_pairs[k];
+    let tri = vt_tris[pair.ids.y];
+    let v = pair.ids.x;
+    let a = cloth_point(tri.x);
+    let b = cloth_point(tri.y);
+    let c = cloth_point(tri.z);
+    let q = closest_point_on_triangle(cloth_point(v), a, b, c);
+    let diff = cloth_point(v) - q;
+    let dist = length(diff);
+    if dist <= 1.0e-12 || dist >= u.vt_margin { return false; }
+    let depth = u.vt_margin - dist;
+    let n = diff / dist;
+    let bary = barycentric(q, a, b, c);
+    let slip = particle_delta[v].xyz - (particle_delta[tri.x].xyz * bary.x + particle_delta[tri.y].xyz * bary.y + particle_delta[tri.z].xyz * bary.z);
+    let nn = outer3(n, n);
+    let normal_force = u.contact_stiffness * depth;
+    var force = n * normal_force;
+    var hess = nn * u.contact_stiffness;
+    let stroke = max(min(-dot(n, slip), depth), 0.0);
+    if stroke > 0.0 && u.contact_damping > 0.0 {
+        force += n * (u.contact_damping / u.dt * stroke);
+        hess += nn * (u.contact_damping / u.dt);
+    }
+    let load = select(normal_force, pair.normal.w, pair.normal.w >= 0.0);
+    let tangential = slip - n * dot(n, slip);
+    let len = length(tangential);
+    let mu = pair.material.x;
+    if mu > 0.0 && load > 0.0 && len > 0.0 {
+        let eps = u.friction_epsilon * u.dt;
+        let reciprocal = select((2.0 - len / eps) / eps, 1.0 / len, len > eps);
+        let scale = mu * load * reciprocal;
+        force -= tangential * scale;
+        hess += (IDENTITY3 - nn) * scale;
+    }
+    let weight = select(-bary[min(role, 2u)], 1.0, role == 3u);
+    seed_touch = seed_touch || (seed_pass && weight != 0.0);
+    *out_force = force * weight;
+    *out_hess = hess * (weight * weight);
+    return true;
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -1276,6 +1501,7 @@ fn velocity_recovery(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let dx = particle_delta[i].xyz;
     particle_qd[i] = vec4<f32>(dx / u.dt, 0.0);
+    seed_scratch[4u * i + 3u] = vec4<f32>((dx / u.dt - particle_qd_in[i].xyz) / u.dt, 1.0);
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -1801,6 +2027,7 @@ fn shape_contact_block(v: u32, s: u32, x: vec3<f32>, extra: f32, record: bool, o
     let tangential = slip - n * dot(n, slip);
     let len = length(tangential);
     let mu = shape_material[s].w;
+    seed_touch = seed_touch || seed_pass;
     if mu > 0.0 && load > 0.0 && len > 0.0 {
         let eps = u.friction_epsilon * u.dt;
         let reciprocal = select((2.0 - len / eps) / eps, 1.0 / len, len > eps);

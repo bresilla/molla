@@ -7,7 +7,7 @@
 use molla_core::WorldId;
 use molla_geometry::vt_ccd;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, TetMaterial, ModelBuilder};
+use molla_sim::{Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Six-tet decomposition of a unit-cell cube — same vertex order as
@@ -115,19 +115,9 @@ fn vt_ccd_returns_none_when_separating_from_triangle_plane() {
     );
 }
 
-/// Fast-impact tunnelling test: a small soft tet cube launched
-/// downward at 5 m/s toward a horizontal pinned cloth strip. With
-/// CCD off the cube tunnels (cube min_y goes WAY below cloth_y); with
-/// CCD on the cube stays close to the cloth (the per-vertex snap
-/// holds the bottom verts at the contact while the tet's elastic
-/// network absorbs the residual momentum).
-///
-/// We use a **soft** tet material so the bottom verts that get
-/// snapped to TOI dominate the substep: a stiff cube would have its
-/// top verts re-launch the bottom verts via elastic restoration in
-/// the same substep (per-vertex CCD doesn't see the top verts move
-/// inside the substep). Stage 33.4.1 follow-up could add whole-mesh
-/// CCD; v1 ships per-vertex CCD only.
+/// A small soft tet cube launched downward at 5 m/s onto a pinned cloth stops on it with
+/// CCD on or off, at 8 and 32 iterations: no cube vertex drops below the lowest cloth
+/// vertex, and the cloth springs it back no faster than it arrived.
 #[test]
 fn fast_soft_impact_no_tunnel() {
     /// Build the model. Returns (model, cloth_first, cube_first,
@@ -219,112 +209,83 @@ fn fast_soft_impact_no_tunnel() {
         )
     }
 
-    /// Run the simulation for the given number of substeps with CCD
-    /// on/off; returns (final cube_min_y, cloth_min_y, mid_sim
-    /// minimum cube_min_y).
+    /// Lowest cube-minus-cloth height and fastest upward mean cube speed over 0.5 s.
     fn run(
         model: &molla_sim::Model,
         ccd: bool,
+        iterations: usize,
         cube_first: u32,
         cube_total: u32,
         cloth_first: u32,
         cloth_count: u32,
-    ) -> (Real, Real, Real) {
+    ) -> (Real, Real) {
         let mut solver = VbdSolver::new_cpu()
-            .with_iterations(8)
+            .with_iterations(iterations)
             .with_contact_stiffness(1.0e5)
             .with_vt_contact_margin(0.02)
-            .with_vt_contact_sweeps(8)
             .with_ccd(ccd)
             .with_ccd_velocity_threshold(0.5);
         let mut s_a = model.state().unwrap();
         let mut s_b = model.state().unwrap();
         let control = model.control();
         let contacts = Contacts::with_capacity(8);
-
-        // Set initial cube velocity to (0, -5, 0).
         {
             let qd = s_a.particle_qd.host_mut().unwrap();
             for i in cube_first..cube_first + cube_total {
                 qd[i as usize] = Vec3::new(0.0, -5.0, 0.0);
             }
         }
-
-        let dt: Real = 1.0 / 120.0;
-        // 60 substeps = 0.5 s — enough for the cube to either tunnel
-        // or stop at the cloth.
-        let n_steps = 60;
-        let mut min_cube_y_seen = Real::INFINITY;
-        for _ in 0..n_steps {
-            Solver::step(&mut solver, model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
+        let cube = cube_first as usize..(cube_first + cube_total) as usize;
+        let cloth = cloth_first as usize..(cloth_first + cloth_count) as usize;
+        let (mut gap, mut rebound) = (Real::INFINITY, Real::NEG_INFINITY);
+        for _ in 0..60 {
+            Solver::step(
+                &mut solver,
+                model,
+                &s_a,
+                &control,
+                &contacts,
+                1.0 / 120.0,
+                &mut s_b,
+            )
+            .unwrap();
             std::mem::swap(&mut s_a, &mut s_b);
             let q = s_a.particle_q.host().unwrap();
-            let cube_min_y = (cube_first..cube_first + cube_total)
-                .map(|i| q[i as usize].y)
-                .fold(Real::INFINITY, |a, b| a.min(b));
-            if cube_min_y < min_cube_y_seen {
-                min_cube_y_seen = cube_min_y;
-            }
+            let qd = s_a.particle_qd.host().unwrap();
+            let lowest =
+                |r: std::ops::Range<usize>| r.map(|i| q[i].y).fold(Real::INFINITY, Real::min);
+            gap = gap.min(lowest(cube.clone()) - lowest(cloth.clone()));
+            let vy = cube.clone().map(|i| qd[i].y).sum::<Real>() / cube_total as Real;
+            rebound = rebound.max(vy);
         }
-        let q = s_a.particle_q.host().unwrap();
-        let cube_min_y = (cube_first..cube_first + cube_total)
-            .map(|i| q[i as usize].y)
-            .fold(Real::INFINITY, |a, b| a.min(b));
-        let cloth_min_y = (cloth_first..cloth_first + cloth_count)
-            .map(|i| q[i as usize].y)
-            .fold(Real::INFINITY, |a, b| a.min(b));
-        (cube_min_y, cloth_min_y, min_cube_y_seen)
+        (gap, rebound)
     }
 
-    let (model, cloth_first, cube_first, cube_total, cloth_count, cloth_y) = build_model();
-
-    // Without CCD — fast cube tunnels through the cloth.
-    let (no_ccd_cube_y, no_ccd_cloth_y, no_ccd_min) = run(
-        &model,
-        false,
-        cube_first,
-        cube_total,
-        cloth_first,
-        cloth_count,
-    );
-    println!(
-        "[CCD-OFF] cube_min_y={no_ccd_cube_y:.4} cloth_min_y={no_ccd_cloth_y:.4} \
-         min_cube_y_seen={no_ccd_min:.4} (cloth_y0={cloth_y})"
-    );
-    // With CCD — fast cube stops at contact.
-    let (ccd_cube_y, ccd_cloth_y, ccd_min) = run(
-        &model,
-        true,
-        cube_first,
-        cube_total,
-        cloth_first,
-        cloth_count,
-    );
-    println!(
-        "[CCD-ON ] cube_min_y={ccd_cube_y:.4} cloth_min_y={ccd_cloth_y:.4} \
-         min_cube_y_seen={ccd_min:.4} (cloth_y0={cloth_y})"
-    );
-
-    // Strict tunneling check: WITHOUT CCD the cube must end up well
-    // below the cloth surface (it punched through). 30 cm below
-    // initial cloth height is plenty of margin.
-    assert!(
-        no_ccd_min < cloth_y - 0.20,
-        "without CCD the cube should tunnel; got min cube_y={no_ccd_min}, cloth_y={cloth_y}"
-    );
-
-    // WITH CCD the cube must stop at the contact: at no point during
-    // the simulation should the cube's lowest vertex have descended
-    // below the cloth. We give a tiny tolerance (1 cm) for the snap
-    // SNAP_EPS placement + the brief moment when CCD is reacting to
-    // an in-progress crossing, but the cube must NOT have tunneled.
-    assert!(
-        ccd_min > cloth_y - 0.01,
-        "with CCD the cube must stop at the cloth (min distance > 0); \
-         got min_cube_y_seen={ccd_min}, cloth_y={cloth_y}"
-    );
-    let _ = ccd_cube_y; // surfaced via println above for diagnostics
-    let _ = ccd_cloth_y;
+    let (model, cloth_first, cube_first, cube_total, cloth_count, _) = build_model();
+    for ccd in [false, true] {
+        for iterations in [8, 32] {
+            let (gap, rebound) = run(
+                &model,
+                ccd,
+                iterations,
+                cube_first,
+                cube_total,
+                cloth_first,
+                cloth_count,
+            );
+            println!(
+                "ccd {ccd} iterations {iterations}: lowest gap {gap:.4} m, rebound {rebound:.3} m/s"
+            );
+            assert!(
+                gap > -1.0e-3,
+                "cube passed {gap} m below the cloth (ccd {ccd}, {iterations} iterations)"
+            );
+            assert!(
+                rebound < 5.0,
+                "cube rebounds at {rebound} m/s (ccd {ccd}, {iterations} iterations)"
+            );
+        }
+    }
 }
 
 /// CCD velocity threshold gate test. A slow-moving vertex (well below
