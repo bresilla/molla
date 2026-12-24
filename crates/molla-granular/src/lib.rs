@@ -2,10 +2,11 @@
 //!
 //! The medium is a set of material points advanced with the moving least
 //! squares material point method (MLS-MPM) and affine (APIC) transfers on a
-//! dense background grid. Each point carries an elastic deformation gradient;
-//! stress follows Hencky elasticity and plastic flow is a Drucker-Prager
-//! return mapping on the principal log-strains, with a stored volume
-//! correction so separated grains do not resist until they touch again.
+//! block-sparse background grid that stores only the 4x4x4 node blocks under
+//! the particles. Each point carries an elastic deformation gradient; stress
+//! follows Hencky elasticity and plastic flow is a Drucker-Prager return
+//! mapping on the principal log-strains, with a stored volume correction so
+//! separated grains do not resist until they touch again.
 //!
 //! Boundaries are frictional: the six faces of the domain box and any number
 //! of analytic [`Collider`]s, each applying Coulomb friction to grid velocity
@@ -29,6 +30,8 @@ pub mod collider;
 pub mod config;
 pub mod cpu;
 pub mod emitter;
+#[cfg(feature = "gpu")]
+mod grid;
 pub mod material;
 pub mod measure;
 pub mod plasticity;
@@ -40,8 +43,10 @@ mod world;
 
 pub use body::{Body, BodyId};
 pub use collider::{Collider, ColliderShape, Wrench};
-pub use config::{GRID_MARGIN, GranularConfig};
+pub use config::{GRID_MARGIN, GranularConfig, MAX_BLOCKS};
 pub use emitter::Emitter;
+#[cfg(feature = "gpu")]
+pub use grid::GridUsage;
 pub use material::{GranularMaterial, Hardening, drucker_prager_alpha, drucker_prager_intercept};
 pub use sdf::{SdfGrid, SdfId};
 pub use wheel::{DrivenWheel, WheelReport};
