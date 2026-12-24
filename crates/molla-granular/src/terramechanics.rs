@@ -207,6 +207,52 @@ mod tests {
     }
 
     #[test]
+    fn uniform_shear_integrates_in_closed_form() {
+        let soil = BekkerSoil {
+            cohesive_modulus: 0.0,
+            frictional_modulus: 0.0,
+            shear_modulus: 1e-9,
+            ..BekkerSoil::dry_sand()
+        };
+        let wheel = RigidWheel::new(0.1, 0.05);
+        let (entry, slip) = (0.6, 0.3);
+        let exit = soil.exit_angle[0] * entry;
+        let f = wheel.forces(&soil, entry, slip);
+        let rbc = wheel.radius * wheel.width * soil.cohesion;
+        let close = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-2;
+        assert!(
+            close(f.normal_load, rbc * (exit.cos() - entry.cos())),
+            "{f:?}"
+        );
+        assert!(
+            close(f.drawbar_pull, rbc * (entry.sin() - exit.sin())),
+            "{f:?}"
+        );
+        assert!(
+            close(f.driving_torque, rbc * wheel.radius * (entry - exit)),
+            "{f:?}"
+        );
+    }
+
+    #[test]
+    fn normal_stress_peaks_at_theta_m_and_vanishes_at_the_exit() {
+        let soil = BekkerSoil::dry_sand();
+        let wheel = RigidWheel::new(0.1, 0.05);
+        let (entry, slip) = (0.5, 0.3);
+        let peak = (soil.peak_angle[0] + soil.peak_angle[1] * slip) * entry;
+        let exit = soil.exit_angle[0] * entry;
+        let sigma = |t: f64| wheel.normal_stress(&soil, entry, slip, t);
+        let top = sigma(peak);
+        assert!(top > 0.0 && sigma(exit) < 1e-9 * top && sigma(entry) < 1e-9 * top);
+        for i in 0..=200 {
+            let t = exit + (entry - exit) * i as f64 / 200.0;
+            assert!(sigma(t) <= top * (1.0 + 1e-12), "sigma({t}) above the peak");
+        }
+        let gap = (sigma(peak - 1e-6) - sigma(peak + 1e-6)).abs();
+        assert!(gap < 1e-3 * top, "stress jumps by {gap} Pa at the peak");
+    }
+
+    #[test]
     fn settle_carries_the_load() {
         let soil = BekkerSoil::dry_sand();
         let wheel = RigidWheel::new(0.1, 0.05);
