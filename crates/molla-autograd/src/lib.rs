@@ -8,7 +8,6 @@
 
 pub use molla_math as math;
 
-pub mod diff_arm;
 pub mod differentiable;
 pub mod featherstone_adjoint;
 pub mod gradcheck;
@@ -19,7 +18,6 @@ pub mod stam_diff;
 pub mod tape;
 pub mod trajopt;
 
-pub use diff_arm::DiffArm;
 pub use differentiable::{
     ControlField, ControlGrad, Differentiable, Linearization, ModelField, ModelGrad, Rollout,
     StateField, StateGrad, StepGrads, TrajectoryGrads, backward, clone_control, final_seeds,

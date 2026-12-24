@@ -43,7 +43,6 @@ Other `molla` examples:
 |---|---|
 | `arm_ik_gravcomp` | 7-DOF arm with armature, batched IK and RNEA gravity compensation under `FeatherstoneSolver` |
 | `arm_100_rl` | 100 arms in `VectorizedArmEnv` (GPU, CPU fallback) with a proportional policy |
-| `diff_arm_reach` | trajectory optimisation on a 2-link arm with `molla::autograd::DiffArm` |
 
 Run them with `cargo run --release -p molla --example NAME`.
 
