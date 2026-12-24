@@ -4,7 +4,7 @@
 //! - [`cholesky_cpu`] — row-major reference impl. In-place: input is
 //!   the SPD matrix `A`; on exit the lower triangle holds `L` with
 //!   `L · Lᵀ = A`, the strict upper triangle is zero.
-//! - [`TileBlockCholeskyKernel`] (gpu only) — single-workgroup WGSL
+//! - `TileBlockCholeskyKernel` (gpu only) — single-workgroup WGSL
 //!   factor for `N ≤ 1024`. Multi-workgroup tiling is a v2.
 //!
 //! v1 caveat: the GPU path uses one workgroup of 64 threads, so it's
