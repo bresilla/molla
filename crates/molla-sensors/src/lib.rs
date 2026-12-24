@@ -59,6 +59,7 @@ pub use rig::{
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
 pub mod ray_sensors;
+pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,

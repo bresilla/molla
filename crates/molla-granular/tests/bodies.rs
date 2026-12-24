@@ -1,11 +1,14 @@
 //! Rigid bodies coupled two ways with a sand bed. Each case uses the quarter
 //! of a symmetric setup in the corner of frictionless walls, so a body carries
-//! a quarter of its mass and the walls act as mirror planes.
+//! a quarter of its mass and the walls act as mirror planes. Free bodies
+//! also stay inside the domain box.
 //!
 //! Run with `make test-granular-bodies`.
 
+use glam::{EulerRot, Quat, Vec3};
 use molla_granular::{
     Body, Collider, ColliderShape, GranularConfig, GranularMaterial, GranularWorld, MaterialId,
+    SdfGrid,
 };
 
 const CELL: f32 = 0.004;
@@ -193,5 +196,163 @@ fn penetration_grows_with_impact_energy() {
     assert!(
         (exponent - 1.0 / 3.0).abs() < 0.1,
         "depth exponent {exponent}, Ambroso 1/3"
+    );
+}
+
+const SDF_CENTRE: Vec3 = Vec3::new(0.01, 0.005, 0.0);
+const SDF_HALF: Vec3 = Vec3::new(0.02, 0.01, 0.02);
+
+/// Surface samples of a collider in world space and the radius around them.
+fn samples(c: &Collider) -> (Vec<Vec3>, f32) {
+    let q = Quat::from_array(c.rotation).normalize();
+    let p = Vec3::from(c.position);
+    let corners = |c: Vec3, h: Vec3| {
+        (0..8)
+            .map(|i| {
+                let s = Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                p + q * (c + s * h)
+            })
+            .collect()
+    };
+    match c.shape {
+        ColliderShape::Sphere { radius } => (vec![p], radius),
+        ColliderShape::Box { half_extents } => (corners(Vec3::ZERO, half_extents.into()), 0.0),
+        ColliderShape::Grid { .. } => (corners(SDF_CENTRE, SDF_HALF), 0.0),
+        ColliderShape::Capsule {
+            radius,
+            half_height,
+        } => (
+            vec![p + q * Vec3::Y * half_height, p - q * Vec3::Y * half_height],
+            radius,
+        ),
+        ColliderShape::Cylinder {
+            radius,
+            half_height,
+        } => (
+            (0..720)
+                .flat_map(|k| {
+                    let t = (k as f32 * 0.5).to_radians();
+                    let rim = Vec3::new(radius * t.cos(), 0.0, radius * t.sin());
+                    [-1.0f32, 1.0].map(|s| p + q * (rim + Vec3::Y * (s * half_height)))
+                })
+                .collect(),
+            0.0,
+        ),
+        ColliderShape::HalfSpace => unreachable!(),
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn free_bodies_stay_inside_the_domain() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let top = 0.3;
+    let mut cfg = GranularConfig::new([0.0, 0.0, 0.0], [0.4, top, 0.4]);
+    cfg.cell_size = 0.01;
+    cfg.floor_friction = 0.5;
+    cfg.wall_friction = 0.5;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world
+        .spawn_box([0.0; 3], [0.03; 3], MaterialId(0), 0, [0.0; 3])
+        .unwrap();
+    let sdf = world
+        .add_sdf(SdfGrid::from_fn(
+            (SDF_CENTRE - SDF_HALF).into(),
+            (SDF_CENTRE + SDF_HALF).into(),
+            0.005,
+            |p| {
+                let d = (p - SDF_CENTRE).abs() - SDF_HALF;
+                d.max(Vec3::ZERO).length() + d.max_element().min(0.0)
+            },
+        ))
+        .unwrap();
+    let tilt = |a: f32, b: f32, c: f32| Quat::from_euler(EulerRot::XYZ, a, b, c).to_array();
+    let shapes = [
+        (ColliderShape::Sphere { radius: 0.02 }, [0.1, 0.15, 0.12]),
+        (
+            ColliderShape::Box {
+                half_extents: [0.025, 0.012, 0.018],
+            },
+            [0.2, 0.15, 0.12],
+        ),
+        (
+            ColliderShape::Capsule {
+                radius: 0.012,
+                half_height: 0.02,
+            },
+            [0.3, 0.15, 0.12],
+        ),
+        (
+            ColliderShape::Cylinder {
+                radius: 0.02,
+                half_height: 0.012,
+            },
+            [0.1, 0.15, 0.28],
+        ),
+        (ColliderShape::Grid { sdf }, [0.2, 0.15, 0.28]),
+    ];
+    let mut free = Vec::new();
+    for (k, (shape, at)) in shapes.into_iter().enumerate() {
+        let c = Collider::new(shape, at).with_rotation(tilt(0.4 + 0.2 * k as f32, 0.3, -0.5));
+        let body = Body::new(c, 1.0, [1e-3; 3]).with_free_axes([true; 3], [false; 3]);
+        free.push(world.add_body(body).unwrap());
+    }
+    let mut thrown = Collider::new(
+        ColliderShape::Box {
+            half_extents: [0.02, 0.02, 0.01],
+        },
+        [0.3, 0.1, 0.28],
+    )
+    .with_rotation(tilt(0.2, 0.7, 0.1));
+    thrown.linear_velocity = [3.0, 0.0, 0.0];
+    free.push(
+        world
+            .add_body(Body::new(thrown, 1.0, [1e-3; 3]).with_free_axes([true; 3], [false; 3]))
+            .unwrap(),
+    );
+    let mut driven = Collider::new(ColliderShape::Sphere { radius: 0.02 }, [0.3, 0.05, 0.2]);
+    driven.linear_velocity = [0.0, -0.1, 0.0];
+    let driven = world
+        .add_body(Body::new(driven, 1.0, [1e-3; 3]).with_free_axes([false; 3], [false; 3]))
+        .unwrap();
+
+    world.step(1.5).unwrap();
+
+    for id in free {
+        let c = world.body(id).unwrap().collider;
+        let (points, pad) = samples(&c);
+        let lowest = points.iter().map(|p| p.y).fold(f32::MAX, f32::min) - pad;
+        let lo = points
+            .iter()
+            .map(|p| p.min_element())
+            .fold(f32::MAX, f32::min)
+            - pad;
+        let hi = points.iter().map(|p| p.x.max(p.z)).fold(f32::MIN, f32::max) + pad;
+        let highest = points.iter().map(|p| p.y).fold(f32::MIN, f32::max) + pad;
+        let speed = Vec3::from(c.linear_velocity).length();
+        println!(
+            "{:?}: lowest {lowest:+.6} m, bounds {lo:+.4}..{hi:.4} m, speed {speed:.1e} m/s",
+            c.shape
+        );
+        assert!(
+            lowest.abs() < 1e-4,
+            "{:?} does not rest on the floor",
+            c.shape
+        );
+        assert!(
+            lo > -1e-4 && hi < 0.4 + 1e-4 && highest < top,
+            "{:?} left the domain",
+            c.shape
+        );
+        assert!(speed < 1e-2, "{:?} still moves", c.shape);
+    }
+    let y = world.body(driven).unwrap().collider.position[1];
+    assert!(
+        (y - (0.05 - 0.1 * 1.5)).abs() < 1e-3,
+        "driven body left its path at y {y}"
     );
 }

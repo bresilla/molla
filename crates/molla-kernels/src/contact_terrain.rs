@@ -444,45 +444,6 @@ impl Default for ContactFeedbackParams {
     }
 }
 
-/// `(vx, vy, vz, count)` rows with `tire_dem_raster_surface_velocity_map`.
-/// tread contact feedback consumes the same shape as `surface_velocity_map`.
-/// This helper is intentionally strict about grid layout so a DEM velocity
-/// map cannot be silently sampled against a different height/sinkage terrain.
-pub fn contact_terrain_with_dem_surface_velocity(
-    mut terrain: ContactTerrain,
-    dem_velocity: &crate::tire_dem::TireDemSurfaceVelocityMap,
-) -> Result<ContactTerrain> {
-    let expected_len = terrain.nx as usize * terrain.nz as usize;
-    if dem_velocity.nx != terrain.nx || dem_velocity.nz != terrain.nz {
-        return Err(Error::Solver(
-            "contact_terrain_dem_velocity: DEM velocity-map dimensions must match contact terrain"
-                .into(),
-        ));
-    }
-    if dem_velocity.rows.len() != expected_len {
-        return Err(Error::Solver(
-            "contact_terrain_dem_velocity: DEM velocity-map row count must match contact terrain"
-                .into(),
-        ));
-    }
-    let origin_ok = (dem_velocity.origin[0] - terrain.origin[0]).abs() <= 1.0e-5
-        && (dem_velocity.origin[1] - terrain.origin[1]).abs() <= 1.0e-5;
-    let spacing_ok = (dem_velocity.spacing - terrain.spacing).abs() <= 1.0e-6;
-    if !origin_ok || !spacing_ok {
-        return Err(Error::Solver(
-            "contact_terrain_dem_velocity: DEM velocity-map grid must match contact terrain origin/spacing"
-                .into(),
-        ));
-    }
-    if dem_velocity.rows.iter().flatten().any(|v| !v.is_finite()) {
-        return Err(Error::Solver(
-            "contact_terrain_dem_velocity: DEM velocity-map rows must be finite".into(),
-        ));
-    }
-    terrain.surface_velocity_map = Some(dem_velocity.rows.clone());
-    Ok(terrain)
-}
-
 /// Output from GPU tread contact force feedback.
 #[derive(Clone, Debug)]
 pub struct ContactFeedbackOutput {
