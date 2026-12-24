@@ -5,7 +5,7 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Real, Transform, Vec3};
 use molla_sensors::readback::{ReadbackConfig, ReadbackRing, ReadbackStamp};
-use molla_sensors::{Lidar, LidarBatch, LidarPattern, LidarScan, RayHit, ScanMetadata};
+use molla_sensors::{Lidar, LidarBatch, LidarScan, RayHit, ScanMetadata};
 use molla_sim::ModelBuilder;
 use std::time::Duration;
 
@@ -34,11 +34,8 @@ fn bench_lidar(c: &mut Criterion) {
         scan.up = Vec3::Z;
         scan.theta_range = (0.6, 2.5);
         scan.phi_range = (-0.3, 0.3);
-        let scans = [LidarScan {
-            sensor_id: 1,
-            pattern: LidarPattern::Terrestrial(scan),
-        }];
-        let mut legacy = Lidar::new(&engine, rays).unwrap();
+        let scans = [LidarScan::grid(1, scan)];
+        let mut lidar = Lidar::new(&engine, rays).unwrap();
         let mut batch = LidarBatch::new(&engine, 1, rays).unwrap();
         let mut collector = ReadbackRing::new(
             &engine,
@@ -50,14 +47,14 @@ fn bench_lidar(c: &mut Criterion) {
         )
         .unwrap();
         for mode in [
-            "cpu_layout_host",
+            "one_scan_full_readback",
             "gpu_layout_host",
             "gpu_layout_device_completed",
         ] {
             group.bench_with_input(BenchmarkId::new(mode, rays), &rays, |b, _| {
                 b.iter(|| {
-                    if mode == "cpu_layout_host" {
-                        black_box(legacy.cast(&engine, &model, &state, &scan).unwrap().hits);
+                    if mode == "one_scan_full_readback" {
+                        black_box(lidar.cast(&engine, &model, &state, &scans[0]).unwrap().hits);
                     } else {
                         let view = batch.dispatch(&engine, &model, &state, &scans).unwrap();
                         if mode == "gpu_layout_host" {

@@ -240,6 +240,7 @@ impl SceneGeometry {
             let offset = i * SHAPE_WORDS;
             shapes[offset] = kinds[i];
             shapes[offset + 1] = bodies[i] as u32;
+            shapes[offset + 2] = crate::ray_query::shape_world(model, i) as u32;
             let v = data[i].as_vec3();
             shapes[offset + 4..offset + 8].copy_from_slice(&[
                 v.x.to_bits(),

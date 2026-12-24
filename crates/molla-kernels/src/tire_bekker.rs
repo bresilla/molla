@@ -1,16 +1,14 @@
 //! GPU Bekker deformable-terrain writeback for tire contact cells.
 //!
-//! The CPU [`molla_vehicle::DeformableTerrain`] path already applies tire
-//! contact pressure into a plastic Bekker heightfield. This kernel is the
-//! GPU counterpart for the high-frequency tire path: it updates row-major
-//! height/sinkage maps from tire contact-cell pressure/shear without float
-//! atomics by assigning one invocation to each terrain cell.
+//! Updates row-major height and sinkage maps from tire contact-cell pressure
+//! and shear by a plastic Bekker law, one invocation per terrain cell, without
+//! float atomics.
 
 use bytemuck::{Pod, Zeroable};
 use molla_core::{Error, Result};
 use std::sync::Arc;
 
-use crate::tire_fem::{TireFemContactSdfPrimitive, TireFemContactTerrain, TireFemContactTriangle};
+use crate::contact_terrain::{ContactTerrain, ContactTerrainSdf, ContactTerrainTriangle};
 
 const WORKGROUP_SIZE: u32 = 64;
 
@@ -47,7 +45,7 @@ pub struct TireBekkerGpuOutput {
 /// GPU-resident Bekker writeback maps ready for FEM contact feedback.
 ///
 /// The height/sinkage buffers are produced by `tire_bekker.wgsl` and can be
-/// passed directly to `TireFemContactFeedbackGpuTerrain`. Optional friction and
+/// passed directly to `ContactTerrainGpu`. Optional friction and
 /// water-film maps are uploaded by the owner so the FEM feedback shader does
 /// not have to fall back to CPU terrain export just to see surface state.
 pub struct TireBekkerGpuResidentTerrain {
@@ -70,7 +68,7 @@ pub struct TireBekkerGpuResidentTerrain {
 /// This is the first live ownership bridge between the Bekker writeback kernel
 /// and the FEM contact kernels: tire contact cells update the plastic height
 /// and sinkage maps, then [`Self::fem_contact_terrain`] exports those maps as a
-/// [`TireFemContactTerrain`] so GPU FEM reduction/feedback can sample rut depth
+/// [`ContactTerrain`] so GPU FEM reduction/feedback can sample rut depth
 /// for rolling loss and contact diagnostics. The CPU writeback method is a
 /// deterministic fallback/reference path for tests and non-GPU callers.
 #[derive(Clone, Debug)]
@@ -83,8 +81,8 @@ pub struct TireBekkerFemTerrainOwner {
     material_kernel: Option<Arc<()>>,
     surface_velocity: [f32; 3],
     soil_rolling_resistance_scale: f32,
-    sdf_primitives: Vec<TireFemContactSdfPrimitive>,
-    triangles: Vec<TireFemContactTriangle>,
+    sdf_primitives: Vec<ContactTerrainSdf>,
+    triangles: Vec<ContactTerrainTriangle>,
 }
 
 #[repr(C)]
@@ -341,11 +339,11 @@ impl TireBekkerFemTerrainOwner {
         };
     }
 
-    pub fn set_sdf_primitives(&mut self, primitives: Vec<TireFemContactSdfPrimitive>) {
+    pub fn set_sdf_primitives(&mut self, primitives: Vec<ContactTerrainSdf>) {
         self.sdf_primitives = primitives;
     }
 
-    pub fn set_triangles(&mut self, triangles: Vec<TireFemContactTriangle>) {
+    pub fn set_triangles(&mut self, triangles: Vec<ContactTerrainTriangle>) {
         self.triangles = triangles;
     }
 
@@ -452,8 +450,8 @@ impl TireBekkerFemTerrainOwner {
         }
     }
 
-    pub fn fem_contact_terrain(&self) -> TireFemContactTerrain {
-        TireFemContactTerrain {
+    pub fn fem_contact_terrain(&self) -> ContactTerrain {
+        ContactTerrain {
             origin: self.bekker.origin,
             spacing: self.bekker.spacing,
             nx: self.bekker.nx,

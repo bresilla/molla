@@ -14,12 +14,8 @@ use molla_storage::{Buffer, BufferElement};
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 struct Uniforms {
     dt: f32,
-    joint_damping: f32,
     joint_count: u32,
     articulation_count: u32,
-    /// Stage 17.1: 1 if the WGSL kernel should use the rigorous
-    /// dense-Cholesky D solve (v.s. v1 sequential rank-1).
-    rigorous_d_solve: u32,
     /// Stage 17.1: 1 if Distance joints should use velocity-level
     /// Lagrange-multiplier projection instead of the v1 hard-clamp.
     rigorous_distance: u32,
@@ -442,12 +438,6 @@ enum FeatherstonePasses {
     PairedAccelerationOnly,
     #[cfg(test)]
     PairedAccelerationNativeGeometry,
-    #[cfg(test)]
-    PairedRigorousAccelerationOnly,
-    #[cfg(test)]
-    PairedRigorousAccelerationNativeGeometry,
-    #[cfg(test)]
-    PairedRigorousAccelerationSwitchedGeometry,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -799,19 +789,18 @@ impl FeatherstoneProgram {
                     label: Some("molla::featherstone cable+muscle"),
                     entries: &storage_entries(6, true),
                 });
-            let pipeline_layout =
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("molla::featherstone wide layout"),
-                    bind_group_layouts: &[
-                        Some(&layout_model),
-                        Some(&layout_state),
-                        Some(&layout_control),
-                        Some(&layout_arts),
-                        Some(&layout_uniforms),
-                        Some(&layout_cable_muscle),
-                    ],
-                    immediate_size: 0,
-                });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("molla::featherstone wide layout"),
+                bind_group_layouts: &[
+                    Some(&layout_model),
+                    Some(&layout_state),
+                    Some(&layout_control),
+                    Some(&layout_arts),
+                    Some(&layout_uniforms),
+                    Some(&layout_cable_muscle),
+                ],
+                immediate_size: 0,
+            });
             trace("wide pipeline begin");
             let use_wg = u32::from(joint_capacity <= 32);
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -960,13 +949,6 @@ impl FeatherstoneProgram {
         };
         #[cfg(test)]
         let primary_source = match passes {
-            FeatherstonePasses::PairedRigorousAccelerationSwitchedGeometry => {
-                switched_rigorous_acceleration_source(&primary_source)
-            }
-            FeatherstonePasses::PairedRigorousAccelerationOnly
-            | FeatherstonePasses::PairedRigorousAccelerationNativeGeometry => {
-                fixed_rigorous_acceleration_source(&primary_source)
-            }
             FeatherstonePasses::PairedAccelerationOnly
             | FeatherstonePasses::PairedAccelerationNativeGeometry => {
                 rates::split_acceleration_source(&primary_source, true)
@@ -1372,8 +1354,6 @@ fn native_sum_test_source(source: &str, paired_rates: bool, passes: Featherstone
                 | FeatherstonePasses::UnrestrictedDriftNativeGeometry
                 | FeatherstonePasses::UnrestrictedDriftNativeGeometryLazyAnchors
                 | FeatherstonePasses::PairedAccelerationNativeGeometry
-                | FeatherstonePasses::PairedRigorousAccelerationNativeGeometry
-                | FeatherstonePasses::PairedRigorousAccelerationSwitchedGeometry
         ) {
             let source = source
                 .replace("fn coordinate_sum(", "fn native_coordinate_sum(")
@@ -1383,8 +1363,6 @@ fn native_sum_test_source(source: &str, paired_rates: bool, passes: Featherstone
                 FeatherstonePasses::UnrestrictedDriftNativeGeometry
                     | FeatherstonePasses::UnrestrictedDriftNativeGeometryLazyAnchors
                     | FeatherstonePasses::PairedAccelerationNativeGeometry
-                    | FeatherstonePasses::PairedRigorousAccelerationNativeGeometry
-                    | FeatherstonePasses::PairedRigorousAccelerationSwitchedGeometry
             ) {
                 let original =
                     "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=";
@@ -1399,23 +1377,6 @@ fn native_sum_test_source(source: &str, paired_rates: bool, passes: Featherstone
     } else {
         source
     }
-}
-
-#[cfg(test)]
-fn fixed_rigorous_acceleration_source(source: &str) -> String {
-    let source = rates::split_acceleration_source(source, true);
-    assert_eq!(source.matches("uniforms.rigorous_d_solve").count(), 1);
-    source.replace("uniforms.rigorous_d_solve", "1u")
-}
-
-#[cfg(test)]
-fn switched_rigorous_acceleration_source(source: &str) -> String {
-    let source = fixed_rigorous_acceleration_source(source);
-    assert_eq!(source.matches("uniforms.joint_damping").count(), 3);
-    let source = source.replace("uniforms.joint_damping", "0.0");
-    let guard = "if !fk_pair_rounding { return storage_position_sum(child,a,b); }";
-    assert_eq!(source.matches(guard).count(), 1);
-    source.replace(guard, "if uniforms.joint_damping == 0.0 || !fk_pair_rounding { return storage_position_sum(child,a,b); }")
 }
 
 fn unrestricted_drift_source(source: &str) -> String {
@@ -2145,9 +2106,7 @@ impl FeatherstoneKernel {
         state_in: &State,
         control: &Control,
         contacts: &Contacts,
-        joint_damping: f32,
         dt: f64,
-        rigorous_d_solve: bool,
         rigorous_distance: bool,
         state_out: &mut State,
         muscle_torque: Option<&wgpu::Buffer>,
@@ -2163,9 +2122,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            joint_damping,
             dt,
-            rigorous_d_solve,
             rigorous_distance,
             state_out,
             muscle_torque,
@@ -2199,9 +2156,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            0.0,
             dt,
-            false,
             rigorous_distance,
             state_out,
             None,
@@ -2236,9 +2191,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            0.0,
             1.0,
-            false,
             false,
             state_out,
             None,
@@ -2259,8 +2212,7 @@ impl FeatherstoneKernel {
         state_out: &mut State,
     ) -> Result<()> {
         self.dispatch_internal(
-            device, queue, model, state_in, control, 0.0, 0.0, false, false, state_out, None, true,
-            None, true,
+            device, queue, model, state_in, control, 0.0, false, state_out, None, true, None, true,
         )
     }
 
@@ -2275,9 +2227,7 @@ impl FeatherstoneKernel {
         state_in: &State,
         control: &Control,
         contacts: &Contacts,
-        joint_damping: f32,
         dt: f64,
-        rigorous_d_solve: bool,
         rigorous_distance: bool,
         state_out: &mut State,
         muscle_torque: Option<&wgpu::Buffer>,
@@ -2294,9 +2244,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            joint_damping,
             dt,
-            rigorous_d_solve,
             rigorous_distance,
             state_out,
             muscle_torque,
@@ -2327,9 +2275,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            0.0,
             dt,
-            false,
             rigorous_distance,
             state_out,
             None,
@@ -2352,8 +2298,8 @@ impl FeatherstoneKernel {
         state_out: &mut State,
     ) -> Result<()> {
         self.encode_internal(
-            device, queue, encoder, model, state_in, control, 0.0, 0.0, false, false, state_out,
-            None, true, None, true,
+            device, queue, encoder, model, state_in, control, 0.0, false, state_out, None, true,
+            None, true,
         )
     }
 
@@ -2365,9 +2311,7 @@ impl FeatherstoneKernel {
         model: &Model,
         state_in: &State,
         control: &Control,
-        joint_damping: f32,
         dt: f64,
-        rigorous_d_solve: bool,
         rigorous_distance: bool,
         state_out: &mut State,
         muscle_torque: Option<&wgpu::Buffer>,
@@ -2385,9 +2329,7 @@ impl FeatherstoneKernel {
             model,
             state_in,
             control,
-            joint_damping,
             dt,
-            rigorous_d_solve,
             rigorous_distance,
             state_out,
             muscle_torque,
@@ -2408,9 +2350,7 @@ impl FeatherstoneKernel {
         model: &Model,
         state_in: &State,
         control: &Control,
-        joint_damping: f32,
         dt: f64,
-        rigorous_d_solve: bool,
         rigorous_distance: bool,
         state_out: &mut State,
         muscle_torque: Option<&wgpu::Buffer>,
@@ -2483,11 +2423,6 @@ impl FeatherstoneKernel {
             };
             Some((find(state_in)?, find(state_out)?))
         };
-        if self.stable_motor_feedback && !drift_only && !rigorous_d_solve {
-            return Err(Error::Solver(
-                "GPU stable feedback requires rigorous dynamics".into(),
-            ));
-        }
 
         // Copy state_in's body_q + joint coords into state_out so the
         // kernel mutates state_out's device buffers in place — same
@@ -2640,10 +2575,8 @@ impl FeatherstoneKernel {
 
         let uniforms = Uniforms {
             dt: dt as f32,
-            joint_damping,
             joint_count: self.joint_count,
             articulation_count: self.articulation_count,
-            rigorous_d_solve: u32::from(rigorous_d_solve),
             rigorous_distance: u32::from(rigorous_distance),
             drift_only: if refresh_only {
                 3

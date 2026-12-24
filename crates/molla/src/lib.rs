@@ -64,8 +64,9 @@
 //! [`SemiImplicitSolver`](solvers::SemiImplicitSolver),
 //! [`XpbdSolver`](solvers::XpbdSolver), [`VbdSolver`](solvers::VbdSolver) or
 //! [`BarrierSolver`](solvers::BarrierSolver). Each one reads a different part
-//! of the model: the semi-implicit, VBD and barrier solvers ignore the
-//! [`sim::Contacts`] argument, and only Featherstone steps articulated joints.
+//! of the model and returns an error for joints, equality rows or
+//! [`sim::Contacts`] it cannot integrate: the semi-implicit, VBD and barrier
+//! solvers take no contacts, and only Featherstone steps articulated joints.
 //!
 //! # Precision
 //!
@@ -126,7 +127,9 @@ pub mod prelude {
 
     pub use molla_solvers::pressure_tire::PressureTireConfig;
     pub use molla_solvers::wheel_forces::{WheelDesc, WheelForces, WheelSample};
-    pub use molla_vehicle::{Pac89Tire, RigidTire, TireModel, TireOutput, TmSimpleTire};
+    pub use molla_vehicle::{
+        BrushTire, MagicFormula, MfCoefficients, TireModel, TireOutput, TireSlip, WheelContact,
+    };
 
     #[cfg(feature = "gpu")]
     pub use molla_compute::{Backend, Engine};

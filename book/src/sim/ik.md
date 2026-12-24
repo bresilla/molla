@@ -177,4 +177,4 @@ IK gives you a `q` for a target. To turn that `q` into a motor command
 for a real robot, feed it as a `JointTargetMode::Position` target to
 Featherstone with appropriate PD gains. To find a **trajectory** that
 threads a sequence of IK targets, use the differentiable Featherstone
-adjoint (Stage 23.1) — see [Featherstone adjoint](../autograd/featherstone.md).
+adjoint with `trajopt::ilqr` — see [Featherstone adjoint](../autograd/featherstone.md).

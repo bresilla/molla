@@ -23,15 +23,13 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
 }
 
-#[test]
-#[ignore = "needs a GPU"]
-fn gpu_matches_cpu_reference_through_impact() {
-    let engine = engine();
+/// Thrown block run on the CPU reference and the GPU; returns the CPU end
+/// positions by tag.
+fn impact_parity(engine: &Engine, material: GranularMaterial) -> Vec<[f32; 3]> {
     let mut cfg = GranularConfig::new([0.0; 3], [0.3, 0.25, 0.3]);
     cfg.cell_size = 0.02;
     cfg.max_particles = 4096;
     cfg.sort_interval = 8;
-    let material = GranularMaterial::dry_sand();
     let mut cpu = CpuGranular::new(cfg, material);
     cpu.spawn_box([0.08, 0.03, 0.1], [0.18, 0.13, 0.2], [0.4, -0.2, 0.0]);
     let particles: Vec<Particle> = cpu
@@ -46,7 +44,7 @@ fn gpu_matches_cpu_reference_through_impact() {
             id: 0,
         })
         .collect();
-    let mut gpu = GranularWorld::new(&engine, cfg, material).unwrap();
+    let mut gpu = GranularWorld::new(engine, cfg, material).unwrap();
     assert_eq!(
         gpu.spawn_particles(&particles).unwrap() as usize,
         particles.len()
@@ -85,6 +83,37 @@ fn gpu_matches_cpu_reference_through_impact() {
     assert!(
         worst_v < 2e-3,
         "GPU and CPU velocities differ by {worst_v} m/s"
+    );
+    cpu.particles.iter().map(|p| p.x.to_array()).collect()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_matches_cpu_reference_through_impact() {
+    impact_parity(&engine(), GranularMaterial::dry_sand());
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn cohesive_gpu_matches_cpu_and_holds_together() {
+    let engine = engine();
+    let dry = impact_parity(&engine, GranularMaterial::dry_sand());
+    let damp = GranularMaterial {
+        cohesion: 3000.0,
+        tensile_strength: 1500.0,
+        ..GranularMaterial::damp_sand()
+    };
+    let wet = impact_parity(&engine, damp);
+    let spread = |x: &[[f32; 3]]| {
+        let lo = x.iter().map(|p| p[0]).fold(f32::INFINITY, f32::min);
+        let hi = x.iter().map(|p| p[0]).fold(f32::NEG_INFINITY, f32::max);
+        hi - lo
+    };
+    let (sd, sw) = (spread(&dry), spread(&wet));
+    println!("impact spread along x: dry {sd:.4} m, cohesive {sw:.4} m");
+    assert!(
+        sw < 0.8 * sd,
+        "cohesion did not hold the block together: {sw} vs dry {sd}"
     );
 }
 
@@ -523,4 +552,15 @@ fn body_follows_applied_loads_on_free_axes() {
     );
     assert!((x / (0.25 * time * time) - 1.0).abs() < 0.02, "x {x}");
     assert!((c.position[1] - 0.5 - 0.3 * time).abs() < 1e-4);
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn empty_world_reads_back_nothing() {
+    let cfg = GranularConfig::new([0.0; 3], [0.2, 0.2, 0.2]);
+    let mut world = GranularWorld::new(&engine(), cfg, GranularMaterial::dry_sand()).unwrap();
+    world.step_substeps(1e-4, 2).unwrap();
+    assert!(world.read_particles().unwrap().is_empty());
+    assert!(world.read_positions().unwrap().is_empty());
+    assert!(world.read_wrenches().unwrap().is_empty());
 }

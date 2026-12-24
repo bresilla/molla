@@ -537,7 +537,13 @@ pub(super) fn words(device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::B
     rx.recv_timeout(std::time::Duration::from_secs(5))
         .unwrap()
         .unwrap();
-    let result = bytemuck::cast_slice(&staging.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     staging.unmap();
     result
 }
@@ -722,7 +728,7 @@ fn dynamics_source_specializes_only_the_dispatch_mode() {
     assert!(!candidate.contains("uniforms.drift_only"));
     assert_eq!(candidate, source.replace("uniforms.drift_only", "0u"));
     for preserved in [
-        "uniforms.rigorous_d_solve",
+        "uniforms.rigorous_distance",
         "uniforms.compensated_coordinates",
         "react_mixed_stops(",
         "apply_joint_compliance(",
@@ -1293,9 +1299,7 @@ fn articulation_comparison_with_program(
                         input,
                         &control,
                         &Contacts::with_capacity(0),
-                        0.0,
                         0.0005,
-                        true,
                         true,
                         output,
                         None,

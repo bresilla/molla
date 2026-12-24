@@ -82,21 +82,25 @@ fn specs() -> Vec<CameraSpec> {
     };
     vec![
         CameraSpec {
+            world: -1,
             sensor_id: 91,
             config: a,
             pose: Transform::new(Vec3::Z * 3.0, Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 7,
             config: b,
             pose: Transform::new(Vec3::new(0.2, 0.1, 3.0), Quat::from_rotation_y(0.1)),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 53,
             config: a,
             pose: Transform::new(Vec3::new(1.2, 0.0, 3.0), Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 0,
             config: TiledCameraConfig {
                 width: 5,

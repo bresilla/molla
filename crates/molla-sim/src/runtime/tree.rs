@@ -35,8 +35,14 @@ pub(super) fn compile_joints(
         dense_body(bodies, Some(joint.child))?;
         validate_pose(joint.frame_parent)?;
         validate_pose(joint.frame_child)?;
-        if joint.kind == JointType::Cable {
-            return Err(Error::Build("runtime joint kind is not supported".into()));
+        let world = description.bodies[&joint.child].params.world;
+        if joint
+            .parent
+            .is_some_and(|p| description.bodies[&p].params.world != world)
+        {
+            return Err(Error::Build(
+                "joint connects bodies of different worlds".into(),
+            ));
         }
         if matches!(joint.kind, JointType::Revolute | JointType::Prismatic)
             && (!joint.axis.length().is_finite() || joint.axis.length() < 1e-9)
@@ -124,6 +130,13 @@ pub(super) fn compile_joints(
         checked.extend(group);
     }
 
+    let cable = |id: JointHandle| {
+        description
+            .joint_cables
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
+    };
     let mut visited = BTreeSet::new();
     let mut joints = BTreeMap::new();
     let mut roots = BTreeMap::new();
@@ -160,7 +173,7 @@ pub(super) fn compile_joints(
         }
         builder.begin_articulation();
         if let Some(&id) = anchors.get(&root) {
-            let j = add_joint(builder, bodies, &lower_joint(description, id))?;
+            let j = add_joint(builder, bodies, &lower_joint(description, id), cable(id))?;
             set_limits(description, id, j, builder)?;
             joints.insert(id, j);
         } else {
@@ -193,7 +206,7 @@ pub(super) fn compile_joints(
                     joint.child = body;
                     std::mem::swap(&mut joint.frame_parent, &mut joint.frame_child);
                 }
-                let j = add_joint(builder, bodies, &joint)?;
+                let j = add_joint(builder, bodies, &joint, cable(id))?;
                 builder.set_joint_reversed(j, reversed)?;
                 set_limits(description, id, j, builder)?;
                 joints.insert(id, j);

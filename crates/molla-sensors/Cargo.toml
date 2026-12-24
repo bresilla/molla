@@ -36,6 +36,7 @@ molla-kernels = { path = "../molla-kernels", default-features = false, optional 
 molla-math = { path = "../molla-math" }
 molla-sim = { path = "../molla-sim", default-features = false }
 molla-storage = { path = "../molla-storage", default-features = false }
+rustfft = "6"
 wgpu = { version = "30", optional = true, default-features = false, features = [
     "wgsl",
     "vulkan",
@@ -46,6 +47,7 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
 
 [dev-dependencies]
 pollster = "0.4"
+molla-granular = { path = "../molla-granular" }
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
 molla-solvers = { path = "../molla-solvers", default-features = false }
 

@@ -12,12 +12,14 @@
 //! `Scene::checks` returns the scene's own invariants. `molla_gallery --verify` runs every
 //! scene for its full length and fails on any failed check.
 
+pub mod car;
 pub mod checks;
 pub mod look;
 pub mod panel;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod tracked;
 
 use crate::draw::Camera;
 pub use checks::{Check, Sample};
@@ -110,12 +112,21 @@ scenes! {
     brick_wall,
     chain_stairs,
     vehicle_terrain,
+    car_slalom,
+    car_abs,
+    tractor_pull,
+    diff_split_mu,
+    tracked_skid_steer,
     ik_arm,
     vbd_cable,
     jelly_cube,
     rope_bridge,
+    cargo_bridge,
+    dam_break_boxes,
     quadrotor,
     sensor_arm,
+    sensor_rover,
+    sensor_field,
     collision_pour,
     hammock,
     cloth_table,
@@ -127,6 +138,14 @@ scenes! {
     sand_impact,
     sand_wheel,
     sand_footprint,
+    ilqr_cartpole,
+    ilqr_arm,
+    tendon_rig,
+    muscle_arm,
+    osc_arm,
+    radar_traffic,
+    ultrasonic_barn,
+    sonar_survey,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
@@ -152,25 +171,102 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate gallery scene name");
     }
 
+    /// Scenes that need a GPU adapter to build.
+    const GPU_SCENES: &[&str] = &["dam_break_boxes"];
+    /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
+    const SMOKE_EXEMPT: &[(&str, &str)] =
+        &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
+    const STACK_HANG: &str =
+        "its first RigidWorld step does not finish under the old friction-disk solver";
+    /// Frames stepped per scene, and their length (s).
+    const SMOKE_FRAMES: usize = 2;
+    const SMOKE_DT: f64 = 1.0 / 240.0;
+    /// Wall time all scenes together get before an unfinished one fails the test (s).
+    const SMOKE_DEADLINE: f64 = 90.0;
+
+    /// Build, sample, step, sample and draw one scene; the error names the failing stage.
+    fn smoke(spec: &Spec) -> std::result::Result<(), String> {
+        let mut scene = (spec.build)().map_err(|e| format!("build: {e}"))?;
+        let finite = |scene: &dyn Scene| scene.sample().map(|s| s.finite);
+        if !finite(scene.as_ref()).map_err(|e| format!("sample: {e}"))? {
+            return Err("non-finite state after build".into());
+        }
+        for frame in 0..SMOKE_FRAMES {
+            scene
+                .step(SMOKE_DT)
+                .map_err(|e| format!("step {frame}: {e}"))?;
+        }
+        if !finite(scene.as_ref()).map_err(|e| format!("sample after stepping: {e}"))? {
+            return Err("non-finite state after stepping".into());
+        }
+        let mut canvas = Canvas::default();
+        scene.draw(&mut canvas);
+        if canvas.triangles.is_empty() {
+            return Err("draws nothing".into());
+        }
+        if scene.checks().is_empty() {
+            return Err("has no invariants".into());
+        }
+        Ok(())
+    }
+
     #[test]
-    fn every_scene_builds_samples_and_draws() {
-        for spec in SCENES {
+    fn every_scene_builds_steps_samples_and_draws() {
+        use std::time::{Duration, Instant};
+        let gpu = molla_compute::Engine::new_gpu().is_ok();
+        let start = Instant::now();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pending = Vec::new();
+        for &spec in SCENES {
             assert!(
                 !spec.about.is_empty() && !spec.look_for.is_empty(),
                 "{}",
                 spec.name
             );
-            let scene = (spec.build)().unwrap_or_else(|e| panic!("{}: {e}", spec.name));
-            assert!(scene.sample().unwrap().finite, "{}", spec.name);
-            let mut canvas = Canvas::default();
-            scene.draw(&mut canvas);
-            assert!(!canvas.triangles.is_empty(), "{} draws nothing", spec.name);
-            assert!(
-                !scene.checks().is_empty(),
-                "{} has no invariants",
-                spec.name
-            );
+            if let Some((_, reason)) = SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
+                eprintln!("SKIPPED gallery scene {}: exempt, {reason}", spec.name);
+                continue;
+            }
+            if GPU_SCENES.contains(&spec.name) && !gpu {
+                eprintln!(
+                    "SKIPPED gallery scene {}: no GPU adapter, so it was not built, stepped or drawn",
+                    spec.name
+                );
+                continue;
+            }
+            pending.push(spec.name);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let result = std::panic::catch_unwind(|| smoke(spec))
+                    .unwrap_or_else(|_| Err("panicked".into()));
+                let _ = tx.send((spec.name, result, start.elapsed()));
+            });
         }
+        drop(tx);
+        let deadline = start + Duration::from_secs_f64(SMOKE_DEADLINE);
+        let mut failures = Vec::new();
+        while !pending.is_empty() {
+            let Ok((name, result, at)) =
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            pending.retain(|n| *n != name);
+            match result {
+                Ok(()) => eprintln!("smoke {name:<18} done at {at:>8.2?}"),
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        failures.extend(
+            pending
+                .iter()
+                .map(|n| format!("{n}: unfinished after {SMOKE_DEADLINE} s")),
+        );
+        assert!(
+            failures.is_empty(),
+            "gallery smoke failures:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[test]

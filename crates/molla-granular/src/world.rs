@@ -12,7 +12,7 @@ use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
-use crate::material::{GranularMaterial, drucker_prager_alpha};
+use crate::material::GranularMaterial;
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{MAX_TAG, MaterialId, Particle};
 
@@ -63,6 +63,7 @@ struct Params {
 struct GpuMaterial {
     elastic: [f32; 4],
     hardening: [f32; 4],
+    cohesion: [f32; 4],
 }
 
 impl GpuMaterial {
@@ -72,13 +73,9 @@ impl GpuMaterial {
             .hardening
             .map_or([-1.0, 0.0, 0.0, 0.0], |h| [h.h0, h.h1, h.h2, h.h3]);
         Self {
-            elastic: [
-                mu,
-                lambda,
-                m.density,
-                drucker_prager_alpha(m.friction_angle),
-            ],
+            elastic: [mu, lambda, m.density, m.friction_angle],
             hardening,
+            cohesion: [m.cohesion, m.tensile_strength, 0.0, 0.0],
         }
     }
 }
@@ -1276,6 +1273,9 @@ impl GranularWorld {
 
     /// Blocking readback of every particle.
     pub fn read_particles(&self) -> Result<Vec<Particle>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
         let n = u64::from(self.count);
         let set = &self.sets[self.current];
         let x = self.read_buffer(&set.x, n * 16)?;
@@ -1299,6 +1299,9 @@ impl GranularWorld {
 
     /// Blocking readback of particle positions.
     pub fn read_positions(&self) -> Result<Vec<[f32; 3]>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
         let x = self.read_buffer(&self.sets[self.current].x, u64::from(self.count) * 16)?;
         Ok(bytemuck::cast_slice::<u8, [f32; 4]>(&x)
             .iter()
@@ -1308,6 +1311,9 @@ impl GranularWorld {
 
     /// Average force and torque on each collider over the last step.
     pub fn read_wrenches(&self) -> Result<Vec<Wrench>> {
+        if self.colliders.is_empty() {
+            return Ok(Vec::new());
+        }
         let n = self.colliders.len() as u64;
         let raw = self.read_buffer(&self.wrench, n * 32)?;
         let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);

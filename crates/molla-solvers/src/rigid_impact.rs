@@ -453,8 +453,6 @@ impl ImpactCache {
             .collect())
     }
 
-    /// `frictionless` leaves an impact's tangential part to the regularized
-    /// contact friction: only its normal is arrested.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn apply(
         &mut self,
@@ -462,7 +460,6 @@ impl ImpactCache {
         input: &State,
         output: &mut State,
         dt: Real,
-        frictionless: bool,
         forces: &mut [ContactForce],
         readings: &mut ConstraintReadings,
         selected: Option<&[bool]>,
@@ -500,9 +497,6 @@ impl ImpactCache {
             let mut contact = sample.contact;
             if !sample.new {
                 contact.restitution = 0.;
-            }
-            if frictionless {
-                (contact.static_friction, contact.dynamic_friction) = (0., 0.);
             }
             constraints.push(ImpactConstraint::Contact(contact));
             ids.push(id);

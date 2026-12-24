@@ -60,3 +60,18 @@ id_newtype! {
     /// Identifies a simulation world (multi-world / RL grouping).
     WorldId
 }
+
+id_newtype! {
+    /// Identifies a site (a named frame attached to a body) within a `Model`.
+    SiteId
+}
+
+id_newtype! {
+    /// Identifies a fixed or spatial tendon within a `Model`.
+    TendonId
+}
+
+id_newtype! {
+    /// Identifies a general actuator within a `Model`.
+    ActuatorId
+}

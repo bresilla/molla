@@ -12,10 +12,10 @@ sent) is a plain input from the host application.
 | InertialUnit | `inertial_unit(&WorldFrame, rotation)` | world up/north |
 | Compass | `compass(&WorldFrame, rotation)` | world up/north |
 | GPS | `Gps::sample(position, time)` | `WorldFrame`, `GeoReference` (world origin on WGS84) |
-| DistanceSensor | `DistanceSensors` (laser, infra-red, sonar) | sensor world poses |
+| DistanceSensor | `DistanceSensors` (laser, infra-red); sonar is `sonar::SingleBeam` | sensor world poses |
 | LightSensor | `LightSensors` | `LightEnvironment` (lights, sky irradiance, up) |
 | PositionSensor | `joint_reading(model, state, joint)` | joint index |
-| Radar | `Radars` | target bodies and cross-sections |
+| Radar | `radar::Radar` (FMCW MIMO on the echo core, see [Radar and sonar](./radar_sonar.md)) | per-shape echo materials |
 | RangeFinder | `range_finder(...)` → `TiledCameraConfig` with the depth channel only | — |
 | Receiver (and Emitter) | `RadioMedium` | queued packets, endpoint poses, line of sight |
 | TouchSensor | `SensorRig` touch and contact sensors | `WorldReadout` contacts with forces |
@@ -41,7 +41,7 @@ sent) is a plain input from the host application.
   roll/pitch/yaw (yaw zero facing east, counter-clockwise positive).
 - **Distance sensors** look along +X:
   - Rays are the axis plus a ring at half the aperture (`cone_rays`).
-  - A laser reports the axis ray, a sonar the nearest echo, and infra-red the
+  - A laser reports the axis ray and infra-red the
     Gaussian-weighted mean, where misses count as the maximum range.
   - A lookup table maps distance to the output value.
 - **Light sensors** face +X:
@@ -49,13 +49,7 @@ sent) is a plain input from the host application.
     when a shadow ray finds it unblocked. Directional sources are given as
     W/m² facing the light; point sources as W/sr.
   - The sky adds `sky · (1 + n·up) / 2`.
-- **Radar** looks along +X:
-  - Each named target body inside range and field of view is reported with
-    distance, azimuth (left of +X), elevation, and radial speed (positive
-    receding, relative to the radar's own mount).
-  - Received power follows the radar equation with unit antenna gains:
-    `P_t + 10 log10(λ²σ / ((4π)³ r⁴))` in dBm.
-  - Occluded targets are dropped unless occlusion is off.
+- **Radar** looks along +X and is described in [Radar and sonar](./radar_sonar.md).
 - **Position sensor** reads the first coordinate and degree of freedom of a
   joint from host-resident state.
 - **Touch sensor** sums contact forces on its body:
@@ -76,7 +70,7 @@ sent) is a plain input from the host application.
 
 ## Ray queries
 
-Distance, light and radar sensors cast through a `RayQuery`: a batch of
+Distance and light sensors cast through a `RayQuery`: a batch of
 rays in, the nearest hit distance and body of each out.
 
 - `new(engine, …)` and `update(engine, scene, state, …)` cast on the GPU
@@ -90,6 +84,19 @@ rays in, the nearest hit distance and body of each out.
 These sensors cast a few rays each, so the CPU query is the cheaper choice
 beside a renderer. Both paths share one reduction.
 
+Each sensor has a world, which follows the [world rule](scene.md#worlds):
+
+- By default the world is the world of `mount`, the body the sensor rides on,
+  taken from the query (`RayQuery::body_world`).
+- `world: Some(w)` overrides it, and -1 sees every world.
+- An unmounted sensor sees every world.
+- `DistanceSpec` and `LightSpec` carry `mount` and `world`.
+
+All the rays of one update go out through `RayQuery::cast_each`, which takes one
+filter per ray: one device cast on `SceneRays`, and a filter per ray on
+`RigidRays`. A query that overrides only `cast_filtered` gets one cast per
+distinct filter. The CPU runtime `RigidScene` holds world 0 only.
+
 Noise models remain outside this layer (see `SENSORS.md` S10).
 
 ## Tests
@@ -102,18 +109,28 @@ Noise models remain outside this layer (see `SENSORS.md` S10).
   ```
 
 - `ray_sensors::tests::host_ray_queries_drive_the_sensor_models` runs the
-  distance, light and radar models on a CPU `RigidRays` query (no adapter
+  distance and light models on a CPU `RigidRays` query (no adapter
   needed):
 
   ```sh
   make test APP_TARGET='-p molla-sensors --features gpu --lib ray_sensors'
   ```
 
-- `sensor_generic_gpu` checks distance, light, radar and joint readings on a
-  Z-up scene whose answers follow from its geometry. It includes a sonar that
-  hears the ground before the wall, an occluded radar target and a sensor
+- `sensor_generic_gpu` checks distance, light and joint readings on a
+  Z-up scene whose answers follow from its geometry. It includes an infra-red
+  cone that sees the ground before the wall and a sensor
   under an overhang:
 
   ```sh
   make test-gpu P=molla-sensors T=sensor_generic_gpu A='--test-threads=1'
+  ```
+
+- `sensor_generic_world_gpu` mounts distance and light sensors on bodies of
+  four overlapping worlds. Each world has its own wall, roof and screen, and
+  the ground and a far wall are shared. Each sensor reads only its world, equal
+  to a CPU scene that holds nothing else. World -1 and the overrides read what
+  their worlds hold:
+
+  ```sh
+  make test-gpu P=molla-sensors T=sensor_generic_world_gpu A='--test-threads=1'
   ```

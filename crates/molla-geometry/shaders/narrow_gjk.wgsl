@@ -36,6 +36,7 @@ fn resident_gjk(@builtin(global_invocation_id) gid: vec3<u32>) {
         overlap[i] = 6u;
         return;
     }
+    support_inflation = pair_skin(i).y;
     gjk_pair(i);
     if (overlap[i] == 2u) {
         atomicOr(&resident_status[0], FAULT_GJK);

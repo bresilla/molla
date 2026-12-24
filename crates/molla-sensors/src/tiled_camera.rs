@@ -14,6 +14,7 @@
 //! use the center sample. Owned [`SensorScene`] queries share compiled mesh
 //! BVHs and include triangle/heightfield conversion.
 
+use crate::camera_model::{CameraModel, Intrinsics, Lens};
 use crate::{
     CameraStorageUsage, TiledCameraLimits,
     device_results::{
@@ -141,6 +142,49 @@ pub struct TiledCameraConfig {
     /// (`lens_diameter == 0`); downstream sim-to-real pipelines can
     /// set these to match a real lens.
     pub optics: PhysicalOptics,
+    /// Pixel intrinsics; `None` derives square pixels centred on the image from the
+    /// field of view (or from `optics` focal length and sensor width).
+    pub intrinsics: Option<Intrinsics>,
+    /// Lens distortion of the projection.
+    pub lens: Lens,
+}
+
+impl TiledCameraConfig {
+    /// Projection used for ray generation and by host `project`/`unproject`.
+    pub fn camera_model(&self) -> CameraModel {
+        let aspect = self.width as f32 / self.height as f32;
+        CameraModel {
+            width: self.width,
+            height: self.height,
+            intrinsics: self.intrinsics.unwrap_or_else(|| {
+                Intrinsics::from_fov_y(
+                    self.width,
+                    self.height,
+                    Real::from(effective_fov_y(self, aspect)),
+                )
+            }),
+            lens: self.lens,
+        }
+    }
+
+    /// Kernel ray-generation parameters of the pinhole (centre aperture) sample.
+    pub fn rays_params(&self, camera_count: u32) -> CameraRaysParams {
+        let model = self.camera_model();
+        let k = model.intrinsics;
+        let (lens, coefficients) = model.lens.packed();
+        CameraRaysParams {
+            width: self.width,
+            height: self.height,
+            camera_count,
+            intrinsics: [k.fx as f32, k.fy as f32, k.cx as f32, k.cy as f32],
+            lens,
+            coefficients,
+            near: self.near,
+            lens_radius: 0.0,
+            focal_distance: self.optics.focal_distance_m,
+            aperture_offset: [0.0, 0.0],
+        }
+    }
 }
 
 /// Physical intrinsics and deterministic thin-lens aperture sampling.
@@ -202,6 +246,8 @@ impl Default for TiledCameraConfig {
             max_distance: 100.0,
             near: 0.05,
             optics: PhysicalOptics::default(),
+            intrinsics: None,
+            lens: Lens::Pinhole,
         }
     }
 }
@@ -234,6 +280,8 @@ pub struct TiledCamera {
     /// dispatch; the pose array is small (`num_cameras` entries).
     poses: Buffer<Transform>,
     pose_upload: Vec<<Transform as BufferElement>::Gpu>,
+    /// Per-camera ray world, -1 for every world.
+    worlds: Vec<i32>,
     empty_color: Buffer<Vec3>,
 
     /// Output channel buffers. Always allocated regardless of the
@@ -371,6 +419,7 @@ impl TiledCamera {
             shade_kernel: CameraShadeKernel::new(&device),
             poses,
             pose_upload,
+            worlds: crate::host_arrays::filled(num_cameras, -1)?,
             empty_color,
             raycaster,
             depth,
@@ -445,9 +494,7 @@ impl TiledCamera {
                 state.body_q.device_buffer_for(&self.device)?;
             }
         }
-        let shape_count = u32::try_from(scene.model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
-        Ok((pixels, shape_count))
+        Ok((pixels, scene.colors().0))
     }
 
     /// Encode selected channels into a leased frame; scene/state/producer borrows last through submission.
@@ -531,7 +578,7 @@ impl TiledCamera {
                     if shape_count == 0 {
                         self.empty_color.device_buffer_current()?
                     } else {
-                        scene.model.shape_color.device_buffer_current()?
+                        scene.colors().1.device_buffer_current()?
                     },
                     &outputs[0],
                     &outputs[1],
@@ -544,8 +591,7 @@ impl TiledCamera {
                     || self.shade_kernel.prepare(device, buffers),
                 )?;
                 self.dispatch_stats.trace_preparations += u64::from(prepared);
-                self.poses
-                    .upload_with_scratch(queue, &mut self.pose_upload)?;
+                upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
                 if self.rays_bindings.is_none() {
                     self.rays_bindings = Some(self.rays_kernel.prepare(
                         device,
@@ -559,7 +605,6 @@ impl TiledCamera {
                     self.dispatch_stats.rays_preparations += 1;
                 }
                 let rays_bindings = self.rays_bindings.as_ref().expect("prepared camera rays");
-                let aspect = self.config.width as f32 / self.config.height as f32;
                 let lens_radius = self.config.optics.lens_diameter_m * 0.5;
                 let use_accumulation = lens_radius > 0.0
                     && self.config.optics.aperture_samples > 1
@@ -602,19 +647,13 @@ impl TiledCamera {
                         rays_bindings,
                         sample,
                         CameraRaysParams {
-                            width: self.config.width,
-                            height: self.config.height,
-                            camera_count: self.num_cameras,
-                            fov_y: effective_fov_y(&self.config, aspect),
-                            aspect,
-                            near: self.config.near,
                             lens_radius,
-                            focal_distance: self.config.optics.focal_distance_m,
                             aperture_offset: if sample == 0 {
                                 [0.0, 0.0]
                             } else {
                                 concentric_disc_sample(sample, samples)
                             },
+                            ..self.config.rays_params(self.num_cameras)
                         },
                     )?;
                     dispatches += self.raycaster.encode_camera_sample(
@@ -721,6 +760,25 @@ impl TiledCamera {
         let host = self.poses.host_mut()?;
         host[idx] = pose;
         Ok(())
+    }
+
+    /// Put camera `idx` in `world`: it sees that world and shared shapes; -1 sees every
+    /// world. Take it from the mount body with [`crate::body_world`].
+    pub fn set_camera_world(&mut self, idx: usize, world: i32) -> Result<()> {
+        crate::ray_query::check_ray_worlds(&[world], 1)?;
+        let slot = self.worlds.get_mut(idx).ok_or_else(|| {
+            Error::Solver(format!(
+                "TiledCamera::set_camera_world: idx {idx} out of range (n={})",
+                self.num_cameras
+            ))
+        })?;
+        *slot = world;
+        Ok(())
+    }
+
+    /// World of camera `idx`; -1 sees every world.
+    pub fn camera_world(&self, idx: usize) -> Option<i32> {
+        self.worlds.get(idx).copied()
     }
 
     /// Convenience helper — point camera `idx` from world position
@@ -844,12 +902,18 @@ impl TiledCamera {
                 "camera: inconsistent state or output sizes".into(),
             ));
         }
-        let shape_count = u32::try_from(model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
+        let (shape_count, colors) = match scene {
+            Some(scene) => scene.colors(),
+            None => (
+                u32::try_from(model.shape_count)
+                    .map_err(|_| Error::Solver("camera: too many shapes".into()))?,
+                &model.shape_color,
+            ),
+        };
         if model.body_count != 0 {
             state.body_q.device_buffer_current()?;
         }
-        if shape_count != 0 {
+        if model.shape_count != 0 {
             model.shape_geom_kind.device_buffer_current()?;
             model.shape_geom_data.device_buffer_current()?;
             model.shape_body.device_buffer_current()?;
@@ -863,7 +927,7 @@ impl TiledCamera {
             if shape_count == 0 {
                 self.empty_color.device_buffer_current()?
             } else {
-                model.shape_color.device_buffer_current()?
+                colors.device_buffer_current()?
             },
             self.depth.device_buffer_current()?,
             self.color.device_buffer_current()?,
@@ -882,8 +946,7 @@ impl TiledCamera {
             || self.shade_kernel.prepare(device, buffers),
         )?;
         self.dispatch_stats.trace_preparations += u64::from(prepared);
-        self.poses
-            .upload_with_scratch(queue, &mut self.pose_upload)?;
+        upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
         if self.rays_bindings.is_none() {
             self.rays_bindings = Some(self.rays_kernel.prepare(
                 device,
@@ -897,7 +960,6 @@ impl TiledCamera {
             self.dispatch_stats.rays_preparations += 1;
         }
         let rays_bindings = self.rays_bindings.as_ref().expect("prepared ray bindings");
-        let aspect = self.config.width as f32 / self.config.height as f32;
         let lens_radius = self.config.optics.lens_diameter_m * 0.5;
         let use_accumulation = lens_radius > 0.0
             && self.config.optics.aperture_samples > 1
@@ -946,19 +1008,13 @@ impl TiledCamera {
                 rays_bindings,
                 sample,
                 CameraRaysParams {
-                    width: self.config.width,
-                    height: self.config.height,
-                    camera_count: self.num_cameras,
-                    fov_y: effective_fov_y(&self.config, aspect),
-                    aspect,
-                    near: self.config.near,
                     lens_radius,
-                    focal_distance: self.config.optics.focal_distance_m,
                     aperture_offset: if sample == 0 {
                         [0.0, 0.0]
                     } else {
                         concentric_disc_sample(sample, samples)
                     },
+                    ..self.config.rays_params(self.num_cameras)
                 },
             )?;
             self.raycaster.encode_camera_sample(
@@ -1286,10 +1342,33 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     }
     let aspect = config.width as f32 / config.height as f32;
     let effective = effective_fov_y(config, aspect);
-    if !effective.is_finite() || effective <= 0.0 || effective >= std::f32::consts::PI {
+    if config.intrinsics.is_none()
+        && (!effective.is_finite() || effective <= 0.0 || effective >= std::f32::consts::PI)
+    {
         return Err(Error::Solver(
             "camera: invalid effective field of view".into(),
         ));
+    }
+    config.camera_model().validate()?;
+    Ok(())
+}
+
+/// Upload camera poses with each camera world tag in position w.
+fn upload_poses(
+    poses: &mut Buffer<Transform>,
+    scratch: &mut Vec<<Transform as BufferElement>::Gpu>,
+    worlds: &[i32],
+    queue: &wgpu::Queue,
+) -> Result<()> {
+    poses.upload_with_scratch(queue, scratch)?;
+    if worlds.iter().any(|&w| w >= 0) {
+        for (pose, &world) in scratch.iter_mut().zip(worlds) {
+            pose.position[3] = crate::ray_query::world_tag(world);
+        }
+        let buffer = poses
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("camera: pose buffer has no device mirror".into()))?;
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(scratch));
     }
     Ok(())
 }
@@ -1362,7 +1441,8 @@ mod capacity_tests {
             + size_of_val(camera.normal.host().unwrap())
             + size_of_val(camera.albedo.host().unwrap())
             + size_of_val(camera.shape_index.host().unwrap())
-            + camera.pose_upload.capacity() * size_of::<<Transform as BufferElement>::Gpu>();
+            + camera.pose_upload.capacity() * size_of::<<Transform as BufferElement>::Gpu>()
+            + size_of_val(camera.worlds.as_slice());
         assert_eq!(host as u64 + rays.host_bytes, usage.host_bytes);
         let aperture = CameraAccumulateKernel::new(
             engine.device().unwrap(),

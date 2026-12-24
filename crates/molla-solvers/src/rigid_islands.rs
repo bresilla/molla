@@ -87,7 +87,12 @@ impl RigidIslands {
                 .filter(|settings| settings.enabled)
                 .map(|_| [joint.parent, Some(joint.child)])
         });
-        for pair in loops.chain(connections) {
+        let couplings = scene.joint_equalities().filter_map(|(driven, equality)| {
+            let a = scene.joint(driven)?.child;
+            let b = scene.joint(equality.driver)?.child;
+            Some([Some(a), Some(b)])
+        });
+        for pair in loops.chain(couplings).chain(connections) {
             let mut endpoints = [None; 2];
             for (slot, handle) in endpoints.iter_mut().zip(pair) {
                 *slot = handle

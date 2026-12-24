@@ -5,8 +5,8 @@ use molla_core::BodyId;
 use molla_math::{Quat, Transform, Vec3};
 use molla_sensors::{
     AnnotationConfig, AnnotationProcessor, CameraBatch, CameraSpec, ImageProcessor,
-    ImageProcessorConfig, SensorCommandBatch, SensorFramePoolConfig, SensorScene, ShapeLabel,
-    TiledCameraConfig,
+    ImageProcessorConfig, LidarBatchLimits, SensorCommandBatch, SensorFramePoolConfig, SensorScene,
+    ShapeLabel, TiledCameraConfig,
 };
 use molla_sim::ModelBuilder;
 use molla_storage::{Buffer, BufferElement, BufferUsage};
@@ -284,7 +284,7 @@ fn constructor_host_allocation_failure_returns_error_and_allows_retry() {
     reject("camera poses", count * size_of::<Transform>(), || {
         TiledCamera::new(&engine, config, count)
     });
-    let descriptors = LidarBatchStorage::for_capacity(257, 1)
+    let descriptors = LidarBatchStorage::for_capacity(257, 1, LidarBatchLimits::default().max_beams)
         .unwrap()
         .descriptor_device_bytes as usize;
     reject("lidar descriptors", descriptors, || {
@@ -531,6 +531,7 @@ fn warmed_camera_processing_allocation_audit() {
     let state = model.state().unwrap();
     let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
     let specs = std::array::from_fn::<_, 4, _>(|i| CameraSpec {
+        world: -1,
         sensor_id: i as u64,
         config: TiledCameraConfig {
             width: 9,

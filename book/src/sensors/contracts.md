@@ -9,7 +9,7 @@ outputs are f64. Downloading does not restore precision lost on the device.
 | API family | Geometry source and capabilities |
 |---|---|
 | Owned-scene calls on `Raycaster`, `LidarBatch`, `TiledCamera` and `CameraBatch` | Shared `SensorScene` visibility: analytic sphere, plane, box, capsule, cylinder, cone and ellipsoid; rigid static/body-attached triangle meshes; conversions and exclusions below |
-| Raw-model `Raycaster`, `LidarBatch`, `TiledCamera`, `CameraBatch`; legacy `Lidar`/`AerialLidar` | Same seven analytic primitives and static/body-attached TriMesh; skips standalone Triangle, Heightfield, ConvexHull, RoundCylinder and SDF |
+| Raw-model `Raycaster`, `LidarBatch`, `Lidar`, `TiledCamera`, `CameraBatch` | Same seven analytic primitives and static/body-attached TriMesh; skips standalone Triangle, Heightfield, ConvexHull, RoundCylinder and SDF |
 | Exported low-level `CameraTraceKernel` | Seven analytic primitives only; no mesh pass or owned-scene conversion. Public `TiledCamera` uses the shared query path instead |
 | CPU `RayScene` / `DiffRay` adjoint helper | Spheres with parameterized centers, fixed Y and Z planes. No mesh traversal or generic SDF query; finite-difference gradients, not a CPU fallback for GPU sensor APIs |
 | IMU | Body poses, sampled linear/angular velocities, COM, gravity and local mount poses; does not intersect shapes |
@@ -25,7 +25,7 @@ unsupported. Default compilation rejects unsupported shapes. Opt-in
 `ReportAndSkip` records omissions; their absence from a hit is not evidence of
 free space. See [geometry snapshots](scene.md#geometry-capabilities).
 
-Source inventory: `scene.rs`, `raycast.rs`, `lidar_batch.rs`, `tiled_camera.rs`,
+Source inventory: `scene.rs`, `raycast.rs`, `lidar/`, `tiled_camera.rs`,
 `camera_batch.rs`, `raycast_adjoint.rs`, `imu.rs`, `contact.rs`, `frame_transform.rs`
 under `crates/molla-sensors/src`, and the corresponding kernel shaders. Shape
 variants are defined in `crates/molla-sim/src/builder.rs`.
@@ -127,7 +127,7 @@ cameras, per-scan clipping, delayed historical frames and recovery.
 
 ### LiDAR axes
 
-Terrestrial theta is zenith from the corrected local up axis. Phi zero follows
+Grid theta is zenith from the corrected local up axis. Phi zero follows
 forward; phi pi/2 follows **up × forward**. With default forward `+Z` and up `+Y`,
 an equatorial scan visits `+Z, +X, -Z, -X`. The up vector is orthogonalized against
 forward. Axis ranges include both endpoints, so `[0, 2*pi]` duplicates the seam;

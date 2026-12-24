@@ -1,6 +1,6 @@
 #![cfg(feature = "gpu")]
 
-//! Distance, light and radar sensors against a Z-up scene
+//! Distance and light sensors against a Z-up scene
 //! whose expected readings follow from its geometry.
 
 use molla_compute::Engine;
@@ -8,20 +8,17 @@ use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::{
     DistanceKind, DistanceSensors, DistanceSpec, LightEnvironment, LightSensors, LightSource,
-    RadarSpec, RadarTarget, Radars, SensorScene, SensorSceneOptions, cone_rays,
+    LightSpec, SensorScene, SensorSceneOptions, cone_rays,
 };
-use molla_sim::{BodyParams, Model, ModelBuilder, State};
+use molla_sim::{BodyParams, ModelBuilder, State};
 use std::sync::Mutex;
 
 static GPU: Mutex<()> = Mutex::new(());
 
 struct Fixture {
-    model: Model,
     state: State,
     scene: SensorScene,
     wall: BodyId,
-    mover: BodyId,
-    hidden: BodyId,
 }
 
 /// Ground plane z = 0; a wall slab at x = 5 (y ∈ ±2, z ∈ [0, 4]); a sphere
@@ -51,14 +48,7 @@ fn fixture(engine: &Engine) -> Fixture {
     state.body_qd.host_mut().unwrap()[mover.index()] = SpatialVector::new(Vec3::X, Vec3::ZERO);
     state.upload_to_device(device, queue).unwrap();
     let scene = SensorScene::from_model(engine, &model, SensorSceneOptions::default()).unwrap();
-    Fixture {
-        model,
-        state,
-        scene,
-        wall,
-        mover,
-        hidden,
-    }
+    Fixture { state, scene, wall }
 }
 
 fn at(x: Real, y: Real, z: Real, rotation: Quat) -> Transform {
@@ -67,7 +57,7 @@ fn at(x: Real, y: Real, z: Real, rotation: Quat) -> Transform {
 
 #[test]
 #[ignore = "requires GPU"]
-fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
+fn distance_sensors_reduce_their_cones_like_laser_and_infrared() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let engine = Engine::new_gpu().unwrap();
     let f = fixture(&engine);
@@ -79,13 +69,13 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         max_range: 20.0,
         gaussian_width: 1.0,
         lookup: vec![[0.0, 0.0], [10.0, 1000.0]],
+        ..Default::default()
     };
     let mut sensors = DistanceSensors::new(
         &engine,
         vec![
             spec(DistanceKind::Laser, 1),
             spec(DistanceKind::InfraRed, 5),
-            spec(DistanceKind::Sonar, 5),
             spec(DistanceKind::Laser, 1),
         ],
     )
@@ -98,12 +88,7 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         Quat::from_rotation_y(-std::f64::consts::FRAC_PI_2),
     );
     let readings = sensors
-        .update(
-            &engine,
-            &f.scene,
-            &f.state,
-            &[forward, forward, forward, skyward],
-        )
+        .update(&engine, &f.scene, &f.state, &[forward, forward, skyward])
         .unwrap();
 
     let face = 4.9;
@@ -131,18 +116,9 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         "{} vs {expected}",
         readings[1].distance
     );
-    let nearest = ring.iter().copied().fold(face, Real::min);
-    assert!(nearest < face);
-    assert!(
-        (readings[2].distance - nearest).abs() < 1e-3,
-        "{} vs {nearest}",
-        readings[2].distance
-    );
+    assert!(readings[2].distance.is_infinite());
     assert_eq!(readings[2].body, BodyId::NONE);
-
-    assert!(readings[3].distance.is_infinite());
-    assert_eq!(readings[3].body, BodyId::NONE);
-    assert_eq!(readings[3].value, 1000.0);
+    assert_eq!(readings[2].value, 1000.0);
 }
 
 #[test]
@@ -162,7 +138,12 @@ fn light_sensors_add_unblocked_sun_and_sky_by_facing() {
     };
     let mut sensors = LightSensors::new(
         &engine,
-        vec![Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]],
+        [Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]]
+            .map(|lookup| LightSpec {
+                lookup,
+                ..Default::default()
+            })
+            .to_vec(),
         1,
     )
     .unwrap();
@@ -181,91 +162,4 @@ fn light_sensors_add_unblocked_sun_and_sky_by_facing() {
     assert!((r[1].direct).abs() < 1e-9 && r[1].visible == 0 && (r[1].sky - 100.0).abs() < 1e-9);
     assert!(r[2].direct.abs() < 1e-9 && r[2].visible == 1 && (r[2].sky - 50.0).abs() < 1e-9);
     assert!((r[2].value - 0.025).abs() < 1e-9);
-}
-
-#[test]
-#[ignore = "requires GPU"]
-fn radar_reports_visible_targets_with_bearing_speed_and_power() {
-    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
-    let engine = Engine::new_gpu().unwrap();
-    let f = fixture(&engine);
-    let spec = RadarSpec {
-        min_range: 1.0,
-        max_range: 30.0,
-        horizontal_fov: 1.5,
-        vertical_fov: 0.6,
-        ..Default::default()
-    };
-    let targets = [f.wall, f.mover, f.hidden].map(|body| RadarTarget {
-        body,
-        cross_section: 1.0,
-    });
-    let mut radars = Radars::new(&engine, targets.len()).unwrap();
-    let pose = at(0.0, 0.0, 1.0, Quat::IDENTITY);
-    let seen = radars
-        .update(
-            &engine,
-            &f.scene,
-            &f.model,
-            &f.state,
-            &spec,
-            pose,
-            BodyId::NONE,
-            &targets,
-        )
-        .unwrap();
-    assert_eq!(
-        seen.iter().map(|d| d.body).collect::<Vec<_>>(),
-        [f.wall, f.mover]
-    );
-
-    let wall = seen[0];
-    assert!((wall.distance - 26f64.sqrt()).abs() < 1e-9);
-    assert!(wall.azimuth.abs() < 1e-12 && (wall.elevation - 0.2f64.atan()).abs() < 1e-12);
-    assert!(wall.radial_speed.abs() < 1e-12);
-
-    let mover = seen[1];
-    let distance = 136f64.sqrt();
-    assert!((mover.distance - distance).abs() < 1e-9);
-    assert!((mover.azimuth - 0.6f64.atan()).abs() < 1e-12 && mover.elevation.abs() < 1e-12);
-    assert!((mover.radial_speed - 10.0 / distance).abs() < 1e-9);
-    let lambda = 0.299_792_458 / 24.0;
-    let gain = lambda * lambda / ((4.0 * std::f64::consts::PI).powi(3) * distance.powi(4));
-    assert!((mover.received_power_dbm - (1.0 + 10.0 * gain.log10())).abs() < 1e-9);
-
-    let narrow = RadarSpec {
-        horizontal_fov: 0.4,
-        min_radial_speed: 0.5,
-        ..spec
-    };
-    let fast = radars
-        .update(
-            &engine,
-            &f.scene,
-            &f.model,
-            &f.state,
-            &narrow,
-            pose,
-            BodyId::NONE,
-            &targets,
-        )
-        .unwrap();
-    assert!(fast.is_empty(), "{fast:?}");
-    let seeing_through = RadarSpec {
-        occlusion: false,
-        ..spec
-    };
-    let all = radars
-        .update(
-            &engine,
-            &f.scene,
-            &f.model,
-            &f.state,
-            &seeing_through,
-            pose,
-            BodyId::NONE,
-            &targets,
-        )
-        .unwrap();
-    assert_eq!(all.len(), 3);
 }

@@ -1,6 +1,5 @@
 const D: u32 = __DOFS__u;
 const STEP_BITS: u32 = __STEP__u;
-const DAMPING_BITS: u32 = __DAMPING__u;
 @group(0) @binding(0) var<storage, read> input_rates: array<vec2<f32>>;
 @group(0) @binding(1) var<storage, read> acceleration: array<vec2<f32>>;
 @group(0) @binding(2) var<storage, read> upstream_status: array<u32>;
@@ -21,13 +20,12 @@ fn publish() {
     if atomicLoad(&status)!=0u { return; }
     if upstream_status[0]!=0u { atomicOr(&status,32u); return; }
     let dt=bitcast<f32>(STEP_BITS);
-    let damp=max(1.0-bitcast<f32>(DAMPING_BITS)*dt,0.0);
     for (var i=0u; i<D; i++) {
         let previous=input_rates[i];
         if !finite(previous.x) || !finite(previous.y) || previous.x+previous.y!=previous.x {
             atomicOr(&status,32u); return;
         }
-        predicted[i]=split((value(previous)+value(acceleration[i])*f64(dt))*f64(damp));
+        predicted[i]=split(value(previous)+value(acceleration[i])*f64(dt));
         increments[i]=split(value(predicted[i])-value(previous));
         if !finite(predicted[i].x) || !finite(predicted[i].y)
             || !finite(increments[i].x) || !finite(increments[i].y)

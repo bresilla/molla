@@ -729,7 +729,7 @@ pub struct Model {
     // ── Per-shape visual material (Stage 14 — camera sensors) ──────
     /// Per-shape base RGB colour, in linear space. Default white
     /// `(1, 1, 1)`. Consumed by the GPU camera-trace kernel
-    /// ([`crate::sensors::TiledCamera`]); ignored by collision /
+    /// (`molla_sensors::TiledCamera`); ignored by collision /
     /// dynamics. Length = `shape_count`.
     pub shape_color: Buffer<Vec3>,
     /// Per-shape PBR-style metallic factor in `[0, 1]`. Default `0`.
@@ -741,10 +741,10 @@ pub struct Model {
     /// `0.5`. Same status as `shape_metallic`. Length = `shape_count`.
     pub shape_roughness: Buffer<Real>,
 
-    // ── Equality constraints (CONNECT / WELD) ──────────────────────
+    // ── Equality constraints (CONNECT / WELD / JOINT) ──────────────
     /// Number of equality constraints.
     pub equality_count: usize,
-    /// Per-constraint type — `EqualityType::{Connect, Weld}` as `u32`.
+    /// Per-constraint type — [`super::EqualityType`] as `u32`.
     pub equality_type: Buffer<u32>,
     /// Per-constraint body A index (-1 = world).
     pub equality_body_a: Buffer<i32>,
@@ -759,43 +759,19 @@ pub struct Model {
     pub equality_relative_rotation: Buffer<molla_math::Quat>,
     /// Per-constraint enabled flag (1 = active).
     pub equality_enabled: Buffer<u32>,
-    /// Per-constraint world index (defaults to body A's world).
-    pub equality_constraint_world: Buffer<i32>,
-    /// Per-constraint driver joint index — only consulted when
-    /// `equality_type[c] == EqualityType::JointMimic` (Stage 32).
-    /// `-1` for non-mimic constraints. Length = `equality_count`.
-    pub equality_mimic_driver_joint: Buffer<i32>,
-    /// Per-constraint driven joint index — see
-    /// [`Self::equality_mimic_driver_joint`]. Length = `equality_count`.
-    pub equality_mimic_driven_joint: Buffer<i32>,
-    /// Per-constraint polynomial coefficients (5 per slot; flat layout):
-    ///
-    /// ```text
-    /// q_driven = poly[0] + poly[1]·q_dr + poly[2]·q_dr²
-    ///          + poly[3]·q_dr³ + poly[4]·q_dr⁴
-    /// ```
-    ///
-    /// Only consulted when `equality_type` for the slot equals
-    /// `EqualityType::JointMimic`. Length = `equality_count * 5`.
-    /// Linear-mimic (gripper) is `[0, 1, 0, 0, 0]` after offset;
-    /// linear with bias `c0 + c1·q` is `[c0, c1, 0, 0, 0]`. Stage 32.
-    pub equality_mimic_poly: Buffer<Real>,
-
-    // ── Mimic constraints (q_a = c0 + c1 · q_b) ────────────────────
-    /// Number of mimic constraints.
-    pub mimic_count: usize,
-    /// Per-mimic driven joint index (the one whose q is overridden).
-    pub mimic_joint_a: Buffer<i32>,
-    /// Per-mimic driver joint index (the one whose q is read).
-    pub mimic_joint_b: Buffer<i32>,
-    /// Per-mimic constant offset.
-    pub mimic_c0: Buffer<Real>,
-    /// Per-mimic linear coefficient.
-    pub mimic_c1: Buffer<Real>,
-    /// Per-mimic enabled flag.
-    pub mimic_enabled: Buffer<u32>,
-    /// Per-mimic world index (defaults to driver joint's world).
-    pub mimic_constraint_world: Buffer<i32>,
+    /// Per-constraint world index (body A's world for Connect/Weld, the
+    /// driven joint's world for Joint).
+    pub equality_world: Buffer<i32>,
+    /// Per-constraint driver joint index for `EqualityType::Joint`
+    /// rows, `-1` otherwise. Length = `equality_count`.
+    pub equality_joint_driver: Buffer<i32>,
+    /// Per-constraint driven joint index for `EqualityType::Joint`
+    /// rows, `-1` otherwise. Length = `equality_count`.
+    pub equality_joint_driven: Buffer<i32>,
+    /// Per-constraint polynomial coefficients, 5 per row (flat):
+    /// `q_driven = c0 + c1·q_driver + c2·q_driver² + c3·q_driver³ + c4·q_driver⁴`.
+    /// Read only for `EqualityType::Joint` rows. Length = `equality_count * 5`.
+    pub equality_polycoef: Buffer<Real>,
 
     // ── Joints ──────────────────────────────────────────────────────
     /// Number of joints.
@@ -873,11 +849,6 @@ pub struct Model {
     /// articulation tree, or -1 for a root. Length = `joint_count`.
     /// Currently informational; future tree traversals consume it.
     pub joint_ancestor: Buffer<i32>,
-    /// Per-DOF stiffness (N·m/rad or N/m). Distinct from
-    /// `Control.joint_target_kp` — `target_ke` is a static joint
-    /// property used by Featherstone for spring-style joint drives;
-    /// `target_kp` is the per-step PD gain. Length = `joint_dof_total`.
-    pub joint_target_ke: Buffer<Real>,
 
     // ── Cable joints (Stage 39E) ────────────────────────────────────
     // Per-joint static parameters consulted only when joint type is
@@ -926,7 +897,7 @@ pub struct Model {
     /// `muscle_count`.
     pub muscle_v_max: Buffer<Real>,
     /// Per-muscle filtered activation, `a ∈ [0, 1]`. Updated each
-    /// step by [`crate::actuators::update_muscle_activation`] from
+    /// step by `molla_actuators::update_muscle_activation` from
     /// the neural drive in `muscle_excitation`. Length =
     /// `muscle_count`.
     pub muscle_activation: Buffer<Real>,
@@ -960,12 +931,10 @@ pub struct Model {
     pub gravity: Buffer<Vec3>,
 
     // ── Global solver knobs ─────────────────────────────────────────
-    /// Angular damping coefficient applied each step (1/s).
+    /// Angular damping coefficient (1/s) on body spin. Default 0.
     pub angular_damping: Real,
-    /// Linear damping coefficient applied to body velocities each step
-    /// (1/s). Models air drag / rolling resistance crudely:
-    /// `v *= exp(-linear_damping · dt)`. Default 0 — keeps existing
-    /// tests bit-identical.
+    /// Linear damping coefficient (1/s) on body and particle velocities,
+    /// a crude air drag. Default 0.
     pub linear_damping: Real,
     /// Velocity cap applied to particles (m/s) for stability.
     pub particle_velocity_max: Real,
@@ -978,6 +947,10 @@ pub struct Model {
     /// Default restitution applied to fresh contacts when shapes
     /// don't carry a per-shape material.
     pub default_restitution: Real,
+
+    // ── Modelling layer: sites, keyframes, tendons, actuators, passive ──
+    /// Sites, keyframes, tendons, actuators and passive force parameters.
+    pub layer: crate::layer::ModelLayer,
 }
 
 impl Model {
@@ -1310,18 +1283,10 @@ impl Model {
             equality_anchor_b: Buffer::from_vec(Vec::new(), s),
             equality_relative_rotation: Buffer::from_vec(Vec::new(), s),
             equality_enabled: Buffer::from_vec(Vec::new(), s),
-            equality_constraint_world: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_driver_joint: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_driven_joint: Buffer::from_vec(Vec::new(), s),
-            equality_mimic_poly: Buffer::from_vec(Vec::new(), s),
-
-            mimic_count: 0,
-            mimic_joint_a: Buffer::from_vec(Vec::new(), s),
-            mimic_joint_b: Buffer::from_vec(Vec::new(), s),
-            mimic_c0: Buffer::from_vec(Vec::new(), s),
-            mimic_c1: Buffer::from_vec(Vec::new(), s),
-            mimic_enabled: Buffer::from_vec(Vec::new(), s),
-            mimic_constraint_world: Buffer::from_vec(Vec::new(), s),
+            equality_world: Buffer::from_vec(Vec::new(), s),
+            equality_joint_driver: Buffer::from_vec(Vec::new(), s),
+            equality_joint_driven: Buffer::from_vec(Vec::new(), s),
+            equality_polycoef: Buffer::from_vec(Vec::new(), s),
 
             joint_count: 0,
             joint_type: Buffer::from_vec(Vec::new(), s),
@@ -1353,7 +1318,6 @@ impl Model {
             joint_motion_flags: Buffer::from_vec(Vec::new(), s),
             joint_reversed: Buffer::from_vec(Vec::new(), s),
             joint_ancestor: Buffer::from_vec(Vec::new(), s),
-            joint_target_ke: Buffer::from_vec(Vec::new(), s),
             joint_cable_stiffness_linear: Buffer::from_vec(Vec::new(), s),
             joint_cable_stiffness_bend: Buffer::from_vec(Vec::new(), s),
             joint_cable_damping_linear: Buffer::from_vec(Vec::new(), s),
@@ -1385,6 +1349,8 @@ impl Model {
             contact_margin: 0.01,
             default_friction: 0.5,
             default_restitution: 0.0,
+
+            layer: crate::layer::ModelLayer::default(),
         }
     }
 
@@ -1551,13 +1517,11 @@ impl Model {
         up!(joint_motion_flags);
         up!(joint_reversed);
         up!(joint_ancestor);
-        up!(joint_target_ke);
         up!(shape_collision_group);
         up!(shape_color);
         up!(shape_metallic);
         up!(shape_roughness);
-        // Equality + mimic constraint arrays — added when the GPU
-        // `XpbdEqualityKernel` replaced the host-side shim.
+        // Connect/Weld rows read by the GPU `XpbdEqualityKernel`.
         up!(equality_type);
         up!(equality_body_a);
         up!(equality_body_b);
@@ -1565,14 +1529,6 @@ impl Model {
         up!(equality_anchor_b);
         up!(equality_relative_rotation);
         up!(equality_enabled);
-        // Joint-mimic (Stage 32): per-equality driver/driven joint
-        // indices + 5-coeff polynomial. Only consulted by the GPU
-        // `project_joint_mimic` entry point when the slot's
-        // `equality_type == JointMimic`. The joint coord/dof offsets
-        // were already uploaded above as part of the joint section.
-        up!(equality_mimic_driver_joint);
-        up!(equality_mimic_driven_joint);
-        up!(equality_mimic_poly);
         // Stage 39E — cable spring/damper coefficients. Always
         // uploaded so the Featherstone GPU shader's bind-group layout
         // is uniform across scenes (buffers are zeros for non-cable

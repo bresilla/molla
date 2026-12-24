@@ -26,10 +26,12 @@ struct Params {
 }
 
 struct Material {
-    // mu, lambda, density, alpha
+    // mu, lambda, density, friction angle in degrees
     elastic: vec4<f32>,
     // hardening h0, h1, h2, h3 in degrees; h0 < 0 disables hardening
     hardening: vec4<f32>,
+    // cohesion, tensile strength (Pa), unused, unused
+    cohesion: vec4<f32>,
 }
 
 struct Collider {
@@ -442,8 +444,33 @@ fn grid_update(
 
 // ---- rigid bodies -----------------------------------------------------------
 
+struct Extent {
+    centre: vec3<f32>,
+    half: vec3<f32>,
+}
+
+// world-axis bounds of a collider shape rotated by `q`, relative to its position
+fn shape_extent(kind: u32, d: vec3<f32>, q: vec4<f32>) -> Extent {
+    let c0 = abs(quat_rotate(q, vec3<f32>(1.0, 0.0, 0.0)));
+    let c1 = quat_rotate(q, vec3<f32>(0.0, 1.0, 0.0));
+    let c2 = abs(quat_rotate(q, vec3<f32>(0.0, 0.0, 1.0)));
+    switch kind {
+        case 1u: { return Extent(vec3<f32>(0.0), vec3<f32>(d.x)); }
+        case 2u: { return Extent(vec3<f32>(0.0), c0 * d.x + abs(c1) * d.y + c2 * d.z); }
+        case 3u: { return Extent(vec3<f32>(0.0), abs(c1) * d.y + vec3<f32>(d.x)); }
+        case 4u: {
+            return Extent(vec3<f32>(0.0), abs(c1) * d.y + d.x * sqrt(max(vec3<f32>(1.0) - c1 * c1, vec3<f32>(0.0))));
+        }
+        default: {
+            let h = sdf_heads[u32(d.x + 0.5)];
+            let half = 0.5 * vec3<f32>(vec3<i32>(h.dims_offset.xyz) - 1) * h.origin_cell.w;
+            return Extent(quat_rotate(q, h.origin_cell.xyz + half), c0 * half.x + abs(c1) * half.y + c2 * half.z);
+        }
+    }
+}
+
 // apply the medium impulse of this substep, the applied load and gravity on
-// free axes, then advance the pose with the new twist
+// free axes, advance the pose with the new twist, and keep free axes inside the domain
 @compute @workgroup_size(64)
 fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -459,11 +486,31 @@ fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.seen_linear = vec4<f32>(total_l, 0.0);
     b.seen_angular = vec4<f32>(total_a, 0.0);
     let dv = (jl + b.force.xyz * P.dt) * b.inv_mass.x + P.gravity * P.dt;
-    let v = col.linear_friction.xyz + dv * b.inv_mass.yzw;
+    var v = col.linear_friction.xyz + dv * b.inv_mass.yzw;
     let q = col.rotation;
     let l = quat_rotate(vec4<f32>(-q.xyz, q.w), ja + b.torque.xyz * P.dt);
     let w = col.angular.xyz + quat_rotate(q, l / b.inertia.xyz) * b.free_angular.xyz;
-    col.position_kind = vec4<f32>(col.position_kind.xyz + v * P.dt, col.position_kind.w);
+    var x = col.position_kind.xyz + v * P.dt;
+    let kind = u32(col.position_kind.w + 0.5);
+    if kind != 0u {
+        let e = shape_extent(kind, col.dims.xyz, q);
+        let free = b.inv_mass.yzw;
+        for (var a = 0; a < 3; a++) {
+            if free[a] < 0.5 { continue; }
+            var n = vec3<f32>(0.0);
+            n[a] = 1.0;
+            let lo = x[a] + e.centre[a] - e.half[a] - P.domain_min[a];
+            let hi = x[a] + e.centre[a] + e.half[a] - P.domain_max[a];
+            if lo < 0.0 {
+                x[a] -= lo;
+                v = mix(v, friction_project(v, n, select(P.wall_friction, P.floor_friction, a == 1)), free);
+            } else if hi > 0.0 {
+                x[a] -= hi;
+                v = mix(v, friction_project(v, -n, P.wall_friction), free);
+            }
+        }
+    }
+    col.position_kind = vec4<f32>(x, col.position_kind.w);
     col.rotation = normalize(quat_mul(spin(w, P.dt), q));
     col.linear_friction = vec4<f32>(v, col.linear_friction.w);
     col.angular = vec4<f32>(w, 1.0);
@@ -537,22 +584,60 @@ fn dp_alpha(phi_deg: f32) -> f32 {
     return sqrt(2.0 / 3.0) * 2.0 * s / (3.0 - s);
 }
 
+fn dp_intercept(phi_deg: f32, cohesion: f32) -> f32 {
+    let r = radians(phi_deg);
+    return sqrt(2.0 / 3.0) * 6.0 * cohesion * cos(r) / (3.0 - sin(r));
+}
+
+struct Cone {
+    alpha: f32,
+    k: f32,
+    tension: f32,
+}
+
+fn cone_of(phi_deg: f32, cohesion: vec4<f32>) -> Cone {
+    let alpha = dp_alpha(phi_deg);
+    let k = dp_intercept(phi_deg, cohesion.x);
+    let tension = select(cohesion.y, min(cohesion.y, k / (3.0 * alpha)), alpha > 0.0);
+    return Cone(alpha, k, tension);
+}
+
 struct Projection {
     eps: vec3<f32>,
     vc: f32,
     plastic: f32,
 }
 
-fn project(sigma: vec3<f32>, vc: f32, mu: f32, lambda: f32, alpha: f32) -> Projection {
-    let eps = log(max(abs(sigma), vec3<f32>(1e-4))) + vec3<f32>(vc / 3.0);
+// F_trial plus the change of the principal stretches from `strain` to `eps`
+fn returned_gradient(f: mat3x3<f32>, svd: Svd, strain: vec3<f32>, eps: vec3<f32>) -> mat3x3<f32> {
+    let a = max(abs(svd.s), vec3<f32>(1e-4));
+    let d = a * (exp(eps - strain) - vec3<f32>(1.0)) + (a - svd.s);
+    return f + svd.u * mat3x3<f32>(
+        vec3<f32>(d.x, 0.0, 0.0),
+        vec3<f32>(0.0, d.y, 0.0),
+        vec3<f32>(0.0, 0.0, d.z),
+    ) * transpose(svd.v);
+}
+
+// Log strain plus stored separation, mean stress capped at the tension limit,
+// excess stored as separation; deviatoric part returned radially onto the shifted cone.
+fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Projection {
+    let eps = strain + vec3<f32>(vc / 3.0);
     let tr = eps.x + eps.y + eps.z;
-    if tr >= 0.0 { return Projection(vec3<f32>(0.0), tr, length(eps)); }
+    let cap = cone.tension / (lambda + 2.0 * mu / 3.0);
+    let tr_e = min(tr, cap);
+    let excess = max(tr - cap, 0.0);
     let dev = eps - vec3<f32>(tr / 3.0);
     let norm = length(dev);
     let kappa = (3.0 * lambda + 2.0 * mu) / (2.0 * mu);
-    let dgamma = norm + kappa * tr * alpha;
-    if dgamma <= 0.0 || norm <= 0.0 { return Projection(eps, 0.0, 0.0); }
-    return Projection(eps - dev * (dgamma / norm), 0.0, dgamma);
+    let dgamma = max(norm + kappa * tr_e * cone.alpha - cone.k / (2.0 * mu), 0.0);
+    if excess == 0.0 && (dgamma == 0.0 || norm <= 0.0) { return Projection(eps, 0.0, 0.0); }
+    let shrink = select(0.0, min(dgamma, norm) / norm, norm > 0.0);
+    return Projection(
+        dev * (1.0 - shrink) + vec3<f32>(tr_e / 3.0),
+        excess,
+        sqrt(dgamma * dgamma + excess * excess / 3.0),
+    );
 }
 
 @compute @workgroup_size(WG)
@@ -592,18 +677,15 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let mu = mat.elastic.x;
     let lambda = mat.elastic.y;
     let s0 = ps[2u * p];
-    var alpha = mat.elastic.w;
+    var phi = mat.elastic.w;
     if mat.hardening.x >= 0.0 {
         let h = mat.hardening;
-        alpha = dp_alpha(h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w));
+        phi = h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w);
     }
     let svd = svd3(f_trial);
-    let pr = project(svd.s, pv[p].w, mu, lambda, alpha);
-    let f_new = svd.u * mat3x3<f32>(
-        vec3<f32>(exp(pr.eps.x), 0.0, 0.0),
-        vec3<f32>(0.0, exp(pr.eps.y), 0.0),
-        vec3<f32>(0.0, 0.0, exp(pr.eps.z)),
-    ) * transpose(svd.v);
+    let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
+    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
+    let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
     let tau = svd.u * mat3x3<f32>(
         vec3<f32>(td.x, 0.0, 0.0),

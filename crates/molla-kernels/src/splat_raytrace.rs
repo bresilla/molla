@@ -867,7 +867,7 @@ impl SplatRaytraceKernel {
     /// [`Self::dispatch`] except `splat_color` is replaced by
     /// `splat_sh`, a flat buffer of `splat_count * 9` `Vec3` (one per
     /// SH coefficient, band-major; see
-    /// [`crate::geometry::GaussianSplatSh3d`]). The colour read by
+    /// [`molla_geometry::GaussianSplatSh3d`]). The colour read by
     /// the kernel is `Σ_k sh[i*9+k] * Y_k(rd)` where `Y_k` is the
     /// SH basis and `rd` is the pixel's view direction.
     ///
@@ -1379,7 +1379,7 @@ impl SplatRaytraceKernel {
     // ── Stage 44 v4 — band-3 SH-aware forward ───────────────────────
     /// Band-3 SH forward kernel. Identical to [`Self::dispatch_sh`]
     /// except `splat_sh` is now `splat_count * 16` `Vec3` entries
-    /// (band-major; see [`crate::geometry::GaussianSplatShBand3d`]).
+    /// (band-major; see [`molla_geometry::GaussianSplatShBand3d`]).
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_sh_band3(
         &self,

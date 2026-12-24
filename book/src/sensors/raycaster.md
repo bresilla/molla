@@ -79,6 +79,9 @@ spheres/planes; it is not a triangle-query fallback.
 Its finite nonzero ray directions are also normalized for metric distances.
 Unlike the GPU sensor's `Result` API, invalid CPU adjoint rays return infinity.
 
+`cast_in`, `dispatch_in` and the `_scene_in` variants take one world per ray (empty for
+every world); see [worlds](scene.md#worlds).
+
 ## API
 
 ```rust
@@ -137,7 +140,7 @@ temporary upload packing/staging, optional readback, leased output pools, caller
 ray vectors and returned host hit vectors. Passing validation does not guarantee
 that the machine has enough free memory. Budget those other resources separately.
 
-Legacy `Lidar` and `AerialLidar` expose matching `new_with_limits` constructors.
+`Lidar::new_with_limits` takes the same `LidarBatchLimits` as `LidarBatch`.
 `LidarBatch::new_with_ray_limits` and `TiledCamera::new_with_ray_limits` override
 their shared raycaster budget; descriptors, pulse outputs, camera poses/images
 and aperture storage are additional. Their ordinary constructors use the same
@@ -201,7 +204,7 @@ An empty batch does not dispatch or collect. A collection wait is bounded to
 30 seconds and returns an error on timeout or failure.
 
 Direct `Raycaster::dispatch` normalizes/uploads CPU ray slices. For generated
-terrestrial/aerial rays use [device-resident LiDAR batches](./lidar_batch.md),
+grid/aerial rays use [LiDAR batches](./lidar.md),
 which retains rays and sub-ray reductions on GPU. Raw-model `Raycaster` queries encode
 primitive queries (or miss initialization), each mesh traversal and its nearest-hit
 merge into one command buffer and submits once per nonempty query. Separate

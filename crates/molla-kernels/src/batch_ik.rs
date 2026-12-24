@@ -134,7 +134,10 @@ impl CompiledIkChain {
                     "batch_ik: articulation {articulation} out of range"
                 )));
             }
-            (starts[articulation] as usize, starts[articulation + 1] as usize)
+            (
+                starts[articulation] as usize,
+                starts[articulation + 1] as usize,
+            )
         };
 
         let joint_type = model.joint_type.host()?;
@@ -168,7 +171,9 @@ impl CompiledIkChain {
             rev_joints.push(j);
             walker = joint_parent[j];
             if rev_joints.len() > (j_end - j_begin) {
-                return Err(Error::Build("batch_ik: cycle detected in joint chain".into()));
+                return Err(Error::Build(
+                    "batch_ik: cycle detected in joint chain".into(),
+                ));
             }
         }
         if rev_joints.is_empty() {
@@ -208,7 +213,10 @@ impl CompiledIkChain {
 
             let dof_global = dof_offsets[j] as usize;
             let dof_local = dof_global - qd_base;
-            let lo = limit_lo.get(dof_global).copied().unwrap_or(Real::NEG_INFINITY);
+            let lo = limit_lo
+                .get(dof_global)
+                .copied()
+                .unwrap_or(Real::NEG_INFINITY);
             let hi = limit_hi.get(dof_global).copied().unwrap_or(Real::INFINITY);
             let lo_f = if lo.is_finite() { lo as f32 } else { -1.0e6 };
             let hi_f = if hi.is_finite() { hi as f32 } else { 1.0e6 };
@@ -217,7 +225,11 @@ impl CompiledIkChain {
             if joint_reversed[j] != 0 {
                 axis = -axis;
             }
-            let type_f = if jt == JointType::Revolute as u32 { 1.0 } else { 0.0 };
+            let type_f = if jt == JointType::Revolute as u32 {
+                1.0
+            } else {
+                0.0
+            };
 
             joints.push(GpuIkJoint {
                 x_p_pos: [
@@ -412,7 +424,12 @@ impl BatchIkKernel {
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         );
         if !initial_joints.is_empty() {
-            molla_core::gpu_write_buffer!(queue, &joints_buf, 0, bytemuck::cast_slice(initial_joints));
+            molla_core::gpu_write_buffer!(
+                queue,
+                &joints_buf,
+                0,
+                bytemuck::cast_slice(initial_joints)
+            );
         }
 
         let queries_buf = make_storage(
@@ -509,7 +526,12 @@ impl BatchIkKernel {
             );
             self.rebuild_bind_group();
         }
-        molla_core::gpu_write_buffer!(&self.queue, &self.joints_buf, 0, bytemuck::cast_slice(joints));
+        molla_core::gpu_write_buffer!(
+            &self.queue,
+            &self.joints_buf,
+            0,
+            bytemuck::cast_slice(joints)
+        );
     }
 
     fn ensure_capacities(
@@ -639,7 +661,12 @@ impl BatchIkKernel {
             total_candidates,
         );
 
-        molla_core::gpu_write_buffer!(&self.queue, &self.queries_buf, 0, bytemuck::cast_slice(queries));
+        molla_core::gpu_write_buffer!(
+            &self.queue,
+            &self.queries_buf,
+            0,
+            bytemuck::cast_slice(queries)
+        );
         molla_core::gpu_write_buffer!(
             &self.queue,
             &self.seeds_buf,
@@ -665,7 +692,12 @@ impl BatchIkKernel {
             _pad0: 0,
             _pad1: 0,
         };
-        molla_core::gpu_write_buffer!(&self.queue, &self.uniforms_buf, 0, bytemuck::bytes_of(&uniforms));
+        molla_core::gpu_write_buffer!(
+            &self.queue,
+            &self.uniforms_buf,
+            0,
+            bytemuck::bytes_of(&uniforms)
+        );
 
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -792,13 +824,34 @@ fn build_bind_group(
         label: Some("molla::batch_ik bg"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: joints.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: queries.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 2, resource: seeds.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 3, resource: spheres.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 4, resource: candidates.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 5, resource: best.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: uniforms.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: joints.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: queries.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: seeds.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: spheres.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: candidates.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: best.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: uniforms.as_entire_binding(),
+            },
         ],
     })
 }

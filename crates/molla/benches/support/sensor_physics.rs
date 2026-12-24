@@ -71,8 +71,7 @@ impl Physics {
             FeatherstoneSolver::new_gpu(engine, &model).unwrap()
         } else {
             FeatherstoneSolver::new_cpu()
-        }
-        .with_damping(0.1);
+        };
         Self {
             model,
             state,

@@ -2,8 +2,7 @@
 use molla_compute::Engine;
 use molla_core::gpu_metrics::{DeviceScope, DispatchScope, TransferScope};
 use molla_kernels::{
-    PreparedSoilTerrainQueries as Queries, SoilTerrainSample,
-    TireFemContactFeedbackGpuTerrain as Terrain,
+    ContactTerrainGpu as Terrain, PreparedSoilTerrainQueries as Queries, SoilTerrainSample,
 };
 use std::time::Duration;
 use wgpu::util::DeviceExt;
@@ -57,81 +56,19 @@ fn read(engine: &Engine, source: &wgpu::Buffer) -> Vec<SoilTerrainSample> {
         })
         .unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-    let result = bytemuck::cast_slice(&stage.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &stage
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     stage.unmap();
     result
 }
 
 fn near(a: f32, b: f64) {
     assert!((f64::from(a) - b).abs() < 2e-5, "{a} != {b}");
-}
-
-#[test]
-#[ignore = "requires GPU; binned MPM raster followed by resident queries"]
-fn soil_terrain_queries_gpu_mpm_export_chain() {
-    use molla_kernels::{TireMpmGpuKernel, TireMpmTerrainRasterParams};
-    let engine = Engine::new_gpu().unwrap();
-    let device = engine.device().unwrap();
-    let positions: Vec<_> = (0..16)
-        .flat_map(|i| [(i % 4) as f32 + 0.5, 0., (i / 4) as f32 + 0.5, 0.])
-        .collect();
-    let positions = buffer(device, &positions);
-    let velocity = buffer(device, &[1., 2., 3., 0.].repeat(16));
-    let compaction = buffer(device, &[0.2, 0., 0., 0.].repeat(16));
-    let maps = [
-        buffer(device, &[0.; 16]),
-        buffer(device, &[0.; 16]),
-        buffer(device, &[0.; 16]),
-        buffer(device, &[0.; 16]),
-        buffer(device, &[0.; 64]),
-    ];
-    let kernel = TireMpmGpuKernel::new(device);
-    let raster = kernel
-        .prepare_raster_to_buffers(
-            device,
-            &positions,
-            &velocity,
-            &compaction,
-            &maps[0],
-            &maps[3],
-            &maps[4],
-            &TireMpmTerrainRasterParams {
-                particle_count: 16,
-                origin: [0.; 2],
-                spacing: 1.,
-                nx: 4,
-                nz: 4,
-                rest_height: 2.,
-            },
-            [0.; 3],
-        )
-        .unwrap();
-    let input = buffer(device, &[1.5, 0., 1.5, 0.]);
-    let queries = Queries::new(&engine, &terrain(&maps, 12), &input, 1, 176).unwrap();
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let resources = DeviceScope::start().unwrap();
-    let transfers = TransferScope::start().unwrap();
-    raster.encode(&mut encoder);
-    queries.encode(&engine, &mut encoder).unwrap();
-    assert_eq!(resources.finish().observations, 0);
-    assert_eq!(transfers.finish(), Default::default());
-    drop(raster);
-    drop(kernel);
-    drop(positions);
-    drop(velocity);
-    drop(compaction);
-    drop(maps);
-    drop(input);
-    engine.queue().unwrap().submit([encoder.finish()]);
-    let sample = read(&engine, queries.output())[0];
-    assert_eq!(sample.status, [1, 0, 0, 0]);
-    assert_eq!(&sample.normal_height[..3], &[0., 1., 0.]);
-    near(sample.normal_height[3], 1.8);
-    near(sample.material[1], 0.2);
-    assert_eq!(&sample.velocity_friction[..3], &[1., 2., 3.]);
-    println!(
-        "binned MPM export to resident height/normal/sinkage/velocity query: zero hot allocations/transfers"
-    );
 }
 
 #[test]

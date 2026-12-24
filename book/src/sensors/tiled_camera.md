@@ -28,8 +28,9 @@ Each aperture sample runs these device stages:
 
 1. **Ray generation** (`CameraRaysKernel`). Per-pixel `(camera, x, y)`
    triples are turned into world-space `(ray_origin, ray_direction)`
-   pairs using the per-camera world pose + shared intrinsics
-   (vertical FOV, aspect ratio). One thread per pixel.
+   pairs using the per-camera world pose and the shared projection
+   (`fx, fy, cx, cy` plus a lens model, see [projection](#projection-and-lens-distortion)).
+   One thread per pixel.
 
 2. **Closest-hit query** (`Raycaster`). Shared primitive queries, mesh BVH
    traversal and GPU nearest-hit merging select visibility. Rigid moving mesh
@@ -75,6 +76,8 @@ pub struct TiledCameraConfig {
     pub max_distance: f32,
     pub near: f32,               // informational, not enforced in v1
     pub optics: PhysicalOptics,
+    pub intrinsics: Option<Intrinsics>, // None: derived from the field of view
+    pub lens: Lens,                     // Pinhole, BrownConrady or KannalaBrandt
 }
 ```
 
@@ -122,6 +125,36 @@ be finite; distances/optics are nonnegative, max distance is positive, and both
 configured/effective FOV must be strictly between zero and pi. Invalid updates
 leave the previous configuration unchanged. Camera poses must be finite rigid
 transforms with unit quaternions. Near remains informational, not clipping.
+
+### Projection and lens distortion
+
+`config.camera_model()` returns the `CameraModel` (image size, `Intrinsics`,
+`Lens`) that the ray kernel uses. `CameraModel::project` maps a camera-local
+point to pixel coordinates and `unproject`/`pixel_direction` return the unit
+camera-local ray of a pixel, with the same arithmetic as the GPU, so host code
+can label, reproject or check images without a readback.
+
+Camera-local axes are +X right, +Y up, looking down -Z. Image column `u` runs
+right and row `v` runs down; the centre of pixel `(x, y)` is `(x + 0.5, y + 0.5)`.
+With normalized coordinates `x = X / Z`, `y = Y / Z` in the image frame,
+`u = fx * x_d + cx` and `v = fy * y_d + cy`, where `(x_d, y_d)` is:
+
+| `Lens` | distortion |
+|---|---|
+| `Pinhole` | `(x, y)` |
+| `BrownConrady { k1, k2, p1, p2, k3 }` | OpenCV `calib3d`: `x * (1 + k1 r^2 + k2 r^4 + k3 r^6) + 2 p1 x y + p2 (r^2 + 2 x^2)` and the matching `y` term |
+| `KannalaBrandt { k1, k2, k3, k4 }` | OpenCV `fisheye`: `theta_d = theta (1 + k1 theta^2 + k2 theta^4 + k3 theta^6 + k4 theta^8)` along the image radius, `theta` the angle from the optical axis |
+
+Kannala-Brandt images directions beyond 90 degrees from the axis, so fisheye
+fields of view above 180 degrees are valid. Ray generation inverts the
+distortion: 20 fixed-point iterations for Brown-Conrady (as OpenCV
+`undistortPoints`) and 10 Newton iterations on `theta` for Kannala-Brandt.
+
+`intrinsics: None` derives square pixels with the principal point at the image
+centre and `fx = fy = (height / 2) / tan(fov_y / 2)` from the effective field of
+view, so the default config renders the same pinhole as before. With explicit
+intrinsics the field of view and `PhysicalOptics` focal length are ignored for
+projection; the thin lens still uses `lens_diameter_m` and `focal_distance_m`.
 
 ## Channels
 
@@ -345,6 +378,11 @@ groups. Every entry keeps its own unique `u64` sensor ID and pose. Layouts remai
 in input order, with a group-local camera index and pixel range. Output slices
 contain exactly one image, not the whole group.
 
+Each camera has a world (`CameraSpec::world`, `TiledCamera::set_camera_world`, -1 by
+default): it sees that world and shared shapes, so cameras of many overlapping worlds
+render in one dispatch. Take it from the mount body with `body_world`; see
+[worlds](scene.md#worlds).
+
 ### Direct grouped encoding
 
 `CameraBatch::output_pool(engine, config)` creates a `CameraBatchOutputPool`
@@ -504,6 +542,12 @@ without host collection. Owned scenes provide top-level acceleration/refits and
 stable application handles; see [scene snapshots](scene.md). Direct tiled and heterogeneous camera outputs support leased
 ownership and pending image/annotation consumers; whole-pipeline allocation and
 performance gates remain open.
+
+`camera_truth_gpu` renders a plane, box and sphere through a pinhole,
+Brown-Conrady and Kannala-Brandt lens with non-square pixels and an off-centre
+principal point, and checks every pixel's depth and shape id against an
+analytic ray trace of `pixel_direction`; it also checks that projected points
+land on the pixels that see them.
 
 Verification: `make test-gpu P=molla-sensors T=sensor_camera_device_gpu A='--test-threads=1'`
 checks host-average parity, center geometry, masks, buffer reuse/replacement,

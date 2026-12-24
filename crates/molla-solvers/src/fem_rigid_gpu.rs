@@ -649,8 +649,7 @@ impl FemRigidGpuSystem {
             queue.clone(),
             &scene.rigid_model,
         )?
-        .with_substeps(1)
-        .with_rigorous_d_solve(true);
+        .with_substeps(1);
         rigid.set_gpu_status_buffer(solve.status())?;
         rigid.set_external_scalar_bounds(true)?;
         Ok(Self {

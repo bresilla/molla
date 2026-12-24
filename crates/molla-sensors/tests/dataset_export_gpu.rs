@@ -40,11 +40,13 @@ fn device_annotations_from_heterogeneous_cameras_export_selected_channels() {
     };
     let specs = [
         CameraSpec {
+            world: -1,
             sensor_id: u64::MAX - 1,
             config,
             pose: Transform::new(Vec3::Z * 5., Quat::IDENTITY),
         },
         CameraSpec {
+            world: -1,
             sensor_id: 77,
             config: TiledCameraConfig {
                 width: 13,
@@ -210,6 +212,8 @@ fn small_camera_config() -> TiledCameraConfig {
         max_distance: 100.0,
         near: 0.05,
         optics: Default::default(),
+        intrinsics: None,
+        lens: Default::default(),
     }
 }
 

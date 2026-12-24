@@ -220,7 +220,6 @@ fn gpu_driven_prediction_and_repeated_redrift_match_cpu_across_tree_kinds() {
     let contacts = Contacts::with_capacity(0);
     let mut reference = initial.clone_host().unwrap();
     let mut cpu = FeatherstoneSolver::new_cpu();
-    cpu.rigorous_d_solve = true;
     cpu.step(&model, &initial, &control, &contacts, 0.001, &mut reference)
         .unwrap();
     model.upload_to_device(device, queue).unwrap();
@@ -229,7 +228,6 @@ fn gpu_driven_prediction_and_repeated_redrift_match_cpu_across_tree_kinds() {
     initial.upload_to_device(device, queue).unwrap();
     output.upload_to_device(device, queue).unwrap();
     let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model).unwrap();
-    gpu.rigorous_d_solve = true;
     gpu.prepare_gpu_coordinate_compensation(&[&initial, &output])
         .unwrap();
     gpu.step(&model, &initial, &control, &contacts, 0.001, &mut output)

@@ -3,8 +3,8 @@
 use molla_compute::Engine;
 use molla_core::gpu_metrics::{DeviceScope, DispatchScope, TransferScope};
 use molla_kernels::{
-    PreparedTireFemTerrainFeedback, TireFemContactFeedbackGpuTerrain, TireFemContactFeedbackInput,
-    TireFemContactFeedbackKernel, TireFemContactFeedbackOutput, TireFemContactFeedbackParams,
+    ContactFeedbackInput, ContactFeedbackKernel, ContactFeedbackOutput, ContactFeedbackParams,
+    ContactTerrainGpu, PreparedContactFeedback,
 };
 
 const BUDGET: u64 = 64 * 1024 * 1024;
@@ -31,8 +31,8 @@ fn maps(engine: &Engine) -> [wgpu::Buffer; 5] {
     })
 }
 
-fn terrain(maps: &[wgpu::Buffer; 5], mask: u32) -> TireFemContactFeedbackGpuTerrain<'_> {
-    TireFemContactFeedbackGpuTerrain {
+fn terrain(maps: &[wgpu::Buffer; 5], mask: u32) -> ContactTerrainGpu<'_> {
+    ContactTerrainGpu {
         origin: [0.0, 0.0],
         spacing: 1.0,
         nx: 3,
@@ -48,8 +48,8 @@ fn terrain(maps: &[wgpu::Buffer; 5], mask: u32) -> TireFemContactFeedbackGpuTerr
     }
 }
 
-fn input(n: usize, t: usize) -> TireFemContactFeedbackInput {
-    TireFemContactFeedbackInput {
+fn input(n: usize, t: usize) -> ContactFeedbackInput {
+    ContactFeedbackInput {
         positions: (0..n)
             .map(|i| {
                 [
@@ -65,7 +65,7 @@ fn input(n: usize, t: usize) -> TireFemContactFeedbackInput {
         tread_ids: (0..t as u32).rev().collect(),
         bristles: vec![[0.002, 0.0, -0.001, 0.0]; t],
         terrain: None,
-        params: TireFemContactFeedbackParams {
+        params: ContactFeedbackParams {
             dt: 1.0 / 240.0,
             contact_band: 0.05,
             omega: 3.0,
@@ -83,10 +83,10 @@ fn input(n: usize, t: usize) -> TireFemContactFeedbackInput {
 
 fn legacy(
     engine: &Engine,
-    kernel: &TireFemContactFeedbackKernel,
-    input: &TireFemContactFeedbackInput,
-    terrain: &TireFemContactFeedbackGpuTerrain<'_>,
-) -> TireFemContactFeedbackOutput {
+    kernel: &ContactFeedbackKernel,
+    input: &ContactFeedbackInput,
+    terrain: &ContactTerrainGpu<'_>,
+) -> ContactFeedbackOutput {
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
     let output = kernel
@@ -97,7 +97,7 @@ fn legacy(
         .unwrap()
 }
 
-fn exact(a: &TireFemContactFeedbackOutput, b: &TireFemContactFeedbackOutput) {
+fn exact(a: &ContactFeedbackOutput, b: &ContactFeedbackOutput) {
     for (a, b) in [
         (&a.velocities, &b.velocities),
         (&a.forces, &b.forces),
@@ -115,14 +115,13 @@ fn exact(a: &TireFemContactFeedbackOutput, b: &TireFemContactFeedbackOutput) {
 #[ignore = "requires a real GPU adapter"]
 fn retained_feedback_all_maps_counts_and_evolving_history_are_exact() {
     let engine = Engine::new_gpu().unwrap();
-    let kernel = TireFemContactFeedbackKernel::new(engine.device().unwrap());
+    let kernel = ContactFeedbackKernel::new(engine.device().unwrap());
     let maps = maps(&engine);
     for mask in 0..16 {
         let mut terrain = terrain(&maps, mask);
         let resources = DeviceScope::start().unwrap();
         let mut prepared =
-            PreparedTireFemTerrainFeedback::new(&engine, &kernel, 129, 129, &terrain, BUDGET)
-                .unwrap();
+            PreparedContactFeedback::new(&engine, &kernel, 129, 129, &terrain, BUDGET).unwrap();
         assert_eq!(resources.finish().observations, 11);
         assert_eq!(prepared.buffer_bytes(), 152 * 129 + 208);
         for n in [129, 1, 63, 64, 65] {
@@ -166,17 +165,15 @@ fn retained_feedback_all_maps_counts_and_evolving_history_are_exact() {
 #[ignore = "requires a real GPU adapter"]
 fn retained_feedback_rejects_before_upload_and_survives_kernel_drop() {
     let engine = Engine::new_gpu().unwrap();
-    let kernel = TireFemContactFeedbackKernel::new(engine.device().unwrap());
+    let kernel = ContactFeedbackKernel::new(engine.device().unwrap());
     let maps = maps(&engine);
     let terrain = terrain(&maps, 15);
     let bytes = 152 * 4 + 208;
     let resources = DeviceScope::start().unwrap();
-    assert!(
-        PreparedTireFemTerrainFeedback::new(&engine, &kernel, 4, 4, &terrain, bytes - 1).is_err()
-    );
+    assert!(PreparedContactFeedback::new(&engine, &kernel, 4, 4, &terrain, bytes - 1).is_err());
     assert_eq!(resources.finish().observations, 0);
     let mut prepared =
-        PreparedTireFemTerrainFeedback::new(&engine, &kernel, 4, 4, &terrain, bytes).unwrap();
+        PreparedContactFeedback::new(&engine, &kernel, 4, 4, &terrain, bytes).unwrap();
     let good = input(4, 4);
     let expected = legacy(&engine, &kernel, &good, &terrain);
     for case in 0..9 {
@@ -205,12 +202,12 @@ fn retained_feedback_rejects_before_upload_and_survives_kernel_drop() {
     assert_eq!(transfers.finish().upload_bytes, 0);
     let cloned = maps.clone();
     assert!(prepared.matches(&engine, &kernel, 4, 4, &self::terrain(&cloned, 15)));
-    let new_kernel = TireFemContactFeedbackKernel::new(engine.device().unwrap());
+    let new_kernel = ContactFeedbackKernel::new(engine.device().unwrap());
     assert!(!prepared.matches(&engine, &new_kernel, 4, 4, &terrain));
     assert!(!prepared.matches(&engine, &kernel, 5, 4, &terrain));
     let foreign = Engine::new_gpu().unwrap();
     let resources = DeviceScope::start().unwrap();
-    assert!(PreparedTireFemTerrainFeedback::new(&foreign, &kernel, 4, 4, &terrain, bytes).is_err());
+    assert!(PreparedContactFeedback::new(&foreign, &kernel, 4, 4, &terrain, bytes).is_err());
     assert_eq!(resources.finish().observations, 0);
     assert!(!prepared.matches(&foreign, &kernel, 4, 4, &terrain));
     drop(kernel);
@@ -225,14 +222,13 @@ fn retained_feedback_rejects_before_upload_and_survives_kernel_drop() {
 #[ignore = "requires a real GPU adapter; paired component timing"]
 fn retained_feedback_paired_benchmark() {
     let engine = Engine::new_gpu().unwrap();
-    let kernel = TireFemContactFeedbackKernel::new(engine.device().unwrap());
+    let kernel = ContactFeedbackKernel::new(engine.device().unwrap());
     let maps = maps(&engine);
     let terrain = terrain(&maps, 15);
     for n in [129, 2048] {
         let state = input(n, n / 4);
         let mut prepared =
-            PreparedTireFemTerrainFeedback::new(&engine, &kernel, n, n / 4, &terrain, BUDGET)
-                .unwrap();
+            PreparedContactFeedback::new(&engine, &kernel, n, n / 4, &terrain, BUDGET).unwrap();
         let mut timings = [Vec::new(), Vec::new()];
         for pair in 0..8 {
             let mut outputs = [None, None];

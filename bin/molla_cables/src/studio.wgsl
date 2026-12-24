@@ -245,6 +245,15 @@ fn bark_layer(uv: vec2<f32>,duvx: vec2<f32>,duvy: vec2<f32>,layer: i32) -> array
         let edge = pow(max(abs(dot(n, view)), 0.05), 0.75);
         result = color * (1.2 + 2.4 * edge);
     }
+    if material > 16.5 && material < 17.5 {
+        // Water: tinted body light, Fresnel sky reflection and a sharp sun glint.
+        let facing = max(dot(n,view),0.0);
+        let fresnel = 0.02+0.98*pow(1.0-facing,5.0);
+        let sky = vec3<f32>(0.30,0.42,0.58)*(0.6+0.4*max(reflect(-view,n).y,0.0));
+        let glint = pow(max(dot(n,halfway),0.0),260.0)*shadow;
+        let body = color*(vec3<f32>(0.22,0.30,0.36)+vec3<f32>(0.63,0.70,0.74)*diffuse);
+        result = mix(body,sky,fresnel)+vec3<f32>(2.8)*glint;
+    }
     result = result/(vec3<f32>(1.0)+result);
     if !space {
         let fog_scale = 3.5/max(3.5,camera.projection.w);

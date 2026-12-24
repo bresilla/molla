@@ -66,10 +66,7 @@ fn scan(id: u64, origin: Vec3, pulses: u32, subrays: u32, max: Real) -> LidarSca
     s.phi_range = (0.0, 0.0);
     s.subray_count = subrays;
     s.max_distance = max;
-    LidarScan {
-        sensor_id: id,
-        pattern: LidarPattern::Terrestrial(s),
-    }
+    LidarScan::grid(id, s)
 }
 
 fn read(engine: &Engine, sources: &[ReadbackSource<'_>]) -> ReadbackFrame {
@@ -134,8 +131,8 @@ fn verify(cpu: &ReadbackFrame, out: &EncodedLidarBatch, mesh_y: Real) {
     let last = cpu.channel::<i32>(7).unwrap();
     let counts = cpu.channel::<u32>(8).unwrap();
     for range in &out.scans {
-        let max = match range.scan.pattern {
-            LidarPattern::Terrestrial(s) => s.max_distance,
+        let max = match &range.scan.pattern {
+            LidarPattern::Grid(s) => s.max_distance,
             LidarPattern::Aerial(s) => s.max_distance,
         };
         for j in 0..range.ray_count as usize {
@@ -160,7 +157,7 @@ fn verify(cpu: &ReadbackFrame, out: &EncodedLidarBatch, mesh_y: Real) {
                 assert_eq!(points[i], Vec3::ZERO);
                 assert_eq!(normals[i], Vec3::Y);
             }
-            if let LidarPattern::Terrestrial(s) = range.scan.pattern {
+            if let LidarPattern::Grid(s) = &range.scan.pattern {
                 assert!((origins[i] - s.origin).length() < 1e-6);
                 if s.beam_divergence == 0.0 {
                     let pulse = j as u32 / range.subray_count;
@@ -213,10 +210,7 @@ fn independent_mixed_scans_feed_clouds_in_one_submission_and_match_legacy() {
     aerial.beam_divergence = 0.02;
     let scans = [
         scan(u64::MAX, Vec3::Y * 6.0, 65, 2, 20.0),
-        LidarScan {
-            sensor_id: 0x1234567800000001,
-            pattern: LidarPattern::Aerial(aerial),
-        },
+        LidarScan::aerial(0x1234567800000001, aerial),
         scan(0xabcdef0000000001, Vec3::Y * 6.0, 3, 1, 3.0),
     ];
     let second_scans = [scan(19, Vec3::new(9.0, 6.0, 0.0), 3, 4, 20.0)];
@@ -275,11 +269,11 @@ fn independent_mixed_scans_feed_clouds_in_one_submission_and_match_legacy() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.stats().submissions, 0);
-    assert_eq!(batch.stats().input_upload_bytes, 4 * 128);
+    assert_eq!(batch.stats().input_upload_bytes, 4 * 192);
     let submitted = batch.submit().unwrap();
     assert_eq!(submitted.stats.submissions, 1);
     assert_eq!(submitted.stats.kernel_dispatches, 11);
-    assert_eq!(submitted.stats.output_clears, 20);
+    assert_eq!(submitted.stats.output_clears, 26);
     assert_eq!(ra.scene_stamp, scene.stamp());
     let fa = submitted.frame(&ra.frame).unwrap().clone();
     let fb = submitted.frame(&rb.frame).unwrap().clone();
@@ -431,13 +425,13 @@ fn warm_output_slots_follow_current_body_poses_without_rebuilding_bindings() {
         drop(frames);
         drain(&engine);
     }
-    assert_eq!(lidar.stats().binding_preparations, 5);
+    assert_eq!(lidar.stats().binding_preparations, 4);
     assert_eq!(lidar.query_stats().primitive_preparations, 0);
     assert_eq!(lidar.query_stats().mesh_preparations, 0);
     assert_eq!(lidar.query_stats().scene_builds, 1);
     assert_eq!(lidar.query_stats().scene_preparations, 12);
     assert_eq!(lidar.query_stats().refit_preparations, 2);
-    assert_eq!(pool.stats().buffer_allocations, 36);
+    assert_eq!(pool.stats().buffer_allocations, 48);
     assert_eq!(lidar.stats().encoded_batches, 24);
     assert_eq!(lidar.stats().submissions, 0);
 }
@@ -523,7 +517,7 @@ fn empty_cancellation_preflight_and_known_loss_do_not_publish_stale_lidar() {
                 &engine,
                 SensorFramePoolConfig {
                     slots: 1,
-                    max_total_bytes: 4 * 84 - 1
+                    max_total_bytes: 4 * 96 - 1
                 }
             )
             .is_err()
@@ -532,7 +526,7 @@ fn empty_cancellation_preflight_and_known_loss_do_not_publish_stale_lidar() {
     for case in 0..9 {
         let mut scans = scans.to_vec();
         let mut frame_stamp = stamp(0);
-        if let LidarPattern::Terrestrial(s) = &mut scans[0].pattern {
+        if let LidarPattern::Grid(s) = &mut scans[0].pattern {
             match case {
                 0 => s.n_phi = 5,
                 1 => s.origin.x = Real::NAN,
@@ -545,7 +539,7 @@ fn empty_cancellation_preflight_and_known_loss_do_not_publish_stale_lidar() {
             }
         }
         if case == 7 {
-            scans.push(scans[0]);
+            scans.push(scans[0].clone());
         }
         let state = if case == 8 { &foreign_state } else { &state };
         let mut batch = SensorCommandBatch::new(&engine).unwrap();
@@ -604,7 +598,7 @@ fn empty_cancellation_preflight_and_known_loss_do_not_publish_stale_lidar() {
     assert_eq!(foreign_pool.stats().reserved_frames, 0);
     assert_eq!(pool.stats().reserved_frames, 0);
     assert_eq!(lidar.stats().descriptor_upload_bytes, 0);
-    assert_eq!(lidar.stats().binding_preparations, 1);
+    assert_eq!(lidar.stats().binding_preparations, 0);
     let mut batch = SensorCommandBatch::new(&engine).unwrap();
     let canceled = lidar
         .encode_scene(
