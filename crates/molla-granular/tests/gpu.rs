@@ -388,7 +388,7 @@ fn sliding_plate_torque_is_taken_about_its_moving_centre() {
         "load lever arm per step {lever:?} m, layer centroid {offset:.5} m ahead of the plate centre"
     );
     assert!(
-        worst < 0.002,
+        worst < 0.0005,
         "torque lever arm departs from the layer centroid by {worst} m"
     );
 }

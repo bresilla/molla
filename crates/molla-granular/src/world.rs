@@ -838,6 +838,16 @@ impl GranularWorld {
         let mut done = 0u32;
         while done < n {
             let chunk = (n - done).min(SUBMIT_CHUNK);
+            if done > 0 && self.bodies.is_empty() {
+                let full = std::mem::replace(
+                    &mut encoder,
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("granular step"),
+                        }),
+                );
+                self.queue.submit(Some(full.finish()));
+            }
             let gpu: Vec<GpuCollider> = self
                 .colliders
                 .iter()
@@ -851,16 +861,6 @@ impl GranularWorld {
                     0,
                     bytemuck::cast_slice(&gpu)
                 );
-            }
-            if done > 0 && self.bodies.is_empty() {
-                let full = std::mem::replace(
-                    &mut encoder,
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("granular step"),
-                        }),
-                );
-                self.queue.submit(Some(full.finish()));
             }
             self.emit(chunk as f32 * substep)?;
             let sort_len = self.count.div_ceil(SORT_BUCKET).max(1) * SORT_BUCKET;
