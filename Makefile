@@ -1478,7 +1478,7 @@ clean:
 # Granular media (crates/molla-granular). GPU lanes use the system Vulkan ICD
 # when it exists and fall back to RUN_WITH; extra args go in A.
 #   make test-granular-gpu A=free_fall
-#   make capture-sand-pour GRANULAR_VIDEO_DIR=/tmp/videos
+#   make capture-sand-pour GRANULAR_VIDEO_DIR=target/videos
 #   make verify-granular-video V=target/granular/sand_pour.mp4
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
