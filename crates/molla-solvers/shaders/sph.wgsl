@@ -56,6 +56,11 @@ struct Uniforms {
     max_error_v: f32,
     max_iterations: u32,
     max_iterations_v: u32,
+
+    n_bodies: u32,
+    body_first: u32,
+    sample_groups: u32,
+    coupled: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -415,20 +420,21 @@ fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
 // alpha, the predicted density or divergence, and the two pressure fields
 // (density solve kappa, divergence solve kappa_v), each kept between steps
 // for the warm start. d_err holds every particle's residual for the check
-// pass; d_ctrl holds the indirect dispatch arguments, the iteration
-// counter, the converged flag and the last solve statistics.
+// pass; d_ctrl holds the indirect dispatch arguments (fluid, body samples,
+// bodies), the iteration counter, the converged flag and the last solve
+// statistics.
 @group(3) @binding(0) var<storage, read_write> d_factor:  array<f32>;
 @group(3) @binding(1) var<storage, read_write> d_rho_adv: array<f32>;
 @group(3) @binding(2) var<storage, read_write> d_kappa:   array<f32>;
 @group(3) @binding(3) var<storage, read_write> d_kappa_v: array<f32>;
 @group(3) @binding(4) var<storage, read_write> d_err:     array<f32>;
-@group(3) @binding(5) var<storage, read_write> d_ctrl:    array<u32>;
+@group(3) @binding(7) var<storage, read_write> d_ctrl:    array<u32>;
 
 const DFSPH_EPS: f32 = 1.0e-5;
 const DFSPH_MIN_NEIGHBOURS: f32 = 20.0;
-const CTRL_ITER: u32 = 3u;
-const CTRL_DONE: u32 = 4u;
-const CTRL_STATS: u32 = 5u;
+const CTRL_ITER: u32 = 9u;
+const CTRL_DONE: u32 = 10u;
+const CTRL_STATS: u32 = 11u;
 const MODE_FACTOR: u32 = 0u;
 const MODE_DIVERGENCE: u32 = 1u;
 const MODE_ACCEL_DENSITY: u32 = 2u;
@@ -507,6 +513,9 @@ fn dfsph_gather(i: u32, mode: u32) -> vec4<f32> {
                                 acc.x = acc.x + dot(ai - p_accel[j].xyz, gw);
                             } else {
                                 acc.y = acc.y + vol * dot(ai, gw);
+                                if (u.coupled != 0u && j >= u.body_first) {
+                                    acc.z = acc.z + vol * dot(p_accel[j].xyz, gw);
+                                }
                             }
                         }
                         default: {
@@ -578,9 +587,11 @@ fn dfsph_accel_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
     p_accel[i] = vec4<f32>(dfsph_gather(i, MODE_ACCEL_DIVERGENCE).xyz, 0.0);
 }
 
-fn dfsph_aij(i: u32) -> f32 {
+// Divergence change from the pressure accelerations, and from the
+// velocity change of the coupled body samples.
+fn dfsph_aij(i: u32) -> vec2<f32> {
     let g = dfsph_gather(i, MODE_AIJ);
-    return dfsph_volume() * g.x + g.y;
+    return vec2<f32>(dfsph_volume() * g.x + g.y, g.z);
 }
 
 // One Jacobi sweep of the density solve; d_err gets the compression left.
@@ -590,7 +601,8 @@ fn dfsph_density_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.n_fluid) { return; }
     let h2 = u.dt * u.dt;
     let s = 1.0 - d_rho_adv[i];
-    let r = s - dfsph_aij(i) * h2;
+    let a = dfsph_aij(i);
+    let r = s - a.x * h2 + a.y * u.dt;
     d_kappa[i] = max(d_kappa[i] - 0.5 * r * d_factor[i] / h2, 0.0);
     d_err[i] = -min(r, 0.0);
 }
@@ -601,7 +613,8 @@ fn dfsph_divergence_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.n_fluid) { return; }
     let adv = d_rho_adv[i];
-    var r = min(-max(adv, 0.0) - dfsph_aij(i) * u.dt, 0.0);
+    let a = dfsph_aij(i);
+    var r = min(-max(adv, 0.0) - a.x * u.dt + a.y, 0.0);
     if (adv < 0.0) { r = 0.0; }
     d_kappa_v[i] = max(d_kappa_v[i] - 0.5 * r * d_factor[i] / u.dt, 0.0);
     d_err[i] = -r;
@@ -612,6 +625,12 @@ fn dfsph_begin() {
     d_ctrl[0] = u.fluid_groups;
     d_ctrl[1] = 1u;
     d_ctrl[2] = 1u;
+    d_ctrl[3] = u.sample_groups;
+    d_ctrl[4] = 1u;
+    d_ctrl[5] = 1u;
+    d_ctrl[6] = u.n_bodies;
+    d_ctrl[7] = 1u;
+    d_ctrl[8] = 1u;
     d_ctrl[CTRL_ITER] = 0u;
     d_ctrl[CTRL_DONE] = 0u;
 }
@@ -651,6 +670,8 @@ fn dfsph_check(t: u32, divergence: bool) {
     if ((err <= eta && iter >= least) || iter >= most) {
         d_ctrl[CTRL_DONE] = 1u;
         d_ctrl[0] = 0u;
+        d_ctrl[3] = 0u;
+        d_ctrl[6] = 0u;
     }
 }
 
@@ -693,4 +714,158 @@ fn dfsph_store(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.n_fluid) { return; }
     d_kappa[i] = d_kappa[i] * u.dt * u.dt;
+}
+
+// Rigid bodies moved by the fluid inside the DFSPH solves (u.n_bodies > 0):
+// strong coupling. Every pressure iteration turns
+// the current pressure into a velocity change of each body and of its
+// samples, which the next residual sees. b_local holds each body sample's
+// offset from the centre of mass in the body frame, and its body index.
+struct Body {
+    com: vec4<f32>,
+    rot: vec4<f32>,
+    vel: vec4<f32>,
+    omega: vec4<f32>,
+    inv_inertia: array<vec4<f32>, 3>,
+    force: vec4<f32>,
+    torque: vec4<f32>,
+    dv: vec4<f32>,
+    dw: vec4<f32>,
+    range: vec4<u32>,
+};
+
+@group(3) @binding(5) var<storage, read_write> b_body:  array<Body>;
+@group(3) @binding(6) var<storage, read_write> b_local: array<vec4<f32>>;
+
+const BODY_SIZE: u32 = 64u;
+const BODY_PREDICT: u32 = 0u;
+const BODY_PRESSURE: u32 = 1u;
+const BODY_FORCES: u32 = 2u;
+
+var<workgroup> body_force: array<vec3<f32>, BODY_SIZE>;
+var<workgroup> body_torque: array<vec3<f32>, BODY_SIZE>;
+
+fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
+}
+
+// World inverse inertia R I^-1 R^T applied to `t`.
+fn body_inv_inertia(b: Body, t: vec3<f32>) -> vec3<f32> {
+    let conj = vec4<f32>(-b.rot.xyz, b.rot.w);
+    let local = quat_rotate(conj, t);
+    let m = b.inv_inertia;
+    return quat_rotate(b.rot, vec3<f32>(dot(m[0].xyz, local), dot(m[1].xyz, local), dot(m[2].xyz, local)));
+}
+
+// Force and torque on body `k` from the per-sample forces in p_accel, then
+// either its predicted velocity change (pressure iterations) or the
+// velocity update, with the held external load for the non-pressure forces.
+fn body_reduce(t: u32, k: u32, mode: u32) {
+    let b = b_body[k];
+    let first = b.range.x;
+    let end = first + b.range.y;
+    var f = vec3<f32>(0.0, 0.0, 0.0);
+    var tau = vec3<f32>(0.0, 0.0, 0.0);
+    for (var s = first + t; s < end; s = s + BODY_SIZE) {
+        let fs = p_accel[s].xyz;
+        f = f + fs;
+        tau = tau + cross(p_pos[s].xyz - b.com.xyz, fs);
+    }
+    body_force[t] = f;
+    body_torque[t] = tau;
+    for (var stride = BODY_SIZE / 2u; stride > 0u; stride = stride / 2u) {
+        workgroupBarrier();
+        if (t < stride) {
+            body_force[t] = body_force[t] + body_force[t + stride];
+            body_torque[t] = body_torque[t] + body_torque[t + stride];
+        }
+    }
+    if (t != 0u) { return; }
+    var total_f = body_force[0];
+    var total_t = body_torque[0];
+    if (mode == BODY_FORCES) {
+        total_f = total_f + b.force.xyz;
+        total_t = total_t + b.torque.xyz;
+    }
+    let dv = u.dt * b.com.w * total_f;
+    let dw = u.dt * body_inv_inertia(b, total_t);
+    if (mode == BODY_PREDICT) {
+        b_body[k].dv = vec4<f32>(dv, 0.0);
+        b_body[k].dw = vec4<f32>(dw, 0.0);
+    } else {
+        b_body[k].vel = vec4<f32>(b.vel.xyz + dv, 0.0);
+        b_body[k].omega = vec4<f32>(b.omega.xyz + dw, 0.0);
+        b_body[k].dv = vec4<f32>(0.0);
+        b_body[k].dw = vec4<f32>(0.0);
+    }
+}
+
+@compute @workgroup_size(BODY_SIZE, 1, 1)
+fn body_predict(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
+    body_reduce(t, w.x, BODY_PREDICT);
+}
+
+@compute @workgroup_size(BODY_SIZE, 1, 1)
+fn body_apply_pressure(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
+    body_reduce(t, w.x, BODY_PRESSURE);
+}
+
+@compute @workgroup_size(BODY_SIZE, 1, 1)
+fn body_apply_forces(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
+    body_reduce(t, w.x, BODY_FORCES);
+}
+
+// Pressure force on every body sample from the current iterate, into p_accel.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_probe_density(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + u.body_first;
+    if (i >= u.particle_count) { return; }
+    p_accel[i] = vec4<f32>(dfsph_gather(i, MODE_REACTION_DENSITY).xyz, 0.0);
+}
+
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_probe_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + u.body_first;
+    if (i >= u.particle_count) { return; }
+    p_accel[i] = vec4<f32>(dfsph_gather(i, MODE_REACTION_DIVERGENCE).xyz, 0.0);
+}
+
+// Velocity change of every body sample from its body's predicted change.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_sample_change(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + u.body_first;
+    if (i >= u.particle_count) { return; }
+    let b = b_body[bitcast<u32>(b_local[i].w)];
+    let r = p_pos[i].xyz - b.com.xyz;
+    p_accel[i] = vec4<f32>(b.dv.xyz + cross(b.dw.xyz, r), 0.0);
+}
+
+// Body sample positions and velocities from their body's state.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_place(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x + u.body_first;
+    if (i >= u.particle_count) { return; }
+    let b = b_body[bitcast<u32>(b_local[i].w)];
+    let r = quat_rotate(b.rot, b_local[i].xyz);
+    p_pos[i] = vec4<f32>(b.com.xyz + r, 0.0);
+    p_vel[i] = vec4<f32>(b.vel.xyz + cross(b.omega.xyz, r), 0.0);
+}
+
+// Semi-implicit Euler for every body's pose.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let k = gid.x;
+    if (k >= u.n_bodies) { return; }
+    let b = b_body[k];
+    let w = b.omega.xyz;
+    let q = b.rot;
+    let dq = 0.5 * u.dt * vec4<f32>(
+        w.x * q.w + w.y * q.z - w.z * q.y,
+        w.y * q.w + w.z * q.x - w.x * q.z,
+        w.z * q.w + w.x * q.y - w.y * q.x,
+        -(w.x * q.x + w.y * q.y + w.z * q.z),
+    );
+    b_body[k].com = vec4<f32>(b.com.xyz + b.vel.xyz * u.dt, b.com.w);
+    b_body[k].rot = normalize(q + dq);
 }

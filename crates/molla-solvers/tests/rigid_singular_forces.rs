@@ -229,7 +229,7 @@ fn continuous_force_respects_singular_angular_modes_at_offset_com() {
             for inertia in [Mat3::ZERO, Mat3::from_diagonal(Vec3::new(0.0, 0.2, 0.2))] {
                 for offset in [Vec3::ZERO, Vec3::new(0.03, 0.1, -0.02)] {
                     let mut world = RigidWorld::new().unwrap();
-                    world.solver = world.solver.with_damping(0.0).with_substeps(substeps);
+                    world.solver = world.solver.with_substeps(substeps);
                     world.scene.set_gravity(gravity).unwrap();
                     let rotation = Quat::from_rotation_y(0.3);
                     let body = world
@@ -277,7 +277,6 @@ fn continuous_force_respects_singular_angular_modes_at_offset_com() {
 fn singular_body_keeps_unlocked_spin_and_com_acceleration() {
     for offset in [Vec3::ZERO, Vec3::new(0.03, 0.1, -0.02)] {
         let mut world = RigidWorld::new().unwrap();
-        world.solver = world.solver.with_damping(0.0);
         world.scene.set_gravity(Vec3::ZERO).unwrap();
         let rotation = Quat::from_rotation_z(0.4);
         let axis = rotation * Vec3::Y;
@@ -352,9 +351,7 @@ fn raw_free_root_with_offset_frames_skips_zero_inertia_rotation() {
         SpatialVector::new(force, Vec3::new(0.01, -0.03, 0.02));
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu()
-        .with_rigorous_d_solve(true)
-        .with_damping(0.0);
+    let mut solver = FeatherstoneSolver::new_cpu();
     for step in 1..=120 {
         solver
             .step(&model, &state, &control, &contacts, 1.0 / 960.0, &mut next)

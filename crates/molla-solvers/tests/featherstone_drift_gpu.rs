@@ -389,7 +389,6 @@ fn corrected_velocity_drift_matches_cpu_without_reapplying_forces() {
     control.upload_to_device(device, queue).unwrap();
     FeatherstoneSolver::new_gpu(&engine, &model)
         .unwrap()
-        .with_damping(20.0)
         .drift_gpu(&model, &start, &control, 0.01, &mut gpu)
         .unwrap();
     assert!(gpu.joint_q.host().is_err());

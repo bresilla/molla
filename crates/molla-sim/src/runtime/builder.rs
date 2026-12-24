@@ -4,7 +4,7 @@ use super::*;
 /// Geometry and topology are validated by `build`; returned handles belong to the built scene.
 pub struct RigidSceneBuilder {
     description: Description,
-    gravity: Vec3,
+    gravity: Gravity,
 }
 
 impl Default for RigidSceneBuilder {
@@ -17,15 +17,20 @@ impl RigidSceneBuilder {
     pub fn new() -> Self {
         Self {
             description: Description::default(),
-            gravity: Vec3::new(0.0, -9.81, 0.0),
+            gravity: Gravity::new(Vec3::new(0.0, -9.81, 0.0)),
         }
     }
 
+    /// Set every world's gravity and drop per-world overrides.
     pub fn set_gravity(&mut self, gravity: Vec3) -> Result<()> {
-        if !gravity.is_finite() {
-            return Err(Error::Build("non-finite gravity".into()));
-        }
-        self.gravity = gravity;
+        validate_gravity(WorldId(0), gravity)?;
+        self.gravity = Gravity::new(gravity);
+        Ok(())
+    }
+
+    pub fn set_world_gravity(&mut self, world: WorldId, gravity: Vec3) -> Result<()> {
+        validate_gravity(world, gravity)?;
+        self.gravity.worlds.insert(world, gravity);
         Ok(())
     }
 
@@ -39,6 +44,32 @@ impl RigidSceneBuilder {
 
     pub fn insert_joint(&mut self, desc: JointDesc) -> Result<JointHandle> {
         self.description.insert_joint(desc)
+    }
+
+    /// Insert a compliant force joint without merging or projecting either tree.
+    pub fn insert_loop_joint(
+        &mut self,
+        desc: JointDesc,
+        softness: JointSoftness,
+    ) -> Result<JointHandle> {
+        self.description.insert_loop_joint(desc, Some(softness))
+    }
+
+    /// Insert a rigid axis or ball constraint without merging the endpoint trees.
+    pub fn insert_rigid_loop_joint(&mut self, desc: JointDesc) -> Result<JointHandle> {
+        self.description.insert_loop_joint(desc, None)
+    }
+
+    pub fn set_joint_equality(
+        &mut self,
+        driven: JointHandle,
+        equality: Option<JointEquality>,
+    ) -> Result<()> {
+        self.description.set_joint_equality(driven, equality)
+    }
+
+    pub fn set_joint_cable(&mut self, id: JointHandle, params: CableParams) -> Result<()> {
+        self.description.set_joint_cable(id, params)
     }
 
     pub fn set_distance_limits(&mut self, id: JointHandle, limits: DistanceLimits) -> Result<()> {

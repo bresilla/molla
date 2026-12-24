@@ -99,21 +99,19 @@ pub spring_color_count:    usize,
 pub spring_color_offsets:  Buffer<u32>,    // CSR for parallel solve
 pub spring_indices_by_color: Buffer<u32>,
 
-// Equality constraints (CONNECT / WELD / JointMimic)
+// Equality constraints (CONNECT / WELD / JOINT)
 pub equality_count: usize,
 pub equality_type:     Buffer<u32>,
 pub equality_body_a:   Buffer<i32>,
 pub equality_body_b:   Buffer<i32>,
 pub equality_anchor_a: Buffer<Vec3>,
 pub equality_anchor_b: Buffer<Vec3>,
+pub equality_world:    Buffer<i32>,
+// JOINT rows: q[driven] = poly(q[driver]), 5 coefficients per row
+pub equality_joint_driver: Buffer<i32>,
+pub equality_joint_driven: Buffer<i32>,
+pub equality_polycoef:     Buffer<Real>,
 // …
-
-// Mimic constraints: q_a = c0 + c1·q_b
-pub mimic_count: usize,
-pub mimic_joint_a: Buffer<i32>,
-pub mimic_joint_b: Buffer<i32>,
-pub mimic_c0:      Buffer<Real>,
-pub mimic_c1:      Buffer<Real>,
 ```
 
 Spring constraints carry a **graph colouring** (greedy, computed at
@@ -143,7 +141,6 @@ pub joint_limit_upper:    Buffer<Real>,
 pub joint_friction:       Buffer<Real>,
 pub joint_effort_limit:   Buffer<Real>,
 pub joint_velocity_limit: Buffer<Real>,
-pub joint_target_ke:      Buffer<Real>,  // joint-drive stiffness
 
 // Articulations (kinematic trees) — Featherstone dispatches one
 // workgroup per articulation.
@@ -167,7 +164,7 @@ bending stiffness CSR), muscles (`muscle_count`, Hill parameters, CSR
 ### Multi-world support
 
 Every per-entity slab carries a `*_world: Buffer<i32>` companion: bodies,
-particles, joints, articulations, equality constraints, and mimics
+particles, joints, articulations and equality constraints
 each remember which world they belong to. `Model.world_count` and
 `Model.gravity: Buffer<Vec3>` (length `world_count`) parameterise per-world
 gravity. Solvers honour world ownership by routing each body/particle
@@ -180,8 +177,8 @@ outermost dimension. Newton's "worlds" concept maps directly.
 ### Global solver knobs
 
 ```rust,ignore
-pub angular_damping: Real,        // applied per step
-pub linear_damping:  Real,
+pub angular_damping: Real,        // body spin damping (1/s), default 0
+pub linear_damping:  Real,        // body and particle velocity damping (1/s), default 0
 pub particle_velocity_max: Real,  // stability cap
 pub contact_margin: Real,         // broad-phase AABB slack
 pub default_friction:    Real,

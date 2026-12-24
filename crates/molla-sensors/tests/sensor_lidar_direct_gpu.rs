@@ -269,7 +269,7 @@ fn independent_mixed_scans_feed_clouds_in_one_submission_and_match_legacy() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.stats().submissions, 0);
-    assert_eq!(batch.stats().input_upload_bytes, 4 * 176);
+    assert_eq!(batch.stats().input_upload_bytes, 4 * 192);
     let submitted = batch.submit().unwrap();
     assert_eq!(submitted.stats.submissions, 1);
     assert_eq!(submitted.stats.kernel_dispatches, 11);

@@ -86,7 +86,7 @@ fn react_scalar_stops(
     inverse: ptr<function, StopBlocks>,
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
-    let advance = uniforms.dt * max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
+    let advance = uniforms.dt;
     if advance == 0.0 { return true; }
     var parents: StopParents;
     var joints: array<u32, MAX_JOINTS_PER_ART>;

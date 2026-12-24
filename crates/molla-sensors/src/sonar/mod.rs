@@ -17,6 +17,7 @@ use crate::echo::{
     SurfaceQuery, db_to_linear, ray_grid, trace, trace_many,
 };
 use crate::noise::SensorRng;
+use crate::ray_query::RayFilter;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
 
@@ -182,7 +183,7 @@ pub struct SingleBeamSpec {
 
 impl SingleBeamSpec {
     /// 40 kHz rangefinder in air with a 16 mm transducer (HC-SR04 class), 8-cycle
-    /// burst, and a threshold that hears a flat wall to about 5 m.
+    /// burst, and a threshold that hears a flat wall out to its 4 m range.
     pub fn ultrasonic() -> Self {
         let medium = Medium::AIR;
         let beam = Beam::piston_of(0.008, medium.wavelength(40e3));
@@ -339,12 +340,12 @@ impl SingleBeam {
         &self.grid
     }
 
-    /// Echo setup of a sonar at `pose` moving at `velocity`, mounted on `mount`.
+    /// Echo setup of a sonar at `pose` moving at `velocity`, casting with `filter`.
     pub fn setup<'a>(
         &self,
         pose: Transform,
         velocity: Vec3,
-        mount: BodyId,
+        filter: RayFilter,
         surfaces: &'a EchoSurfaces,
     ) -> EchoSetup<'a> {
         EchoSetup {
@@ -357,7 +358,7 @@ impl SingleBeam {
             surfaces,
             multipath: self.spec.multipath,
             seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            exclude: mount,
+            filter,
             cell_spread: Some(self.spec.resolution() / (16.0 * self.spec.range_scale())),
         }
     }
@@ -370,8 +371,9 @@ impl SingleBeam {
         mount: BodyId,
         surfaces: &EchoSurfaces,
     ) -> Result<Ping> {
-        let velocity = query.motion()?.point_velocity(mount, pose.position);
-        let setup = self.setup(pose, velocity, mount, surfaces);
+        let motion = query.motion()?;
+        let velocity = motion.point_velocity(mount, pose.position);
+        let setup = self.setup(pose, velocity, motion.mounted(mount), surfaces);
         let echoes = trace(query, &self.grid, &setup)?;
         Ok(self.process(echoes))
     }
@@ -391,7 +393,10 @@ impl SingleBeam {
             .zip(mounts)
             .map(|(sonar, &(pose, mount))| {
                 let velocity = motion.point_velocity(mount, pose.position);
-                (&sonar.grid, sonar.setup(pose, velocity, mount, surfaces))
+                (
+                    &sonar.grid,
+                    sonar.setup(pose, velocity, motion.mounted(mount), surfaces),
+                )
             })
             .collect();
         let echoes = trace_many(query, &sensors)?;

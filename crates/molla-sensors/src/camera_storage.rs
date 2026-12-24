@@ -51,7 +51,7 @@ impl CameraStorageUsage {
         let aperture_device_bytes = u64::from(pixels) * 16 + 16;
         let host_bytes = rays.host_bytes
             + u64::from(pixels) * host_stride as u64
-            + u64::from(cameras) * (size_of::<Transform>() + pose_gpu) as u64
+            + u64::from(cameras) * (size_of::<Transform>() + pose_gpu + size_of::<i32>()) as u64
             + size_of::<Vec3>() as u64;
         let device_bytes = rays.device_bytes
             + u64::from(pixels) * device_stride as u64
@@ -104,7 +104,7 @@ mod tests {
                 usage.host_bytes,
                 ray.host_bytes
                     + p * (size_of::<Real>() + size_of::<Vec3>() + 12) as u64
-                    + c as u64 * (size_of::<Transform>() + 32) as u64
+                    + c as u64 * (size_of::<Transform>() + 32 + 4) as u64
                     + size_of::<Vec3>() as u64
             );
             assert_eq!(

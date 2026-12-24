@@ -19,6 +19,7 @@ pub mod panel;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod tracked;
 
 use crate::draw::Camera;
 pub use checks::{Check, Sample};
@@ -114,6 +115,8 @@ scenes! {
     car_slalom,
     car_abs,
     tractor_pull,
+    diff_split_mu,
+    tracked_skid_steer,
     ik_arm,
     vbd_cable,
     jelly_cube,
@@ -135,6 +138,11 @@ scenes! {
     ilqr_cartpole,
     ilqr_arm,
     tendon_rig,
+    muscle_arm,
+    osc_arm,
+    radar_traffic,
+    ultrasonic_barn,
+    sonar_survey,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {

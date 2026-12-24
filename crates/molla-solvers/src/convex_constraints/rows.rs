@@ -13,7 +13,7 @@ const MIN_MU: Real = 1.0e-5;
 /// Kind of a constraint block.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConstraintKind {
-    /// Bilateral rows (welds, connects, mimic, locked joints).
+    /// Bilateral rows (welds, connects, joint equalities, locked joints).
     Equality,
     /// One row whose force is bounded by `|f| <= frictionloss`.
     FrictionLoss,

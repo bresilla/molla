@@ -1,7 +1,3 @@
-@group(2) @binding(1) var<storage, read_write> manifold_points: array<f32>;
-@group(2) @binding(2) var<storage, read_write> manifold_counts: array<atomic<u32>>;
-const MANIFOLD_POINTS: u32 = 12u;
-
 struct PlanePair { high: vec3<f32>, low: vec3<f32> }
 fn plane_round(i: u32, value: f32) -> f32 {
     atomicStore(&manifold_counts[i], bitcast<u32>(value));
@@ -53,173 +49,48 @@ fn plane_depth(i: u32, shape: u32, plane: u32, local: vec3<f32>, world: vec3<f32
     return -(total.x + total.y);
 }
 
-fn plane_rim_support(radius: f32, d: vec3<f32>) -> vec3<f32> {
-    let radial_scale = max(abs(d.x), abs(d.z));
-    var radial = vec2<f32>(1.0, 0.0);
-    if (radial_scale > 0.0) {
-        let scaled = d.xz / radial_scale;
-        radial = scaled / length(scaled);
-    }
-    let edge = radial * radius;
-    return vec3<f32>(edge.x, 0.0, edge.y);
-}
-
-fn copy_first_contact(i: u32) {
-    for (var lane = 0u; lane < EPA_OUT_STRIDE; lane += 1u) {
-        epa_out[i * EPA_OUT_STRIDE + lane] = manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane];
-    }
-}
-
+// Contacts of a convex core against a plane: its supporting feature along
+// the plane normal, plus the deepest point when that lies off the feature.
 fn plane_manifold(i: u32) {
     let flip = shape_geom_kind[pair_a[i]] == KIND_PLANE;
     let plane = select(pair_b[i], pair_a[i], flip);
     let shape = select(pair_a[i], pair_b[i], flip);
+    let skin = pair_skin(i);
     let xf = world_xf_of(shape);
-    let plane_xf = world_xf_of(plane);
-    let n = quat_rotate(plane_xf.rotation, shape_geom_data[plane].xyz);
-    let normal = select(-n, n, flip);
+    let up = quat_rotate(world_xf_of(plane).rotation, shape_geom_data[plane].xyz);
+    let n = -up;
     let kind = shape_geom_kind[shape];
     let data = shape_geom_data[shape].xyz;
-    let p = xf.position.xyz;
-    let axis = quat_rotate(xf.rotation, vec3<f32>(0.0, 1.0, 0.0));
-    var candidates: array<vec3<f32>, 12>;
-    var depths: array<f32, 12>;
-    var candidate_count = 0u;
-    if (kind == KIND_SPHERE) {
-        candidates[0] = p - n * data.x;
-        depths[0] = plane_depth(i, shape, plane, vec3<f32>(0.0), -n * data.x, n);
-        candidate_count = 1u;
-    } else if (kind == KIND_CAPSULE) {
-        candidates[0] = p - axis * data.x - n * data.y;
-        candidates[1] = p + axis * data.x - n * data.y;
-        depths[0] = plane_depth(i, shape, plane, vec3<f32>(0.0, -data.x, 0.0), -n * data.y, n);
-        depths[1] = plane_depth(i, shape, plane, vec3<f32>(0.0, data.x, 0.0), -n * data.y, n);
-        candidate_count = 2u;
-    } else if (kind == KIND_BOX) {
-        let cx = quat_rotate(xf.rotation, vec3<f32>(data.x, 0.0, 0.0));
-        let cy = quat_rotate(xf.rotation, vec3<f32>(0.0, data.y, 0.0));
-        let cz = quat_rotate(xf.rotation, vec3<f32>(0.0, 0.0, data.z));
-        for (var j = 0u; j < 8u; j += 1u) {
-            candidates[j] = p + select(-cx, cx, (j & 1u) != 0u)
-                + select(-cy, cy, (j & 2u) != 0u) + select(-cz, cz, (j & 4u) != 0u);
-            let local = vec3<f32>(select(-data.x, data.x, (j & 1u) != 0u),
-                select(-data.y, data.y, (j & 2u) != 0u), select(-data.z, data.z, (j & 4u) != 0u));
-            depths[j] = plane_depth(i, shape, plane, local, vec3<f32>(0.0), n);
-        }
-        candidate_count = 8u;
-    } else if (kind == KIND_ELLIPSOID) {
-        let d = quat_rotate(quat_conj(xf.rotation), -n);
-        let scale = max(data.x, max(data.y, data.z));
-        var local = vec3<f32>(0.0);
-        if (scale > 0.0) {
-            let weighted = (data / scale) * d;
-            let norm = length(weighted);
-            if (norm > 0.0) { local = data * (weighted / norm); }
-        }
-        candidates[0] = p + quat_rotate(xf.rotation, local);
-        depths[0] = plane_depth(i, shape, plane, local, vec3<f32>(0.0), n);
-        candidate_count = 1u;
-    } else {
-        let abs_axis = abs(axis);
-        var helper = vec3<f32>(0.0, 0.0, 1.0);
-        if (abs_axis.x <= abs_axis.y && abs_axis.x <= abs_axis.z) {
-            helper = vec3<f32>(1.0, 0.0, 0.0);
-        } else if (abs_axis.y <= abs_axis.z) { helper = vec3<f32>(0.0, 1.0, 0.0); }
-        let tangent = normalize(cross(axis, helper));
-        let bitangent = normalize(cross(axis, tangent));
-        let top = p + axis * data.x;
-        let bottom = p - axis * data.x;
-        candidates[0] = top;
-        depths[0] = plane_depth(i, shape, plane, vec3<f32>(0.0, data.x, 0.0), vec3<f32>(0.0), n);
-        if (kind == KIND_CYLINDER) {
-            candidates[1] = bottom;
-            candidates[2] = top + tangent * data.y;
-            candidates[3] = top - tangent * data.y;
-            candidates[4] = top + bitangent * data.y;
-            candidates[5] = top - bitangent * data.y;
-            depths[1] = plane_depth(i, shape, plane, vec3<f32>(0.0, -data.x, 0.0), vec3<f32>(0.0), n);
-            for (var j = 0u; j < 4u; j += 1u) {
-                let edge = select(tangent, bitangent, j >= 2u) * select(data.y, -data.y, (j & 1u) != 0u);
-                depths[2u + j] = plane_depth(i, shape, plane, vec3<f32>(0.0, data.x, 0.0), edge, n);
-            }
-            candidate_count = 6u;
-        } else { candidate_count = 1u; }
-        candidates[candidate_count] = bottom + tangent * data.y;
-        candidates[candidate_count + 1u] = bottom - tangent * data.y;
-        candidates[candidate_count + 2u] = bottom + bitangent * data.y;
-        candidates[candidate_count + 3u] = bottom - bitangent * data.y;
-        for (var j = 0u; j < 4u; j += 1u) {
-            let edge = select(tangent, bitangent, j >= 2u) * select(data.y, -data.y, (j & 1u) != 0u);
-            depths[candidate_count + j] = plane_depth(i, shape, plane, vec3<f32>(0.0, -data.x, 0.0), edge, n);
-        }
-        candidate_count += 4u;
-        let d = quat_rotate(quat_conj(xf.rotation), -n);
-        let rim = plane_rim_support(data.y, d);
-        let disks = select(1u, 2u, kind == KIND_CYLINDER);
-        for (var disk = 0u; disk < disks; disk += 1u) {
-            let height = select(-data.x, data.x, kind == KIND_CYLINDER && disk == 0u);
-            let lowest = p + quat_rotate(xf.rotation, rim + vec3<f32>(0.0, height, 0.0));
-            let depth = plane_depth(i, shape, plane, rim + vec3<f32>(0.0, height, 0.0), vec3<f32>(0.0), n);
-            if (!finite4(vec4<f32>(lowest, depth))) {
+    let surface = n * core_radius(kind, data);
+    let d = quat_rotate(quat_conj(xf.rotation), n);
+    raw_count = 0u;
+    let witness = core_support(kind, data, d);
+    let witness_sep = -plane_depth(i, shape, plane, witness, surface, up);
+    if (!finite4(vec4<f32>(witness, witness_sep))) {
+        atomicOr(&resident_status[0], FAULT_NONFINITE);
+        return;
+    }
+    if (witness_sep <= skin.y) {
+        var feature = local_feature(kind, data, d);
+        var deepest = 3.4028234e38;
+        for (var k = 0u; k < feature.count; k += 1u) {
+            let q = feature.p[k];
+            let separation = -plane_depth(i, shape, plane, q, surface, up);
+            if (!finite4(vec4<f32>(q, separation))) {
                 atomicOr(&resident_status[0], FAULT_NONFINITE);
                 return;
             }
-            var sampled_depth = -3.4028234e38;
-            if (kind == KIND_CYLINDER) { sampled_depth = depths[disk]; }
-            let start = select(1u, 2u + disk * 4u, kind == KIND_CYLINDER);
-            for (var j = start; j < start + 4u; j += 1u) {
-                sampled_depth = max(sampled_depth, depths[j]);
-            }
-            if (depth > 0.0 && (sampled_depth <= 0.0 || depth - sampled_depth > 1e-6 * max(data.x, data.y))) {
-                candidates[candidate_count] = lowest;
-                depths[candidate_count] = depth;
-                candidate_count += 1u;
+            if (separation <= skin.y) {
+                push_contact(xf.position.xyz + quat_rotate(xf.rotation, q) + surface, n, separation);
+                deepest = min(deepest, separation);
             }
         }
-    }
-    var points: array<vec4<f32>, 12>;
-    var count = 0u;
-    for (var j = 0u; j < candidate_count; j += 1u) {
-        let point = candidates[j];
-        let depth = depths[j];
-        if (!finite4(vec4<f32>(point, depth)) || !finite4(vec4<f32>(point + n * depth, 0.0))) {
-            atomicOr(&resident_status[0], FAULT_NONFINITE);
-            return;
+        if (witness_sep < deepest - MANIFOLD_EPS * core_extent(kind, data)) {
+            push_contact(xf.position.xyz + quat_rotate(xf.rotation, witness) + surface, n, witness_sep);
         }
-        if (depth > 0.0) {
-            points[count] = vec4<f32>(point, depth);
-            count += 1u;
-        }
+        reduce_contacts();
     }
-    if (kind == KIND_BOX && count > 4u) {
-        for (var j = 1u; j < count; j += 1u) {
-            let value = points[j];
-            var k = j;
-            while (k > 0u) {
-                if (points[k - 1u].w >= value.w) { break; }
-                points[k] = points[k - 1u];
-                k -= 1u;
-            }
-            points[k] = value;
-        }
-        count = 4u;
-    }
-    for (var j = 0u; j < count; j += 1u) {
-        let value = points[j];
-        let projected = value.xyz + n * value.w;
-        let a = select(value.xyz, projected, flip);
-        let b = select(projected, value.xyz, flip);
-        let base = (i * MANIFOLD_POINTS + j) * EPA_OUT_STRIDE;
-        for (var lane = 0u; lane < 3u; lane += 1u) {
-            manifold_points[base + lane] = normal[lane];
-            manifold_points[base + 4u + lane] = a[lane];
-            manifold_points[base + 8u + lane] = b[lane];
-        }
-        manifold_points[base + 3u] = value.w;
-        manifold_points[base + 12u] = bitcast<f32>(STATUS_OK);
-    }
-    atomicStore(&manifold_counts[i], count);
-    if (count > 0u) { copy_first_contact(i); }
+    emit_contacts(i, flip, skin.x, vec3<f32>(0.0), vec3<f32>(0.0), 1.0);
 }
 
 fn sphere_box_manifold(i: u32) {
@@ -284,8 +155,9 @@ fn sphere_box_manifold(i: u32) {
         atomicOr(&resident_status[0], FAULT_NONFINITE);
         return;
     }
-    if (depth < 0.0) { return; }
-    write_contact(i, select(-n, n, flip), depth, select(point_sphere, point_box, flip), select(point_box, point_sphere, flip), STATUS_OK);
+    let skin = pair_skin(i);
+    if (-depth > skin.y) { return; }
+    write_contact(i, select(-n, n, flip), skin.x + depth, select(point_sphere, point_box, flip), select(point_box, point_sphere, flip), STATUS_OK);
     for (var lane = 0u; lane < EPA_OUT_STRIDE; lane += 1u) {
         manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane] = epa_out[i * EPA_OUT_STRIDE + lane];
     }
@@ -321,19 +193,13 @@ fn sphere_sphere_manifold(i: u32) {
         atomicOr(&resident_status[0], FAULT_NONFINITE);
         return;
     }
-    if (depth <= 0.0) { return; }
-    write_contact(i, normal, depth, point_a, point_b, STATUS_OK);
+    let skin = pair_skin(i);
+    if (-depth > skin.y) { return; }
+    write_contact(i, normal, skin.x + depth, point_a, point_b, STATUS_OK);
     for (var lane = 0u; lane < EPA_OUT_STRIDE; lane += 1u) {
         manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane] = epa_out[i * EPA_OUT_STRIDE + lane];
     }
     atomicStore(&manifold_counts[i], 1u);
-}
-
-fn capsule_project(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> vec3<f32> {
-    let d = b - a;
-    let square = dot(d, d);
-    if (square == 0.0) { return a; }
-    return a + d * clamp(dot(p - a, d) / square, 0.0, 1.0);
 }
 
 struct CapsuleClosest { a: vec3<f32>, b: vec3<f32>, interior: bool }
@@ -371,9 +237,16 @@ fn capsule_closest(a0: vec3<f32>, a1: vec3<f32>, b0: vec3<f32>, b1: vec3<f32>) -
     return CapsuleClosest(a0 + d1 * s, b0 + d2 * t, s > 0.0 && s < 1.0 && t > 0.0 && t < 1.0);
 }
 
+fn segment_depth(a0: vec3<f32>, a1: vec3<f32>, b0: vec3<f32>, b1: vec3<f32>, n: vec3<f32>) -> f32 {
+    return max(dot(a0, n), dot(a1, n)) - min(dot(b0, n), dot(b1, n));
+}
+
+// Capsule pairs in the frame centred on A and scaled by the pair size:
+// the closest points of the axes, then the near-parallel overlap span.
 fn capsule_capsule_manifold(i: u32) {
     let a = pair_a[i];
     let b = pair_b[i];
+    let skin = pair_skin(i);
     let ca = plane_center(i, a);
     let cb = plane_center(i, b);
     let relative = plane_add(i, cb, PlanePair(-ca.high, -ca.low));
@@ -386,100 +259,48 @@ fn capsule_capsule_manifold(i: u32) {
         atomicOr(&resident_status[0], FAULT_NONFINITE);
         return;
     }
-    let center = delta / scale;
+    let centre = delta / scale;
     let axis_a = quat_rotate(world_xf_of(a).rotation, vec3<f32>(0.0, 1.0, 0.0));
     let axis_b = quat_rotate(world_xf_of(b).rotation, vec3<f32>(0.0, 1.0, 0.0));
     let a0 = -axis_a * (da.x / scale);
     let a1 = -a0;
-    let b0 = center - axis_b * (db.x / scale);
-    let b1 = center + axis_b * (db.x / scale);
+    let b0 = centre - axis_b * (db.x / scale);
+    let b1 = centre + axis_b * (db.x / scale);
     let ra = da.y / scale;
     let rb = db.y / scale;
-    var candidates: array<CapsuleClosest, 5>;
-    candidates[0] = capsule_closest(a0, a1, b0, b1);
-    candidates[1] = CapsuleClosest(a0, capsule_project(a0, b0, b1), false);
-    candidates[2] = CapsuleClosest(a1, capsule_project(a1, b0, b1), false);
-    candidates[3] = CapsuleClosest(capsule_project(b0, a0, a1), b0, false);
-    candidates[4] = CapsuleClosest(capsule_project(b1, a0, a1), b1, false);
+    let max_dist = skin.y / scale;
+    let extent = 2.0 * max(da.x + da.y, db.x + db.y) / scale;
+    let closest = capsule_closest(a0, a1, b0, b1);
+    let gap = closest.b - closest.a;
+    var distance = length(gap);
+    var n = gap / distance;
     let cross_axis = cross(axis_a, axis_b);
     let cross_length = length(cross_axis);
-    let near_parallel = cross_length <= 64.0 * 1.1920929e-7;
-    var endpoint_support = false;
-    for (var j = 1u; j < 5u; j += 1u) {
-        if (length(candidates[j].b - candidates[j].a) < ra + rb) { endpoint_support = true; }
+    if (closest.interior && cross_length > 64.0 * 1.1920929e-7) {
+        let perpendicular = cross_axis / cross_length;
+        let signed_distance = dot(gap, perpendicular);
+        n = select(-perpendicular, perpendicular, signed_distance >= 0.0);
+        distance = abs(signed_distance);
     }
-    var normals: array<vec3<f32>, 5>;
-    var midpoints: array<vec3<f32>, 5>;
-    var depths: array<f32, 5>;
-    var points_a: array<vec3<f32>, 5>;
-    var points_b: array<vec3<f32>, 5>;
-    var count = 0u;
-    let tolerance = 64.0 * 1.1920929e-7 * max(max(da.x, da.y), max(db.x, db.y)) / scale;
-    for (var j = 0u; j < 5u; j += 1u) {
-        if (j == 0u && near_parallel && endpoint_support) { continue; }
-        let gap = candidates[j].b - candidates[j].a;
-        var distance = length(gap);
-        var normal = vec3<f32>(0.0, select(-1.0, 1.0, a < b), 0.0);
-        if (distance > 0.0) { normal = gap / distance; }
-        if (candidates[j].interior && !near_parallel) {
-            let perpendicular = cross_axis / cross_length;
-            let signed_distance = dot(gap, perpendicular);
-            normal = select(-perpendicular, perpendicular, signed_distance >= 0.0);
-            distance = abs(signed_distance);
+    var witness_sep = distance - ra - rb;
+    if (!(distance > 1e-6 * extent)) {
+        n = unit_or_zero(centre);
+        if (all(n == vec3<f32>(0.0))) { n = vec3<f32>(0.0, 1.0, 0.0); }
+        var across = unit_or_zero(cross(a1 - a0, b1 - b0));
+        across = select(across, -across, dot(across, centre) < 0.0);
+        if (!all(across == vec3<f32>(0.0))
+            && segment_depth(a0, a1, b0, b1, across) < segment_depth(a0, a1, b0, b1, n)) {
+            n = across;
         }
-        let depth = ra + rb - distance;
-        if (depth <= 0.0) {
-            continue;
-        }
-        let pa = candidates[j].a + normal * ra;
-        let pb = candidates[j].b - normal * rb;
-        let midpoint = (pa + pb) * 0.5;
-        var duplicate = false;
-        for (var k = 0u; k < count; k += 1u) {
-            if (length(midpoints[k] - midpoint) <= tolerance && dot(normals[k], normal) >= 1.0 - 64.0 * 1.1920929e-7) {
-                duplicate = true;
-            }
-        }
-        if (duplicate) { continue; }
-        normals[count] = normal;
-        midpoints[count] = midpoint;
-        depths[count] = depth;
-        points_a[count] = pa;
-        points_b[count] = pb;
-        count += 1u;
+        witness_sep = -segment_depth(a0, a1, b0, b1, n) - ra - rb;
     }
-    if (count > 4u) {
-        var shallowest = 0u;
-        for (var j = 1u; j < count; j += 1u) {
-            if (depths[j] < depths[shallowest]) { shallowest = j; }
-        }
-        for (var j = shallowest; j + 1u < count; j += 1u) {
-            normals[j] = normals[j + 1u];
-            depths[j] = depths[j + 1u];
-            points_a[j] = points_a[j + 1u];
-            points_b[j] = points_b[j + 1u];
-        }
-        count = 4u;
+    raw_count = 0u;
+    if (witness_sep <= max_dist) {
+        feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), n, ra, rb, max_dist,
+            closest.a + n * ra, witness_sep);
+        reduce_contacts();
     }
-    for (var j = 0u; j < count; j += 1u) {
-        let pa = ca.high + (ca.low + points_a[j] * scale);
-        let pb = ca.high + (ca.low + points_b[j] * scale);
-        let depth = depths[j] * scale;
-        if (!finite4(vec4<f32>(normals[j], depth)) || !finite4(vec4<f32>(pa, 0.0)) || !finite4(vec4<f32>(pb, 0.0))) {
-            atomicOr(&resident_status[0], FAULT_NONFINITE);
-            return;
-        }
-        let base = (i * MANIFOLD_POINTS + j) * EPA_OUT_STRIDE;
-        for (var lane = 0u; lane < 3u; lane += 1u) {
-            manifold_points[base + lane] = normals[j][lane];
-            manifold_points[base + 4u + lane] = pa[lane];
-            manifold_points[base + 8u + lane] = pb[lane];
-        }
-        manifold_points[base + 3u] = depth;
-        manifold_points[base + 12u] = bitcast<f32>(STATUS_OK);
-    }
-    atomicStore(&manifold_counts[i], count);
-    if (count > 0u) { copy_first_contact(i); }
+    emit_contacts(i, false, skin.x, ca.high, ca.low, scale);
 }
 
 @compute @workgroup_size(64)
@@ -498,6 +319,7 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (overlap_in[i] == 5u) { sphere_sphere_manifold(i); return; }
     if (overlap_in[i] == 6u) { capsule_capsule_manifold(i); return; }
     if (overlap_in[i] != 1u) { return; }
+    support_inflation = pair_skin(i).y;
     epa_pair(i);
     let base = i * EPA_OUT_STRIDE;
     if (bitcast<u32>(epa_out[base + 12u]) == STATUS_FALLBACK) {
@@ -514,9 +336,10 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
     }
     if (bitcast<u32>(epa_out[base + 12u]) == STATUS_OK) {
-        atomicStore(&manifold_counts[i], 1u);
-        for (var lane = 0u; lane < EPA_OUT_STRIDE; lane += 1u) {
-            manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane] = epa_out[base + lane];
-        }
+        let skin = pair_skin(i);
+        let normal = vec3<f32>(epa_out[base], epa_out[base + 1u], epa_out[base + 2u]);
+        let point_a = vec3<f32>(epa_out[base + 4u], epa_out[base + 5u], epa_out[base + 6u]) - normal * skin.y;
+        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
+        convex_manifold(i, normal, point_a, skin);
     }
 }

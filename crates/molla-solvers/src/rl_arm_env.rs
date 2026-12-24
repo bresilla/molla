@@ -146,7 +146,7 @@ impl VectorizedArmEnv {
         let home_targets = repeat_home(cfg.num_envs);
         controller.set_joint_targets(&home_targets, &mut control)?;
 
-        let solver = FeatherstoneSolver::new();
+        let solver = FeatherstoneSolver::new_cpu();
         let mut env = Self {
             goals: vec![Vec3::ZERO; cfg.num_envs],
             goal_rots: vec![Quat::IDENTITY; cfg.num_envs],

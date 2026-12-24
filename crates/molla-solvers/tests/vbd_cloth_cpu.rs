@@ -672,14 +672,6 @@ fn vbd_cloth_tracks_two_link_kinematic_articulation_without_penetration() {
     );
     b.add_shape_sphere(tip, radius, Transform::IDENTITY)
         .unwrap();
-    b.add_joint_revolute(
-        base,
-        tip,
-        Transform::IDENTITY,
-        Transform::from_translation(Vec3::new(-link_len, 0.0, 0.0)),
-        Vec3::Z,
-    )
-    .unwrap();
     let model = b.build().unwrap();
 
     let mut s_a = model.state().unwrap();

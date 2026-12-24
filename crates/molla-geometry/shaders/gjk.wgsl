@@ -182,9 +182,19 @@ struct SupportPair {
     b: vec3<f32>,
 };
 
+// Radius added around shape A's support, zero unless a caller sets it.
+var<private> support_inflation: f32;
+
+fn inflation_along(dir: vec3<f32>) -> vec3<f32> {
+    let scale = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
+    if (!(support_inflation > 0.0) || !(scale > 0.0)) { return vec3<f32>(0.0); }
+    let unit = dir / scale;
+    return unit * (support_inflation / length(unit));
+}
+
 fn minkowski_support_pair(sa: u32, sb: u32, dir: vec3<f32>) -> SupportPair {
     var out: SupportPair;
-    out.a = world_support(sa, dir);
+    out.a = world_support(sa, dir) + inflation_along(dir);
     out.b = world_support(sb, -dir);
     out.w = out.a - out.b;
     return out;

@@ -40,17 +40,17 @@ and the VJP walks it backwards:
 
 ## Supported features
 
-Revolute, prismatic and fixed joints; substeps; joint damping; explicit drives
+Revolute, prismatic and fixed joints; substeps; explicit drives
 in every target mode; motor and effort caps; velocity caps; world-frame body
 wrenches.
 
 `forward` returns an error for:
 
-- contacts, the GPU backend and stable motor feedback;
+- contacts, the GPU backend, RK4 integration and stable motor feedback;
 - multi-DoF and cable joints, reversed and disabled joints, finite joint limits;
-- mimic and equality constraints, muscles, joint compliance;
+- equality constraints (connect, weld, joint), muscles, joint compliance;
 - kinematic or fixed bodies, and bodies without a joint;
-- acceleration motors and brakes.
+- acceleration motors, brakes and global body damping.
 
 ## Tests
 

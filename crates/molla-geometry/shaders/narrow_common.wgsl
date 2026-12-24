@@ -1,7 +1,7 @@
 
 @group(3) @binding(1) var<storage, read> resident_count: array<u32>;
 @group(3) @binding(2) var<storage, read_write> resident_status: array<atomic<u32>>;
-@group(3) @binding(3) var<storage, read> collision_permissions: array<vec4<u32>>;
+@group(3) @binding(3) var<storage, read> shape_filters: array<vec4<u32>>;
 @group(3) @binding(4) var<storage, read> collision_exclusions: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> plane_position_residues: array<vec4<f32>>;
 
@@ -61,8 +61,8 @@ fn resident_pair_valid(i: u32) -> bool {
 fn resident_pair_allowed(i: u32) -> bool {
     let a = pair_a[i];
     let b = pair_b[i];
-    let pa = collision_permissions[a];
-    let pb = collision_permissions[b];
+    let pa = shape_filters[2u * a];
+    let pb = shape_filters[2u * b];
     if ((pa.x & 1u) == 0u || (pb.x & 1u) == 0u) { return false; }
     if (u._pad1 == 0u && ((pa.x | pb.x) & 2u) != 0u) { return false; }
     let ba = shape_body[a];
@@ -84,4 +84,13 @@ fn resident_pair_allowed(i: u32) -> bool {
         else { hi = mid; }
     }
     return true;
+}
+
+// Contact margin and detection distance of pair `i`: the larger margin,
+// and that margin plus the larger gap.
+fn pair_skin(i: u32) -> vec2<f32> {
+    let a = shape_filters[2u * pair_a[i] + 1u];
+    let b = shape_filters[2u * pair_b[i] + 1u];
+    let margin = max(bitcast<f32>(a.x), bitcast<f32>(b.x));
+    return vec2<f32>(margin, margin + max(bitcast<f32>(a.y), bitcast<f32>(b.y)));
 }

@@ -11,7 +11,6 @@ pub(super) fn integrate(
     qd_in: &[Real],
     q_dd: &[Real],
     dt: Real,
-    joint_damping: Real,
     rigorous_distance: bool,
     external_scalar_bounds: bool,
     cap_rates: bool,
@@ -55,9 +54,8 @@ pub(super) fn integrate(
                 }
                 let qd_old = qd_in[dof_idx];
                 let qd_int = qd_old + q_dd[dof_idx] * dt;
-                let qd_damped = qd_int * (1.0 - joint_damping * dt).max(0.0);
                 let qd_capped = cap(
-                    qd_damped,
+                    qd_int,
                     velocity_limit.get(dof_idx).copied().unwrap_or(Real::NAN),
                 );
                 let q_pred = q_in[coord_idx] + qd_capped * dt;
@@ -90,8 +88,6 @@ pub(super) fn integrate(
                     q_dd.get(dof_idx + 2).copied().unwrap_or(0.0),
                 );
                 omega += alpha * dt;
-                let damp = (1.0 - joint_damping * dt).max(0.0);
-                omega *= damp;
                 for k in 0..3 {
                     omega[k] = cap(omega[k], velocity_limit[dof_idx + k]);
                 }
@@ -152,9 +148,6 @@ pub(super) fn integrate(
                 );
                 v += a_lin * dt;
                 omega += alpha * dt;
-                let damp = (1.0 - joint_damping * dt).max(0.0);
-                v *= damp;
-                omega *= damp;
                 for k in 0..3 {
                     v[k] = cap(v[k], velocity_limit[dof_idx + k]);
                     omega[k] = cap(omega[k], velocity_limit[dof_idx + 3 + k]);
@@ -311,9 +304,8 @@ pub(super) fn integrate(
                 for k in 0..2 {
                     let qd_old = qd_in[dof_idx + k];
                     let qd_int = qd_old + q_dd[dof_idx + k] * dt;
-                    let qd_damped = qd_int * (1.0 - joint_damping * dt).max(0.0);
                     let qd_capped = cap(
-                        qd_damped,
+                        qd_int,
                         velocity_limit
                             .get(dof_idx + k)
                             .copied()
@@ -378,7 +370,6 @@ mod tests {
                     &vec![0.25; count],
                     &vec![0.; count],
                     1.,
-                    0.,
                     false,
                     false,
                     cap_rates,
