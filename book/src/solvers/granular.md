@@ -98,5 +98,5 @@ wrench goes through the persistent body force, not a host force callback.
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
 | `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
 | `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
-| `make test-granular-agarwal` | wheel C against Agarwal et al. 2019 on medium sand at a 5 mm grid (fitted friction angle), and the change at 2.5 mm |
+| `make test-granular-agarwal` | wheel C on medium sand at a 5 mm grid against Agarwal et al. 2019: sinkage and torque within 1.5x the error of their MPM at 80 and 130 N; drawbar pull, a known failure; the change at 2.5 mm |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |
