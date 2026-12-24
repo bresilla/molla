@@ -233,7 +233,7 @@ fn sampled_properties(lo: Vec3, hi: Vec3, inside: impl Fn(Vec3) -> bool) -> Resu
                 if inside(p) {
                     mass += volume;
                     first += p * volume;
-                    second = second + outer(p, p) * volume;
+                    second += outer(p, p) * volume;
                 }
             }
         }
