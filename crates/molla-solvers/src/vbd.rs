@@ -1,73 +1,39 @@
-//! Vertex Block Descent (VBD) cloth + Augmented VBD soft-on-rigid
-//! coupling — Stage 20 (P1).
-//!
-//! ## Why VBD over Style3D
-//!
-//! Newton ships two specialised soft-body backends:
-//!
-//! - **Style3D** — cloth-only projective dynamics with a global PCG
-//!   linear solve. Strong on garment / drape workloads, smaller scope.
-//! - **VBD + Augmented VBD** — broader: cloth + soft-on-rigid coupling
-//!   + cable joints + persistent self-contact.
-//!
-//! For molla v1 we picked **VBD** because:
-//! 1. Its rigid coupling story (Augmented VBD) unblocks soft-on-rigid
-//!    demos that Style3D can't do.
-//! 2. The vertex-block structure parallelises naturally onto WGSL —
-//!    every vertex is a small (3×3) Newton block, dispatched in
-//!    colour passes that mirror the existing XPBD particles kernel.
-//! 3. The CABLE joint (rope + bend) is on the roadmap; keeping the
-//!    door open for it is more valuable than Style3D's garment focus.
-//!
-//! The choice is recorded in `PLAN.md` Stage 20 + Decision Log.
+//! Vertex Block Descent (VBD) for cloth, cables and soft bodies, with rigid bodies as
+//! 6-DoF blocks of the same sweep.
 //!
 //! ## Algorithm
 //!
-//! Implicit Euler: each substep solves
-//!   `(M/dt² + Σ Hₑ(x)) Δx = M/dt² (y - x) + Σ fₑ(x)`
+//! Implicit Euler: each substep minimises
+//!   `½ |x - y|²_M / dt² + E(x)`
 //! where `y = x_n + dt·(v_n + dt·g)` is the inertial target.
 //!
-//! VBD's trick is to do this with **per-vertex** Gauss-Seidel sweeps:
-//! at each outer iteration, every vertex assembles the 3×3 row of
-//! the Hessian + residual that it owns, inverts it locally, and
-//! writes back `x_v ← x_v + H_v⁻¹ g_v`. Within a colour, no two
-//! vertices share a constraint, so the sweep is race-free in WGSL.
+//! Every outer iteration sweeps the particle colours; each vertex assembles its 3×3
+//! block (inertia, springs, Stable Neo-Hookean membranes and tets from
+//! `molla_math::constitutive`, plate bending hinges, soft and rigid contacts) and takes
+//! one Newton step `x_v ← x_v + H_v⁻¹ f_v`. No two vertices of a colour share an
+//! element, so the sweep is race-free on the GPU.
 //!
-//! Compared to XPBD:
-//! - VBD inherits the **stiffness scale** correctly (it's a true
-//!   implicit integrator); high-k cloth doesn't explode at modest
-//!   substep counts.
-//! - VBD doesn't suffer XPBD's "more iterations ⇒ effectively stiffer"
-//!   coupling — convergence improves cloth fidelity without changing
-//!   material behaviour.
+//! ## Elements
 //!
-//! ## Augmented VBD (rigid coupling)
+//! - Springs with optional strain caps, projected outward from the pins after the sweep.
+//! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
+//!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
+//! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
 //!
-//! For v1 the rigid-side support is the simplest AVBD variant: a
-//! quadratic penalty `½ k_c · max(pen, 0)²` against each rigid SDF,
-//! folded into the per-vertex block as an extra force/Hessian
-//! contribution. No augmented-Lagrangian dual updates, no friction.
-//! That's enough for the deliverable demo (cloth wrapping a kinematic
-//! sphere); friction + dual updates land in a follow-up stage along
-//! with the CABLE joint and Dahl friction.
+//! ## Rigid bodies
 //!
-//! ## Out of scope for v1 (deferred per `PLAN.md` Stage 20)
-//!
-//! - CABLE joint constraints (stretch + bend on rope-like structures).
-//! - Dahl hysteresis friction (smooth stick-slip; needed by CABLE).
-//! - Hard-mode AVBD with augmented-Lagrangian dual updates.
-//! - MPM coupling.
-//! - Tetrahedral / volumetric soft bodies (only triangle-cloth + spring
-//!   constraints in v1; the per-vertex block is built to extend
-//!   trivially when tet adjacency is wired through).
+//! Particles contact the model's shapes with a penalty normal force, damping over the
+//! penetration gained in the substep and regularised Coulomb friction against the
+//! surface motion. Dynamic bodies are solved after each particle sweep as 6-DoF blocks
+//! against their inertial target and the equal and opposite contact reactions;
+//! kinematic and fixed bodies hold their pose and move contacts by their velocity.
+//! Hard mode adds an augmented-Lagrangian normal force per particle.
 //!
 //! ## References
 //!
 //! - Chen, Liu, Yang & Yuksel (2024). *Vertex Block Descent.* SIGGRAPH.
 //! - Giles, Diaz & Yuksel (2025). *Augmented Vertex Block Descent.*
 //!   ACM Trans. Graph. 44(4).
-//! - `xtra/newton/newton/_src/solvers/vbd/` — reference implementation; we
-//!   mirror its structure but reimplement clean.
 
 #[cfg(feature = "gpu")]
 use crate::core::Error;
@@ -544,10 +510,6 @@ impl Solver for VbdSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
-        // VBD operates on particles + springs only in v1. Bodies pass
-        // through untouched (the demo scenes use kinematic-rigid
-        // shapes, which the soft-contact pass reads via the model
-        // shape arrays — no body integration needed here).
         if model.particle_count == 0 {
             return Ok(());
         }

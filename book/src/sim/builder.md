@@ -191,25 +191,38 @@ soft XPBD pass.
 ## Cloth + tet meshes
 
 ```rust,ignore
+// Spring cloth (XPBD or VBD)
 pub fn add_cloth_grid(&mut self, ...) -> ClothGridResult;
 pub fn add_cloth_grid_with_bending(&mut self, ...) -> ClothGridResult;
 pub fn add_triangle(&mut self, v0: u32, v1: u32, v2: u32) -> usize;
 
-pub fn add_tet_mesh(&mut self, particles: &[u32], tets: &[[u32; 4]],
-    material: MaterialNeoHookean) -> Result<TetMeshId>;
+// Finite-element cloth (VBD): membranes, plate bending hinges, optional strain cap
+pub fn add_cloth_mesh(&mut self, vertices: &[Vec3], triangles: &[[u32; 3]],
+    material: ClothMaterial, particle_radius: Real, world: WorldId) -> Result<ClothMeshId>;
+pub fn add_cloth_sheet(&mut self, origin: Vec3, u_axis: Vec3, v_axis: Vec3,
+    nx: u32, ny: u32, material: ClothMaterial, particle_radius: Real,
+    world: WorldId) -> Result<ClothGrid>;
 
-pub fn add_tet_mesh_per_material(&mut self, particles, tets,
-    materials: &[MaterialNeoHookean],
-    material_idx: &[u32]) -> Result<TetMeshId>;
+pub fn add_tet_mesh(&mut self, tets: &[[u32; 4]], youngs_modulus: Real,
+    poisson_ratio: Real, rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
+pub fn add_tet_mesh_with_material(&mut self, tets: &[[u32; 4]],
+    material: TetMaterial, rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
+pub fn add_tet_mesh_per_material(&mut self, tets: &[[u32; 4]],
+    materials: &[TetMaterial], material_idx: &[u32],
+    rest_volume: Option<&[Real]>) -> Result<TetMeshId>;
 
 pub fn set_tet_mesh_self_collision(&mut self, id: TetMeshId, enable: bool);
 pub fn set_tet_mesh_friction(&mut self, mesh: TetMeshId, mu: Real);
 pub fn set_tet_mesh_restitution(&mut self, mesh: TetMeshId, e: Real);
 ```
 
-`MaterialNeoHookean` carries Young's modulus, Poisson ratio, and the
-plasticity knobs (yield stress, hardening, kinematic hardening — see
-[VBD plasticity](../solvers/vbd.md#plasticity)).
+`ClothMaterial::neo_hookean(E, nu, thickness, areal_density)` builds a Stable
+Neo-Hookean membrane with plate bending rigidity `E t^3 / (12 (1 - nu^2))`;
+`with_bending(D)` overrides the rigidity and `with_max_stretch(s)` caps every edge at
+`(1 + s)` times its rest length. `TetMaterial` holds an elastic model from
+`molla_math::constitutive` (`neo_hookean(E, nu)` by default), optional von Mises
+plasticity (`with_plasticity`) and viscosity (`with_viscosity`) — see
+[VBD plasticity](../solvers/vbd.md#plasticity).
 
 ## Equality, mimic, muscle
 
