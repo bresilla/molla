@@ -7,7 +7,7 @@ struct Contact {
     endpoints: vec4<u32>, relative_velocity: vec4<f32>, surface_velocity: vec4<f32>,
     force_on_b: vec4<f32>, penalty: vec4<f32>,
 }
-struct Params { capacity: u32, bodies: u32, shapes: u32, points: u32, regularized: u32, pad0: u32, pad1: u32, pad2: u32 }
+struct Params { capacity: u32, bodies: u32, shapes: u32, points: u32, pad0: u32, pad1: u32, pad2: u32, pad3: u32 }
 
 @group(0) @binding(0) var<storage, read> pair_a: array<u32>;
 @group(0) @binding(1) var<storage, read> pair_b: array<u32>;
@@ -142,19 +142,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
             atomicOr(&status[0], NONFINITE); return;
         }
         row.normal_force.w = magnitude;
-        var force_vec = normal * magnitude;
-        if (u.regularized != 0u && mu.y > 0.0 && magnitude > 0.0) {
-            let belt_vec = row.surface_velocity.xyz;
-            let tangent = relative - normal * vn + (belt_vec - normal * dot(belt_vec, normal));
-            let speed = length(tangent);
-            let eps = row.penalty.w;
-            let smooth_speed = select(speed, 0.5 * (speed * speed / eps + eps), speed < eps);
-            if (smooth_speed > 0.0) {
-                let gain = min(row.penalty.z, mu.y * magnitude / smooth_speed);
-                force_vec -= tangent * gain;
-            }
-        }
-        row.force_on_b = vec4<f32>(force_vec, 0.0);
+        row.force_on_b = vec4<f32>(normal * magnitude, 0.0);
     }
     if (!finite(row.normal_force) || !finite(row.force_on_b) || !finite(row.relative_velocity) || !finite(row.surface_velocity)) {
         atomicOr(&status[0], NONFINITE); return;

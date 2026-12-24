@@ -720,7 +720,7 @@ fn dynamics_source_specializes_only_the_dispatch_mode() {
     assert!(!candidate.contains("uniforms.drift_only"));
     assert_eq!(candidate, source.replace("uniforms.drift_only", "0u"));
     for preserved in [
-        "uniforms.rigorous_d_solve",
+        "uniforms.rigorous_distance",
         "uniforms.compensated_coordinates",
         "react_mixed_stops(",
         "apply_joint_compliance(",
@@ -1291,9 +1291,7 @@ fn articulation_comparison_with_program(
                         input,
                         &control,
                         &Contacts::with_capacity(0),
-                        0.0,
                         0.0005,
-                        true,
                         true,
                         output,
                         None,

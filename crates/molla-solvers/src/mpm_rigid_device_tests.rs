@@ -345,9 +345,7 @@ fn device_bridge_feeds_actual_gpu_machine_and_restores_external_forces() {
     println!("device bridge fixture: soil ready");
     let mut solver = FeatherstoneSolver::new_gpu(&engine, scene.model())
         .unwrap()
-        .with_substeps(1)
-        .with_damping(0.0)
-        .with_rigorous_d_solve(true);
+        .with_substeps(1);
     println!("device bridge fixture: Featherstone ready");
     let mut bridge = PreparedMpmRigidDeviceBridge::new(
         engine.clone(),

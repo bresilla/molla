@@ -64,9 +64,7 @@ fn predictor_increment_is_independent_of_fused_rate_rounding_gpu() {
             &input,
             &control,
             &Contacts::with_capacity(0),
-            0.0,
             dt as f64,
-            true,
             false,
             &mut output,
             None,
@@ -95,12 +93,7 @@ fn predictor_retains_small_increments_and_velocity_overrides_gpu() {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    for (locked, cap, damping) in [
-        (false, f64::INFINITY, 0.0),
-        (false, 0.5, 0.0),
-        (true, f64::INFINITY, 0.0),
-        (false, f64::INFINITY, 0.25),
-    ] {
+    for (locked, cap) in [(false, f64::INFINITY), (false, 0.5), (true, f64::INFINITY)] {
         let mut builder = ModelBuilder::new();
         builder.set_world_gravity(WorldId(0), Vec3::ZERO);
         builder.begin_articulation();
@@ -137,9 +130,7 @@ fn predictor_retains_small_increments_and_velocity_overrides_gpu() {
                 &input,
                 &control,
                 &Contacts::with_capacity(0),
-                damping,
                 0.01,
-                true,
                 false,
                 &mut output,
                 None,
@@ -154,12 +145,9 @@ fn predictor_retains_small_increments_and_velocity_overrides_gpu() {
         } else if cap.is_finite() {
             assert_eq!(delta, -0.5);
             assert_eq!(velocity, 0.5);
-        } else if damping == 0.0 {
+        } else {
             assert_eq!(velocity, 1.0);
             assert!((delta - 1e-8).abs() < 1e-13, "delta={delta}");
-        } else {
-            assert!((delta + 0.0025).abs() < 1e-7, "delta={delta}");
-            assert!((velocity - 0.9975).abs() < 1e-7);
         }
         kernel
             .drift(

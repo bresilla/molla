@@ -58,90 +58,84 @@ fn contact(a: u32, b: u32) -> Contacts {
 
 #[test]
 fn all_active_matches_ordinary_trajectory() {
-    for rigorous in [false, true] {
-        for substeps in [1, 2, 8] {
-            let (model, mut expected, control) = fixture(&(0..8).collect::<Vec<_>>());
-            let mut actual = expected.clone_host().unwrap();
-            let mut expected_next = expected.clone_host().unwrap();
-            let mut actual_next = expected.clone_host().unwrap();
-            let mut solver = FeatherstoneSolver::new_cpu()
-                .with_rigorous_d_solve(rigorous)
-                .with_stable_motor_feedback(true)
-                .with_substeps(substeps);
-            let contacts = Contacts::with_capacity(0);
-            for _ in 0..120 {
-                solver
-                    .step(
-                        &model,
-                        &expected,
-                        &control,
-                        &contacts,
-                        1.0 / 120.0,
-                        &mut expected_next,
-                    )
-                    .unwrap();
-                solver
-                    .step_active_articulations(
-                        &model,
-                        &actual,
-                        &control,
-                        &contacts,
-                        1.0 / 120.0,
-                        &mut actual_next,
-                        &[true; 8],
-                    )
-                    .unwrap();
-                assert_state(&actual_next, &expected_next);
-                std::mem::swap(&mut expected, &mut expected_next);
-                std::mem::swap(&mut actual, &mut actual_next);
-            }
+    for substeps in [1, 2, 8] {
+        let (model, mut expected, control) = fixture(&(0..8).collect::<Vec<_>>());
+        let mut actual = expected.clone_host().unwrap();
+        let mut expected_next = expected.clone_host().unwrap();
+        let mut actual_next = expected.clone_host().unwrap();
+        let mut solver = FeatherstoneSolver::new_cpu()
+            .with_stable_motor_feedback(true)
+            .with_substeps(substeps);
+        let contacts = Contacts::with_capacity(0);
+        for _ in 0..120 {
+            solver
+                .step(
+                    &model,
+                    &expected,
+                    &control,
+                    &contacts,
+                    1.0 / 120.0,
+                    &mut expected_next,
+                )
+                .unwrap();
+            solver
+                .step_active_articulations(
+                    &model,
+                    &actual,
+                    &control,
+                    &contacts,
+                    1.0 / 120.0,
+                    &mut actual_next,
+                    &[true; 8],
+                )
+                .unwrap();
+            assert_state(&actual_next, &expected_next);
+            std::mem::swap(&mut expected, &mut expected_next);
+            std::mem::swap(&mut actual, &mut actual_next);
         }
     }
 }
 
 #[test]
 fn selective_trajectory_matches_paused_and_resumed_simulations() {
-    for rigorous in [false, true] {
-        for substeps in [1, 2, 8] {
-            let ids = (0..8).collect::<Vec<_>>();
-            let (model, mut actual, control) = fixture(&ids);
-            let mut next = actual.clone_host().unwrap();
-            let mut separate: Vec<_> = ids
-                .iter()
-                .map(|&id| {
-                    let (model, state, control) = fixture(&[id]);
-                    let next = state.clone_host().unwrap();
-                    (model, state, control, next)
-                })
-                .collect();
-            let mut solver = FeatherstoneSolver::new_cpu()
-                .with_rigorous_d_solve(rigorous)
-                .with_stable_motor_feedback(true)
-                .with_substeps(substeps);
-            let contacts = Contacts::with_capacity(0);
-            for step in 0..120 {
-                let active: Vec<_> = ids.iter().map(|id| (step / 30 + id) % 3 == 0).collect();
-                solver
-                    .step_active_articulations(
-                        &model,
-                        &actual,
-                        &control,
-                        &contacts,
-                        1.0 / 120.0,
-                        &mut next,
-                        &active,
-                    )
-                    .unwrap();
-                std::mem::swap(&mut actual, &mut next);
-                for (local, (model, state, control, next)) in separate.iter_mut().enumerate() {
-                    if active[local] {
-                        solver
-                            .step(model, state, control, &contacts, 1.0 / 120.0, next)
-                            .unwrap();
-                        std::mem::swap(state, next);
-                    }
-                    assert_island(&actual, local, state);
+    for substeps in [1, 2, 8] {
+        let ids = (0..8).collect::<Vec<_>>();
+        let (model, mut actual, control) = fixture(&ids);
+        let mut next = actual.clone_host().unwrap();
+        let mut separate: Vec<_> = ids
+            .iter()
+            .map(|&id| {
+                let (model, state, control) = fixture(&[id]);
+                let next = state.clone_host().unwrap();
+                (model, state, control, next)
+            })
+            .collect();
+        let mut solver = FeatherstoneSolver::new_cpu()
+            .with_stable_motor_feedback(true)
+            .with_substeps(substeps);
+        let contacts = Contacts::with_capacity(0);
+        for step in 0..120 {
+            let active: Vec<_> = ids.iter().map(|id| (step / 30 + id) % 3 == 0).collect();
+            solver
+                .step_active_articulations(
+                    &model,
+                    &actual,
+                    &control,
+                    &contacts,
+                    1.0 / 120.0,
+                    &mut next,
+                    &active,
+                )
+                .unwrap();
+            std::mem::swap(&mut actual, &mut next);
+            for (local, (model, state, control, next)) in separate.iter_mut().enumerate() {
+                if active[local] {
+                    solver
+                        .step(model, state, control, &contacts, 1.0 / 120.0, next)
+                        .unwrap();
+                    std::mem::swap(state, next);
                 }
+                assert_island(&actual, local, state);
             }
         }
     }
@@ -725,7 +719,6 @@ fn selective_articulation_scaling() {
         let mut output = input.clone_host().unwrap();
         let contacts = Contacts::with_capacity(0);
         let mut solver = FeatherstoneSolver::new_cpu()
-            .with_rigorous_d_solve(true)
             .with_stable_motor_feedback(true);
         let masks: Vec<Vec<_>> = [0, 1, count]
             .into_iter()

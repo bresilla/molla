@@ -137,7 +137,6 @@ fn refreshed_machine_first_input_operators() {
             status: &outputs[4],
         },
         1.0 / 60.0 / 34.0,
-        0.0,
         PreparedGeneralizedPrediction::required_bytes(6, 10).unwrap(),
     )
     .unwrap();

@@ -408,7 +408,7 @@ fn many_procedural_chains_pd_drive_stays_finite_and_moves_to_targets() {
     let mut control = model.control();
     let targets = configure_targets(&mut control);
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.1);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.005;
     for _ in 0..1000 {
@@ -469,7 +469,7 @@ fn procedural_quadruped_tree_pd_targets_stay_finite_and_converge() {
         control.joint_target_kd.host_mut().unwrap()[i] = 18.0;
     }
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.1);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.004;
     for _ in 0..900 {
@@ -540,7 +540,7 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
     }
     let mut contacts = Contacts::with_capacity(256);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let mut max_hip_motion: Real = 0.0;
     for frame in 0..800 {
         pipeline.collide(&model, &input, &mut contacts).unwrap();
@@ -623,7 +623,7 @@ fn procedural_quadruped_tree_survives_floor_contacts_while_controlled() {
 
     let mut contacts = Contacts::with_capacity(256);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.003;
     let mut max_contacts = 0_u32;
@@ -718,7 +718,7 @@ fn procedural_humanoid_like_tree_pd_targets_stay_finite_and_branch_separated() {
     }
 
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.12);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let initial_q = s_a.joint_q.host().unwrap().to_vec();
     let dt: Real = 0.004;
     for _ in 0..900 {

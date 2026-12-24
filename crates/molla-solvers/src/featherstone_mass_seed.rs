@@ -67,7 +67,6 @@ fn seeded_steps_match_fresh_mass_after_mimic_fk_and_singular_changes() {
                 control.joint_motor_max_force.host_mut().unwrap()[dof] = 20.0;
             }
             let mut solver = FeatherstoneSolver::new_cpu()
-                .with_rigorous_d_solve(true)
                 .with_stable_motor_feedback(true)
                 .with_substeps(2);
             let mut pipeline = crate::geometry::CollisionPipeline::new();

@@ -164,19 +164,12 @@ fn run_xpbd_smoke(model: &Model, label: &str) {
 
 /// Run Featherstone on CPU.
 fn run_featherstone_smoke(model: &Model, label: &str) {
-    run_featherstone_smoke_with(model, label, 0.0, false);
-}
-
-/// Run Featherstone on CPU, with custom damping + rigorous-D-solve flag.
-fn run_featherstone_smoke_with(model: &Model, label: &str, damping: f64, rigorous_d: bool) {
     let mut s_a = model.state().expect("state_a");
     let mut s_b = model.state().expect("state_b");
     let control = model.control();
     let mut contacts = Contacts::with_capacity(2048);
     let mut pair_buf = Vec::new();
-    let mut solver = FeatherstoneSolver::new_cpu()
-        .with_damping(damping)
-        .with_rigorous_d_solve(rigorous_d);
+    let mut solver = FeatherstoneSolver::new_cpu();
     for _ in 0..SMOKE_STEPS {
         collide(model, &s_a, &mut contacts, &mut pair_buf).expect("collide");
         Solver::step(
@@ -1784,15 +1777,7 @@ fn build_joint_sampler_smoke() -> Model {
 
 #[test]
 fn scene_27_joint_sampler_smoke() {
-    // Featherstone CPU's default-path D-matrix solve (Stage-17 sequential
-    // rank-1 deflation) goes NaN on the ball joint at 240 Hz: the ball
-    // joint's D-block is non-diagonal in this scene's geometry, and the
-    // deflated update doesn't preserve that. The GPU-only sibling test
-    // `featherstone_multidof_gpu::ball_spherical_pendulum_falls_under_gravity_gpu`
-    // is stable; the viewer runs the GPU backend so this only bites the
-    // CPU smoke path. Workaround: enable `rigorous_d_solve` (dense
-    // Cholesky) — see Stage 17.1 docs.
-    run_featherstone_smoke_with(&build_joint_sampler_smoke(), "27 JointSampler", 0.1, true);
+    run_featherstone_smoke(&build_joint_sampler_smoke(), "27 JointSampler");
 }
 
 // ── Scene 28: Heightfield (waves + dropped primitives) ──────────────

@@ -75,7 +75,6 @@ fn native_prediction_actual_trajectory_replay() {
             status: &out[4],
         },
         f64::from(dt),
-        0.0,
         PreparedGeneralizedPrediction::required_bytes(6, 10).unwrap(),
     )
     .unwrap();

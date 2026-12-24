@@ -1541,11 +1541,8 @@ fn run(options: &Options) -> Result<(), String> {
     write_json(
         &options.output.join("solver.json"),
         &json!({
-            "joint_damping": solver.joint_damping,
             "stable_motor_feedback": solver.stable_motor_feedback,
-            "rigorous_d_solve": solver.rigorous_d_solve,
             "rigorous_distance": solver.rigorous_distance,
-            "regularized_friction": solver.regularized_friction,
             "momentum_transport": solver.momentum_transport,
             "contact_impacts": solver.contact_impacts,
             "construction_ms": construction_ms,

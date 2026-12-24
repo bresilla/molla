@@ -124,8 +124,6 @@ impl Probe {
             encoder.copy_buffer_to_buffer(source, 0, target, 0, source.size());
         }
         queue.submit([encoder.finish()]);
-        self.solver.joint_damping = reference.joint_damping;
-        self.solver.rigorous_d_solve = reference.rigorous_d_solve;
         self.solver.rigorous_distance = reference.rigorous_distance;
         self.solver.stable_motor_feedback = reference.stable_motor_feedback;
         self.solver.set_gpu_active_articulations(&[true])?;

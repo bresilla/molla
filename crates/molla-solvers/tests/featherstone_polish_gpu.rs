@@ -93,8 +93,7 @@ fn d6_angular_limit_holds_under_gravity_gpu() {
     control.upload_to_device(&device, &queue).unwrap();
     let contacts = Contacts::with_capacity(0);
     let mut solver = FeatherstoneSolver::new_gpu(&engine, &model)
-        .unwrap()
-        .with_damping(0.1);
+        .unwrap();
 
     let dt = 0.001_f64;
     let n_steps = 600;

@@ -38,7 +38,6 @@ fn validate(model: &Model, control: &Control, solver: &FeatherstoneSolver) -> Re
     let d = model.joint_dof_total;
     if !solver.gpu_uses_paired_rates()
         || solver.substeps != 1
-        || !solver.rigorous_d_solve
         || model.muscle_count != 0
         || model.joint_effort_limit.len() != d
         || model.joint_compliance.len() != d
@@ -232,7 +231,6 @@ impl PreparedNativePrediction {
                 status,
             },
             dt,
-            solver.joint_damping as f32,
             required - 8 * d - 32 * n,
             active,
         )?;
@@ -373,8 +371,7 @@ impl PreparedNativePrediction {
     ) -> Result<()> {
         validate(model, control, solver)?;
         solver.validate_gpu_prediction_device(&self.device)?;
-        self.graph
-            .validate_model(model, dt, solver.joint_damping as f32)?;
+        self.graph.validate_model(model, dt)?;
         if dt.to_bits() != self.dt.to_bits()
             || references(model, control, solver, input, output)? != self.references
         {

@@ -301,16 +301,13 @@ impl FeatherstoneSolver {
                 contacts,
                 sub_dt,
                 output,
-                self.joint_damping,
                 self.stable_motor_feedback,
-                self.rigorous_d_solve,
                 self.rigorous_distance,
                 &mut self.contact_forces,
                 &mut self.substep_efforts,
                 Some(&active),
                 &mut mass_seed,
                 defer_constraints,
-                self.regularized_friction,
             )?;
             constraints(self, &scratch, output, sub_dt, &mask, &mass_seed)?;
             for reading in &mut self.contact_forces {
@@ -368,16 +365,13 @@ impl FeatherstoneSolver {
                 contacts,
                 sub_dt,
                 output,
-                self.joint_damping,
                 self.stable_motor_feedback,
-                self.rigorous_d_solve,
                 self.rigorous_distance,
                 &mut self.contact_forces,
                 &mut self.substep_efforts,
                 Some(&active),
                 &mut crate::joint_mass::MassSeed::new(model),
                 false,
-                self.regularized_friction,
             )?;
             for reading in &mut self.contact_forces {
                 reading.sample_dt = sub_dt;

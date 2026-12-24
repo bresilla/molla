@@ -1095,13 +1095,10 @@ impl RuntimeGpu {
         let mut created = created?;
         trace("featherstone validated");
         created.substeps = solver.substeps;
-        created.joint_damping = solver.joint_damping;
-        created.rigorous_d_solve = self.native_prediction.is_some() || solver.rigorous_d_solve;
         created.rigorous_distance = solver.rigorous_distance;
         created.stable_motor_feedback = solver.stable_motor_feedback;
         created.contact_impacts = solver.contact_impacts;
         created.momentum_transport = solver.momentum_transport;
-        created.regularized_friction = solver.regularized_friction;
         let mut states = [scene.state().clone_host()?, scene.state().clone_host()?];
         for state in &mut states {
             state.upload_to_device(device, queue)?;
@@ -1603,10 +1600,6 @@ impl RuntimeGpu {
         let fast_no_contacts = no_host_contacts
             && compiled.reactions.is_none()
             && !solver.gpu_uses_paired_rates();
-        let regularized_only = solver.regularized_friction
-            && !solver.contact_impacts
-            && compiled.reactions.is_none()
-            && !solver.gpu_uses_paired_rates();
         #[cfg(test)]
         let has_probe = self.dynamics_probe.is_some() || self.fail_after_substep.is_some();
         #[cfg(not(test))]
@@ -2094,7 +2087,7 @@ impl RuntimeGpu {
                 }
                 let copy_contacts = !no_host_contacts;
                 if let Some(contacts) = &mut compiled.contacts {
-                    if fast_no_contacts || regularized_only {
+                    if fast_no_contacts {
                         if compiled.loops.is_some() || (use_momentum && compiled.momentum.is_some()) {
                             let mut encoder = device.create_command_encoder(&Default::default());
                             if let Some(loops) = &compiled.loops {
@@ -2611,7 +2604,7 @@ impl RuntimeGpu {
                 return Err(Error::Solver("nonfinite GPU cone reaction".into()));
             }
         }
-        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0) || regularized_only;
+        let skip_contact_readback = host_contacts.is_some_and(|c| c.count == 0);
         let contacts = if skip_contact_readback {
             Vec::new()
         } else {
