@@ -71,6 +71,31 @@ control.
 - `ActuatorLimit::Table { lengths, efforts }`: a symmetric bound interpolated
   linearly in the actuator length and held at the ends.
 
+## Actuator constants
+
+Muscles read two constants that depend on the model: the actuator length
+range, and `acc0`, the norm of the acceleration that a unit actuator force
+produces in the initial configuration (`|M⁻¹ · moment|`). A `MuscleCurve`
+with a negative `force` (the default, with `scale = 200`) has a peak force
+of `scale / acc0`. `molla_solvers` computes both, as MuJoCo's compiler does:
+
+```rust
+let opt = LengthRangeOptions::default();          // muscles only, keep set ranges
+compile_actuator_constants(&mut model, &opt)?;    // the model's own actuators
+set_actuator_constants(&mut model, &mut actuators, &opt)?;   // a host list
+```
+
+With `use_limit`, a limited hinge, slide or tendon transmission copies its
+limits (times the gear). Otherwise each direction is simulated without
+contacts: from the initial configuration, the actuator is pushed with the
+force that gives an acceleration of `accel` (default 20), with the velocity
+decayed by `exp(-dt / time_constant)` each step, for `total_time` seconds.
+Gravity, joint damping, springs, effort limits and cable muscles are off,
+and joint limits stay on. The extremes over the last `interval` seconds form
+the range, and each side must vary by less than `tolerance` of it, otherwise
+the call fails. Call this before uploading the model to a device: it edits
+the model during the simulation and then restores it.
+
 ## CPU bank
 
 `GeneralActuatorBank` owns a list of actuators and their activations, and
