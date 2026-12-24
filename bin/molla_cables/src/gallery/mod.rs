@@ -112,6 +112,7 @@ scenes! {
     jelly_cube,
     rope_bridge,
     quadrotor,
+    sensor_arm,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {

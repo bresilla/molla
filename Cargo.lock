@@ -1850,6 +1850,7 @@ dependencies = [
  "molla-core",
  "molla-geometry",
  "molla-math",
+ "molla-sensors",
  "molla-sim",
  "molla-solvers",
  "molla-vehicle",
