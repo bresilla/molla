@@ -120,7 +120,6 @@ fn solvers_reject_unsupported() {
         &resting,
         &contacts,
     );
-    assert_rejects(&mut vbd, "VbdSolver", &touching, &resting, &contacts);
     assert_rejects(
         &mut barrier,
         "BarrierSolver",
@@ -133,6 +132,7 @@ fn solvers_reject_unsupported() {
     coupled.joint_enabled.host_mut().unwrap().fill(0);
     let row = "equality row 0 (Joint)";
     assert_rejects(&mut xpbd, "XpbdSolver", row, &coupled, &none);
+    assert_rejects(&mut vbd, "VbdSolver", row, &coupled, &none);
 
     let (connected, connected_contacts) = resting_sphere(true);
     let mut featherstone = FeatherstoneSolver::new_cpu();
@@ -148,6 +148,7 @@ fn solvers_reject_unsupported() {
     step(&mut XpbdSolver::new_cpu(), &connected, &connected_contacts)
         .expect("XPBD steps a Free joint, contacts and Connect");
     step(&mut XpbdSolver::new_cpu(), &resting, &contacts).expect("XPBD steps contacts");
+    step(&mut VbdSolver::new_cpu(), &resting, &contacts).expect("VBD steps pipeline contacts");
     step(&mut FeatherstoneSolver::new_cpu(), &joint_row(), &none)
         .expect("Featherstone steps a Joint row");
 }
