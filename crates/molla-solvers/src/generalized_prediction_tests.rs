@@ -1,14 +1,5 @@
 use super::*;
 
-#[path = "generalized_prediction_replay_tests.rs"]
-mod replay;
-
-#[path = "generalized_prediction_input_tests.rs"]
-mod inputs;
-
-#[path = "generalized_prediction_refresh_tests.rs"]
-mod refreshed;
-
 #[test]
 fn generalized_prediction_shader_contract() {
     for width in [1, 10, 32] {

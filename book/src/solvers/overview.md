@@ -106,7 +106,6 @@ and tetrahedral solids.
 
 | Driver | Chapter | Notes |
 |---|---|---|
-| `MpmSimulation` | [MPM](./mpm.md) | explicit and semi-implicit grid MPM with rigid coupling; GPU only |
-| `implicit_mpm_step` | [Implicit Bingham](./mpm_implicit.md) | implicit MPM for yield-stress (Bingham) material on `MpmState`; CPU |
+| `GranularWorld` | [Granular media](./granular.md) | MLS-MPM sand, soil and grain with rigid coupling; GPU world, CPU reference substep |
 | `SphSimulation` | — | SPH fluid with rigid bodies; GPU only |
 | FEM steppers | [FEM](../fem/overview.md) | `molla::fem` |

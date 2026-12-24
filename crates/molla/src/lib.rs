@@ -79,6 +79,7 @@ pub use molla_compute_primitives as compute_primitives;
 pub use molla_core as core;
 pub use molla_fem as fem;
 pub use molla_geometry as geometry;
+pub use molla_granular as granular;
 pub use molla_kernels as kernels;
 pub use molla_math as math;
 pub use molla_optim as optim;

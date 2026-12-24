@@ -16,6 +16,7 @@ pub mod checks;
 pub mod look;
 pub mod rigid;
 pub mod run;
+pub mod sand;
 
 use crate::draw::Camera;
 pub use checks::{Check, Sample};
@@ -114,6 +115,12 @@ scenes! {
     quadrotor,
     sensor_arm,
     collision_pour,
+    sand_pour,
+    sand_collapse,
+    sand_silo,
+    sand_impact,
+    sand_wheel,
+    sand_footprint,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {

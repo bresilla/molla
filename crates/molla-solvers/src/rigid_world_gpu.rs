@@ -21,19 +21,6 @@ mod contacts;
 mod damping;
 #[path = "rigid_momentum_gpu.rs"]
 mod momentum;
-#[path = "rigid_soil_gpu.rs"]
-mod soil;
-#[path = "rigid_soil_completion.rs"]
-mod soil_completion;
-pub use soil::{
-    MpmSoilBodyContactMotion, MpmSoilBodyImpulse, MpmSoilBodyWrench, MpmSoilContactMotionFrame,
-    MpmSoilFrameLoadObservation, MpmSoilFrameLoads, MpmSoilFrameProfile, MpmSoilMachineTiming,
-    MpmSoilMotionInfo, MpmSoilNewtonWork, MpmSoilReactionInfo, MpmSoilRuntimeStats,
-    MpmSoilSurfaceFrame, MpmSoilTransferInfo, MpmSoilWrenchFrame,
-};
-#[cfg(test)]
-#[path = "rigid_dynamics_parity_tests.rs"]
-mod dynamics_parity;
 #[cfg(test)]
 #[path = "rigid_paired_runtime_tests.rs"]
 mod paired_runtime_tests;
@@ -58,9 +45,6 @@ pub(super) struct RuntimeGpu {
     execution: crate::kernels::FeatherstoneExecution,
     paired_rates: bool,
     native_prediction: Option<(Real, u64)>,
-    soil: Option<soil::RuntimeSoil>,
-    #[cfg(test)]
-    dynamics_probe: Option<dynamics_parity::Probe>,
     #[cfg(test)]
     fail_after_substep: Option<usize>,
 }
@@ -130,16 +114,6 @@ struct Compiled {
 }
 
 impl Compiled {
-    fn native_mass(&self) -> Option<[&wgpu::Buffer; 2]> {
-        self.native_prediction
-            .as_ref()
-            .map(|p| p.each_ref().map(|p| p.mass_matrix()))
-    }
-    fn native_jacobians(&self) -> Option<[&wgpu::Buffer; 2]> {
-        self.native_prediction
-            .as_ref()
-            .map(|p| p.each_ref().map(|p| p.com_jacobians()))
-    }
     fn failure(&self, engine: &Engine, status: u32) -> Error {
         let detail = self
             .contacts
@@ -170,29 +144,6 @@ impl Compiled {
 }
 
 const BREAK_STOP: u32 = 1 << 30;
-
-#[cfg(test)]
-fn trace_soil_runtime(stage: &str) {
-    if std::env::var_os("MOLLA_SOIL_RUNTIME_TRACE").is_some() {
-        eprintln!("soil runtime: {stage}");
-    }
-}
-
-#[cfg(test)]
-fn check_soil_submission(engine: &Engine, stage: &str) {
-    if std::env::var_os("MOLLA_SOIL_RUNTIME_GPU_CHECKPOINTS").is_some() {
-        eprintln!("soil GPU checkpoint: {stage} begin");
-        let result = engine.device().unwrap().poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(std::time::Duration::from_secs(5)),
-        });
-        if let Err(error) = result {
-            eprintln!("soil GPU checkpoint: {stage} failed: {error}");
-            std::process::exit(76);
-        }
-        eprintln!("soil GPU checkpoint: {stage} complete");
-    }
-}
 
 struct Segment {
     readings: ConstraintReadings,
@@ -332,7 +283,6 @@ impl RigidWorld {
             .ok_or_else(|| unsupported("missing GPU state"))?;
         if gpu.render_stamp.as_ref() != Some(&self.scene.dynamics_stamp())
             || compiled.stamp != self.scene.model_stamp()
-            || self.mpm_soil_stats().is_some_and(|soil| soil.faulted)
         {
             return Err(Error::Gpu(
                 "GPU body render state is not published for this scene".into(),
@@ -439,7 +389,7 @@ impl RigidWorld {
     }
 
     /// Constructs native force/direct-effort prediction with paired drift at a fixed substep.
-    /// Predictor storage covers both state parities; soil coupling borrows their mass matrices.
+    /// Predictor storage covers both state parities.
     pub fn from_scene_gpu_with_native_prediction(
         scene: RigidScene,
         engine: Arc<Engine>,
@@ -507,9 +457,6 @@ impl RigidWorld {
             execution,
             paired_rates,
             native_prediction,
-            soil: None,
-            #[cfg(test)]
-            dynamics_probe: None,
             #[cfg(test)]
             fail_after_substep: None,
         };
@@ -528,9 +475,6 @@ impl RigidWorld {
         validate(&self.scene)?;
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
-        }
-        if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
-            soil.validate_step(&self.scene)?;
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
@@ -578,9 +522,6 @@ impl RigidWorld {
             while completed < substeps {
                 validate(&self.scene)?;
                 sleeping.refresh(&self.scene, &self.wheels);
-                if let Some(soil) = &self.gpu.as_ref().unwrap().soil {
-                    soil.wake(&self.scene, &mut sleeping);
-                }
                 let remaining = substeps - completed;
                 let has_host_geometry = self
                     .scene
@@ -597,7 +538,6 @@ impl RigidWorld {
                 if !selected.iter().any(|&s| s)
                     && !active.iter().any(|&a| a)
                     && !needs_host_wrenches
-                    && self.gpu.as_ref().unwrap().soil.is_none()
                 {
                     break;
                 }
@@ -843,16 +783,6 @@ impl RigidWorld {
                 self.wheels.invalidate();
                 let gpu = self.gpu.as_mut().unwrap();
                 let failed_device = gpu.engine.check_device().is_err();
-                let soil_rollback = if failed_device {
-                    if let Some(soil) = &mut gpu.soil {
-                        soil.quarantine();
-                    }
-                    Ok(())
-                } else if let Some(soil) = &mut gpu.soil {
-                    soil.rollback(gpu.compiled.as_mut().map(|c| &mut c.states))
-                } else {
-                    Ok(())
-                };
                 if !failed_device {
                     if let Some((compiled, solver)) = original_gpu {
                         gpu.compiled = Some(compiled);
@@ -885,13 +815,10 @@ impl RigidWorld {
                 gpu.diagnostics.model_compilations = compilations;
                 self.reaction_frame = crate::joint_reactions::ReactionFrame::default();
                 self.solver.publish_frame_readouts(Vec::new(), Vec::new());
-                return soil_rollback.and(Err(error));
+                return Err(error);
             }
         };
         let gpu = self.gpu.as_mut().unwrap();
-        if let Some(soil) = &mut gpu.soil {
-            soil.commit();
-        }
         if let Some(contacts) = gpu.compiled.as_mut().and_then(|c| c.contacts.as_mut()) {
             contacts.commit_episodes(&self.scene);
         }
@@ -934,71 +861,18 @@ fn canonical_shape_exclusions(pairs: &[(molla_core::ShapeId, molla_core::ShapeId
 }
 
 fn map_read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<()> {
-    map_read_with_completion(device, buffer, None)
-}
-
-fn map_read_with_completion(
-    device: &wgpu::Device,
-    buffer: &wgpu::Buffer,
-    completion: Option<&soil_completion::CompletionDeadline<'_>>,
-) -> Result<()> {
     let (tx, rx) = std::sync::mpsc::channel();
     buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
         let _ = tx.send(r);
     });
-    let mapping = if let Some(completion) = completion {
-        completion.poll(device)?;
-        completion.receive(&rx)?
-    } else {
-        device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| Error::Gpu(e.to_string()))?;
-        rx.recv().map_err(|e| Error::Gpu(e.to_string()))?
-    };
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|e| Error::Gpu(e.to_string()))?;
+    let mapping = rx.recv().map_err(|e| Error::Gpu(e.to_string()))?;
     mapping.map_err(|e| Error::Gpu(e.to_string()))
 }
 
-fn defer_native_drift(native: bool, projected: bool, probe: bool) -> bool {
-    cfg!(feature = "deferred-native-drift") && native && projected && !probe
-}
-
-#[test]
-fn deferred_native_drift_selection() {
-    for native in [false, true] {
-        for projected in [false, true] {
-            for probe in [false, true] {
-                assert_eq!(
-                    defer_native_drift(native, projected, probe),
-                    cfg!(feature = "deferred-native-drift") && native && projected && !probe
-                );
-            }
-        }
-    }
-}
-
 impl RuntimeGpu {
-    fn has_prediction_probe(&self) -> bool {
-        #[cfg(test)]
-        {
-            self.dynamics_probe.is_some()
-        }
-        #[cfg(not(test))]
-        {
-            false
-        }
-    }
-
-    fn native_drift_deferred(&self) -> bool {
-        defer_native_drift(
-            self.compiled
-                .as_ref()
-                .is_some_and(|c| c.native_prediction.is_some()),
-            self.soil
-                .as_ref()
-                .is_some_and(|s| s.has_prepared_projection()),
-            self.has_prediction_probe(),
-        )
-    }
     fn compile(
         &mut self,
         scene: &mut RigidScene,
@@ -1446,8 +1320,6 @@ impl RuntimeGpu {
         host_contacts: Option<&Contacts>,
         refreshed_host: Option<&State>,
     ) -> Result<Segment> {
-        #[cfg(test)]
-        trace_soil_runtime("segment begin");
         let selected = selection.bodies;
         let active = selection.articulations;
         self.engine.check_device()?;
@@ -1502,35 +1374,7 @@ impl RuntimeGpu {
         let device = self.engine.device().unwrap();
         let queue = self.engine.queue().unwrap();
         scene.upload_controls_to_device(device, queue)?;
-        let prediction_probe = self.has_prediction_probe();
         let compiled = self.compiled.as_mut().unwrap();
-        if let Some(soil) = &mut self.soil {
-            soil.prepare(&self.engine, scene, &compiled.states)?;
-            if soil.projection_config.is_some()
-                && (compiled.contacts.is_some()
-                    || compiled.distance.is_some()
-                    || compiled.reactions.is_some())
-            {
-                return Err(Error::Solver(
-                    "mass coupling cannot share a separate constraint solver".into(),
-                ));
-            }
-            soil.prepare_projection(
-                &self.engine,
-                scene,
-                &compiled.states,
-                solver,
-                compiled.native_mass(),
-                compiled.native_jacobians(),
-            )?;
-        }
-        let deferred_drift = defer_native_drift(
-            compiled.native_prediction.is_some(),
-            self.soil
-                .as_ref()
-                .is_some_and(|s| s.has_prepared_projection()),
-            prediction_probe,
-        );
         solver.set_gpu_active_articulations(active)?;
         if let Some(distance) = &mut compiled.distance {
             distance.set_active(queue, active)?;
@@ -1596,8 +1440,6 @@ impl RuntimeGpu {
             0,
             bytemuck::bytes_of(&0u32),
         );
-        #[cfg(test)]
-        trace_soil_runtime("controls and input uploaded");
         let configured = solver.substeps;
         let no_host_contacts = host_contacts.is_some_and(|c| c.count == 0);
         let fast_no_contacts = no_host_contacts
@@ -1608,13 +1450,12 @@ impl RuntimeGpu {
             && compiled.reactions.is_none()
             && !solver.gpu_uses_paired_rates();
         #[cfg(test)]
-        let has_probe = self.dynamics_probe.is_some() || self.fail_after_substep.is_some();
+        let has_probe = self.fail_after_substep.is_some();
         #[cfg(not(test))]
         let has_probe = false;
         let single_batch = substeps >= 1
             && fast_no_contacts
             && !compiled.had_host_contacts
-            && self.soil.is_none()
             && compiled.native_prediction.is_none()
             && compiled.reactions.is_none()
             && !has_probe
@@ -1879,10 +1720,6 @@ impl RuntimeGpu {
                 compiled.contacts.as_ref().unwrap(),
             )?;
         }
-        if let Some(soil) = &mut self.soil {
-            soil.begin(&self.engine, sub_dt as f32)?;
-            soil.begin_profile(queue, sub_dt as f32, substeps);
-        }
         solver.substeps = 1;
         if use_momentum {
             if let Some(momentum) = &compiled.momentum {
@@ -1891,21 +1728,8 @@ impl RuntimeGpu {
         }
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = (|| {
-            #[cfg(test)]
-            trace_soil_runtime("frame prepared; refreshing kinematics");
-            #[cfg(test)]
-            check_soil_submission(&self.engine, "frame preparation");
-            let refresh_start = self
-                .soil
-                .as_ref()
-                .and_then(|soil| soil.profile_host_start());
             if scene.model().joint_count != 0 && !skip_gpu_refresh {
                 let [input, scratch] = &mut compiled.states;
-                solver.set_gpu_dispatch_timestamps(
-                    self.soil
-                        .as_mut()
-                        .and_then(|s| s.machine_timestamp("refresh", None)),
-                );
                 solver.refresh_gpu(scene.model(), input, scene.control(), scratch)?;
                 let mut encoder = device.create_command_encoder(&Default::default());
                 for (from, to) in [
@@ -1931,14 +1755,7 @@ impl RuntimeGpu {
                 }
                 queue.submit([encoder.finish()]);
             }
-            if let Some(soil) = &mut self.soil {
-                soil.profile_host_end(soil::ProfileHostStage::Refresh, refresh_start);
-            }
-            #[cfg(test)]
-            check_soil_submission(&self.engine, "kinematic refresh");
             for i in 0..substeps {
-                #[cfg(test)]
-                trace_soil_runtime(&format!("substep {i}/{substeps} begin"));
                 let mut next_had_host_contacts = compiled.had_host_contacts;
                 if let Some(contacts) = &compiled.contacts {
                     if let Some(host) = host_contacts {
@@ -1988,50 +1805,18 @@ impl RuntimeGpu {
                 if let Some(loops) = &compiled.loops {
                     loops.dispatch(&self.engine, i % 2, sub_dt);
                 }
-                if let Some(soil) = &mut self.soil {
-                    let start = soil.profile_host_start();
-                    soil.before_step(
-                        &self.engine,
-                        scene,
-                        &mut compiled.states,
-                        i % 2,
-                        sub_dt as f32,
-                    )?;
-                    soil.profile_host_end(soil::ProfileHostStage::Soil, start);
-                }
-                #[cfg(test)]
-                check_soil_submission(&self.engine, "soil coupling");
                 let [a, b] = &mut compiled.states;
                 let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
-                #[cfg(test)]
-                trace_soil_runtime("soil submitted; machine dispatch begin");
-                let dynamics_start = self
-                    .soil
-                    .as_ref()
-                    .and_then(|soil| soil.profile_host_start());
-                let dynamics_timestamps = self
-                    .soil
-                    .as_mut()
-                    .filter(|_| scene.model().joint_count != 0)
-                    .and_then(|s| s.machine_timestamp("dynamics", Some(i)));
                 if let Some(prediction) = &compiled.native_prediction {
-                    let predict = if deferred_drift {
-                        crate::native_prediction_gpu::PreparedNativePrediction::rates_profiled
-                    } else {
-                        crate::native_prediction_gpu::PreparedNativePrediction::step_profiled
-                    };
-                    predict(
-                        &prediction[i % 2],
+                    prediction[i % 2].step(
                         solver,
                         scene.model(),
                         scene.control(),
                         input,
                         output,
                         sub_dt,
-                        dynamics_timestamps,
                     )?;
                 } else {
-                    solver.set_gpu_dispatch_timestamps(dynamics_timestamps);
                     solver.step(
                         scene.model(),
                         input,
@@ -2040,57 +1825,6 @@ impl RuntimeGpu {
                         sub_dt,
                         output,
                     )?;
-                }
-                #[cfg(test)]
-                if let Some(probe) = &mut self.dynamics_probe {
-                    assert!(compiled.distance.is_none() && active == [true]);
-                    probe.check(&self.engine, solver, scene, input, output, sub_dt)?;
-                }
-                if let Some(soil) = &mut self.soil {
-                    soil.profile_host_end(soil::ProfileHostStage::Dynamics, dynamics_start);
-                }
-                let projected = if let Some(soil) = &mut self.soil {
-                    let start = soil.profile_host_start();
-                    let projected = soil.after_prediction(
-                        &self.engine,
-                        &mut compiled.states,
-                        i % 2,
-                        sub_dt as f32,
-                    )?;
-                    soil.profile_host_end(soil::ProfileHostStage::Soil, start);
-                    projected
-                } else {
-                    false
-                };
-                debug_assert!(!deferred_drift || projected);
-                let [a, b] = &mut compiled.states;
-                let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
-                #[cfg(test)]
-                trace_soil_runtime("machine dispatched");
-                #[cfg(test)]
-                check_soil_submission(&self.engine, "machine dynamics");
-                let corrections_start = self
-                    .soil
-                    .as_ref()
-                    .and_then(|soil| soil.profile_host_start());
-                if projected {
-                    #[cfg(test)]
-                    if let Some(probe) = &mut self.dynamics_probe {
-                        probe.before_drift(&self.engine, solver, scene, input, output, sub_dt)?;
-                    }
-                    solver.set_gpu_dispatch_timestamps(
-                        self.soil
-                            .as_mut()
-                            .and_then(|s| s.machine_timestamp("soil-corrected-drift", Some(i))),
-                    );
-                    solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
-                    if deferred_drift {
-                        output.body_f.mark_device_dirty();
-                    }
-                    #[cfg(test)]
-                    if let Some(probe) = &mut self.dynamics_probe {
-                        probe.after_drift(&self.engine, solver, output, sub_dt)?;
-                    }
                 }
                 let copy_contacts = !no_host_contacts;
                 if let Some(contacts) = &mut compiled.contacts {
@@ -2153,35 +1887,20 @@ impl RuntimeGpu {
                         solver.drift_gpu(scene.model(), input, scene.control(), sub_dt, output)?;
                     }
                 }
-                let momentum_timestamps = if use_momentum && compiled.momentum.is_some() {
-                    self.soil
-                        .as_mut()
-                        .and_then(|s| s.machine_timestamp("momentum", Some(i)))
-                } else {
-                    None
-                };
                 if let Some(reactions) = &compiled.reactions {
                     reactions.dispatch_before_halt(&self.engine, i % 2, sub_dt, i, |encoder| {
                         if use_momentum {
                             if let Some(momentum) = &compiled.momentum {
-                                momentum.encode_profiled(encoder, i % 2, momentum_timestamps.as_ref());
+                                momentum.encode_profiled(encoder, i % 2, None);
                             }
                         }
                     });
                 } else if use_momentum {
                     if let Some(momentum) = &compiled.momentum {
                         let mut encoder = device.create_command_encoder(&Default::default());
-                        momentum.encode_profiled(&mut encoder, i % 2, momentum_timestamps.as_ref());
+                        momentum.encode_profiled(&mut encoder, i % 2, None);
                         queue.submit([encoder.finish()]);
                     }
-                }
-                if let Some(soil) = &mut self.soil {
-                    soil.profile_host_end(soil::ProfileHostStage::Corrections, corrections_start);
-                    #[cfg(test)]
-                    check_soil_submission(&self.engine, "momentum transport");
-                    let start = soil.profile_host_start();
-                    soil.after_step(&mut compiled.states)?;
-                    soil.profile_host_end(soil::ProfileHostStage::Restore, start);
                 }
                 #[cfg(test)]
                 if self.fail_after_substep == Some(i) {
@@ -2192,42 +1911,8 @@ impl RuntimeGpu {
             Ok(())
         })();
         solver.substeps = configured;
-        if let Some(soil) = &mut self.soil {
-            soil.profile_submissions_finished();
-        }
-        #[cfg(test)]
-        trace_soil_runtime("substeps submitted; waiting for dispatch validation");
-        let completion = self
-            .soil
-            .as_ref()
-            .map(|soil| {
-                soil_completion::CompletionDeadline::new(
-                    self.engine.device_health().unwrap(),
-                    soil.completion_timeout,
-                )
-            })
-            .transpose()?;
-        let validation = if let Some(completion) = &completion {
-            completion.wait(device, scope.pop())?
-        } else {
-            wait(device, scope.pop())?
-        };
-        #[cfg(test)]
-        trace_soil_runtime("dispatch validation completed");
+        let validation = wait(device, scope.pop())?;
         (result, validation)
-        };
-        let completion = if single_batch {
-            None
-        } else {
-            self.soil
-                .as_ref()
-                .map(|soil| {
-                    soil_completion::CompletionDeadline::new(
-                        self.engine.device_health().unwrap(),
-                        soil.completion_timeout,
-                    )
-                })
-                .transpose()?
         };
         result?;
         if let Some(error) = validation {
@@ -2256,7 +1941,7 @@ impl RuntimeGpu {
                 8,
             );
             queue.submit([encoder.finish()]);
-            map_read_with_completion(device, &compiled.break_readback, completion.as_ref())?;
+            map_read(device, &compiled.break_readback)?;
             let mapped = molla_core::gpu_readback!(compiled.break_readback.slice(..));
             let header = bytemuck::pod_read_unaligned::<[u32; 3]>(&mapped);
             drop(mapped);
@@ -2282,9 +1967,6 @@ impl RuntimeGpu {
         if !batched_readback {
         let output = &compiled.states[substeps % 2];
         let mut encoder = device.create_command_encoder(&Default::default());
-        if let Some(soil) = &self.soil {
-            soil.resolve_machine_profile(&mut encoder);
-        }
         let buffers = [
             solver.gpu_status_buffer().unwrap(),
             output
@@ -2399,23 +2081,7 @@ impl RuntimeGpu {
         }
         queue.submit([encoder.finish()]);
         }
-        let (tx, rx) = std::sync::mpsc::channel();
-        compiled
-            .readback
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-        let mapping = if let Some(completion) = &completion {
-            completion.poll(device)?;
-            completion.receive(&rx)?
-        } else {
-            device
-                .poll(wgpu::PollType::wait_indefinitely())
-                .map_err(|e| Error::Gpu(e.to_string()))?;
-            rx.recv().map_err(|e| Error::Gpu(e.to_string()))?
-        };
-        mapping.map_err(|e| Error::Gpu(e.to_string()))?;
+        map_read(device, &compiled.readback)?;
         let mapped = molla_core::gpu_readback!(compiled.readback.slice(..));
         let status = bytemuck::pod_read_unaligned::<u32>(&mapped[..4]);
         let mut next = scene.state().clone_host()?;
@@ -2544,14 +2210,6 @@ impl RuntimeGpu {
         drop(mapped);
         compiled.readback.unmap();
         if status & !BREAK_STOP != 0 {
-            if let (Some(soil), Some(completion)) = (&self.soil, &completion)
-                && let Some(detail) = soil.fault_detail(&self.engine, completion)?
-            {
-                return Err(Error::Solver(format!(
-                    "GPU rigid runtime solver fault {}; {detail}",
-                    status & !BREAK_STOP
-                )));
-            }
             return Err(compiled.failure(&self.engine, status & !BREAK_STOP));
         }
         paired_decode?;
@@ -2618,7 +2276,7 @@ impl RuntimeGpu {
             compiled
                 .contacts
                 .as_ref()
-                .map(|contacts| contacts.readings(&self.engine, completed, sub_dt, completion.as_ref()))
+                .map(|contacts| contacts.readings(&self.engine, completed, sub_dt))
                 .transpose()?
                 .unwrap_or_default()
         };
