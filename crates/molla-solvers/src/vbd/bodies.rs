@@ -1,7 +1,7 @@
 //! Rigid bodies as 6-DoF blocks of the VBD sweep, coupled to particles through contact.
 
 use molla_core::{Error, Result};
-use molla_sim::{BodyFlags, Model};
+use molla_sim::{BodyFlags, Contacts, Model};
 
 use crate::math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
 
@@ -30,8 +30,15 @@ pub(crate) struct ContactLaw {
 }
 
 impl ContactLaw {
+    /// Normal contact force for penetration `depth` plus an augmented-Lagrangian `extra_normal`.
+    pub(crate) fn normal_force(&self, depth: Real, extra_normal: Real) -> Real {
+        self.stiffness * depth + extra_normal
+    }
+
     /// Force on the particle and its tangent for penetration `depth` along `normal`;
-    /// `extra_normal` is an augmented-Lagrangian normal force added before friction.
+    /// `extra_normal` is an augmented-Lagrangian normal force added before friction, and
+    /// `load` the lagged normal force bounding friction (the current one when `None`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn evaluate(
         &self,
         depth: Real,
@@ -39,9 +46,11 @@ impl ContactLaw {
         slip: Vec3,
         friction: Real,
         extra_normal: Real,
+        load: Option<Real>,
         dt: Real,
     ) -> (Vec3, Mat3) {
-        let normal_force = self.stiffness * depth + extra_normal;
+        let normal_force = self.normal_force(depth, extra_normal);
+        let load = load.unwrap_or(normal_force);
         let mut force = normal * normal_force;
         let nn = outer(normal, normal);
         let mut hessian = nn * self.stiffness;
@@ -52,10 +61,10 @@ impl ContactLaw {
         }
         let tangential = slip - normal * normal.dot(slip);
         let length = tangential.length();
-        if friction > 0.0 && normal_force > 0.0 && length > 0.0 {
+        if friction > 0.0 && load > 0.0 && length > 0.0 {
             let eps = self.friction_epsilon * dt;
             let reciprocal = if length > eps { 1.0 / length } else { (2.0 - length / eps) / eps };
-            let scale = friction * normal_force * reciprocal;
+            let scale = friction * load * reciprocal;
             force -= tangential * scale;
             hessian += (Mat3::IDENTITY - nn) * scale;
         }
@@ -75,6 +84,59 @@ pub(crate) struct Bodies {
     mass: Vec<Real>,
     inertia: Vec<Mat3>,
     com: Vec<Vec3>,
+    pairs: Vec<PairContact>,
+}
+
+/// Pipeline contact between two bodies, or a body and the static world, with each side's
+/// point anchored in its body frame (world frame for the static side).
+#[derive(Clone, Debug)]
+pub(crate) struct PairContact {
+    a: Option<usize>,
+    b: Option<usize>,
+    anchor_a: Vec3,
+    anchor_b: Vec3,
+    normal: Vec3,
+    friction: Real,
+}
+
+/// Anchors the pipeline contacts at the poses `q` they were detected at.
+pub(crate) fn pair_contacts(model: &Model, contacts: &Contacts, q: &[Transform]) -> Result<Vec<PairContact>> {
+    let n = contacts.count as usize;
+    if n == 0 {
+        return Ok(Vec::new());
+    }
+    let (ia, ib) = (contacts.a_index.host()?, contacts.b_index.host()?);
+    let (point, normal) = (contacts.point.host()?, contacts.normal.host()?);
+    let (depth, friction) = (contacts.depth.host()?, contacts.friction.host()?);
+    let side = |index: u32| -> Result<Option<usize>> {
+        match index {
+            u32::MAX => Ok(None),
+            i if (i as usize) < model.body_count && (i as usize) < q.len() => Ok(Some(i as usize)),
+            _ => Err(Error::Solver("VBD: contact body index out of range".into())),
+        }
+    };
+    let anchor = |body: Option<usize>, world: Vec3| match body {
+        Some(b) => q[b].rotation.conjugate() * (world - q[b].position),
+        None => world,
+    };
+    let mut out = Vec::with_capacity(n);
+    for c in 0..n {
+        let (a, b) = (side(ia[c])?, side(ib[c])?);
+        let nrm = normal[c].normalize_or_zero();
+        if nrm == Vec3::ZERO || !point[c].is_finite() || !depth[c].is_finite() {
+            continue;
+        }
+        let half = nrm * (0.5 * depth[c]);
+        out.push(PairContact {
+            a,
+            b,
+            anchor_a: anchor(a, point[c] + half),
+            anchor_b: anchor(b, point[c] - half),
+            normal: nrm,
+            friction: friction[c].max(0.0),
+        });
+    }
+    Ok(out)
 }
 
 fn advance(q: Transform, com: Vec3, velocity: SpatialVector, dt: Real) -> Transform {
@@ -89,6 +151,7 @@ impl Bodies {
         q: &[Transform],
         qd: &[SpatialVector],
         wrench: &[SpatialVector],
+        pairs: &[PairContact],
         dt: Real,
     ) -> Result<Self> {
         let n = model.body_count;
@@ -138,7 +201,46 @@ impl Bodies {
             mass,
             inertia,
             com,
+            pairs: pairs.to_vec(),
         })
+    }
+
+    /// World position at the current iterate of a point anchored on `body` (world point for
+    /// the static side) and its displacement over the substep.
+    fn anchored(&self, body: Option<usize>, anchor: Vec3, dt: Real) -> (Vec3, Vec3) {
+        let Some(b) = body else {
+            return (anchor, Vec3::ZERO);
+        };
+        let before = self.previous[b].position + self.previous[b].rotation * anchor;
+        if self.dynamic[b] {
+            let now = self.current[b].position + self.current[b].rotation * anchor;
+            return (now, now - before);
+        }
+        let motion = self.point_motion(b, before, dt);
+        (before + motion, motion)
+    }
+
+    /// Adds the pipeline contacts of `body` at the current iterate to its block.
+    fn add_pair_contacts(&self, body: usize, law: ContactLaw, block: &mut BodyBlock, dt: Real) {
+        let com = self.com_world(body);
+        for c in &self.pairs {
+            if c.a != Some(body) && c.b != Some(body) {
+                continue;
+            }
+            let (pa, da) = self.anchored(c.a, c.anchor_a, dt);
+            let (pb, db) = self.anchored(c.b, c.anchor_b, dt);
+            let depth = c.normal.dot(pa - pb);
+            if depth <= 0.0 {
+                continue;
+            }
+            let (force, hessian) = law.evaluate(depth, c.normal, db - da, c.friction, 0.0, None, dt);
+            if c.b == Some(body) {
+                block.add_point(pb - com, force, hessian, None);
+            }
+            if c.a == Some(body) {
+                block.add_point(pa - com, -force, hessian, None);
+            }
+        }
     }
 
     pub(crate) fn any_dynamic(&self) -> bool {
@@ -235,10 +337,12 @@ pub(crate) struct BodyBlock {
 
 impl BodyBlock {
     /// Adds force `force` with tangent `hessian` applied at offset `r` from the centre of mass.
-    pub(crate) fn add_point(&mut self, r: Vec3, force: Vec3, hessian: Mat3, radius: Real) {
+    pub(crate) fn add_point(&mut self, r: Vec3, force: Vec3, hessian: Mat3, radius: Option<Real>) {
         let rx = skew(r);
         self.reach = self.reach.max(r.length());
-        self.limit = if self.limit > 0.0 { self.limit.min(radius) } else { radius };
+        if let Some(radius) = radius {
+            self.limit = if self.limit > 0.0 { self.limit.min(radius) } else { radius };
+        }
         self.force += force;
         self.torque += r.cross(force);
         self.h_ll += hessian;
@@ -336,6 +440,7 @@ impl RigidShapes {
         x_prev: &[Vec3],
         radius: &[Real],
         dual: &[Real],
+        loads: &FrictionLoads,
         dt: Real,
     ) -> bool {
         if !rigid.any_dynamic() {
@@ -351,9 +456,14 @@ impl RigidShapes {
             for v in 0..x.len() {
                 if let Some(c) = self.contact(s, &xforms[s], rigid, x[v], x_prev[v], radius[v], dt) {
                     let extra = dual.get(v).copied().unwrap_or(0.0);
-                    let (force, hessian) = law.evaluate(c.depth, c.normal, c.slip, self.friction[s], extra, dt);
-                    blocks[body].add_point(c.point - com, -force, hessian, radius[v]);
+                    let (force, hessian) = law.evaluate(c.depth, c.normal, c.slip, self.friction[s], extra, loads.load(v, s), dt);
+                    blocks[body].add_point(c.point - com, -force, hessian, Some(radius[v]));
                 }
+            }
+        }
+        for (body, block) in blocks.iter_mut().enumerate() {
+            if rigid.dynamic[body] {
+                rigid.add_pair_contacts(body, law, block, dt);
             }
         }
         for (body, block) in blocks.iter().enumerate() {
@@ -362,5 +472,38 @@ impl RigidShapes {
             }
         }
         true
+    }
+}
+
+const LOAD_SLOTS: usize = 4;
+
+/// Normal forces of particle-shape contacts recorded in one outer iteration; the next
+/// iteration bounds friction with them on both the particle and the body side.
+pub(crate) struct FrictionLoads {
+    used: Vec<[(u32, Real); LOAD_SLOTS]>,
+    next: Vec<[(u32, Real); LOAD_SLOTS]>,
+}
+
+impl FrictionLoads {
+    pub(crate) fn new(particles: usize) -> Self {
+        let empty = [(u32::MAX, 0.0); LOAD_SLOTS];
+        Self { used: vec![empty; particles], next: vec![empty; particles] }
+    }
+
+    /// Lagged normal force of particle `v` on shape `s`, `None` for a new contact.
+    pub(crate) fn load(&self, v: usize, s: usize) -> Option<Real> {
+        self.used.get(v)?.iter().find(|e| e.0 == s as u32).map(|e| e.1)
+    }
+
+    pub(crate) fn record(&mut self, v: usize, s: usize, normal_force: Real) {
+        if let Some(slot) = self.next[v].iter_mut().find(|e| e.0 == u32::MAX || e.0 == s as u32) {
+            *slot = (s as u32, normal_force);
+        }
+    }
+
+    /// Makes this iteration's records the loads of the next one.
+    pub(crate) fn advance(&mut self) {
+        std::mem::swap(&mut self.used, &mut self.next);
+        self.next.fill([(u32::MAX, 0.0); LOAD_SLOTS]);
     }
 }

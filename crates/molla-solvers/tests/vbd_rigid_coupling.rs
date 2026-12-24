@@ -11,6 +11,10 @@ const HALF: Real = 0.1;
 const BOX_MASS: Real = 1.0;
 
 fn add_box(b: &mut ModelBuilder, centre: Vec3) -> BodyId {
+    add_box_shape(b, centre).0
+}
+
+fn add_box_shape(b: &mut ModelBuilder, centre: Vec3) -> (BodyId, molla_core::ShapeId) {
     let i = BOX_MASS * (2.0 * HALF).powi(2) / 6.0;
     let body = b.add_body(
         BodyParams::new()
@@ -18,8 +22,8 @@ fn add_box(b: &mut ModelBuilder, centre: Vec3) -> BodyId {
             .with_inertia(Mat3::from_diagonal(Vec3::splat(i)))
             .with_pose(Transform::from_translation(centre)),
     );
-    b.add_shape_box(body, Vec3::splat(HALF), Transform::IDENTITY).unwrap();
-    body
+    let shape = b.add_shape_box(body, Vec3::splat(HALF), Transform::IDENTITY).unwrap();
+    (body, shape)
 }
 
 /// Horizontal sheet centred on the origin.
@@ -79,7 +83,7 @@ fn box_thrown_into_free_cloth_conserves_momentum() {
     eprintln!("thrown box: momentum drift {:.4}%, box {box_speed:.4} m/s, cloth {cloth_speed:.4} m/s", 100.0 * worst);
     assert!(cloth_speed > 0.3, "cloth must be carried along by the box: {cloth_speed}");
     assert!(box_speed < 0.95, "box must lose momentum to the cloth: {box_speed}");
-    assert!(worst < 0.05, "momentum drift {worst}");
+    assert!(worst < 0.01, "momentum drift {worst}");
 }
 
 #[test]
@@ -176,3 +180,46 @@ fn particle_on_moving_kinematic_board_is_dragged_by_friction() {
     assert!((v.x - 0.5).abs() < 0.01, "particle must move with the board: {v:?}");
 }
 
+
+/// Box dropped on a ground plane with one free particle far away; `pipeline` selects whether
+/// the collision pipeline's contacts reach the solver.
+fn drop_box_on_ground(pipeline: bool) -> (Real, Real) {
+    let mut b = ModelBuilder::new();
+    b.add_particle(Vec3::new(5.0, 1.0, 0.0), 0.1, 0.01, WorldId(0));
+    let ground = b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY).unwrap();
+    b.set_shape_material(ground, 0.5, 0.0).unwrap();
+    let (body, shape) = add_box_shape(&mut b, Vec3::new(0.0, 0.4, 0.0));
+    b.set_shape_gap(shape, 0.06).unwrap();
+    let model = b.build().unwrap();
+    let mut a = model.state().unwrap();
+    let mut s = model.state().unwrap();
+    let mut solver = VbdSolver::new_cpu()
+        .with_iterations(10)
+        .with_substeps(8)
+        .with_contact_stiffness(1.0e5)
+        .with_contact_damping(50.0);
+    let control = model.control();
+    let mut contacts = Contacts::with_capacity(64);
+    let mut collision = molla_geometry::CollisionPipeline::new();
+    let mut lowest = Real::INFINITY;
+    for _ in 0..120 {
+        if pipeline {
+            collision.collide(&model, &a, &mut contacts).unwrap();
+        }
+        Solver::step(&mut solver, &model, &a, &control, &contacts, 1.0 / 60.0, &mut s).unwrap();
+        std::mem::swap(&mut a, &mut s);
+        lowest = lowest.min(a.body_q.host().unwrap()[body.index()].position.y);
+    }
+    let speed = a.body_qd.host().unwrap()[body.index()].linear.length();
+    eprintln!("box on ground (pipeline {pipeline}): y {:.4} lowest {lowest:.4} speed {speed:.5}", a.body_q.host().unwrap()[body.index()].position.y);
+    (lowest, speed)
+}
+
+#[test]
+fn box_rests_on_ground_through_pipeline_contacts() {
+    let (lowest, speed) = drop_box_on_ground(true);
+    assert!(lowest > HALF - 0.01, "box sank into the ground: {lowest}");
+    assert!(speed < 0.01, "box must come to rest: {speed}");
+    let (lowest, _) = drop_box_on_ground(false);
+    assert!(lowest < 0.0, "without pipeline contacts the box falls through: {lowest}");
+}

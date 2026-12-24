@@ -24,8 +24,10 @@
 //!
 //! Particles contact the model's shapes with a penalty normal force, damping over the
 //! penetration gained in the substep and regularised Coulomb friction against the
-//! surface motion. Dynamic bodies are solved after each particle sweep as 6-DoF blocks
-//! against their inertial target and the equal and opposite contact reactions;
+//! surface motion, bounded by the normal force of the previous outer iteration so both sides
+//! see the same friction load. Dynamic bodies are solved after each particle sweep as 6-DoF
+//! blocks against their inertial target, the equal and opposite particle reactions and the
+//! collision pipeline's `Contacts`, re-evaluated from anchors in each body's frame;
 //! kinematic and fixed bodies hold their pose and move contacts by their velocity.
 //! Hard mode adds an augmented-Lagrangian normal force per particle.
 //!
@@ -505,7 +507,7 @@ impl Solver for VbdSolver {
         model: &Model,
         state_in: &State,
         _control: &Control,
-        _contacts: &Contacts,
+        contacts: &Contacts,
         dt: Real,
         state_out: &mut State,
     ) -> Result<()> {
@@ -589,6 +591,7 @@ impl Solver for VbdSolver {
                 let mut body_q = state_in.body_q.host()?.to_vec();
                 let mut body_qd = state_in.body_qd.host()?.to_vec();
                 let body_f = state_in.body_f.host()?.to_vec();
+                let pairs = bodies::pair_contacts(model, contacts, &body_q)?;
                 let law = bodies::ContactLaw {
                     stiffness: self.contact_stiffness,
                     damping: self.contact_damping,
@@ -622,7 +625,7 @@ impl Solver for VbdSolver {
                         self.last_ccd_invocations += inv;
                         self.last_ccd_snaps += snaps;
                     }
-                    let mut rigid = bodies::Bodies::new(model, &body_q, &body_qd, &body_f, dt_sub)?;
+                    let mut rigid = bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
                     cpu_step(
                         model,
                         &p_in,
@@ -1720,6 +1723,7 @@ pub(crate) fn cpu_step(
     let shape_data = &shapes.data;
 
     // Outer iterations × colours × per-vertex block solve.
+    let mut loads = bodies::FrictionLoads::new(n);
     for _it in 0..iterations.max(1) {
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
@@ -1974,7 +1978,8 @@ pub(crate) fn cpu_step(
                     let extra = if hard { lambda[v] } else { 0.0 };
                     for s in 0..model.shape_count {
                         if let Some(c) = shapes.contact(s, &shape_xforms[s], rigid, x[v], x_prev[v], radius[v], dt) {
-                            let (fc, hc) = law.evaluate(c.depth, c.normal, c.slip, shapes.friction[s], extra, dt);
+                            let (fc, hc) = law.evaluate(c.depth, c.normal, c.slip, shapes.friction[s], extra, loads.load(v, s), dt);
+                            loads.record(v, s, law.normal_force(c.depth, extra));
                             f += fc;
                             h += hc;
                         }
@@ -2017,9 +2022,10 @@ pub(crate) fn cpu_step(
             }
         }
 
-        if contact_stiffness > 0.0 && shapes.solve_bodies(rigid, &shape_xforms, law, &x, &x_prev, radius, if hard { lambda.as_slice() } else { &[] }, dt) {
+        if contact_stiffness > 0.0 && shapes.solve_bodies(rigid, &shape_xforms, law, &x, &x_prev, radius, if hard { lambda.as_slice() } else { &[] }, &loads, dt) {
             shape_xforms = shapes.world_transforms(rigid);
         }
+        loads.advance();
     }
 
     project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
