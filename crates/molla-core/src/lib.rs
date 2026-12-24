@@ -7,7 +7,7 @@ mod ids;
 pub mod gpu_metrics;
 
 pub use error::{Error, Result};
-pub use ids::{BodyId, JointId, ParticleId, ShapeId, WorldId};
+pub use ids::{ActuatorId, BodyId, JointId, ParticleId, ShapeId, SiteId, TendonId, WorldId};
 
 /// Sentinel for "no maximum" / "unbounded" in joint limits and similar
 /// places. Mirrors Newton's `MAXVAL`.
