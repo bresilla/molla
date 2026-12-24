@@ -18,7 +18,9 @@ BACKEND ?= x11
 DISPLAY ?= :1
 APP_PKG ?= molla_cables
 APP_TARGET := -p $(APP_PKG)
-RUN_WITH ?= nixVulkan
+# Host Vulkan ICD on NixOS, nixVulkan wrapper elsewhere.
+NIXOS_VULKAN_ICD := $(wildcard /run/opengl-driver/share/vulkan/icd.d/*.json)
+RUN_WITH ?= $(if $(NIXOS_VULKAN_ICD),,nixVulkan)
 BENCH_ARGS ?=
 CABLE_PROFILE ?= --release
 APPLE_SKEL ?= ../../../../OUSD/appleskel
@@ -604,7 +606,7 @@ test-primitives-contact-geometry-cpu:
 test-primitives-impact-identity:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu --lib impact_episodes_gpu::tests -- --nocapture'
 
-# GPU tests need a real wgpu adapter (only via nixVulkan) and are
+# GPU tests need a real wgpu adapter (see RUN_WITH) and are
 # #[ignore]-marked. Pick the package P and test file T; pass extra args
 # via A and add RELEASE=1 for perf lanes:
 #   make test-gpu                                  # CPU/GPU parity lane
