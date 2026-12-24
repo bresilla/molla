@@ -114,6 +114,7 @@ scenes! {
     car_slalom,
     car_abs,
     tractor_pull,
+    diff_split_mu,
     ik_arm,
     vbd_cable,
     jelly_cube,
