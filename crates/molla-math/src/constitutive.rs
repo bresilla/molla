@@ -7,10 +7,12 @@ mod bending;
 mod plasticity;
 mod strain_limit;
 mod vertex;
-pub use bending::{HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block};
+pub use bending::{
+    HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block,
+};
 pub use plasticity::{PlasticStep, VonMises};
 pub use strain_limit::MembraneStrainLimit;
-pub use vertex::{VertexBlock, contract, shape_gradient};
+pub use vertex::{VertexBlock, contract, membrane_viscous_block, shape_gradient};
 
 /// Material selectors matching the pinned PPF energy functions.
 #[repr(u32)]
@@ -104,7 +106,11 @@ impl ElasticMaterial {
         poisson: Real,
         dimensions: usize,
     ) -> Result<Self> {
-        if !youngs.is_finite() || youngs <= 0.0 || !poisson.is_finite() || !(-1.0..0.5).contains(&poisson) {
+        if !youngs.is_finite()
+            || youngs <= 0.0
+            || !poisson.is_finite()
+            || !(-1.0..0.5).contains(&poisson)
+        {
             return Err(invalid("Young's modulus or Poisson ratio"));
         }
         let mu = youngs / (2.0 * (1.0 + poisson));

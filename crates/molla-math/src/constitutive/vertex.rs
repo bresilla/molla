@@ -22,7 +22,13 @@ impl VertexBlock {
 
 /// Gradient weights `dF/dx_v` of every element vertex for an inverse rest basis.
 pub fn shape_gradient(inverse_rest: Mat3, dimensions: usize, order: usize) -> Vec3 {
-    let row = |r: usize| Vec3::new(inverse_rest.x_axis[r], inverse_rest.y_axis[r], inverse_rest.z_axis[r]);
+    let row = |r: usize| {
+        Vec3::new(
+            inverse_rest.x_axis[r],
+            inverse_rest.y_axis[r],
+            inverse_rest.z_axis[r],
+        )
+    };
     if order == 0 {
         -(0..dimensions).map(row).sum::<Vec3>()
     } else {
@@ -31,7 +37,12 @@ pub fn shape_gradient(inverse_rest: Mat3, dimensions: usize, order: usize) -> Ve
 }
 
 /// Contract a deformation-gradient gradient and tangent onto one vertex.
-pub fn contract(gradient: Mat3, hessian: &MaterialHessian, m: Vec3, dimensions: usize) -> VertexBlock {
+pub fn contract(
+    gradient: Mat3,
+    hessian: &MaterialHessian,
+    m: Vec3,
+    dimensions: usize,
+) -> VertexBlock {
     let force = -(gradient * m);
     let mut h = [[0.0; 3]; 3];
     for i in 0..dimensions {
@@ -67,7 +78,13 @@ fn cofactor(f: Mat3) -> Mat3 {
 
 impl ElasticMaterial {
     /// Force and projected tangent of `measure * psi(F)` at the vertex with gradient weights `m`.
-    pub fn vertex_block(&self, f: Mat3, m: Vec3, measure: Real, dimensions: usize) -> Result<VertexBlock> {
+    pub fn vertex_block(
+        &self,
+        f: Mat3,
+        m: Vec3,
+        measure: Real,
+        dimensions: usize,
+    ) -> Result<VertexBlock> {
         self.validate(dimensions)?;
         if !f.is_finite() || !m.is_finite() || !measure.is_finite() || measure <= 0.0 {
             return Err(invalid("vertex block input"));
@@ -124,5 +141,117 @@ impl ElasticMaterial {
             hessian: Mat3::from_diagonal(Vec3::splat(diagonal)) + outer(dj) * (self.lambda - r)
                 - outer(w) * r,
         })
+    }
+}
+
+/// Force and Gauss-Newton tangent at the vertex with gradient weights `m` of the membrane
+/// viscous stress `2 eta dE/dt`, `E` the Green strain of the in-plane deformation `f` and
+/// `f_prev` its value a step `dt` earlier, per unit measure.
+pub fn membrane_viscous_block(
+    f: Mat3,
+    f_prev: Mat3,
+    m: Vec3,
+    viscosity: Real,
+    dt: Real,
+) -> VertexBlock {
+    let (a, b) = (f.x_axis, f.y_axis);
+    let (pa, pb) = (f_prev.x_axis, f_prev.y_axis);
+    let rate = [
+        (a.dot(a) - pa.dot(pa)) / dt,
+        (a.dot(b) - pa.dot(pb)) / dt,
+        (b.dot(b) - pb.dot(pb)) / dt,
+    ];
+    let grad = [a * (2.0 * m.x), b * m.x + a * m.y, b * (2.0 * m.y)];
+    let outer = |u: Vec3| Mat3::from_cols(u * u.x, u * u.y, u * u.z);
+    VertexBlock {
+        force: -(grad[0] * rate[0] + grad[1] * (2.0 * rate[1]) + grad[2] * rate[2])
+            * (0.5 * viscosity),
+        hessian: (outer(grad[0]) + outer(grad[1]) * 2.0 + outer(grad[2])) * (0.5 * viscosity / dt),
+    }
+}
+
+#[cfg(test)]
+mod viscous_tests {
+    use super::*;
+    use crate::Quat;
+
+    fn deformation(x: [Vec3; 3], inverse_rest: Mat3) -> Mat3 {
+        Mat3::from_cols(x[1] - x[0], x[2] - x[0], Vec3::ZERO) * inverse_rest
+    }
+
+    fn dissipation(x: [Vec3; 3], prev: [Vec3; 3], inverse_rest: Mat3, eta: Real, dt: Real) -> Real {
+        let (f, p) = (
+            deformation(x, inverse_rest),
+            deformation(prev, inverse_rest),
+        );
+        let c = |g: Mat3| {
+            [
+                g.x_axis.dot(g.x_axis),
+                g.x_axis.dot(g.y_axis),
+                g.y_axis.dot(g.y_axis),
+            ]
+        };
+        let (c, cp) = (c(f), c(p));
+        eta / (4.0 * dt)
+            * ((c[0] - cp[0]).powi(2) + 2.0 * (c[1] - cp[1]).powi(2) + (c[2] - cp[2]).powi(2))
+    }
+
+    #[test]
+    fn viscous_force_is_minus_the_dissipation_gradient_and_ignores_rotation() {
+        let inverse_rest = Mat3::from_cols(
+            Vec3::new(10.0, 0.0, 0.0),
+            Vec3::new(-5.0, 8.0, 0.0),
+            Vec3::Z,
+        );
+        let prev = [
+            Vec3::ZERO,
+            Vec3::new(0.1, 0.0, 0.0),
+            Vec3::new(0.05, 0.12, 0.0),
+        ];
+        let x = [
+            Vec3::new(0.001, 0.0, 0.002),
+            Vec3::new(0.104, 0.003, 0.0),
+            Vec3::new(0.049, 0.126, -0.004),
+        ];
+        let (eta, dt) = (3.0, 0.01);
+        for v in 0..3 {
+            let m = shape_gradient(inverse_rest, 2, v);
+            let block = membrane_viscous_block(
+                deformation(x, inverse_rest),
+                deformation(prev, inverse_rest),
+                m,
+                eta,
+                dt,
+            );
+            for axis in 0..3 {
+                let h = 1.0e-7;
+                let (mut up, mut down) = (x, x);
+                up[v][axis] += h;
+                down[v][axis] -= h;
+                let numeric = -(dissipation(up, prev, inverse_rest, eta, dt)
+                    - dissipation(down, prev, inverse_rest, eta, dt))
+                    / (2.0 * h);
+                assert!(
+                    (block.force[axis] - numeric).abs() < 1.0e-5 * (1.0 + numeric.abs()),
+                    "{v} {axis}: {} vs {numeric}",
+                    block.force[axis]
+                );
+            }
+        }
+        let spin = Quat::from_rotation_y(0.7);
+        let rotated = prev.map(|p| spin * p + Vec3::new(0.3, -0.2, 0.1));
+        let m = shape_gradient(inverse_rest, 2, 1);
+        let block = membrane_viscous_block(
+            deformation(rotated, inverse_rest),
+            deformation(prev, inverse_rest),
+            m,
+            eta,
+            dt,
+        );
+        assert!(
+            block.force.length() < 1.0e-9,
+            "rigid motion is not damped: {}",
+            block.force
+        );
     }
 }

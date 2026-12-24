@@ -6,7 +6,11 @@ use molla_sim::{BodyFlags, Contacts, Model};
 use crate::math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
 
 fn skew(v: Vec3) -> Mat3 {
-    Mat3::from_cols(Vec3::new(0.0, v.z, -v.y), Vec3::new(-v.z, 0.0, v.x), Vec3::new(v.y, -v.x, 0.0))
+    Mat3::from_cols(
+        Vec3::new(0.0, v.z, -v.y),
+        Vec3::new(-v.z, 0.0, v.x),
+        Vec3::new(v.y, -v.x, 0.0),
+    )
 }
 
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
@@ -63,7 +67,11 @@ impl ContactLaw {
         let length = tangential.length();
         if friction > 0.0 && load > 0.0 && length > 0.0 {
             let eps = self.friction_epsilon * dt;
-            let reciprocal = if length > eps { 1.0 / length } else { (2.0 - length / eps) / eps };
+            let reciprocal = if length > eps {
+                1.0 / length
+            } else {
+                (2.0 - length / eps) / eps
+            };
             let scale = friction * load * reciprocal;
             force -= tangential * scale;
             hessian += (Mat3::IDENTITY - nn) * scale;
@@ -100,7 +108,11 @@ pub(crate) struct PairContact {
 }
 
 /// Anchors the pipeline contacts at the poses `q` they were detected at.
-pub(crate) fn pair_contacts(model: &Model, contacts: &Contacts, q: &[Transform]) -> Result<Vec<PairContact>> {
+pub(crate) fn pair_contacts(
+    model: &Model,
+    contacts: &Contacts,
+    q: &[Transform],
+) -> Result<Vec<PairContact>> {
     let n = contacts.count as usize;
     if n == 0 {
         return Ok(Vec::new());
@@ -156,7 +168,9 @@ impl Bodies {
     ) -> Result<Self> {
         let n = model.body_count;
         if q.len() < n || qd.len() < n {
-            return Err(Error::Solver("VBD: body state does not match body_count".into()));
+            return Err(Error::Solver(
+                "VBD: body state does not match body_count".into(),
+            ));
         }
         let inv_mass = model.body_inv_mass.host()?;
         let flags = model.body_flags.host()?;
@@ -170,7 +184,13 @@ impl Bodies {
             .map(|b| inv_mass[b] > 0.0 && flags[b] & BodyFlags::IMMOVABLE == 0)
             .collect();
         let velocity: Vec<SpatialVector> = (0..n)
-            .map(|b| if flags[b] & BodyFlags::FIXED != 0 { SpatialVector::ZERO } else { qd[b] })
+            .map(|b| {
+                if flags[b] & BodyFlags::FIXED != 0 {
+                    SpatialVector::ZERO
+                } else {
+                    qd[b]
+                }
+            })
             .collect();
         let target: Vec<Transform> = (0..n)
             .map(|b| {
@@ -233,7 +253,8 @@ impl Bodies {
             if depth <= 0.0 {
                 continue;
             }
-            let (force, hessian) = law.evaluate(depth, c.normal, db - da, c.friction, 0.0, None, dt);
+            let (force, hessian) =
+                law.evaluate(depth, c.normal, db - da, c.friction, 0.0, None, dt);
             if c.b == Some(body) {
                 block.add_point(pb - com, force, hessian, None);
             }
@@ -282,7 +303,8 @@ impl Bodies {
         let torque = q.rotation * (self.inertia[body] * theta * inv_dt2) + contact.torque;
         let rotation = Mat3::from_quat(q.rotation);
         let h_ll = Mat3::IDENTITY * (self.mass[body] * inv_dt2) + contact.h_ll;
-        let mut h_aa = rotation * self.inertia[body] * rotation.transpose() * inv_dt2 + contact.h_aa;
+        let mut h_aa =
+            rotation * self.inertia[body] * rotation.transpose() * inv_dt2 + contact.h_aa;
         let regular = 1.0e-9 * (h_aa.x_axis.x + h_aa.y_axis.y + h_aa.z_axis.z) / 3.0 + 1.0e-12;
         h_aa += Mat3::IDENTITY * regular;
         let h_al = contact.h_al;
@@ -313,7 +335,9 @@ impl Bodies {
                 let (now, before) = (self.current[b], self.previous[b]);
                 let com = self.com[b];
                 SpatialVector {
-                    linear: ((now.position + now.rotation * com) - (before.position + before.rotation * com)) / dt,
+                    linear: ((now.position + now.rotation * com)
+                        - (before.position + before.rotation * com))
+                        / dt,
                     angular: rotation_vector(now.rotation * before.rotation.conjugate()) / dt,
                 }
             })
@@ -341,7 +365,11 @@ impl BodyBlock {
         let rx = skew(r);
         self.reach = self.reach.max(r.length());
         if let Some(radius) = radius {
-            self.limit = if self.limit > 0.0 { self.limit.min(radius) } else { radius };
+            self.limit = if self.limit > 0.0 {
+                self.limit.min(radius)
+            } else {
+                radius
+            };
         }
         self.force += force;
         self.torque += r.cross(force);
@@ -388,10 +416,15 @@ impl RigidShapes {
         self.local
             .iter()
             .zip(&self.body)
-            .map(|(&local, &body)| match rigid.current.get(body.max(0) as usize) {
-                Some(q) if body >= 0 => Transform::new(q.position + q.rotation * local.position, q.rotation * local.rotation),
-                _ => local,
-            })
+            .map(
+                |(&local, &body)| match rigid.current.get(body.max(0) as usize) {
+                    Some(q) if body >= 0 => Transform::new(
+                        q.position + q.rotation * local.position,
+                        q.rotation * local.rotation,
+                    ),
+                    _ => local,
+                },
+            )
             .collect()
     }
 
@@ -454,9 +487,18 @@ impl RigidShapes {
             let body = body as usize;
             let com = rigid.com_world(body);
             for v in 0..x.len() {
-                if let Some(c) = self.contact(s, &xforms[s], rigid, x[v], x_prev[v], radius[v], dt) {
+                if let Some(c) = self.contact(s, &xforms[s], rigid, x[v], x_prev[v], radius[v], dt)
+                {
                     let extra = dual.get(v).copied().unwrap_or(0.0);
-                    let (force, hessian) = law.evaluate(c.depth, c.normal, c.slip, self.friction[s], extra, loads.load(v, s), dt);
+                    let (force, hessian) = law.evaluate(
+                        c.depth,
+                        c.normal,
+                        c.slip,
+                        self.friction[s],
+                        extra,
+                        loads.load(v, s),
+                        dt,
+                    );
                     blocks[body].add_point(c.point - com, -force, hessian, Some(radius[v]));
                 }
             }
@@ -477,8 +519,8 @@ impl RigidShapes {
 
 const LOAD_SLOTS: usize = 4;
 
-/// Normal forces of particle-shape contacts recorded in one outer iteration; the next
-/// iteration bounds friction with them on both the particle and the body side.
+/// Normal forces of particle-shape contacts at the end of one substep; the next substep
+/// bounds friction with them on both the particle and the body side.
 pub(crate) struct FrictionLoads {
     used: Vec<[(u32, Real); LOAD_SLOTS]>,
     next: Vec<[(u32, Real); LOAD_SLOTS]>,
@@ -487,21 +529,35 @@ pub(crate) struct FrictionLoads {
 impl FrictionLoads {
     pub(crate) fn new(particles: usize) -> Self {
         let empty = [(u32::MAX, 0.0); LOAD_SLOTS];
-        Self { used: vec![empty; particles], next: vec![empty; particles] }
+        Self {
+            used: vec![empty; particles],
+            next: vec![empty; particles],
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.used.len()
     }
 
     /// Lagged normal force of particle `v` on shape `s`, `None` for a new contact.
     pub(crate) fn load(&self, v: usize, s: usize) -> Option<Real> {
-        self.used.get(v)?.iter().find(|e| e.0 == s as u32).map(|e| e.1)
+        self.used
+            .get(v)?
+            .iter()
+            .find(|e| e.0 == s as u32)
+            .map(|e| e.1)
     }
 
     pub(crate) fn record(&mut self, v: usize, s: usize, normal_force: Real) {
-        if let Some(slot) = self.next[v].iter_mut().find(|e| e.0 == u32::MAX || e.0 == s as u32) {
+        if let Some(slot) = self.next[v]
+            .iter_mut()
+            .find(|e| e.0 == u32::MAX || e.0 == s as u32)
+        {
             *slot = (s as u32, normal_force);
         }
     }
 
-    /// Makes this iteration's records the loads of the next one.
+    /// Makes this substep's records the loads of the next one.
     pub(crate) fn advance(&mut self) {
         std::mem::swap(&mut self.used, &mut self.next);
         self.next.fill([(u32::MAX, 0.0); LOAD_SLOTS]);

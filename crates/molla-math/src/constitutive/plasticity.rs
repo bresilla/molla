@@ -77,7 +77,11 @@ impl VonMises {
         let mean = (eps.x + eps.y + eps.z) / 3.0;
         let dev = eps - Vec3::splat(mean);
         let alpha_local = u.transpose() * back_stress * u;
-        let alpha_p = Vec3::new(alpha_local.x_axis.x, alpha_local.y_axis.y, alpha_local.z_axis.z);
+        let alpha_p = Vec3::new(
+            alpha_local.x_axis.x,
+            alpha_local.y_axis.y,
+            alpha_local.z_axis.z,
+        );
         let two_mu = 2.0 * mu;
         let xi = dev * two_mu - alpha_p;
         let xi_norm = xi.length();

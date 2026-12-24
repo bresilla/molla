@@ -27,7 +27,13 @@ impl From<ElasticMaterial> for TetMaterial {
 impl TetMaterial {
     /// Stable Neo-Hookean solid from Young's modulus (Pa) and Poisson ratio.
     pub fn neo_hookean(youngs: Real, poisson: Real) -> Result<Self> {
-        Ok(ElasticMaterial::from_youngs_poisson(ElasticModel::StableNeoHookean, youngs, poisson, 3)?.into())
+        Ok(ElasticMaterial::from_youngs_poisson(
+            ElasticModel::StableNeoHookean,
+            youngs,
+            poisson,
+            3,
+        )?
+        .into())
     }
 
     #[must_use]
@@ -62,13 +68,25 @@ pub struct ClothMaterial {
     pub areal_density: Real,
     /// Largest edge strain kept by the stretch limiter (0.1 = 10%), if any.
     pub max_stretch: Option<Real>,
+    /// Membrane viscosity (Pa s): viscous stress `2 eta dE/dt` on the Green strain rate.
+    pub viscosity: Real,
 }
 
 impl ClothMaterial {
     /// Stable Neo-Hookean plane-stress sheet bending as a plate of rigidity
     /// `E t^3 / (12 (1 - nu^2))` with the same Poisson ratio.
-    pub fn neo_hookean(youngs: Real, poisson: Real, thickness: Real, areal_density: Real) -> Result<Self> {
-        let membrane = ElasticMaterial::from_youngs_poisson(ElasticModel::StableNeoHookean, youngs, poisson, 2)?;
+    pub fn neo_hookean(
+        youngs: Real,
+        poisson: Real,
+        thickness: Real,
+        areal_density: Real,
+    ) -> Result<Self> {
+        let membrane = ElasticMaterial::from_youngs_poisson(
+            ElasticModel::StableNeoHookean,
+            youngs,
+            poisson,
+            2,
+        )?;
         let material = Self {
             membrane,
             thickness,
@@ -78,6 +96,7 @@ impl ClothMaterial {
             },
             areal_density,
             max_stretch: None,
+            viscosity: 0.0,
         };
         material.validate()?;
         Ok(material)
@@ -95,6 +114,12 @@ impl ClothMaterial {
         self
     }
 
+    #[must_use]
+    pub fn with_viscosity(mut self, viscosity: Real) -> Self {
+        self.viscosity = viscosity;
+        self
+    }
+
     pub fn validate(&self) -> Result<()> {
         self.membrane.validate(2)?;
         self.bending.validate()?;
@@ -102,10 +127,12 @@ impl ClothMaterial {
         if !positive(self.thickness)
             || !positive(self.areal_density)
             || self.max_stretch.is_some_and(|s| !positive(s))
+            || !self.viscosity.is_finite()
+            || self.viscosity < 0.0
         {
             return Err(Error::Build(
                 "cloth material needs positive thickness and areal density, \
-                 and a positive stretch limit"
+                 a positive stretch limit and a non-negative viscosity"
                     .into(),
             ));
         }

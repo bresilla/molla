@@ -128,7 +128,8 @@ impl PlateBending {
     pub fn energy_density(&self, curvature: [Real; 3]) -> Real {
         let [uu, vv, uv] = curvature;
         let nu = self.poisson;
-        0.5 * self.rigidity * ((1.0 - nu) * (uu * uu + vv * vv + 2.0 * uv * uv) + nu * (uu + vv).powi(2))
+        0.5 * self.rigidity
+            * ((1.0 - nu) * (uu * uu + vv * vv + 2.0 * uv * uv) + nu * (uu + vv).powi(2))
     }
 
     /// Hinge-space stiffness `area (T Q^-1 T^T)^-1` of one triangle, where row `i` of `T`
@@ -136,7 +137,11 @@ impl PlateBending {
     /// triangle plane and `Q` the plate modulus. Exact for quadratic deflections on any
     /// mesh. With fewer than three hinges the unseen curvature is left free, which is the
     /// zero-moment condition of a free edge. Rows and columns past `hinges.len()` are zero.
-    pub fn triangle_stiffness(&self, triangle: [Vec3; 3], hinges: &[[Vec3; 4]]) -> Result<[[Real; 3]; 3]> {
+    pub fn triangle_stiffness(
+        &self,
+        triangle: [Vec3; 3],
+        hinges: &[[Vec3; 4]],
+    ) -> Result<[[Real; 3]; 3]> {
         self.validate()?;
         let r = hinges.len();
         let mut stiffness = [[0.0; 3]; 3];
@@ -157,7 +162,8 @@ impl PlateBending {
         let e2 = n.cross(e1);
         let mut t = [[0.0; 3]; 3];
         for (row, hinge) in hinges.iter().enumerate() {
-            let (_, gradient) = dihedral_angle_gradient(*hinge).ok_or_else(|| invalid("degenerate hinge"))?;
+            let (_, gradient) =
+                dihedral_angle_gradient(*hinge).ok_or_else(|| invalid("degenerate hinge"))?;
             for (p, g) in hinge.iter().zip(gradient) {
                 let (u, v) = ((*p - a).dot(e1), (*p - a).dot(e2));
                 let lift = g.dot(n);
@@ -169,8 +175,16 @@ impl PlateBending {
         let nu = self.poisson;
         let d = self.rigidity;
         let compliance = [
-            [1.0 / (d * (1.0 - nu * nu)), -nu / (d * (1.0 - nu * nu)), 0.0],
-            [-nu / (d * (1.0 - nu * nu)), 1.0 / (d * (1.0 - nu * nu)), 0.0],
+            [
+                1.0 / (d * (1.0 - nu * nu)),
+                -nu / (d * (1.0 - nu * nu)),
+                0.0,
+            ],
+            [
+                -nu / (d * (1.0 - nu * nu)),
+                1.0 / (d * (1.0 - nu * nu)),
+                0.0,
+            ],
             [0.0, 0.0, 1.0 / (2.0 * d * (1.0 - nu))],
         ];
         let mut s = Mat3::IDENTITY;

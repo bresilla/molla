@@ -580,6 +580,8 @@ pub struct Model {
     pub membrane_mu: Buffer<Real>,
     /// Per-membrane volumetric coefficient (Pa).
     pub membrane_lambda: Buffer<Real>,
+    /// Viscosity of every membrane (Pa s).
+    pub membrane_viscosity: Buffer<Real>,
     /// Per-vertex CSR offsets into `vertex_adjacent_membranes`.
     pub vertex_adjacent_membranes_offsets: Buffer<u32>,
     /// Flat `(membrane, order)` pairs.
@@ -1244,6 +1246,7 @@ impl Model {
             membrane_model: Buffer::from_vec(Vec::new(), s),
             membrane_mu: Buffer::from_vec(Vec::new(), s),
             membrane_lambda: Buffer::from_vec(Vec::new(), s),
+            membrane_viscosity: Buffer::from_vec(Vec::new(), s),
             vertex_adjacent_membranes_offsets: Buffer::from_vec(vec![0u32], s),
             vertex_adjacent_membranes: Buffer::from_vec(Vec::new(), s),
             hinge_count: 0,
@@ -1493,6 +1496,7 @@ impl Model {
         up!(membrane_model);
         up!(membrane_mu);
         up!(membrane_lambda);
+        up!(membrane_viscosity);
         up!(vertex_adjacent_membranes_offsets);
         up!(vertex_adjacent_membranes);
         up!(hinge_indices);

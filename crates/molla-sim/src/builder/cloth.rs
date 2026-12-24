@@ -46,15 +46,24 @@ impl ModelBuilder {
             return Err(Error::Build("add_cloth_mesh: empty mesh".into()));
         }
         if !particle_radius.is_finite() || particle_radius < 0.0 {
-            return Err(Error::Build("add_cloth_mesh: invalid particle radius".into()));
+            return Err(Error::Build(
+                "add_cloth_mesh: invalid particle radius".into(),
+            ));
         }
         let mut mass = vec![0.0; vertices.len()];
         let mut elements = Vec::with_capacity(triangles.len());
         for t in triangles {
-            if t.iter().any(|&v| v as usize >= vertices.len()) || t[0] == t[1] || t[1] == t[2] || t[0] == t[2] {
-                return Err(Error::Build(format!("add_cloth_mesh: invalid triangle {t:?}")));
+            if t.iter().any(|&v| v as usize >= vertices.len())
+                || t[0] == t[1]
+                || t[1] == t[2]
+                || t[0] == t[2]
+            {
+                return Err(Error::Build(format!(
+                    "add_cloth_mesh: invalid triangle {t:?}"
+                )));
             }
-            let element = ElasticElement::membrane(vertices, *t, material.thickness, material.membrane)?;
+            let element =
+                ElasticElement::membrane(vertices, *t, material.thickness, material.membrane)?;
             let area = element.measure() / material.thickness;
             for &v in t {
                 mass[v as usize] += material.areal_density * area / 3.0;
@@ -62,28 +71,37 @@ impl ModelBuilder {
             elements.push(element);
         }
         if mass.iter().any(|&m| m <= 0.0) {
-            return Err(Error::Build("add_cloth_mesh: every vertex must belong to a triangle".into()));
+            return Err(Error::Build(
+                "add_cloth_mesh: every vertex must belong to a triangle".into(),
+            ));
         }
 
         let mut edges: BTreeMap<(u32, u32), Vec<(usize, u32)>> = BTreeMap::new();
         for (i, t) in triangles.iter().enumerate() {
             for k in 0..3 {
                 let (a, b) = (t[k], t[(k + 1) % 3]);
-                edges.entry((a.min(b), a.max(b))).or_default().push((i, t[(k + 2) % 3]));
+                edges
+                    .entry((a.min(b), a.max(b)))
+                    .or_default()
+                    .push((i, t[(k + 2) % 3]));
             }
         }
         let mut hinges: Vec<([u32; 4], Real)> = Vec::new();
         let mut edge_hinge = BTreeMap::new();
         for (&(a, b), faces) in &edges {
             if faces.len() > 2 {
-                return Err(Error::Build(format!("add_cloth_mesh: edge ({a}, {b}) is non-manifold")));
+                return Err(Error::Build(format!(
+                    "add_cloth_mesh: edge ({a}, {b}) is non-manifold"
+                )));
             }
             if faces.len() != 2 || material.bending.rigidity == 0.0 {
                 continue;
             }
             let ids = [faces[0].1, faces[1].1, a, b];
             let Some(rest_angle) = dihedral_angle(ids.map(|v| vertices[v as usize])) else {
-                return Err(Error::Build(format!("add_cloth_mesh: degenerate hinge on edge ({a}, {b})")));
+                return Err(Error::Build(format!(
+                    "add_cloth_mesh: degenerate hinge on edge ({a}, {b})"
+                )));
             };
             edge_hinge.insert((a, b), hinges.len());
             hinges.push((ids, rest_angle));
@@ -97,8 +115,13 @@ impl ModelBuilder {
                     edge_hinge.get(&(a.min(b), a.max(b))).copied()
                 })
                 .collect();
-            let stencils: Vec<[Vec3; 4]> = own.iter().map(|&h| hinges[h].0.map(|v| vertices[v as usize])).collect();
-            let stiffness = material.bending.triangle_stiffness(t.map(|v| vertices[v as usize]), &stencils)?;
+            let stencils: Vec<[Vec3; 4]> = own
+                .iter()
+                .map(|&h| hinges[h].0.map(|v| vertices[v as usize]))
+                .collect();
+            let stiffness = material
+                .bending
+                .triangle_stiffness(t.map(|v| vertices[v as usize]), &stencils)?;
             for (i, &hi) in own.iter().enumerate() {
                 hinge_stiffness[hi] += stiffness[i][i];
                 for (j, &hj) in own.iter().enumerate().skip(i + 1) {
@@ -128,6 +151,7 @@ impl ModelBuilder {
             self.membrane_model.push(material.membrane.model as u32);
             self.membrane_mu.push(material.membrane.mu);
             self.membrane_lambda.push(material.membrane.lambda);
+            self.membrane_viscosity.push(material.viscosity);
         }
         let hinge_base = self.hinge_stiffness.len() as u32;
         for ((ids, rest_angle), stiffness) in hinges.into_iter().zip(hinge_stiffness) {
@@ -136,7 +160,8 @@ impl ModelBuilder {
             self.hinge_rest_angle.push(rest_angle);
         }
         for ((a, b), k) in couplings {
-            self.hinge_coupling.push((a as u32 + hinge_base, b as u32 + hinge_base, k));
+            self.hinge_coupling
+                .push((a as u32 + hinge_base, b as u32 + hinge_base, k));
         }
         if let Some(max_stretch) = material.max_stretch {
             for &(a, b) in edges.keys() {
@@ -151,7 +176,8 @@ impl ModelBuilder {
         if self.cloth_mesh_tri_offsets.is_empty() {
             self.cloth_mesh_tri_offsets.push(tri_start);
         }
-        self.cloth_mesh_tri_offsets.push((self.tri_indices.len() / 3) as u32);
+        self.cloth_mesh_tri_offsets
+            .push((self.tri_indices.len() / 3) as u32);
         self.cloth_mesh_first_particle.push(first);
         self.cloth_mesh_particle_count.push(vertices.len() as u32);
         self.cloth_mesh_self_collision.push(false);
@@ -173,7 +199,9 @@ impl ModelBuilder {
         world: WorldId,
     ) -> Result<ClothGrid> {
         if nx < 2 || ny < 2 {
-            return Err(Error::Build("add_cloth_sheet: needs at least 2 x 2 vertices".into()));
+            return Err(Error::Build(
+                "add_cloth_sheet: needs at least 2 x 2 vertices".into(),
+            ));
         }
         let du = u_axis / (nx - 1) as Real;
         let dv = v_axis / (ny - 1) as Real;
@@ -184,18 +212,32 @@ impl ModelBuilder {
         let mut triangles = Vec::with_capacity(2 * ((nx - 1) * (ny - 1)) as usize);
         for iy in 0..ny - 1 {
             for ix in 0..nx - 1 {
-                let (a, b, c, d) = (id(ix, iy), id(ix + 1, iy), id(ix + 1, iy + 1), id(ix, iy + 1));
+                let (a, b, c, d) = (
+                    id(ix, iy),
+                    id(ix + 1, iy),
+                    id(ix + 1, iy + 1),
+                    id(ix, iy + 1),
+                );
                 triangles.extend([[a, b, c], [a, c, d]]);
             }
         }
         let first = self.particle_mass.len() as u32;
         let mesh = self.add_cloth_mesh(&vertices, &triangles, material, particle_radius, world)?;
-        Ok(ClothGrid { mesh, first, nx, ny })
+        Ok(ClothGrid {
+            mesh,
+            first,
+            nx,
+            ny,
+        })
     }
 }
 
 /// Per-vertex CSR of `(element, order)` pairs over elements of `arity` vertices.
-pub(super) fn element_adjacency(particle_count: usize, indices: &[u32], arity: usize) -> (Vec<u32>, Vec<u32>) {
+pub(super) fn element_adjacency(
+    particle_count: usize,
+    indices: &[u32],
+    arity: usize,
+) -> (Vec<u32>, Vec<u32>) {
     let mut count = vec![0u32; particle_count + 1];
     for &v in indices {
         count[v as usize + 1] += 2;
@@ -223,17 +265,27 @@ pub(super) fn element_pairs(indices: &[u32], arity: usize) -> Vec<(u32, u32)> {
 }
 
 /// Colouring pairs between the vertices of every two coupled hinges.
-pub(super) fn coupled_hinge_pairs(hinge_indices: &[u32], couplings: &[(u32, u32, Real)]) -> Vec<(u32, u32)> {
+pub(super) fn coupled_hinge_pairs(
+    hinge_indices: &[u32],
+    couplings: &[(u32, u32, Real)],
+) -> Vec<(u32, u32)> {
     let hinge = |h: u32| &hinge_indices[4 * h as usize..4 * h as usize + 4];
     couplings
         .iter()
-        .flat_map(|&(a, b, _)| hinge(a).iter().flat_map(move |&u| hinge(b).iter().map(move |&v| (u, v))))
+        .flat_map(|&(a, b, _)| {
+            hinge(a)
+                .iter()
+                .flat_map(move |&u| hinge(b).iter().map(move |&v| (u, v)))
+        })
         .filter(|(u, v)| u != v)
         .collect()
 }
 
 /// Symmetric per-hinge CSR `(offsets, other hinge, stiffness)` of hinge couplings.
-pub(super) fn hinge_coupling_csr(hinge_count: usize, couplings: &[(u32, u32, Real)]) -> (Vec<u32>, Vec<u32>, Vec<Real>) {
+pub(super) fn hinge_coupling_csr(
+    hinge_count: usize,
+    couplings: &[(u32, u32, Real)],
+) -> (Vec<u32>, Vec<u32>, Vec<Real>) {
     let mut offsets = vec![0u32; hinge_count + 1];
     for &(a, b, _) in couplings {
         offsets[a as usize + 1] += 1;
@@ -281,7 +333,13 @@ pub(super) fn stretch_limits(
 ) -> StretchLimits {
     let mut limits: Vec<([u32; 2], Real, Real)> = (0..spring_a.len())
         .filter(|&s| (0.0..1.0).contains(&spring_max_stretch[s]))
-        .map(|s| ([spring_a[s], spring_b[s]], spring_rest[s], spring_max_stretch[s]))
+        .map(|s| {
+            (
+                [spring_a[s], spring_b[s]],
+                spring_rest[s],
+                spring_max_stretch[s],
+            )
+        })
         .collect();
     limits.extend(
         cloth_indices
@@ -329,7 +387,13 @@ pub(super) fn stretch_limits(
                 out.indices.extend(e);
                 out.rest.push(rest);
                 out.max.push(max);
-                out.upstream.push(if da < db { 1 } else if db < da { 2 } else { 0 });
+                out.upstream.push(if da < db {
+                    1
+                } else if db < da {
+                    2
+                } else {
+                    0
+                });
             }
             out.batch_offsets.push(out.rest.len() as u32);
         }

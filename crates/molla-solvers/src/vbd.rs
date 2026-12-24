@@ -24,7 +24,7 @@
 //!
 //! Particles contact the model's shapes with a penalty normal force, damping over the
 //! penetration gained in the substep and regularised Coulomb friction against the
-//! surface motion, bounded by the normal force of the previous outer iteration so both sides
+//! surface motion, bounded by the normal force at the end of the previous substep so both sides
 //! see the same friction load. Dynamic bodies are solved after each particle sweep as 6-DoF
 //! blocks against their inertial target, the equal and opposite particle reactions and the
 //! collision pipeline's `Contacts`, re-evaluated from anchors in each body's frame;
@@ -40,7 +40,9 @@
 #[cfg(feature = "gpu")]
 use crate::core::Error;
 use crate::core::Result;
-use crate::math::constitutive::{ElasticMaterial, ElasticModel, PlasticStep, VonMises, shape_gradient};
+use crate::math::constitutive::{
+    ElasticMaterial, ElasticModel, PlasticStep, VonMises, shape_gradient,
+};
 use crate::math::{Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
 
@@ -195,6 +197,8 @@ pub struct VbdSolver {
     pub last_ccd_invocations: usize,
     /// Stage 33.4 — diagnostic counter: vertices snapped by CCD.
     pub last_ccd_snaps: usize,
+    /// Normal forces of particle-shape contacts at the end of the last substep.
+    friction_loads: Option<bodies::FrictionLoads>,
     /// Stage 33.5 — last substep's VT contact set (warm-starts
     /// friction across substeps via
     /// [`super::vbd_soft_contact::warm_start_friction`]).
@@ -236,6 +240,7 @@ impl VbdSolver {
             ccd_velocity_threshold: 1.0,
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
+            friction_loads: None,
             prev_vt_contacts: Vec::new(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
@@ -305,6 +310,7 @@ impl VbdSolver {
             ccd_velocity_threshold: 1.0,
             last_ccd_invocations: 0,
             last_ccd_snaps: 0,
+            friction_loads: None,
             prev_vt_contacts: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
@@ -625,12 +631,18 @@ impl Solver for VbdSolver {
                         self.last_ccd_invocations += inv;
                         self.last_ccd_snaps += snaps;
                     }
-                    let mut rigid = bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
+                    let mut rigid =
+                        bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
+                    let loads = match &mut self.friction_loads {
+                        Some(loads) if loads.len() == model.particle_count => loads,
+                        slot => slot.insert(bodies::FrictionLoads::new(model.particle_count)),
+                    };
                     cpu_step(
                         model,
                         &p_in,
                         &v_in,
                         &mut rigid,
+                        loads,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -1549,6 +1561,7 @@ pub(crate) fn cpu_step(
     particle_q_in: &[Vec3],
     particle_qd_in: &[Vec3],
     rigid: &mut bodies::Bodies,
+    loads: &mut bodies::FrictionLoads,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1615,6 +1628,7 @@ pub(crate) fn cpu_step(
     let membrane_inverse_rest = model.membrane_inverse_rest.host()?;
     let membrane_measure = model.membrane_measure.host()?;
     let membrane_materials = membrane_materials(model)?;
+    let membrane_viscosity = membrane_viscosities(model)?;
     let mem_off = model.vertex_adjacent_membranes_offsets.host()?;
     let mem_adj = model.vertex_adjacent_membranes.host()?;
     let bending = bending::HingeBending::new(model)?;
@@ -1723,8 +1737,8 @@ pub(crate) fn cpu_step(
     let shape_data = &shapes.data;
 
     // Outer iterations × colours × per-vertex block solve.
-    let mut loads = bodies::FrictionLoads::new(n);
-    for _it in 0..iterations.max(1) {
+    for it in 0..iterations.max(1) {
+        let last = it + 1 == iterations.max(1);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
         // is fine: the per-vertex Newton step is small (sub-mm), so
@@ -1871,14 +1885,32 @@ pub(crate) fn cpu_step(
                         x[ids[2] as usize] - origin,
                         Vec3::ZERO,
                     ) * inverse_rest;
+                    let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
                     let block = membrane_materials[tri].vertex_block(
                         deformation,
-                        shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize),
+                        gradient,
                         membrane_measure[tri],
                         2,
                     )?;
                     f += block.force;
                     h += block.hessian;
+                    if membrane_viscosity[tri] > 0.0 {
+                        let origin = x_prev[ids[0] as usize];
+                        let previous = Mat3::from_cols(
+                            x_prev[ids[1] as usize] - origin,
+                            x_prev[ids[2] as usize] - origin,
+                            Vec3::ZERO,
+                        ) * inverse_rest;
+                        let block = crate::math::constitutive::membrane_viscous_block(
+                            deformation,
+                            previous,
+                            gradient,
+                            membrane_viscosity[tri],
+                            dt,
+                        );
+                        f += block.force * membrane_measure[tri];
+                        h += block.hessian * membrane_measure[tri];
+                    }
                 }
 
                 // Plate bending of incident hinges.
@@ -1977,9 +2009,27 @@ pub(crate) fn cpu_step(
                 if contact_stiffness > 0.0 && model.shape_count > 0 {
                     let extra = if hard { lambda[v] } else { 0.0 };
                     for s in 0..model.shape_count {
-                        if let Some(c) = shapes.contact(s, &shape_xforms[s], rigid, x[v], x_prev[v], radius[v], dt) {
-                            let (fc, hc) = law.evaluate(c.depth, c.normal, c.slip, shapes.friction[s], extra, loads.load(v, s), dt);
-                            loads.record(v, s, law.normal_force(c.depth, extra));
+                        if let Some(c) = shapes.contact(
+                            s,
+                            &shape_xforms[s],
+                            rigid,
+                            x[v],
+                            x_prev[v],
+                            radius[v],
+                            dt,
+                        ) {
+                            let (fc, hc) = law.evaluate(
+                                c.depth,
+                                c.normal,
+                                c.slip,
+                                shapes.friction[s],
+                                extra,
+                                loads.load(v, s),
+                                dt,
+                            );
+                            if last {
+                                loads.record(v, s, law.normal_force(c.depth, extra));
+                            }
                             f += fc;
                             h += hc;
                         }
@@ -2022,11 +2072,23 @@ pub(crate) fn cpu_step(
             }
         }
 
-        if contact_stiffness > 0.0 && shapes.solve_bodies(rigid, &shape_xforms, law, &x, &x_prev, radius, if hard { lambda.as_slice() } else { &[] }, &loads, dt) {
+        if contact_stiffness > 0.0
+            && shapes.solve_bodies(
+                rigid,
+                &shape_xforms,
+                law,
+                &x,
+                &x_prev,
+                radius,
+                if hard { lambda.as_slice() } else { &[] },
+                loads,
+                dt,
+            )
+        {
             shape_xforms = shapes.world_transforms(rigid);
         }
-        loads.advance();
     }
+    loads.advance();
 
     project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
 
@@ -2209,8 +2271,11 @@ pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElasticMaterial>> 
     let mu = model.membrane_mu.host()?;
     let lambda = model.membrane_lambda.host()?;
     let n = model.membrane_count;
-    if models.len() != n || mu.len() != n || lambda.len() != n || model.membrane_measure.len() != n {
-        return Err(molla_core::Error::Solver("VBD: membrane arrays do not match membrane_count".into()));
+    if models.len() != n || mu.len() != n || lambda.len() != n || model.membrane_measure.len() != n
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: membrane arrays do not match membrane_count".into(),
+        ));
     }
     (0..n)
         .map(|t| {
@@ -2225,13 +2290,31 @@ pub(crate) fn membrane_materials(model: &Model) -> Result<Vec<ElasticMaterial>> 
         .collect()
 }
 
+/// Viscosity of every cloth membrane, checked finite and non-negative.
+pub(crate) fn membrane_viscosities(model: &Model) -> Result<Vec<Real>> {
+    let viscosity = model.membrane_viscosity.host()?;
+    if viscosity.len() != model.membrane_count
+        || viscosity.iter().any(|v| !v.is_finite() || *v < 0.0)
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: membrane viscosity must be finite, non-negative and per membrane".into(),
+        ));
+    }
+    Ok(viscosity.to_vec())
+}
+
 /// Elastic material of every tet, validated for 3-D use.
 pub(crate) fn tet_materials(model: &Model) -> Result<Vec<ElasticMaterial>> {
     let models = model.tet_model.host()?;
     let mu = model.tet_mu.host()?;
     let lambda = model.tet_lambda.host()?;
-    if models.len() != model.tet_count || mu.len() != model.tet_count || lambda.len() != model.tet_count {
-        return Err(molla_core::Error::Solver("VBD: tet material arrays do not match tet_count".into()));
+    if models.len() != model.tet_count
+        || mu.len() != model.tet_count
+        || lambda.len() != model.tet_count
+    {
+        return Err(molla_core::Error::Solver(
+            "VBD: tet material arrays do not match tet_count".into(),
+        ));
     }
     (0..model.tet_count)
         .map(|t| {
@@ -2374,7 +2457,6 @@ mod tests {
     use crate::core::WorldId;
     use crate::math::Real;
     use crate::sim::{Contacts, ModelBuilder};
-
 
     /// Smoke: CPU VBD on a 4×4 cloth runs end-to-end without NaNs
     /// and the cloth actually falls.
