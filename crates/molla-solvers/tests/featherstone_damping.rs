@@ -4,6 +4,8 @@
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, Model, ModelBuilder};
+#[cfg(feature = "gpu")]
+use molla_solvers::Integrator;
 use molla_solvers::{FeatherstoneSolver, SemiImplicitSolver, Solver};
 
 const H: Real = 1.0 / 240.0;
@@ -107,9 +109,10 @@ fn gpu_featherstone_rejects_global_damping_and_rk4() {
     let engine = molla_compute::Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    for (damping, integrator) in [
-        (0.5, molla_solvers::Integrator::Euler),
-        (0.0, molla_solvers::Integrator::Rk4),
+    for (damping, integrator, refusal) in [
+        (0.0, Integrator::Euler, None),
+        (0.5, Integrator::Euler, Some("global body damping")),
+        (0.0, Integrator::Rk4, Some("Euler only")),
     ] {
         let mut model = spinning_body(0.0, damping);
         model.upload_to_device(device, queue).unwrap();
@@ -122,17 +125,32 @@ fn gpu_featherstone_rejects_global_damping_and_rk4() {
         let mut solver = FeatherstoneSolver::new_gpu(&engine, &model)
             .unwrap()
             .with_integrator(integrator);
-        assert!(
-            solver
-                .step(
-                    &model,
-                    &state,
-                    &control,
-                    &Contacts::with_capacity(0),
-                    H,
-                    &mut next
-                )
-                .is_err()
+        let result = solver.step(
+            &model,
+            &state,
+            &control,
+            &Contacts::with_capacity(0),
+            H,
+            &mut next,
         );
+        match refusal {
+            None => result.unwrap(),
+            Some(reason) => assert!(result.unwrap_err().to_string().contains(reason)),
+        }
     }
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn gpu_rigid_world_rejects_rk4() {
+    use molla_sim::runtime::{BodyDesc, RigidScene};
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let mut scene = RigidScene::new().unwrap();
+    scene.insert_body(BodyDesc::default()).unwrap();
+    let mut world = molla_solvers::rigid_world::RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    world.step(H).unwrap();
+    world.solver.integrator = Integrator::Rk4;
+    let error = world.step(H).unwrap_err().to_string();
+    assert!(error.contains("RK4"), "{error}");
 }
