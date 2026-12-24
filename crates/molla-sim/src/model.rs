@@ -511,8 +511,8 @@ pub struct Model {
     pub soft_surfaces: Vec<crate::SoftSurface>,
     /// Flat tri list across every soft surface. Indexed by
     /// `SoftSurface.tri_offset..tri_offset + tri_count`. CPU-only
-    /// in v1; the GPU mirror is uploaded by [`Self::upload_to_device`]
-    /// into [`Self::soft_surface_tris_gpu`] (Stage 33.2).
+    /// in v1; the GPU mirror is uploaded by `Self::upload_to_device` (`gpu` feature)
+    /// into `Self::soft_surface_tris_gpu` (Stage 33.2).
     pub soft_surface_tris: Vec<[u32; 3]>,
     /// Stage 33.1 — flat edge list across every soft surface. Each
     /// entry is `[min_vert_id, max_vert_id]` (unique undirected edge);
