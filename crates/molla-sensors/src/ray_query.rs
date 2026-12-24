@@ -162,6 +162,60 @@ pub trait RayQuery {
         }
         self.cast(origins, directions, max_distance)
     }
+
+    /// Like [`RayQuery::cast_filtered`] with one filter per ray; by default rays
+    /// sharing a filter are cast together.
+    fn cast_each(
+        &mut self,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+        filters: &[RayFilter],
+    ) -> Result<Vec<NearestHit>> {
+        check_filters(origins, directions, filters)?;
+        let mut groups: Vec<(RayFilter, Vec<usize>)> = Vec::new();
+        for (ray, &filter) in filters.iter().enumerate() {
+            match groups.iter_mut().find(|(f, _)| *f == filter) {
+                Some((_, rays)) => rays.push(ray),
+                None => groups.push((filter, vec![ray])),
+            }
+        }
+        let mut out = vec![NearestHit::MISS; origins.len()];
+        for (filter, rays) in groups {
+            let o: Vec<Vec3> = rays.iter().map(|&i| origins[i]).collect();
+            let d: Vec<Vec3> = rays.iter().map(|&i| directions[i]).collect();
+            let hits = self.cast_filtered(&o, &d, max_distance, filter)?;
+            for (&ray, hit) in rays.iter().zip(hits) {
+                out[ray] = hit;
+            }
+        }
+        Ok(out)
+    }
+
+    /// World of model body `body` in the queried scene; -1 for shared bodies or a
+    /// query that does not track worlds.
+    fn body_world(&self, body: BodyId) -> i32 {
+        let _ = body;
+        -1
+    }
+}
+
+pub(crate) fn check_filters(
+    origins: &[Vec3],
+    directions: &[Vec3],
+    filters: &[RayFilter],
+) -> Result<()> {
+    if directions.len() != origins.len() || filters.len() != origins.len() {
+        return Err(Error::Build(
+            "ray query: one direction and one filter per ray".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Filter of a sensor on `mount`: rays of `world`, or of the mount's world when `None`.
+pub(crate) fn sensor_filter(query: &dyn RayQuery, mount: BodyId, world: Option<i32>) -> RayFilter {
+    RayFilter::world(world.unwrap_or_else(|| query.body_world(mount)))
 }
 
 /// [`RayQuery`] on a live rigid scene on the CPU. Keep `caster` between
@@ -188,28 +242,54 @@ impl RayQuery for RigidRays<'_> {
         max_distance: Real,
         filter: RayFilter,
     ) -> Result<Vec<NearestHit>> {
-        let scene = self.scene;
-        let include = collider_filter(scene, filter);
+        let include = collider_filter(self.scene, filter);
         origins
             .iter()
             .zip(directions)
-            .map(|(&origin, &direction)| {
-                let hit = self.caster.cast_ray_filtered(
-                    scene,
-                    origin,
-                    direction,
-                    max_distance,
-                    &include,
-                )?;
-                Ok(hit.map_or(NearestHit::MISS, |h| NearestHit {
-                    t: h.distance,
-                    body: h
-                        .body
-                        .and_then(|b| scene.body_index(b))
-                        .unwrap_or(BodyId::NONE),
-                }))
+            .map(|(&origin, &direction)| self.nearest(origin, direction, max_distance, &include))
+            .collect()
+    }
+
+    fn cast_each(
+        &mut self,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+        filters: &[RayFilter],
+    ) -> Result<Vec<NearestHit>> {
+        check_filters(origins, directions, filters)?;
+        (0..origins.len())
+            .map(|i| {
+                let include = collider_filter(self.scene, filters[i]);
+                self.nearest(origins[i], directions[i], max_distance, &include)
             })
             .collect()
+    }
+
+    fn body_world(&self, body: BodyId) -> i32 {
+        body_world(self.scene.model(), body)
+    }
+}
+
+impl RigidRays<'_> {
+    fn nearest(
+        &mut self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: Real,
+        include: &impl Fn(ColliderHandle) -> bool,
+    ) -> Result<NearestHit> {
+        let scene = self.scene;
+        let hit = self
+            .caster
+            .cast_ray_filtered(scene, origin, direction, max_distance, include)?;
+        Ok(hit.map_or(NearestHit::MISS, |h| NearestHit {
+            t: h.distance,
+            body: h
+                .body
+                .and_then(|b| scene.body_index(b))
+                .unwrap_or(BodyId::NONE),
+        }))
     }
 }
 
@@ -319,6 +399,21 @@ mod tests {
             assert!((out[0].t - t).abs() < 1e-9, "{filter:?}: {}", out[0].t);
             assert_eq!(out[0].body, hit, "{filter:?}");
         }
+        let filters: Vec<RayFilter> = cases.iter().map(|c| c.0).collect();
+        let each = rays
+            .cast_each(&[Vec3::ZERO; 5], &[Vec3::X; 5], 10.0, &filters)
+            .unwrap();
+        for ((filter, t, hit), out) in cases.iter().zip(&each) {
+            assert!((out.t - t).abs() < 1e-9 && out.body == *hit, "{filter:?}");
+        }
+        assert_eq!(
+            (rays.body_world(index), rays.body_world(BodyId::NONE)),
+            (0, -1)
+        );
+        assert!(
+            rays.cast_each(&[Vec3::ZERO; 5], &[Vec3::X; 5], 10.0, &filters[..4])
+                .is_err()
+        );
         let mut plain = Unfiltered;
         assert!(
             plain
@@ -329,6 +424,73 @@ mod tests {
             plain
                 .cast_filtered(&[Vec3::ZERO], &[Vec3::X], 1.0, RayFilter::world(0))
                 .is_err()
+        );
+        assert_eq!(plain.body_world(index), -1);
+    }
+
+    /// Hits at `world + 10` metres for the world each cast is filtered by.
+    struct ByWorld {
+        casts: Vec<(RayFilter, usize)>,
+    }
+
+    impl RayQuery for ByWorld {
+        fn cast(&mut self, origins: &[Vec3], d: &[Vec3], t: Real) -> Result<Vec<NearestHit>> {
+            self.cast_filtered(origins, d, t, RayFilter::ALL)
+        }
+
+        fn cast_filtered(
+            &mut self,
+            origins: &[Vec3],
+            _: &[Vec3],
+            _: Real,
+            filter: RayFilter,
+        ) -> Result<Vec<NearestHit>> {
+            self.casts.push((filter, origins.len()));
+            let hit = NearestHit {
+                t: filter.world as Real + 10.0,
+                body: filter.exclude,
+            };
+            Ok(vec![hit; origins.len()])
+        }
+    }
+
+    #[test]
+    fn cast_each_groups_rays_by_filter_and_scatters_hits_back() {
+        let filters = [
+            RayFilter::world(2),
+            RayFilter::ALL,
+            RayFilter::world(2),
+            RayFilter::excluding(BodyId(3)),
+            RayFilter::ALL,
+            RayFilter::world(0),
+        ];
+        let mut query = ByWorld { casts: Vec::new() };
+        let hits = query
+            .cast_each(&[Vec3::ZERO; 6], &[Vec3::X; 6], 5.0, &filters)
+            .unwrap();
+        for (hit, filter) in hits.iter().zip(&filters) {
+            assert_eq!(hit.t, filter.world as Real + 10.0);
+            assert_eq!(hit.body, filter.exclude);
+        }
+        assert_eq!(
+            query.casts,
+            [
+                (RayFilter::world(2), 2),
+                (RayFilter::ALL, 2),
+                (RayFilter::excluding(BodyId(3)), 1),
+                (RayFilter::world(0), 1),
+            ]
+        );
+        assert!(
+            query
+                .cast_each(&[Vec3::ZERO; 2], &[Vec3::X], 5.0, &filters[..2])
+                .is_err()
+        );
+        let unmounted = sensor_filter(&query, BodyId(1), None);
+        assert_eq!(unmounted, RayFilter::ALL);
+        assert_eq!(
+            sensor_filter(&query, BodyId(1), Some(4)),
+            RayFilter::world(4)
         );
     }
 }

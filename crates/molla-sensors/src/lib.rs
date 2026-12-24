@@ -66,7 +66,7 @@ pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, cone_rays, lookup,
+    LightSensors, LightSource, LightSpec, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};
