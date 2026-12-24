@@ -173,10 +173,6 @@ pub struct VbdSolver {
     /// the post-substep projection pushes them out. Default `0.01`
     /// (1 cm) — comfortable for ~5 cm cloth + jelly cells.
     pub vt_contact_margin: Real,
-    /// Stage 33 — number of Jacobi sweeps in the post-substep VT
-    /// projection. 6 is enough for the v1 demo (jelly on cloth);
-    /// raise for stiff multi-contact configurations.
-    pub vt_contact_sweeps: usize,
     /// Stage 33 / 33.1 — last-substep active soft contact count
     /// (VT + EE combined), surfaced so viewer / tests can read it
     /// without re-running gather. Stage 33 emitted only VT contacts;
@@ -200,8 +196,8 @@ pub struct VbdSolver {
     pub last_ccd_snaps: usize,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
-    /// Normal forces of the soft vertex-triangle pairs at the end of the last substep.
-    vt_loads: HashMap<(u32, u32), Real>,
+    /// Normal forces of the soft contact pairs at the end of the last substep.
+    vt_loads: HashMap<super::vbd_soft_pairs::PairKey, Real>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
     backend: VbdBackend,
@@ -234,7 +230,6 @@ impl VbdSolver {
             vbd_mode: VbdMode::Soft,
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
-            vt_contact_sweeps: 6,
             last_vt_contact_count: 0,
             soft_bvh: None,
             ccd_enabled: false,
@@ -305,7 +300,6 @@ impl VbdSolver {
             vbd_mode: VbdMode::Soft,
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
-            vt_contact_sweeps: 6,
             last_vt_contact_count: 0,
             soft_bvh: None,
             ccd_enabled: false,
@@ -419,14 +413,6 @@ impl VbdSolver {
     #[must_use]
     pub fn with_vt_contact_margin(mut self, m: Real) -> Self {
         self.vt_contact_margin = m.max(0.0);
-        self
-    }
-
-    /// Stage 33 — set the number of Jacobi sweeps in the post-substep
-    /// VT contact projection.
-    #[must_use]
-    pub fn with_vt_contact_sweeps(mut self, n: usize) -> Self {
-        self.vt_contact_sweeps = n.max(1);
         self
     }
 
@@ -626,7 +612,6 @@ impl Solver for VbdSolver {
                 };
                 let soft_contact = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
-                let mut vt_contact = vec![false; model.particle_count];
                 for _ in 0..n_sub {
                     // Stage 33.4 — pre-substep CCD pass. Runs only when
                     // ≥ 2 soft surfaces are registered (no cross-mesh
@@ -655,23 +640,23 @@ impl Solver for VbdSolver {
                         self.last_ccd_invocations += inv;
                         self.last_ccd_snaps += snaps;
                     }
-                    let vt = if soft_contact {
-                        let bvh = self.soft_bvh.get_or_insert_with(|| {
-                            crate::geometry::SoftBvh::build(model, state_in)
-                        });
-                        let predicted = predict_positions(model, &p_in, &v_in, dt_sub)?;
-                        super::vbd_soft_contact::gather_vt_pairs(
-                            model,
-                            bvh,
-                            &p_in,
-                            &predicted,
-                            &inv_mass,
-                            self.vt_contact_margin,
-                            &self.vt_loads,
+                    let bvh = self
+                        .soft_bvh
+                        .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
+                    let margin = self.vt_contact_margin;
+                    let pair_loads = &self.vt_loads;
+                    let mut detect = |start: &[Vec3], predicted: &[Vec3]| {
+                        super::vbd_soft_pairs::gather_pairs(
+                            model, bvh, start, predicted, &inv_mass, margin, pair_loads,
                         )
-                    } else {
-                        super::vbd_soft_contact::VtPairs::default()
                     };
+                    let mut vt = if soft_contact {
+                        let predicted = predict_positions(model, &p_in, &v_in, dt_sub)?;
+                        detect(&p_in, &predicted)
+                    } else {
+                        super::vbd_soft_pairs::SoftPairs::default()
+                    };
+                    let mut redetect = |x: &[Vec3]| detect(x, x);
                     let mut rigid =
                         bodies::Bodies::new(model, &body_q, &body_qd, &body_f, &pairs, dt_sub)?;
                     let loads = match &mut self.friction_loads {
@@ -684,7 +669,8 @@ impl Solver for VbdSolver {
                         &v_in,
                         &mut rigid,
                         loads,
-                        &vt,
+                        &mut vt,
+                        &mut redetect,
                         &mut self.seed_accel,
                         &fp,
                         dt_sub,
@@ -700,17 +686,10 @@ impl Solver for VbdSolver {
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
                         self.vt_loads.clear();
-                        vt_contact.fill(false);
                         for pair in &vt.pairs {
                             if let Some(gap) = vt.gap(pair, &p_out, &p_in) {
-                                self.vt_loads.insert(
-                                    (pair.vertex, pair.tri),
-                                    law.normal_force(gap.depth, 0.0),
-                                );
-                                vt_contact[pair.vertex as usize] = true;
-                                for &c in &pair.corners {
-                                    vt_contact[c as usize] = true;
-                                }
+                                self.vt_loads
+                                    .insert(pair.key, law.normal_force(gap.depth, 0.0));
                             }
                         }
                         self.last_vt_contact_count = self.vt_loads.len();
@@ -746,26 +725,6 @@ impl Solver for VbdSolver {
                         state_out,
                         &radius_vec,
                         &inv_mass_vec,
-                    )?;
-                }
-                // Stage 33 — cross-mesh soft-vs-soft VT contact
-                // projection. Two-way (vertex side + tri side) Jacobi
-                // sweep that runs after the inner VBD substeps so the
-                // contact correction sits on top of the elastic
-                // dynamics. No-op when fewer than two soft surfaces
-                // are registered.
-                if model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0 {
-                    if self.soft_bvh.is_none() {
-                        self.soft_bvh = Some(crate::geometry::SoftBvh::build(model, state_out));
-                    }
-                    let bvh = self.soft_bvh.as_mut().unwrap();
-                    super::vbd_soft_contact::project_ee_contacts(
-                        model,
-                        state_out,
-                        bvh,
-                        self.vt_contact_margin,
-                        self.vt_contact_sweeps,
-                        &vt_contact,
                     )?;
                 }
                 state_out.body_q.host_mut()?.copy_from_slice(&body_q);
@@ -1401,7 +1360,7 @@ fn predict_positions(model: &Model, x: &[Vec3], v: &[Vec3], dt: Real) -> Result<
                 .get(world[i].max(0) as usize)
                 .copied()
                 .unwrap_or(Vec3::ZERO);
-            x[i] + (v[i] + g * dt) * dt
+            x[i] + (v[i] * (1.0 - model.linear_damping * dt).max(0.0) + g * dt) * dt
         })
         .collect())
 }
@@ -1443,7 +1402,8 @@ pub(crate) fn cpu_step(
     particle_qd_in: &[Vec3],
     rigid: &mut bodies::Bodies,
     loads: &mut bodies::FrictionLoads,
-    soft: &super::vbd_soft_contact::VtPairs,
+    soft: &mut super::vbd_soft_pairs::SoftPairs,
+    redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
@@ -1470,7 +1430,8 @@ pub(crate) fn cpu_step(
     // pin and no contact take d = dt² g. Otherwise d is the body's mass-weighted last-substep
     // step b when it is unpinned and in contact (else zero), plus along g a blend by block
     // stiffness (SEED_STIFFNESS) of the explicit and the block-Newton steps relative to b.
-    // Soft-contact pairs truncate every displacement short of their division planes.
+    // Soft-contact pairs truncate every displacement short of their division planes and the
+    // travel bound; a pass the bound shortened detects the pairs again from its result.
     let mut x: Vec<Vec3> = particle_q_in.to_vec();
     let x_prev: Vec<Vec3> = particle_q_in.to_vec();
     let mut y: Vec<Vec3> = vec![Vec3::ZERO; n];
@@ -1490,14 +1451,13 @@ pub(crate) fn cpu_step(
     let mut start = y.clone();
     let mut seeds: Vec<Option<(Vec3, Mat3)>> = vec![None; n];
     let mut touching = vec![false; n];
-    let truncate = |p: usize, at: Vec3| {
-        let step = at - x_prev[p];
-        x_prev[p] + step * soft.fraction(p, step)
-    };
+    let mut capped = false;
     if !seed {
         x.clone_from(&y);
         for (p, at) in x.iter_mut().enumerate() {
-            *at = truncate(p, *at);
+            let (to, hit) = soft.truncate(p, *at);
+            *at = to;
+            capped |= hit;
         }
     }
 
@@ -1946,7 +1906,7 @@ pub(crate) fn cpu_step(
                     }
                 }
 
-                // Soft vertex-triangle pairs, as the vertex or a triangle corner.
+                // Soft contact pairs, in any of their four roles.
                 for &(k, role) in soft.of(v) {
                     let pair = &soft.pairs[k as usize];
                     if let Some(gap) = soft.gap(pair, &x, &x_prev) {
@@ -1959,11 +1919,7 @@ pub(crate) fn cpu_step(
                             pair.load,
                             dt,
                         );
-                        let weight = if role == 3 {
-                            1.0
-                        } else {
-                            -gap.bary[role as usize]
-                        };
+                        let weight = gap.weights[role as usize];
                         f += fc * weight;
                         h += hc * (weight * weight);
                         touching[v] |= seeding && weight != 0.0;
@@ -1977,9 +1933,11 @@ pub(crate) fn cpu_step(
                     continue;
                 }
 
-                // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes.
+                // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
                 if let Some(dx) = solve_3x3(h, f) {
-                    x[v] = truncate(v, x[v] + dx);
+                    let (to, hit) = soft.truncate(v, x[v] + dx);
+                    x[v] = to;
+                    capped |= hit;
                     bending.moved(&x, v);
                 }
             }
@@ -2065,7 +2023,12 @@ pub(crate) fn cpu_step(
                 start[v] = y[v] - fall[v] + seed_step(drift[b] + down * lift, fall[v]);
             }
             for (p, at) in x.iter_mut().enumerate() {
-                *at = truncate(p, start[p]);
+                let (to, hit) = soft.truncate(p, start[p]);
+                *at = to;
+                capped |= hit;
+            }
+            if std::mem::take(&mut capped) && !last {
+                *soft = redetect(&x);
             }
             continue;
         }
@@ -2114,10 +2077,18 @@ pub(crate) fn cpu_step(
         {
             shape_xforms = shapes.world_transforms(rigid);
         }
+        if std::mem::take(&mut capped) && !last {
+            *soft = redetect(&x);
+        }
     }
     loads.advance();
 
     project_stretch_limits(model, inv_mass, &mut x, stretch_limit_sweeps)?;
+    if model.stretch_limit_count > 0 {
+        for (p, at) in x.iter_mut().enumerate() {
+            *at = soft.truncate(p, *at).0;
+        }
+    }
 
     // Velocity recovery.
     for i in 0..n {

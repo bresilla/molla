@@ -170,8 +170,7 @@ fn coulomb_stick_below_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(MARGIN)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -227,8 +226,7 @@ fn coulomb_slip_above_threshold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(MARGIN)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -342,8 +340,7 @@ fn restitution_zero_no_bounce() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(MARGIN)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -576,8 +573,7 @@ fn soft_brake_drift(iterations: usize) -> Real {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(iterations)
         .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_vt_contact_sweeps(10);
+        .with_vt_contact_margin(0.02);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();

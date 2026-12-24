@@ -153,8 +153,7 @@ fn run_gpu_steps(
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let control = model.control();
     let contacts = Contacts::with_capacity(8);
     let dt: Real = 1.0 / 240.0;
@@ -173,8 +172,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -212,8 +210,7 @@ fn gpu_coulomb_stick_below_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -273,8 +270,7 @@ fn gpu_coulomb_slip_above_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -462,8 +458,7 @@ fn gpu_soft_brake_matches_cpu() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_vt_contact_sweeps(10);
+        .with_vt_contact_margin(0.02);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();

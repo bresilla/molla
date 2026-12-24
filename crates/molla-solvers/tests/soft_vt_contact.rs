@@ -6,7 +6,7 @@
 use molla_core::WorldId;
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, TetMaterial, ModelBuilder, compute_tet_surface_triangles};
+use molla_sim::{Contacts, ModelBuilder, TetMaterial, compute_tet_surface_triangles};
 use molla_solvers::{Solver, VbdSolver, gather_vt_contacts};
 
 /// Six-tet decomposition of a unit-cell cube. Vertex order:
@@ -181,8 +181,7 @@ fn tet_vertex_on_cloth_triangle_penalty_holds_under_gravity() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -329,8 +328,7 @@ fn viewer_softbody_drop_scene_jelly_rests_on_cloth() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -414,8 +412,7 @@ fn cloth_particle_on_tet_face_two_way() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -543,8 +540,7 @@ fn tet_cube_on_pinned_tet_block_softbody_contact() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(10)
         .with_contact_stiffness(1.5e5)
-        .with_vt_contact_margin(0.04)
-        .with_vt_contact_sweeps(10);
+        .with_vt_contact_margin(0.04);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();

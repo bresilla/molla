@@ -220,8 +220,7 @@ fn run_gpu_steps(
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let control = model.control();
     let contacts = Contacts::with_capacity(8);
     let dt: Real = 1.0 / 240.0;
@@ -240,8 +239,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
