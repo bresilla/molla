@@ -4,111 +4,20 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Transform, Vec3};
 use molla_sensors::{
-    AerialLidar, AerialScanMetadata, CameraBatch, CameraBatchLimits, CameraChannels, CameraSpec,
+    AerialScanMetadata, CameraBatch, CameraBatchLimits, CameraChannels, CameraSpec,
     CameraStorageUsage, FrameTarget, FrameTransformSensor, ImuMount, ImuSensor, Lidar, LidarBatch,
-    RayStorageUsage, Raycaster, RaycasterLimits, ScanMetadata, TiledCamera, TiledCameraConfig,
-    TiledCameraLimits,
+    LidarBatchLimits, LidarScan, RayStorageUsage, Raycaster, RaycasterLimits, ScanMetadata,
+    TiledCamera, TiledCameraConfig, TiledCameraLimits,
 };
 use molla_sim::ModelBuilder;
 
 #[test]
 #[ignore = "requires GPU"]
-fn legacy_lidar_layout_caps_preserve_terrestrial_and_aerial_results() {
-    use molla_sensors::LidarLayoutLimits;
-    let engine = Engine::new_gpu().unwrap();
-    let mut builder = ModelBuilder::new();
-    builder
-        .add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
-        .unwrap();
-    let mut model = builder.build().unwrap();
-    let device = engine.device().unwrap();
-    let queue = engine.queue().unwrap();
-    model.upload_to_device(device, queue).unwrap();
-    let mut state = model.state().unwrap();
-    state.upload_to_device(device, queue).unwrap();
-    let mut lidar = Lidar::new(&engine, 3).unwrap();
-    let mut terrestrial = ScanMetadata::new(Vec3::Y, 1, 3);
-    terrestrial.theta_range = (std::f64::consts::PI, std::f64::consts::PI);
-    let bytes = terrestrial.layout_storage_bytes().unwrap();
-    assert!(
-        lidar
-            .cast_with_layout_limits(
-                &engine,
-                &model,
-                &state,
-                &terrestrial,
-                LidarLayoutLimits {
-                    max_layout_bytes: bytes - 1
-                }
-            )
-            .is_err()
-    );
-    let exact = lidar
-        .cast_with_layout_limits(
-            &engine,
-            &model,
-            &state,
-            &terrestrial,
-            LidarLayoutLimits {
-                max_layout_bytes: bytes,
-            },
-        )
-        .unwrap();
-    let legacy = lidar.cast(&engine, &model, &state, &terrestrial).unwrap();
-    assert_eq!(exact.hits.len(), 3);
-    for (a, b) in exact.hits.iter().zip(&legacy.hits) {
-        assert!(a.shape_id.is_some());
-        assert_eq!(a.shape_id, b.shape_id);
-        assert_eq!(a.t, b.t);
-        assert_eq!(a.point, b.point);
-    }
-    let mut lidar = AerialLidar::new(&engine, 3).unwrap();
-    let aerial = AerialScanMetadata::new(Vec3::Y, Vec3::ONE, 3.0);
-    let bytes = aerial.layout_storage_bytes().unwrap();
-    assert!(
-        lidar
-            .cast_with_layout_limits(
-                &engine,
-                &model,
-                &state,
-                &aerial,
-                LidarLayoutLimits {
-                    max_layout_bytes: bytes - 1
-                }
-            )
-            .is_err()
-    );
-    let exact = lidar
-        .cast_with_layout_limits(
-            &engine,
-            &model,
-            &state,
-            &aerial,
-            LidarLayoutLimits {
-                max_layout_bytes: bytes,
-            },
-        )
-        .unwrap();
-    let legacy = lidar.cast(&engine, &model, &state, &aerial).unwrap();
-    assert_eq!(exact.origins, legacy.origins);
-    assert_eq!(exact.directions, legacy.directions);
-    assert_eq!(exact.hits.len(), 3);
-    for (a, b) in exact.hits.iter().zip(&legacy.hits) {
-        assert!(a.shape_id.is_some());
-        assert_eq!(a.shape_id, b.shape_id);
-        assert_eq!(a.t, b.t);
-        assert_eq!(a.point, b.point);
-    }
-}
-
-#[test]
-#[ignore = "requires GPU"]
 fn lidar_combined_budget_includes_returns_and_metadata_before_dispatch() {
-    use molla_sensors::{
-        LidarBatchLimits, LidarBatchStorage, LidarPattern, LidarScan, SensorScene,
-    };
+    use molla_sensors::{LidarBatchStorage, SensorScene};
     let engine = Engine::new_gpu().unwrap();
-    let usage = LidarBatchStorage::for_capacity(2, 3).unwrap();
+    let usage =
+        LidarBatchStorage::for_capacity(2, 3, LidarBatchLimits::default().max_beams).unwrap();
     let exact = LidarBatchLimits {
         max_storage_bytes: usage.total_bytes,
         ..Default::default()
@@ -134,18 +43,15 @@ fn lidar_combined_budget_includes_returns_and_metadata_before_dispatch() {
     let model = builder.build().unwrap();
     let state = model.state().unwrap();
     let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
-    let scan = LidarScan {
-        sensor_id: 17,
-        pattern: LidarPattern::Terrestrial(ScanMetadata::new(Vec3::Y, 1, 3)),
-    };
+    let scan = LidarScan::grid(17, ScanMetadata::new(Vec3::Y, 1, 3));
     assert!(
         lidar
-            .dispatch_scene(&engine, &scene, &state, &[scan; 2])
+            .dispatch_scene(&engine, &scene, &state, &[scan.clone(), scan.clone()])
             .is_err()
     );
     assert_eq!(lidar.stats().submissions, 0);
     let frame = lidar
-        .dispatch_scene(&engine, &scene, &state, &[scan])
+        .dispatch_scene(&engine, &scene, &state, std::slice::from_ref(&scan))
         .unwrap();
     assert_eq!(frame.hits.ray_count, 3);
     assert_eq!(frame.pulse_count, 3);
@@ -425,22 +331,14 @@ fn explicit_ray_array_budgets_reject_all_shared_producers_before_rendering() {
         ..Default::default()
     };
     assert!(Raycaster::new_with_limits(&engine, 1, too_small).is_err());
-    assert!(Lidar::new_with_limits(&engine, 1, too_small).is_err());
-    assert!(AerialLidar::new_with_limits(&engine, 1, too_small).is_err());
+    assert!(Lidar::new_with_limits(&engine, 1, lidar_limits(too_small)).is_err());
     assert!(LidarBatch::new_with_ray_limits(&engine, 1, 1, too_small).is_err());
     assert!(TiledCamera::new_with_ray_limits(&engine, camera, 1, too_small).is_err());
     assert!(Raycaster::new(&engine, u32::MAX).is_err());
     assert!(Lidar::new(&engine, u32::MAX).is_err());
-    assert!(AerialLidar::new(&engine, u32::MAX).is_err());
     assert!(Raycaster::new_with_limits(&engine, 0, exact).is_ok());
     assert_eq!(
-        Lidar::new_with_limits(&engine, 0, exact)
-            .unwrap()
-            .max_rays(),
-        1
-    );
-    assert_eq!(
-        AerialLidar::new_with_limits(&engine, 0, exact)
+        Lidar::new_with_limits(&engine, 0, lidar_limits(exact))
             .unwrap()
             .max_rays(),
         1
@@ -463,15 +361,26 @@ fn explicit_ray_array_budgets_reject_all_shared_producers_before_rendering() {
         .unwrap();
     assert_eq!(hits[0].shape_id, Some(0));
     assert!((hits[0].t - 3.0).abs() < 1e-6);
-    let mut lidar = Lidar::new_with_limits(&engine, 1, exact).unwrap();
+    let mut lidar = Lidar::new_with_limits(&engine, 1, lidar_limits(exact)).unwrap();
     let mut recipe = ScanMetadata::new(Vec3::Y * 3.0, 1, 1);
     recipe.up = -Vec3::Y;
-    let scan = lidar.cast(&engine, &model, &state, &recipe).unwrap();
+    let scan = lidar
+        .cast(&engine, &model, &state, &LidarScan::grid(0, recipe))
+        .unwrap();
     assert_eq!(scan.hits[0].shape_id, Some(0));
     assert!((scan.hits[0].t - 3.0).abs() < 1e-6);
-    let mut aerial = AerialLidar::new_with_limits(&engine, 1, exact).unwrap();
+    let mut aerial = Lidar::new_with_limits(&engine, 1, lidar_limits(exact)).unwrap();
     let recipe = AerialScanMetadata::new(Vec3::new(-0.5, 3.0, -0.5), Vec3::new(0.5, 3.0, 0.5), 1.0);
-    let scan = aerial.cast(&engine, &model, &state, &recipe).unwrap();
+    let scan = aerial
+        .cast(&engine, &model, &state, &LidarScan::aerial(0, recipe))
+        .unwrap();
     assert_eq!(scan.hits[0].shape_id, Some(0));
     assert!((scan.hits[0].t - 3.0).abs() < 1e-6);
+}
+
+fn lidar_limits(ray_limits: RaycasterLimits) -> LidarBatchLimits {
+    LidarBatchLimits {
+        ray_limits,
+        ..Default::default()
+    }
 }

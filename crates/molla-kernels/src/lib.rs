@@ -11,11 +11,6 @@ pub use molla_math as math;
 pub mod strands;
 
 #[cfg(feature = "gpu")]
-mod tire_fem_cavity;
-#[cfg(feature = "gpu")]
-pub use tire_fem_cavity::PreparedTireFemCavity;
-
-#[cfg(feature = "gpu")]
 mod generalized_mass_predictor;
 #[cfg(feature = "gpu")]
 pub use generalized_mass_predictor::ExperimentalMassPredictor;
@@ -179,29 +174,21 @@ mod soil_gpu_identity;
 #[cfg(feature = "gpu")]
 pub use soil_gpu_identity::validate_soil_device;
 #[cfg(feature = "gpu")]
+mod contact_terrain;
+#[cfg(feature = "gpu")]
 mod soil_mpm_raster;
 #[cfg(feature = "gpu")]
 mod soil_particle_raster;
 #[cfg(feature = "gpu")]
 mod tire_bekker;
 #[cfg(feature = "gpu")]
-mod tire_brush;
-#[cfg(feature = "gpu")]
 mod tire_dem;
-#[cfg(feature = "gpu")]
-mod tire_fem;
 #[cfg(feature = "gpu")]
 mod tire_mpm;
 #[cfg(feature = "gpu")]
 pub use soil_dem_raster::PreparedTireDemRaster;
 #[cfg(feature = "gpu")]
 pub use soil_mpm_raster::PreparedTireMpmRaster;
-#[cfg(feature = "gpu")]
-mod tire_thermal;
-#[cfg(feature = "gpu")]
-mod tire_transient;
-#[cfg(feature = "gpu")]
-mod tire_vehicle;
 #[cfg(feature = "gpu")]
 mod vbd_cloth;
 #[cfg(feature = "gpu")]
@@ -247,6 +234,14 @@ pub use clamping_position_based::ClampingPositionBasedKernel;
 #[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
+pub use contact_terrain::{
+    ContactFeedbackInput, ContactFeedbackKernel, ContactFeedbackOutput, ContactFeedbackParams,
+    ContactFeedbackPatchAccounting, ContactFeedbackResidentOutput, ContactTerrain,
+    ContactTerrainGpu, ContactTerrainSdf, ContactTerrainTriangle, PreparedContactFeedback,
+    PreparedSoilTerrainQueries, SoilTerrainSample, contact_terrain_bvh_rows,
+    contact_terrain_with_dem_surface_velocity,
+};
+#[cfg(feature = "gpu")]
 pub use crba::{MassMatrixDispatch, MassMatrixKernel};
 #[cfg(feature = "gpu")]
 pub use dahl_friction::DahlFrictionKernel;
@@ -268,7 +263,7 @@ pub use integrate_bodies::IntegrateBodiesKernel;
 #[cfg(feature = "gpu")]
 pub use jacobian::{JacobianDispatch, JacobianKernel, JacobianRequest, jacobian_gpu};
 #[cfg(feature = "gpu")]
-pub use lidar_scan::{LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
+pub use lidar_scan::{LIDAR_SCAN_BUFFERS, LidarScanBindings, LidarScanDescriptor, LidarScanKernel};
 #[cfg(feature = "gpu")]
 pub use molla_compute_primitives::{
     RadixSortDispatch, RadixSortKernel, RadixSortKernel64, radix_sort_pairs, radix_sort_pairs_u64,
@@ -336,11 +331,6 @@ pub use tire_bekker::{
     tire_bekker_reference_writeback,
 };
 #[cfg(feature = "gpu")]
-pub use tire_brush::{
-    BrushTerrain, BrushTerrainGpu, BrushWheelInput, BrushWheelOutput, PreparedTireBrushTerrain,
-    TireBrushGpuBatch, TireBrushGpuKernel, TireBrushResidentOutput,
-};
-#[cfg(feature = "gpu")]
 pub use tire_dem::{
     ResidentLbvhUpdate, TireDemContactAudit, TireDemContactCell, TireDemFemTerrainOwner,
     TireDemFemTerrainStepReport, TireDemGpuBuiltGridStepInput, TireDemGpuInput, TireDemGpuKernel,
@@ -361,81 +351,10 @@ pub use tire_dem::{
     tire_dem_sparse_lbvh_dispatch_plan, tire_dem_sparse_lbvh_gpu_rows,
 };
 #[cfg(feature = "gpu")]
-pub use tire_fem::TireFemAtlasTerrain;
-#[cfg(feature = "gpu")]
-pub use tire_fem::{
-    PreparedSoilTerrainQueries, PreparedTireFemTerrainFeedback, PreparedTireVehicleFemReadback,
-    PreparedTireVehicleFemStep, SoilTerrainSample, TIRE_FEM_ATLAS_SHADER,
-    TIRE_FEM_MATRIX_FREE_NEWTON_DEFAULT_KRYLOV_BUDGET,
-    TIRE_FEM_MATRIX_FREE_NEWTON_LINE_SEARCH_ALPHAS, TIRE_FEM_MATRIX_FREE_NEWTON_SHADER,
-    TIRE_FEM_TORQUE_BRAKE_SOFT_SHOULDER_RAD_S, TIRE_FEM_TORQUE_HUB_MASS_MIN_KG,
-    TireFemAtlasFeedbackParams, TireFemContactFeedbackGpuTerrain, TireFemContactFeedbackInput,
-    TireFemContactFeedbackKernel, TireFemContactFeedbackOutput, TireFemContactFeedbackParams,
-    TireFemContactFeedbackPatchAccounting, TireFemContactFeedbackResidentOutput,
-    TireFemContactReductionGpuTerrain, TireFemContactReductionInput, TireFemContactReductionKernel,
-    TireFemContactReductionOutput, TireFemContactReductionParams, TireFemContactSdfPrimitive,
-    TireFemContactTerrain, TireFemContactTriangle, TireFemGpuAtlasBatch,
-    TireFemGpuAtlasHubParamRow, TireFemGpuBatch, TireFemGpuBatchAtlasBindingPlan,
-    TireFemGpuBatchAtlasBuffers, TireFemGpuBatchAtlasDispatchContract, TireFemGpuBatchAtlasLayout,
-    TireFemGpuBatchAtlasOffsetRow, TireFemGpuBatchAtlasOutputRows, TireFemGpuBatchAtlasParamRow,
-    TireFemGpuBatchAtlasRow, TireFemGpuBatchDispatchPlan, TireFemGpuInput, TireFemGpuKernel,
-    TireFemGpuOutput, TireFemGpuParams, TireFemHubParams, TireFemHubSpinParams,
-    TireFemMatrixFreeNewtonGpuContract, TireFemMatrixFreeNewtonGpuInput,
-    TireFemMatrixFreeNewtonGpuKernel, TireFemMatrixFreeNewtonGpuOutcome,
-    TireFemMatrixFreeNewtonGpuOutput, TireFemMatrixFreeNewtonGpuStatus, TireFemPersistentMesh,
-    TireFemResidentContact, TireFemTorqueGpuContract, TireFemTorqueGpuStatus,
-    TireFemTransientFeedbackCommand, TireResidentVehicleFemAtlasOwner, TireVehicleFemFrame,
-    tire_fem_contact_terrain_with_dem_surface_velocity,
-    tire_fem_contact_terrain_with_transient_surface_velocity, tire_fem_contact_triangle_bvh_rows,
-    tire_fem_feedback_params_with_transient, tire_fem_gpu_batch_atlas_binding_plan,
-    tire_fem_gpu_batch_atlas_buffers, tire_fem_gpu_batch_atlas_dispatch_contract,
-    tire_fem_gpu_batch_atlas_layout, tire_fem_gpu_batch_atlas_offset_row,
-    tire_fem_gpu_batch_atlas_param_row, tire_fem_gpu_batch_dispatch_plan,
-    tire_fem_gpu_input_from_tetra_fem, tire_fem_hub_params_with_brush_outputs,
-    tire_fem_hub_params_with_contact_reduction, tire_fem_hub_params_with_feedback_output,
-    tire_fem_matrix_free_newton_gpu_contract, tire_fem_torque_gpu_contract,
-    tire_fem_transient_feedback_command,
-};
-#[cfg(feature = "gpu")]
 pub use tire_mpm::{
     PreparedTireMpmFeedback, TireMpmContactCell, TireMpmFemTerrainOwner, TireMpmGpuInPlaceParams,
     TireMpmGpuInput, TireMpmGpuKernel, TireMpmGpuOutput, TireMpmResidentFeedback,
     TireMpmTerrainRasterGpuOutput, TireMpmTerrainRasterParams, tire_mpm_reference_feedback,
-};
-#[cfg(feature = "gpu")]
-pub use tire_thermal::{
-    TireThermalGpuBatch, TireThermalGpuInput, TireThermalGpuKernel, TireThermalGpuOutput,
-    TireThermalGpuState, TireThermalRigReplayBatch, tire_thermal_build_rig_replay_batch,
-    tire_thermal_input_from_rig_snapshot, tire_thermal_reference_rig_replay_batch,
-    tire_thermal_reference_step, tire_thermal_state_from_rig_snapshot,
-};
-#[cfg(feature = "gpu")]
-pub use tire_transient::{
-    TireTransientGpuBatch, TireTransientGpuInput, TireTransientGpuKernel, TireTransientGpuOutput,
-    TireTransientGpuState, tire_transient_reference_step,
-};
-#[cfg(feature = "gpu")]
-pub use tire_vehicle::{
-    PreparedTireVehicleChassisStep, TireVehicleBrushRowsFromSpinGpuInput,
-    TireVehicleBrushRowsGpuInput, TireVehicleBrushRowsGpuOutput,
-    TireVehicleBrushRowsResidentOutput, TireVehiclePlanarFromBrushGpuInput,
-    TireVehiclePlanarGpuInput, TireVehiclePlanarGpuOutput, TireVehiclePlanarResidentState,
-    TireVehicleResidentBrushOwner, TireVehicleResidentChassisBrushOwner,
-    TireVehicleSuspensionGpuInput, TireVehicleSuspensionGpuOutput,
-    TireVehicleSuspensionResidentBatch, TireVehicleVerticalGpuInput, TireVehicleVerticalGpuOutput,
-    TireVehicleVerticalResidentState, TireVehicleWheelKinematicsFromSpinGpuInput,
-    TireVehicleWheelKinematicsGpuInput, TireVehicleWheelKinematicsGpuOutput,
-    TireVehicleWheelSpinGpuInput, TireVehicleWheelSpinGpuOutput, TireVehicleWheelSpinResidentBatch,
-    TireVehicleWheelSpinStateGpuOutput, TireVehicleYawGpuInput, TireVehicleYawGpuKernel,
-    TireVehicleYawGpuOutput, tire_vehicle_brush_rows_from_spin_reference,
-    tire_vehicle_brush_rows_from_spin_suspension_reference, tire_vehicle_brush_rows_reference,
-    tire_vehicle_planar_from_brush_reference,
-    tire_vehicle_planar_from_contact_reduction_rows_reference,
-    tire_vehicle_planar_from_feedback_output_reference, tire_vehicle_planar_reference,
-    tire_vehicle_suspension_reference, tire_vehicle_vertical_from_suspension_reference,
-    tire_vehicle_wheel_kinematics_from_spin_reference, tire_vehicle_wheel_kinematics_reference,
-    tire_vehicle_wheel_spin_reference, tire_vehicle_wheel_spin_state_reference,
-    tire_vehicle_yaw_reference,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};

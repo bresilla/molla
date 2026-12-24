@@ -789,19 +789,18 @@ impl FeatherstoneProgram {
                     label: Some("molla::featherstone cable+muscle"),
                     entries: &storage_entries(6, true),
                 });
-            let pipeline_layout =
-                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some("molla::featherstone wide layout"),
-                    bind_group_layouts: &[
-                        Some(&layout_model),
-                        Some(&layout_state),
-                        Some(&layout_control),
-                        Some(&layout_arts),
-                        Some(&layout_uniforms),
-                        Some(&layout_cable_muscle),
-                    ],
-                    immediate_size: 0,
-                });
+            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("molla::featherstone wide layout"),
+                bind_group_layouts: &[
+                    Some(&layout_model),
+                    Some(&layout_state),
+                    Some(&layout_control),
+                    Some(&layout_arts),
+                    Some(&layout_uniforms),
+                    Some(&layout_cable_muscle),
+                ],
+                immediate_size: 0,
+            });
             trace("wide pipeline begin");
             let use_wg = u32::from(joint_capacity <= 32);
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

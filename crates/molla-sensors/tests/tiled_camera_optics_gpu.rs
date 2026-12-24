@@ -50,6 +50,8 @@ fn base_config() -> TiledCameraConfig {
         max_distance: 100.0,
         near: 0.05,
         optics: PhysicalOptics::default(),
+        intrinsics: None,
+        lens: Default::default(),
     }
 }
 

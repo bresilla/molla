@@ -1,8 +1,4 @@
-//! Shared crate-internal helpers used across the `real_tire` modules.
-//!
-//! These were originally inline in `real_tire.rs`; they live here so the
-//! split modules (`brush`, `transient`, `contact`, `rig`, `reports`,
-//! `fem`, etc.) can import them from one place.
+//! Scalar sanitisers and `[f64; 3]` helpers of the patch brush.
 
 pub(crate) fn finite_or(value: f64, fallback: f64) -> f64 {
     if value.is_finite() { value } else { fallback }
@@ -18,30 +14,12 @@ pub(crate) fn finite_nonnegative(value: f64) -> f64 {
 }
 
 pub(crate) fn finite_vec3(v: [f64; 3]) -> bool {
-    v.iter().all(|x| x.is_finite())
-}
-
-pub(crate) fn sanitize_vec3(v: [f64; 3], fallback: [f64; 3]) -> [f64; 3] {
-    if finite_vec3(v) { v } else { fallback }
+    v.iter().all(|c| c.is_finite())
 }
 
 pub(crate) fn smoothstep01(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
-}
-
-pub(crate) fn csv_token(value: &str) -> String {
-    value
-        .chars()
-        .map(|c| match c {
-            ',' | '\n' | '\r' | '\t' => '_',
-            _ => c,
-        })
-        .collect()
-}
-
-pub(crate) fn bool_metric(value: bool) -> f64 {
-    if value { 1.0 } else { 0.0 }
 }
 
 pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -69,25 +47,14 @@ pub(crate) fn scale(v: [f64; 3], s: f64) -> [f64; 3] {
 }
 
 pub(crate) fn normalize(v: [f64; 3]) -> [f64; 3] {
-    let l = dot(v, v).sqrt();
-    if l > 1.0e-12 {
-        [v[0] / l, v[1] / l, v[2] / l]
+    let length = dot(v, v).sqrt();
+    if length > 1.0e-12 {
+        scale(v, 1.0 / length)
     } else {
         [1.0, 0.0, 0.0]
     }
 }
 
-pub(crate) fn csv_optional_f64(value: Option<f64>) -> String {
-    value
-        .filter(|v| v.is_finite())
-        .map(|v| format!("{v:.6}"))
-        .unwrap_or_default()
-}
-
-pub(crate) fn csv_optional_vec3(value: Option<[f64; 3]>, index: usize) -> String {
-    value
-        .and_then(|v| v.get(index).copied())
-        .filter(|v| v.is_finite())
-        .map(|v| format!("{v:.6}"))
-        .unwrap_or_default()
+pub(crate) fn project_to_ground(v: [f64; 3], normal: [f64; 3]) -> [f64; 3] {
+    sub(v, scale(normal, dot(v, normal)))
 }

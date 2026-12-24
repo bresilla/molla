@@ -60,8 +60,11 @@ pub struct CameraRaysParams {
     pub width: u32,
     pub height: u32,
     pub camera_count: u32,
-    pub fov_y: f32,
-    pub aspect: f32,
+    /// `fx, fy, cx, cy` in pixels.
+    pub intrinsics: [f32; 4],
+    /// 0 pinhole, 1 Brown-Conrady `k1, k2, p1, p2, k3`, 2 Kannala-Brandt `k1, k2, k3, k4`.
+    pub lens: u32,
+    pub coefficients: [f32; 8],
     pub near: f32,
     pub lens_radius: f32,
     pub focal_distance: f32,
@@ -297,19 +300,7 @@ impl CameraRaysKernel {
         if params.width == 0 || params.height == 0 || params.camera_count == 0 {
             return Ok(());
         }
-        let uniforms = RaysUniforms {
-            width: params.width,
-            height: params.height,
-            camera_count: params.camera_count,
-            fov_y: params.fov_y,
-            aspect: params.aspect,
-            near: params.near,
-            lens_radius: params.lens_radius,
-            focal_distance: params.focal_distance,
-            aperture_offset: params.aperture_offset,
-            _pad0: 0.0,
-            _pad1: 0.0,
-        };
+        let uniforms = RaysUniforms::from(params);
         let offset = bindings
             .uniforms
             .write(queue, slot, bytemuck::bytes_of(&uniforms))?;

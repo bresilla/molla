@@ -11,7 +11,9 @@ use molla_sim::JointType;
 use molla_sim::runtime::{
     BodyHandle, BodyKind, ColliderGeometry, ColliderHandle, JointHandle, RigidScene, SceneStamp,
 };
-use molla_vehicle::{Terrain, TireModel, TireOutput, WheelContact, wheel_ground_wrench};
+use molla_vehicle::{
+    Terrain, TireModel, TireOutput, TireTransient, WheelContact, wheel_ground_wrench,
+};
 
 mod readout;
 pub use readout::{WheelSampleIter, WheelSamples};
@@ -94,6 +96,7 @@ pub(crate) struct WheelStep {
     samples: Vec<WheelSample>,
     pressure_states: BTreeMap<BodyHandle, PressureTireState>,
     shear: BTreeMap<BodyHandle, WheelShear>,
+    transients: BTreeMap<BodyHandle, TireTransient>,
     held_samples: BTreeMap<BodyHandle, WheelSample>,
 }
 
@@ -109,6 +112,7 @@ pub struct WheelForces {
     wheels: BTreeMap<BodyHandle, WheelDesc>,
     pressure_states: BTreeMap<BodyHandle, PressureTireState>,
     shear: BTreeMap<BodyHandle, WheelShear>,
+    transients: BTreeMap<BodyHandle, TireTransient>,
     grounds: BTreeMap<ColliderHandle, GroundMaterial>,
     queries: CpuRaycaster,
     samples: Vec<WheelSample>,
@@ -151,6 +155,7 @@ fn validate_ground(scene: &RigidScene, id: ColliderHandle) -> Result<()> {
 pub(crate) struct WheelRollback {
     pressure_states: BTreeMap<BodyHandle, PressureTireState>,
     shear: BTreeMap<BodyHandle, WheelShear>,
+    transients: BTreeMap<BodyHandle, TireTransient>,
     samples: Vec<WheelSample>,
     sample_stamp: Option<SceneStamp>,
 }
@@ -160,6 +165,7 @@ impl WheelForces {
         WheelRollback {
             pressure_states: self.pressure_states.clone(),
             shear: self.shear.clone(),
+            transients: self.transients.clone(),
             samples: self.samples.clone(),
             sample_stamp: self.sample_stamp.clone(),
         }
@@ -168,6 +174,7 @@ impl WheelForces {
     pub(crate) fn restore_rollback(&mut self, snapshot: WheelRollback) {
         self.pressure_states = snapshot.pressure_states;
         self.shear = snapshot.shear;
+        self.transients = snapshot.transients;
         self.samples = snapshot.samples;
         self.sample_stamp = snapshot.sample_stamp;
         self.prepared_stamp = None;
@@ -240,6 +247,7 @@ impl WheelForces {
         self.invalidate_wheel(body);
         self.pressure_states.remove(&body);
         self.shear.remove(&body);
+        self.transients.remove(&body);
         self.wheels.remove(&body)
     }
 
@@ -397,6 +405,7 @@ impl WheelForces {
             samples: Vec::new(),
             pressure_states: self.pressure_states.clone(),
             shear: self.shear.clone(),
+            transients: self.transients.clone(),
             held_samples: BTreeMap::new(),
         }
     }
@@ -419,6 +428,7 @@ impl WheelForces {
         self.samples = step.samples;
         self.pressure_states = step.pressure_states;
         self.shear = step.shear;
+        self.transients = step.transients;
         self.sample_dependencies.capture(
             scene,
             &self.wheels,
@@ -440,6 +450,8 @@ impl WheelForces {
                 && scene.joint(w.spin_joint).is_some()
         });
         self.pressure_states
+            .retain(|body, _| self.wheels.contains_key(body));
+        self.transients
             .retain(|body, _| self.wheels.contains_key(body));
         self.shear.retain(|body, shear| {
             self.wheels.get(body).is_some_and(|wheel| {
@@ -516,6 +528,7 @@ impl WheelForces {
             samples,
             pressure_states,
             shear,
+            transients,
             held_samples,
         } = step;
         let state = response.state();
@@ -528,10 +541,12 @@ impl WheelForces {
         }
         if self.wheels.is_empty() || self.grounds.is_empty() {
             shear.clear();
+            transients.clear();
             return Ok(());
         }
         let Some(range) = self.height_range else {
             shear.clear();
+            transients.clear();
             return Ok(());
         };
         let poses = state.body_q.host()?;
@@ -563,34 +578,41 @@ impl WheelForces {
                 .index();
             let pose = poses[body];
             let hub = pose.transform_point(w.local_hub);
-            let Some(hit) =
-                query_ground(&mut self.queries, scene, &self.grounds, &self.ground_bounds, range, hub, |id| {
-                    !excluded(Some(w.body), scene.collider(id).and_then(|c| c.parent))
-                })?
+            let Some(hit) = query_ground(
+                &mut self.queries,
+                scene,
+                &self.grounds,
+                &self.ground_bounds,
+                range,
+                hub,
+                |id| !excluded(Some(w.body), scene.collider(id).and_then(|c| c.parent)),
+            )?
             else {
                 shear.remove(&w.body);
+                transients.remove(&w.body);
                 continue;
             };
             let center = pose.transform_point(model.body_com.host()?[body]);
             let velocity = velocities[body].linear + velocities[body].angular.cross(hub - center);
-            // The wheel's own rotation about its axle, in world axes: a
-            // parent turning about the same axis (an axle pitching on a
-            // bogie) turns the wheel too, which the joint rate alone misses.
-            let local_axle = if model.joint_type.host()?[joint] == JointType::D6 as u32 {
-                Vec3::X
-            } else {
-                model.joint_axis.host()?[joint]
-            };
-            let axle = (pose.rotation * (model.joint_x_c.host()?[joint].rotation * local_axle))
-                .normalize_or_zero();
+            let axle = wheel_axle(model, joint, pose.rotation)?;
+            let heading = poses[heading].rotation * w.local_heading.normalize();
+            let axle = axle * w.spin_sign;
+            let contact_point = hub - hit.normal * w.radius;
+            let rolling = (heading - hit.normal * heading.dot(hit.normal)).normalize_or_zero();
+            let mobility = response.quadratic(
+                body,
+                SpatialVector::new(rolling, (contact_point - center).cross(rolling)),
+            )?;
             let contact = WheelContact {
-                hub_pos: hub.to_array(),
-                hub_vel: velocity.to_array(),
-                heading: (poses[heading].rotation * w.local_heading.normalize()).to_array(),
-                spin: velocities[body].angular.dot(axle) * w.spin_sign,
+                hub,
+                hub_velocity: velocity,
+                heading,
+                axle,
+                spin: velocities[body].angular.dot(axle),
                 radius: w.radius,
                 normal_stiffness: w.normal_stiffness,
                 normal_damping: w.normal_damping,
+                contact_mass: if mobility > 0.0 { 1.0 / mobility } else { 0.0 },
             };
             if pressure_states.contains_key(&w.body) {
                 let history = shear.entry(w.body).or_insert_with(|| WheelShear {
@@ -660,7 +682,7 @@ impl WheelForces {
             };
             let normal = hit.normal;
             let friction = hit.friction;
-            let (mut output, pressure) = if pressure_states.contains_key(&w.body) {
+            let (output, pressure) = if pressure_states.contains_key(&w.body) {
                 let (output, sample) = evaluated
                     .next()
                     .ok_or_else(|| invalid("missing tyre evaluation"))??;
@@ -674,34 +696,14 @@ impl WheelForces {
                     normal,
                     friction,
                 };
+                let transient = transients.entry(w.body).or_default();
                 (
-                    wheel_ground_wrench(&contact, &terrain, w.tire.as_ref()),
+                    wheel_ground_wrench(&contact, &terrain, w.tire.as_ref(), Some((transient, dt))),
                     None,
                 )
             };
-            if output.in_contact && pressure.is_none() {
-                let tangent = Vec3::from_array(output.force) - normal * output.fz;
-                let point = Vec3::from_array(output.contact_point);
-                let wrench = SpatialVector::new(
-                    tangent,
-                    (point - center).cross(tangent)
-                        + normal * output.aligning_moment
-                        + pressure.as_ref().map_or(Vec3::ZERO, |p| p.rolling_moment),
-                );
-                let power = wrench.linear.dot(velocities[body].linear)
-                    + wrench.angular.dot(velocities[body].angular);
-                let mobility = response.quadratic(body, wrench)?;
-                if mobility > 0.0 {
-                    let scale = (-power / (dt * mobility)).clamp(0.0, 1.0);
-                    output.force = (normal * output.fz + tangent * scale).to_array();
-                    output.aligning_moment *= scale;
-                }
-            }
-            let force = Vec3::from_array(output.force);
-            let point = Vec3::from_array(output.contact_point);
-            let torque = (point - center).cross(force)
-                + normal * output.aligning_moment
-                + pressure.as_ref().map_or(Vec3::ZERO, |p| p.rolling_moment);
+            let force = output.force;
+            let torque = output.torque_about(center);
             if !force.is_finite()
                 || !torque.is_finite()
                 || !output.fz.is_finite()
@@ -802,7 +804,9 @@ fn active(scene: &RigidScene, w: &WheelDesc) -> bool {
         .body(w.body)
         .is_some_and(|b| b.enabled && b.kind == BodyKind::Dynamic)
         && scene.body(w.heading_body).is_some_and(|b| b.enabled)
-        && scene.joint_settings(w.spin_joint).is_some_and(|s| s.enabled)
+        && scene
+            .joint_settings(w.spin_joint)
+            .is_some_and(|s| s.enabled)
         && scene.joint_index(w.spin_joint).is_some()
 }
 
@@ -830,4 +834,18 @@ impl Terrain for Surface {
             self.normal.to_array(),
         )
     }
+}
+
+/// World axle of a wheel's spin joint: the joint axis carried by the wheel body.
+pub(crate) fn wheel_axle(
+    model: &molla_sim::Model,
+    joint: usize,
+    rotation: molla_math::Quat,
+) -> Result<Vec3> {
+    let local_axle = if model.joint_type.host()?[joint] == JointType::D6 as u32 {
+        Vec3::X
+    } else {
+        model.joint_axis.host()?[joint]
+    };
+    Ok((rotation * (model.joint_x_c.host()?[joint].rotation * local_axle)).normalize_or_zero())
 }

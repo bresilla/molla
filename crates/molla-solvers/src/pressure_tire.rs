@@ -156,18 +156,17 @@ pub(crate) fn evaluate_with_surface(
     let _span = tracing::debug_span!("pressure_tire").entered();
     let mut params = state.config.tire;
     params.pressure_pa = state.pressure_pa;
-    let heading = Vec3::from_array(wheel.heading);
-    let forward = (heading - normal * heading.dot(normal)).normalize_or_zero();
+    let forward = (wheel.heading - normal * wheel.heading.dot(normal)).normalize_or_zero();
     if forward.length_squared() < 0.5 {
         return Err(Error::Solver("degenerate pressure tyre heading".into()));
     }
     let side = forward.cross(normal);
-    let velocity = Vec3::from_array(wheel.hub_vel);
+    let velocity = wheel.hub_velocity;
     let loaded_radius = distance.clamp(0.0, params.radius);
     let deflection = params.radius - loaded_radius;
     let terrain = FrictionPlane {
         reference: friction,
-        origin: Vec3::from_array(wheel.hub_pos) - normal * loaded_radius,
+        origin: wheel.hub - normal * loaded_radius,
         forward,
         side,
         sample: friction_at,
@@ -236,23 +235,29 @@ pub(crate) fn evaluate_with_surface(
     }
     let force = normal * normal_force
         + load_scale * (forward * contact.longitudinal_force + side * contact.lateral_force);
-    let hub = Vec3::from_array(wheel.hub_pos);
-    let point = hub - normal * loaded_radius;
+    let point = wheel.hub - normal * loaded_radius;
     let magnitude = normal_force
         * (rolling_coefficient * loaded_radius + state.config.hysteresis_fraction * deflection);
-    let rolling_moment =
-        side * (magnitude * (wheel.spin * loaded_radius / params.relaxation_speed).tanh());
+    let resisting = magnitude * (wheel.spin * loaded_radius / params.relaxation_speed).tanh();
+    let rolling_moment = side * resisting;
     if !force.is_finite() || !rolling_moment.is_finite() || !stiffness.is_finite() {
         return Err(Error::Solver("non-finite pressure tyre wrench".into()));
     }
     let output = TireOutput {
         in_contact: normal_force > 0.0,
-        force: force.to_array(),
-        contact_point: point.to_array(),
+        force,
+        contact_point: point,
+        normal,
+        axle: -side,
         aligning_moment: contact.aligning_moment_z * load_scale,
+        rolling_moment: -resisting,
         fz: normal_force,
         slip_ratio: contact.slip_ratio,
         slip_angle: -contact.slip_angle_rad,
+        camber: (wheel.axle.dot(normal) * wheel.axle.dot(-side).signum())
+            .clamp(-1.0, 1.0)
+            .asin(),
+        speed: velocity.dot(forward),
     };
     let sample = PressureTireSample {
         pressure_pa: state.pressure_pa,
@@ -312,13 +317,15 @@ mod tests {
             8000.0,
         );
         let contact = WheelContact {
-            hub_pos: [0.0, height, 0.0],
-            hub_vel: [2.0, 0.0, 0.0],
-            heading: [1.0, 0.0, 0.0],
+            hub: Vec3::new(0.0, height, 0.0),
+            hub_velocity: Vec3::new(2.0, 0.0, 0.0),
+            heading: Vec3::X,
+            axle: -Vec3::Z,
             spin: 2.0 * (1.0 + slip) / height,
             radius: 0.5,
             normal_stiffness: 0.0,
             normal_damping: 0.0,
+            contact_mass: 0.0,
         };
         evaluate(&state, &contact, Vec3::Y, height, 0.8).unwrap()
     }
@@ -328,13 +335,15 @@ mod tests {
         let state = state(180_000.0);
         let mut history = PressureShear::default();
         let mut wheel = WheelContact {
-            hub_pos: [0.0, 0.46, 0.0],
-            hub_vel: [0.1, 0.0, 0.0],
-            heading: [1.0, 0.0, 0.0],
+            hub: Vec3::new(0.0, 0.46, 0.0),
+            hub_velocity: Vec3::new(0.1, 0.0, 0.0),
+            heading: Vec3::X,
+            axle: -Vec3::Z,
             spin: 0.0,
             radius: 0.5,
             normal_stiffness: 0.0,
             normal_damping: 0.0,
+            contact_mass: 0.0,
         };
         evaluate_with_shear(
             &state,
@@ -345,7 +354,7 @@ mod tests {
             Some((&mut history, 0.01)),
         )
         .unwrap();
-        wheel.hub_vel = [0.0; 3];
+        wheel.hub_velocity = Vec3::ZERO;
         let held = evaluate_with_shear(
             &state,
             &wheel,
@@ -356,7 +365,7 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert!(held.force[0] < -10.0);
+        assert!(held.force.x < -10.0);
         for _ in 0..7200 {
             let out = evaluate_with_shear(
                 &state,
@@ -370,7 +379,8 @@ mod tests {
             .0;
             assert_eq!(out.force, held.force);
         }
-        wheel.heading = [0.0, 0.0, 1.0];
+        wheel.heading = Vec3::Z;
+        wheel.axle = Vec3::X;
         let rotated = evaluate_with_shear(
             &state,
             &wheel,
@@ -381,7 +391,7 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert!((Vec3::from_array(rotated.force) - Vec3::from_array(held.force)).length() < 1e-8);
+        assert!((rotated.force - held.force).length() < 1e-8);
         let airborne = evaluate_with_shear(
             &state,
             &wheel,
@@ -403,8 +413,8 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert_eq!(landed.force[0], 0.0);
-        assert_eq!(landed.force[2], 0.0);
+        assert_eq!(landed.force.x, 0.0);
+        assert_eq!(landed.force.z, 0.0);
     }
 
     #[test]
@@ -432,7 +442,7 @@ mod tests {
         for pressure in [80_000.0, 180_000.0, 320_000.0] {
             let (output, sample) = loaded(pressure, 0.0);
             assert!(output.slip_ratio.abs() < 1e-12);
-            assert!(output.force[0].abs() < 1e-8);
+            assert!(output.force.x.abs() < 1e-8);
             assert!(sample.rolling_moment.dot(-Vec3::Z) < 0.0);
         }
     }
@@ -441,33 +451,28 @@ mod tests {
     fn planar_contact_rotates_with_the_slope() {
         let state = state(180_000.0);
         let wheel = WheelContact {
-            hub_pos: [0.0, 0.46, 0.0],
-            hub_vel: [2.0, -0.1, 0.2],
-            heading: [1.0, 0.0, 0.0],
+            hub: Vec3::new(0.0, 0.46, 0.0),
+            hub_velocity: Vec3::new(2.0, -0.1, 0.2),
+            heading: Vec3::X,
+            axle: -Vec3::Z,
             spin: 5.0,
             radius: 0.5,
             normal_stiffness: 0.0,
             normal_damping: 0.0,
+            contact_mass: 0.0,
         };
         let (flat, fp) = evaluate(&state, &wheel, Vec3::Y, 0.46, 0.8).unwrap();
         let rotation = Quat::from_euler(glam::EulerRot::XYZ, 0.15, 0.3, -0.2);
         let tilted = WheelContact {
-            hub_pos: (rotation * Vec3::from_array(wheel.hub_pos)).to_array(),
-            hub_vel: (rotation * Vec3::from_array(wheel.hub_vel)).to_array(),
-            heading: (rotation * Vec3::X).to_array(),
+            hub: rotation * wheel.hub,
+            hub_velocity: rotation * wheel.hub_velocity,
+            heading: rotation * Vec3::X,
+            axle: rotation * wheel.axle,
             ..wheel
         };
         let (slope, sp) = evaluate(&state, &tilted, rotation * Vec3::Y, 0.46, 0.8).unwrap();
-        assert!(
-            (Vec3::from_array(slope.force) - rotation * Vec3::from_array(flat.force)).length()
-                < 1e-8
-        );
-        assert!(
-            (Vec3::from_array(slope.contact_point)
-                - rotation * Vec3::from_array(flat.contact_point))
-            .length()
-                < 1e-10
-        );
+        assert!((slope.force - rotation * flat.force).length() < 1e-8);
+        assert!((slope.contact_point - rotation * flat.contact_point).length() < 1e-10);
         assert!((sp.rolling_moment - rotation * fp.rolling_moment).length() < 1e-8);
         assert!((slope.slip_angle - flat.slip_angle).abs() < 1e-10);
         for cell in &sp.cells {

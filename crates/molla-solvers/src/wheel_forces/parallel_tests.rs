@@ -5,7 +5,7 @@ use molla_math::{Mat3, Transform, Vec3};
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
 use molla_sim::{BodyParams, JointTargetMode, JointType, MassProperties};
-use molla_vehicle::RigidTire;
+use molla_vehicle::BrushTire;
 use molla_vehicle::real_tire::RealTireParams;
 use std::sync::Arc;
 
@@ -78,7 +78,9 @@ fn carts() -> RigidWorld {
                     radius: 0.69,
                     normal_stiffness: 100_000.0,
                     normal_damping: 1000.0,
-                    tire: Arc::new(RigidTire::default()),
+                    tire: Arc::new(BrushTire::from_slip_stiffness(
+                        0.69, 20_000.0, 0.15, 12.0, 8.0, 1.0,
+                    )),
                 };
                 world.wheels.insert(&world.scene, desc).unwrap();
                 let config = PressureTireConfig {
@@ -126,7 +128,7 @@ fn trace(serial: bool) -> Vec<u64> {
             bits.extend(velocity.angular.to_array().map(f64::to_bits));
         }
         for sample in world.wheels.samples(&world.scene).iter() {
-            bits.extend(sample.output.force.map(f64::to_bits));
+            bits.extend(sample.output.force.to_array().map(f64::to_bits));
         }
     }
     SERIAL_TYRES.set(false);
