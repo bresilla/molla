@@ -252,7 +252,9 @@ impl Vehicle {
     ///
     /// Call from the force callback of [`RigidWorld::step_with_forces`] after
     /// [`Vehicle::apply`]; the shaft load is the axle torque already in `wrenches`,
-    /// so the clutch is solved against the tyre forces of the same substep.
+    /// so the coupling is solved against the tyre forces of the same substep. Each
+    /// brake enters as its velocity motor: an implicit damper while it holds the
+    /// wheel, its full torque once the wheel slips through it.
     pub fn drive(
         &mut self,
         state: &molla_sim::State,
@@ -286,13 +288,12 @@ impl Vehicle {
             .shafts
             .iter()
             .zip(&axles)
-            .map(|(s, &axle)| {
+            .zip(&self.readout)
+            .map(|((s, &axle), readout)| {
                 let carrier = s.parent.map_or(Vec3::ZERO, |p| twists[p].angular);
-                WheelShaft {
-                    speed: (twists[s.body].angular - carrier).dot(axle),
-                    inertia: s.inertia,
-                    load: wrenches[s.body].angular.dot(axle),
-                }
+                let speed = (twists[s.body].angular - carrier).dot(axle);
+                let load = wrenches[s.body].angular.dot(axle);
+                braked_shaft(speed, s.inertia, load, readout.brake_torque, dt)
             })
             .collect();
         let mut torques = vec![0.0; shafts.len()];
@@ -357,4 +358,51 @@ fn wheel_kinematics(world: &RigidWorld, body: BodyHandle) -> Result<Kinematics> 
             inertia,
         },
     })
+}
+
+/// Wheel shaft with its brake, a velocity motor capped at `brake`: while it
+/// holds the wheel it is the implicit damper `brake / BRAKE_SLIP_SPEED`, and
+/// once the wheel slips through it the full brake torque against the spin.
+fn braked_shaft(speed: Real, inertia: Real, load: Real, brake: Real, dt: Real) -> WheelShaft {
+    if speed.abs() < BRAKE_SLIP_SPEED {
+        let damping = brake / BRAKE_SLIP_SPEED;
+        WheelShaft {
+            speed,
+            inertia: inertia + dt * damping,
+            load: load - damping * speed,
+        }
+    } else {
+        WheelShaft {
+            speed,
+            inertia,
+            load: load - brake * speed.signum(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn free_step(s: WheelShaft, dt: Real) -> Real {
+        s.speed + dt * s.load / s.inertia
+    }
+
+    #[test]
+    fn braked_shaft_steps_as_the_brake_motor() {
+        let (inertia, load, brake, dt) = (1.2, 300.0, 8000.0, 1.0 / 480.0);
+        let damping = brake / BRAKE_SLIP_SPEED;
+        for speed in [0.0, 0.012, -0.019] {
+            let held = free_step(braked_shaft(speed, inertia, load, brake, dt), dt);
+            let implicit = (inertia * speed + dt * load) / (inertia + dt * damping);
+            assert!((held - implicit).abs() < 1e-15, "held {held} vs {implicit}");
+        }
+        for speed in [0.5, -3.0] {
+            let slipping = free_step(braked_shaft(speed, inertia, load, brake, dt), dt);
+            let capped = speed + dt * (load - brake * speed.signum()) / inertia;
+            assert!((slipping - capped).abs() < 1e-12, "{slipping} vs {capped}");
+        }
+        let free = free_step(braked_shaft(0.01, inertia, load, 0.0, dt), dt);
+        assert_eq!(free, 0.01 + dt * load / inertia);
+    }
 }

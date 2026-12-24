@@ -9,8 +9,8 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
-    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
-    MfCoefficients, Output, TireModel, TireSlip, TorqueCurve,
+    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox,
+    MagicFormula, MfCoefficients, Output, TireModel, TireSlip, TorqueConverter, TorqueCurve,
 };
 
 const G: Real = 9.81;
@@ -955,5 +955,63 @@ fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
     assert!(
         (slip - locked).abs() < 0.5,
         "clutch slips {slip} rad/s; a locked clutch carrying {mean} N m slips {locked} rad/s"
+    );
+}
+
+#[test]
+fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
+    let c0 = 4.2e-3;
+    let converter = TorqueConverter {
+        impeller: TorqueCurve::new(vec![[0.0, c0], [0.6, 4.0e-3], [1.0, 0.0]]).unwrap(),
+        torque_ratio: TorqueCurve::new(vec![[0.0, 2.1], [0.85, 1.0]]).unwrap(),
+        lockup: None,
+    };
+    let line = Driveline {
+        coupling: Coupling::Converter(converter),
+        ..car_driveline(Differential::Open)
+    };
+    let engine = line.engine.clone();
+    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let mut spec = car_spec();
+    spec.brake_torque = 8000.0;
+    let mut car = build(spec);
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Forward(1), false)
+        .unwrap();
+    car.settle(0.5);
+    let input = VehicleInput {
+        throttle: 1.0,
+        brake: 1.0,
+        ..Default::default()
+    };
+    for _ in 0..(3.0 / DT) as usize {
+        car.step(input);
+    }
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if engine.torque(mid, 1.0) > c0 * mid * mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let stall = 0.5 * (lo + hi);
+    let speed = car.vehicle.powertrain.as_ref().unwrap().state.engine_speed;
+    let r = car.vehicle.readout();
+    let drive = r[2].drive_torque + r[3].drive_torque;
+    let want = ratio * 2.1 * c0 * stall * stall;
+    eprintln!("braked stall: engine {speed} vs {stall}, drive {drive} vs {want}");
+    assert!(
+        (speed / stall - 1.0).abs() < 1e-3,
+        "engine {speed} vs stall {stall}"
+    );
+    assert!((drive / want - 1.0).abs() < 2e-3, "drive {drive} vs {want}");
+    assert!(
+        car.velocity().length() < 1e-2,
+        "held car moves at {}",
+        car.velocity()
     );
 }
