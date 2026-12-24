@@ -108,9 +108,24 @@ impl Scene for Pendulum {
             Vec3::new(0.35, 0.03, 0.25),
             palette::GRAPHITE,
         );
-        canvas.cylinder(post, post + Vec3::Y * (PIVOT.y + 0.12), 0.045, palette::STEEL);
-        canvas.cylinder(post + Vec3::Y * PIVOT.y, PIVOT + Vec3::Z * 0.05, 0.035, palette::STEEL);
-        canvas.cylinder(PIVOT - Vec3::Z * 0.06, PIVOT + Vec3::Z * 0.06, 0.05, palette::GRAPHITE);
+        canvas.cylinder(
+            post,
+            post + Vec3::Y * (PIVOT.y + 0.12),
+            0.045,
+            palette::STEEL,
+        );
+        canvas.cylinder(
+            post + Vec3::Y * PIVOT.y,
+            PIVOT + Vec3::Z * 0.05,
+            0.035,
+            palette::STEEL,
+        );
+        canvas.cylinder(
+            PIVOT - Vec3::Z * 0.06,
+            PIVOT + Vec3::Z * 0.06,
+            0.05,
+            palette::GRAPHITE,
+        );
         let bob = self.bob_position();
         canvas.cylinder(PIVOT, bob, 0.016, palette::IVORY);
         canvas.ball(bob, RADIUS, palette::AMBER);
@@ -138,14 +153,24 @@ impl Scene for Pendulum {
         let analytic = analytic_period();
         let measured = self.measured_period().unwrap_or(f64::NAN);
         vec![
-            Check::at_least("full periods measured", (self.crossings.len().max(1) - 1) as f64, 3.0, ""),
+            Check::at_least(
+                "full periods measured",
+                (self.crossings.len().max(1) - 1) as f64,
+                3.0,
+                "",
+            ),
             Check::at_most(
                 "period error vs elliptic K",
                 100.0 * ((measured - analytic) / analytic).abs(),
                 1.0,
                 "%",
             ),
-            Check::at_most("energy drift / peak kinetic", 100.0 * self.drift / peak_kinetic(), 0.5, "%"),
+            Check::at_most(
+                "energy drift / peak kinetic",
+                100.0 * self.drift / peak_kinetic(),
+                0.5,
+                "%",
+            ),
         ]
     }
 }

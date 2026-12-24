@@ -31,8 +31,13 @@ pub mod palette {
     /// Colour between `a` and `b` at `t` in 0..1.
     pub fn mix(a: Color32, b: Color32, t: f64) -> Color32 {
         let t = t.clamp(0.0, 1.0) as f32;
-        let channel = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
-        Color32::from_rgb(channel(a.r(), b.r()), channel(a.g(), b.g()), channel(a.b(), b.b()))
+        let channel =
+            |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+        Color32::from_rgb(
+            channel(a.r(), b.r()),
+            channel(a.g(), b.g()),
+            channel(a.b(), b.b()),
+        )
     }
 }
 
@@ -116,7 +121,13 @@ impl Canvas {
     }
 
     /// Capsule along the local Y axis of `pose`.
-    pub fn capsule_frame(&mut self, pose: Transform, half_height: f64, radius: f64, color: Color32) {
+    pub fn capsule_frame(
+        &mut self,
+        pose: Transform,
+        half_height: f64,
+        radius: f64,
+        color: Color32,
+    ) {
         let segments = 28;
         let half_rings = 8;
         let mut rings: Vec<(f64, f64)> = Vec::new();
@@ -124,7 +135,10 @@ impl Canvas {
             rings.push((PI * 0.5 * r as f64 / half_rings as f64, half_height));
         }
         for r in 0..=half_rings {
-            rings.push((PI * 0.5 + PI * 0.5 * r as f64 / half_rings as f64, -half_height));
+            rings.push((
+                PI * 0.5 + PI * 0.5 * r as f64 / half_rings as f64,
+                -half_height,
+            ));
         }
         let vertex = |ring: (f64, f64), c: usize| {
             let longitude = TAU * c as f64 / segments as f64;
@@ -216,7 +230,14 @@ impl Canvas {
 const BACKDROP: Color32 = Color32::from_rgb(15, 21, 31);
 
 /// Paint one gallery frame: shaded scene on the grid floor, caption and HUD.
-pub fn paint(ui: &mut egui::Ui, title: &str, about: &str, camera: &Camera, canvas: Canvas, time: f64) {
+pub fn paint(
+    ui: &mut egui::Ui,
+    title: &str,
+    about: &str,
+    camera: &Camera,
+    canvas: Canvas,
+    time: f64,
+) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
     painter.rect_filled(rect, 0.0, BACKDROP);
@@ -275,7 +296,12 @@ mod tests {
             palette::TEAL,
         );
         canvas.ball(centre, 0.5, palette::AMBER);
-        canvas.cylinder(centre - Vec3::X * 0.4, centre + Vec3::X * 0.4, 0.1, palette::SKY);
+        canvas.cylinder(
+            centre - Vec3::X * 0.4,
+            centre + Vec3::X * 0.4,
+            0.1,
+            palette::SKY,
+        );
         assert!(outward(&canvas, centre));
         let mut capsule = Canvas::default();
         capsule.capsule(centre - Vec3::Y, centre + Vec3::Y, 0.2, palette::LIME);
@@ -283,7 +309,11 @@ mod tests {
         assert!(capsule.triangles.iter().all(|t| {
             let n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]);
             let p = (t.p[0] + t.p[1] + t.p[2]) / 3.0;
-            let axis = Vec3::new(centre.x, p.y.clamp(centre.y - 1.0, centre.y + 1.0), centre.z);
+            let axis = Vec3::new(
+                centre.x,
+                p.y.clamp(centre.y - 1.0, centre.y + 1.0),
+                centre.z,
+            );
             n.length() < 1e-12 || n.dot(p - axis) > 0.0
         }));
     }
