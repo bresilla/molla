@@ -1,5 +1,4 @@
-//! Ray-based sensors on the owned scene: distance, light and radar, plus the
-//! joint position sensor.
+//! Ray-based sensors on the owned scene: distance, light and radar.
 //!
 //! Distance sensors cast a cone of rays and reduce them as a laser, an
 //! infra-red emitter or a sonar would. Light sensors add direct light from
@@ -10,16 +9,18 @@
 //! [`RayQuery`]: the GPU [`SceneRays`] on a [`SensorScene`], the CPU
 //! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
 
-use crate::raycast::Raycaster;
-use crate::scene::SensorScene;
-use molla_compute::Engine;
 use crate::ray_query::{NearestHit, RayQuery};
+#[cfg(feature = "gpu")]
+use crate::{raycast::Raycaster, scene::SensorScene};
+#[cfg(feature = "gpu")]
+use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::{Model, State};
 
 /// [`RayQuery`] on a [`SensorScene`] with a GPU [`Raycaster`]; each cast
 /// waits for the device.
+#[cfg(feature = "gpu")]
 pub struct SceneRays<'a> {
     pub engine: &'a Engine,
     pub raycaster: &'a mut Raycaster,
@@ -27,6 +28,7 @@ pub struct SceneRays<'a> {
     pub state: &'a State,
 }
 
+#[cfg(feature = "gpu")]
 impl RayQuery for SceneRays<'_> {
     fn cast(
         &mut self,
@@ -54,6 +56,7 @@ impl RayQuery for SceneRays<'_> {
 
 /// Runs `f` with a [`SceneRays`] on a sensor's own raycaster, which the
 /// host-only constructors leave out.
+#[cfg(feature = "gpu")]
 fn with_scene_rays<T>(
     raycaster: &mut Option<Raycaster>,
     engine: &Engine,
@@ -161,11 +164,13 @@ pub fn cone_rays(rays: u32, aperture: Real) -> Vec<Vec3> {
 pub struct DistanceSensors {
     specs: Vec<DistanceSpec>,
     rays: Vec<Vec<Vec3>>,
+    #[cfg(feature = "gpu")]
     raycaster: Option<Raycaster>,
 }
 
 impl DistanceSensors {
     /// Sensors that cast on the GPU sensor scene with [`Self::update`].
+    #[cfg(feature = "gpu")]
     pub fn new(engine: &Engine, specs: Vec<DistanceSpec>) -> Result<Self> {
         let mut sensors = Self::host(specs)?;
         let total = sensors.rays.iter().map(Vec::len).sum::<usize>().max(1);
@@ -189,6 +194,7 @@ impl DistanceSensors {
         Ok(Self {
             specs,
             rays,
+            #[cfg(feature = "gpu")]
             raycaster: None,
         })
     }
@@ -198,6 +204,7 @@ impl DistanceSensors {
     }
 
     /// Readings for sensors at `poses` (world, one per spec) on the GPU.
+    #[cfg(feature = "gpu")]
     pub fn update(
         &mut self,
         engine: &Engine,
@@ -313,6 +320,7 @@ pub struct LightReading {
 /// A batch of light sensors facing their frames' +X.
 pub struct LightSensors {
     lookups: Vec<Vec<[Real; 2]>>,
+    #[cfg(feature = "gpu")]
     raycaster: Option<Raycaster>,
     capacity: usize,
 }
@@ -324,6 +332,7 @@ impl LightSensors {
     /// Sensors that cast on the GPU sensor scene with [`Self::update`];
     /// `lookups` holds one irradiance-to-value table per sensor and
     /// `max_sources` bounds the lights per update.
+    #[cfg(feature = "gpu")]
     pub fn new(engine: &Engine, lookups: Vec<Vec<[Real; 2]>>, max_sources: usize) -> Result<Self> {
         let capacity = (lookups.len() * max_sources).max(1);
         Ok(Self {
@@ -337,12 +346,14 @@ impl LightSensors {
     pub fn host(lookups: Vec<Vec<[Real; 2]>>) -> Self {
         Self {
             lookups,
+            #[cfg(feature = "gpu")]
             raycaster: None,
             capacity: usize::MAX,
         }
     }
 
     /// Readings on the GPU.
+    #[cfg(feature = "gpu")]
     pub fn update(
         &mut self,
         engine: &Engine,
@@ -480,6 +491,7 @@ pub struct RadarDetection {
 
 /// Radar target lists against the owned scene.
 pub struct Radars {
+    #[cfg(feature = "gpu")]
     raycaster: Option<Raycaster>,
     capacity: usize,
 }
@@ -498,6 +510,7 @@ fn host_arrays(
 impl Radars {
     /// Radars that cast on the GPU sensor scene with [`Self::update`];
     /// `max_targets` bounds the candidates per update.
+    #[cfg(feature = "gpu")]
     pub fn new(engine: &Engine, max_targets: usize) -> Result<Self> {
         Ok(Self {
             raycaster: Some(Raycaster::new(engine, max_targets.max(1) as u32)?),
@@ -508,6 +521,7 @@ impl Radars {
     /// Radars that cast through a host [`RayQuery`] with [`Self::update_with`].
     pub fn host() -> Self {
         Self {
+            #[cfg(feature = "gpu")]
             raycaster: None,
             capacity: usize::MAX,
         }
@@ -515,6 +529,7 @@ impl Radars {
 
     /// Detections on the GPU.
     #[allow(clippy::too_many_arguments)]
+    #[cfg(feature = "gpu")]
     pub fn update(
         &mut self,
         engine: &Engine,
@@ -626,40 +641,9 @@ impl Radars {
     }
 }
 
-/// Position and velocity of a one-degree-of-freedom joint (rad or m).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct JointReading {
-    pub position: Real,
-    pub velocity: Real,
-}
-
-/// Position sensor: the first coordinate and degree of freedom of `joint`
-/// from host-resident `state`.
-pub fn joint_reading(model: &Model, state: &State, joint: usize) -> Result<JointReading> {
-    if joint >= model.joint_count {
-        return Err(Error::Build(format!("position sensor: no joint {joint}")));
-    }
-    let coord = model.joint_coord_offset.host()?;
-    let dof = model.joint_dof_offset.host()?;
-    let (q, qd) = (state.joint_q.host()?, state.joint_qd.host()?);
-    let has_coord = coord[joint + 1] > coord[joint];
-    let has_dof = dof[joint + 1] > dof[joint];
-    Ok(JointReading {
-        position: if has_coord {
-            q[coord[joint] as usize]
-        } else {
-            0.0
-        },
-        velocity: if has_dof {
-            qd[dof[joint] as usize]
-        } else {
-            0.0
-        },
-    })
-}
-
 /// Range finder (depth camera): a tiled camera that traces only depth,
 /// metres along each pixel ray.
+#[cfg(feature = "gpu")]
 pub fn range_finder(
     width: u32,
     height: u32,

@@ -17,7 +17,6 @@ pub use camera_batch::{
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
 
-#[cfg(feature = "gpu")]
 pub mod camera_post;
 #[cfg(feature = "gpu")]
 pub mod cloud_export;
@@ -55,16 +54,14 @@ pub use environment::{
 };
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
-#[cfg(feature = "gpu")]
 pub mod ray_sensors;
-#[cfg(feature = "gpu")]
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
-#[cfg(feature = "gpu")]
 pub use ray_sensors::{
-    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, JointReading, LightEnvironment,
-    LightReading, LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars,
-    SceneRays, cone_rays, joint_reading, lookup, range_finder,
+    DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
+    LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars, cone_rays, lookup,
 };
+#[cfg(feature = "gpu")]
+pub use ray_sensors::{SceneRays, range_finder};
 pub mod recognition;
 pub use recognition::{RecognizedObject, recognize};
 pub mod touch;
@@ -152,7 +149,6 @@ pub mod tiled_camera;
 #[cfg(feature = "gpu")]
 pub use camera_storage::{CameraStorageUsage, TiledCameraLimits};
 
-#[cfg(feature = "gpu")]
 pub use camera_post::{
     apply_brightness_contrast, apply_exposure, apply_gamma, apply_gamma_srgb, apply_gray_world_wb,
     apply_reinhard_tone_map, apply_reinhard_white_point, apply_saturation, apply_srgb_to_linear,
