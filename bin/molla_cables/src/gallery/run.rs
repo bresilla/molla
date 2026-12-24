@@ -1,12 +1,15 @@
 //! Stepping a scene for verification and for video.
 
-use super::checks::{Check, Monitor};
+use super::checks::{Check, Monitor, Sample};
 use super::look::{self, Canvas};
 use super::{Result, Spec};
 use crate::video_capture::{Capture, FPS};
 use eframe::egui;
 use std::path::Path;
-use std::time::Instant;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::time::{Duration, Instant};
 
 /// Default wall-clock budget for one scene run (s).
 pub const BUDGET: f64 = 300.0;
@@ -42,45 +45,132 @@ impl Outcome {
     }
 }
 
+/// What the stepping thread reports to the run.
+enum Event {
+    Frame {
+        canvas: Option<Canvas>,
+        sample: Sample,
+        simulated: f64,
+    },
+    Halted(String),
+    Checks(Vec<Check>),
+    Failed(String),
+}
+
+/// Build and step the scene on its own thread, sending one event per frame.
+fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: SyncSender<Event>) {
+    let dt = 1.0 / f64::from(FPS);
+    let mut scene = match (spec.build)() {
+        Ok(scene) => scene,
+        Err(error) => {
+            let _ = tx.send(Event::Failed(error.to_string()));
+            return;
+        }
+    };
+    let mut simulated = 0.0;
+    for i in 0..frames {
+        if i > 0 {
+            if stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Err(error) = scene.step(dt) {
+                let reason = format!("step error at t = {simulated:.3} s: {error}");
+                let _ = tx.send(Event::Halted(reason));
+                break;
+            }
+            simulated += dt;
+        }
+        let sample = match scene.sample() {
+            Ok(sample) => sample,
+            Err(error) => {
+                let _ = tx.send(Event::Failed(error.to_string()));
+                return;
+            }
+        };
+        let canvas = draw.then(|| {
+            let mut canvas = Canvas::default();
+            scene.draw(&mut canvas);
+            canvas
+        });
+        if tx
+            .send(Event::Frame {
+                canvas,
+                sample,
+                simulated,
+            })
+            .is_err()
+        {
+            return;
+        }
+    }
+    let _ = tx.send(Event::Checks(scene.checks()));
+}
+
 /// Step `spec` for `seconds`, calling `frame` with each frame's canvas and time.
 ///
-/// A step error or a spent wall budget halts the simulation: later frames show the last state
-/// and the run fails the "simulated time completed" check.
+/// A step error or a spent wall budget halts the simulation: the remaining frames repeat the
+/// last state and the run fails the "simulated time completed" check.
 fn drive(
-    spec: &Spec,
+    spec: &'static Spec,
     seconds: f64,
     budget: f64,
     mut frame: impl FnMut(Canvas, f64) -> Result<()>,
     draw: bool,
 ) -> Result<Outcome> {
     let start = Instant::now();
-    let mut scene = (spec.build)()?;
+    let deadline = start + Duration::from_secs_f64(budget.max(0.0));
     let dt = 1.0 / f64::from(FPS);
     let frames = (seconds * f64::from(FPS)).round() as usize;
+    let stop = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::sync_channel(4);
+    let flag = stop.clone();
+    std::thread::Builder::new()
+        .name(format!("gallery {}", spec.name))
+        .spawn(move || worker(spec, frames, draw, flag, tx))?;
     let mut monitor = Monitor::default();
     let mut halted: Option<String> = None;
     let mut simulated = 0.0;
-    for i in 0..frames {
-        if i > 0 && halted.is_none() {
-            if let Err(error) = scene.step(dt) {
-                halted = Some(format!("step error at t = {simulated:.3} s: {error}"));
-            } else {
-                simulated += dt;
-                let wall = start.elapsed().as_secs_f64();
-                if wall > budget && i + 1 < frames {
-                    halted = Some(format!(
-                        "wall budget {budget:.0} s spent at t = {simulated:.3} s"
-                    ));
+    let mut shown = 0;
+    let mut last: Option<Canvas> = None;
+    let mut scene_checks = None;
+    loop {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(Event::Frame {
+                canvas,
+                sample,
+                simulated: time,
+            }) => {
+                monitor.record(&sample);
+                simulated = time;
+                if let Some(canvas) = canvas {
+                    frame(canvas.duplicate(), shown as f64 * dt)?;
+                    last = Some(canvas);
                 }
+                shown += 1;
+            }
+            Ok(Event::Halted(reason)) => halted = Some(reason),
+            Ok(Event::Checks(checks)) => {
+                scene_checks = Some(checks);
+                break;
+            }
+            Ok(Event::Failed(error)) => return Err(error.into()),
+            Err(RecvTimeoutError::Timeout) => {
+                stop.store(true, Ordering::Relaxed);
+                halted = Some(format!(
+                    "wall budget {budget:.0} s spent at t = {simulated:.3} s"
+                ));
+                break;
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                halted.get_or_insert_with(|| "stepping thread stopped without results".into());
+                break;
             }
         }
-        monitor.record(&scene.sample()?);
-        if draw {
-            let mut canvas = Canvas::default();
-            scene.draw(&mut canvas);
-            if let Some(reason) = &halted {
-                canvas.text(format!("HALTED: {reason}"));
-            }
+    }
+    if let (Some(reason), Some(last)) = (&halted, &last) {
+        for i in shown..frames {
+            let mut canvas = last.duplicate();
+            canvas.text(format!("HALTED: {reason}"));
             frame(canvas, i as f64 * dt)?;
         }
     }
@@ -92,7 +182,10 @@ fn drive(
         "s",
     )];
     checks.extend(monitor.checks());
-    checks.extend(scene.checks());
+    match scene_checks {
+        Some(scene_checks) => checks.extend(scene_checks),
+        None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
+    }
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -102,12 +195,12 @@ fn drive(
     })
 }
 
-pub fn verify(spec: &Spec, seconds: f64, budget: f64) -> Result<Outcome> {
+pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome> {
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
 /// Record `spec` to `path` and write `path.txt` with the description and verify numbers.
-pub fn record(spec: &Spec, path: &Path, seconds: f64, budget: f64) -> Result<Outcome> {
+pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla gallery | {}", spec.name))?;
     let outcome = drive(
         spec,

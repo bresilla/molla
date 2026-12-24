@@ -58,6 +58,23 @@ impl Canvas {
         self.hud.push(line.into());
     }
 
+    /// Field-by-field copy of the frame.
+    pub fn duplicate(&self) -> Self {
+        Self {
+            triangles: self
+                .triangles
+                .iter()
+                .map(|t| Triangle {
+                    p: t.p,
+                    color: t.color,
+                    material: t.material,
+                    surface: t.surface,
+                })
+                .collect(),
+            hud: self.hud.clone(),
+        }
+    }
+
     /// One triangle wound to face away from `inside`, with optional smooth normals.
     fn facet(&mut self, mut p: [Vec3; 3], mut n: Option<[Vec3; 3]>, inside: Vec3, color: Color32) {
         if (p[1] - p[0]).cross(p[2] - p[0]).dot(p[0] - inside) < 0.0 {
