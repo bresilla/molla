@@ -57,3 +57,7 @@ required-features = ["gpu"]
 [[example]]
 name = "sand_impact"
 required-features = ["gpu"]
+
+[[example]]
+name = "sand_wheel"
+required-features = ["gpu"]

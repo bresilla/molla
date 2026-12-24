@@ -2467,7 +2467,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -2503,6 +2503,9 @@ capture-sand-silo:
 
 capture-sand-impact:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_impact -- $(GRANULAR_VIDEO_DIR)/sand_impact.mp4
+
+capture-sand-wheel:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_wheel -- $(GRANULAR_VIDEO_DIR)/sand_wheel.mp4
 
 verify-granular-video:
 	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
@@ -2608,6 +2611,7 @@ help:
 	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-silo Render the layered silo discharge video (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-impact Render steel balls dropped into a sand bed, in section (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-wheel  Render a wheel driven at fixed slip through sand, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
