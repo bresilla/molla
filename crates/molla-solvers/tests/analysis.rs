@@ -509,6 +509,25 @@ fn inverse_dynamics_inverts_featherstone_forward_dynamics() {
                 tau[k]
             );
         }
+
+        assert!(inverse(&model, &state, &control, &qdd[1..]).is_err());
+        let brake: Vec<Real> = (0..model.joint_dof_total)
+            .map(|k| 0.2 + 0.1 * k as Real)
+            .collect();
+        control
+            .joint_damping
+            .host_mut()
+            .unwrap()
+            .copy_from_slice(&brake);
+        let braked = inverse(&model, &state, &control, &qdd).unwrap();
+        let qd = state.joint_qd.host().unwrap();
+        for k in 0..model.joint_dof_total {
+            let drop = inv.passive[k] - braked.passive[k];
+            assert!(
+                (drop - brake[k] * qd[k]).abs() < 1e-12,
+                "{name} brake dof {k}"
+            );
+        }
     }
 }
 
@@ -525,7 +544,31 @@ fn coordinates_integrate_and_differentiate_back() {
             assert!((back[k] - qd[k]).abs() < 1e-12, "{name} dof {k}");
         }
         assert!(differentiate_coords(&model, &q, &next, 0.0).is_err());
+        assert!(differentiate_coords(&model, &q, &next, Real::NAN).is_err());
+        assert!(differentiate_coords(&model, &q, &next[1..], 0.3).is_err());
         assert!(integrate_coords(&model, &mut next, &qd[1..], 0.1).is_err());
+
+        let dt = 1e-3;
+        let mut out = model.state().unwrap();
+        FeatherstoneSolver::new_cpu()
+            .with_rigorous_d_solve(true)
+            .step(
+                &model,
+                &state,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                dt,
+                &mut out,
+            )
+            .unwrap();
+        let mut ours = q.clone();
+        integrate_coords(&model, &mut ours, out.joint_qd.host().unwrap(), dt).unwrap();
+        for (k, (a, b)) in ours.iter().zip(out.joint_q.host().unwrap()).enumerate() {
+            assert!(
+                (a - b).abs() < 1e-2 * dt * dt,
+                "{name} coord {k}: {a} vs {b}"
+            );
+        }
     }
 }
 
@@ -627,6 +670,11 @@ fn articulation_view_batches_joints_bodies_and_actuators_across_worlds() {
         view.gather_dofs(control.joint_target_pos.host().unwrap())
             .unwrap(),
         rows
+    );
+    assert_eq!(
+        view.gather_dofs(control.joint_target_vel.host().unwrap())
+            .unwrap(),
+        rates
     );
     let wrenches: Vec<SpatialVector> = (0..3)
         .map(|r| SpatialVector::new(Vec3::X * r as Real, Vec3::Z))
