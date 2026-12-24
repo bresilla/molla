@@ -23,6 +23,7 @@ const DECK_Y: f64 = 2.6;
 const DECK_LEN: f64 = 2.2;
 const DENSITY: f64 = 500.0;
 const DT: f64 = 1.0 / 240.0;
+const SETTLE_STEPS: usize = 120;
 const CURB_HEIGHT: f64 = 0.06;
 const CURB_THICK: f64 = 0.02;
 const CURB_GAP: f64 = 0.025;
@@ -64,24 +65,38 @@ fn half_extents(i: usize) -> Vec3 {
     }
 }
 
-/// Plank chain between two pinned decks, released from a V and settled under gravity.
+/// Hinge points of the hanging plank chain: link `k` leaves at slope `c (k + 1/2 - n/2)`,
+/// with `c` the weight-to-tension ratio that makes the links span the gap.
+fn catenary_hinges() -> Vec<Vec3> {
+    let slope = |k: usize| k as f64 + 0.5 - PLANKS as f64 * 0.5;
+    let span = |c: f64| {
+        (0..PLANKS)
+            .map(|k| PITCH / (1.0 + (c * slope(k)).powi(2)).sqrt())
+            .sum::<f64>()
+    };
+    let (mut lo, mut hi) = (0.0, 100.0);
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if span(mid) > SPAN {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let c = 0.5 * (lo + hi);
+    let mut points = vec![Vec3::new(-SPAN * 0.5, DECK_Y, 0.0)];
+    for k in 0..PLANKS {
+        let t = c * slope(k);
+        points.push(points[k] + Vec3::new(1.0, t, 0.0) * (PITCH / (1.0 + t * t).sqrt()));
+    }
+    points
+}
+
+/// Plank chain between two pinned decks, placed on its hanging shape and settled briefly.
 fn bridge() -> Result<(StrandModel, [Transform; 2])> {
-    let length = PLANKS as f64 * PITCH;
-    let half_span = SPAN * 0.5;
-    let drop = ((length * 0.5).powi(2) - half_span.powi(2)).sqrt();
-    let left = Vec3::new(-half_span, DECK_Y, 0.0);
-    let right = Vec3::new(half_span, DECK_Y, 0.0);
-    let bottom = Vec3::new(0.0, DECK_Y - drop, 0.0);
-    let points: Vec<Vec3> = (0..=PLANKS)
-        .map(|k| {
-            let t = k as f64 / PLANKS as f64;
-            if t <= 0.5 {
-                left.lerp(bottom, 2.0 * t)
-            } else {
-                bottom.lerp(right, 2.0 * t - 1.0)
-            }
-        })
-        .collect();
+    let left = Vec3::new(-SPAN * 0.5, DECK_Y, 0.0);
+    let right = Vec3::new(SPAN * 0.5, DECK_Y, 0.0);
+    let points = catenary_hinges();
     let deck = box_cell(half_extents(0))?;
     let plank = box_cell(half_extents(2))?;
     let decks = [
@@ -158,7 +173,7 @@ fn bridge() -> Result<(StrandModel, [Transform; 2])> {
     }
     let mut model = StrandModel::new(fibers, bonds)?;
     let config = settle_config();
-    for _ in 0..1200 {
+    for _ in 0..SETTLE_STEPS {
         step_cpu(&mut model, config)?;
     }
     Ok((model, decks))
@@ -409,5 +424,44 @@ impl Scene for CargoBridge {
             Check::at_most("broken bonds", self.broken as f64, 0.0, ""),
             Check::at_most("widest hinge gap", self.max_gap * 1000.0, 5.0, "mm"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hanging_chain_spans_the_gap_with_equal_links() {
+        let points = catenary_hinges();
+        let end = points[PLANKS] - Vec3::new(SPAN * 0.5, DECK_Y, 0.0);
+        assert!(end.length() < 1e-9, "chain ends {end:?} from the deck");
+        for pair in points.windows(2) {
+            assert!(((pair[1] - pair[0]).length() - PITCH).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn settled_bridge_stays_on_its_hanging_shape() {
+        let (mut model, _) = bridge().unwrap();
+        for _ in 0..60 {
+            step_cpu(&mut model, settle_config()).unwrap();
+        }
+        let points = catenary_hinges();
+        let worst = model
+            .bonds()
+            .iter()
+            .take(PLANKS + 1)
+            .enumerate()
+            .map(|(n, bond)| {
+                let a = model.fiber(bond.fibers[0]).unwrap();
+                (a.motion.pose.transform_point(bond.anchors[0]) - points[n]).length()
+            })
+            .fold(0.0, f64::max);
+        assert!(
+            worst < 5e-3,
+            "hinges moved {:.2} mm off the catenary",
+            worst * 1e3
+        );
     }
 }
