@@ -1735,7 +1735,6 @@ dependencies = [
  "bytemuck",
  "criterion",
  "glam",
- "molla-autograd",
  "molla-compute",
  "molla-compute-primitives",
  "molla-core",
