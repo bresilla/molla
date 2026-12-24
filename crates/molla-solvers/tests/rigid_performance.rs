@@ -10,7 +10,7 @@ use molla_sim::{BodyParams, JointTargetMode, JointType, MassProperties};
 use molla_solvers::pressure_tire::PressureTireConfig;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::wheel_forces::WheelDesc;
-use molla_vehicle::RigidTire;
+use molla_vehicle::BrushTire;
 use molla_vehicle::real_tire::RealTireParams;
 
 const DT: f64 = 1.0 / 120.0;
@@ -91,7 +91,9 @@ fn fixture(driving: bool) -> RigidWorld {
                         radius: 0.69,
                         normal_stiffness: 100_000.0,
                         normal_damping: 1000.0,
-                        tire: Arc::new(RigidTire::default()),
+                        tire: Arc::new(BrushTire::from_slip_stiffness(
+                            0.69, 20_000.0, 0.15, 12.0, 8.0, 1.0,
+                        )),
                     },
                 )
                 .unwrap();

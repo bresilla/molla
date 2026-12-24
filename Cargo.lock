@@ -1758,7 +1758,6 @@ dependencies = [
  "molla-optim",
  "molla-sim",
  "molla-storage",
- "molla-vehicle",
  "naga 30.0.0",
  "rayon",
  "rustfft",
@@ -1855,6 +1854,9 @@ dependencies = [
 [[package]]
 name = "molla-vehicle"
 version = "0.0.1"
+dependencies = [
+ "molla-math",
+]
 
 [[package]]
 name = "molla_cables"
