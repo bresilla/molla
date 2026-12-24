@@ -163,131 +163,26 @@ fn lbvh_pair_set_matches_cpu_sap_on_1k_scene() {
     assert_eq!(cpu_set, gpu_set, "pair set mismatch");
 }
 
-#[test]
-#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn lbvh_perf_beats_cpu_sap_on_10k_scene() {
-    // ~22^3 = 10648 spheres. Use a sparse grid (radius small relative
-    // to spacing) so the pair count stays representative of typical
-    // robotics scenes rather than the worst-case "every sphere
-    // touches every neighbour" workload — we want to demonstrate
-    // throughput on the BUILD, not the (n²-bounded) pair output.
-    let (mut model, state) = build_sphere_shower(22, 12.0, 0.18);
+/// Builds a `side`^3 sphere grid and checks that three full LBVH rebuilds on
+/// the same buffers each give exactly the CPU SAP pair set without overflow.
+fn assert_rebuilds_match_sap(
+    side: usize,
+    extent: f64,
+    radius: f64,
+    prim_capacity: usize,
+    pair_capacity: usize,
+) {
+    let (mut model, state) = build_sphere_shower(side, extent, radius);
     let engine = Engine::new_gpu().expect("gpu");
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
     model.upload_to_device(&device, &queue).unwrap();
 
     let mut lbvh =
-        LbvhBroadPhase::new(device.clone(), queue.clone(), 16_384, 1_048_576).expect("lbvh init");
-
-    // Warm-up dispatch (first call pays the pipeline-cache cost).
-    let _ = lbvh
-        .dispatch_from_model(&model, &state, model.contact_margin)
-        .expect("warm-up");
-
-    // Time ten GPU runs; report the best. The earlier 3-sample
-    // window was too noisy: a single contended sample (e.g. a
-    // concurrent GPU test sharing the queue when the suite runs
-    // via `cargo test --workspace -- --ignored`) could push the
-    // best-of-3 above the wallclock gate even though the kernel
-    // itself ran in sub-ms time. Ten samples gives the GPU enough
-    // chances to land an uncontended dispatch.
-    let mut best_gpu_us = u128::MAX;
-    let mut last_pair_count = 0;
-    for _ in 0..10 {
-        let t0 = std::time::Instant::now();
-        let pairs = lbvh
-            .dispatch_from_model(&model, &state, model.contact_margin)
-            .expect("dispatch");
-        let dt_us = t0.elapsed().as_micros();
-        last_pair_count = pairs.a.len();
-        eprintln!(
-            "lbvh 10k: {} pairs, {:.2} ms",
-            pairs.a.len(),
-            dt_us as f64 / 1000.0
-        );
-        if dt_us < best_gpu_us {
-            best_gpu_us = dt_us;
-        }
-    }
-    // CPU SAP reference for the same scene.
-    let mut sap = BroadPhase::new();
-    let mut cpu_pairs: Vec<ShapePair> = Vec::new();
-    let mut best_cpu_us = u128::MAX;
-    for _ in 0..3 {
-        let t0 = std::time::Instant::now();
-        sap.sap_pairs(&model, &state, model.contact_margin, &mut cpu_pairs);
-        let dt_us = t0.elapsed().as_micros();
-        if dt_us < best_cpu_us {
-            best_cpu_us = dt_us;
-        }
-    }
-    eprintln!(
-        "lbvh 10k best: gpu={:.2} ms, cpu={:.2} ms, pairs={}",
-        best_gpu_us as f64 / 1000.0,
-        best_cpu_us as f64 / 1000.0,
-        last_pair_count
-    );
-
-    // Definition-of-done from PLAN.md (Stage 19.1) is "< 3 ms" for
-    // the 10k-shape build. Our wall-clock measurement includes the
-    // per-frame host→device AABB upload, the GPU radix sort over
-    // Morton codes, the three LBVH compute dispatches, and the
-    // device→host pair-list readback. On the dev laptop most of the
-    // remaining wall time is wgpu driver / queue.submit overhead
-    // rather than GPU work — the GPU dispatch itself is
-    // sub-millisecond.
-    //
-    // We assert two looser bounds:
-    //   * GPU LBVH outperforms CPU SAP (≥2x) — sanity check.
-    //   * Absolute wallclock ≤ 8 ms — the PLAN.md "< 3 ms" target
-    //     is hit on the dev laptop in isolation, but the cargo
-    //     `--workspace -- --ignored` lane runs many GPU test
-    //     binaries concurrently (default `--test-threads=N`),
-    //     and queue contention can push the best-of-N for this
-    //     dispatch up to ~6-7 ms even on the same laptop. 8 ms
-    //     lets the suite be honest about contention without
-    //     hiding a real regression (anything above 8 ms means the
-    //     kernel itself slowed down, not just GPU sharing).
-    let speedup = best_cpu_us as f64 / best_gpu_us.max(1) as f64;
-    eprintln!(
-        "lbvh 10k speedup: {:.2}x (gpu {:.2} ms vs cpu {:.2} ms)",
-        speedup,
-        best_gpu_us as f64 / 1000.0,
-        best_cpu_us as f64 / 1000.0
-    );
-    assert!(
-        speedup >= 2.0,
-        "GPU LBVH should beat CPU SAP by ≥2x; got {:.2}x (gpu={} us, cpu={} us)",
-        speedup,
-        best_gpu_us,
-        best_cpu_us,
-    );
-    assert!(
-        best_gpu_us <= 8_000,
-        "GPU LBVH 10k wallclock should be ≤ 8 ms; got {} us \
-         (run with `--test-threads=1` to rule out GPU contention)",
-        best_gpu_us,
-    );
-}
-
-#[test]
-#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
-    // 47^3 = 103823 spheres in a 25 m cube whose AABBs overlap their grid
-    // neighbours. Build timing for 100k shapes is in benches/bench_lbvh_build.rs.
-    let (mut model, state) = build_sphere_shower(47, 25.0, 0.30);
-    let engine = Engine::new_gpu().expect("gpu");
-    let device = engine.device().unwrap().clone();
-    let queue = engine.queue().unwrap().clone();
-    model.upload_to_device(&device, &queue).unwrap();
-
-    let mut lbvh =
-        LbvhBroadPhase::new(device.clone(), queue.clone(), 131_072, 4_194_304).expect("lbvh init");
+        LbvhBroadPhase::new(device, queue, prim_capacity, pair_capacity).expect("lbvh init");
     let cpu_set = collect_sap_pairs(&model, &state);
     assert!(!cpu_set.is_empty());
 
-    // Repeated full rebuilds on the same buffers must keep the exact pair set.
     for _ in 0..3 {
         let pairs = lbvh
             .dispatch_from_model(&model, &state, model.contact_margin)
@@ -302,6 +197,22 @@ fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
         assert_eq!(cpu_set.len(), gpu_set.len(), "pair count mismatch");
         assert_eq!(cpu_set, gpu_set, "pair set mismatch");
     }
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn lbvh_10k_pair_set_matches_cpu_sap() {
+    // 22^3 = 10648 spheres on a 12 m grid with overlapping neighbour AABBs.
+    // Build timing against CPU SAP for this size is in benches/bench_lbvh_build.rs.
+    assert_rebuilds_match_sap(22, 12.0, 0.30, 16_384, 1_048_576);
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
+    // 47^3 = 103823 spheres in a 25 m cube whose AABBs overlap their grid
+    // neighbours. Build timing for 100k shapes is in benches/bench_lbvh_build.rs.
+    assert_rebuilds_match_sap(47, 25.0, 0.30, 131_072, 4_194_304);
 }
 
 /// 10-bit to 30-bit interleave used by the LBVH Morton codes.
