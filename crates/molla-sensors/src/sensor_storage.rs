@@ -43,13 +43,13 @@ impl SensorArrayStorage {
         Ok(usage)
     }
 
-    /// Four per-body output channels; an empty model has no array payload.
+    /// Six per-body output channels; an empty model has no array payload. The force input grows with the contacts and is not counted.
     pub fn for_contact(bodies: usize) -> Result<Self> {
         let bodies = checked_count(bodies)?;
         let mut usage = Self::default();
         usage.add::<u32>(bodies, 1);
-        usage.add::<Real>(bodies, 1);
-        usage.add::<Vec3>(bodies, 2);
+        usage.add::<Real>(bodies, 2);
+        usage.add::<Vec3>(bodies, 3);
         Ok(usage)
     }
 
