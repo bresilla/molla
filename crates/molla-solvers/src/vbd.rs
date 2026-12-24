@@ -1686,7 +1686,6 @@ pub(crate) fn cpu_step(
     // leaves λ at zero — the contribution `(λ + k_c · pen) · n`
     // collapses back to the Stage-20 v1 quadratic penalty.
     let mut lambda = vec![0.0_f64; n];
-    let mut particle_block = vec![Mat3::ZERO; n];
     let hard = matches!(mode, VbdMode::Hard);
 
     // Stage 20.4 — tet-vs-tet collision support (CPU oracle).
@@ -2008,7 +2007,6 @@ pub(crate) fn cpu_step(
                     }
                 }
 
-                particle_block[v] = h;
                 // Rigid shape contacts with damping and friction; hard mode adds the dual force.
                 if contact_stiffness > 0.0 && model.shape_count > 0 {
                     let extra = if hard { lambda[v] } else { 0.0 };
@@ -2057,7 +2055,7 @@ pub(crate) fn cpu_step(
             }
         }
 
-        if contact_stiffness > 0.0 && shapes.solve_bodies(rigid, &shape_xforms, law, &x, &x_prev, radius, &particle_block, if hard { lambda.as_slice() } else { &[] }, dt) {
+        if contact_stiffness > 0.0 && shapes.solve_bodies(rigid, &shape_xforms, law, &x, &x_prev, radius, if hard { lambda.as_slice() } else { &[] }, dt) {
             shape_xforms = shapes.world_transforms(rigid);
         }
     }

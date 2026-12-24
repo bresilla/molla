@@ -167,7 +167,7 @@ impl Bodies {
     }
 
     /// Newton step of one dynamic body given contact force, torque and tangent blocks
-    /// accumulated at its centre of mass.
+    /// accumulated at its centre of mass; contact points move at most one particle radius.
     pub(crate) fn solve(&mut self, body: usize, contact: &BodyBlock, dt: Real) {
         let q = self.current[body];
         let target = self.target[body];
@@ -189,8 +189,13 @@ impl Bodies {
         if schur.determinant().abs() < 1.0e-30 {
             return;
         }
-        let dtheta = schur.inverse() * (torque - h_al * (ll_inv * force));
-        let dx = ll_inv * (force - h_al.transpose() * dtheta);
+        let mut dtheta = schur.inverse() * (torque - h_al * (ll_inv * force));
+        let mut dx = ll_inv * (force - h_al.transpose() * dtheta);
+        let motion = dx.length() + dtheta.length() * contact.reach;
+        if contact.limit > 0.0 && motion > contact.limit {
+            dx *= contact.limit / motion;
+            dtheta *= contact.limit / motion;
+        }
         let rotation = (Quat::from_scaled_axis(dtheta) * q.rotation).normalize();
         let centre = centre + dx;
         self.current[body] = Transform::new(centre - rotation * com, rotation);
@@ -222,12 +227,18 @@ pub(crate) struct BodyBlock {
     pub h_ll: Mat3,
     pub h_al: Mat3,
     pub h_aa: Mat3,
+    /// Largest contact arm about the centre of mass.
+    pub reach: Real,
+    /// Smallest contact particle radius, 0 when there is no contact.
+    pub limit: Real,
 }
 
 impl BodyBlock {
     /// Adds force `force` with tangent `hessian` applied at offset `r` from the centre of mass.
-    pub(crate) fn add_point(&mut self, r: Vec3, force: Vec3, hessian: Mat3) {
+    pub(crate) fn add_point(&mut self, r: Vec3, force: Vec3, hessian: Mat3, radius: Real) {
         let rx = skew(r);
+        self.reach = self.reach.max(r.length());
+        self.limit = if self.limit > 0.0 { self.limit.min(radius) } else { radius };
         self.force += force;
         self.torque += r.cross(force);
         self.h_ll += hessian;
@@ -314,8 +325,7 @@ impl RigidShapes {
     }
 
     /// One block solve of every dynamic body against the reactions of its particle
-    /// contacts; returns whether any body moved. Each contact tangent is reduced by the
-    /// compliance of its particle, whose free block (inertia and elasticity) is `block`.
+    /// contacts; returns whether any body moved.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn solve_bodies(
         &self,
@@ -325,7 +335,6 @@ impl RigidShapes {
         x: &[Vec3],
         x_prev: &[Vec3],
         radius: &[Real],
-        block: &[Mat3],
         dual: &[Real],
         dt: Real,
     ) -> bool {
@@ -343,10 +352,7 @@ impl RigidShapes {
                 if let Some(c) = self.contact(s, &xforms[s], rigid, x[v], x_prev[v], radius[v], dt) {
                     let extra = dual.get(v).copied().unwrap_or(0.0);
                     let (force, hessian) = law.evaluate(c.depth, c.normal, c.slip, self.friction[s], extra, dt);
-                    let stiffness = c.normal.dot(hessian * c.normal);
-                    let particle = c.normal.dot(block[v] * c.normal);
-                    let share = if particle > 0.0 { particle / (particle + stiffness) } else { 1.0 };
-                    blocks[body].add_point(c.point - com, -force, hessian * share);
+                    blocks[body].add_point(c.point - com, -force, hessian, radius[v]);
                 }
             }
         }
