@@ -5,8 +5,6 @@
 //! depend only on the core/math/sim data crates.
 
 pub use molla_actuators as actuators;
-#[cfg(feature = "autograd")]
-pub use molla_autograd as autograd;
 #[cfg(feature = "gpu")]
 pub use molla_compute as compute;
 pub use molla_core as core;

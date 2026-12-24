@@ -1718,7 +1718,7 @@ test-strands-rigid:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
 
 # --- G1 autograd ---
-AUTOGRAD_TESTS := semi_implicit_adjoint trajopt_ilqr
+AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
 PRIMITIVE_CPU_LANES += test-autograd
 .PHONY: test-autograd
 
