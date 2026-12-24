@@ -893,6 +893,10 @@ pub struct Model {
     /// Default restitution applied to fresh contacts when shapes
     /// don't carry a per-shape material.
     pub default_restitution: Real,
+
+    // ── Modelling layer: sites, keyframes, tendons, actuators, passive ──
+    /// Sites, keyframes, tendons, actuators and passive force parameters.
+    pub layer: crate::layer::ModelLayer,
 }
 
 impl Model {
@@ -1265,6 +1269,8 @@ impl Model {
             contact_margin: 0.01,
             default_friction: 0.5,
             default_restitution: 0.0,
+
+            layer: crate::layer::ModelLayer::default(),
         }
     }
 

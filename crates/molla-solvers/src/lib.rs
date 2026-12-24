@@ -143,6 +143,13 @@ pub use vbd_soft_contact::{
 };
 pub use xpbd::XpbdSolver;
 
+pub mod actuation;
+pub mod passive;
+pub mod tendon_forces;
+pub use actuation::{Actuation, apply_actuation_cpu};
+pub use passive::{apply_passive_forces_cpu, ellipsoid_fluid, inertia_box_fluid, passive_forces};
+pub use tendon_forces::{apply_tendon_forces_cpu, tendon_forces, tendon_passive_force};
+
 use molla_core::Result;
 use molla_math::Real;
 use molla_sim::{Contacts, Control, EqualityType, JointType, Model, State};
