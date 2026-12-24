@@ -1441,7 +1441,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1471,6 +1471,9 @@ test-granular-cohesion:
 
 test-granular-rest:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test rest -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-sparse:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test sparse -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
@@ -1606,6 +1609,7 @@ help:
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
 	@echo "  test-granular-cohesion  Damp sand: standing cut, critical height against Rankine, stamp walls (about 2 min)"
 	@echo "  test-granular-rest      Settled dry column and damp block keep their height for 10 s"
+	@echo "  test-granular-sparse    Sparse grid storage follows the grains, grows and reports overflow"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"

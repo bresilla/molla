@@ -1,5 +1,8 @@
-// MLS-MPM granular solver: P2G, grid update with frictional colliders,
-// G2P with Drucker-Prager return mapping, and particle reordering.
+// MLS-MPM granular solver on a block-sparse grid: block activation, P2G,
+// grid update with frictional colliders, G2P with Drucker-Prager return
+// mapping, and particle reordering. Grid nodes live in 4x4x4 blocks whose
+// slots come from an open-addressing hash of the block key, rebuilt every
+// substep from the particle stencils.
 // The prelude (prepended by the host) defines `GridAtom`, `grid_add`,
 // `grid_get`, `grid_zero` and `wrench_add` for native or emulated float atomics.
 
@@ -20,9 +23,10 @@ struct Params {
     time: f32,
     colliders: u32,
     sort_len: u32,
-    stamp: u32,
+    table_mask: u32,
     floor_friction: f32,
     bodies: u32,
+    capacity: u32,
 }
 
 struct Material {
@@ -78,7 +82,12 @@ struct SdfHead {
 @group(2) @binding(0) var<storage, read_write> grid: array<GridAtom>;
 @group(2) @binding(1) var<storage, read_write> gv: array<vec4<f32>>;
 @group(2) @binding(2) var<storage, read_write> wrench: array<GridAtom>;
-@group(2) @binding(3) var<storage, read_write> blocks: array<u32>;
+// table: (key + 1, slot) pairs, 0 key = empty; counters: active blocks,
+// peak blocks, overflow flag; args: indirect dispatch of the grid update
+@group(2) @binding(3) var<storage, read_write> table: array<atomic<u32>>;
+@group(2) @binding(4) var<storage, read_write> block_keys: array<u32>;
+@group(2) @binding(5) var<storage, read_write> counters: array<atomic<u32>>;
+@group(2) @binding(6) var<storage, read_write> args: array<u32>;
 
 @group(3) @binding(0) var<storage, read_write> keys: array<u32>;
 @group(3) @binding(1) var<storage, read_write> ids: array<u32>;
@@ -93,8 +102,136 @@ fn thread_index(gid: vec3<u32>, nwg: vec3<u32>) -> u32 {
     return gid.x + gid.y * nwg.x * WG;
 }
 
-fn node_index(c: vec3<i32>) -> u32 {
-    return u32(c.x) + P.dims.x * (u32(c.y) + P.dims.y * u32(c.z));
+// ---- sparse block table -----------------------------------------------------
+
+const NO_SLOT: u32 = 0xffffffffu;
+
+fn block_dims() -> vec3<u32> {
+    return (P.dims + 3u) / 4u;
+}
+
+fn block_key(blk: vec3<i32>) -> u32 {
+    let nb = block_dims();
+    let b = vec3<u32>(blk);
+    return b.x + nb.x * (b.y + nb.y * b.z);
+}
+
+fn block_inside(blk: vec3<i32>) -> bool {
+    return all(blk >= vec3<i32>(0)) && all(vec3<u32>(blk) < block_dims());
+}
+
+fn table_start(key: u32) -> u32 {
+    var h = key;
+    h ^= h >> 16u;
+    h *= 0x85ebca6bu;
+    h ^= h >> 13u;
+    h *= 0xc2b2ae35u;
+    h ^= h >> 16u;
+    return h & P.table_mask;
+}
+
+fn insert_block(blk: vec3<i32>) {
+    if !block_inside(blk) { return; }
+    let tag = block_key(blk) + 1u;
+    var h = table_start(tag - 1u);
+    var probes = 0u;
+    loop {
+        if probes > P.table_mask {
+            atomicStore(&counters[2], 1u);
+            return;
+        }
+        let r = atomicCompareExchangeWeak(&table[2u * h], 0u, tag);
+        if r.exchanged || r.old_value == tag { return; }
+        if r.old_value != 0u {
+            h = (h + 1u) & P.table_mask;
+            probes += 1u;
+        }
+    }
+}
+
+fn slot_of(blk: vec3<i32>) -> u32 {
+    if !block_inside(blk) { return NO_SLOT; }
+    let tag = block_key(blk) + 1u;
+    var h = table_start(tag - 1u);
+    for (var probe = 0u; probe <= P.table_mask; probe++) {
+        let k = atomicLoad(&table[2u * h]);
+        if k == tag { return atomicLoad(&table[2u * h + 1u]); }
+        if k == 0u { return NO_SLOT; }
+        h = (h + 1u) & P.table_mask;
+    }
+    return NO_SLOT;
+}
+
+fn node_slot(slot: u32, node: vec3<i32>) -> u32 {
+    let l = vec3<u32>(node & vec3<i32>(3));
+    return slot * 64u + l.x + 4u * l.y + 16u * l.z;
+}
+
+fn stencil_base(p: u32) -> vec3<i32> {
+    return vec3<i32>(floor((px[p].xyz - P.origin) * P.inv_dx - 0.5));
+}
+
+// slots of the up to 2x2x2 blocks under the 3x3x3 stencil at `base`
+fn stencil_slots(base: vec3<i32>) -> array<u32, 8> {
+    let lo = base / 4;
+    let span = (base + 2) / 4 - lo;
+    var s: array<u32, 8>;
+    for (var q = 0; q < 8; q++) {
+        let o = vec3<i32>(q & 1, (q >> 1) & 1, q >> 2);
+        s[q] = select(NO_SLOT, slot_of(lo + o), all(o <= span));
+    }
+    return s;
+}
+
+fn stencil_node(slots: array<u32, 8>, base: vec3<i32>, node: vec3<i32>) -> u32 {
+    let o = node / 4 - base / 4;
+    let slot = slots[o.x + 2 * o.y + 4 * o.z];
+    if slot == NO_SLOT { return NO_SLOT; }
+    return node_slot(slot, node);
+}
+
+@compute @workgroup_size(WG)
+fn mark_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let p = thread_index(gid, nwg);
+    if p >= P.count { return; }
+    let base = stencil_base(p);
+    let lo = base / 4;
+    let span = (base + 2) / 4 - lo;
+    if p > 0u {
+        let prev = stencil_base(p - 1u);
+        if all(prev / 4 == lo) && all((prev + 2) / 4 - prev / 4 == span) { return; }
+    }
+    for (var q = 0; q < 8; q++) {
+        let o = vec3<i32>(q & 1, (q >> 1) & 1, q >> 2);
+        if all(o <= span) { insert_block(lo + o); }
+    }
+}
+
+@compute @workgroup_size(WG)
+fn assign_slots(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let h = thread_index(gid, nwg);
+    if h > P.table_mask { return; }
+    let tag = atomicLoad(&table[2u * h]);
+    if tag == 0u { return; }
+    let s = atomicAdd(&counters[0], 1u);
+    if s < P.capacity {
+        atomicStore(&table[2u * h + 1u], s);
+        block_keys[s] = tag - 1u;
+    } else {
+        atomicStore(&table[2u * h + 1u], NO_SLOT);
+        atomicStore(&counters[2], 1u);
+    }
+}
+
+@compute @workgroup_size(1)
+fn grid_args() {
+    let live = atomicLoad(&counters[0]);
+    atomicMax(&counters[1], live);
+    let n = min(live, P.capacity);
+    let x = min(n, 65535u);
+    args[0] = x;
+    args[1] = select(0u, (n + x - 1u) / x, x > 0u);
+    args[2] = 1u;
 }
 
 fn bspline(fx: vec3<f32>) -> array<vec3<f32>, 3> {
@@ -128,7 +265,7 @@ const FIXED_RANGE: f32 = 1073741824.0;
 var<workgroup> wg_acc: array<atomic<i32>, TILE_SLOTS>;
 var<workgroup> wg_bound: array<atomic<u32>, 4>;
 var<workgroup> wg_corner: array<vec3<i32>, 2>;
-var<workgroup> wg_touched: array<u32, 54>;
+var<workgroup> wg_slots: array<u32, 54>;
 
 @compute @workgroup_size(WG)
 fn p2g(
@@ -142,7 +279,6 @@ fn p2g(
     let live = p < P.count;
     for (var s = li; s < TILE_SLOTS; s += WG) { atomicStore(&wg_acc[s], 0); }
     if li < 4u { atomicStore(&wg_bound[li], 0u); }
-    if li < 54u { wg_touched[li] = 0u; }
 
     var xp = vec3<f32>(3.0);
     var mass = 0.0;
@@ -177,6 +313,12 @@ fn p2g(
         let bound = bitcast<f32>(atomicLoad(&wg_bound[c]));
         if bound > 0.0 { scale[c] = FIXED_RANGE / (f32(WG) * bound); }
     }
+    let tiles = select(2u, 1u, all(c0 == c1));
+    if li < tiles * 27u {
+        let o = i32(li % 27u);
+        let blk = (select(c1, c0, li < 27u) + 1) / 4 - 1 + vec3<i32>(o % 3, (o / 3) % 3, o / 9);
+        wg_slots[li] = slot_of(blk);
+    }
 
     if live {
         var tile = 2u;
@@ -191,6 +333,8 @@ fn p2g(
         let fx = xp - base;
         var w = bspline(fx);
         let b = vec3<i32>(base);
+        var slots: array<u32, 8>;
+        if tile == 2u { slots = stencil_slots(b); }
         for (var i = 0; i < 3; i++) {
             for (var j = 0; j < 3; j++) {
                 for (var k = 0; k < 3; k++) {
@@ -205,12 +349,13 @@ fn p2g(
                             atomicAdd(&wg_acc[slot + c], i32(round(m[c] * scale[c])));
                         }
                     } else {
-                        let n = 4u * node_index(node);
-                        grid_add(n, m.x);
-                        grid_add(n + 1u, m.y);
-                        grid_add(n + 2u, m.z);
-                        grid_add(n + 3u, m.w);
-                        mark_block(node / 4);
+                        let n = stencil_node(slots, b, node);
+                        if n != NO_SLOT {
+                            grid_add(4u * n, m.x);
+                            grid_add(4u * n + 1u, m.y);
+                            grid_add(4u * n + 2u, m.z);
+                            grid_add(4u * n + 3u, m.w);
+                        }
                     }
                 }
             }
@@ -218,40 +363,22 @@ fn p2g(
     }
     workgroupBarrier();
 
-    let tiles = select(2u, 1u, all(c0 == c1));
     let dims = vec3<i32>(P.dims);
     for (var s = li; s < tiles * TILE_NODES; s += WG) {
         let t = s / TILE_NODES;
         let local = i32(s % TILE_NODES);
-        let node = select(c1, c0, t == 0u) + vec3<i32>(local % TILE, (local / TILE) % TILE, local / (TILE * TILE));
+        let l = vec3<i32>(local % TILE, (local / TILE) % TILE, local / (TILE * TILE));
+        let node = select(c1, c0, t == 0u) + l;
         if any(node < vec3<i32>(0)) || any(node >= dims) { continue; }
-        let n = 4u * node_index(node);
-        var touched = false;
+        let bl = (l + 3) / 4;
+        let slot = wg_slots[t * 27u + u32(bl.x + 3 * (bl.y + 3 * bl.z))];
+        if slot == NO_SLOT { continue; }
+        let n = 4u * node_slot(slot, node);
         for (var c = 0u; c < 4u; c++) {
             let v = atomicLoad(&wg_acc[4u * s + c]);
-            if v != 0 {
-                grid_add(n + c, f32(v) / scale[c]);
-                touched = true;
-            }
-        }
-        if touched {
-            let bl = (vec3<i32>(local % TILE, (local / TILE) % TILE, local / (TILE * TILE)) + 3) / 4;
-            wg_touched[t * 27u + u32(bl.x + 3 * (bl.y + 3 * bl.z))] = 1u;
+            if v != 0 { grid_add(n + c, f32(v) / scale[c]); }
         }
     }
-    workgroupBarrier();
-    if li < tiles * 27u && wg_touched[li] != 0u {
-        let o = i32(li % 27u);
-        let blk = (select(c1, c0, li < 27u) + 1) / 4 - 1 + vec3<i32>(o % 3, (o / 3) % 3, o / 9);
-        mark_block(blk);
-    }
-}
-
-fn mark_block(blk: vec3<i32>) {
-    let nb = (P.dims + 3u) / 4u;
-    if any(blk < vec3<i32>(0)) || any(vec3<u32>(blk) >= nb) { return; }
-    let b = vec3<u32>(blk);
-    blocks[b.x + nb.x * (b.y + nb.y * b.z)] = P.stamp;
 }
 
 // ---- grid update -----------------------------------------------------------
@@ -391,13 +518,17 @@ fn grid_update(
     @builtin(workgroup_id) wid: vec3<u32>,
     @builtin(num_workgroups) nwg: vec3<u32>,
 ) {
-    let b = wid.x + wid.y * nwg.x;
-    let nb = (P.dims + 3u) / 4u;
-    if b >= nb.x * nb.y * nb.z || blocks[b] != P.stamp { return; }
-    let c = vec3<u32>(b % nb.x, (b / nb.x) % nb.y, b / (nb.x * nb.y)) * 4u
+    let s = wid.x + wid.y * nwg.x;
+    if s >= min(atomicLoad(&counters[0]), P.capacity) { return; }
+    let key = block_keys[s];
+    let nb = block_dims();
+    let c = vec3<u32>(key % nb.x, (key / nb.x) % nb.y, key / (nb.x * nb.y)) * 4u
         + vec3<u32>(li % 4u, (li / 4u) % 4u, li / 16u);
-    if any(c >= P.dims) { return; }
-    let idx = c.x + P.dims.x * (c.y + P.dims.y * c.z);
+    let idx = s * 64u + li;
+    if any(c >= P.dims) {
+        gv[idx] = vec4<f32>(0.0);
+        return;
+    }
     let mass = grid_get(4u * idx + 3u);
     let mom = vec3<f32>(grid_get(4u * idx), grid_get(4u * idx + 1u), grid_get(4u * idx + 2u));
     if mass != 0.0 || any(mom != vec3<f32>(0.0)) {
@@ -652,12 +783,15 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
     let b = vec3<i32>(base);
     var vel = vec3<f32>(0.0);
     var bm = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    let slots = stencil_slots(b);
     for (var i = 0; i < 3; i++) {
         for (var j = 0; j < 3; j++) {
             for (var k = 0; k < 3; k++) {
                 let weight = w[i].x * w[j].y * w[k].z;
                 let dpos = (vec3<f32>(f32(i), f32(j), f32(k)) - fx) * P.dx;
-                let g = gv[node_index(b + vec3<i32>(i, j, k))].xyz * weight;
+                let n = stencil_node(slots, b, b + vec3<i32>(i, j, k));
+                if n == NO_SLOT { continue; }
+                let g = gv[n].xyz * weight;
                 vel += g;
                 bm += mat3x3<f32>(g * dpos.x, g * dpos.y, g * dpos.z);
             }

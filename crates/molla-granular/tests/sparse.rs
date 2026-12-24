@@ -1,0 +1,151 @@
+//! Block-sparse grid: storage follows the occupied blocks, not the domain box,
+//! grows on demand and reports when a step outran it.
+//!
+//! Run with `make test-granular-sparse`.
+
+use molla_compute::Engine;
+use molla_granular::{
+    Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle,
+};
+
+const CELL: f32 = 0.01;
+const FRAME: f32 = 1.0 / 60.0;
+
+fn engine() -> Engine {
+    molla_granular::engine().expect("granular GPU tests need a GPU adapter")
+}
+
+/// A 0.2 x 0.06 x `depth` heap thrown sideways onto the floor of the box `[min, max]`.
+fn heap(engine: &Engine, min: [f32; 3], max: [f32; 3], depth: f32, capacity: u32) -> GranularWorld {
+    let mut cfg = GranularConfig::new(min, max);
+    cfg.cell_size = CELL;
+    cfg.block_capacity = capacity;
+    cfg.max_particles = 1 << 17;
+    let mut world = GranularWorld::new(engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world
+        .spawn_box(
+            [0.0, 0.0, 0.0],
+            [0.2, 0.06, depth],
+            MaterialId(0),
+            0,
+            [0.5, 0.0, 0.0],
+        )
+        .unwrap();
+    world
+}
+
+fn run(world: &mut GranularWorld, frames: u32) {
+    for _ in 0..frames {
+        world.step(FRAME).unwrap();
+    }
+}
+
+fn by_id(world: &GranularWorld) -> Vec<Particle> {
+    let mut p = world.read_particles().unwrap();
+    p.sort_by_key(|p| p.id);
+    p
+}
+
+fn largest_gap(a: &[Particle], b: &[Particle]) -> f32 {
+    a.iter()
+        .zip(b)
+        .map(|(p, q)| {
+            (0..3)
+                .map(|k| (p.position[k] - q.position[k]).abs())
+                .fold(0.0, f32::max)
+        })
+        .fold(0.0, f32::max)
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn storage_follows_the_heap_not_the_box() {
+    let engine = engine();
+    let mut small = heap(&engine, [-0.05, 0.0, -0.05], [0.8, 0.3, 0.4], 0.1, 1024);
+    let mut huge = heap(&engine, [-0.05, 0.0, -0.05], [60.0, 0.3, 60.0], 0.1, 1024);
+    run(&mut small, 30);
+    run(&mut huge, 30);
+    let (s, h) = (small.grid_usage(), huge.grid_usage());
+    let spanned = huge.config().block_count();
+    let dense = spanned * 64 * 32;
+    let gap = largest_gap(&by_id(&small), &by_id(&huge));
+    println!(
+        "small box {s:?}; 60 m box {h:?} spanning {spanned} blocks ({:.1} GB dense); largest position gap {gap:.2e} m",
+        dense as f64 * 1e-9
+    );
+    assert_eq!(
+        s.peak_blocks, h.peak_blocks,
+        "both heaps cover the same blocks"
+    );
+    assert_eq!(
+        s.grid_bytes, h.grid_bytes,
+        "grid storage is independent of the box"
+    );
+    assert!(
+        h.grid_bytes * 1000 < dense,
+        "the 60 m box stores a sliver of its span"
+    );
+    assert!(
+        gap < 1e-4,
+        "the heaps move alike in both boxes, gap {gap} m"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn blocks_grow_in_step_with_the_bed_area() {
+    let engine = engine();
+    let peak = |depth: f32| {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.4, 0.3, depth]);
+        cfg.cell_size = CELL;
+        cfg.max_particles = 1 << 18;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world
+            .spawn_box([0.0; 3], [0.4, 0.1, depth], MaterialId(0), 0, [0.0; 3])
+            .unwrap();
+        run(&mut world, 2);
+        world.grid_usage().peak_blocks
+    };
+    let blocks: Vec<u32> = [0.16, 0.32, 0.64].into_iter().map(peak).collect();
+    let (first, second) = (blocks[1] - blocks[0], blocks[2] - blocks[1]);
+    println!("peak blocks {blocks:?} for beds 0.16, 0.32 and 0.64 m deep: +{first} then +{second}");
+    assert!(first > 0 && second == 2 * first, "blocks {blocks:?}");
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn grid_grows_from_a_single_block() {
+    let engine = engine();
+    let mut tight = heap(&engine, [-0.05, 0.0, -0.05], [0.8, 0.3, 0.5], 0.3, 1);
+    let mut roomy = heap(&engine, [-0.05, 0.0, -0.05], [0.8, 0.3, 0.5], 0.3, 4096);
+    run(&mut tight, 30);
+    run(&mut roomy, 30);
+    let usage = tight.grid_usage();
+    let gap = largest_gap(&by_id(&tight), &by_id(&roomy));
+    println!("grown grid {usage:?}; largest position gap {gap:.2e} m");
+    assert!(usage.capacity_blocks >= 2 * usage.peak_blocks);
+    assert!(gap < 1e-4, "growth changed the motion by {gap} m");
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn outrunning_the_grid_is_an_error_and_the_grid_recovers() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3]);
+    cfg.cell_size = CELL;
+    cfg.block_capacity = 1;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.12, 1.0));
+    let first = world.step(FRAME);
+    let message = format!("{first:?}");
+    println!(
+        "first step: {message}; grid after it {:?}",
+        world.grid_usage()
+    );
+    assert!(first.is_err() && message.contains("blocks"), "{message}");
+    for _ in 0..5 {
+        world.step(FRAME).unwrap();
+    }
+    let usage = world.grid_usage();
+    assert!(usage.capacity_blocks >= 2 * usage.peak_blocks, "{usage:?}");
+}
