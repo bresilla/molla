@@ -1,4 +1,5 @@
 mod branch;
+#[allow(dead_code)]
 mod branch_draw;
 mod draw;
 mod scene;

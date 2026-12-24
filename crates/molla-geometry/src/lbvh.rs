@@ -925,6 +925,16 @@ impl LbvhBroadPhase {
         molla_core::gpu_write_buffer!(self.queue, &self.uniforms, 0, &bytes);
     }
 
+    /// Download the first `count` sorted leaf keys for debugging:
+    /// Morton codes and the primitive index of each leaf.
+    pub fn debug_sorted_keys(&self, count: usize) -> Result<(Vec<u32>, Vec<u32>)> {
+        let count = count.min(self.prim_capacity);
+        Ok((
+            read_u32(&self.device, &self.queue, &self.sorted_codes, count)?,
+            read_u32(&self.device, &self.queue, &self.sorted_idx, count)?,
+        ))
+    }
+
     /// Download the LBVH `nodes` buffer for debugging. Returns
     /// `(left, right, parent, is_leaf, aabb_min[3], aabb_max[3])` per
     /// node for the first `node_count` slots.

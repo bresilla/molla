@@ -4,10 +4,9 @@
 //!
 //! Hand-rolled hand-differentiated dynamics so the demo is small,
 //! interactive, and doesn't carry the full molla `ModelBuilder`
-//! pipeline. The closed-form adjoint mirrors what the
-//! [`crate::autograd::xpbd_adjoint`] family does for XPBD: walk the
-//! trajectory in reverse, propagate ∂L/∂q + ∂L/∂qd through each
-//! integration step, accumulate ∂L/∂tau at each timestep.
+//! pipeline. The closed-form adjoint walks the trajectory in reverse,
+//! propagates ∂L/∂q + ∂L/∂qd through each integration step and
+//! accumulates ∂L/∂tau at each timestep.
 
 use crate::math::Real;
 

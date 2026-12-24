@@ -105,10 +105,10 @@ pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), 
         if op == 54 {
             function = Some(instruction[2]);
         }
-        if let Some(id) = function.filter(|id| helpers.contains_key(id)) {
-            if matches!(op, 227 | 228) {
-                counts.entry(id).or_default()[(op - 227) as usize] += 1;
-            }
+        if let Some(id) = function.filter(|id| helpers.contains_key(id))
+            && matches!(op, 227 | 228)
+        {
+            counts.entry(id).or_default()[(op - 227) as usize] += 1;
         }
         if op == 56 {
             function = None;

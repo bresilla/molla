@@ -1,7 +1,7 @@
 [book]
 title = "molla — Rust + WGPU Physics Engine"
 authors = ["Trim Bresilla"]
-description = "Comprehensive technical documentation for the molla physics engine — a Rust + wgpu/WGSL port of NVIDIA Newton/Warp."
+description = "Technical documentation for the molla physics engine, a Rust + wgpu/WGSL physics library."
 src = "src"
 language = "en"
 
@@ -10,7 +10,7 @@ default-theme = "navy"
 preferred-dark-theme = "ayu"
 mathjax-support = true
 git-repository-url = "https://github.com/bresilla/molla"
-edit-url-template = "https://github.com/bresilla/molla/edit/main/docs/{path}"
+edit-url-template = "https://github.com/bresilla/molla/edit/main/book/src/{path}"
 
 [output.html.fold]
 enable = true

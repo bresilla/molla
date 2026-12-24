@@ -136,7 +136,7 @@ impl Movie {
             )?;
         }
         self.frame += 1;
-        if self.frame % 150 == 0 {
+        if self.frame.is_multiple_of(150) {
             eprintln!(
                 "Showcase frame {} / t={:.2} / {} cells",
                 self.frame,
@@ -285,32 +285,6 @@ fn collar_z(original: &Fiber, trunk: &[&Fiber]) -> f64 {
         }
     }
     (high + 0.001).max(lo + 0.008).min(hi - 0.03)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn branch_collars_cross_only_their_own_root_material() {
-        let built = apple_tree_model::build(apple_tree_model::SOURCE, 20).unwrap();
-        let trunk: Vec<_> = built
-            .trunk_cells
-            .iter()
-            .map(|&id| built.model.fiber(id).unwrap())
-            .collect();
-        assert!(trunk.len() > 5);
-        for b in built.model.bonds() {
-            let [a, c] = b.fibers;
-            if built.trunk_cells.contains(&a) && !built.trunk_cells.contains(&c) {
-                let f = built.model.fiber(c).unwrap();
-                let z = collar_z(f, &trunk);
-                let (lo, hi) = extent(f);
-                assert!(z > lo && z < hi);
-                assert!(f.contains_local(Vec3::Z * z));
-            }
-        }
-    }
 }
 
 pub fn run(engine: &Engine, path: &Path, record: bool) -> video_capture::Result<()> {
@@ -567,4 +541,30 @@ pub fn run(engine: &Engine, path: &Path, record: bool) -> video_capture::Result<
         movie.frame, movie.tree.cuts
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_collars_cross_only_their_own_root_material() {
+        let built = apple_tree_model::build(apple_tree_model::SOURCE, 20).unwrap();
+        let trunk: Vec<_> = built
+            .trunk_cells
+            .iter()
+            .map(|&id| built.model.fiber(id).unwrap())
+            .collect();
+        assert!(trunk.len() > 5);
+        for b in built.model.bonds() {
+            let [a, c] = b.fibers;
+            if built.trunk_cells.contains(&a) && !built.trunk_cells.contains(&c) {
+                let f = built.model.fiber(c).unwrap();
+                let z = collar_z(f, &trunk);
+                let (lo, hi) = extent(f);
+                assert!(z > lo && z < hi);
+                assert!(f.contains_local(Vec3::Z * z));
+            }
+        }
+    }
 }

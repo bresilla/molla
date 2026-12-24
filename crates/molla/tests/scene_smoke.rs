@@ -1,4 +1,4 @@
-//! Smoke tests for 46 `ModelBuilder` scenes (piles, ropes, cloth, soft
+//! Smoke tests for 43 `ModelBuilder` scenes (piles, ropes, cloth, soft
 //! bodies, articulations, ...) stepped through the `Solver` family.
 //!
 //! Each test steps its scene for about one simulated second on the CPU to
@@ -1516,16 +1516,6 @@ fn scene_23_cable_smoke() {
     run_vbd_smoke(&build_cable_smoke(), "23 Cable", 60);
 }
 
-// ── Scene 24: Mpm (GPU-only — build-only smoke) ──────────────────────
-
-#[test]
-fn scene_24_mpm_smoke() {
-    // The MPM scene's `build_*_model` produces an empty `Model` —
-    // particles + grid live in `MpmSimulation`, which is GPU-only.
-    let m = build_mesh_tools_smoke(); // same shape as `build_mpm_model`
-    run_build_only(&m, "24 Mpm");
-}
-
 // ── Scene 25: Jelly (8×8×8 tet cube + plane + puller) ───────────────
 
 const JELLY_GRID: u32 = 6;
@@ -2224,27 +2214,8 @@ fn scene_34_cable_y_junction_smoke() {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// Group D — MPM + diffsim + cart-pole + 4-bar.
+// Group D — diffsim + cart-pole + 4-bar.
 // ══════════════════════════════════════════════════════════════════════
-
-// ── Scene 35: MpmSnowBall (GPU-only — build smoke is empty model) ──
-
-#[test]
-#[ignore = "MPM requires GPU runtime; build alone is the empty model. CPU smoke is meaningless without an MpmSimulation backend."]
-fn scene_35_mpm_snow_ball_smoke() {
-    // MPM particles and grid live in the GPU-only `MpmSimulation`.
-    let m = build_mesh_tools_smoke();
-    run_build_only(&m, "35 MpmSnowBall");
-}
-
-// ── Scene 36: MpmTwoWay (GPU-only) ──────────────────────────────────
-
-#[test]
-#[ignore = "MPM two-way coupling requires GPU runtime."]
-fn scene_36_mpm_two_way_smoke() {
-    let m = build_mesh_tools_smoke();
-    run_build_only(&m, "36 MpmTwoWay");
-}
 
 // ── Scene 37: CartPole (PD-balanced cart-pole) ──────────────────────
 

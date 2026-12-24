@@ -203,7 +203,7 @@ fn resident_principal_caps_add_no_step_buffer_allocations() {
         &[[0, 1, 2]],
         &[],
         &[],
-        &[e.clone()],
+        std::slice::from_ref(&e),
         BarrierGpuParams {
             gravity: [0.0; 3],
             ..Default::default()

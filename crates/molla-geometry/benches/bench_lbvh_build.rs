@@ -2,7 +2,7 @@
 //! GPU only.
 //!
 //! ```bash
-//! cargo bench -p molla --bench bench_lbvh_build --features gpu
+//! cargo bench -p molla-geometry --bench bench_lbvh_build --features gpu
 //! ```
 
 #![cfg(feature = "gpu")]

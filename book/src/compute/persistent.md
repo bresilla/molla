@@ -17,17 +17,13 @@ caller asks for a snapshot.
 
 Three current users:
 
-### 1. MPM resident state
+### 1. Granular resident state
 
-The MPM grid (velocities, masses, force accumulators) is the largest
-buffer in the project and gets read+write every substep. Copying it
-host↔device per frame would cost more than the actual physics.
-
-`crate::compute::mpm` and `crate::compute::implicit_mpm` allocate the
-grid buffers at scene-build time, zero them on the device, and the
-host never sees them again until the caller asks for a snapshot via
-an explicit `MpmState::snapshot_*` method. The state lives entirely
-on the device for the duration of `n_substeps`.
+Particle and grid buffers are read and written every substep, and
+copying them per frame would cost more than the physics.
+`GranularWorld` allocates them at construction and keeps them on the
+device. A step with bodies reads back only their poses and loads;
+particles come back only through `read_particles` or `read_positions`.
 
 ### 2. FEM CG bind-group caching
 

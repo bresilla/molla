@@ -212,7 +212,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("paired rate budget overflow".into()))?;
         if !states.is_empty()
             && (required > max_owned_bytes
-                || bytes.max(body_bytes) > device.limits().max_storage_buffer_binding_size as u64
+                || bytes.max(body_bytes) > device.limits().max_storage_buffer_binding_size
                 || bytes.max(body_bytes) > device.limits().max_buffer_size)
         {
             return Err(Error::Solver(
