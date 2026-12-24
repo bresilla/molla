@@ -1,7 +1,9 @@
-// Newton solve of the soft convex constraint problem, one workgroup per island:
-// minimize 0.5 (a - a0)' M (a - a0) + sum_r s_r(J_r a - aref_r).
+// Soft convex constraint solve, one workgroup per island:
+// minimize 0.5 (a - a0)' M (a - a0) + sum s(J a - aref).
+// M is block diagonal by dof tree; J is sparse (CSR plus a CSC index).
 // Rows: vec4(aref, D, frictionloss, kind) with kind 0 equality, 1 friction
-// loss, 2 unilateral (limits, frictionless contacts, pyramid edges).
+// loss, 2 unilateral, 3 elliptic cone row (evaluated per cone block).
+// Method 0 is Newton with a dense Hessian, 1 is M^-1 preconditioned CG.
 
 struct Params {
     islands: u32,
@@ -17,47 +19,57 @@ struct Params {
 struct Island {
     nv: u32,
     nefc: u32,
+    ntree: u32,
+    ncone: u32,
     mass: u32,
-    jac: u32,
+    jval: u32,
     qsmooth: u32,
+    cone: u32,
+    row_ptr: u32,
+    cols: u32,
+    csc_ptr: u32,
+    csc: u32,
+    dof_tree: u32,
+    trees: u32,
+    row_cone: u32,
     row: u32,
     qacc: u32,
     force: u32,
     scratch: u32,
-    pad0: u32,
+    method: u32,
     scale: f32,
+    pad0: f32,
     pad1: f32,
+    pad2: f32,
 }
 
-struct Ctx {
-    nv: u32,
-    ne: u32,
-    mass: u32,
-    jac: u32,
-    qsmooth: u32,
-    row: u32,
-    qacc: u32,
-    force: u32,
+struct Work {
     h: u32,
+    mfac: u32,
     grad: u32,
     dir: u32,
     mdir: u32,
     mad: u32,
+    mgrad: u32,
+    mold: u32,
     jar: u32,
     jd: u32,
     dq: u32,
+    coneh: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read> islands: array<Island>;
-@group(0) @binding(2) var<storage, read> data: array<f32>;
-@group(0) @binding(3) var<storage, read> rows: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read_write> result: array<f32>;
-@group(0) @binding(5) var<storage, read_write> scratch: array<f32>;
-@group(0) @binding(6) var<storage, read_write> stats: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> fdata: array<f32>;
+@group(0) @binding(3) var<storage, read> udata: array<u32>;
+@group(0) @binding(4) var<storage, read> rows: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read_write> result: array<f32>;
+@group(0) @binding(6) var<storage, read_write> scratch: array<f32>;
+@group(0) @binding(7) var<storage, read_write> stats: array<vec4<f32>>;
 
 const LANES: u32 = 64u;
 const TINY: f32 = 1e-30;
+const KIND_CONE: f32 = 3.0;
 
 var<workgroup> red_a: array<f32, 64>;
 var<workgroup> red_b: array<f32, 64>;
@@ -65,6 +77,11 @@ var<workgroup> wg_a: f32;
 var<workgroup> wg_b: f32;
 var<workgroup> wg_flag: u32;
 var<workgroup> wg_island: Island;
+var<workgroup> wg_col: array<f32, 512>;
+var<workgroup> wg_idx: array<u32, 512>;
+var<workgroup> wg_count: atomic<u32>;
+var<private> isl: Island;
+var<private> w: Work;
 
 fn barrier_all() {
     storageBarrier();
@@ -92,7 +109,19 @@ fn group_sum(lid: u32, x: f32, y: f32) -> vec2<f32> {
     return vec2<f32>(a, b);
 }
 
-// Force, curvature and cost of one row at constraint acceleration residual `x`.
+// Workgroup OR of `flag`, uniform across the workgroup.
+fn group_any(lid: u32, flag: bool) -> bool {
+    if lid == 0u {
+        wg_flag = 0u;
+    }
+    workgroupBarrier();
+    if flag {
+        wg_flag = 1u;
+    }
+    return workgroupUniformLoad(&wg_flag) != 0u;
+}
+
+// Force, curvature and cost of one scalar row at residual `x`.
 fn row_eval(x: f32, d: f32, floss: f32, kind: f32) -> vec3<f32> {
     let quadratic = vec3<f32>(-d * x, d, 0.5 * d * x * x);
     if kind < 0.5 {
@@ -115,161 +144,427 @@ fn row_eval(x: f32, d: f32, floss: f32, kind: f32) -> vec3<f32> {
     return vec3<f32>(0.0);
 }
 
-// Row residuals, forces, gradient; returns (cost, |gradient|).
-fn evaluate(c: Ctx, lid: u32) -> vec2<f32> {
-    for (var r = lid; r < c.ne; r += LANES) {
-        var s = -rows[c.row + r].x;
-        for (var k = 0u; k < c.nv; k++) {
-            s += data[c.jac + r * c.nv + k] * result[c.qacc + k];
-        }
-        scratch[c.jar + r] = s;
+// Tree block of dof `i`: (first dof, size, mass offset).
+fn tree_of(i: u32) -> vec3<u32> {
+    let t = isl.trees + 3u * udata[isl.dof_tree + i];
+    return vec3<u32>(udata[t], udata[t + 1u], udata[t + 2u]);
+}
+
+// Row `i` of M times qacc - qsmooth.
+fn mass_row_acc(i: u32) -> f32 {
+    let t = tree_of(i);
+    let base = isl.mass + t.z + (i - t.x) * t.y;
+    var s = 0.0;
+    for (var k = 0u; k < t.y; k++) {
+        s += fdata[base + k] * (result[isl.qacc + t.x + k] - fdata[isl.qsmooth + t.x + k]);
     }
-    for (var i = lid; i < c.nv; i += LANES) {
-        var s = 0.0;
-        for (var k = 0u; k < c.nv; k++) {
-            s += data[c.mass + i * c.nv + k] * (result[c.qacc + k] - data[c.qsmooth + k]);
+    return s;
+}
+
+// Row `i` of M times the scratch vector at `x`.
+fn mass_row(i: u32, x: u32) -> f32 {
+    let t = tree_of(i);
+    let base = isl.mass + t.z + (i - t.x) * t.y;
+    var s = 0.0;
+    for (var k = 0u; k < t.y; k++) {
+        s += fdata[base + k] * scratch[x + t.x + k];
+    }
+    return s;
+}
+
+// Row `r` of J times the scratch vector at `x`.
+fn jac_row(r: u32, x: u32) -> f32 {
+    var s = 0.0;
+    for (var e = udata[isl.row_ptr + r]; e < udata[isl.row_ptr + r + 1u]; e++) {
+        s += fdata[isl.jval + e] * scratch[x + udata[isl.cols + e]];
+    }
+    return s;
+}
+
+// Elliptic cone block `b` at residuals jar + alpha jd. Optionally writes
+// forces and the dim x dim cost Hessian; returns (cost, -f.jd, jd' H jd).
+fn cone_eval(b: u32, alpha: f32, write_force: bool, hess: bool) -> vec3<f32> {
+    let c = isl.cone + 8u * b;
+    let r0 = u32(fdata[c]);
+    let dim = u32(fdata[c + 1u]);
+    let mu = fdata[c + 2u];
+    var jar: array<f32, 6>;
+    var jd: array<f32, 6>;
+    var d: array<f32, 6>;
+    var fr: array<f32, 5>;
+    var u: array<f32, 6>;
+    var f: array<f32, 6>;
+    var g: array<f32, 6>;
+    for (var j = 0u; j < dim; j++) {
+        jd[j] = scratch[w.jd + r0 + j];
+        jar[j] = scratch[w.jar + r0 + j] + alpha * jd[j];
+        d[j] = rows[isl.row + r0 + j].y;
+    }
+    for (var j = 0u; j < 5u; j++) {
+        fr[j] = fdata[c + 3u + j];
+    }
+    u[0] = jar[0] * mu;
+    var t2 = 0.0;
+    for (var j = 1u; j < dim; j++) {
+        u[j] = jar[j] * fr[j - 1u];
+        t2 += u[j] * u[j];
+    }
+    let n = u[0];
+    let t = sqrt(t2);
+    var zone = 2u;
+    if n >= mu * t || (t <= 0.0 && n >= 0.0) {
+        zone = 0u;
+    } else if mu * n + t <= 0.0 || (t <= 0.0 && n < 0.0) {
+        zone = 1u;
+    }
+    var cost = 0.0;
+    var d2 = 0.0;
+    let hb = w.coneh + 36u * b;
+    if hess {
+        for (var k = 0u; k < dim * dim; k++) {
+            scratch[hb + k] = 0.0;
         }
-        scratch[c.mad + i] = s;
+    }
+    if zone == 1u {
+        for (var j = 0u; j < dim; j++) {
+            f[j] = -d[j] * jar[j];
+            cost += 0.5 * d[j] * jar[j] * jar[j];
+            d2 += d[j] * jd[j] * jd[j];
+            if hess {
+                scratch[hb + j * dim + j] = d[j];
+            }
+        }
+    } else if zone == 2u {
+        let dm = d[0] / max(mu * mu * (1.0 + mu * mu), TINY);
+        let nmt = n - mu * t;
+        let f0 = -dm * nmt * mu;
+        f[0] = f0;
+        g[0] = mu;
+        for (var j = 1u; j < dim; j++) {
+            f[j] = -f0 / t * u[j] * fr[j - 1u];
+            g[j] = -mu * fr[j - 1u] * u[j] / t;
+        }
+        cost = 0.5 * dm * nmt * nmt;
+        let curv = -dm * nmt * mu / t;
+        var gjd = 0.0;
+        var ujd = 0.0;
+        var zz = 0.0;
+        for (var j = 0u; j < dim; j++) {
+            gjd += g[j] * jd[j];
+        }
+        for (var j = 1u; j < dim; j++) {
+            let z = fr[j - 1u] * jd[j];
+            ujd += u[j] * z;
+            zz += z * z;
+        }
+        d2 = dm * gjd * gjd + curv * (zz - ujd * ujd / t2);
+        if hess {
+            for (var r = 0u; r < dim; r++) {
+                for (var q = 0u; q < dim; q++) {
+                    var v = dm * g[r] * g[q];
+                    if r > 0u && q > 0u {
+                        let delta = select(0.0, 1.0, r == q);
+                        v += curv * fr[r - 1u] * fr[q - 1u] * (delta - u[r] * u[q] / t2);
+                    }
+                    scratch[hb + r * dim + q] = v;
+                }
+            }
+        }
+    } else {
+        for (var j = 0u; j < dim; j++) {
+            f[j] = 0.0;
+        }
+    }
+    var d1 = 0.0;
+    for (var j = 0u; j < dim; j++) {
+        d1 -= f[j] * jd[j];
+        if write_force {
+            result[isl.force + r0 + j] = f[j];
+        }
+    }
+    return vec3<f32>(cost, d1, d2);
+}
+
+// Row residuals, forces, gradient; returns (cost, |gradient|).
+fn evaluate(lid: u32, hess: bool) -> vec2<f32> {
+    for (var r = lid; r < isl.nefc; r += LANES) {
+        var s = -rows[isl.row + r].x;
+        for (var e = udata[isl.row_ptr + r]; e < udata[isl.row_ptr + r + 1u]; e++) {
+            s += fdata[isl.jval + e] * result[isl.qacc + udata[isl.cols + e]];
+        }
+        scratch[w.jar + r] = s;
+        scratch[w.jd + r] = 0.0;
+    }
+    for (var i = lid; i < isl.nv; i += LANES) {
+        scratch[w.mad + i] = mass_row_acc(i);
     }
     barrier_all();
     var cost = 0.0;
-    for (var r = lid; r < c.ne; r += LANES) {
-        let row = rows[c.row + r];
-        let e = row_eval(scratch[c.jar + r], row.y, row.z, row.w);
-        result[c.force + r] = e.x;
-        scratch[c.dq + r] = e.y;
-        cost += e.z;
+    for (var r = lid; r < isl.nefc; r += LANES) {
+        let row = rows[isl.row + r];
+        scratch[w.dq + r] = 0.0;
+        if row.w < KIND_CONE - 0.5 {
+            let e = row_eval(scratch[w.jar + r], row.y, row.z, row.w);
+            result[isl.force + r] = e.x;
+            scratch[w.dq + r] = e.y;
+            cost += e.z;
+        }
+    }
+    for (var b = lid; b < isl.ncone; b += LANES) {
+        cost += cone_eval(b, 0.0, true, hess).x;
     }
     barrier_all();
     var gsq = 0.0;
-    for (var i = lid; i < c.nv; i += LANES) {
-        var s = scratch[c.mad + i];
-        for (var r = 0u; r < c.ne; r++) {
-            s -= data[c.jac + r * c.nv + i] * result[c.force + r];
+    for (var i = lid; i < isl.nv; i += LANES) {
+        var s = scratch[w.mad + i];
+        for (var e = udata[isl.csc_ptr + i]; e < udata[isl.csc_ptr + i + 1u]; e++) {
+            let r = udata[isl.csc + 2u * e];
+            s -= fdata[isl.jval + udata[isl.csc + 2u * e + 1u]] * result[isl.force + r];
         }
-        scratch[c.grad + i] = s;
-        cost += 0.5 * (result[c.qacc + i] - data[c.qsmooth + i]) * scratch[c.mad + i];
+        scratch[w.grad + i] = s;
+        cost += 0.5 * (result[isl.qacc + i] - fdata[isl.qsmooth + i]) * scratch[w.mad + i];
         gsq += s * s;
     }
     let sums = group_sum(lid, cost, gsq);
     return vec2<f32>(sums.x, sqrt(sums.y));
 }
 
-// Lower triangle of M + J' D J over rows in their quadratic zone.
-fn assemble(c: Ctx, lid: u32) {
-    for (var i = lid; i < c.nv; i += LANES) {
+// Add c * J(r, j) to Hessian row `hrow` for every j <= i of row r.
+fn add_row(hrow: u32, i: u32, r: u32, c: f32) {
+    for (var e = udata[isl.row_ptr + r]; e < udata[isl.row_ptr + r + 1u]; e++) {
+        let j = udata[isl.cols + e];
+        if j <= i {
+            scratch[hrow + j] += c * fdata[isl.jval + e];
+        }
+    }
+}
+
+// Lower triangle of M + J' D J + J' Hcone J, one Hessian row per lane.
+fn assemble(lid: u32) {
+    let n = isl.nv;
+    for (var i = lid; i < n; i += LANES) {
+        let hrow = w.h + i * n;
         for (var j = 0u; j <= i; j++) {
-            var s = data[c.mass + i * c.nv + j];
-            for (var r = 0u; r < c.ne; r++) {
-                let d = scratch[c.dq + r];
-                if d != 0.0 {
-                    s += d * data[c.jac + r * c.nv + i] * data[c.jac + r * c.nv + j];
+            scratch[hrow + j] = 0.0;
+        }
+        let t = tree_of(i);
+        let base = isl.mass + t.z + (i - t.x) * t.y;
+        for (var k = 0u; t.x + k <= i; k++) {
+            scratch[hrow + t.x + k] = fdata[base + k];
+        }
+        for (var e = udata[isl.csc_ptr + i]; e < udata[isl.csc_ptr + i + 1u]; e++) {
+            let r = udata[isl.csc + 2u * e];
+            let jri = fdata[isl.jval + udata[isl.csc + 2u * e + 1u]];
+            if rows[isl.row + r].w < KIND_CONE - 0.5 {
+                let c = scratch[w.dq + r] * jri;
+                if c != 0.0 {
+                    add_row(hrow, i, r, c);
+                }
+            } else {
+                let b = udata[isl.row_cone + r];
+                let cb = isl.cone + 8u * b;
+                let r0 = u32(fdata[cb]);
+                let dim = u32(fdata[cb + 1u]);
+                let hb = w.coneh + 36u * b + (r - r0) * dim;
+                for (var q = 0u; q < dim; q++) {
+                    let c = scratch[hb + q] * jri;
+                    if c != 0.0 {
+                        add_row(hrow, i, r0 + q, c);
+                    }
                 }
             }
-            scratch[c.h + i * c.nv + j] = s;
         }
     }
     barrier_all();
 }
 
-// In-place Cholesky of the assembled lower triangle; false on a nonpositive pivot.
-fn cholesky(c: Ctx, lid: u32) -> bool {
-    let n = c.nv;
-    if lid == 0u {
-        wg_flag = 0u;
-    }
+// In-place L D L' of the assembled lower triangle of order `n`; column k
+// keeps the unscaled entries L(i, k) D(k). False on a nonpositive pivot.
+// Column k is staged in workgroup memory with the list of its nonzero rows
+// below the pivot; lanes stride over pairs of that list.
+fn factor_hessian(lid: u32, n: u32) -> bool {
+    var bad = false;
     for (var k = 0u; k < n; k++) {
         if lid == 0u {
-            let d = scratch[c.h + k * n + k];
-            if !(d > 0.0) {
-                wg_flag = 1u;
-                scratch[c.h + k * n + k] = 1.0;
-            } else {
-                scratch[c.h + k * n + k] = sqrt(d);
+            atomicStore(&wg_count, 0u);
+        }
+        workgroupBarrier();
+        for (var i = k + lid; i < n; i += LANES) {
+            let v = scratch[w.h + i * n + k];
+            wg_col[i] = v;
+            if i > k && v != 0.0 {
+                wg_idx[atomicAdd(&wg_count, 1u)] = i;
             }
         }
-        barrier_all();
-        let pivot = scratch[c.h + k * n + k];
-        for (var i = k + 1u + lid; i < n; i += LANES) {
-            scratch[c.h + i * n + k] = scratch[c.h + i * n + k] / pivot;
-        }
-        barrier_all();
-        for (var i = k + 1u + lid; i < n; i += LANES) {
-            let lik = scratch[c.h + i * n + k];
-            for (var j = k + 1u; j <= i; j++) {
-                scratch[c.h + i * n + j] -= lik * scratch[c.h + j * n + k];
+        workgroupBarrier();
+        let d = wg_col[k];
+        bad = bad || !(d > 0.0);
+        let dk = select(1.0, d, d > 0.0);
+        let m = atomicLoad(&wg_count);
+        var p = 0u;
+        var q = lid;
+        loop {
+            while p < m && q > p {
+                q -= p + 1u;
+                p += 1u;
             }
+            if p >= m {
+                break;
+            }
+            let a = wg_idx[p];
+            let b = wg_idx[q];
+            let i = max(a, b);
+            let j = min(a, b);
+            scratch[w.h + i * n + j] -= wg_col[i] / dk * wg_col[j];
+            q += LANES;
         }
         barrier_all();
     }
-    return workgroupUniformLoad(&wg_flag) == 0u;
+    return !group_any(lid, bad);
 }
 
-// Newton direction -H^{-1} grad by forward and backward substitution.
-fn newton_direction(c: Ctx, lid: u32) {
-    let n = c.nv;
-    if lid == 0u {
-        for (var i = 0u; i < n; i++) {
-            var s = -scratch[c.grad + i];
-            for (var j = 0u; j < i; j++) {
-                s -= scratch[c.h + i * n + j] * scratch[c.dir + j];
-            }
-            scratch[c.dir + i] = s / scratch[c.h + i * n + i];
+// dir = -H^{-1} grad from the L D L' factor of order `n`.
+fn newton_direction(lid: u32, n: u32) {
+    for (var i = lid; i < n; i += LANES) {
+        scratch[w.dir + i] = -scratch[w.grad + i];
+    }
+    barrier_all();
+    for (var k = 0u; k < n; k++) {
+        let yk = scratch[w.dir + k] / scratch[w.h + k * n + k];
+        for (var i = k + 1u + lid; i < n; i += LANES) {
+            scratch[w.dir + i] -= scratch[w.h + i * n + k] * yk;
         }
-        for (var t = 0u; t < n; t++) {
-            let i = n - 1u - t;
-            var s = scratch[c.dir + i];
-            for (var j = i + 1u; j < n; j++) {
-                s -= scratch[c.h + j * n + i] * scratch[c.dir + j];
+        barrier_all();
+    }
+    for (var i = lid; i < n; i += LANES) {
+        scratch[w.dir + i] /= scratch[w.h + i * n + i];
+    }
+    barrier_all();
+    for (var t = 0u; t < n; t++) {
+        let k = n - 1u - t;
+        let xk = scratch[w.dir + k];
+        for (var i = lid; i < k; i += LANES) {
+            scratch[w.dir + i] -= scratch[w.h + k * n + i] / scratch[w.h + i * n + i] * xk;
+        }
+        barrier_all();
+    }
+}
+
+// Dense Cholesky of every tree block of M, one tree per lane.
+fn factor_mass(lid: u32) {
+    for (var tr = lid; tr < isl.ntree; tr += LANES) {
+        let t = isl.trees + 3u * tr;
+        let s = udata[t + 1u];
+        let src = isl.mass + udata[t + 2u];
+        let dst = w.mfac + udata[t + 2u];
+        for (var k = 0u; k < s; k++) {
+            var d = fdata[src + k * s + k];
+            for (var p = 0u; p < k; p++) {
+                let l = scratch[dst + k * s + p];
+                d -= l * l;
             }
-            scratch[c.dir + i] = s / scratch[c.h + i * n + i];
+            d = sqrt(max(d, TINY));
+            scratch[dst + k * s + k] = d;
+            for (var i = k + 1u; i < s; i++) {
+                var v = fdata[src + i * s + k];
+                for (var p = 0u; p < k; p++) {
+                    v -= scratch[dst + i * s + p] * scratch[dst + k * s + p];
+                }
+                scratch[dst + i * s + k] = v / d;
+            }
         }
     }
     barrier_all();
 }
 
-// First and second derivative of the cost along the direction at step `alpha`.
-fn slope_at(c: Ctx, lid: u32, alpha: f32, gauss: vec2<f32>) -> vec2<f32> {
+// Scratch vector `out` = M^{-1} times scratch vector `x`, per tree block.
+fn mass_solve(lid: u32, x: u32, out: u32) {
+    for (var tr = lid; tr < isl.ntree; tr += LANES) {
+        let t = isl.trees + 3u * tr;
+        let start = udata[t];
+        let s = udata[t + 1u];
+        let l = w.mfac + udata[t + 2u];
+        for (var i = 0u; i < s; i++) {
+            var v = scratch[x + start + i];
+            for (var p = 0u; p < i; p++) {
+                v -= scratch[l + i * s + p] * scratch[out + start + p];
+            }
+            scratch[out + start + i] = v / scratch[l + i * s + i];
+        }
+        for (var q = 0u; q < s; q++) {
+            let i = s - 1u - q;
+            var v = scratch[out + start + i];
+            for (var p = i + 1u; p < s; p++) {
+                v -= scratch[l + p * s + i] * scratch[out + start + p];
+            }
+            scratch[out + start + i] = v / scratch[l + i * s + i];
+        }
+    }
+    barrier_all();
+}
+
+// First and second derivative of the cost along dir at step `alpha`.
+fn slope_at(lid: u32, alpha: f32, gauss: vec2<f32>) -> vec2<f32> {
     var d1 = 0.0;
     var d2 = 0.0;
-    for (var r = lid; r < c.ne; r += LANES) {
-        let row = rows[c.row + r];
-        let jd = scratch[c.jd + r];
-        let e = row_eval(scratch[c.jar + r] + alpha * jd, row.y, row.z, row.w);
-        d1 -= e.x * jd;
-        d2 += e.y * jd * jd;
+    for (var r = lid; r < isl.nefc; r += LANES) {
+        let row = rows[isl.row + r];
+        if row.w < KIND_CONE - 0.5 {
+            let jd = scratch[w.jd + r];
+            let e = row_eval(scratch[w.jar + r] + alpha * jd, row.y, row.z, row.w);
+            d1 -= e.x * jd;
+            d2 += e.y * jd * jd;
+        }
+    }
+    for (var b = lid; b < isl.ncone; b += LANES) {
+        let e = cone_eval(b, alpha, false, false);
+        d1 += e.y;
+        d2 += e.z;
     }
     let s = group_sum(lid, d1, d2);
     return vec2<f32>(gauss.x + alpha * gauss.y + s.x, gauss.y + s.y);
 }
 
-// Exact line search: safeguarded Newton on the derivative of the piecewise quadratic.
-fn line_search(c: Ctx, lid: u32) -> f32 {
-    for (var i = lid; i < c.nv; i += LANES) {
-        var s = 0.0;
-        for (var k = 0u; k < c.nv; k++) {
-            s += data[c.mass + i * c.nv + k] * scratch[c.dir + k];
+// Cost decrease from step 0 to `alpha` along dir, summed row by row.
+fn decrease_at(lid: u32, alpha: f32, gauss: vec2<f32>) -> f32 {
+    var gain = 0.0;
+    for (var r = lid; r < isl.nefc; r += LANES) {
+        let row = rows[isl.row + r];
+        if row.w < KIND_CONE - 0.5 {
+            let x = scratch[w.jar + r];
+            let e0 = row_eval(x, row.y, row.z, row.w);
+            let e1 = row_eval(x + alpha * scratch[w.jd + r], row.y, row.z, row.w);
+            gain += e0.z - e1.z;
         }
-        scratch[c.mdir + i] = s;
     }
-    for (var r = lid; r < c.ne; r += LANES) {
-        var s = 0.0;
-        for (var k = 0u; k < c.nv; k++) {
-            s += data[c.jac + r * c.nv + k] * scratch[c.dir + k];
-        }
-        scratch[c.jd + r] = s;
+    for (var b = lid; b < isl.ncone; b += LANES) {
+        gain += cone_eval(b, 0.0, false, false).x - cone_eval(b, alpha, false, false).x;
+    }
+    let s = group_sum(lid, gain, 0.0);
+    return s.x - alpha * gauss.x - 0.5 * alpha * alpha * gauss.y;
+}
+
+// Exact line search by safeguarded Newton on the slope; returns (step,
+// evaluations, cost decrease).
+fn line_search(lid: u32) -> vec3<f32> {
+    for (var i = lid; i < isl.nv; i += LANES) {
+        scratch[w.mdir + i] = mass_row(i, w.dir);
+    }
+    for (var r = lid; r < isl.nefc; r += LANES) {
+        scratch[w.jd + r] = jac_row(r, w.dir);
     }
     barrier_all();
     var g0 = 0.0;
     var g1 = 0.0;
-    for (var i = lid; i < c.nv; i += LANES) {
-        g0 += scratch[c.dir + i] * scratch[c.mad + i];
-        g1 += scratch[c.dir + i] * scratch[c.mdir + i];
+    for (var i = lid; i < isl.nv; i += LANES) {
+        g0 += scratch[w.dir + i] * scratch[w.mad + i];
+        g1 += scratch[w.dir + i] * scratch[w.mdir + i];
     }
     let gauss = group_sum(lid, g0, g1);
-    let start = slope_at(c, lid, 0.0, gauss);
+    let start = slope_at(lid, 0.0, gauss);
+    var evals = 1.0;
     if !(start.x < 0.0) {
-        return 0.0;
+        return vec3<f32>(0.0, evals, 0.0);
     }
     let gtol = params.ls_tolerance * abs(start.x);
     var lo = 0.0;
@@ -278,7 +573,8 @@ fn line_search(c: Ctx, lid: u32) -> f32 {
     var best = 0.0;
     var best_slope = abs(start.x);
     for (var it = 0u; it < params.ls_iterations; it++) {
-        let e = slope_at(c, lid, alpha, gauss);
+        let e = slope_at(lid, alpha, gauss);
+        evals += 1.0;
         if abs(e.x) < best_slope {
             best = alpha;
             best_slope = abs(e.x);
@@ -294,15 +590,31 @@ fn line_search(c: Ctx, lid: u32) -> f32 {
         var next = alpha - e.x / max(e.y, TINY);
         let bounded = hi > 0.0;
         if !(next > lo) || (bounded && !(next < hi)) {
-            if bounded {
-                next = 0.5 * (lo + hi);
-            } else {
-                next = 2.0 * alpha;
-            }
+            next = select(2.0 * alpha, 0.5 * (lo + hi), bounded);
         }
         alpha = next;
     }
-    return best;
+    if best == 0.0 {
+        best = lo;
+    }
+    return vec3<f32>(best, evals, decrease_at(lid, best, gauss));
+}
+
+// mgrad = M^{-1} grad; returns (grad . (mgrad - previous mgrad), grad . mgrad).
+fn precondition(lid: u32) -> vec2<f32> {
+    for (var i = lid; i < isl.nv; i += LANES) {
+        scratch[w.mold + i] = scratch[w.mgrad + i];
+    }
+    barrier_all();
+    mass_solve(lid, w.grad, w.mgrad);
+    var num = 0.0;
+    var dot = 0.0;
+    for (var i = lid; i < isl.nv; i += LANES) {
+        let g = scratch[w.grad + i];
+        num += g * (scratch[w.mgrad + i] - scratch[w.mold + i]);
+        dot += g * scratch[w.mgrad + i];
+    }
+    return group_sum(lid, num, dot);
 }
 
 @compute @workgroup_size(64)
@@ -314,66 +626,98 @@ fn solve(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index)
     if lid == 0u {
         wg_island = islands[index];
     }
-    let isl = workgroupUniformLoad(&wg_island);
-    let nv = isl.nv;
-    let ne = isl.nefc;
+    let head = workgroupUniformLoad(&wg_island);
+    isl = head;
+    let nv = head.nv;
+    let ne = head.nefc;
     if nv == 0u {
         if lid == 0u {
-            stats[index] = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+            stats[2u * index] = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+            stats[2u * index + 1u] = vec4<f32>(0.0);
         }
         return;
     }
-    var c: Ctx;
-    c.nv = nv;
-    c.ne = ne;
-    c.mass = isl.mass;
-    c.jac = isl.jac;
-    c.qsmooth = isl.qsmooth;
-    c.row = isl.row;
-    c.qacc = isl.qacc;
-    c.force = isl.force;
-    c.h = isl.scratch;
-    c.grad = c.h + nv * nv;
-    c.dir = c.grad + nv;
-    c.mdir = c.dir + nv;
-    c.mad = c.mdir + nv;
-    c.jar = c.mad + nv;
-    c.jd = c.jar + ne;
-    c.dq = c.jd + ne;
+    let newton = head.method == 0u;
+    w.h = head.scratch;
+    w.mfac = w.h + select(0u, nv * nv, newton);
+    w.grad = w.mfac + udata[head.trees + 3u * head.ntree];
+    w.dir = w.grad + nv;
+    w.mdir = w.dir + nv;
+    w.mad = w.mdir + nv;
+    w.mgrad = w.mad + nv;
+    w.mold = w.mgrad + nv;
+    w.jar = w.mold + nv;
+    w.jd = w.jar + ne;
+    w.dq = w.jd + ne;
+    w.coneh = w.dq + ne;
 
-    var state = evaluate(c, lid);
+    factor_mass(lid);
+    var state = evaluate(lid, newton);
     var iterations = 0u;
     var status = 0u;
+    var evals = 0.0;
+    var fallback = 0.0;
+    var improvement = 0.0;
+    var old_dot = 0.0;
+    if !newton {
+        for (var i = lid; i < nv; i += LANES) {
+            scratch[w.mgrad + i] = 0.0;
+        }
+        barrier_all();
+        old_dot = precondition(lid).y;
+        for (var i = lid; i < nv; i += LANES) {
+            scratch[w.dir + i] = -scratch[w.mgrad + i];
+        }
+        barrier_all();
+    }
     for (var it = 0u; it < params.iterations; it++) {
-        if isl.scale * state.y < params.tolerance {
+        if head.scale * state.y < params.tolerance {
             status = 1u;
             break;
         }
-        assemble(c, lid);
-        if !cholesky(c, lid) {
-            status = 2u;
-            break;
+        if newton {
+            assemble(lid);
+            if factor_hessian(lid, nv) {
+                newton_direction(lid, nv);
+            } else {
+                fallback += 1.0;
+                mass_solve(lid, w.grad, w.dir);
+                for (var i = lid; i < nv; i += LANES) {
+                    scratch[w.dir + i] = -scratch[w.dir + i];
+                }
+                barrier_all();
+            }
         }
-        newton_direction(c, lid);
-        let alpha = line_search(c, lid);
+        let ls = line_search(lid);
+        evals += ls.y;
         iterations = it + 1u;
-        if alpha == 0.0 {
+        if ls.x == 0.0 {
             status = 1u;
             break;
         }
         for (var i = lid; i < nv; i += LANES) {
-            result[c.qacc + i] += alpha * scratch[c.dir + i];
+            result[head.qacc + i] += ls.x * scratch[w.dir + i];
         }
         barrier_all();
-        let next = evaluate(c, lid);
-        let improvement = isl.scale * (state.x - next.x);
+        let next = evaluate(lid, newton);
+        improvement = head.scale * ls.z;
         state = next;
-        if improvement < params.tolerance {
+        if improvement < params.tolerance || head.scale * state.y < params.tolerance {
             status = 1u;
             break;
         }
+        if !newton {
+            let p = precondition(lid);
+            let beta = max(p.x / max(old_dot, TINY), 0.0);
+            old_dot = p.y;
+            for (var i = lid; i < nv; i += LANES) {
+                scratch[w.dir + i] = -scratch[w.mgrad + i] + beta * scratch[w.dir + i];
+            }
+            barrier_all();
+        }
     }
     if lid == 0u {
-        stats[index] = vec4<f32>(f32(iterations), f32(status), state.x, isl.scale * state.y);
+        stats[2u * index] = vec4<f32>(f32(iterations), f32(status), state.x, head.scale * state.y);
+        stats[2u * index + 1u] = vec4<f32>(evals, fallback, f32(head.method), improvement);
     }
 }
