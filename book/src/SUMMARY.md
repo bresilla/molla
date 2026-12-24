@@ -180,6 +180,7 @@
 # Examples
 
 - [Examples and gallery](./examples/overview.md)
+- [Gallery](./gallery.md)
 
 ---
 
