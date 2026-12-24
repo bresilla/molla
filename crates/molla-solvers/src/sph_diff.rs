@@ -1,23 +1,11 @@
-//! Stage F5 — differentiable SPH (CPU).
+//! Gradient of the final fluid centroid with respect to a uniform launch
+//! velocity, for free fluid stepped with [`crate::sph_oracle`].
 //!
-//! A differentiable SPH rollout: the fluid is launched with a uniform
-//! initial velocity `v0`, stepped with the [`crate::sph_oracle`] WCSPH
-//! solver, and a scalar loss is taken on the final fluid centroid.
-//!
-//! The gradient `dLoss/dv0` is exact. The SPH inter-particle forces are
-//! pairwise antisymmetric, so they conserve linear momentum and the
-//! fluid centre of mass follows the closed-form ballistic path
-//! `c(T) = c(0) + v0·T + ½·g·T²`. The adjoint of that map is therefore
-//! `dLoss/dv0 = 2(c(T) − target)·T`, with no tape needed. The tests
-//! verify this against finite differences taken through the *full* SPH
-//! rollout — which only agree if the solver really does conserve
-//! momentum — and run a gradient-descent loop that drives the loss to
-//! zero ("shoot the fluid blob at a target", the WCSPH analogue of the
-//! Warp/Newton `diffsim_ball` example).
-//!
-//! A full reverse-mode adjoint through the internal density/pressure
-//! kernels (for losses that depend on the internal dynamics, e.g. the
-//! fluid spread) and a GPU adjoint are deferred — see `PLAN_ENGINE.md`.
+//! Without boundary samples or domain-clamp contacts the pairwise SPH
+//! forces cancel, so the centroid follows `c(T) = c(0) + v0 T + g T² / 2`
+//! and `dLoss/dv0 = 2 (c(T) - target) T` for the squared-distance loss.
+//! The result does not hold once the fluid touches a wall or the domain
+//! box, and gives no gradient for losses on the internal flow.
 
 use crate::sph_oracle::SphOracle;
 
@@ -57,8 +45,8 @@ pub fn centroid_loss(c: [f64; 3], target: [f64; 3]) -> f64 {
 }
 
 /// Reverse-mode gradient `dLoss/dv0` for [`centroid_loss`] on a
-/// [`rollout_centroid`] of duration `total_time`. Exact (see the module
-/// docs): `2(c − target)·T`.
+/// [`rollout_centroid`] of duration `total_time` of free fluid:
+/// `2 (c - target) T`.
 pub fn centroid_loss_grad_v0(
     centroid_final: [f64; 3],
     target: [f64; 3],
@@ -75,11 +63,9 @@ pub fn centroid_loss_grad_v0(
 mod tests {
     use super::*;
 
-    /// A small water block in a domain large enough that it never
-    /// touches a wall during a short rollout (so momentum is conserved).
+    /// A small water block in a domain it never reaches during a rollout.
     fn block() -> SphOracle {
         let h = 0.05;
-        let rho0 = 1000.0;
         let mut pos = Vec::new();
         for ix in 0..3 {
             for iy in 0..3 {
@@ -88,26 +74,12 @@ mod tests {
                 }
             }
         }
-        let n = pos.len();
-        SphOracle {
-            pos,
-            vel: vec![[0.0; 3]; n],
-            n_fluid: n,
-            density: vec![],
-            pressure: vec![],
-            stress: vec![],
-            h,
-            mass: rho0 * h * h * h,
-            rest_density: rho0,
-            stiffness_b: 5.0e4,
-            gamma: 7.0,
-            viscosity: 0.25,
-            gravity: [0.0, -9.81, 0.0],
+        let cfg = crate::sph_scene::SphConfig {
             domain_min: [-50.0; 3],
             domain_max: [50.0; 3],
-            wall_restitution: 0.0,
-            friction: 0.0,
-        }
+            ..crate::sph_scene::SphConfig::water()
+        };
+        SphOracle::from_config(&cfg, &pos, &[])
     }
 
     #[test]
