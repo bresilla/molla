@@ -449,13 +449,12 @@ pub struct Model {
     ///   compute this once at build time as `det(Dm) / 6`; pre-storing
     ///   avoids the determinant in the hot loop.
     pub tet_rest_volume: Buffer<Real>,
-    /// Per-tet first Lamé parameter `μ` (shear modulus, N/m²). The
-    /// builder converts the user's `(E, ν)` (Young's modulus + Poisson
-    /// ratio) into Lamé via the standard formulas. One value per tet
-    /// so multi-material meshes (Stage 20.3) can mix soft + stiff
-    /// elements within a single `TetMeshId`.
+    /// Per-tet `molla_math::constitutive::ElasticModel` selector.
+    pub tet_model: Buffer<u32>,
+    /// Per-tet shear coefficient `mu` of the tet's elastic model (Pa).
     pub tet_mu: Buffer<Real>,
-    /// Per-tet second Lamé parameter `λ` (N/m²).
+    /// Per-tet volumetric coefficient `lambda` of the tet's elastic model (Pa);
+    /// stable Neo-Hookean tets store `lambda_lame + mu`.
     pub tet_lambda: Buffer<Real>,
     /// Per-tet shear and bulk viscosity on total Green strain (Pa s).
     pub tet_viscosity: Buffer<crate::TetViscosity>,
@@ -565,6 +564,61 @@ pub struct Model {
     pub vertex_adjacent_tets_offsets: Buffer<u32>,
     /// Flat `(tet_id, v_order)` pairs.
     pub vertex_adjacent_tets: Buffer<u32>,
+
+    // ── Cloth membranes, hinges and stretch limits ─────────────────
+    /// Number of membrane triangles.
+    pub membrane_count: usize,
+    /// Flat `membrane_count * 3` particle indices.
+    pub membrane_indices: Buffer<u32>,
+    /// Per-membrane inverse rest basis in the triangle's rest frame (third column zero).
+    pub membrane_inverse_rest: Buffer<Mat3>,
+    /// Per-membrane rest area times thickness (m^3).
+    pub membrane_measure: Buffer<Real>,
+    /// Per-membrane `molla_math::constitutive::ElasticModel` selector.
+    pub membrane_model: Buffer<u32>,
+    /// Per-membrane shear coefficient (Pa).
+    pub membrane_mu: Buffer<Real>,
+    /// Per-membrane volumetric coefficient (Pa).
+    pub membrane_lambda: Buffer<Real>,
+    /// Viscosity of every membrane (Pa s).
+    pub membrane_viscosity: Buffer<Real>,
+    /// Per-vertex CSR offsets into `vertex_adjacent_membranes`.
+    pub vertex_adjacent_membranes_offsets: Buffer<u32>,
+    /// Flat `(membrane, order)` pairs.
+    pub vertex_adjacent_membranes: Buffer<u32>,
+    /// Number of dihedral bending hinges. Bending energy is
+    /// `1/2 sum_ij K_ij (theta_i - rest_i)(theta_j - rest_j)` with `K_ii = hinge_stiffness`
+    /// and the off-diagonal `K_ij` in the hinge coupling CSR.
+    pub hinge_count: usize,
+    /// Flat `hinge_count * 4` particle indices `[opposite0, opposite1, edge0, edge1]`.
+    pub hinge_indices: Buffer<u32>,
+    /// Per-hinge stiffness `K_ii` (N m / rad^2).
+    pub hinge_stiffness: Buffer<Real>,
+    /// Per-hinge rest dihedral angle (rad).
+    pub hinge_rest_angle: Buffer<Real>,
+    /// Per-hinge CSR offsets into `hinge_coupling_hinges`.
+    pub hinge_coupling_offsets: Buffer<u32>,
+    /// Hinges sharing a triangle with the row hinge.
+    pub hinge_coupling_hinges: Buffer<u32>,
+    /// Coupling `K_ij` of each CSR entry (N m / rad^2).
+    pub hinge_coupling_stiffness: Buffer<Real>,
+    /// Per-vertex CSR offsets into `vertex_adjacent_hinges`.
+    pub vertex_adjacent_hinges_offsets: Buffer<u32>,
+    /// Flat `(hinge, order)` pairs.
+    pub vertex_adjacent_hinges: Buffer<u32>,
+    /// Number of edge stretch limits (cloth edges and springs with `max_stretch < 1`).
+    pub stretch_limit_count: usize,
+    /// Flat `stretch_limit_count * 2` particle indices in batch order.
+    pub stretch_limit_indices: Buffer<u32>,
+    /// Per-limit rest length (m).
+    pub stretch_limit_rest: Buffer<Real>,
+    /// Per-limit largest strain.
+    pub stretch_limit_max: Buffer<Real>,
+    /// Per-limit side that moves: 1 only the second particle, 2 only the first, 0 both by inverse mass.
+    pub stretch_limit_upstream: Buffer<u32>,
+    /// Batch CSR over the stretch limits, ordered outward from pinned particles; limits of one
+    /// batch share no particle.
+    pub stretch_limit_batch_offsets: Buffer<u32>,
 
     // ── Rigid bodies ────────────────────────────────────────────────
     /// Number of rigid bodies.
@@ -1132,6 +1186,7 @@ impl Model {
             tet_indices: Buffer::from_vec(Vec::new(), s),
             tet_dm_inv: Buffer::from_vec(Vec::new(), s),
             tet_rest_volume: Buffer::from_vec(Vec::new(), s),
+            tet_model: Buffer::from_vec(Vec::new(), s),
             tet_mu: Buffer::from_vec(Vec::new(), s),
             tet_lambda: Buffer::from_vec(Vec::new(), s),
             tet_viscosity: Buffer::from_vec(Vec::new(), s),
@@ -1157,6 +1212,31 @@ impl Model {
             soft_surfaces_gpu: None,
             vertex_adjacent_tets_offsets: Buffer::from_vec(vec![0u32], s),
             vertex_adjacent_tets: Buffer::from_vec(Vec::new(), s),
+            membrane_count: 0,
+            membrane_indices: Buffer::from_vec(Vec::new(), s),
+            membrane_inverse_rest: Buffer::from_vec(Vec::new(), s),
+            membrane_measure: Buffer::from_vec(Vec::new(), s),
+            membrane_model: Buffer::from_vec(Vec::new(), s),
+            membrane_mu: Buffer::from_vec(Vec::new(), s),
+            membrane_lambda: Buffer::from_vec(Vec::new(), s),
+            membrane_viscosity: Buffer::from_vec(Vec::new(), s),
+            vertex_adjacent_membranes_offsets: Buffer::from_vec(vec![0u32], s),
+            vertex_adjacent_membranes: Buffer::from_vec(Vec::new(), s),
+            hinge_count: 0,
+            hinge_indices: Buffer::from_vec(Vec::new(), s),
+            hinge_stiffness: Buffer::from_vec(Vec::new(), s),
+            hinge_rest_angle: Buffer::from_vec(Vec::new(), s),
+            hinge_coupling_offsets: Buffer::from_vec(vec![0u32], s),
+            hinge_coupling_hinges: Buffer::from_vec(Vec::new(), s),
+            hinge_coupling_stiffness: Buffer::from_vec(Vec::new(), s),
+            vertex_adjacent_hinges_offsets: Buffer::from_vec(vec![0u32], s),
+            vertex_adjacent_hinges: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_count: 0,
+            stretch_limit_indices: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_rest: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_max: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_upstream: Buffer::from_vec(Vec::new(), s),
+            stretch_limit_batch_offsets: Buffer::from_vec(vec![0u32], s),
 
             body_count: 0,
             body_mass: Buffer::from_vec(Vec::new(), s),
@@ -1364,6 +1444,7 @@ impl Model {
         up!(tet_indices);
         up!(tet_dm_inv);
         up!(tet_rest_volume);
+        up!(tet_model);
         up!(tet_mu);
         up!(tet_lambda);
         up!(tet_viscosity);
@@ -1375,6 +1456,28 @@ impl Model {
         up!(tet_mesh_offsets);
         up!(vertex_adjacent_tets_offsets);
         up!(vertex_adjacent_tets);
+        up!(membrane_indices);
+        up!(membrane_inverse_rest);
+        up!(membrane_measure);
+        up!(membrane_model);
+        up!(membrane_mu);
+        up!(membrane_lambda);
+        up!(membrane_viscosity);
+        up!(vertex_adjacent_membranes_offsets);
+        up!(vertex_adjacent_membranes);
+        up!(hinge_indices);
+        up!(hinge_stiffness);
+        up!(hinge_rest_angle);
+        up!(hinge_coupling_offsets);
+        up!(hinge_coupling_hinges);
+        up!(hinge_coupling_stiffness);
+        up!(vertex_adjacent_hinges_offsets);
+        up!(vertex_adjacent_hinges);
+        up!(stretch_limit_indices);
+        up!(stretch_limit_rest);
+        up!(stretch_limit_max);
+        up!(stretch_limit_upstream);
+        up!(stretch_limit_batch_offsets);
         up!(body_mass);
         up!(body_inv_mass);
         up!(body_inertia);

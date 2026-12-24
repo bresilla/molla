@@ -571,3 +571,81 @@ fn rope_dropped_on_a_plane_collider_rests_on_it() {
     assert!((rest - (0.2 + radius)).abs() < 2e-3, "rope rests at {rest}");
     assert!(speed < 1e-2, "rope still moves at {speed} m/s");
 }
+
+#[test]
+fn bodies_resting_on_a_pinned_plank_do_not_sink() {
+    let mut world = RigidWorld::new().unwrap();
+    let plank_half = Vec3::new(0.6, 0.025, 0.4);
+    let pose = Transform::from_translation(Vec3::new(0.0, 1.0, 0.0));
+    let mut plank = Fiber::new(0, box_cell(plank_half).unwrap(), 500.0, pose).unwrap();
+    plank.pin = Some(Pin {
+        local_point: Vec3::ZERO,
+        pose,
+    });
+    let mut model = StrandModel::new(vec![plank], Vec::new()).unwrap();
+    let top = 1.0 + plank_half.y;
+    let half = Vec3::new(0.15, 0.1, 0.15);
+    let block = free_body(
+        &mut world,
+        Transform::from_translation(Vec3::new(-0.3, top + half.y + 0.002, 0.0)),
+        5.0,
+        half,
+    );
+    let ball =
+        world
+            .scene
+            .insert_body(BodyDesc {
+                params: molla_sim::BodyParams::new().with_pose(Transform::from_translation(
+                    Vec3::new(0.3, top + 0.122, 0.0),
+                )),
+                additional_mass: Some(MassProperties {
+                    mass: 3.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(Vec3::splat(0.4 * 3.0 * 0.12 * 0.12)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+    let mut desc = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.12 });
+    desc.parent = Some(ball);
+    world.scene.insert_collider(desc).unwrap();
+    let coupled = StrandRigid {
+        bodies: vec![block, ball],
+        pins: Vec::new(),
+        contact_margin: 0.005,
+        static_colliders: false,
+    };
+    let config = StepConfig {
+        dt: DT,
+        iterations: 16,
+        ground_height: None,
+        ..StepConfig::default()
+    };
+    let heights =
+        |world: &RigidWorld| [block, ball].map(|b| coupling::body_state(world, b).unwrap().com().y);
+    let mut deepest: f64 = 0.0;
+    let mut settled = [0.0; 2];
+    for step in 0..480 {
+        coupled.step(&mut world, &mut model, config).unwrap();
+        let [block_y, ball_y] = heights(&world);
+        deepest = deepest
+            .max(top - (block_y - half.y))
+            .max(top - (ball_y - 0.12));
+        if step == 239 {
+            settled = [block_y, ball_y];
+        }
+    }
+    let now = heights(&world);
+    let drift = (now[0] - settled[0]).abs().max((now[1] - settled[1]).abs());
+    println!(
+        "resting: deepest sink {:.3} mm, drift over the last second {:.4} mm",
+        deepest * 1000.0,
+        drift * 1000.0
+    );
+    assert!(
+        deepest < 1e-3,
+        "bodies sank {:.1} mm into the plank",
+        deepest * 1000.0
+    );
+    assert!(drift < 1e-4, "bodies drift {:.3} mm", drift * 1000.0);
+}

@@ -105,9 +105,9 @@ pub mod prelude {
         JointHandle, RigidScene, RigidSceneBuilder,
     };
     pub use molla_sim::{
-        BodyFlags, BodyParams, ColliderMass, Contacts, Control, Heightfield, JointTargetMode,
-        JointType, MassProperties, MaterialNeoHookean, Model, ModelBuilder, SdfShape, ShapeFlags,
-        ShapeGeometry, State, TriMesh, eval_fk,
+        BodyFlags, BodyParams, ClothMaterial, ColliderMass, Contacts, Control, Heightfield,
+        JointTargetMode, JointType, MassProperties, Model, ModelBuilder, SdfShape, ShapeFlags,
+        ShapeGeometry, State, TetMaterial, TriMesh, eval_fk,
     };
     pub use molla_solvers::rigid_world::{ContactPair, JointReaction, RigidWorld};
 

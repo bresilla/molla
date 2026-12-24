@@ -108,6 +108,7 @@ pub mod track_forces;
 mod tractor_fixture;
 mod vbd;
 pub mod vbd_soft_contact;
+pub mod vehicle;
 pub mod wheel_forces;
 pub mod world_reset;
 mod xpbd;
