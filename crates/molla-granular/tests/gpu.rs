@@ -223,18 +223,82 @@ fn emitted_stream_follows_its_ballistic_path() {
         / layers as f32;
     let ps = world.read_particles().unwrap();
     let mean = ps.iter().map(|p| p.position[1]).sum::<f32>() / ps.len() as f32;
-    let fastest = ps.iter().map(|p| -p.velocity[1]).fold(0.0f32, f32::max);
     println!(
-        "{} particles in {layers} layers: mean height {mean:.5} m, ideal {ideal:.5} m, fastest {fastest:.3} m/s",
+        "{} particles in {layers} layers: mean height {mean:.5} m, ideal {ideal:.5} m",
         ps.len()
     );
     assert!(
         (mean - ideal).abs() < 0.15 * s,
         "stream mean height {mean} m, ideal {ideal} m"
     );
-    let oldest = v0 + 9.81 * (t - s / v0);
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn emitted_grains_keep_their_free_fall_speed() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.1, 0.0, -0.1], [0.1, 0.6, 0.1]);
+    cfg.max_particles = 1 << 15;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let (y0, v0) = (0.5f32, 0.5f32);
+    world.add_emitter(Emitter::new([0.0, y0, 0.0], [0.0, -1.0, 0.0], 0.02, v0));
+    for _ in 0..3 {
+        world.step(1.0 / 15.0).unwrap();
+    }
+    let ps = world.read_particles().unwrap();
+    let mut sum = 0.0f32;
+    let mut worst = 0.0f32;
+    let mut n = 0;
+    for p in ps.iter().filter(|p| p.position[1] < y0 - 0.01) {
+        let ideal = (v0 * v0 + 2.0 * 9.81 * (y0 - p.position[1])).sqrt();
+        let err = (-p.velocity[1] - ideal).abs();
+        sum += err * err;
+        worst = worst.max(err);
+        n += 1;
+    }
+    let rms = (sum / n as f32).sqrt();
+    println!("{n} falling grains: rms speed error {rms:.4} m/s, worst {worst:.4} m/s");
+    assert!(n > 200);
     assert!(
-        (fastest - oldest).abs() < 0.02,
-        "fastest grain {fastest} m/s, oldest layer {oldest} m/s"
+        rms < 0.01,
+        "stream speeds depart from free fall: rms {rms} m/s"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn floor_friction_is_set_apart_from_the_walls() {
+    let engine = engine();
+    let slide = |floor: f32| {
+        let mut cfg = GranularConfig::new([-0.3, 0.0, -0.08], [0.3, 0.1, 0.08]);
+        cfg.wall_friction = 1.0;
+        cfg.floor_friction = floor;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world
+            .spawn_box(
+                [-0.2, 0.0, -0.03],
+                [-0.1, 0.02, 0.03],
+                MaterialId(0),
+                0,
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap();
+        world.step(0.1).unwrap();
+        let ps = world.read_particles().unwrap();
+        ps.iter().map(|p| p.velocity[0]).sum::<f32>() / ps.len() as f32
+    };
+    let free = slide(0.0);
+    let rough = slide(0.5);
+    let expected = 1.0 - 0.5 * 9.81 * 0.1;
+    println!(
+        "mean slide speed after 0.1 s: frictionless floor {free:.3} m/s, mu 0.5 {rough:.3} m/s (Coulomb {expected:.3})"
+    );
+    assert!(
+        free > 0.97,
+        "frictionless floor slowed the slab to {free} m/s"
+    );
+    assert!(
+        (rough - expected).abs() < 0.08,
+        "mu 0.5 floor gives {rough} m/s, Coulomb {expected} m/s"
     );
 }
