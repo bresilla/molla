@@ -6,13 +6,20 @@
 //! defines the actuator length and velocity read by the gain and bias.
 //!
 //! Evaluation order follows MuJoCo `mj_fwdActuation` and `mj_Euler`: the
-//! control is clamped to `ctrl_range`, the activation rate is computed, the
-//! force uses the current activation (or the next one with `act_early`), the
-//! force is clamped to `force_range`, then the activation is integrated over
-//! the step (exactly for `FilterExact`) and clamped to `act_range`.
+//! control is clamped to `ctrl_range` and delayed by `delay` evaluations, the
+//! activation rate is computed, the force uses the current activation (or the
+//! next one with `act_early`) and is clamped to `force_range` and then to the
+//! state-dependent `limit`, and the activation is integrated over the step
+//! (exactly for `FilterExact`) and clamped to `act_range`.
+//!
+//! Muscles read the actuator length range, and a muscle with a negative
+//! `force` has a peak force of `scale / acc0`. Both constants are computed by
+//! `molla_solvers::set_actuator_constants` (MuJoCo `mj_setConst` and
+//! `mj_setLengthRange`) or set by hand.
 
 use molla_core::{BodyId, Error, JointId, Result, ShapeId, SiteId, TendonId};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Vec3};
+use std::collections::VecDeque;
 
 use crate::kinematics::{GeneralizedForce, PointKinematics, joint_type_from_u32, rotvec};
 use crate::tendon::TendonKinematics;
@@ -76,6 +83,14 @@ pub enum ActuatorDynamics {
         /// Width of the smooth switch between both time constants.
         tau_smooth: Real,
     },
+    /// `ȧ = u − length`: integrated position error of a PID servo, clamped to `±imax`.
+    /// The force reads the control and adds `ki · a`.
+    IntegralError {
+        /// Integral gain.
+        ki: Real,
+        /// Bound on the integrated error.
+        imax: Real,
+    },
 }
 
 impl ActuatorDynamics {
@@ -91,8 +106,10 @@ impl ActuatorDynamics {
 pub struct MuscleCurve {
     /// Operating range of normalized length `[low, high]`.
     pub range: [Real; 2],
-    /// Peak active force (N).
+    /// Peak active force (N); a negative value means `scale / acc0`.
     pub force: Real,
+    /// Peak force times `acc0`, used when `force` is negative.
+    pub scale: Real,
     /// Lower normalized length where the active force vanishes.
     pub lmin: Real,
     /// Upper normalized length where the active force vanishes.
@@ -105,19 +122,41 @@ pub struct MuscleCurve {
     pub fvmax: Real,
 }
 
-impl MuscleCurve {
-    /// MuJoCo defaults with a peak force of `force`.
-    #[must_use]
-    pub fn with_force(force: Real) -> Self {
+impl Default for MuscleCurve {
+    /// MuJoCo defaults: the peak force is `200 / acc0`.
+    fn default() -> Self {
         Self {
             range: [0.75, 1.05],
-            force,
+            force: -1.0,
+            scale: 200.0,
             lmin: 0.5,
             lmax: 1.6,
             vmax: 1.5,
             fpmax: 1.3,
             fvmax: 1.2,
         }
+    }
+}
+
+impl MuscleCurve {
+    /// MuJoCo defaults with a peak force of `force`.
+    #[must_use]
+    pub fn with_force(force: Real) -> Self {
+        Self {
+            force,
+            ..Self::default()
+        }
+    }
+
+    /// Curve with the peak force resolved for an actuator with `acc0`.
+    #[must_use]
+    pub fn resolved(&self, acc0: Real) -> Self {
+        let force = if self.force < 0.0 {
+            self.scale / acc0.max(MINVAL)
+        } else {
+            self.force
+        };
+        Self { force, ..*self }
     }
 
     fn optimum_length(&self, length_range: [Real; 2]) -> Real {
@@ -245,6 +284,93 @@ pub enum ActuatorBias {
     Muscle(MuscleCurve),
 }
 
+/// Bound on the force that depends on the actuator state, applied after `force_range`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ActuatorLimit {
+    /// No bound besides `force_range`.
+    None,
+    /// DC motor torque-speed envelope `stall · (±1 − v / no_load_speed)`, with the
+    /// actuator velocity `v` clamped to `±corner_velocity`.
+    DcMotor {
+        /// Stall force or torque.
+        stall: Real,
+        /// Velocity at which the envelope reaches zero.
+        no_load_speed: Real,
+        /// Velocity clamp before the envelope is evaluated.
+        corner_velocity: Real,
+    },
+    /// Symmetric bound interpolated linearly in the actuator length, held at the ends.
+    Table {
+        /// Increasing sample lengths.
+        lengths: Vec<Real>,
+        /// Nonnegative bound at each sample.
+        efforts: Vec<Real>,
+    },
+}
+
+impl ActuatorLimit {
+    /// Clamp `force` at `length` and `velocity`.
+    #[must_use]
+    pub fn apply(&self, force: Real, length: Real, velocity: Real) -> Real {
+        match self {
+            Self::None => force,
+            Self::DcMotor {
+                stall,
+                no_load_speed,
+                corner_velocity,
+            } => {
+                let v = velocity.clamp(-corner_velocity, *corner_velocity) / no_load_speed;
+                force.clamp(stall * (-1.0 - v), stall * (1.0 - v))
+            }
+            Self::Table { lengths, efforts } => {
+                let k = lengths.partition_point(|&l| l <= length);
+                let bound = if k == 0 {
+                    efforts[0]
+                } else if k == lengths.len() {
+                    efforts[k - 1]
+                } else {
+                    let s = (length - lengths[k - 1]) / (lengths[k] - lengths[k - 1]);
+                    efforts[k - 1] + s * (efforts[k] - efforts[k - 1])
+                };
+                force.clamp(-bound, bound)
+            }
+        }
+    }
+
+    fn validate(&self) -> std::result::Result<(), &'static str> {
+        match self {
+            Self::None => Ok(()),
+            Self::DcMotor {
+                stall,
+                no_load_speed,
+                corner_velocity,
+            } => {
+                let finite = stall.is_finite() && no_load_speed.is_finite();
+                if finite && *stall > 0.0 && *no_load_speed > 0.0 && *corner_velocity > 0.0 {
+                    Ok(())
+                } else {
+                    Err("dc motor needs finite positive stall and no-load speed, positive corner")
+                }
+            }
+            Self::Table { lengths, efforts } => {
+                let increasing = lengths.windows(2).all(|w| w[0] < w[1]);
+                let finite = lengths.iter().all(|l| l.is_finite());
+                let bounds = efforts.iter().all(|e| e.is_finite() && *e >= 0.0);
+                if !lengths.is_empty()
+                    && lengths.len() == efforts.len()
+                    && increasing
+                    && finite
+                    && bounds
+                {
+                    Ok(())
+                } else {
+                    Err("limit table needs matching increasing lengths and nonnegative efforts")
+                }
+            }
+        }
+    }
+}
+
 /// One general actuator with its own activation state.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GeneralActuator {
@@ -268,10 +394,19 @@ pub struct GeneralActuator {
     pub act_range: Option<[Real; 2]>,
     /// Actuator length range, read by muscles.
     pub length_range: [Real; 2],
+    /// Acceleration norm of a unit actuator force in the initial configuration
+    /// (MuJoCo `actuator_acc0`), set with the actuator constants.
+    pub acc0: Real,
     /// Use the next activation in the force (removes the one-step lag).
     pub act_early: bool,
+    /// Evaluations by which the control lags.
+    pub delay: usize,
+    /// State-dependent force bound.
+    pub limit: ActuatorLimit,
     /// Current activation.
     pub activation: Real,
+    /// Controls of the last `delay` evaluations, oldest first.
+    pub history: VecDeque<Real>,
 }
 
 impl GeneralActuator {
@@ -292,8 +427,12 @@ impl GeneralActuator {
             force_range: None,
             act_range: None,
             length_range: [0.0, 0.0],
+            acc0: 0.0,
             act_early: false,
+            delay: 0,
+            limit: ActuatorLimit::None,
             activation: 0.0,
+            history: VecDeque::new(),
         }
     }
 
@@ -342,6 +481,23 @@ impl GeneralActuator {
         let mut a = Self::position(name, transmission, kp, kv);
         a.dynamics = ActuatorDynamics::Integrator;
         a.act_range = Some(act_range);
+        a
+    }
+
+    /// PID servo: `f = kp (ctrl − length) + ki ∫(ctrl − length) dt − kd velocity`,
+    /// with the integral clamped to `±imax` and updated before the force.
+    #[must_use]
+    pub fn pid(
+        name: &str,
+        transmission: Transmission,
+        kp: Real,
+        ki: Real,
+        kd: Real,
+        imax: Real,
+    ) -> Self {
+        let mut a = Self::position(name, transmission, kp, kd);
+        a.dynamics = ActuatorDynamics::IntegralError { ki, imax };
+        a.act_early = true;
         a
     }
 
@@ -486,6 +642,54 @@ impl GeneralActuator {
         self
     }
 
+    /// Control lag in evaluations.
+    #[must_use]
+    pub fn with_delay(mut self, steps: usize) -> Self {
+        self.delay = steps;
+        self
+    }
+
+    /// State-dependent force bound.
+    #[must_use]
+    pub fn with_limit(mut self, limit: ActuatorLimit) -> Self {
+        self.limit = limit;
+        self
+    }
+
+    fn muscle_curves(&self) -> [Option<MuscleCurve>; 2] {
+        [
+            match self.gain {
+                ActuatorGain::Muscle(c) => Some(c),
+                _ => None,
+            },
+            match self.bias {
+                ActuatorBias::Muscle(c) => Some(c),
+                _ => None,
+            },
+        ]
+    }
+
+    /// Check the constants a muscle reads: its length range, and `acc0` for a scaled force.
+    pub fn check_constants(&self) -> Result<()> {
+        let bad = |m: &str| {
+            Err(Error::Solver(format!(
+                "actuator '{}': {m}; set it or compute the actuator constants",
+                self.name
+            )))
+        };
+        for c in self.muscle_curves().iter().flatten() {
+            if !(self.length_range.iter().all(|v| v.is_finite())
+                && self.length_range[0] < self.length_range[1])
+            {
+                return bad("muscles need a length range with low < high");
+            }
+            if c.force < 0.0 && !(self.acc0 > 0.0 && self.acc0.is_finite()) {
+                return bad("a scaled muscle force needs acc0 > 0");
+            }
+        }
+        Ok(())
+    }
+
     /// Check parameters against the model.
     pub fn validate(&self, model: &Model) -> Result<()> {
         let bad = |m: String| Err(Error::Build(format!("actuator '{}': {m}", self.name)));
@@ -513,33 +717,26 @@ impl GeneralActuator {
             } if !(tau_act > 0.0 && tau_deact > 0.0 && tau_smooth >= 0.0) => {
                 return bad("muscle time constants must be positive".into());
             }
+            ActuatorDynamics::IntegralError { ki, imax }
+                if !(ki.is_finite() && ki >= 0.0 && imax > 0.0) =>
+            {
+                return bad("integral gain must be nonnegative and imax positive".into());
+            }
             _ => {}
         }
-        let curves = [
-            match self.gain {
-                ActuatorGain::Muscle(c) => Some(c),
-                _ => None,
-            },
-            match self.bias {
-                ActuatorBias::Muscle(c) => Some(c),
-                _ => None,
-            },
-        ];
-        for c in curves.iter().flatten() {
-            if !(c.force > 0.0
+        if let Err(m) = self.limit.validate() {
+            return bad(m.into());
+        }
+        for c in self.muscle_curves().iter().flatten() {
+            if !((c.force > 0.0 || (c.force < 0.0 && c.scale > 0.0))
                 && c.range[0] < c.range[1]
                 && c.lmin < 1.0
                 && c.lmax > 1.0
                 && c.vmax > 0.0)
             {
-                return bad(
-                    "muscle curve needs force > 0, range low < high, lmin < 1 < lmax".into(),
-                );
-            }
-            if !self.length_range.iter().all(|v| v.is_finite())
-                || self.length_range[0] >= self.length_range[1]
-            {
-                return bad("muscles need a length range with low < high".into());
+                return bad("muscle curve needs force > 0 or force < 0 with scale > 0, \
+                     range low < high, lmin < 1 < lmax"
+                    .into());
             }
         }
         let joint_ok = |j: JointId| j.index() < model.joint_count;
@@ -590,9 +787,23 @@ impl GeneralActuator {
         }
     }
 
-    /// Activation rate for a clamped control.
+    /// Control after the delay line, pushing `ctrl` into it.
+    pub fn delay_ctrl(&mut self, ctrl: Real) -> Real {
+        if self.delay == 0 {
+            self.history.clear();
+            return ctrl;
+        }
+        let out = self.history.front().copied().unwrap_or(ctrl);
+        self.history.push_back(ctrl);
+        while self.history.len() > self.delay {
+            self.history.pop_front();
+        }
+        out
+    }
+
+    /// Activation rate for a clamped control at `length`.
     #[must_use]
-    pub fn activation_rate(&self, ctrl: Real) -> Real {
+    pub fn activation_rate(&self, ctrl: Real, length: Real) -> Real {
         let a = self.activation;
         match self.dynamics {
             ActuatorDynamics::None => 0.0,
@@ -605,6 +816,7 @@ impl GeneralActuator {
                 tau_deact,
                 tau_smooth,
             } => muscle_activation_rate(ctrl, a, tau_act, tau_deact, tau_smooth),
+            ActuatorDynamics::IntegralError { .. } => ctrl - length,
         }
     }
 
@@ -620,6 +832,7 @@ impl GeneralActuator {
         match (self.act_range, self.dynamics) {
             (Some([lo, hi]), _) => next.clamp(lo, hi),
             (None, ActuatorDynamics::Muscle { .. }) => next.clamp(0.0, 1.0),
+            (None, ActuatorDynamics::IntegralError { imax, .. }) => next.clamp(-imax, imax),
             _ => next,
         }
     }
@@ -627,30 +840,36 @@ impl GeneralActuator {
     /// Actuator force for a clamped control at `length`, `velocity`, before the step.
     #[must_use]
     pub fn force(&self, ctrl: Real, length: Real, velocity: Real, dt: Real) -> Real {
-        let input = if self.dynamics.is_stateful() {
-            if self.act_early {
-                self.next_activation(self.activation_rate(ctrl), dt)
-            } else {
-                self.activation
-            }
+        let act = if self.act_early {
+            self.next_activation(self.activation_rate(ctrl, length), dt)
         } else {
-            ctrl
+            self.activation
+        };
+        let (input, integral) = match self.dynamics {
+            ActuatorDynamics::None => (ctrl, 0.0),
+            ActuatorDynamics::IntegralError { ki, .. } => (ctrl, ki * act),
+            _ => (act, 0.0),
         };
         let gain = match self.gain {
             ActuatorGain::Fixed(g) => g,
             ActuatorGain::Affine(p) => p[0] + p[1] * length + p[2] * velocity,
-            ActuatorGain::Muscle(c) => muscle_gain(&c, length, velocity, self.length_range),
+            ActuatorGain::Muscle(c) => {
+                muscle_gain(&c.resolved(self.acc0), length, velocity, self.length_range)
+            }
         };
         let bias = match self.bias {
             ActuatorBias::None => 0.0,
             ActuatorBias::Affine(p) => p[0] + p[1] * length + p[2] * velocity,
-            ActuatorBias::Muscle(c) => muscle_bias(&c, length, self.length_range),
+            ActuatorBias::Muscle(c) => {
+                muscle_bias(&c.resolved(self.acc0), length, self.length_range)
+            }
         };
-        let f = gain * input + bias;
-        match self.force_range {
+        let f = gain * input + bias + integral;
+        let f = match self.force_range {
             Some([lo, hi]) => f.clamp(lo, hi),
             None => f,
-        }
+        };
+        self.limit.apply(f, length, velocity)
     }
 }
 
@@ -935,12 +1154,15 @@ pub fn evaluate_actuators(
     if !(dt.is_finite() && dt > 0.0) {
         return Err(Error::Solver("actuators: dt must be positive".into()));
     }
+    for actuator in actuators.iter() {
+        actuator.check_constants()?;
+    }
     let bad = ctrl.iter().any(|u| !u.is_finite());
     let mut states = Vec::with_capacity(actuators.len());
     for (actuator, &u) in actuators.iter_mut().zip(ctrl) {
-        let u = if bad { 0.0 } else { actuator.clamp_ctrl(u) };
+        let u = actuator.delay_ctrl(if bad { 0.0 } else { actuator.clamp_ctrl(u) });
         let trn = actuator_transmission(kin, actuator, tendons, contacts)?;
-        let act_dot = actuator.activation_rate(u);
+        let act_dot = actuator.activation_rate(u, trn.length);
         let force = actuator.force(u, trn.length, trn.velocity, dt);
         out.add_scaled(&trn.moment, force);
         actuator.activation = actuator.next_activation(act_dot, dt);
@@ -966,6 +1188,12 @@ impl GeneralActuatorBank {
     #[must_use]
     pub fn new(actuators: Vec<GeneralActuator>) -> Self {
         Self { actuators }
+    }
+
+    /// Bank driving the actuators compiled into `model`, with their initial state.
+    #[must_use]
+    pub fn from_model(model: &Model) -> Self {
+        Self::new(model.actuators().to_vec())
     }
 
     /// Add `momentᵀ force` of every actuator into `control` and advance activations.
@@ -1124,5 +1352,10 @@ impl Model {
     #[must_use]
     pub fn actuators(&self) -> &[GeneralActuator] {
         &self.layer.actuators
+    }
+
+    /// Compiled actuators, for setting their constants.
+    pub fn actuators_mut(&mut self) -> &mut [GeneralActuator] {
+        &mut self.layer.actuators
     }
 }
