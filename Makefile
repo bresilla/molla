@@ -1784,7 +1784,7 @@ PRIMITIVE_GPU_LANES += test-vehicles-gpu
 
 test-vehicles:
 	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked --test soil'
 
 test-vehicles-gpu:
 	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu

@@ -14,6 +14,7 @@
 pub mod deformable;
 pub mod driveline;
 pub mod real_tire;
+pub mod soil;
 pub mod soil_state;
 pub mod terrain;
 pub mod tire;
