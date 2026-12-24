@@ -102,6 +102,12 @@ fn incline(cone: FrictionCone, material: ContactMaterial, theta: Real, mu: Real)
     Sim::new(b.build().unwrap(), cone)
 }
 
+fn spinning(cone: FrictionCone, material: ContactMaterial) -> Sim {
+    let mut sim = incline(cone, material, 0.0, 0.8);
+    sim.state.body_qd.host_mut().unwrap()[0].angular = Vec3::new(0.05, 0.0, 0.5);
+    sim
+}
+
 fn stacks(cone: FrictionCone, count: usize, columns: usize) -> Sim {
     let mut b = builder(Vec3::new(0.0, 0.0, -G));
     ground(&mut b, 0.8);
@@ -244,9 +250,13 @@ fn gpu_island_solve_matches_cpu_solver() {
                 "sliding incline",
                 settle(
                     incline(cone, ContactMaterial::default(), 0.4, 0.3),
-                    50,
+                    5,
                     0.002,
                 ),
+            ),
+            (
+                "spinning condim 6",
+                settle(spinning(cone, rolling), 5, 0.002),
             ),
             ("stack", settle(stacks(cone, 10, 1), 250, 0.002)),
             ("linked", settle(linked_pair(cone), 20, 0.002)),
@@ -387,6 +397,7 @@ fn device_gap(gpu: &Gpu, label: &str, sim: &mut Sim, cone: FrictionCone, copies:
     }
     let cpu = &sim.solver.solution().qacc;
     let size = cpu.iter().fold(1.0, |m: Real, v| m.max(v.abs()));
+    assert!(sim.solver.rows().nefc() > 0, "{label}: no contact rows");
     let mut worst: Real = 0.0;
     for s in &solutions {
         assert_eq!(s.status, IslandStatus::Converged, "{label}");
@@ -446,9 +457,14 @@ fn device_built_rows_match_cpu_solver() {
                 "sliding incline",
                 settle(
                     incline(cone, ContactMaterial::default(), 0.4, 0.3),
-                    50,
+                    5,
                     0.002,
                 ),
+                1,
+            ),
+            (
+                "spinning condim 6",
+                settle(spinning(cone, rolling), 5, 0.002),
                 1,
             ),
             ("stack", settle(stacks(cone, 10, 1), 250, 0.002), 4),
