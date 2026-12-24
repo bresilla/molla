@@ -26,7 +26,9 @@ impl ModelBuilder {
             return Err(Error::Build(format!("add_site: unknown body {}", body.0)));
         }
         if !local.position.is_finite() || !local.rotation.is_finite() {
-            return Err(Error::Build(format!("add_site: pose of '{name}' is not finite")));
+            return Err(Error::Build(format!(
+                "add_site: pose of '{name}' is not finite"
+            )));
         }
         if self.layer.sites.iter().any(|s| s.name == name) {
             return Err(Error::Build(format!("add_site: duplicate site '{name}'")));

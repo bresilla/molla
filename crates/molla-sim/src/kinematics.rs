@@ -8,7 +8,7 @@
 //! moves with its own six world dofs (COM velocity, angular velocity).
 
 use molla_core::{BodyId, Error, Result};
-use molla_math::{Real, SpatialVector, Transform, Vec3};
+use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 
 use crate::{BodyFlags, Control, JointType, Model, State};
 
@@ -70,8 +70,7 @@ impl GeneralizedForce {
     /// True when every entry is zero.
     #[must_use]
     pub fn is_zero(&self) -> bool {
-        self.joint.iter().all(|v| *v == 0.0)
-            && self.body.iter().all(|v| *v == SpatialVector::ZERO)
+        self.joint.iter().all(|v| *v == 0.0) && self.body.iter().all(|v| *v == SpatialVector::ZERO)
     }
 
     /// Power `fᵀ q̇` against the state's generalized velocity.
@@ -373,7 +372,8 @@ impl<'a> PointKinematics<'a> {
         }
         if let Some(b) = chain.loose {
             let com = self.poses[b].transform_point(self.com[b]);
-            out.body[b] = out.body[b] + SpatialVector::new(force, (point - com).cross(force) + torque);
+            out.body[b] =
+                out.body[b] + SpatialVector::new(force, (point - com).cross(force) + torque);
         }
     }
 
@@ -396,4 +396,24 @@ pub(crate) fn joint_type_from_u32(v: u32) -> JointType {
         7 => JointType::Cable,
         _ => JointType::Fixed,
     }
+}
+
+/// Type of joint `joint` in `model`.
+pub fn joint_type(model: &Model, joint: usize) -> Result<JointType> {
+    let types = model.joint_type.host()?;
+    types
+        .get(joint)
+        .map(|v| joint_type_from_u32(*v))
+        .ok_or_else(|| Error::Solver(format!("joint {joint} out of range")))
+}
+
+/// Rotation vector (axis times angle in `[0, π]`) of a unit quaternion.
+#[must_use]
+pub fn rotvec(q: Quat) -> Vec3 {
+    let q = if q.w < 0.0 { -q } else { q };
+    let s = q.xyz().length();
+    if s < 1e-12 {
+        return q.xyz() * 2.0;
+    }
+    q.xyz() * (2.0 * s.atan2(q.w) / s)
 }

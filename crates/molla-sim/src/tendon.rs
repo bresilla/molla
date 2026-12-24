@@ -7,8 +7,8 @@
 //!
 //! [`tendon_kinematics`] evaluates length, velocity and the Jacobian of one
 //! tendon. The Jacobian is kept as a list of terms (joint dofs for fixed
-//! tendons, body points with directions for spatial tendons) so that any
-//! solver can project it onto its own generalized coordinates.
+//! tendons, body points with directions for spatial tendons) that a solver
+//! projects onto its own generalized coordinates.
 
 use molla_core::{BodyId, Error, JointId, Result, SiteId, TendonId, WorldId};
 use molla_math::{Mat3, Real, Vec3};
@@ -304,7 +304,12 @@ pub struct TendonKinematics {
 
 impl TendonKinematics {
     /// Generalized force `Jᵀ f` of a tendon force `f` along increasing length.
-    pub fn generalized_force(&self, kin: &PointKinematics<'_>, force: Real, out: &mut GeneralizedForce) {
+    pub fn generalized_force(
+        &self,
+        kin: &PointKinematics<'_>,
+        force: Real,
+        out: &mut GeneralizedForce,
+    ) {
         for term in &self.terms {
             match *term {
                 TendonTerm::Dof { dof, coef } => out.joint[dof] += coef * force,
@@ -322,11 +327,14 @@ impl TendonKinematics {
         for branch in &self.branches {
             let mut line = Vec::with_capacity(branch.len());
             for (i, p) in branch.iter().enumerate() {
-                if i > 0 {
-                    if let Some(arc) = self.arcs.iter().find(|a| a.second == *p && a.first == branch[i - 1]) {
-                        for k in 1..per_arc.max(1) {
-                            line.push(arc_point(arc, k as Real / per_arc.max(1) as Real));
-                        }
+                if i > 0
+                    && let Some(arc) = self
+                        .arcs
+                        .iter()
+                        .find(|a| a.second == *p && a.first == branch[i - 1])
+                {
+                    for k in 1..per_arc.max(1) {
+                        line.push(arc_point(arc, k as Real / per_arc.max(1) as Real));
                     }
                 }
                 line.push(*p);
@@ -351,7 +359,11 @@ fn arc_point(arc: &TendonArc, t: Real) -> Vec3 {
                 d += std::f64::consts::TAU;
             }
             let ang = a0 + d * t;
-            let local = Vec3::new(arc.radius * ang.cos(), arc.radius * ang.sin(), a.z + (b.z - a.z) * t);
+            let local = Vec3::new(
+                arc.radius * ang.cos(),
+                arc.radius * ang.sin(),
+                a.z + (b.z - a.z) * t,
+            );
             arc.frame * local + arc.center
         }
         WrapKind::Sphere => {
@@ -371,7 +383,10 @@ impl ModelBuilder {
     /// Register a fixed tendon; joints are checked at build.
     pub fn add_fixed_tendon(&mut self, tendon: FixedTendon) -> Result<TendonId> {
         if tendon.joints.is_empty() {
-            return Err(Error::Build(format!("fixed tendon '{}' has no joints", tendon.name)));
+            return Err(Error::Build(format!(
+                "fixed tendon '{}' has no joints",
+                tendon.name
+            )));
         }
         if tendon.joints.iter().any(|(_, c)| !c.is_finite()) {
             return Err(Error::Build(format!(
@@ -391,7 +406,10 @@ impl ModelBuilder {
     fn push_tendon(&mut self, tendon: Tendon) -> Result<TendonId> {
         validate_properties(&tendon)?;
         if self.layer.tendons.iter().any(|t| t.name() == tendon.name()) {
-            return Err(Error::Build(format!("duplicate tendon '{}'", tendon.name())));
+            return Err(Error::Build(format!(
+                "duplicate tendon '{}'",
+                tendon.name()
+            )));
         }
         self.layer.tendons.push(tendon);
         Ok(TendonId::from_index(self.layer.tendons.len() - 1))
@@ -404,29 +422,37 @@ fn validate_properties(tendon: &Tendon) -> Result<()> {
     if !(p.stiffness >= 0.0 && p.damping >= 0.0 && p.frictionloss >= 0.0 && p.armature >= 0.0) {
         return bad("stiffness, damping, frictionloss and armature must be nonnegative");
     }
-    if !(p.margin >= 0.0) || !p.spring_length.iter().all(|v| v.is_finite()) {
+    if !p.margin.is_finite() || p.margin < 0.0 || !p.spring_length.iter().all(|v| v.is_finite()) {
         return bad("margin and spring length must be finite");
     }
     if p.spring_length[0] >= 0.0 && p.spring_length[1] < p.spring_length[0] {
         return bad("spring dead band must have low <= high");
     }
-    if let Some([lo, hi]) = p.range {
-        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
-            return bad("limits must be finite with low < high");
-        }
+    if let Some([lo, hi]) = p.range
+        && !(lo.is_finite() && hi.is_finite() && lo < hi)
+    {
+        return bad("limits must be finite with low < high");
     }
     Ok(())
 }
 
 fn validate_path(tendon: &SpatialTendon) -> Result<()> {
-    let bad = |m: String| Err(Error::Build(format!("spatial tendon '{}': {m}", tendon.name)));
+    let bad = |m: String| {
+        Err(Error::Build(format!(
+            "spatial tendon '{}': {m}",
+            tendon.name
+        )))
+    };
     let path = &tendon.path;
     if path.len() < 2 {
         return bad("path needs at least two sites".into());
     }
     let is_site = |w: &TendonWaypoint| matches!(w, TendonWaypoint::Site(_));
     let is_wrap = |w: &TendonWaypoint| {
-        matches!(w, TendonWaypoint::WrapCylinder { .. } | TendonWaypoint::WrapSphere { .. })
+        matches!(
+            w,
+            TendonWaypoint::WrapCylinder { .. } | TendonWaypoint::WrapSphere { .. }
+        )
     };
     if !is_site(&path[0]) || !is_site(&path[path.len() - 1]) {
         return bad("path must start and end at a site".into());
@@ -441,7 +467,8 @@ fn validate_path(tendon: &SpatialTendon) -> Result<()> {
                     return bad(format!("pulley {i} must sit between two sites"));
                 }
             }
-            TendonWaypoint::WrapCylinder { radius, .. } | TendonWaypoint::WrapSphere { radius, .. } => {
+            TendonWaypoint::WrapCylinder { radius, .. }
+            | TendonWaypoint::WrapSphere { radius, .. } => {
                 if !(radius.is_finite() && radius > 0.0) {
                     return bad(format!("wrap {i} radius must be positive"));
                 }
@@ -481,10 +508,16 @@ pub(crate) fn validate_tendons(model: &Model, tendons: &[Tendon]) -> Result<()> 
                 for w in &t.path {
                     let sites = match *w {
                         TendonWaypoint::Site(s) => [Some(s), None],
-                        TendonWaypoint::WrapCylinder { center_site, side_site, .. }
-                        | TendonWaypoint::WrapSphere { center_site, side_site, .. } => {
-                            [Some(center_site), side_site]
+                        TendonWaypoint::WrapCylinder {
+                            center_site,
+                            side_site,
+                            ..
                         }
+                        | TendonWaypoint::WrapSphere {
+                            center_site,
+                            side_site,
+                            ..
+                        } => [Some(center_site), side_site],
                         TendonWaypoint::Pulley { .. } => [None, None],
                     };
                     if let Some(s) = sites.into_iter().flatten().find(|s| !site_ok(*s)) {
@@ -499,7 +532,10 @@ pub(crate) fn validate_tendons(model: &Model, tendons: &[Tendon]) -> Result<()> 
 
 /// Resolve negative spring lengths to the tendon length at the model's initial state.
 pub(crate) fn resolve_spring_lengths(model: &Model, tendons: &mut [Tendon]) -> Result<()> {
-    if !tendons.iter().any(|t| t.properties().spring_length[0] < 0.0) {
+    if !tendons
+        .iter()
+        .any(|t| t.properties().spring_length[0] < 0.0)
+    {
         return Ok(());
     }
     let mut state = model.state()?;
@@ -541,18 +577,34 @@ impl Model {
 }
 
 /// Length, velocity and Jacobian of `tendon` in `state`.
-pub fn tendon_kinematics(model: &Model, state: &State, tendon: TendonId) -> Result<TendonKinematics> {
+pub fn tendon_kinematics(
+    model: &Model,
+    state: &State,
+    tendon: TendonId,
+) -> Result<TendonKinematics> {
     let kin = PointKinematics::new(model, state)?;
     evaluate(model, &kin, model.tendon(tendon)?)
 }
 
 /// Kinematics of every tendon, in id order.
-pub fn all_tendon_kinematics(model: &Model, kin: &PointKinematics<'_>) -> Result<Vec<TendonKinematics>> {
-    model.layer.tendons.iter().map(|t| evaluate(model, kin, t)).collect()
+pub fn all_tendon_kinematics(
+    model: &Model,
+    kin: &PointKinematics<'_>,
+) -> Result<Vec<TendonKinematics>> {
+    model
+        .layer
+        .tendons
+        .iter()
+        .map(|t| evaluate(model, kin, t))
+        .collect()
 }
 
 /// Kinematics of one tendon description against a borrowed kinematic view.
-pub fn evaluate(model: &Model, kin: &PointKinematics<'_>, tendon: &Tendon) -> Result<TendonKinematics> {
+pub fn evaluate(
+    model: &Model,
+    kin: &PointKinematics<'_>,
+    tendon: &Tendon,
+) -> Result<TendonKinematics> {
     match tendon {
         Tendon::Fixed(t) => fixed(model, kin, t),
         Tendon::Spatial(t) => spatial(model, kin, t),
@@ -595,13 +647,25 @@ fn segment(out: &mut TendonKinematics, a: &SitePoint, b_body: BodyId, b: Vec3, w
     let len = d.length();
     if len > 1e-15 {
         let dir = d / len * w;
-        out.terms.push(TendonTerm::Point { body: b_body, point: b, dir });
-        out.terms.push(TendonTerm::Point { body: a.body, point: a.pos, dir: -dir });
+        out.terms.push(TendonTerm::Point {
+            body: b_body,
+            point: b,
+            dir,
+        });
+        out.terms.push(TendonTerm::Point {
+            body: a.body,
+            point: a.pos,
+            dir: -dir,
+        });
     }
     len
 }
 
-fn spatial(model: &Model, kin: &PointKinematics<'_>, t: &SpatialTendon) -> Result<TendonKinematics> {
+fn spatial(
+    model: &Model,
+    kin: &PointKinematics<'_>,
+    t: &SpatialTendon,
+) -> Result<TendonKinematics> {
     let mut out = TendonKinematics::default();
     let mut branch: Vec<Vec3> = Vec::new();
     let mut weight = 1.0;
@@ -622,24 +686,34 @@ fn spatial(model: &Model, kin: &PointKinematics<'_>, t: &SpatialTendon) -> Resul
             continue;
         }
         let TendonWaypoint::Site(s0) = w0 else {
-            return Err(Error::Solver(format!("spatial tendon '{}': malformed path", t.name)));
+            return Err(Error::Solver(format!(
+                "spatial tendon '{}': malformed path",
+                t.name
+            )));
         };
         let p0 = site_point(model, kin, s0)?;
         if branch.is_empty() {
             branch.push(p0.pos);
         }
         let wrap = match w1 {
-            TendonWaypoint::WrapCylinder { center_site, radius, side_site } => {
-                Some((WrapKind::Cylinder, center_site, radius, side_site))
-            }
-            TendonWaypoint::WrapSphere { center_site, radius, side_site } => {
-                Some((WrapKind::Sphere, center_site, radius, side_site))
-            }
+            TendonWaypoint::WrapCylinder {
+                center_site,
+                radius,
+                side_site,
+            } => Some((WrapKind::Cylinder, center_site, radius, side_site)),
+            TendonWaypoint::WrapSphere {
+                center_site,
+                radius,
+                side_site,
+            } => Some((WrapKind::Sphere, center_site, radius, side_site)),
             _ => None,
         };
         let next = if wrap.is_some() { path[j + 2] } else { w1 };
         let TendonWaypoint::Site(s1) = next else {
-            return Err(Error::Solver(format!("spatial tendon '{}': malformed path", t.name)));
+            return Err(Error::Solver(format!(
+                "spatial tendon '{}': malformed path",
+                t.name
+            )));
         };
         let p1 = site_point(model, kin, s1)?;
         let mut wrapped = None;
@@ -659,7 +733,11 @@ fn spatial(model: &Model, kin: &PointKinematics<'_>, t: &SpatialTendon) -> Resul
             }
             Some((w, c, kind, radius)) => {
                 let l0 = segment(&mut out, &p0, c.body, w.first, weight);
-                let second = SitePoint { body: c.body, pos: w.second, frame: c.frame };
+                let second = SitePoint {
+                    body: c.body,
+                    pos: w.second,
+                    frame: c.frame,
+                };
                 let l1 = segment(&mut out, &second, p1.body, p1.pos, weight);
                 out.length += (l0 + w.length + l1) * weight;
                 branch.push(w.first);

@@ -95,7 +95,12 @@ impl Keyframe {
                 model.joint_dof_total
             ));
         }
-        if self.joint_q.iter().chain(&self.joint_qd).any(|v| !v.is_finite()) {
+        if self
+            .joint_q
+            .iter()
+            .chain(&self.joint_qd)
+            .any(|v| !v.is_finite())
+        {
             return fail("values must be finite".into());
         }
         let loose = jointless_bodies(model)?;

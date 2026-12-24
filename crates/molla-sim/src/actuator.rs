@@ -14,7 +14,7 @@
 use molla_core::{BodyId, Error, JointId, Result, ShapeId, SiteId, TendonId};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Vec3};
 
-use crate::kinematics::{GeneralizedForce, PointKinematics, joint_type_from_u32};
+use crate::kinematics::{GeneralizedForce, PointKinematics, joint_type_from_u32, rotvec};
 use crate::tendon::TendonKinematics;
 use crate::{Contacts, Control, JointType, Model, ModelBuilder, State};
 
@@ -152,9 +152,14 @@ pub fn muscle_gain_length(length: Real, lmin: Real, lmax: Real) -> Real {
     }
 }
 
-/// Active muscle gain (`mju_muscleGain`), negative because muscles pull.
+/// Active muscle gain (`mju_muscleGain`); negative values pull.
 #[must_use]
-pub fn muscle_gain(curve: &MuscleCurve, length: Real, velocity: Real, length_range: [Real; 2]) -> Real {
+pub fn muscle_gain(
+    curve: &MuscleCurve,
+    length: Real,
+    velocity: Real,
+    length_range: [Real; 2],
+) -> Real {
     let l0 = curve.optimum_length(length_range);
     let l = curve.normalized(length, length_range);
     let v = velocity / (l0 * curve.vmax).max(MINVAL);
@@ -172,7 +177,7 @@ pub fn muscle_gain(curve: &MuscleCurve, length: Real, velocity: Real, length_ran
     -curve.force * fl * fv
 }
 
-/// Passive muscle force (`mju_muscleBias`), negative because muscles pull.
+/// Passive muscle force (`mju_muscleBias`); negative values pull.
 #[must_use]
 pub fn muscle_bias(curve: &MuscleCurve, length: Real, length_range: [Real; 2]) -> Real {
     let l = curve.normalized(length, length_range);
@@ -190,7 +195,13 @@ pub fn muscle_bias(curve: &MuscleCurve, length: Real, length_range: [Real; 2]) -
 
 /// Muscle activation rate (`mju_muscleDynamics`).
 #[must_use]
-pub fn muscle_activation_rate(ctrl: Real, act: Real, tau_act: Real, tau_deact: Real, tau_smooth: Real) -> Real {
+pub fn muscle_activation_rate(
+    ctrl: Real,
+    act: Real,
+    tau_act: Real,
+    tau_deact: Real,
+    tau_smooth: Real,
+) -> Real {
     let u = ctrl.clamp(0.0, 1.0);
     let a = act.clamp(0.0, 1.0);
     let t_act = tau_act * (0.5 + 1.5 * a);
@@ -264,7 +275,12 @@ pub struct GeneralActuator {
 }
 
 impl GeneralActuator {
-    fn base(name: &str, transmission: Transmission, gain: ActuatorGain, bias: ActuatorBias) -> Self {
+    fn base(
+        name: &str,
+        transmission: Transmission,
+        gain: ActuatorGain,
+        bias: ActuatorBias,
+    ) -> Self {
         Self {
             name: name.to_owned(),
             transmission,
@@ -284,24 +300,45 @@ impl GeneralActuator {
     /// Direct force: `f = ctrl`.
     #[must_use]
     pub fn motor(name: &str, transmission: Transmission) -> Self {
-        Self::base(name, transmission, ActuatorGain::Fixed(1.0), ActuatorBias::None)
+        Self::base(
+            name,
+            transmission,
+            ActuatorGain::Fixed(1.0),
+            ActuatorBias::None,
+        )
     }
 
     /// Position servo: `f = kp (ctrl − length) − kv velocity`.
     #[must_use]
     pub fn position(name: &str, transmission: Transmission, kp: Real, kv: Real) -> Self {
-        Self::base(name, transmission, ActuatorGain::Fixed(kp), ActuatorBias::Affine([0.0, -kp, -kv]))
+        Self::base(
+            name,
+            transmission,
+            ActuatorGain::Fixed(kp),
+            ActuatorBias::Affine([0.0, -kp, -kv]),
+        )
     }
 
     /// Velocity servo: `f = kv (ctrl − velocity)`.
     #[must_use]
     pub fn velocity(name: &str, transmission: Transmission, kv: Real) -> Self {
-        Self::base(name, transmission, ActuatorGain::Fixed(kv), ActuatorBias::Affine([0.0, 0.0, -kv]))
+        Self::base(
+            name,
+            transmission,
+            ActuatorGain::Fixed(kv),
+            ActuatorBias::Affine([0.0, 0.0, -kv]),
+        )
     }
 
     /// Position servo on the integral of the control, activation clamped to `act_range`.
     #[must_use]
-    pub fn intvelocity(name: &str, transmission: Transmission, kp: Real, kv: Real, act_range: [Real; 2]) -> Self {
+    pub fn intvelocity(
+        name: &str,
+        transmission: Transmission,
+        kp: Real,
+        kv: Real,
+        act_range: [Real; 2],
+    ) -> Self {
         let mut a = Self::position(name, transmission, kp, kv);
         a.dynamics = ActuatorDynamics::Integrator;
         a.act_range = Some(act_range);
@@ -311,24 +348,54 @@ impl GeneralActuator {
     /// Damper: `f = −kv · ctrl · velocity`, control in `[0, max_ctrl]`.
     #[must_use]
     pub fn damper(name: &str, transmission: Transmission, kv: Real, max_ctrl: Real) -> Self {
-        let mut a = Self::base(name, transmission, ActuatorGain::Affine([0.0, 0.0, -kv]), ActuatorBias::None);
+        let mut a = Self::base(
+            name,
+            transmission,
+            ActuatorGain::Affine([0.0, 0.0, -kv]),
+            ActuatorBias::None,
+        );
         a.ctrl_range = Some([0.0, max_ctrl]);
         a
     }
 
     /// Pneumatic or hydraulic cylinder: filtered pressure times `area`, plus an affine bias.
     #[must_use]
-    pub fn cylinder(name: &str, transmission: Transmission, area: Real, timeconst: Real, bias: [Real; 3]) -> Self {
-        let mut a = Self::base(name, transmission, ActuatorGain::Fixed(area), ActuatorBias::Affine(bias));
+    pub fn cylinder(
+        name: &str,
+        transmission: Transmission,
+        area: Real,
+        timeconst: Real,
+        bias: [Real; 3],
+    ) -> Self {
+        let mut a = Self::base(
+            name,
+            transmission,
+            ActuatorGain::Fixed(area),
+            ActuatorBias::Affine(bias),
+        );
         a.dynamics = ActuatorDynamics::Filter { tau: timeconst };
         a
     }
 
     /// MuJoCo muscle over `length_range`, control in `[0, 1]`.
     #[must_use]
-    pub fn muscle(name: &str, transmission: Transmission, curve: MuscleCurve, length_range: [Real; 2]) -> Self {
-        let mut a = Self::base(name, transmission, ActuatorGain::Muscle(curve), ActuatorBias::Muscle(curve));
-        a.dynamics = ActuatorDynamics::Muscle { tau_act: 0.01, tau_deact: 0.04, tau_smooth: 0.0 };
+    pub fn muscle(
+        name: &str,
+        transmission: Transmission,
+        curve: MuscleCurve,
+        length_range: [Real; 2],
+    ) -> Self {
+        let mut a = Self::base(
+            name,
+            transmission,
+            ActuatorGain::Muscle(curve),
+            ActuatorBias::Muscle(curve),
+        );
+        a.dynamics = ActuatorDynamics::Muscle {
+            tau_act: 0.01,
+            tau_deact: 0.04,
+            tau_smooth: 0.0,
+        };
         a.ctrl_range = Some([0.0, 1.0]);
         a.length_range = length_range;
         a
@@ -337,14 +404,26 @@ impl GeneralActuator {
     /// Adhesion: `gain · ctrl` attraction across contacts of `body`, control in `[0, max_ctrl]`.
     #[must_use]
     pub fn adhesion(name: &str, body: BodyId, gain: Real, max_ctrl: Real) -> Self {
-        let mut a = Self::base(name, Transmission::Body(body), ActuatorGain::Fixed(gain), ActuatorBias::None);
+        let mut a = Self::base(
+            name,
+            Transmission::Body(body),
+            ActuatorGain::Fixed(gain),
+            ActuatorBias::None,
+        );
         a.ctrl_range = Some([0.0, max_ctrl]);
         a
     }
 
     /// Position servo on `joint` whose setpoint passes an exact first-order filter of `tau`.
     #[must_use]
-    pub fn filtered_position_servo(name: &str, joint: JointId, kp: Real, kv: Real, tau: Real, force_limit: Real) -> Self {
+    pub fn filtered_position_servo(
+        name: &str,
+        joint: JointId,
+        kp: Real,
+        kv: Real,
+        tau: Real,
+        force_limit: Real,
+    ) -> Self {
         let mut a = Self::position(name, Transmission::Joint(joint), kp, kv);
         a.dynamics = ActuatorDynamics::FilterExact { tau };
         a.force_range = Some([-force_limit, force_limit]);
@@ -410,7 +489,10 @@ impl GeneralActuator {
     /// Check parameters against the model.
     pub fn validate(&self, model: &Model) -> Result<()> {
         let bad = |m: String| Err(Error::Build(format!("actuator '{}': {m}", self.name)));
-        for r in [self.ctrl_range, self.force_range, self.act_range].into_iter().flatten() {
+        for r in [self.ctrl_range, self.force_range, self.act_range]
+            .into_iter()
+            .flatten()
+        {
             if !(r[0].is_finite() && r[1].is_finite() && r[0] <= r[1]) {
                 return bad("ranges must be finite with low <= high".into());
             }
@@ -419,12 +501,16 @@ impl GeneralActuator {
             return bad("gear must be finite".into());
         }
         match self.dynamics {
-            ActuatorDynamics::Filter { tau } | ActuatorDynamics::FilterExact { tau } if !(tau > 0.0) => {
+            ActuatorDynamics::Filter { tau } | ActuatorDynamics::FilterExact { tau }
+                if !tau.is_finite() || tau <= 0.0 =>
+            {
                 return bad("filter time constant must be positive".into());
             }
-            ActuatorDynamics::Muscle { tau_act, tau_deact, tau_smooth }
-                if !(tau_act > 0.0 && tau_deact > 0.0 && tau_smooth >= 0.0) =>
-            {
+            ActuatorDynamics::Muscle {
+                tau_act,
+                tau_deact,
+                tau_smooth,
+            } if !(tau_act > 0.0 && tau_deact > 0.0 && tau_smooth >= 0.0) => {
                 return bad("muscle time constants must be positive".into());
             }
             _ => {}
@@ -440,10 +526,19 @@ impl GeneralActuator {
             },
         ];
         for c in curves.iter().flatten() {
-            if !(c.force > 0.0 && c.range[0] < c.range[1] && c.lmin < 1.0 && c.lmax > 1.0 && c.vmax > 0.0) {
-                return bad("muscle curve needs force > 0, range low < high, lmin < 1 < lmax".into());
+            if !(c.force > 0.0
+                && c.range[0] < c.range[1]
+                && c.lmin < 1.0
+                && c.lmax > 1.0
+                && c.vmax > 0.0)
+            {
+                return bad(
+                    "muscle curve needs force > 0, range low < high, lmin < 1 < lmax".into(),
+                );
             }
-            if !(self.length_range[0] < self.length_range[1]) {
+            if !self.length_range.iter().all(|v| v.is_finite())
+                || self.length_range[0] >= self.length_range[1]
+            {
                 return bad("muscles need a length range with low < high".into());
             }
         }
@@ -455,11 +550,15 @@ impl GeneralActuator {
                     return bad(format!("unknown joint {}", j.0));
                 }
             }
-            Transmission::SliderCrank { crank_site, slider_site, rod_length } => {
+            Transmission::SliderCrank {
+                crank_site,
+                slider_site,
+                rod_length,
+            } => {
                 if !(site_ok(crank_site) && site_ok(slider_site)) {
                     return bad("unknown slider-crank site".into());
                 }
-                if !(rod_length > 0.0) {
+                if !rod_length.is_finite() || rod_length <= 0.0 {
                     return bad("slider-crank rod length must be positive".into());
                 }
             }
@@ -501,9 +600,11 @@ impl GeneralActuator {
             ActuatorDynamics::Filter { tau } | ActuatorDynamics::FilterExact { tau } => {
                 (ctrl - a) / tau.max(MINVAL)
             }
-            ActuatorDynamics::Muscle { tau_act, tau_deact, tau_smooth } => {
-                muscle_activation_rate(ctrl, a, tau_act, tau_deact, tau_smooth)
-            }
+            ActuatorDynamics::Muscle {
+                tau_act,
+                tau_deact,
+                tau_smooth,
+            } => muscle_activation_rate(ctrl, a, tau_act, tau_deact, tau_smooth),
         }
     }
 
@@ -566,15 +667,6 @@ pub struct ActuatorTransmission {
     pub contacts: usize,
 }
 
-fn rotvec(q: Quat) -> Vec3 {
-    let q = if q.w < 0.0 { -q } else { q };
-    let s = q.xyz().length();
-    if s < 1e-12 {
-        return q.xyz() * 2.0;
-    }
-    q.xyz() * (2.0 * s.atan2(q.w) / s)
-}
-
 /// Rotation vector of `a · b⁻¹` expressed in `b`'s frame (MuJoCo `mju_subQuat`).
 fn sub_quat(a: Quat, b: Quat) -> Vec3 {
     rotvec(b.conjugate() * a)
@@ -632,7 +724,11 @@ pub fn actuator_transmission(
                 }
             }
         }
-        Transmission::SliderCrank { crank_site, slider_site, rod_length } => {
+        Transmission::SliderCrank {
+            crank_site,
+            slider_site,
+            rod_length,
+        } => {
             let crank = model.site(crank_site)?;
             let slider = model.site(slider_site)?;
             let pc = kin.body_pose(crank.body).compose(&crank.local);
@@ -653,12 +749,27 @@ pub fn actuator_transmission(
                 dlda = vec * (1.0 - av / sdet);
             }
             length *= gear[0];
-            kin.add_wrench(crank.body, pc.position, dldv * gear[0], Vec3::ZERO, &mut moment);
-            kin.add_wrench(slider.body, ps.position, -dldv * gear[0], axis.cross(dlda) * gear[0], &mut moment);
+            kin.add_wrench(
+                crank.body,
+                pc.position,
+                dldv * gear[0],
+                Vec3::ZERO,
+                &mut moment,
+            );
+            kin.add_wrench(
+                slider.body,
+                ps.position,
+                -dldv * gear[0],
+                axis.cross(dlda) * gear[0],
+                &mut moment,
+            );
         }
         Transmission::Tendon(t) => {
             let tk = tendons.get(t.index()).ok_or_else(|| {
-                Error::Solver(format!("actuator '{}': missing tendon kinematics", actuator.name))
+                Error::Solver(format!(
+                    "actuator '{}': missing tendon kinematics",
+                    actuator.name
+                ))
             })?;
             length = tk.length * gear[0];
             tk.generalized_force(kin, gear[0], &mut moment);
@@ -686,31 +797,49 @@ pub fn actuator_transmission(
         }
         Transmission::Body(body) => {
             let contacts = contacts.ok_or_else(|| {
-                Error::Solver(format!("actuator '{}': body transmission needs contacts", actuator.name))
+                Error::Solver(format!(
+                    "actuator '{}': body transmission needs contacts",
+                    actuator.name
+                ))
             })?;
             used = adhesion_moment(kin, body, None, contacts, &mut moment)?;
         }
     }
     let velocity = moment_velocity(kin, &moment);
-    Ok(ActuatorTransmission { length, velocity, moment, contacts: used })
+    Ok(ActuatorTransmission {
+        length,
+        velocity,
+        moment,
+        contacts: used,
+    })
 }
 
-fn clear_common_ancestors(kin: &PointKinematics<'_>, a: BodyId, b: BodyId, moment: &mut GeneralizedForce) {
+fn clear_common_ancestors(
+    kin: &PointKinematics<'_>,
+    a: BodyId,
+    b: BodyId,
+    moment: &mut GeneralizedForce,
+) {
     let (da, la) = kin.ancestors(a);
     let (db, lb) = kin.ancestors(b);
     for dof in da.iter().filter(|d| db.contains(d)) {
         moment.joint[*dof] = 0.0;
     }
-    if let (Some(x), Some(y)) = (la, lb) {
-        if x == y {
-            moment.body[x] = SpatialVector::ZERO;
-        }
+    if let (Some(x), Some(y)) = (la, lb)
+        && x == y
+    {
+        moment.body[x] = SpatialVector::ZERO;
     }
 }
 
 /// `momentᵀ q̇` from the kinematic view.
 fn moment_velocity(kin: &PointKinematics<'_>, moment: &GeneralizedForce) -> Real {
-    let mut v: Real = moment.joint.iter().zip(kin.joint_qd()).map(|(m, qd)| m * qd).sum();
+    let mut v: Real = moment
+        .joint
+        .iter()
+        .zip(kin.joint_qd())
+        .map(|(m, qd)| m * qd)
+        .sum();
     for (b, w) in moment.body.iter().enumerate() {
         if *w != SpatialVector::ZERO {
             let t = kin.body_twist(BodyId::from_index(b));
@@ -753,7 +882,13 @@ pub fn adhesion_contacts(
     let b_shape = contacts.b_shape.host()?;
     let points = contacts.point.host()?;
     let normals = contacts.normal.host()?;
-    let id = |v: u32| if v == u32::MAX { BodyId::NONE } else { BodyId(v) };
+    let id = |v: u32| {
+        if v == u32::MAX {
+            BodyId::NONE
+        } else {
+            BodyId(v)
+        }
+    };
     let mut out = Vec::new();
     for i in 0..n {
         let (a, b) = (id(a_index[i]), id(b_index[i]));
@@ -859,13 +994,25 @@ impl GeneralActuatorBank {
             a.validate(model)?;
         }
         let kin = PointKinematics::new(model, state)?;
-        let tendons = if self.actuators.iter().any(|a| matches!(a.transmission, Transmission::Tendon(_))) {
+        let tendons = if self
+            .actuators
+            .iter()
+            .any(|a| matches!(a.transmission, Transmission::Tendon(_)))
+        {
             crate::tendon::all_tendon_kinematics(model, &kin)?
         } else {
             Vec::new()
         };
         let mut out = GeneralizedForce::zeros(model);
-        let states = evaluate_actuators(&kin, &mut self.actuators, ctrl, &tendons, contacts, dt, &mut out)?;
+        let states = evaluate_actuators(
+            &kin,
+            &mut self.actuators,
+            ctrl,
+            &tendons,
+            contacts,
+            dt,
+            &mut out,
+        )?;
         out.add_to_control(control)?;
         Ok(states)
     }
@@ -908,15 +1055,31 @@ impl AdhesionActuator {
     }
 
     /// Add the adhesion wrenches into `state.body_f`; returns the number of contacts used.
-    pub fn apply(&self, model: &Model, contacts: &Contacts, ctrl: Real, state: &mut State) -> Result<usize> {
+    pub fn apply(
+        &self,
+        model: &Model,
+        contacts: &Contacts,
+        ctrl: Real,
+        state: &mut State,
+    ) -> Result<usize> {
         if self.body.index() >= model.body_count {
-            return Err(Error::Solver(format!("adhesion '{}': unknown body", self.name)));
+            return Err(Error::Solver(format!(
+                "adhesion '{}': unknown body",
+                self.name
+            )));
         }
         if !(self.gain.is_finite() && self.gain >= 0.0) {
-            return Err(Error::Solver(format!("adhesion '{}': gain must be nonnegative", self.name)));
+            return Err(Error::Solver(format!(
+                "adhesion '{}': gain must be nonnegative",
+                self.name
+            )));
         }
         let pairs = adhesion_contacts(self.body, self.shape, contacts)?;
-        let u = if ctrl.is_finite() { ctrl.clamp(0.0, 1.0) } else { 0.0 };
+        let u = if ctrl.is_finite() {
+            ctrl.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         if pairs.is_empty() || u == 0.0 {
             return Ok(0);
         }
@@ -944,10 +1107,15 @@ impl ModelBuilder {
     /// Compile an actuator into the model; it is checked at build.
     pub fn add_actuator(&mut self, actuator: GeneralActuator) -> Result<molla_core::ActuatorId> {
         if self.layer.actuators.iter().any(|a| a.name == actuator.name) {
-            return Err(Error::Build(format!("duplicate actuator '{}'", actuator.name)));
+            return Err(Error::Build(format!(
+                "duplicate actuator '{}'",
+                actuator.name
+            )));
         }
         self.layer.actuators.push(actuator);
-        Ok(molla_core::ActuatorId::from_index(self.layer.actuators.len() - 1))
+        Ok(molla_core::ActuatorId::from_index(
+            self.layer.actuators.len() - 1,
+        ))
     }
 }
 
