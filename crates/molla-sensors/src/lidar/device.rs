@@ -588,10 +588,7 @@ fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> (&'m wgpu::Buffer
 /// Albedo per scene shape id, including deformable ids.
 fn scene_colors<'s>(fallback: &'s wgpu::Buffer, scene: &'s SensorScene) -> (&'s wgpu::Buffer, u32) {
     match scene.colors() {
-        (count, buffer) if count != 0 => match buffer.device_buffer_current() {
-            Ok(device) => (device, count),
-            Err(_) => (fallback, 0),
-        },
+        (count, buffer) if count != 0 => (buffer, count),
         _ => (fallback, 0),
     }
 }

@@ -137,6 +137,11 @@ pub use scene_acceleration::{
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
 pub mod scheduler;
+pub mod texture;
+pub use texture::{
+    ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler, TextureWrap, primitive_uv,
+    triangle_uv,
+};
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;
 #[cfg(feature = "gpu")]

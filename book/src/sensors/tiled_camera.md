@@ -208,6 +208,64 @@ sample (`dispatch_stats().shadow_passes`).
 and through the frame pool, and against closed forms: a point light's
 inverse-square falloff, spot cone edges, and the swept shadow of a box.
 
+## Textures
+
+A `SensorScene` can texture its model shapes for cameras. molla never reads image
+files: the caller hands in decoded pixels (gearbox reads them from USD), and molla
+only stores and samples them.
+
+```rust
+let checker = Texture::new(8, 8, TexturePixels::Srgb8(&rgba), TextureSampler::default())?;
+scene.set_texture(&engine, 0, checker)?;
+scene.set_shape_texture(&engine, ground, Some(ShapeTexture::new(0).with_scale([0.5, 0.5])))?;
+scene.set_mesh_uvs(&engine, mesh_id, &uvs)?;
+```
+
+| Call | Effect |
+|---|---|
+| `set_texture(engine, id, texture)` | replaces texture `id`, or appends it when `id == texture_count()` |
+| `set_shape_texture(engine, shape, Some(binding))` | samples texture `binding.texture` at `uv * scale + offset` on that shape; `None` unbinds |
+| `set_mesh_uvs(engine, mesh, uvs)` | one UV per vertex of model mesh `mesh` (the id of `add_mesh`) |
+
+`TexturePixels` takes RGBA8 sRGB (`Srgb8`), RGBA8 linear (`Linear8`) or linear
+`f32` RGBA (`LinearF32`). Pixels are stored as linear RGB; alpha is ignored. Texel
+`(x, y)` is entry `y * width + x`, so `v` grows down the rows; USD's `st` has `t`
+growing up and needs `v = 1 - t`.
+
+The sampler is the same on the GPU and in `Texture::sample` on the host:
+
+| | |
+|---|---|
+| `TextureWrap::Repeat` | `st = uv - floor(uv)`; texel indices wrap modulo the size |
+| `TextureWrap::Clamp` | `st = clamp(uv, 0, 1)`; texel indices clamp to the edge |
+| `TextureFilter::Nearest` | texel `min(floor(st * size), size - 1)` |
+| `TextureFilter::Bilinear` | `f = st * size - 0.5`, the four texels around `floor(f)` blended by `fract(f)` |
+
+The textured albedo is the shape color times the sample, then lit as above.
+
+Primitives have fixed UV maps in their local frame (`primitive_uv`):
+
+| Shape | `u` | `v` |
+|---|---|---|
+| sphere, ellipsoid | `0.5 + atan2(z, x) / 2 pi` (ellipsoid: of the point scaled to the unit sphere) | `acos(y) / pi` |
+| plane | `p · t1` | `p · t2`, with `t1` the normal-orthogonal part of X (Z when the normal is within 0.9 of X) and `t2 = t1 × n`; a +Y plane gives `(x, z)` |
+| box | per face, `0..1` across it: ±X faces `0.5 ∓ 0.5 z / hz`, ±Z faces `0.5 ± 0.5 x / hx`, ±Y faces `0.5 + 0.5 x / hx` | ±X and ±Z faces `0.5 - 0.5 y / hy`, ±Y faces `0.5 ± 0.5 z / hz` |
+| capsule | azimuth as the sphere | `0.5 - 0.5 y / (h + r)` |
+| cylinder, cone | side: azimuth; caps: `0.5 + 0.5 x / r` | side: `0.5 - 0.5 y / h`; caps: `0.5 ± 0.5 z / r` with the cap's normal sign |
+
+Meshes blend their vertex UVs barycentrically at the hit (`triangle_uv`) and start
+at zero; heightfields get `(i / (nx - 1), j / (nz - 1))` at grid sample `(i, j)`.
+Deformable surfaces, particles and particle clouds stay untextured, and LiDAR
+intensity keeps the plain shape color. Textures, bindings and UVs belong to one
+compiled model: `replace_model` starts again without them.
+
+The trace carries the hit UV in the `w` lanes of its point and normal outputs. All
+textures share one storage buffer with the shape colors, so its size
+(`appearance_device_bytes`) is bounded by the device's storage-binding limit.
+`camera_textures_gpu` checks every textured pixel of a plane, a box on a moving
+body, a tilted sphere, a cylinder, a mesh quad with affine UVs and a heightfield
+against `Texture::sample` at the UV of the traced hit, for each sampler mode.
+
 ## Channels
 
 `CameraChannels` is a bitmask of which output buffers to write:
