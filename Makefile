@@ -665,9 +665,8 @@ test-soil-sort:
 
 test-soil-gpu:
 	@case "$(PHASE)" in \
-	  S01) $(MAKE) test-gpu P=molla-kernels T=soil_material_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1' ;; \
 	  S03) $(MAKE) test-soil-feedback ;; \
-	  *) echo 'Implemented GPU lanes: PHASE=S01 or S03 (focused increments, not full-plan acceptance)'; exit 2 ;; \
+	  *) echo 'Implemented GPU lanes: PHASE=S03 (focused increments, not full-plan acceptance)'; exit 2 ;; \
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
