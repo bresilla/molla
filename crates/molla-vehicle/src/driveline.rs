@@ -60,15 +60,13 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Crank torque at `speed` for a throttle in [0, 1].
+    /// Crank torque at `speed` for a throttle in [0, 1]. Full-load torque falls
+    /// linearly to zero over the last 5% of speed below the redline.
     pub fn torque(&self, speed: Real, throttle: Real) -> Real {
         let governor = ((self.idle - speed) / (0.1 * self.idle)).clamp(0.0, 1.0);
         let throttle = throttle.clamp(0.0, 1.0).max(governor);
-        let fuel = if speed < self.redline {
-            self.curve.torque(speed.max(0.0))
-        } else {
-            0.0
-        };
+        let droop = ((self.redline - speed) / (0.05 * self.redline)).clamp(0.0, 1.0);
+        let fuel = droop * self.curve.torque(speed.max(0.0));
         throttle * fuel - (1.0 - throttle) * self.drag * speed.max(0.0)
     }
 
