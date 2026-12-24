@@ -56,13 +56,24 @@ struct Rover {
 
 /// Rover pose and velocity on the elliptic loop at time `t`.
 fn on_loop(t: f64) -> (Transform, SpatialVector) {
-    let w = TAU / LAP;
+    loop_pose(t, LOOP, LAP, WHEEL + ROVER_HALF.y)
+}
+
+/// Pose and velocity at time `t` of a vehicle facing along an ellipse of semi-axes `axes`
+/// at `height`, one lap every `lap` seconds.
+pub(super) fn loop_pose(
+    t: f64,
+    axes: (f64, f64),
+    lap: f64,
+    height: f64,
+) -> (Transform, SpatialVector) {
+    let w = TAU / lap;
     let a = w * t;
-    let position = Vec3::new(LOOP.0 * a.cos(), WHEEL + ROVER_HALF.y, LOOP.1 * a.sin());
-    let velocity = Vec3::new(-LOOP.0 * w * a.sin(), 0.0, LOOP.1 * w * a.cos());
+    let position = Vec3::new(axes.0 * a.cos(), height, axes.1 * a.sin());
+    let velocity = Vec3::new(-axes.0 * w * a.sin(), 0.0, axes.1 * w * a.cos());
     let yaw = (-velocity.z).atan2(velocity.x);
     let speed2 = velocity.length_squared();
-    let accel = Vec3::new(-LOOP.0 * w * w * a.cos(), 0.0, -LOOP.1 * w * w * a.sin());
+    let accel = Vec3::new(-axes.0 * w * w * a.cos(), 0.0, -axes.1 * w * w * a.sin());
     let yaw_rate = (velocity.x * -accel.z + velocity.z * accel.x) / speed2;
     (
         Transform::new(position, Quat::from_rotation_y(yaw)),
