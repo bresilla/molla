@@ -84,8 +84,6 @@ pub mod eddy_current_gpu;
 #[cfg(feature = "gpu")]
 pub mod elasticity_gpu;
 pub mod element;
-#[cfg(feature = "gpu")]
-pub mod fft_ns;
 pub mod function_space;
 #[cfg(feature = "gpu")]
 pub mod gpu_data;
@@ -112,7 +110,6 @@ pub mod signorini;
 #[cfg(feature = "gpu")]
 pub mod signorini_gpu;
 pub mod solver;
-pub mod stam_fluid;
 pub mod stokes;
 #[cfg(feature = "gpu")]
 pub mod stokes_gpu;
@@ -166,12 +163,6 @@ pub use element::{
     compute_element_neo_hookean_force, compute_element_neo_hookean_tangent,
     compute_element_st_venant_kirchhoff_stress, compute_element_stiffness,
     compute_element_supg_convection, compute_element_wave_stiffness,
-};
-#[cfg(feature = "gpu")]
-pub use fft_ns::{
-    FractionalStepConfig, PoissonStencil, advance_navier_stokes_fractional_step,
-    solve_navier_stokes_fractional_step, solve_pressure_poisson_fft,
-    solve_pressure_poisson_fft_with_stencil,
 };
 pub use function_space::{FunctionSpace, compute_edges, dg_ndof_per_cell};
 #[cfg(feature = "gpu")]
@@ -234,7 +225,6 @@ pub use solver::{
 };
 #[cfg(feature = "gpu")]
 pub use solver::{TransientStepStats, TransientStepperGpu, WaveStepStats, WaveStepperGpu};
-pub use stam_fluid::{StamFluidConfig, StamFluidState};
 pub use stokes::{
     MixedTaylorHood, NavierStokesConfig, StokesBc, StokesResult, StokesSimpleConfig,
     apply_stokes_velocity_bcs, assemble_convection_block, assemble_convection_block_with_supg,
