@@ -118,6 +118,7 @@ scenes! {
     dam_break_boxes,
     quadrotor,
     sensor_arm,
+    sensor_rover,
     collision_pour,
     hammock,
     sand_pour,

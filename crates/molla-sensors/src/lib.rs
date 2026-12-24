@@ -12,12 +12,12 @@ pub use annotation::{
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
 pub mod camera_model;
-pub use camera_model::{CameraModel, Intrinsics, Lens};
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 
 pub mod camera_post;
 #[cfg(feature = "gpu")]
@@ -108,6 +108,10 @@ pub mod scene;
 #[cfg(feature = "gpu")]
 pub mod scene_acceleration;
 #[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
+pub use scene_deformable::DeformableShapes;
+#[cfg(feature = "gpu")]
 mod scene_geometry;
 #[cfg(feature = "gpu")]
 mod scene_identity;
@@ -191,9 +195,9 @@ pub use raycast_adjoint::{
 };
 #[cfg(feature = "gpu")]
 pub use scene::{
-    INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID, SceneIdentitySnapshot,
-    SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions, SensorSceneRemap,
-    SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
+    DEFORMABLE_COLOR, INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID,
+    SceneIdentitySnapshot, SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions,
+    SensorSceneRemap, SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
 };
 pub use scheduler::{ScheduledSample, SensorSchedule, SensorScheduler};
 #[cfg(feature = "gpu")]
