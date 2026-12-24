@@ -209,6 +209,7 @@ fn small_camera_config() -> TiledCameraConfig {
         height: 32,
         fov_y_radians: 60f32.to_radians(),
         channels: CameraChannels::ALL,
+        depth: Default::default(),
         ambient: Vec3::new(0.1, 0.1, 0.1),
         lights: CameraLights::one(CameraLight::directional(
             Vec3::new(0.0, -1.0, 0.0).normalize(),

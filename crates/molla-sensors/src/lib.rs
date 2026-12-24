@@ -215,6 +215,6 @@ pub use snapshot::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraChannels, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
+    CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
     TiledCameraConfig,
 };

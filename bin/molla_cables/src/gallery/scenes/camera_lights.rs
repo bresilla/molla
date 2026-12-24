@@ -306,7 +306,7 @@ impl Lights {
         for y in (0..IMAGE.1).step_by(REFERENCE_STRIDE as usize) {
             for x in (0..IMAGE.0).step_by(REFERENCE_STRIDE as usize) {
                 let i = c.lit.pixel_index(0, x, y);
-                let d = pose.rotation * model.pixel_direction(x, y);
+                let d = pose.rotation * model.pixel_ray(x, y).1;
                 let hit = self
                     .cpu
                     .cast_ray(scene, pose.position, d, max)?

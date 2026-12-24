@@ -62,7 +62,8 @@ pub struct CameraRaysParams {
     pub camera_count: u32,
     /// `fx, fy, cx, cy` in pixels.
     pub intrinsics: [f32; 4],
-    /// 0 pinhole, 1 Brown-Conrady `k1, k2, p1, p2, k3`, 2 Kannala-Brandt `k1, k2, k3, k4`.
+    /// 0 pinhole, 1 Brown-Conrady `k1, k2, p1, p2, k3`, 2 Kannala-Brandt `k1, k2, k3, k4`,
+    /// 3 orthographic.
     pub lens: u32,
     pub coefficients: [f32; 8],
     pub near: f32,
@@ -145,6 +146,8 @@ pub struct CameraShadeParams {
     pub hdr_weight: f32,
     /// Add to the HDR channel instead of overwriting it.
     pub accumulate_hdr: bool,
+    /// Depth along the camera axis instead of along the ray.
+    pub planar_depth: bool,
 }
 
 #[repr(C)]
@@ -171,13 +174,13 @@ pub struct CameraShadeKernel {
 }
 
 pub struct CameraShadeBindings {
-    buffers: [wgpu::Buffer; 12],
+    buffers: [wgpu::Buffer; 13],
     group: wgpu::BindGroup,
     uniforms: UniformSlots,
 }
 
 impl CameraShadeBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 12]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 13]) -> bool {
         self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
@@ -257,7 +260,7 @@ fn slotted_group<const N: usize>(
 impl CameraShadeKernel {
     pub fn new(device: &wgpu::Device) -> Self {
         let label = "molla::camera shade";
-        let layout = slotted_layout(device, label, 12, |b| b < 6);
+        let layout = slotted_layout(device, label, 13, |b| b < 6 || b == 12);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/camera_shade.wgsl").into()),
@@ -267,11 +270,11 @@ impl CameraShadeKernel {
     }
 
     /// Buffers: query distance/shape/normal/point, shape colors, shadow mask, output
-    /// depth/color/normal/albedo/ID/HDR color.
+    /// depth/color/normal/albedo/ID/HDR color, camera poses.
     pub fn prepare(
         &self,
         device: &wgpu::Device,
-        buffers: [&wgpu::Buffer; 12],
+        buffers: [&wgpu::Buffer; 13],
     ) -> Result<CameraShadeBindings> {
         let uniforms = UniformSlots::new(device, size_of::<ShadeUniforms>() as u64, 2)?;
         let group = slotted_group(
@@ -313,7 +316,9 @@ impl CameraShadeKernel {
             max_distance: params.max_distance,
             channels: params.channels,
             light_count: params.light_count,
-            flags: u32::from(params.accumulate_hdr) | u32::from(params.shadows) << 1,
+            flags: u32::from(params.accumulate_hdr)
+                | u32::from(params.shadows) << 1
+                | u32::from(params.planar_depth) << 2,
             hdr_weight: params.hdr_weight,
             _pad: [0; 3],
             ambient: [a.x as f32, a.y as f32, a.z as f32, 0.0],

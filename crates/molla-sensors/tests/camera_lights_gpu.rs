@@ -181,7 +181,7 @@ fn cpu_render(cpu: &Cpu, config: &TiledCameraConfig, pose: Transform) -> Vec<Opt
     let mut out = Vec::new();
     for y in 0..config.height {
         for x in 0..config.width {
-            let d = pose.rotation * camera.pixel_direction(x, y);
+            let d = pose.rotation * camera.pixel_ray(x, y).1;
             let hit = caster.cast_ray(&cpu.scene, pose.position, d, max).unwrap();
             out.push(hit.filter(|h| h.distance < max).map(|hit| {
                 let (label, albedo) = cpu.labels[&hit.collider];
@@ -261,7 +261,7 @@ fn floor_points(camera: &TiledCamera) -> Vec<Vec3> {
     let mut points = Vec::new();
     for y in 0..config.height {
         for x in 0..config.width {
-            let d = pose.rotation * model.pixel_direction(x, y);
+            let d = pose.rotation * model.pixel_ray(x, y).1;
             points.push(pose.position + d * (pose.position.y / -d.y));
         }
     }

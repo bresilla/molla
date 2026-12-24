@@ -859,6 +859,11 @@ mod tests {
             |c| c.height += 1,
             |c| c.fov_y_radians *= 0.9,
             |c| c.channels = CameraChannels::DEPTH,
+            |c| c.depth = crate::CameraDepth::Planar,
+            |c| {
+                c.lens = crate::Lens::Orthographic;
+                c.intrinsics = Some(crate::Intrinsics::orthographic(c.width, c.height, 2.0));
+            },
             |c| c.ambient += Vec3::X,
             |c| c.lights.as_mut_slice()[0].color += Vec3::Y,
             |c| c.lights.as_mut_slice()[0].cast_shadows = true,

@@ -78,13 +78,14 @@ pub struct TiledCameraConfig {
     pub height: u32,
     pub fov_y_radians: f32,
     pub channels: CameraChannels,
+    pub depth: CameraDepth,      // Distance (along the ray) or Planar (z depth)
     pub ambient: Vec3,           // ambient irradiance every shaded pixel receives
     pub lights: CameraLights,    // up to eight directional, point and spot lights
     pub max_distance: f32,
     pub near: f32,               // informational, not enforced in v1
     pub optics: PhysicalOptics,
     pub intrinsics: Option<Intrinsics>, // None: derived from the field of view
-    pub lens: Lens,                     // Pinhole, BrownConrady or KannalaBrandt
+    pub lens: Lens,      // Pinhole, BrownConrady, KannalaBrandt or Orthographic
 }
 ```
 
@@ -141,9 +142,9 @@ transforms with unit quaternions. Near remains informational, not clipping.
 
 `config.camera_model()` returns the `CameraModel` (image size, `Intrinsics`,
 `Lens`) that the ray kernel uses. `CameraModel::project` maps a camera-local
-point to pixel coordinates and `unproject`/`pixel_direction` return the unit
-camera-local ray of a pixel, with the same arithmetic as the GPU, so host code
-can label, reproject or check images without a readback.
+point to pixel coordinates and `unproject_ray`/`pixel_ray` return the camera-local
+origin and unit direction of a pixel ray, with the same arithmetic as the GPU, so host
+code can label, reproject or check images without a readback.
 
 Camera-local axes are +X right, +Y up, looking down -Z. Image column `u` runs
 right and row `v` runs down; the centre of pixel `(x, y)` is `(x + 0.5, y + 0.5)`.
@@ -160,6 +161,12 @@ Kannala-Brandt images directions beyond 90 degrees from the axis, so fisheye
 fields of view above 180 degrees are valid. Ray generation inverts the
 distortion: 20 fixed-point iterations for Brown-Conrady (as OpenCV
 `undistortPoints`) and 10 Newton iterations on `theta` for Kannala-Brandt.
+
+`Lens::Orthographic` images by parallel projection: `u = fx * X + cx` and
+`v = -fy * Y + cy` with `fx`, `fy` in pixels per metre, and every ray runs along -Z from
+its pixel on the plane `Z = 0` through the camera origin. It needs explicit
+intrinsics, for example `Intrinsics::orthographic(width, height, view_height_m)`, and a
+zero lens diameter; other configurations are rejected.
 
 `intrinsics: None` derives square pixels with the principal point at the image
 centre and `fx = fy = (height / 2) / tan(fov_y / 2)` from the effective field of
@@ -219,9 +226,10 @@ The semantics:
 
 - **COLOR** — Lambert-shaded RGB packed into a `u32` (8 bits per
   channel). Cheap, suitable for visualisation thumbnails.
-- **DEPTH** — `Real` (`f64`) metric distance along the normalized pixel ray,
-  not camera-axis Z depth. `-1.0`
-  marks a miss. This is the channel the depth-loss / pose-recovery
+- **DEPTH** — `Real` (`f64`) metres. With `depth: CameraDepth::Distance` (default) it
+  is the distance along the unit pixel ray from its origin, as MuJoCo `distance`; with
+  `CameraDepth::Planar` it is the distance from the image plane along the optical axis,
+  as MuJoCo `depth`. Both agree for orthographic cameras. `-1.0` marks a miss. This is the channel the depth-loss / pose-recovery
   loops consume.
 - **NORMAL** — world-space outward normal per pixel as `Vec3`. Zero
   vector on miss. Useful for inverse-rendering or as a feature
@@ -590,10 +598,12 @@ ownership and pending image/annotation consumers; whole-pipeline allocation and
 performance gates remain open.
 
 `camera_truth_gpu` renders a plane, box and sphere through a pinhole,
-Brown-Conrady and Kannala-Brandt lens with non-square pixels and an off-centre
-principal point, and checks every pixel's depth and shape id against an
-analytic ray trace of `pixel_direction`; it also checks that projected points
-land on the pixels that see them.
+Brown-Conrady, Kannala-Brandt and orthographic lens with non-square pixels and an
+off-centre principal point, and checks every pixel's ray depth, planar depth and shape
+id against an analytic trace of `pixel_ray`. It checks that projected points land on the
+pixels that see them for a perspective and an orthographic camera, that planar depth of a
+facing wall is constant across two thin-lens cameras, and that orthographic configs
+without intrinsics or with an aperture are rejected.
 
 Verification: `make test-gpu P=molla-sensors T=sensor_camera_device_gpu A='--test-threads=1'`
 checks host-average parity, center geometry, masks, buffer reuse/replacement,

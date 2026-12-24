@@ -540,7 +540,7 @@ fn cameras_and_lidar_scans_take_their_world_from_the_mount_body() {
             .collect();
         let directions: Vec<Vec3> = pixels
             .iter()
-            .map(|&(x, y)| pose.rotation * projection.pixel_direction(x, y))
+            .map(|&(x, y)| pose.rotation * projection.pixel_ray(x, y).1)
             .collect();
         let origins = vec![pose.position; directions.len()];
         let host = cpu_cast(&cpu[c % 4], &origins, &directions);

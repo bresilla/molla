@@ -5,6 +5,11 @@ struct Light {
     cone: vec4<f32>,
 };
 
+struct Transform {
+    position: vec4<f32>,
+    rotation: vec4<f32>,
+};
+
 struct Parameters {
     width: u32, height: u32, camera_count: u32, shape_count: u32,
     max_distance: f32, channels: u32, light_count: u32, flags: u32,
@@ -25,17 +30,24 @@ struct Parameters {
 @group(0) @binding(9) var<storage, read_write> out_albedo: array<u32>;
 @group(0) @binding(10) var<storage, read_write> out_shape: array<u32>;
 @group(0) @binding(11) var<storage, read_write> out_hdr: array<vec4<f32>>;
-@group(0) @binding(12) var<uniform> params: Parameters;
+@group(0) @binding(12) var<storage, read> camera_pose: array<Transform>;
+@group(0) @binding(13) var<uniform> params: Parameters;
 
 const CH_HDR: u32 = 32u;
 const FLAG_ACCUMULATE: u32 = 1u;
 const FLAG_SHADOWS: u32 = 2u;
+const FLAG_PLANAR: u32 = 4u;
 
 fn pack_rgba8(c: vec3<f32>) -> u32 {
     let r = u32(clamp(c.r, 0.0, 1.0) * 255.0 + 0.5);
     let g = u32(clamp(c.g, 0.0, 1.0) * 255.0 + 0.5);
     let b = u32(clamp(c.b, 0.0, 1.0) * 255.0 + 0.5);
     return (255u << 24u) | (b << 16u) | (g << 8u) | r;
+}
+
+fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
+    let t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
 }
 
 // Unoccluded irradiance of one light at p with unit normal n.
@@ -74,13 +86,21 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
     let n = normal[i].xyz;
+    let p = point[i].xyz;
     let albedo = shape_color[u32(id)].xyz;
-    if (mask & 2u) != 0u { out_depth[i] = t; }
+    if (mask & 2u) != 0u {
+        var depth = t;
+        if (params.flags & FLAG_PLANAR) != 0u {
+            let pose = camera_pose[gid.z];
+            let forward = quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0));
+            depth = dot(p - pose.position.xyz, forward);
+        }
+        out_depth[i] = depth;
+    }
     if (mask & 4u) != 0u { out_normal[i] = vec4<f32>(n, 0.0); }
     if (mask & 8u) != 0u { out_albedo[i] = pack_rgba8(albedo); }
     if (mask & 16u) != 0u { out_shape[i] = u32(id); }
     if (mask & (1u | CH_HDR)) == 0u { return; }
-    let p = point[i].xyz;
     var hidden = 0u;
     if (params.flags & FLAG_SHADOWS) != 0u { hidden = shadow_mask[i]; }
     var e = params.ambient.xyz;

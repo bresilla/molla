@@ -312,7 +312,7 @@ impl Rover {
             for x in 0..IMAGE.0 {
                 let i = s.camera.pixel_index(0, x, y);
                 if ids[i] == s.ground {
-                    let d = camera_pose.rotation * projection.pixel_direction(x, y);
+                    let d = camera_pose.rotation * projection.pixel_ray(x, y).1;
                     let truth = -camera_pose.position.y / d.y;
                     self.depth_error = self.depth_error.max((depth[i] - truth).abs() / truth);
                 }

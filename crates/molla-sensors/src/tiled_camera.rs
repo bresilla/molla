@@ -129,6 +129,16 @@ impl core::ops::BitOrAssign for CameraChannels {
     }
 }
 
+/// What the depth channel measures of a hit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CameraDepth {
+    /// Distance from the ray origin along the unit pixel ray.
+    #[default]
+    Distance,
+    /// Distance from the camera's image plane along its optical axis (z depth).
+    Planar,
+}
+
 /// Static configuration for a [`TiledCamera`] batch. All cameras in a
 /// batch share the same intrinsics + lighting; only the per-camera
 /// pose differs.
@@ -142,6 +152,8 @@ pub struct TiledCameraConfig {
     pub fov_y_radians: f32,
     /// Channels the dispatcher should fill each frame.
     pub channels: CameraChannels,
+    /// Ray distance or planar depth in the depth channel.
+    pub depth: CameraDepth,
     /// Ambient irradiance every shaded pixel receives (RGB × albedo).
     pub ambient: Vec3,
     /// Directional, point and spot lights; see [`crate::camera_light::shade`].
@@ -149,8 +161,7 @@ pub struct TiledCameraConfig {
     /// Maximum ray distance (m). Hits past this are reported as miss, and shadow rays
     /// look no further for occluders.
     pub max_distance: f32,
-    /// Near plane — currently informational, not enforced. Reserved
-    /// for the future projective-depth output mode.
+    /// Near plane, informational and not enforced.
     pub near: f32,
     /// H10 — physical optics. Defaults preserve the pinhole renderer
     /// (`lens_diameter == 0`); downstream sim-to-real pipelines can
@@ -159,7 +170,8 @@ pub struct TiledCameraConfig {
     /// Pixel intrinsics; `None` derives square pixels centred on the image from the
     /// field of view (or from `optics` focal length and sensor width).
     pub intrinsics: Option<Intrinsics>,
-    /// Lens distortion of the projection.
+    /// Lens distortion of the projection, or [`Lens::Orthographic`] with explicit
+    /// intrinsics and no aperture.
     pub lens: Lens,
 }
 
@@ -254,6 +266,7 @@ impl Default for TiledCameraConfig {
             height: 96,
             fov_y_radians: 60f32.to_radians(),
             channels: CameraChannels::ALL,
+            depth: CameraDepth::Distance,
             ambient: Vec3::new(0.15, 0.15, 0.20),
             lights: CameraLights::one(CameraLight::directional(
                 Vec3::new(-0.4, -0.8, -0.45).normalize(),
@@ -476,6 +489,7 @@ fn shade_params(
         shadows,
         hdr_weight: 1.0 / samples as f32,
         accumulate_hdr: sample != 0,
+        planar_depth: config.depth == CameraDepth::Planar,
     }
 }
 
@@ -795,6 +809,7 @@ impl TiledCamera {
                 if self.config.channels == CameraChannels::NONE {
                     return Ok(0);
                 }
+                upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
                 let hits = self.raycaster.device_hits(pixels);
                 let buffers = [
                     hits.distance.device_buffer()?,
@@ -816,13 +831,13 @@ impl TiledCamera {
                     &outputs[3],
                     &outputs[4],
                     &outputs[5],
+                    self.poses.device_buffer_current()?,
                 ];
                 let (shade_bindings, prepared) = self.direct_shade.try_get_or_prepare(
                     |bindings| bindings.matches(buffers),
                     || self.shade_kernel.prepare(device, buffers),
                 )?;
                 self.dispatch_stats.trace_preparations += u64::from(prepared);
-                upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
                 if self.rays_bindings.is_none() {
                     self.rays_bindings = Some(self.rays_kernel.prepare(
                         device,
@@ -1163,6 +1178,8 @@ impl TiledCamera {
             model.shape_transform.device_buffer_current()?;
         }
         let shadows = self.shades() && self.prepare_shadows(engine, pixels)?;
+        upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
+        let poses = self.poses.device_buffer_current()?.clone();
         let hits = self.raycaster.device_hits(pixels);
         let buffers = [
             hits.distance.device_buffer()?,
@@ -1184,6 +1201,7 @@ impl TiledCamera {
             self.albedo.device_buffer_current()?,
             self.shape_index.device_buffer_current()?,
             self.hdr_color.device_buffer_current()?,
+            &poses,
         ];
         if self.config.channels == CameraChannels::NONE {
             return Ok(());
@@ -1196,7 +1214,6 @@ impl TiledCamera {
             || self.shade_kernel.prepare(device, buffers),
         )?;
         self.dispatch_stats.trace_preparations += u64::from(prepared);
-        upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
         if self.rays_bindings.is_none() {
             self.rays_bindings = Some(self.rays_kernel.prepare(
                 device,
@@ -1621,6 +1638,13 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     {
         return Err(Error::Solver(
             "camera: invalid effective field of view".into(),
+        ));
+    }
+    if config.lens == Lens::Orthographic
+        && (config.intrinsics.is_none() || optics.lens_diameter_m > 0.0)
+    {
+        return Err(Error::Solver(
+            "camera: orthographic projection needs intrinsics and no aperture".into(),
         ));
     }
     config.camera_model().validate()?;
