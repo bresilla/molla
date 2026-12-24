@@ -114,7 +114,18 @@ fn build(spec: Spec) -> Car {
         .wheels
         .register_ground(&world.scene, ground, spec.friction.clone())
         .unwrap();
-    let com = Vec3::new(0.0, spec.com_height, 0.0);
+    let (chassis, vehicle) = machine(&mut world, &spec, Vec3::ZERO);
+    Car {
+        vehicle,
+        world,
+        chassis,
+        spec,
+    }
+}
+
+/// Chassis and wheels of `spec` with the centre of mass above `origin`.
+fn machine(world: &mut RigidWorld, spec: &Spec, origin: Vec3) -> (BodyHandle, Vehicle) {
+    let com = origin + Vec3::new(0.0, spec.com_height, 0.0);
     let half = Vec3::new(0.5 * spec.wheelbase + 0.3, 0.25, 0.5 * spec.track);
     let m = spec.chassis_mass;
     let inertia = Mat3::from_diagonal(Vec3::new(
@@ -122,7 +133,7 @@ fn build(spec: Spec) -> Car {
         m * (half.x * half.x + half.z * half.z) / 3.0,
         m * (half.x * half.x + half.y * half.y) / 3.0,
     ));
-    let chassis = body(&mut world, com, m, inertia);
+    let chassis = body(world, com, m, inertia);
     let spin_inertia = Mat3::from_diagonal(Vec3::new(0.6, 0.6, 1.0) * spec.wheel_inertia);
     let mut wheels = Vec::new();
     for (front, z) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
@@ -133,19 +144,20 @@ fn build(spec: Spec) -> Car {
         };
         let load = spec.wheel_load(front);
         let normal_stiffness = load / (0.015 * spec.radius);
-        let hub = Vec3::new(
-            x,
-            spec.radius - load / normal_stiffness,
-            z * 0.5 * spec.track,
-        );
+        let hub = origin
+            + Vec3::new(
+                x,
+                spec.radius - load / normal_stiffness,
+                z * 0.5 * spec.track,
+            );
         let wheel_mass = if front {
             spec.wheel_mass - 2.0
         } else {
             spec.wheel_mass
         };
-        let wheel = body(&mut world, hub, wheel_mass, spin_inertia);
+        let wheel = body(world, hub, wheel_mass, spin_inertia);
         let (carrier, steer) = if front {
-            let knuckle = body(&mut world, hub, 2.0, Mat3::IDENTITY * 0.05);
+            let knuckle = body(world, hub, 2.0, Mat3::IDENTITY * 0.05);
             let joint = world
                 .scene
                 .insert_joint(JointDesc {
@@ -215,12 +227,7 @@ fn build(spec: Spec) -> Car {
         max_torque: 2e4,
         max_angle: 0.6,
     };
-    Car {
-        vehicle: Vehicle::new(wheels, spec.wheelbase, steering),
-        world,
-        chassis,
-        spec,
-    }
+    (chassis, Vehicle::new(wheels, spec.wheelbase, steering))
 }
 
 fn engine(peak: Real, idle: Real, redline: Real) -> Engine {
@@ -307,8 +314,7 @@ impl Car {
     }
 
     fn step(&mut self, input: VehicleInput) {
-        self.vehicle.apply(&mut self.world, input, DT).unwrap();
-        self.world.step(DT).unwrap();
+        self.vehicle.step(&mut self.world, input, DT).unwrap();
     }
 
     fn settle(&mut self, seconds: Real) {
@@ -738,7 +744,7 @@ fn drawbar_pull(mut car: Car, driveline: Driveline, gear: usize, hitch_height: R
             .step_with_forces(
                 DT,
                 |_, _| false,
-                |_, state, _, forces| {
+                |_, state, h, forces| {
                     let pose = state.body_q.host()?[chassis];
                     let twist = state.body_qd.host()?[chassis];
                     let hitch = pose.transform_point(hitch_local);
@@ -747,7 +753,7 @@ fn drawbar_pull(mut car: Car, driveline: Driveline, gear: usize, hitch_height: R
                     pull = -force.x;
                     forces[chassis].linear += force;
                     forces[chassis].angular += (hitch - pose.position).cross(force);
-                    Ok(())
+                    car.vehicle.drive(state, h, forces)
                 },
             )
             .unwrap();
@@ -776,5 +782,178 @@ fn tractor_drawbar_pull_matches_tyre_traction() {
     assert!(
         (rear - expected).abs() < 0.05 * expected,
         "rear-drive pull {rear} N vs mu N_r with hitch load transfer {expected}"
+    );
+}
+
+#[test]
+fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
+    const H: Real = 1.0 / 120.0;
+    const TRAILER_MU: Real = 0.6;
+    fn trailer_tyre(radius: Real, load: Real) -> Arc<dyn TireModel> {
+        Arc::new(BrushTire::from_slip_stiffness(
+            radius,
+            load,
+            0.1 * radius,
+            10.0,
+            8.0,
+            TRAILER_MU,
+        ))
+    }
+    fn lug(radius: Real, load: Real) -> Arc<dyn TireModel> {
+        Arc::new(BrushTire::from_slip_stiffness(
+            radius,
+            load,
+            0.12 * radius,
+            10.0,
+            8.0,
+            0.85,
+        ))
+    }
+    let spec = Spec {
+        chassis_mass: 5200.0,
+        wheel_mass: 90.0,
+        wheel_inertia: 14.0,
+        radius: 0.75,
+        wheelbase: 2.8,
+        com_ahead: 1.2,
+        com_height: 1.1,
+        track: 2.0,
+        front: lug,
+        rear: lug,
+        friction: None,
+        brake_torque: 0.0,
+    };
+    let mut driveline = tractor_driveline(true);
+    driveline.engine = Engine {
+        curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]]).unwrap(),
+        inertia: 1.2,
+        idle: 85.0,
+        redline: 240.0,
+        drag: 0.4,
+    };
+    driveline.clutch = Clutch {
+        stiffness: 400.0,
+        capacity: 1600.0,
+        engage: [90.0, 130.0],
+    };
+    driveline.gearbox.forward = vec![4.5, 2.8, 1.8];
+    let mut car = build(spec.clone());
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(driveline, Gear::Forward(1), false)
+        .unwrap();
+    let trailer_spec = Spec {
+        chassis_mass: 3300.0,
+        wheel_mass: 50.0,
+        wheel_inertia: 4.0,
+        radius: 0.45,
+        wheelbase: 2.4,
+        com_ahead: 1.2,
+        com_height: 0.6,
+        track: 1.8,
+        front: trailer_tyre,
+        rear: trailer_tyre,
+        friction: None,
+        brake_torque: 2.0e4,
+    };
+    let hitch = Vec3::new(-spec.com_ahead - 1.3, 0.8, 0.0);
+    let eye = hitch - Vec3::X * 2.2;
+    let trailer_com = Vec3::new(
+        eye.x - 0.9 - (trailer_spec.wheelbase - trailer_spec.com_ahead),
+        0.0,
+        0.0,
+    );
+    let (trailer_chassis, mut trailer) = machine(&mut car.world, &trailer_spec, trailer_com);
+    let bar_at = 0.5 * (hitch + eye);
+    let bar = body(
+        &mut car.world,
+        bar_at,
+        30.0,
+        Mat3::from_diagonal(Vec3::new(0.5, 10.0, 10.0)),
+    );
+    let tractor_com = Vec3::new(0.0, spec.com_height, 0.0);
+    let trailer_com = trailer_com + Vec3::new(0.0, trailer_spec.com_height, 0.0);
+    let mut eye_joint = None;
+    for (parent, child, at, parent_at, child_at) in [
+        (car.chassis, bar, hitch, tractor_com, bar_at),
+        (bar, trailer_chassis, eye, bar_at, trailer_com),
+    ] {
+        let joint = car
+            .world
+            .scene
+            .insert_joint(JointDesc {
+                parent: Some(parent),
+                child,
+                kind: JointType::Ball,
+                frame_parent: Transform::from_translation(at - parent_at),
+                frame_child: Transform::from_translation(at - child_at),
+                axis: Vec3::X,
+            })
+            .unwrap();
+        eye_joint = Some(joint);
+    }
+    let eye_joint = eye_joint.unwrap();
+    car.world.set_reaction_readout(true).unwrap();
+    car.settle(0.5);
+    let (mut clutch, mut ratio, mut slip) = (Vec::new(), Vec::new(), Vec::new());
+    let gear = 4.5 * 18.0;
+    let trailer_mass = trailer_spec.total_mass();
+    for _ in 0..(10.0 / H) as usize {
+        car.vehicle
+            .apply(
+                &mut car.world,
+                VehicleInput {
+                    throttle: 1.0,
+                    ..Default::default()
+                },
+                H,
+            )
+            .unwrap();
+        trailer
+            .apply(
+                &mut car.world,
+                VehicleInput {
+                    brake: 1.0,
+                    ..Default::default()
+                },
+                H,
+            )
+            .unwrap();
+        let tractor = &mut car.vehicle;
+        car.world
+            .step_with_forces(
+                H,
+                |_, _| false,
+                |_, state, h, forces| tractor.drive(state, h, forces),
+            )
+            .unwrap();
+        let state = &car.vehicle.powertrain.as_ref().unwrap().state;
+        clutch.push(state.clutch_torque);
+        let spin = car.vehicle.readout().iter().map(|w| w.spin).sum::<Real>() / 4.0;
+        slip.push(state.engine_speed - gear * spin);
+        let pull = car.world.joint_reaction(eye_joint).unwrap().child.linear;
+        ratio.push(pull.x / (TRAILER_MU * (trailer_mass * G - pull.y)));
+    }
+    let tail = &clutch[clutch.len() / 2..];
+    let mean = tail.iter().sum::<Real>() / tail.len() as Real;
+    let jump = tail
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, Real::max);
+    let ratio = ratio[ratio.len() / 2..].iter().sum::<Real>() / (ratio.len() / 2) as Real;
+    assert!(
+        (ratio - 1.0).abs() < 0.02,
+        "drawbar pull / mu (m g - lift) {ratio}"
+    );
+    assert!(
+        mean > 0.0 && jump < 0.02 * mean,
+        "clutch torque jumps {jump} N m between steps around {mean} N m"
+    );
+    let slip = slip[slip.len() / 2..].iter().sum::<Real>() / (slip.len() / 2) as Real;
+    let locked = mean / 400.0;
+    assert!(
+        (slip - locked).abs() < 0.5,
+        "clutch slips {slip} rad/s; a locked clutch carrying {mean} N m slips {locked} rad/s"
     );
 }

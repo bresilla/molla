@@ -291,8 +291,7 @@ impl Machine {
     pub fn settle(&mut self, world: &mut RigidWorld, seconds: f64) -> Result<()> {
         let dt = 1.0 / 120.0;
         for _ in 0..(seconds / dt) as usize {
-            self.vehicle.apply(world, Default::default(), dt)?;
-            world.step(dt)?;
+            self.vehicle.step(world, Default::default(), dt)?;
         }
         Ok(())
     }
