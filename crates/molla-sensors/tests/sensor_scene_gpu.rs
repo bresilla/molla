@@ -8,7 +8,7 @@ use molla_sensors::{
     LidarBatch, LidarPattern, LidarScan, Raycaster, ScanMetadata, SensorScene, SensorSceneOptions,
     SensorSceneRemap, UnsupportedGeometryPolicy,
 };
-use molla_sim::{BodyParams, Control, Heightfield, Model, ModelBuilder, State, TriMesh};
+use molla_sim::{BodyParams, Control, Heightfield, Model, ModelBuilder, SdfShape, State, TriMesh};
 use std::{sync::Mutex, time::Duration};
 
 static GPU: Mutex<()> = Mutex::new(());
@@ -866,4 +866,54 @@ fn grazing_long_strip_matches_oracle_and_degenerate_triangle_is_inert() {
     }
     assert_eq!(hits[3].shape_id, None, "{:?}", hits[3]);
     assert_eq!(hits[4].shape_id, None, "{:?}", hits[4]);
+}
+
+/// Analytic SDF shapes are meshed at their zero level: rays hit a torus tube and a
+/// sphere on a moving body where the SDF is zero and pass through the torus hole.
+#[test]
+#[ignore = "requires GPU"]
+fn rays_hit_sdf_shapes_at_their_zero_level() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().unwrap();
+    let mut builder = ModelBuilder::new();
+    let body = builder.add_body(BodyParams::new().with_position(Vec3::X * 4.0));
+    let torus = builder.add_sdf(SdfShape::Torus {
+        major: 1.0,
+        minor: 0.25,
+    });
+    let ball = builder.add_sdf(SdfShape::Sphere { r: 0.5 });
+    builder
+        .add_shape_sdf(BodyId::NONE, torus, Transform::IDENTITY)
+        .unwrap();
+    builder
+        .add_shape_sdf(body, ball, Transform::from_translation(Vec3::Y * 0.5))
+        .unwrap();
+    let (model, state) = upload(&engine, builder);
+    let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
+    assert!(scene.unsupported_shapes().is_empty());
+    let mut rays = Raycaster::new(&engine, 4).unwrap();
+    let hits = rays
+        .cast_scene(
+            &engine,
+            &scene,
+            &state,
+            &[
+                Vec3::new(1.0, 5.0, 0.0),
+                Vec3::new(0.0, 5.0, 0.0),
+                Vec3::new(4.0, 5.0, 0.0),
+                Vec3::new(-3.0, 0.0, 0.0),
+            ],
+            &[Vec3::NEG_Y, Vec3::NEG_Y, Vec3::NEG_Y, Vec3::X],
+            20.0,
+        )
+        .unwrap();
+    assert_eq!(hits[0].shape_id, Some(0));
+    assert!((hits[0].t - 4.75).abs() < 0.01, "torus top {}", hits[0].t);
+    assert!(hits[0].normal.dot(Vec3::Y) > 0.99, "{:?}", hits[0].normal);
+    assert_eq!(hits[1].shape_id, None, "ray through the hole hit {}", hits[1].t);
+    assert_eq!(hits[2].shape_id, Some(1));
+    assert_eq!(hits[2].body_id, body);
+    assert!((hits[2].t - 4.0).abs() < 0.01, "sphere top {}", hits[2].t);
+    assert_eq!(hits[3].shape_id, Some(0));
+    assert!((hits[3].t - 1.75).abs() < 0.01, "torus side {}", hits[3].t);
 }

@@ -1,8 +1,7 @@
-//! Expanding Polytope Algorithm — given a 4-vertex GJK simplex that
-//! contains the origin, EPA grows the simplex by repeatedly finding
-//! the polytope face closest to the origin and pushing a new support
-//! point past it. Termination yields the penetration depth + contact
-//! normal.
+//! Expanding Polytope Algorithm: given a GJK simplex that encloses the
+//! origin, grow a polytope inside the Minkowski difference until the
+//! face nearest the origin lies on its boundary. That face gives the
+//! penetration depth and normal.
 //!
 //! Reference: van den Bergen, *Proximity Queries and Penetration
 //! Depth Computation on 3D Game Objects* (2001).
@@ -10,39 +9,32 @@
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::ShapeGeometry;
 
-use crate::gjk::{GjkSimplex, SupportPoint};
-use crate::support::{support, support_with_hulls};
+use crate::gjk::{GjkSimplex, SupportPoint, bary_triangle, support_point};
+use crate::support::{Placed, SupportMap};
 
 /// Result of EPA: the penetration depth and the contact normal
 /// (pointing from A into B), plus closest points on each shape.
 #[derive(Copy, Clone, Debug)]
 pub struct EpaContact {
-    /// Closest point on shape A (world frame).
+    /// Witness point on shape A (world frame).
     pub point_a: Vec3,
-    /// Closest point on shape B (world frame).
+    /// Witness point on shape B (world frame).
     pub point_b: Vec3,
-    /// Normal pointing from A into B (unit vector). XPBD's
-    /// "contact normal a→b" convention.
+    /// Unit normal pointing from A into B.
     pub normal: Vec3,
     /// Penetration depth (positive).
     pub depth: Real,
 }
 
-/// One face of the EPA polytope: indices into `vertices` plus the
-/// face plane's outward normal and distance from origin.
 #[derive(Copy, Clone, Debug)]
 struct Face {
-    /// Vertex indices, oriented so `(b−a)×(c−a)` points away from
-    /// the polytope interior.
+    /// Vertex indices wound so `(b−a)×(c−a)` points out of the polytope.
     indices: [usize; 3],
-    /// Outward unit normal.
     normal: Vec3,
-    /// Distance from origin to the plane along `normal`.
     distance: Real,
 }
 
-/// Run EPA. Requires the GJK simplex to be a 4-vertex tetra
-/// containing the origin.
+/// Run EPA on two placed shapes.
 pub fn epa(
     geom_a: ShapeGeometry,
     xf_a: &Transform,
@@ -53,7 +45,7 @@ pub fn epa(
     epa_with_hulls(geom_a, xf_a, geom_b, xf_b, simplex, &[])
 }
 
-/// `epa` variant with access to a hull table.
+/// `epa` resolving convex hulls through `hulls`.
 pub fn epa_with_hulls(
     geom_a: ShapeGeometry,
     xf_a: &Transform,
@@ -62,170 +54,128 @@ pub fn epa_with_hulls(
     simplex: &GjkSimplex,
     hulls: &[Vec<Vec3>],
 ) -> Option<EpaContact> {
-    let mut vertices: Vec<SupportPoint> = simplex.points.clone();
-    // GJK may terminate with a 1, 2, or 3-vertex simplex when the
-    // Minkowski difference's closest feature passes through the
-    // origin (radially-symmetric shapes do this). EPA needs a 3D
-    // tetra strictly containing the origin. The simplex-padding
-    // strategy can fail on degenerate symmetries (e.g. two
-    // co-linear sphere centres → simplex on the X axis), so when
-    // the polytope can't be built from the simplex alone we fall
-    // back to a fresh 4-vertex tetra built from cardinal-axis
-    // support points.
-    let faces = build_initial_faces_or_fallback(&mut vertices, geom_a, xf_a, geom_b, xf_b, hulls)?;
-    let mut faces = faces;
+    epa_maps(
+        &Placed {
+            geom: geom_a,
+            xf: *xf_a,
+            hulls,
+        },
+        &Placed {
+            geom: geom_b,
+            xf: *xf_b,
+            hulls,
+        },
+        simplex,
+    )
+}
 
-    const MAX_ITERS: usize = 64;
-    const TOL: Real = 1e-6;
+const MAX_ITERS: usize = 128;
+
+/// EPA on two support maps.
+pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
+    a: &A,
+    b: &B,
+    simplex: &GjkSimplex,
+) -> Option<EpaContact> {
+    let mut vertices: Vec<SupportPoint> = simplex.points.clone();
+    let mut faces = initial_faces(&mut vertices, a, b)?;
+    let scale = vertices.iter().map(|v| v.w.length()).fold(0.0, Real::max);
+    let tolerance = 1e-12 * scale.max(Real::MIN_POSITIVE);
 
     for _ in 0..MAX_ITERS {
-        // Pick the face nearest to the origin.
-        let (face_idx, face) = nearest_face(&faces);
-
-        // Get a new support point past that face.
-        let new = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, face.normal);
-
-        // Distance from origin to the new support point along the
-        // face normal — i.e. how much further the polytope can
-        // extend in that direction.
-        let dist_new = new.w.dot(face.normal);
-        if dist_new - face.distance < TOL {
-            // Converged — the face is on the polytope boundary.
-            return Some(extract_contact(&vertices, &faces[face_idx]));
+        let face_idx = nearest_face(&faces)?;
+        let face = faces[face_idx];
+        let new = support_point(a, b, face.normal);
+        if new.w.dot(face.normal) - face.distance <= tolerance {
+            return Some(extract_contact(&vertices, &face));
         }
-
-        // Expand: remove all faces whose outward normal can "see"
-        // the new vertex (i.e. new is in front of them), collect
-        // the silhouette edges, and re-stitch a fan from the new
-        // vertex.
         let new_idx = vertices.len();
         vertices.push(new);
 
-        let mut visible_faces: Vec<usize> = Vec::new();
-        for (i, f) in faces.iter().enumerate() {
-            let v = new.w - vertices[f.indices[0]].w;
-            if f.normal.dot(v) > 0.0 {
-                visible_faces.push(i);
-            }
-        }
-        if visible_faces.is_empty() {
-            // Numerical issue — return what we have.
-            return Some(extract_contact(&vertices, &faces[face_idx]));
-        }
-
-        // Collect silhouette as DIRECTED edges from visible faces.
-        // An edge (a→b) is in exactly one visible face iff its
-        // canonical form doesn't appear elsewhere.
         let mut directed: Vec<(usize, usize)> = Vec::new();
-        for &fi in &visible_faces {
-            let f = &faces[fi];
-            for k in 0..3 {
-                let a = f.indices[k];
-                let b = f.indices[(k + 1) % 3];
-                // Cancel against any reverse edge from an adjacent
-                // visible face (b→a means the two faces shared this
-                // edge — interior to the visible region, not silhouette).
-                if let Some(p) = directed.iter().position(|&(x, y)| x == b && y == a) {
-                    directed.remove(p);
-                } else {
-                    directed.push((a, b));
+        let mut visible = Vec::new();
+        for (i, f) in faces.iter().enumerate() {
+            if f.normal.dot(new.w - vertices[f.indices[0]].w) > 0.0 {
+                visible.push(i);
+                for k in 0..3 {
+                    let (s, e) = (f.indices[k], f.indices[(k + 1) % 3]);
+                    if let Some(p) = directed.iter().position(|&(x, y)| x == e && y == s) {
+                        directed.swap_remove(p);
+                    } else {
+                        directed.push((s, e));
+                    }
                 }
             }
         }
-
-        // Remove visible faces (back-to-front so indices stay valid).
-        let mut visible_sorted = visible_faces.clone();
-        visible_sorted.sort_unstable_by(|a, b| b.cmp(a));
-        for i in visible_sorted {
-            faces.swap_remove(i);
+        if visible.is_empty() {
+            return Some(extract_contact(&vertices, &face));
         }
-
-        // Add new fan faces. Each silhouette edge (a→b) becomes a
-        // new triangle (a, b, new_idx) — the original face's outward
-        // winding plus the new vertex naturally orients the new
-        // triangle outward.
-        for &(a, b) in &directed {
-            let va = vertices[a].w;
-            let vb = vertices[b].w;
-            let v_new = vertices[new_idx].w;
-            let n_raw = (vb - va).cross(v_new - va);
-            let len = n_raw.length();
-            if len < 1e-12 {
-                continue; // degenerate
+        let mut added = Vec::with_capacity(directed.len());
+        for (s, e) in directed {
+            let (vs, ve, vn) = (vertices[s].w, vertices[e].w, vertices[new_idx].w);
+            let raw = (ve - vs).cross(vn - vs);
+            let len = raw.length();
+            if !(len > 1e-12 * scale * scale) {
+                return Some(extract_contact(&vertices, &face));
             }
-            let n = n_raw / len;
-            let dist = va.dot(n).max(0.0);
-            faces.push(Face {
-                indices: [a, b, new_idx],
-                normal: n,
-                distance: dist,
+            let normal = raw / len;
+            added.push(Face {
+                indices: [s, e, new_idx],
+                normal,
+                distance: vs.dot(normal).max(0.0),
             });
         }
+        for &i in visible.iter().rev() {
+            faces.swap_remove(i);
+        }
+        faces.extend(added);
+        if faces.is_empty() {
+            return None;
+        }
     }
-
-    // Iter cap: return current best face.
-    let (idx, _) = nearest_face(&faces);
+    let idx = nearest_face(&faces)?;
     Some(extract_contact(&vertices, &faces[idx]))
 }
 
-/// Build EPA's initial polytope, falling back to a fresh
-/// cardinal-axis tetra if the simplex pad fails or produces a
-/// degenerate (origin-on-face) configuration.
-fn build_initial_faces_or_fallback(
+/// The starting tetrahedron: the GJK simplex padded to four points, or
+/// four diagonal supports when padding cannot enclose the origin.
+fn initial_faces<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     vertices: &mut Vec<SupportPoint>,
-    geom_a: ShapeGeometry,
-    xf_a: &Transform,
-    geom_b: ShapeGeometry,
-    xf_b: &Transform,
-    hulls: &[Vec<Vec3>],
+    a: &A,
+    b: &B,
 ) -> Option<Vec<Face>> {
-    if pad_to_tetra(vertices, geom_a, xf_a, geom_b, xf_b, hulls)
-        && let Some(f) = build_initial_faces(vertices)
+    if pad_to_tetra(vertices, a, b)
+        && let Some(faces) = tetra_faces(vertices)
+        && faces.iter().all(|face| face.distance > 0.0)
     {
-        // Reject if origin lies on any face (face.distance == 0).
-        // That signals a degenerate / coplanar tetra that EPA
-        // can't escape from.
-        if f.iter().all(|face| face.distance > 1e-6) {
-            return Some(f);
-        }
+        return Some(faces);
     }
-    // Fallback: 4 cardinal-axis support points.
     vertices.clear();
-    let dirs = [
+    for d in [
         Vec3::new(1.0, 1.0, 1.0),
         Vec3::new(-1.0, -1.0, 1.0),
         Vec3::new(-1.0, 1.0, -1.0),
         Vec3::new(1.0, -1.0, -1.0),
-    ];
-    for d in dirs {
-        vertices.push(compute_support(geom_a, xf_a, geom_b, xf_b, hulls, d));
+    ] {
+        vertices.push(support_point(a, b, d));
     }
-    build_initial_faces(vertices)
+    tetra_faces(vertices)
 }
 
-/// Pad a 1, 2, or 3-vertex simplex up to a 4-vertex tetrahedron by
-/// querying support points along axes orthogonal to the existing
-/// simplex's affine span. Returns `false` if the shapes are too
-/// degenerate for EPA to make progress (rare — flat shapes /
-/// zero-volume Minkowski difference).
-fn pad_to_tetra(
+/// Pad a 1-, 2- or 3-point simplex to a tetrahedron with supports
+/// along directions orthogonal to its span.
+fn pad_to_tetra<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     vs: &mut Vec<SupportPoint>,
-    geom_a: ShapeGeometry,
-    xf_a: &Transform,
-    geom_b: ShapeGeometry,
-    xf_b: &Transform,
-    hulls: &[Vec<Vec3>],
+    a: &A,
+    b: &B,
 ) -> bool {
     if vs.is_empty() {
         return false;
     }
     if vs.len() == 1 {
-        // Pick an arbitrary direction and find a second point on the
-        // opposite side of the origin.
-        let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-        for d in axes {
-            let p = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, d);
-            if (p.w - vs[0].w).length_squared() > 1e-12 {
+        for d in [Vec3::X, Vec3::Y, Vec3::Z, -Vec3::X, -Vec3::Y, -Vec3::Z] {
+            let p = support_point(a, b, d);
+            if (p.w - vs[0].w).length_squared() > 0.0 {
                 vs.push(p);
                 break;
             }
@@ -235,207 +185,95 @@ fn pad_to_tetra(
         }
     }
     if vs.len() == 2 {
-        // The segment passes through origin (GJK guarantee for the
-        // 2-vertex overlap case). Find a direction perpendicular to
-        // it; query support both ways and pick the side whose
-        // support projects further in that direction (so the
-        // resulting triangle has finite area in the perpendicular
-        // direction).
         let seg = vs[1].w - vs[0].w;
-        let len = seg.length();
-        if len < 1e-12 {
-            return false;
-        }
-        let s = seg / len;
-        let (ax, ay, az) = (s.x.abs(), s.y.abs(), s.z.abs());
-        let other = if ax <= ay && ax <= az {
-            Vec3::X
-        } else if ay <= az {
-            Vec3::Y
+        let perp = seg.normalize().any_orthonormal_vector();
+        let p_pos = support_point(a, b, perp);
+        let p_neg = support_point(a, b, -perp);
+        let pick = if (p_pos.w - vs[0].w).dot(perp) >= (p_neg.w - vs[0].w).dot(-perp) {
+            p_pos
         } else {
-            Vec3::Z
+            p_neg
         };
-        let perp = s.cross(other).normalize_or_zero();
-        if perp.length_squared() < 1e-12 {
+        if (pick.w - vs[0].w).cross(seg).length_squared() <= 0.0 {
             return false;
         }
-        // For the 3-vertex triangle to "contain" the origin's
-        // projection in 2D, both perpendicular sides matter — but
-        // only one fits in the simplex. Pick the side whose support
-        // is further along that direction; the 4th-vertex padding
-        // (next branch) puts a point on the other side perpendicular
-        // to the triangle plane, which together usually wraps the
-        // origin.
-        let p_pos = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, perp);
-        let p_neg = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, -perp);
-        let proj_pos = (p_pos.w - vs[0].w).dot(perp);
-        let proj_neg = (p_neg.w - vs[0].w).dot(-perp);
-        if proj_pos >= proj_neg {
-            vs.push(p_pos);
-        } else {
-            vs.push(p_neg);
-        }
-        if (vs[2].w - vs[0].w).cross(seg).length() < 1e-9 {
-            return false;
-        }
+        vs.push(pick);
     }
     if vs.len() == 3 {
-        // Find direction perpendicular to the triangle plane and
-        // pick the support point on the side that puts the origin
-        // INSIDE the resulting tetra. If the origin's signed
-        // distance from the triangle plane is `s`, the 4th vertex
-        // must be on the opposite-`s` side.
-        let n_raw = (vs[1].w - vs[0].w).cross(vs[2].w - vs[0].w);
-        let len = n_raw.length();
-        if len < 1e-12 {
+        let raw = (vs[1].w - vs[0].w).cross(vs[2].w - vs[0].w);
+        if !(raw.length_squared() > 0.0) {
             return false;
         }
-        let n = n_raw / len;
-        // Origin's signed distance from triangle plane:
-        //   d_origin = (0 - vs[0].w) · n = -vs[0].w · n
-        let d_origin = -vs[0].w.dot(n);
-        // Pick a search direction whose support places v3 on the
-        // OPPOSITE side of the triangle from the origin.
-        let pick = if d_origin > 0.0 { -n } else { n };
-        let p = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, pick);
-        // Verify v3 lies on the expected side (Minkowski-diff might
-        // not be thick enough — bail if it doesn't).
-        let v3_signed = (p.w - vs[0].w).dot(n);
-        let opposite_to_origin = if d_origin > 0.0 {
-            v3_signed < -1e-9
-        } else {
-            v3_signed > 1e-9
-        };
-        if !opposite_to_origin {
-            // Try the other direction as a last resort — origin may
-            // happen to lie exactly on the triangle plane, in which
-            // case either side works.
-            let p_alt = compute_support(geom_a, xf_a, geom_b, xf_b, hulls, -pick);
-            let alt_signed = (p_alt.w - vs[0].w).dot(n);
-            if alt_signed.abs() < 1e-9 {
+        let n = raw.normalize();
+        let origin_side = -vs[0].w.dot(n);
+        let toward = if origin_side > 0.0 { -n } else { n };
+        let mut p = support_point(a, b, toward);
+        if (p.w - vs[0].w).dot(toward) <= 0.0 {
+            p = support_point(a, b, -toward);
+            if (p.w - vs[0].w).dot(n).abs() <= 0.0 {
                 return false;
             }
-            vs.push(p_alt);
-        } else {
-            vs.push(p);
         }
+        vs.push(p);
     }
-    true
+    vs.len() >= 4
 }
 
-fn nearest_face(faces: &[Face]) -> (usize, Face) {
-    let mut best_idx = 0;
-    let mut best_dist = Real::INFINITY;
-    for (i, f) in faces.iter().enumerate() {
-        if f.distance < best_dist {
-            best_dist = f.distance;
-            best_idx = i;
-        }
-    }
-    (best_idx, faces[best_idx])
+fn nearest_face(faces: &[Face]) -> Option<usize> {
+    faces
+        .iter()
+        .enumerate()
+        .min_by(|x, y| x.1.distance.total_cmp(&y.1.distance))
+        .map(|(i, _)| i)
 }
 
-#[inline]
-fn compute_support(
-    geom_a: ShapeGeometry,
-    xf_a: &Transform,
-    geom_b: ShapeGeometry,
-    xf_b: &Transform,
-    hulls: &[Vec<Vec3>],
-    dir: Vec3,
-) -> SupportPoint {
-    let a = support_with_hulls(geom_a, xf_a, dir, hulls);
-    let b = support_with_hulls(geom_b, xf_b, -dir, hulls);
-    SupportPoint { w: a - b, a, b }
-}
-
-#[allow(dead_code)]
-fn _suppress_unused_support_warning(g: ShapeGeometry, xf: &Transform, d: Vec3) -> Vec3 {
-    support(g, xf, d)
-}
-
-/// Build the initial 4-face polytope from a tetra simplex,
-/// orienting each face so its outward normal points away from the
-/// 4th vertex (i.e., away from the polytope interior). Returns
-/// `None` if any face's outward plane contains the origin (with the
-/// same orientation), which indicates a degenerate polytope EPA
-/// can't escape from.
-fn build_initial_faces(vertices: &[SupportPoint]) -> Option<Vec<Face>> {
+/// Four outward faces of a tetrahedron; `None` when it is flat.
+fn tetra_faces(vertices: &[SupportPoint]) -> Option<Vec<Face>> {
     if vertices.len() < 4 {
         return None;
     }
-    let combos: [([usize; 3], usize); 4] = [
+    let mut faces = Vec::with_capacity(4);
+    for (mut idx, opp) in [
         ([0, 1, 2], 3),
         ([0, 2, 3], 1),
         ([0, 3, 1], 2),
         ([1, 3, 2], 0),
-    ];
-    let mut faces = Vec::with_capacity(4);
-    for (mut idx, opp) in combos {
+    ] {
         let v0 = vertices[idx[0]].w;
-        let v1 = vertices[idx[1]].w;
-        let v2 = vertices[idx[2]].w;
-        let v_opp = vertices[opp].w;
-        let mut n = (v1 - v0).cross(v2 - v0);
+        let mut n = (vertices[idx[1]].w - v0).cross(vertices[idx[2]].w - v0);
         let len = n.length();
-        if len < 1e-12 {
+        if !(len > 0.0) {
             return None;
         }
         n /= len;
-        if n.dot(v_opp - v0) > 0.0 {
+        if n.dot(vertices[opp].w - v0) > 0.0 {
             n = -n;
             idx.swap(1, 2);
         }
-        let distance = v0.dot(n);
         faces.push(Face {
             indices: idx,
             normal: n,
-            distance: distance.max(0.0),
+            distance: v0.dot(n).max(0.0),
         });
     }
     Some(faces)
 }
 
-/// Extract closest-points on each shape from the EPA face's
-/// barycentrics, plus the contact normal + depth.
+/// Witness points from the face's barycentrics, plus normal and depth.
 fn extract_contact(vertices: &[SupportPoint], face: &Face) -> EpaContact {
-    // Project the origin onto the face plane to get barycentric
-    // weights, then mix `point_a` and `point_b` by those weights.
-    let v0 = vertices[face.indices[0]];
-    let v1 = vertices[face.indices[1]];
-    let v2 = vertices[face.indices[2]];
-    let proj = face.normal * face.distance;
-    let (u, v, w) = barycentric(v0.w, v1.w, v2.w, proj);
-    let pa = v0.a * u + v1.a * v + v2.a * w;
-    let pb = v0.b * u + v1.b * v + v2.b * w;
+    let [i, j, k] = face.indices;
+    let (u, v, w) = bary_triangle(
+        vertices[i].w,
+        vertices[j].w,
+        vertices[k].w,
+        face.normal * face.distance,
+    );
     EpaContact {
-        point_a: pa,
-        point_b: pb,
-        // EPA's face normal points OUT of the polytope, which in
-        // Minkowski space `A − B` is `A → B` direction. Matches
-        // molla's contact-normal convention.
+        point_a: vertices[i].a * u + vertices[j].a * v + vertices[k].a * w,
+        point_b: vertices[i].b * u + vertices[j].b * v + vertices[k].b * w,
         normal: face.normal,
         depth: face.distance.max(0.0),
     }
-}
-
-fn barycentric(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
-    let v0 = b - a;
-    let v1 = c - a;
-    let v2 = p - a;
-    let d00 = v0.dot(v0);
-    let d01 = v0.dot(v1);
-    let d11 = v1.dot(v1);
-    let d20 = v2.dot(v0);
-    let d21 = v2.dot(v1);
-    let denom = d00 * d11 - d01 * d01;
-    if denom.abs() < 1e-24 {
-        return (1.0, 0.0, 0.0);
-    }
-    let v = (d11 * d20 - d01 * d21) / denom;
-    let w = (d00 * d21 - d01 * d20) / denom;
-    let u = 1.0 - v - w;
-    (u, v, w)
 }
 
 #[cfg(test)]
@@ -443,116 +281,67 @@ mod tests {
     use super::super::gjk::{GjkResult, gjk};
     use super::*;
 
+    fn overlap(
+        geom_a: ShapeGeometry,
+        xf_a: &Transform,
+        geom_b: ShapeGeometry,
+        xf_b: &Transform,
+    ) -> EpaContact {
+        let GjkResult::Overlap(simplex) = gjk(geom_a, xf_a, geom_b, xf_b) else {
+            panic!("expected overlap");
+        };
+        epa(geom_a, xf_a, geom_b, xf_b, &simplex).expect("epa")
+    }
+
     #[test]
     fn epa_two_overlapping_spheres() {
-        // A: r=1 at origin, B: r=1 at (1.5, 0, 0). Centres 1.5 apart,
-        // sum radii 2 → overlap = 0.5 along +X. Normal a→b = +X.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
-        let res = gjk(
+        let c = overlap(
             ShapeGeometry::Sphere { radius: 1.0 },
-            &xf_a,
+            &Transform::IDENTITY,
             ShapeGeometry::Sphere { radius: 1.0 },
-            &xf_b,
+            &Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
         );
-        let simplex = match res {
-            GjkResult::Overlap(s) => s,
-            _ => panic!("expected overlap"),
-        };
-        let contact = epa(
-            ShapeGeometry::Sphere { radius: 1.0 },
-            &xf_a,
-            ShapeGeometry::Sphere { radius: 1.0 },
-            &xf_b,
-            &simplex,
-        )
-        .expect("epa");
+        assert!((c.depth - 0.5).abs() < 5e-2, "depth {}", c.depth);
         assert!(
-            (contact.depth - 0.5).abs() < 5e-2,
-            "depth: got {} expected 0.5",
-            contact.depth
-        );
-        assert!(
-            (contact.normal - Vec3::X).length() < 5e-2,
-            "normal: got {:?}",
-            contact.normal
+            (c.normal - Vec3::X).length() < 5e-2,
+            "normal {:?}",
+            c.normal
         );
     }
 
     #[test]
     fn epa_box_box_overlap_axis_aligned() {
-        // Box A at origin half=1, box B at (1.5, 0, 0) half=1.
-        // Overlap along +X = 0.5. Normal a→b = +X.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
-        let res = gjk(
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_a,
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_b,
-        );
-        let simplex = match res {
-            GjkResult::Overlap(s) => s,
-            _ => panic!("expected overlap"),
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(1.0),
         };
-        let contact = epa(
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_a,
-            ShapeGeometry::Box {
-                half_extents: Vec3::splat(1.0),
-            },
-            &xf_b,
-            &simplex,
-        )
-        .expect("epa");
-        assert!(
-            (contact.depth - 0.5).abs() < 5e-2,
-            "depth: got {}",
-            contact.depth
+        let c = overlap(
+            cube,
+            &Transform::IDENTITY,
+            cube,
+            &Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
         );
-        // Normal should be along ±X (face axis).
+        assert!((c.depth - 0.5).abs() < 1e-12, "depth {}", c.depth);
         assert!(
-            contact.normal.x.abs() > 0.95,
-            "normal: got {:?}",
-            contact.normal
+            (c.normal - Vec3::X).length() < 1e-12,
+            "normal {:?}",
+            c.normal
         );
     }
 
     #[test]
     fn epa_capsule_box_overlap() {
-        // Capsule along Y at origin, half_h=0.5 r=0.4. Box at (0.5,0,0)
-        // half=0.5. Capsule reaches +X to x=0.4; box -X face at x=0.
-        // Overlap along +X = 0.4.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(0.5, 0.0, 0.0));
-        let geom_a = ShapeGeometry::Capsule {
-            half_height: 0.5,
-            radius: 0.4,
-        };
-        let geom_b = ShapeGeometry::Box {
-            half_extents: Vec3::splat(0.5),
-        };
-        let res = gjk(geom_a, &xf_a, geom_b, &xf_b);
-        let simplex = match res {
-            GjkResult::Overlap(s) => s,
-            _ => panic!("expected overlap"),
-        };
-        let contact = epa(geom_a, &xf_a, geom_b, &xf_b, &simplex).expect("epa");
-        assert!(
-            (contact.depth - 0.4).abs() < 5e-2,
-            "depth: got {} expected ~0.4",
-            contact.depth
+        let c = overlap(
+            ShapeGeometry::Capsule {
+                half_height: 0.5,
+                radius: 0.4,
+            },
+            &Transform::IDENTITY,
+            ShapeGeometry::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            &Transform::from_translation(Vec3::new(0.5, 0.0, 0.0)),
         );
-        assert!(
-            contact.normal.x > 0.9,
-            "normal should point +X, got {:?}",
-            contact.normal
-        );
+        assert!((c.depth - 0.4).abs() < 5e-2, "depth {}", c.depth);
+        assert!(c.normal.x > 0.9, "normal {:?}", c.normal);
     }
 }

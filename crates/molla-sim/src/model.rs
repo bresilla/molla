@@ -694,6 +694,12 @@ pub struct Model {
     pub shape_torsional_friction: Buffer<Real>,
     /// Per-shape restitution. Same `NaN` sentinel + max-rule as friction.
     pub shape_restitution: Buffer<Real>,
+    /// Per-shape contact margin (m): contacts act once the surfaces are
+    /// closer than the larger margin of the pair. Missing entries are 0.
+    pub shape_margin: Vec<Real>,
+    /// Per-shape contact gap (m): contacts are reported, inactive, out to
+    /// the larger margin plus the larger gap of the pair. Missing entries are 0.
+    pub shape_gap: Vec<Real>,
     /// Triangle-mesh storage. `ShapeGeometry::TriMesh { mesh_id }`
     /// references entries here.
     pub meshes: Vec<TriMesh>,
@@ -1280,6 +1286,8 @@ impl Model {
             shape_rolling_friction: Buffer::from_vec(Vec::new(), s),
             shape_torsional_friction: Buffer::from_vec(Vec::new(), s),
             shape_restitution: Buffer::from_vec(Vec::new(), s),
+            shape_margin: Vec::new(),
+            shape_gap: Vec::new(),
             meshes: Vec::new(),
             hulls: Vec::new(),
             heightfields: Vec::new(),

@@ -1,0 +1,1382 @@
+//! Contact manifolds between convex shapes.
+//!
+//! GJK measures the distance between the shapes' cores; EPA followed by a
+//! shift-and-remeasure refinement finds the direction of least penetration.
+//! The supporting features of both shapes along that direction are then
+//! clipped against each other, and the result is reduced to at most
+//! [`MAX_MANIFOLD_POINTS`] points.
+
+use std::collections::HashMap;
+
+use molla_math::{Real, Transform, Vec3};
+use molla_sim::ShapeGeometry;
+
+use crate::contact_reduction::spread_indices;
+use crate::epa::epa_maps;
+use crate::gjk::{GjkResult, bary_triangle, gjk_maps};
+use crate::hull::convex_hull;
+use crate::support::{Placed, Shifted, SupportMap, support_extent};
+
+/// Most points kept per shape pair.
+pub const MAX_MANIFOLD_POINTS: usize = 4;
+
+const REFINE_ITERS: usize = 48;
+const FEATURE_SPLIT: Real = std::f64::consts::FRAC_1_SQRT_2 as Real;
+const ACTIVE_EDGE_COS: Real = 0.996_194_698_091_745_5;
+const SDF_ITERS: usize = 40;
+
+/// One contact between two shapes: a point on each surface, the unit
+/// normal from A toward B, and the signed separation along it (negative
+/// while the shapes overlap). `point_b = point_a + normal * separation`.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct ContactPoint {
+    pub point_a: Vec3,
+    pub point_b: Vec3,
+    pub normal: Vec3,
+    pub separation: Real,
+}
+
+impl ContactPoint {
+    /// The same contact seen from B.
+    #[must_use]
+    pub fn flipped(self) -> Self {
+        Self {
+            point_a: self.point_b,
+            point_b: self.point_a,
+            normal: -self.normal,
+            separation: self.separation,
+        }
+    }
+
+    /// Point halfway between the two surfaces.
+    #[must_use]
+    pub fn midpoint(&self) -> Vec3 {
+        (self.point_a + self.point_b) * 0.5
+    }
+}
+
+/// Faces of a convex hull with coplanar triangles merged into polygons.
+#[derive(Clone, Debug, Default)]
+pub struct Polytope {
+    vertices: Vec<Vec3>,
+    faces: Vec<(Vec3, Vec<u32>)>,
+}
+
+impl Polytope {
+    /// Hull faces of `points` in their own frame.
+    #[must_use]
+    pub fn new(points: &[Vec3]) -> Self {
+        let mesh = convex_hull(points);
+        let mut faces: Vec<(Vec3, Vec<u32>)> = Vec::new();
+        for tri in &mesh.faces {
+            let [a, b, c] = tri.map(|i| mesh.vertices[i as usize]);
+            let raw = (b - a).cross(c - a);
+            let len = raw.length();
+            if !(len > 0.0) {
+                continue;
+            }
+            let normal = raw / len;
+            match faces
+                .iter_mut()
+                .find(|face| face.0.dot(normal) > 1.0 - 1e-9)
+            {
+                Some(face) => face.1.extend_from_slice(tri),
+                None => faces.push((normal, tri.to_vec())),
+            }
+        }
+        for (normal, ring) in &mut faces {
+            ring.sort_unstable();
+            ring.dedup();
+            let centre = ring
+                .iter()
+                .map(|&i| mesh.vertices[i as usize])
+                .sum::<Vec3>()
+                / ring.len() as Real;
+            let u = (mesh.vertices[ring[0] as usize] - centre).normalize_or_zero();
+            let v = normal.cross(u);
+            let angle = |i: &u32| {
+                let d = mesh.vertices[*i as usize] - centre;
+                d.dot(v).atan2(d.dot(u))
+            };
+            ring.sort_by(|i, j| angle(i).total_cmp(&angle(j)));
+        }
+        Self {
+            vertices: mesh.vertices,
+            faces,
+        }
+    }
+
+    /// Number of merged faces.
+    #[must_use]
+    pub fn face_count(&self) -> usize {
+        self.faces.len()
+    }
+
+    /// Vertices of the face whose outward normal is closest to `dir`.
+    fn face_toward(&self, dir: Vec3) -> Vec<Vec3> {
+        self.faces
+            .iter()
+            .max_by(|x, y| x.0.dot(dir).total_cmp(&y.0.dot(dir)))
+            .map(|face| face.1.iter().map(|&i| self.vertices[i as usize]).collect())
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+enum Core<'a> {
+    Point(Vec3),
+    Segment(Vec3, Vec3),
+    Shape(Placed<'a>),
+}
+
+impl SupportMap for Core<'_> {
+    fn support(&self, dir: Vec3) -> Vec3 {
+        match self {
+            Core::Point(p) => *p,
+            Core::Segment(a, b) => {
+                if (*b - *a).dot(dir) > 0.0 {
+                    *b
+                } else {
+                    *a
+                }
+            }
+            Core::Shape(s) => s.support(dir),
+        }
+    }
+
+    fn centre(&self) -> Vec3 {
+        match self {
+            Core::Point(p) => *p,
+            Core::Segment(a, b) => (*a + *b) * 0.5,
+            Core::Shape(s) => s.centre(),
+        }
+    }
+}
+
+/// A convex shape posed in the world: a core, a rounding radius around
+/// it, and merged hull faces when the shape is a hull.
+#[derive(Copy, Clone, Debug)]
+pub struct Convex<'a> {
+    core: Core<'a>,
+    radius: Real,
+    polytope: Option<&'a Polytope>,
+}
+
+impl<'a> Convex<'a> {
+    /// `geom` at world pose `xf`; hulls resolve through `hulls`, and their
+    /// faces through `polytope`.
+    #[must_use]
+    pub fn new(
+        geom: ShapeGeometry,
+        xf: Transform,
+        hulls: &'a [Vec<Vec3>],
+        polytope: Option<&'a Polytope>,
+    ) -> Self {
+        let placed = |geom| Core::Shape(Placed { geom, xf, hulls });
+        match geom {
+            ShapeGeometry::Sphere { radius } => Self {
+                core: Core::Point(xf.position),
+                radius,
+                polytope: None,
+            },
+            ShapeGeometry::Capsule {
+                half_height,
+                radius,
+            } => {
+                let axis = xf.rotation * Vec3::Y * half_height;
+                Self {
+                    core: Core::Segment(xf.position - axis, xf.position + axis),
+                    radius,
+                    polytope: None,
+                }
+            }
+            ShapeGeometry::RoundCylinder {
+                half_height,
+                radius,
+                border_radius,
+            } => Self {
+                core: placed(ShapeGeometry::Cylinder {
+                    half_height,
+                    radius,
+                }),
+                radius: border_radius,
+                polytope: None,
+            },
+            _ => Self {
+                core: placed(geom),
+                radius: 0.0,
+                polytope,
+            },
+        }
+    }
+
+    /// A world-space triangle.
+    #[must_use]
+    pub fn triangle(tri: [Vec3; 3]) -> Self {
+        Self {
+            core: Core::Shape(Placed {
+                geom: ShapeGeometry::Triangle {
+                    v0: tri[0],
+                    v1: tri[1],
+                    v2: tri[2],
+                },
+                xf: Transform::IDENTITY,
+                hulls: &[],
+            }),
+            radius: 0.0,
+            polytope: None,
+        }
+    }
+
+    /// Farthest surface point along `dir`.
+    #[must_use]
+    pub fn surface_support(&self, dir: Vec3) -> Vec3 {
+        self.core.support(dir) + dir.normalize_or_zero() * self.radius
+    }
+
+    /// World bounds grown by `margin`.
+    #[must_use]
+    pub fn bounds(&self, margin: Real) -> (Vec3, Vec3) {
+        let lo = Vec3::new(
+            self.surface_support(-Vec3::X).x,
+            self.surface_support(-Vec3::Y).y,
+            self.surface_support(-Vec3::Z).z,
+        );
+        let hi = Vec3::new(
+            self.surface_support(Vec3::X).x,
+            self.surface_support(Vec3::Y).y,
+            self.surface_support(Vec3::Z).z,
+        );
+        (lo - Vec3::splat(margin), hi + Vec3::splat(margin))
+    }
+
+    fn scale(&self) -> Real {
+        support_extent(&self.core) + 2.0 * self.radius
+    }
+
+    /// Points spread over the core's surface (corners, rims, face centres,
+    /// hull vertices), and the radius around them.
+    #[must_use]
+    pub fn surface_samples(&self) -> (Vec<Vec3>, Real) {
+        let points = match self.core {
+            Core::Point(p) => vec![p],
+            Core::Segment(a, b) => (0..=8).map(|k| a + (b - a) * (k as Real / 8.0)).collect(),
+            Core::Shape(s) => {
+                let mut points: Vec<Vec3> = match s.geom {
+                    ShapeGeometry::ConvexHull { hull_id } => s
+                        .hulls
+                        .get(hull_id as usize)
+                        .map(|hull| hull.iter().map(|&v| s.xf.transform_point(v)).collect())
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                let tolerance = (1e-9 * self.scale()).powi(2);
+                for k in 0..27 {
+                    let local = Vec3::new(
+                        (k % 3) as Real - 1.0,
+                        ((k / 3) % 3) as Real - 1.0,
+                        (k / 9) as Real - 1.0,
+                    );
+                    if local == Vec3::ZERO {
+                        continue;
+                    }
+                    let feature = self.feature((s.xf.rotation * local).normalize());
+                    let centre = feature.iter().copied().sum::<Vec3>() / feature.len() as Real;
+                    for p in feature.into_iter().chain([centre]) {
+                        if !points
+                            .iter()
+                            .any(|q| (*q - p).length_squared() <= tolerance)
+                        {
+                            points.push(p);
+                        }
+                    }
+                }
+                points
+            }
+        };
+        (points, self.radius)
+    }
+
+    fn curved(&self) -> bool {
+        match self.core {
+            Core::Point(_) | Core::Segment(..) => false,
+            Core::Shape(s) => !matches!(
+                s.geom,
+                ShapeGeometry::Box { .. }
+                    | ShapeGeometry::ConvexHull { .. }
+                    | ShapeGeometry::Triangle { .. }
+            ),
+        }
+    }
+
+    /// Supporting feature of the core along unit `dir`: one point, a
+    /// segment, or a polygon loop.
+    fn feature(&self, dir: Vec3) -> Vec<Vec3> {
+        match self.core {
+            Core::Point(p) => vec![p],
+            Core::Segment(a, b) => segment_feature(a, b, dir),
+            Core::Shape(s) => {
+                let local = s.xf.rotation.conjugate() * dir;
+                let points = match s.geom {
+                    ShapeGeometry::Box { half_extents } => box_face(half_extents, local),
+                    ShapeGeometry::Cylinder {
+                        half_height,
+                        radius,
+                    } => cylinder_feature(half_height, radius, local),
+                    ShapeGeometry::Cone {
+                        half_height,
+                        radius,
+                    } => cone_feature(half_height, radius, local),
+                    ShapeGeometry::Triangle { v0, v1, v2 } => vec![v0, v1, v2],
+                    ShapeGeometry::ConvexHull { .. } => self
+                        .polytope
+                        .map(|p| p.face_toward(local))
+                        .unwrap_or_default(),
+                    _ => Vec::new(),
+                };
+                if points.is_empty() {
+                    vec![s.support(dir)]
+                } else {
+                    points
+                        .into_iter()
+                        .map(|p| s.xf.transform_point(p))
+                        .collect()
+                }
+            }
+        }
+    }
+}
+
+fn segment_feature(a: Vec3, b: Vec3, dir: Vec3) -> Vec<Vec3> {
+    let axis = (b - a).normalize_or_zero();
+    let along = axis.dot(dir);
+    if axis == Vec3::ZERO || along.abs() > FEATURE_SPLIT {
+        vec![if along > 0.0 { b } else { a }]
+    } else {
+        vec![a, b]
+    }
+}
+
+fn box_face(h: Vec3, d: Vec3) -> Vec<Vec3> {
+    let abs = d.abs();
+    let (k, u, v) = if abs.x >= abs.y && abs.x >= abs.z {
+        (0, 1, 2)
+    } else if abs.y >= abs.z {
+        (1, 2, 0)
+    } else {
+        (2, 0, 1)
+    };
+    let axes = [Vec3::X * h.x, Vec3::Y * h.y, Vec3::Z * h.z];
+    let centre = axes[k] * d[k].signum();
+    [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .iter()
+        .map(|&(su, sv)| centre + axes[u] * su + axes[v] * sv)
+        .collect()
+}
+
+fn disk(radius: Real, y: Real) -> Vec<Vec3> {
+    (0..8)
+        .map(|k| {
+            let angle = k as Real * std::f64::consts::FRAC_PI_4 as Real;
+            Vec3::new(radius * angle.cos(), y, radius * angle.sin())
+        })
+        .collect()
+}
+
+fn cylinder_feature(half_height: Real, radius: Real, d: Vec3) -> Vec<Vec3> {
+    let radial = Vec3::new(d.x, 0.0, d.z);
+    if d.y.abs() > FEATURE_SPLIT || radial == Vec3::ZERO {
+        return disk(radius, half_height * d.y.signum());
+    }
+    let rim = radial.normalize() * radius;
+    vec![rim + Vec3::Y * half_height, rim - Vec3::Y * half_height]
+}
+
+fn cone_feature(half_height: Real, radius: Real, d: Vec3) -> Vec<Vec3> {
+    let radial = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
+    let side = (radial * (2.0 * half_height) + Vec3::Y * radius).normalize_or_zero();
+    if -d.y >= d.dot(side) || radial == Vec3::ZERO {
+        if d.y < 0.0 {
+            return disk(radius, -half_height);
+        }
+        return vec![Vec3::Y * half_height];
+    }
+    vec![
+        Vec3::Y * half_height,
+        radial * radius - Vec3::Y * half_height,
+    ]
+}
+
+/// Closest or deepest contact between `a` and `b`, if they are within
+/// `max_dist` of each other.
+#[must_use]
+pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<ContactPoint> {
+    let scale = a.scale().max(b.scale()).max(Real::MIN_POSITIVE);
+    let rounding = a.radius + b.radius;
+    let start = match gjk_maps(&a.core, &b.core) {
+        GjkResult::Disjoint(d) if d.distance > 1e-10 * scale => {
+            let separation = d.distance - rounding;
+            if separation > max_dist {
+                return None;
+            }
+            let normal = (d.point_b - d.point_a) / d.distance;
+            let point_a = d.point_a + normal * a.radius;
+            return Some(ContactPoint {
+                point_a,
+                point_b: point_a + normal * separation,
+                normal,
+                separation,
+            });
+        }
+        GjkResult::Disjoint(d) if d.distance > 0.0 => {
+            ((d.point_b - d.point_a) / d.distance, d.point_a)
+        }
+        GjkResult::Disjoint(d) => (b.core.centre() - a.core.centre(), d.point_a),
+        GjkResult::Overlap(simplex) => match epa_maps(&a.core, &b.core, &simplex) {
+            Some(c) => (c.normal, c.point_a),
+            None => (b.core.centre() - a.core.centre(), a.core.centre()),
+        },
+    };
+    let mut normal = start.0.normalize_or_zero();
+    if !normal.is_finite() || normal == Vec3::ZERO {
+        normal = Vec3::Y;
+    }
+    let mut witness = start.1;
+    let depth_along = |n: Vec3| (a.core.support(n) - b.core.support(-n)).dot(n);
+    let towards = b.core.centre() - a.core.centre();
+    let mut candidates = vec![-normal, towards.normalize_or_zero()];
+    if let (Core::Segment(a0, a1), Core::Segment(b0, b1)) = (a.core, b.core) {
+        let across = (a1 - a0).cross(b1 - b0).normalize_or_zero();
+        candidates.push(if across.dot(towards) < 0.0 {
+            -across
+        } else {
+            across
+        });
+    }
+    for candidate in candidates {
+        let depth = depth_along(candidate);
+        if candidate != Vec3::ZERO && depth < depth_along(normal) {
+            normal = candidate;
+            witness =
+                witness_along(&a.core, &b.core, candidate, depth, 1e-3 * scale).unwrap_or(witness);
+        }
+    }
+    let (normal, depth, witness) = if a.curved() || b.curved() {
+        refine(&a.core, &b.core, normal, witness, scale)
+    } else {
+        (normal, depth_along(normal), witness)
+    };
+    let separation = -depth - rounding;
+    if separation > max_dist {
+        return None;
+    }
+    let point_a = witness + normal * a.radius;
+    Some(ContactPoint {
+        point_a,
+        point_b: point_a + normal * separation,
+        normal,
+        separation,
+    })
+}
+
+/// Point of `a` closest to `b` once `b` is moved clear of it along `n`.
+fn witness_along<A: SupportMap, B: SupportMap>(
+    a: &A,
+    b: &B,
+    n: Vec3,
+    depth: Real,
+    clearance: Real,
+) -> Option<Vec3> {
+    let shifted = Shifted {
+        inner: b,
+        shift: n * (depth.max(0.0) + clearance),
+    };
+    match gjk_maps(a, &shifted) {
+        GjkResult::Disjoint(d) if d.distance > 0.0 => Some(d.point_a),
+        _ => None,
+    }
+}
+
+/// Direction of least penetration near `normal`: shift B clear along the
+/// current direction, take the direction of the closest points, repeat.
+fn refine<A: SupportMap, B: SupportMap>(
+    a: &A,
+    b: &B,
+    mut normal: Vec3,
+    mut witness: Vec3,
+    scale: Real,
+) -> (Vec3, Real, Vec3) {
+    let depth_along = |n: Vec3| (a.support(n) - b.support(-n)).dot(n);
+    let mut best = (normal, depth_along(normal), witness);
+    let clearance = 1e-3 * scale;
+    for _ in 0..REFINE_ITERS {
+        let depth = depth_along(normal);
+        let shifted = Shifted {
+            inner: b,
+            shift: normal * (depth.max(0.0) + clearance),
+        };
+        let GjkResult::Disjoint(d) = gjk_maps(a, &shifted) else {
+            break;
+        };
+        if !(d.distance > 0.0) {
+            break;
+        }
+        let next = (d.point_b - d.point_a) / d.distance;
+        if !next.is_finite() {
+            break;
+        }
+        let step = (next - normal).length();
+        normal = next;
+        witness = d.point_a;
+        let next_depth = depth_along(normal);
+        if next_depth <= best.1 {
+            best = (normal, next_depth, witness);
+        }
+        if step < 1e-13 {
+            break;
+        }
+    }
+    best
+}
+
+/// Contacts between `a` and `b` within `max_dist`, reduced to at most
+/// [`MAX_MANIFOLD_POINTS`], appended to `out`.
+pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<ContactPoint>) {
+    let start = out.len();
+    if let Some(witness) = closest_contact(a, b, max_dist) {
+        feature_points(a, b, witness, max_dist, out);
+        reduce_points(out, start);
+    }
+}
+
+/// The clipped feature contacts of a pair already known to touch at
+/// `witness`, plus the witness itself when it is deeper than them.
+fn feature_points(
+    a: &Convex,
+    b: &Convex,
+    witness: ContactPoint,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let start = out.len();
+    let n = witness.normal;
+    let fa = a.feature(n);
+    let fb = b.feature(-n);
+    let radii = (a.radius, b.radius);
+    match (fa.len(), fb.len()) {
+        (2, 2) => parallel_segments(&fa, &fb, n, radii, max_dist, out),
+        (na, nb) if (na >= 3 && nb >= 2) || (nb >= 3 && na >= 2) => {
+            let normal_a = polygon_normal(&fa, n);
+            let normal_b = polygon_normal(&fb, -n);
+            let a_reference = if na >= 3 && nb >= 3 {
+                normal_a.dot(n) >= -normal_b.dot(n)
+            } else {
+                na >= 3
+            };
+            if a_reference {
+                clip_against(&fb, &fa, normal_a, n, radii, max_dist, false, out);
+            } else {
+                clip_against(&fa, &fb, normal_b, n, radii, max_dist, true, out);
+            }
+        }
+        _ => {}
+    }
+    let tolerance = 1e-9 * a.scale().max(b.scale());
+    let deepest = out[start..]
+        .iter()
+        .map(|c| c.separation)
+        .fold(Real::INFINITY, Real::min);
+    if witness.separation < deepest - tolerance {
+        out.push(witness);
+    }
+}
+
+/// Clip `incident` to the prism of `reference` along `n` and measure each
+/// survivor's separation to the reference plane along `n`. `incident_is_a`
+/// tells which shape the incident polygon belongs to.
+#[allow(clippy::too_many_arguments)]
+fn clip_against(
+    incident: &[Vec3],
+    reference: &[Vec3],
+    reference_normal: Vec3,
+    n: Vec3,
+    radii: (Real, Real),
+    max_dist: Real,
+    incident_is_a: bool,
+    out: &mut Vec<ContactPoint>,
+) {
+    let along = n.dot(reference_normal);
+    if along.abs() < 1e-6 {
+        return;
+    }
+    let origin = reference[0];
+    for q in clip_to_prism(incident, reference, n) {
+        let t = (q - origin).dot(reference_normal) / along;
+        let (core_a, gap) = if incident_is_a {
+            (q, -t)
+        } else {
+            (q - n * t, t)
+        };
+        let separation = gap - radii.0 - radii.1;
+        if separation <= max_dist {
+            let point_a = core_a + n * radii.0;
+            out.push(ContactPoint {
+                point_a,
+                point_b: point_a + n * separation,
+                normal: n,
+                separation,
+            });
+        }
+    }
+}
+
+/// Part of `subject` inside the prism swept by `clip` along `n`.
+fn clip_to_prism(subject: &[Vec3], clip: &[Vec3], n: Vec3) -> Vec<Vec3> {
+    let centre = clip.iter().copied().sum::<Vec3>() / clip.len() as Real;
+    let size = clip
+        .iter()
+        .map(|p| (*p - centre).length())
+        .fold(0.0, Real::max);
+    let tolerance = 1e-12 * size;
+    let mut poly = subject.to_vec();
+    for i in 0..clip.len() {
+        let p = clip[i];
+        let q = clip[(i + 1) % clip.len()];
+        let mut side = (q - p).cross(n).normalize_or_zero();
+        if side == Vec3::ZERO {
+            continue;
+        }
+        if (centre - p).dot(side) < 0.0 {
+            side = -side;
+        }
+        poly = if poly.len() == 2 {
+            clip_segment(&poly, p, side, tolerance)
+        } else {
+            clip_polygon(&poly, p, side, tolerance)
+        };
+        if poly.is_empty() {
+            break;
+        }
+    }
+    poly
+}
+
+fn clip_segment(seg: &[Vec3], p: Vec3, side: Vec3, tolerance: Real) -> Vec<Vec3> {
+    let (a, b) = (seg[0], seg[1]);
+    let (da, db) = ((a - p).dot(side), (b - p).dot(side));
+    match (da >= -tolerance, db >= -tolerance) {
+        (true, true) => vec![a, b],
+        (false, false) => Vec::new(),
+        (true, false) => vec![a, a + (b - a) * (da / (da - db))],
+        (false, true) => vec![a + (b - a) * (da / (da - db)), b],
+    }
+}
+
+fn clip_polygon(poly: &[Vec3], p: Vec3, side: Vec3, tolerance: Real) -> Vec<Vec3> {
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let mut prev = poly[poly.len() - 1];
+    let mut prev_d = (prev - p).dot(side);
+    for &cur in poly {
+        let cur_d = (cur - p).dot(side);
+        if cur_d >= -tolerance {
+            if prev_d < -tolerance {
+                out.push(prev + (cur - prev) * (prev_d / (prev_d - cur_d)));
+            }
+            out.push(cur);
+        } else if prev_d >= -tolerance {
+            out.push(prev + (cur - prev) * (prev_d / (prev_d - cur_d)));
+        }
+        prev = cur;
+        prev_d = cur_d;
+    }
+    out
+}
+
+/// Unit normal of a planar loop, oriented toward `toward`.
+fn polygon_normal(points: &[Vec3], toward: Vec3) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for i in 0..points.len() {
+        let (p, q) = (points[i], points[(i + 1) % points.len()]);
+        sum += (p - points[0]).cross(q - points[0]);
+    }
+    let normal = sum.normalize_or_zero();
+    if normal == Vec3::ZERO {
+        return toward;
+    }
+    if normal.dot(toward) < 0.0 {
+        -normal
+    } else {
+        normal
+    }
+}
+
+/// Two points spanning the overlap of near-parallel segments.
+fn parallel_segments(
+    fa: &[Vec3],
+    fb: &[Vec3],
+    n: Vec3,
+    radii: (Real, Real),
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let (a0, a1, b0, b1) = (fa[0], fa[1], fb[0], fb[1]);
+    let (da, db) = (a1 - a0, b1 - b0);
+    let (la, lb) = (da.length(), db.length());
+    if !(la > 0.0 && lb > 0.0) || da.cross(db).length() > 0.02 * la * lb {
+        return;
+    }
+    let axis = da / la;
+    let (t0, t1) = ((b0 - a0).dot(axis), (b1 - a0).dot(axis));
+    let lo = t0.min(t1).max(0.0);
+    let hi = t0.max(t1).min(la);
+    if hi - lo <= 1e-9 * la {
+        return;
+    }
+    for t in [lo, hi] {
+        let qa = a0 + axis * t;
+        let s = ((qa - b0).dot(db) / (lb * lb)).clamp(0.0, 1.0);
+        let qb = b0 + db * s;
+        let separation = (qb - qa).dot(n) - radii.0 - radii.1;
+        if separation <= max_dist {
+            let point_a = qa + n * radii.0;
+            out.push(ContactPoint {
+                point_a,
+                point_b: point_a + n * separation,
+                normal: n,
+                separation,
+            });
+        }
+    }
+}
+
+/// Drop repeated points from `out[start..]` and keep at most
+/// [`MAX_MANIFOLD_POINTS`] spanning the widest area around the deepest.
+pub fn reduce_points(out: &mut Vec<ContactPoint>, start: usize) {
+    let mut i = start + 1;
+    while i < out.len() {
+        let c = out[i];
+        let repeated = out[start..i].iter().any(|k| {
+            (k.midpoint() - c.midpoint()).length_squared()
+                <= 1e-18 * (1.0 + c.midpoint().length_squared())
+                && k.normal.dot(c.normal) >= 1.0 - 1e-9
+        });
+        if repeated {
+            out.remove(i);
+        } else {
+            i += 1;
+        }
+    }
+    if out.len() - start <= MAX_MANIFOLD_POINTS {
+        return;
+    }
+    let points: Vec<Vec3> = out[start..].iter().map(ContactPoint::midpoint).collect();
+    let depths: Vec<Real> = out[start..].iter().map(|c| -c.separation).collect();
+    let deepest = depths
+        .iter()
+        .enumerate()
+        .max_by(|x, y| x.1.total_cmp(y.1))
+        .map_or(0, |(i, _)| i);
+    let normal = out[start + deepest].normal;
+    let centroid = points.iter().copied().sum::<Vec3>() / points.len() as Real;
+    let spread = points
+        .iter()
+        .map(|p| (*p - centroid).length())
+        .fold(0.0, Real::max);
+    let keep = spread_indices(&points, &depths, normal, MAX_MANIFOLD_POINTS, 1e-3 * spread);
+    let kept: Vec<ContactPoint> = keep.iter().map(|&i| out[start + i]).collect();
+    out.truncate(start);
+    out.extend(kept);
+}
+
+/// Contacts between `a` and the half-space `normal · (x − point) ≤ 0`.
+pub fn plane_manifold(
+    a: &Convex,
+    point: Vec3,
+    normal: Vec3,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let n = -normal;
+    let start = out.len();
+    let contact = |q: Vec3| {
+        let separation = (q - point).dot(normal) - a.radius;
+        let point_a = q + n * a.radius;
+        ContactPoint {
+            point_a,
+            point_b: point_a + n * separation,
+            normal: n,
+            separation,
+        }
+    };
+    let witness = contact(a.core.support(n));
+    if witness.separation > max_dist {
+        return;
+    }
+    out.extend(
+        a.feature(n)
+            .into_iter()
+            .map(contact)
+            .filter(|c| c.separation <= max_dist),
+    );
+    let deepest = out[start..]
+        .iter()
+        .map(|c| c.separation)
+        .fold(Real::INFINITY, Real::min);
+    if witness.separation < deepest - 1e-9 * a.scale() {
+        out.push(witness);
+    }
+    reduce_points(out, start);
+}
+
+/// Contacts between `a` and the front of triangle `tri`, whose outward
+/// side follows its winding. Bit `k` of `active_edges` marks edge
+/// `(tri[k], tri[k+1])` and bit `3 + k` vertex `tri[k]` as features that
+/// may push along their own direction;
+/// contacts on inactive edges, vertices and the face take the face normal,
+/// measured at the shape's deepest point when that lies over the triangle
+/// and along the closest points otherwise. Points are appended unreduced.
+pub fn triangle_manifold(
+    a: &Convex,
+    tri: [Vec3; 3],
+    active_edges: u8,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let raw = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+    let len = raw.length();
+    if !(len > 0.0) {
+        return;
+    }
+    let face = raw / len;
+    if (a.surface_support(-face) - tri[0]).dot(face) > max_dist
+        || (a.surface_support(face) - tri[0]).dot(face) < 0.0
+    {
+        return;
+    }
+    let t = Convex::triangle(tri);
+    let Some(mut contact) = closest_contact(a, &t, max_dist) else {
+        return;
+    };
+    if !touches_active(&tri, contact.point_b, active_edges) {
+        let core = a.core.support(-face);
+        let height = (core - tri[0]).dot(face);
+        let (point_a, separation) = if over_triangle(&tri, core - face * height, face, len) {
+            (core - face * a.radius, height - a.radius)
+        } else if contact.normal.dot(face) < 0.0 {
+            (
+                contact.point_a,
+                (contact.point_b - contact.point_a).dot(-face),
+            )
+        } else {
+            return;
+        };
+        if separation > max_dist {
+            return;
+        }
+        contact = ContactPoint {
+            point_a,
+            point_b: point_a - face * separation,
+            normal: -face,
+            separation,
+        };
+    }
+    if contact.normal.dot(face) > 0.0 {
+        return;
+    }
+    feature_points(a, &t, contact, max_dist, out);
+}
+
+/// Contact of point `p` with the front of triangle `tri` when `p` lies over
+/// the triangle, at most `max_dist` in front of its plane and `depth`
+/// behind it. The normal points from the point toward the triangle.
+#[must_use]
+pub fn point_triangle_contact(
+    p: Vec3,
+    tri: &[Vec3; 3],
+    max_dist: Real,
+    depth: Real,
+) -> Option<ContactPoint> {
+    let raw = (tri[1] - tri[0]).cross(tri[2] - tri[0]);
+    let len = raw.length();
+    if !(len > 0.0) {
+        return None;
+    }
+    let n = raw / len;
+    let separation = (p - tri[0]).dot(n);
+    if !(separation <= max_dist && separation >= -depth) {
+        return None;
+    }
+    let foot = p - n * separation;
+    if !over_triangle(tri, foot, n, len) {
+        return None;
+    }
+    Some(ContactPoint {
+        point_a: p,
+        point_b: foot,
+        normal: -n,
+        separation,
+    })
+}
+
+/// Whether `p`, in the plane of `tri` with unit normal `n` and doubled
+/// area `area2`, lies inside the triangle or on its border.
+fn over_triangle(tri: &[Vec3; 3], p: Vec3, n: Vec3, area2: Real) -> bool {
+    (0..3).all(|k| (tri[(k + 1) % 3] - tri[k]).cross(p - tri[k]).dot(n) >= -1e-12 * area2)
+}
+
+/// Contacts between `a` and a signed-distance field: the shape's surface
+/// samples, plus the point found by descending the field over the
+/// supporting features of the shape. The normal points into the field.
+pub fn sdf_manifold(
+    a: &Convex,
+    distance: &dyn Fn(Vec3) -> Real,
+    gradient: &dyn Fn(Vec3) -> Vec3,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let start = out.len();
+    let (mut samples, radius) = a.surface_samples();
+    let first = samples
+        .iter()
+        .copied()
+        .min_by(|p, q| distance(*p).total_cmp(&distance(*q)));
+    if let Some(mut x) = first {
+        for _ in 0..SDF_ITERS {
+            let feature = a.feature(-gradient(x));
+            let next = if feature.len() == 1 {
+                feature[0]
+            } else {
+                descend_on_feature(&feature, x, distance, gradient)
+            };
+            if !(distance(next) < distance(x)) {
+                break;
+            }
+            x = next;
+        }
+        samples.push(x);
+    }
+    for q in samples {
+        let separation = distance(q) - radius;
+        if !(separation <= max_dist) {
+            continue;
+        }
+        let normal = -gradient(q);
+        let point_a = q + normal * radius;
+        out.push(ContactPoint {
+            point_a,
+            point_b: point_a + normal * separation,
+            normal,
+            separation,
+        });
+    }
+    reduce_points(out, start);
+}
+
+/// Deepest point of triangle `tri` in a signed-distance field, when it
+/// lies within `max_dist` of the field's surface.
+#[must_use]
+pub fn sdf_triangle_contact(
+    tri: [Vec3; 3],
+    distance: &dyn Fn(Vec3) -> Real,
+    gradient: &dyn Fn(Vec3) -> Vec3,
+    max_dist: Real,
+) -> Option<ContactPoint> {
+    let centre = (tri[0] + tri[1] + tri[2]) / 3.0;
+    let reach = tri
+        .iter()
+        .map(|p| (*p - centre).length())
+        .fold(0.0, Real::max);
+    if distance(centre) - reach > max_dist {
+        return None;
+    }
+    let x = descend_on_feature(&tri, centre, distance, gradient);
+    let separation = distance(x);
+    if !(separation <= max_dist) {
+        return None;
+    }
+    let normal = -gradient(x);
+    Some(ContactPoint {
+        point_a: x,
+        point_b: x + normal * separation,
+        normal,
+        separation,
+    })
+}
+
+/// Point of `feature` (a segment or convex polygon) where `distance` is
+/// smallest, by projected descent with a halving step from `start`.
+fn descend_on_feature(
+    feature: &[Vec3],
+    start: Vec3,
+    distance: &dyn Fn(Vec3) -> Real,
+    gradient: &dyn Fn(Vec3) -> Vec3,
+) -> Vec3 {
+    let size = feature
+        .iter()
+        .map(|p| (*p - feature[0]).length())
+        .fold(0.0, Real::max);
+    let mut x = closest_on_feature(feature, start);
+    let mut dx = distance(x);
+    let mut step = size;
+    for _ in 0..SDF_ITERS {
+        let g = gradient(x);
+        let mut moved = false;
+        while step > 1e-12 * size {
+            let y = closest_on_feature(feature, x - g * step);
+            let dy = distance(y);
+            if dy < dx {
+                (x, dx, moved) = (y, dy, true);
+                step = (step * 2.0).min(size);
+                break;
+            }
+            step *= 0.5;
+        }
+        if !moved {
+            break;
+        }
+    }
+    x
+}
+
+fn closest_on_segment(a: Vec3, b: Vec3, p: Vec3) -> Vec3 {
+    let ab = b - a;
+    let len2 = ab.length_squared();
+    if !(len2 > 0.0) {
+        return a;
+    }
+    a + ab * ((p - a).dot(ab) / len2).clamp(0.0, 1.0)
+}
+
+/// Point of a point, segment or convex polygon loop closest to `p`.
+fn closest_on_feature(feature: &[Vec3], p: Vec3) -> Vec3 {
+    let k = feature.len();
+    match k {
+        0 => p,
+        1 => feature[0],
+        2 => closest_on_segment(feature[0], feature[1], p),
+        _ => {
+            let normal = (0..k)
+                .map(|i| feature[i].cross(feature[(i + 1) % k]))
+                .sum::<Vec3>()
+                .normalize_or_zero();
+            let q = p - normal * (p - feature[0]).dot(normal);
+            let inside = normal != Vec3::ZERO
+                && (0..k).all(|i| {
+                    (feature[(i + 1) % k] - feature[i])
+                        .cross(q - feature[i])
+                        .dot(normal)
+                        >= 0.0
+                });
+            if inside {
+                return q;
+            }
+            (0..k)
+                .map(|i| closest_on_segment(feature[i], feature[(i + 1) % k], p))
+                .min_by(|x, y| {
+                    (*x - p)
+                        .length_squared()
+                        .total_cmp(&(*y - p).length_squared())
+                })
+                .unwrap_or(p)
+        }
+    }
+}
+
+fn touches_active(tri: &[Vec3; 3], p: Vec3, active: u8) -> bool {
+    let (u, v, w) = bary_triangle(tri[0], tri[1], tri[2], p);
+    let eps = 1e-6;
+    let on = [w <= eps, u <= eps, v <= eps];
+    if !on.contains(&true) {
+        return true;
+    }
+    let vertex = [on[2] && on[0], on[0] && on[1], on[1] && on[2]];
+    (0..3).any(|k| (on[k] && active & (1 << k) != 0) || (vertex[k] && active & (8 << k) != 0))
+}
+
+/// Whether the edge from `a` shared with a neighbour, whose outward normal
+/// is `other_normal` and whose third vertex is `other_opposite`, bends the
+/// surface outward by more than about five degrees.
+#[must_use]
+pub fn edge_is_active(normal: Vec3, a: Vec3, other_normal: Vec3, other_opposite: Vec3) -> bool {
+    let bends_out = (other_opposite - a).dot(normal) < 0.0;
+    bends_out && normal.dot(other_normal) < ACTIVE_EDGE_COS
+}
+
+/// Active-feature bits for every triangle of a mesh: bit `k` for edge
+/// `k`, bit `3 + k` for vertex `k`. Open and non-manifold edges and their
+/// vertices are active.
+#[must_use]
+pub fn mesh_active_edges(vertices: &[Vec3], indices: &[[u32; 3]]) -> Vec<u8> {
+    let normal = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|i| vertices[i as usize]);
+        (b - a).cross(c - a).normalize_or_zero()
+    };
+    let mut edges: HashMap<(u32, u32), Vec<(usize, usize)>> = HashMap::new();
+    for (ti, t) in indices.iter().enumerate() {
+        for k in 0..3 {
+            let (p, q) = (t[k], t[(k + 1) % 3]);
+            edges.entry((p.min(q), p.max(q))).or_default().push((ti, k));
+        }
+    }
+    let mut bits = vec![0u8; indices.len()];
+    let mut open = std::collections::HashSet::new();
+    for (&(p, q), shared) in &edges {
+        if shared.len() != 2 {
+            open.extend([p, q]);
+        }
+    }
+    for (ti, t) in indices.iter().enumerate() {
+        for k in 0..3 {
+            if open.contains(&t[k]) {
+                bits[ti] |= 8 << k;
+            }
+        }
+    }
+    for shared in edges.values() {
+        if shared.len() != 2 {
+            for &(ti, k) in shared {
+                bits[ti] |= 1 << k;
+            }
+            continue;
+        }
+        for (this, other) in [(shared[0], shared[1]), (shared[1], shared[0])] {
+            let t = &indices[this.0];
+            let o = &indices[other.0];
+            let opposite = vertices[o[(other.1 + 2) % 3] as usize];
+            if edge_is_active(normal(t), vertices[t[this.1] as usize], normal(o), opposite) {
+                bits[this.0] |= 1 << this.1;
+            }
+        }
+    }
+    bits
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_math::Quat;
+
+    fn convex(geom: ShapeGeometry, xf: Transform) -> Convex<'static> {
+        Convex::new(geom, xf, &[], None)
+    }
+
+    #[test]
+    fn hull_faces_merge_coplanar_triangles() {
+        let cube: Vec<Vec3> = (0..8)
+            .map(|i| {
+                Vec3::new(
+                    (i & 1) as Real,
+                    ((i >> 1) & 1) as Real,
+                    ((i >> 2) & 1) as Real,
+                )
+            })
+            .collect();
+        let polytope = Polytope::new(&cube);
+        assert_eq!(polytope.face_count(), 6);
+        let top = polytope.face_toward(Vec3::Y);
+        assert_eq!(top.len(), 4);
+        assert!(top.iter().all(|p| p.y == 1.0));
+    }
+
+    #[test]
+    fn box_resting_on_box_gives_four_corners_at_the_exact_depth() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.5),
+        };
+        let small = ShapeGeometry::Box {
+            half_extents: Vec3::new(0.3, 0.5, 0.2),
+        };
+        let a = convex(cube, Transform::IDENTITY);
+        let b = convex(
+            small,
+            Transform::new(Vec3::new(0.05, 0.97, -0.1), Quat::from_rotation_y(0.3)),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        assert_eq!(out.len(), 4, "{out:?}");
+        for c in &out {
+            assert!((c.separation + 0.03).abs() < 1e-12, "{c:?}");
+            assert!((c.normal - Vec3::Y).length() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn cylinder_on_its_side_touches_a_box_along_a_line() {
+        let a = convex(
+            ShapeGeometry::Box {
+                half_extents: Vec3::new(2.0, 0.5, 2.0),
+            },
+            Transform::IDENTITY,
+        );
+        let b = convex(
+            ShapeGeometry::Cylinder {
+                half_height: 0.6,
+                radius: 0.25,
+            },
+            Transform::new(
+                Vec3::new(0.0, 0.74, 0.0),
+                Quat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+            ),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        assert_eq!(out.len(), 2, "{out:?}");
+        for c in &out {
+            assert!((c.separation + 0.01).abs() < 1e-9, "{c:?}");
+        }
+        assert!((out[0].midpoint().x - out[1].midpoint().x).abs() > 1.1);
+    }
+
+    #[test]
+    fn curved_penetration_matches_the_analytic_direction() {
+        let a = convex(
+            ShapeGeometry::Ellipsoid {
+                half_axes: Vec3::new(1.0, 0.5, 0.7),
+            },
+            Transform::IDENTITY,
+        );
+        for (x, separation) in [(1.2, -0.1), (0.9, -0.4)] {
+            let b = convex(
+                ShapeGeometry::Sphere { radius: 0.3 },
+                Transform::new(Vec3::new(x, 0.0, 0.0), Quat::from_rotation_y(0.2)),
+            );
+            let c = closest_contact(&a, &b, 0.0).expect("overlap");
+            assert!((c.separation - separation).abs() < 1e-9, "{c:?}");
+            assert!((c.normal - Vec3::X).length() < 1e-6, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn inactive_internal_edges_push_along_the_face() {
+        let floor = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ];
+        let ball = convex(
+            ShapeGeometry::Sphere { radius: 0.1 },
+            Transform::from_translation(Vec3::new(0.55, 0.05, 0.55)),
+        );
+        let mut active = Vec::new();
+        triangle_manifold(&ball, floor, 0b111, 0.0, &mut active);
+        assert_eq!(active.len(), 1);
+        assert!(active[0].normal.y > -0.9, "{active:?}");
+        let mut inactive = Vec::new();
+        triangle_manifold(&ball, floor, 0, 0.0, &mut inactive);
+        assert_eq!(inactive.len(), 1);
+        assert!(
+            (inactive[0].normal + Vec3::Y).length() < 1e-12,
+            "{inactive:?}"
+        );
+        let along_closest = 0.05 - 0.1 / 3f64.sqrt();
+        assert!(
+            (inactive[0].separation - along_closest).abs() < 1e-9,
+            "{inactive:?}"
+        );
+        let over = convex(
+            ShapeGeometry::Sphere { radius: 0.1 },
+            Transform::from_translation(Vec3::new(0.48, 0.05, 0.48)),
+        );
+        let mut inside = Vec::new();
+        triangle_manifold(&over, floor, 0, 0.0, &mut inside);
+        assert_eq!(inside.len(), 1);
+        assert!((inside[0].separation + 0.05).abs() < 1e-12, "{inside:?}");
+    }
+
+    /// A plank dipping past an inactive edge, its low end over the lower
+    /// neighbour and its part over this triangle clear of it, reports a
+    /// positive separation no larger than its clearance at the triangle's
+    /// corner, not its low end measured against the extended plane.
+    #[test]
+    fn overhanging_shapes_are_not_measured_against_the_extended_plane() {
+        let floor = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ];
+        let tilt = Quat::from_rotation_z(-0.2);
+        let half = Vec3::new(0.3, 0.05, 0.05);
+        let centre = Vec3::new(0.95, 0.07, 0.02);
+        let (axis, down) = (tilt * Vec3::X, tilt * Vec3::NEG_Y * half.y);
+        let clearance = centre.y + down.y + axis.y * (1.0 - centre.x - down.x) / axis.x;
+        assert!(clearance > 0.008 && (centre + down + axis * half.x).y < -0.03);
+        let plank = convex(
+            ShapeGeometry::Box { half_extents: half },
+            Transform::new(centre, tilt),
+        );
+        let mut out = Vec::new();
+        triangle_manifold(&plank, floor, 0, 0.05, &mut out);
+        let deepest = out
+            .iter()
+            .map(|c| c.separation)
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            deepest > 0.0 && deepest <= clearance + 1e-9,
+            "{clearance}: {out:?}"
+        );
+        assert!(
+            out.iter().all(|c| (c.normal + Vec3::Y).length() < 1e-12),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn a_flat_grid_has_only_open_edges_active() {
+        let vertices = vec![
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(1.0, 0.0, 1.0),
+        ];
+        let indices = vec![[0, 2, 1], [2, 3, 1]];
+        let bits = mesh_active_edges(&vertices, &indices);
+        assert_eq!(bits[0] & 0b010, 0);
+        assert_eq!(bits[1] & 0b100, 0);
+        assert_eq!(
+            (bits[0] & 0b111).count_ones() + (bits[1] & 0b111).count_ones(),
+            4
+        );
+        assert_eq!(bits[0] >> 3, 0b111);
+        assert_eq!(bits[1] >> 3, 0b111);
+    }
+
+    /// A post standing beside the open border of a sloped 2x2 grid, near a
+    /// triangle that meets the border only at one vertex, is not measured
+    /// against that triangle's plane extended under its foot.
+    #[test]
+    fn border_vertices_of_open_meshes_are_active() {
+        let vertex = |x: u32, z: u32| Vec3::new(x as Real, 0.3 * x as Real, z as Real);
+        let vertices: Vec<Vec3> = (0..9).map(|k| vertex(k % 3, k / 3)).collect();
+        let index = |x: u32, z: u32| z * 3 + x;
+        let mut indices = Vec::new();
+        for j in 0..2 {
+            for i in 0..2 {
+                indices.push([index(i, j), index(i, j + 1), index(i + 1, j)]);
+                indices.push([index(i, j + 1), index(i + 1, j + 1), index(i + 1, j)]);
+            }
+        }
+        let bits = mesh_active_edges(&vertices, &indices);
+        let target = 6;
+        assert_eq!(indices[target], [index(1, 1), index(1, 2), index(2, 1)]);
+        assert_eq!(
+            bits[target] & 0b111,
+            0,
+            "the target's own edges are internal"
+        );
+        assert_ne!(
+            bits[target] & (8 << 2),
+            0,
+            "its third vertex lies on the border"
+        );
+        let tri = indices[target].map(|i| vertices[i as usize]);
+        let post = convex(
+            ShapeGeometry::Box {
+                half_extents: Vec3::new(0.05, 0.31, 0.01),
+            },
+            Transform::from_translation(Vec3::new(2.07, 0.31, 1.02)),
+        );
+        let mut out = Vec::new();
+        triangle_manifold(&post, tri, bits[target], 0.05, &mut out);
+        assert!(out.iter().all(|c| c.separation >= 0.0), "{out:?}");
+    }
+}

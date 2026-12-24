@@ -112,6 +112,8 @@ scenes! {
     jelly_cube,
     rope_bridge,
     quadrotor,
+    sensor_arm,
+    collision_pour,
     hammock,
 }
 
