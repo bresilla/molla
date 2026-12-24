@@ -2608,3 +2608,13 @@ test-sensor-rig:
 
 test-sensor-rig-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-sensors --features gpu --test sensor_rig_gpu --test sensor_contact_gpu --test sensor_aux_device_gpu -- --ignored --test-threads=1
+
+# --- A3 model layer ---
+.PHONY: test-model-layer test-model-layer-gpu
+
+test-model-layer:
+	@$(CARGO) test -p molla-sim --test model_layer
+	@$(CARGO) test -p molla-solvers --test model_layer_forces --test model_layer_demo_api
+
+test-model-layer-gpu:
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
