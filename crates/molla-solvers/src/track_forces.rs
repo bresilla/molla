@@ -167,6 +167,44 @@ impl TrackForces {
             .retain(|_, track| track.desc.validate(scene).is_ok());
     }
 
+    /// Normal stiffness and damping of one contact collider of each track: the
+    /// weight of the articulation that carries the track, shared evenly over
+    /// the contact colliders of all its tracks, on [`TrackMaterial::support`].
+    fn support(
+        &self,
+        scene: &RigidScene,
+        home: &[Option<usize>],
+        masses: &[Real],
+        gravity: Real,
+    ) -> BTreeMap<BodyHandle, [Real; 2]> {
+        let index = |b: BodyHandle| scene.body_index(b).unwrap().index();
+        self.tracks
+            .iter()
+            .map(|(&id, track)| {
+                let carrier = index(track.desc.carrier);
+                let (mass, colliders) = match home[carrier] {
+                    Some(art) => (
+                        (0..masses.len())
+                            .filter(|&b| home[b] == Some(art))
+                            .map(|b| masses[b])
+                            .sum::<Real>(),
+                        self.tracks
+                            .values()
+                            .filter(|t| home[index(t.desc.carrier)] == Some(art))
+                            .map(|t| t.desc.contact_colliders.len())
+                            .sum::<usize>(),
+                    ),
+                    None => (
+                        masses[carrier] + masses[index(track.desc.sprocket)],
+                        track.desc.contact_colliders.len(),
+                    ),
+                };
+                let load = mass * gravity / colliders.max(1) as Real;
+                (id, track.desc.material.support(load, gravity))
+            })
+            .collect()
+    }
+
     #[cfg(feature = "gpu")]
     pub(crate) fn contact_shape_owners(&self, scene: &RigidScene) -> Vec<u32> {
         if self.tracks.is_empty() || scene.model().shape_count == 0 {
@@ -231,12 +269,35 @@ impl TrackForces {
         let loads =
             crate::penalty_contact::eval_penalty_contacts(model, state, contacts, &mut scratch)?;
         let gravity = scene.gravity();
+        let masses = model.body_mass.host()?;
+        let home = (0..model.body_count)
+            .map(|b| Ok(response.locate(b)?.map(|(art, _)| art)))
+            .collect::<Result<Vec<_>>>()?;
+        let support = self.support(scene, &home, masses, gravity.length());
         let mut motors = Vec::new();
         let mut rows = Vec::new();
         for (&id, track) in &mut self.tracks {
             let d = &track.desc;
             let carrier = scene.body_index(d.carrier).unwrap().index();
             let rotor = scene.body_index(d.sprocket).unwrap().index();
+            let touching: Vec<usize> = (0..loads.len())
+                .filter(|&i| {
+                    owners[i].as_ref().is_some_and(|(owner, side, _)| {
+                        let ground = loads[i].bodies[1 - side].map(|b| b.index());
+                        *owner == id
+                            && loads[i].acted
+                            && loads[i].penetration > 0.0
+                            && ground != Some(carrier)
+                            && ground != Some(rotor)
+                    })
+                })
+                .collect();
+            let mut points = BTreeMap::new();
+            for &i in &touching {
+                let (_, side, pair) = owners[i].as_ref().unwrap();
+                *points.entry(pair[*side]).or_insert(0usize) += 1;
+            }
+            let [stiffness, damping] = support[&id];
             let axle = poses[carrier].rotation * d.local_axle;
             let forward = poses[carrier].rotation * d.local_forward;
             let omega = (velocities[rotor].angular - velocities[carrier].angular).dot(axle);
@@ -263,18 +324,11 @@ impl TrackForces {
                 gain: d.motor.speed_gain,
                 cap: d.motor.cap(omega),
             });
-            for (owner, load) in owners.iter().zip(&loads) {
-                let Some((owner_id, side, pair)) = owner else {
-                    continue;
-                };
-                if *owner_id != id || !load.acted || load.normal_force <= 0.0 {
-                    continue;
-                }
+            for &i in &touching {
+                let (_, side, pair) = owners[i].as_ref().unwrap();
+                let load = &loads[i];
                 let other = 1 - side;
                 let ground = load.bodies[other].map(|b| b.index());
-                if ground == Some(carrier) || ground == Some(rotor) {
-                    continue;
-                }
                 let normal = if *side == 0 {
                     -load.normal
                 } else {
@@ -292,6 +346,23 @@ impl TrackForces {
                     relative -=
                         velocities[g].linear + velocities[g].angular.cross(ground_arm.unwrap());
                 }
+                let normal_force = if stiffness > 0.0 {
+                    (stiffness * load.penetration + damping * (-relative.dot(normal)).max(0.0))
+                        / points[&pair[*side]] as Real
+                } else {
+                    load.normal_force
+                };
+                if normal_force <= 0.0 {
+                    continue;
+                }
+                let mut push = vec![(carrier, SpatialVector::new(normal, arm.cross(normal)))];
+                if let Some(g) = ground {
+                    push.push((
+                        g,
+                        SpatialVector::new(-normal, ground_arm.unwrap().cross(-normal)),
+                    ));
+                }
+                add_scaled(wrenches, &push, normal_force - load.normal_force);
                 let mut long_wrench = vec![
                     (
                         carrier,
@@ -331,7 +402,7 @@ impl TrackForces {
                     ],
                     g,
                     y,
-                    normal_force: load.normal_force,
+                    normal_force,
                     mu: pair[other]
                         .and_then(|c| scene.collider(c))
                         .map_or(0.0, |c| c.friction),
@@ -345,13 +416,9 @@ impl TrackForces {
             .chain(rows.iter().flat_map(|r| r.g.iter().flat_map(|g| g.keys())))
             .copied()
             .collect();
-        let masses = model.body_mass.host()?;
         let mut known = Vec::new();
         for body in 0..model.body_count {
-            if response
-                .locate(body)?
-                .is_some_and(|(art, _)| arts.contains(&art))
-            {
+            if home[body].is_some_and(|art| arts.contains(&art)) {
                 let weight = SpatialVector::new(gravity * masses[body], Vec3::ZERO);
                 known.push((body, weight + scratch[body] + wrenches[body]));
             }

@@ -173,6 +173,7 @@ pub fn build(world: &mut RigidWorld, spec: TrackedSpec, at: Vec3, gear: Gear) ->
                 material: TrackMaterial {
                     longitudinal_friction: spec.mu_long,
                     lateral_friction: spec.mu_lat,
+                    ..Default::default()
                 },
                 motor: TrackMotor {
                     max_torque: 0.0,

@@ -6,6 +6,16 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 
 fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle; 2]) {
+    fixture_with(ground, friction, TrackMaterial::default(), 0.2)
+}
+
+/// Two box belts on one chassis, at `height` the belts rest on the ground without load.
+fn fixture_with(
+    ground: bool,
+    friction: f64,
+    material: TrackMaterial,
+    height: f64,
+) -> (RigidWorld, BodyHandle, [BodyHandle; 2]) {
     let mut w = RigidWorld::new().unwrap();
     w.scene
         .set_gravity(if ground { -Vec3::Y * 9.81 } else { Vec3::ZERO })
@@ -21,7 +31,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
     let chassis = w
         .scene
         .insert_body(BodyDesc {
-            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * 0.2)),
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * height)),
             additional_mass: Some(MassProperties {
                 mass: 734.0,
                 local_com: Vec3::ZERO,
@@ -43,7 +53,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
             .scene
             .insert_body(BodyDesc {
                 params: BodyParams::new()
-                    .with_pose(Transform::from_translation(Vec3::Y * 0.2 + offset)),
+                    .with_pose(Transform::from_translation(Vec3::Y * height + offset)),
                 additional_mass: Some(MassProperties {
                     mass: 8.0,
                     local_com: Vec3::ZERO,
@@ -74,7 +84,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
                     local_axle: Vec3::X,
                     local_forward: Vec3::Z,
                     pitch_radius: 0.111,
-                    material: TrackMaterial::default(),
+                    material,
                     motor: TrackMotor::default(),
                 },
             )
@@ -572,4 +582,94 @@ fn servo_caps_set_the_stall_pull_and_the_power_limited_speed() {
             s.motor_torque
         );
     }
+}
+
+#[test]
+fn tracks_sink_by_the_material_sinkage_with_its_damping_ratio() {
+    for (sinkage, ratio) in [(0.003, 0.7), (0.008, 0.3)] {
+        let material = TrackMaterial {
+            sinkage,
+            damping_ratio: ratio,
+            ..Default::default()
+        };
+        let (mut w, chassis, rotors) = fixture_with(true, 0.85, material, 0.14);
+        let mut peak: f64 = 0.0;
+        for _ in 0..480 {
+            w.step(1.0 / 120.0).unwrap();
+            peak = peak.max(0.14 - w.scene.body_pose(chassis).unwrap().position.y);
+        }
+        let rest = 0.14 - w.scene.body_pose(chassis).unwrap().position.y;
+        let overshoot = (-std::f64::consts::PI * ratio / (1.0 - ratio * ratio).sqrt()).exp();
+        let sample = w.tracks.sample(&w.scene, rotors[0]).unwrap();
+        eprintln!(
+            "sinkage {rest} of {sinkage}, peak {peak} vs {}, {} contacts carry {} N of {} N",
+            sinkage * (1.0 + overshoot),
+            sample.contacts,
+            sample.normal_load,
+            weight(&w) / 2.0
+        );
+        assert!(
+            (rest / sinkage - 1.0).abs() < 1e-3,
+            "static sinkage {rest} m vs {sinkage} m"
+        );
+        assert!(
+            (peak / (sinkage * (1.0 + overshoot)) - 1.0).abs() < 0.01,
+            "first peak {peak} m vs step response {} m",
+            sinkage * (1.0 + overshoot)
+        );
+        assert!(sample.contacts > 1);
+        assert!((sample.normal_load / (weight(&w) / 2.0) - 1.0).abs() < 1e-3);
+    }
+}
+
+/// Height of a dynamic slab resting on the static ground after `seconds`,
+/// with the track fixture on it or with its mass added to the slab.
+fn slab_height(machine: bool, seconds: f64) -> f64 {
+    let (mut w, carried) = if machine {
+        (
+            fixture_with(false, 0.85, TrackMaterial::default(), 0.14).0,
+            0.0,
+        )
+    } else {
+        (RigidWorld::new().unwrap(), 734.0 + 2.0 * 8.0)
+    };
+    w.scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.1, 20.0),
+    });
+    ground.pose = Transform::from_translation(-Vec3::Y * 0.3);
+    w.scene.insert_collider(ground).unwrap();
+    let slab = w
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(-Vec3::Y * 0.1)),
+            additional_mass: Some(MassProperties {
+                mass: 200.0 + carried,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(Vec3::splat(600.0)),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut top = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(3.0, 0.1, 3.0),
+    });
+    top.parent = Some(slab);
+    top.friction = 0.85;
+    w.scene.insert_collider(top).unwrap();
+    run(&mut w, (seconds * 120.0) as usize);
+    w.scene.body_pose(slab).unwrap().position.y
+}
+
+#[test]
+fn track_contacts_press_a_dynamic_ground_with_the_machine_weight() {
+    let carried = slab_height(true, 6.0);
+    let loaded = slab_height(false, 6.0);
+    let sinkage = -0.1 - loaded;
+    eprintln!("slab under the tracks {carried}, under its own added mass {loaded}");
+    assert!(sinkage > 1e-3);
+    assert!(
+        (carried - loaded).abs() < 1e-3 * sinkage,
+        "slab at {carried} m under the tracks vs {loaded} m under the same weight"
+    );
 }

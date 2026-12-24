@@ -4,6 +4,10 @@
 pub struct TrackMaterial {
     pub longitudinal_friction: f64,
     pub lateral_friction: f64,
+    /// Static sinkage of the track contacts under the weight of the machine, m.
+    pub sinkage: f64,
+    /// Damping ratio of the track contacts under that weight.
+    pub damping_ratio: f64,
 }
 
 impl Default for TrackMaterial {
@@ -11,15 +15,36 @@ impl Default for TrackMaterial {
         Self {
             longitudinal_friction: 0.85,
             lateral_friction: 0.65,
+            sinkage: 0.003,
+            damping_ratio: 0.7,
         }
     }
 }
 
 impl TrackMaterial {
     pub fn is_valid(self) -> bool {
-        [self.longitudinal_friction, self.lateral_friction]
-            .iter()
-            .all(|x| x.is_finite() && *x >= 0.0)
+        [
+            self.longitudinal_friction,
+            self.lateral_friction,
+            self.damping_ratio,
+        ]
+        .iter()
+        .all(|x| x.is_finite() && *x >= 0.0)
+            && self.sinkage.is_finite()
+            && self.sinkage > 0.0
+    }
+
+    /// Normal stiffness and damping of contacts that carry `load` under
+    /// gravity `gravity`: `load` sinks them by `sinkage`, and the mass
+    /// `load / gravity` on them has the damping ratio `damping_ratio`.
+    pub fn support(self, load: f64, gravity: f64) -> [f64; 2] {
+        if !(self.is_valid() && load > 0.0 && load.is_finite() && gravity > 0.0) {
+            return [0.0; 2];
+        }
+        [
+            load / self.sinkage,
+            2.0 * self.damping_ratio * load / (gravity * self.sinkage).sqrt(),
+        ]
     }
 
     /// Tangential contact force from the sticking force `desired` and the belt
@@ -131,6 +156,24 @@ mod tests {
         let [x, y] = material.limit([200.0, -9000.0], [0.0; 2], 100.0, 1.0);
         assert!(((x / 85.0).powi(2) + (y / 65.0).powi(2) - 1.0).abs() < 1e-12);
         assert!((x * -9000.0 - y * 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn support_sinks_the_design_load_with_the_damping_ratio() {
+        let material = TrackMaterial::default();
+        let (load, g) = (12_000.0, 9.81);
+        let [k, c] = material.support(load, g);
+        let mass = load / g;
+        assert!((load / k - material.sinkage).abs() < 1e-15);
+        assert!((c / (2.0 * (k * mass).sqrt()) - material.damping_ratio).abs() < 1e-12);
+        assert_eq!(material.support(0.0, g), [0.0; 2]);
+        assert_eq!(material.support(load, 0.0), [0.0; 2]);
+        let soft = TrackMaterial {
+            sinkage: 0.0,
+            ..material
+        };
+        assert!(!soft.is_valid());
+        assert_eq!(soft.support(load, g), [0.0; 2]);
     }
 
     #[test]
