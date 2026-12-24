@@ -475,3 +475,26 @@ fn adhesion_pulls_both_sides_together_and_filters_shapes() {
     assert_eq!(trn.contacts, 3);
     assert!((trn.moment.body[boxb.index()].linear - Vec3::Z).length() < 1e-12);
 }
+
+#[test]
+fn muscle_curves_and_activation_follow_mujoco() {
+    use molla_sim::MuscleCurve;
+    use molla_sim::actuator::{muscle_activation_rate, muscle_bias, muscle_gain, muscle_gain_length};
+    assert_eq!(muscle_gain_length(1.0, 0.5, 1.6), 1.0);
+    assert_eq!(muscle_gain_length(0.5, 0.5, 1.6), 0.0);
+    assert!((muscle_gain_length(0.75, 0.5, 1.6) - 0.5).abs() < 1e-15);
+    assert!((muscle_gain_length(1.3, 0.5, 1.6) - 0.5).abs() < 1e-12);
+    let curve = MuscleCurve::with_force(100.0);
+    let range = [0.1, 0.4];
+    assert!((muscle_gain(&curve, 0.35, 0.0, range) + 100.0).abs() < 1e-12);
+    assert!((muscle_gain(&curve, 0.35, -1.5, range)).abs() < 1e-12);
+    assert!((muscle_gain(&curve, 0.35, -0.75, range) + 25.0).abs() < 1e-12);
+    assert!((muscle_gain(&curve, 0.35, 10.0, range) + 120.0).abs() < 1e-12);
+    assert_eq!(muscle_bias(&curve, 0.35, range), 0.0);
+    assert!((muscle_bias(&curve, 0.1 + 0.85 * 1.0, range) + 195.0).abs() < 1e-9);
+    assert!((muscle_activation_rate(1.0, 0.0, 0.01, 0.04, 0.0) - 200.0).abs() < 1e-9);
+    assert!((muscle_activation_rate(0.0, 1.0, 0.01, 0.04, 0.0) + 50.0).abs() < 1e-9);
+    let mut m = GeneralActuator::muscle("m", Transmission::Joint(JointId(0)), curve, range);
+    m.activation = 0.5;
+    assert!((m.force(1.0, 0.35, 0.0, 0.01) + 50.0).abs() < 1e-12);
+}
