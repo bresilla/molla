@@ -21,6 +21,11 @@ APP_TARGET := -p $(APP_PKG)
 # Host Vulkan ICD on NixOS, nixVulkan wrapper elsewhere.
 NIXOS_VULKAN_ICD := $(wildcard /run/opengl-driver/share/vulkan/icd.d/*.json)
 RUN_WITH ?= $(if $(NIXOS_VULKAN_ICD),,nixVulkan)
+# NVIDIA shader disk cache for GPU recipes, separate from the shared user cache.
+NV_SHADER_CACHE ?= $(TOP_DIR)/target/nv-shader-cache
+export __GL_SHADER_DISK_CACHE_PATH ?= $(NV_SHADER_CACHE)
+export __GL_SHADER_DISK_CACHE_SIZE ?= 8589934592
+$(shell mkdir -p '$(NV_SHADER_CACHE)')
 BENCH_ARGS ?=
 CABLE_PROFILE ?= --release
 APPLE_SKEL ?= ../../../../OUSD/appleskel
