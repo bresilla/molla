@@ -65,7 +65,7 @@ pub(super) fn values(raw: &[u32]) -> Vec<f64> {
 #[test]
 #[ignore = "requires f64 GPU, resource counters and frozen biased acceleration fixture"]
 fn retained_mass_predictor_gpu_contract() {
-    assert!(molla_core::gpu_metrics::ENABLED);
+    const { assert!(molla_core::gpu_metrics::ENABLED) };
     let directory =
         std::path::PathBuf::from(std::env::var_os("MOLLA_ACCELERATION_ORACLE_CAPTURE").unwrap());
     let capture =

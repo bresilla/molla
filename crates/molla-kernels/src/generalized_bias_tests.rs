@@ -71,7 +71,7 @@ fn retained_precise_operator_chain_gpu_contract() {
 }
 
 fn bias_chain(precise: bool) {
-    assert!(molla_core::gpu_metrics::ENABLED);
+    const { assert!(molla_core::gpu_metrics::ENABLED) };
     let start = std::time::Instant::now();
     let directory =
         std::path::PathBuf::from(std::env::var_os("MOLLA_ACCELERATION_ORACLE_CAPTURE").unwrap());

@@ -122,15 +122,15 @@ impl PreparedSoilSurface {
         let limits = device.limits();
         if bytes > max_owned_bytes
             || cells * 24 > limits.max_buffer_size
-            || cells * 16 > u64::from(limits.max_storage_buffer_binding_size)
+            || cells * 16 > limits.max_storage_buffer_binding_size
             || positions.size() < u64::from(particles.max(1)) * 16
-            || positions.size() > u64::from(limits.max_storage_buffer_binding_size)
+            || positions.size() > limits.max_storage_buffer_binding_size
             || !positions.usage().contains(wgpu::BufferUsages::STORAGE)
         {
             return Err(invalid("budget or source/device capacity exceeded"));
         }
         let edge_bytes = (u64::from(config.nx) + u64::from(config.nz) + 2) * 4;
-        if edge_bytes > u64::from(limits.max_storage_buffer_binding_size)
+        if edge_bytes > limits.max_storage_buffer_binding_size
             || edge_bytes > limits.max_buffer_size
         {
             return Err(invalid("edge table exceeds device limits"));
