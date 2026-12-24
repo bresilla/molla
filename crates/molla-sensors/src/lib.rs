@@ -11,6 +11,8 @@ pub use annotation::{
 
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
+pub mod camera_model;
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,

@@ -145,15 +145,11 @@ fn reference(engine: &Engine, model: &Model, state: &State, camera: &TiledCamera
             &poses,
             &mut origins,
             &mut directions,
-            W,
-            H,
-            CAMERAS,
-            cfg.fov_y_radians,
-            W as f32 / H as f32,
-            cfg.near,
-            cfg.optics.lens_diameter_m * 0.5,
-            cfg.optics.focal_distance_m,
-            offset,
+            molla_kernels::CameraRaysParams {
+                lens_radius: cfg.optics.lens_diameter_m * 0.5,
+                aperture_offset: offset,
+                ..cfg.rays_params(CAMERAS)
+            },
         )
         .unwrap();
         trace
