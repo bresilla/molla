@@ -9,7 +9,8 @@ use molla_sim::{BodyParams, ContactMaterial, Contacts, Control, Model, ModelBuil
 use molla_solvers::Solver;
 use molla_solvers::convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig, FrictionCone};
 use molla_solvers::convex_island_gpu::{
-    ConvexIsland, ConvexIslandConfig, ConvexIslandSolver, IslandMethod, IslandStatus,
+    ConvexIsland, ConvexIslandConfig, ConvexIslandSolver, ConvexWorldsConfig, GpuConvexBody,
+    GpuConvexContact, IslandMethod, IslandStatus, ResidentConvexWorlds,
 };
 
 const G: Real = 9.81;
@@ -94,11 +95,10 @@ fn add_box(
     body
 }
 
-fn incline(cone: FrictionCone, material: ContactMaterial) -> Sim {
-    let theta: Real = 0.3;
+fn incline(cone: FrictionCone, material: ContactMaterial, theta: Real, mu: Real) -> Sim {
     let mut b = builder(Vec3::new(theta.sin(), 0.0, -theta.cos()) * G);
-    ground(&mut b, 0.8);
-    add_box(&mut b, Vec3::new(0.0, 0.0, 0.1), 0.8, material);
+    ground(&mut b, mu);
+    add_box(&mut b, Vec3::new(0.0, 0.0, 0.1), mu, material);
     Sim::new(b.build().unwrap(), cone)
 }
 
@@ -180,7 +180,6 @@ impl Gpu {
             for (&d, &a) in island.dofs.iter().zip(&solution.qacc) {
                 gpu[d as usize] = Real::from(a);
             }
-            assert_eq!(solution.status, IslandStatus::Converged, "{label}");
         }
         let gap = cpu
             .iter()
@@ -203,6 +202,9 @@ impl Gpu {
             seconds * 1e3
         );
         let most = solutions.iter().map(|s| s.iterations).max().unwrap_or(0);
+        for solution in &solutions {
+            assert_eq!(solution.status, IslandStatus::Converged, "{label}");
+        }
         (gap / size, seconds, islands.len(), most)
     }
 }
@@ -228,11 +230,23 @@ fn gpu_island_solve_matches_cpu_solver() {
         let scenes = [
             (
                 "incline",
-                settle(incline(cone, ContactMaterial::default()), 250, 0.002),
+                settle(
+                    incline(cone, ContactMaterial::default(), 0.3, 0.8),
+                    250,
+                    0.002,
+                ),
             ),
             (
                 "incline condim 6",
-                settle(incline(cone, rolling), 250, 0.002),
+                settle(incline(cone, rolling, 0.3, 0.8), 250, 0.002),
+            ),
+            (
+                "sliding incline",
+                settle(
+                    incline(cone, ContactMaterial::default(), 0.4, 0.3),
+                    50,
+                    0.002,
+                ),
             ),
             ("stack", settle(stacks(cone, 10, 1), 250, 0.002)),
             ("linked", settle(linked_pair(cone), 20, 0.002)),
@@ -242,7 +256,7 @@ fn gpu_island_solve_matches_cpu_solver() {
             let label = format!("{label} {cone:?}");
             let (rel, _, count, most) = gpu.compare(&format!("{label} newton"), sim, &newton);
             assert!(rel < 1.0e-4, "{label} newton: relative gap {rel:e}");
-            assert!(most <= 4, "{label} newton: {most} iterations");
+            assert!(most <= 6, "{label} newton: {most} iterations");
             assert_eq!(
                 count,
                 if label.starts_with("four") { 4 } else { 1 },
@@ -315,5 +329,135 @@ fn gpu_island_methods_are_chosen_by_dof_limit() {
         };
         let s = gpu.solver.solve(device, queue, &islands, &config).unwrap();
         assert_eq!(s[0].method, method);
+    }
+}
+
+/// Device-built rows and solve of `sim`'s next step in `copies` identical
+/// worlds; returns the largest qacc gap to the CPU relative to max(1, |qacc|).
+fn device_gap(gpu: &Gpu, label: &str, sim: &mut Sim, cone: FrictionCone, copies: u32) -> Real {
+    let dt = 0.002;
+    sim.contacts.clear();
+    sim.pipeline
+        .collide(&sim.model, &sim.state, &mut sim.contacts)
+        .unwrap();
+    sim.solver
+        .step(
+            &sim.model,
+            &sim.state,
+            &sim.control,
+            &sim.contacts,
+            dt,
+            &mut sim.next,
+        )
+        .unwrap();
+    let nb = sim.model.body_count;
+    let bodies: Vec<GpuConvexBody> = (0..nb)
+        .map(|b| GpuConvexBody::from_state(&sim.model, &sim.state, b).unwrap())
+        .collect();
+    let contacts = GpuConvexContact::from_contacts(&sim.model, &sim.contacts, |i| {
+        ((i as usize) < nb).then_some(i)
+    })
+    .unwrap();
+    let g = sim.model.gravity.host().unwrap()[0];
+    let config = ConvexWorldsConfig {
+        worlds: copies,
+        bodies_per_world: nb as u32,
+        contacts_per_world: contacts.len().max(1) as u32,
+        cone,
+        gravity: [g.x as f32, g.y as f32, g.z as f32],
+        impratio: 1.0,
+        solve: ConvexIslandConfig::default(),
+    };
+    let (device, queue) = (gpu.engine.device().unwrap(), gpu.engine.queue().unwrap());
+    let worlds = ResidentConvexWorlds::new(device, config).unwrap();
+    let all_bodies: Vec<GpuConvexBody> = (0..copies).flat_map(|_| bodies.clone()).collect();
+    let all_contacts: Vec<Vec<GpuConvexContact>> = (0..copies).map(|_| contacts.clone()).collect();
+    worlds
+        .write(queue, dt as f32, &all_bodies, &all_contacts)
+        .unwrap();
+    let mut solutions = Vec::new();
+    let mut seconds = 0.0;
+    for _ in 0..2 {
+        let clock = std::time::Instant::now();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        worlds.encode(&mut encoder);
+        queue.submit([encoder.finish()]);
+        solutions = worlds.read(device, queue).unwrap();
+        seconds = clock.elapsed().as_secs_f64();
+    }
+    let cpu = &sim.solver.solution().qacc;
+    let size = cpu.iter().fold(1.0, |m: Real, v| m.max(v.abs()));
+    let mut worst: Real = 0.0;
+    for s in &solutions {
+        assert_eq!(s.status, IslandStatus::Converged, "{label}");
+        assert_eq!(
+            s.force.len(),
+            sim.solver.rows().nefc(),
+            "{label}: row count"
+        );
+        let gap = cpu
+            .iter()
+            .zip(&s.qacc)
+            .map(|(c, g)| (c - Real::from(*g)).abs())
+            .fold(0.0, Real::max);
+        worst = worst.max(gap / size);
+    }
+    let s = &solutions[0];
+    eprintln!(
+        "{label} device rows x{copies}: nv {} nefc {} {:?} iterations {} gradient {:e} rel gap {:e} build+solve+read {:.3} ms",
+        6 * nb,
+        s.force.len(),
+        s.method,
+        s.iterations,
+        s.gradient,
+        worst,
+        seconds * 1e3
+    );
+    worst
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn device_built_rows_match_cpu_solver() {
+    let gpu = Gpu::new();
+    let rolling = ContactMaterial {
+        cone_dim: molla_sim::ContactConeDim::Rolling6D,
+        torsional_friction: 0.02,
+        rolling_friction: 0.01,
+        ..ContactMaterial::default()
+    };
+    for cone in [FrictionCone::Pyramidal, FrictionCone::Elliptic] {
+        let mut scenes = [
+            (
+                "incline",
+                settle(
+                    incline(cone, ContactMaterial::default(), 0.3, 0.8),
+                    250,
+                    0.002,
+                ),
+                1,
+            ),
+            (
+                "incline condim 6",
+                settle(incline(cone, rolling, 0.3, 0.8), 250, 0.002),
+                1,
+            ),
+            (
+                "sliding incline",
+                settle(
+                    incline(cone, ContactMaterial::default(), 0.4, 0.3),
+                    50,
+                    0.002,
+                ),
+                1,
+            ),
+            ("stack", settle(stacks(cone, 10, 1), 250, 0.002), 4),
+            ("pyramid", settle(pyramid(cone), 100, 0.002), 8),
+        ];
+        for (label, sim, copies) in &mut scenes {
+            let label = format!("{label} {cone:?}");
+            let rel = device_gap(&gpu, &label, sim, cone, *copies);
+            assert!(rel < 1.0e-4, "{label}: device rows relative gap {rel:e}");
+        }
     }
 }

@@ -70,6 +70,7 @@ struct Work {
 const LANES: u32 = 64u;
 const TINY: f32 = 1e-30;
 const KIND_CONE: f32 = 3.0;
+const NOISE: f32 = 1e-6;
 
 var<workgroup> red_a: array<f32, 64>;
 var<workgroup> red_b: array<f32, 64>;
@@ -701,8 +702,9 @@ fn solve(@builtin(workgroup_id) wid: vec3<u32>, @builtin(local_invocation_index)
         barrier_all();
         let next = evaluate(lid, newton);
         improvement = head.scale * ls.z;
+        let floor = NOISE * max(abs(state.x), abs(next.x));
         state = next;
-        if improvement < params.tolerance || head.scale * state.y < params.tolerance {
+        if improvement < params.tolerance || head.scale * state.y < params.tolerance || (newton && ls.z <= floor) {
             status = 1u;
             break;
         }

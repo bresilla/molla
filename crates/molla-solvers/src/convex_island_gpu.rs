@@ -8,7 +8,10 @@
 
 use molla_core::{Error, Result};
 
-use crate::convex_constraints::{ConstraintKind, ConvexConstraintSolver};
+use molla_math::{Real, Vec3};
+use molla_sim::{Contacts, Model, State};
+
+use crate::convex_constraints::{ConstraintKind, ConvexConstraintSolver, FrictionCone};
 
 const KIND_EQUALITY: f32 = 0.0;
 const KIND_FRICTION_LOSS: f32 = 1.0;
@@ -454,44 +457,23 @@ fn pack(islands: &[ConvexIsland], config: &ConvexIslandConfig) -> Result<Packed>
 impl ConvexIslandSolver {
     #[must_use]
     pub fn new(device: &wgpu::Device) -> Self {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("convex island layout"),
-            entries: &(0..8)
-                .map(|binding| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    count: None,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: if binding == 0 {
-                            wgpu::BufferBindingType::Uniform
-                        } else {
-                            wgpu::BufferBindingType::Storage {
-                                read_only: binding < 5,
-                            }
-                        },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                })
-                .collect::<Vec<_>>(),
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("convex island solve"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/convex_island.wgsl").into()),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("convex island pipeline"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("convex island solve"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("solve"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let read = Some(true);
+        let (pipeline, layout) = pipeline(
+            device,
+            "convex island solve",
+            include_str!("../shaders/convex_island.wgsl"),
+            "solve",
+            &[
+                None,
+                read,
+                read,
+                read,
+                read,
+                Some(false),
+                Some(false),
+                Some(false),
+            ],
+        );
         Self { pipeline, layout }
     }
 
@@ -524,7 +506,7 @@ impl ConvexIslandSolver {
             0,
             0,
         ];
-        let words = |n: usize| (n.max(1) * 4) as u64;
+        let words = |n: usize| (n.max(4) * 4) as u64;
         let sizes = [
             words(p.header.len()),
             words(p.fdata.len()),
@@ -697,4 +679,567 @@ fn read(device: &wgpu::Device, buffer: &wgpu::Buffer) -> Result<Vec<u8>> {
     let bytes = molla_core::gpu_readback!(buffer.slice(..)).to_vec();
     buffer.unmap();
     Ok(bytes)
+}
+
+/// A loose rigid body read by the device row builder of [`ResidentConvexWorlds`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuConvexBody {
+    /// World centre of mass, then mass.
+    pub com_mass: [f32; 4],
+    /// Orientation quaternion (x, y, z, w).
+    pub rotation: [f32; 4],
+    /// Body-frame inertia about the centre of mass: xx, yy, zz, then xy, xz, yz.
+    pub inertia_diag: [f32; 4],
+    pub inertia_off: [f32; 4],
+    /// Centre-of-mass linear velocity and world angular velocity.
+    pub linear: [f32; 4],
+    pub angular: [f32; 4],
+    /// Applied force at the centre of mass and applied torque.
+    pub force: [f32; 4],
+    pub torque: [f32; 4],
+}
+
+fn v4(v: Vec3, w: Real) -> [f32; 4] {
+    [v.x as f32, v.y as f32, v.z as f32, w as f32]
+}
+
+impl GpuConvexBody {
+    /// Body `body` of `state`, at rest from applied loads.
+    pub fn from_state(model: &Model, state: &State, body: usize) -> Result<Self> {
+        let pose = state.body_q.host()?[body];
+        let qd = state.body_qd.host()?[body];
+        let com = pose.transform_point(model.body_com.host()?[body]);
+        let i = model.body_inertia.host()?[body];
+        let q = pose.rotation;
+        Ok(Self {
+            com_mass: v4(com, model.body_mass.host()?[body]),
+            rotation: [q.x as f32, q.y as f32, q.z as f32, q.w as f32],
+            inertia_diag: v4(Vec3::new(i.x_axis.x, i.y_axis.y, i.z_axis.z), 0.0),
+            inertia_off: v4(Vec3::new(i.y_axis.x, i.z_axis.x, i.z_axis.y), 0.0),
+            linear: v4(qd.linear, 0.0),
+            angular: v4(qd.angular, 0.0),
+            force: [0.0; 4],
+            torque: [0.0; 4],
+        })
+    }
+}
+
+/// A contact between two bodies of one world, read by [`ResidentConvexWorlds`].
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct GpuConvexContact {
+    /// Body a, body b (world slots, `u32::MAX` for static), condim, unused.
+    pub bodies: [u32; 4],
+    /// Contact point, then penetration depth.
+    pub point_depth: [f32; 4],
+    /// Unit normal from a towards b, then sliding friction.
+    pub normal_mu: [f32; 4],
+    /// Torsional and rolling friction, solref time constant and damping ratio.
+    pub friction_solref: [f32; 4],
+    /// solimp dmin, dmax, width and midpoint.
+    pub solimp: [f32; 4],
+    /// solimp power, then unused.
+    pub power: [f32; 4],
+}
+
+impl GpuConvexContact {
+    /// Contacts with the material rules of [`ConvexConstraintSolver`]; `slot`
+    /// maps a model body index to its world slot (`None` for static bodies).
+    pub fn from_contacts(
+        model: &Model,
+        contacts: &Contacts,
+        slot: impl Fn(u32) -> Option<u32>,
+    ) -> Result<Vec<Self>> {
+        let n = contacts.count as usize;
+        let (ai, bi) = (contacts.a_index.host()?, contacts.b_index.host()?);
+        let (sa, sb) = (contacts.a_shape.host()?, contacts.b_shape.host()?);
+        let (point, normal, depth) = (
+            contacts.point.host()?,
+            contacts.normal.host()?,
+            contacts.depth.host()?,
+        );
+        let (mu, mu_t, mu_r) = (
+            contacts.friction.host()?,
+            contacts.torsional_friction.host()?,
+            contacts.rolling_friction.host()?,
+        );
+        let material = |s: u32| {
+            model
+                .shape_contact_material
+                .get(s as usize)
+                .copied()
+                .unwrap_or_default()
+        };
+        let moving = |s: u32| {
+            model
+                .shape_surface_velocity
+                .get(s as usize)
+                .is_some_and(|v| *v != Vec3::ZERO)
+        };
+        let mut out = Vec::with_capacity(n);
+        for c in 0..n {
+            let (a, b) = (slot(ai[c]), slot(bi[c]));
+            let nrm = normal[c].normalize_or_zero();
+            if (a.is_none() && b.is_none()) || nrm == Vec3::ZERO {
+                continue;
+            }
+            if moving(sa[c]) || moving(sb[c]) {
+                return Err(Error::Solver(
+                    "device convex rows do not support surface velocity".into(),
+                ));
+            }
+            let (ma, mb) = (material(sa[c]), material(sb[c]));
+            let friction = mu[c].max(0.0);
+            let dim = ma.cone_dim.max(mb.cone_dim).condim();
+            let (solref, solimp) = (ma.solref.mix(mb.solref), ma.solimp.mix(mb.solimp));
+            out.push(Self {
+                bodies: [a.unwrap_or(u32::MAX), b.unwrap_or(u32::MAX), dim as u32, 0],
+                point_depth: v4(point[c], depth[c]),
+                normal_mu: v4(nrm, friction),
+                friction_solref: [
+                    mu_t[c]
+                        .max(ma.torsional_friction)
+                        .max(mb.torsional_friction)
+                        .max(0.0) as f32,
+                    mu_r[c]
+                        .max(ma.rolling_friction)
+                        .max(mb.rolling_friction)
+                        .max(0.0) as f32,
+                    solref.timeconst as f32,
+                    solref.dampratio as f32,
+                ],
+                solimp: [
+                    solimp.dmin as f32,
+                    solimp.dmax as f32,
+                    solimp.width as f32,
+                    solimp.midpoint as f32,
+                ],
+                power: [solimp.power as f32, 0.0, 0.0, 0.0],
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// Largest number of bodies per world of [`ResidentConvexWorlds`].
+pub const MAX_WORLD_BODIES: u32 = 256;
+/// Largest contact capacity per world of [`ResidentConvexWorlds`].
+pub const MAX_WORLD_CONTACTS: u32 = 1024;
+
+/// Shape of a [`ResidentConvexWorlds`] batch.
+#[derive(Clone, Copy, Debug)]
+pub struct ConvexWorldsConfig {
+    pub worlds: u32,
+    pub bodies_per_world: u32,
+    pub contacts_per_world: u32,
+    pub cone: FrictionCone,
+    pub gravity: [f32; 3],
+    pub impratio: f32,
+    pub solve: ConvexIslandConfig,
+}
+
+/// Device-resident convex constraint solve of batched worlds of loose rigid
+/// bodies: rows are built on the device from the body and contact buffers,
+/// then every world is solved as one island, without a host round trip.
+pub struct ResidentConvexWorlds {
+    config: ConvexWorldsConfig,
+    method: IslandMethod,
+    build: wgpu::ComputePipeline,
+    build_group: wgpu::BindGroup,
+    solve: wgpu::ComputePipeline,
+    solve_group: wgpu::BindGroup,
+    build_params: wgpu::Buffer,
+    solve_params: wgpu::Buffer,
+    bodies: wgpu::Buffer,
+    contacts: wgpu::Buffer,
+    counts: wgpu::Buffer,
+    islands: wgpu::Buffer,
+    result: wgpu::Buffer,
+    stats: wgpu::Buffer,
+}
+
+impl ResidentConvexWorlds {
+    pub fn new(device: &wgpu::Device, config: ConvexWorldsConfig) -> Result<Self> {
+        let (w, nb, nc) = (
+            config.worlds as usize,
+            config.bodies_per_world as usize,
+            config.contacts_per_world as usize,
+        );
+        if w == 0
+            || nb == 0
+            || nc == 0
+            || nb > MAX_WORLD_BODIES as usize
+            || nc > MAX_WORLD_CONTACTS as usize
+            || !config.gravity.iter().all(|g| g.is_finite())
+            || !(config.impratio.is_finite() && config.impratio > 0.0)
+        {
+            return Err(Error::Gpu("invalid convex world batch shape".into()));
+        }
+        let limits = device.limits();
+        if config.worlds > limits.max_compute_workgroups_per_dimension {
+            return Err(Error::Gpu("too many worlds for one dispatch".into()));
+        }
+        let nv = 6 * nb;
+        let method = if nv as u64 > u64::from(config.solve.newton_dof_limit.min(MAX_NEWTON_DOFS)) {
+            IslandMethod::Cg
+        } else {
+            IslandMethod::Newton
+        };
+        let (rcap, ecap) = (10 * nc, 120 * nc);
+        let fstride = 36 * nb + ecap + nv + 8 * nc;
+        let ustride = (rcap + 1) + ecap + (nv + 1) + 2 * ecap + nv + (3 * nb + 1) + rcap;
+        let newton_words = if method == IslandMethod::Newton {
+            nv * nv
+        } else {
+            0
+        };
+        let scratch = newton_words + 36 * nb + 6 * nv + 3 * rcap + 36 * nc;
+        let words = |n: usize| (n.max(4) * 4) as u64;
+        let sizes = [
+            words(w * nb * 32),
+            words(w * nc * 24),
+            words(w),
+            words(w * 24),
+            words(w * fstride),
+            words(w * ustride),
+            words(w * rcap * 4),
+            words(w * (nv + rcap)),
+            words(w * scratch),
+            words(w * 8),
+        ];
+        if sizes
+            .iter()
+            .any(|&s| s > limits.max_storage_buffer_binding_size)
+        {
+            return Err(Error::Gpu(
+                "convex world batch exceeds the storage binding limit".into(),
+            ));
+        }
+        offset(w * scratch)?;
+        offset(w * ustride)?;
+        let labels = [
+            "convex world bodies",
+            "convex world contacts",
+            "convex world contact counts",
+            "convex world headers",
+            "convex world floats",
+            "convex world indices",
+            "convex world rows",
+            "convex world result",
+            "convex world scratch",
+            "convex world stats",
+        ];
+        let b: Vec<wgpu::Buffer> = labels
+            .iter()
+            .zip(sizes)
+            .map(|(label, size)| buffer(device, label, size, storage_usage()))
+            .collect();
+        let build_params = buffer(
+            device,
+            "convex world build parameters",
+            64,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let solve_params = buffer(
+            device,
+            "convex world solve parameters",
+            32,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let (build, build_layout) = pipeline(
+            device,
+            "convex world rows",
+            include_str!("../shaders/convex_rows.wgsl"),
+            "build",
+            &[
+                None,
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+                Some(false),
+            ],
+        );
+        let solver = ConvexIslandSolver::new(device);
+        let group = |layout: &wgpu::BindGroupLayout, label: &str, entries: &[&wgpu::Buffer]| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout,
+                entries: &entries
+                    .iter()
+                    .enumerate()
+                    .map(|(binding, b)| wgpu::BindGroupEntry {
+                        binding: binding as u32,
+                        resource: b.as_entire_binding(),
+                    })
+                    .collect::<Vec<_>>(),
+            })
+        };
+        let build_group = group(
+            &build_layout,
+            "convex world rows bindings",
+            &[
+                &build_params,
+                &b[0],
+                &b[1],
+                &b[2],
+                &b[3],
+                &b[4],
+                &b[5],
+                &b[6],
+                &b[7],
+            ],
+        );
+        let solve_group = group(
+            &solver.layout,
+            "convex world solve bindings",
+            &[
+                &solve_params,
+                &b[3],
+                &b[4],
+                &b[5],
+                &b[6],
+                &b[7],
+                &b[8],
+                &b[9],
+            ],
+        );
+        let mut b = b.into_iter();
+        let (bodies, contacts, counts, islands) = (
+            b.next().unwrap(),
+            b.next().unwrap(),
+            b.next().unwrap(),
+            b.next().unwrap(),
+        );
+        let result = b.nth(3).unwrap();
+        let stats = b.nth(1).unwrap();
+        Ok(Self {
+            config,
+            method,
+            build,
+            build_group,
+            solve: solver.pipeline,
+            solve_group,
+            build_params,
+            solve_params,
+            bodies,
+            contacts,
+            counts,
+            islands,
+            result,
+            stats,
+        })
+    }
+
+    /// Body buffer: `bodies_per_world` [`GpuConvexBody`] records per world.
+    #[must_use]
+    pub fn bodies(&self) -> &wgpu::Buffer {
+        &self.bodies
+    }
+
+    /// Contact buffer: `contacts_per_world` [`GpuConvexContact`] slots per world.
+    #[must_use]
+    pub fn contacts(&self) -> &wgpu::Buffer {
+        &self.contacts
+    }
+
+    /// Live contact count of each world (`u32`).
+    #[must_use]
+    pub fn contact_counts(&self) -> &wgpu::Buffer {
+        &self.counts
+    }
+
+    /// Write the step size and the per-world bodies and contacts from the host.
+    pub fn write(
+        &self,
+        queue: &wgpu::Queue,
+        dt: f32,
+        bodies: &[GpuConvexBody],
+        contacts: &[Vec<GpuConvexContact>],
+    ) -> Result<()> {
+        let c = &self.config;
+        if !(dt.is_finite() && dt > 0.0)
+            || bodies.len() != (c.worlds * c.bodies_per_world) as usize
+            || contacts.len() != c.worlds as usize
+            || contacts
+                .iter()
+                .any(|w| w.len() > c.contacts_per_world as usize)
+        {
+            return Err(Error::Gpu(
+                "convex world inputs do not match the batch".into(),
+            ));
+        }
+        for world in contacts {
+            for k in world {
+                let ok = |s: u32| s == u32::MAX || s < c.bodies_per_world;
+                if !ok(k.bodies[0]) || !ok(k.bodies[1]) || !matches!(k.bodies[2], 1 | 3 | 4 | 6) {
+                    return Err(Error::Gpu(
+                        "convex world contact has an invalid body or condim".into(),
+                    ));
+                }
+            }
+        }
+        self.write_parameters(queue, dt);
+        molla_core::gpu_write_buffer!(queue, &self.bodies, 0, bytemuck::cast_slice(bodies));
+        let mut slots =
+            vec![GpuConvexContact::default(); (c.worlds * c.contacts_per_world) as usize];
+        for (w, world) in contacts.iter().enumerate() {
+            let at = w * c.contacts_per_world as usize;
+            slots[at..at + world.len()].copy_from_slice(world);
+        }
+        molla_core::gpu_write_buffer!(queue, &self.contacts, 0, bytemuck::cast_slice(&slots));
+        let counts: Vec<u32> = contacts.iter().map(|w| w.len() as u32).collect();
+        molla_core::gpu_write_buffer!(queue, &self.counts, 0, bytemuck::cast_slice(&counts));
+        Ok(())
+    }
+
+    /// Write the build and solve parameters for step size `dt`.
+    pub fn write_parameters(&self, queue: &wgpu::Queue, dt: f32) {
+        let c = &self.config;
+        let s = &c.solve;
+        let mut build = [0u32; 16];
+        build[..5].copy_from_slice(&[
+            c.worlds,
+            c.bodies_per_world,
+            c.contacts_per_world,
+            u32::from(c.cone == FrictionCone::Elliptic),
+            u32::from(self.method == IslandMethod::Newton),
+        ]);
+        for (k, g) in c.gravity.iter().enumerate() {
+            build[8 + k] = g.to_bits();
+        }
+        build[12] = dt.to_bits();
+        build[13] = c.impratio.to_bits();
+        let solve = [
+            c.worlds,
+            s.iterations,
+            s.ls_iterations,
+            0,
+            s.tolerance.to_bits(),
+            s.ls_tolerance.to_bits(),
+            0,
+            0,
+        ];
+        molla_core::gpu_write_buffer!(queue, &self.build_params, 0, bytemuck::cast_slice(&build));
+        molla_core::gpu_write_buffer!(queue, &self.solve_params, 0, bytemuck::cast_slice(&solve));
+    }
+
+    /// Record the row build and the solve of every world.
+    pub fn encode(&self, encoder: &mut wgpu::CommandEncoder) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("convex worlds"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.build);
+        pass.set_bind_group(0, &self.build_group, &[]);
+        pass.dispatch_workgroups(self.config.worlds, 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
+        pass.set_pipeline(&self.solve);
+        pass.set_bind_group(0, &self.solve_group, &[]);
+        pass.dispatch_workgroups(self.config.worlds, 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
+    }
+
+    /// Accelerations (6 per body), row forces and diagnostics of every world.
+    pub fn read(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Vec<IslandSolution>> {
+        let c = &self.config;
+        let (w, nv, rcap) = (
+            c.worlds as usize,
+            6 * c.bodies_per_world as usize,
+            10 * c.contacts_per_world as usize,
+        );
+        let copies = [&self.islands, &self.result, &self.stats];
+        let reads: Vec<wgpu::Buffer> = copies
+            .iter()
+            .map(|b| buffer(device, "convex world readback", b.size(), readback_usage()))
+            .collect();
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("convex world readback"),
+        });
+        for (from, to) in copies.iter().zip(&reads) {
+            encoder.copy_buffer_to_buffer(from, 0, to, 0, from.size());
+        }
+        queue.submit([encoder.finish()]);
+        let headers: Vec<u32> = bytemuck::pod_collect_to_vec(&read(device, &reads[0])?);
+        let values = floats(&read(device, &reads[1])?);
+        let stats = floats(&read(device, &reads[2])?);
+        Ok((0..w)
+            .map(|i| {
+                let ne = headers[24 * i + 1] as usize;
+                let s = &stats[8 * i..8 * i + 8];
+                let force_at = w * nv + i * rcap;
+                IslandSolution {
+                    qacc: values[i * nv..(i + 1) * nv].to_vec(),
+                    force: values[force_at..force_at + ne].to_vec(),
+                    method: self.method,
+                    iterations: s[0] as u32,
+                    status: if s[1] as u32 == 1 {
+                        IslandStatus::Converged
+                    } else {
+                        IslandStatus::IterationLimit
+                    },
+                    cost: s[2],
+                    gradient: s[3],
+                    line_search_evaluations: s[4] as u32,
+                    fallback_steps: s[5] as u32,
+                    improvement: s[7],
+                }
+            })
+            .collect())
+    }
+}
+
+/// Compute pipeline and layout; bindings are uniform (`None`) or storage
+/// with the given read-only flag.
+fn pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    entry: &str,
+    bindings: &[Option<bool>],
+) -> (wgpu::ComputePipeline, wgpu::BindGroupLayout) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some(label),
+        entries: &bindings
+            .iter()
+            .enumerate()
+            .map(|(binding, kind)| wgpu::BindGroupLayoutEntry {
+                binding: binding as u32,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                count: None,
+                ty: wgpu::BindingType::Buffer {
+                    ty: match kind {
+                        None => wgpu::BufferBindingType::Uniform,
+                        Some(read_only) => wgpu::BufferBindingType::Storage {
+                            read_only: *read_only,
+                        },
+                    },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            })
+            .collect::<Vec<_>>(),
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        module: &shader,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    (pipeline, layout)
 }
