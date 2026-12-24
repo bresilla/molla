@@ -1749,3 +1749,16 @@ test-model-layer:
 
 test-model-layer-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+
+# --- R1 radar sonar ---
+ECHO_GPU_TESTS := echo_gpu sensor_generic_gpu
+PRIMITIVE_CPU_LANES += test-radar-sonar
+PRIMITIVE_GPU_LANES += test-radar-sonar-gpu
+.PHONY: test-radar-sonar test-radar-sonar-gpu
+
+test-radar-sonar:
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --lib -- echo:: radar:: sonar::'
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --test echo_radar --test echo_sonar'
+
+test-radar-sonar-gpu:
+	@set -e; for t in $(ECHO_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t RELEASE=1 A='--test-threads=1'; done

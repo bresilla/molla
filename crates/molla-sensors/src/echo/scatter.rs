@@ -431,72 +431,116 @@ pub fn trace(
     grid: &BeamGrid,
     setup: &EchoSetup,
 ) -> Result<Vec<Echo>> {
+    Ok(trace_many(query, &[(grid, *setup)])?.remove(0))
+}
+
+/// Fails unless there is one mount per sensor.
+pub(crate) fn check_mounts(sensors: usize, mounts: usize) -> Result<()> {
+    if sensors == mounts {
+        Ok(())
+    } else {
+        Err(molla_core::Error::Build(format!(
+            "echo batch: {sensors} sensors but {mounts} mounts"
+        )))
+    }
+}
+
+/// Echoes of several sensors, each as [`trace`] gives them, from one cast of
+/// all their rays and one cast of all their mirror bounces.
+pub fn trace_many(
+    query: &mut dyn SurfaceQuery,
+    sensors: &[(&BeamGrid, EchoSetup)],
+) -> Result<Vec<Vec<Echo>>> {
     let motion = query.motion()?;
     let shapes = query.shape_count();
-    let directions: Vec<Vec3> = grid
-        .rays
+    let reach = sensors
         .iter()
-        .map(|r| setup.pose.rotation * r.direction)
-        .collect();
-    let origins = vec![setup.pose.position; grid.len()];
-    let hits = query.cast_surfaces(&origins, &directions, setup.max_range, setup.exclude)?;
-    let mut echoes = Vec::with_capacity(grid.len());
+        .fold(0.0, |r: Real, (_, s)| r.max(s.max_range));
+    let mut offsets = Vec::with_capacity(sensors.len());
+    let mut origins = Vec::new();
+    let mut directions = Vec::new();
+    let mut excludes = Vec::new();
+    for (grid, setup) in sensors {
+        offsets.push(directions.len());
+        directions.extend(grid.rays.iter().map(|r| setup.pose.rotation * r.direction));
+        origins.extend(std::iter::repeat_n(setup.pose.position, grid.len()));
+        excludes.extend(std::iter::repeat_n(setup.exclude, grid.len()));
+    }
+    let mut hits = query.cast_surfaces(&origins, &directions, reach, &excludes)?;
+    let mut echoes = Vec::with_capacity(sensors.len());
     let mut mirrors = Vec::new();
-    for (i, (ray, hit)) in grid.rays.iter().zip(&hits).enumerate() {
-        if !hit.is_hit() || ray.gain <= 0.0 {
-            continue;
-        }
-        let d = directions[i];
-        let axes = [
-            setup.pose.rotation * ray.across,
-            setup.pose.rotation * ray.up,
-        ];
-        let foot = footprint(d, axes, ray.extent, hit.normal, hit.t);
-        let form = neighbour_form(grid, &hits, &directions, i, foot.edges);
-        let material = setup.surfaces.get(hit.shape, shapes);
-        let scatterer = TubeScatterer::new(
-            &material,
-            setup.wavelength,
-            hit.t * hit.t * ray.extent[0] * ray.extent[1],
-            d,
-            &foot,
-            quadratic_phase(setup.wavelength, d, &foot, form, hit.t),
-        );
-        let source = Source {
-            ray: i as u32,
-            range: hit.t,
-            radial_velocity: (motion.point_velocity(hit.body, hit.point) - setup.velocity).dot(d),
-            point: hit.point,
-            edges: foot.edges,
-            shape: hit.shape,
-            body: hit.body,
-            bounced: false,
-            scale: 1.0,
-        };
-        push_cells(&mut echoes, ray, &scatterer, &source, setup);
-        if let Some(threshold) = setup.multipath {
-            let rough = 4.0 * PI * material.roughness * foot.cos / setup.wavelength;
-            let mirror = material.reflectance * (-rough * rough).exp();
-            if mirror >= threshold {
-                mirrors.push((i, mirror, foot.normal));
+    for (k, ((grid, setup), &at)) in sensors.iter().zip(&offsets).enumerate() {
+        let span = at..at + grid.len();
+        for hit in &mut hits[span.clone()] {
+            if hit.t > setup.max_range {
+                *hit = SurfaceHit::MISS;
             }
         }
+        let (hits, directions) = (&hits[span.clone()], &directions[span]);
+        let mut own = Vec::with_capacity(grid.len());
+        for (i, (ray, hit)) in grid.rays.iter().zip(hits).enumerate() {
+            if !hit.is_hit() || ray.gain <= 0.0 {
+                continue;
+            }
+            let d = directions[i];
+            let axes = [
+                setup.pose.rotation * ray.across,
+                setup.pose.rotation * ray.up,
+            ];
+            let foot = footprint(d, axes, ray.extent, hit.normal, hit.t);
+            let form = neighbour_form(grid, hits, directions, i, foot.edges);
+            let material = setup.surfaces.get(hit.shape, shapes);
+            let scatterer = TubeScatterer::new(
+                &material,
+                setup.wavelength,
+                hit.t * hit.t * ray.extent[0] * ray.extent[1],
+                d,
+                &foot,
+                quadratic_phase(setup.wavelength, d, &foot, form, hit.t),
+            );
+            let source = Source {
+                ray: i as u32,
+                range: hit.t,
+                radial_velocity: (motion.point_velocity(hit.body, hit.point) - setup.velocity)
+                    .dot(d),
+                point: hit.point,
+                edges: foot.edges,
+                shape: hit.shape,
+                body: hit.body,
+                bounced: false,
+                scale: 1.0,
+            };
+            push_cells(&mut own, ray, &scatterer, &source, setup);
+            if let Some(threshold) = setup.multipath {
+                let rough = 4.0 * PI * material.roughness * foot.cos / setup.wavelength;
+                let mirror = material.reflectance * (-rough * rough).exp();
+                if mirror >= threshold {
+                    mirrors.push((k, i, mirror, foot.normal));
+                }
+            }
+        }
+        echoes.push(own);
     }
     if mirrors.is_empty() {
         return Ok(echoes);
     }
+    let first = |k: usize, i: usize| (&hits[offsets[k] + i], directions[offsets[k] + i]);
     let starts: Vec<Vec3> = mirrors
         .iter()
-        .map(|&(i, _, n)| hits[i].point + n * 1e-4 * hits[i].t.max(1.0))
+        .map(|&(k, i, _, n)| first(k, i).0.point + n * 1e-4 * first(k, i).0.t.max(1.0))
         .collect();
     let bounce_dirs: Vec<Vec3> = mirrors
         .iter()
-        .map(|&(i, _, n)| reflect(directions[i], n))
+        .map(|&(k, i, _, n)| reflect(first(k, i).1, n))
         .collect();
-    let bounces = query.cast_surfaces(&starts, &bounce_dirs, setup.max_range, setup.exclude)?;
-    for ((&(i, mirror, n1), second), r) in mirrors.iter().zip(&bounces).zip(&bounce_dirs) {
-        let first = &hits[i];
-        let path = first.t + second.t;
+    let bounce_excludes: Vec<BodyId> = mirrors
+        .iter()
+        .map(|&(k, ..)| sensors[k].1.exclude)
+        .collect();
+    let bounces = query.cast_surfaces(&starts, &bounce_dirs, reach, &bounce_excludes)?;
+    for ((&(k, i, mirror, n1), second), r) in mirrors.iter().zip(&bounces).zip(&bounce_dirs) {
+        let (grid, setup) = &sensors[k];
+        let path = first(k, i).0.t + second.t;
         if !second.is_hit() || path > setup.max_range {
             continue;
         }
@@ -528,7 +572,7 @@ pub fn trace(
             bounced: true,
             scale: mirror,
         };
-        push_cells(&mut echoes, ray, &scatterer, &source, setup);
+        push_cells(&mut echoes[k], ray, &scatterer, &source, setup);
     }
     Ok(echoes)
 }
@@ -609,7 +653,7 @@ mod tests {
             diffuse: 0.05,
         };
         let d = Vec3::new(1.0, 0.0, 0.0);
-        let n = Vec3::new(-0.6, 0.8, 0.0);
+        let n = Vec3::new(-0.6, 0.64, 0.48);
         let foot = footprint(d, [Vec3::Y, Vec3::Z], [0.02, 0.03], n, 4.0);
         let scatterer = TubeScatterer::new(
             &material,
@@ -621,14 +665,19 @@ mod tests {
         );
         let whole = scatterer.cell([0.0; 2], [1.0; 2], 0.0);
         let [n1, n2] = range_cells(scatterer.ramp, Some(0.01));
-        assert!(n1 > 4 && n2 == 1, "{n1} {n2}");
-        let (mut sum, mut diffuse) = ([Complex64::new(0.0, 0.0); 2], 0.0);
-        for i in 0..n1 {
-            let s = -0.5 + (i as Real + 0.5) / n1 as Real;
-            let cell = scatterer.cell([s, 0.0], [1.0 / n1 as Real, 1.0], 0.0);
-            sum[0] += cell.coherent[0];
-            sum[1] += cell.coherent[1] / n1 as Real + cell.coherent[0] * s;
-            diffuse += cell.diffuse.norm_sqr();
+        assert!(n1 > 2 && n2 > 2, "{n1} {n2}");
+        let size = [1.0 / n1 as Real, 1.0 / n2 as Real];
+        let (mut sum, mut diffuse) = ([Complex64::new(0.0, 0.0); 3], 0.0);
+        for j in 0..n2 {
+            for i in 0..n1 {
+                let s = -0.5 + (i as Real + 0.5) * size[0];
+                let t = -0.5 + (j as Real + 0.5) * size[1];
+                let cell = scatterer.cell([s, t], size, 0.0);
+                sum[0] += cell.coherent[0];
+                sum[1] += cell.coherent[1] * size[0] + cell.coherent[0] * s;
+                sum[2] += cell.coherent[2] * size[1] + cell.coherent[0] * t;
+                diffuse += cell.diffuse.norm_sqr();
+            }
         }
         for (k, total) in sum.iter().enumerate() {
             let err = (total - whole.coherent[k]).norm() / scatterer.amplitude;

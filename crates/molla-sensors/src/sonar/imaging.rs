@@ -4,8 +4,10 @@
 //! built from two sideways single-beam fans.
 
 use super::{RangeAxis, add_footprint, add_noise};
+use crate::echo::scatter::check_mounts;
 use crate::echo::{
-    Beam, BeamGrid, Complex64, Echo, EchoSetup, EchoSurfaces, Medium, SurfaceQuery, ray_grid, trace,
+    Beam, BeamGrid, Complex64, Echo, EchoSetup, EchoSurfaces, Medium, SurfaceQuery, ray_grid,
+    trace, trace_many,
 };
 use crate::noise::SensorRng;
 use molla_core::{BodyId, Error, Result};
@@ -246,6 +248,32 @@ impl ImagingSonar {
         let setup = self.setup(pose, velocity, mount, surfaces);
         let echoes = trace(query, &self.grid, &setup)?;
         Ok((self.image(&echoes), echoes))
+    }
+
+    /// Pings of `sonars` at `mounts` (world pose, body it rides on) from one
+    /// batched cast; ping `i` is what [`Self::ping`] gives sonar `i`.
+    pub fn ping_many(
+        sonars: &mut [ImagingSonar],
+        query: &mut dyn SurfaceQuery,
+        mounts: &[(Transform, BodyId)],
+        surfaces: &EchoSurfaces,
+    ) -> Result<Vec<(SonarImage, Vec<Echo>)>> {
+        check_mounts(sonars.len(), mounts.len())?;
+        let motion = query.motion()?;
+        let sensors: Vec<_> = sonars
+            .iter()
+            .zip(mounts)
+            .map(|(sonar, &(pose, mount))| {
+                let velocity = motion.point_velocity(mount, pose.position);
+                (&sonar.grid, sonar.setup(pose, velocity, mount, surfaces))
+            })
+            .collect();
+        let echoes = trace_many(query, &sensors)?;
+        Ok(sonars
+            .iter_mut()
+            .zip(echoes)
+            .map(|(sonar, echoes)| (sonar.image(&echoes), echoes))
+            .collect())
     }
 
     /// Image of `echoes` traced with [`Self::setup`].

@@ -20,7 +20,7 @@ pub use medium::{LIGHT_SPEED, Medium};
 pub use query::SceneSurfaces;
 pub use query::{BodyMotion, SurfaceHit, SurfaceQuery};
 pub use rustfft::num_complex::Complex64;
-pub use scatter::{Echo, EchoSetup, trace};
+pub use scatter::{Echo, EchoSetup, trace, trace_many};
 
 /// Kind of wave a sensor sends, which picks the material properties that apply.
 #[derive(Debug, Clone, Copy, PartialEq)]

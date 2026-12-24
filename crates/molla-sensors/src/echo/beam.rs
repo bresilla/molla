@@ -326,4 +326,26 @@ mod tests {
             assert!((az - ray.azimuth).abs() < 1e-12 && (el - ray.elevation).abs() < 1e-12);
         }
     }
+
+    #[test]
+    fn gain_slopes_carry_the_pattern_to_the_tube_edges() {
+        let beam = Beam::gaussian(0.3, 0.3);
+        let grid = ray_grid([0.6, 0.6], [24, 24], &beam);
+        let mut worst = 0.0;
+        for ray in &grid.rays {
+            let half = [
+                0.5 * ray.extent[0] / ray.elevation.cos(),
+                0.5 * ray.extent[1],
+            ];
+            for (s, t) in [(0.5, 0.0), (-0.5, 0.0), (0.0, 0.5), (0.0, -0.5)] {
+                let linear = ray.gain + ray.gain_slope[0] * s + ray.gain_slope[1] * t;
+                let exact = beam.power(
+                    ray.azimuth + 2.0 * s * half[0],
+                    ray.elevation + 2.0 * t * half[1],
+                );
+                worst = Real::max(worst, (linear - exact).abs());
+            }
+        }
+        assert!(worst < 0.01, "{worst}");
+    }
 }

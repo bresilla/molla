@@ -668,6 +668,46 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scatterer_nodes_keep_each_echo_amplitude_and_centroid() {
+        let spec = RadarSpec {
+            array: [4, 2],
+            ..Default::default()
+        };
+        let grid = crate::echo::ray_grid([0.6, 0.3], [5, 3], &spec.beam);
+        let (amplitude, scale) = (Complex64::new(0.3, -0.4), 2.0);
+        let zero = Complex64::new(0.0, 0.0);
+        for (i, ray) in grid.rays.iter().enumerate() {
+            let echo = Echo {
+                ray: i as u32,
+                range: 7.31 + 0.013 * i as Real,
+                radial_velocity: 1.07 - 0.21 * i as Real,
+                amplitude,
+                diffuse: zero,
+                moment: zero,
+                spread: 0.0,
+                point: molla_math::Vec3::ZERO,
+                shape: None,
+                body: molla_core::BodyId::NONE,
+                bounced: false,
+            };
+            let nodes = gather_scatterers(&[echo], &grid, &spec, scale);
+            let total: Complex64 = nodes.iter().map(|n| n.amplitude).sum();
+            assert!((total - amplitude * scale).norm() < 1e-12, "{total}");
+            let centroid = |at: fn(&Scatterer) -> Real| -> Real {
+                nodes
+                    .iter()
+                    .map(|n| at(n) * (n.amplitude / (amplitude * scale)).re)
+                    .sum()
+            };
+            let d = ray.direction;
+            assert!((centroid(|n| n.range) - echo.range).abs() < 1e-9);
+            assert!((centroid(|n| n.radial_velocity) - echo.radial_velocity).abs() < 1e-9);
+            assert!((centroid(|n| n.u) - d.y).abs() < 1e-9);
+            assert!((centroid(|n| n.w) - d.z).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn rendered_tones_match_the_transformed_samples() {
         for window in [Window::Rectangular, Window::Hann] {
             let spec = RadarSpec {

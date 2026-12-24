@@ -5,7 +5,8 @@
 use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::echo::{
-    Beam, EchoMaterial, EchoSurfaces, MaterialClass, Medium, medium::mackenzie_sound_speed,
+    Beam, EchoMaterial, EchoSurfaces, MaterialClass, Medium, SurfaceQuery,
+    medium::mackenzie_sound_speed,
 };
 use molla_sensors::sonar::{
     ImagingSonar, ImagingSonarSpec, SideScan, SingleBeam, SingleBeamSpec, SonarImage,
@@ -68,7 +69,7 @@ fn exact_air() -> SingleBeamSpec {
 fn ultrasonic_reads_a_wall_at_its_range_and_image_source_level() {
     let surfaces = EchoSurfaces::uniform(SMOOTH);
     let spec = exact_air();
-    for range in [0.4, 1.5, 3.0] {
+    for range in [0.4, 1.5, 3.0, 3.9] {
         let mut scene = RigidScene::new().unwrap();
         wall(&mut scene, range, 0.0);
         let mut caster = CpuRaycaster::default();
@@ -163,6 +164,28 @@ fn steep_smooth_walls_follow_the_beam_and_drop_out_past_it() {
         let echo = first(tilt, spec.threshold_db);
         assert!(echo.is_none(), "tilt {tilt}: {echo:?}");
     }
+}
+
+/// The single beam carries the piston's main lobe only: rays past the first
+/// null have no gain, rays inside it carry the pattern.
+#[test]
+fn single_beam_rays_past_the_first_null_carry_no_gain() {
+    let spec = exact_air();
+    let sonar = SingleBeam::new(spec, 1).unwrap();
+    let null = (0.5 * spec.fov[0]).sin();
+    let (mut inside, mut outside) = (0, 0);
+    for ray in &sonar.grid().rays {
+        let lateral = ray.direction.y.hypot(ray.direction.z);
+        if lateral > 1.01 * null {
+            assert_eq!(ray.gain, 0.0, "{ray:?}");
+            outside += 1;
+        } else if lateral < 0.99 * null {
+            let pattern = spec.beam.power(ray.azimuth, ray.elevation);
+            assert_eq!(ray.gain, pattern, "{ray:?}");
+            inside += 1;
+        }
+    }
+    assert!(inside > 100 && outside > 100, "{inside} {outside}");
 }
 
 #[test]
@@ -430,4 +453,145 @@ fn side_scan_lines_show_a_box_and_its_shadow_on_one_side() {
         mean(&lines.port, 14.0, 18.0),
     );
     assert!(shadow < open - 10.0, "shadow {shadow} dB vs port {open} dB");
+}
+
+/// Physical optics gives a smooth plane one matched-filter triangle: past the
+/// pulse the envelope stays 40 dB under the wall's peak.
+#[test]
+fn a_smooth_wall_leaves_no_tail_past_its_pulse() {
+    let surfaces = EchoSurfaces::uniform(SMOOTH);
+    let spec = exact_air();
+    let res = spec.resolution();
+    for range in [0.5, 1.0, 2.0, 3.0] {
+        let mut scene = RigidScene::new().unwrap();
+        wall(&mut scene, range, 0.0);
+        let mut caster = CpuRaycaster::default();
+        let ping = SingleBeam::new(spec, 3)
+            .unwrap()
+            .ping(
+                &mut query(&scene, &mut caster),
+                Transform::IDENTITY,
+                BodyId::NONE,
+                &surfaces,
+            )
+            .unwrap();
+        let level = |i: usize| ping.level_db(i, spec.source_level_db);
+        let peak = (0..ping.envelope.len())
+            .map(level)
+            .fold(Real::MIN, Real::max);
+        let tail = (0..ping.envelope.len())
+            .filter(|&i| ping.start + i as Real * ping.step > range + 1.2 * res)
+            .map(level)
+            .fold(Real::MIN, Real::max);
+        assert!(
+            tail < peak - 40.0,
+            "R {range}: tail {tail} dB, peak {peak} dB"
+        );
+    }
+}
+
+/// Worlds laid 50 m apart, each a sonar behind a cover on its own mount, a
+/// floor and a wall at its own range, the middle sonar reaching short of its
+/// wall: a batched ping gives each sonar its ping alone, and the ping it gets
+/// in a scene of its world only.
+#[test]
+fn sonars_pinged_together_match_each_world_pinged_alone() {
+    let surfaces = EchoSurfaces::uniform(SMOOTH);
+    let walls = [0.8, 1.4, 2.0];
+    let reach = [4.0, 1.0, 4.0];
+    let spec = |w: usize| SingleBeamSpec {
+        multipath: Some(0.5),
+        max_range: reach[w],
+        ..exact_air()
+    };
+    let origin = |w: usize| Vec3::new(0.0, 50.0 * w as Real, 0.0);
+    let build = |worlds: &[usize]| {
+        let mut scene = RigidScene::new().unwrap();
+        let mut mounts = Vec::new();
+        for &w in worlds {
+            let at = origin(w);
+            slab(
+                &mut scene,
+                Transform::from_translation(at + Vec3::new(walls[w] + 0.01, 0.0, 0.0)),
+                Vec3::new(0.01, 3.0, 3.0),
+            );
+            slab(
+                &mut scene,
+                Transform::from_translation(at + Vec3::new(1.5, 0.0, -0.31)),
+                Vec3::new(3.0, 3.0, 0.01),
+            );
+            let mut body = BodyDesc::default();
+            body.params.pose = Transform::from_translation(at);
+            let handle = scene.insert_body(body).unwrap();
+            let mut cover = ColliderDesc::new(ColliderGeometry::Cuboid {
+                half_extents: Vec3::new(0.005, 0.2, 0.2),
+            });
+            cover.parent = Some(handle);
+            cover.pose = Transform::from_translation(Vec3::new(0.06, 0.0, 0.0));
+            scene.insert_collider(cover).unwrap();
+            mounts.push((
+                Transform::from_translation(at),
+                scene.body_index(handle).unwrap(),
+            ));
+        }
+        (scene, mounts)
+    };
+    let sonar = |w: usize| SingleBeam::new(spec(w), 7 + w as u64).unwrap();
+
+    let (scene, mounts) = build(&[0, 1, 2]);
+    let mut caster = CpuRaycaster::default();
+    let mut sonars: Vec<SingleBeam> = (0..3).map(sonar).collect();
+    let batch = SingleBeam::ping_many(
+        &mut sonars,
+        &mut query(&scene, &mut caster),
+        &mounts,
+        &surfaces,
+    )
+    .unwrap();
+    for (w, ping) in batch.iter().enumerate() {
+        let (pose, mount) = mounts[w];
+        if walls[w] < reach[w] {
+            let first = ping.first.unwrap_or_else(|| panic!("world {w}: no echo"));
+            assert!(
+                (first.range - walls[w]).abs() < 0.003,
+                "world {w}: {first:?}"
+            );
+            assert!(
+                ping.echoes.iter().any(|e| e.bounced),
+                "world {w}: no bounce"
+            );
+        } else {
+            assert!(ping.first.is_none(), "world {w}: {:?}", ping.first);
+        }
+        assert!(ping.echoes.iter().all(|e| e.body != mount), "world {w}");
+
+        let alone = sonar(w)
+            .ping(&mut query(&scene, &mut caster), pose, mount, &surfaces)
+            .unwrap();
+        assert_eq!(ping.echoes, alone.echoes, "world {w} alone");
+        assert_eq!(ping.envelope, alone.envelope, "world {w} alone");
+        assert_eq!(ping.returns, alone.returns, "world {w} alone");
+
+        let (single, single_mounts) = build(&[w]);
+        let (pose, mount) = single_mounts[0];
+        let own = sonar(w)
+            .ping(&mut query(&single, &mut caster), pose, mount, &surfaces)
+            .unwrap();
+        let peak = own.envelope.iter().map(|a| a.norm()).fold(0.0, Real::max);
+        let error = ping
+            .envelope
+            .iter()
+            .zip(&own.envelope)
+            .map(|(a, b)| (a - b).norm())
+            .fold(0.0, Real::max);
+        assert_eq!(ping.envelope.len(), own.envelope.len());
+        assert!(error <= 1e-9 * peak, "world {w}: {error} of {peak}");
+    }
+    let mut short = vec![sonar(0)];
+    let mut rays = query(&scene, &mut caster);
+    assert!(SingleBeam::ping_many(&mut short, &mut rays, &mounts, &surfaces).is_err());
+    assert!(
+        rays.cast_surfaces(&[Vec3::ZERO], &[Vec3::X], 1.0, &[])
+            .is_err()
+    );
 }

@@ -11,10 +11,10 @@ mod imaging;
 
 pub use imaging::{ImagingSonar, ImagingSonarSpec, SideScan, SideScanLines, SonarImage};
 
-use crate::echo::scatter::pcg_hash;
+use crate::echo::scatter::{check_mounts, pcg_hash};
 use crate::echo::{
     Beam, BeamGrid, Complex64, Echo, EchoSetup, EchoSurfaces, Medium, PISTON_FIRST_NULL,
-    SurfaceQuery, db_to_linear, ray_grid, trace,
+    SurfaceQuery, db_to_linear, ray_grid, trace, trace_many,
 };
 use crate::noise::SensorRng;
 use molla_core::{BodyId, Error, Result};
@@ -376,6 +376,32 @@ impl SingleBeam {
         Ok(self.process(echoes))
     }
 
+    /// Pings of `sonars` at `mounts` (world pose, body it rides on) from one
+    /// batched cast; ping `i` is what [`Self::ping`] gives sonar `i`.
+    pub fn ping_many(
+        sonars: &mut [SingleBeam],
+        query: &mut dyn SurfaceQuery,
+        mounts: &[(Transform, BodyId)],
+        surfaces: &EchoSurfaces,
+    ) -> Result<Vec<Ping>> {
+        check_mounts(sonars.len(), mounts.len())?;
+        let motion = query.motion()?;
+        let sensors: Vec<_> = sonars
+            .iter()
+            .zip(mounts)
+            .map(|(sonar, &(pose, mount))| {
+                let velocity = motion.point_velocity(mount, pose.position);
+                (&sonar.grid, sonar.setup(pose, velocity, mount, surfaces))
+            })
+            .collect();
+        let echoes = trace_many(query, &sensors)?;
+        Ok(sonars
+            .iter_mut()
+            .zip(echoes)
+            .map(|(sonar, echoes)| sonar.process(echoes))
+            .collect())
+    }
+
     /// Envelope and returns of `echoes` traced with [`Self::setup`].
     pub fn process(&mut self, echoes: Vec<Echo>) -> Ping {
         self.frame += 1;
@@ -501,5 +527,45 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Away from its apex and feet the triangle is linear, so an echo with
+    /// first moment `A d` is the same echo moved by `d`.
+    #[test]
+    fn an_echo_moment_moves_its_pulse() {
+        let (resolution, range, shift) = (0.05, 1.0, 0.005);
+        let axis = RangeAxis {
+            start: 0.9,
+            step: resolution / 40.0,
+            resolution,
+        };
+        let amplitude = Complex64::from_polar(2.0, 0.7);
+        let echo = Echo {
+            ray: 0,
+            range,
+            radial_velocity: 0.0,
+            amplitude,
+            diffuse: Complex64::new(0.0, 0.0),
+            moment: amplitude * shift,
+            spread: 0.0,
+            point: Vec3::ZERO,
+            shape: None,
+            body: BodyId::NONE,
+            bounced: false,
+        };
+        let zero = Complex64::new(0.0, 0.0);
+        let mut moved = vec![zero; 200];
+        let mut moment = vec![zero; 200];
+        add_echo(&mut moved, axis, range + shift, amplitude, zero, 0.0);
+        add_footprint(&mut moment, axis, &echo, 1.0, 0.0);
+        let mut checked = 0;
+        for (i, (a, b)) in moved.iter().zip(&moment).enumerate() {
+            let x = (axis.start + i as Real * axis.step - range).abs();
+            if (2.0 * shift..resolution - 2.0 * shift).contains(&x) {
+                assert!((a - b).norm() < 1e-9, "{x}: {a} vs {b}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 40, "{checked}");
     }
 }

@@ -87,6 +87,8 @@ sound speed reads ranges scaled by `c_assumed / c`.
     range, time and level, and the first return past the blanking range.
   - A smooth wall therefore drops out once its image-source level times
     the two-way pattern falls below the threshold.
+  - The ray-tube sum leaves a numerical tail behind a specular echo. For a
+    smooth wall at 0.5 to 3 m it stays 42 to 48 dB below the wall's peak.
 - **Imaging** (`sonar::ImagingSonar`): a forward-looking fan of receive
   beams (`ImagingSonarSpec::forward_looking`: 900 kHz, 256 beams over 130
   degrees).
@@ -97,13 +99,31 @@ sound speed reads ranges scaled by `c_assumed / c`.
   tilted down by the depression angle, giving one line of levels per side
   per ping and a waterfall.
 
+## Many sensors and worlds
+
+`echo::trace_many` traces several sensors with one cast of all their rays,
+then one cast of all their mirror bounces. Each ray carries its own excluded
+mount body, and each sensor keeps its own range limit, so sensor `i` gets
+exactly the echoes `echo::trace` gives it alone. Three methods wrap it:
+`Radar::scan_many`, `SingleBeam::ping_many` and `ImagingSonar::ping_many`.
+Each takes one `(pose, mount)` per sensor.
+
+On the GPU sensor scene this is one ray dispatch for every sensor in every
+world, plus the re-casts past excluded mounts. Size the `Raycaster` for the
+sum of the sensors' `grid().len()`. Casts do not filter by `body_world`, so
+lay batched worlds apart in space, beyond every sensor's range and field of
+view.
+
 ## Tests
 
 ```sh
-cargo test -p molla-sensors --release --lib -- echo:: radar:: sonar::
-cargo test -p molla-sensors --release --test echo_radar --test echo_sonar
-make test-gpu P=molla-sensors T=echo_gpu A='--test-threads=1' RUN_WITH=
+make test-radar-sonar
+make test-radar-sonar-gpu
 ```
+
+The CPU lane runs the `echo::`, `radar::` and `sonar::` unit tests with
+`echo_radar` and `echo_sonar`. The GPU lane runs `echo_gpu` and
+`sensor_generic_gpu`.
 
 - `echo_radar` checks:
   - a smooth sphere and a flat plate against their physical-optics
@@ -120,6 +140,12 @@ make test-gpu P=molla-sensors T=echo_gpu A='--test-threads=1' RUN_WITH=
   - a sphere's echo level against the sonar equation in sea water;
   - travel time against the Mackenzie sound speed;
   - an imaging fan and a side scan of a box on a seabed, with the box
-    face, its shadow and speckle statistics.
-- `echo_gpu` scans one scene through the GPU sensor scene and through the
-  CPU rigid scene and compares the detections.
+    face, its shadow and speckle statistics;
+  - that a smooth wall leaves no envelope tail past its pulse;
+  - that sonars pinged together in one batch match each pinged alone, and
+    match their world pinged on its own.
+- `echo_gpu` checks:
+  - one scene scanned through the GPU sensor scene and through the CPU rigid
+    scene, comparing the detections;
+  - radars in three worlds of one GPU scene, cast in one batch, against each
+    radar scanned alone and against its world on the CPU.
