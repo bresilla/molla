@@ -17,7 +17,8 @@ fn cube(half: Real) -> Vec<Vec3> {
     points
 }
 
-/// A free box, a revolute chain with a capsule and a hull, and Connect, Weld and Joint rows.
+/// A free box and cone, a revolute chain with a capsule, ellipsoid, hull and torus SDF, a
+/// static plane and triangle, and Connect, Weld and Joint rows.
 fn mixed_model() -> Model {
     let mut b = ModelBuilder::new();
     b.set_world_gravity(WorldId(0), Vec3::new(0.5, -9.0, 0.25));
