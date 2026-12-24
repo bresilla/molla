@@ -1737,4 +1737,4 @@ test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
 
 test-model-layer-gpu:
-	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1

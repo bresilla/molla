@@ -19,10 +19,8 @@
 // a workgroup-barrier between it and the next, so layer N reads the
 // completed activation buffer for layer N-1.
 //
-// `forward` writes the raw network outputs into `outputs[0..output_dim]`.
-// `scatter_to_joint_force` is a separate one-thread-per-output entry
-// point that copies `outputs[i]` into `joint_force[dof_indices[i]]`,
-// so the MLP can drop straight into the actuator pipeline.
+// `forward` writes the raw network outputs into `outputs[0..output_dim]`;
+// `actuator_neural_mlp_scatter.wgsl` copies them into actuator controls.
 
 const WG: u32 = 64u;
 const MAX_HIDDEN: u32 = 256u;
