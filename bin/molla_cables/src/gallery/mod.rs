@@ -130,6 +130,7 @@ scenes! {
     collision_pour,
     hammock,
     cloth_table,
+    cloth_snap,
     flags,
     jelly_stairs,
     sand_pour,
