@@ -1,6 +1,9 @@
 use molla_math::{
     Mat3, Real, Vec3,
-    constitutive::{ElasticMaterial, ElasticModel, Hinge, PlasticStep, VonMises, dihedral_angle, shape_gradient},
+    constitutive::{
+        ElasticMaterial, ElasticModel, HingeTerm, PlasticStep, PlateBending, VonMises, dihedral_angle,
+        dihedral_angle_gradient, hinge_vertex_block, shape_gradient,
+    },
 };
 
 fn tet_rest() -> [Vec3; 4] {
@@ -185,85 +188,136 @@ fn dihedral_angle_is_signed_and_zero_when_flat() {
 }
 
 #[test]
-fn hinge_gradient_and_rest_hessian_match_finite_differences() {
+fn dihedral_angle_gradient_matches_finite_differences() {
     let eps = 1.0e-6;
-    for (theta, offset) in [(0.4, 0.4), (-0.7, -0.9), (0.3, 0.0), (1.2, 0.0)] {
+    for theta in [0.4, -0.7, 0.0, 1.2] {
         let x = hinge_points(theta);
-        let rest_angle = dihedral_angle(x).unwrap() - offset;
-        let hinge = Hinge { stiffness: 2.5, rest_angle };
-        let grad = hinge.gradient(x);
+        let (angle, gradient) = dihedral_angle_gradient(x).unwrap();
+        assert!((angle - dihedral_angle(x).unwrap()).abs() < 1.0e-14);
         for v in 0..4 {
-            let block = hinge.vertex_block(x, v);
-            assert!((block.force + grad[v]).length() < 1.0e-12);
             for a in 0..3 {
                 let mut plus = x;
                 let mut minus = x;
                 plus[v][a] += eps;
                 minus[v][a] -= eps;
-                let fd = (hinge.energy(plus) - hinge.energy(minus)) / (2.0 * eps);
-                assert!((fd - grad[v][a]).abs() < 1.0e-6, "theta={theta} v={v} a={a}: {fd} != {}", grad[v][a]);
-                if offset == 0.0 {
-                    let column = (hinge.gradient(plus)[v] - hinge.gradient(minus)[v]) / (2.0 * eps);
-                    assert!(
-                        (column - block.hessian.col(a)).length() < 1.0e-5,
-                        "rest hessian v={v} a={a}: {column} != {}",
-                        block.hessian.col(a)
-                    );
-                }
+                let fd = (dihedral_angle(plus).unwrap() - dihedral_angle(minus).unwrap()) / (2.0 * eps);
+                assert!((fd - gradient[v][a]).abs() < 1.0e-7, "theta={theta} v={v} a={a}: {fd} != {}", gradient[v][a]);
             }
-            assert!(min_eigen(block.hessian) > -1.0e-12);
+        }
+    }
+}
+
+/// Patch of a triangle `[0, 1, 2]` with opposite vertices `3, 4, 5` across its edges.
+fn patch(kind: usize) -> (Vec<Vec3>, [[usize; 4]; 3]) {
+    let s = (3.0 as Real).sqrt();
+    let x = match kind {
+        0 => vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [2.0, 1.0], [0.0, 1.0], [0.0, -1.0]],
+        1 => vec![[0.0, 0.0], [1.0, 0.0], [0.5, 0.5 * s], [1.0, s], [-0.5, 0.5 * s], [0.5, -0.5 * s]],
+        _ => vec![[0.0, 0.0], [1.1, 0.1], [0.4, 0.9], [1.3, 1.0], [-0.6, 0.7], [0.6, -0.8]],
+    };
+    let points = x.iter().map(|p| Vec3::new(p[0] + 0.2, p[1] - 0.1, 0.0)).collect();
+    (points, [[0, 3, 1, 2], [1, 4, 2, 0], [2, 5, 0, 1]])
+}
+
+fn lifted(points: &[Vec3], k: [Real; 3]) -> Vec<Vec3> {
+    points
+        .iter()
+        .map(|p| Vec3::new(p.x, p.y, 0.5 * (k[0] * p.x * p.x + 2.0 * k[2] * p.x * p.y + k[1] * p.y * p.y)))
+        .collect()
+}
+
+#[test]
+fn plate_triangle_stiffness_is_exact_for_quadratic_deflections() {
+    for poisson in [0.0, 0.3] {
+        let plate = PlateBending { rigidity: 0.7, poisson };
+        for kind in 0..3 {
+            let (rest, hinges) = patch(kind);
+            let stiffness = plate
+                .triangle_stiffness([rest[0], rest[1], rest[2]], &hinges.map(|h| h.map(|i| rest[i])))
+                .unwrap();
+            let area = 0.5 * (rest[1] - rest[0]).cross(rest[2] - rest[0]).length();
+            for k in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [0.7, -0.4, 0.3]] {
+                let k = k.map(|v: Real| v * 1.0e-4);
+                let x = lifted(&rest, k);
+                let theta = hinges.map(|h| dihedral_angle(h.map(|i| x[i])).unwrap());
+                let energy: Real = (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| 0.5 * stiffness[i][j] * theta[i] * theta[j]).sum();
+                let expected = area * plate.energy_density(k);
+                assert!((energy / expected - 1.0).abs() < 1.0e-3, "kind {kind} nu {poisson} k {k:?}: {energy} vs {expected}");
+            }
         }
     }
 }
 
 #[test]
-fn plate_hinges_reproduce_cylinder_bending_energy() {
-    let (length, width, n) = (0.4, 0.4, 40usize);
-    let radius = 1.0;
-    let d = 0.02;
-    let grid: Vec<Vec3> = (0..=n)
-        .flat_map(|j| (0..=n).map(move |i| Vec3::new(length * i as Real / n as Real, width * j as Real / n as Real, 0.0)))
-        .collect();
-    let id = |i: usize, j: usize| j * (n + 1) + i;
-    let mut tris = Vec::new();
-    for j in 0..n {
-        for i in 0..n {
-            tris.push([id(i, j), id(i + 1, j), id(i + 1, j + 1)]);
-            tris.push([id(i, j), id(i + 1, j + 1), id(i, j + 1)]);
-        }
-    }
-    let bend_x = |p: Vec3| {
-        let a = p.x / radius;
-        Vec3::new(radius * a.sin(), p.y, radius * (1.0 - a.cos()))
+fn free_edge_leaves_unseen_curvature_free() {
+    let plate = PlateBending { rigidity: 1.3, poisson: 0.25 };
+    let (rest, hinges) = patch(2);
+    let triangle = [rest[0], rest[1], rest[2]];
+    let seen = [hinges[0], hinges[2]];
+    let stiffness = plate.triangle_stiffness(triangle, &seen.map(|h| h.map(|i| rest[i]))).unwrap();
+    assert!(stiffness[2].iter().all(|&v| v == 0.0));
+    let area = 0.5 * (rest[1] - rest[0]).cross(rest[2] - rest[0]).length();
+    let angles = |k: [Real; 3]| {
+        let x = lifted(&rest, k.map(|v| v * 1.0e-4));
+        seen.map(|h| dihedral_angle(h.map(|i| x[i])).unwrap() * 1.0e4)
     };
-    let bend_y = |p: Vec3| {
-        let a = p.y / radius;
-        Vec3::new(p.x, radius * a.sin(), radius * (1.0 - a.cos()))
+    let k = [0.8, -0.3, 0.5];
+    let theta = angles(k);
+    let energy: Real = (0..2).flat_map(|i| (0..2).map(move |j| (i, j))).map(|(i, j)| 0.5 * stiffness[i][j] * theta[i] * theta[j]).sum();
+    let basis = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(angles);
+    let null = {
+        let (a, b) = (Vec3::new(basis[0][0], basis[1][0], basis[2][0]), Vec3::new(basis[0][1], basis[1][1], basis[2][1]));
+        a.cross(b).normalize()
     };
-    let mut edges = std::collections::HashMap::<(usize, usize), Vec<usize>>::new();
-    for t in &tris {
-        for k in 0..3 {
-            let (a, b) = (t[k], t[(k + 1) % 3]);
-            edges.entry((a.min(b), a.max(b))).or_default().push(t[(k + 2) % 3]);
-        }
-    }
-    let area = |t: [usize; 3]| 0.5 * (grid[t[1]] - grid[t[0]]).cross(grid[t[2]] - grid[t[0]]).length();
-    let tri_area = area(tris[0]);
-    let hinges: Vec<_> = edges
-        .into_iter()
-        .filter(|(_, opposite)| opposite.len() == 2)
-        .map(|((a, b), o)| {
-            let rest = [grid[o[0]], grid[o[1]], grid[a], grid[b]];
-            let length = (grid[b] - grid[a]).length();
-            ([o[0], o[1], a, b], Hinge::plate(d, length, 2.0 * tri_area, dihedral_angle(rest).unwrap()).unwrap())
+    let best = (-4000..=4000)
+        .map(|s| {
+            let t = s as Real * 1.0e-3;
+            area * plate.energy_density([k[0] + t * null.x, k[1] + t * null.y, k[2] + t * null.z])
         })
-        .collect();
-    let expected = 0.5 * d / (radius * radius) * length * width;
-    for bend in [&bend_x as &dyn Fn(Vec3) -> Vec3, &bend_y] {
-        let curved: Vec<Vec3> = grid.iter().map(|&p| bend(p)).collect();
-        let total: Real = hinges.iter().map(|(ids, h)| h.energy(ids.map(|i| curved[i]))).sum();
-        let ratio = total / expected;
-        assert!((ratio - 1.0).abs() < 0.08, "discrete/continuum bending energy {ratio}");
+        .fold(Real::INFINITY, Real::min);
+    assert!((energy / best - 1.0).abs() < 1.0e-3, "{energy} vs {best}");
+    assert!(energy < area * plate.energy_density(k));
+}
+
+#[test]
+fn coupled_hinge_blocks_match_finite_differences() {
+    let plate = PlateBending { rigidity: 0.9, poisson: 0.3 };
+    let (rest, hinges) = patch(2);
+    let stiffness = plate.triangle_stiffness([rest[0], rest[1], rest[2]], &hinges.map(|h| h.map(|i| rest[i]))).unwrap();
+    let rest_angle = hinges.map(|h| dihedral_angle(h.map(|i| rest[i])).unwrap());
+    let energy = |x: &[Vec3]| -> Real {
+        let d: Vec<Real> = (0..3).map(|i| dihedral_angle(hinges[i].map(|v| x[v])).unwrap() - rest_angle[i]).collect();
+        (0..3).flat_map(|i| (0..3).map(move |j| (i, j))).map(|(i, j)| 0.5 * stiffness[i][j] * d[i] * d[j]).sum()
+    };
+    let block = |x: &[Vec3], v: usize| {
+        let angles: Vec<(Real, [Vec3; 4])> = hinges.iter().map(|h| dihedral_angle_gradient(h.map(|i| x[i])).unwrap()).collect();
+        let terms: Vec<HingeTerm> = (0..3)
+            .filter_map(|i| {
+                let order = hinges[i].iter().position(|&p| p == v)?;
+                let moment = (0..3).map(|j| stiffness[i][j] * (angles[j].0 - rest_angle[j])).sum();
+                Some(HingeTerm { hinge: i as u32, gradient: angles[i].1[order], moment })
+            })
+            .collect();
+        hinge_vertex_block(&terms, |i, j| stiffness[i as usize][j as usize])
+    };
+    let eps = 1.0e-6;
+    let bent = lifted(&rest, [0.3, -0.2, 0.25]);
+    for v in 0..6 {
+        let b = block(&bent, v);
+        let at_rest = block(&rest, v);
+        for a in 0..3 {
+            let (mut plus, mut minus) = (bent.clone(), bent.clone());
+            plus[v][a] += eps;
+            minus[v][a] -= eps;
+            let fd = -(energy(&plus) - energy(&minus)) / (2.0 * eps);
+            assert!((fd - b.force[a]).abs() < 1.0e-6, "v={v} a={a}: {fd} != {}", b.force[a]);
+            let (mut plus, mut minus) = (rest.clone(), rest.clone());
+            plus[v][a] += eps;
+            minus[v][a] -= eps;
+            let column = (block(&minus, v).force - block(&plus, v).force) / (2.0 * eps);
+            assert!((column - at_rest.hessian.col(a)).length() < 1.0e-5, "rest hessian v={v} a={a}");
+        }
+        assert!(min_eigen(b.hessian) > -1.0e-12);
     }
 }
 

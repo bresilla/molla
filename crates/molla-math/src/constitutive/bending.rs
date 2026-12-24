@@ -1,15 +1,8 @@
-//! Discrete-shell dihedral bending on a hinge of two triangles.
+//! Kirchhoff plate bending over dihedral hinges with a per-triangle curvature fit.
 
 use super::{VertexBlock, invalid};
 use crate::{Mat3, Real, Vec3};
 use molla_core::Result;
-
-/// Hinge `[o0, o1, e0, e1]`: opposite corners then the shared edge, energy `k/2 (theta - rest)^2`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Hinge {
-    pub stiffness: Real,
-    pub rest_angle: Real,
-}
 
 fn skew(v: Vec3) -> Mat3 {
     Mat3::from_cols(
@@ -21,12 +14,6 @@ fn skew(v: Vec3) -> Mat3 {
 
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     Mat3::from_cols(a * b.x, a * b.y, a * b.z)
-}
-
-/// Signed dihedral angle of the hinge, zero when flat.
-pub fn dihedral_angle(x: [Vec3; 4]) -> Option<Real> {
-    let geometry = HingeGeometry::new(x)?;
-    Some(geometry.theta)
 }
 
 struct HingeGeometry {
@@ -79,45 +66,134 @@ impl HingeGeometry {
     }
 }
 
-impl Hinge {
-    /// Stiffness `d edge^2 / area` of a plate with bending rigidity `d` (N m) over an edge
-    /// of length `edge` between two faces of total area `area`.
-    pub fn plate(d: Real, edge: Real, area: Real, rest_angle: Real) -> Result<Self> {
-        if !(d.is_finite() && edge.is_finite() && area.is_finite() && rest_angle.is_finite())
-            || d < 0.0
-            || edge <= 0.0
-            || area <= 0.0
+/// Signed dihedral angle of hinge `[o0, o1, e0, e1]` (opposite corners, then the shared
+/// edge), zero when flat; `None` for a degenerate hinge.
+pub fn dihedral_angle(x: [Vec3; 4]) -> Option<Real> {
+    HingeGeometry::new(x).map(|g| g.theta)
+}
+
+/// Dihedral angle and its gradient with respect to every hinge vertex.
+pub fn dihedral_angle_gradient(x: [Vec3; 4]) -> Option<(Real, [Vec3; 4])> {
+    HingeGeometry::new(x).map(|g| (g.theta, g.angle_gradient()))
+}
+
+/// One vertex of a set of coupled hinges with energy `1/2 sum_ij K_ij d_i d_j`,
+/// `d = theta - rest`: the hinge's angle offset `d`, its gradient at the vertex and
+/// the moment `sum_j K_ij d_j`.
+#[derive(Clone, Copy, Debug)]
+pub struct HingeTerm {
+    pub hinge: u32,
+    pub gradient: Vec3,
+    pub moment: Real,
+}
+
+/// Force and Gauss-Newton tangent `sum_ij K_ij g_i g_j^T` at a vertex from the hinge
+/// terms that contain it; `coupling(i, j)` returns `K_ij`.
+pub fn hinge_vertex_block(terms: &[HingeTerm], coupling: impl Fn(u32, u32) -> Real) -> VertexBlock {
+    let mut block = VertexBlock::ZERO;
+    for a in terms {
+        block.force -= a.gradient * a.moment;
+        for b in terms {
+            let k = coupling(a.hinge, b.hinge);
+            if k != 0.0 {
+                block.hessian += outer(a.gradient, b.gradient) * k;
+            }
+        }
+    }
+    block
+}
+
+/// Isotropic Kirchhoff plate of bending rigidity `rigidity` (N m) and Poisson ratio `poisson`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlateBending {
+    pub rigidity: Real,
+    pub poisson: Real,
+}
+
+impl PlateBending {
+    pub fn validate(&self) -> Result<()> {
+        if !self.rigidity.is_finite()
+            || self.rigidity < 0.0
+            || !self.poisson.is_finite()
+            || self.poisson <= -1.0
+            || self.poisson >= 1.0
         {
-            return Err(invalid("hinge"));
+            return Err(invalid("plate bending"));
         }
-        Ok(Self {
-            stiffness: d * edge * edge / area,
-            rest_angle,
-        })
+        Ok(())
     }
 
-    pub fn energy(&self, x: [Vec3; 4]) -> Real {
-        HingeGeometry::new(x).map_or(0.0, |g| 0.5 * self.stiffness * (g.theta - self.rest_angle).powi(2))
+    /// Energy per area `D/2 ((1 - nu)(k_uu^2 + k_vv^2 + 2 k_uv^2) + nu (k_uu + k_vv)^2)`
+    /// of curvature `[k_uu, k_vv, k_uv]`.
+    pub fn energy_density(&self, curvature: [Real; 3]) -> Real {
+        let [uu, vv, uv] = curvature;
+        let nu = self.poisson;
+        0.5 * self.rigidity * ((1.0 - nu) * (uu * uu + vv * vv + 2.0 * uv * uv) + nu * (uu + vv).powi(2))
     }
 
-    /// `dE/dx` of every hinge vertex.
-    pub fn gradient(&self, x: [Vec3; 4]) -> [Vec3; 4] {
-        let Some(g) = HingeGeometry::new(x) else {
-            return [Vec3::ZERO; 4];
-        };
-        let scale = self.stiffness * (g.theta - self.rest_angle);
-        g.angle_gradient().map(|d| d * scale)
-    }
-
-    /// Force and Gauss-Newton tangent `k grad(theta) grad(theta)^T` at hinge vertex `order`.
-    pub fn vertex_block(&self, x: [Vec3; 4], order: usize) -> VertexBlock {
-        let Some(g) = HingeGeometry::new(x) else {
-            return VertexBlock::ZERO;
-        };
-        let d = g.angle_gradient()[order];
-        VertexBlock {
-            force: -d * (self.stiffness * (g.theta - self.rest_angle)),
-            hessian: outer(d, d) * self.stiffness,
+    /// Hinge-space stiffness `area (T Q^-1 T^T)^-1` of one triangle, where row `i` of `T`
+    /// is the flat-state angle of hinge `i` under the unit curvature fields of the
+    /// triangle plane and `Q` the plate modulus. Exact for quadratic deflections on any
+    /// mesh. With fewer than three hinges the unseen curvature is left free, which is the
+    /// zero-moment condition of a free edge. Rows and columns past `hinges.len()` are zero.
+    pub fn triangle_stiffness(&self, triangle: [Vec3; 3], hinges: &[[Vec3; 4]]) -> Result<[[Real; 3]; 3]> {
+        self.validate()?;
+        let r = hinges.len();
+        let mut stiffness = [[0.0; 3]; 3];
+        if r == 0 || self.rigidity == 0.0 {
+            return Ok(stiffness);
         }
+        if r > 3 {
+            return Err(invalid("triangle with more than three hinges"));
+        }
+        let [a, b, c] = triangle;
+        let normal = (b - a).cross(c - a);
+        let area = 0.5 * normal.length();
+        if !(area > 0.0 && area.is_finite()) {
+            return Err(invalid("degenerate bending triangle"));
+        }
+        let n = normal / (2.0 * area);
+        let e1 = (b - a).normalize();
+        let e2 = n.cross(e1);
+        let mut t = [[0.0; 3]; 3];
+        for (row, hinge) in hinges.iter().enumerate() {
+            let (_, gradient) = dihedral_angle_gradient(*hinge).ok_or_else(|| invalid("degenerate hinge"))?;
+            for (p, g) in hinge.iter().zip(gradient) {
+                let (u, v) = ((*p - a).dot(e1), (*p - a).dot(e2));
+                let lift = g.dot(n);
+                t[row][0] += lift * 0.5 * u * u;
+                t[row][1] += lift * 0.5 * v * v;
+                t[row][2] += lift * u * v;
+            }
+        }
+        let nu = self.poisson;
+        let d = self.rigidity;
+        let compliance = [
+            [1.0 / (d * (1.0 - nu * nu)), -nu / (d * (1.0 - nu * nu)), 0.0],
+            [-nu / (d * (1.0 - nu * nu)), 1.0 / (d * (1.0 - nu * nu)), 0.0],
+            [0.0, 0.0, 1.0 / (2.0 * d * (1.0 - nu))],
+        ];
+        let mut s = Mat3::IDENTITY;
+        for i in 0..r {
+            for j in 0..r {
+                let value: Real = (0..3)
+                    .flat_map(|k| (0..3).map(move |l| (k, l)))
+                    .map(|(k, l)| t[i][k] * compliance[k][l] * t[j][l])
+                    .sum();
+                s.col_mut(j)[i] = value;
+            }
+        }
+        let scale = (0..r).map(|i| s.col(i)[i]).fold(0.0, Real::max);
+        let det = s.determinant();
+        if !(scale > 0.0 && det.is_finite() && det > 1.0e-12 * scale.powi(r as i32)) {
+            return Err(invalid("bending stencil with dependent hinges"));
+        }
+        let inverse = s.inverse();
+        for (i, row) in stiffness.iter_mut().enumerate().take(r) {
+            for (j, value) in row.iter_mut().enumerate().take(r) {
+                *value = area * inverse.col(j)[i];
+            }
+        }
+        Ok(stiffness)
     }
 }

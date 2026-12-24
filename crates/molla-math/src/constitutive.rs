@@ -7,7 +7,7 @@ mod bending;
 mod plasticity;
 mod strain_limit;
 mod vertex;
-pub use bending::{Hinge, dihedral_angle};
+pub use bending::{HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block};
 pub use plasticity::{PlasticStep, VonMises};
 pub use strain_limit::MembraneStrainLimit;
 pub use vertex::{VertexBlock, contract, shape_gradient};
@@ -24,6 +24,19 @@ pub enum ElasticModel {
     StableNeoHookean = 2,
     /// Directional column-length stretch and column-dot-product shear.
     BaraffWitkin = 3,
+}
+
+impl TryFrom<u32> for ElasticModel {
+    type Error = Error;
+    fn try_from(value: u32) -> Result<Self> {
+        Ok(match value {
+            0 => Self::Corotated,
+            1 => Self::QuarticStretch,
+            2 => Self::StableNeoHookean,
+            3 => Self::BaraffWitkin,
+            _ => return Err(invalid("elastic model selector")),
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
