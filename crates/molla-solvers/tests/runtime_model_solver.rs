@@ -230,8 +230,26 @@ fn solver_step_runs_the_same_engine() {
 #[cfg(feature = "gpu")]
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn gpu_world_rejects_cables_and_joint_equalities() {
+fn gpu_world_solves_connect_rows_and_rejects_couplings() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let mut looped = RigidScene::new().unwrap();
+    let a = looped.insert_body(body(Vec3::ZERO, 1.0)).unwrap();
+    looped
+        .insert_rigid_loop_joint(JointDesc {
+            parent: None,
+            child: a,
+            kind: JointType::Ball,
+            frame_parent: Transform::from_translation(Vec3::Y),
+            frame_child: Transform::from_translation(Vec3::Y),
+            axis: Vec3::Z,
+        })
+        .unwrap();
+    let mut world = RigidWorld::from_scene_gpu(looped, engine.clone()).unwrap();
+    assert_eq!(world.scene.model().equality_count, 1);
+    for _ in 0..10 {
+        world.step(1.0 / 240.0).unwrap();
+    }
+
     let hinge = |child, kind| JointDesc {
         parent: None,
         child,
