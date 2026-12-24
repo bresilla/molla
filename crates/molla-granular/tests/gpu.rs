@@ -5,8 +5,8 @@
 use molla_compute::Engine;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::{
-    Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId,
-    Particle, SdfGrid,
+    Body, Collider, ColliderShape, Emitter, GranularConfig, GranularMaterial, GranularWorld,
+    MaterialId, Particle, SdfGrid,
 };
 
 fn engine() -> Engine {
@@ -460,4 +460,48 @@ fn grid_collider_matches_its_analytic_twin() {
         (f_grid - f_box).length() < 0.03 * f_box.length(),
         "{f_grid} vs {f_box}"
     );
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn body_follows_applied_loads_on_free_axes() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([0.0; 3], [1.0; 3]);
+    cfg.cell_size = 0.05;
+    cfg.max_particles = 1024;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let tilt = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let shape = ColliderShape::Box {
+        half_extents: [0.1, 0.05, 0.02],
+    };
+    let body = Body::new(
+        Collider::new(shape, [0.5; 3])
+            .with_rotation(tilt.to_array())
+            .with_velocity([0.0, 0.3, 0.0], [0.0; 3]),
+        2.0,
+        [1.0, 2.0, 4.0],
+    )
+    .with_free_axes([true, false, true], [true; 3])
+    .with_applied([1.0, 5.0, 0.0], [0.0, 0.2, 0.0]);
+    let spin = body.inverse_inertia_world() * glam::Vec3::from(body.applied_torque);
+    let id = world.add_body(body).unwrap();
+    let time = 0.5;
+    for _ in 0..30 {
+        world.step(time / 30.0).unwrap();
+    }
+    let c = &world.body(id).unwrap().collider;
+    let v = glam::Vec3::from(c.linear_velocity);
+    let w = glam::Vec3::from(c.angular_velocity);
+    let x = c.position[0] - 0.5;
+    println!("v {v} w {w} vs {} x {x}", spin * time);
+    assert!(
+        (v - glam::Vec3::new(0.5 * time, 0.3, 0.0)).length() < 1e-4,
+        "{v}"
+    );
+    assert!(
+        (w - spin * time).length() < 1e-3 * (spin * time).length(),
+        "{w}"
+    );
+    assert!((x / (0.25 * time * time) - 1.0).abs() < 0.02, "x {x}");
+    assert!((c.position[1] - 0.5 - 0.3 * time).abs() < 1e-4);
 }
