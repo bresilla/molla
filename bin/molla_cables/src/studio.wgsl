@@ -175,6 +175,19 @@ fn bark_layer(uv: vec2<f32>,duvx: vec2<f32>,duvy: vec2<f32>,layer: i32) -> array
         let radius = length(v.world.xz);
         color *= 0.65+0.35*exp(-radius*radius*0.06);
     }
+    if material > 15.5 && material < 16.5 {
+        // Gallery floor: metre checker tiles and grid lines, faded below pixel size.
+        let cell = floor(v.world.xz);
+        let parity = fract((cell.x+cell.y)*0.5)*2.0;
+        let width = max(fwidth(v.world.xz),vec2<f32>(1e-4));
+        let fade = 1.0-smoothstep(0.08,0.5,max(width.x,width.y));
+        let edge = abs(fract(v.world.xz+0.5)-0.5)/width;
+        let line = (1.0-min(min(edge.x,edge.y),1.0))*fade;
+        color *= mix(1.0,mix(0.84,1.0,parity),fade);
+        color = mix(color,color*1.6,line*0.8);
+        color *= 0.70+0.30*exp(-dot(v.world.xz,v.world.xz)*0.004);
+        gloss = 0.03;
+    }
     let shadow = shadow_visibility(v.shadow,n0,select(1.0,2.0,material >= 10.0));
     let space = camera.projection.y > 0.5;
     if space && material > 14.5 && material < 15.5 {
