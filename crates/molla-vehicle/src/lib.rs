@@ -8,12 +8,11 @@
 //!   locked and limited-slip differentials, ABS and Ackermann geometry.
 //! - [`real_tire`]: the patch brush, whose contact patch follows from
 //!   inflation pressure and carcass stiffness.
-//! - [`terrain`]: ground queries; [`deformable`] and [`granular`] are soft
-//!   grounds that implement them.
+//! - [`terrain`]: ground queries; [`deformable`] is a soft ground that
+//!   implements them.
 
 pub mod deformable;
 pub mod driveline;
-pub mod granular;
 pub mod real_tire;
 pub mod soil_state;
 pub mod terrain;
@@ -28,7 +27,6 @@ pub use driveline::{
     Abs, Clutch, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox, Output,
     TorqueCurve, WheelShaft, ackermann,
 };
-pub use granular::{GrainObstacle, GranularBed, TireDemFeedback};
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
     SoilResidencyPlan, SoilStateError, SoilTileClaims, SoilTileCoord, SoilTileLayout,

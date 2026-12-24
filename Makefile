@@ -659,33 +659,15 @@ test-soil-fem-feedback:
 
 test-soil-feedback:
 	@$(MAKE) test-soil-fem-feedback
-	@$(MAKE) test-gpu P=molla-kernels T=soil_mpm_feedback_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1'
 
 test-soil-sort:
 	@$(MAKE) test-gpu P=molla-compute-primitives T=radix_sort_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1'
 
-.PHONY: test-soil-dem-refit test-soil-dem-refit-gpu
-test-soil-dem-refit:
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib --test soil_dem_topology_gpu --test soil_residency_gpu --no-run
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_source_contract -- --nocapture
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_source_and_tree_partition -- --nocapture
-	@timeout --kill-after=5s 90s $(RUN_WITH) $(MAKE) test-soil-dem-refit-gpu
-
-test-soil-dem-refit-gpu:
-	@set -e; output=$$(mktemp -d "$${SOIL_DEM_REFIT_OUTPUT_PARENT:-$${TMPDIR:-/tmp}}/molla-dem-refit.XXXXXX"); \
-		echo "DEM exact-check evidence: $$output"; \
-		MOLLA_DEM_GROUPED_OUTPUT="$$output/tree" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_gpu_tree_and_trajectory -- --ignored --nocapture --test-threads=1; \
-		MOLLA_DEM_ORDERED_OUTPUT="$$output/trajectory" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_exact_trajectory_and_overflow -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_dem_topology_gpu -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_residency_gpu -- --ignored --nocapture --test-threads=1
-
 test-soil-gpu:
 	@case "$(PHASE)" in \
 	  S01) $(MAKE) test-gpu P=molla-kernels T=soil_material_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1' ;; \
-	  S02) $(MAKE) test-gpu P=molla-kernels T=soil_raster_gpu A='--skip raster_benchmark --nocapture --test-threads=1' ;; \
-	  S03) $(MAKE) test-soil-feedback && $(MAKE) test-gpu P=molla-kernels T=soil_residency_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1' ;; \
-	  S04) $(MAKE) test-soil-dem-refit ;; \
-	  *) echo 'Implemented GPU lanes: PHASE=S01 through S04 (focused increments, not full-plan acceptance)'; exit 2 ;; \
+	  S03) $(MAKE) test-soil-feedback ;; \
+	  *) echo 'Implemented GPU lanes: PHASE=S01 or S03 (focused increments, not full-plan acceptance)'; exit 2 ;; \
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
@@ -1459,7 +1441,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1486,6 +1468,9 @@ test-granular-footprint:
 
 test-granular-cohesion:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test cohesion -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-rest:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test rest -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
@@ -1620,6 +1605,7 @@ help:
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
 	@echo "  test-granular-cohesion  Damp sand: standing cut, critical height against Rankine, stamp walls (about 2 min)"
+	@echo "  test-granular-rest      Settled dry column and damp block keep their height for 10 s"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
