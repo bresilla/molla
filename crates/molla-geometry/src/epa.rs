@@ -119,6 +119,9 @@ pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
                 return Some(extract_contact(&vertices, &face));
             }
             let normal = raw / len;
+            if vs.dot(normal) < -tolerance {
+                return Some(extract_contact(&vertices, &face));
+            }
             added.push(Face {
                 indices: [s, e, new_idx],
                 normal,
@@ -146,9 +149,14 @@ fn initial_faces<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
 ) -> Option<Vec<Face>> {
     if pad_to_tetra(vertices, a, b)
         && let Some(faces) = tetra_faces(vertices)
-        && faces.iter().all(|face| face.distance > 0.0)
     {
-        return Some(faces);
+        let scale = vertices.iter().map(|v| v.w.length()).fold(0.0, Real::max);
+        let inside = faces
+            .iter()
+            .all(|f| vertices[f.indices[0]].w.dot(f.normal) >= -1e-12 * scale);
+        if inside {
+            return Some(faces);
+        }
     }
     vertices.clear();
     for d in [
@@ -301,9 +309,9 @@ mod tests {
             ShapeGeometry::Sphere { radius: 1.0 },
             &Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
         );
-        assert!((c.depth - 0.5).abs() < 5e-2, "depth {}", c.depth);
+        assert!((c.depth - 0.5).abs() < 1e-8, "depth {}", c.depth);
         assert!(
-            (c.normal - Vec3::X).length() < 5e-2,
+            (c.normal - Vec3::X).length() < 1e-4,
             "normal {:?}",
             c.normal
         );
@@ -341,7 +349,47 @@ mod tests {
             },
             &Transform::from_translation(Vec3::new(0.5, 0.0, 0.0)),
         );
-        assert!((c.depth - 0.4).abs() < 5e-2, "depth {}", c.depth);
-        assert!(c.normal.x > 0.9, "normal {:?}", c.normal);
+        assert!((c.depth - 0.4).abs() < 1e-10, "depth {}", c.depth);
+        assert!(c.normal.x > 1.0 - 1e-12, "normal {:?}", c.normal);
+    }
+
+    #[test]
+    fn nearly_coplanar_expansion_keeps_the_resting_face() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let lower = Transform::new(
+            Vec3::new(
+                -0.2200010153530778,
+                -4.517363296582449e-22,
+                0.29994383094110555,
+            ),
+            molla_math::Quat::from_xyzw(
+                -4.6269341300105096e-21,
+                2.48049864746491e-6,
+                1.0572498061124474e-20,
+                0.9999999999969236,
+            ),
+        );
+        let upper = Transform::new(
+            Vec3::new(
+                -0.11000031976372884,
+                1.7666228076823944e-21,
+                0.49991897121026013,
+            ),
+            molla_math::Quat::from_xyzw(
+                5.631885991048849e-21,
+                2.105706781405672e-6,
+                7.402274631641615e-21,
+                0.999999999997783,
+            ),
+        );
+        let c = overlap(cube, &lower, cube, &upper);
+        assert!(c.normal.z > 1.0 - 1e-9, "normal {:?}", c.normal);
+        assert!(
+            (c.depth - 2.4388978498e-5).abs() < 1e-12,
+            "depth {}",
+            c.depth
+        );
     }
 }

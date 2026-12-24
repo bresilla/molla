@@ -297,22 +297,6 @@ impl<'a> Convex<'a> {
         (points, self.radius)
     }
 
-    /// World face normals of a box or merged hull core; empty for others.
-    fn face_normals(&self) -> Vec<Vec3> {
-        let Core::Shape(s) = self.core else {
-            return Vec::new();
-        };
-        match (s.geom, self.polytope) {
-            (ShapeGeometry::Box { .. }, _) => [Vec3::X, Vec3::Y, Vec3::Z]
-                .map(|axis| s.xf.rotation * axis)
-                .to_vec(),
-            (ShapeGeometry::ConvexHull { .. }, Some(p)) => {
-                p.faces.iter().map(|f| s.xf.rotation * f.0).collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     fn curved(&self) -> bool {
         match self.core {
             Core::Point(_) | Core::Segment(..) => false,
@@ -461,9 +445,6 @@ pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<Contact
     let depth_along = |n: Vec3| (a.core.support(n) - b.core.support(-n)).dot(n);
     let towards = b.core.centre() - a.core.centre();
     let mut candidates = vec![-normal, towards.normalize_or_zero()];
-    for n in a.face_normals().into_iter().chain(b.face_normals()) {
-        candidates.push(if n.dot(towards) < 0.0 { -n } else { n });
-    }
     if let (Core::Segment(a0, a1), Core::Segment(b0, b1)) = (a.core, b.core) {
         let across = (a1 - a0).cross(b1 - b0).normalize_or_zero();
         candidates.push(if across.dot(towards) < 0.0 {
