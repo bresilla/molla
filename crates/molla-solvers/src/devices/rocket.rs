@@ -914,9 +914,8 @@ impl RocketPropulsion {
         };
 
         // Update body linear specific acceleration & angular acceleration (for exact off-COM tank slosh!).
-        let g_world = scene.gravity();
         for (&body, entry) in &mut self.dry_masses {
-            if let Ok(v) = scene.body_velocity(body) {
+            if let (Ok(v), Ok(g_world)) = (scene.body_velocity(body), scene.body_gravity(body)) {
                 if let Some(v0) = entry.prev_vel_world {
                     entry.specific_accel_world = (v.linear - v0) / dt - g_world;
                 }

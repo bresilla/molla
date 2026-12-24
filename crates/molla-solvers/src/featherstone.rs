@@ -971,6 +971,21 @@ impl Solver for FeatherstoneSolver {
             }
         };
         crate::require_consumable("FeatherstoneSolver", model, contacts, consumes)?;
+        self.step_unchecked(model, state_in, control, contacts, dt, state_out)
+    }
+}
+
+impl FeatherstoneSolver {
+    /// [`Solver::step`] without its input check, for callers that solve equality rows themselves.
+    pub(crate) fn step_unchecked(
+        &mut self,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        contacts: &Contacts,
+        dt: Real,
+        state_out: &mut State,
+    ) -> Result<()> {
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(

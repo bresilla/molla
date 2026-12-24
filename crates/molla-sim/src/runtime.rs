@@ -239,6 +239,72 @@ pub struct JointDesc {
     pub axis: Vec3,
 }
 
+/// Couples a driven 1-DoF tree joint to a driver joint:
+/// `q_driven = c0 + c1 q + c2 q^2 + c3 q^3 + c4 q^4` with `q` the driver coordinate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct JointEquality {
+    pub driver: JointHandle,
+    pub polycoef: [Real; 5],
+}
+
+/// Stretch (along joint-local Z) and bend (about joint-local X) springs of a cable joint.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CableParams {
+    pub stiffness_linear: Real,
+    pub stiffness_bend: Real,
+    pub damping_linear: Real,
+    pub damping_bend: Real,
+}
+
+impl CableParams {
+    pub fn validate(self) -> Result<()> {
+        if [
+            self.stiffness_linear,
+            self.stiffness_bend,
+            self.damping_linear,
+            self.damping_bend,
+        ]
+        .iter()
+        .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(Error::Build(
+                "cable stiffness and damping must be finite and nonnegative".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Default gravity and per-world overrides.
+#[derive(Clone, Debug)]
+struct Gravity {
+    default: Vec3,
+    worlds: BTreeMap<WorldId, Vec3>,
+}
+
+impl Gravity {
+    fn new(default: Vec3) -> Self {
+        Self {
+            default,
+            worlds: BTreeMap::new(),
+        }
+    }
+
+    fn of(&self, world: WorldId) -> Vec3 {
+        self.worlds.get(&world).copied().unwrap_or(self.default)
+    }
+}
+
+fn validate_gravity(world: WorldId, gravity: Vec3) -> Result<()> {
+    if !gravity.is_finite() {
+        return Err(Error::Build("non-finite gravity".into()));
+    }
+    if world == WorldId::NONE {
+        return Err(Error::Build("gravity requires a concrete world".into()));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointSettings {
     pub enabled: bool,
@@ -274,6 +340,8 @@ struct Description {
     broken_joints: BTreeSet<JointHandle>,
     body_pair_exclusions: BTreeSet<(BodyHandle, BodyHandle)>,
     collider_pair_exclusions: BTreeSet<(ColliderHandle, ColliderHandle)>,
+    joint_equalities: BTreeMap<JointHandle, JointEquality>,
+    joint_cables: BTreeMap<JointHandle, CableParams>,
 }
 
 impl Description {
@@ -309,6 +377,104 @@ impl Description {
         self.joint_axes
             .insert(id, [JointAxisSettings::default(); 6]);
         Ok(id)
+    }
+
+    /// Insert a loop joint: compliant with `softness`, rigid without.
+    fn insert_loop_joint(
+        &mut self,
+        desc: JointDesc,
+        softness: Option<JointSoftness>,
+    ) -> Result<JointHandle> {
+        match softness {
+            Some(softness) => {
+                if desc.kind == JointType::Distance {
+                    return Err(Error::Build(
+                        "insert a rigid distance joint and set its radial limits".into(),
+                    ));
+                }
+                if desc.kind == JointType::Cable {
+                    return Err(Error::Build("cable joints cannot close a loop".into()));
+                }
+                softness.validate()?;
+            }
+            None => {
+                if !matches!(
+                    desc.kind,
+                    JointType::Ball
+                        | JointType::Fixed
+                        | JointType::Revolute
+                        | JointType::Prismatic
+                        | JointType::D6
+                ) {
+                    return Err(Error::Build(
+                        "rigid loop insertion requires a fixed, revolute, prismatic, ball or D6 joint"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        let id = JointHandle(self.allocate()?);
+        self.joints.insert(id, desc);
+        self.joint_identities.insert(id, SceneStamp(Arc::new(())));
+        self.joint_settings.insert(id, JointSettings::default());
+        self.joint_axes
+            .insert(id, [JointAxisSettings::default(); 6]);
+        if let Some(softness) = softness {
+            self.joint_softness.insert(id, softness);
+        }
+        self.loop_joints.insert(id);
+        Ok(id)
+    }
+
+    fn set_joint_equality(
+        &mut self,
+        driven: JointHandle,
+        equality: Option<JointEquality>,
+    ) -> Result<()> {
+        self.joints.get(&driven).ok_or_else(|| missing("joint"))?;
+        let Some(equality) = equality else {
+            self.joint_equalities.remove(&driven);
+            return Ok(());
+        };
+        self.joints
+            .get(&equality.driver)
+            .ok_or_else(|| missing("joint"))?;
+        if equality.driver == driven || equality.polycoef.iter().any(|c| !c.is_finite()) {
+            return Err(Error::Build(
+                "joint equality needs a distinct driver and finite coefficients".into(),
+            ));
+        }
+        self.joint_equalities.insert(driven, equality);
+        Ok(())
+    }
+
+    fn set_joint_cable(&mut self, id: JointHandle, params: CableParams) -> Result<()> {
+        if self.joints.get(&id).ok_or_else(|| missing("joint"))?.kind != JointType::Cable {
+            return Err(Error::Build(
+                "cable parameters require a cable joint".into(),
+            ));
+        }
+        params.validate()?;
+        self.joint_cables.insert(id, params);
+        Ok(())
+    }
+
+    /// Drop per-joint entries of removed joints and equalities that lost a joint.
+    fn retain_joint_entries(&mut self) {
+        let joints = &self.joints;
+        self.joint_identities
+            .retain(|id, _| joints.contains_key(id));
+        self.joint_settings.retain(|id, _| joints.contains_key(id));
+        self.joint_axes.retain(|id, _| joints.contains_key(id));
+        self.joint_softness.retain(|id, _| joints.contains_key(id));
+        self.loop_joints.retain(|id| joints.contains_key(id));
+        self.distance_limits.retain(|id, _| joints.contains_key(id));
+        self.cone_limits.retain(|id, _| joints.contains_key(id));
+        self.break_limits.retain(|id, _| joints.contains_key(id));
+        self.broken_joints.retain(|id| joints.contains_key(id));
+        self.joint_cables.retain(|id, _| joints.contains_key(id));
+        self.joint_equalities
+            .retain(|id, e| joints.contains_key(id) && joints.contains_key(&e.driver));
     }
 
     fn allocate(&mut self) -> Result<u64> {
@@ -424,7 +590,7 @@ impl DriveState {
 pub struct RigidScene {
     description: Description,
     snapshot: Snapshot,
-    gravity: Vec3,
+    gravity: Gravity,
     revision: u64,
     activation_global: u64,
     activation_identity: SceneStamp,
@@ -490,8 +656,8 @@ impl RigidScene {
     pub fn fork(&self) -> Result<Self> {
         Ok(Self {
             description: self.description.clone(),
-            snapshot: compile(&self.description, self.gravity, Some(&self.snapshot))?,
-            gravity: self.gravity,
+            snapshot: compile(&self.description, &self.gravity, Some(&self.snapshot))?,
+            gravity: self.gravity.clone(),
             revision: self.revision,
             activation_global: self.activation_global,
             activation_identity: self.activation_identity.clone(),
@@ -507,11 +673,14 @@ impl RigidScene {
         })
     }
     pub fn new() -> Result<Self> {
-        Self::from_description(Description::default(), Vec3::new(0.0, -9.81, 0.0))
+        Self::from_description(
+            Description::default(),
+            Gravity::new(Vec3::new(0.0, -9.81, 0.0)),
+        )
     }
 
-    fn from_description(description: Description, gravity: Vec3) -> Result<Self> {
-        let snapshot = compile(&description, gravity, None)?;
+    fn from_description(description: Description, gravity: Gravity) -> Result<Self> {
+        let snapshot = compile(&description, &gravity, None)?;
         let empty = Description::default();
         let mut structure_stamps = BTreeMap::new();
         let mut contact_stamps = BTreeMap::new();
@@ -614,8 +783,24 @@ impl RigidScene {
     pub fn model_stamp(&self) -> SceneStamp {
         self.snapshot.model_stamp.clone()
     }
+    /// Gravity of every world without an override.
     pub fn gravity(&self) -> Vec3 {
-        self.gravity
+        self.gravity.default
+    }
+
+    pub fn world_gravity(&self, world: WorldId) -> Vec3 {
+        self.gravity.of(world)
+    }
+
+    pub fn body_gravity(&self, id: BodyHandle) -> Result<Vec3> {
+        Ok(self
+            .gravity
+            .of(self.body(id).ok_or_else(|| missing("body"))?.params.world))
+    }
+
+    /// Worlds of the compiled model: one past the highest body world, at least one.
+    pub fn world_count(&self) -> usize {
+        self.model().world_count
     }
 
     pub fn activation_stamp(&self, id: BodyHandle) -> Option<BodyActivationStamp> {
@@ -1529,12 +1714,15 @@ impl RigidScene {
         softness: Option<JointSoftness>,
     ) -> Result<()> {
         let previous = self.joint_softness(id)?;
-        if self.joint(id).unwrap().kind == JointType::Distance {
+        if matches!(
+            self.joint(id).unwrap().kind,
+            JointType::Distance | JointType::Cable
+        ) {
             return if softness.is_none() {
                 Ok(())
             } else {
                 Err(Error::Build(
-                    "distance joints do not support scalar compliance".into(),
+                    "distance and cable joints do not support scalar compliance".into(),
                 ))
             };
         }
@@ -1936,15 +2124,7 @@ impl RigidScene {
                 .retain(|id, _| d.colliders.contains_key(id));
             d.joints
                 .retain(|_, j| j.parent != Some(id) && j.child != id);
-            d.joint_identities.retain(|id, _| d.joints.contains_key(id));
-            d.joint_settings.retain(|id, _| d.joints.contains_key(id));
-            d.joint_axes.retain(|id, _| d.joints.contains_key(id));
-            d.joint_softness.retain(|id, _| d.joints.contains_key(id));
-            d.loop_joints.retain(|id| d.joints.contains_key(id));
-            d.distance_limits.retain(|id, _| d.joints.contains_key(id));
-            d.cone_limits.retain(|id, _| d.joints.contains_key(id));
-            d.break_limits.retain(|id, _| d.joints.contains_key(id));
-            d.broken_joints.retain(|id| d.joints.contains_key(id));
+            d.retain_joint_entries();
             d.body_pair_exclusions
                 .retain(|(a, b)| d.bodies.contains_key(a) && d.bodies.contains_key(b));
             d.collider_pair_exclusions
@@ -2168,75 +2348,98 @@ impl RigidScene {
         desc: JointDesc,
         softness: JointSoftness,
     ) -> Result<JointHandle> {
-        if desc.kind == JointType::Distance {
-            return Err(Error::Build(
-                "insert a rigid distance joint and set its radial limits".into(),
-            ));
-        }
-        softness.validate()?;
-        self.edit(|d| {
-            let id = JointHandle(d.allocate()?);
-            d.joints.insert(id, desc);
-            d.joint_identities.insert(id, SceneStamp(Arc::new(())));
-            d.joint_settings.insert(id, JointSettings::default());
-            d.joint_axes.insert(id, [JointAxisSettings::default(); 6]);
-            d.joint_softness.insert(id, softness);
-            d.loop_joints.insert(id);
-            Ok(id)
-        })
+        self.edit(|d| d.insert_loop_joint(desc, Some(softness)))
     }
 
     /// Insert a rigid axis or ball constraint without merging the endpoint trees.
     pub fn insert_rigid_loop_joint(&mut self, desc: JointDesc) -> Result<JointHandle> {
-        if !matches!(
-            desc.kind,
-            JointType::Ball
-                | JointType::Fixed
-                | JointType::Revolute
-                | JointType::Prismatic
-                | JointType::D6
-        ) {
-            return Err(Error::Build(
-                "rigid loop insertion requires a fixed, revolute, prismatic, ball or D6 joint"
-                    .into(),
-            ));
-        }
-        self.edit(|d| {
-            let id = JointHandle(d.allocate()?);
-            d.joints.insert(id, desc);
-            d.joint_identities.insert(id, SceneStamp(Arc::new(())));
-            d.joint_settings.insert(id, JointSettings::default());
-            d.joint_axes.insert(id, [JointAxisSettings::default(); 6]);
-            d.loop_joints.insert(id);
-            Ok(id)
-        })
+        self.edit(|d| d.insert_loop_joint(desc, None))
     }
 
+    /// Remove a joint and every joint equality it drives or is driven by.
     pub fn remove_joint(&mut self, id: JointHandle) -> Result<()> {
         self.edit(|d| {
             d.joints.remove(&id).ok_or_else(|| missing("joint"))?;
-            d.joint_identities.remove(&id);
-            d.joint_settings.remove(&id);
-            d.joint_axes.remove(&id);
-            d.joint_softness.remove(&id);
-            d.loop_joints.remove(&id);
-            d.distance_limits.remove(&id);
-            d.cone_limits.remove(&id);
-            d.break_limits.remove(&id);
-            d.broken_joints.remove(&id);
+            d.retain_joint_entries();
             Ok(())
         })
     }
 
-    pub fn set_gravity(&mut self, gravity: Vec3) -> Result<()> {
-        if !gravity.is_finite() {
-            return Err(Error::Build("non-finite gravity".into()));
+    pub fn joint_equality(&self, driven: JointHandle) -> Option<JointEquality> {
+        self.description.joint_equalities.get(&driven).copied()
+    }
+
+    /// Joint equalities keyed by their driven joint.
+    pub fn joint_equalities(&self) -> impl Iterator<Item = (JointHandle, JointEquality)> + '_ {
+        self.description
+            .joint_equalities
+            .iter()
+            .map(|(&driven, &equality)| (driven, equality))
+    }
+
+    /// Couple `driven` to a driver tree joint, or remove its coupling with `None`.
+    /// Both must be 1-DoF tree joints of one world; broken or disabled joints suspend it.
+    pub fn set_joint_equality(
+        &mut self,
+        driven: JointHandle,
+        equality: Option<JointEquality>,
+    ) -> Result<()> {
+        if self.joint_equality(driven) == equality {
+            self.joint(driven).ok_or_else(|| missing("joint"))?;
+            return Ok(());
         }
-        if self.gravity != gravity {
+        self.edit(|d| d.set_joint_equality(driven, equality))
+    }
+
+    pub fn joint_cable(&self, id: JointHandle) -> Result<CableParams> {
+        if self.joint(id).ok_or_else(|| missing("joint"))?.kind != JointType::Cable {
+            return Err(Error::Build(
+                "cable parameters require a cable joint".into(),
+            ));
+        }
+        Ok(self
+            .description
+            .joint_cables
+            .get(&id)
+            .copied()
+            .unwrap_or_default())
+    }
+
+    pub fn set_joint_cable(&mut self, id: JointHandle, params: CableParams) -> Result<()> {
+        if self.joint_cable(id)? == params {
+            return Ok(());
+        }
+        self.edit(|d| d.set_joint_cable(id, params))
+    }
+
+    /// Set every world's gravity and drop per-world overrides.
+    pub fn set_gravity(&mut self, gravity: Vec3) -> Result<()> {
+        validate_gravity(WorldId(0), gravity)?;
+        let next = Gravity::new(gravity);
+        self.apply_gravity(next)
+    }
+
+    /// Override one world's gravity; other worlds keep theirs.
+    pub fn set_world_gravity(&mut self, world: WorldId, gravity: Vec3) -> Result<()> {
+        validate_gravity(world, gravity)?;
+        let mut next = self.gravity.clone();
+        next.worlds.insert(world, gravity);
+        self.apply_gravity(next)
+    }
+
+    /// Write gravity into the compiled model in place, activating all bodies when it changes.
+    fn apply_gravity(&mut self, next: Gravity) -> Result<()> {
+        let worlds = self.model().world_count;
+        let changed =
+            (0..worlds as u32).any(|w| self.gravity.of(WorldId(w)) != next.of(WorldId(w)));
+        let values = self.snapshot.model.gravity.host_mut()?;
+        for (w, value) in values.iter_mut().enumerate() {
+            *value = next.of(WorldId(w as u32));
+        }
+        if changed {
             self.activate_all();
         }
-        self.snapshot.model.gravity.host_mut()?[0] = gravity;
-        self.gravity = gravity;
+        self.gravity = next;
         Ok(())
     }
 
@@ -2249,7 +2452,7 @@ impl RigidScene {
     fn rebuild<T>(&mut self, change: impl FnOnce(&mut Description) -> Result<T>) -> Result<T> {
         let mut next = self.description.clone();
         let result = change(&mut next)?;
-        let snapshot = compile(&next, self.gravity, Some(&self.snapshot))?;
+        let snapshot = compile(&next, &self.gravity, Some(&self.snapshot))?;
         readout::update_structure_stamps::<false, false>(
             &mut self.structure_stamps,
             &self.description,
@@ -2309,13 +2512,25 @@ fn drive_layout(
     })
 }
 
-fn compile(d: &Description, gravity: Vec3, old: Option<&Snapshot>) -> Result<Snapshot> {
+fn compile(d: &Description, gravity: &Gravity, old: Option<&Snapshot>) -> Result<Snapshot> {
     let mut builder = ModelBuilder::new();
-    builder.set_world_gravity(WorldId(0), gravity);
+    builder.set_angular_damping(0.0);
+    builder.set_linear_damping(0.0);
+    for desc in d.bodies.values() {
+        validate_body(desc)?;
+    }
+    let last_world = d
+        .bodies
+        .values()
+        .map(|b| b.params.world.0)
+        .max()
+        .unwrap_or(0);
+    for world in (0..=last_world).map(WorldId) {
+        builder.set_world_gravity(world, gravity.of(world));
+    }
     let mut bodies = BTreeMap::new();
     let mut poses = BTreeMap::new();
     for (&id, desc) in &d.bodies {
-        validate_body(desc)?;
         let mut params = desc.params.clone();
         if let Some(previous) = old.and_then(|s| s.bodies.get(&id).map(|i| (s, i))) {
             params.pose = previous.0.state.body_q.host()?[previous.1.index()];
@@ -2369,6 +2584,7 @@ fn compile(d: &Description, gravity: Vec3, old: Option<&Snapshot>) -> Result<Sna
         colliders.insert(id, shapes);
     }
     let (joints, roots) = tree::compile_joints(d, &bodies, &poses, &mut builder)?;
+    add_equalities(d, &bodies, &joints, &mut builder)?;
     let joint_layouts = d
         .joints
         .iter()
@@ -2588,6 +2804,54 @@ fn dense_body(bodies: &BTreeMap<BodyHandle, BodyId>, id: Option<BodyHandle>) -> 
         .unwrap_or(Ok(BodyId::NONE))
 }
 
+/// Write active rigid ball/fixed loops as Connect/Weld rows and joint couplings as Joint rows.
+fn add_equalities(
+    d: &Description,
+    bodies: &BTreeMap<BodyHandle, BodyId>,
+    joints: &BTreeMap<JointHandle, JointId>,
+    builder: &mut ModelBuilder,
+) -> Result<()> {
+    for (&id, joint) in &d.joints {
+        let active = d.joint_settings[&id].enabled
+            && d.bodies[&joint.child].enabled
+            && joint.parent.is_none_or(|p| d.bodies[&p].enabled);
+        if !active || !d.loop_joints.contains(&id) || d.joint_softness.contains_key(&id) {
+            continue;
+        }
+        let parent = dense_body(bodies, joint.parent)?;
+        let child = dense_body(bodies, Some(joint.child))?;
+        let (fp, fc) = (joint.frame_parent, joint.frame_child);
+        match joint.kind {
+            JointType::Ball => {
+                builder.add_equality_connect(parent, child, fp.position, fc.position);
+            }
+            JointType::Fixed => {
+                let rotation = fp.rotation * fc.rotation.conjugate();
+                builder.add_equality_weld(parent, child, fp.position, fc.position, rotation);
+            }
+            _ => {}
+        }
+    }
+    for (&driven, equality) in &d.joint_equalities {
+        let pair = [driven, equality.driver];
+        if pair.iter().any(|id| d.loop_joints.contains(id)) {
+            return Err(Error::Build(
+                "joint equalities couple tree joints, not loop joints".into(),
+            ));
+        }
+        let world = |id: &JointHandle| d.bodies[&d.joints[id].child].params.world;
+        if world(&driven) != world(&equality.driver) {
+            return Err(Error::Build(
+                "joint equality couples joints of different worlds".into(),
+            ));
+        }
+        if let (Some(&a), Some(&b)) = (joints.get(&driven), joints.get(&equality.driver)) {
+            builder.add_equality_joint(a, b, equality.polycoef)?;
+        }
+    }
+    Ok(())
+}
+
 fn validate_pose(pose: Transform) -> Result<()> {
     if !pose.position.is_finite()
         || !pose.rotation.is_finite()
@@ -2618,7 +2882,7 @@ fn validate_body(desc: &BodyDesc) -> Result<()> {
     {
         return Err(Error::Build("invalid body damping".into()));
     }
-    if desc.params.world != WorldId(0)
+    if desc.params.world == WorldId::NONE
         || !desc.params.mass.is_finite()
         || desc.params.mass < 0.0
         || !desc.params.inertia.is_finite()
@@ -2706,6 +2970,7 @@ fn add_joint(
     builder: &mut ModelBuilder,
     bodies: &BTreeMap<BodyHandle, BodyId>,
     desc: &JointDesc,
+    cable: CableParams,
 ) -> Result<JointId> {
     let p = dense_body(bodies, desc.parent)?;
     let c = dense_body(bodies, Some(desc.child))?;
@@ -2717,9 +2982,19 @@ fn add_joint(
         JointType::Ball => builder.add_joint_ball(p, c, xp, xc),
         JointType::Free => builder.add_joint_free(p, c, xp, xc),
         JointType::D6 => builder.add_joint_d6(p, c, xp, xc),
-        JointType::Distance | JointType::Cable => {
-            Err(Error::Build("runtime joint kind is not supported".into()))
-        }
+        JointType::Cable => builder.add_joint_cable(
+            p,
+            c,
+            xp,
+            xc,
+            cable.stiffness_linear,
+            cable.stiffness_bend,
+            cable.damping_linear,
+            cable.damping_bend,
+        ),
+        JointType::Distance => Err(Error::Build(
+            "distance joints are loop constraints, not tree joints".into(),
+        )),
     }
 }
 
@@ -2740,75 +3015,101 @@ fn seed_joint_near(
     Ok(())
 }
 
-fn seed_joint(model: &Model, state: &mut State, joint: JointId) -> Result<()> {
-    let j = joint.index();
-    let mut parent = model.joint_parent.host()?[j];
-    let mut child = model.joint_child.host()?[j] as usize;
-    let mut xp = model.joint_x_p.host()?[j];
-    let mut xc = model.joint_x_c.host()?[j];
-    if model.joint_reversed.host()?[j] != 0 {
-        let previous = child;
-        child = parent as usize;
-        parent = previous as i32;
-        std::mem::swap(&mut xp, &mut xc);
-    }
-    let poses = state.body_q.host()?;
-    let velocities = state.body_qd.host()?;
-    let child_frame = poses[child].compose(&xc);
-    let parent_frame = if parent < 0 {
-        xp
-    } else {
-        poses[parent as usize].compose(&xp)
-    };
+/// A joint's kind, axis, endpoints and frames in authored parent-to-child direction.
+#[derive(Clone, Debug)]
+struct JointLink {
+    kind: JointType,
+    axis: Vec3,
+    parent: Option<usize>,
+    child: usize,
+    frames: [Transform; 2],
+}
+
+/// Write `link`'s coordinates and rates measured from body poses and COM velocities.
+fn measure_joint(
+    link: &JointLink,
+    poses: &[Transform],
+    velocities: &[SpatialVector],
+    coms: &[Vec3],
+    q: &mut [Real],
+    qd: &mut [Real],
+) {
+    let [xp, xc] = link.frames;
+    let child_frame = poses[link.child].compose(&xc);
+    let parent_frame = link.parent.map_or(xp, |p| poses[p].compose(&xp));
     let relative = parent_frame.inverse().compose(&child_frame);
-    let body_com = model.body_com.host()?;
-    let com = |i: usize| poses[i].position + poses[i].rotation * body_com[i];
-    let child_v = velocities[child];
-    let parent_v = if parent < 0 {
-        SpatialVector::ZERO
-    } else {
-        velocities[parent as usize]
-    };
-    let v_child = child_v.linear + child_v.angular.cross(child_frame.position - com(child));
-    let v_parent = if parent < 0 {
-        Vec3::ZERO
-    } else {
-        parent_v.linear
-            + parent_v
-                .angular
-                .cross(child_frame.position - com(parent as usize))
-    };
+    let com = |i: usize| poses[i].position + poses[i].rotation * coms[i];
+    let child_v = velocities[link.child];
+    let parent_v = link.parent.map_or(SpatialVector::ZERO, |p| velocities[p]);
+    let v_child = child_v.linear
+        + child_v
+            .angular
+            .cross(child_frame.position - com(link.child));
+    let v_parent = link.parent.map_or(Vec3::ZERO, |p| {
+        parent_v.linear + parent_v.angular.cross(child_frame.position - com(p))
+    });
     let linear = parent_frame.rotation.conjugate() * (v_child - v_parent);
     let angular = parent_frame.rotation.conjugate() * (child_v.angular - parent_v.angular);
+    // Angles read from the quaternion's w >= 0 half, in [-pi, pi].
+    let r = if relative.rotation.w < 0.0 { -relative.rotation } else { relative.rotation };
+    match link.kind {
+        JointType::Free | JointType::D6 | JointType::Distance => {
+            q[..3].copy_from_slice(&relative.position.to_array());
+            q[3..7].copy_from_slice(&relative.rotation.to_array());
+            qd[..3].copy_from_slice(&linear.to_array());
+            qd[3..6].copy_from_slice(&angular.to_array());
+        }
+        JointType::Ball => {
+            q[..4].copy_from_slice(&relative.rotation.to_array());
+            qd[..3].copy_from_slice(&angular.to_array());
+        }
+        JointType::Prismatic => {
+            q[0] = relative.position.dot(link.axis);
+            qd[0] = linear.dot(link.axis);
+        }
+        JointType::Revolute => {
+            q[0] = 2.0 * Vec3::new(r.x, r.y, r.z).dot(link.axis).atan2(r.w);
+            qd[0] = angular.dot(link.axis);
+        }
+        JointType::Cable => {
+            q[0] = relative.position.z;
+            q[1] = 2.0 * r.x.atan2(r.w);
+            qd[0] = linear.z;
+            qd[1] = angular.x;
+        }
+        JointType::Fixed => {}
+    }
+}
+
+fn seed_joint(model: &Model, state: &mut State, joint: JointId) -> Result<()> {
+    let j = joint.index();
+    let mut link = JointLink {
+        kind: JointType::from_u32(model.joint_type.host()?[j])
+            .ok_or_else(|| Error::Build("unknown joint kind".into()))?,
+        axis: model.joint_axis.host()?[j],
+        parent: usize::try_from(model.joint_parent.host()?[j]).ok(),
+        child: model.joint_child.host()?[j] as usize,
+        frames: [model.joint_x_p.host()?[j], model.joint_x_c.host()?[j]],
+    };
+    if model.joint_reversed.host()?[j] != 0 {
+        let parent = link
+            .parent
+            .ok_or_else(|| Error::Build("reversed joint without a parent body".into()))?;
+        link.parent = Some(link.child);
+        link.child = parent;
+        link.frames.reverse();
+    }
+    let (coords, dofs) = link.kind.coord_dof();
     let c = model.joint_coord_offset.host()?[j] as usize;
     let v = model.joint_dof_offset.host()?[j] as usize;
-    let q = state.joint_q.host_mut()?;
-    let qd = state.joint_qd.host_mut()?;
-    match model.joint_type.host()?[j] {
-        x if x == JointType::Free as u32 || x == JointType::D6 as u32 => {
-            q[c..c + 3].copy_from_slice(&relative.position.to_array());
-            q[c + 3..c + 7].copy_from_slice(&relative.rotation.to_array());
-            qd[v..v + 3].copy_from_slice(&linear.to_array());
-            qd[v + 3..v + 6].copy_from_slice(&angular.to_array());
-        }
-        x if x == JointType::Ball as u32 => {
-            q[c..c + 4].copy_from_slice(&relative.rotation.to_array());
-            qd[v..v + 3].copy_from_slice(&angular.to_array());
-        }
-        x if x == JointType::Prismatic as u32 => {
-            let axis = model.joint_axis.host()?[j];
-            q[c] = relative.position.dot(axis);
-            qd[v] = linear.dot(axis);
-        }
-        x if x == JointType::Revolute as u32 => {
-            let axis = model.joint_axis.host()?[j];
-            // The angle reads from the quaternion's w >= 0 half, in [-pi, pi].
-            let r = if relative.rotation.w < 0.0 { -relative.rotation } else { relative.rotation };
-            q[c] = 2.0 * Vec3::new(r.x, r.y, r.z).dot(axis).atan2(r.w);
-            qd[v] = angular.dot(axis);
-        }
-        _ => {}
-    }
+    measure_joint(
+        &link,
+        state.body_q.host()?,
+        state.body_qd.host()?,
+        model.body_com.host()?,
+        &mut state.joint_q.host_mut()?[c..c + coords],
+        &mut state.joint_qd.host_mut()?[v..v + dofs],
+    );
     Ok(())
 }
 

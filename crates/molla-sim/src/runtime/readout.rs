@@ -52,6 +52,12 @@ impl RigidScene {
                 neighbours.entry(joint.child).or_default().push(parent);
             }
         }
+        for (driven, equality) in &self.description.joint_equalities {
+            let a = self.description.joints[driven].child;
+            let b = self.description.joints[&equality.driver].child;
+            neighbours.entry(a).or_default().push(b);
+            neighbours.entry(b).or_default().push(a);
+        }
         let mut visited: BTreeSet<_> = changed.iter().copied().collect();
         let mut pending = changed.to_vec();
         while let Some(body) = pending.pop() {
@@ -103,13 +109,30 @@ pub(super) fn update_structure_stamps<const CONTACTS: bool, const EPISODES: bool
         }
     }
     let mut neighbours = BTreeMap::<BodyHandle, Vec<BodyHandle>>::new();
+    let mut coupled = BTreeSet::new();
+    for description in [old, next] {
+        for (driven, equality) in &description.joint_equalities {
+            if old.joint_equalities.get(driven) != next.joint_equalities.get(driven) {
+                coupled.extend([*driven, equality.driver]);
+            }
+            let [Some(a), Some(b)] =
+                [driven, &equality.driver].map(|id| description.joints.get(id))
+            else {
+                continue;
+            };
+            neighbours.entry(a.child).or_default().push(b.child);
+            neighbours.entry(b.child).or_default().push(a.child);
+        }
+    }
     for &id in old.joints.keys().chain(next.joints.keys()) {
         let before = old.joints.get(&id);
         let after = next.joints.get(&id);
         let edited = before != after
+            || coupled.contains(&id)
             || old.joint_settings.get(&id) != next.joint_settings.get(&id)
             || old.joint_axes.get(&id) != next.joint_axes.get(&id)
             || old.joint_softness.get(&id) != next.joint_softness.get(&id)
+            || old.joint_cables.get(&id) != next.joint_cables.get(&id)
             || old.distance_limits.get(&id) != next.distance_limits.get(&id)
             || old.cone_limits.get(&id) != next.cone_limits.get(&id)
             || old.loop_joints.contains(&id) != next.loop_joints.contains(&id)

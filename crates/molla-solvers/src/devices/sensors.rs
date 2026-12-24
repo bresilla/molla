@@ -556,16 +556,16 @@ impl SpaceSensors {
         }
         self.time_s += dt;
         let now = self.time_s;
-        let gravity_world = scene.gravity();
         let sun_dir_world = space_env.sun_direction();
 
         // 1. Update IMUs
         for imu in self.imus.values_mut() {
             imu.reading.fresh = false;
-            let (Ok(pose), Ok(vel), Ok(mass_props)) = (
+            let (Ok(pose), Ok(vel), Ok(mass_props), Ok(gravity_world)) = (
                 scene.body_pose(imu.spec.body),
                 scene.body_velocity(imu.spec.body),
                 scene.body_mass_properties(imu.spec.body),
+                scene.body_gravity(imu.spec.body),
             ) else {
                 continue;
             };

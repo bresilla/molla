@@ -2,7 +2,7 @@
 
 use super::RigidWorld;
 use super::{ConstraintReadings, DistanceBound};
-use crate::{FeatherstoneSolver, Solver};
+use crate::FeatherstoneSolver;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::{GpuSpatialVector, GpuTransform, Real, SpatialVector, Vec3};
@@ -212,6 +212,15 @@ fn unsupported(what: &str) -> Error {
 
 fn validate(scene: &RigidScene) -> Result<()> {
     crate::kinematic_motion::validate_gpu(scene.model())?;
+    if scene
+        .joints()
+        .any(|(_, joint)| joint.kind == molla_sim::JointType::Cable)
+    {
+        return Err(unsupported("cable joints"));
+    }
+    if scene.joint_equalities().next().is_some() {
+        return Err(unsupported("joint equalities"));
+    }
     if scene.loop_joints().any(|(id, j)| {
         crate::distance_constraints::enabled(scene, id, j)
             && j.kind != molla_sim::JointType::Distance
@@ -2025,7 +2034,7 @@ impl RuntimeGpu {
                     )?;
                 } else {
                     solver.set_gpu_dispatch_timestamps(dynamics_timestamps);
-                    solver.step(
+                    solver.step_unchecked(
                         scene.model(),
                         input,
                         scene.control(),

@@ -141,6 +141,22 @@ pub enum JointType {
 }
 
 impl JointType {
+    /// The joint kind stored as `v` in `Model::joint_type`.
+    #[must_use]
+    pub fn from_u32(v: u32) -> Option<Self> {
+        Some(match v {
+            0 => Self::Prismatic,
+            1 => Self::Revolute,
+            2 => Self::Ball,
+            3 => Self::Fixed,
+            4 => Self::Free,
+            5 => Self::Distance,
+            6 => Self::D6,
+            7 => Self::Cable,
+            _ => return None,
+        })
+    }
+
     /// `(coord_count, dof_count)` — coord is the size in `joint_q`,
     /// dof is the size in `joint_qd`. They differ for joints whose
     /// orientation is parameterised by a quaternion.
