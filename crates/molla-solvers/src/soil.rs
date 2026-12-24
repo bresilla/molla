@@ -1,7 +1,8 @@
 //! Soft-soil contact on a heightfield in the manner of a soil contact model:
 //! every grid column under a registered collider carries Bekker-Wong pressure
-//! with an elastic unloading branch and Janosi-Hanamoto shear against the
-//! slip of the body surface, and keeps its plastic sinkage as a rut.
+//! with an elastic unloading branch and Janosi-Hanamoto shear mobilised by the
+//! horizontal slip of the body surface and held while the body rests, and keeps
+//! its plastic sinkage as a rut.
 //!
 //! Call [`SoilForces::apply`] from the force callback of
 //! [`crate::rigid_world::RigidWorld::step_with_forces`]; the colliders it
@@ -46,6 +47,8 @@ pub struct SoilSample {
     pub max_sinkage: Real,
     /// Total soil force on the body.
     pub force: Vec3,
+    /// Shear part of the force.
+    pub shear: Vec3,
     /// Shear force along the belt forward direction.
     pub traction: Real,
 }
@@ -279,18 +282,16 @@ impl SoilForces {
                 if let Some((_, _, _, forward, b, spin)) = belt {
                     velocity -= forward * (spin * b.pitch_radius);
                 }
-                let tangential = velocity - up * velocity.dot(up);
-                let speed = tangential.length();
-                column.shear += speed * dt;
-                let shear = self.soil.shear(pressure, column.shear) * patch;
-                let mut force = up * (pressure * patch);
-                if speed > 1e-9 {
-                    force -= tangential * (shear / speed);
-                }
+                let slip = velocity - Vec3::Y * velocity.y;
+                column.shear -= up * column.shear.dot(up);
+                column.slip(&self.soil, (slip - up * slip.dot(up)) * dt);
+                let strength = self.soil.shear_strength(pressure) * patch;
+                let shear = -column.shear * strength;
+                let force = up * (pressure * patch) + shear;
                 wrenches[body].linear += force;
                 wrenches[body].angular += arm.cross(force);
                 if let Some((carrier, rotor, axle, forward, b, _)) = belt {
-                    let along = force.dot(forward);
+                    let along = shear.dot(forward);
                     wrenches[carrier].angular += axle * (b.pitch_radius * along);
                     wrenches[rotor].angular -= axle * (b.pitch_radius * along);
                     sample.traction += along;
@@ -299,6 +300,7 @@ impl SoilForces {
                 sample.mean_sinkage += hit.sinkage;
                 sample.max_sinkage = sample.max_sinkage.max(hit.sinkage);
                 sample.force += force;
+                sample.shear += shear;
             }
             if sample.columns > 0 {
                 sample.mean_sinkage /= sample.columns as Real;

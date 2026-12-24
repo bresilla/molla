@@ -2,6 +2,8 @@
 //! with an elastic unloading branch, as used by soil contact models on a
 //! heightfield.
 
+use molla_math::Vec3;
+
 /// Terramechanics parameters of one soil.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BekkerSoil {
@@ -84,11 +86,6 @@ impl BekkerSoil {
     pub fn shear_strength(&self, pressure: f64) -> f64 {
         self.cohesion + pressure.max(0.0) * self.friction_angle.tan()
     }
-
-    /// Janosi-Hanamoto shear stress after a shear displacement `j`.
-    pub fn shear(&self, pressure: f64, displacement: f64) -> f64 {
-        self.shear_strength(pressure) * (1.0 - (-displacement.abs() / self.shear_modulus).exp())
-    }
 }
 
 /// Loading state of one soil column.
@@ -96,8 +93,9 @@ impl BekkerSoil {
 pub struct SoilColumn {
     /// Sinkage below the undisturbed surface that stays after unloading.
     pub plastic: f64,
-    /// Accumulated tangential slip distance under the current contact, m.
-    pub shear: f64,
+    /// Mobilised shear: the fraction of the shear strength the column carries,
+    /// along the slip it resists, at most 1 long.
+    pub shear: Vec3,
     /// Total sinkage of the last update.
     pub sinkage: f64,
     /// Normal pressure of the last update, Pa.
@@ -126,9 +124,20 @@ impl SoilColumn {
         self.pressure
     }
 
+    /// Mobilises shear under a surface slip `step` across the column: the
+    /// mobilised shear relaxes toward the slip direction over the shear modulus,
+    /// exactly for a straight step, which is Janosi-Hanamoto under monotonic slip.
+    pub fn slip(&mut self, soil: &BekkerSoil, step: Vec3) {
+        let length = step.length();
+        if length > 0.0 {
+            let keep = (-length / soil.shear_modulus).exp();
+            self.shear = self.shear * keep + step * ((1.0 - keep) / length);
+        }
+    }
+
     /// Clears the contact-local state once the body has left the column.
     pub fn release(&mut self) {
-        self.shear = 0.0;
+        self.shear = Vec3::ZERO;
         self.pressure = 0.0;
         self.sinkage = self.plastic;
     }
@@ -156,11 +165,11 @@ mod tests {
         let back = column.load(&soil, rut + 1e-5, 0.0, width);
         assert!((back - soil.elastic_stiffness * 1e-5).abs() < 1e-6);
         assert!(back < want);
-        column.shear = 0.3;
+        column.shear = Vec3::X * 0.3;
         column.release();
         assert_eq!(column.plastic, rut);
         assert_eq!(column.sinkage, rut);
-        assert_eq!((column.shear, column.pressure), (0.0, 0.0));
+        assert_eq!((column.shear, column.pressure), (Vec3::ZERO, 0.0));
     }
 
     #[test]
@@ -178,13 +187,26 @@ mod tests {
     }
 
     #[test]
-    fn shear_rises_to_mohr_coulomb() {
+    fn slip_mobilises_janosi_hanamoto_shear_and_holds_it_at_rest() {
         let soil = BekkerSoil::dry_sand();
         let sigma = 2e4;
         let strength = soil.cohesion + sigma * soil.friction_angle.tan();
-        assert!((soil.shear(sigma, 100.0) / strength - 1.0).abs() < 1e-12);
-        let j = soil.shear_modulus;
-        assert!((soil.shear(sigma, j) / strength - (1.0 - (-1.0f64).exp())).abs() < 1e-12);
+        assert!((soil.shear_strength(sigma) / strength - 1.0).abs() < 1e-12);
+        let k = soil.shear_modulus;
+        let mut column = SoilColumn::default();
+        for _ in 0..1000 {
+            column.slip(&soil, Vec3::X * (k / 1000.0));
+        }
+        let janosi = 1.0 - (-1.0f64).exp();
+        assert!((column.shear - Vec3::X * janosi).length() < 1e-12);
+        let held = column.shear;
+        column.slip(&soil, Vec3::ZERO);
+        assert_eq!(column.shear, held);
+        column.slip(&soil, Vec3::X * -k);
+        let back = janosi * (-1.0f64).exp() - janosi;
+        assert!((column.shear - Vec3::X * back).length() < 1e-12);
+        column.slip(&soil, Vec3::Z * (100.0 * k));
+        assert!((column.shear - Vec3::Z).length() < 1e-12);
         assert!(soil.is_valid() && BekkerSoil::loam().is_valid());
     }
 }
