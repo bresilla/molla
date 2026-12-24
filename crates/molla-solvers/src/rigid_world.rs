@@ -31,6 +31,8 @@ pub use settling::SleepSettings;
 #[path = "rigid_breakage.rs"]
 mod breakage;
 use breakage::BreakableForceStep;
+
+mod model_solver;
 pub use breakage::JointBreakEvent;
 
 #[cfg(feature = "gpu")]
@@ -90,6 +92,7 @@ pub struct RigidWorld {
     contact_epoch: u64,
     islands: Mutex<Option<CachedIslands>>,
     joint_islands: Option<(SceneStamp, Arc<crate::rigid_islands::RigidIslands>)>,
+    model_import: Option<molla_sim::runtime::ModelImport>,
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::RuntimeGpu>,
 }
@@ -137,6 +140,7 @@ impl RigidWorld {
             contact_epoch: 0,
             islands: Mutex::new(None),
             joint_islands: None,
+            model_import: None,
             #[cfg(feature = "gpu")]
             gpu: None,
         })
