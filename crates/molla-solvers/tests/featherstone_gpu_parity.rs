@@ -553,7 +553,6 @@ fn arm_six_link_pd_drives_motion_on_gpu() {
     let inertia = capsule_inertia(MASS, HALF_H, RADIUS);
 
     let mut b = ModelBuilder::new();
-    b.set_angular_damping(0.1);
     b.begin_articulation();
     let mut prev_body = BodyId::NONE;
     let mut joints = Vec::with_capacity(N);

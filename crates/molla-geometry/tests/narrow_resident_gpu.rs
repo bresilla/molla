@@ -52,7 +52,10 @@ fn read(device: &wgpu::Device, output: &wgpu::Buffer) -> Vec<u32> {
         });
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    let view = output.slice(..).get_mapped_range().expect("mapped GPU buffer range");
+    let view = output
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped GPU buffer range");
     let words = bytemuck::cast_slice(&view).to_vec();
     drop(view);
     output.unmap();
@@ -63,6 +66,263 @@ fn poses(x: f32) -> [f32; 16] {
     [
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, x, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0,
     ]
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
+    use molla_core::ShapeId;
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::{GpuTransform, Quat};
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    let tilt = Quat::from_rotation_y(std::f64::consts::FRAC_PI_4);
+    let lying = Quat::from_rotation_z(std::f64::consts::FRAC_PI_2);
+    let corner = Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.7);
+    let reach = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|e| (corner * e).y.abs())
+        .iter()
+        .sum::<f64>()
+        * 0.5;
+    for (label, upper, kind, skin) in [
+        (
+            "box face",
+            Transform::from_translation(Vec3::new(0.1, 0.99, 0.05)),
+            0,
+            (0.0, 0.0),
+        ),
+        (
+            "box coplanar supports",
+            Transform::from_translation(Vec3::new(0.0, 0.0, 0.29975475000000007)),
+            8,
+            (0.0, 0.0),
+        ),
+        (
+            "thin capsules gap band",
+            Transform::new(Vec3::new(0.0, 1.5e-3, 0.0), Quat::from_rotation_y(0.01)),
+            9,
+            (0.0, 2e-3),
+        ),
+        (
+            "box turned",
+            Transform::new(Vec3::new(0.05, 0.99, -0.1), tilt),
+            0,
+            (0.0, 0.0),
+        ),
+        (
+            "box edge",
+            Transform::new(Vec3::new(0.0, 1.2, 0.0), Quat::from_rotation_z(0.7)),
+            0,
+            (0.0, 0.0),
+        ),
+        (
+            "box corner",
+            Transform::new(Vec3::new(0.05, 0.495 + reach, 0.0), corner),
+            0,
+            (0.0, 0.0),
+        ),
+        (
+            "capsule side",
+            Transform::new(Vec3::new(0.1, 0.595, 0.0), lying),
+            1,
+            (0.0, 0.0),
+        ),
+        (
+            "cylinder cap",
+            Transform::from_translation(Vec3::new(-0.1, 0.795, 0.1)),
+            2,
+            (0.0, 0.0),
+        ),
+        (
+            "capsule buried",
+            Transform::from_translation(Vec3::new(0.05, 0.0, 0.02)),
+            3,
+            (0.0, 0.0),
+        ),
+        (
+            "cylinder side",
+            Transform::new(Vec3::new(0.1, 0.795, -0.05), lying),
+            2,
+            (0.0, 0.0),
+        ),
+        (
+            "cone tip",
+            Transform::new(
+                Vec3::new(0.1, 0.795, 0.05),
+                Quat::from_rotation_x(std::f64::consts::PI),
+            ),
+            4,
+            (0.0, 0.0),
+        ),
+        (
+            "ellipsoid",
+            Transform::new(Vec3::new(-0.1, 0.695, 0.05), Quat::from_rotation_z(0.3)),
+            5,
+            (0.0, 0.0),
+        ),
+        (
+            "ellipsoid on capsule",
+            Transform::new(Vec3::new(-0.1, 0.695, 0.05), Quat::from_rotation_z(0.3)),
+            6,
+            (0.0, 0.0),
+        ),
+        (
+            "ellipsoid on ellipsoid",
+            Transform::new(Vec3::new(-0.1, 0.695, 0.05), Quat::from_rotation_z(0.3)),
+            7,
+            (0.0, 0.0),
+        ),
+        (
+            "box gap",
+            Transform::from_translation(Vec3::new(0.1, 1.02, 0.05)),
+            0,
+            (0.0, 0.05),
+        ),
+        (
+            "box margin",
+            Transform::from_translation(Vec3::new(0.1, 1.02, 0.05)),
+            0,
+            (0.01, 0.03),
+        ),
+        (
+            "box clear",
+            Transform::from_translation(Vec3::new(0.1, 1.1, 0.05)),
+            0,
+            (0.01, 0.03),
+        ),
+    ] {
+        let lower = builder.add_body(BodyParams::new());
+        let lower = if kind == 6 {
+            builder.add_shape_capsule(lower, 0.4, 0.5, Transform::new(Vec3::ZERO, lying))
+        } else if kind == 7 {
+            builder.add_shape_ellipsoid(lower, Vec3::new(0.6, 0.5, 0.4), Transform::IDENTITY)
+        } else if kind == 8 {
+            let pose = Transform::new(
+                Vec3::new(0.11, 0.0, 0.09999337162162163),
+                Quat::from_xyzw(0.0, 2.2783753502001184e-20, 0.0, 1.0),
+            );
+            builder.add_shape_box(lower, Vec3::splat(0.1), pose)
+        } else if kind == 9 {
+            builder.add_shape_capsule(lower, 0.5, 1e-3, Transform::new(Vec3::ZERO, lying))
+        } else {
+            builder.add_shape_box(lower, Vec3::splat(0.5), Transform::IDENTITY)
+        }
+        .unwrap();
+        let body = builder.add_body(BodyParams::new().with_pose(upper));
+        let shape = match kind {
+            0 => builder.add_shape_box(body, Vec3::splat(0.5), Transform::IDENTITY),
+            1 => builder.add_shape_capsule(body, 0.4, 0.1, Transform::IDENTITY),
+            2 => builder.add_shape_cylinder(body, 0.3, 0.3, Transform::IDENTITY),
+            3 => builder.add_shape_capsule(body, 0.4, 0.3, Transform::IDENTITY),
+            4 => builder.add_shape_cone(body, 0.3, 0.3, Transform::IDENTITY),
+            8 => builder.add_shape_box(body, Vec3::splat(0.1), Transform::IDENTITY),
+            9 => builder.add_shape_capsule(body, 0.5, 1e-3, Transform::new(Vec3::ZERO, lying)),
+            _ => builder.add_shape_ellipsoid(body, Vec3::new(0.3, 0.2, 0.25), Transform::IDENTITY),
+        }
+        .unwrap();
+        for id in [lower, shape] {
+            builder.set_shape_margin(ShapeId(id.0), skin.0).unwrap();
+            builder.set_shape_gap(ShapeId(id.0), skin.1).unwrap();
+        }
+        for (a, b) in [(lower.0, shape.0), (shape.0, lower.0)] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("{label} pair={a},{b}"));
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for len in [0, 1, 2, 4] {
+        assert!(expected.iter().any(|c| c.len() == len), "{len}");
+    }
+    assert!(expected.iter().flatten().any(|c| c.depth < 0.0));
+    let transforms: Vec<_> = state
+        .body_q
+        .host()
+        .unwrap()
+        .iter()
+        .copied()
+        .map(GpuTransform::from)
+        .collect();
+    model.upload_to_device(device, queue).unwrap();
+    let pose = buffer(device, queue, bytemuck::cast_slice(&transforms));
+    let a = buffer(
+        device,
+        queue,
+        &pairs.iter().map(|p| p.a).collect::<Vec<_>>(),
+    );
+    let b = buffer(
+        device,
+        queue,
+        &pairs.iter().map(|p| p.b).collect::<Vec<_>>(),
+    );
+    let count = buffer(device, queue, &[pairs.len() as u32]);
+    let narrow =
+        ResidentNarrowPhase::new(device, &model, &[&pose], &a, &b, &count, pairs.len() as u32)
+            .unwrap();
+    let row_bytes = 4 + MANIFOLD_BYTES;
+    let output = staging(device, 4 + row_bytes * pairs.len() as u64);
+    let mut encoder = device.create_command_encoder(&Default::default());
+    narrow.encode(&mut encoder, 0).unwrap();
+    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 4);
+    for slot in 0..pairs.len() as u64 {
+        let offset = 4 + slot * row_bytes;
+        encoder.copy_buffer_to_buffer(narrow.manifold_count_buffer(), slot * 4, &output, offset, 4);
+        encoder.copy_buffer_to_buffer(
+            narrow.manifold_buffer(),
+            slot * MANIFOLD_BYTES,
+            &output,
+            offset + 4,
+            MANIFOLD_BYTES,
+        );
+    }
+    queue.submit([encoder.finish()]);
+    let words = read(device, &output);
+    assert_eq!(words[0], 0);
+    for (slot, row) in words[1..].chunks_exact(row_bytes as usize / 4).enumerate() {
+        let label = &labels[slot];
+        let reference = &expected[slot];
+        assert_eq!(row[0] as usize, reference.len(), "{label}");
+        let mut matched = vec![false; reference.len()];
+        for (index, point) in row[1..].chunks_exact(16).enumerate() {
+            if index >= reference.len() {
+                assert!(point.iter().all(|&v| v == 0), "{label}");
+                continue;
+            }
+            assert_eq!(point[12], molla_geometry::EPA_STATUS_OK, "{label}");
+            let vector = |start: usize| {
+                Vec3::new(
+                    f32::from_bits(point[start]) as f64,
+                    f32::from_bits(point[start + 1]) as f64,
+                    f32::from_bits(point[start + 2]) as f64,
+                )
+            };
+            let (normal, pa, pb) = (vector(0), vector(4), vector(8));
+            let depth = f32::from_bits(point[3]) as f64;
+            let midpoint = (pa + pb) * 0.5;
+            let found = reference.iter().enumerate().position(|(j, contact)| {
+                !matched[j]
+                    && (contact.point - midpoint).length() < 1e-5
+                    && (contact.normal - normal).length() < 1e-5
+                    && (contact.depth - depth).abs() < 1e-5
+            });
+            let found = found.unwrap_or_else(|| {
+                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
+            });
+            matched[found] = true;
+        }
+    }
 }
 
 #[test]
@@ -297,6 +557,15 @@ fn thin_near_parallel_capsules_preserve_interior_contact() {
     }
     let mut model = builder.build().unwrap();
     let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|p| {
+            let pair = molla_geometry::ShapePair { a: p[0], b: p[1] };
+            let mut contacts = Vec::new();
+            molla_geometry::pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
     let poses: Vec<_> = state
         .body_q
         .host()
@@ -348,8 +617,9 @@ fn thin_near_parallel_capsules_preserve_interior_contact() {
         words[1..].chunks_exact(17).zip(&references).enumerate()
     {
         assert_eq!(
-            row[0], 1,
-            "interior contact slot={slot} scale={scale} angle={angle}"
+            row[0] as usize,
+            expected[slot].len(),
+            "cpu reference slot={slot} scale={scale} angle={angle}"
         );
         let point = &row[1..];
         assert_eq!(point[12], molla_geometry::EPA_STATUS_OK);
@@ -377,6 +647,13 @@ fn thin_near_parallel_capsules_preserve_interior_contact() {
         assert!(
             ((pa + pb) * 0.5 - midpoint).length() < 1e-3 * scale,
             "slot={slot} pa={pa:?} pb={pb:?}"
+        );
+        let cpu = &expected[slot][0];
+        assert!((cpu.normal - normal).length() < 1e-3, "slot={slot}");
+        assert!((cpu.depth / depth - 1.0).abs() < 1e-3, "slot={slot}");
+        assert!(
+            (cpu.point - midpoint).length() < 1e-3 * scale,
+            "slot={slot}"
         );
     }
 }
@@ -494,10 +771,10 @@ fn sphere_sphere_contacts_preserve_depth_symmetry_and_halted_status() {
     for (i, &(normal, depth, scale)) in references.iter().enumerate() {
         assert_eq!(
             words[1 + i],
-            u32::from(depth > 0.0),
+            u32::from(depth >= 0.0),
             "pair={i} depth={depth:e}"
         );
-        if depth <= 0.0 {
+        if depth < 0.0 {
             continue;
         }
         let base = 1 + pairs.len() + i * MANIFOLD_BYTES as usize / 4;
@@ -934,11 +1211,12 @@ fn resident_plane_manifolds_match_cpu_with_transforms_and_endpoint_exchange() {
             contacts
         })
         .collect();
-    assert!(expected.iter().any(|contacts| contacts.len() == 10));
-    assert!(expected.iter().any(|contacts| contacts.len() == 5));
-    assert!(expected.iter().any(|contacts| contacts.len() == 4));
-    assert!(expected.iter().any(|contacts| contacts.len() == 12));
-    assert!(expected.iter().any(|contacts| contacts.len() == 6));
+    for len in 1..=4 {
+        assert!(
+            expected.iter().any(|contacts| contacts.len() == len),
+            "{len}"
+        );
+    }
     let transforms: Vec<_> = state
         .body_q
         .host()
@@ -1565,7 +1843,7 @@ fn resident_plane_manifold_chain_updates_and_retires_device_contacts() {
         assert_eq!(&frame[..2], &[0, 1], "step={step}");
         assert_eq!(frame[2] + frame[3], 1);
         let height = heights[step % 4];
-        let expected_count = if height < 0.5 { 4 } else { 0 };
+        let expected_count = if height <= 0.5 { 4 } else { 0 };
         assert_eq!(frame[4], expected_count, "step={step}");
         if expected_count == 0 {
             assert!(frame[5..].iter().all(|&v| v == 0));
@@ -1666,10 +1944,21 @@ fn resident_lbvh_gjk_epa_chain_has_no_substep_host_roundtrip() {
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
     let manifold_words = read(device, &manifold_output);
-    assert_eq!(manifold_words[0], 1);
+    let mut state = model.state().unwrap();
+    state.body_q.host_mut().unwrap()[1] =
+        Transform::from_translation(Vec3::X * positions[3] as f64);
+    let mut reference = Vec::new();
+    let pair = molla_geometry::ShapePair { a: 0, b: 1 };
+    molla_geometry::pair_contact(&model, &state, pair, 0.0, 0.0, &mut reference);
+    assert_eq!(reference.len(), 4);
+    assert_eq!(manifold_words[0] as usize, reference.len());
     assert!(manifold_words[1..64].iter().all(|&v| v == 0));
     assert_eq!(&manifold_words[64..80], &words[99 * 19 + 3..100 * 19]);
-    assert!(manifold_words[80..].iter().all(|&v| v == 0));
+    assert!(
+        manifold_words[64 + 16 * reference.len()..]
+            .iter()
+            .all(|&v| v == 0)
+    );
     for (frame, row) in words.chunks_exact(19).enumerate() {
         assert_eq!(row[0], 0, "fault at frame {frame}");
         let x = positions[frame % 4];
@@ -1846,41 +2135,6 @@ fn resident_batch_crosses_workgroups_and_clears_retired_slots() {
             }
         }
     }
-}
-
-#[test]
-#[ignore = "requires GPU; run via make test-gpu"]
-fn resident_epa_nonconvergence_is_a_device_fault() {
-    let engine = Engine::new_gpu().unwrap();
-    let device = engine.device().unwrap();
-    let queue = engine.queue().unwrap();
-    let mut builder = ModelBuilder::new();
-    let first = builder.add_body(BodyParams::new());
-    let second = builder.add_body(BodyParams::new());
-    builder
-        .add_shape_capsule(first, 0.4, 0.3, Transform::IDENTITY)
-        .unwrap();
-    builder
-        .add_shape_box(second, Vec3::splat(0.5), Transform::IDENTITY)
-        .unwrap();
-    let mut model = builder.build().unwrap();
-    model.upload_to_device(device, queue).unwrap();
-    let pose = buffer(device, queue, bytemuck::cast_slice(&poses(0.0)));
-    let a = buffer(device, queue, &[0]);
-    let b = buffer(device, queue, &[1]);
-    let count = buffer(device, queue, &[1]);
-    let narrow = ResidentNarrowPhase::new(device, &model, &[&pose], &a, &b, &count, 1).unwrap();
-    let output = staging(device, 72);
-    let mut encoder = device.create_command_encoder(&Default::default());
-    narrow.encode(&mut encoder, 0).unwrap();
-    encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 4);
-    encoder.copy_buffer_to_buffer(narrow.overlap_buffer(), 0, &output, 4, 4);
-    encoder.copy_buffer_to_buffer(narrow.contact_buffer(), 0, &output, 8, 64);
-    queue.submit([encoder.finish()]);
-    let words = read(device, &output);
-    assert_eq!(words[0], molla_geometry::NARROW_FAULT_EPA);
-    assert_eq!(words[1], 1);
-    assert_eq!(words[14], molla_geometry::EPA_STATUS_FALLBACK);
 }
 
 #[test]

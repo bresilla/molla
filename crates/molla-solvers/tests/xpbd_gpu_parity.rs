@@ -44,7 +44,7 @@ fn build_stack(count: usize) -> Model {
 }
 
 #[test]
-#[ignore = "needs a real wgpu adapter — run via `make test-gpu P=molla-solvers T=xpbd_boxes`"]
+#[ignore = "needs a real wgpu adapter — run via `make test-gpu P=molla-solvers T=xpbd_gpu_parity`"]
 fn box_stack_cpu_gpu_match() {
     let count = 4;
     let model_cpu = build_stack(count);
@@ -62,7 +62,7 @@ fn box_stack_cpu_gpu_match() {
     let control = model_cpu.control();
     let mut contacts_cpu = Contacts::with_capacity(512);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
     for _ in 0..400 {
         pipeline
             .collide(&model_cpu, &s_a, &mut contacts_cpu)
@@ -193,7 +193,7 @@ fn sliding_box_multi_substep_cpu_gpu_match() {
     let control = model_cpu.control();
     let mut contacts_cpu = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8).with_substeps(substeps);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8).with_substeps(substeps);
     let mut cpu_traj = Vec::with_capacity(n_steps);
     for _ in 0..n_steps {
         pipeline

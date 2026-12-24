@@ -76,7 +76,7 @@ pub struct ConvexSolverConfig {
     /// Softness of joint limits and locked joints.
     pub joint_solref: SolRef,
     pub joint_solimp: SolImp,
-    /// Softness of equality constraints and mimic joints.
+    /// Softness of connect, weld and joint equality rows.
     pub equality_solref: SolRef,
     pub equality_solimp: SolImp,
 }

@@ -43,7 +43,11 @@ fn read(device: &wgpu::Device, output: &wgpu::Buffer) -> Vec<u8> {
         .map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    let data = output.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec();
+    let data = output
+        .slice(..)
+        .get_mapped_range()
+        .expect("mapped GPU buffer range")
+        .to_vec();
     output.unmap();
     data
 }
@@ -141,9 +145,10 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
             1_f32.to_bits(),
         ]),
     );
-    let output = staging(device, 8 * 36);
+    let output = staging(device, 9 * 36);
+    let eligible = staging(device, 4);
     let mut encoder = device.create_command_encoder(&Default::default());
-    for step in 0..8_u64 {
+    for step in 0..9_u64 {
         if step != 6 {
             encoder.clear_buffer(&status, 0, None);
         }
@@ -170,15 +175,26 @@ fn normal_contact_faults_are_sticky_and_preparation_rejects_bad_inputs() {
             encoder.clear_buffer(&force, 0, None);
             encoder.clear_buffer(&count, 0, None);
         }
+        if step == 8 {
+            encoder.copy_buffer_to_buffer(&constants, 4, &count, 0, 4);
+            encoder.copy_buffer_to_buffer(&constants, 20, &points, 12, 4);
+        }
         stage.encode(&mut encoder, 0).unwrap();
         encoder.copy_buffer_to_buffer(&status, 0, &output, step * 36, 4);
         encoder.copy_buffer_to_buffer(stage.force_buffer(), 0, &output, step * 36 + 4, 32);
+        if step == 8 {
+            encoder.copy_buffer_to_buffer(stage.row_buffer(), 44, &eligible, 0, 4);
+        }
     }
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
+    assert_eq!(
+        bytemuck::pod_read_unaligned::<f32>(&read(device, &eligible)),
+        0.0
+    );
     for (step, bytes) in words.chunks_exact(36).enumerate() {
         let expected = match step {
-            0 | 7 => 0,
+            0 | 7 | 8 => 0,
             1 | 2 => CONTACT_FAULT_INPUT,
             _ => CONTACT_FAULT_NONFINITE,
         };

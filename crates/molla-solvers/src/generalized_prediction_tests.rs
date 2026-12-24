@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn generalized_prediction_shader_contract() {
     for width in [1, 10, 32] {
-        let text = source(width, 1.0 / 2040.0, 0.02);
+        let text = source(width, 1.0 / 2040.0);
         for text in [text.clone(), active_source(text)] {
             let module = naga::front::wgsl::parse_str(&text)
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&text)));
@@ -206,7 +206,6 @@ fn generalized_prediction_gpu_physical_contract() {
     let drive = buffer(64);
     let out = [buffer(64), buffer(32), buffer(64), buffer(32), buffer(4)];
     let dt = 1.0f32 / 2040.0;
-    let damping = 0.01f32;
     let inputs = || ExperimentalBiasBindings {
         poses: state.body_q.device_buffer().unwrap(),
         position_low: &low,
@@ -230,7 +229,6 @@ fn generalized_prediction_gpu_physical_contract() {
             &drive,
             outputs(),
             dt as f64,
-            damping,
             required - 1
         )
         .is_err()
@@ -243,7 +241,6 @@ fn generalized_prediction_gpu_physical_contract() {
         &drive,
         outputs(),
         dt as f64,
-        damping,
         required,
     )
     .unwrap();
@@ -387,8 +384,7 @@ fn generalized_prediction_gpu_physical_contract() {
                 ((0..8).map(|j| mass[i * 8 + j] * actual[j]).sum::<f64>() - rhs[i]).abs()
                     / force_scale,
             );
-            let target = (rate_values[i] + expected[i] * f64::from(dt))
-                * f64::from((1.0 - damping * dt).max(0.0));
+            let target = rate_values[i] + expected[i] * f64::from(dt);
             worst[2] = worst[2].max((actual_rates[i] - target).abs());
             assert!((actual_rates[i] - rate_values[i] - deltas[i]).abs() < 1e-12);
         }

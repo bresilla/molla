@@ -65,7 +65,7 @@ fn masked_world_reset_100_arms_cpu_preserves_unmasked_worlds_exactly() {
         ctrl.joint_force.host_mut().unwrap()[i] = ((i % 7) as Real - 3.0) * 1.2;
     }
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new();
+    let mut solver = FeatherstoneSolver::new_cpu();
     for _ in 0..10 {
         solver.step(&model, &s0, &ctrl, &contacts, 1.0 / 120.0, &mut s1).unwrap();
         std::mem::swap(&mut s0, &mut s1);

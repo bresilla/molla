@@ -64,8 +64,9 @@
 //! [`SemiImplicitSolver`](solvers::SemiImplicitSolver),
 //! [`XpbdSolver`](solvers::XpbdSolver), [`VbdSolver`](solvers::VbdSolver) or
 //! [`BarrierSolver`](solvers::BarrierSolver). Each one reads a different part
-//! of the model: the semi-implicit, VBD and barrier solvers ignore the
-//! [`sim::Contacts`] argument, and only Featherstone steps articulated joints.
+//! of the model and returns an error for joints, equality rows or
+//! [`sim::Contacts`] it cannot integrate: the semi-implicit, VBD and barrier
+//! solvers take no contacts, and only Featherstone steps articulated joints.
 //!
 //! # Precision
 //!

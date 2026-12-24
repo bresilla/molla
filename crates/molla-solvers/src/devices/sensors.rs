@@ -32,7 +32,6 @@ pub(super) fn step_space_sensors(
     sensors.sample(
         scene,
         &SpaceInputs {
-            gravity: scene.gravity(),
             field_acceleration: &field,
             sun_direction: space_env.sun_direction(),
             flex: &flex,

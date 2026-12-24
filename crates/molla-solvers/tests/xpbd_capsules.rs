@@ -61,7 +61,7 @@ fn capsule_settles_on_plane() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -123,7 +123,7 @@ fn capsule_stack_two() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(16);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(16);
 
     for _ in 0..1500 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();
@@ -194,7 +194,7 @@ fn capsule_capsule_parallel_no_overlap_after_settling() {
     let control = model.control();
     let mut contacts = Contacts::with_capacity(64);
     let mut pipeline = CollisionPipeline::new();
-    let mut solver = XpbdSolver::new().with_iterations(8);
+    let mut solver = XpbdSolver::new_cpu().with_iterations(8);
 
     for _ in 0..1000 {
         pipeline.collide(&model, &s_a, &mut contacts).unwrap();

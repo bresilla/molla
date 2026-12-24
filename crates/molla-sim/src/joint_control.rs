@@ -285,10 +285,14 @@ impl JointAxis {
         Self::AngZ,
     ];
 
-    /// Revolute and prismatic freedoms use AngX and LinX regardless of authored axis.
+    /// Revolute and prismatic freedoms use AngX and LinX regardless of authored axis;
+    /// a cable stretches along LinZ and bends about AngX.
     pub fn dof(self, kind: JointType) -> Result<usize> {
         match (kind, self) {
-            (JointType::Revolute, Self::AngX) | (JointType::Prismatic, Self::LinX) => Ok(0),
+            (JointType::Revolute, Self::AngX)
+            | (JointType::Prismatic, Self::LinX)
+            | (JointType::Cable, Self::LinZ) => Ok(0),
+            (JointType::Cable, Self::AngX) => Ok(1),
             (JointType::Ball, Self::AngX | Self::AngY | Self::AngZ) => Ok(self as usize - 3),
             (JointType::D6 | JointType::Free, _) => Ok(self as usize),
             _ => Err(Error::Build(

@@ -14,8 +14,8 @@
 //! body are zero (they don't move it).
 //!
 //! Used by IK (gradient of position/rotation residuals) and
-//! operational-space control. Stays CPU until a high-throughput
-//! consumer needs the GPU port.
+//! operational-space control. The GPU twin is
+//! `molla_kernels::JacobianKernel`.
 
 use crate::core::{Error, Result};
 use crate::featherstone::{MAX_JOINT_DOFS, build_motion_subspace};

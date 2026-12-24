@@ -200,7 +200,7 @@ fn build() -> Result<Box<dyn Scene>> {
         state,
         next,
         contacts: Contacts::with_capacity(0),
-        solver: FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true),
+        solver: FeatherstoneSolver::new_cpu(),
         time: 0.0,
         last: None,
         error: 0.0,
