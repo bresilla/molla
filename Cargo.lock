@@ -1780,6 +1780,7 @@ dependencies = [
  "molla-solvers",
  "molla-storage",
  "pollster",
+ "rustfft",
  "wgpu 30.0.0",
 ]
 

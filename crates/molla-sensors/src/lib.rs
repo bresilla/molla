@@ -37,6 +37,7 @@ pub mod contact_summary;
 pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
+pub mod echo;
 pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
@@ -52,6 +53,7 @@ pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
 };
+pub mod radar;
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
 pub mod ray_sensors;
