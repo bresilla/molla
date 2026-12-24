@@ -557,7 +557,9 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
                 .iter()
                 .filter(|c| c.bodies[0] == Some(BodyId::from_index(0)))
                 .collect();
-            assert_eq!(hip_contacts.len(), 4);
+            // Each upper leg lies along the root's side face: two points per hip.
+            assert_eq!(hip_contacts.len(), 8);
+            let mut budgets = std::collections::BTreeMap::new();
             for contact in hip_contacts {
                 assert!((contact.normal_force - 6500.0).abs() < 65.0);
                 assert_eq!(contact.static_friction, 0.5);
@@ -566,13 +568,16 @@ fn connected_overlap_quadruped_holds_hips_inside_static_friction_budget() {
                     contact.friction_regime,
                     molla_solvers::penalty_contact::FrictionRegime::Sticking
                 );
-                let budget =
+                *budgets.entry(contact.bodies[1]).or_insert(0.0) +=
                     (1.15 - contact.point.y).abs() * contact.static_friction * contact.normal_force;
-                assert!(budget > 10.0 * 120.0 * 0.18, "hip torque budget={budget}");
                 assert!(
                     contact.tangent_impulse.length()
                         <= contact.static_friction * contact.normal_impulse
                 );
+            }
+            assert_eq!(budgets.len(), 4);
+            for budget in budgets.values() {
+                assert!(*budget > 10.0 * 120.0 * 0.18, "hip torque budget={budget}");
             }
         }
         for i in [0, 2, 4, 6] {

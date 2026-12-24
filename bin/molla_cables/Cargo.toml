@@ -37,6 +37,10 @@ path = "src/arm_ik.rs"
 name = "molla_arm_swarm"
 path = "src/arm_swarm.rs"
 
+[[bin]]
+name = "molla_gallery"
+path = "src/gallery.rs"
+
 [lints]
 workspace = true
 
@@ -52,3 +56,5 @@ molla-geometry = { path = "../../crates/molla-geometry" }
 molla-compute = { path = "../../crates/molla-compute", features = ["gpu"] }
 molla-sim = { path = "../../crates/molla-sim", features = ["gpu"] }
 molla-solvers = { path = "../../crates/molla-solvers", features = ["gpu"] }
+molla-sensors = { path = "../../crates/molla-sensors" }
+molla-vehicle = { path = "../../crates/molla-vehicle" }

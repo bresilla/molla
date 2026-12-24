@@ -5,7 +5,7 @@ Euler** scatter–update–gather cycle with no implicit solve. Stage 24d
 v1 deliverable.
 
 ```rust,ignore
-use molla::compute::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
+use molla::solvers::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
 
 let cfg = MpmConfig {
     rheology: MpmRheology::Sand { friction_angle: 30f32.to_radians() },

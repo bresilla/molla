@@ -257,5 +257,5 @@ copies only the surviving prefix. Smoke success is not a statistical performance
 measurement or parity claim, and this matrix does not cover every filter mix.
 
 Spatial binning/reductions, annotations and export adapters have separate APIs
-and tests. Shared lifecycle/performance gates and viewer integration remain;
+and tests. Shared lifecycle/performance gates remain;
 renderer-specific/Gearbox integration is not part of this API.

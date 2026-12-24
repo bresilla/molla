@@ -1,6 +1,6 @@
 # Small-matrix decompositions
 
-`crates/molla/src/math/dense3.rs` ships specialised decompositions for
+`crates/molla-math/src/dense3.rs` ships specialised decompositions for
 **3×3 dense matrices** — SVD, QR, symmetric eigendecomposition, and
 polar decomposition — plus the reverse-mode adjoint of SVD with
 Tikhonov regularisation for degenerate singular values. These are the
@@ -153,7 +153,7 @@ signature for parity with the autograd convention.
 
 For `n × n` problems beyond 3×3 — typically the IK normal equations
 `(JᵀJ + λI) · dq = Jᵀ · e` with `dof` up to ~30 — see
-`crates/molla/src/math/dense_solve.rs`:
+`crates/molla-math/src/dense_solve.rs`:
 
 ```rust
 pub fn dense_chol(a: &mut [Real], n: usize) -> Result<()>;

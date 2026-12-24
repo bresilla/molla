@@ -3,7 +3,7 @@
 The penetration-free contact backend (roadmap C0): interpenetration is
 *mathematically impossible at every Newton iterate*, not just at
 convergence. Designed after the comparison with ZOZO's
-`ppf-contact-solver`; molla targets the same invariant at viewer scale
+`ppf-contact-solver`; molla targets the same invariant at interactive scale
 (10k–50k vertices) rather than the 180M-contact offline regime.
 
 ## Formulation
@@ -83,40 +83,22 @@ freezes the pair set, frames, λ and anchors at step start
 (`pair_friction_lag`) — the layer-on-layer discriminator lands the
 same 0.62 mm hold on GPU as the f64 oracle.
 
-## The PPF example gallery (viewer scenes 126–143)
+## PPF fail examples
 
-Every example from `st-tech/ppf-contact-solver` has a molla rendition
-on this backend: drape/curtain (126), the twist family — twist,
-five-twist and both large variants — as a pre-twisted pinned strip
-(127), friction ramp with live μ sliders (128), strain-limited hang
-(129), sheet stack (130), trampoline via weak rigid coupling (131),
-trapped (132), needle (133, sphere tip), belt/roller over sphere
-pulleys (134), noodle/yarn strand piles (135), a woven lattice held
-together purely by EE contact (136), a tightening fishing knot (137),
-domino chains and card A-frames as ABD boxes (138/139), mixed
-codimension — sheet + strands + rigid box in ONE solve (140), garment
-fitting on a sphere mannequin (141), and a buckling ribbon (142).
-Boundary DRIVERS from the original notebooks (twisting ends, motorized
-rollers) are replaced by equivalent initial conditions or static
-stand-ins, noted per scene; `plastic.ipynb` (yield) is intentionally
-unsupported and `walkthrough.ipynb` maps to this chapter. Their
-`fail-examples/` gallery is mirrored FAITHFULLY
-(`barrier_fail_examples.rs`): the solver REFUSES intersecting starts —
-distance scan plus a Möller edge–triangle PIERCING scan, since two
-crossed sheets report a positive closest distance — and refuses
-nonsense parameters (`BarrierParams::validate`), with an explicit
-opt-out (`reject_intersecting_start = false`) whose recovery mode lets
-the barrier push out of violation (CCD skips already-violated
-contacts). Their `blender/pdrd_chain.py` becomes scene 143 (rigid
-log-pile — interlocking ring links await torus geometry). A headless
-smoke test drives every scene's REAL build code for 30 steps and
-asserts the invariant.
+The `fail-examples/` gallery of `st-tech/ppf-contact-solver` is mirrored in
+`crates/molla-solvers/tests/barrier_fail_examples.rs`: the solver REFUSES
+intersecting starts — distance scan plus a Möller edge–triangle PIERCING
+scan, since two crossed sheets report a positive closest distance — and
+refuses nonsense parameters (`BarrierParams::validate`), with an explicit
+opt-out (`reject_intersecting_start = false`) whose recovery mode lets the
+barrier push out of violation (CCD skips already-violated contacts).
+`plastic.ipynb` (yield) is unsupported and `walkthrough.ipynb` maps to this
+chapter.
 
-Two rod-modelling facts the gallery forced into the solver: explicit
-collision edges carry chain-run provenance and near-neighbours (≤ 3
-hops) are excluded from EE pairing — and an EXACTLY straight chain is
-degenerate anyway (all segments mutually colinear at distance zero),
-so strand scenes carry natural curvature, as real yarn does.
+Two rod-modelling facts: explicit collision edges carry chain-run provenance
+and near-neighbours (≤ 3 hops) are excluded from EE pairing — and an EXACTLY
+straight chain is degenerate anyway (all segments mutually colinear at
+distance zero), so strand setups need natural curvature, as real yarn has.
 
 ## Parity philosophy
 

@@ -83,7 +83,7 @@ fn sphere_on_trimesh_quad_floor() {
         Vec3::new(3.0, 0.0, 3.0),
         Vec3::new(-3.0, 0.0, 3.0),
     ];
-    mesh.indices = vec![[0, 1, 2], [0, 2, 3]];
+    mesh.indices = vec![[0, 2, 1], [0, 3, 2]];
     let mesh_id = b.add_mesh(mesh);
     b.add_shape_trimesh(BodyId::NONE, mesh_id, Transform::IDENTITY)
         .unwrap();

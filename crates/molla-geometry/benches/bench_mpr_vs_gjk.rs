@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
-use molla_geometry::{GjkResult, ShapeSupport, epa, gjk, mpr_collide};
+use molla_geometry::{GjkResult, Placed, epa, gjk, mpr_collide};
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sim::ShapeGeometry;
 
@@ -34,8 +34,16 @@ fn bench_mpr_vs_gjk(c: &mut Criterion) {
     };
 
     group.bench_with_input(BenchmarkId::from_parameter("mpr"), &(), |bencher, _| {
-        let support_a = ShapeSupport::new(geom_a, &xf_a);
-        let support_b = ShapeSupport::new(geom_b, &xf_b);
+        let support_a = Placed {
+            geom: geom_a,
+            xf: xf_a,
+            hulls: &[],
+        };
+        let support_b = Placed {
+            geom: geom_b,
+            xf: xf_b,
+            hulls: &[],
+        };
         bencher.iter(|| {
             let m = mpr_collide(black_box(&support_a), black_box(&support_b), 1e-6, 64);
             black_box(m.is_some())

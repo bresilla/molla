@@ -17,7 +17,7 @@
 //! - Both follow the same "normal points from geom 0 toward geom 1"
 //!   convention (`a → b`).
 
-use molla::geometry::{BroadPhase, ContactManifold, pair_contact};
+use molla::geometry::{BroadPhase, ContactManifold, ShapePair, pair_contact};
 use molla::math::{SpatialVector, spatial_cross, spatial_cross_dual};
 use molla::prelude::*;
 
@@ -388,6 +388,514 @@ fn newton_box_box_separated_vs_overlapping() {
             }
         }
     }
+}
+
+// ─────────────────────────────────────────────────────────────────────
+// Newton test_collision_primitives: geom 0 is shape 0, normals point
+// from it to geom 1, distances are signed separations. Newton gives
+// capsule and cylinder axes as world vectors; molla's lie on local +Y.
+// ─────────────────────────────────────────────────────────────────────
+
+const EXACT: f64 = 1e-9;
+
+/// Pose at `position` with local +Y turned onto `axis`.
+fn axis_pose(position: Vec3, axis: Vec3) -> Transform {
+    Transform::new(
+        position,
+        molla::math::Quat::from_rotation_arc(Vec3::Y, axis),
+    )
+}
+
+/// Contacts between shape 0 and shape 1 of the model `add` builds.
+fn geom_pair(add: impl FnOnce(&mut ModelBuilder)) -> Vec<ContactManifold> {
+    let mut b = ModelBuilder::new();
+    add(&mut b);
+    let model = b.build().expect("build");
+    let state = model.state().expect("state");
+    let mut out = Vec::new();
+    pair_contact(&model, &state, ShapePair { a: 0, b: 1 }, 0.0, 0.0, &mut out);
+    out
+}
+
+/// Separated pairs have no contact; the others have their deepest
+/// contact at `expected`.
+fn check_distance(case: &str, contacts: &[ContactManifold], expected: f64) {
+    let deepest = contacts
+        .iter()
+        .map(|c| c.separation)
+        .fold(f64::INFINITY, f64::min);
+    if contacts.is_empty() {
+        assert!(
+            expected >= 0.0,
+            "{case}: no contact, expected distance {expected}"
+        );
+    } else {
+        assert!(
+            expected <= 0.0,
+            "{case}: contact at {deepest}, expected {expected}"
+        );
+        assert!(
+            (deepest - expected).abs() < EXACT,
+            "{case}: distance {deepest}, expected {expected}"
+        );
+    }
+}
+
+fn check_normals(case: &str, contacts: &[ContactManifold], normal: Vec3) {
+    for c in contacts {
+        assert!(
+            (c.normal - normal).length() < EXACT,
+            "{case}: normal {:?}, expected {normal:?}",
+            c.normal
+        );
+    }
+}
+
+#[test]
+fn newton_plane_capsule() {
+    for (z, expected) in [
+        (2.0, 1.5),
+        (1.5, 1.0),
+        (1.0, 0.5),
+        (0.5, 0.0),
+        (0.4, -0.1),
+        (0.3, -0.2),
+        (0.2, -0.3),
+    ] {
+        let contacts = geom_pair(|b| {
+            b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
+                .unwrap();
+            b.add_shape_capsule(BodyId::NONE, 1.0, 0.5, axis_pose(Vec3::Z * z, Vec3::X))
+                .unwrap();
+        });
+        let case = format!("capsule at z={z}");
+        check_distance(&case, &contacts, expected);
+        check_normals(&case, &contacts, Vec3::Z);
+        if expected < 0.0 {
+            let mut ends: Vec<f64> = contacts.iter().map(|c| c.point.x).collect();
+            ends.sort_by(f64::total_cmp);
+            assert_eq!(ends.len(), 2, "{case}");
+            assert!(
+                (ends[0] + 1.0).abs() < EXACT && (ends[1] - 1.0).abs() < EXACT,
+                "{case}: {ends:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn newton_plane_ellipsoid() {
+    for (z, expected) in [
+        (2.5, 1.0),
+        (2.0, 0.5),
+        (1.5, 0.0),
+        (1.4, -0.1),
+        (1.3, -0.2),
+        (1.0, -0.5),
+    ] {
+        let contacts = geom_pair(|b| {
+            b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
+                .unwrap();
+            b.add_shape_ellipsoid(
+                BodyId::NONE,
+                Vec3::new(1.0, 1.0, 1.5),
+                Transform::from_translation(Vec3::Z * z),
+            )
+            .unwrap();
+        });
+        let case = format!("ellipsoid at z={z}");
+        check_distance(&case, &contacts, expected);
+        check_normals(&case, &contacts, Vec3::Z);
+    }
+}
+
+#[test]
+fn newton_plane_cylinder() {
+    for (z, expected) in [
+        (5.0, 4.0),
+        (1.0, 0.0),
+        (0.9, -0.1),
+        (0.8, -0.2),
+        (0.7, -0.3),
+        (0.5, -0.5),
+    ] {
+        let contacts = geom_pair(|b| {
+            b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
+                .unwrap();
+            b.add_shape_cylinder(BodyId::NONE, 1.0, 1.0, axis_pose(Vec3::Z * z, Vec3::Z))
+                .unwrap();
+        });
+        let case = format!("cylinder at z={z}");
+        check_distance(&case, &contacts, expected);
+        check_normals(&case, &contacts, Vec3::Z);
+        if expected < 0.0 {
+            assert_eq!(contacts.len(), 4, "{case}");
+            assert!(
+                contacts
+                    .iter()
+                    .all(|c| (c.separation - expected).abs() < EXACT),
+                "{case}"
+            );
+        }
+    }
+}
+
+/// Newton's thin plate over a plane: half extents (0.5, 0.5, 0.0005) at
+/// z = 0.01, tilted about X, every corner within the 1 m margin.
+#[test]
+fn newton_plane_box_tilted_plate_with_margin() {
+    for degrees in [0.0_f64, 2.0, 10.0, 30.0] {
+        let t = degrees.to_radians();
+        let contacts = geom_pair(|b| {
+            b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
+                .unwrap();
+            let pose = Transform::new(Vec3::Z * 0.01, molla::math::Quat::from_rotation_x(t));
+            let plate = b
+                .add_shape_box(BodyId::NONE, Vec3::new(0.5, 0.5, 0.0005), pose)
+                .unwrap();
+            b.set_shape_margin(plate, 1.0).unwrap();
+        });
+        let case = format!("plate tilted {degrees} degrees");
+        check_normals(&case, &contacts, Vec3::Z);
+        let deepest = contacts
+            .iter()
+            .map(|c| c.separation)
+            .fold(f64::INFINITY, f64::min);
+        let expected = 0.01 - 0.5 * t.sin() - 0.0005 * t.cos();
+        assert!(
+            (deepest - expected).abs() < EXACT,
+            "{case}: deepest {deepest}, expected {expected}"
+        );
+        let mut found: Vec<(f64, f64)> = contacts.iter().map(|c| (c.point.x, c.point.y)).collect();
+        found.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.total_cmp(&q.1)));
+        let mut corners = Vec::new();
+        for x in [-0.5, 0.5] {
+            for y in [-0.5_f64, 0.5] {
+                corners.push((x, y * t.cos() + 0.0005 * t.sin()));
+            }
+        }
+        assert_eq!(found.len(), 4, "{case}");
+        for (p, q) in found.iter().zip(&corners) {
+            assert!(
+                (p.0 - q.0).abs() < 1e-7 && (p.1 - q.1).abs() < 1e-7,
+                "{case}: {found:?}"
+            );
+        }
+    }
+}
+
+/// Newton's plate turned by Ry(10°)·Rx(−20°) with a 0.2 m margin: each
+/// contact is one of the corners Newton reports, the deepest among them.
+#[test]
+fn newton_plane_box_rotated_plate_with_margin() {
+    let expected = [
+        (
+            0.091125247,
+            Vec3::new(0.522017876, -0.470017320, 0.045562624),
+        ),
+        (
+            -0.072050664,
+            Vec3::new(-0.522181052, 0.469675300, -0.036025332),
+        ),
+        (
+            -0.245698842,
+            Vec3::new(0.462626701, 0.469675300, -0.122849421),
+        ),
+        (
+            -0.244773425,
+            Vec3::new(0.462789877, 0.470017320, -0.122386712),
+        ),
+    ];
+    let contacts = geom_pair(|b| {
+        b.add_shape_plane(BodyId::NONE, Vec3::Z, Transform::IDENTITY)
+            .unwrap();
+        let rotation = molla::math::Quat::from_rotation_y(10f64.to_radians())
+            * molla::math::Quat::from_rotation_x(-20f64.to_radians());
+        let pose = Transform::new(Vec3::Z * 0.01, rotation);
+        let plate = b
+            .add_shape_box(BodyId::NONE, Vec3::new(0.5, 0.5, 0.0005), pose)
+            .unwrap();
+        b.set_shape_margin(plate, 0.2).unwrap();
+    });
+    check_normals("rotated plate", &contacts, Vec3::Z);
+    assert!(contacts.len() >= 3, "{contacts:?}");
+    for c in &contacts {
+        assert!(
+            expected
+                .iter()
+                .any(|(d, p)| (c.separation - d).abs() < 1e-7 && (c.point - *p).length() < 1e-7),
+            "contact {c:?} is not one of Newton's"
+        );
+    }
+    let deepest = contacts
+        .iter()
+        .map(|c| c.separation)
+        .fold(f64::INFINITY, f64::min);
+    assert!((deepest + 0.245698842).abs() < 1e-7);
+}
+
+/// Points `point ∓ normal · separation / 2` lie on geom 0 and geom 1.
+fn check_surfaces(
+    case: &str,
+    contacts: &[ContactManifold],
+    on_a: impl Fn(Vec3) -> f64,
+    on_b: impl Fn(Vec3) -> f64,
+) {
+    for c in contacts {
+        let half = c.normal * (c.separation * 0.5);
+        assert!(
+            on_a(c.point - half).abs() < EXACT,
+            "{case}: {c:?} not on geom 0"
+        );
+        assert!(
+            on_b(c.point + half).abs() < EXACT,
+            "{case}: {c:?} not on geom 1"
+        );
+    }
+}
+
+/// Signed distance to a segment of radius `r` from `-half` to `half` along `axis`.
+fn capsule_distance(p: Vec3, axis: Vec3, half: f64, r: f64) -> f64 {
+    (p - axis * p.dot(axis).clamp(-half, half)).length() - r
+}
+
+#[test]
+fn newton_sphere_capsule() {
+    let cases = [
+        (Vec3::new(0.0, 1.5, 0.0), 0.5),
+        (Vec3::new(0.0, 1.0, 0.0), 0.0),
+        (Vec3::new(0.0, 0.9, 0.0), -0.1),
+        (Vec3::new(0.0, 0.8, 0.0), -0.2),
+        (Vec3::new(0.0, 0.0, 2.5), 0.5),
+        (Vec3::new(0.0, 0.0, 2.0), 0.0),
+        (Vec3::new(0.0, 0.0, 1.9), -0.1),
+        (Vec3::new(0.0, 0.0, 1.8), -0.2),
+    ];
+    for (center, expected) in cases {
+        let contacts = geom_pair(|b| {
+            b.add_shape_sphere(BodyId::NONE, 0.5, Transform::from_translation(center))
+                .unwrap();
+            b.add_shape_capsule(BodyId::NONE, 1.0, 0.5, axis_pose(Vec3::ZERO, Vec3::Z))
+                .unwrap();
+        });
+        let case = format!("sphere at {center:?}");
+        check_distance(&case, &contacts, expected);
+        check_surfaces(
+            &case,
+            &contacts,
+            |p| (p - center).length() - 0.5,
+            |p| capsule_distance(p, Vec3::Z, 1.0, 0.5),
+        );
+    }
+}
+
+#[test]
+fn newton_sphere_cylinder() {
+    let cases = [
+        (Vec3::new(2.0, 0.0, 0.0), 0.5),
+        (Vec3::new(1.5, 0.0, 0.0), 0.0),
+        (Vec3::new(1.4, 0.0, 0.0), -0.1),
+        (Vec3::new(1.3, 0.0, 0.0), -0.2),
+        (Vec3::new(0.0, 0.0, 2.0), 0.5),
+        (Vec3::new(0.0, 0.0, 1.5), 0.0),
+        (Vec3::new(0.0, 0.0, 1.4), -0.1),
+        (Vec3::new(0.0, 0.0, 1.3), -0.2),
+    ];
+    for (center, expected) in cases {
+        let contacts = geom_pair(|b| {
+            b.add_shape_sphere(BodyId::NONE, 0.5, Transform::from_translation(center))
+                .unwrap();
+            b.add_shape_cylinder(BodyId::NONE, 1.0, 1.0, axis_pose(Vec3::ZERO, Vec3::Z))
+                .unwrap();
+        });
+        let case = format!("sphere at {center:?}");
+        check_distance(&case, &contacts, expected);
+        check_surfaces(
+            &case,
+            &contacts,
+            |p| (p - center).length() - 0.5,
+            |p| (Vec3::new(p.x, p.y, 0.0).length() - 1.0).max(p.z.abs() - 1.0),
+        );
+    }
+}
+
+#[test]
+fn newton_capsule_capsule() {
+    let cases = [
+        (Vec3::new(0.0, 2.0, 0.0), Vec3::X, 1.0),
+        (Vec3::new(0.0, 1.5, 0.0), Vec3::X, 0.5),
+        (Vec3::new(0.0, 1.0, 0.0), Vec3::X, 0.0),
+        (Vec3::new(0.0, 0.9, 0.0), Vec3::X, -0.1),
+        (Vec3::new(0.0, 0.8, 0.0), Vec3::X, -0.2),
+        (Vec3::new(0.0, 0.6, 0.0), Vec3::X, -0.4),
+        (Vec3::ZERO, Vec3::Y, -1.0),
+    ];
+    for (center, axis, expected) in cases {
+        let contacts = geom_pair(|b| {
+            b.add_shape_capsule(BodyId::NONE, 1.0, 0.5, axis_pose(Vec3::ZERO, Vec3::X))
+                .unwrap();
+            b.add_shape_capsule(BodyId::NONE, 1.0, 0.5, axis_pose(center, axis))
+                .unwrap();
+        });
+        let case = format!("capsule at {center:?} along {axis:?}");
+        check_distance(&case, &contacts, expected);
+        check_surfaces(
+            &case,
+            &contacts,
+            |p| capsule_distance(p, Vec3::X, 1.0, 0.5),
+            |p| capsule_distance(p - center, axis, 1.0, 0.5),
+        );
+    }
+}
+
+#[test]
+fn newton_capsule_box() {
+    for (z, expected) in [
+        (3.0, 0.5),
+        (2.5, 0.0),
+        (2.4, -0.1),
+        (2.3, -0.2),
+        (2.2, -0.3),
+    ] {
+        let contacts = geom_pair(|b| {
+            b.add_shape_capsule(BodyId::NONE, 1.0, 0.5, axis_pose(Vec3::Z * z, Vec3::Z))
+                .unwrap();
+            b.add_shape_box(BodyId::NONE, Vec3::ONE, Transform::IDENTITY)
+                .unwrap();
+        });
+        let case = format!("capsule at z={z}");
+        check_distance(&case, &contacts, expected);
+        check_normals(&case, &contacts, -Vec3::Z);
+    }
+}
+
+#[test]
+fn newton_box_box_penetration_depths() {
+    let half = Vec3::splat(0.5);
+    let edge = molla::math::Quat::from_rotation_x(std::f64::consts::FRAC_PI_4);
+    let mut cases = vec![
+        (1.1, molla::math::Quat::IDENTITY, 0.1),
+        (1.0, molla::math::Quat::IDENTITY, 0.0),
+        (0.9, molla::math::Quat::IDENTITY, -0.1),
+        (0.8, molla::math::Quat::IDENTITY, -0.2),
+        (0.7, molla::math::Quat::IDENTITY, -0.3),
+    ];
+    for p in [0.02, 0.1, 0.2] {
+        cases.push((0.5 + 0.5 * 2f64.sqrt() - p, edge, -p));
+    }
+    for (z, rotation, expected) in cases {
+        let contacts = geom_pair(|b| {
+            b.add_shape_box(BodyId::NONE, half, Transform::IDENTITY)
+                .unwrap();
+            b.add_shape_box(BodyId::NONE, half, Transform::new(Vec3::Z * z, rotation))
+                .unwrap();
+        });
+        let case = format!("box at z={z}");
+        check_distance(&case, &contacts, expected);
+        check_normals(&case, &contacts, Vec3::Z);
+    }
+}
+
+#[test]
+fn newton_box_box_margin() {
+    for (margin, touching) in [(0.0, false), (0.3, true), (0.1, false), (0.201, true)] {
+        let contacts = geom_pair(|b| {
+            let lower = b
+                .add_shape_box(BodyId::NONE, Vec3::splat(0.5), Transform::IDENTITY)
+                .unwrap();
+            b.add_shape_box(
+                BodyId::NONE,
+                Vec3::splat(0.5),
+                Transform::from_translation(Vec3::Z * 1.2),
+            )
+            .unwrap();
+            b.set_shape_margin(lower, margin).unwrap();
+        });
+        assert_eq!(
+            !contacts.is_empty(),
+            touching,
+            "margin {margin}: {contacts:?}"
+        );
+        for c in &contacts {
+            assert!((c.separation - 0.2).abs() < EXACT && (c.depth - (margin - 0.2)).abs() < EXACT);
+        }
+    }
+}
+
+/// Newton's resting stack far from the origin with float-noise rotations:
+/// four contacts across the lower box's top face, both pair orders.
+#[test]
+fn newton_box_box_stacked_drift_manifold() {
+    let quat =
+        |x: f64, y: f64, z: f64, w: f64| molla::math::Quat::from_xyzw(x, y, z, w).normalize();
+    let poses = [
+        (
+            Vec3::new(115.99996185302734, 0.9994751214981079, 2.125256299972534),
+            quat(2.316320291e-08, 1.542881200e-08, 3.762892930e-08, 1.0),
+            Vec3::new(115.99996185302734, 0.9994751214981079, 2.625131368637085),
+            quat(2.393707099e-08, 1.426083340e-08, -2.363266204e-08, 1.0),
+        ),
+        (
+            Vec3::new(-163.7054443359375, 73.91228485107422, 1.4831559658050537),
+            quat(
+                2.9252282374159222e-08,
+                -2.3461932840973532e-08,
+                2.2285188805426515e-08,
+                1.0,
+            ),
+            Vec3::new(-163.7054443359375, 73.91228485107422, 1.9829976558685303),
+            quat(
+                -3.3266271959320193e-09,
+                1.700541041316228e-08,
+                1.5326108382396342e-08,
+                1.0,
+            ),
+        ),
+    ];
+    for (lower_p, lower_q, upper_p, upper_q) in poses {
+        for (margin, lower_first) in [(0.0, true), (0.0, false), (0.01, true), (0.01, false)] {
+            let contacts = geom_pair(|b| {
+                let order = if lower_first {
+                    [(lower_p, lower_q), (upper_p, upper_q)]
+                } else {
+                    [(upper_p, upper_q), (lower_p, lower_q)]
+                };
+                let shapes = order.map(|(p, q)| {
+                    b.add_shape_box(BodyId::NONE, Vec3::splat(0.25), Transform::new(p, q))
+                        .unwrap()
+                });
+                b.set_shape_margin(shapes[0], margin).unwrap();
+            });
+            assert_eq!(contacts.len(), 4, "{contacts:?}");
+            let mut quadrants = [false; 4];
+            for c in &contacts {
+                assert!((c.normal.length() - 1.0).abs() < 1e-4 && c.normal.z.abs() > 0.999);
+                let offset = c.point - lower_p;
+                assert!(
+                    offset.x.abs() < 0.2501 && offset.y.abs() < 0.2501,
+                    "{offset:?}"
+                );
+                assert!((offset.z - 0.25).abs() < 1e-3, "{offset:?}");
+                quadrants[usize::from(offset.x > 0.0) + 2 * usize::from(offset.y > 0.0)] = true;
+            }
+            assert!(quadrants.iter().all(|&q| q), "{contacts:?}");
+        }
+    }
+}
+
+/// Newton's narrow-phase sphere against a box corner.
+#[test]
+fn newton_sphere_box_corner() {
+    let diagonal = Vec3::ONE.normalize();
+    let center = Vec3::ONE + diagonal * 0.3;
+    let contacts = geom_pair(|b| {
+        b.add_shape_sphere(BodyId::NONE, 0.5, Transform::from_translation(center))
+            .unwrap();
+        b.add_shape_box(BodyId::NONE, Vec3::ONE, Transform::IDENTITY)
+            .unwrap();
+    });
+    check_distance("sphere on corner", &contacts, -0.2);
+    check_normals("sphere on corner", &contacts, -diagonal);
 }
 
 // ─────────────────────────────────────────────────────────────────────

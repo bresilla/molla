@@ -73,6 +73,9 @@ fn prepared_auxiliary_kernels_share_encoder_with_independent_parameters() {
     let mut depth = device_buffer(&engine, vec![0.0 as Real; N]);
     let normal = device_buffer(&engine, vec![Vec3::ZERO; N]);
     let centroid = device_buffer(&engine, vec![Vec3::ZERO; N]);
+    let forces = device_buffer(&engine, vec![Vec3::ZERO; N]);
+    let net_force = device_buffer(&engine, vec![Vec3::ZERO; N]);
+    let pressing = device_buffer(&engine, vec![0.0 as Real; N]);
     let imu_kernel = ImuKernel::new(device);
     let imu_bindings: Vec<_> = (0..2)
         .map(|i| {
@@ -125,10 +128,13 @@ fn prepared_auxiliary_kernels_share_encoder_with_independent_parameters() {
                 .body_contact_indices
                 .device_buffer_current()
                 .unwrap(),
+            forces.device_buffer().unwrap(),
             count.device_buffer().unwrap(),
             depth.device_buffer().unwrap(),
             normal.device_buffer().unwrap(),
             centroid.device_buffer().unwrap(),
+            net_force.device_buffer().unwrap(),
+            pressing.device_buffer().unwrap(),
         ],
     );
     let mut encoder = device.create_command_encoder(&Default::default());
@@ -144,12 +150,12 @@ fn prepared_auxiliary_kernels_share_encoder_with_independent_parameters() {
         .encode_prepared(queue, &mut encoder, &imu_bindings[1], N as u32, 0.25)
         .unwrap();
     frame_kernel.encode_prepared(queue, &mut encoder, &frame_bindings, N as u32, false);
-    contact_kernel.encode_prepared(queue, &mut encoder, &contact_bindings, N as u32);
+    contact_kernel.encode_prepared(queue, &mut encoder, &contact_bindings, N as u32, false);
     imu_kernel
         .encode_prepared(queue, &mut encoder, &imu_bindings[0], 0, 1.0)
         .unwrap();
     frame_kernel.encode_prepared(queue, &mut encoder, &frame_bindings, 0, true);
-    contact_kernel.encode_prepared(queue, &mut encoder, &contact_bindings, 0);
+    contact_kernel.encode_prepared(queue, &mut encoder, &contact_bindings, 0, false);
     drop((imu_bindings, frame_bindings, contact_bindings));
     drop((imu_kernel, frame_kernel, contact_kernel));
     queue.submit([encoder.finish()]);
@@ -475,7 +481,7 @@ fn contacts_device_snapshots_grouped_collection_and_clear() {
     }
     assert_eq!(sensor.readback_stats().staging_allocations, 1);
     assert_eq!(sensor.readback_stats().submissions, 3);
-    assert_eq!(sensor.readback_stats().copied_bytes, 3 * N as u64 * 40);
+    assert_eq!(sensor.readback_stats().copied_bytes, 3 * N as u64 * 60);
     contacts.clear();
     let readings = sensor.update(&engine, &contacts).unwrap();
     for reading in readings {

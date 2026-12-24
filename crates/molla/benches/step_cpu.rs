@@ -1,10 +1,8 @@
-//! Stage 1 benchmark: cost per `SemiImplicitSolver::step` on the CPU.
+//! Cost per `SemiImplicitSolver::step` on the CPU for free spheres.
 //!
 //! ```bash
 //! cargo bench -p molla --bench step_cpu
 //! ```
-//!
-//! The DoD for stage 1 is < 100µs per step for 100 spheres.
 
 use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_main};
 use molla::prelude::*;

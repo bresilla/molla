@@ -14,7 +14,7 @@ assemble linear system → colored Gauss-Seidel solve → Bingham
 projection).
 
 ```rust,ignore
-use molla::compute::implicit_mpm::{
+use molla::solvers::implicit_mpm::{
     implicit_mpm_step_with_stencil,
     HessianStencil, MpmState, ImplicitMpmConfig, RigidSphere,
 };

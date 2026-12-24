@@ -61,7 +61,7 @@ pub use rocket_structure::{
 };
 pub use sensors::{
     ImuId, ImuReading, ImuSpec, LidarId, LidarReading, LidarSpec, NavigationFilter, SpaceSensors,
-    StarTrackerId, StarTrackerReading, StarTrackerSpec,
+    StarTrackerId, StarTrackerReading, StarTrackerSpec, WorldReadout,
 };
 pub use space_env::{
     EARTH_MAGNETIC_MU0_M_OVER_4PI, FacetId, FacetReading, FlexJointId, FlexJointReading,
@@ -380,7 +380,8 @@ impl Devices {
     pub fn after_step(&mut self, scene: &RigidScene, efforts: &[JointEffort]) -> Result<()> {
         self.motors.after_step(scene, efforts)?;
         self.space_env.after_step(scene, efforts)?;
-        self.space_sensors.after_step(
+        sensors::step_space_sensors(
+            &mut self.space_sensors,
             scene,
             &self.orbital,
             &self.space_env,

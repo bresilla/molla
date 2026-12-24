@@ -4,9 +4,17 @@
 //! converge, and shows MPR survives a deep-penetration regime where
 //! EPA's polytope can struggle.
 
-use molla_geometry::{GjkResult, ShapeSupport, epa, gjk, mpr_collide};
+use molla_geometry::{GjkResult, Placed, epa, gjk, mpr_collide};
 use molla_math::{Quat, Transform, Vec3};
 use molla_sim::ShapeGeometry;
+
+fn placed(geom: ShapeGeometry, xf: &Transform) -> Placed<'static> {
+    Placed {
+        geom,
+        xf: *xf,
+        hulls: &[],
+    }
+}
 
 /// Tolerance for "MPR vs GJK+EPA agree" — the two algorithms have
 /// independent termination criteria so a few permil disagreement is
@@ -23,8 +31,8 @@ fn mpr_matches_gjk_epa_on_shallow_box_box() {
     };
 
     // MPR.
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     let mpr = mpr_collide(&a, &b, 1e-8, 64).expect("MPR should report overlap");
 
     // GJK + EPA.
@@ -73,8 +81,8 @@ fn mpr_matches_gjk_epa_on_shallow_sphere_sphere() {
     let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
     let geom = ShapeGeometry::Sphere { radius: 1.0 };
 
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     let mpr = mpr_collide(&a, &b, 1e-8, 64).expect("MPR overlap");
 
     let gjk_result = gjk(geom, &xf_a, geom, &xf_b);
@@ -116,8 +124,8 @@ fn mpr_handles_deep_penetration() {
         half_extents: Vec3::splat(1.0),
     };
 
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     let mpr =
         mpr_collide(&a, &b, 1e-6, 64).expect("MPR must return a manifold for deep penetration");
 
@@ -166,8 +174,8 @@ fn mpr_handles_very_deep_sphere_penetration() {
     let xf_b = Transform::from_translation(Vec3::new(0.1, 0.0, 0.0));
     let geom = ShapeGeometry::Sphere { radius: 1.0 };
 
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     let mpr = mpr_collide(&a, &b, 1e-6, 128).expect("MPR must converge");
 
     assert!(
@@ -195,8 +203,8 @@ fn mpr_returns_none_on_separated_shapes() {
         half_extents: Vec3::splat(1.0),
     };
 
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     assert!(mpr_collide(&a, &b, 1e-6, 64).is_none());
 }
 
@@ -214,8 +222,8 @@ fn mpr_returns_none_on_grazing_contact() {
         half_extents: Vec3::splat(1.0),
     };
 
-    let a = ShapeSupport::new(geom, &xf_a);
-    let b = ShapeSupport::new(geom, &xf_b);
+    let a = placed(geom, &xf_a);
+    let b = placed(geom, &xf_b);
     let res = mpr_collide(&a, &b, 1e-6, 64);
     // Slightly separated → must be None.
     assert!(
@@ -259,8 +267,8 @@ fn mpr_works_on_rotated_capsule_box() {
         radius: 0.3,
     };
 
-    let a = ShapeSupport::new(box_g, &xf_a);
-    let b = ShapeSupport::new(cap_g, &xf_b);
+    let a = placed(box_g, &xf_a);
+    let b = placed(cap_g, &xf_b);
     let m = mpr_collide(&a, &b, 1e-6, 64).expect("overlap expected");
 
     assert!(

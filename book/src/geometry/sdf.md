@@ -3,10 +3,10 @@
 A pair of asset-load tools that round-trip between meshes and
 sampled signed-distance fields:
 
-* `crates/molla/src/geometry/sdf_bake.rs` — `bake_mesh_to_sdf`
+* `crates/molla-geometry/src/sdf_bake.rs` — `bake_mesh_to_sdf`
   voxelises a `TriMesh` into a regular 3D grid of signed
   distances.
-* `crates/molla/src/geometry/marching_cubes.rs` — `marching_cubes`
+* `crates/molla-geometry/src/marching_cubes.rs` — `marching_cubes`
   extracts a triangle mesh from a sampled SDF (the reverse
   direction).
 
