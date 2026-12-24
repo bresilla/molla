@@ -25,10 +25,8 @@ gpu = [
     "molla-sensors/gpu",
     "molla-solvers/gpu",
     "molla-fem/gpu",
+    "molla-granular/gpu",
 ]
-batched-soil-projection = ["gpu", "molla-solvers/batched-soil-projection"]
-ordered-sticking-nodes = ["gpu", "molla-solvers/ordered-sticking-nodes"]
-row-parallel-newton-preparation = ["gpu", "molla-solvers/row-parallel-newton-preparation"]
 # Dense LU direct solver in molla-fem (`fem::DirectSolver`).
 russell = ["molla-fem/russell"]
 
@@ -48,6 +46,7 @@ molla-solvers = { path = "../molla-solvers", default-features = false }
 molla-autograd = { path = "../molla-autograd" }
 molla-fem = { path = "../molla-fem", default-features = false }
 molla-vehicle = { path = "../molla-vehicle" }
+molla-granular = { path = "../molla-granular", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }

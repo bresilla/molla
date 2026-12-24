@@ -27,6 +27,7 @@ mod constraint_allocation;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
 mod contact_friction;
+pub mod coupling;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
 #[cfg(feature = "gpu")]
@@ -52,6 +53,8 @@ pub mod fem_rigid;
 pub mod fem_rigid_gpu;
 #[cfg(feature = "gpu")]
 pub mod generalized_prediction_gpu;
+#[cfg(feature = "gpu")]
+pub mod granular_coupling;
 pub mod ik;
 pub mod ik_batch;
 pub mod impact_constraints;
@@ -61,7 +64,6 @@ pub mod impact_constraints_gpu;
 pub mod impact_episodes_gpu;
 #[cfg(feature = "gpu")]
 pub mod impact_merge_gpu;
-pub mod implicit_mpm;
 pub mod jacobian;
 mod joint_angles;
 mod joint_compliance;
@@ -74,9 +76,6 @@ mod loop_forces;
 #[cfg(feature = "gpu")]
 mod loop_forces_gpu;
 mod mixed_constraints;
-#[cfg(feature = "gpu")]
-pub mod mpm;
-pub mod mpm_oracle;
 #[cfg(feature = "gpu")]
 pub mod native_prediction_gpu;
 #[cfg(feature = "gpu")]
@@ -99,76 +98,12 @@ pub mod semi_implicit;
 pub mod soft_rigid_contact;
 pub mod strands;
 #[cfg(feature = "gpu")]
-pub mod soil_admm_geometry_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_admm_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_candidates_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_contact_geometry_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_contact_motion_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_contact_projection_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_floor_projection_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_friction_disk_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_friction_geometry_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_friction_projection_gpu;
-#[cfg(all(test, feature = "protected-newton", not(target_arch = "wasm32")))]
-mod soil_newton_delta_cache_tests;
-#[cfg(feature = "gpu")]
-mod soil_newton_failure;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_geometry_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_gpu;
-#[cfg(feature = "gpu")]
-pub(crate) mod soil_newton_history_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_krylov_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_operator_gpu;
-#[cfg(all(
-    any(test, feature = "parallel-newton"),
-    feature = "protected-newton",
-    not(target_arch = "wasm32")
-))]
-mod soil_newton_parallel_release;
-#[cfg(all(test, feature = "gpu"))]
-mod soil_newton_precise_tests;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_prepare_gpu;
-#[cfg(all(feature = "protected-newton", not(target_arch = "wasm32")))]
-mod soil_newton_protected;
-#[cfg(feature = "gpu")]
-pub mod soil_newton_publish_gpu;
-#[cfg(all(feature = "protected-newton", not(target_arch = "wasm32")))]
-mod soil_newton_width;
-#[cfg(feature = "gpu")]
-pub mod soil_normal_projection_gpu;
-#[cfg(feature = "gpu")]
-mod soil_rate_encoding;
-#[cfg(all(test, feature = "gpu"))]
-mod soil_setup_trace;
-#[cfg(feature = "gpu")]
-pub mod soil_shared_wall_friction_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_shared_wall_geometry_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_tangential_projection_gpu;
-#[cfg(feature = "gpu")]
-pub mod soil_tractor;
-#[cfg(feature = "gpu")]
-pub mod soil_wall_friction_gpu;
-#[cfg(feature = "gpu")]
 pub mod sph;
 pub mod sph_diff;
 pub mod sph_oracle;
 pub mod track_forces;
+#[cfg(all(test, feature = "gpu"))]
+mod tractor_fixture;
 mod vbd;
 pub mod vbd_soft_contact;
 pub mod wheel_forces;
@@ -193,36 +128,6 @@ pub use jacobian::jacobian;
 pub use world_reset::{WorldResetter, reset_worlds_cpu};
 pub use loop_forces::LoopReaction;
 pub use math::robust_loss::RobustLoss;
-#[cfg(feature = "gpu")]
-pub use mpm::{
-    MAX_MPM_MATERIALS, MPM_COUPLING_BOUNDARY_FAULT, MPM_COUPLING_CAPACITY_FAULT,
-    MpmActiveGridStats, MpmCommandBatch, MpmConfig, MpmMassCouplingInputs, MpmParticleRenderSource,
-    MpmParticleRenderView, MpmPrescribedSolid, MpmProfileStage, MpmRheology, MpmRigidDeviceBinding,
-    MpmSimulation, MpmSoilCanonicalSelection, MpmSoilCanonicalStore, MpmSoilCanonicalStoreRead,
-    MpmSoilCanonicalStoreReadCompletion, MpmSoilCanonicalStoreReadTask,
-    MpmSoilCanonicalStoreWritebackCompletion, MpmSoilCanonicalStoreWritebackTask,
-    MpmSoilCanonicalTileArchive, MpmSoilCheckpoint, MpmSoilCheckpointCompletion,
-    MpmSoilCheckpointReadback, MpmSoilCheckpointTicket, MpmSoilEnergy, MpmSoilFrame,
-    MpmSoilFrameCheckpoint, MpmSoilFrameSelection, MpmSoilFrameStore, MpmSoilFrameStoreRead,
-    MpmSoilFrameStoreReadCompletion, MpmSoilFrameStoreReadTask,
-    MpmSoilFrameStoreWritebackCompletion, MpmSoilFrameStoreWritebackTask, MpmSoilFrameTileArchive,
-    MpmSoilIdentityBuffers, MpmSoilIdentitySnapshot, MpmSoilMomenta, MpmSoilPinConfig,
-    MpmSoilQuiescence, MpmSoilQuiescenceSnapshot, MpmSoilReadbackStats, MpmSoilRegionEnvelope,
-    MpmSoilRetainedSupportParticle, MpmSoilRetainedSupportSnapshot, MpmSoilSelection,
-    MpmSoilStencilSupport, MpmSoilStore, MpmSoilStoreLimits, MpmSoilStoreStats,
-    MpmSoilStoreStorageStats, MpmSoilSupportClosureParticle, MpmSoilSupportClosureSnapshot,
-    MpmSoilSupportSnapshot, MpmSoilTileArchive, MpmSoilTransferPath, MpmSoilTransferStats,
-    MpmSoilWorld, MpmSoilWorldStatus, MpmSolidShape, MpmStageTiming, MpmStepProfile, MpmTimeStep,
-    MpmTireFeedbackParams, MpmTireTerrainRaster, PreparedMpmMassCoupling,
-    PreparedMpmRigidDeviceBridge, PreparedMpmStep,
-};
-pub use mpm_oracle::{
-    MpmRigidBodySample, MpmRigidCellSample, ReducedMpmMaterial, ReducedMpmMaterialState,
-    ReducedMpmMaterialStep, RigidCellWrench, SandProjectStep, SnowClampStep, ViscousDampingStep,
-    aggregate_rigid_cell_wrench, drucker_prager_alpha, reduced_material_update,
-    rigid_body_cell_sample, rigid_body_velocity_at_cell, rigid_cell_imprint_wrench,
-    sand_project_singular_values, snow_clamp_singular_values, viscous_damping_step,
-};
 pub use rl_arm_env::{ArmActionMode, ArmEnvConfig, ArmStepOutput, VectorizedArmEnv};
 pub use rnea::{bias_torques, gravity_torques, inverse_dynamics};
 pub use semi_implicit::SemiImplicitSolver;

@@ -2494,10 +2494,8 @@ impl FeatherstoneKernel {
         // pattern as the XPBD GPU dispatch. body_f is also propagated
         // so substepping callers see the same external wrench across
         // every substep (until they overwrite it).
-        if !drift_only {
-            if let Some(delta) = &self.paired_delta {
-                encoder.clear_buffer(delta, 0, None);
-            }
+        if !drift_only && let Some(delta) = &self.paired_delta {
+            encoder.clear_buffer(delta, 0, None);
         }
         copy_buffer(encoder, &state_in.body_q, &state_out.body_q)?;
         copy_buffer(encoder, &state_in.body_qd, &state_out.body_qd)?;
@@ -2816,7 +2814,8 @@ mod scratch_tests {
         assert_eq!(articulation_scratch_capacity(&[0, 32, 33]), 32);
         assert_eq!(articulation_scratch_capacity(&[0, 33]), 33);
         assert_eq!(articulation_scratch_capacity(&[0, 64, 65]), 64);
-        assert_eq!(articulation_scratch_capacity(&[0, 65]), 64);
+        assert_eq!(articulation_scratch_capacity(&[0, 65]), 65);
+        assert_eq!(articulation_scratch_capacity(&[0, 129]), 128);
     }
 
     #[test]

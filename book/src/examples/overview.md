@@ -23,8 +23,9 @@ needed) and prints, every 0.25 s:
 - the hinge reaction on the bob (`world.joint_reaction`, after
   `set_reaction_readout(true)`) next to the analytic rod force
   `m (g cos q + L qd^2)`;
-- the box height, its accelerometer and the support force from
-  `world.contact_pairs()` reduced by a `TouchSensor`.
+- the box height, its accelerometer and the support force from a
+  `SensorRig` (touch, net contact force and contact count) fed by
+  `WorldReadout`.
 
 The summary compares the measured period with the exact physical-pendulum
 period and the resting box with `g` and `m g`:

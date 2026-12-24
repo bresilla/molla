@@ -16,11 +16,10 @@ in `crates/molla-autograd/src/mpm_cpu_diff.rs`. Shared math in
 
 Per molla's [GPU-first rule](../architecture/design_rules.md),
 forward solvers run on the GPU and the differentiable CPU path is
-the exception. MPM is doubly so: the forward already exists in
-`shaders/mpm.wgsl` for production runs; the diff path is a separate
-`f64` host implementation purpose-built for inverse-problem demos.
-The two are kept in parity by the explicit-MPM regression tests but
-their data structures don't intersect — the tape would not survive
+the exception. The production MPM forward is the GPU granular
+solver in `molla-granular`; the diff path is a separate `f64` host
+implementation of a corotated elastic medium for inverse-problem
+demos. The two share no data structures — the tape would not survive
 a wgpu round-trip.
 
 ## Forward pipeline (single step)
@@ -134,17 +133,14 @@ residual in `norm_huber` before seeding `∂J/∂(centroid)`.
   sub-gradient convention (`dy/dx = 0` when clamped, `1` when
   passing through) — fine for trajectories that don't sit exactly
   on the floor.
-- **Implicit-Bingham + semi-implicit MPM variants** ship a separate
-  forward in `shaders/implicit_mpm.wgsl`. Their adjoint is on the
-  backlog; only the explicit forward in `mpm_cpu_diff` is
-  differentiable in v1.
+- **The Drucker-Prager sand forward** in `molla-granular` has no
+  adjoint; only the corotated elastic forward in `mpm_cpu_diff` is
+  differentiable.
 
 ## Cross-references
 
-- [`Solvers / MPM`](../solvers/mpm.md) — forward (GPU) and
-  algorithm overview.
-- [`Solvers / MPM / Explicit`](../solvers/mpm_explicit.md) — the
-  forward variant that `mpm_cpu_diff` mirrors.
+- [`Solvers / Granular media`](../solvers/granular.md) — the GPU
+  MLS-MPM forward for sand, soil and grain.
 - [`Math / Small-matrix decompositions`](../math/dense3.md) —
   `adj_svd3` SVD adjoint used inside `corotated_pk1_adjoint`.
 - [`FEM adjoint`](./fem.md) — same Adam-in-log-space `E` fitting

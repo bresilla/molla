@@ -14,7 +14,6 @@ pub mod gradcheck;
 pub mod mpm_adjoint;
 pub mod mpm_cpu_diff;
 pub mod semi_implicit;
-pub mod stam_diff;
 pub mod tape;
 pub mod trajopt;
 
