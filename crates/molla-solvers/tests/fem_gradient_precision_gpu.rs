@@ -181,7 +181,7 @@ fn cancelling_tet_gradients_match_f64_force() {
         for t in 0..tets.len() {
             model.tet_rest_volume.host_mut().unwrap()[t] = scalar(fixture.volume[t]);
             model.tet_mu.host_mut().unwrap()[t] = scalar(fixture.mu[t]);
-            model.tet_lambda.host_mut().unwrap()[t] = scalar(fixture.lambda[t]);
+            model.tet_lambda.host_mut().unwrap()[t] = scalar(fixture.lambda[t]) + scalar(fixture.mu[t]);
             model.tet_viscosity.host_mut().unwrap()[t] = TetViscosity {
                 shear: scalar(fixture.viscosity[t * 2]),
                 bulk: scalar(fixture.viscosity[t * 2 + 1]),
@@ -226,8 +226,8 @@ fn cancelling_tet_gradients_match_f64_force() {
                 f.x_axis.cross(f.y_axis),
             );
             let mu = scalar(fixture.mu[t]);
-            let lam = scalar(fixture.lambda[t]);
-            let mut stress = (f - cof) * mu + cof * ((lam + mu) * (f.determinant() - 1.0));
+            let lam = (scalar(fixture.lambda[t]) + scalar(fixture.mu[t])) as f32 as f64;
+            let mut stress = (f - cof) * mu + cof * (lam * (f.determinant() - 1.0));
             let strain = (previous.transpose() * increment
                 + increment.transpose() * previous
                 + increment.transpose() * increment)

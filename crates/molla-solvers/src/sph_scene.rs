@@ -99,6 +99,7 @@ impl SphConfig {
         0.4 * self.h / self.sound_speed()
     }
 
+    #[cfg(feature = "gpu")]
     pub(crate) fn cell_size(&self) -> f32 {
         2.0 * self.h
     }

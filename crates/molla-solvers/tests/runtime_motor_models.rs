@@ -15,6 +15,7 @@ struct Oracle {
     position: f64,
     velocity: f64,
     load_acceleration: f64,
+    control_force: f64,
 }
 
 fn body(scene: &mut RigidScene, mass: f64) -> BodyHandle {
@@ -99,6 +100,7 @@ fn fixture(floating: bool, loaded: bool) -> (RigidScene, Vec<Oracle>) {
                             position: 0.0,
                             velocity: 0.0,
                             load_acceleration,
+                            control_force: 0.0,
                         });
                     }
                 }
@@ -132,22 +134,22 @@ fn advance(case: &mut Oracle, dt: f64, stable: bool) {
     } else {
         1.0
     };
-    let torque =
-        if stable && motor.model == MotorModel::Force && motor.mode == JointTargetMode::Velocity {
-            (drive - motor.damping * dt * case.load_acceleration)
-                / (1.0 + motor.damping * dt / case.inertia)
-        } else if stable && feedback {
-            let stiffness = if motor.mode == JointTargetMode::Velocity {
-                0.0
-            } else {
-                motor.stiffness
-            };
-            (drive - stiffness * dt * case.velocity) * scale
-                / (1.0 + (motor.damping + stiffness * dt) * scale * dt / case.inertia)
+    // Backward Euler on m·v⁺ = m·v + dt·(τ + L): the drive is evaluated at v⁺ and q + dt·v⁺,
+    // and L = m·a_load + Q_control is the generalised load on the DOF from everything but the drive.
+    let load = case.inertia * case.load_acceleration + case.control_force;
+    let torque = if stable && feedback {
+        let stiffness = if motor.mode == JointTargetMode::Velocity {
+            0.0
         } else {
-            drive * scale
+            motor.stiffness
         };
-    case.velocity += (torque.clamp(-motor.max_force, motor.max_force) / case.inertia
+        let implicit = (motor.damping + stiffness * dt) * scale * dt / case.inertia;
+        ((drive - stiffness * dt * case.velocity) * scale - implicit * load) / (1.0 + implicit)
+    } else {
+        drive * scale
+    };
+    case.velocity += ((torque.clamp(-motor.max_force, motor.max_force) + case.control_force)
+        / case.inertia
         + case.load_acceleration)
         * dt;
     case.position += case.velocity * dt;
@@ -169,6 +171,16 @@ fn stiff_fixture(floating: bool, loaded: bool) -> (RigidScene, Vec<Oracle>) {
 }
 
 fn certify(mut world: RigidWorld, mut cases: Vec<Oracle>, stable: bool, tolerance: f64) {
+    // Loaded cases also push on the DOF with a joint-space control force.
+    for case in cases
+        .iter_mut()
+        .filter(|case| case.load_acceleration != 0.0)
+    {
+        case.control_force = -0.5 * case.inertia;
+        let j = world.scene.joint_index(case.joint).unwrap().index();
+        let d = world.scene.model().joint_dof_offset.host().unwrap()[j] as usize;
+        world.scene.control_mut().joint_force.host_mut().unwrap()[d] = case.control_force;
+    }
     certify_controls(&mut world, &mut cases, stable, tolerance, false);
 }
 
@@ -361,6 +373,7 @@ fn certify_d6(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f
                                 position: 0.0,
                                 velocity: 0.0,
                                 load_acceleration: 0.0,
+                                control_force: 0.0,
                             },
                             axis,
                             parent_frame,

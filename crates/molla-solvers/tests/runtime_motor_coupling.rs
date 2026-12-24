@@ -109,6 +109,42 @@ fn fixture() -> (RigidScene, Vec<Case>) {
     (scene, cases)
 }
 
+/// Solves `matrix·τ = rhs` with each `|τ_i| <= cap`: a free entry satisfies its row, an entry
+/// held at `±cap` leaves its row residual pointing past the bound.
+fn clamped_solve(matrix: [[f64; 2]; 2], rhs: [f64; 2], cap: f64) -> [f64; 2] {
+    let bounds = [None, Some(cap), Some(-cap)];
+    for first in bounds {
+        for second in bounds {
+            let held = [first, second];
+            let mut torque = held.map(|bound| bound.unwrap_or(0.0));
+            match held {
+                [None, None] => {
+                    let determinant = matrix[0][0] * matrix[1][1] - matrix[0][1] * matrix[1][0];
+                    torque = [
+                        (rhs[0] * matrix[1][1] - matrix[0][1] * rhs[1]) / determinant,
+                        (matrix[0][0] * rhs[1] - rhs[0] * matrix[1][0]) / determinant,
+                    ];
+                }
+                [None, Some(_)] => torque[0] = (rhs[0] - matrix[0][1] * torque[1]) / matrix[0][0],
+                [Some(_), None] => torque[1] = (rhs[1] - matrix[1][0] * torque[0]) / matrix[1][1],
+                [Some(_), Some(_)] => {}
+            }
+            let consistent = (0..2).all(|i| {
+                let residual = matrix[i][0] * torque[0] + matrix[i][1] * torque[1] - rhs[i];
+                match held[i] {
+                    None => torque[i].abs() <= cap,
+                    Some(bound) if bound > 0.0 => residual <= 0.0,
+                    Some(_) => residual >= 0.0,
+                }
+            });
+            if consistent {
+                return torque;
+            }
+        }
+    }
+    panic!("no consistent clamped drive torques for {matrix:?} {rhs:?} cap={cap}");
+}
+
 fn advance(case: &mut Case, h: f64, stable: bool) -> [f64; 2] {
     let inv_parent = 1.0 / case.masses[0];
     let inverse = [
@@ -121,33 +157,28 @@ fn advance(case: &mut Case, h: f64, stable: bool) -> [f64; 2] {
     ];
     let gains = [3.0, 7.0];
     let targets = [0.7, -0.5];
-    let mut torques = [0.0; 2];
-    for i in 0..2 {
-        let acceleration = case.models[i] == MotorModel::Acceleration;
-        if stable && !acceleration {
-            continue;
-        }
-        let scale = if acceleration {
+    let scales = [0, 1].map(|i| {
+        if case.models[i] == MotorModel::Acceleration {
             1.0 / inverse[i][i]
         } else {
             1.0
-        };
-        let denominator = if stable { 1.0 + gains[i] * h } else { 1.0 };
-        torques[i] =
-            (scale * gains[i] * (targets[i] - case.v[i]) / denominator).clamp(-case.cap, case.cap);
-    }
-    if stable {
-        for i in 0..2 {
-            if case.models[i] != MotorModel::Force {
-                continue;
-            }
-            let other = 1 - i;
-            let unactuated = load_acceleration[i] + inverse[i][other] * torques[other];
-            torques[i] = (gains[i] * (targets[i] - case.v[i] - h * unactuated)
-                / (1.0 + h * gains[i] * inverse[i][i]))
-                .clamp(-case.cap, case.cap);
         }
-    }
+    });
+    let torques = if stable {
+        // Both drives at the end-of-step rates under the loads: τ = clamp(c·(target − v⁺)),
+        // v⁺ = v + h·(a_load + W·τ), with c = gain·scale.
+        let mut matrix = [[0.0; 2]; 2];
+        for i in 0..2 {
+            for j in 0..2 {
+                matrix[i][j] = h * inverse[i][j];
+            }
+            matrix[i][i] += 1.0 / (gains[i] * scales[i]);
+        }
+        let rhs = [0, 1].map(|i| targets[i] - case.v[i] - h * load_acceleration[i]);
+        clamped_solve(matrix, rhs, case.cap)
+    } else {
+        [0, 1].map(|i| (scales[i] * gains[i] * (targets[i] - case.v[i])).clamp(-case.cap, case.cap))
+    };
     for i in 0..2 {
         case.v[i] +=
             h * (load_acceleration[i] + inverse[i][0] * torques[0] + inverse[i][1] * torques[1]);

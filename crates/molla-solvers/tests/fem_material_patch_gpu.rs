@@ -3,7 +3,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::Vec3;
-use molla_sim::{MaterialNeoHookean, ModelBuilder, TetViscosity};
+use molla_sim::{TetMaterial, ModelBuilder, TetViscosity};
 use molla_solvers::fem_rigid::FemRigidConfig;
 use molla_solvers::fem_rigid_gpu::{
     FemRigidGpuScene, FemRigidGpuSystem, MaterialContactConfig, SoftRigidShapeGpu,
@@ -31,7 +31,7 @@ fn scene() -> FemRigidGpuScene {
     ] {
         builder.add_particle(p, 1.0 / 3000.0, 0.0, WorldId(0));
     }
-    let mut material = MaterialNeoHookean::elastic(2e6, 0.45);
+    let mut material = TetMaterial::neo_hookean(2e6, 0.45).unwrap();
     material.viscosity = TetViscosity {
         shear: 1379.3103448275863,
         bulk: 13333.333333333336,

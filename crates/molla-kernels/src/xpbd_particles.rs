@@ -1,7 +1,7 @@
 //! Rust dispatch wrapper for the parallel particle XPBD pipeline in
 //! `shaders/xpbd_particles.wgsl`. The kernel is split into seven entry
 //! points (`predict`, `reset_lambdas`, `solve_distance`, `strain_zero`,
-//! `strain_accumulate`, `strain_apply`, `floor_clamp`,
+//! `strain_accumulate`, `strain_apply`,
 //! `velocity_recovery`); this wrapper binds the resources once per
 //! substep and walks the encoder through the colour passes.
 //!
@@ -49,7 +49,6 @@ pub struct XpbdParticlesKernel {
     pipe_strain_zero: wgpu::ComputePipeline,
     pipe_strain_accumulate: wgpu::ComputePipeline,
     pipe_strain_apply: wgpu::ComputePipeline,
-    pipe_floor: wgpu::ComputePipeline,
     pipe_velocity: wgpu::ComputePipeline,
     pipe_shapes: wgpu::ComputePipeline,
     pipe_hash_clear: wgpu::ComputePipeline,
@@ -169,7 +168,6 @@ impl XpbdParticlesKernel {
         let pipe_strain_zero = make_pipeline("strain_zero");
         let pipe_strain_accumulate = make_pipeline("strain_accumulate");
         let pipe_strain_apply = make_pipeline("strain_apply");
-        let pipe_floor = make_pipeline("floor_clamp");
         let pipe_velocity = make_pipeline("velocity_recovery");
         let pipe_shapes = make_pipeline("particle_vs_shapes");
         let pipe_hash_clear = make_pipeline("hash_clear");
@@ -266,7 +264,6 @@ impl XpbdParticlesKernel {
             pipe_strain_zero,
             pipe_strain_accumulate,
             pipe_strain_apply,
-            pipe_floor,
             pipe_velocity,
             pipe_shapes,
             pipe_hash_clear,
@@ -306,7 +303,7 @@ impl XpbdParticlesKernel {
 
     /// Run one particle substep: predict → λ-reset → distance solve
     /// (`iterations` × K colour passes) → strain limit
-    /// (`iterations*4` × K colour passes) → floor → velocity recovery.
+    /// (`iterations*4` × K colour passes) → shapes → velocity recovery.
     pub fn dispatch(
         &mut self,
         device: &wgpu::Device,
@@ -576,7 +573,6 @@ impl XpbdParticlesKernel {
             push_uniforms(&base_uniforms(particle_count_u, 0)); // strain_apply
         }
 
-        push_uniforms(&base_uniforms(particle_count_u, 0)); // floor
         // particle_vs_shapes — uses `color_index` field as
         // `shape_count` so the kernel doesn't need a separate
         // uniform field. work_count = particle_count.
@@ -650,11 +646,6 @@ impl XpbdParticlesKernel {
                 dispatch_kernel(&mut pass, &self.pipe_strain_apply, idx, particle_count_u);
                 idx += 1;
             }
-            // Floor (Y=0 fallback — kept so scenes without an
-            // explicit Y-plane still don't drop their cloth into
-            // the void).
-            dispatch_kernel(&mut pass, &self.pipe_floor, idx, particle_count_u);
-            idx += 1;
             // Particle-vs-rigid: project particles out of every
             // collision shape in the model. `shape_count` is
             // smuggled via the `color_index` uniform field.
@@ -692,12 +683,12 @@ impl XpbdParticlesKernel {
 
     fn uniform_count(&self, iterations: u32, color_count: u32) -> usize {
         // predict + reset_lambdas + iterations*K (distance) +
-        // strain_iters * (zero + K + apply) + floor + shapes +
+        // strain_iters * (zero + K + apply) + shapes +
         // self-collide(4) + velocity.
         let strain_iters = iterations * 4;
         let dist = iterations * color_count;
         let strain = strain_iters * (color_count + 2);
-        (2 + dist + strain + 2 + 4 + 1) as usize
+        (2 + dist + strain + 1 + 4 + 1) as usize
     }
 
     /// Number of particles the kernel was built for.

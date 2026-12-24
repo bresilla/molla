@@ -2,6 +2,7 @@
 
 use crate::SceneRebuildPolicy;
 use crate::readback::DeviceBuffer;
+use crate::scene_deformable::{DeformableGeometry, DeformableShapes, ParticleCloud};
 use crate::scene_geometry::{DEFAULT_QUERY_BYTES, SceneGeometry};
 pub use crate::scene_identity::{
     SceneIdentitySnapshot, SensorBodyHandle, SensorSceneRemap, SensorShapeHandle,
@@ -31,6 +32,8 @@ pub const INVALID_SCENE_INDEX: i32 = -2;
 pub const INVALID_SCENE_DISTANCE: Real = -2.0;
 /// Owned-scene camera shape ID when the scene pose is invalid; distinct from u32::MAX misses.
 pub const INVALID_SCENE_SHAPE_ID: u32 = u32::MAX - 1;
+/// Initial albedo of soft surfaces and particles in a sensor scene.
+pub const DEFORMABLE_COLOR: Vec3 = Vec3::new(0.8, 0.8, 0.8);
 
 /// Shape indices are scoped to this scene identity and geometry revision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +53,8 @@ pub struct SensorSceneOptions {
     pub unsupported: UnsupportedGeometryPolicy,
     pub max_vertices: usize,
     pub max_triangles: usize,
+    /// Particle-cloud slots, each with one shape id after the deformable ids.
+    pub particle_clouds: u32,
 }
 
 impl Default for SensorSceneOptions {
@@ -58,6 +63,7 @@ impl Default for SensorSceneOptions {
             unsupported: UnsupportedGeometryPolicy::Reject,
             max_vertices: 1_000_000,
             max_triangles: 1_000_000,
+            particle_clouds: 0,
         }
     }
 }
@@ -74,6 +80,9 @@ pub struct SensorScene {
     pub(crate) device: Arc<wgpu::Device>,
     pub(crate) model: Model,
     pub(crate) geometry: SceneGeometry,
+    pub(crate) deformable: Option<DeformableGeometry>,
+    clouds: Vec<Option<ParticleCloud>>,
+    colors: Buffer<Vec3>,
     max_query_bytes: u64,
     stamp: SceneStamp,
     options: SensorSceneOptions,
@@ -393,10 +402,25 @@ impl SensorScene {
         model.shape_geom_data = uploaded(engine, data)?;
         model.shape_color = uploaded(engine, colors.to_vec())?;
         let geometry = SceneGeometry::new(&device, &model, max_query_bytes)?;
+        let deformable = DeformableGeometry::new(&device, source, n as u32)?;
+        let layer = deformable
+            .as_ref()
+            .map_or(0, |d| d.shapes.id_count() as usize);
+        let all_colors = colors
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(
+                DEFORMABLE_COLOR,
+                layer + options.particle_clouds as usize,
+            ))
+            .collect();
         Ok(Self {
             device,
             model,
             geometry,
+            deformable,
+            clouds: vec![None; options.particle_clouds as usize],
+            colors: uploaded(engine, all_colors)?,
             max_query_bytes,
             stamp,
             options,
@@ -440,23 +464,67 @@ impl SensorScene {
     /// Allocated immutable query-atlas payload, including empty buffer padding.
     pub fn query_device_bytes(&self) -> u64 {
         self.geometry.device_bytes
+            + self
+                .deformable
+                .as_ref()
+                .map_or(0, DeformableGeometry::device_bytes)
+    }
+    /// Shape ids of soft surfaces and free particles, after the model shapes.
+    pub fn deformable_shapes(&self) -> Option<DeformableShapes> {
+        self.deformable.as_ref().map(|d| d.shapes)
+    }
+    /// Model shapes, deformable ids and particle-cloud ids: the length of `set_shape_colors`
+    /// and the id range of hits.
+    pub fn shape_id_count(&self) -> usize {
+        self.colors.len()
+    }
+    /// Number of particle-cloud slots of `SensorSceneOptions::particle_clouds`.
+    pub fn particle_cloud_slots(&self) -> u32 {
+        self.clouds.len() as u32
+    }
+    /// Shape id that hits on cloud `slot` report; the last ids of the scene.
+    pub fn particle_cloud_shape(&self, slot: u32) -> Option<u32> {
+        (slot < self.particle_cloud_slots())
+            .then(|| (self.colors.len() - self.clouds.len()) as u32 + slot)
+    }
+    pub fn particle_cloud(&self, slot: u32) -> Option<&ParticleCloud> {
+        self.clouds.get(slot as usize)?.as_ref()
+    }
+    /// Trace `cloud` in `slot` from the next query on, or stop tracing the slot with `None`.
+    /// The positions are read when a query is encoded, so set the cloud again whenever its
+    /// buffer or count changes, for example after every granular step.
+    pub fn set_particle_cloud(&mut self, slot: u32, cloud: Option<ParticleCloud>) -> Result<()> {
+        let entry = self
+            .clouds
+            .get_mut(slot as usize)
+            .ok_or_else(|| Error::Build(format!("sensor scene: no particle cloud slot {slot}")))?;
+        if let Some(cloud) = &cloud {
+            cloud.validate()?;
+        }
+        *entry = cloud;
+        Ok(())
+    }
+    /// Albedo per shape id and the id count.
+    pub(crate) fn colors(&self) -> (u32, &Buffer<Vec3>) {
+        (self.colors.len() as u32, &self.colors)
     }
     pub fn unsupported_shapes(&self) -> &[UnsupportedShape] {
         &self.unsupported
     }
 
-    /// Replace the per-shape albedo cameras shade with, in source-model shape
-    /// order, writing into the existing device buffer so prepared bindings stay valid.
+    /// Replace the albedo cameras shade with and LiDAR returns scale by: model shapes in source
+    /// order, then the deformable ids and the particle-cloud ids, written into the existing
+    /// device buffers.
     pub fn set_shape_colors(&mut self, engine: &Engine, colors: &[Vec3]) -> Result<()> {
         engine.check_device()?;
         if !Arc::ptr_eq(engine.device().expect("checked engine"), &self.device) {
             return Err(Error::Gpu("sensor scene: foreign engine".into()));
         }
-        if colors.len() != self.model.shape_color.len() {
+        if colors.len() != self.colors.len() {
             return Err(Error::Build(format!(
-                "sensor scene: {} shape colors for {} shapes",
+                "sensor scene: {} shape colors for {} shape ids",
                 colors.len(),
-                self.model.shape_color.len()
+                self.colors.len()
             )));
         }
         if colors
@@ -465,10 +533,15 @@ impl SensorScene {
         {
             return Err(Error::Build("sensor scene: non-finite shape color".into()));
         }
-        self.model.shape_color.host_mut()?.copy_from_slice(colors);
+        let queue = engine.queue().expect("checked engine");
+        let shapes = self.model.shape_color.len();
         self.model
             .shape_color
-            .upload(engine.queue().expect("checked engine"))?;
+            .host_mut()?
+            .copy_from_slice(&colors[..shapes]);
+        self.model.shape_color.upload(queue)?;
+        self.colors.host_mut()?.copy_from_slice(colors);
+        self.colors.upload(queue)?;
         Ok(())
     }
 
@@ -512,7 +585,9 @@ impl SensorScene {
             Some(&self.identities),
             remap,
         )?;
+        let clouds = std::mem::take(&mut self.clouds);
         *self = replacement;
+        self.clouds = clouds;
         Ok(())
     }
 
@@ -522,11 +597,13 @@ impl SensorScene {
                 "sensor result belongs to another scene revision".into(),
             ));
         }
-        let body = *self
+        let body = self
             .model
             .shape_body
             .host()?
             .get(shape_index as usize)
+            .copied()
+            .or_else(|| ((shape_index as usize) < self.shape_id_count()).then_some(-1))
             .ok_or_else(|| Error::Solver("sensor shape index out of range".into()))?;
         Ok(if body < 0 {
             BodyId::NONE
@@ -645,7 +722,9 @@ fn sdf_mesh(sdf: SdfShape) -> Result<TriMesh> {
     };
     let mesh = molla_geometry::marching_cubes::marching_cubes(&grid, 0.0);
     if mesh.indices.is_empty() {
-        return Err(Error::Build("sensor scene: SDF shape has no surface".into()));
+        return Err(Error::Build(
+            "sensor scene: SDF shape has no surface".into(),
+        ));
     }
     Ok(mesh)
 }
