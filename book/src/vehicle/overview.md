@@ -25,7 +25,7 @@ scaling work builds on. `RigidWorld` drives its tyre models through
 ## GPU relationship
 
 The crate itself is host-side; its GPU twins live in `molla-kernels`
-(`tire_brush.wgsl`, `tire_fem*.wgsl`, bekker/DEM/thermal/transient tire
+(`tire_brush.wgsl`, `tire_fem*.wgsl`, bekker/MPM/thermal/transient tire
 kernels) and are validated by the `tire_*` hardware lanes:
 
 ```bash
@@ -51,30 +51,6 @@ after model replacement. Queue rendering before the next world mutation; these
 buffers are live, not frozen snapshots. Scene edits (including controls), device
 faults and failed steps invalidate access until a successful step republishes
 state. This accessor performs no upload, submission or readback.
-
-## Retained DEM refitting
-
-`TireDemResidentFemTerrainOwner` defaults to rebuilding its Morton ordering every
-step. `set_lbvh_rebuild_interval(32)` explicitly reuses that ordering between
-rebuilds while refitting every tree bound before contact queries. Refit steps
-accumulate forces in current Morton/particle-ID order using complete 32-contact
-batches; overflow triggers another batch, not dropped contacts. The ordered
-pipeline is prepared lazily and retained with the owner.
-
-Explicit refits update bounds using workgroup-local subtrees of up to 64 leaves
-and atomic ancestor expansion. At 50k particles with eight grains per leaf, this
-uses two tree dispatches instead of fourteen, without additional tree buffers.
-An incremental production comparison reports about 8% lower paired median time
-than per-level refitting, but one retained tail spike regresses. Neither this
-change nor the earlier force-order repair achieves the real-time target.
-
-`make test-soil-dem-refit RUN_WITH=nixVulkan` runs exact grouped tree/trajectory
-and ordered overflow checks alongside the bounded public topology,
-lifecycle, resource and original 50k benchmark checks. Two earlier, per-level RTX 4080 packets show
-about 41–44% lower paired solver/export time than retained full rebuilding, with
-unchanged particle/terrain gates. The resulting median still normalizes to about
-31 ms per simulated 60 Hz frame, not the 4 ms target. These are soil-component
-results, not tractor/render or physically calibrated acceptance.
 
 ## Testing
 

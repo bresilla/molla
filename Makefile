@@ -664,28 +664,12 @@ test-soil-feedback:
 test-soil-sort:
 	@$(MAKE) test-gpu P=molla-compute-primitives T=radix_sort_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1'
 
-.PHONY: test-soil-dem-refit test-soil-dem-refit-gpu
-test-soil-dem-refit:
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib --test soil_dem_topology_gpu --test soil_residency_gpu --no-run
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_source_contract -- --nocapture
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_source_and_tree_partition -- --nocapture
-	@timeout --kill-after=5s 90s $(RUN_WITH) $(MAKE) test-soil-dem-refit-gpu
-
-test-soil-dem-refit-gpu:
-	@set -e; output=$$(mktemp -d "$${SOIL_DEM_REFIT_OUTPUT_PARENT:-$${TMPDIR:-/tmp}}/molla-dem-refit.XXXXXX"); \
-		echo "DEM exact-check evidence: $$output"; \
-		MOLLA_DEM_GROUPED_OUTPUT="$$output/tree" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_gpu_tree_and_trajectory -- --ignored --nocapture --test-threads=1; \
-		MOLLA_DEM_ORDERED_OUTPUT="$$output/trajectory" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_exact_trajectory_and_overflow -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_dem_topology_gpu -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_residency_gpu -- --ignored --nocapture --test-threads=1
-
 test-soil-gpu:
 	@case "$(PHASE)" in \
 	  S01) $(MAKE) test-gpu P=molla-kernels T=soil_material_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1' ;; \
 	  S02) $(MAKE) test-gpu P=molla-kernels T=soil_raster_gpu A='--skip raster_benchmark --nocapture --test-threads=1' ;; \
-	  S03) $(MAKE) test-soil-feedback && $(MAKE) test-gpu P=molla-kernels T=soil_residency_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1' ;; \
-	  S04) $(MAKE) test-soil-dem-refit ;; \
-	  *) echo 'Implemented GPU lanes: PHASE=S01 through S04 (focused increments, not full-plan acceptance)'; exit 2 ;; \
+	  S03) $(MAKE) test-soil-feedback ;; \
+	  *) echo 'Implemented GPU lanes: PHASE=S01 through S03 (focused increments, not full-plan acceptance)'; exit 2 ;; \
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
