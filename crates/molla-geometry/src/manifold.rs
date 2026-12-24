@@ -569,7 +569,7 @@ fn feature_points(
             let normal_a = polygon_normal(&fa, n);
             let normal_b = polygon_normal(&fb, -n);
             let a_reference = if na >= 3 && nb >= 3 {
-                normal_a.dot(n) >= -normal_b.dot(n)
+                normal_a.dot(n) >= -normal_b.dot(n) - 1e-6
             } else {
                 na >= 3
             };
@@ -710,7 +710,9 @@ fn polygon_normal(points: &[Vec3], toward: Vec3) -> Vec3 {
     }
 }
 
-/// Two points spanning the overlap of near-parallel segments.
+/// Two points spanning the overlap of near-parallel segments, each kept
+/// only where the segments pass within reach of each other and separated
+/// along `n` by the gap between the spheres swept along them.
 fn parallel_segments(
     fa: &[Vec3],
     fb: &[Vec3],
@@ -736,7 +738,14 @@ fn parallel_segments(
         let qa = a0 + axis * t;
         let s = ((qa - b0).dot(db) / (lb * lb)).clamp(0.0, 1.0);
         let qb = b0 + db * s;
-        let separation = (qb - qa).dot(n) - radii.0 - radii.1;
+        let offset = qb - qa;
+        let along = offset.dot(n);
+        let lateral = (offset - n * along).length();
+        let reach = radii.0 + radii.1;
+        if lateral > reach + 1e-9 * la {
+            continue;
+        }
+        let separation = along - (reach * reach - lateral * lateral).max(0.0).sqrt();
         if separation <= max_dist {
             let point_a = qa + n * radii.0;
             out.push(ContactPoint {
@@ -1239,6 +1248,53 @@ mod tests {
         for c in &out {
             assert!(c.normal.z > 0.9999, "{c:?}");
             assert!((-1.0e-4..=0.0).contains(&c.separation), "{c:?}");
+        }
+    }
+
+    fn lying_capsule(radius: Real, xf: Transform) -> Convex<'static> {
+        let lying = xf.rotation * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        convex(
+            ShapeGeometry::Capsule {
+                half_height: 0.5,
+                radius,
+            },
+            Transform::new(xf.position, lying),
+        )
+    }
+
+    #[test]
+    fn thin_crossing_capsules_touch_only_at_the_crossing() {
+        let a = lying_capsule(1e-3, Transform::IDENTITY);
+        let b = lying_capsule(
+            1e-3,
+            Transform::new(Vec3::new(0.0, 1.5e-3, 0.0), Quat::from_rotation_y(0.01)),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!((out[0].separation + 5e-4).abs() < 1e-12, "{out:?}");
+        assert!(out[0].point_a.x.abs() < 1e-9, "{out:?}");
+    }
+
+    #[test]
+    fn near_parallel_capsule_ends_measure_the_offset_spheres() {
+        let a = lying_capsule(0.05, Transform::IDENTITY);
+        let b = lying_capsule(
+            0.05,
+            Transform::new(Vec3::new(0.0, 0.09, 0.0), Quat::from_rotation_y(0.01)),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        let ends: Vec<_> = out.iter().filter(|c| c.point_a.x.abs() > 0.4).collect();
+        assert_eq!(ends.len(), 2, "{out:?}");
+        for c in ends {
+            assert!(
+                (c.point_a.x.abs() - 0.5 * 0.01_f64.cos()).abs() < 1e-12,
+                "{c:?}"
+            );
+            let lateral = 0.5 * 0.01_f64.cos() * 0.01_f64.sin();
+            let expected = 0.09 - (0.01 - lateral * lateral).sqrt();
+            assert!((c.separation - expected).abs() < 1e-9, "{c:?} {expected}");
         }
     }
 

@@ -75,7 +75,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pb = manifold[slot * 4u + 2u];
     if (!finite(normal_depth) || !finite(pa) || !finite(pb)) { atomicOr(&status[0], NONFINITE); return; }
     let normal_scale = max(abs(normal_depth.x), max(abs(normal_depth.y), abs(normal_depth.z)));
-    if (bitcast<u32>(manifold[slot * 4u + 3u].x) != 1u || normal_scale == 0.0 || normal_depth.w < 0.0) {
+    if (bitcast<u32>(manifold[slot * 4u + 3u].x) != 1u || normal_scale == 0.0) {
         atomicOr(&status[0], INPUT); return;
     }
     let scaled_normal = normal_depth.xyz / normal_scale;
@@ -130,7 +130,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     row.relative_velocity = vec4<f32>(relative, vn);
     row.surface_velocity = vec4<f32>(belt[1] - belt[0], 0.0);
     let enabled = (ma.tags.y & 3u) == 1u && (mb.tags.y & 3u) == 1u;
-    let acting = enabled && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]);
+    let acting = enabled && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]) && normal_depth.w >= 0.0;
     if (acting) {
         row.coefficients.w = 1.0;
     }

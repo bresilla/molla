@@ -184,9 +184,19 @@ fn world_support(shape: u32, dir_world: vec3<f32>) -> vec3<f32> {
 }
 
 struct SupportPair { w: vec3<f32>, a: vec3<f32>, b: vec3<f32>, };
+// Radius added around shape A's support, zero unless a caller sets it.
+var<private> support_inflation: f32;
+
+fn inflation_along(dir: vec3<f32>) -> vec3<f32> {
+    let scale = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
+    if (!(support_inflation > 0.0) || !(scale > 0.0)) { return vec3<f32>(0.0); }
+    let unit = dir / scale;
+    return unit * (support_inflation / length(unit));
+}
+
 fn minkowski_support_pair(sa: u32, sb: u32, dir: vec3<f32>) -> SupportPair {
     var out: SupportPair;
-    out.a = world_support(sa, dir);
+    out.a = world_support(sa, dir) + inflation_along(dir);
     out.b = world_support(sb, -dir);
     out.w = out.a - out.b;
     return out;
@@ -218,58 +228,124 @@ fn add_vertex(w: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> i32 {
     return i32(idx);
 }
 
+// Relative tolerances of the polytope, scaled by its largest vertex.
+const EPA_TOLERANCE: f32 = 1e-6;
+const EPA_SLIVER: f32 = 7.6293945e-6;
+var<private> v_scale: f32;
+
+fn polytope_scale() -> f32 {
+    var scale = 0.0;
+    for (var k = 0u; k < v_count; k += 1u) { scale = max(scale, length(v_w[k])); }
+    return scale;
+}
+
+// Store a face over a dead slot or at the end. Returns the slot, -1
+// when full, -2 for a sliver, -3 when the origin lies outside it.
 fn add_face(i0: u32, i1: u32, i2: u32) -> i32 {
-    if (f_count >= MAX_FACES) { return -1; }
     let v0 = v_w[i0];
-    let v1 = v_w[i1];
-    let v2 = v_w[i2];
-    let n_raw = cross(v1 - v0, v2 - v0);
+    let n_raw = cross(v_w[i1] - v0, v_w[i2] - v0);
     let len = length(n_raw);
-    if (len < 1e-12) { return -2; }
+    if (!(len > EPA_SLIVER * v_scale * v_scale)) { return -2; }
     let n = n_raw / len;
     let d = dot(v0, n);
-    let idx = f_count;
+    if (d < -EPA_TOLERANCE * v_scale) { return -3; }
+    var idx = f_count;
+    for (var k = 0u; k < f_count; k += 1u) {
+        if (f_alive[k] == 0u) { idx = k; break; }
+    }
+    if (idx >= MAX_FACES) { return -1; }
     f_i0[idx] = i0;
     f_i1[idx] = i1;
     f_i2[idx] = i2;
     f_normal[idx] = n;
     f_dist[idx] = max(d, 0.0);
     f_alive[idx] = 1u;
-    f_count = f_count + 1u;
+    if (idx == f_count) { f_count = f_count + 1u; }
     return i32(idx);
 }
 
-// Build the initial 4-face tetrahedron from 4 vertices, orienting
-// each face's normal away from the opposite vertex. Returns 0 on
-// success, !=0 on degeneracy.
-fn build_initial_tetra() -> i32 {
-    if (v_count < 4u) { return 1; }
+// The four outward faces of the tetrahedron in vertices 0..3; false
+// when it is flat or, with `enclose`, when the origin lies outside.
+fn build_initial_tetra(enclose: bool) -> bool {
+    if (v_count < 4u) { return false; }
     f_count = 0u;
-    // Combos: (face vertices, opposite vertex).
+    v_scale = polytope_scale();
     var i0a = array<u32, 4>(0u, 0u, 0u, 1u);
     var i1a = array<u32, 4>(1u, 2u, 3u, 3u);
     var i2a = array<u32, 4>(2u, 3u, 1u, 2u);
     var oppa = array<u32, 4>(3u, 1u, 2u, 0u);
     for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-        var i0 = i0a[k]; var i1 = i1a[k]; var i2 = i2a[k]; let opp = oppa[k];
-        let v0 = v_w[i0]; let v1 = v_w[i1]; let v2 = v_w[i2]; let vop = v_w[opp];
-        let n_raw = cross(v1 - v0, v2 - v0);
+        var i0 = i0a[k]; var i1 = i1a[k]; var i2 = i2a[k];
+        let v0 = v_w[i0];
+        let n_raw = cross(v_w[i1] - v0, v_w[i2] - v0);
         let len = length(n_raw);
-        if (len < 1e-12) { return 2; }
+        if (!(len > 0.0)) { return false; }
         var n = n_raw / len;
-        if (dot(n, vop - v0) > 0.0) {
-            // Flip winding so the normal faces outward.
+        if (dot(n, v_w[oppa[k]] - v0) > 0.0) {
             let tmp = i1; i1 = i2; i2 = tmp;
             n = -n;
         }
-        let d = max(dot(v_w[i0], n), 0.0);
-        if (d < 1e-6) { return 3; } // origin on face plane → degenerate
-        let idx = f_count;
-        f_i0[idx] = i0; f_i1[idx] = i1; f_i2[idx] = i2;
-        f_normal[idx] = n; f_dist[idx] = d; f_alive[idx] = 1u;
+        let d = dot(v0, n);
+        if (enclose && d < -EPA_TOLERANCE * v_scale) { return false; }
+        f_i0[k] = i0; f_i1[k] = i1; f_i2[k] = i2;
+        f_normal[k] = n; f_dist[k] = max(d, 0.0); f_alive[k] = 1u;
         f_count = f_count + 1u;
     }
-    return 0;
+    return true;
+}
+
+fn add_support(sa: u32, sb: u32, dir: vec3<f32>) {
+    let p = minkowski_support_pair(sa, sb, dir);
+    _ = add_vertex(p.w, p.a, p.b);
+}
+
+fn orthonormal_to(v: vec3<f32>) -> vec3<f32> {
+    let sign = select(-1.0, 1.0, v.z >= 0.0);
+    let a = -1.0 / (sign + v.z);
+    return vec3<f32>(v.x * v.y * a, sign + v.y * v.y * a, -v.y);
+}
+
+// Pad a 1-, 2- or 3-point simplex to a tetrahedron with supports
+// along directions orthogonal to its span.
+fn pad_to_tetra(sa: u32, sb: u32) -> bool {
+    if (v_count == 0u) { return false; }
+    if (v_count == 1u) {
+        var axes = array<vec3<f32>, 6>(
+            vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0),
+            vec3<f32>(-1.0, 0.0, 0.0), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0),
+        );
+        for (var k = 0u; k < 6u; k += 1u) {
+            let p = minkowski_support_pair(sa, sb, axes[k]);
+            if (any(p.w != v_w[0])) { _ = add_vertex(p.w, p.a, p.b); break; }
+        }
+        if (v_count < 2u) { return false; }
+    }
+    if (v_count == 2u) {
+        let seg = v_w[1] - v_w[0];
+        let seg_scale = max(abs(seg.x), max(abs(seg.y), abs(seg.z)));
+        if (!(seg_scale > 0.0)) { return false; }
+        let perp = orthonormal_to(normalize(seg / seg_scale));
+        let pos = minkowski_support_pair(sa, sb, perp);
+        let neg = minkowski_support_pair(sa, sb, -perp);
+        var pick = neg;
+        if (dot(pos.w - v_w[0], perp) >= dot(neg.w - v_w[0], -perp)) { pick = pos; }
+        if (!(length(cross(pick.w - v_w[0], seg)) > 0.0)) { return false; }
+        _ = add_vertex(pick.w, pick.a, pick.b);
+    }
+    if (v_count == 3u) {
+        let raw = cross(v_w[1] - v_w[0], v_w[2] - v_w[0]);
+        let len = length(raw);
+        if (!(len > 0.0)) { return false; }
+        let n = raw / len;
+        let toward = select(n, -n, dot(v_w[0], n) < 0.0);
+        var p = minkowski_support_pair(sa, sb, toward);
+        if (dot(p.w - v_w[0], toward) <= 0.0) {
+            p = minkowski_support_pair(sa, sb, -toward);
+            if (abs(dot(p.w - v_w[0], n)) <= 0.0) { return false; }
+        }
+        _ = add_vertex(p.w, p.a, p.b);
+    }
+    return v_count >= 4u;
 }
 
 // Find the live face nearest the origin. Returns -1 if none.
@@ -376,69 +452,31 @@ fn epa_pair(i: u32) {
         return;
     }
 
-    // ── Seed polytope from the GJK simplex. ────────────────────
+    // Seed polytope: the GJK simplex padded to a tetrahedron, or four
+    // diagonal supports when that cannot enclose the origin.
     v_count = 0u;
     f_count = 0u;
     let base = i * SIMPLEX_STRIDE;
-    // Each vertex = 3 vec4 (w, a, b). The third's .w lane carries
-    // the simplex vertex count.
-    let count_f = gjk_simplex_in[base + 2u].w;
-    let n_seed = u32(count_f);
-    if (n_seed == 0u) {
-        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
-        return;
-    }
+    let n_seed = u32(gjk_simplex_in[base + 2u].w);
     for (var k: u32 = 0u; k < n_seed && k < 4u; k = k + 1u) {
         let off = base + k * 3u;
-        let w = gjk_simplex_in[off + 0u].xyz;
-        let a = gjk_simplex_in[off + 1u].xyz;
-        let b = gjk_simplex_in[off + 2u].xyz;
-        _ = add_vertex(w, a, b);
+        _ = add_vertex(gjk_simplex_in[off].xyz, gjk_simplex_in[off + 1u].xyz, gjk_simplex_in[off + 2u].xyz);
     }
-
-    // Pad to a 4-vertex tetra if needed by querying cardinal-axis
-    // supports — mirrors the CPU fallback. The GJK kernel almost
-    // always returns 4-vertex simplices but defends against partials.
-    if (v_count < 4u) {
-        // Drop the partial seed (it may be linearly degenerate) and
-        // build a fresh cardinal-axis tetra. Cheap, robust.
+    if (!(pad_to_tetra(sa, sb) && build_initial_tetra(true))) {
         v_count = 0u;
-        var dirs = array<vec3<f32>, 4>(
-            vec3<f32>( 1.0,  1.0,  1.0),
-            vec3<f32>(-1.0, -1.0,  1.0),
-            vec3<f32>(-1.0,  1.0, -1.0),
-            vec3<f32>( 1.0, -1.0, -1.0),
-        );
-        for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-            let p = minkowski_support_pair(sa, sb, dirs[k]);
-            _ = add_vertex(p.w, p.a, p.b);
-        }
-    }
-
-    // Build initial faces; on degeneracy fall back to CPU.
-    let init = build_initial_tetra();
-    if (init != 0) {
-        // Try the cardinal-axis tetra once.
-        v_count = 0u;
-        var dirs = array<vec3<f32>, 4>(
-            vec3<f32>( 1.0,  1.0,  1.0),
-            vec3<f32>(-1.0, -1.0,  1.0),
-            vec3<f32>(-1.0,  1.0, -1.0),
-            vec3<f32>( 1.0, -1.0, -1.0),
-        );
-        for (var k: u32 = 0u; k < 4u; k = k + 1u) {
-            let p = minkowski_support_pair(sa, sb, dirs[k]);
-            _ = add_vertex(p.w, p.a, p.b);
-        }
-        let init2 = build_initial_tetra();
-        if (init2 != 0) {
+        add_support(sa, sb, vec3<f32>(1.0, 1.0, 1.0));
+        add_support(sa, sb, vec3<f32>(-1.0, -1.0, 1.0));
+        add_support(sa, sb, vec3<f32>(-1.0, 1.0, -1.0));
+        add_support(sa, sb, vec3<f32>(1.0, -1.0, -1.0));
+        if (!build_initial_tetra(false)) {
             write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
             return;
         }
     }
+    let tolerance = EPA_TOLERANCE * v_scale;
 
-    let TOL: f32 = 1e-4;
-
+    // Expand towards the nearest face until the support stops gaining;
+    // a full polytope, a sliver or a non-convex step keeps that face.
     var converged_face: i32 = -1;
     for (var iter: u32 = 0u; iter < MAX_ITERS; iter = iter + 1u) {
         let face_idx = nearest_face();
@@ -446,67 +484,46 @@ fn epa_pair(i: u32) {
             write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
             return;
         }
+        converged_face = face_idx;
         let fi = u32(face_idx);
         let n = f_normal[fi];
-        let d = f_dist[fi];
-
         let support = minkowski_support_pair(sa, sb, n);
-        let dist_new = dot(support.w, n);
-        if (dist_new - d < TOL) {
-            converged_face = face_idx;
-            break;
-        }
-
-        // Add the new vertex.
+        if (dot(support.w, n) - f_dist[fi] <= tolerance) { break; }
         let v_new = add_vertex(support.w, support.a, support.b);
-        if (v_new < 0) {
-            write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
-            return;
-        }
+        if (v_new < 0) { break; }
         let new_idx = u32(v_new);
 
-        // Mark all faces visible from the new vertex as dead and
-        // collect their boundary edges as silhouette.
         e_count = 0u;
-        var any_visible = false;
+        var free = MAX_FACES - f_count;
         for (var k: u32 = 0u; k < f_count; k = k + 1u) {
-            if (f_alive[k] == 0u) { continue; }
-            let v0 = v_w[f_i0[k]];
-            if (dot(f_normal[k], v_w[new_idx] - v0) > 0.0) {
-                any_visible = true;
-                f_alive[k] = 0u;
-                let i0 = f_i0[k]; let i1 = f_i1[k]; let i2 = f_i2[k];
-                _ = push_edge(i0, i1);
-                _ = push_edge(i1, i2);
-                _ = push_edge(i2, i0);
+            if (f_alive[k] == 0u) { free += 1u; continue; }
+            if (dot(f_normal[k], v_w[new_idx] - v_w[f_i0[k]]) > 0.0) {
+                f_alive[k] = 2u;
+                free += 1u;
+                _ = push_edge(f_i0[k], f_i1[k]);
+                _ = push_edge(f_i1[k], f_i2[k]);
+                _ = push_edge(f_i2[k], f_i0[k]);
             }
         }
-        if (!any_visible) {
-            // Numerical issue — return current best.
-            converged_face = face_idx;
-            break;
-        }
-
-        // Stitch new fan: each silhouette edge (a, b) becomes a
-        // triangle (a, b, new_idx).
-        var stitched_any = false;
+        var stitchable = e_count > 0u && free >= e_count;
         for (var k: u32 = 0u; k < e_count; k = k + 1u) {
-            let r = add_face(e_a[k], e_b[k], new_idx);
-            if (r >= 0) { stitched_any = true; }
-            if (r == -1) {
-                // Polytope cap hit.
-                write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
-                return;
+            let v0 = v_w[e_a[k]];
+            let raw = cross(v_w[e_b[k]] - v0, v_w[new_idx] - v0);
+            let len = length(raw);
+            if (!(len > EPA_SLIVER * v_scale * v_scale) || dot(v0, raw / len) < -tolerance) {
+                stitchable = false;
             }
         }
-        if (!stitched_any) {
-            converged_face = face_idx;
-            break;
+        for (var k: u32 = 0u; k < f_count; k = k + 1u) {
+            if (f_alive[k] == 2u) { f_alive[k] = select(1u, 0u, stitchable); }
         }
+        if (!stitchable) { break; }
+        for (var k: u32 = 0u; k < e_count; k = k + 1u) {
+            _ = add_face(e_a[k], e_b[k], new_idx);
+        }
+        converged_face = -1;
     }
-
     if (converged_face < 0) {
-        // Hit iter cap without convergence — return best face we have.
         converged_face = nearest_face();
         if (converged_face < 0) {
             write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_FALLBACK);
@@ -517,11 +534,7 @@ fn epa_pair(i: u32) {
     let fi = u32(converged_face);
     let n = f_normal[fi];
     let d = f_dist[fi];
-    let v0w = v_w[f_i0[fi]];
-    let v1w = v_w[f_i1[fi]];
-    let v2w = v_w[f_i2[fi]];
-    let proj = n * d;
-    let bc = barycentric(v0w, v1w, v2w, proj);
+    let bc = barycentric(v_w[f_i0[fi]], v_w[f_i1[fi]], v_w[f_i2[fi]], n * d);
     let pa = v_a[f_i0[fi]] * bc.x + v_a[f_i1[fi]] * bc.y + v_a[f_i2[fi]] * bc.z;
     let pb = v_b[f_i0[fi]] * bc.x + v_b[f_i1[fi]] * bc.y + v_b[f_i2[fi]] * bc.z;
     write_contact(i, n, max(d, 0.0), pa, pb, STATUS_OK);

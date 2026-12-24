@@ -1,0 +1,719 @@
+// Device contact manifolds: supporting features of both cores clipped
+// against each other, the witness added when it is deeper, and the
+// result reduced to at most four points. Mirrors `manifold.rs`.
+
+const MANIFOLD_POINTS: u32 = 4u;
+const RAW_POINTS: u32 = 24u;
+const CLIP_POINTS: u32 = 16u;
+const FEATURE_SPLIT: f32 = 0.70710678;
+const MANIFOLD_EPS: f32 = 7.6293945e-6;
+
+@group(2) @binding(1) var<storage, read_write> manifold_points: array<f32>;
+@group(2) @binding(2) var<storage, read_write> manifold_counts: array<atomic<u32>>;
+
+struct Feature { p: array<vec3<f32>, 8>, count: u32 }
+
+var<private> raw_a: array<vec3<f32>, RAW_POINTS>;
+var<private> raw_n: array<vec3<f32>, RAW_POINTS>;
+var<private> raw_sep: array<f32, RAW_POINTS>;
+var<private> raw_count: u32;
+var<private> clip_poly: array<vec3<f32>, CLIP_POINTS>;
+var<private> clip_next: array<vec3<f32>, CLIP_POINTS>;
+var<private> clip_count: u32;
+
+fn push_contact(point_a: vec3<f32>, normal: vec3<f32>, separation: f32) {
+    if (raw_count >= RAW_POINTS) { return; }
+    raw_a[raw_count] = point_a;
+    raw_n[raw_count] = normal;
+    raw_sep[raw_count] = separation;
+    raw_count += 1u;
+}
+
+fn raw_mid(j: u32) -> vec3<f32> {
+    return (raw_a[j] + (raw_a[j] + raw_n[j] * raw_sep[j])) * 0.5;
+}
+
+fn deepest_raw() -> f32 {
+    var deepest = 3.4028234e38;
+    for (var j = 0u; j < raw_count; j += 1u) { deepest = min(deepest, raw_sep[j]); }
+    return deepest;
+}
+
+fn core_radius(kind: u32, data: vec3<f32>) -> f32 {
+    if (kind == KIND_SPHERE) { return data.x; }
+    if (kind == KIND_CAPSULE) { return data.y; }
+    return 0.0;
+}
+
+fn core_extent(kind: u32, data: vec3<f32>) -> f32 {
+    if (kind == KIND_SPHERE) { return 2.0 * data.x; }
+    if (kind == KIND_CAPSULE) { return 2.0 * (data.x + data.y); }
+    if (kind == KIND_CYLINDER || kind == KIND_CONE) { return 2.0 * max(data.x, data.y); }
+    return 2.0 * max(data.x, max(data.y, data.z));
+}
+
+fn core_support(kind: u32, data: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
+    if (kind == KIND_SPHERE) { return vec3<f32>(0.0); }
+    if (kind == KIND_CAPSULE) { return vec3<f32>(0.0, select(-data.x, data.x, d.y > 0.0), 0.0); }
+    if (kind == KIND_ELLIPSOID) {
+        let scale = max(data.x, max(data.y, data.z));
+        if (!(scale > 0.0)) { return vec3<f32>(0.0); }
+        let weighted = (data / scale) * d;
+        let norm = length(weighted);
+        if (!(norm > 0.0)) { return vec3<f32>(data.x, 0.0, 0.0); }
+        return data * (weighted / norm);
+    }
+    return local_support(kind, data, d);
+}
+
+fn point_feature(p: vec3<f32>) -> Feature {
+    var f: Feature;
+    f.p[0] = p;
+    f.count = 1u;
+    return f;
+}
+
+fn pair_feature(p: vec3<f32>, q: vec3<f32>) -> Feature {
+    var f: Feature;
+    f.p[0] = p;
+    f.p[1] = q;
+    f.count = 2u;
+    return f;
+}
+
+fn disk_feature(radius: f32, y: f32) -> Feature {
+    var f: Feature;
+    for (var k = 0u; k < 8u; k += 1u) {
+        let angle = f32(k) * 0.78539816;
+        f.p[k] = vec3<f32>(radius * cos(angle), y, radius * sin(angle));
+    }
+    f.count = 8u;
+    return f;
+}
+
+fn unit_or_zero(v: vec3<f32>) -> vec3<f32> {
+    let scale = max(abs(v.x), max(abs(v.y), abs(v.z)));
+    if (!(scale > 0.0) || scale > 3.4028234e38) { return vec3<f32>(0.0); }
+    let scaled = v / scale;
+    return scaled / length(scaled);
+}
+
+// Supporting feature of a core in its local frame along unit `d`.
+fn local_feature(kind: u32, data: vec3<f32>, d: vec3<f32>) -> Feature {
+    if (kind == KIND_SPHERE) { return point_feature(vec3<f32>(0.0)); }
+    if (kind == KIND_CAPSULE) {
+        let a = vec3<f32>(0.0, -data.x, 0.0);
+        let b = vec3<f32>(0.0, data.x, 0.0);
+        if (!(data.x > 0.0) || abs(d.y) > FEATURE_SPLIT) { return point_feature(select(a, b, d.y > 0.0)); }
+        return pair_feature(a, b);
+    }
+    if (kind == KIND_BOX) {
+        let m = abs(d);
+        var k = 2u;
+        var u = 0u;
+        var v = 1u;
+        if (m.x >= m.y && m.x >= m.z) {
+            k = 0u; u = 1u; v = 2u;
+        } else if (m.y >= m.z) {
+            k = 1u; u = 2u; v = 0u;
+        }
+        var axes = array<vec3<f32>, 3>(
+            vec3<f32>(data.x, 0.0, 0.0), vec3<f32>(0.0, data.y, 0.0), vec3<f32>(0.0, 0.0, data.z));
+        var dir = d;
+        let centre = axes[k] * select(-1.0, 1.0, dir[k] >= 0.0);
+        var su = array<f32, 4>(-1.0, 1.0, 1.0, -1.0);
+        var sv = array<f32, 4>(-1.0, -1.0, 1.0, 1.0);
+        var f: Feature;
+        for (var c = 0u; c < 4u; c += 1u) {
+            f.p[c] = centre + axes[u] * su[c] + axes[v] * sv[c];
+        }
+        f.count = 4u;
+        return f;
+    }
+    return curved_feature(kind, data, d);
+}
+
+fn curved_feature(kind: u32, data: vec3<f32>, d: vec3<f32>) -> Feature {
+    if (kind == KIND_CYLINDER) {
+        let radial = vec3<f32>(d.x, 0.0, d.z);
+        if (abs(d.y) > FEATURE_SPLIT || all(radial == vec3<f32>(0.0))) {
+            return disk_feature(data.y, data.x * select(-1.0, 1.0, d.y >= 0.0));
+        }
+        let rim = unit_or_zero(radial) * data.y;
+        return pair_feature(rim + vec3<f32>(0.0, data.x, 0.0), rim - vec3<f32>(0.0, data.x, 0.0));
+    }
+    if (kind == KIND_CONE) {
+        let radial = unit_or_zero(vec3<f32>(d.x, 0.0, d.z));
+        let side = unit_or_zero(radial * (2.0 * data.x) + vec3<f32>(0.0, data.y, 0.0));
+        let apex = vec3<f32>(0.0, data.x, 0.0);
+        if (-d.y >= dot(d, side) || all(radial == vec3<f32>(0.0))) {
+            if (d.y < 0.0) { return disk_feature(data.y, -data.x); }
+            return point_feature(apex);
+        }
+        return pair_feature(apex, radial * data.y - apex);
+    }
+    return point_feature(core_support(kind, data, d));
+}
+
+// Supporting feature of `shape`'s core along unit world `n`, in the frame
+// `(p - origin) / scale`.
+fn framed_feature(shape: u32, n: vec3<f32>, origin: vec3<f32>, scale: f32) -> Feature {
+    let xf = world_xf_of(shape);
+    let local = local_feature(shape_geom_kind[shape], shape_geom_data[shape].xyz,
+        quat_rotate(quat_conj(xf.rotation), n));
+    var f = local;
+    for (var k = 0u; k < local.count; k += 1u) {
+        f.p[k] = ((xf.position.xyz - origin) + quat_rotate(xf.rotation, local.p[k])) / scale;
+    }
+    return f;
+}
+
+fn polygon_normal(f: Feature, toward: vec3<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var g = f;
+    for (var k = 0u; k < g.count; k += 1u) {
+        sum += cross(g.p[k] - g.p[0], g.p[(k + 1u) % g.count] - g.p[0]);
+    }
+    let normal = unit_or_zero(sum);
+    if (all(normal == vec3<f32>(0.0))) { return toward; }
+    return select(normal, -normal, dot(normal, toward) < 0.0);
+}
+
+fn clip_segment_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
+    let a = clip_poly[0];
+    let b = clip_poly[1];
+    let da = dot(a - p, side);
+    let db = dot(b - p, side);
+    let keep_a = da >= -tolerance;
+    let keep_b = db >= -tolerance;
+    if (keep_a && keep_b) { return; }
+    if (!keep_a && !keep_b) { clip_count = 0u; return; }
+    let cut = a + (b - a) * (da / (da - db));
+    if (keep_a) { clip_poly[1] = cut; } else { clip_poly[0] = cut; }
+}
+
+fn clip_polygon_step(p: vec3<f32>, side: vec3<f32>, tolerance: f32) {
+    var out = 0u;
+    var prev = clip_poly[clip_count - 1u];
+    var prev_d = dot(prev - p, side);
+    for (var k = 0u; k < clip_count; k += 1u) {
+        let cur = clip_poly[k];
+        let cur_d = dot(cur - p, side);
+        if (cur_d >= -tolerance) {
+            if (prev_d < -tolerance && out < CLIP_POINTS) {
+                clip_next[out] = prev + (cur - prev) * (prev_d / (prev_d - cur_d));
+                out += 1u;
+            }
+            if (out < CLIP_POINTS) {
+                clip_next[out] = cur;
+                out += 1u;
+            }
+        } else if (prev_d >= -tolerance && out < CLIP_POINTS) {
+            clip_next[out] = prev + (cur - prev) * (prev_d / (prev_d - cur_d));
+            out += 1u;
+        }
+        prev = cur;
+        prev_d = cur_d;
+    }
+    for (var k = 0u; k < out; k += 1u) { clip_poly[k] = clip_next[k]; }
+    clip_count = out;
+}
+
+// Part of `subject` inside the prism swept by `clip` along `n`, left in
+// `clip_poly[..clip_count]`.
+fn clip_to_prism(subject: Feature, clip: Feature, n: vec3<f32>) {
+    var c = clip;
+    var centre = vec3<f32>(0.0);
+    for (var k = 0u; k < c.count; k += 1u) { centre += c.p[k]; }
+    centre /= f32(c.count);
+    var size = 0.0;
+    for (var k = 0u; k < c.count; k += 1u) { size = max(size, length(c.p[k] - centre)); }
+    let tolerance = MANIFOLD_EPS * size;
+    var s = subject;
+    for (var k = 0u; k < s.count; k += 1u) { clip_poly[k] = s.p[k]; }
+    clip_count = s.count;
+    for (var k = 0u; k < c.count; k += 1u) {
+        let p = c.p[k];
+        let q = c.p[(k + 1u) % c.count];
+        var side = unit_or_zero(cross(q - p, n));
+        if (all(side == vec3<f32>(0.0))) { continue; }
+        if (dot(centre - p, side) < 0.0) { side = -side; }
+        if (clip_count == 2u) { clip_segment_step(p, side, tolerance); }
+        else { clip_polygon_step(p, side, tolerance); }
+        if (clip_count == 0u) { break; }
+    }
+}
+
+fn clip_against(incident: Feature, reference: Feature, reference_normal: vec3<f32>, n: vec3<f32>,
+    ra: f32, rb: f32, max_dist: f32, incident_is_a: bool) {
+    let along = dot(n, reference_normal);
+    if (abs(along) < 1e-6) { return; }
+    var r = reference;
+    let origin = r.p[0];
+    clip_to_prism(incident, reference, n);
+    for (var k = 0u; k < clip_count; k += 1u) {
+        let q = clip_poly[k];
+        let t = dot(q - origin, reference_normal) / along;
+        var core_a = q - n * t;
+        var gap = t;
+        if (incident_is_a) {
+            core_a = q;
+            gap = -t;
+        }
+        let separation = gap - ra - rb;
+        if (separation <= max_dist) { push_contact(core_a + n * ra, n, separation); }
+    }
+}
+
+fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32) {
+    let a0 = fa.p[0];
+    let b0 = fb.p[0];
+    let da = fa.p[1] - a0;
+    let db = fb.p[1] - b0;
+    let la = length(da);
+    let lb = length(db);
+    if (!(la > 0.0 && lb > 0.0) || length(cross(da, db)) > 0.02 * la * lb) { return; }
+    let axis = da / la;
+    let t0 = dot(b0 - a0, axis);
+    let t1 = dot(fb.p[1] - a0, axis);
+    let lo = max(min(t0, t1), 0.0);
+    let hi = min(max(t0, t1), la);
+    if (hi - lo <= 1e-6 * la) { return; }
+    for (var k = 0u; k < 2u; k += 1u) {
+        let qa = a0 + axis * select(lo, hi, k == 1u);
+        let s = clamp(dot(qa - b0, db) / (lb * lb), 0.0, 1.0);
+        let offset = b0 + db * s - qa;
+        let along = dot(offset, n);
+        let lateral = length(offset - n * along);
+        let reach = ra + rb;
+        if (lateral > reach + MANIFOLD_EPS * la) { continue; }
+        let separation = along - sqrt(max(reach * reach - lateral * lateral, 0.0));
+        if (separation <= max_dist) { push_contact(qa + n * ra, n, separation); }
+    }
+}
+
+// Clipped feature contacts of a pair touching along `n` at `witness_a`,
+// plus the witness when it is deeper than them. Coordinates are framed.
+fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
+    witness_a: vec3<f32>, witness_sep: f32) {
+    if (fa.count == 2u && fb.count == 2u) {
+        parallel_segments(fa, fb, n, ra, rb, max_dist);
+    } else if ((fa.count >= 3u && fb.count >= 2u) || (fb.count >= 3u && fa.count >= 2u)) {
+        let normal_a = polygon_normal(fa, n);
+        let normal_b = polygon_normal(fb, -n);
+        var a_reference = fa.count >= 3u;
+        if (fa.count >= 3u && fb.count >= 3u) { a_reference = dot(normal_a, n) >= -dot(normal_b, n) - 1e-6; }
+        if (a_reference) { clip_against(fb, fa, normal_a, n, ra, rb, max_dist, false); }
+        else { clip_against(fa, fb, normal_b, n, ra, rb, max_dist, true); }
+    }
+    if (witness_sep < deepest_raw() - MANIFOLD_EPS) { push_contact(witness_a, n, witness_sep); }
+}
+
+// Drop repeated contacts and keep at most four spanning the widest area
+// around the deepest, in the order `reduce_points` keeps them.
+fn reduce_contacts() {
+    if (raw_count == 0u) { return; }
+    let origin = raw_mid(0u);
+    var extent = 0.0;
+    for (var j = 0u; j < raw_count; j += 1u) {
+        let d = raw_mid(j) - origin;
+        extent = max(extent, max(abs(d.x), max(abs(d.y), abs(d.z))));
+        extent = max(extent, abs(raw_sep[j]));
+    }
+    if (!(extent > 0.0)) { extent = 1.0; }
+    var mids: array<vec3<f32>, RAW_POINTS>;
+    var kept = 0u;
+    for (var j = 0u; j < raw_count; j += 1u) {
+        let m = (raw_mid(j) - origin) / extent;
+        var repeated = false;
+        for (var k = 0u; k < kept; k += 1u) {
+            let d = mids[k] - m;
+            if (dot(d, d) <= 1e-12 && dot(raw_n[k], raw_n[j]) >= 1.0 - 1e-6) { repeated = true; }
+        }
+        if (repeated) { continue; }
+        mids[kept] = m;
+        raw_a[kept] = raw_a[j];
+        raw_n[kept] = raw_n[j];
+        raw_sep[kept] = raw_sep[j];
+        kept += 1u;
+    }
+    raw_count = kept;
+    if (raw_count <= MANIFOLD_POINTS) { return; }
+    var deepest = 0u;
+    for (var j = 1u; j < raw_count; j += 1u) {
+        if (-raw_sep[j] >= -raw_sep[deepest]) { deepest = j; }
+    }
+    let normal = raw_n[deepest];
+    var centroid = vec3<f32>(0.0);
+    for (var j = 0u; j < raw_count; j += 1u) { centroid += mids[j]; }
+    centroid /= f32(raw_count);
+    var spread = 0.0;
+    var flat: array<vec3<f32>, RAW_POINTS>;
+    var depth: array<f32, RAW_POINTS>;
+    var max_depth = -3.4028234e38;
+    for (var j = 0u; j < raw_count; j += 1u) {
+        spread = max(spread, length(mids[j] - centroid));
+        flat[j] = mids[j] - normal * dot(mids[j], normal);
+        depth[j] = -raw_sep[j] / extent;
+        max_depth = max(max_depth, depth[j]);
+    }
+    let tolerance = 1e-3 * spread;
+    var flat_centre = vec3<f32>(0.0);
+    for (var j = 0u; j < raw_count; j += 1u) { flat_centre += flat[j]; }
+    flat_centre /= f32(raw_count);
+    var pick: array<u32, 4>;
+    var first = 0u;
+    var best = -1.0;
+    for (var j = 0u; j < raw_count; j += 1u) {
+        if (depth[j] < max_depth - tolerance) { continue; }
+        let d = flat[j] - flat_centre;
+        let reach = dot(d, d);
+        if (best < 0.0) {
+            first = j;
+            best = reach;
+            continue;
+        }
+        let eps = MANIFOLD_EPS * max(best, reach);
+        if (reach > best + eps || (abs(reach - best) <= eps && depth[j] > depth[first] + tolerance)) {
+            first = j;
+            best = reach;
+        }
+    }
+    pick[0] = first;
+    var picked = 1u;
+    while (picked < MANIFOLD_POINTS) {
+        var choice = RAW_POINTS;
+        var top = 0.0;
+        for (var j = 0u; j < raw_count; j += 1u) {
+            var taken = false;
+            for (var k = 0u; k < picked; k += 1u) { if (pick[k] == j) { taken = true; } }
+            if (taken) { continue; }
+            let p = flat[j];
+            var score = 0.0;
+            if (picked == 1u) {
+                let d = p - flat[pick[0]];
+                score = dot(d, d);
+            } else if (picked == 2u) {
+                score = abs(dot(cross(flat[pick[1]] - flat[pick[0]], p - flat[pick[0]]), normal));
+            } else {
+                let a = flat[pick[0]];
+                let b = flat[pick[1]];
+                let c = flat[pick[2]];
+                let winding = select(-1.0, 1.0, dot(cross(b - a, c - a), normal) >= 0.0);
+                score = max(-winding * dot(cross(b - a, p - a), normal),
+                    max(-winding * dot(cross(c - b, p - b), normal), -winding * dot(cross(a - c, p - c), normal)));
+            }
+            if (choice == RAW_POINTS) {
+                choice = j;
+                top = score;
+                continue;
+            }
+            let eps = MANIFOLD_EPS * max(abs(score), abs(top));
+            if (score > top + eps || (abs(score - top) <= eps && depth[j] > depth[choice] + tolerance)) {
+                choice = j;
+                top = score;
+            }
+        }
+        if (choice == RAW_POINTS) { break; }
+        pick[picked] = choice;
+        picked += 1u;
+    }
+    var pa: array<vec3<f32>, 4>;
+    var pn: array<vec3<f32>, 4>;
+    var ps: array<f32, 4>;
+    for (var k = 0u; k < picked; k += 1u) {
+        pa[k] = raw_a[pick[k]];
+        pn[k] = raw_n[pick[k]];
+        ps[k] = raw_sep[pick[k]];
+    }
+    for (var k = 0u; k < picked; k += 1u) {
+        raw_a[k] = pa[k];
+        raw_n[k] = pn[k];
+        raw_sep[k] = ps[k];
+    }
+    raw_count = picked;
+}
+
+// Publish the reduced contacts of pair `i`, mapping framed coordinates
+// back through `origin_high + (origin_low + p * scale)`. `flip` swaps the
+// sides; depth is `margin - separation`.
+fn emit_contacts(i: u32, flip: bool, margin: f32, origin_high: vec3<f32>, origin_low: vec3<f32>, scale: f32) {
+    atomicStore(&manifold_counts[i], 0u);
+    for (var j = 0u; j < raw_count; j += 1u) {
+        let n = raw_n[j];
+        let pa = origin_high + (origin_low + raw_a[j] * scale);
+        let pb = origin_high + (origin_low + (raw_a[j] + n * raw_sep[j]) * scale);
+        let depth = margin - raw_sep[j] * scale;
+        if (!finite4(vec4<f32>(n, depth)) || !finite4(vec4<f32>(pa, 0.0)) || !finite4(vec4<f32>(pb, 0.0))) {
+            atomicOr(&resident_status[0], FAULT_NONFINITE);
+            return;
+        }
+        let base = (i * MANIFOLD_POINTS + j) * EPA_OUT_STRIDE;
+        let normal = select(n, -n, flip);
+        let a = select(pa, pb, flip);
+        let b = select(pb, pa, flip);
+        for (var lane = 0u; lane < 3u; lane += 1u) {
+            manifold_points[base + lane] = normal[lane];
+            manifold_points[base + 4u + lane] = a[lane];
+            manifold_points[base + 8u + lane] = b[lane];
+        }
+        manifold_points[base + 3u] = depth;
+        manifold_points[base + 12u] = bitcast<f32>(STATUS_OK);
+    }
+    atomicStore(&manifold_counts[i], raw_count);
+    if (raw_count > 0u) {
+        for (var lane = 0u; lane < EPA_OUT_STRIDE; lane += 1u) {
+            epa_out[i * EPA_OUT_STRIDE + lane] = manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane];
+        }
+    }
+}
+
+fn segment_feature(p: vec3<f32>, q: vec3<f32>, dir: vec3<f32>) -> Feature {
+    let axis = unit_or_zero(q - p);
+    let along = dot(axis, dir);
+    if (all(axis == vec3<f32>(0.0)) || abs(along) > FEATURE_SPLIT) {
+        return point_feature(select(p, q, along > 0.0));
+    }
+    return pair_feature(p, q);
+}
+
+// Closest points of two framed cores by GJK, for refining the normal
+// of curved pairs as `refine` does in `manifold.rs`.
+const REFINE_ITERS: u32 = 48u;
+const REFINE_CLEARANCE: f32 = 1.0;
+const DISTANCE_ITERS: u32 = 32u;
+const DISTANCE_TOLERANCE: f32 = 2.4e-7;
+const DEPTH_NOISE: f32 = 1e-6;
+const REFINE_STEP: f32 = 2.4e-7;
+
+struct Core { position: vec3<f32>, rotation: vec4<f32>, kind: u32, data: vec3<f32> }
+struct Closest { pa: vec3<f32>, pb: vec3<f32>, distance: f32, separated: bool }
+
+var<private> gd_w: array<vec3<f32>, 4>;
+var<private> gd_a: array<vec3<f32>, 4>;
+var<private> gd_b: array<vec3<f32>, 4>;
+var<private> gd_l: array<f32, 4>;
+var<private> gd_n: u32;
+
+fn framed_core(shape: u32, origin: vec3<f32>, scale: f32) -> Core {
+    let xf = world_xf_of(shape);
+    var c: Core;
+    c.position = (xf.position.xyz - origin) / scale;
+    c.rotation = xf.rotation;
+    c.kind = shape_geom_kind[shape];
+    c.data = shape_geom_data[shape].xyz / scale;
+    return c;
+}
+
+fn core_point(c: Core, d: vec3<f32>) -> vec3<f32> {
+    return c.position + quat_rotate(c.rotation, core_support(c.kind, c.data, quat_rotate(quat_conj(c.rotation), d)));
+}
+
+fn core_depth(a: Core, b: Core, n: vec3<f32>) -> f32 {
+    return dot(core_point(a, n) - core_point(b, -n), n);
+}
+
+// Keep the simplex vertices with positive weight, in order.
+fn keep_weighted() -> vec3<f32> {
+    var kept = 0u;
+    var v = vec3<f32>(0.0);
+    for (var k = 0u; k < gd_n; k += 1u) {
+        if (gd_l[k] > 0.0) {
+            gd_w[kept] = gd_w[k];
+            gd_a[kept] = gd_a[k];
+            gd_b[kept] = gd_b[k];
+            gd_l[kept] = gd_l[k];
+            v += gd_w[k] * gd_l[k];
+            kept += 1u;
+        }
+    }
+    gd_n = kept;
+    return v;
+}
+
+// Barycentric weights of the point of triangle (i, j, k) closest to the
+// origin, written into `gd_l` with the other weights zeroed.
+fn triangle_weights(i: u32, j: u32, k: u32) {
+    for (var m = 0u; m < 4u; m += 1u) { gd_l[m] = 0.0; }
+    let a = gd_w[i];
+    let b = gd_w[j];
+    let c = gd_w[k];
+    let ab = b - a;
+    let ac = c - a;
+    let d1 = dot(ab, -a);
+    let d2 = dot(ac, -a);
+    if (d1 <= 0.0 && d2 <= 0.0) { gd_l[i] = 1.0; return; }
+    let d3 = dot(ab, -b);
+    let d4 = dot(ac, -b);
+    if (d3 >= 0.0 && d4 <= d3) { gd_l[j] = 1.0; return; }
+    let vc = d1 * d4 - d3 * d2;
+    if (vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0) {
+        let t = d1 / (d1 - d3);
+        gd_l[i] = 1.0 - t; gd_l[j] = t; return;
+    }
+    let d5 = dot(ab, -c);
+    let d6 = dot(ac, -c);
+    if (d6 >= 0.0 && d5 <= d6) { gd_l[k] = 1.0; return; }
+    let vb = d5 * d2 - d1 * d6;
+    if (vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0) {
+        let t = d2 / (d2 - d6);
+        gd_l[i] = 1.0 - t; gd_l[k] = t; return;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if (va <= 0.0 && d4 - d3 >= 0.0 && d5 - d6 >= 0.0) {
+        let t = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        gd_l[j] = 1.0 - t; gd_l[k] = t; return;
+    }
+    let total = va + vb + vc;
+    gd_l[i] = va / total; gd_l[j] = vb / total; gd_l[k] = vc / total;
+}
+
+fn weighted_length_sq() -> f32 {
+    var v = vec3<f32>(0.0);
+    for (var m = 0u; m < gd_n; m += 1u) { v += gd_w[m] * gd_l[m]; }
+    return dot(v, v);
+}
+
+// Reduce the simplex to the support of its point closest to the origin;
+// false when the origin lies inside the tetrahedron.
+fn reduce_simplex() -> bool {
+    if (gd_n == 1u) { gd_l[0] = 1.0; return true; }
+    if (gd_n == 2u) {
+        let seg = gd_w[1] - gd_w[0];
+        let t = clamp(-dot(gd_w[0], seg) / dot(seg, seg), 0.0, 1.0);
+        gd_l[0] = 1.0 - t; gd_l[1] = t;
+        if (!(dot(seg, seg) > 0.0)) { gd_l[0] = 1.0; gd_l[1] = 0.0; }
+        return true;
+    }
+    if (gd_n == 3u) { triangle_weights(0u, 1u, 2u); return true; }
+    var faces = array<vec4<u32>, 4>(vec4<u32>(0u, 1u, 2u, 3u), vec4<u32>(0u, 1u, 3u, 2u),
+        vec4<u32>(0u, 2u, 3u, 1u), vec4<u32>(1u, 2u, 3u, 0u));
+    var best = array<f32, 4>(0.0, 0.0, 0.0, 0.0);
+    var best_sq = 3.4028234e38;
+    var outside = false;
+    for (var f = 0u; f < 4u; f += 1u) {
+        let e = faces[f];
+        let n = cross(gd_w[e.y] - gd_w[e.x], gd_w[e.z] - gd_w[e.x]);
+        let origin_side = dot(-gd_w[e.x], n);
+        let opposite_side = dot(gd_w[e.w] - gd_w[e.x], n);
+        if (origin_side * opposite_side < 0.0 || opposite_side == 0.0) {
+            outside = true;
+            triangle_weights(e.x, e.y, e.z);
+            let sq = weighted_length_sq();
+            if (sq < best_sq) {
+                best_sq = sq;
+                for (var m = 0u; m < 4u; m += 1u) { best[m] = gd_l[m]; }
+            }
+        }
+    }
+    for (var m = 0u; m < 4u; m += 1u) { gd_l[m] = best[m]; }
+    return outside;
+}
+
+fn closest_cores(a: Core, b: Core, shift: vec3<f32>, guess: vec3<f32>) -> Closest {
+    var out: Closest;
+    out.separated = false;
+    gd_n = 0u;
+    var v = guess;
+    for (var iter = 0u; iter < DISTANCE_ITERS; iter += 1u) {
+        let pa = core_point(a, -v);
+        let pb = core_point(b, v) + shift;
+        let w = pa - pb;
+        let vv = dot(v, v);
+        if (gd_n > 0u && vv - dot(v, w) <= DISTANCE_TOLERANCE * vv) { break; }
+        var repeated = false;
+        for (var m = 0u; m < gd_n; m += 1u) { repeated = repeated || all(gd_w[m] == w); }
+        if (repeated) { break; }
+        gd_w[gd_n] = w;
+        gd_a[gd_n] = pa;
+        gd_b[gd_n] = pb;
+        gd_n += 1u;
+        if (!reduce_simplex()) { return out; }
+        v = keep_weighted();
+        if (!(dot(v, v) > 0.0)) { return out; }
+    }
+    out.pa = vec3<f32>(0.0);
+    out.pb = vec3<f32>(0.0);
+    for (var m = 0u; m < gd_n; m += 1u) {
+        out.pa += gd_a[m] * gd_l[m];
+        out.pb += gd_b[m] * gd_l[m];
+    }
+    out.distance = length(v);
+    out.separated = out.distance > 0.0;
+    return out;
+}
+
+// Direction of least penetration near `normal`: shift B clear along the
+// current direction, take the direction of the closest points, repeat.
+// Returns the normal with the core witness on A in `refined_witness`.
+var<private> refined_witness: vec3<f32>;
+
+fn refine_normal(a: Core, b: Core, start: vec3<f32>, witness: vec3<f32>) -> vec3<f32> {
+    var normal = start;
+    var best = start;
+    var best_depth = core_depth(a, b, start);
+    refined_witness = witness;
+    for (var iter = 0u; iter < REFINE_ITERS; iter += 1u) {
+        let shift = normal * (max(core_depth(a, b, normal), 0.0) + REFINE_CLEARANCE);
+        let c = closest_cores(a, b, shift, -normal);
+        if (!c.separated) { break; }
+        let next = (c.pb - c.pa) / c.distance;
+        if (!finite4(vec4<f32>(next, 0.0))) { break; }
+        let step = length(next - normal);
+        normal = next;
+        let depth = core_depth(a, b, normal);
+        best_depth = min(best_depth, depth);
+        if (depth <= best_depth + DEPTH_NOISE) {
+            best = normal;
+            refined_witness = c.pa;
+        }
+        if (step < REFINE_STEP) { break; }
+    }
+    return best;
+}
+
+fn curved_kind(kind: u32) -> bool {
+    return kind == KIND_CYLINDER || kind == KIND_CONE || kind == KIND_ELLIPSOID;
+}
+
+// Manifold of an overlapping convex pair from its EPA contact: `start`
+// from A toward B, `point_a` on A and the signed `start_separation`.
+// Curved pairs refine the normal first.
+fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, start_separation: f32, skin: vec2<f32>) {
+    let sa = pair_a[i];
+    let sb = pair_b[i];
+    let ka = shape_geom_kind[sa];
+    let kb = shape_geom_kind[sb];
+    let da = shape_geom_data[sa].xyz;
+    let db = shape_geom_data[sb].xyz;
+    let scale = max(core_extent(ka, da), core_extent(kb, db));
+    if (!(scale > 0.0) || scale > 3.4028234e38) {
+        atomicOr(&resident_status[0], FAULT_NONFINITE);
+        return;
+    }
+    let ra = core_radius(ka, da) / scale;
+    let rb = core_radius(kb, db) / scale;
+    var normal = start;
+    var separation = start_separation / scale;
+    var witness = vec3<f32>(0.0);
+    if (curved_kind(ka) || curved_kind(kb)) {
+        let ca = framed_core(sa, point_a, scale);
+        let cb = framed_core(sb, point_a, scale);
+        normal = refine_normal(ca, cb, start, -start * ra);
+        separation = -core_depth(ca, cb, normal) - ra - rb;
+        witness = refined_witness + normal * ra;
+    }
+    raw_count = 0u;
+    if (separation <= skin.y / scale) {
+        let fa = framed_feature(sa, normal, point_a, scale);
+        let fb = framed_feature(sb, -normal, point_a, scale);
+        if (fa.count == 1u) {
+            witness = fa.p[0] + normal * ra;
+        } else if (fb.count == 1u) {
+            witness = fb.p[0] - normal * (rb + separation);
+        }
+        feature_contacts(fa, fb, normal, ra, rb, skin.y / scale, witness, separation);
+        reduce_contacts();
+    }
+    emit_contacts(i, false, skin.x, point_a, vec3<f32>(0.0), scale);
+}

@@ -129,7 +129,7 @@ pub fn spread_indices(
                 return Some((i, reach));
             };
             let eps = 1e-12 * r.max(reach);
-            if reach > r + eps || ((reach - r).abs() <= eps && depths[i] > depths[j]) {
+            if reach > r + eps || ((reach - r).abs() <= eps && depths[i] > depths[j] + tolerance) {
                 Some((i, reach))
             } else {
                 Some((j, r))
