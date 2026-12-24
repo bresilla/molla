@@ -117,6 +117,8 @@ scenes! {
     sand_collapse,
     sand_silo,
     sand_impact,
+    sand_wheel,
+    sand_footprint,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
