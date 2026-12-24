@@ -92,6 +92,30 @@ fn idle_governor_holds_a_declutched_engine_near_idle() {
 }
 
 #[test]
+fn loaded_engine_at_full_throttle_settles_on_the_governor_droop() {
+    let engine = engine(300.0);
+    let load = 150.0;
+    let (mut speed, dt) = (engine.idle, 1e-3);
+    let mut torques = Vec::new();
+    for _ in 0..20_000 {
+        let torque = engine.torque(speed, 1.0);
+        speed += dt * (torque - load) / engine.inertia;
+        torques.push(torque);
+    }
+    let tail = &torques[torques.len() - 500..];
+    assert!(
+        tail.iter().all(|t| (t - load).abs() < 0.01 * load),
+        "torque chatters between {:?} and {:?}",
+        tail.iter().copied().fold(Real::INFINITY, Real::min),
+        tail.iter().copied().fold(0.0, Real::max)
+    );
+    assert!(
+        speed > 0.95 * engine.redline && speed < engine.redline,
+        "settled at {speed}"
+    );
+}
+
+#[test]
 fn open_differential_splits_torque_evenly_whatever_the_wheel_speeds() {
     let node = DiffNode::axle(Differential::Open, 0, 1);
     let wheels = [shaft(3.0, 1.2, -40.0), shaft(30.0, 0.4, 0.0)];

@@ -38,5 +38,5 @@ pub use terrain::{
 };
 pub use tire::{
     BrushTire, MagicFormula, MfCoefficients, TireCompliance, TireForces, TireModel, TireOutput,
-    TireSlip, TireTransient, WheelContact, wheel_ground_wrench,
+    TireParams, TireSlip, TireTransient, WheelContact, wheel_ground_wrench,
 };

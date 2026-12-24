@@ -12,6 +12,7 @@
 //! `Scene::checks` returns the scene's own invariants. `molla_gallery --verify` runs every
 //! scene for its full length and fails on any failed check.
 
+pub mod car;
 pub mod checks;
 pub mod look;
 pub mod panel;
@@ -110,6 +111,9 @@ scenes! {
     brick_wall,
     chain_stairs,
     vehicle_terrain,
+    car_slalom,
+    car_abs,
+    tractor_pull,
     ik_arm,
     vbd_cable,
     jelly_cube,
