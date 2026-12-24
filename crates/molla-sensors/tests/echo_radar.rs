@@ -38,6 +38,7 @@ fn setup(surfaces: &EchoSurfaces, wavelength: Real) -> EchoSetup<'_> {
         multipath: None,
         seed: 1,
         exclude: BodyId::NONE,
+        cell_spread: None,
     }
 }
 

@@ -1707,7 +1707,7 @@ test-sensor-rig-gpu:
 test-strands-rigid:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
 
-.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-fluids-gpu
+.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-fluids-gpu
 SPH_GPU = $(MAKE) test-gpu P=molla-solvers GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
 test-air-drag:
@@ -1728,7 +1728,10 @@ test-sph-fsi-gpu:
 test-sph-granular-gpu:
 	@$(SPH_GPU) T=sph_granular_gpu
 
-test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu
+test-sph-dfsph-gpu:
+	@$(SPH_GPU) T=sph_dfsph_gpu
+
+test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu
 
 # --- G1 autograd ---
 AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
@@ -1747,7 +1750,50 @@ PRIMITIVE_GPU_LANES += test-model-layer-gpu
 
 test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants'
 
 test-model-layer-gpu:
-	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1
+
+# --- D2 cameras lidar ---
+PRIMITIVE_CPU_LANES += test-cameras-lidar
+PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu
+.PHONY: test-cameras-lidar test-cameras-lidar-gpu
+
+test-cameras-lidar:
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib lidar'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
+
+test-cameras-lidar-gpu:
+	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done
+
+# --- R1 radar sonar ---
+ECHO_GPU_TESTS := echo_gpu sensor_generic_gpu
+PRIMITIVE_CPU_LANES += test-radar-sonar
+PRIMITIVE_GPU_LANES += test-radar-sonar-gpu
+.PHONY: test-radar-sonar test-radar-sonar-gpu
+
+test-radar-sonar:
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --lib -- echo:: radar:: sonar::'
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --test echo_radar --test echo_sonar'
+
+test-radar-sonar-gpu:
+	@set -e; for t in $(ECHO_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t RELEASE=1 A='--test-threads=1'; done
+
+# --- V1 vehicles ---
+VEHICLE_SCENES := car_slalom car_abs tractor_pull vehicle_terrain
+PRIMITIVE_CPU_LANES += test-vehicles
+PRIMITIVE_GPU_LANES += test-vehicles-gpu
+.PHONY: test-vehicles test-vehicles-gpu verify-vehicle-gallery
+
+test-vehicles:
+	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces'
+
+test-vehicles-gpu:
+	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu
+	@$(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --release --test tire_gpu -- --ignored --test-threads=1
+
+verify-vehicle-gallery:
+	@set -e; for scene in $(VEHICLE_SCENES); do $(MAKE) verify-gallery SCENE=$$scene; done

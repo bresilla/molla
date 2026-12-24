@@ -10,8 +10,8 @@ pub const SPEC: Spec = Spec {
     about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, brush tyres).",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Orbit {
-        start: camera([-0.75, 0.3, 0.0], 16.0, 0.6, 0.7),
-        rate: 0.05,
+        start: camera([0.0, 0.0, 0.0], 8.5, 0.6, 0.5),
+        rate: 0.12,
     },
     seconds: 10.0,
     build,
@@ -316,6 +316,7 @@ impl Scene for Vehicle {
             }
         }
         let chassis = self.pose(self.chassis);
+        canvas.focus = Some(chassis.position);
         canvas.cuboid(chassis, CHASSIS_HALF, palette::CORAL);
         canvas.cuboid(
             chassis.compose(&Transform::from_translation(Vec3::new(

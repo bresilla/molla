@@ -12,12 +12,12 @@ pub use annotation::{
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
 pub mod camera_model;
-pub use camera_model::{CameraModel, Intrinsics, Lens};
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 
 pub mod camera_post;
 #[cfg(feature = "gpu")]
@@ -59,6 +59,7 @@ pub use rig::{
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
 pub mod ray_sensors;
+pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
@@ -107,6 +108,10 @@ pub mod readback;
 pub mod scene;
 #[cfg(feature = "gpu")]
 pub mod scene_acceleration;
+#[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
+pub use scene_deformable::{DeformableShapes, ParticleCloud};
 #[cfg(feature = "gpu")]
 mod scene_geometry;
 #[cfg(feature = "gpu")]
@@ -191,9 +196,9 @@ pub use raycast_adjoint::{
 };
 #[cfg(feature = "gpu")]
 pub use scene::{
-    INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID, SceneIdentitySnapshot,
-    SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions, SensorSceneRemap,
-    SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
+    DEFORMABLE_COLOR, INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID,
+    SceneIdentitySnapshot, SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions,
+    SensorSceneRemap, SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
 };
 pub use scheduler::{ScheduledSample, SensorSchedule, SensorScheduler};
 #[cfg(feature = "gpu")]

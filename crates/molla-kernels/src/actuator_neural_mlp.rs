@@ -4,9 +4,7 @@
 //! The forward kernel runs a single workgroup of 64 threads per
 //! network instance (single-batch on-device inference). The scatter
 //! kernel is a one-thread-per-output pass that copies the network
-//! outputs into the appropriate `Control.joint_force[dof]` slots so
-//! the MLP can drop into the actuator pipeline alongside the PD/PID
-//! variants.
+//! outputs into `target[targets[i]]`, the controls of an actuator bank.
 
 use molla_core::{Error, Result};
 use molla_storage::Buffer;
@@ -223,15 +221,15 @@ impl ActuatorNeuralMlpKernel {
         Ok(())
     }
 
-    /// Scatter `outputs[i]` into `joint_force[dof_indices[i]]` for
+    /// Scatter `outputs[i]` into `target[targets[i]]` for
     /// `i ∈ [0, output_dim)`.
     pub fn dispatch_scatter(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         outputs: &Buffer<molla_math::Real>,
-        dof_indices: &Buffer<u32>,
-        joint_force: &mut Buffer<molla_math::Real>,
+        targets: &Buffer<u32>,
+        target: &mut Buffer<molla_math::Real>,
         output_dim: u32,
     ) -> Result<()> {
         if output_dim == 0 {
@@ -243,8 +241,8 @@ impl ActuatorNeuralMlpKernel {
             layout: &self.scatter_layout_io,
             entries: &[
                 buffer_entry(0, outputs.device_buffer())?,
-                buffer_entry(1, dof_indices.device_buffer())?,
-                buffer_entry(2, joint_force.device_buffer())?,
+                buffer_entry(1, targets.device_buffer())?,
+                buffer_entry(2, target.device_buffer())?,
             ],
         });
 
@@ -289,7 +287,7 @@ impl ActuatorNeuralMlpKernel {
         }
         queue.submit(std::iter::once(encoder.finish()));
 
-        joint_force.mark_device_dirty();
+        target.mark_device_dirty();
         Ok(())
     }
 }

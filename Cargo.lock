@@ -1791,6 +1791,7 @@ dependencies = [
  "molla-compute",
  "molla-core",
  "molla-geometry",
+ "molla-granular",
  "molla-kernels",
  "molla-math",
  "molla-sim",
