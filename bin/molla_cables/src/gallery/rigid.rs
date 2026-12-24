@@ -28,7 +28,12 @@ pub fn ground(world: &mut RigidWorld, friction: f64) -> Result<()> {
 }
 
 /// Dynamic body with explicit mass and principal inertia about its origin.
-pub fn body(world: &mut RigidWorld, pose: Transform, mass: f64, inertia: Vec3) -> Result<BodyHandle> {
+pub fn body(
+    world: &mut RigidWorld,
+    pose: Transform,
+    mass: f64,
+    inertia: Vec3,
+) -> Result<BodyHandle> {
     Ok(world.scene.insert_body(BodyDesc {
         params: molla_sim::BodyParams::new().with_pose(pose),
         additional_mass: Some(MassProperties {
@@ -65,7 +70,34 @@ pub fn collider(
     Ok(())
 }
 
-/// Joint at the world point `anchor` with world-aligned frames; `axis` is in world coordinates.
+/// Joint description at the world point `anchor` with world-aligned frames; `axis` is in
+/// world coordinates.
+pub fn joint_desc(
+    world: &RigidWorld,
+    parent: Option<BodyHandle>,
+    child: BodyHandle,
+    kind: JointType,
+    anchor: Vec3,
+    axis: Vec3,
+) -> Result<JointDesc> {
+    let anchor = Transform::from_translation(anchor);
+    let frame = |body: Option<BodyHandle>| -> Result<Transform> {
+        Ok(match body {
+            Some(b) => world.scene.body_pose(b)?.inverse().compose(&anchor),
+            None => anchor,
+        })
+    };
+    Ok(JointDesc {
+        parent,
+        child,
+        kind,
+        frame_parent: frame(parent)?,
+        frame_child: frame(Some(child))?,
+        axis,
+    })
+}
+
+/// Tree joint at a world anchor (see [`joint_desc`]).
 pub fn joint(
     world: &mut RigidWorld,
     parent: Option<BodyHandle>,
@@ -74,21 +106,7 @@ pub fn joint(
     anchor: Vec3,
     axis: Vec3,
 ) -> Result<JointHandle> {
-    let anchor = Transform::from_translation(anchor);
-    let frame = |body: Option<BodyHandle>| -> Result<Transform> {
-        Ok(match body {
-            Some(b) => world.scene.body_pose(b)?.inverse().compose(&anchor),
-            None => anchor,
-        })
-    };
-    let desc = JointDesc {
-        parent,
-        child,
-        kind,
-        frame_parent: frame(parent)?,
-        frame_child: frame(Some(child))?,
-        axis,
-    };
+    let desc = joint_desc(world, parent, child, kind, anchor, axis)?;
     Ok(world.scene.insert_joint(desc)?)
 }
 
@@ -99,8 +117,17 @@ pub fn joint_anchors(world: &RigidWorld, joint: JointHandle) -> Result<(Vec3, Ve
         Some(b) => world.scene.body_pose(b)?.compose(&desc.frame_parent),
         None => desc.frame_parent,
     };
-    let child = world.scene.body_pose(desc.child)?.compose(&desc.frame_child);
+    let child = world
+        .scene
+        .body_pose(desc.child)?
+        .compose(&desc.frame_child);
     Ok((parent.position, child.position))
+}
+
+/// Signed distance from `point` to a box of half extents `half` at `pose`; negative inside.
+pub fn box_distance(point: Vec3, pose: Transform, half: Vec3) -> f64 {
+    let local = pose.inverse_transform_point(point).abs() - half;
+    local.max(Vec3::ZERO).length() + local.max_element().min(0.0)
 }
 
 pub fn box_inertia(mass: f64, half: Vec3) -> Vec3 {
@@ -168,7 +195,11 @@ pub fn clearance(world: &RigidWorld) -> Result<f64> {
     let mut low = f64::INFINITY;
     for (handle, desc) in world.scene.colliders() {
         let Some(body) = desc.parent else { continue };
-        if world.scene.body(body).is_none_or(|b| b.kind != BodyKind::Dynamic) {
+        if world
+            .scene
+            .body(body)
+            .is_none_or(|b| b.kind != BodyKind::Dynamic)
+        {
             continue;
         }
         if let Some(y) = lowest(&desc.geometry, world.scene.collider_world_pose(handle)?) {
@@ -198,7 +229,9 @@ pub fn draw_colliders(
     for (handle, desc) in world.scene.colliders() {
         let Some(body) = desc.parent else { continue };
         let Some(color) = colour(body) else { continue };
-        let Ok(pose) = world.scene.collider_world_pose(handle) else { continue };
+        let Ok(pose) = world.scene.collider_world_pose(handle) else {
+            continue;
+        };
         match &desc.geometry {
             ColliderGeometry::Ball { radius } => canvas.ball(pose.position, *radius, color),
             ColliderGeometry::Cuboid { half_extents } => canvas.cuboid(pose, *half_extents, color),

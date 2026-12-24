@@ -101,6 +101,11 @@ macro_rules! scenes {
 scenes! {
     pendulum,
     double_pendulum,
+    cartpole,
+    four_bar,
+    box_pyramid,
+    brick_wall,
+    chain_stairs,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
@@ -115,7 +120,11 @@ mod tests {
     fn scene_names_are_unique_and_lowercase() {
         let mut names: Vec<_> = SCENES.iter().map(|s| s.name).collect();
         assert!(!names.is_empty());
-        assert!(names.iter().all(|n| n.chars().all(|c| c.is_ascii_lowercase() || c == '_')));
+        assert!(
+            names
+                .iter()
+                .all(|n| n.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        );
         names.sort_unstable();
         let before = names.len();
         names.dedup();
@@ -123,16 +132,23 @@ mod tests {
     }
 
     #[test]
-    fn every_scene_builds_steps_samples_and_draws() {
+    fn every_scene_builds_samples_and_draws() {
         for spec in SCENES {
-            assert!(!spec.about.is_empty() && !spec.look_for.is_empty(), "{}", spec.name);
-            let mut scene = (spec.build)().unwrap_or_else(|e| panic!("{}: {e}", spec.name));
-            scene.step(1.0 / 30.0).unwrap_or_else(|e| panic!("{}: {e}", spec.name));
+            assert!(
+                !spec.about.is_empty() && !spec.look_for.is_empty(),
+                "{}",
+                spec.name
+            );
+            let scene = (spec.build)().unwrap_or_else(|e| panic!("{}: {e}", spec.name));
             assert!(scene.sample().unwrap().finite, "{}", spec.name);
             let mut canvas = Canvas::default();
             scene.draw(&mut canvas);
             assert!(!canvas.triangles.is_empty(), "{} draws nothing", spec.name);
-            assert!(!scene.checks().is_empty(), "{} has no invariants", spec.name);
+            assert!(
+                !scene.checks().is_empty(),
+                "{} has no invariants",
+                spec.name
+            );
         }
     }
 

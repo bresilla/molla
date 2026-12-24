@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "double_pendulum",
     about: "Chaotic double pendulum: two revolute links released at 120 and 150 degrees.",
-    look_for: "wild flips of the lower link while the total energy (HUD) stays put.",
+    look_for: "wild flips of the lower link while the total energy (HUD) should stay put. Known FAIL: the energy drifts down about 2 % in 10 s because the CPU Featherstone step is semi-implicit Euler in joint coordinates (first order, not symplectic once the mass matrix depends on q); the fix is the Integrator::Rk4 option on branch feat/one-rigid-engine, and this scene switches to RK4 once that merges.",
     view: View::Orbit {
         start: camera([0.0, 1.95, 0.0], 5.4, 0.24, 0.12),
         rate: 0.02,
@@ -44,8 +44,22 @@ fn build() -> Result<Box<dyn Scene>> {
         )?);
     }
     let bobs = [bobs[0], bobs[1]];
-    rigid::joint(&mut world, None, bobs[0], JointType::Revolute, PIVOT, Vec3::Z)?;
-    rigid::joint(&mut world, Some(bobs[0]), bobs[1], JointType::Revolute, elbow, Vec3::Z)?;
+    rigid::joint(
+        &mut world,
+        None,
+        bobs[0],
+        JointType::Revolute,
+        PIVOT,
+        Vec3::Z,
+    )?;
+    rigid::joint(
+        &mut world,
+        Some(bobs[0]),
+        bobs[1],
+        JointType::Revolute,
+        elbow,
+        Vec3::Z,
+    )?;
     let energy0 = rigid::energy(&world, &bobs)?;
     let rest = 9.81
         * (MASSES[0] * (PIVOT.y - LENGTHS[0]) + MASSES[1] * (PIVOT.y - LENGTHS[0] - LENGTHS[1]));
@@ -90,9 +104,18 @@ impl Scene for DoublePendulum {
             palette::GRAPHITE,
         );
         canvas.cylinder(base, PIVOT - Vec3::Z * 0.25, 0.04, palette::STEEL);
-        canvas.cylinder(PIVOT - Vec3::Z * 0.25, PIVOT + Vec3::Z * 0.04, 0.05, palette::GRAPHITE);
+        canvas.cylinder(
+            PIVOT - Vec3::Z * 0.25,
+            PIVOT + Vec3::Z * 0.04,
+            0.05,
+            palette::GRAPHITE,
+        );
         let (elbow, tip) = (self.position(0), self.position(1));
-        canvas.polyline(&self.trail, 0.008, palette::mix(palette::VIOLET, palette::GRAPHITE, 0.3));
+        canvas.polyline(
+            &self.trail,
+            0.008,
+            palette::mix(palette::VIOLET, palette::GRAPHITE, 0.3),
+        );
         canvas.cylinder(PIVOT, elbow, 0.018, palette::IVORY);
         canvas.cylinder(elbow, tip, 0.015, palette::IVORY);
         canvas.ball(elbow, RADII[0], palette::TEAL);
@@ -114,9 +137,7 @@ impl Scene for DoublePendulum {
                 total: rigid::energy(&self.world, &self.bobs)?,
                 scale: self.available,
             }),
-            clearance: Some(
-                (self.position(0).y - RADII[0]).min(self.position(1).y - RADII[1]),
-            ),
+            clearance: Some((self.position(0).y - RADII[0]).min(self.position(1).y - RADII[1])),
         })
     }
 

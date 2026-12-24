@@ -68,7 +68,7 @@ impl Check {
             number(self.value),
             self.unit,
             if self.at_most { "<=" } else { ">=" },
-            self.limit,
+            bound(self.limit),
             self.unit
         )
     }
@@ -80,7 +80,7 @@ impl Check {
             number(self.value),
             self.unit,
             if self.at_most { "<=" } else { ">=" },
-            self.limit,
+            bound(self.limit),
             self.unit,
             if self.pass() { "pass" } else { "FAIL" }
         )
@@ -94,6 +94,15 @@ fn number(value: f64) -> String {
     } else {
         format!("{value:.4}")
     }
+}
+
+/// Limit with at most four decimals and no trailing zeros.
+fn bound(value: f64) -> String {
+    if value != 0.0 && value.abs() < 1e-3 {
+        return format!("{value:.0e}");
+    }
+    let text = format!("{value:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Accumulates generic samples over a run.
