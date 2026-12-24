@@ -88,6 +88,8 @@ struct SdfHead {
 @group(2) @binding(4) var<storage, read_write> block_keys: array<u32>;
 @group(2) @binding(5) var<storage, read_write> counters: array<atomic<u32>>;
 @group(2) @binding(6) var<storage, read_write> args: array<u32>;
+// links: slots of the 2x2x2 blocks at and above each active block
+@group(2) @binding(7) var<storage, read_write> links: array<u32>;
 
 @group(3) @binding(0) var<storage, read_write> keys: array<u32>;
 @group(3) @binding(1) var<storage, read_write> ids: array<u32>;
@@ -175,10 +177,12 @@ fn stencil_base(p: u32) -> vec3<i32> {
 fn stencil_slots(base: vec3<i32>) -> array<u32, 8> {
     let lo = base / 4;
     let span = (base + 2) / 4 - lo;
+    let own = slot_of(lo);
     var s: array<u32, 8>;
-    for (var q = 0; q < 8; q++) {
-        let o = vec3<i32>(q & 1, (q >> 1) & 1, q >> 2);
-        s[q] = select(NO_SLOT, slot_of(lo + o), all(o <= span));
+    for (var q = 0u; q < 8u; q++) {
+        let o = vec3<i32>(vec3<u32>(q & 1u, (q >> 1u) & 1u, q >> 2u));
+        s[q] = NO_SLOT;
+        if own != NO_SLOT && all(o <= span) { s[q] = links[8u * own + q]; }
     }
     return s;
 }
@@ -232,6 +236,19 @@ fn grid_args() {
     args[0] = x;
     args[1] = select(0u, (n + x - 1u) / x, x > 0u);
     args[2] = 1u;
+}
+
+@compute @workgroup_size(WG)
+fn link_blocks(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) nwg: vec3<u32>) {
+    let t = thread_index(gid, nwg);
+    let s = t / 8u;
+    if s >= min(atomicLoad(&counters[0]), P.capacity) { return; }
+    let key = block_keys[s];
+    let nb = block_dims();
+    let b = vec3<u32>(key % nb.x, (key / nb.x) % nb.y, key / (nb.x * nb.y));
+    let q = t % 8u;
+    let o = vec3<u32>(q & 1u, (q >> 1u) & 1u, q >> 2u);
+    links[t] = slot_of(vec3<i32>(b + o));
 }
 
 fn bspline(fx: vec3<f32>) -> array<vec3<f32>, 3> {

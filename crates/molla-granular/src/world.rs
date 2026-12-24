@@ -232,6 +232,7 @@ struct Pipelines {
     mark: wgpu::ComputePipeline,
     assign: wgpu::ComputePipeline,
     args: wgpu::ComputePipeline,
+    link: wgpu::ComputePipeline,
     p2g: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     g2p: wgpu::ComputePipeline,
@@ -356,7 +357,7 @@ impl GranularWorld {
         });
         let layout_grid = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular grid"),
-            entries: &(0..7).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..8).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular sort"),
@@ -386,6 +387,7 @@ impl GranularWorld {
             mark: pipeline("mark_blocks"),
             assign: pipeline("assign_slots"),
             args: pipeline("grid_args"),
+            link: pipeline("link_blocks"),
             p2g: pipeline("p2g"),
             grid: pipeline("grid_update"),
             g2p: pipeline("g2p"),
@@ -1245,6 +1247,8 @@ impl GranularWorld {
             dispatch_groups(&mut pass, self.grid.table_len.div_ceil(WG));
             pass.set_pipeline(&self.pipelines.args);
             pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&self.pipelines.link);
+            dispatch_groups(&mut pass, (8 * self.grid.capacity).div_ceil(WG));
         }
         encoder.copy_buffer_to_buffer(&self.grid.args, 0, &self.grid.indirect, 0, 12);
     }

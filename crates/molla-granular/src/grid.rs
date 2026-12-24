@@ -33,6 +33,7 @@ pub(crate) struct BlockGrid {
     pub velocity: wgpu::Buffer,
     pub table: wgpu::Buffer,
     pub keys: wgpu::Buffer,
+    pub links: wgpu::Buffer,
     pub counters: wgpu::Buffer,
     pub args: wgpu::Buffer,
     pub indirect: wgpu::Buffer,
@@ -72,6 +73,7 @@ impl BlockGrid {
             velocity: buffer(device, "granular grid velocity", nodes * 16, rw),
             table: buffer(device, "granular block table", u64::from(table_len) * 8, rw),
             keys: buffer(device, "granular block keys", u64::from(capacity) * 4, rw),
+            links: buffer(device, "granular block links", u64::from(capacity) * 32, rw),
             counters: buffer(device, "granular block counters", 16, rw),
             args: buffer(device, "granular grid args", 16, rw),
             indirect: buffer(
@@ -91,10 +93,11 @@ impl BlockGrid {
 
     pub fn bytes(&self) -> u64 {
         let nodes = u64::from(self.capacity) * BLOCK_NODES;
-        nodes * 32 + u64::from(self.table_len) * 8 + u64::from(self.capacity) * 4 + 4 * 16
+        nodes * 32 + u64::from(self.table_len) * 8 + u64::from(self.capacity) * 36 + 4 * 16
     }
 
-    /// Bind group 2: atoms, node velocities, `wrench`, table, block keys, counters, args.
+    /// Bind group 2: atoms, node velocities, `wrench`, table, block keys,
+    /// counters, args and block links.
     pub fn bind_group(
         &self,
         device: &wgpu::Device,
@@ -109,6 +112,7 @@ impl BlockGrid {
             &self.keys,
             &self.counters,
             &self.args,
+            &self.links,
         ];
         let entries: Vec<_> = buffers
             .iter()
