@@ -43,7 +43,11 @@ fn fixture_with_mimic(ids: &[usize], mimic: bool) -> (Model, State, Control) {
     }
     if mimic {
         builder
-            .add_mimic_constraint(molla_core::JointId(1), molla_core::JointId(3), 0.1, -1.0)
+            .add_equality_joint(
+                molla_core::JointId(1),
+                molla_core::JointId(3),
+                [0.1, -1.0, 0.0, 0.0, 0.0],
+            )
             .unwrap();
     }
     let mut model = builder.build().unwrap();
@@ -82,59 +86,56 @@ mod scratch;
 
 #[test]
 fn independent_articulations_match_separate_simulations() {
-    for rigorous in [false, true] {
-        let ids = [0, 1, 2, 3, 4, 5, 6, 7];
-        let (model, mut state, control) = fixture(&ids);
-        let mut next = state.clone_host().unwrap();
-        let mut separate: Vec<_> = ids
-            .iter()
-            .map(|&id| {
-                let (model, state, control) = fixture(&[id]);
-                let next = state.clone_host().unwrap();
-                (model, state, control, next)
-            })
-            .collect();
-        let mut solver = FeatherstoneSolver::new_cpu()
-            .with_rigorous_d_solve(rigorous)
-            .with_stable_motor_feedback(true)
-            .with_substeps(2);
-        let contacts = Contacts::with_capacity(0);
-        for step in 0..120 {
+    let ids = [0, 1, 2, 3, 4, 5, 6, 7];
+    let (model, mut state, control) = fixture(&ids);
+    let mut next = state.clone_host().unwrap();
+    let mut separate: Vec<_> = ids
+        .iter()
+        .map(|&id| {
+            let (model, state, control) = fixture(&[id]);
+            let next = state.clone_host().unwrap();
+            (model, state, control, next)
+        })
+        .collect();
+    let mut solver = FeatherstoneSolver::new_cpu()
+        .with_stable_motor_feedback(true)
+        .with_substeps(2);
+    let contacts = Contacts::with_capacity(0);
+    for step in 0..120 {
+        solver
+            .step(&model, &state, &control, &contacts, 1.0 / 120.0, &mut next)
+            .unwrap();
+        std::mem::swap(&mut state, &mut next);
+        for (local, (model, isolated, control, next)) in separate.iter_mut().enumerate() {
             solver
-                .step(&model, &state, &control, &contacts, 1.0 / 120.0, &mut next)
+                .step(model, isolated, control, &contacts, 1.0 / 120.0, next)
                 .unwrap();
-            std::mem::swap(&mut state, &mut next);
-            for (local, (model, isolated, control, next)) in separate.iter_mut().enumerate() {
-                solver
-                    .step(model, isolated, control, &contacts, 1.0 / 120.0, next)
-                    .unwrap();
-                std::mem::swap(isolated, next);
-                assert_eq!(
-                    &state.joint_q.host().unwrap()[8 * local..8 * local + 8],
-                    isolated.joint_q.host().unwrap(),
-                    "q: rigorous={rigorous}, step={step}, island={local}"
-                );
-                assert_eq!(
-                    &state.joint_qd.host().unwrap()[7 * local..7 * local + 7],
-                    isolated.joint_qd.host().unwrap(),
-                    "qd: rigorous={rigorous}, step={step}, island={local}"
-                );
-                assert_eq!(
-                    &state.body_q.host().unwrap()[2 * local..2 * local + 2],
-                    isolated.body_q.host().unwrap()
-                );
-                assert_eq!(
-                    &state.body_qd.host().unwrap()[2 * local..2 * local + 2],
-                    isolated.body_qd.host().unwrap()
-                );
-            }
+            std::mem::swap(isolated, next);
+            assert_eq!(
+                &state.joint_q.host().unwrap()[8 * local..8 * local + 8],
+                isolated.joint_q.host().unwrap(),
+                "q: step={step}, island={local}"
+            );
+            assert_eq!(
+                &state.joint_qd.host().unwrap()[7 * local..7 * local + 7],
+                isolated.joint_qd.host().unwrap(),
+                "qd: step={step}, island={local}"
+            );
+            assert_eq!(
+                &state.body_q.host().unwrap()[2 * local..2 * local + 2],
+                isolated.body_q.host().unwrap()
+            );
+            assert_eq!(
+                &state.body_qd.host().unwrap()[2 * local..2 * local + 2],
+                isolated.body_qd.host().unwrap()
+            );
         }
-        let q = state.joint_q.host().unwrap();
-        assert!(q[8 * 3 + 7] < -0.19 && q[8 * 4 + 7] > 0.19);
-        assert_eq!(q[8 + 7], 0.0);
-        assert_eq!(q[8 * 2 + 7], 0.0);
-        assert!(state.body_q.host().unwrap()[8].position.y < 1.0);
     }
+    let q = state.joint_q.host().unwrap();
+    assert!(q[8 * 3 + 7] < -0.19 && q[8 * 4 + 7] > 0.19);
+    assert_eq!(q[8 + 7], 0.0);
+    assert_eq!(q[8 * 2 + 7], 0.0);
+    assert!(state.body_q.host().unwrap()[8].position.y < 1.0);
 }
 
 #[test]
@@ -144,7 +145,6 @@ fn independent_articulation_scaling() {
         let (model, state, control) = fixture(&(0..count).collect::<Vec<_>>());
         let mut next = state.clone_host().unwrap();
         let mut solver = FeatherstoneSolver::new_cpu()
-            .with_rigorous_d_solve(true)
             .with_stable_motor_feedback(true);
         let contacts = Contacts::with_capacity(0);
         let mut samples = Vec::new();

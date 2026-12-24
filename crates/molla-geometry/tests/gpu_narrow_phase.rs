@@ -152,6 +152,183 @@ fn gpu_epa_box_box_matches_cpu_within_1mm() {
 
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn gpu_epa_axis_aligned_boxes_keep_the_face_normal() {
+    let mut b = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let offsets = [-1.875, -1.125, -1.0, -0.5, 0.0, 0.5, 1.0, 1.125, 1.875];
+    for up in [V3::X, V3::Y, V3::Z] {
+        let (side, other) = (V3::new(up.y, up.z, up.x), V3::new(up.z, up.x, up.y));
+        for k in [4, 8, 12] {
+            let depth = (2.0 as Real).powi(-k);
+            for u in offsets {
+                for v in offsets {
+                    let lower = b.add_body(BodyParams::new());
+                    let upper = b.add_body(
+                        BodyParams::new().with_position(up * (2.0 - depth) + side * u + other * v),
+                    );
+                    let sa = b
+                        .add_shape_box(lower, V3::ONE, Transform::IDENTITY)
+                        .unwrap();
+                    let sb = b
+                        .add_shape_box(upper, V3::ONE, Transform::IDENTITY)
+                        .unwrap();
+                    pairs.push((sa.index() as u32, sb.index() as u32, up, depth));
+                }
+            }
+        }
+    }
+    let mut model = b.build().unwrap();
+    let engine = Engine::new_gpu().expect("gpu");
+    let device = engine.device().unwrap().clone();
+    let queue = engine.queue().unwrap().clone();
+    model.upload_to_device(&device, &queue).unwrap();
+    let state = model.state().unwrap();
+    let body_q_buf = upload_body_q(&state, &device, &queue);
+    let gjk_kernel = GjkKernel::new(&device);
+    let epa_kernel = EpaKernel::new(&device);
+    let pair_count = pairs.len();
+    let (mut pair_a, mut pair_b, mut overlap) =
+        GjkKernel::alloc_io(&device, &queue, pair_count).unwrap();
+    let mut simplex_buf = GjkKernel::alloc_simplex(&device, &queue, pair_count).unwrap();
+    let mut epa_out = EpaKernel::alloc_out(&device, &queue, pair_count).unwrap();
+    for (i, &(sa, sb, ..)) in pairs.iter().enumerate() {
+        pair_a.host_mut().unwrap()[i] = sa;
+        pair_b.host_mut().unwrap()[i] = sb;
+    }
+    pair_a.upload(&queue).unwrap();
+    pair_b.upload(&queue).unwrap();
+    gjk_kernel
+        .dispatch_with_simplex(
+            &device,
+            &queue,
+            &model,
+            body_q_buf.device_buffer().unwrap(),
+            &pair_a,
+            &pair_b,
+            &mut overlap,
+            &mut simplex_buf,
+            pair_count as u32,
+        )
+        .unwrap();
+    epa_kernel
+        .dispatch(
+            &device,
+            &queue,
+            &model,
+            body_q_buf.device_buffer().unwrap(),
+            &pair_a,
+            &pair_b,
+            &overlap,
+            &simplex_buf,
+            &mut epa_out,
+            pair_count as u32,
+        )
+        .unwrap();
+    overlap.download(&device, &queue).unwrap();
+    epa_out.download(&device, &queue).unwrap();
+    let results = decode_epa_out(epa_out.host().unwrap(), pair_count);
+    let geom = ShapeGeometry::Box {
+        half_extents: V3::ONE,
+    };
+    for (i, &(sa, sb, up, depth)) in pairs.iter().enumerate() {
+        let xf_a = shape_world_transform(&model, &state, sa as usize);
+        let xf_b = shape_world_transform(&model, &state, sb as usize);
+        let GjkResult::Overlap(simplex) = cpu_gjk(geom, &xf_a, geom, &xf_b) else {
+            panic!("pair {i}: CPU GJK disjoint");
+        };
+        let cpu = cpu_epa(geom, &xf_a, geom, &xf_b, &simplex).unwrap();
+        assert!((cpu.normal - up).length() < 1e-12, "pair {i}: cpu {cpu:?}");
+        assert!((cpu.depth - depth).abs() < 1e-12, "pair {i}: cpu {cpu:?}");
+        let gpu = results[i];
+        assert_eq!(overlap.host().unwrap()[i], 1, "pair {i}");
+        assert_eq!(gpu.status, EPA_STATUS_OK, "pair {i}");
+        assert!(
+            (gpu.normal - up).length() < 1e-5,
+            "pair {i} {xf_b:?}: gpu {:?}",
+            gpu.normal
+        );
+        assert!(
+            (gpu.depth as Real - depth).abs() < 1e-6,
+            "pair {i}: gpu {}",
+            gpu.depth
+        );
+    }
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn gpu_epa_from_a_planar_gjk_triangle_keeps_the_face_normal() {
+    let mut b = ModelBuilder::new();
+    let lower =
+        b.add_body(BodyParams::new().with_position(V3::new(0.11, 0.0, 0.09999337162162163)));
+    let upper = b.add_body(BodyParams::new().with_position(V3::new(0.0, 0.0, 0.29975475000000007)));
+    let sa = b
+        .add_shape_box(lower, V3::splat(0.1), Transform::IDENTITY)
+        .unwrap();
+    let sb = b
+        .add_shape_box(upper, V3::splat(0.1), Transform::IDENTITY)
+        .unwrap();
+    let mut model = b.build().unwrap();
+    let engine = Engine::new_gpu().expect("gpu");
+    let device = engine.device().unwrap().clone();
+    let queue = engine.queue().unwrap().clone();
+    model.upload_to_device(&device, &queue).unwrap();
+    let state = model.state().unwrap();
+    let body_q_buf = upload_body_q(&state, &device, &queue);
+    let geom = ShapeGeometry::Box {
+        half_extents: V3::splat(0.1),
+    };
+    let xf_a = shape_world_transform(&model, &state, sa.index());
+    let xf_b = shape_world_transform(&model, &state, sb.index());
+    let GjkResult::Overlap(simplex) = cpu_gjk(geom, &xf_a, geom, &xf_b) else {
+        panic!("CPU GJK disjoint");
+    };
+    assert_eq!(simplex.points.len(), 3);
+    assert!(simplex.points.iter().all(|p| p.w.y == 0.0));
+    let mut lanes = [[0.0_f32; 4]; GJK_SIMPLEX_STRIDE];
+    for (k, p) in simplex.points.iter().enumerate() {
+        for (lane, v) in [p.w, p.a, p.b].into_iter().enumerate() {
+            lanes[3 * k + lane] = [v.x as f32, v.y as f32, v.z as f32, 0.0];
+        }
+    }
+    lanes[2][3] = simplex.points.len() as f32;
+    let (mut pair_a, mut pair_b, mut overlap) = GjkKernel::alloc_io(&device, &queue, 1).unwrap();
+    let simplex_buf = GjkKernel::alloc_simplex(&device, &queue, 1).unwrap();
+    let mut epa_out = EpaKernel::alloc_out(&device, &queue, 1).unwrap();
+    pair_a.host_mut().unwrap()[0] = sa.index() as u32;
+    pair_b.host_mut().unwrap()[0] = sb.index() as u32;
+    overlap.host_mut().unwrap()[0] = 1;
+    pair_a.upload(&queue).unwrap();
+    pair_b.upload(&queue).unwrap();
+    overlap.upload(&queue).unwrap();
+    queue.write_buffer(
+        simplex_buf.device_buffer().unwrap(),
+        0,
+        bytemuck::cast_slice(&lanes),
+    );
+    EpaKernel::new(&device)
+        .dispatch(
+            &device,
+            &queue,
+            &model,
+            body_q_buf.device_buffer().unwrap(),
+            &pair_a,
+            &pair_b,
+            &overlap,
+            &simplex_buf,
+            &mut epa_out,
+            1,
+        )
+        .unwrap();
+    epa_out.download(&device, &queue).unwrap();
+    let gpu = decode_epa_out(epa_out.host().unwrap(), 1)[0];
+    let depth = 0.2 - (0.29975475000000007 - 0.09999337162162163);
+    assert_eq!(gpu.status, EPA_STATUS_OK);
+    assert!((gpu.normal - V3::Z).length() < 1e-5, "{:?}", gpu.normal);
+    assert!((gpu.depth as Real - depth).abs() < 1e-6, "{}", gpu.depth);
+}
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
 fn gpu_epa_capsule_box_falls_back_for_degenerate_simplex() {
     // Engineered case: capsule whose centre coincides with the box
     // centre (depth >= half_extent). EPA should produce a valid

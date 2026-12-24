@@ -10,6 +10,7 @@ struct Scan {
     linear: vec4<f32>,
     angular: vec4<f32>,
     beams: vec4<u32>,
+    world: vec4<u32>,
 }
 @group(0) @binding(0) var<storage, read> scans: array<Scan>;
 @group(0) @binding(1) var<uniform> sizes: vec4<u32>;
@@ -125,7 +126,7 @@ fn generate(@builtin(global_invocation_id) gid: vec3<u32>) {
         let angle = 6.283185307179586 * halton(pulse + 1u, 7u);
         central = turn(s, normalize(vec3<f32>(sin(radius) * cos(angle), -cos(radius), sin(radius) * sin(angle))), t);
     }
-    origins[i] = vec4<f32>(origin, 0.0);
+    origins[i] = vec4<f32>(origin, f32(s.world.x));
     directions[i] = vec4<f32>(cone(central, s.forward.w, s.counts.w, subray), 0.0);
     if (subray == 0u) { pulse_time[s.counts.y + pulse] = t; }
 }

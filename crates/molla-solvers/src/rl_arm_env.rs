@@ -10,8 +10,8 @@ use crate::kernels::{FeatherstoneExecution, FeatherstoneRounding};
 use crate::math::{Mat3, Quat, Real, Transform, Vec3};
 use crate::sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State, eval_fk};
 use crate::{
-    ArmController, ArmPdConfig, BatchIkConfig, FeatherstoneSolver, IkTarget, Solver,
-    WorldResetter, halton,
+    ArmController, ArmPdConfig, BatchIkConfig, FeatherstoneSolver, IkTarget, Solver, WorldResetter,
+    halton,
 };
 
 const ARM_DOFS: usize = 7;
@@ -33,7 +33,7 @@ pub enum ArmActionMode {
     /// Per-env 7-D delta joint targets clamped to joint limits.
     JointPosition { max_delta: Real },
     /// Per-env 3-D (position) or 6-D (position + axis-angle) delta EE pose
-    /// solved across all worlds in one [`BatchIkSolver`] call.
+    /// solved across all worlds in one [`BatchIkSolver`](crate::BatchIkSolver) call.
     CartesianDeltaPose {
         max_pos_delta: Real,
         max_rot_delta: Real,
@@ -138,20 +138,15 @@ impl VectorizedArmEnv {
         let arts: Vec<usize> = (0..cfg.num_envs).collect();
         let mut pd = ArmPdConfig::uniform(ARM_DOFS, cfg.kp, cfg.kd, cfg.max_force);
         pd.gravity_compensation = cfg.gravity_compensation;
-        let controller = ArmController::new_cpu(
-            &model,
-            arts,
-            BodyId(ee_bodies[0] as u32),
-            cfg.ik_config,
-            pd,
-        )?;
+        let controller =
+            ArmController::new_cpu(&model, arts, BodyId(ee_bodies[0] as u32), cfg.ik_config, pd)?;
 
         let mut control = model.control();
         controller.configure_drives(&mut control)?;
         let home_targets = repeat_home(cfg.num_envs);
         controller.set_joint_targets(&home_targets, &mut control)?;
 
-        let solver = FeatherstoneSolver::new();
+        let solver = FeatherstoneSolver::new_cpu();
         let mut env = Self {
             goals: vec![Vec3::ZERO; cfg.num_envs],
             goal_rots: vec![Quat::IDENTITY; cfg.num_envs],
@@ -322,7 +317,8 @@ impl VectorizedArmEnv {
         if !mask.iter().any(|&m| m) {
             return Ok(());
         }
-        self.resetter.reset_worlds(&self.model, &mut self.state_a, mask)?;
+        self.resetter
+            .reset_worlds(&self.model, &mut self.state_a, mask)?;
         // Sync host state mirrors when GPU-backed so subsequent observations/IK see reset poses.
         #[cfg(feature = "gpu")]
         if let Some(engine) = &self.engine {
@@ -559,7 +555,9 @@ impl VectorizedArmEnv {
 
 fn validate_cfg(cfg: &ArmEnvConfig) -> Result<()> {
     if cfg.num_envs == 0 {
-        return Err(Error::Build("VectorizedArmEnv: num_envs must be > 0".into()));
+        return Err(Error::Build(
+            "VectorizedArmEnv: num_envs must be > 0".into(),
+        ));
     }
     if !cfg.dt.is_finite() || cfg.dt <= 0.0 {
         return Err(Error::Build("VectorizedArmEnv: dt must be positive".into()));

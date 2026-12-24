@@ -436,7 +436,7 @@ fn build() -> Result<Box<dyn Scene>> {
         control,
         contacts: Contacts::with_capacity(1024),
         pipeline,
-        solver: XpbdSolver::new().with_iterations(ITERATIONS),
+        solver: XpbdSolver::new_cpu().with_iterations(ITERATIONS),
         time: 0.0,
         energy_scale,
         deepest_terrain: 0.0,

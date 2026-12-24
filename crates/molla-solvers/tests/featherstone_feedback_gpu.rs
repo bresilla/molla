@@ -61,11 +61,9 @@ fn stable_feedback_matches_cpu_caps_and_coupled_momentum() {
             let mut model = model(rotational, stops);
             model.upload_to_device(device, queue).unwrap();
             let mut cpu = FeatherstoneSolver::new_cpu()
-                .with_rigorous_d_solve(true)
                 .with_stable_motor_feedback(true);
             let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
                 .unwrap()
-                .with_rigorous_d_solve(true)
                 .with_stable_motor_feedback(true);
             let (a, b, root) = if rotational {
                 (4.0, 0.168460975, 3)
@@ -211,11 +209,9 @@ fn stiff_coupled_feedback_trajectory_stays_bounded_on_gpu() {
     gpu_input.upload_to_device(device, queue).unwrap();
     gpu_output.upload_to_device(device, queue).unwrap();
     let mut cpu = FeatherstoneSolver::new_cpu()
-        .with_rigorous_d_solve(true)
         .with_stable_motor_feedback(true);
     let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
         .unwrap()
-        .with_rigorous_d_solve(true)
         .with_stable_motor_feedback(true);
     let contacts = Contacts::with_capacity(0);
     let mut peak = 0.0_f64;
@@ -297,7 +293,7 @@ fn stiff_coupled_feedback_trajectory_stays_bounded_on_gpu() {
 
 #[test]
 #[ignore = "requires GPU through make test-gpu"]
-fn stable_feedback_requires_rigorous_dynamics_and_faults_nonfinite_gains() {
+fn stable_feedback_faults_nonfinite_gains() {
     let engine = Engine::new(Backend::AutoGpu).unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
@@ -314,20 +310,6 @@ fn stable_feedback_requires_rigorous_dynamics_and_faults_nonfinite_gains() {
     let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
         .unwrap()
         .with_stable_motor_feedback(true);
-    assert!(
-        gpu.step(
-            &model,
-            &input,
-            &control,
-            &Contacts::with_capacity(0),
-            0.001,
-            &mut output
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("rigorous")
-    );
-    gpu.rigorous_d_solve = true;
     control.joint_target_mode.host_mut().unwrap()[0] = JointTargetMode::Position as u32;
     control.joint_target_mode.upload(queue).unwrap();
     gpu.step(

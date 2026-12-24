@@ -5,7 +5,7 @@
 //!   `input[i]` for every `i` where `mask[i] == true`. Handy outside
 //!   tests too — it's the obvious way to filter a sparse-mask buffer
 //!   on the host side.
-//! - [`TileStreamCompactionKernel`] (gpu only) — single-workgroup
+//! - `TileStreamCompactionKernel` (gpu only) — single-workgroup
 //!   Hillis-Steele scan + scatter. Limited to `n ≤ MAX_N` (1024)
 //!   in v1; multi-workgroup decoupled-look-back is a v2.
 

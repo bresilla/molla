@@ -683,7 +683,7 @@ fn gpu_friction_velocity_survives_equality_recovery() {
     let cpu_control = cpu_model.control();
     let mut cpu_contacts = Contacts::with_capacity(256);
     let mut cpu_pipeline = CollisionPipeline::new();
-    let mut cpu_solver = XpbdSolver::new().with_iterations(8);
+    let mut cpu_solver = XpbdSolver::new_cpu().with_iterations(8);
     for _ in 0..n_steps {
         cpu_pipeline
             .collide(&cpu_model, &cpu_a, &mut cpu_contacts)

@@ -18,7 +18,6 @@ pub(crate) fn react_scalar_stops(
     articulation: usize,
     acceleration: &mut [Real],
     dt: Real,
-    damping: Real,
     rigorous_distance: bool,
     joint_mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<()> {
@@ -41,7 +40,7 @@ pub(crate) fn react_scalar_stops(
     let enabled = model.joint_enabled.host()?;
     let lower = model.joint_limit_lower.host()?;
     let upper = model.joint_limit_upper.host()?;
-    let advance = dt * (1.0 - damping * dt).max(0.0);
+    let advance = dt;
     if advance == 0.0 || count == 0 {
         return Ok(());
     }
@@ -52,7 +51,6 @@ pub(crate) fn react_scalar_stops(
             articulation,
             acceleration,
             dt,
-            damping,
             joint_mass,
         );
     }
@@ -177,11 +175,10 @@ fn react_mixed_stops(
     articulation: usize,
     acceleration: &mut [Real],
     dt: Real,
-    damping: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<()> {
     for _ in 0..16 {
-        if react_mixed_stops_iteration(model, state, articulation, acceleration, dt, damping, mass)?
+        if react_mixed_stops_iteration(model, state, articulation, acceleration, dt, mass)?
         {
             return Ok(());
         }
@@ -198,7 +195,6 @@ fn react_mixed_stops_iteration(
     articulation: usize,
     acceleration: &mut [Real],
     dt: Real,
-    damping: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<bool> {
     use crate::coupled_constraints::Domain;
@@ -224,8 +220,7 @@ fn react_mixed_stops_iteration(
     let enabled = model.joint_enabled.host()?;
     let flags = model.body_flags.host()?;
     let children = model.joint_child.host()?;
-    let damp = (1. - damping * dt).max(0.);
-    let advance = dt * damp;
+    let advance = dt;
     if advance == 0. || count == 0 {
         return Ok(true);
     }
@@ -354,9 +349,9 @@ fn react_mixed_stops_iteration(
             if structural || !cap.is_finite() {
                 continue;
             }
-            add(start + d, &[1.], -cap / damp, cap == 0.);
+            add(start + d, &[1.], -cap, cap == 0.);
             if cap != 0. {
-                add(start + d, &[-1.], -cap / damp, false);
+                add(start + d, &[-1.], -cap, false);
             }
         }
     }

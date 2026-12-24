@@ -120,6 +120,7 @@ struct Pull {
     pulls: Vec<f64>,
     limits: Vec<f64>,
     slips: Vec<f64>,
+    clutch: Vec<f64>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -175,6 +176,7 @@ fn build() -> Result<Box<dyn Scene>> {
         pulls: Vec::new(),
         limits: Vec::new(),
         slips: Vec::new(),
+        clutch: Vec::new(),
     }))
 }
 
@@ -193,7 +195,15 @@ impl Scene for Pull {
             };
             self.tractor.vehicle.apply(&mut self.world, drive, h)?;
             self.trailer.vehicle.apply(&mut self.world, braked, h)?;
-            self.world.step(h)?;
+            let tractor = &mut self.tractor.vehicle;
+            self.world.step_with_forces(
+                h,
+                |_, _| false,
+                |_, state, h, wrenches| tractor.drive(state, h, wrenches),
+            )?;
+            if let Some(power) = &self.tractor.vehicle.powertrain {
+                self.clutch.push(power.state.clutch_torque);
+            }
             load += self
                 .world
                 .joint_reaction(self.eye)
@@ -287,6 +297,12 @@ impl Scene for Pull {
         };
         let travelled = self.tractor.pose(&self.world).position.x - self.start.x;
         let ratio = late(&self.pulls) / late(&self.limits).max(1.0);
+        let clutch = &self.clutch[self.clutch.len() / 2..];
+        let jump = clutch
+            .windows(2)
+            .map(|w| (w[1] - w[0]).abs())
+            .fold(0.0, f64::max);
+        let steadiness = jump / late(&self.clutch).abs().max(1.0);
         vec![
             Check::at_least("distance pulled", travelled, 12.0, "m"),
             Check::at_least("mean drawbar pull / mu (m g - lift)", ratio, 0.98, ""),
@@ -297,6 +313,7 @@ impl Scene for Pull {
                 "",
             ),
             Check::at_most("mean tractor slip ratio", late(&self.slips), 0.15, ""),
+            Check::at_most("clutch torque step change / mean", steadiness, 0.02, ""),
         ]
     }
 }

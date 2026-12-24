@@ -1,6 +1,6 @@
 //! Continuous-belt force elements evaluated at collision-refreshed CPU substeps.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use molla_core::{Error, Result};
 use molla_math::{Real, SpatialVector, Vec3};
@@ -37,6 +37,7 @@ pub struct TrackSample {
 struct Track {
     desc: TrackDesc,
     speed: Real,
+    drive_torque: Real,
     sample: TrackSample,
 }
 
@@ -107,6 +108,7 @@ impl TrackForces {
             Track {
                 desc,
                 speed: 0.0,
+                drive_torque: 0.0,
                 sample: TrackSample::default(),
             },
         );
@@ -124,10 +126,28 @@ impl TrackForces {
         Ok(())
     }
 
+    /// Axle torque that another element, such as a driveline, applies between
+    /// the sprocket and its carrier in each coming substep after the tracks;
+    /// the track solve predicts the sprocket with it.
+    pub fn set_drive_torque(&mut self, sprocket: BodyHandle, torque: Real) -> Result<()> {
+        if !torque.is_finite() {
+            return Err(Error::Build("non-finite track drive torque".into()));
+        }
+        self.tracks
+            .get_mut(&sprocket)
+            .ok_or_else(|| Error::Build("missing track sprocket".into()))?
+            .drive_torque = torque;
+        Ok(())
+    }
+
     pub fn sample(&self, scene: &RigidScene, sprocket: BodyHandle) -> Option<TrackSample> {
         let track = self.tracks.get(&sprocket)?;
         track.desc.validate(scene).ok()?;
         Some(track.sample)
+    }
+
+    pub fn descriptor(&self, sprocket: BodyHandle) -> Option<&TrackDesc> {
+        self.tracks.get(&sprocket).map(|t| &t.desc)
     }
 
     pub fn remove(&mut self, sprocket: BodyHandle) -> bool {
@@ -145,6 +165,44 @@ impl TrackForces {
     pub(crate) fn prepare(&mut self, scene: &RigidScene) {
         self.tracks
             .retain(|_, track| track.desc.validate(scene).is_ok());
+    }
+
+    /// Normal stiffness and damping of one contact collider of each track: the
+    /// weight of the articulation that carries the track, shared evenly over
+    /// the contact colliders of all its tracks, on [`TrackMaterial::support`].
+    fn support(
+        &self,
+        scene: &RigidScene,
+        home: &[Option<usize>],
+        masses: &[Real],
+        gravity: Real,
+    ) -> BTreeMap<BodyHandle, [Real; 2]> {
+        let index = |b: BodyHandle| scene.body_index(b).unwrap().index();
+        self.tracks
+            .iter()
+            .map(|(&id, track)| {
+                let carrier = index(track.desc.carrier);
+                let (mass, colliders) = match home[carrier] {
+                    Some(art) => (
+                        (0..masses.len())
+                            .filter(|&b| home[b] == Some(art))
+                            .map(|b| masses[b])
+                            .sum::<Real>(),
+                        self.tracks
+                            .values()
+                            .filter(|t| home[index(t.desc.carrier)] == Some(art))
+                            .map(|t| t.desc.contact_colliders.len())
+                            .sum::<usize>(),
+                    ),
+                    None => (
+                        masses[carrier] + masses[index(track.desc.sprocket)],
+                        track.desc.contact_colliders.len(),
+                    ),
+                };
+                let load = mass * gravity / colliders.max(1) as Real;
+                (id, track.desc.material.support(load, gravity))
+            })
+            .collect()
     }
 
     #[cfg(feature = "gpu")]
@@ -210,50 +268,67 @@ impl TrackForces {
         let mut scratch = vec![SpatialVector::ZERO; model.body_count];
         let loads =
             crate::penalty_contact::eval_penalty_contacts(model, state, contacts, &mut scratch)?;
+        let gravity = scene.gravity();
+        let masses = model.body_mass.host()?;
+        let home = (0..model.body_count)
+            .map(|b| Ok(response.locate(b)?.map(|(art, _)| art)))
+            .collect::<Result<Vec<_>>>()?;
+        let support = self.support(scene, &home, masses, gravity.length());
+        let mut motors = Vec::new();
+        let mut rows = Vec::new();
         for (&id, track) in &mut self.tracks {
             let d = &track.desc;
             let carrier = scene.body_index(d.carrier).unwrap().index();
             let rotor = scene.body_index(d.sprocket).unwrap().index();
+            let touching: Vec<usize> = (0..loads.len())
+                .filter(|&i| {
+                    owners[i].as_ref().is_some_and(|(owner, side, _)| {
+                        let ground = loads[i].bodies[1 - side].map(|b| b.index());
+                        *owner == id
+                            && loads[i].acted
+                            && loads[i].penetration > 0.0
+                            && ground != Some(carrier)
+                            && ground != Some(rotor)
+                    })
+                })
+                .collect();
+            let mut points = BTreeMap::new();
+            for &i in &touching {
+                let (_, side, pair) = owners[i].as_ref().unwrap();
+                *points.entry(pair[*side]).or_insert(0usize) += 1;
+            }
+            let [stiffness, damping] = support[&id];
             let axle = poses[carrier].rotation * d.local_axle;
             let forward = poses[carrier].rotation * d.local_forward;
             let omega = (velocities[rotor].angular - velocities[carrier].angular).dot(axle);
-            let motor_pair = [
+            let pair = vec![
                 (rotor, SpatialVector::new(Vec3::ZERO, axle)),
                 (carrier, SpatialVector::new(Vec3::ZERO, -axle)),
             ];
-            let motor_response = response_bound(response, &motor_pair)?;
-            let error = track.speed / d.pitch_radius - omega;
-            let torque = d.motor.torque(track.speed / d.pitch_radius, omega);
-            let torque = torque.signum()
-                * torque
-                    .abs()
-                    .min(error.abs() / (dt * motor_response).max(1e-12));
-            add_scaled(wrenches, &motor_pair, torque);
+            let g = response.generalized(&pair)?;
+            let y = response.solve_generalized(&g)?;
             let travel = track.sample.travel + omega * d.pitch_radius * dt;
             track.sample = TrackSample {
                 angular_velocity: omega,
                 travel,
-                motor_torque: torque,
                 ..Default::default()
             };
-            let count = owners
-                .iter()
-                .zip(&loads)
-                .filter(|(o, l)| o.as_ref().is_some_and(|o| o.0 == id) && l.acted)
-                .count()
-                .max(1) as Real;
-            for (owner, load) in owners.iter().zip(&loads) {
-                let Some((owner_id, side, pair)) = owner else {
-                    continue;
-                };
-                if *owner_id != id || !load.acted || load.normal_force <= 0.0 {
-                    continue;
-                }
+            let motor = motors.len();
+            motors.push(Motor {
+                id,
+                drive: track.drive_torque,
+                pair,
+                g,
+                y,
+                error: track.speed / d.pitch_radius - omega,
+                gain: d.motor.speed_gain,
+                cap: d.motor.cap(omega),
+            });
+            for &i in &touching {
+                let (_, side, pair) = owners[i].as_ref().unwrap();
+                let load = &loads[i];
                 let other = 1 - side;
                 let ground = load.bodies[other].map(|b| b.index());
-                if ground == Some(carrier) || ground == Some(rotor) {
-                    continue;
-                }
                 let normal = if *side == 0 {
                     -load.normal
                 } else {
@@ -271,6 +346,23 @@ impl TrackForces {
                     relative -=
                         velocities[g].linear + velocities[g].angular.cross(ground_arm.unwrap());
                 }
+                let normal_force = if stiffness > 0.0 {
+                    (stiffness * load.penetration + damping * (-relative.dot(normal)).max(0.0))
+                        / points[&pair[*side]] as Real
+                } else {
+                    load.normal_force
+                };
+                if normal_force <= 0.0 {
+                    continue;
+                }
+                let mut push = vec![(carrier, SpatialVector::new(normal, arm.cross(normal)))];
+                if let Some(g) = ground {
+                    push.push((
+                        g,
+                        SpatialVector::new(-normal, ground_arm.unwrap().cross(-normal)),
+                    ));
+                }
+                add_scaled(wrenches, &push, normal_force - load.normal_force);
                 let mut long_wrench = vec![
                     (
                         carrier,
@@ -293,44 +385,85 @@ impl TrackForces {
                         SpatialVector::new(-lateral, ground_arm.unwrap().cross(-lateral)),
                     ));
                 }
-                let slip = [
-                    omega * d.pitch_radius - relative.dot(long),
-                    -relative.dot(lateral),
+                let g = [
+                    response.generalized(&long_wrench)?,
+                    response.generalized(&side_wrench)?,
                 ];
-                let inv = [
-                    response_bound(response, &long_wrench)?,
-                    response_bound(response, &side_wrench)?,
+                let y = [
+                    response.solve_generalized(&g[0])?,
+                    response.solve_generalized(&g[1])?,
                 ];
-                let desired = [0, 1].map(|i| {
-                    slip[i]
-                        * d.material
-                            .slip_damping
-                            .min(1.0 / (2.0 * count * dt * inv[i]).max(1e-12))
+                rows.push(Row {
+                    motor,
+                    wrenches: [long_wrench, side_wrench],
+                    slip: [
+                        omega * d.pitch_radius - relative.dot(long),
+                        -relative.dot(lateral),
+                    ],
+                    g,
+                    y,
+                    normal_force,
+                    mu: pair[other]
+                        .and_then(|c| scene.collider(c))
+                        .map_or(0.0, |c| c.friction),
+                    material: d.material,
                 });
-                let mu = pair[other]
-                    .and_then(|c| scene.collider(c))
-                    .map_or(0.0, |c| c.friction);
-                let [fx, fy] = d.material.limit(desired, load.normal_force, mu);
-                add_scaled(wrenches, &long_wrench, fx);
-                add_scaled(wrenches, &side_wrench, fy);
-                track.sample.longitudinal_force += fx;
-                track.sample.normal_load += load.normal_force;
-                track.sample.contacts += 1;
             }
+        }
+        let arts: BTreeSet<usize> = motors
+            .iter()
+            .flat_map(|m| m.g.keys())
+            .chain(rows.iter().flat_map(|r| r.g.iter().flat_map(|g| g.keys())))
+            .copied()
+            .collect();
+        let mut known = Vec::new();
+        for body in 0..model.body_count {
+            if home[body].is_some_and(|art| arts.contains(&art)) {
+                let weight = SpatialVector::new(gravity * masses[body], Vec3::ZERO);
+                known.push((body, weight + scratch[body] + wrenches[body]));
+            }
+        }
+        for motor in &motors {
+            known.extend(motor.pair.iter().map(|&(body, w)| {
+                (
+                    body,
+                    SpatialVector::new(w.linear * motor.drive, w.angular * motor.drive),
+                )
+            }));
+        }
+        let known = response.generalized(&known)?;
+        let drift = response.solve_generalized(&known)?;
+        for motor in &mut motors {
+            motor.error -= dt * dot(&motor.g, &drift);
+        }
+        for row in &mut rows {
+            for axis in 0..2 {
+                row.slip[axis] -= dt * dot(&row.g[axis], &drift);
+            }
+        }
+        let solution = solve_tracks(&rows, &motors, dt);
+        let mut samples = BTreeMap::new();
+        for (motor, &torque) in motors.iter().zip(&solution.torques) {
+            add_scaled(wrenches, &motor.pair, torque);
+            samples.insert(motor.id, (torque, 0.0, 0.0, 0usize));
+        }
+        for (row, [fx, fy]) in rows.iter().zip(&solution.forces) {
+            add_scaled(wrenches, &row.wrenches[0], *fx);
+            add_scaled(wrenches, &row.wrenches[1], *fy);
+            let s = samples.get_mut(&motors[row.motor].id).unwrap();
+            s.1 += fx;
+            s.2 += row.normal_force;
+            s.3 += 1;
+        }
+        for (id, (torque, force, load, count)) in samples {
+            let sample = &mut self.tracks.get_mut(&id).unwrap().sample;
+            sample.motor_torque = torque;
+            sample.longitudinal_force = force;
+            sample.normal_load = load;
+            sample.contacts = count;
         }
         Ok(())
     }
-}
-
-fn response_bound(
-    response: &mut ArticulatedResponse<'_>,
-    forces: &[(usize, SpatialVector)],
-) -> Result<Real> {
-    let mut bound = 0.0;
-    for &(body, force) in forces {
-        bound += response.quadratic(body, force)?.max(0.0);
-    }
-    Ok(bound * forces.len() as Real)
 }
 
 fn add_scaled(wrenches: &mut [SpatialVector], forces: &[(usize, SpatialVector)], scale: Real) {
@@ -338,4 +471,241 @@ fn add_scaled(wrenches: &mut [SpatialVector], forces: &[(usize, SpatialVector)],
         wrenches[body].linear += force.linear * scale;
         wrenches[body].angular += force.angular * scale;
     }
+}
+
+type Generalized = BTreeMap<usize, Vec<Real>>;
+
+/// Sprocket speed servo of one track.
+struct Motor {
+    id: BodyHandle,
+    /// Axle torque another element applies after the tracks.
+    drive: Real,
+    pair: Vec<(usize, SpatialVector)>,
+    g: Generalized,
+    y: Generalized,
+    /// Target minus current relative sprocket speed.
+    error: Real,
+    gain: Real,
+    cap: Real,
+}
+
+/// One track contact: its longitudinal and lateral unit wrenches, the slip
+/// they act on, their generalized forces `g` and responses `y = M⁻¹ g`.
+struct Row {
+    motor: usize,
+    wrenches: [Vec<(usize, SpatialVector)>; 2],
+    slip: [Real; 2],
+    g: [Generalized; 2],
+    y: [Generalized; 2],
+    normal_force: Real,
+    mu: Real,
+    material: TrackMaterial,
+}
+
+struct TrackSolution {
+    forces: Vec<[Real; 2]>,
+    torques: Vec<Real>,
+}
+
+fn dot(a: &Generalized, b: &Generalized) -> Real {
+    a.iter()
+        .filter_map(|(art, x)| {
+            b.get(art)
+                .map(|y| x.iter().zip(y).map(|(p, q)| p * q).sum::<Real>())
+        })
+        .sum()
+}
+
+/// Residual slip speed of a sticking contact that uses its whole friction
+/// ellipse; it spreads redundant sticking forces in proportion to load.
+const CREEP: Real = 1e-5;
+
+/// Backward-Euler contact forces and servo torques of every track in one
+/// substep: sticking contacts end the substep without slip and unsaturated
+/// servos satisfy `tau = gain (target - omega⁺)`, while a contact whose
+/// sticking force leaves its friction ellipse slides at its limit along its
+/// end-of-substep slip and a servo past its cap holds the cap. Rows at a bound
+/// are fixed, the rest are solved exactly, and the bounds are revised until
+/// they agree with the solution.
+fn solve_tracks(rows: &[Row], motors: &[Motor], dt: Real) -> TrackSolution {
+    let nc = 2 * rows.len();
+    let n = nc + motors.len();
+    let g: Vec<&Generalized> = (0..n)
+        .map(|p| {
+            if p < nc {
+                &rows[p / 2].g[p % 2]
+            } else {
+                &motors[p - nc].g
+            }
+        })
+        .collect();
+    let y: Vec<&Generalized> = (0..n)
+        .map(|p| {
+            if p < nc {
+                &rows[p / 2].y[p % 2]
+            } else {
+                &motors[p - nc].y
+            }
+        })
+        .collect();
+    let mut k = vec![0.0; n * n];
+    for p in 0..n {
+        for q in p..n {
+            let v = dt * dot(g[p], y[q]);
+            k[p * n + q] = v;
+            k[q * n + p] = v;
+        }
+    }
+    let mut rhs = vec![0.0; n];
+    for (p, value) in rhs.iter_mut().enumerate() {
+        *value = if p < nc {
+            rows[p / 2].slip[p % 2]
+        } else {
+            motors[p - nc].error
+        };
+    }
+    let active: Vec<bool> = motors.iter().map(|m| m.gain > 0.0 && m.cap > 0.0).collect();
+    for (t, motor) in motors.iter().enumerate() {
+        if active[t] {
+            k[(nc + t) * n + nc + t] += 1.0 / motor.gain;
+        }
+    }
+    for (i, r) in rows.iter().enumerate() {
+        for p in [2 * i, 2 * i + 1] {
+            k[p * n + p] += CREEP / r.normal_force;
+        }
+    }
+    let mut x = vec![0.0; n];
+    let mut slide: Vec<Option<[Real; 2]>> = vec![None; rows.len()];
+    let mut stall: Vec<Option<Real>> = (0..motors.len())
+        .map(|t| if active[t] { None } else { Some(0.0) })
+        .collect();
+    let held = |slide: &[Option<[Real; 2]>], stall: &[Option<Real>], p: usize| {
+        if p < nc {
+            slide[p / 2].is_some()
+        } else {
+            stall[p - nc].is_some()
+        }
+    };
+    for _ in 0..4 * (rows.len() + motors.len()) + 4 {
+        for (i, r) in rows.iter().enumerate() {
+            if let Some(d) = slide[i] {
+                let push = d.map(|v| v * 1e30);
+                [x[2 * i], x[2 * i + 1]] = r.material.limit(push, d, r.normal_force, r.mu);
+            }
+        }
+        for (t, motor) in motors.iter().enumerate() {
+            if let Some(sign) = stall[t] {
+                x[nc + t] = sign * motor.cap;
+            }
+        }
+        let free: Vec<usize> = (0..n).filter(|&p| !held(&slide, &stall, p)).collect();
+        let m = free.len();
+        let mut a = vec![0.0; m * m];
+        let mut b = vec![0.0; m];
+        for (r, &p) in free.iter().enumerate() {
+            b[r] = rhs[p]
+                - (0..n)
+                    .filter(|&q| held(&slide, &stall, q))
+                    .map(|q| k[p * n + q] * x[q])
+                    .sum::<Real>();
+            for (c, &q) in free.iter().enumerate() {
+                a[r * m + c] = k[p * n + q];
+            }
+        }
+        for (r, v) in solve_dense(a, b, m).into_iter().enumerate() {
+            x[free[r]] = v;
+        }
+        let end = |x: &[Real], p: usize| rhs[p] - (0..n).map(|q| k[p * n + q] * x[q]).sum::<Real>();
+        let mut changed = false;
+        for (i, r) in rows.iter().enumerate() {
+            let (p, q) = (2 * i, 2 * i + 1);
+            match slide[i] {
+                None => {
+                    let force = [x[p], x[q]];
+                    if r.material.limit(force, force, r.normal_force, r.mu) != force {
+                        let start = [rhs[p], rhs[q]];
+                        slide[i] = Some(if start[0].hypot(start[1]) > 0.0 {
+                            start
+                        } else {
+                            force
+                        });
+                        changed = true;
+                    }
+                }
+                Some(d) => {
+                    let s = [end(&x, p), end(&x, q)];
+                    if s[0] * d[0] + s[1] * d[1] <= 0.0 {
+                        slide[i] = None;
+                        changed = true;
+                    } else {
+                        let unit = |v: [Real; 2]| {
+                            let l = v[0].hypot(v[1]);
+                            v.map(|c| c / l)
+                        };
+                        let (old, new) = (unit(d), unit(s));
+                        if (old[0] - new[0]).hypot(old[1] - new[1]) > 1e-9 {
+                            slide[i] = Some(s);
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+        for (t, motor) in motors.iter().enumerate() {
+            let p = nc + t;
+            if !active[t] {
+                continue;
+            }
+            let wanted = x[p] + end(&x, p) / k[p * n + p];
+            let next = (wanted.abs() > motor.cap).then_some(wanted.signum());
+            if next != stall[t] {
+                stall[t] = next;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    TrackSolution {
+        forces: (0..rows.len()).map(|i| [x[2 * i], x[2 * i + 1]]).collect(),
+        torques: (0..motors.len()).map(|t| x[nc + t]).collect(),
+    }
+}
+
+/// Solution of the dense `m` by `m` system `a x = b` by partial-pivot elimination.
+fn solve_dense(mut a: Vec<Real>, mut b: Vec<Real>, m: usize) -> Vec<Real> {
+    for col in 0..m {
+        let pivot = (col..m)
+            .max_by(|&x, &y| a[x * m + col].abs().total_cmp(&a[y * m + col].abs()))
+            .unwrap_or(col);
+        if a[pivot * m + col].abs() < Real::MIN_POSITIVE {
+            continue;
+        }
+        if pivot != col {
+            for c in 0..m {
+                a.swap(col * m + c, pivot * m + c);
+            }
+            b.swap(col, pivot);
+        }
+        for row in col + 1..m {
+            let factor = a[row * m + col] / a[col * m + col];
+            for c in col..m {
+                a[row * m + c] -= factor * a[col * m + c];
+            }
+            b[row] -= factor * b[col];
+        }
+    }
+    let mut x = vec![0.0; m];
+    for row in (0..m).rev() {
+        let tail: Real = (row + 1..m).map(|c| a[row * m + c] * x[c]).sum();
+        let d = a[row * m + row];
+        x[row] = if d.abs() < Real::MIN_POSITIVE {
+            0.0
+        } else {
+            (b[row] - tail) / d
+        };
+    }
+    x
 }

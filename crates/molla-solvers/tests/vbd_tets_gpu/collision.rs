@@ -1,11 +1,6 @@
-//! Stage 20.4 — VBD tet-vs-tet collision + kinematic hardening +
-//! GPU SDF rigid-shape backing integration tests.
+//! VBD tet-vs-tet contact, kinematic hardening and baked SDF shapes on the GPU.
 //!
-//! All `#[ignore]` because they need a real wgpu adapter
-//! (`nixVulkan cargo test -p molla --features gpu --test vbd_tets_v4_gpu
-//! -- --ignored`).
-//!
-//! Three regression scenarios:
+//! Scenarios:
 //!
 //! 1. `two_jelly_cubes_dont_penetrate` — two soft cubes dropped on
 //!    each other; per-vertex penetration into the other cube stays
@@ -22,34 +17,14 @@
 //!    a baked dense `SdfGrid` of a torus. After 600 substeps every
 //!    vertex sits outside the torus surface (signed_dist > 0).
 
-#![cfg(feature = "gpu")]
-
 use molla_compute::Engine;
 use molla_core::WorldId;
-use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_math::constitutive::VonMises;
-use molla_sim::{Contacts, TetMaterial, ModelBuilder, State, TriMesh};
+use molla_math::{Mat3, Quat, Real, Transform, Vec3};
+use molla_sim::{Contacts, ModelBuilder, State, TetMaterial, TriMesh};
 use molla_solvers::{Solver, VbdSolver};
 
-/// Same helper as `vbd_tets_v3_gpu.rs`.
-fn cube_to_six_tets(corners: [u32; 8]) -> [[u32; 4]; 6] {
-    let v000 = corners[0];
-    let v100 = corners[1];
-    let v010 = corners[2];
-    let v110 = corners[3];
-    let v001 = corners[4];
-    let v101 = corners[5];
-    let v011 = corners[6];
-    let v111 = corners[7];
-    [
-        [v000, v100, v110, v111],
-        [v000, v110, v010, v111],
-        [v000, v010, v011, v111],
-        [v000, v011, v001, v111],
-        [v000, v001, v101, v111],
-        [v000, v101, v100, v111],
-    ]
-}
+use super::cube_to_six_tets;
 
 /// Build an `n × n × n` jelly cube as one `TetMeshId`. Returns
 /// `(first_particle_id, particle_count_used)`. The caller appends
@@ -473,7 +448,7 @@ fn tet_drops_onto_baked_sdf_torus() {
         }
     }
     eprintln!("max penetration into baked SDF: {max_pen_observed:.5} m");
-    // 5 mm tolerance — same budget as the v3 analytic-sphere test.
+    // 5 mm tolerance — same budget as the analytic-sphere test.
     assert!(
         max_pen_observed < 5.0e-3,
         "tet vertices penetrated baked-sdf sphere by {max_pen_observed:.5} m"

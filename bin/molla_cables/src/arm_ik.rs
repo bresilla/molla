@@ -169,7 +169,7 @@ impl ArmApp {
             state_b,
             control,
             contacts: Contacts::with_capacity(0),
-            solver: FeatherstoneSolver::new().with_stable_motor_feedback(true),
+            solver: FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true),
             controller,
             camera: draw::Camera {
                 yaw: 0.72,

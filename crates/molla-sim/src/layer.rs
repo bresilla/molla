@@ -1,4 +1,4 @@
-//! MuJoCo modelling layer carried by a [`Model`]: sites, keyframes, tendons,
+//! MuJoCo modelling layer carried by a [`Model`]: names, sites, keyframes, tendons,
 //! actuators and the parameters of passive forces (joint springs, body
 //! gravity compensation and the fluid medium).
 
@@ -90,6 +90,10 @@ pub struct ModelLayer {
     pub actuators: Vec<GeneralActuator>,
     /// Passive force parameters.
     pub passive: PassiveParams,
+    /// Body names in id order; empty for unnamed bodies.
+    pub body_names: Vec<String>,
+    /// Joint names in id order; empty for unnamed joints.
+    pub joint_names: Vec<String>,
 }
 
 /// Builder side of [`ModelLayer`].
@@ -104,6 +108,8 @@ pub(crate) struct LayerBuilder {
     pub shape_fluid: Vec<(ShapeId, EllipsoidFluid)>,
     pub joint_stiffness: Vec<(JointId, Real)>,
     pub joint_spring_ref: Vec<(JointId, Vec<Real>)>,
+    pub body_names: Vec<(usize, String)>,
+    pub joint_names: Vec<(usize, String)>,
 }
 
 impl LayerBuilder {
@@ -189,6 +195,10 @@ impl LayerBuilder {
             passive.joint_spring_ref[c0..c1].copy_from_slice(&r);
         }
         model.layer.passive = passive;
+        let (bodies, joints) =
+            crate::names::compile_names(&model, self.body_names, self.joint_names)?;
+        model.layer.body_names = bodies;
+        model.layer.joint_names = joints;
         Ok(model)
     }
 }

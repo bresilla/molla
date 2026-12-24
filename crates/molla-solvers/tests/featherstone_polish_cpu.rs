@@ -55,7 +55,7 @@ fn d6_angular_limit_holds_under_gravity_cpu() {
     qmut[6] = tilt.w;
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.1);
+    let mut solver = FeatherstoneSolver::new_cpu();
 
     let dt = 0.001_f64;
     let mut max_excess: Real = 0.0;
@@ -187,7 +187,7 @@ fn distance_joint_lagrange_beats_v1_clamp_cpu() {
 /// The reference solution is computed by hand: build the joint-space
 /// Jacobian + spatial inertia, form `H = J^T · I · J`, factor with
 /// `dense_chol_solve`, recover q̈, integrate symplectic Euler. This
-/// matches what `with_rigorous_d_solve(true)` does internally; the
+/// matches what the solver does internally for multi-DOF joints; the
 /// per-step deviation must be < 1e-9 in joint coords (f64 round-off).
 #[test]
 fn coupled_d_dense_cholesky_matches_reference_cpu() {
@@ -215,7 +215,7 @@ fn coupled_d_dense_cholesky_matches_reference_cpu() {
     qmut[6] = 1.0; // identity quaternion
     let control = model.control();
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+    let mut solver = FeatherstoneSolver::new_cpu();
 
     let dt = 0.001_f64;
 

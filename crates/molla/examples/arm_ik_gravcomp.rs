@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ctrl_arm.set_joint_targets(&[0.0; 7], &mut control)?;
 
         let tau_g = gravity_compensation_torques(&model, &s0, 0)?;
-        let mut solver = FeatherstoneSolver::new().with_stable_motor_feedback(true);
+        let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
         let contacts = Contacts::with_capacity(0);
         for _ in 0..120 {
             ctrl_arm.apply_feedforward_cpu(&model, &s0, &mut control)?;
@@ -108,7 +108,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         [-0.50, -0.35, -0.25, 1.25, 0.35, 0.30, -0.40],
         [0.15, -0.70, 0.10, 0.65, -0.15, 0.85, 0.10],
     ];
-    let mut solver = FeatherstoneSolver::new().with_stable_motor_feedback(true);
+    let mut solver = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
     let contacts = Contacts::with_capacity(0);
 
     for (idx, q_goal) in waypoints.iter().enumerate() {

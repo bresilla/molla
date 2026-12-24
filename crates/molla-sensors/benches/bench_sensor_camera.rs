@@ -137,6 +137,7 @@ fn bench_camera_batch(c: &mut Criterion) {
                         config.optics.aperture_samples = 4;
                     }
                     CameraSpec {
+                        world: -1,
                         sensor_id: (i as u64) << 32 | 7,
                         config,
                         pose: Transform::IDENTITY,

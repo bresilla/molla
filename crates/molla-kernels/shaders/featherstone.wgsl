@@ -2,8 +2,7 @@
 // (ABA) per Featherstone (2008) ch. 7. Mirrors the CPU path in
 // `solvers/featherstone.rs::cpu_step`.
 //
-// Multi-DOF blocks use dense Cholesky when rigorous_d_solve is enabled;
-// the alternate path uses sequential scalar elimination.
+// Multi-DOF blocks solve their joint inertia D = S^T I^A S by dense Cholesky.
 //
 // Per-articulation parallelism: one workgroup invocation per chain.
 
@@ -20,11 +19,8 @@ struct Mat3Cols {
 
 struct Uniforms {
     dt:                 f32,
-    joint_damping:      f32,
     joint_count:        u32,
     articulation_count: u32,
-    /// Stage 17.1: 1 = rigorous dense-Cholesky D solve in pass 2/3.
-    rigorous_d_solve:   u32,
     /// Stage 17.1: 1 = velocity-level Lagrange projection on Distance.
     rigorous_distance:  u32,
     drift_only:         u32,
@@ -900,7 +896,6 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             has_compliance = has_compliance || joint_compliance[d].enabled != 0u;
         }
     }
-    let rigorous = uniforms.rigorous_d_solve == 1u || has_stops || has_compliance || mixed_stops;
     let local_scalar_bounds = uniforms.external_scalar_bounds!=0u || mixed_stops;
     has_stops = has_stops && uniforms.external_scalar_bounds == 0u && !position_only && !refresh_only;
 
@@ -1152,9 +1147,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             if (dof_active_arr[k][d] == 0u) { continue; }
             let s_l = s_lin[k][d];
             let s_a = s_ang[k][d];
-            var inertia = i_curr;
-            if rigorous { inertia = i_a[k]; }
-            let u_arr = smat6_mul_sv(inertia, s_l, s_a);
+            let u_arr = smat6_mul_sv(i_a[k], s_l, s_a);
             let u_l = vec3<f32>(u_arr[0u], u_arr[1u], u_arr[2u]);
             let u_a = vec3<f32>(u_arr[3u], u_arr[4u], u_arr[5u]);
             let dval = dot(s_l, u_l) + dot(s_a, u_a) + joint_armature[dof + d];
@@ -1169,9 +1162,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             let qd_now = joint_qd[dof_g];
             let mode = joint_target_mode[dof_g];
             if joint_brake[dof_g] < 0.0 || !(joint_brake[dof_g] <= 3.402823e38)
-                || (!rigorous && joint_brake[dof_g] != 0.0)
-                || joint_motor_model[dof_g] > 1u || (!rigorous && joint_motor_model[dof_g] == 1u
-                && mode >= TARGET_POS && mode <= TARGET_PV) {
+                || joint_motor_model[dof_g] > 1u {
                 atomicOr(&stop_status,32u); return;
             }
             var q_now = 0.0;
@@ -1220,7 +1211,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             u_tau_arr[k][d] = tau_app - (dot(s_l, p_lin[k]) + dot(s_a, p_ang[k]));
 
             // Scalar block elimination.
-            if !rigorous || n_dof == 1u {
+            if n_dof == 1u {
             let ua = array<f32, 6>(u_l.x, u_l.y, u_l.z, u_a.x, u_a.y, u_a.z);
             for (var rr = 0u; rr < 6u; rr = rr + 1u) {
                 for (var cc = 0u; cc < 6u; cc = cc + 1u) {
@@ -1230,7 +1221,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
         }
 
-        if rigorous && supported && n_dof > 1u {
+        if supported && n_dof > 1u {
             var has_armature = false;
             for (var d = 0u; d < n_dof; d = d + 1u) {
                 has_armature = has_armature || (joint_armature[dof + d] > 0.0);
@@ -1380,11 +1371,8 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         var p_art_a = p_ang[k] + vec3<f32>(cv[3u], cv[4u], cv[5u]);
         for (var d = 0u; d < n_dof; d = d + 1u) {
             if (dof_active_arr[k][d] == 0u) { continue; }
-            var scale_u = u_tau_arr[k][d] * d_inv_arr[k][d];
-            if rigorous {
-                scale_u = 0.0;
-                for (var c = 0u; c < n_dof; c += 1u) { scale_u += d_dense_inv[k][d*6u+c] * u_tau_arr[k][c]; }
-            }
+            var scale_u = 0.0;
+            for (var c = 0u; c < n_dof; c += 1u) { scale_u += d_dense_inv[k][d*6u+c] * u_tau_arr[k][c]; }
             p_art_l = p_art_l + u_lin[k][d] * scale_u;
             p_art_a = p_art_a + u_ang[k][d] * scale_u;
         }
@@ -1451,15 +1439,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                     q_dd_arr[k][d] = 0.0;
                     continue;
                 }
-                var q_dd_d = (u_tau_arr[k][d]
-                              - (dot(u_lin[k][d], ap_l) + dot(u_ang[k][d], ap_a)))
-                              * d_inv_arr[k][d];
-                if rigorous {
-                    q_dd_d = 0.0;
-                    for (var c = 0u; c < n_dof; c += 1u) {
-                        let rhs = u_tau_arr[k][c] - dot(u_lin[k][c], ap_l) - dot(u_ang[k][c], ap_a);
-                        q_dd_d += d_dense_inv[k][d*6u+c] * rhs;
-                    }
+                var q_dd_d = 0.0;
+                for (var c = 0u; c < n_dof; c += 1u) {
+                    let rhs = u_tau_arr[k][c] - dot(u_lin[k][c], ap_l) - dot(u_ang[k][c], ap_a);
+                    q_dd_d += d_dense_inv[k][d*6u+c] * rhs;
                 }
                 q_dd_arr[k][d] = q_dd_d;
                 s_qdd_l = s_qdd_l + s_lin[k][d] * q_dd_d;
@@ -1473,7 +1456,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         }
     }
 
-        if uniforms.drift_only == 0u && rigorous && n == 1u
+        if uniforms.drift_only == 0u && n == 1u
             && joint_parent[j_begin] < 0 && (n_dof_arr[0] == 6u || (joint_type[j_begin]==JOINT_BALL && n_dof_arr[0]==3u)) {
             let ball=joint_type[j_begin]==JOINT_BALL;
             var unrestricted = true;
@@ -1572,7 +1555,6 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         let coord = joint_coord_offset[j];
         let dof = joint_dof_offset[j];
         let n_dof = n_dof_arr[k];
-        let damp = max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
         var previous: array<f32,6>;
         var previous_pair: array<vec2<f32>,6>;
         var predicted_rate: array<f32,6>;
@@ -1611,13 +1593,13 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 rate_finish(dof,previous_pair[0u],true);
                 continue;
             }
-            let qd_damped = rate_integrate(j,k,0u,q_dd_arr[k][0u],damp);
-            predicted_rate[0u] = qd_damped;
-            var qd_capped=qd_damped;
-            if !position_only && !local_scalar_bounds { qd_capped=rate_cap(dof,qd_damped); }
+            let qd_next = rate_integrate(j,k,0u,q_dd_arr[k][0u]);
+            predicted_rate[0u] = qd_next;
+            var qd_capped=qd_next;
+            if !position_only && !local_scalar_bounds { qd_capped=rate_cap(dof,qd_next); }
             if position_only || local_scalar_bounds {
-                joint_qd[dof] = qd_damped;
-                joint_q[coord] = rate_coordinate_advance(coord,dof,qd_damped);
+                joint_qd[dof] = qd_next;
+                joint_q[coord] = rate_coordinate_advance(coord,dof,qd_next);
             } else {
                 let q_pred = rate_coordinate_advance(coord,dof,qd_capped);
                 joint_qd[dof] = qd_capped;
@@ -1629,10 +1611,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             // Stage 39E — 2 scalar coords (q_l, q_b), 2 dofs. Symplectic
             // Euler per DoF, identical to two stacked 1-DoF integrators.
             for (var dd = 0u; dd < 2u; dd = dd + 1u) {
-                let qd_damped = rate_integrate(j,k,dd,q_dd_arr[k][dd],damp);
-                predicted_rate[dd] = qd_damped;
-                var qd_capped=qd_damped;
-                if !position_only && !local_scalar_bounds { qd_capped=rate_cap(dof+dd,qd_damped); }
+                let qd_next = rate_integrate(j,k,dd,q_dd_arr[k][dd]);
+                predicted_rate[dd] = qd_next;
+                var qd_capped=qd_next;
+                if !position_only && !local_scalar_bounds { qd_capped=rate_cap(dof+dd,qd_next); }
                 let q_pred = rate_coordinate_advance(coord+dd,dof+dd,qd_capped);
                 let lo = joint_limit_lower[dof + dd];
                 let hi = joint_limit_upper[dof + dd];
@@ -1652,7 +1634,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
         } else if (jt == JOINT_BALL) {
             var omega = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
-            for (var d=0u; d<3u; d++) { omega[d]=rate_integrate(j,k,d,q_dd_arr[k][d],damp); }
+            for (var d=0u; d<3u; d++) { omega[d]=rate_integrate(j,k,d,q_dd_arr[k][d]); }
             for (var d = 0u; d < 3u; d += 1u) { predicted_rate[d] = omega[d]; }
             if !position_only && !local_scalar_bounds {
                 for (var d = 0u; d < 3u; d++) { omega[d] = rate_cap(dof+d,omega[d]); }
@@ -1677,8 +1659,8 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             var v = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
             var omega = vec3<f32>(joint_qd[dof+3u], joint_qd[dof+4u], joint_qd[dof+5u]);
             for (var d=0u; d<3u; d++) {
-                v[d]=rate_integrate(j,k,d,q_dd_arr[k][d],damp);
-                omega[d]=rate_integrate(j,k,d+3u,q_dd_arr[k][d+3u],damp);
+                v[d]=rate_integrate(j,k,d,q_dd_arr[k][d]);
+                omega[d]=rate_integrate(j,k,d+3u,q_dd_arr[k][d+3u]);
             }
             for (var d = 0u; d < 3u; d += 1u) {
                 predicted_rate[d] = v[d];
@@ -1833,7 +1815,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 let increment = q_dd_arr[k][d]*uniforms.dt;
                 var delta = joint_qd[dof+d]-previous[d];
                 if !mixed_velocity_enabled && joint_qd[dof+d] == predicted_rate[d] {
-                    delta = increment*damp+previous[d]*(damp-1.0);
+                    delta = increment;
                 }
                 velocity_delta[dof+d] = delta;
             }

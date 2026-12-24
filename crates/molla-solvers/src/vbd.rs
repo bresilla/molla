@@ -518,6 +518,16 @@ impl Solver for VbdSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "VbdSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[],
+                equalities: &[],
+                contacts: true,
+            },
+        )?;
         if model.particle_count == 0 {
             return Ok(());
         }
@@ -552,6 +562,14 @@ impl Solver for VbdSolver {
             {
                 return Err(Error::Solver(
                     "VBD GPU backend evaluates stable Neo-Hookean tets only".into(),
+                ));
+            }
+            if membrane_materials(model)?
+                .iter()
+                .any(|m| m.model != ElasticModel::StableNeoHookean)
+            {
+                return Err(Error::Solver(
+                    "VBD GPU backend evaluates stable Neo-Hookean membranes only".into(),
                 ));
             }
             if n_sub == 1 {
@@ -1001,6 +1019,11 @@ impl VbdSolver {
         // 1/substeps speed. Callers that need multi-substep
         // accuracy on the GPU must drive the substep loop
         // externally. `dt_sub` is still used by the CPU arm.
+        gpu.kernel.set_contact_response(
+            self.contact_damping as f32,
+            self.friction_epsilon as f32,
+            self.stretch_limit_sweeps as u32,
+        );
         gpu.kernel.dispatch(
             &device,
             &queue,
@@ -1177,6 +1200,14 @@ impl VbdSolver {
                     (
                         state_in.body_q.device_buffer(),
                         state_out.body_q.device_buffer(),
+                    ),
+                    (
+                        state_in.body_qd.device_buffer(),
+                        scratch.body_qd.device_buffer(),
+                    ),
+                    (
+                        state_in.body_qd.device_buffer(),
+                        state_out.body_qd.device_buffer(),
                     ),
                 ],
             )?;
@@ -1631,7 +1662,7 @@ pub(crate) fn cpu_step(
     let membrane_viscosity = membrane_viscosities(model)?;
     let mem_off = model.vertex_adjacent_membranes_offsets.host()?;
     let mem_adj = model.vertex_adjacent_membranes.host()?;
-    let bending = bending::HingeBending::new(model)?;
+    let mut bending = bending::HingeBending::new(model)?;
     let mut hinge_terms = Vec::new();
     // Cable bending state (Stage 20.2).
     let cable_off = model.cable_particle_offsets.host()?;
@@ -1739,6 +1770,7 @@ pub(crate) fn cpu_step(
     // Outer iterations × colours × per-vertex block solve.
     for it in 0..iterations.max(1) {
         let last = it + 1 == iterations.max(1);
+        bending.refresh(&x);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
         // is fine: the per-vertex Newton step is small (sub-mm), so
@@ -1814,7 +1846,7 @@ pub(crate) fn cpu_step(
                     let inv_l2 = 1.0 / (len * len);
                     let outer_scaled = mat3_scale(outer, inv_l2);
                     let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
-                    let l0_l = rest / len;
+                    let l0_l = (rest / len).min(1.0);
                     let h_self =
                         mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
                     f += f_self;
@@ -2039,6 +2071,7 @@ pub(crate) fn cpu_step(
                 // Newton step: x ← x + H⁻¹ f.
                 if let Some(dx) = solve_3x3(h, f) {
                     x[v] += dx;
+                    bending.moved(&x, v);
                 }
             }
         }

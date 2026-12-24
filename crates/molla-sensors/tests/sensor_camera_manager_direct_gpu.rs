@@ -95,6 +95,7 @@ fn specs() -> Vec<CameraSpec> {
         ),
     ]
     .map(|(sensor_id, config, x)| CameraSpec {
+        world: -1,
         sensor_id,
         config,
         pose: Transform::new(Vec3::new(x, 0.0, 3.0), Quat::IDENTITY),
@@ -427,6 +428,7 @@ fn maximum_camera_and_group_counts_preserve_ids_and_preflight_output_capacity() 
     };
     let specs: Vec<_> = (0..1024)
         .map(|i| CameraSpec {
+            world: -1,
             sensor_id: (i as u64) << 32 | 7,
             config: cfg,
             pose: Transform::new(Vec3::Z * 3.0, Quat::IDENTITY),

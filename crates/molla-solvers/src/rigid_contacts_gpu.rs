@@ -206,7 +206,7 @@ impl RuntimeContacts {
             velocities: s.body_qd.device_buffer().unwrap_or(&empty),
             external_forces: &external,
         });
-        let normal = ResidentNormalContacts::new_with_options(
+        let normal = ResidentNormalContacts::new_with_track_owners(
             device,
             model,
             &normal_states,
@@ -218,7 +218,6 @@ impl RuntimeContacts {
             narrow.status_buffer(),
             capacity.pairs,
             track_shape_owners,
-            solver.regularized_friction,
         )?;
         let dt = storage(device, "runtime contact step size", 4);
         let response_states = [0, 1].map(|side| ContactResponseState {
