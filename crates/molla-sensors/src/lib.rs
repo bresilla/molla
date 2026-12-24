@@ -34,6 +34,8 @@ pub use cloud_grid::{
 pub mod cloud_processing;
 #[cfg(feature = "gpu")]
 pub mod contact;
+pub mod contact_summary;
+pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
 pub mod environment;
@@ -157,7 +159,7 @@ pub use camera_post::{
     apply_white_patch_wb, linear_to_srgb, pack_rgba8, srgb_to_linear, unpack_rgba8,
 };
 #[cfg(feature = "gpu")]
-pub use contact::{BodyContactReading, ContactDeviceReadings, ContactSensor};
+pub use contact::{ContactDeviceReadings, ContactSensor};
 #[cfg(feature = "gpu")]
 pub use dataset::{AnnotationFrame, BoundingBox2D, Dataset, MISS_SHAPE_ID};
 #[cfg(feature = "gpu")]
