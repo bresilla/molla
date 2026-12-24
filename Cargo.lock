@@ -1657,8 +1657,12 @@ name = "molla-autograd"
 version = "0.0.1"
 dependencies = [
  "criterion",
+ "molla-core",
  "molla-math",
  "molla-optim",
+ "molla-sim",
+ "molla-solvers",
+ "molla-storage",
 ]
 
 [[package]]
