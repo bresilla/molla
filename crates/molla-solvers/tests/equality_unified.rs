@@ -7,6 +7,7 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::{FeatherstoneSolver, Solver, XpbdSolver};
 
 const DT: Real = 1.0 / 240.0;
+const RIGID_SUBSTEPS: usize = 32;
 const A: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 const D: Vec3 = Vec3::new(1.2, 0.0, 0.0);
 const CRANK: Real = 0.4;
@@ -193,27 +194,31 @@ fn run(bar: &FourBar, solver: &mut dyn Solver, seconds: Real) -> (Real, Real) {
 }
 
 #[test]
-#[ignore = "measured 6.8e-6 m at dt 1/240: the velocity-level loop rows leave an O(h^2) gap per \
-            substep (1.7e-6 at 1/480, 4.3e-7 at 1/960)"]
 fn connect_closed_four_bar_holds_under_rigid_world() {
     let bar = tree_four_bar(false);
     let mut world = RigidWorld::from_model(&bar.model).unwrap();
+    world.solver.substeps = RIGID_SUBSTEPS;
     let (drift, swing) = run(&bar, &mut world, 10.0);
     eprintln!("rigid world connect drift {drift:e} m, crank swing {swing} rad");
     assert!(swing > 0.2, "four-bar did not move: {swing}");
-    assert!(drift < 1e-6, "connect drift {drift:e} m");
+    assert!(
+        drift < 1e-6,
+        "connect drift {drift:e} m at {RIGID_SUBSTEPS} substeps (measured 4.3e-7)"
+    );
 }
 
 #[test]
-#[ignore = "measured 7.0e-6 at dt 1/240: the velocity-level loop rows leave an O(h^2) gap per \
-            substep (1.7e-6 at 1/480, 4.4e-7 at 1/960)"]
 fn weld_closed_four_bar_holds_under_rigid_world() {
     let bar = tree_four_bar(true);
     let mut world = RigidWorld::from_model(&bar.model).unwrap();
+    world.solver.substeps = RIGID_SUBSTEPS;
     let (drift, swing) = run(&bar, &mut world, 10.0);
     eprintln!("rigid world weld drift {drift:e}, crank swing {swing} rad");
     assert!(swing > 0.2, "four-bar did not move: {swing}");
-    assert!(drift < 1e-6, "weld drift {drift:e}");
+    assert!(
+        drift < 1e-6,
+        "weld drift {drift:e} at {RIGID_SUBSTEPS} substeps (measured 4.4e-7)"
+    );
 }
 
 #[test]
