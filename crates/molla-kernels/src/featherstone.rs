@@ -2814,7 +2814,8 @@ mod scratch_tests {
         assert_eq!(articulation_scratch_capacity(&[0, 32, 33]), 32);
         assert_eq!(articulation_scratch_capacity(&[0, 33]), 33);
         assert_eq!(articulation_scratch_capacity(&[0, 64, 65]), 64);
-        assert_eq!(articulation_scratch_capacity(&[0, 65]), 64);
+        assert_eq!(articulation_scratch_capacity(&[0, 65]), 65);
+        assert_eq!(articulation_scratch_capacity(&[0, 129]), 128);
     }
 
     #[test]
