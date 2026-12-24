@@ -1,0 +1,84 @@
+# Granular media
+
+`molla-granular` (re-exported as `molla::granular`) simulates sand, soil,
+gravel and grain on the GPU. The medium is a set of material points advanced
+with MLS-MPM and affine (APIC) transfers on a dense background grid.
+
+| Piece | What it does |
+|---|---|
+| `GranularWorld` | particle and grid buffers, CFL-limited substeps, readback |
+| `GranularMaterial` | density, Young's modulus, Poisson ratio, friction angle, optional hardening; `dry_sand()` preset |
+| `Emitter` | nozzle that seeds jittered layers at a given speed |
+| `Collider` | analytic half-space, sphere, box, capsule, cylinder or sampled SDF grid, with Coulomb friction |
+| `Body` | collider integrated on the GPU against the grains (`body_update`) |
+| `DrivenWheel` | rigid wheel driven at a set forward speed and slip, free to sink under a vertical load |
+| `terramechanics` | Wong-Reece rigid-wheel reference: Bekker pressure-sinkage and Janosi-Hanamoto shear |
+| `measure` | height fields, heap slope, radial profile and deposit front of a particle set |
+| `cpu` | single-threaded host implementation of the GPU substep |
+
+## Constitutive model
+
+Each point carries an elastic deformation gradient. Stress follows Hencky
+elasticity; plastic flow is a Drucker-Prager return mapping on the principal
+log-strains. A stored volume correction lets separated grains carry no stress
+until they touch again.
+
+## Stepping
+
+```rust,ignore
+use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
+
+let engine = molla_granular::engine()?;
+let cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.6, 0.5]);
+let mut sand = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand())?;
+sand.add_emitter(Emitter::new([0.0, 0.5, 0.0], [0.0, -1.0, 0.0], 0.03, 1.0));
+for _ in 0..600 {
+    sand.step(1.0 / 60.0)?;
+}
+let grains = sand.read_particles()?;
+```
+
+`step(dt)` splits `dt` into substeps bounded by the CFL number and
+`max_substep`, encodes them in chunks of 16 per submit, and returns the
+substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
+mean wrench the medium exerted on a body over the last step, with torque
+about the collider centre.
+
+## Coupling with `RigidWorld`
+
+`molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the
+medium. Each `GranularLink` names a body, a collider shape and its pose in the
+body frame:
+
+```rust,ignore
+use molla::granular::ColliderShape;
+use molla::solvers::granular_coupling::{GranularCoupling, GranularLink};
+
+let links = vec![GranularLink::new(wheel, ColliderShape::Cylinder {
+    radius: 0.05,
+    half_height: 0.0125,
+})
+.with_friction(0.5)];
+let mut coupling = GranularCoupling::new(&rigid, &mut sand, links, 8)?;
+coupling.step(&mut rigid, &mut sand, 1.0 / 60.0)?;
+let load = coupling.load(0);
+```
+
+Per exchange the proxy body takes the rigid body's pose and twist, the medium
+advances, and the proxy's mean load is added to the rigid body as a world
+wrench about its centre of mass for the same interval, then removed. The
+wrench goes through the persistent body force, not a host force callback.
+
+## Tests
+
+| Lane | Checks |
+|---|---|
+| `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, terramechanics |
+| `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
+| `make test-granular-repose` | angle of repose of a poured heap |
+| `make test-granular-collapse` | column collapse runout against Lube et al. |
+| `make test-granular-silo` | silo discharge against Beverloo |
+| `make test-granular-bodies` | resting box load, penetration against impact energy |
+| `make test-granular-wheel` | plate sinkage and wheel loads against Wong-Reece |
+| `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
+| `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |

@@ -45,16 +45,16 @@ impl Admission<'_> {
             .expect("live cache admission");
         let build = state.builds.swap_remove(index);
         let mut retired = None;
-        if let Some(program) = program {
-            if Arc::ptr_eq(&state.epoch, &self.epoch) {
-                state.entries.push_back(Entry {
-                    kind: build.kind,
-                    variant: build.variant,
-                    program,
-                });
-                if state.entries.len() > self.cache.capacity {
-                    retired = state.entries.pop_front();
-                }
+        if let Some(program) = program
+            && Arc::ptr_eq(&state.epoch, &self.epoch)
+        {
+            state.entries.push_back(Entry {
+                kind: build.kind,
+                variant: build.variant,
+                program,
+            });
+            if state.entries.len() > self.cache.capacity {
+                retired = state.entries.pop_front();
             }
         }
         self.released = true;

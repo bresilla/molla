@@ -427,13 +427,14 @@ impl SpaceSensors {
             return Err(Error::Build("star tracker body is missing".into()));
         }
         let finite_nonneg = |v: Real| v.is_finite() && v >= 0.0;
-        if !(spec.sample_rate_hz.is_finite() && spec.sample_rate_hz > 0.0)
-            || !finite_nonneg(spec.latency_s)
-            || !finite_nonneg(spec.cross_axis_noise_rad)
-            || !finite_nonneg(spec.boresight_noise_rad)
-            || !finite_nonneg(spec.sun_exclusion_rad)
-            || !finite_nonneg(spec.max_slew_rate_rad_s)
-        {
+        let valid = spec.sample_rate_hz.is_finite()
+            && spec.sample_rate_hz > 0.0
+            && finite_nonneg(spec.latency_s)
+            && finite_nonneg(spec.cross_axis_noise_rad)
+            && finite_nonneg(spec.boresight_noise_rad)
+            && finite_nonneg(spec.sun_exclusion_rad)
+            && finite_nonneg(spec.max_slew_rate_rad_s);
+        if !valid {
             return Err(Error::Build("invalid star tracker specification".into()));
         }
         let channel = Channel::new(
@@ -466,17 +467,20 @@ impl SpaceSensors {
             return Err(Error::Build("LiDAR host or target body is missing".into()));
         }
         let finite_nonneg = |v: Real| v.is_finite() && v >= 0.0;
-        if !(spec.sample_rate_hz.is_finite() && spec.sample_rate_hz > 0.0)
-            || !finite_nonneg(spec.latency_s)
-            || !finite_nonneg(spec.min_range_m)
-            || !(spec.max_range_m.is_finite() && spec.max_range_m > spec.min_range_m)
-            || !(spec.fov_half_angle_rad.is_finite() && spec.fov_half_angle_rad > 0.0)
-            || !finite_nonneg(spec.range_noise_m)
-            || !finite_nonneg(spec.range_noise_scale)
-            || !finite_nonneg(spec.bearing_noise_rad)
-            || !finite_nonneg(spec.range_rate_noise_mps)
-            || !finite_nonneg(spec.pose_att_noise_rad)
-        {
+        let valid = spec.sample_rate_hz.is_finite()
+            && spec.sample_rate_hz > 0.0
+            && finite_nonneg(spec.latency_s)
+            && finite_nonneg(spec.min_range_m)
+            && spec.max_range_m.is_finite()
+            && spec.max_range_m > spec.min_range_m
+            && spec.fov_half_angle_rad.is_finite()
+            && spec.fov_half_angle_rad > 0.0
+            && finite_nonneg(spec.range_noise_m)
+            && finite_nonneg(spec.range_noise_scale)
+            && finite_nonneg(spec.bearing_noise_rad)
+            && finite_nonneg(spec.range_rate_noise_mps)
+            && finite_nonneg(spec.pose_att_noise_rad);
+        if !valid {
             return Err(Error::Build("invalid LiDAR specification".into()));
         }
         let channel = Channel::new(

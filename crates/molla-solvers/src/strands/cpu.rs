@@ -10,7 +10,7 @@ pub struct ConstraintRow {
     pub compliance: Real,
 }
 
-fn rotation_vector(rotation: Quat) -> Vec3 {
+pub(super) fn rotation_vector(rotation: Quat) -> Vec3 {
     let mut q = rotation.normalize();
     if q.w < 0.0 {
         q = -q;
@@ -26,12 +26,49 @@ fn rotation_vector(rotation: Quat) -> Vec3 {
 
 /// Objective translation and principal rotation-vector residuals with exact Jacobians.
 pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
-    let qa = a.motion.pose.rotation;
-    let ra = qa * (bond.anchors[0] - a.mass.local_com);
-    let rb = b.motion.pose.rotation * (bond.anchors[1] - b.mass.local_com);
-    let delta = b.center() + rb - a.center() - ra;
-    let translation = qa.conjugate() * delta - bond.rest_offset;
-    let error = qa.conjugate() * b.motion.pose.rotation * bond.rest_rotation.conjugate();
+    let weakening = (1.0 - bond.damage).max(1e-6);
+    frame_rows(
+        Frame {
+            rotation: a.motion.pose.rotation,
+            center: a.center(),
+            arm: a.motion.pose.rotation * (bond.anchors[0] - a.mass.local_com),
+        },
+        Frame {
+            rotation: b.motion.pose.rotation,
+            center: b.center(),
+            arm: b.motion.pose.rotation * (bond.anchors[1] - b.mass.local_com),
+        },
+        bond.rest_offset,
+        bond.rest_rotation,
+        bond.material.translation / weakening,
+        bond.material.rotation / weakening,
+    )
+}
+
+/// Body frame seen by a six-row joint: rotation, centre of mass and world anchor arm.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Frame {
+    pub rotation: Quat,
+    pub center: Vec3,
+    pub arm: Vec3,
+}
+
+/// Rows holding B's anchor at A's anchor plus `rest_offset` (A frame) and the relative
+/// rotation at `rest_rotation`, with per-axis compliances in A's frame.
+pub(super) fn frame_rows(
+    a: Frame,
+    b: Frame,
+    rest_offset: Vec3,
+    rest_rotation: Quat,
+    translation_compliance: Vec3,
+    rotation_compliance: Vec3,
+) -> [ConstraintRow; 6] {
+    let qa = a.rotation;
+    let ra = a.arm;
+    let rb = b.arm;
+    let delta = b.center + rb - a.center - ra;
+    let translation = qa.conjugate() * delta - rest_offset;
+    let error = qa.conjugate() * b.rotation * rest_rotation.conjugate();
     let vector = rotation_vector(error);
     let theta2 = vector.length_squared();
     let jacobian_term = if theta2 < 1e-6 {
@@ -41,7 +78,6 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
         (1.0 - half / half.tan()) / theta2
     };
     let axes = [Vec3::X, Vec3::Y, Vec3::Z];
-    let weakening = (1.0 - bond.damage).max(1e-6);
     std::array::from_fn(|i| {
         let axis = axes[i % 3];
         if i < 3 {
@@ -50,7 +86,7 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
                 value: translation[i],
                 linear: [-n, n],
                 angular: [n.cross(delta) - ra.cross(n), rb.cross(n)],
-                compliance: bond.material.translation[i] / weakening,
+                compliance: translation_compliance[i],
             }
         } else {
             let n = qa
@@ -61,7 +97,7 @@ pub fn bond_rows(bond: &Bond, a: &Fiber, b: &Fiber) -> [ConstraintRow; 6] {
                 value: vector[i - 3],
                 linear: [Vec3::ZERO; 2],
                 angular: [-n, n],
-                compliance: bond.material.rotation[i - 3] / weakening,
+                compliance: rotation_compliance[i - 3],
             }
         }
     })
@@ -324,6 +360,15 @@ fn damp(row: ConstraintRow, a: &mut Fiber, b: &mut Fiber, factor: Real) -> Resul
 
 /// CPU reference step; errors leave the input graph and all motion unchanged.
 pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepReport> {
+    step_inner(model, config, None)
+}
+
+/// CPU step with optional rigid proxies solved alongside the fibers.
+pub(super) fn step_inner(
+    model: &mut StrandModel,
+    config: StepConfig,
+    mut rigid: Option<&mut super::rigid::Coupled>,
+) -> Result<StepReport> {
     config.validate()?;
     let grab_index = config
         .grab
@@ -360,6 +405,9 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             super::contact::Contacts::detect(&next, margin, config.contact_exclusion_hops)
         })
         .transpose()?;
+    if let Some(rigid) = rigid.as_deref_mut() {
+        rigid.detect(&next)?;
+    }
     let iterations = config
         .coupled
         .map_or(config.iterations, |c| c.nonlinear_iterations);
@@ -386,6 +434,9 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
         for _ in 0..config.iterations.div_ceil(iterations) {
             if let Some(contacts) = &mut contacts {
                 contacts.project(&mut next)?;
+            }
+            if let Some(rigid) = rigid.as_deref_mut() {
+                rigid.project(&mut next, config.dt)?;
             }
             if let Some(height) = config.ground_height {
                 for (fiber, lambda) in next.fibers.iter_mut().zip(&mut ground_lambdas) {
@@ -432,6 +483,9 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
         fiber.motion.linear_velocity += (fiber.center() - center) / config.dt;
         let delta = fiber.motion.pose.rotation * motion.pose.rotation.conjugate();
         fiber.motion.angular_velocity += rotation_vector(delta) / config.dt;
+    }
+    if let Some(rigid) = rigid.as_deref_mut() {
+        rigid.finish_positions(config.dt);
     }
     let mut report = StepReport::default();
     for (j, bond) in next.bonds.iter_mut().enumerate() {
@@ -512,6 +566,9 @@ pub fn step_cpu(model: &mut StrandModel, config: StepConfig) -> Result<StepRepor
             config.dt,
             config.pair_restitution,
         )?;
+    }
+    if let Some(rigid) = rigid {
+        rigid.velocities(&mut next, config.dt)?;
     }
     if !report.elastic_energy.is_finite() {
         return Err(invalid("nonfinite elastic energy"));

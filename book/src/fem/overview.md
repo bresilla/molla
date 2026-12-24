@@ -144,7 +144,7 @@ implementation in.
 | [solvers.md](./solvers.md)                    | `solver.rs`, `russell.rs`              |
 | [p2.md](./p2.md)                              | `p2_element.rs`                        |
 | [dg.md](./dg.md) and sub-chapters             | `dg_element.rs`, `dg_time_integrator.rs` |
-| [stokes_ns.md](./stokes_ns.md)                | `stokes.rs`, `stokes_gpu.rs`, `fft_ns.rs` |
+| [stokes_ns.md](./stokes_ns.md)                | `stokes.rs`, `stokes_gpu.rs`              |
 | [apic.md](./apic.md)                          | `apic_coupling.rs`, `apic_coupling_gpu.rs` |
 | [adjoint.md](./adjoint.md)                    | `adjoint.rs`                           |
 | [amr.md](./amr.md)                            | `amr_mesh.rs`                          |

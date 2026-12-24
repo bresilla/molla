@@ -571,6 +571,7 @@ impl BarrierSolver {
                 bq_out.copy_from_slice(q_in);
                 bqd_out.copy_from_slice(qd_in);
             }
+            #[allow(clippy::unnecessary_unwrap)]
             let gpu = self.gpu.as_mut().expect("gpu backend present");
             if let Some(sim) = replacement {
                 gpu.sim = Some(sim);

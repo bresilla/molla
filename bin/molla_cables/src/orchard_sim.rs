@@ -638,7 +638,7 @@ impl Orchard {
                 .commit_spray(dt, self.drone.pose()?, velocity.linear);
             spray.emit(dt, self.drone.pose()?, velocity.linear, velocity.angular)?;
         }
-        if flying && self.frames % 12 == 0 {
+        if flying && self.frames.is_multiple_of(12) {
             for track in &mut self.leaf_tracks {
                 if track.samples.len() < 600 {
                     let p = self.particles[track.index];
@@ -698,7 +698,7 @@ impl Orchard {
             self.microstep(engine, true)?;
         }
         let position = self.drone.pose()?.position;
-        if self.frames % 6 == 0 && self.flight_dynamics.len() < 1800 {
+        if self.frames.is_multiple_of(6) && self.flight_dynamics.len() < 1800 {
             let pose = self.drone.pose()?;
             let v = self.drone.velocity()?;
             let axis = pose.rotation * Vec3::Z;
@@ -730,7 +730,7 @@ impl Orchard {
                 - orchard_model::ROW_HALF_LENGTH;
             *distance = distance.min((position.x - x).hypot(position.z - z));
         }
-        if self.frames % 60 == 0 && self.flight_trace.len() <= 180 {
+        if self.frames.is_multiple_of(60) && self.flight_trace.len() <= 180 {
             self.flight_trace
                 .push([self.time(), position.x, position.y, position.z]);
         }
@@ -741,7 +741,7 @@ impl Orchard {
         self.tracer_velocities = self.air.sample(engine, &self.tracer_points)?;
         self.stage_seconds[10] += sampling_stamp.elapsed().as_secs_f64();
         let rotor_frames = self.drone.rotor_frames()?;
-        if self.frames % 6 == 0 {
+        if self.frames.is_multiple_of(6) {
             for (leaf, particle) in self
                 .leaves
                 .iter()
@@ -771,7 +771,7 @@ impl Orchard {
                 || p.z < self.grid.origin().z + 0.3
                 || p.z > self.grid.upper().z - 0.3
                 || p.y > 4.5
-                || (self.frames + i * 3) % 120 == 0
+                || (self.frames + i * 3).is_multiple_of(120)
             {
                 *p = rotor_frames[i % 4].position
                     + Vec3::new(
@@ -1086,7 +1086,7 @@ mod tests {
         assert_eq!(flight_target(31.5, 3.0).z, orchard_model::ROW_HALF_LENGTH);
         assert!(flight_reference(2.4, 3.0).acceleration.z > 0.0);
         assert!(flight_reference(30.6, 3.0).acceleration.z < 0.0);
-        assert!(LEG_SECONDS * 0.65 > 2.0 * orchard_model::ROW_HALF_LENGTH + 2.0);
+        const { assert!(LEG_SECONDS * 0.65 > 2.0 * orchard_model::ROW_HALF_LENGTH + 2.0) };
         let grid = air_grid().unwrap();
         for i in 0..FLIGHT_SECONDS as usize {
             let p = flight_target(i as f64, 3.0);
@@ -1166,7 +1166,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(LEAF_STRENGTH_SCALE > 1.0 && LEAF_STRENGTH_SCALE < 1.5);
+        const { assert!(LEAF_STRENGTH_SCALE > 1.0 && LEAF_STRENGTH_SCALE < 1.5) };
         assert!(!baseline.attached && stronger.attached);
         assert!((baseline.peak_force - stronger.peak_force).abs() < 1e-12);
         let anchor = Anchor {

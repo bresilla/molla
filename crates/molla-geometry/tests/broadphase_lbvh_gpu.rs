@@ -273,19 +273,10 @@ fn lbvh_perf_beats_cpu_sap_on_10k_scene() {
 
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn lbvh_100k_shape_stress_build_under_30ms() {
-    // Stage 19.1 stress test: ~47^3 ≈ 103823 spheres in a 25-m cube.
-    // Sparse layout (radius small relative to spacing) so the pair
-    // count stays representative of robotics-scale scenes — we want
-    // to demonstrate the GPU radix-sort + build pipeline scales
-    // past where Stage 19 v1 wallclock-dominated.
-    //
-    // PLAN.md DoD: 100k builds in < 30 ms. With Stage 19.1's GPU
-    // radix sort the build is GPU-resident end to end; the only
-    // host-side per-frame cost is the AABB collection + Morton
-    // codegen.
-    let (mut model, state) = build_sphere_shower(47, 25.0, 0.10);
-    eprintln!("100k stress: {} shapes", model.shape_count);
+fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
+    // 47^3 = 103823 spheres in a 25 m cube whose AABBs overlap their grid
+    // neighbours. Build timing for 100k shapes is in benches/bench_lbvh_build.rs.
+    let (mut model, state) = build_sphere_shower(47, 25.0, 0.30);
     let engine = Engine::new_gpu().expect("gpu");
     let device = engine.device().unwrap().clone();
     let queue = engine.queue().unwrap().clone();
@@ -293,39 +284,99 @@ fn lbvh_100k_shape_stress_build_under_30ms() {
 
     let mut lbvh =
         LbvhBroadPhase::new(device.clone(), queue.clone(), 131_072, 4_194_304).expect("lbvh init");
+    let cpu_set = collect_sap_pairs(&model, &state);
+    assert!(!cpu_set.is_empty());
 
-    // Warm-up.
-    let _ = lbvh
-        .dispatch_from_model(&model, &state, model.contact_margin)
-        .expect("warm-up");
-
-    let mut best_us = u128::MAX;
-    let mut last_pair_count = 0usize;
+    // Repeated full rebuilds on the same buffers must keep the exact pair set.
     for _ in 0..3 {
-        let t0 = std::time::Instant::now();
         let pairs = lbvh
             .dispatch_from_model(&model, &state, model.contact_margin)
             .expect("dispatch");
-        let dt = t0.elapsed().as_micros();
-        last_pair_count = pairs.a.len();
-        eprintln!(
-            "lbvh 100k: {} pairs, {:.2} ms",
+        assert!(
+            !pairs.overflowed,
+            "pair buffer overflowed (got {} pairs, cap {})",
             pairs.a.len(),
-            dt as f64 / 1000.0
+            lbvh.pair_capacity()
         );
-        if dt < best_us {
-            best_us = dt;
-        }
+        let gpu_set = collect_gpu_pairs(&pairs);
+        assert_eq!(cpu_set.len(), gpu_set.len(), "pair count mismatch");
+        assert_eq!(cpu_set, gpu_set, "pair set mismatch");
     }
-    eprintln!(
-        "lbvh 100k best: {:.2} ms ({} pairs)",
-        best_us as f64 / 1000.0,
-        last_pair_count
-    );
+}
+
+/// 10-bit to 30-bit interleave used by the LBVH Morton codes.
+fn spread_bits(v: u32) -> u32 {
+    let mut x = v & 0x3ff;
+    x = (x | (x << 16)) & 0x030000ff;
+    x = (x | (x << 8)) & 0x0300f00f;
+    x = (x | (x << 4)) & 0x030c30c3;
+    (x | (x << 2)) & 0x09249249
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn lbvh_radix_sort_orders_morton_keys_like_cpu_stable_sort() {
+    // Two corner anchors span exactly 1024 cells per axis; every other box is
+    // centred mid-cell, so its 30-bit key is known exactly. Every fourth box
+    // repeats the previous cell to create duplicate keys.
+    let n = 40_000usize;
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut cells = vec![[0u32; 3], [1023u32; 3]];
+    while cells.len() < n {
+        if cells.len() % 4 == 3 {
+            cells.push(*cells.last().unwrap());
+            continue;
+        }
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let bits = (seed >> 34) as u32;
+        cells.push([bits & 0x3ff, (bits >> 10) & 0x3ff, (bits >> 20) & 0x3ff]);
+    }
+    let center = |i: usize, axis: usize| match i {
+        0 => 0.0,
+        1 => 1024.0,
+        _ => cells[i][axis] as f64 + 0.5,
+    };
+    let aabbs: Vec<(V3, V3)> = (0..n)
+        .map(|i| {
+            let c = V3::new(center(i, 0), center(i, 1), center(i, 2));
+            (c - V3::splat(0.25), c + V3::splat(0.25))
+        })
+        .collect();
+    let keys: Vec<u32> = cells
+        .iter()
+        .map(|c| spread_bits(c[0]) | (spread_bits(c[1]) << 1) | (spread_bits(c[2]) << 2))
+        .collect();
+    let mut expected: Vec<(u32, u32)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, i as u32))
+        .collect();
+    expected.sort_by_key(|&(k, _)| k);
+
+    let engine = Engine::new_gpu().expect("gpu");
+    let mut lbvh = LbvhBroadPhase::new(
+        engine.device().unwrap().clone(),
+        engine.queue().unwrap().clone(),
+        65_536,
+        65_536,
+    )
+    .expect("lbvh init");
+    let pairs = lbvh.dispatch(&aabbs).expect("dispatch");
+    assert!(!pairs.overflowed);
+    let (codes, idx) = lbvh.debug_sorted_keys(n).expect("readback");
+
     assert!(
-        best_us <= 30_000,
-        "GPU LBVH 100k build should be ≤ 30 ms; got {} us",
-        best_us,
+        codes.windows(2).all(|w| w[0] <= w[1]),
+        "sorted codes decrease"
+    );
+    let expected_codes: Vec<u32> = expected.iter().map(|&(k, _)| k).collect();
+    let expected_idx: Vec<u32> = expected.iter().map(|&(_, i)| i).collect();
+    assert_eq!(codes, expected_codes, "sorted codes differ from CPU sort");
+    assert_eq!(
+        idx, expected_idx,
+        "leaf permutation differs from CPU stable sort"
     );
 }
 

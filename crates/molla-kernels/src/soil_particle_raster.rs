@@ -160,7 +160,7 @@ impl ParticleRasterKernel {
         ];
         for (buffer, size) in buffers.iter().zip(sizes) {
             if buffer.size() < size
-                || buffer.size() > u64::from(limits.max_storage_buffer_binding_size)
+                || buffer.size() > limits.max_storage_buffer_binding_size
                 || !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
             {
                 return Err(Error::Solver(
@@ -170,7 +170,7 @@ impl ParticleRasterKernel {
         }
         for bytes in [bins_bytes, members_bytes] {
             if bytes > limits.max_buffer_size
-                || bytes > u64::from(limits.max_storage_buffer_binding_size)
+                || bytes > limits.max_storage_buffer_binding_size
             {
                 return Err(Error::Solver(
                     "soil raster: scratch exceeds device limits".into(),

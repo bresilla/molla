@@ -328,6 +328,17 @@ impl Capture {
     }
 }
 
+impl Drop for Capture {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.writer.take();
+            let _ = self.encoder.kill();
+            let _ = self.encoder.wait();
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,16 +362,5 @@ mod tests {
         assert!(Capture::new(&path).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"existing movie");
         std::fs::remove_file(path).unwrap();
-    }
-}
-
-impl Drop for Capture {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.writer.take();
-            let _ = self.encoder.kill();
-            let _ = self.encoder.wait();
-            let _ = std::fs::remove_file(&self.temporary);
-        }
     }
 }

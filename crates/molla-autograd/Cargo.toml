@@ -5,17 +5,21 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "CPU autograd and adjoint utilities for molla."
+description = "Differentiable stepping contract, adjoints and gradient checking for molla."
 
 [lints]
 workspace = true
 
 [dependencies]
+molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
+molla-optim = { path = "../molla-optim" }
+molla-sim = { path = "../molla-sim", default-features = false }
+molla-storage = { path = "../molla-storage", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
-molla-optim = { path = "../molla-optim" }
+molla-solvers = { path = "../molla-solvers" }
 
 [[bench]]
 name = "bench_autograd_featherstone"

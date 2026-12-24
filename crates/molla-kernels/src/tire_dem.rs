@@ -5078,7 +5078,7 @@ impl TireDemGpuKernel {
             validate_dem_resident_terrain_params(state.grain_count, reference_heights, params)?
                 as u64;
         let limits = device.limits();
-        if cells * 16 > u64::from(limits.max_storage_buffer_binding_size)
+        if cells * 16 > limits.max_storage_buffer_binding_size
             || cells * 16 > limits.max_buffer_size
         {
             return Err(Error::Solver(

@@ -626,23 +626,6 @@ impl FeatherstoneSolver {
     }
 
     #[cfg(feature = "gpu")]
-    pub(crate) fn set_gpu_dispatch_timestamps(
-        &mut self,
-        timestamps: Option<(wgpu::QuerySet, [u32; 2])>,
-    ) {
-        if let FeatherstoneBackend::Gpu(gpu) = &mut self.backend {
-            gpu.kernel.set_dispatch_timestamps(timestamps);
-        }
-    }
-
-    #[cfg(feature = "gpu")]
-    pub(crate) fn set_gpu_dispatch_end_timestamp(&mut self, query: wgpu::QuerySet, index: u32) {
-        if let FeatherstoneBackend::Gpu(gpu) = &mut self.backend {
-            gpu.kernel.set_dispatch_end_timestamp(query, index);
-        }
-    }
-
-    #[cfg(feature = "gpu")]
     pub(crate) fn encode_refresh_gpu(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,

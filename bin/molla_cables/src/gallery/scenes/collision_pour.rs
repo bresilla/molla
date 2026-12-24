@@ -313,7 +313,7 @@ fn grid_mesh(field: &Heightfield) -> TriMesh {
 
 fn terrain_color(base: Color32, i: u32, j: u32, half: usize, p: &[Vec3; 3]) -> Color32 {
     let lift = p.iter().map(|q| q.y).sum::<Real>() / 3.0 - LIFT;
-    let checker = if (i + j) % 2 == 0 { 1.0 } else { 0.9 };
+    let checker = if (i + j).is_multiple_of(2) { 1.0 } else { 0.9 };
     let split = if half == 0 { 1.0 } else { 0.95 };
     let f = checker * split * (0.82 + 0.4 * lift);
     let s = |v: u8| (Real::from(v) * f).clamp(0.0, 255.0) as u8;

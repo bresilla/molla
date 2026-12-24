@@ -18,7 +18,7 @@ struct Face {
 fn hub(i: usize) -> Vec3 {
     Vec3::new(
         if i < 2 { -1.0 } else { 1.0 },
-        if i % 2 == 0 { -1.0 } else { 1.0 },
+        if i.is_multiple_of(2) { -1.0 } else { 1.0 },
         0.0,
     )
 }

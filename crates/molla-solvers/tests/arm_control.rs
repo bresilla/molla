@@ -1,5 +1,7 @@
 //! Tests for RNEA gravity compensation and Cartesian ArmController (CPU + GPU).
 
+#![cfg_attr(not(feature = "gpu"), allow(unused_imports))]
+
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, Model, ModelBuilder, eval_fk};

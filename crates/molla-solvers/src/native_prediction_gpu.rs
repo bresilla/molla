@@ -328,47 +328,6 @@ impl PreparedNativePrediction {
         output: &mut State,
         dt: f64,
     ) -> Result<()> {
-        self.step_profiled(solver, model, control, input, output, dt, None)
-    }
-
-    pub(crate) fn step_profiled(
-        &self,
-        solver: &mut FeatherstoneSolver,
-        model: &Model,
-        control: &Control,
-        input: &State,
-        output: &mut State,
-        dt: f64,
-        timestamps: Option<(wgpu::QuerySet, [u32; 2])>,
-    ) -> Result<()> {
-        self.predict_profiled(solver, model, control, input, output, dt, timestamps, true)
-    }
-
-    /// Writes rates and deltas only; the caller must finish drift before publishing poses.
-    pub(crate) fn rates_profiled(
-        &self,
-        solver: &mut FeatherstoneSolver,
-        model: &Model,
-        control: &Control,
-        input: &State,
-        output: &mut State,
-        dt: f64,
-        timestamps: Option<(wgpu::QuerySet, [u32; 2])>,
-    ) -> Result<()> {
-        self.predict_profiled(solver, model, control, input, output, dt, timestamps, false)
-    }
-
-    fn predict_profiled(
-        &self,
-        solver: &mut FeatherstoneSolver,
-        model: &Model,
-        control: &Control,
-        input: &State,
-        output: &mut State,
-        dt: f64,
-        timestamps: Option<(wgpu::QuerySet, [u32; 2])>,
-        drift: bool,
-    ) -> Result<()> {
         validate(model, control, solver)?;
         solver.validate_gpu_prediction_device(&self.device)?;
         self.graph.validate_model(model, dt)?;
@@ -400,13 +359,7 @@ impl PreparedNativePrediction {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("native prediction controls"),
-                timestamp_writes: timestamps.as_ref().map(|(query_set, indices)| {
-                    wgpu::ComputePassTimestampWrites {
-                        query_set,
-                        beginning_of_pass_write_index: Some(indices[0]),
-                        end_of_pass_write_index: None,
-                    }
-                }),
+                timestamp_writes: None,
             });
             pass.set_pipeline(&self.controls);
             pass.set_bind_group(0, &self.group, &[]);
@@ -414,18 +367,10 @@ impl PreparedNativePrediction {
             molla_core::gpu_metrics::record_dispatch();
         }
         self.graph.encode(&mut encoder);
-        if !drift && let Some((query, indices)) = &timestamps {
-            encoder.write_timestamp(query, indices[1]);
-        }
         self.queue.submit([encoder.finish()]);
         output.joint_qd.mark_device_dirty();
-        if drift {
-            if let Some((query, indices)) = timestamps {
-                solver.set_gpu_dispatch_end_timestamp(query, indices[1]);
-            }
-            solver.drift_gpu(model, input, control, dt, output)?;
-            output.body_f.mark_device_dirty();
-        }
+        solver.drift_gpu(model, input, control, dt, output)?;
+        output.body_f.mark_device_dirty();
         Ok(())
     }
 

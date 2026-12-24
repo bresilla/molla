@@ -124,9 +124,11 @@ fn single_lane_private_dynamics_preserves_mutating_constraints() {
 #[test]
 fn single_lane_execution_preserves_bounds_and_source() {
     let execution = FeatherstoneExecution::ExperimentalSingleLane;
-    let mut limits = wgpu::Limits::default();
-    limits.max_compute_workgroup_storage_size = 256;
-    limits.max_compute_workgroups_per_dimension = 3;
+    let mut limits = wgpu::Limits {
+        max_compute_workgroup_storage_size: 256,
+        max_compute_workgroups_per_dimension: 3,
+        ..wgpu::Limits::default()
+    };
     assert!(validate_execution(execution, 32, 3, &limits).is_ok());
     assert!(validate_execution(execution, 33, 3, &limits).is_err());
     assert!(validate_execution(execution, 32, 4, &limits).is_err());
