@@ -190,6 +190,17 @@ pub struct Raycaster {
     readback: Option<ReadbackRing>,
 }
 
+/// How an owned-scene query treats the shared hierarchy before tracing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Refit {
+    /// Refit bounds to the current poses and count toward the rebuild interval.
+    Bounds,
+    /// Keep this frame's bounds and count toward the rebuild interval.
+    Reuse,
+    /// Keep the bounds another query refreshed and never rebuild.
+    FollowUp,
+}
+
 struct CachedMesh {
     gpu: MeshBvhGpu,
     source: molla_sim::TriMesh,
@@ -575,7 +586,7 @@ impl Raycaster {
             outputs,
             count,
             max_distance,
-            true,
+            Refit::Bounds,
         )
     }
 
@@ -589,11 +600,12 @@ impl Raycaster {
         outputs: &[wgpu::Buffer],
         count: u32,
         max_distance: f32,
-        mut refresh_bounds: bool,
+        refit: Refit,
     ) -> Result<u64> {
         if count == 0 {
             return Ok(0);
         }
+        let mut refresh_bounds = refit == Refit::Bounds;
         let current = match &self.scene_trace {
             Some(trace) => lock_trace(trace)?.stamp == scene.stamp(),
             None => false,
@@ -605,6 +617,12 @@ impl Raycaster {
             self.query_stats.scene_builds += u64::from(built);
             refresh_bounds = true;
         }
+        let mut never = u32::MAX;
+        let until_rebuild = if refit == Refit::FollowUp {
+            &mut never
+        } else {
+            &mut self.until_rebuild
+        };
         let trace = self.scene_trace.as_ref().expect("initialized trace");
         let (dispatches, prepared, refit_prepared, rebuilt, quality_checked) = lock_trace(trace)?
             .encode(
@@ -616,7 +634,7 @@ impl Raycaster {
             count,
             max_distance,
             refresh_bounds,
-            &mut self.until_rebuild,
+            until_rebuild,
         )?;
         self.query_stats.scene_preparations += prepared;
         self.query_stats.refit_preparations += refit_prepared;
@@ -832,7 +850,38 @@ impl Raycaster {
             n,
             max_distance,
             scene,
-            sample == 0,
+            if sample == 0 {
+                Refit::Bounds
+            } else {
+                Refit::Reuse
+            },
+        )
+    }
+
+    /// Trace rays another kernel wrote on device, after a query of the same scene and
+    /// rebuild policy refreshed the shared hierarchy earlier in `encoder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_follow_up(
+        &mut self,
+        engine: &Engine,
+        encoder: &mut wgpu::CommandEncoder,
+        model: &Model,
+        state: &State,
+        n: usize,
+        max_distance: Real,
+        scene: Option<&SensorScene>,
+    ) -> Result<u64> {
+        self.ray_origin.mark_device_dirty();
+        self.ray_direction.mark_device_dirty();
+        self.encode_uploaded(
+            engine,
+            encoder,
+            model,
+            state,
+            n,
+            max_distance,
+            scene,
+            Refit::FollowUp,
         )
     }
 
@@ -866,7 +915,7 @@ impl Raycaster {
             n,
             max_distance,
             scene,
-            true,
+            Refit::Bounds,
         )?;
         queue.submit([encoder.finish()]);
         self.query_stats.submissions += 1;
@@ -883,7 +932,7 @@ impl Raycaster {
         n: usize,
         max_distance: Real,
         scene: Option<&SensorScene>,
-        refresh_bounds: bool,
+        refit: Refit,
     ) -> Result<u64> {
         let device = engine
             .device()
@@ -912,7 +961,7 @@ impl Raycaster {
                 &outputs,
                 n as u32,
                 max_distance as f32,
-                refresh_bounds,
+                refit,
             )?;
             self.hit_t.mark_device_dirty();
             self.hit_shape.mark_device_dirty();

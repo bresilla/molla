@@ -4,9 +4,9 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Quat, Transform, Vec3};
 use molla_sensors::{
-    CameraBatch, CameraChannels, CameraSpec, DeviceSnapshotConfig, DeviceSnapshotPool, ImageJob,
-    ImageOp, ImageProcessor, ImageProcessorConfig, SensorScene, SensorSceneOptions,
-    TiledCameraConfig,
+    CameraBatch, CameraChannels, CameraLights, CameraSpec, DeviceSnapshotConfig,
+    DeviceSnapshotPool, ImageJob, ImageOp, ImageProcessor, ImageProcessorConfig, SensorScene,
+    SensorSceneOptions, TiledCameraConfig,
     camera_post::*,
     readback::{DeviceBuffer, ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp},
 };
@@ -314,7 +314,7 @@ fn camera_batches_feed_processing_and_snapshot_consumers_without_host_intermedia
         height: 5,
         channels: CameraChannels::COLOR,
         ambient: Vec3::ONE,
-        light_color: Vec3::ZERO,
+        lights: CameraLights::NONE,
         ..Default::default()
     };
     let specs = [

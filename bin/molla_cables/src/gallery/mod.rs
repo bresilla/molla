@@ -125,6 +125,7 @@ scenes! {
     sensor_arm,
     sensor_rover,
     sensor_field,
+    camera_lights,
     collision_pour,
     hammock,
     sand_pour,
@@ -164,7 +165,7 @@ mod tests {
     }
 
     /// Scenes that need a GPU adapter to build.
-    const GPU_SCENES: &[&str] = &["dam_break_boxes"];
+    const GPU_SCENES: &[&str] = &["dam_break_boxes", "sensor_field", "camera_lights"];
     /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
     const SMOKE_EXEMPT: &[(&str, &str)] =
         &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];

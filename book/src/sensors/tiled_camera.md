@@ -2,7 +2,7 @@
 
 `TiledCamera` is Molla's batched, multi-channel pinhole/thin-lens camera
 sensor. A single `dispatch()` submits the passes for every camera in the batch
-and writes per-pixel `(depth, color, normal, albedo, shape_index)`
+and writes per-pixel `(depth, color, normal, albedo, shape_index, hdr_color)`
 into device buffers of shape `(num_cameras, height, width)`.
 
 Owned-scene invalid poses produce depth `-2` and shape ID `u32::MAX - 1`, not
@@ -19,7 +19,8 @@ rendered in lock-step so the policy sees a tensor of shape
 
 Source: `crates/molla-sensors/src/tiled_camera.rs`. Shaders:
 `crates/molla-kernels/shaders/camera_rays.wgsl` (ray generation), shared
-raycast/mesh-query kernels, `camera_shade.wgsl` (channel shading), and
+raycast/mesh-query kernels, `camera_shadow.wgsl` (shadow rays and mask),
+`camera_shade.wgsl` (channel shading), and
 `crates/molla-kernels/shaders/camera_accumulate.wgsl` (aperture accumulation/resolve).
 
 ## Pipeline
@@ -42,7 +43,13 @@ Each aperture sample runs these device stages:
    query-count cadence. Separate frames always refresh, including after canceled
    batches; no bounds-readiness state persists across frame encodings.
 
-3. **Shading** (`CameraShadeKernel`). Closest-hit distance/normal/shape ID and
+3. **Shadows** (`CameraShadowKernel`), only for lights with `cast_shadows`. For each
+   such light in turn the kernel aims a ray from every lit hit at the light, a second
+   `Raycaster` traces them through the same scene (rigid shapes, meshes, deformables,
+   particle clouds and the camera's world), and the hits set the light's bit in a
+   per-pixel mask. See [lights and shadows](#lights-and-shadows).
+
+4. **Shading** (`CameraShadeKernel`). Closest-hit distance/normal/shape ID and
    per-shape colors produce the selected [`CameraChannels`](#channels). Hits
    at or beyond `max_distance` are misses. Miss depth is -1, ID is `u32::MAX`,
    normal is zero and packed color/albedo are zero. Analytic normals are
@@ -50,7 +57,8 @@ Each aperture sample runs these device stages:
    retain analytic hits first, then the earliest mesh instance.
 
 The center sample writes selected channels. Additional aperture samples write
-only color, accumulating unpacked RGBA8 byte values in GPU floating-point
+only color and HDR color, each with its own shadow rays. HDR color is the linear mean
+of the samples. Color accumulates unpacked RGBA8 byte values in GPU floating-point
 storage. One final resolve divides by the sample count, rounds halfway values
 up and packs RGBA8. This preserves the previous packed-color average: it is
 not linear-light averaging. Depth, normals, albedo and IDs retain the center
@@ -59,8 +67,8 @@ sample without another trace or host restoration.
 All ray/query/shade/accumulate/resolve passes share one submission per nonempty frame.
 There are no intermediate downloads or host image arrays. Camera poses and
 parameters are uploaded; aperture offsets are still generated on the CPU.
-Without COLOR, only the center sample runs and no accumulation resources are
-created. A NONE channel mask submits no work.
+Without COLOR, only the center sample runs, HDR color included, and no
+accumulation resources are created. A NONE channel mask submits no work.
 
 ## Configuration
 
@@ -70,9 +78,8 @@ pub struct TiledCameraConfig {
     pub height: u32,
     pub fov_y_radians: f32,
     pub channels: CameraChannels,
-    pub ambient: Vec3,           // ambient RGB added to every shaded pixel
-    pub light_dir: Vec3,         // world-space directional light vector
-    pub light_color: Vec3,       // directional-light colour (× n·-L)
+    pub ambient: Vec3,           // ambient irradiance every shaded pixel receives
+    pub lights: CameraLights,    // up to eight directional, point and spot lights
     pub max_distance: f32,
     pub near: f32,               // informational, not enforced in v1
     pub optics: PhysicalOptics,
@@ -81,9 +88,9 @@ pub struct TiledCameraConfig {
 }
 ```
 
-`Default` produces a 128×96 pinhole at 60° vertical FOV with a
-warm-white directional light and a soft blue ambient — useful for a
-preview thumbnail without wiring custom lighting.
+`Default` produces a 128×96 pinhole at 60° vertical FOV with one
+warm-white directional light without shadows and a soft blue ambient — useful
+for a preview thumbnail without wiring custom lighting.
 
 Width / height / camera count are fixed at construction time because
 the output buffers are sized then. Everything else can be flipped at
@@ -95,10 +102,14 @@ normal stack only for the frames you log.
 
 Construction checks a default 1 GiB combined host/device camera-array budget
 before allocating buffers. `CameraStorageUsage::for_dimensions(width, height,
-num_cameras)` estimates the shared ray arrays, all five image channels, camera
-poses and pose-packing scratch, the empty color fallback, and reserved aperture
-sums/uniform. All channels count even with `CameraChannels::NONE`; aperture
-storage counts even in pinhole mode. Changing channels or optics therefore does
+num_cameras)` estimates the shared ray arrays, all six image channels, camera
+poses and pose-packing scratch, the empty color and shadow-mask fallbacks, and
+reserved aperture sums/uniform. The shadow pass (a second ray set and a 4-byte
+mask per pixel, `shadow_host_bytes` and `shadow_device_bytes`) is allocated with
+the first frame that has a shadow-casting light. Construction and `set_config`
+reject such a light when `with_shadows_bytes()` exceeds the budget. All channels
+count even with `CameraChannels::NONE`; aperture storage counts even in pinhole
+mode. Changing channels or optics therefore does
 not bypass the fixed-array limit. `storage_usage()` returns this estimate, not
 current driver memory usage.
 
@@ -156,6 +167,37 @@ view, so the default config renders the same pinhole as before. With explicit
 intrinsics the field of view and `PhysicalOptics` focal length are ignored for
 projection; the thin lens still uses `lens_diameter_m` and `focal_distance_m`.
 
+## Lights and shadows
+
+`config.lights` holds up to eight `CameraLight`s, shared by every camera of the
+batch (`CameraLights::new(&[..])`, `CameraLights::one(light)`, `CameraLights::NONE`).
+`set_config` replaces them between frames, for example to move a lamp. Each light
+has a `kind`, an RGB `color` and `cast_shadows`:
+
+| `LightKind` | irradiance at a point `p` with unit normal `n` |
+|---|---|
+| `Directional { direction }` | `color * max(0, n·l)` with `l = -direction` |
+| `Point { position }` | `color * max(0, n·l) / r^2`, `l` toward the light at distance `r` |
+| `Spot { position, direction, inner, outer }` | the point term times `s^2`, `s = clamp((cos a - cos outer) / max(cos inner - cos outer, 1e-3), 0, 1)` for the angle `a` off the axis |
+
+The spot falloff is the one of glTF `KHR_lights_punctual`; `inner` and `outer` are
+half-angles in radians with `0 <= inner <= outer <= pi / 2`, and equal angles give
+a hard edge. A pixel's linear radiance is `albedo * (ambient + every light it
+sees)`; COLOR packs it clamped, HDR_COLOR keeps it.
+
+A light with `cast_shadows` sends one shadow ray from each pixel it lights, from
+`p + n * SHADOW_BIAS * max(t, 1)` (`t` the hit distance) toward the light. A hit
+before the light, or before `max_distance` for a directional or farther light,
+hides it. Shadow rays see what the camera rays see: rigid shapes and meshes,
+deformable surfaces and particles, particle clouds, and only the camera's world
+with the shared shapes. Each shadow-casting light adds one trace per aperture
+sample (`dispatch_stats().shadow_passes`).
+
+`camera_light::shade` evaluates the same model on the host for CPU references.
+`camera_lights_gpu` checks the GPU against it on the model and owned-scene paths
+and through the frame pool, and against closed forms: a point light's
+inverse-square falloff, spot cone edges, and the swept shadow of a box.
+
 ## Channels
 
 `CameraChannels` is a bitmask of which output buffers to write:
@@ -167,7 +209,8 @@ impl CameraChannels {
     pub const NORMAL: Self       = Self(1 << 2);
     pub const ALBEDO: Self       = Self(1 << 3);
     pub const SHAPE_INDEX: Self  = Self(1 << 4);
-    pub const ALL: Self          = ...; // all five OR'd together
+    pub const HDR_COLOR: Self    = Self(1 << 5);
+    pub const ALL: Self          = ...; // all six OR'd together
     pub const NONE: Self         = Self(0);
 }
 ```
@@ -189,6 +232,9 @@ The semantics:
 - **SHAPE_INDEX** — `Model::shape_geometry` index of the hit shape
   (`u32::MAX` for miss). This is the instance-segmentation channel:
   every pixel tells you exactly which body-owned shape lit it up.
+- **HDR_COLOR** — the same shading as COLOR as linear, unclamped RGB `Vec3`
+  (`download_hdr_color`, frame channel 5); COLOR is it clamped to `[0, 1]`
+  and packed. Zero on miss.
 
 Bits are combined with `|`:
 

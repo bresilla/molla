@@ -652,8 +652,13 @@ impl Plan {
                 group.members.len(),
                 device,
             )?;
+            let bytes = if group.config.lights.casts_shadows() {
+                usage.with_shadows_bytes()
+            } else {
+                usage.total_bytes
+            };
             total = total
-                .checked_add(usage.total_bytes)
+                .checked_add(bytes)
                 .ok_or_else(|| Error::Solver("camera batch: array storage overflow".into()))?;
             if total > limits.max_storage_bytes {
                 return Err(Error::Solver(
@@ -855,8 +860,9 @@ mod tests {
             |c| c.fov_y_radians *= 0.9,
             |c| c.channels = CameraChannels::DEPTH,
             |c| c.ambient += Vec3::X,
-            |c| c.light_dir += Vec3::Z,
-            |c| c.light_color += Vec3::Y,
+            |c| c.lights.as_mut_slice()[0].color += Vec3::Y,
+            |c| c.lights.as_mut_slice()[0].cast_shadows = true,
+            |c| c.lights = crate::CameraLights::NONE,
             |c| c.max_distance += 1.0,
             |c| c.near += 1.0,
             |c| c.optics.focal_length_mm += 1.0,
@@ -966,7 +972,7 @@ mod tests {
             assert!(plan(&[other], limits, &device).is_err());
         }
         other = spec(1);
-        other.config.channels = CameraChannels(32);
+        other.config.channels = CameraChannels(64);
         assert!(plan(&[other], limits, &device).is_err());
         other.config = spec(1).config;
         other.config.ambient.x = f64::NAN;

@@ -2,7 +2,8 @@ use crate::gallery::prelude::*;
 use molla_compute::Engine;
 use molla_core::ShapeId;
 use molla_sensors::{
-    Lidar, LidarScan, ScanMetadata, ScanMotion, SensorScene, TiledCamera, TiledCameraConfig,
+    CameraLight, CameraLights, Lidar, LidarScan, ScanMetadata, ScanMotion, SensorScene,
+    TiledCamera, TiledCameraConfig,
 };
 use molla_sim::State;
 use molla_sim::runtime::{BodyDesc, BodyKind};
@@ -238,7 +239,10 @@ fn sensors(world: &RigidWorld) -> Result<Sensors> {
         fov_y_radians: 62f32.to_radians(),
         max_distance: 40.0,
         ambient: Vec3::new(0.35, 0.35, 0.4),
-        light_color: Vec3::new(1.0, 1.0, 0.95),
+        lights: CameraLights::one(
+            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::new(1.0, 1.0, 0.95))
+                .with_shadows(),
+        ),
         ..Default::default()
     };
     let camera = TiledCamera::new(&engine, config, 1)?;

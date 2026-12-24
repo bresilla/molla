@@ -289,7 +289,9 @@ pub use splat_raytrace::{
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
     CameraRaysBindings, CameraRaysKernel, CameraRaysParams, CameraShadeBindings, CameraShadeKernel,
-    CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
+    CameraShadeLight, CameraShadeParams, CameraShadowBindings, CameraShadowKernel,
+    CameraShadowParams, CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
+    MAX_SHADE_LIGHTS,
 };
 #[cfg(feature = "gpu")]
 pub use tire_bekker::{

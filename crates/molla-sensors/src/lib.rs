@@ -11,6 +11,10 @@ pub use annotation::{
 
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
+pub mod camera_light;
+pub use camera_light::{
+    CameraLight, CameraLights, LightKind, MAX_CAMERA_LIGHTS, SHADOW_BIAS, ShadowRay,
+};
 pub mod camera_model;
 #[cfg(feature = "gpu")]
 pub use camera_batch::{

@@ -6,7 +6,9 @@ use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::readback::{
     DeviceBuffer, ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp,
 };
-use molla_sensors::{CameraChannels as Ch, PhysicalOptics, TiledCamera, TiledCameraConfig};
+use molla_sensors::{
+    CameraChannels as Ch, CameraLight, CameraLights, PhysicalOptics, TiledCamera, TiledCameraConfig,
+};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
 use molla_storage::{Buffer, BufferElement, BufferUsage};
 use std::{sync::Mutex, time::Duration};
@@ -16,6 +18,7 @@ const W: u32 = 13;
 const H: u32 = 11;
 const CAMERAS: u32 = 2;
 const PIXELS: usize = (W * H * CAMERAS) as usize;
+const SUN: Vec3 = Vec3::new(0.9, 0.9, 0.85);
 
 fn buffer<T: BufferElement>(engine: &Engine, values: Vec<T>) -> Buffer<T> {
     let mut buffer = Buffer::from_vec(values, BufferUsage::StorageReadWrite);
@@ -48,7 +51,7 @@ fn fixture(engine: &Engine) -> (Model, State, TiledCamera) {
     let config = TiledCameraConfig {
         width: W,
         height: H,
-        light_dir: -Vec3::Y,
+        lights: CameraLights::one(CameraLight::directional(-Vec3::Y, SUN)),
         optics: PhysicalOptics {
             lens_diameter_m: 0.6,
             focal_distance_m: 1.5,
@@ -171,8 +174,8 @@ fn reference(engine: &Engine, model: &Model, state: &State, camera: &TiledCamera
                 cfg.max_distance,
                 Ch::ALL.bits(),
                 cfg.ambient,
-                cfg.light_dir.normalize(),
-                cfg.light_color,
+                -Vec3::Y,
+                SUN,
             )
             .unwrap();
         color.download(device, queue).unwrap();
