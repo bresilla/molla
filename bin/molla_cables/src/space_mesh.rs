@@ -759,9 +759,7 @@ fn build_station_mesh(
     let strobe = (time_s * 3.0).sin() > 0.0;
     let status_col = if seal_verified {
         BEACON_GREEN
-    } else if soft_captured {
-        BEACON_AMBER
-    } else if strobe {
+    } else if soft_captured || strobe {
         BEACON_AMBER
     } else {
         Color32::from_rgb(90, 70, 28)

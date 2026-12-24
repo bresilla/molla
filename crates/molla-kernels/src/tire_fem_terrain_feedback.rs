@@ -38,13 +38,12 @@ pub(super) fn terrain_valid(
         return Err(invalid("invalid terrain dimensions or scalar parameters"));
     }
     for (source, stride) in sources(terrain).into_iter().zip([4, 4, 4, 4, 16]) {
-        if let Some(buffer) = source {
-            if !buffer.usage().contains(wgpu::BufferUsages::STORAGE)
+        if let Some(buffer) = source
+            && (!buffer.usage().contains(wgpu::BufferUsages::STORAGE)
                 || buffer.size() < cells * stride
-                || buffer.size() > device.limits().max_storage_buffer_binding_size
-            {
-                return Err(invalid("terrain buffer lacks storage capacity"));
-            }
+                || buffer.size() > device.limits().max_storage_buffer_binding_size)
+        {
+            return Err(invalid("terrain buffer lacks storage capacity"));
         }
     }
     Ok(())

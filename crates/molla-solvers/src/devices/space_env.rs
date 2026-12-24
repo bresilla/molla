@@ -1063,7 +1063,7 @@ impl SpaceEnvironment {
                     }
                     let to_f = pos_w - noz_w;
                     let dist2 = to_f.length_squared();
-                    if dist2 < 0.0625 || dist2 > 100.0 {
+                    if !(0.0625..=100.0).contains(&dist2) {
                         continue;
                     }
                     let dist = dist2.sqrt();

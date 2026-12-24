@@ -16,9 +16,16 @@ DOCS_DIR ?= $(TOP_DIR)/docs
 CARGO := cargo
 BACKEND ?= x11
 DISPLAY ?= :1
-APP_PKG ?= molla_viewer
+APP_PKG ?= molla_cables
 APP_TARGET := -p $(APP_PKG)
-RUN_WITH ?= nixVulkan
+# Host Vulkan ICD on NixOS, nixVulkan wrapper elsewhere.
+NIXOS_VULKAN_ICD := $(wildcard /run/opengl-driver/share/vulkan/icd.d/*.json)
+RUN_WITH ?= $(if $(NIXOS_VULKAN_ICD),,nixVulkan)
+# NVIDIA shader disk cache for GPU recipes, separate from the shared user cache.
+NV_SHADER_CACHE ?= $(TOP_DIR)/target/nv-shader-cache
+export __GL_SHADER_DISK_CACHE_PATH ?= $(NV_SHADER_CACHE)
+export __GL_SHADER_DISK_CACHE_SIZE ?= 8589934592
+$(shell mkdir -p '$(NV_SHADER_CACHE)')
 BENCH_ARGS ?=
 CABLE_PROFILE ?= --release
 APPLE_SKEL ?= ../../../../OUSD/appleskel
@@ -112,7 +119,7 @@ $(info Project: $(PROJECT_NAME) v$(PROJECT_VERSION))
 $(info Display: $(BACKEND) backend)
 $(info ------------------------------------------)
 
-.PHONY: build b compile c run r test t test-gpu test-sensors test-sensor-resources test-viewer-sensors test-all check check-all fmt-files fmt-check clippy-check harden bench bench-sensors bench-sensors-latency sensor-bench-info clean docs release help h
+.PHONY: build b compile c run r test t test-gpu test-sensors test-sensor-resources test-all check check-all fmt-files fmt-check clippy-check harden bench bench-sensors bench-sensors-latency sensor-bench-info clean docs release help h
 .PHONY: test-primitives-baseline test-primitives-baseline-gpu test-primitives-runtime-gpu test-primitives-distance-cpu test-primitives-distance-gpu
 .PHONY: test-primitives-cone-geometry-cpu test-primitives-cone-geometry-gpu
 .PHONY: test-primitives-loop-rows-cpu test-primitives-loop-rows-gpu test-primitives-loop-resources-gpu
@@ -593,7 +600,7 @@ test-primitives-contact-geometry-cpu:
 test-primitives-impact-identity:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu --lib impact_episodes_gpu::tests -- --nocapture'
 
-# GPU tests need a real wgpu adapter (only via nixVulkan) and are
+# GPU tests need a real wgpu adapter (see RUN_WITH) and are
 # #[ignore]-marked. Pick the package P and test file T; pass extra args
 # via A and add RELEASE=1 for perf lanes:
 #   make test-gpu                                  # CPU/GPU parity lane
@@ -1096,9 +1103,6 @@ test-sensors:
 test-sensor-resources:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-sensors --features resource-counters --test sensor_resource_retention_gpu -- --ignored --test-threads=1 $(A)
 
-test-viewer-sensors:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p molla_viewer --bin molla_viewer -- sensor_ --include-ignored --test-threads=1 $(A)
-
 test-all:
 	@$(RUN_WITH) $(CARGO) test --workspace --all-targets $(TEST_ALL_ARGS)
 
@@ -1562,7 +1566,6 @@ help:
 	@echo "  example-primitives Run public CPU primitive examples (A=case)"
 	@echo "  example-primitives-gpu Run public GPU primitive examples (A=case)"
 	@echo "  test-sensors Run sensor host, feature and explicit GPU regression lanes"
-	@echo "  test-viewer-sensors Run headless viewer sensor lifecycle tests on GPU (RELEASE= A=)"
 	@echo "  test-all     Run the full workspace all-target test suite"
 	@echo "  check        Check $(APP_PKG)"
 	@echo "  check-all    Check the full workspace all-target suite"

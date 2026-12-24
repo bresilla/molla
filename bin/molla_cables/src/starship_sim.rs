@@ -1392,15 +1392,17 @@ impl StarshipSim {
             if idx < 3 {
                 let lit = sl_active(idx) && sl_throttle > 0.01;
                 let mut g = eff_gimbal;
-                if self.tvc_enabled && lit && sl_count < 3 {
-                    if let Some(spec) = self.world.devices.rockets.engine_spec(eid) {
-                        let d = spec.frame.position - com_l;
-                        let dy = (-d.y).max(5.0);
-                        // Thrust line points through COM: +g0 tilts thrust toward -X (cancels +d.x),
-                        // +g1 tilts thrust toward -Z (cancels +d.z)!
-                        g[0] += (d.x / dy).atan();
-                        g[1] += (d.z / dy).atan();
-                    }
+                if self.tvc_enabled
+                    && lit
+                    && sl_count < 3
+                    && let Some(spec) = self.world.devices.rockets.engine_spec(eid)
+                {
+                    let d = spec.frame.position - com_l;
+                    let dy = (-d.y).max(5.0);
+                    // Thrust line points through COM: +g0 tilts thrust toward -X (cancels +d.x),
+                    // +g1 tilts thrust toward -Z (cancels +d.z)!
+                    g[0] += (d.x / dy).atan();
+                    g[1] += (d.z / dy).atan();
                 }
                 if sl_count >= 2 && eff_roll.abs() > 1e-4 {
                     let a = (idx as f64) * (TAU / 3.0);
