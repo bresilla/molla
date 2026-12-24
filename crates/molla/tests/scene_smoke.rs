@@ -185,19 +185,18 @@ fn run_featherstone_smoke(model: &Model, label: &str) {
     assert_counts_match(model, &s_a, label);
 }
 
-/// Run VBD on CPU. Soft scenes get fewer substeps (60 = 0.25 s) since
-/// the particle workload is heavier.
+/// Run VBD on CPU with no rigid contacts (VBD collides particles against
+/// the model shapes itself). Soft scenes get fewer substeps (60 = 0.25 s)
+/// since the particle workload is heavier.
 fn run_vbd_smoke(model: &Model, label: &str, steps: usize) {
     let mut s_a = model.state().expect("state_a");
     let mut s_b = model.state().expect("state_b");
     let control = model.control();
-    let mut contacts = Contacts::with_capacity(2048);
-    let mut pair_buf = Vec::new();
+    let contacts = Contacts::with_capacity(0);
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(4)
         .with_contact_stiffness(1.0e5);
     for _ in 0..steps {
-        collide(model, &s_a, &mut contacts, &mut pair_buf).expect("collide");
         Solver::step(
             &mut solver,
             model,
