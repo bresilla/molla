@@ -3,6 +3,8 @@
 //! Moved out of `real_tire/mod.rs` as part of PLAN_REALTIRE Stream A.
 
 use super::super::SurfaceMaterial;
+#[cfg(doc)]
+use super::state::TetraTireFem;
 
 /// Parameters for a true volumetric tetrahedral FEM tire.
 ///

@@ -1,7 +1,7 @@
 //! V1/V2 — tire force-element models.
 //!
 //! A tire is a **force element, not a collider**. Each step the wheel
-//! queries the [`Terrain`](crate::Terrain) under its hub, derives the
+//! queries the [`Terrain`] under its hub, derives the
 //! contact patch, computes the longitudinal slip ratio `κ` and the
 //! lateral slip angle `α` from the wheel kinematics, and a
 //! [`TireModel`] maps `(κ, α, Fz)` to a ground force. The result is a

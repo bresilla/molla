@@ -7,7 +7,7 @@
 //! with a real angle of repose.
 //!
 //! [`GranularBed`] implements [`Terrain`], so an existing
-//! [`Vehicle`](crate::Vehicle) drives on it unchanged via the
+//! [`Vehicle`] drives on it unchanged via the
 //! grain-surface height; in the same loop the wheels are passed as
 //! [`GrainObstacle`]s that plough the grains — genuine two-way
 //! vehicle ↔ particle-soil coupling.
