@@ -5,10 +5,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_snap",
-    about: "Three cloth patches launched up at 30, 60 and 90 m/s and a cloth strip at 90 m/s, crosswise, toward pinned cloth 0.7 m away, at steps of 1/60 s; VBD pairs them through their reach, bounds every particle's travel by its clearance and solves vertex-triangle and edge-edge pairs, with no CCD pass. Tension springs then hold them up.",
-    look_for: "each patch stops flat under the sheet within a step, the crosswise strip stops under the pinned strip where only their edges meet; nothing passes through, and a start threaded through the sheet is refused at build.",
-    view: View::Fixed(camera([0.9, 0.75, 0.0], 4.4, 0.45, -0.12)),
-    seconds: 6.0,
+    about: "Cloth patches launched up at 30, 60 and 90 m/s, one pulled up by springs that press it into the sheet with 1.6 MN, and a cloth strip launched crosswise at 90 m/s, toward pinned cloth 0.7 m away, at steps of 1/60 s. VBD pairs them through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass.",
+    look_for: "each patch stops flat under the sheet, the pressed one microns under it, the crosswise strip stops under the pinned strip where only their edges meet; nothing passes through, and a start threaded through the sheet is refused at build.",
+    view: View::Fixed(camera([0.9, 0.75, 0.0], 4.6, 0.45, -0.12)),
+    seconds: 7.0,
     build,
 };
 
@@ -18,11 +18,20 @@ const SNAP_Y: f64 = 2.2;
 const REST: f64 = 0.5;
 const PATCH: f64 = 0.3;
 const PATCH_NODES: u32 = 4;
-const PATCH_X: [f64; 3] = [-0.9, 0.0, 0.9];
-const LAUNCH: [f64; 4] = [30.0, 60.0, 90.0, 90.0];
 const SPRING: f64 = 500.0;
-const STRIP_X: f64 = 2.4;
-const SNAP_AT: [f64; 4] = [1.0, 2.0, 3.0, 4.0];
+/// Spring stiffness that presses a patch's four corners into the sheet with 1.6 MN, 0.7 m past
+/// rest.
+const PRESSING: f64 = 1.6e6 / (4.0 * 0.7);
+/// Centre x, launch speed (m/s), spring stiffness (N/m) and launch time (s) of each patch, then
+/// of the strip.
+const TETHERS: [(f64, f64, f64, f64); 5] = [
+    (-1.05, 30.0, SPRING, 1.0),
+    (-0.35, 60.0, SPRING, 2.0),
+    (0.35, 90.0, SPRING, 3.0),
+    (1.05, 0.0, PRESSING, 4.0),
+    (2.4, 90.0, SPRING, 5.0),
+];
+const STRIP: usize = 4;
 const MASS: f64 = 0.01;
 const MARGIN: f64 = 0.01;
 const FRAME_DT: f64 = 1.0 / 60.0;
@@ -74,6 +83,7 @@ fn cloth(b: &mut ModelBuilder, origin: Vec3, u: Vec3, v: Vec3, nx: u32, ny: u32)
 /// Free `n`×`n` cloth grid at `origin` spanning `u` and `v`, its corners tied by tension-only
 /// springs to anchors a rest length above them.
 fn tether(b: &mut ModelBuilder, [origin, u, v]: [Vec3; 3], n: u32, k: usize) -> Result<Tether> {
+    let (_, launch, stiffness, snap_at) = TETHERS[k];
     let first = cloth(b, origin, u, v, n, n);
     let corners = vec![first, first + n - 1, first + n * (n - 1), first + n * n - 1];
     let mut anchors = Vec::new();
@@ -82,7 +92,7 @@ fn tether(b: &mut ModelBuilder, [origin, u, v]: [Vec3; 3], n: u32, k: usize) -> 
         .zip([origin, origin + u, origin + v, origin + u + v])
     {
         let anchor = b.add_particle(at + Vec3::Y * REST, 0.0, 0.005, WorldId(0));
-        b.add_tension_element(c, anchor, REST, SPRING)?;
+        b.add_tension_element(c, anchor, REST, stiffness)?;
         anchors.push(anchor);
     }
     Ok(Tether {
@@ -90,14 +100,14 @@ fn tether(b: &mut ModelBuilder, [origin, u, v]: [Vec3; 3], n: u32, k: usize) -> 
         count: n * n,
         corners,
         anchors,
-        snap_at: SNAP_AT[k],
-        launch: LAUNCH[k],
+        snap_at,
+        launch,
         highest: f64::NEG_INFINITY,
         top: f64::NEG_INFINITY,
     })
 }
 
-/// Pinned sheet, three tethered patches under it and a crosswise strip pair beside it.
+/// Pinned sheet, the tethered patches under it and a crosswise strip pair beside it.
 fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
     let mut b = ModelBuilder::new();
     let (nx, nz) = (13, 6);
@@ -113,7 +123,7 @@ fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
         b.pin_particle(sheet + i);
     }
     let mut tethers = Vec::new();
-    for (k, &x) in PATCH_X.iter().enumerate() {
+    for (k, &(x, ..)) in TETHERS[..STRIP].iter().enumerate() {
         let (origin, v) = if threaded && k == 0 {
             (
                 Vec3::new(x - PATCH / 2.0, SHEET_Y - PATCH / 2.0, 0.05),
@@ -128,9 +138,10 @@ fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
         let frame = [origin, Vec3::X * PATCH, v];
         tethers.push(tether(&mut b, frame, PATCH_NODES, k)?);
     }
+    let x = TETHERS[STRIP].0;
     let fixed = cloth(
         &mut b,
-        Vec3::new(STRIP_X - 0.6, SHEET_Y, -0.005),
+        Vec3::new(x - 0.6, SHEET_Y, -0.005),
         Vec3::X * 1.2,
         Vec3::Z * 0.01,
         2,
@@ -140,11 +151,11 @@ fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
         b.pin_particle(fixed + i);
     }
     let frame = [
-        Vec3::new(STRIP_X - 0.005, START_Y, -0.6),
+        Vec3::new(x - 0.005, START_Y, -0.6),
         Vec3::X * 0.01,
         Vec3::Z * 1.2,
     ];
-    tethers.push(tether(&mut b, frame, 2, 3)?);
+    tethers.push(tether(&mut b, frame, 2, STRIP)?);
     Ok((b, tethers, fixed))
 }
 
@@ -157,11 +168,11 @@ fn build() -> Result<Box<dyn Scene>> {
     let model = b.build()?;
     let (mut sheet, mut patches, mut strips) = (Vec::new(), Vec::new(), Vec::new());
     grid_triangles(0, 13, 6, &mut sheet);
-    for t in &tethers[..3] {
+    for t in &tethers[..STRIP] {
         grid_triangles(t.first, PATCH_NODES, PATCH_NODES, &mut patches);
     }
     grid_triangles(fixed_strip, 2, 2, &mut strips);
-    grid_triangles(tethers[3].first, 2, 2, &mut strips);
+    grid_triangles(tethers[STRIP].first, 2, 2, &mut strips);
     Ok(Box::new(ClothSnap {
         state: model.state()?,
         next: model.state()?,
@@ -193,7 +204,7 @@ impl ClothSnap {
 
     /// Height of the free strip's long edges where they cross the pinned strip's.
     fn crossing(&self, q: &[Vec3]) -> f64 {
-        let free = self.tethers[3].first;
+        let free = self.tethers[STRIP].first;
         let mut highest = f64::NEG_INFINITY;
         for side in 0..2 {
             let (p0, p1) = (q[(free + side) as usize], q[(free + 2 + side) as usize]);
@@ -240,7 +251,7 @@ impl Scene for ClothSnap {
             let q = self.state.particle_q.host()?;
             for k in 0..self.tethers.len() {
                 let t = &self.tethers[k];
-                let top = if k == 3 {
+                let top = if k == STRIP {
                     self.crossing(q)
                 } else {
                     let range = t.first as usize..(t.first + t.count) as usize;
@@ -267,7 +278,7 @@ impl Scene for ClothSnap {
             palette::mix(palette::LIME, palette::TEAL, 0.2),
         );
         canvas.surface(&q, &self.strips, palette::cycle(1));
-        let free = self.tethers[3].first as usize;
+        let free = self.tethers[STRIP].first as usize;
         for (a, b) in [
             (self.fixed_strip as usize, self.fixed_strip as usize + 1),
             (self.fixed_strip as usize + 2, self.fixed_strip as usize + 3),
@@ -282,10 +293,13 @@ impl Scene for ClothSnap {
             }
         }
         for (k, t) in self.tethers.iter().enumerate() {
+            let name = match k {
+                STRIP => format!("strip at {:3.0} m/s ", t.launch),
+                _ if TETHERS[k].2 == PRESSING => "patch pressed 1.6 MN".to_string(),
+                _ => format!("patch at {:3.0} m/s ", t.launch),
+            };
             canvas.text(format!(
-                "{} at {:3.0} m/s   highest {:7.1} mm   now {:7.1} mm",
-                if k < 3 { "patch" } else { "strip" },
-                t.launch,
+                "{name}  highest {:9.4} mm   now {:9.4} mm",
                 (t.highest - SHEET_Y) * 1e3,
                 (t.top - SHEET_Y) * 1e3
             ));
@@ -314,7 +328,7 @@ impl Scene for ClothSnap {
             .iter()
             .enumerate()
             .map(|(k, t)| {
-                let name = if k < 3 { "patch" } else { "strip crossing" };
+                let name = if k < STRIP { "patch" } else { "strip crossing" };
                 Check::at_most(
                     format!("{name} {k} above the pinned cloth"),
                     (t.highest - SHEET_Y) * 1e3,
