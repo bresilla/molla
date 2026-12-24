@@ -1,13 +1,14 @@
 //! `EqualityType::Joint` rows on CPU Featherstone: after every step the
 //! driven joint satisfies `q = poly(q_driver)` and
 //! `qd = poly'(q_driver) * qd_driver` under gravity, a PD drive on the
-//! driver and floor contacts.
+//! driver and floor contacts. The convex constraint solver holds the same
+//! rows softly.
 
 use molla_core::{BodyId, JointId};
 use molla_geometry::CollisionPipeline;
 use molla_math::{Real, SpatialInertia, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, JointTargetMode, Model, ModelBuilder, State, eval_fk};
-use molla_solvers::{FeatherstoneSolver, Solver};
+use molla_solvers::{ConvexConstraintSolver, ConvexSolverConfig, FeatherstoneSolver, Solver};
 
 #[derive(Copy, Clone)]
 enum Kind {
@@ -184,4 +185,38 @@ fn coupling_survives_floor_contacts() {
         min_q < touch,
         "driver did not swing into the floor contact zone |q| < {touch}: {min_q}"
     );
+}
+
+/// The convex constraint solver holds an offset joint equality as a soft
+/// row while a PD drive swings the driver.
+#[test]
+fn convex_solver_holds_a_joint_equality() {
+    let c = [0.1, -0.5, 0.0, 0.0, 0.0];
+    let (model, driver, driven) = coupled_pair(Kind::Revolute, c);
+    let mut control = model.control();
+    let dof = model.joint_dof_offset.host().unwrap()[driver.index()] as usize;
+    control.joint_target_mode.host_mut().unwrap()[dof] = JointTargetMode::Position as u32;
+    control.joint_target_pos.host_mut().unwrap()[dof] = 0.6;
+    control.joint_target_kp.host_mut().unwrap()[dof] = 80.0;
+    control.joint_target_kd.host_mut().unwrap()[dof] = 4.0;
+    let contacts = Contacts::with_capacity(0);
+    let mut solver = ConvexConstraintSolver::new(ConvexSolverConfig::default());
+    let mut a = model.state().unwrap();
+    let mut b = model.state().unwrap();
+    let mut worst: Real = 0.0;
+    for step in 0..480 {
+        solver
+            .step(&model, &a, &control, &contacts, 1.0 / 240.0, &mut b)
+            .unwrap();
+        std::mem::swap(&mut a, &mut b);
+        if step >= 240 {
+            let q_driver = coordinates(&model, &a, driver).0;
+            let q_driven = coordinates(&model, &a, driven).0;
+            worst = worst.max((q_driven - poly(c, q_driver)).abs());
+        }
+    }
+    let q_driver = coordinates(&model, &a, driver).0;
+    println!("convex joint equality: driver {q_driver}, worst error {worst:e}");
+    assert!(q_driver > 0.3, "driver did not move: {q_driver}");
+    assert!(worst < 2e-3, "joint equality drifted by {worst}");
 }
