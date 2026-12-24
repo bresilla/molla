@@ -154,13 +154,15 @@ fn mixed() -> (Model, Vec<BodyId>) {
     )
     .unwrap();
     let pole = link(&mut b, 0, 510, 1.0);
-    b.add_joint_ball(
-        cart,
-        pole,
-        Transform::from_translation(Vec3::new(0.1, 0.2, 0.0)),
-        Transform::from_translation(Vec3::new(0.0, -0.3, 0.0)),
-    )
-    .unwrap();
+    let ball = b
+        .add_joint_ball(
+            cart,
+            pole,
+            Transform::from_translation(Vec3::new(0.1, 0.2, 0.0)),
+            Transform::from_translation(Vec3::new(0.0, -0.3, 0.0)),
+        )
+        .unwrap();
+    b.set_joint_reversed(ball, true).unwrap();
     let tip = link(&mut b, 0, 520, 0.5);
     let hinge = b
         .add_joint_revolute(
@@ -408,6 +410,13 @@ fn mass_matrix_is_block_diagonal_over_articulations() {
         }
     }
     assert!(m[(n - 1) * n + n - 1] > 0.0 && m[0] > 0.0);
+
+    let (mut flat, _) = arm();
+    assert_eq!(flat.articulation_count, 1);
+    let state = excite(&flat, 5);
+    let blocked = full_mass_matrix(&flat, &state).unwrap();
+    flat.articulation_count = 0;
+    assert_eq!(full_mass_matrix(&flat, &state).unwrap(), blocked);
 }
 
 #[test]
@@ -710,12 +719,19 @@ fn articulation_view_batches_joints_bodies_and_actuators_across_worlds() {
     let mut b = ModelBuilder::new();
     let (_, left) = add_arm(&mut b, 0, "left/");
     let (_, right) = add_arm(&mut b, 0, "right/");
-    let coupling = vec![(left[0], 1.0), (right[0], -1.0)];
-    let tie = b
-        .add_fixed_tendon(FixedTendon::new("tie", coupling, WorldId(0)))
-        .unwrap();
-    let motor = GeneralActuator::motor("tie_motor", Transmission::Tendon(tie));
-    b.add_actuator(motor).unwrap();
+    for (k, coupling) in [
+        vec![(left[0], 1.0), (right[0], -1.0)],
+        vec![(right[1], 1.0), (left[1], -1.0)],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tie = b
+            .add_fixed_tendon(FixedTendon::new(&format!("tie{k}"), coupling, WorldId(0)))
+            .unwrap();
+        let motor = GeneralActuator::motor(&format!("tie{k}_motor"), Transmission::Tendon(tie));
+        b.add_actuator(motor).unwrap();
+    }
     let pair = b.build().unwrap();
     let view = ArticulationView::new(&pair, "*j0").unwrap();
     assert_eq!(view.count(), 2);
@@ -755,15 +771,24 @@ fn names_are_unique_and_glob_patterns_match_them() {
             Vec3::Z,
         )
         .unwrap();
+    let k = b
+        .add_joint_revolute(one, two, Transform::IDENTITY, Transform::IDENTITY, Vec3::X)
+        .unwrap();
     b.set_body_name(one, "base").unwrap();
+    b.set_body_name(one, "base").unwrap();
+    assert!(b.set_body_name(two, "base").is_err());
     assert!(b.set_body_name(two, "").is_err());
     assert!(b.set_body_name(BodyId(7), "ghost").is_err());
+    b.set_joint_name(j, "spare").unwrap();
     b.set_joint_name(j, "hinge").unwrap();
+    b.set_joint_name(k, "spare").unwrap();
+    assert!(b.set_joint_name(k, "hinge").is_err());
     let model = b.build().unwrap();
     assert_eq!(model.body_id("base"), Some(one));
     assert_eq!(model.body_name(two), "");
     assert_eq!(model.body_id(""), None);
     assert_eq!(model.joint_id("hinge"), Some(j));
+    assert_eq!(model.joint_id("spare"), Some(k));
     assert_eq!(model.joint_name(j), "hinge");
     assert_eq!(model.bodies_matching("*"), [one]);
 
