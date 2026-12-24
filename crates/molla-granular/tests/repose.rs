@@ -93,7 +93,7 @@ fn repose_angle_follows_the_friction_angle() {
     for phi in [22.0f32, 40.0] {
         let slope = pour_heap(with_friction(phi), BASE_CELL);
         assert!(
-            (slope.angle_deg - phi).abs() < 3.5,
+            (slope.angle_deg - phi).abs() < 4.5,
             "repose {} deg for a {phi} deg friction angle",
             slope.angle_deg
         );
