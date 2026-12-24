@@ -7,11 +7,11 @@
 
 use molla_compute::Engine;
 use molla_kernels::{
-    TireDemContactCell, TireDemFemTerrainOwner, TireDemGpuBuiltGridStepInput, TireDemGpuInput,
-    TireDemGpuKernel, TireDemGpuRadixGridStepInput, TireDemResidentFemTerrainOwner,
-    TireDemResidentTerrainParams, TireDemStepGpuInput, TireDemStepParams, TireFemContactTerrain,
-    tire_dem_build_grid_step_input, tire_dem_build_sparse_lbvh,
-    tire_dem_build_sparse_lbvh_leaf_rows_gpu_radix,
+    ContactTerrain, TireDemContactCell, TireDemFemTerrainOwner, TireDemGpuBuiltGridStepInput,
+    TireDemGpuInput, TireDemGpuKernel, TireDemGpuRadixGridStepInput,
+    TireDemResidentFemTerrainOwner, TireDemResidentTerrainParams, TireDemStepGpuInput,
+    TireDemStepParams, contact_terrain_with_dem_surface_velocity, tire_dem_build_grid_step_input,
+    tire_dem_build_sparse_lbvh, tire_dem_build_sparse_lbvh_leaf_rows_gpu_radix,
     tire_dem_build_sparse_lbvh_morton_order_gpu_radix, tire_dem_build_sparse_lbvh_step_input,
     tire_dem_build_sparse_lbvh_tree_rows_gpu_radix,
     tire_dem_build_unbounded_sorted_grid_step_input,
@@ -19,7 +19,6 @@ use molla_kernels::{
     tire_dem_raster_surface_velocity_map, tire_dem_reference_grid_step,
     tire_dem_reference_impulses, tire_dem_reference_sparse_lbvh_step, tire_dem_reference_step,
     tire_dem_sparse_lbvh_dispatch_plan, tire_dem_sparse_lbvh_gpu_rows,
-    tire_fem_contact_terrain_with_dem_surface_velocity,
 };
 
 fn try_engine() -> Option<Engine> {
@@ -793,7 +792,7 @@ fn tire_dem_surface_velocity_map_exports_top_layer_velocity_for_fem_terrain() {
     );
     assert!(map.max_speed_m_per_s >= 3.0 && map.mean_speed_m_per_s > 1.0);
 
-    let terrain = TireFemContactTerrain {
+    let terrain = ContactTerrain {
         origin: map.origin,
         spacing: map.spacing,
         nx: map.nx,
@@ -809,7 +808,7 @@ fn tire_dem_surface_velocity_map_exports_top_layer_velocity_for_fem_terrain() {
         sdf_primitives: Vec::new(),
         triangles: Vec::new(),
     };
-    let terrain = tire_fem_contact_terrain_with_dem_surface_velocity(terrain, &map)
+    let terrain = contact_terrain_with_dem_surface_velocity(terrain, &map)
         .expect("DEM velocity rows should attach to matching FEM terrain");
     assert_eq!(
         terrain.surface_velocity_map.as_ref().unwrap(),

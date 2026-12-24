@@ -1759,7 +1759,6 @@ dependencies = [
  "molla-optim",
  "molla-sim",
  "molla-storage",
- "molla-vehicle",
  "naga 30.0.0",
  "rayon",
  "rustfft",

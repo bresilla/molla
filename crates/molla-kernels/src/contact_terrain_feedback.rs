@@ -5,10 +5,10 @@ use molla_compute::{DeviceHealth, Engine};
 use std::sync::Arc;
 
 fn invalid(message: &str) -> Error {
-    Error::Solver(format!("prepared FEM terrain feedback: {message}"))
+    Error::Solver(format!("prepared contact feedback: {message}"))
 }
 
-fn sources<'a>(terrain: &'a TireFemContactFeedbackGpuTerrain<'a>) -> [Option<&'a wgpu::Buffer>; 5] {
+fn sources<'a>(terrain: &'a ContactTerrainGpu<'a>) -> [Option<&'a wgpu::Buffer>; 5] {
     [
         Some(terrain.heights),
         terrain.friction_map,
@@ -18,10 +18,7 @@ fn sources<'a>(terrain: &'a TireFemContactFeedbackGpuTerrain<'a>) -> [Option<&'a
     ]
 }
 
-pub(super) fn terrain_valid(
-    device: &wgpu::Device,
-    terrain: &TireFemContactFeedbackGpuTerrain<'_>,
-) -> Result<()> {
+pub(super) fn terrain_valid(device: &wgpu::Device, terrain: &ContactTerrainGpu<'_>) -> Result<()> {
     let cells = u64::from(terrain.nx) * u64::from(terrain.nz);
     if cells == 0
         || cells > u64::from(u32::MAX)
@@ -50,8 +47,8 @@ pub(super) fn terrain_valid(
 }
 
 fn uniforms(
-    input: &TireFemContactFeedbackInput,
-    terrain: &TireFemContactFeedbackGpuTerrain<'_>,
+    input: &ContactFeedbackInput,
+    terrain: &ContactTerrainGpu<'_>,
 ) -> Result<ContactFeedbackUniforms> {
     let p = input.params;
     let flags = (terrain.friction_map.is_some() as u32)
@@ -127,7 +124,7 @@ fn uniforms(
 /// a synchronous CPU consumer bridge, not a fully resident tire solver.
 /// Terrain buffers must belong to the supplied engine; changing their identity
 /// or optional-map presence requires preparation again. Scalar values can change.
-pub struct PreparedTireFemTerrainFeedback {
+pub struct PreparedContactFeedback {
     device: wgpu::Device,
     queue: wgpu::Queue,
     health: Arc<DeviceHealth>,
@@ -145,15 +142,15 @@ pub struct PreparedTireFemTerrainFeedback {
     failed: bool,
 }
 
-impl PreparedTireFemTerrainFeedback {
+impl PreparedContactFeedback {
     /// Allocate under a logical GPU byte budget; capacity and source validation
     /// finish before allocation. CPU vector/driver overhead is not in this budget.
     pub fn new(
         engine: &Engine,
-        kernel: &TireFemContactFeedbackKernel,
+        kernel: &ContactFeedbackKernel,
         max_nodes: usize,
         max_treads: usize,
-        terrain: &TireFemContactFeedbackGpuTerrain<'_>,
+        terrain: &ContactTerrainGpu<'_>,
         max_bytes: u64,
     ) -> Result<Self> {
         engine.check_device()?;
@@ -194,7 +191,7 @@ impl PreparedTireFemTerrainFeedback {
             molla_core::gpu_create_buffer!(
                 device,
                 &wgpu::BufferDescriptor {
-                    label: Some("retained FEM terrain feedback"),
+                    label: Some("retained contact feedback"),
                     size,
                     usage,
                     mapped_at_creation: false,
@@ -233,12 +230,12 @@ impl PreparedTireFemTerrainFeedback {
         }
         let bindings = [
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("retained FEM feedback IO"),
+                label: Some("retained contact feedback IO"),
                 layout: &kernel.layout_io,
                 entries: &entries,
             }),
             device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("retained FEM feedback parameters"),
+                label: Some("retained contact feedback parameters"),
                 layout: &kernel.layout_uniforms,
                 entries: &[entry(0, &uniform)],
             }),
@@ -269,7 +266,7 @@ impl PreparedTireFemTerrainFeedback {
             + self.staging.size()
     }
 
-    fn same_sources(&self, terrain: &TireFemContactFeedbackGpuTerrain<'_>) -> bool {
+    fn same_sources(&self, terrain: &ContactTerrainGpu<'_>) -> bool {
         self.terrain
             .iter()
             .zip(sources(terrain))
@@ -281,10 +278,10 @@ impl PreparedTireFemTerrainFeedback {
     pub fn matches(
         &self,
         engine: &Engine,
-        kernel: &TireFemContactFeedbackKernel,
+        kernel: &ContactFeedbackKernel,
         nodes: usize,
         treads: usize,
-        terrain: &TireFemContactFeedbackGpuTerrain<'_>,
+        terrain: &ContactTerrainGpu<'_>,
     ) -> bool {
         !self.failed
             && engine
@@ -298,12 +295,14 @@ impl PreparedTireFemTerrainFeedback {
 
     pub fn run_blocking(
         &mut self,
-        input: &TireFemContactFeedbackInput,
-        terrain: &TireFemContactFeedbackGpuTerrain<'_>,
-    ) -> Result<TireFemContactFeedbackOutput> {
+        input: &ContactFeedbackInput,
+        terrain: &ContactTerrainGpu<'_>,
+    ) -> Result<ContactFeedbackOutput> {
         self.health.check()?;
         if self.failed {
-            return Err(Error::Gpu("prepared FEM feedback readback failed".into()));
+            return Err(Error::Gpu(
+                "prepared contact feedback readback failed".into(),
+            ));
         }
         let n = input.positions.len();
         let t = input.tread_ids.len();
@@ -395,7 +394,7 @@ impl PreparedTireFemTerrainFeedback {
         }
         let view = molla_core::gpu_readback!(slice);
         let rows: &[[f32; 4]] = bytemuck::cast_slice(&view);
-        let output = TireFemContactFeedbackOutput {
+        let output = ContactFeedbackOutput {
             velocities: rows[..n].to_vec(),
             forces: rows[n..2 * n].to_vec(),
             bristles: rows[2 * n..].to_vec(),

@@ -2,8 +2,7 @@
 use molla_compute::Engine;
 use molla_core::gpu_metrics::{DeviceScope, DispatchScope, TransferScope};
 use molla_kernels::{
-    PreparedSoilTerrainQueries as Queries, SoilTerrainSample,
-    TireFemContactFeedbackGpuTerrain as Terrain,
+    ContactTerrainGpu as Terrain, PreparedSoilTerrainQueries as Queries, SoilTerrainSample,
 };
 use std::time::Duration;
 use wgpu::util::DeviceExt;
@@ -57,7 +56,13 @@ fn read(engine: &Engine, source: &wgpu::Buffer) -> Vec<SoilTerrainSample> {
         })
         .unwrap();
     rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-    let result = bytemuck::cast_slice(&stage.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &stage
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     stage.unmap();
     result
 }

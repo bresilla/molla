@@ -273,7 +273,11 @@ impl WorldResetKernel {
 
     /// Update the template `joint_q` / `joint_qd` buffers on the GPU (e.g. for
     /// randomized episode initial poses). Pass `None` to keep the current buffer.
-    pub fn set_reset_joints(&self, joint_q: Option<&[f32]>, joint_qd: Option<&[f32]>) -> Result<()> {
+    pub fn set_reset_joints(
+        &self,
+        joint_q: Option<&[f32]>,
+        joint_qd: Option<&[f32]>,
+    ) -> Result<()> {
         if let Some(q) = joint_q {
             if q.len() != self.coord_total {
                 return Err(Error::Gpu(format!(
@@ -409,12 +413,7 @@ impl WorldResetKernel {
     }
 
     /// Submit a masked per-world reset on the GPU in a single command buffer.
-    pub fn dispatch_reset(
-        &self,
-        model: &Model,
-        state: &State,
-        world_mask: &[u32],
-    ) -> Result<()> {
+    pub fn dispatch_reset(&self, model: &Model, state: &State, world_mask: &[u32]) -> Result<()> {
         if world_mask.iter().all(|&m| m == 0) {
             return Ok(());
         }

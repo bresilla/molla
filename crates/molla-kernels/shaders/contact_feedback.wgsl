@@ -1,35 +1,54 @@
-// GPU FEM tire contact diagnostics reduction.
+// GPU tread contact feedback.
 //
-// One workgroup reduces the current deformed tread nodes into the same coarse
-// patch diagnostics the CPU FEM contact path uses for viewer/readout work.
-// Supports flat ground or regular heightfield terrain with optional friction
-// samples. Persistent GPU bristles/force feedback are follow-up kernels.
+// One invocation owns one tread node. Inside the contact band it advances the
+// node bristle state, computes a Coulomb-capped brush force and feeds the
+// impulse back into the node velocity.
 
 struct Uniforms {
     // x=node_count, y=tread_count, z=sdf primitive count, w=triangle count
     counts: vec4<u32>,
-    // x=contact_band, y=ground_y, z=downforce, w=reserved
-    contact0: vec4<f32>,
-    // xyz=hub, w=reserved
+    // x=dt, y=contact_band, z=ground_y, w=omega
+    phys0: vec4<f32>,
+    // xyz=hub position, w=rolling radius
     hub: vec4<f32>,
-    // xyz=heading, w=reserved
+    // xyz=hub/world velocity, w=normal_load_per_tread_node
+    hub_vel: vec4<f32>,
+    // xyz=wheel heading, w=area_per_tread_node
     heading: vec4<f32>,
+    // x=tread_shear_stiffness, y=mu_static, z=mu_dynamic, w=bristle_damping
+    material0: vec4<f32>,
+    // x=cohesion, y=bristle_relax_rate, zw=reserved
+    material1: vec4<f32>,
+    // xyz=terrain surface velocity, w=reserved
+    terrain_velocity: vec4<f32>,
     // x=origin_x, y=origin_z, z=spacing, w=reference friction
     terrain_origin: vec4<f32>,
-    // x=nx, y=nz, z=heightfield_enabled, w=material flags (bit0 friction, bit1 water film, bit2 sinkage)
+    // x=nx, y=nz, z=heightfield_enabled, w=material flags (bit0 friction, bit1 water film, bit2 sinkage, bit3 velocity)
     terrain_dims: vec4<u32>,
     // x=soil rolling-resistance scale, yzw=reserved
     soil0: vec4<f32>,
 };
 
-@group(0) @binding(0) var<storage, read> positions: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read> tread_ids: array<u32>;
-@group(0) @binding(2) var<storage, read_write> out_diag: array<vec4<f32>>;
-@group(0) @binding(3) var<storage, read> terrain_heights: array<f32>;
-@group(0) @binding(4) var<storage, read> terrain_friction: array<f32>;
-@group(0) @binding(5) var<storage, read> terrain_water_film: array<f32>;
-@group(0) @binding(6) var<storage, read> contact_primitives: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read> terrain_sinkage: array<f32>;
+@group(0) @binding(0) var<storage, read>       pos_in:      array<vec4<f32>>;
+@group(0) @binding(1) var<storage, read>       vel_in:      array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read>       mass_in:     array<f32>;
+@group(0) @binding(3) var<storage, read>       tread_ids:   array<u32>;
+@group(0) @binding(4) var<storage, read>       bristle_in:  array<vec4<f32>>;
+
+@group(0) @binding(5) var<storage, read_write> vel_out:     array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> bristle_out: array<vec4<f32>>;
+@group(0) @binding(7) var<storage, read_write> force_out:   array<vec4<f32>>;
+@group(0) @binding(8) var<storage, read>       terrain_heights:  array<f32>;
+@group(0) @binding(9) var<storage, read>       terrain_friction: array<f32>;
+@group(0) @binding(10) var<storage, read>      terrain_water_film: array<f32>;
+@group(0) @binding(11) var<storage, read>      contact_primitives: array<vec4<f32>>;
+@group(0) @binding(12) var<storage, read>      terrain_sinkage: array<f32>;
+@group(0) @binding(13) var<storage, read>      terrain_velocity_map: array<vec4<f32>>;
+// Persistent hub state, two rows per hub:
+// row 0 = (x, y, z, v_y), row 1 = (v_x, v_z, ω, θ)). Read only when
+// `u.material1.z > 0.5`; the blocking paths bind a dummy.
+@group(0) @binding(14) var<storage, read>      hub_state_in: array<vec4<f32>>;
+
 @group(1) @binding(0) var<uniform> u: Uniforms;
 
 struct ContactSample {
@@ -48,9 +67,25 @@ fn safe_normalize(v: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
     return fallback;
 }
 
+fn smooth_combined_force(trial_long: f32, trial_lat: f32, static_cap: f32, dynamic_cap: f32) -> vec3<f32> {
+    let mag = sqrt(trial_long * trial_long + trial_lat * trial_lat);
+    if (mag <= 1.0e-9) {
+        return vec3<f32>(0.0, 0.0, 0.0);
+    }
+    if (mag <= static_cap) {
+        return vec3<f32>(trial_long, trial_lat, 0.0);
+    }
+    let span = max(static_cap - dynamic_cap, 1.0e-6);
+    let t_raw = clamp((mag - static_cap) / span, 0.0, 1.0);
+    let t = t_raw * t_raw * (3.0 - 2.0 * t_raw);
+    let cap = mix(static_cap, dynamic_cap, t);
+    let s = cap / mag;
+    return vec3<f32>(trial_long * s, trial_lat * s, 1.0);
+}
+
 fn sample_terrain_height(world_x: f32, world_z: f32) -> f32 {
     if (u.terrain_dims.z == 0u) {
-        return u.contact0.y;
+        return u.phys0.z;
     }
     let nx = u.terrain_dims.x;
     let nz = u.terrain_dims.y;
@@ -151,6 +186,52 @@ fn sample_terrain_sinkage(world_x: f32, world_z: f32) -> f32 {
     let s0 = s00 * (1.0 - tx) + s10 * tx;
     let s1 = s01 * (1.0 - tx) + s11 * tx;
     return s0 * (1.0 - tz) + s1 * tz;
+}
+
+fn sample_terrain_surface_velocity(world_x: f32, world_z: f32) -> vec3<f32> {
+    if (u.terrain_dims.z == 0u || (u.terrain_dims.w & 8u) == 0u) {
+        return u.terrain_velocity.xyz;
+    }
+    let nx = u.terrain_dims.x;
+    let nz = u.terrain_dims.y;
+    let spacing = max(u.terrain_origin.z, 1.0e-6);
+    let fx = (world_x - u.terrain_origin.x) / spacing;
+    let fz = (world_z - u.terrain_origin.y) / spacing;
+    let ix0_i = i32(floor(fx));
+    let iz0_i = i32(floor(fz));
+    let tx = fx - f32(ix0_i);
+    let tz = fz - f32(iz0_i);
+    let ix0 = u32(clamp(ix0_i, 0, i32(nx) - 1));
+    let iz0 = u32(clamp(iz0_i, 0, i32(nz) - 1));
+    let ix1 = u32(clamp(ix0_i + 1, 0, i32(nx) - 1));
+    let iz1 = u32(clamp(iz0_i + 1, 0, i32(nz) - 1));
+    let v00 = terrain_velocity_map[iz0 * nx + ix0].xyz;
+    let v10 = terrain_velocity_map[iz0 * nx + ix1].xyz;
+    let v01 = terrain_velocity_map[iz1 * nx + ix0].xyz;
+    let v11 = terrain_velocity_map[iz1 * nx + ix1].xyz;
+    let v0 = v00 * (1.0 - tx) + v10 * tx;
+    let v1 = v01 * (1.0 - tx) + v11 * tx;
+    return v0 * (1.0 - tz) + v1 * tz;
+}
+
+fn wet_film_factors(water_depth_m: f32, speed_mps: f32) -> vec4<f32> {
+    let water = max(water_depth_m, 0.0);
+    if (water <= 1.0e-7) {
+        return vec4<f32>(1.0);
+    }
+    // Mirrors the CPU default SurfaceFilmState with fresh tread. The GPU
+    // feedback pass has no per-node wear state yet, so tread-depth effects
+    // stay on the CPU/readout path until a tread-wear buffer is added.
+    let void_depth = 0.004;
+    let drainage_speed = 18.0;
+    let film_ratio = clamp(water / (void_depth + 2.0e-4), 0.0, 8.0);
+    let speed_ratio = max(speed_mps, 0.0) / max(drainage_speed, 0.5);
+    let severity = film_ratio * (1.0 + 0.85 * pow(speed_ratio, 1.35));
+    let static_factor = clamp(1.0 / (1.0 + 0.48 * severity), 0.12, 1.0);
+    let dynamic_factor = clamp(1.0 / (1.0 + 0.68 * severity), 0.08, 1.0);
+    let damping_factor = clamp(1.0 / (1.0 + 0.20 * severity), 0.35, 1.0);
+    let cohesion_factor = clamp(1.0 - 0.22 * severity, 0.0, 1.0);
+    return vec4<f32>(static_factor, min(dynamic_factor, static_factor), damping_factor, cohesion_factor);
 }
 
 fn sample_terrain_normal(world_x: f32, world_z: f32) -> vec3<f32> {
@@ -331,7 +412,7 @@ fn sample_contact(p: vec3<f32>) -> ContactSample {
         }
     }
     let tri_base = u.counts.z * 2u;
-    let tri_margin = max(u.contact0.x, u.terrain_origin.z * 0.5);
+    let tri_margin = max(u.phys0.y, u.terrain_origin.z * 0.5);
     var tri_weight_sum = 0.0;
     var tri_normal_sum = vec3<f32>(0.0);
     var tri_friction_sum = 0.0;
@@ -443,80 +524,94 @@ fn sample_contact(p: vec3<f32>) -> ContactSample {
 }
 
 @compute @workgroup_size(64)
-fn reduce_contact(@builtin(local_invocation_id) lid: vec3<u32>) {
-    if (lid.x != 0u) { return; }
-
-    let n_nodes = u.counts.x;
-    let n_tread = u.counts.y;
-    let band = max(u.contact0.x, 1.0e-6);
-    let downforce = max(u.contact0.z, 0.0);
-    let hub = u.hub.xyz;
-    let heading = safe_normalize(u.heading.xyz, vec3<f32>(1.0, 0.0, 0.0));
-
-    var weight_sum = 0.0;
-    var contact_count = 0.0;
-    var min_x = 3.4028235e38;
-    var max_x = -3.4028235e38;
-
-    for (var i: u32 = 0u; i < n_tread; i = i + 1u) {
-        let id = tread_ids[i];
-        if (id >= n_nodes) { continue; }
-        let p = positions[id].xyz;
-        let contact = sample_contact(p);
-        let clearance = contact.distance;
-        if (clearance > band) { continue; }
-        let w = clamp((band - clearance) / band, 0.0, 3.0);
-        if (w <= 0.0) { continue; }
-        let lx = dot(p - hub, heading);
-        weight_sum = weight_sum + w;
-        contact_count = contact_count + 1.0;
-        min_x = min(min_x, lx);
-        max_x = max(max_x, lx);
-    }
-
-    if (weight_sum <= 1.0e-12 || downforce <= 0.0 || contact_count <= 0.0) {
-        out_diag[0] = vec4<f32>(0.0);
-        out_diag[1] = vec4<f32>(0.0);
-        out_diag[2] = vec4<f32>(0.0);
-        out_diag[3] = vec4<f32>(0.0);
+fn contact_feedback(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.counts.x) {
         return;
     }
 
-    var normal_load = 0.0;
-    var moment_x = 0.0;
-    var friction_weighted = 0.0;
-    var water_weighted = 0.0;
-    var sinkage_weighted = 0.0;
-    var world_force = vec3<f32>(0.0);
-    var world_moment = vec3<f32>(0.0);
-    for (var i: u32 = 0u; i < n_tread; i = i + 1u) {
-        let id = tread_ids[i];
-        if (id >= n_nodes) { continue; }
-        let p = positions[id].xyz;
-        let contact = sample_contact(p);
-        let clearance = contact.distance;
-        if (clearance > band) { continue; }
-        let w = clamp((band - clearance) / band, 0.0, 3.0);
-        if (w <= 0.0) { continue; }
-        let lx = dot(p - hub, heading);
-        let fn_i = downforce * w / weight_sum;
-        normal_load = normal_load + fn_i;
-        moment_x = moment_x + lx * fn_i;
-        friction_weighted = friction_weighted + contact.friction * w;
-        water_weighted = water_weighted + contact.water_film * w;
-        sinkage_weighted = sinkage_weighted + contact.sinkage * w;
-        let force_i = contact.normal * fn_i;
-        world_force = world_force + force_i;
-        world_moment = world_moment + cross(p - hub, force_i);
+    var v_next = vel_in[i].xyz;
+    var force = vec3<f32>(0.0);
+    var tread_slot: u32 = 0xffffffffu;
+    for (var t: u32 = 0u; t < u.counts.y; t = t + 1u) {
+        if (tread_ids[t] == i) {
+            tread_slot = t;
+        }
     }
 
-    let patch_length = max(max_x - min_x, 0.0);
-    let center_x = moment_x / max(normal_load, 1.0e-9);
-    let mean_friction = friction_weighted / max(weight_sum, 1.0e-9);
-    let mean_water = water_weighted / max(weight_sum, 1.0e-9);
-    let mean_sinkage = sinkage_weighted / max(weight_sum, 1.0e-9);
-    out_diag[0] = vec4<f32>(normal_load, contact_count, patch_length, center_x);
-    out_diag[1] = vec4<f32>(min_x, max_x, weight_sum, mean_friction);
-    out_diag[2] = vec4<f32>(world_force, mean_sinkage);
-    out_diag[3] = vec4<f32>(world_moment, mean_water);
+    if (tread_slot != 0xffffffffu) {
+        let p = pos_in[i].xyz;
+        let contact = sample_contact(p);
+        let normal = contact.normal;
+        let clearance = contact.distance;
+        let band = max(u.phys0.y, 1.0e-6);
+        let dt = max(u.phys0.x, 0.0);
+        if (clearance <= band && dt > 0.0) {
+            let weight = clamp((band - clearance) / band, 0.0, 3.0);
+            let normal_load = max(u.hub_vel.w, 0.0) * weight;
+            let heading = safe_normalize(
+                u.heading.xyz - normal * dot(u.heading.xyz, normal),
+                vec3<f32>(1.0, 0.0, 0.0),
+            );
+            let side = safe_normalize(cross(heading, normal), vec3<f32>(0.0, 0.0, 1.0));
+            let terrain_velocity = sample_terrain_surface_velocity(p.x, p.z);
+            let rel_v = v_next - terrain_velocity;
+            let v_long = dot(rel_v, heading);
+            let v_lat = dot(rel_v, side);
+            let radius = max(u.hub.w, 1.0e-4);
+            // F2a — resident-hub mode reads the live spin from the
+            // persistent hub state instead of the host-set uniform,
+            // severing the last per-substep host dependency of the
+            // zero-readback loop.
+            var omega_spin = u.phys0.w;
+            if (u.material1.z > 0.5) {
+                omega_spin = hub_state_in[1u].z;
+            }
+            let wheel_speed = omega_spin * radius;
+            let slip_speed = wheel_speed - v_long;
+            let lateral_slip_speed = -v_lat;
+
+            var b_long = dot(bristle_in[tread_slot].xyz, heading) + slip_speed * dt;
+            var b_lat = dot(bristle_in[tread_slot].xyz, side) + lateral_slip_speed * dt;
+            let area = max(u.heading.w, 1.0e-8);
+            let shear_k = max(u.material0.x, 0.0);
+            let water = contact.water_film;
+            let wet = wet_film_factors(water, sqrt(slip_speed * slip_speed + lateral_slip_speed * lateral_slip_speed));
+            let damping = max(u.material0.w, 0.0) * wet.z;
+            let trial_long = shear_k * area * b_long + damping * area * slip_speed;
+            let trial_lat = shear_k * area * b_lat + damping * area * lateral_slip_speed;
+            let terrain_mu_ref = max(u.terrain_origin.w, max(u.material0.y, 1.0e-3));
+            let terrain_mu = contact.friction;
+            let friction_scale = clamp(terrain_mu / max(terrain_mu_ref, 1.0e-6), 0.0, 3.0);
+            let cohesion = max(u.material1.x, 0.0) * wet.w;
+            let static_cap = max(u.material0.y, 0.0) * wet.x * friction_scale * normal_load + cohesion * area;
+            let dynamic_cap = max(u.material0.z, 0.0) * wet.y * friction_scale * normal_load + cohesion * area;
+            let ft = smooth_combined_force(trial_long, trial_lat, static_cap, dynamic_cap);
+            if (ft.z > 0.5) {
+                let max_b = dynamic_cap / max(shear_k * area, 1.0e-9);
+                let b_mag = sqrt(b_long * b_long + b_lat * b_lat);
+                if (b_mag > max_b && b_mag > 1.0e-12) {
+                    let s = max_b / b_mag;
+                    b_long = b_long * s;
+                    b_lat = b_lat * s;
+                }
+            }
+            let bristle = heading * b_long + side * b_lat;
+            bristle_out[tread_slot] = vec4<f32>(bristle, 0.0);
+            force = normal * normal_load + heading * ft.x + side * ft.y;
+            let rolling_resistance = max(u.soil0.x, 0.0) * normal_load * max(contact.sinkage, 0.0) / max(radius, 1.0e-4);
+            if (rolling_resistance > 0.0) {
+                let rr_sign = select(1.0, -1.0, v_long >= 0.0);
+                force = force + heading * (rr_sign * rolling_resistance);
+            }
+            let inv_m = 1.0 / max(mass_in[i], 1.0e-9);
+            v_next = clamp(v_next + force * inv_m * dt, vec3<f32>(-12.0), vec3<f32>(12.0));
+        } else {
+            let decay = exp(-max(u.material1.y, 0.0) * dt);
+            bristle_out[tread_slot] = vec4<f32>(bristle_in[tread_slot].xyz * decay, 0.0);
+        }
+    }
+
+    vel_out[i] = vec4<f32>(v_next, 0.0);
+    force_out[i] = vec4<f32>(force, 0.0);
 }
