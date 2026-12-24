@@ -116,9 +116,7 @@ Notation:
 
 | Kernel                      | CPU | GPU | Parity test                | Notes                          |
 |-----------------------------|-----|-----|----------------------------|--------------------------------|
-| Explicit MPM                | yes | yes | `mpm_gpu.rs`               | Stage 24d v1                   |
-| Semi-implicit + Snow + 2-way| yes | yes | `mpm_v3_gpu.rs`            | Stage 24d.1                    |
-| Implicit Bingham            | yes | partial | `implicit_mpm_gpu.rs`  | Stage 39A, 40                  |
+| Granular MLS-MPM            | yes | yes | `molla-granular/tests/gpu.rs` | CPU reference substep      |
 | Diff MPM                    | yes | (CPU oracle) | `mpm_diff_optim.rs`  | Stage 38.1                     |
 
 ### Splat (Stage 44)
