@@ -148,6 +148,18 @@ impl ConvexConstraintSolver {
         &self.rows
     }
 
+    /// Joint-space mass matrix of the last step, implicit damping included.
+    #[must_use]
+    pub fn mass(&self) -> &TreeMass {
+        &self.mass
+    }
+
+    /// Unconstrained accelerations of the last step.
+    #[must_use]
+    pub fn smooth_acceleration(&self) -> &[Real] {
+        &self.qacc_smooth
+    }
+
     /// Forget the previous accelerations used to warm-start the next solve.
     pub fn reset_warm_start(&mut self) {
         self.warm.clear();

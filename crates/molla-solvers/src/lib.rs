@@ -33,6 +33,8 @@ mod contact_friction;
 pub mod contact_islands_gpu;
 pub mod convex_constraints;
 #[cfg(feature = "gpu")]
+pub mod convex_island_gpu;
+#[cfg(feature = "gpu")]
 pub mod contact_publication_gpu;
 #[cfg(feature = "gpu")]
 mod contact_reaction_gpu;
