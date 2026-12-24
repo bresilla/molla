@@ -8,7 +8,7 @@ pub const NARROW_FAULT_INDEX: u32 = 2;
 pub const NARROW_FAULT_GJK: u32 = 4;
 pub const NARROW_FAULT_EPA: u32 = 8;
 pub const NARROW_FAULT_NONFINITE: u32 = 16;
-pub const RESIDENT_MANIFOLD_POINTS: u32 = 12;
+pub const RESIDENT_MANIFOLD_POINTS: u32 = crate::manifold::MAX_MANIFOLD_POINTS as u32;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ResidentCollisionOptions<'a> {
@@ -164,9 +164,10 @@ impl ResidentNarrowPhase {
             "resident_epa",
             &[&shape_layout, &epa_pairs, &epa_outputs, &control_layout],
             &format!(
-                "{}\n{}\n{}",
+                "{}\n{}\n{}\n{}",
                 include_str!("../shaders/epa.wgsl"),
                 include_str!("../shaders/narrow_common.wgsl"),
+                include_str!("../shaders/narrow_manifold.wgsl"),
                 include_str!("../shaders/narrow_epa.wgsl")
             ),
         );
@@ -317,8 +318,9 @@ impl ResidentNarrowPhase {
     pub fn contact_buffer(&self) -> &wgpu::Buffer {
         &self.contacts
     }
-    /// Twelve 64-byte contact slots per pair, in the same layout as `contact_buffer`.
-    /// Plane pairs have up to twelve points; other convex pairs have at most one.
+    /// [`RESIDENT_MANIFOLD_POINTS`] 64-byte contact slots per pair, laid out like `contact_buffer`,
+    /// holding the clipped feature manifold of [`crate::convex_manifold`]. `depth` is the
+    /// pair margin minus the separation; points are reported out to margin plus gap.
     pub fn manifold_buffer(&self) -> &wgpu::Buffer {
         &self.manifold_points
     }
@@ -356,8 +358,13 @@ fn collision_data(
             "invalid resident collision filter table length".into(),
         ));
     }
-    let mut permissions = Vec::with_capacity(model.shape_count);
+    let mut permissions = Vec::with_capacity(2 * model.shape_count);
     for i in 0..model.shape_count {
+        let skin = |values: &[molla_math::Real]| values.get(i).copied().unwrap_or(0.0) as f32;
+        let (margin, gap) = (skin(&model.shape_margin), skin(&model.shape_gap));
+        if !(margin.is_finite() && gap.is_finite() && margin >= 0.0 && gap >= 0.0) {
+            return Err(Error::Gpu("invalid resident contact margin or gap".into()));
+        }
         let world = if bodies[i] == -1 {
             -1
         } else if bodies[i] >= 0 {
@@ -368,6 +375,7 @@ fn collision_data(
             return Err(Error::Gpu("invalid collision filter body".into()));
         };
         permissions.push([flags[i], groups[i], masks[i], world as u32]);
+        permissions.push([margin.to_bits(), gap.to_bits(), 0, 0]);
     }
     let mut exclusions = Vec::new();
     for &(a, b) in model

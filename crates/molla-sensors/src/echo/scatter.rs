@@ -9,6 +9,7 @@
 use super::beam::{BeamGrid, BeamRay};
 use super::material::{EchoMaterial, EchoSurfaces};
 use super::query::{SurfaceHit, SurfaceQuery};
+use crate::ray_query::RayFilter;
 use molla_core::{BodyId, Result};
 use molla_math::{Real, Transform, Vec3};
 use rustfft::num_complex::Complex64;
@@ -30,8 +31,8 @@ pub struct EchoSetup<'a> {
     pub multipath: Option<Real>,
     /// Seed of the diffuse phases; change it every frame for fluctuating speckle.
     pub seed: u64,
-    /// Body whose shapes the rays pass through (the sensor's mount).
-    pub exclude: BodyId,
+    /// Shapes the rays pass through: the mount's own, and those of other worlds.
+    pub filter: RayFilter,
     /// Split each footprint into cells spanning at most this much range (m);
     /// `None` keeps one echo per tube.
     pub cell_spread: Option<Real>,
@@ -95,7 +96,7 @@ pub fn speckle_phase(seed: u64, ray: u32, path: u32) -> Real {
 const SUB_PHASE: Real = 0.05;
 const MAX_SUBCELLS: usize = 24;
 
-/// Sub-cells per side that keep the quadratic phase of `[b1, b2, c]` under [`SUB_PHASE`].
+/// Sub-cells per side that keep the quadratic phase of `[b1, b2, c]` under `SUB_PHASE`.
 pub fn subcells(b: [Real; 2], c: Real) -> [usize; 2] {
     b.map(|b| {
         (((b.abs() + 0.5 * c.abs()) / SUB_PHASE).sqrt().ceil() as usize).clamp(1, MAX_SUBCELLS)
@@ -459,14 +460,14 @@ pub fn trace_many(
     let mut offsets = Vec::with_capacity(sensors.len());
     let mut origins = Vec::new();
     let mut directions = Vec::new();
-    let mut excludes = Vec::new();
+    let mut filters = Vec::new();
     for (grid, setup) in sensors {
         offsets.push(directions.len());
         directions.extend(grid.rays.iter().map(|r| setup.pose.rotation * r.direction));
         origins.extend(std::iter::repeat_n(setup.pose.position, grid.len()));
-        excludes.extend(std::iter::repeat_n(setup.exclude, grid.len()));
+        filters.extend(std::iter::repeat_n(setup.filter, grid.len()));
     }
-    let mut hits = query.cast_surfaces(&origins, &directions, reach, &excludes)?;
+    let mut hits = query.cast_surfaces(&origins, &directions, reach, &filters)?;
     let mut echoes = Vec::with_capacity(sensors.len());
     let mut mirrors = Vec::new();
     for (k, ((grid, setup), &at)) in sensors.iter().zip(&offsets).enumerate() {
@@ -533,11 +534,9 @@ pub fn trace_many(
         .iter()
         .map(|&(k, i, _, n)| reflect(first(k, i).1, n))
         .collect();
-    let bounce_excludes: Vec<BodyId> = mirrors
-        .iter()
-        .map(|&(k, ..)| sensors[k].1.exclude)
-        .collect();
-    let bounces = query.cast_surfaces(&starts, &bounce_dirs, reach, &bounce_excludes)?;
+    let bounce_filters: Vec<RayFilter> =
+        mirrors.iter().map(|&(k, ..)| sensors[k].1.filter).collect();
+    let bounces = query.cast_surfaces(&starts, &bounce_dirs, reach, &bounce_filters)?;
     for ((&(k, i, mirror, n1), second), r) in mirrors.iter().zip(&bounces).zip(&bounce_dirs) {
         let (grid, setup) = &sensors[k];
         let path = first(k, i).0.t + second.t;

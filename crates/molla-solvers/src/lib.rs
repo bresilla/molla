@@ -17,6 +17,7 @@ pub use molla_storage as storage;
 
 mod articulated_response;
 pub mod airflow;
+pub mod analysis;
 pub mod arm_control;
 pub mod attachments;
 pub mod barrier_contact;
@@ -97,6 +98,7 @@ pub mod rl_arm_env;
 pub mod rnea;
 pub mod semi_implicit;
 pub mod soft_rigid_contact;
+pub mod soil;
 pub mod strands;
 #[cfg(feature = "gpu")]
 pub mod sph;
@@ -106,6 +108,7 @@ pub mod sph_scene;
 #[cfg(feature = "gpu")]
 pub mod tire_gpu;
 pub mod track_forces;
+pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;

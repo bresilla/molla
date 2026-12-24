@@ -44,7 +44,10 @@ pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
 pub mod ray_query;
-pub use ray_query::{NearestHit, RayQuery, RigidRays};
+pub use ray_query::{
+    MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world, collider_filter,
+    shape_in_world, shape_world, world_sees,
+};
 pub mod rig;
 pub mod space;
 pub use environment::{
@@ -63,7 +66,7 @@ pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, cone_rays, lookup,
+    LightSensors, LightSource, LightSpec, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};

@@ -1,11 +1,6 @@
-//! Stage 20.3 — VBD multi-material tets + plasticity + tet-vs-rigid SDF
-//! integration tests.
+//! VBD multi-material tets, plasticity and tet-vs-rigid SDF contact on the GPU.
 //!
-//! All `#[ignore]` because they need a real wgpu adapter
-//! (`nixVulkan cargo test -p molla --features gpu --test vbd_tets_v3_gpu
-//! -- --ignored`).
-//!
-//! Three regression scenarios:
+//! Scenarios:
 //!
 //! 1. `multi_material_jelly_cube` — 4×4×4 tet jelly cube with stiff
 //!    corners (E = 1e6) and soft interior (E = 1e3). Verifies the
@@ -21,35 +16,14 @@
 //!    rigid kinematic sphere; every tet vertex stays outside the
 //!    sphere over 600 substeps.
 
-#![cfg(feature = "gpu")]
-
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
-use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_math::constitutive::VonMises;
-use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder};
+use molla_math::{Mat3, Quat, Real, Transform, Vec3};
+use molla_sim::{Contacts, Model, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
-/// Tetrahedrise a single axis-aligned cube cell into 6 tets sharing
-/// the body diagonal `(v000, v111)`. Same helper as `vbd_tets_gpu.rs`.
-fn cube_to_six_tets(corners: [u32; 8]) -> [[u32; 4]; 6] {
-    let v000 = corners[0];
-    let v100 = corners[1];
-    let v010 = corners[2];
-    let v110 = corners[3];
-    let v001 = corners[4];
-    let v101 = corners[5];
-    let v011 = corners[6];
-    let v111 = corners[7];
-    [
-        [v000, v100, v110, v111],
-        [v000, v110, v010, v111],
-        [v000, v010, v011, v111],
-        [v000, v011, v001, v111],
-        [v000, v001, v101, v111],
-        [v000, v101, v100, v111],
-    ]
-}
+use super::cube_to_six_tets;
 
 /// Build a tet jelly cube with per-cell material assignment. The
 /// callback `pick_material(i, j, k)` returns the material index for

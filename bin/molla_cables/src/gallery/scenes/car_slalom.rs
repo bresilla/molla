@@ -163,8 +163,7 @@ impl Scene for Slalom {
         let h = dt / SUBSTEPS as f64;
         for _ in 0..SUBSTEPS {
             let input = self.control();
-            self.car.vehicle.apply(&mut self.world, input, h)?;
-            self.world.step(h)?;
+            self.car.vehicle.step(&mut self.world, input, h)?;
             self.time += h;
         }
         self.marks.record(&self.world, 0.07);

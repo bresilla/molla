@@ -430,11 +430,13 @@ fn rebuild_budget_preflight_covers_ray_lidar_camera_and_independent_camera_group
         assert_eq!(cp.stats().reserved_frames, 0);
         let specs = [
             CameraSpec {
+                world: -1,
                 sensor_id: 1,
                 config,
                 pose: Transform::IDENTITY,
             },
             CameraSpec {
+                world: -1,
                 sensor_id: 2,
                 config: TiledCameraConfig { width: 2, ..config },
                 pose: Transform::IDENTITY,

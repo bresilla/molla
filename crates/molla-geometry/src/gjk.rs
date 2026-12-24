@@ -111,7 +111,8 @@ pub fn gjk_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B) ->
         dir = Vec3::X;
     }
     let first = support_point(a, b, dir);
-    let scale = (first.a - a.centre()).length() + (first.b - b.centre()).length() + first.w.length();
+    let scale =
+        (first.a - a.centre()).length() + (first.b - b.centre()).length() + first.w.length();
     let touching = (1e-12 * scale).powi(2);
     let mut simplex = vec![first];
     let mut weights = [1.0, 0.0, 0.0, 0.0];
@@ -122,9 +123,7 @@ pub fn gjk_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B) ->
             return GjkResult::Overlap(GjkSimplex { points: simplex });
         }
         let next = support_point(a, b, -v);
-        if vv - v.dot(next.w) <= RELATIVE_TOLERANCE * vv
-            || simplex.iter().any(|p| p.w == next.w)
-        {
+        if vv - v.dot(next.w) <= RELATIVE_TOLERANCE * vv || simplex.iter().any(|p| p.w == next.w) {
             break;
         }
         simplex.push(next);
@@ -178,7 +177,12 @@ fn reduce_simplex(simplex: &mut Vec<SupportPoint>, weights: &mut [Real; 4]) -> O
                 .fold(0.0, Real::max);
             let degenerate = 1e-12 * edge * edge * edge;
             let mut best: Option<(Real, [usize; 3], (Real, Real, Real), Vec3)> = None;
-            for (face, opposite) in [([0, 1, 2], 3), ([0, 1, 3], 2), ([0, 2, 3], 1), ([1, 2, 3], 0)] {
+            for (face, opposite) in [
+                ([0, 1, 2], 3),
+                ([0, 1, 3], 2),
+                ([0, 2, 3], 1),
+                ([1, 2, 3], 0),
+            ] {
                 let [i, j, k] = face;
                 let normal = (pts[j] - pts[i]).cross(pts[k] - pts[i]);
                 let origin_side = normal.dot(-pts[i]);
@@ -366,7 +370,10 @@ mod tests {
         let cube = ShapeGeometry::Box {
             half_extents: Vec3::splat(1.0),
         };
-        assert!(matches!(gjk(cube, &xf_a, cube, &xf_b), GjkResult::Overlap(_)));
+        assert!(matches!(
+            gjk(cube, &xf_a, cube, &xf_b),
+            GjkResult::Overlap(_)
+        ));
     }
 
     #[test]
@@ -436,5 +443,54 @@ mod tests {
             &xf_b,
         );
         assert!(matches!(res, GjkResult::Overlap(_)));
+    }
+
+    #[test]
+    fn resting_boxes_overlapping_by_microns_overlap() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let lower = Transform::new(
+            Vec3::new(
+                -0.4400117052964188,
+                1.2248957879632992e-11,
+                0.6989876802714853,
+            ),
+            Quat::from_xyzw(
+                2.9554800693617216e-12,
+                -3.651953225078582e-5,
+                -2.6736944327236317e-11,
+                0.9999999993331619,
+            )
+            .normalize(),
+        );
+        let upper = Transform::new(
+            Vec3::new(
+                -0.550015230636229,
+                1.4721112895391516e-11,
+                0.8989647354055819,
+            ),
+            Quat::from_xyzw(
+                2.2373613381744432e-11,
+                5.329536896429985e-5,
+                -4.691696515081553e-11,
+                0.9999999985798018,
+            )
+            .normalize(),
+        );
+        let res = gjk(cube, &lower, cube, &upper);
+        assert!(matches!(res, GjkResult::Overlap(_)), "{res:?}");
+    }
+
+    #[test]
+    fn support_depends_on_direction_only() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.1),
+        };
+        let xf = Transform::from_translation(Vec3::new(1.0, 2.0, 3.0));
+        for len in [1.0, 1.0e-13, 1.0e-200] {
+            let p = crate::support::support(cube, &xf, Vec3::new(0.0, -len, 0.0));
+            assert!((p.y - 1.9).abs() < 1e-12, "length {len}: {p:?}");
+        }
     }
 }

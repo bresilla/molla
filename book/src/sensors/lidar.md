@@ -84,6 +84,9 @@ let mut pipeline = LidarBatch::new(&engine, 16, 100_000)?;
 let batch = pipeline.dispatch_scene(&engine, &scene, &state, &[front, rear])?;
 ```
 
+A scan of `with_world(w)` sees world `w` and shared shapes, so scans of overlapping
+worlds share one batch; see [worlds](scene.md#worlds).
+
 Scans occupy contiguous ray and pulse slices in input order (`batch.scans`). Grid pulses
 are `row * n_phi + col`, aerial pulses are Halton indices; sub-rays are contiguous
 inside a pulse with the central ray first. Misses read distance -1, shape -1, point

@@ -263,6 +263,7 @@ struct CameraChain {
 impl CameraChain {
     fn new(engine: &Engine) -> Self {
         let specs = std::array::from_fn::<_, 4, _>(|i| CameraSpec {
+            world: -1,
             sensor_id: i as u64,
             config: TiledCameraConfig {
                 width: 9,
