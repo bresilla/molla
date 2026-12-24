@@ -1808,7 +1808,6 @@ dependencies = [
  "criterion",
  "glam",
  "molla-actuators",
- "molla-autograd",
  "molla-compute",
  "molla-core",
  "molla-geometry",

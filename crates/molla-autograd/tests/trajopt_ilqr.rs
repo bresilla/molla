@@ -1,46 +1,11 @@
 //! iLQR on the adjoint of the real `SemiImplicitSolver`.
 
-use molla_autograd::differentiable::{
-    ControlField, Differentiable, StateField, StateGrad, StepGrads,
-};
-use molla_autograd::semi_implicit::{self, SemiImplicitRecord};
+use molla_autograd::differentiable::{ControlField, StateField};
 use molla_autograd::trajopt::{Problem, QuadraticCost, ilqr};
-use molla_core::Result;
-use molla_math::{Real, SpatialInertia, Transform, Vec3};
+use molla_math::{SpatialInertia, Transform, Vec3};
 use molla_optim::IlqrConfig;
-use molla_sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State};
-use molla_solvers::{SemiImplicitSolver, Solver};
-
-struct Semi(SemiImplicitSolver);
-
-impl Differentiable for Semi {
-    type Record = SemiImplicitRecord;
-
-    fn forward(
-        &mut self,
-        model: &Model,
-        state_in: &State,
-        control: &Control,
-        contacts: &Contacts,
-        dt: Real,
-        state_out: &mut State,
-    ) -> Result<SemiImplicitRecord> {
-        let record = semi_implicit::record(model, state_in, control, dt)?;
-        self.0
-            .step(model, state_in, control, contacts, dt, state_out)?;
-        Ok(record)
-    }
-
-    fn vjp(
-        &mut self,
-        model: &Model,
-        record: &SemiImplicitRecord,
-        adjoint: &StateGrad,
-    ) -> Result<StepGrads> {
-        semi_implicit::vjp(model, record, adjoint)
-    }
-}
-
+use molla_sim::{BodyParams, Contacts, ModelBuilder};
+use molla_solvers::SemiImplicitSolver;
 #[test]
 fn ilqr_flies_a_body_to_a_target_on_the_semi_implicit_adjoint() {
     let mut b = ModelBuilder::new();
@@ -83,7 +48,7 @@ fn ilqr_flies_a_body_to_a_target_on_the_semi_implicit_adjoint() {
     };
     let horizon = 30;
     let result = ilqr(
-        &mut Semi(SemiImplicitSolver::new_cpu()),
+        &mut SemiImplicitSolver::new_cpu(),
         &problem,
         &vec![vec![0.0; 6]; horizon],
         &IlqrConfig::default(),
