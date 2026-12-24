@@ -563,10 +563,26 @@ struct Projection {
     plastic: f32,
 }
 
-// Mean stress capped at the tension limit, excess stored as separation;
-// deviatoric part returned radially onto the shifted cone.
-fn project(sigma: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Projection {
-    let eps = log(max(abs(sigma), vec3<f32>(1e-4))) + vec3<f32>(vc / 3.0);
+fn expm1(d: f32) -> f32 {
+    if abs(d) < 1e-2 { return d * (1.0 + d * (0.5 + d * (1.0 / 6.0 + d / 24.0))); }
+    return exp(d) - 1.0;
+}
+
+// F_trial plus the change of the principal stretches from `strain` to `eps`
+fn returned_gradient(f: mat3x3<f32>, svd: Svd, strain: vec3<f32>, eps: vec3<f32>) -> mat3x3<f32> {
+    let a = max(abs(svd.s), vec3<f32>(1e-4));
+    let d = a * vec3<f32>(expm1(eps.x - strain.x), expm1(eps.y - strain.y), expm1(eps.z - strain.z)) + (a - svd.s);
+    return f + svd.u * mat3x3<f32>(
+        vec3<f32>(d.x, 0.0, 0.0),
+        vec3<f32>(0.0, d.y, 0.0),
+        vec3<f32>(0.0, 0.0, d.z),
+    ) * transpose(svd.v);
+}
+
+// Log strain plus stored separation, mean stress capped at the tension limit,
+// excess stored as separation; deviatoric part returned radially onto the shifted cone.
+fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Projection {
+    let eps = strain + vec3<f32>(vc / 3.0);
     let tr = eps.x + eps.y + eps.z;
     let cap = cone.tension / (lambda + 2.0 * mu / 3.0);
     let tr_e = min(tr, cap);
@@ -627,12 +643,9 @@ fn g2p(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) n
         phi = h.x + (h.y * s0.w - h.w) * exp(-h.z * s0.w);
     }
     let svd = svd3(f_trial);
-    let pr = project(svd.s, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
-    let f_new = svd.u * mat3x3<f32>(
-        vec3<f32>(exp(pr.eps.x), 0.0, 0.0),
-        vec3<f32>(0.0, exp(pr.eps.y), 0.0),
-        vec3<f32>(0.0, 0.0, exp(pr.eps.z)),
-    ) * transpose(svd.v);
+    let strain = log(max(abs(svd.s), vec3<f32>(1e-4)));
+    let pr = project(strain, pv[p].w, mu, lambda, cone_of(phi, mat.cohesion));
+    let f_new = returned_gradient(f_trial, svd, strain, pr.eps);
     let td = vec3<f32>(lambda * (pr.eps.x + pr.eps.y + pr.eps.z)) + 2.0 * mu * pr.eps;
     let tau = svd.u * mat3x3<f32>(
         vec3<f32>(td.x, 0.0, 0.0),
