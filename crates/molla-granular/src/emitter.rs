@@ -20,6 +20,9 @@ pub struct Emitter {
     /// User tag stored with every particle (24 bits).
     pub tag: u32,
     pub enabled: bool,
+    /// Seed jitter per axis as a fraction of the particle spacing: 0 keeps the
+    /// lattice, 1 places each seed anywhere in its lattice cell.
+    pub jitter: f32,
 }
 
 impl Emitter {
@@ -32,6 +35,7 @@ impl Emitter {
             material: MaterialId(0),
             tag: 0,
             enabled: true,
+            jitter: 1.0,
         }
     }
 
@@ -49,7 +53,7 @@ pub(crate) struct EmitterState {
 }
 
 /// Seed positions of one nozzle layer: a square lattice clipped to the disc,
-/// jittered by up to a quarter spacing with a deterministic hash of `(layer, index)`,
+/// jittered by `jitter` with a deterministic hash of `(layer, index)`,
 /// and shifted by `offset`.
 pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, offset: Vec3) -> Vec<Vec3> {
     let d = Vec3::from(e.direction).normalize_or(Vec3::NEG_Y);
@@ -66,7 +70,7 @@ pub(crate) fn nozzle_layer(e: &Emitter, spacing: f32, layer: u64, offset: Vec3) 
                 continue;
             }
             let h = hash3(layer as u32, i as u32, j as u32);
-            let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * (0.5 * spacing);
+            let jitter = Vec3::new(unit(h), unit(h >> 8), unit(h >> 16)) * (e.jitter * spacing);
             out.push(Vec3::from(e.position) + a * u + b * v + offset + jitter);
         }
     }
@@ -121,9 +125,28 @@ mod tests {
             pts.len()
         );
         for p in &pts {
-            assert!((p.y - 1.0).abs() <= 0.251 * s, "{}", p.y);
-            assert!((p.x * p.x + p.z * p.z).sqrt() < 0.05 + 0.5 * s);
+            assert!((p.y - 1.0).abs() <= (0.5 * e.jitter + 0.001) * s, "{}", p.y);
+            assert!((p.x * p.x + p.z * p.z).sqrt() < 0.05 + 0.71 * e.jitter * s);
         }
+    }
+
+    #[test]
+    fn successive_layers_do_not_stack_into_rows() {
+        let e = Emitter::new([0.0, 1.0, 0.0], [0.0, -1.0, 0.0], 0.05, 1.0);
+        let s = 0.005;
+        let a = nozzle_layer(&e, s, 4, Vec3::ZERO);
+        let b = nozzle_layer(&e, s, 6, Vec3::ZERO);
+        assert_eq!(a.len(), b.len());
+        let shift = a
+            .iter()
+            .zip(&b)
+            .map(|(p, q)| ((p.x - q.x).powi(2) + (p.z - q.z).powi(2)).sqrt())
+            .sum::<f32>()
+            / a.len() as f32;
+        assert!(
+            shift > 0.4 * s,
+            "seeds repeat across layers: mean shift {shift}"
+        );
     }
 
     #[test]
