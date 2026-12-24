@@ -83,6 +83,7 @@ pub struct SensorScene {
     pub(crate) deformable: Option<DeformableGeometry>,
     clouds: Vec<Option<ParticleCloud>>,
     colors: Buffer<Vec3>,
+    masks: Buffer<u32>,
     max_query_bytes: u64,
     stamp: SceneStamp,
     options: SensorSceneOptions,
@@ -428,6 +429,10 @@ impl SensorScene {
             deformable,
             clouds: vec![None; options.particle_clouds as usize],
             colors: uploaded(engine, all_colors)?,
+            masks: uploaded(
+                engine,
+                vec![u32::MAX; n + layer + options.particle_clouds as usize],
+            )?,
             max_query_bytes,
             stamp,
             options,
@@ -514,6 +519,28 @@ impl SensorScene {
     /// Albedo per shape id and the id count.
     pub(crate) fn colors(&self) -> (u32, &Buffer<Vec3>) {
         (self.colors.len() as u32, &self.colors)
+    }
+    pub(crate) fn masks(&self) -> &Buffer<u32> {
+        &self.masks
+    }
+    /// Sensor visibility bits of every shape id, all set by default and after a model
+    /// replacement. A query sees a shape only when its view mask shares a bit with them.
+    pub fn shape_sensor_masks(&self) -> Result<&[u32]> {
+        self.masks.host()
+    }
+    /// Replace the sensor masks of every shape id, in [`Self::set_shape_colors`] order.
+    pub fn set_shape_sensor_masks(&mut self, engine: &Engine, masks: &[u32]) -> Result<()> {
+        self.check_engine(engine)?;
+        if masks.len() != self.masks.len() {
+            return Err(Error::Build(format!(
+                "sensor scene: {} sensor masks for {} shape ids",
+                masks.len(),
+                self.masks.len()
+            )));
+        }
+        self.masks.host_mut()?.copy_from_slice(masks);
+        self.masks.upload(engine.queue().expect("checked engine"))?;
+        Ok(())
     }
     pub fn unsupported_shapes(&self) -> &[UnsupportedShape] {
         &self.unsupported

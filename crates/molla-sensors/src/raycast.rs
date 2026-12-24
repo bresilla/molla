@@ -9,7 +9,7 @@ use crate::device_results::{
     EncodedSensorFrame, SensorChannelSpec, SensorCommandBatch, SensorFramePool,
     SensorFramePoolConfig,
 };
-use crate::ray_query::{check_ray_worlds, shape_world, world_tag};
+use crate::ray_query::{RayFilter, check_ray_filters, exclude_tag, shape_world, world_tag};
 use crate::readback::{DeviceBuffer, ReadbackConfig, ReadbackRing, ReadbackStamp, ReadbackStats};
 use crate::scene::{SceneStamp, SensorScene, SharedTrace};
 use crate::scene_trace::SceneTrace;
@@ -188,6 +188,7 @@ pub struct Raycaster {
     mesh_hit_tri: Buffer<i32>,
     mesh_hit_normal: Buffer<Vec3>,
     readback: Option<ReadbackRing>,
+    view_mask: u32,
 }
 
 /// How an owned-scene query treats the shared hierarchy before tracing.
@@ -339,6 +340,7 @@ impl Raycaster {
             mesh_hit_tri,
             mesh_hit_normal,
             readback: None,
+            view_mask: u32::MAX,
         })
     }
 
@@ -368,6 +370,22 @@ impl Raycaster {
 
     pub fn scene_rebuild_policy(&self) -> SceneRebuildPolicy {
         self.rebuild_policy
+    }
+
+    /// Sensor mask bits a shape of an owned scene must share to be hit, all set by default;
+    /// see [`SensorScene::set_shape_sensor_masks`]. Model queries see every shape.
+    pub fn view_mask(&self) -> u32 {
+        self.view_mask
+    }
+
+    pub fn set_view_mask(&mut self, mask: u32) -> Result<()> {
+        if mask == 0 {
+            return Err(Error::Solver(
+                "raycaster: view mask must have a bit set".into(),
+            ));
+        }
+        self.view_mask = mask;
+        Ok(())
     }
 
     pub(crate) fn preflight_rebuild(&self, scene: &SensorScene) -> Result<()> {
@@ -457,7 +475,7 @@ impl Raycaster {
         )
     }
 
-    /// [`Self::encode_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    /// [`Self::encode_scene`] with ray `i` filtered by `filters[i]`; empty `filters` sees everything.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_scene_in<'a>(
         &'a mut self,
@@ -467,7 +485,7 @@ impl Raycaster {
         state: &'a State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
         pool: &mut SensorFramePool,
         stamp: ReadbackStamp,
@@ -483,7 +501,7 @@ impl Raycaster {
                 "raycaster: ray lengths differ or exceed capacity".into(),
             ));
         }
-        check_ray_worlds(worlds, origins.len())?;
+        check_ray_filters(filters, origins.len())?;
         if !(max_distance as f32).is_finite() || max_distance as f32 <= 0.0 {
             return Err(Error::Solver(
                 "raycaster: max_distance must be positive and finite in f32".into(),
@@ -525,14 +543,18 @@ impl Raycaster {
                 }
                 for (i, (origin, direction)) in origins.iter().zip(directions).enumerate() {
                     let direction = (*direction / direction.abs().max_element()).normalize();
-                    let world = world_tag(worlds.get(i).copied().unwrap_or(-1));
-                    self.upload_origins[i] =
-                        [origin.x as f32, origin.y as f32, origin.z as f32, world];
+                    let filter = filters.get(i).copied().unwrap_or_default();
+                    self.upload_origins[i] = [
+                        origin.x as f32,
+                        origin.y as f32,
+                        origin.z as f32,
+                        world_tag(filter.world),
+                    ];
                     self.upload_directions[i] = [
                         direction.x as f32,
                         direction.y as f32,
                         direction.z as f32,
-                        0.0,
+                        exclude_tag(filter.exclude),
                     ];
                 }
                 queue.write_buffer(
@@ -617,6 +639,7 @@ impl Raycaster {
             self.query_stats.scene_builds += u64::from(built);
             refresh_bounds = true;
         }
+        let view_mask = self.view_mask;
         let mut never = u32::MAX;
         let until_rebuild = if refit == Refit::FollowUp {
             &mut never
@@ -635,6 +658,7 @@ impl Raycaster {
             max_distance,
             refresh_bounds,
             until_rebuild,
+            view_mask,
         )?;
         self.query_stats.scene_preparations += prepared;
         self.query_stats.refit_preparations += refit_prepared;
@@ -660,7 +684,7 @@ impl Raycaster {
         self.dispatch_in(engine, model, state, origins, directions, &[], max_distance)
     }
 
-    /// [`Self::dispatch`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    /// [`Self::dispatch`] with ray `i` filtered by `filters[i]`; empty `filters` sees everything.
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_in(
         &mut self,
@@ -669,7 +693,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
     ) -> Result<RayDeviceHits<'_>> {
         engine.check_device()?;
@@ -679,7 +703,7 @@ impl Raycaster {
             state,
             origins,
             directions,
-            worlds,
+            filters,
             max_distance,
             None,
         )
@@ -697,7 +721,7 @@ impl Raycaster {
         self.dispatch_scene_in(engine, scene, state, origins, directions, &[], max_distance)
     }
 
-    /// [`Self::dispatch_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    /// [`Self::dispatch_scene`] with ray `i` filtered by `filters[i]`; empty `filters` sees everything.
     #[allow(clippy::too_many_arguments)]
     pub fn dispatch_scene_in(
         &mut self,
@@ -706,7 +730,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
     ) -> Result<RayDeviceHits<'_>> {
         scene.check_engine(engine)?;
@@ -719,7 +743,7 @@ impl Raycaster {
             state,
             origins,
             directions,
-            worlds,
+            filters,
             max_distance,
             Some(scene),
         )
@@ -733,7 +757,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
         scene: Option<&SensorScene>,
     ) -> Result<RayDeviceHits<'_>> {
@@ -751,7 +775,7 @@ impl Raycaster {
                 "raycaster: ray lengths differ or exceed capacity".into(),
             ));
         }
-        check_ray_worlds(worlds, origins.len())?;
+        check_ray_filters(filters, origins.len())?;
         if !(max_distance as f32).is_finite() || max_distance as f32 <= 0.0 {
             return Err(Error::Solver(
                 "raycaster: max_distance must be positive and finite in f32".into(),
@@ -775,18 +799,25 @@ impl Raycaster {
             }
             self.ray_origin.upload()?;
             self.ray_direction.upload()?;
-            if !worlds.is_empty() {
+            if !filters.is_empty() {
                 let queue = engine
                     .queue()
                     .ok_or_else(|| Error::Gpu("raycaster requires queue".into()))?;
-                for (i, (origin, &world)) in origins.iter().zip(worlds).enumerate() {
-                    let p = origin.as_vec3();
-                    self.upload_origins[i] = [p.x, p.y, p.z, world_tag(world)];
+                let directions = self.ray_direction.host()?;
+                for (i, (origin, filter)) in origins.iter().zip(filters).enumerate() {
+                    let (p, d) = (origin.as_vec3(), directions[i].as_vec3());
+                    self.upload_origins[i] = [p.x, p.y, p.z, world_tag(filter.world)];
+                    self.upload_directions[i] = [d.x, d.y, d.z, exclude_tag(filter.exclude)];
                 }
                 queue.write_buffer(
                     self.ray_origin.device_buffer()?,
                     0,
                     bytemuck::cast_slice(&self.upload_origins[..n]),
+                );
+                queue.write_buffer(
+                    self.ray_direction.device_buffer()?,
+                    0,
+                    bytemuck::cast_slice(&self.upload_directions[..n]),
                 );
             }
         }
@@ -1061,7 +1092,7 @@ impl Raycaster {
         self.cast_in(engine, model, state, origins, directions, &[], max_distance)
     }
 
-    /// [`Self::cast`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    /// [`Self::cast`] with ray `i` filtered by `filters[i]`; empty `filters` sees everything.
     #[allow(clippy::too_many_arguments)]
     pub fn cast_in(
         &mut self,
@@ -1070,7 +1101,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
     ) -> Result<Vec<RayHit>> {
         self.dispatch_in(
@@ -1079,7 +1110,7 @@ impl Raycaster {
             state,
             origins,
             directions,
-            worlds,
+            filters,
             max_distance,
         )?;
         self.collect_hits(engine, model, origins.len())
@@ -1098,7 +1129,7 @@ impl Raycaster {
         self.cast_scene_in(engine, scene, state, origins, directions, &[], max_distance)
     }
 
-    /// [`Self::cast_scene`] with ray `i` in world `worlds[i]`; empty `worlds` sees every world.
+    /// [`Self::cast_scene`] with ray `i` filtered by `filters[i]`; empty `filters` sees everything.
     #[allow(clippy::too_many_arguments)]
     pub fn cast_scene_in(
         &mut self,
@@ -1107,7 +1138,7 @@ impl Raycaster {
         state: &State,
         origins: &[Vec3],
         directions: &[Vec3],
-        worlds: &[i32],
+        filters: &[RayFilter],
         max_distance: Real,
     ) -> Result<Vec<RayHit>> {
         self.dispatch_scene_in(
@@ -1116,7 +1147,7 @@ impl Raycaster {
             state,
             origins,
             directions,
-            worlds,
+            filters,
             max_distance,
         )?;
         self.collect_hits(engine, &scene.model, origins.len())

@@ -86,12 +86,15 @@ pub struct TiledCameraConfig {
     pub optics: PhysicalOptics,
     pub intrinsics: Option<Intrinsics>, // None: derived from the field of view
     pub lens: Lens,      // Pinhole, BrownConrady, KannalaBrandt or Orthographic
+    pub view_mask: u32,  // sensor mask bits a shape needs to appear or cast a shadow
 }
 ```
 
 `Default` produces a 128×96 pinhole at 60° vertical FOV with one
 warm-white directional light without shadows and a soft blue ambient — useful
-for a preview thumbnail without wiring custom lighting.
+for a preview thumbnail without wiring custom lighting. It sees every shape:
+`view_mask` has all bits set; see
+[sensor masks](scene.md#excluded-bodies-and-sensor-masks).
 
 Width / height / camera count are fixed at construction time because
 the output buffers are sized then. Everything else can be flipped at

@@ -560,6 +560,15 @@ impl LidarBatch {
         self.raycaster.set_scene_rebuild_policy(policy)
     }
 
+    /// Sensor mask bits shared by every scan of the batch; see [`Raycaster::set_view_mask`].
+    pub fn view_mask(&self) -> u32 {
+        self.raycaster.view_mask()
+    }
+
+    pub fn set_view_mask(&mut self, mask: u32) -> Result<()> {
+        self.raycaster.set_view_mask(mask)
+    }
+
     /// Invalidate static mesh snapshots after geometry/model changes.
     pub fn clear_mesh_cache(&mut self) {
         self.raycaster.clear_mesh_cache();
@@ -693,7 +702,12 @@ fn prepare(
     descriptor.forward[3] = divergence as f32;
     descriptor.extent[2] = f32::from_bits(scan.noise.seed);
     descriptor.extent[3] = min_distance as f32;
-    descriptor.world = [(scan.world.max(-1) + 1) as u32, 0, 0, 0];
+    descriptor.world = [
+        crate::ray_query::world_tag(scan.world) as u32,
+        crate::ray_query::exclude_tag(scan.exclude) as u32,
+        0,
+        0,
+    ];
     descriptor.linear = vector(scan.motion.linear, scan_time)?;
     descriptor.angular = vector(scan.motion.angular, scan.noise.std())?;
     let (rays, pulses, subrays) = (scan.ray_count()?, scan.pulse_count()?, scan.subray_count());

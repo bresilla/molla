@@ -1,9 +1,11 @@
-// Stackless instance and mesh traversal with separate infinite planes. Shape record word 2
-// holds the shape world (-1 shared); ray origin w holds the ray world plus one (0 sees all).
+// Stackless instance and mesh traversal with separate infinite planes. Shape record word 1
+// holds the shape body and word 2 its world (-1 shared); ray origin w holds the ray world plus
+// one (0 sees all) and direction w the excluded body plus one (0 excludes none). A shape is
+// seen only when its sensor mask shares a bit with the query view mask.
 
 struct Params {
     count: u32, max_distance: f32, root: u32, plane_offset: u32,
-    plane_count: u32, _pad0: u32, _pad1: u32, _pad2: u32,
+    plane_count: u32, view_mask: u32, _pad1: u32, _pad2: u32,
 }
 struct Node { left: u32, right: u32, shape: u32, escape: u32 }
 struct Hit { t: f32, shape: i32, mesh: u32, point: vec3<f32>, normal: vec3<f32> }
@@ -20,6 +22,7 @@ struct Hit { t: f32, shape: i32, mesh: u32, point: vec3<f32>, normal: vec3<f32> 
 @group(0) @binding(9) var<storage, read_write> hit_shape: array<i32>;
 @group(0) @binding(10) var<storage, read_write> hit_point: array<vec4<f32>>;
 @group(0) @binding(11) var<storage, read_write> hit_normal: array<vec4<f32>>;
+@group(0) @binding(12) var<storage, read> masks: array<u32>;
 @group(1) @binding(0) var<uniform> params: Params;
 
 fn shape_vec(i: u32) -> vec4<f32> {
@@ -68,9 +71,12 @@ fn write_invalid(i: u32) {
     hit_point[i] = vec4<f32>(0.0);
     hit_normal[i] = vec4<f32>(0.0);
 }
-fn visible(id: u32, ray_world: i32) -> bool {
+fn visible(id: u32, ray_world: i32, exclude: i32) -> bool {
+    let body = bitcast<i32>(shapes[id * 24u + 1u]);
     let world = bitcast<i32>(shapes[id * 24u + 2u]);
-    return ray_world < 0 || world < 0 || world == ray_world;
+    return (masks[id] & params.view_mask) != 0u
+        && (ray_world < 0 || world < 0 || world == ray_world)
+        && (exclude < 0 || body != exclude);
 }
 fn wins(candidate: Hit, best: Hit) -> bool {
     if (candidate.shape < 0 || !(candidate.t > 0.0 && candidate.t < params.max_distance)) { return false; }
@@ -168,6 +174,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let ro = origins[i].xyz;
     let ray_world = i32(origins[i].w) - 1;
+    let exclude = i32(directions[i].w) - 1;
     let rd = ray_scaled_direction(directions[i].xyz);
     let len = length(rd);
     var best = miss();
@@ -180,7 +187,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let limit = (best.t + margin) / len;
             if (intersects_box(ro, rd, lower[index].xyz, upper[index].xyz, limit)) {
                 if (node.left == 0xffffffffu) {
-                    if (visible(node.shape, ray_world)) {
+                    if (visible(node.shape, ray_world, exclude)) {
                         let candidate = shape_hit(node.shape, ro, rd, len);
                         if (wins(candidate, best)) { best = candidate; }
                     }
@@ -192,7 +199,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         for (var p = 0u; p < params.plane_count; p++) {
             let plane = shapes[params.plane_offset+p];
-            if (!visible(plane, ray_world)) { continue; }
+            if (!visible(plane, ray_world, exclude)) { continue; }
             let candidate = shape_hit(plane, ro, rd, len);
             if (wins(candidate, best)) { best = candidate; }
         }

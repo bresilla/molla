@@ -12,8 +12,8 @@
 #[cfg(feature = "gpu")]
 pub mod device;
 
-use crate::ray_query::{NearestHit, RayQuery};
-use molla_core::{Error, Result};
+use crate::ray_query::{NearestHit, RayFilter, RayQuery};
+use molla_core::{BodyId, Error, Result};
 use molla_math::{Quat, Real, Vec3};
 use std::sync::Arc;
 
@@ -555,6 +555,8 @@ pub struct LidarScan {
     pub noise: RangeNoise,
     /// World the scan sees with shared shapes, -1 for every world; see [`crate::body_world`].
     pub world: i32,
+    /// Body whose shapes the scan skips, such as the one carrying the sensor.
+    pub exclude: BodyId,
 }
 
 impl LidarScan {
@@ -567,6 +569,7 @@ impl LidarScan {
             attenuation: 0.004,
             noise: RangeNoise::default(),
             world: -1,
+            exclude: BodyId::NONE,
         }
     }
 
@@ -596,6 +599,20 @@ impl LidarScan {
         self
     }
 
+    #[must_use]
+    pub fn with_exclude(mut self, body: BodyId) -> Self {
+        self.exclude = body;
+        self
+    }
+
+    /// World and excluded body of every ray of the scan.
+    pub fn filter(&self) -> RayFilter {
+        RayFilter {
+            exclude: self.exclude,
+            world: self.world,
+        }
+    }
+
     pub fn validate(&self) -> Result<()> {
         match &self.pattern {
             LidarPattern::Grid(s) => s.validate()?,
@@ -604,7 +621,7 @@ impl LidarScan {
         if !self.motion.linear.is_finite() || !self.motion.angular.is_finite() {
             return Err(Error::Solver("lidar scan: motion must be finite".into()));
         }
-        crate::ray_query::check_ray_worlds(&[self.world], 1)?;
+        crate::ray_query::check_ray_filters(&[self.filter()], 1)?;
         if !self.attenuation.is_finite() || self.attenuation < 0.0 {
             return Err(Error::Solver(
                 "lidar scan: attenuation must be non-negative".into(),
@@ -762,12 +779,7 @@ impl HostScan {
 pub fn cast_host(scan: &LidarScan, rays: &mut dyn RayQuery) -> Result<HostScan> {
     let layout = scan.layout()?;
     let (min, max) = scan.range();
-    let mut hits = rays.cast_filtered(
-        &layout.origins,
-        &layout.directions,
-        max,
-        crate::ray_query::RayFilter::world(scan.world),
-    )?;
+    let mut hits = rays.cast_filtered(&layout.origins, &layout.directions, max, scan.filter())?;
     let std = scan.noise.std();
     for (i, hit) in hits.iter_mut().enumerate() {
         if !(hit.t > min && hit.t < max) {

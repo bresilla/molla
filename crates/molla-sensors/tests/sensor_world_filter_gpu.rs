@@ -12,7 +12,7 @@ use molla_math::{Real, Transform, Vec3};
 use molla_sensors::readback::{ReadbackConfig, ReadbackRing, ReadbackStamp};
 use molla_sensors::{
     CameraChannels, CpuRaycaster, Intrinsics, LidarBatch, LidarScan, NearestHit, ParticleCloud,
-    RayHit, RayQuery, Raycaster, RigidRays, ScanMetadata, SensorCommandBatch,
+    RayFilter, RayHit, RayQuery, Raycaster, RigidRays, ScanMetadata, SensorCommandBatch,
     SensorFramePoolConfig, SensorScene, SensorSceneOptions, TiledCamera, TiledCameraConfig,
     body_world, cast_host, shape_world,
 };
@@ -347,7 +347,7 @@ fn rays_of_a_world_see_it_and_shared_shapes_on_scene_and_model_paths() {
         .unwrap();
     let mut per_world = Vec::new();
     for world in WORLDS {
-        let worlds = vec![world; n];
+        let worlds = vec![RayFilter::world(world); n];
         let gpu = caster
             .cast_scene_in(engine, scene, state, &origins, &directions, &worlds, RANGE)
             .unwrap();
@@ -368,7 +368,7 @@ fn rays_of_a_world_see_it_and_shared_shapes_on_scene_and_model_paths() {
         }
         per_world.push(gpu);
     }
-    let mixed: Vec<i32> = (0..n).map(|i| WORLDS[i % 4]).collect();
+    let mixed: Vec<RayFilter> = (0..n).map(|i| RayFilter::world(WORLDS[i % 4])).collect();
     let gpu = caster
         .cast_scene_in(engine, scene, state, &origins, &directions, &mixed, RANGE)
         .unwrap();
@@ -445,7 +445,7 @@ fn rays_of_a_world_see_it_and_shared_shapes_on_scene_and_model_paths() {
 
     let model = &setup.model;
     for world in WORLDS {
-        let worlds = vec![world; n];
+        let worlds = vec![RayFilter::world(world); n];
         let gpu = caster
             .cast_in(engine, model, state, &origins, &directions, &worlds, RANGE)
             .unwrap();
@@ -466,11 +466,19 @@ fn rays_of_a_world_see_it_and_shared_shapes_on_scene_and_model_paths() {
     let mut scene = setup.scene;
     assert!(
         caster
-            .cast_scene_in(engine, &scene, state, &origins, &directions, &[0; 3], RANGE)
+            .cast_scene_in(
+                engine,
+                &scene,
+                state,
+                &origins,
+                &directions,
+                &[RayFilter::world(0); 3],
+                RANGE
+            )
             .is_err()
     );
     for bad in [-2, molla_sensors::MAX_RAY_WORLD + 1] {
-        let worlds = vec![bad; n];
+        let worlds = vec![RayFilter::world(bad); n];
         assert!(
             caster
                 .cast_scene_in(engine, &scene, state, &origins, &directions, &worlds, RANGE)

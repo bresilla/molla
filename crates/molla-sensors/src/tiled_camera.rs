@@ -173,6 +173,9 @@ pub struct TiledCameraConfig {
     /// Lens distortion of the projection, or [`Lens::Orthographic`] with explicit
     /// intrinsics and no aperture.
     pub lens: Lens,
+    /// Sensor mask bits a shape must share to appear in the image or cast a shadow in it;
+    /// see [`crate::SensorScene::set_shape_sensor_masks`].
+    pub view_mask: u32,
 }
 
 impl TiledCameraConfig {
@@ -277,6 +280,7 @@ impl Default for TiledCameraConfig {
             optics: PhysicalOptics::default(),
             intrinsics: None,
             lens: Lens::Pinhole,
+            view_mask: u32::MAX,
         }
     }
 }
@@ -351,6 +355,7 @@ impl ShadowPass {
             .ok_or_else(|| Error::Gpu("camera: no GPU queue".into()))?;
         let mut raycaster = Raycaster::new_with_limits(engine, pixels as u32, limits)?;
         raycaster.set_scene_rebuild_policy(primary.scene_rebuild_policy())?;
+        raycaster.set_view_mask(primary.view_mask())?;
         let mut mask = Buffer::from_vec(
             crate::host_arrays::filled(pixels, 0_u32)?,
             BufferUsage::StorageReadWrite,
@@ -556,7 +561,8 @@ impl TiledCamera {
             limits.check_shadows(&storage_usage)?;
         }
         let n_pixels = storage_usage.pixels as usize;
-        let raycaster = Raycaster::new_with_limits(engine, n_pixels as u32, limits.ray_limits)?;
+        let mut raycaster = Raycaster::new_with_limits(engine, n_pixels as u32, limits.ray_limits)?;
+        raycaster.set_view_mask(config.view_mask)?;
         let mut poses = Buffer::from_vec(
             crate::host_arrays::filled(num_cameras, Transform::IDENTITY)?,
             BufferUsage::Storage,
@@ -993,6 +999,10 @@ impl TiledCamera {
         }
         if config.lights.casts_shadows() && self.shadow.is_none() {
             self.limits.check_shadows(&self.storage_usage)?;
+        }
+        self.raycaster.set_view_mask(config.view_mask)?;
+        if let Some(shadow) = &mut self.shadow {
+            shadow.raycaster.set_view_mask(config.view_mask)?;
         }
         self.config = config;
         Ok(())
@@ -1645,6 +1655,11 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     {
         return Err(Error::Solver(
             "camera: orthographic projection needs intrinsics and no aperture".into(),
+        ));
+    }
+    if config.view_mask == 0 {
+        return Err(Error::Solver(
+            "camera: view mask must have a bit set".into(),
         ));
     }
     config.camera_model().validate()?;
