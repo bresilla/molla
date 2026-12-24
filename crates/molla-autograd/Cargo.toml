@@ -15,15 +15,11 @@ molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-optim = { path = "../molla-optim" }
 molla-sim = { path = "../molla-sim", default-features = false }
+molla-solvers = { path = "../molla-solvers", default-features = false }
 molla-storage = { path = "../molla-storage", default-features = false }
 
 [dev-dependencies]
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
-molla-solvers = { path = "../molla-solvers" }
-
-[[bench]]
-name = "bench_autograd_featherstone"
-harness = false
 
 [[bench]]
 name = "bench_autograd_tape"

@@ -1,24 +1,12 @@
 //! Stage 38.1 — **CPU-only differentiable MPM** forward pass + tape.
 //!
-//! This is the host-side counterpart of [`crate::compute::mpm`]: a
-//! deliberately minimal explicit MPM (APIC transfer, quadratic B-spline
-//! weights, co-rotated Saint-Venant Kirchhoff elasticity, no
-//! plasticity) that runs on plain `Vec<Real>` and records a per-step
-//! tape so the reverse pass in
-//! [`crate::autograd::mpm_adjoint`](super::super::autograd::mpm_adjoint)
-//! can walk it backwards to produce `dJ/dE` (or `dJ/dv₀`).
-//!
-//! # Why a separate module from `mpm.rs`?
-//!
-//! - `mpm.rs` is GPU-only (`#[cfg(feature = "gpu")]`) and `f32`. The
-//!   adjoint is doubly sensitive to float rounding, so we need `f64`.
-//! - The forward there scatters into atomics, clamps singular values,
-//!   adds a Drucker-Prager / Stomakhin return mapping, and supports
-//!   two-way rigid coupling. All useful, all expensive to differentiate.
-//!   v1 strips back to the **essential** math: smooth-everywhere PK1
-//!   so the chain rule applies without case splits.
-//! - GPU port comes later (Stage 38.2+). The point of this module is
-//!   the math chain.
+//! A minimal explicit MPM on host `f64` (APIC transfer, quadratic
+//! B-spline weights, co-rotated Saint-Venant Kirchhoff elasticity, no
+//! plasticity) that records a per-step tape, so the reverse pass in
+//! [`crate::mpm_adjoint`] can walk it backwards to produce `dJ/dE` (or
+//! `dJ/dv₀`). The GPU granular solver with Drucker-Prager plasticity is
+//! `molla-granular`; it uses the same weights and node lattice but has
+//! no adjoint.
 //!
 //! # Forward pipeline (one substep)
 //!
@@ -223,7 +211,7 @@ pub fn lame(youngs: Real, poisson: Real) -> (Real, Real) {
 
 /// Quadratic B-spline weights at offset `fx ∈ [0.5, 1.5)`. Returns
 /// `(w0, w1, w2)` covering the three nodes of the stencil. Matches the
-/// `quad_weights` helper in `shaders/mpm.wgsl`:
+/// `bspline` helper in molla-granular's `granular.wgsl`:
 ///
 /// ```text
 /// w0 = 0.5 · (1.5 − fx)²
@@ -392,7 +380,7 @@ pub fn frob_dot(a: Mat3, b: Mat3) -> Real {
 
 /// Run `steps` substeps of CPU diff-MPM forward, recording the full
 /// tape. The caller can then call into
-/// [`crate::autograd::mpm_adjoint::mpm_backward_e`] to get `dJ/dE` for
+/// [`crate::mpm_adjoint::backward`] to get the Lamé-constant gradient for
 /// a loss defined on the **final** particle positions.
 pub fn forward_with_tape(
     cfg: &MpmCpuConfig,
@@ -489,15 +477,7 @@ fn step_once_record(
                     let Some(ci) = cell_idx(cfg, ix, iy, iz) else {
                         continue;
                     };
-                    // Grid node at `ix · dx + origin` (integer lattice — the
-                    // matches `shaders/mpm.wgsl`'s convention exactly
-                    // (see the comment around line 386 of that shader).
-                    // The first-moment partition is not exactly zero
-                    // under this convention — the GPU forward
-                    // compensates via the clamped-σ Neo-Hookean stress
-                    // bound. For the diff-MPM forward we accept the
-                    // small drift in exchange for byte-identical
-                    // behaviour with `shaders/mpm.wgsl::p2g/g2p`.
+                    // Grid node at `ix · dx + origin` on the integer lattice.
                     let node_pos = origin + Vec3::new(ix as Real, iy as Real, iz as Real) * dx;
                     let xn_xp = node_pos - pos;
                     let aff = c * xn_xp;

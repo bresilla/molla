@@ -325,3 +325,30 @@ pub fn vjp(model: &Model, record: &SemiImplicitRecord, adjoint: &StateGrad) -> R
         model: model_grad,
     })
 }
+
+impl crate::differentiable::Differentiable for molla_solvers::SemiImplicitSolver {
+    type Record = SemiImplicitRecord;
+
+    fn forward(
+        &mut self,
+        model: &Model,
+        state_in: &State,
+        control: &Control,
+        contacts: &molla_sim::Contacts,
+        dt: Real,
+        state_out: &mut State,
+    ) -> Result<SemiImplicitRecord> {
+        let record = record(model, state_in, control, dt)?;
+        molla_solvers::Solver::step(self, model, state_in, control, contacts, dt, state_out)?;
+        Ok(record)
+    }
+
+    fn vjp(
+        &mut self,
+        model: &Model,
+        record: &SemiImplicitRecord,
+        adjoint: &StateGrad,
+    ) -> Result<StepGrads> {
+        vjp(model, record, adjoint)
+    }
+}

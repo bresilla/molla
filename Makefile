@@ -975,10 +975,6 @@ test-primitives-friction-ten-second-gpu:
 	@echo "static hold hz=$(PRIMITIVE_FRICTION_HZ) wall_budget_seconds=$(PRIMITIVE_FRICTION_TIMEOUT)"
 	@PRIMITIVE_FRICTION_HZ=$(PRIMITIVE_FRICTION_HZ) timeout --kill-after=10s "$(PRIMITIVE_FRICTION_TIMEOUT)" $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_friction_contract gpu_loaded_static_friction_holds_ten_seconds_at_three_step_sizes -- --exact --ignored --nocapture --test-threads=1
 
-.PHONY: test-primitives-coupled-constraints-gpu
-test-primitives-coupled-constraints-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --lib coupled_constraint_gpu::tests -- --ignored --nocapture --test-threads=1
-
 .PHONY: test-primitives-coupled-constraints-cpu
 test-primitives-coupled-constraints-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --lib coupled_constraints -- --nocapture'
@@ -1055,7 +1051,7 @@ test-primitives-contact-pipeline-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=normal_contact_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=featherstone_drift_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-friction-gpu
-	@$(MAKE) test-primitives-coupled-constraints-gpu
+	@$(MAKE) test-gpu P=molla-solvers T=convex_island_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-primitives-coupled-response-gpu
 	@$(MAKE) test-primitives-mixed-contacts-gpu
 	@$(MAKE) test-primitives-contact-islands-gpu
@@ -1482,12 +1478,12 @@ clean:
 # Granular media (crates/molla-granular). GPU lanes use the system Vulkan ICD
 # when it exists and fall back to RUN_WITH; extra args go in A.
 #   make test-granular-gpu A=free_fall
-#   make capture-sand-pour GRANULAR_VIDEO_DIR=/tmp/videos
+#   make capture-sand-pour GRANULAR_VIDEO_DIR=target/videos
 #   make verify-granular-video V=target/granular/sand_pour.mp4
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1512,6 +1508,9 @@ test-granular-wheel:
 test-granular-footprint:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test footprint -- --ignored --nocapture --test-threads=1 $(A)
 
+test-granular-cohesion:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test cohesion -- --ignored --nocapture --test-threads=1 $(A)
+
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
 
@@ -1535,6 +1534,15 @@ capture-sand-wheel:
 
 capture-sand-footprint:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_footprint -- $(GRANULAR_VIDEO_DIR)/sand_footprint.mp4
+
+capture-sand-castle:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_castle -- $(GRANULAR_VIDEO_DIR)/sand_castle.mp4
+
+capture-sand-mound:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_mound -- $(GRANULAR_VIDEO_DIR)/sand_mound.mp4
+
+capture-sand-stamp:
+	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_stamp -- $(GRANULAR_VIDEO_DIR)/sand_stamp.mp4
 
 verify-granular-video:
 	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
@@ -1635,6 +1643,7 @@ help:
 	@echo "  test-granular-bodies Rigid bodies on sand: resting load and impact depth (about 30 s)"
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
+	@echo "  test-granular-cohesion  Damp sand: standing cut, critical height against Rankine, stamp walls (about 2 min)"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
@@ -1643,6 +1652,9 @@ help:
 	@echo "  capture-sand-impact Render steel balls dropped into a sand bed, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-wheel  Render a wheel driven at fixed slip through sand, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-footprint Render a shoe-sole SDF stamp pressed into sand, in section (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-castle Render dry and damp sand castles side by side (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-mound Render a steel ball driven through dry and damp mounds, in section (GRANULAR_VIDEO_DIR=)"
+	@echo "  capture-sand-stamp Render a waffle stamp pressed into dry and damp beds (GRANULAR_VIDEO_DIR=)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
@@ -1741,7 +1753,7 @@ test-sph-granular-gpu:
 test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu
 
 # --- G1 autograd ---
-AUTOGRAD_TESTS := semi_implicit_adjoint trajopt_ilqr
+AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
 PRIMITIVE_CPU_LANES += test-autograd
 .PHONY: test-autograd
 
@@ -1749,3 +1761,15 @@ test-autograd:
 	@$(MAKE) test APP_TARGET='-p molla-autograd --lib'
 	@set -e; for t in $(AUTOGRAD_TESTS); do $(MAKE) test APP_TARGET="-p molla-autograd --test $$t"; done
 	@$(MAKE) test APP_TARGET='-p molla-optim --lib'
+
+# --- A3 model layer ---
+PRIMITIVE_CPU_LANES += test-model-layer
+PRIMITIVE_GPU_LANES += test-model-layer-gpu
+.PHONY: test-model-layer test-model-layer-gpu
+
+test-model-layer:
+	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+
+test-model-layer-gpu:
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
