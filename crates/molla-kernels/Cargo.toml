@@ -50,7 +50,6 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
 ] }
 
 [dev-dependencies]
-molla-core = { path = "../molla-core", default-features = false, features = ["gpu-metrics"] }
 naga = { version = "30", features = ["wgsl-in", "spv-out"] }
 criterion = { version = "0.5", default-features = false, features = ["plotters", "cargo_bench_support"] }
 glam = "0.30"

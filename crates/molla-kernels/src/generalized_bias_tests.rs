@@ -70,8 +70,9 @@ fn retained_precise_operator_chain_gpu_contract() {
     bias_chain(true);
 }
 
+#[allow(clippy::assertions_on_constants)]
 fn bias_chain(precise: bool) {
-    const { assert!(molla_core::gpu_metrics::ENABLED) };
+    assert!(molla_core::gpu_metrics::ENABLED);
     let start = std::time::Instant::now();
     let directory =
         std::path::PathBuf::from(std::env::var_os("MOLLA_ACCELERATION_ORACLE_CAPTURE").unwrap());
