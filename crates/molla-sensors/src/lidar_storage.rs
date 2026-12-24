@@ -115,19 +115,19 @@ mod tests {
         for (scans, rays, beams) in [(1, 1, 1), (3, 65, 16), (1024, 100_000, 4096)] {
             let storage = LidarBatchStorage::for_capacity(scans, rays, beams).unwrap();
             let shared = RayStorageUsage::for_capacity(rays).unwrap();
-            assert_eq!(size_of::<LidarScanDescriptor>(), 176);
+            assert_eq!(size_of::<LidarScanDescriptor>(), 192);
             assert_eq!(
                 storage.host_bytes,
                 shared.host_bytes
                     + u64::from(rays) * 32
                     + u64::from(beams) * 8
-                    + scans as u64 * (176 + size_of::<LidarScanRange>() as u64)
+                    + scans as u64 * (192 + size_of::<LidarScanRange>() as u64)
             );
             assert_eq!(
                 storage.device_bytes,
                 shared.device_bytes
                     + u64::from(rays) * 24
-                    + scans as u64 * 176
+                    + scans as u64 * 192
                     + u64::from(beams) * 8
                     + 16
             );

@@ -378,6 +378,11 @@ groups. Every entry keeps its own unique `u64` sensor ID and pose. Layouts remai
 in input order, with a group-local camera index and pixel range. Output slices
 contain exactly one image, not the whole group.
 
+Each camera has a world (`CameraSpec::world`, `TiledCamera::set_camera_world`, -1 by
+default): it sees that world and shared shapes, so cameras of many overlapping worlds
+render in one dispatch. Take it from the mount body with `body_world`; see
+[worlds](scene.md#worlds).
+
 ### Direct grouped encoding
 
 `CameraBatch::output_pool(engine, config)` creates a `CameraBatchOutputPool`

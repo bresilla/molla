@@ -531,6 +531,7 @@ fn warmed_camera_processing_allocation_audit() {
     let state = model.state().unwrap();
     let scene = SensorScene::from_model(&engine, &model, Default::default()).unwrap();
     let specs = std::array::from_fn::<_, 4, _>(|i| CameraSpec {
+        world: -1,
         sensor_id: i as u64,
         config: TiledCameraConfig {
             width: 9,
