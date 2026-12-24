@@ -304,6 +304,82 @@ fn lbvh_100k_shape_stress_build_matches_cpu_sap() {
     }
 }
 
+/// 10-bit to 30-bit interleave used by the LBVH Morton codes.
+fn spread_bits(v: u32) -> u32 {
+    let mut x = v & 0x3ff;
+    x = (x | (x << 16)) & 0x030000ff;
+    x = (x | (x << 8)) & 0x0300f00f;
+    x = (x | (x << 4)) & 0x030c30c3;
+    (x | (x << 2)) & 0x09249249
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn lbvh_radix_sort_orders_morton_keys_like_cpu_stable_sort() {
+    // Two corner anchors span exactly 1024 cells per axis; every other box is
+    // centred mid-cell, so its 30-bit key is known exactly. Every fourth box
+    // repeats the previous cell to create duplicate keys.
+    let n = 40_000usize;
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut cells = vec![[0u32; 3], [1023u32; 3]];
+    while cells.len() < n {
+        if cells.len() % 4 == 3 {
+            cells.push(*cells.last().unwrap());
+            continue;
+        }
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let bits = (seed >> 34) as u32;
+        cells.push([bits & 0x3ff, (bits >> 10) & 0x3ff, (bits >> 20) & 0x3ff]);
+    }
+    let center = |i: usize, axis: usize| match i {
+        0 => 0.0,
+        1 => 1024.0,
+        _ => cells[i][axis] as f64 + 0.5,
+    };
+    let aabbs: Vec<(V3, V3)> = (0..n)
+        .map(|i| {
+            let c = V3::new(center(i, 0), center(i, 1), center(i, 2));
+            (c - V3::splat(0.25), c + V3::splat(0.25))
+        })
+        .collect();
+    let keys: Vec<u32> = cells
+        .iter()
+        .map(|c| spread_bits(c[0]) | (spread_bits(c[1]) << 1) | (spread_bits(c[2]) << 2))
+        .collect();
+    let mut expected: Vec<(u32, u32)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, &k)| (k, i as u32))
+        .collect();
+    expected.sort_by_key(|&(k, _)| k);
+
+    let engine = Engine::new_gpu().expect("gpu");
+    let mut lbvh = LbvhBroadPhase::new(
+        engine.device().unwrap().clone(),
+        engine.queue().unwrap().clone(),
+        65_536,
+        65_536,
+    )
+    .expect("lbvh init");
+    let pairs = lbvh.dispatch(&aabbs).expect("dispatch");
+    assert!(!pairs.overflowed);
+    let (codes, idx) = lbvh.debug_sorted_keys(n).expect("readback");
+
+    assert!(
+        codes.windows(2).all(|w| w[0] <= w[1]),
+        "sorted codes decrease"
+    );
+    let expected_codes: Vec<u32> = expected.iter().map(|&(k, _)| k).collect();
+    let expected_idx: Vec<u32> = expected.iter().map(|&(_, i)| i).collect();
+    assert_eq!(codes, expected_codes, "sorted codes differ from CPU sort");
+    assert_eq!(
+        idx, expected_idx,
+        "leaf permutation differs from CPU stable sort"
+    );
+}
+
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
 fn lbvh_refit_only_after_particle_update_matches_full_rebuild() {
