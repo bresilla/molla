@@ -32,6 +32,8 @@ impl Hardening {
 /// Elasticity is Hencky (logarithmic strain) with Lame parameters derived
 /// from `youngs` and `poisson`; plasticity is a Drucker-Prager cone whose
 /// opening follows `friction_angle`, optionally hardened by plastic strain.
+/// Cohesion shifts the cone apex into tension, where a cap on the mean
+/// stress bounds how hard the medium can be pulled apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GranularMaterial {
     /// Bulk density of the packed medium, kg/m^3.
@@ -44,10 +46,18 @@ pub struct GranularMaterial {
     pub friction_angle: f32,
     /// Optional plastic-strain dependence of the friction angle.
     pub hardening: Option<Hardening>,
+    /// Mohr-Coulomb cohesion, Pa; zero for dry grains.
+    pub cohesion: f32,
+    /// Largest mean tensile stress, Pa, capped at the cone apex
+    /// `cohesion / tan(friction_angle)`.
+    pub tensile_strength: f32,
+    /// Mean grain diameter, m; [`GranularConfig::with_grain_size`](crate::GranularConfig::with_grain_size)
+    /// seeds one particle per grain of this size.
+    pub grain_diameter: f32,
 }
 
 impl GranularMaterial {
-    /// Dry quartz sand with a 33 degree internal friction angle.
+    /// Dry quartz sand: 0.3 mm grains, 1600 kg/m^3, 33 degree friction angle.
     pub fn dry_sand() -> Self {
         Self {
             density: 1600.0,
@@ -55,7 +65,51 @@ impl GranularMaterial {
             poisson: 0.3,
             friction_angle: 33.0,
             hardening: None,
+            cohesion: 0.0,
+            tensile_strength: 0.0,
+            grain_diameter: 3.0e-4,
         }
+    }
+
+    /// Damp sand held by capillary bridges: 500 Pa cohesion, so a vertical
+    /// cut stands about 0.2 m by Rankine, with tensile strength equal to the
+    /// cohesion.
+    pub fn damp_sand() -> Self {
+        Self {
+            density: 1700.0,
+            cohesion: 500.0,
+            tensile_strength: 500.0,
+            ..Self::dry_sand()
+        }
+    }
+
+    /// Loose dry medium gravel: 10 mm grains, 1650 kg/m^3, 40 degree
+    /// friction angle.
+    pub fn gravel() -> Self {
+        Self {
+            density: 1650.0,
+            friction_angle: 40.0,
+            grain_diameter: 0.01,
+            ..Self::dry_sand()
+        }
+    }
+
+    /// Dry wheat: 4.6 mm equivalent grains, 750 kg/m^3, 27 degree friction
+    /// angle.
+    pub fn grain() -> Self {
+        Self {
+            density: 750.0,
+            friction_angle: 27.0,
+            grain_diameter: 0.0046,
+            ..Self::dry_sand()
+        }
+    }
+
+    /// Height a vertical cut stands to by Rankine-Coulomb,
+    /// `h_c = 4 c / (rho g) tan(45 + phi / 2)`, for gravity `g`.
+    pub fn critical_height(&self, g: f32) -> f32 {
+        let phi = self.friction_angle.to_radians();
+        4.0 * self.cohesion / (self.density * g) * (std::f32::consts::FRAC_PI_4 + phi / 2.0).tan()
     }
 
     /// Lame parameters `(mu, lambda)`.
@@ -80,7 +134,13 @@ impl GranularMaterial {
             && self.poisson.is_finite()
             && (0.0..0.5).contains(&self.poisson)
             && self.friction_angle.is_finite()
-            && (0.0..90.0).contains(&self.friction_angle);
+            && (0.0..90.0).contains(&self.friction_angle)
+            && self.cohesion.is_finite()
+            && self.cohesion >= 0.0
+            && self.tensile_strength.is_finite()
+            && self.tensile_strength >= 0.0
+            && self.grain_diameter.is_finite()
+            && self.grain_diameter > 0.0;
         if ok {
             Ok(())
         } else {
@@ -98,6 +158,14 @@ pub fn drucker_prager_alpha(friction_angle_deg: f32) -> f32 {
     (2.0f32 / 3.0).sqrt() * 2.0 * s / (3.0 - s)
 }
 
+/// Intercept `k` of the cone `|dev tau| <= alpha (-tr tau) + k` that meets
+/// the Mohr-Coulomb surface of cohesion `c` on the compression meridian:
+/// `k = sqrt(2/3) * 6 c cos(phi) / (3 - sin(phi))`.
+pub fn drucker_prager_intercept(friction_angle_deg: f32, cohesion: f32) -> f32 {
+    let (s, c) = friction_angle_deg.to_radians().sin_cos();
+    (2.0f32 / 3.0).sqrt() * 6.0 * cohesion * c / (3.0 - s)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,6 +179,63 @@ mod tests {
         let s = 30f32.to_radians().sin();
         let expected = (2.0f32 / 3.0).sqrt() * 2.0 * s / (3.0 - s);
         assert!((drucker_prager_alpha(30.0) - expected).abs() < 1e-7);
+    }
+
+    #[test]
+    fn gravel_and_grain_presets_are_dry_and_ordered() {
+        let (sand, gravel, grain) = (
+            GranularMaterial::dry_sand(),
+            GranularMaterial::gravel(),
+            GranularMaterial::grain(),
+        );
+        for m in [sand, gravel, grain] {
+            assert!(m.validate().is_ok());
+            assert_eq!((m.cohesion, m.tensile_strength), (0.0, 0.0));
+        }
+        assert_eq!(
+            (gravel.density, gravel.friction_angle, gravel.grain_diameter),
+            (1650.0, 40.0, 0.01)
+        );
+        assert_eq!(
+            (grain.density, grain.friction_angle, grain.grain_diameter),
+            (750.0, 27.0, 0.0046)
+        );
+        let mut bad = gravel;
+        bad.grain_diameter = 0.0;
+        assert!(bad.validate().is_err());
+        bad.grain_diameter = f32::INFINITY;
+        assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn intercept_puts_the_apex_at_c_cot_phi() {
+        assert_eq!(drucker_prager_intercept(33.0, 0.0), 0.0);
+        for phi in [20.0f32, 33.0, 45.0] {
+            let k = drucker_prager_intercept(phi, 400.0);
+            let apex = k / (3.0 * drucker_prager_alpha(phi));
+            let expected = 400.0 / phi.to_radians().tan();
+            assert!(
+                (apex - expected).abs() < 1e-3 * expected,
+                "{phi}: {apex} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn damp_sand_is_cohesive_and_stands_by_rankine() {
+        let m = GranularMaterial::damp_sand();
+        assert!(m.validate().is_ok());
+        assert_eq!((m.cohesion, m.tensile_strength), (500.0, 500.0));
+        let h = m.critical_height(9.81);
+        let expected = 4.0 * 500.0 / (1700.0 * 9.81) * 61.5f32.to_radians().tan();
+        assert!((h - expected).abs() < 1e-5, "{h} vs {expected}");
+        assert_eq!(GranularMaterial::dry_sand().critical_height(9.81), 0.0);
+        let mut bad = m;
+        bad.cohesion = -1.0;
+        assert!(bad.validate().is_err());
+        bad = m;
+        bad.tensile_strength = f32::NAN;
+        assert!(bad.validate().is_err());
     }
 
     #[test]

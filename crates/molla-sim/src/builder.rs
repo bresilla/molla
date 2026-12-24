@@ -557,6 +557,9 @@ pub struct ModelBuilder {
     contact_margin: Real,
     default_friction: Real,
     default_restitution: Real,
+
+    // Modelling layer: sites, keyframes, tendons, actuators, passive.
+    pub(crate) layer: crate::layer::LayerBuilder,
 }
 
 impl ModelBuilder {
@@ -3126,7 +3129,8 @@ impl ModelBuilder {
             (offsets, indices)
         };
 
-        Ok(Model {
+        let layer = std::mem::take(&mut self.layer);
+        let model = Model {
             elastic_elements,
             particle_count,
             particle_mass: Buffer::from_vec(self.particle_mass, s),
@@ -3403,7 +3407,9 @@ impl ModelBuilder {
             contact_margin: self.contact_margin,
             default_friction: self.default_friction,
             default_restitution: self.default_restitution,
-        })
+            layer: crate::layer::ModelLayer::default(),
+        };
+        layer.compile_into(model)
     }
 }
 
