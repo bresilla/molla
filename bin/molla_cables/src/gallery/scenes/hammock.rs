@@ -5,7 +5,7 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "hammock",
-    about: "A 1 kg box dropped into a VBD cloth hammock pinned on two edges; box and cloth exchange contact forces both ways.",
+    about: "A 1 kg box dropped into a viscous VBD cloth hammock pinned on two edges; box and cloth exchange contact forces both ways.",
     look_for: "the cloth sags and wraps under the box, the box decelerates and is held by the cloth instead of falling through.",
     view: View::Orbit {
         start: camera([0.0, 0.55, 0.0], 2.0, 0.5, 0.35),
@@ -21,6 +21,7 @@ const HEIGHT: f64 = 0.6;
 const HALF: f64 = 0.1;
 const MASS: f64 = 1.0;
 const FRAME_DT: f64 = 1.0 / 60.0;
+const VISCOSITY: f64 = 1.0e5;
 
 struct Hammock {
     model: Model,
@@ -39,7 +40,7 @@ struct Hammock {
 fn build() -> Result<Box<dyn Scene>> {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.5);
-    let material = ClothMaterial::neo_hookean(2.0e6, 0.3, 1.0e-3, 0.5)?;
+    let material = ClothMaterial::neo_hookean(2.0e6, 0.3, 1.0e-3, 0.5)?.with_viscosity(VISCOSITY);
     let grid = b.add_cloth_sheet(
         Vec3::new(-SIZE / 2.0, HEIGHT, -SIZE / 2.0),
         Vec3::X * SIZE,
@@ -96,11 +97,18 @@ fn build() -> Result<Box<dyn Scene>> {
 
 impl Hammock {
     fn points(&self) -> Vec<Vec3> {
-        self.state.particle_q.host().map(<[Vec3]>::to_vec).unwrap_or_default()
+        self.state
+            .particle_q
+            .host()
+            .map(<[Vec3]>::to_vec)
+            .unwrap_or_default()
     }
 
     fn pose(&self) -> Transform {
-        self.state.body_q.host().map_or(Transform::IDENTITY, |q| q[self.body])
+        self.state
+            .body_q
+            .host()
+            .map_or(Transform::IDENTITY, |q| q[self.body])
     }
 
     fn centre_y(&self) -> f64 {
@@ -133,17 +141,33 @@ impl Scene for Hammock {
 
     fn draw(&self, canvas: &mut Canvas) {
         let points = self.points();
-        canvas.surface(&points, &self.triangles, palette::mix(palette::TEAL, palette::LIME, 0.3));
+        canvas.surface(
+            &points,
+            &self.triangles,
+            palette::mix(palette::TEAL, palette::LIME, 0.3),
+        );
         canvas.cuboid(self.pose(), Vec3::splat(HALF), palette::cycle(1));
-        let v = self.state.body_qd.host().map_or(Vec3::ZERO, |v| v[self.body].linear);
+        let v = self
+            .state
+            .body_qd
+            .host()
+            .map_or(Vec3::ZERO, |v| v[self.body].linear);
         canvas.text(format!("box height      {:8.3} m", self.pose().position.y));
         canvas.text(format!("box speed       {:8.3} m/s", v.length()));
-        canvas.text(format!("cloth sag       {:8.1} mm", (HEIGHT - self.centre_y()) * 1e3));
+        canvas.text(format!(
+            "cloth sag       {:8.1} mm",
+            (HEIGHT - self.centre_y()) * 1e3
+        ));
     }
 
     fn sample(&self) -> Result<Sample> {
         let finite = self.state.particle_q.host()?.iter().all(|p| p.is_finite())
-            && self.state.body_q.host()?.iter().all(|q| q.position.is_finite());
+            && self
+                .state
+                .body_q
+                .host()?
+                .iter()
+                .all(|q| q.position.is_finite());
         Ok(Sample {
             finite,
             energy: None,
@@ -153,7 +177,12 @@ impl Scene for Hammock {
 
     fn checks(&self) -> Vec<Check> {
         vec![
-            Check::at_least("box centre above cloth centre after 1 s", self.lowest_gap * 1e3, 0.5 * HALF * 1e3, "mm"),
+            Check::at_least(
+                "box centre above cloth centre after 1 s",
+                self.lowest_gap * 1e3,
+                0.5 * HALF * 1e3,
+                "mm",
+            ),
             Check::at_least("cloth sag", (HEIGHT - self.centre_y()) * 1e3, 20.0, "mm"),
         ]
     }
