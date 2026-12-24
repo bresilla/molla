@@ -9,8 +9,7 @@ use molla_sensors::{
     TiledCamera, TiledCameraConfig,
 };
 use molla_sim::{
-    Contacts, Control, INVALID_VERT, MaterialNeoHookean, Model, ModelBuilder, SoftSurfaceKind,
-    State,
+    Contacts, Control, INVALID_VERT, Model, ModelBuilder, SoftSurfaceKind, State, TetMaterial,
 };
 use molla_solvers::{Solver, VbdSolver};
 use std::f64::consts::TAU;
@@ -188,7 +187,7 @@ fn add_jelly(b: &mut ModelBuilder) -> Result<()> {
             }
         }
     }
-    let materials = [MaterialNeoHookean::elastic(3.0e4, 0.49)];
+    let materials = [TetMaterial::neo_hookean(3.0e4, 0.49)?];
     b.add_tet_mesh_per_material(&tets, &materials, &vec![0; tets.len()], None)?;
     Ok(())
 }
