@@ -48,6 +48,8 @@ adjacent-newton = ["warm-newton"]
 autograd = ["dep:molla-autograd"]
 gpu = [
     "dep:molla-compute",
+    "dep:molla-granular",
+    "molla-granular/gpu",
     "dep:molla-kernels",
     "dep:wgpu",
     "molla-actuators/gpu",
@@ -68,6 +70,7 @@ molla-math = { path = "../molla-math" }
 molla-sim = { path = "../molla-sim", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 molla-geometry = { path = "../molla-geometry", default-features = false }
+molla-granular = { path = "../molla-granular", default-features = false, optional = true }
 molla-kernels = { path = "../molla-kernels", default-features = false, optional = true }
 molla-storage = { path = "../molla-storage", default-features = false }
 molla-vehicle = { path = "../molla-vehicle" }

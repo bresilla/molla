@@ -54,6 +54,8 @@ pub mod fem_rigid;
 pub mod fem_rigid_gpu;
 #[cfg(feature = "gpu")]
 pub mod generalized_prediction_gpu;
+#[cfg(feature = "gpu")]
+pub mod granular_coupling;
 pub mod ik;
 pub mod ik_batch;
 pub mod impact_constraints;
