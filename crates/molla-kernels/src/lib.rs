@@ -93,8 +93,6 @@ mod clamping_max_effort;
 #[cfg(feature = "gpu")]
 mod clamping_position_based;
 #[cfg(feature = "gpu")]
-mod cloth_diff;
-#[cfg(feature = "gpu")]
 mod contact_sensor;
 #[cfg(feature = "gpu")]
 mod crba;
@@ -272,8 +270,6 @@ pub use clamping_dc_motor::ClampingDcMotorKernel;
 pub use clamping_max_effort::ClampingMaxEffortKernel;
 #[cfg(feature = "gpu")]
 pub use clamping_position_based::ClampingPositionBasedKernel;
-#[cfg(feature = "gpu")]
-pub use cloth_diff::{ClothDiffGpu, ClothSpring, SoftTet};
 #[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
