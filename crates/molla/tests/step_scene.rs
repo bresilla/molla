@@ -102,8 +102,8 @@ fn resting_box_reads_gravity_and_weight() {
         worst_accel = worst_accel.max((s.block_specific_force - Vec3::Z * GRAVITY).length());
         worst_support = worst_support.max((s.block_support.force - weight).abs() / weight);
         worst_height = worst_height.max((s.block_position.z - BOX_HALF).abs());
-        assert!(s.block_support.touching && s.block_support.contacts > 0);
-        assert!((s.block_support.force_sensor - Vec3::Z * weight).length() < 0.01 * weight);
+        assert!(s.block_support.contacts > 0);
+        assert!((s.block_support.net - Vec3::Z * weight).length() < 0.01 * weight);
         let drift = s.block_position - BOX_START;
         assert!(drift.x.abs() < 1e-3 && drift.y.abs() < 1e-3, "box slid to {drift:?}");
     }

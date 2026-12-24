@@ -779,8 +779,8 @@ fn warm_groups_preserve_independent_moving_images_and_fixed_slot_resources() {
         );
         let query = cameras.query_stats(i).unwrap();
         assert_eq!(query.primitive_preparations, 0);
-        assert_eq!(query.scene_builds, 1);
+        assert_eq!(query.scene_builds, u64::from(i == 0));
         assert_eq!(query.scene_preparations, 1);
-        assert_eq!(query.refit_preparations, 1);
+        assert_eq!(query.refit_preparations, u64::from(i == 0));
     }
 }

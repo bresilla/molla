@@ -14,6 +14,7 @@
 
 pub mod checks;
 pub mod look;
+pub mod panel;
 pub mod rigid;
 pub mod run;
 pub mod sand;
@@ -81,6 +82,7 @@ pub trait Scene {
 pub mod prelude {
     pub use super::checks::{Check, Energy, Sample};
     pub use super::look::{Canvas, palette};
+    pub use super::panel::{self, Panel};
     pub use super::rigid;
     pub use super::{Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
