@@ -164,7 +164,7 @@
 
 - [Differentiable stepping](./autograd/differentiable.md)
 - [Tape-based autograd](./autograd/tape.md)
-- [Featherstone reverse adjoint](./autograd/featherstone.md)
+- [Featherstone adjoint](./autograd/featherstone.md)
 - [MPM adjoint](./autograd/mpm.md)
 - [FEM adjoint](./autograd/fem.md)
 - [Raycast adjoint](./autograd/raycast.md)
