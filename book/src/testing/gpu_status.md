@@ -43,15 +43,8 @@ Notation:
 
 | Actuator                  | CPU | GPU | Parity test                       | Notes                              |
 |---------------------------|-----|-----|-----------------------------------|------------------------------------|
-| `ControllerPd`            | yes | yes | `actuator_pd_gpu.rs`              | Stage 18                           |
-| `ControllerPid`           | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerPipelinePd`    | yes | yes | `actuator_pipeline_gpu.rs`        | Stage 18                           |
-| `ControllerPipelinePid`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `Delay`                   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingDcMotor`         | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingMaxEffort`       | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingPositionBased`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerNeuralMlp`     | yes | yes | (covered by Scene::NeuralPolicy)  | Stage 18.1                         |
+| `GeneralActuator` bank    | yes | yes | `actuator_bank_gpu.rs`            | hinge and slide joints, no muscle  |
+| `ControllerNeuralMlp`     | yes | yes | `actuator_bank_gpu.rs`            | Stage 18.1                         |
 | `ControllerNeuralLstm`    | yes | yes | `actuator_neural_lstm_gpu.rs`     | Stage 31                           |
 | Hill-type muscle          | yes | yes | (covered by `joint_muscle_gpu.rs`)| Stage 42                           |
 | Dahl friction             | yes | yes | (covered by cable tests)          | Stage 20.1                         |
@@ -153,8 +146,8 @@ Notation:
 
 - **Every solver in `prelude` has a GPU path and a parity test.**
 - **Every sensor has a GPU path and a parity test.**
-- **Every actuator has a GPU path; most have dedicated parity
-  tests, the rest are covered by pipeline tests.**
+- **Every joint-space `GeneralActuator` has a GPU path with a parity test;
+  `GeneralActuator` muscles and tendon, site and body transmissions run on the CPU.**
 - **The vast majority of FEM steppers have GPU paths.** A handful
   (AMR, magnetostatics, full Signorini, some adjoint paths) ship
   CPU-only with the GPU port still on the roadmap.

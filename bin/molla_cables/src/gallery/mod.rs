@@ -114,8 +114,11 @@ scenes! {
     vbd_cable,
     jelly_cube,
     rope_bridge,
+    cargo_bridge,
+    dam_break_boxes,
     quadrotor,
     sensor_arm,
+    sensor_rover,
     collision_pour,
     hammock,
     sand_pour,
@@ -152,14 +155,21 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate gallery scene name");
     }
 
+    /// Scenes that need a GPU adapter to build.
+    const GPU_SCENES: &[&str] = &["dam_break_boxes"];
+
     #[test]
     fn every_scene_builds_samples_and_draws() {
+        let gpu = molla_compute::Engine::new_gpu().is_ok();
         for spec in SCENES {
             assert!(
                 !spec.about.is_empty() && !spec.look_for.is_empty(),
                 "{}",
                 spec.name
             );
+            if GPU_SCENES.contains(&spec.name) && !gpu {
+                continue;
+            }
             let scene = (spec.build)().unwrap_or_else(|e| panic!("{}: {e}", spec.name));
             assert!(scene.sample().unwrap().finite, "{}", spec.name);
             let mut canvas = Canvas::default();

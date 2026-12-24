@@ -9,7 +9,7 @@
 
 #![cfg(feature = "gpu")]
 
-use molla_actuators::{ControllerPd, ControllerPdConfig};
+use molla_actuators::{GeneralActuator, GpuActuatorBank, Transmission};
 use molla_compute::{Backend, Engine};
 use molla_core::BodyId;
 use molla_math::{Mat3, Real, SpatialInertia, Transform, Vec3 as V3};
@@ -523,7 +523,7 @@ fn joint_limits_clamp_on_gpu() {
 }
 
 /// Six-link revolute arm anchored at the world frame with `+X` joint
-/// axis — the viewer's `Scene::Arm` setup exactly. ControllerPd writes
+/// axis — the viewer's `Scene::Arm` setup exactly. A GPU servo bank writes
 /// `joint_force` from a constant non-zero target and Featherstone
 /// integrates the chain. We assert the joint coordinates AND the
 /// downloaded `body_q` poses both move noticeably away from initial
@@ -555,6 +555,7 @@ fn arm_six_link_pd_drives_motion_on_gpu() {
     let mut b = ModelBuilder::new();
     b.begin_articulation();
     let mut prev_body = BodyId::NONE;
+    let mut joints = Vec::with_capacity(N);
     let mut next_pos = V3::new(0.0, BASE_HEIGHT - HALF_H, 0.0);
     for i in 0..N {
         let body = b.add_body(
@@ -575,8 +576,10 @@ fn arm_six_link_pd_drives_motion_on_gpu() {
         };
         let x_c = Transform::from_translation(V3::new(0.0, -HALF_H, 0.0));
         let axis = if i == 0 { V3::Z } else { V3::X };
-        b.add_joint_revolute(prev_body, body, x_p, x_c, axis)
-            .unwrap();
+        joints.push(
+            b.add_joint_revolute(prev_body, body, x_p, x_c, axis)
+                .unwrap(),
+        );
         prev_body = body;
         next_pos -= V3::new(0.0, HALF_H * 2.0, 0.0);
     }
@@ -591,22 +594,21 @@ fn arm_six_link_pd_drives_motion_on_gpu() {
     s_b.upload_to_device(&device, &queue).unwrap();
 
     let mut control = model.control();
-    // Constant non-zero target on every joint — drives the arm to bend.
+    // Constant non-zero servo target on every joint bends the arm.
     let target = 0.5_f64;
-    for v in control.joint_target_pos.host_mut().unwrap() {
-        *v = target;
-    }
     control.upload_to_device(&device, &queue).unwrap();
 
-    let configs: Vec<ControllerPdConfig> = (0..N)
-        .map(|i| ControllerPdConfig {
-            dof: i as u32,
-            kp: 120.0,
-            kd: 12.0,
-            max_effort: 80.0,
+    let servos: Vec<GeneralActuator> = joints
+        .iter()
+        .map(|&j| {
+            GeneralActuator::position("servo", Transmission::Joint(j), 120.0, 12.0)
+                .with_force_range(-80.0, 80.0)
         })
         .collect();
-    let mut controller = ControllerPd::new(&engine, &model, &configs).unwrap();
+    let mut controller = GpuActuatorBank::new(&engine, &model, &servos)
+        .unwrap()
+        .overwriting(true);
+    controller.set_ctrl(&engine, &[target; N]).unwrap();
 
     let contacts = Contacts::with_capacity(0);
     let mut solver = FeatherstoneSolver::new_gpu(&engine, &model).unwrap();
@@ -614,7 +616,7 @@ fn arm_six_link_pd_drives_motion_on_gpu() {
 
     // 60 frames × 4 substeps = ~1 s of simulated time.
     for _ in 0..240 {
-        controller.step(&engine, &s_a, &mut control).unwrap();
+        controller.step(&engine, &s_a, &mut control, dt).unwrap();
         solver
             .step(&model, &s_a, &control, &contacts, dt, &mut s_b)
             .unwrap();
