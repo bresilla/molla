@@ -1,0 +1,193 @@
+//! GPU solver checks against the CPU reference and closed-form motion.
+//!
+//! Run with `make test-granular-gpu`.
+
+use molla_compute::Engine;
+use molla_granular::cpu::CpuGranular;
+use molla_granular::{
+    Emitter, GranularConfig, GranularMaterial, GranularWorld, MaterialId, Particle,
+};
+
+fn engine() -> Engine {
+    molla_granular::engine().expect("granular GPU tests need a GPU adapter")
+}
+
+fn by_tag(particles: &[Particle]) -> Vec<Particle> {
+    let mut sorted = particles.to_vec();
+    sorted.sort_by_key(|p| p.tag);
+    sorted
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn gpu_matches_cpu_reference_through_impact() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([0.0; 3], [0.3, 0.25, 0.3]);
+    cfg.cell_size = 0.02;
+    cfg.max_particles = 4096;
+    cfg.sort_interval = 8;
+    let material = GranularMaterial::dry_sand();
+    let mut cpu = CpuGranular::new(cfg, material);
+    cpu.spawn_box([0.08, 0.03, 0.1], [0.18, 0.13, 0.2], [0.4, -0.2, 0.0]);
+    let particles: Vec<Particle> = cpu
+        .particles
+        .iter()
+        .enumerate()
+        .map(|(i, p)| Particle {
+            position: p.x.to_array(),
+            velocity: p.v.to_array(),
+            material: MaterialId(0),
+            tag: i as u32,
+        })
+        .collect();
+    let mut gpu = GranularWorld::new(&engine, cfg, material).unwrap();
+    assert_eq!(
+        gpu.spawn_particles(&particles).unwrap() as usize,
+        particles.len()
+    );
+
+    let dt = 2e-4;
+    let steps = 600;
+    for _ in 0..steps {
+        cpu.substep(dt, 0.0);
+    }
+    gpu.step_substeps(dt, steps).unwrap();
+    let out = by_tag(&gpu.read_particles().unwrap());
+    assert_eq!(out.len(), cpu.particles.len());
+
+    let mut worst_x = 0.0f32;
+    let mut worst_v = 0.0f32;
+    let mut travel = 0.0f32;
+    for (g, (c, p0)) in out.iter().zip(cpu.particles.iter().zip(&particles)) {
+        worst_x = worst_x.max(distance(g.position, c.x.to_array()));
+        worst_v = worst_v.max(distance(g.velocity, c.v.to_array()));
+        travel = travel.max(distance(c.x.to_array(), p0.position));
+    }
+    println!(
+        "{} particles, {steps} substeps: max |dx| {worst_x:.3e} m, max |dv| {worst_v:.3e} m/s, max travel {travel:.3} m",
+        out.len()
+    );
+    assert!(travel > 0.03, "block barely moved ({travel} m)");
+    assert!(
+        worst_x < 1e-4,
+        "GPU and CPU positions differ by {worst_x} m"
+    );
+    assert!(
+        worst_v < 2e-3,
+        "GPU and CPU velocities differ by {worst_v} m/s"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn free_fall_follows_gravity() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.2, 0.0, -0.2], [0.2, 0.6, 0.2]);
+    cfg.max_particles = 1 << 16;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    world
+        .spawn_box(
+            [-0.05, 0.4, -0.05],
+            [0.05, 0.5, 0.05],
+            MaterialId(0),
+            0,
+            [0.0; 3],
+        )
+        .unwrap();
+    let before = world.read_positions().unwrap();
+    let t = 0.2f32;
+    let n = (t / world.stable_substep()).ceil() as u32;
+    let dt = t / n as f32;
+    world.step_substeps(dt, n).unwrap();
+    let after = world.read_particles().unwrap();
+    let mean = |ys: &mut dyn Iterator<Item = f32>| {
+        let (s, k) = ys.fold((0.0f64, 0usize), |(s, k), y| (s + f64::from(y), k + 1));
+        (s / k as f64) as f32
+    };
+    let drop =
+        mean(&mut before.iter().map(|p| p[1])) - mean(&mut after.iter().map(|p| p.position[1]));
+    let expected = 0.5 * 9.81 * t * (t + dt);
+    let speed_spread = after
+        .iter()
+        .map(|p| (p.velocity[1] + 9.81 * t).abs())
+        .fold(0.0f32, f32::max);
+    println!("drop {drop:.5} m, expected {expected:.5} m, max |vy - g t| {speed_spread:.2e} m/s");
+    assert!(
+        (drop - expected).abs() < 5e-5,
+        "fell {drop} m, expected {expected} m"
+    );
+    assert!(speed_spread < 1e-3, "velocity spread {speed_spread} m/s");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn confined_column_comes_to_rest() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([0.0; 3], [0.2, 0.3, 0.2]);
+    cfg.max_particles = 1 << 17;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let count = world
+        .spawn_box([0.0, 0.0, 0.0], [0.2, 0.1, 0.2], MaterialId(0), 0, [0.0; 3])
+        .unwrap();
+    let top0 = world
+        .read_positions()
+        .unwrap()
+        .iter()
+        .map(|p| p[1])
+        .fold(f32::MIN, f32::max);
+    for _ in 0..30 {
+        world.step(1.0 / 60.0).unwrap();
+    }
+    let out = world.read_particles().unwrap();
+    let max_speed = out
+        .iter()
+        .map(|p| distance(p.velocity, [0.0; 3]))
+        .fold(0.0f32, f32::max);
+    let top = out.iter().map(|p| p.position[1]).fold(f32::MIN, f32::max);
+    let low = out.iter().map(|p| p.position[1]).fold(f32::MAX, f32::min);
+    println!(
+        "count {}, max speed {max_speed:.2e} m/s, top {top0:.4} -> {top:.4} m, lowest {low:.4} m",
+        out.len()
+    );
+    assert_eq!(out.len() as u32, count);
+    assert!(max_speed < 2e-2, "column still moving at {max_speed} m/s");
+    assert!(
+        (top0 - top).abs() < 3e-3,
+        "surface moved from {top0} to {top}"
+    );
+    assert!(low >= 0.0, "particle below the floor at {low}");
+}
+
+#[test]
+#[ignore = "needs a GPU"]
+fn emitter_delivers_its_volume_rate() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([-0.2, 0.0, -0.2], [0.2, 0.4, 0.2]);
+    cfg.max_particles = 1 << 16;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let emitter = Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.03, 1.0);
+    let rate = emitter.volume_rate();
+    world.add_emitter(emitter);
+    let frames = 18;
+    for _ in 0..frames {
+        world.step(1.0 / 60.0).unwrap();
+    }
+    let expected = rate * frames as f32 / 60.0 / cfg.particle_volume();
+    let got = world.particle_count() as f32;
+    let positions = world.read_positions().unwrap();
+    println!("emitted {got}, expected {expected:.0}");
+    assert!(
+        (got / expected - 1.0).abs() < 0.02,
+        "emitted {got}, expected {expected}"
+    );
+    assert!(
+        positions
+            .iter()
+            .all(|p| p.iter().all(|c| c.is_finite()) && p[1] >= 0.0 && p[1] <= 0.4),
+        "particle escaped the domain"
+    );
+}
