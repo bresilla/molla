@@ -109,6 +109,19 @@ impl ParticleSet {
     }
 }
 
+/// Host state at the start of a step, restored when the step outgrows the grid.
+struct Checkpoint {
+    count: u32,
+    next_id: u32,
+    current: usize,
+    substeps: u64,
+    time: f64,
+    colliders: Vec<Collider>,
+    bodies: Vec<Body>,
+    body_loads: Vec<Wrench>,
+    emitters: Vec<(Emitter, EmitterState)>,
+}
+
 fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     molla_core::gpu_create_buffer!(
         device,
@@ -272,6 +285,8 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
+    backup: Option<(ParticleSet, u64)>,
+    redone_steps: u32,
 }
 
 impl GranularWorld {
@@ -482,6 +497,8 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            backup: None,
+            redone_steps: 0,
         };
         world.add_material(material)?;
         Ok(world)
@@ -542,7 +559,12 @@ impl GranularWorld {
             peak_blocks: self.peak_blocks,
             capacity_blocks: self.grid.capacity,
             grid_bytes: self.grid.bytes(),
-            particle_bytes: particles * (2 * PARTICLE_BYTES + 8),
+            particle_bytes: particles * (2 * PARTICLE_BYTES + 8)
+                + self
+                    .backup
+                    .as_ref()
+                    .map_or(0, |(_, len)| len * PARTICLE_BYTES),
+            redone_steps: self.redone_steps,
         }
     }
 
@@ -953,6 +975,8 @@ impl GranularWorld {
         Ok(profile)
     }
 
+    /// Run `n` substeps; a run that outgrows the grid is rolled back to its
+    /// checkpoint and repeated on the grown grid.
     fn run_substeps(
         &mut self,
         substep: f32,
@@ -964,15 +988,112 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
-        if self.blocks_stale {
-            self.measure_blocks()?;
+        loop {
+            if self.blocks_stale {
+                self.measure_blocks()?;
+            }
+            let saved = self.checkpoint();
+            if let Some(s) = stamps.as_deref_mut() {
+                s.next = 0;
+                s.spans.clear();
+            }
+            if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
+                return Ok(());
+            }
+            self.restore(saved);
         }
+    }
+
+    /// Host state a step changes, and room on the GPU for the particles it starts from.
+    fn checkpoint(&mut self) -> Checkpoint {
+        let need = u64::from(self.count);
+        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+            let len = need
+                .next_power_of_two()
+                .min(u64::from(self.config.max_particles));
+            self.backup = Some((ParticleSet::new(&self.device, len), len));
+        }
+        Checkpoint {
+            count: self.count,
+            next_id: self.next_id,
+            current: self.current,
+            substeps: self.substeps,
+            time: self.time,
+            colliders: self.colliders.clone(),
+            bodies: self.bodies.clone(),
+            body_loads: self.body_loads.clone(),
+            emitters: self.emitters.clone(),
+        }
+    }
+
+    /// Copy the first `count` particles between two sets.
+    fn encode_particle_copy(
+        encoder: &mut wgpu::CommandEncoder,
+        from: &ParticleSet,
+        to: &ParticleSet,
+        count: u32,
+    ) {
+        let n = u64::from(count);
+        if n == 0 {
+            return;
+        }
+        let strides = [16, 16, 48, 48, 32, 4];
+        for ((a, b), stride) in from.buffers().into_iter().zip(to.buffers()).zip(strides) {
+            encoder.copy_buffer_to_buffer(a, 0, b, 0, n * stride);
+        }
+    }
+
+    /// Return the particles and the host state to `saved`.
+    fn restore(&mut self, saved: Checkpoint) {
+        if let Some((backup, _)) = &self.backup {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("granular restore"),
+                });
+            Self::encode_particle_copy(
+                &mut encoder,
+                backup,
+                &self.sets[saved.current],
+                saved.count,
+            );
+            self.queue.submit(Some(encoder.finish()));
+        }
+        self.count = saved.count;
+        self.next_id = saved.next_id;
+        self.current = saved.current;
+        self.substeps = saved.substeps;
+        self.time = saved.time;
+        self.colliders = saved.colliders;
+        self.bodies = saved.bodies;
+        self.body_loads = saved.body_loads;
+        self.emitters = saved.emitters;
+        self.blocks_stale = true;
+    }
+
+    /// One attempt at `n` substeps from `saved`; false when the grid was
+    /// outgrown, after growing it.
+    fn try_substeps(
+        &mut self,
+        substep: f32,
+        n: u32,
+        saved: &Checkpoint,
+        mut stamps: Option<&mut Stamps>,
+    ) -> Result<bool> {
         let total = n as f32 * substep;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular step"),
             });
+        if let Some((backup, _)) = &self.backup {
+            Self::encode_particle_copy(
+                &mut encoder,
+                &self.sets[saved.current],
+                backup,
+                saved.count,
+            );
+        }
         encoder.clear_buffer(&self.wrench, 0, None);
         encoder.clear_buffer(&self.grid.counters, 4, Some(8));
         if !self.bodies.is_empty() {
@@ -1094,17 +1215,12 @@ impl GranularWorld {
         let capacity = self.grid.capacity;
         let lost = overflow != 0 || peak > capacity;
         if lost || peak > capacity / 2 {
-            self.grow_grid(grown_capacity(peak))?;
+            self.grow_grid(grown_capacity(peak.max(capacity)))?;
         }
         if lost {
-            self.blocks_stale = true;
-            return Err(Error::Solver(format!(
-                "granular grid needed at least {peak} blocks but held {capacity}; transfers to \
-                 the missing blocks were dropped this step and the grid now holds {}",
-                self.grid.capacity
-            )));
+            self.redone_steps += 1;
         }
-        Ok(())
+        Ok(!lost)
     }
 
     /// Clear the block table and activate the blocks under every particle stencil.

@@ -14,8 +14,10 @@ pub struct GridUsage {
     pub capacity_blocks: u32,
     /// Bytes held by the node blocks, the hash table and the counters.
     pub grid_bytes: u64,
-    /// Bytes held by the particle buffers and their sort keys.
+    /// Bytes held by the particle buffers, their sort keys and the step checkpoint.
     pub particle_bytes: u64,
+    /// Steps run again from their checkpoint after outgrowing the grid.
+    pub redone_steps: u32,
 }
 
 impl GridUsage {

@@ -129,23 +129,30 @@ fn grid_grows_from_a_single_block() {
 
 #[test]
 #[ignore = "needs a GPU adapter"]
-fn outrunning_the_grid_is_an_error_and_the_grid_recovers() {
+fn outgrown_steps_are_redone_on_the_grown_grid() {
     let engine = engine();
-    let mut cfg = GranularConfig::new([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3]);
-    cfg.cell_size = CELL;
-    cfg.block_capacity = 1;
-    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
-    world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.12, 1.0));
-    let first = world.step(FRAME);
-    let message = format!("{first:?}");
+    let pour = |capacity: u32| {
+        let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.4, 0.5]);
+        cfg.cell_size = CELL;
+        cfg.block_capacity = capacity;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.4, 1.0));
+        let substeps: Vec<u32> = (0..6).map(|_| world.step(FRAME).unwrap()).collect();
+        (world, substeps)
+    };
+    let (tight, tight_steps) = pour(1);
+    let (roomy, roomy_steps) = pour(1 << 14);
+    let (a, b) = (by_id(&tight), by_id(&roomy));
+    let gap = largest_gap(&a, &b);
+    let (t, r) = (tight.grid_usage(), roomy.grid_usage());
     println!(
-        "first step: {message}; grid after it {:?}",
-        world.grid_usage()
+        "1-slot grid {t:?}; 16384-slot grid {r:?}; {} and {} grains, largest position gap {gap:.2e} m",
+        a.len(),
+        b.len()
     );
-    assert!(first.is_err() && message.contains("blocks"), "{message}");
-    for _ in 0..5 {
-        world.step(FRAME).unwrap();
-    }
-    let usage = world.grid_usage();
-    assert!(usage.capacity_blocks >= 2 * usage.peak_blocks, "{usage:?}");
+    assert!(t.redone_steps > 0 && r.redone_steps == 0, "{t:?} {r:?}");
+    assert_eq!(tight_steps, roomy_steps);
+    assert_eq!(a.len(), b.len());
+    assert_eq!(tight.time(), roomy.time());
+    assert!(gap < 1e-4, "redone steps moved the grains by {gap} m");
 }

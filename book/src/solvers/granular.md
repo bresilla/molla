@@ -53,9 +53,11 @@ memory follows the grains rather than the domain box: a heap in a 60 m box
 takes the same storage as in a 0.8 m one. Each substep hashes the blocks
 under the particles into slots, then runs the grid update over the active
 slots only. The slot count starts at `block_capacity` and doubles whenever a
-step fills more than half of it; a step that outgrows it returns an error and
-the next step runs on the larger grid. `grid_usage()` reports the peak block
-count and the bytes held by the grid and the particles.
+step fills more than half of it. Each step first copies the particles to a
+checkpoint; a step that outgrows the grid is rolled back to it, the grid
+grows, and the step runs again, so only running out of device memory is an
+error. `grid_usage()` reports the peak block count, the steps run again and
+the bytes held by the grid, the particles and the checkpoint.
 
 ## Coupling with `RigidWorld`
 
