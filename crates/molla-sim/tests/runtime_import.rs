@@ -3,7 +3,7 @@ use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_sim::runtime::{
     BodyDesc, CableParams, JointDesc, JointEquality, RigidScene, RigidSceneBuilder,
 };
-use molla_sim::{BodyParams, EqualityType, JointType, Model, ModelBuilder};
+use molla_sim::{BodyParams, EqualityType, JointType, Model, ModelBuilder, SdfShape};
 
 fn cube(half: Real) -> Vec<Vec3> {
     let mut points = Vec::new();
@@ -45,6 +45,34 @@ fn mixed_model() -> Model {
     let hull = b.add_hull(cube(0.2));
     b.add_shape_convex_hull(lower, hull, Transform::from_translation(Vec3::Y * 0.1))
         .unwrap();
+    b.add_shape_plane(
+        BodyId::NONE,
+        Vec3::new(0.0, 0.8, 0.6),
+        Transform::from_translation(Vec3::new(0.0, -4.0, 0.0)),
+    )
+    .unwrap();
+    b.add_shape_cone(free, 0.25, 0.15, Transform::from_translation(Vec3::X * 0.2))
+        .unwrap();
+    b.add_shape_ellipsoid(
+        upper,
+        Vec3::new(0.1, 0.2, 0.15),
+        Transform::from_translation(Vec3::new(0.0, -0.3, 0.0)),
+    )
+    .unwrap();
+    let torus = b.add_sdf(SdfShape::Torus {
+        major: 0.3,
+        minor: 0.05,
+    });
+    b.add_shape_sdf(lower, torus, Transform::from_translation(Vec3::Z * 0.2))
+        .unwrap();
+    b.add_shape_triangle(
+        BodyId::NONE,
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+        Transform::from_translation(Vec3::new(5.0, -3.0, 0.0)),
+    )
+    .unwrap();
     let shoulder = b
         .add_joint_revolute(
             BodyId::NONE,
@@ -135,6 +163,9 @@ fn from_model_round_trip_keeps_rows() {
         format!("{:?}", model.shape_geometry)
     );
     assert_eq!(compiled.hulls, model.hulls);
+    assert_eq!(format!("{:?}", compiled.sdfs), format!("{:?}", model.sdfs));
+    assert_eq!(compiled.shape_margin, model.shape_margin);
+    assert_eq!(compiled.shape_gap, model.shape_gap);
     let driven = model.equality_joint_driven.host().unwrap()[2] as usize;
     let driver = model.equality_joint_driver.host().unwrap()[2] as usize;
     let dense = |row: usize| scene.joint_index(import.joints[row]).unwrap().0 as i32;
@@ -211,14 +242,23 @@ fn state_round_trips_through_the_import_map() {
 
 #[test]
 fn from_model_rejects_what_the_scene_cannot_hold() {
-    let mut plane = ModelBuilder::new();
-    plane
-        .add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
-        .unwrap();
-    let err = RigidScene::from_model(&plane.build().unwrap())
-        .err()
-        .unwrap();
-    assert!(err.to_string().contains("plane"), "{err}");
+    for (set, what) in [
+        (
+            ModelBuilder::set_shape_margin as fn(&mut ModelBuilder, _, _) -> _,
+            "shape margins",
+        ),
+        (ModelBuilder::set_shape_gap, "shape gaps"),
+    ] {
+        let mut margin = ModelBuilder::new();
+        let plane = margin
+            .add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+            .unwrap();
+        set(&mut margin, plane, 0.01).unwrap();
+        let err = RigidScene::from_model(&margin.build().unwrap())
+            .err()
+            .unwrap();
+        assert!(err.to_string().contains(what), "{err}");
+    }
 
     let mut friction = ModelBuilder::new();
     let body = friction.add_body(BodyParams::new());

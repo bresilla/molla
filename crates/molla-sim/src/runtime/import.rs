@@ -108,11 +108,25 @@ fn collider_geometry(model: &Model, shape: usize) -> Result<ColliderGeometry> {
                 .ok_or_else(missing_asset)?
                 .clone(),
         ),
-        ShapeGeometry::Plane { .. } => return Err(unsupported("plane shapes")),
-        ShapeGeometry::Cone { .. } => return Err(unsupported("cone shapes")),
-        ShapeGeometry::Ellipsoid { .. } => return Err(unsupported("ellipsoid shapes")),
-        ShapeGeometry::Sdf { .. } => return Err(unsupported("SDF shapes")),
-        ShapeGeometry::Triangle { .. } => return Err(unsupported("triangle shapes")),
+        ShapeGeometry::Plane { normal } => ColliderGeometry::Plane { normal: *normal },
+        ShapeGeometry::Cone {
+            half_height,
+            radius,
+        } => ColliderGeometry::Cone {
+            half_height: *half_height,
+            radius: *radius,
+        },
+        ShapeGeometry::Ellipsoid { half_axes } => ColliderGeometry::Ellipsoid {
+            half_axes: *half_axes,
+        },
+        ShapeGeometry::Sdf { sdf_id } => {
+            ColliderGeometry::Sdf(*model.sdfs.get(*sdf_id as usize).ok_or_else(missing_asset)?)
+        }
+        ShapeGeometry::Triangle { v0, v1, v2 } => ColliderGeometry::Triangle {
+            v0: *v0,
+            v1: *v1,
+            v2: *v2,
+        },
     })
 }
 
@@ -259,6 +273,14 @@ impl RigidScene {
                 ),
             ] {
                 if value != 0.0 && !value.is_nan() {
+                    return Err(unsupported(what));
+                }
+            }
+            for (values, what) in [
+                (&model.shape_margin, "shape margins"),
+                (&model.shape_gap, "shape gaps"),
+            ] {
+                if values.get(s).is_some_and(|&v| v != 0.0) {
                     return Err(unsupported(what));
                 }
             }
