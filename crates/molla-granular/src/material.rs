@@ -51,10 +51,13 @@ pub struct GranularMaterial {
     /// Largest mean tensile stress, Pa, capped at the cone apex
     /// `cohesion / tan(friction_angle)`.
     pub tensile_strength: f32,
+    /// Mean grain diameter, m; [`GranularConfig::with_grain_size`](crate::GranularConfig::with_grain_size)
+    /// seeds one particle per grain of this size.
+    pub grain_diameter: f32,
 }
 
 impl GranularMaterial {
-    /// Dry quartz sand with a 33 degree internal friction angle.
+    /// Dry quartz sand: 0.3 mm grains, 1600 kg/m^3, 33 degree friction angle.
     pub fn dry_sand() -> Self {
         Self {
             density: 1600.0,
@@ -64,6 +67,7 @@ impl GranularMaterial {
             hardening: None,
             cohesion: 0.0,
             tensile_strength: 0.0,
+            grain_diameter: 3.0e-4,
         }
     }
 
@@ -75,6 +79,28 @@ impl GranularMaterial {
             density: 1700.0,
             cohesion: 500.0,
             tensile_strength: 500.0,
+            ..Self::dry_sand()
+        }
+    }
+
+    /// Loose dry medium gravel: 10 mm grains, 1650 kg/m^3, 40 degree
+    /// friction angle.
+    pub fn gravel() -> Self {
+        Self {
+            density: 1650.0,
+            friction_angle: 40.0,
+            grain_diameter: 0.01,
+            ..Self::dry_sand()
+        }
+    }
+
+    /// Dry wheat: 4.6 mm equivalent grains, 750 kg/m^3, 27 degree friction
+    /// angle.
+    pub fn grain() -> Self {
+        Self {
+            density: 750.0,
+            friction_angle: 27.0,
+            grain_diameter: 0.0046,
             ..Self::dry_sand()
         }
     }
@@ -112,7 +138,9 @@ impl GranularMaterial {
             && self.cohesion.is_finite()
             && self.cohesion >= 0.0
             && self.tensile_strength.is_finite()
-            && self.tensile_strength >= 0.0;
+            && self.tensile_strength >= 0.0
+            && self.grain_diameter.is_finite()
+            && self.grain_diameter > 0.0;
         if ok {
             Ok(())
         } else {
@@ -151,6 +179,32 @@ mod tests {
         let s = 30f32.to_radians().sin();
         let expected = (2.0f32 / 3.0).sqrt() * 2.0 * s / (3.0 - s);
         assert!((drucker_prager_alpha(30.0) - expected).abs() < 1e-7);
+    }
+
+    #[test]
+    fn gravel_and_grain_presets_are_dry_and_ordered() {
+        let (sand, gravel, grain) = (
+            GranularMaterial::dry_sand(),
+            GranularMaterial::gravel(),
+            GranularMaterial::grain(),
+        );
+        for m in [sand, gravel, grain] {
+            assert!(m.validate().is_ok());
+            assert_eq!((m.cohesion, m.tensile_strength), (0.0, 0.0));
+        }
+        assert_eq!(
+            (gravel.density, gravel.friction_angle, gravel.grain_diameter),
+            (1650.0, 40.0, 0.01)
+        );
+        assert_eq!(
+            (grain.density, grain.friction_angle, grain.grain_diameter),
+            (750.0, 27.0, 0.0046)
+        );
+        let mut bad = gravel;
+        bad.grain_diameter = 0.0;
+        assert!(bad.validate().is_err());
+        bad.grain_diameter = f32::INFINITY;
+        assert!(bad.validate().is_err());
     }
 
     #[test]
