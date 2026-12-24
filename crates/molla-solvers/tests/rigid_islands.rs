@@ -10,7 +10,7 @@ use molla_sim::{BodyParams, JointType, MassProperties};
 use molla_solvers::rigid_islands::RigidIslands;
 use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::wheel_forces::WheelDesc;
-use molla_vehicle::RigidTire;
+use molla_vehicle::BrushTire;
 
 fn body(scene: &mut RigidScene, position: Vec3, kind: BodyKind) -> BodyHandle {
     scene
@@ -297,10 +297,9 @@ fn wheel_heading_dependencies_refresh_before_prepare() {
                 radius: 0.5,
                 normal_stiffness: 1000.0,
                 normal_damping: 0.0,
-                tire: Arc::new(RigidTire {
-                    c_kappa: 1000.0,
-                    c_alpha: 1000.0,
-                }),
+                tire: Arc::new(BrushTire::from_slip_stiffness(
+                    0.5, 1000.0, 0.05, 1.0, 1.0, 1.0,
+                )),
             },
         )
         .unwrap();
@@ -347,10 +346,9 @@ fn tyre_samples_supply_ground_dependencies_without_rigid_contacts() {
                 radius: 0.5,
                 normal_stiffness: 1000.0,
                 normal_damping: 0.0,
-                tire: Arc::new(RigidTire {
-                    c_kappa: 1000.0,
-                    c_alpha: 1000.0,
-                }),
+                tire: Arc::new(BrushTire::from_slip_stiffness(
+                    0.5, 1000.0, 0.05, 1.0, 1.0, 1.0,
+                )),
             },
         )
         .unwrap();

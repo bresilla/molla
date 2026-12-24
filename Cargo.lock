@@ -1758,7 +1758,6 @@ dependencies = [
  "molla-optim",
  "molla-sim",
  "molla-storage",
- "molla-vehicle",
  "naga 30.0.0",
  "rayon",
  "rustfft",
@@ -1798,6 +1797,7 @@ dependencies = [
  "molla-solvers",
  "molla-storage",
  "pollster",
+ "rustfft",
  "wgpu 30.0.0",
 ]
 
@@ -1854,6 +1854,9 @@ dependencies = [
 [[package]]
 name = "molla-vehicle"
 version = "0.0.1"
+dependencies = [
+ "molla-math",
+]
 
 [[package]]
 name = "molla_cables"
@@ -1862,11 +1865,13 @@ dependencies = [
  "bytemuck",
  "eframe",
  "image",
+ "molla-autograd",
  "molla-compute",
  "molla-core",
  "molla-geometry",
  "molla-granular",
  "molla-math",
+ "molla-optim",
  "molla-sensors",
  "molla-sim",
  "molla-solvers",

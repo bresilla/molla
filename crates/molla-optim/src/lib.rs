@@ -10,9 +10,9 @@
 //! # CPU + GPU
 //!
 //! Host paths run on `f64` (the engine's [`molla_math::Real`]); GPU
-//! kernels run on `f32` because WGSL has no `f64`. The Rust dispatch
-//! wrappers live in [`crate::kernels::optim_adam`] and
-//! [`crate::kernels::optim_sgd`]; both call into
+//! kernels run on `f32` because WGSL has no `f64`. The GPU dispatch
+//! wrappers are `molla_kernels::AdamGpuKernel` and
+//! `molla_kernels::SgdGpuKernel`; both call into
 //! `shaders/optim_{adam,sgd}.wgsl`.
 //!
 //! # Reference

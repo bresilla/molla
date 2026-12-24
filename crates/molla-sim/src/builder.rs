@@ -8,7 +8,10 @@ use molla_math::{Mat3, Real, SpatialInertia, SpatialVector, Transform, Vec3};
 use molla_storage::{Buffer, BufferUsage};
 
 use super::flags::BodyFlags;
-use super::{Model, TetViscosity};
+use super::{Model, TetMaterial, TetViscosity};
+
+mod cloth;
+pub use cloth::ClothGrid;
 
 /// Per-shape geometry tag. Stage 4 ships sphere, plane, and box;
 /// capsule / cylinder land in stage 6.1 (closed-form narrow phase
@@ -224,96 +227,6 @@ impl Default for BodyParams {
     }
 }
 
-/// Per-tet Neo-Hookean material parameters (Stage 20.3 multi-material
-/// extension). One material applies to one or more tets via the
-/// `material_idx` slice passed to
-/// [`ModelBuilder::add_tet_mesh_per_material`]. Convert to the per-tet
-/// Lamé `(μ, λ)` pair via the standard formulas at build time.
-///
-/// `yield_stress` + `hardening` are the v1 plasticity knobs:
-/// - `yield_stress = Real::INFINITY` (or just `1e30`) → purely elastic
-///   (the return-mapping pass is a no-op for that tet).
-/// - `hardening = 0` → perfectly plastic (yield surface stays at the
-///   initial radius).
-/// - `hardening > 0` → linear isotropic hardening
-///   (`σ_y(ε_p) = σ_y0 + H · ε_p`).
-#[derive(Copy, Clone, Debug)]
-pub struct MaterialNeoHookean {
-    /// Shear and bulk viscosity on total Green strain (Pa s).
-    pub viscosity: TetViscosity,
-    /// Young's modulus (Pa). Clamped to `[1, 1e9]` at build time.
-    pub youngs: Real,
-    /// Poisson ratio. Clamped to `[-0.49, 0.49]` to keep the Lamé
-    /// `λ` finite (ν → 0.5 is the incompressible limit).
-    pub poisson: Real,
-    /// von Mises yield stress `σ_y0` (Pa). Set to `Real::INFINITY` to
-    /// keep the material purely elastic.
-    pub yield_stress: Real,
-    /// Linear hardening modulus `H` (Pa). 0 = perfectly plastic.
-    pub hardening: Real,
-    /// Stage 20.4 — kinematic-hardening (back-stress) modulus `c`
-    /// (Pa). When `c > 0`, the yield function shifts from
-    /// `‖dev(τ)‖` to `‖dev(τ) - α‖` and `α` evolves per the Prager
-    /// rule; produces the Bauschinger effect under cyclic loading
-    /// (forward yielding lowers the reverse yield). `c = 0` reduces
-    /// to pure isotropic hardening (Stage 20.3 back-compat).
-    pub kinematic_hardening: Real,
-}
-
-impl MaterialNeoHookean {
-    /// Convenience for the elastic-only case (no plasticity).
-    #[must_use]
-    pub fn elastic(youngs: Real, poisson: Real) -> Self {
-        Self {
-            viscosity: TetViscosity::default(),
-            youngs,
-            poisson,
-            yield_stress: Real::INFINITY,
-            hardening: 0.0,
-            kinematic_hardening: 0.0,
-        }
-    }
-
-    /// Stage 20.4 — convenience for plastic with isotropic hardening
-    /// only (back-compat with Stage 20.3 four-arg construction).
-    #[must_use]
-    pub fn plastic(youngs: Real, poisson: Real, yield_stress: Real, hardening: Real) -> Self {
-        Self {
-            viscosity: TetViscosity::default(),
-            youngs,
-            poisson,
-            yield_stress,
-            hardening,
-            kinematic_hardening: 0.0,
-        }
-    }
-
-    /// Stage 20.4 — full plastic-with-kinematic-hardening recipe.
-    #[must_use]
-    pub fn plastic_kinematic(
-        youngs: Real,
-        poisson: Real,
-        yield_stress: Real,
-        hardening: Real,
-        kinematic_hardening: Real,
-    ) -> Self {
-        Self {
-            youngs,
-            poisson,
-            yield_stress,
-            hardening,
-            kinematic_hardening,
-            viscosity: TetViscosity::default(),
-        }
-    }
-}
-
-impl Default for MaterialNeoHookean {
-    fn default() -> Self {
-        Self::elastic(1.0e5, 0.4)
-    }
-}
-
 /// Stable identifier for a tetrahedral soft body added via
 /// [`ModelBuilder::add_tet_mesh`]. 0-based dense index into the
 /// model's `tet_mesh_offsets` CSR. Wrapped for type safety so a
@@ -371,6 +284,7 @@ pub struct ModelBuilder {
     tet_indices: Vec<u32>,
     tet_dm_inv: Vec<Mat3>,
     tet_rest_volume: Vec<Real>,
+    tet_model: Vec<u32>,
     tet_mu: Vec<Real>,
     tet_lambda: Vec<Real>,
     tet_viscosity: Vec<TetViscosity>,
@@ -417,6 +331,22 @@ pub struct ModelBuilder {
     tet_mesh_restitution: Vec<Real>,
     cloth_mesh_friction: Vec<Real>,
     cloth_mesh_restitution: Vec<Real>,
+
+    // Cloth membranes, dihedral hinges and edge stretch limits.
+    membrane_indices: Vec<u32>,
+    membrane_inverse_rest: Vec<Mat3>,
+    membrane_measure: Vec<Real>,
+    membrane_model: Vec<u32>,
+    membrane_mu: Vec<Real>,
+    membrane_lambda: Vec<Real>,
+    membrane_viscosity: Vec<Real>,
+    hinge_indices: Vec<u32>,
+    hinge_stiffness: Vec<Real>,
+    hinge_rest_angle: Vec<Real>,
+    hinge_coupling: Vec<(u32, u32, Real)>,
+    stretch_limit_indices: Vec<u32>,
+    stretch_limit_rest: Vec<Real>,
+    stretch_limit_max: Vec<Real>,
 
     // Body arrays.
     body_mass: Vec<Real>,
@@ -803,36 +733,15 @@ impl ModelBuilder {
         }
     }
 
-    /// Add a tetrahedral mesh sharing the model's particle pool.
+    /// Add a stable Neo-Hookean tetrahedral mesh over existing particles.
     ///
-    /// Each `tets[i]` is `[v0, v1, v2, v3]` — particle indices forming
-    /// one tet. The builder pre-computes `Dm⁻¹` (inverse rest-state
-    /// basis) and the rest volume per element; the VBD per-vertex
-    /// block solve then folds in a Neo-Hookean stress + Hessian
-    /// contribution from each incident tet.
-    ///
-    /// * `youngs_modulus` — Young's modulus `E` (Pa = N/m²). Stiff
-    ///   rubber ≈ 5e6 Pa, jelly ≈ 1e4 Pa, gel ≈ 1e3 Pa. Capped at
-    ///   1e9 to keep the per-tet Hessian condition number sane.
-    /// * `poisson_ratio` — `ν ∈ [0, 0.5)`. 0.4 is a common default
-    ///   for elastic rubber-like material; 0.49+ approaches
-    ///   incompressibility but stiffens the volumetric Hessian
-    ///   significantly. Clamped to `[-0.49, 0.49]` so `(1 + ν)(1 -
-    ///   2ν)` doesn't blow up.
-    /// * `rest_volume` — optional override for per-element rest volume
-    ///   (m³). When `None`, the builder computes `det(Dm) / 6`. Pass
-    ///   `Some(...)` for rest configurations that aren't represented
-    ///   in `particle_q0` (rare; useful for plasticity Stage 20.3).
-    ///
-    /// Returns the new tet mesh id (0-based index).
+    /// `youngs_modulus` is in Pa and `poisson_ratio` in `(-1, 0.5)`.
+    /// `rest_volume` overrides the per-tet rest volume `det(Dm) / 6`.
     ///
     /// # Errors
     ///
-    /// Returns `Error::Build` when:
-    /// - any vertex index is out of range,
-    /// - the rest configuration produces a negative or zero `det(Dm)`
-    ///   (degenerate / inverted tet),
-    /// - `tets.is_empty()`.
+    /// Returns `Error::Build` for an empty mesh, out-of-range or degenerate
+    /// tets and invalid material parameters.
     pub fn add_tet_mesh(
         &mut self,
         tets: &[[u32; 4]],
@@ -840,10 +749,18 @@ impl ModelBuilder {
         poisson_ratio: Real,
         rest_volume: Option<&[Real]>,
     ) -> Result<TetMeshId> {
-        // Single-material shim: every tet shares the same material slot.
-        let materials = [MaterialNeoHookean::elastic(youngs_modulus, poisson_ratio)];
-        let material_idx: Vec<u32> = vec![0; tets.len()];
-        self.add_tet_mesh_per_material(tets, &materials, &material_idx, rest_volume)
+        let material = TetMaterial::neo_hookean(youngs_modulus, poisson_ratio)?;
+        self.add_tet_mesh_with_material(tets, material, rest_volume)
+    }
+
+    /// Add a tetrahedral mesh whose tets share one material.
+    pub fn add_tet_mesh_with_material(
+        &mut self,
+        tets: &[[u32; 4]],
+        material: TetMaterial,
+        rest_volume: Option<&[Real]>,
+    ) -> Result<TetMeshId> {
+        self.add_tet_mesh_per_material(tets, &[material], &vec![0; tets.len()], rest_volume)
     }
 
     /// Add material elements without replacing existing spring or tet energies.
@@ -900,7 +817,7 @@ impl ModelBuilder {
     pub fn add_tet_mesh_per_material(
         &mut self,
         tets: &[[u32; 4]],
-        materials: &[MaterialNeoHookean],
+        materials: &[TetMaterial],
         material_idx: &[u32],
         rest_volume: Option<&[Real]>,
     ) -> Result<TetMeshId> {
@@ -930,29 +847,8 @@ impl ModelBuilder {
         }
         let n_particles = self.particle_mass.len() as u32;
 
-        // Pre-compute Lamé `(μ, λ)` for each material. Clamp ν to keep
-        // `(1+ν)(1-2ν)` finite; clamp E to a sane range.
-        let mut lame: Vec<(Real, Real, Real, Real, Real)> = Vec::with_capacity(materials.len());
-        for m in materials {
-            m.viscosity.validate()?;
-            let nu = m.poisson.clamp(-0.49, 0.49);
-            let e = m.youngs.max(1.0).min(1.0e9);
-            let mu = e / (2.0 * (1.0 + nu));
-            let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
-            // Yield stress / hardening: keep INFINITY as the "purely
-            // elastic" sentinel; downstream kernels short-circuit when
-            // the trial deviator norm is below σ_y.
-            let yield_stress = if m.yield_stress.is_finite() {
-                m.yield_stress.max(0.0)
-            } else {
-                Real::INFINITY
-            };
-            let hardening = m.hardening.max(0.0);
-            // Stage 20.4 — kinematic-hardening modulus `c`. Clamped to
-            // ≥ 0 (negative `c` is unphysical and would destabilise the
-            // back-stress evolution).
-            let kin_hard = m.kinematic_hardening.max(0.0);
-            lame.push((mu, lambda, yield_stress, hardening, kin_hard));
+        for material in materials {
+            material.validate()?;
         }
 
         let mesh_id = self.tet_mesh_offsets.len().saturating_sub(1);
@@ -1019,17 +915,16 @@ impl ModelBuilder {
             }
             self.tet_dm_inv.push(dm_inv);
             self.tet_rest_volume.push(rest_vol);
-            let (mu, lambda, yield_s, hard, kin_hard) = lame[mi];
-            self.tet_mu.push(mu);
-            self.tet_lambda.push(lambda);
-            self.tet_viscosity.push(materials[mi].viscosity);
-            // Plasticity init: F_p = I, ε_p = 0, σ_y / H from material.
+            let material = materials[mi];
+            self.tet_model.push(material.elastic.model as u32);
+            self.tet_mu.push(material.elastic.mu);
+            self.tet_lambda.push(material.elastic.lambda);
+            self.tet_viscosity.push(material.viscosity);
             self.tet_f_plastic.push(Mat3::IDENTITY);
             self.tet_plastic_strain.push(0.0);
-            self.tet_yield_stress.push(yield_s);
-            self.tet_hardening.push(hard);
-            // Stage 20.4 — kinematic-hardening modulus c.
-            self.tet_kinematic_hardening.push(kin_hard);
+            self.tet_yield_stress.push(material.plasticity.yield_stress);
+            self.tet_hardening.push(material.plasticity.hardening);
+            self.tet_kinematic_hardening.push(material.plasticity.kinematic_hardening);
         }
         // Push the closing CSR offset (next mesh starts here).
         self.tet_mesh_offsets
@@ -1804,7 +1699,7 @@ impl ModelBuilder {
 
     /// Override the per-shape visual material (PBR-style colour +
     /// metallic + roughness). Consumed by the GPU camera-trace kernel
-    /// ([`crate::sensors::TiledCamera`]); does not affect collision /
+    /// (`molla_sensors::TiledCamera`); does not affect collision /
     /// dynamics. Default is white, non-metallic, mid-roughness.
     pub fn set_shape_visual_material(
         &mut self,
@@ -2153,7 +2048,7 @@ impl ModelBuilder {
     /// Stage 42 — attach a Hill-type muscle to a CABLE joint. The
     /// muscle drives the cable's **linear stretch DoF** with an
     /// active tensile force (sign: pulls `q_l` toward negative,
-    /// i.e. shorter cable). See [`crate::actuators::muscle`] for
+    /// i.e. shorter cable). See `molla_actuators::muscle` for
     /// the curve definitions.
     ///
     /// v2 supports multiple muscles per joint — call `add_muscle`
@@ -2938,8 +2833,17 @@ impl ModelBuilder {
         // multiple tets share a vertex.
         let (vertex_adjacent_tets_offsets, vertex_adjacent_tets) =
             build_vertex_tet_adjacency(particle_count, &self.tet_indices);
+        let (vertex_adjacent_membranes_offsets, vertex_adjacent_membranes) =
+            cloth::element_adjacency(particle_count, &self.membrane_indices, 3);
+        let (vertex_adjacent_hinges_offsets, vertex_adjacent_hinges) =
+            cloth::element_adjacency(particle_count, &self.hinge_indices, 4);
+        let mut element_pairs = cloth::element_pairs(&self.membrane_indices, 3);
+        element_pairs.extend(cloth::element_pairs(&self.hinge_indices, 4));
+        element_pairs.extend(cloth::coupled_hinge_pairs(&self.hinge_indices, &self.hinge_coupling));
+        let (hinge_coupling_offsets, hinge_coupling_hinges, hinge_coupling_stiffness) =
+            cloth::hinge_coupling_csr(self.hinge_stiffness.len(), &self.hinge_coupling);
         let (particle_color_count, particle_color_offsets, particle_indices_by_color) =
-            color_particles_with_tets_and_bending(
+            color_particles_with_extra_pairs(
                 particle_count,
                 &vertex_adjacent_springs_offsets,
                 &vertex_adjacent_springs,
@@ -2949,7 +2853,18 @@ impl ModelBuilder {
                 &self.cable_particle_offsets,
                 &self.cable_particles,
                 &self.cable_bending_stiffness,
+                &element_pairs,
             );
+        let limits = cloth::stretch_limits(
+            &self.particle_inv_mass,
+            &self.spring_a,
+            &self.spring_b,
+            &self.spring_rest_length,
+            &self.spring_max_stretch,
+            &self.stretch_limit_indices,
+            &self.stretch_limit_rest,
+            &self.stretch_limit_max,
+        );
 
         // Stage 33 — build the soft-surface registry. Each tet mesh
         // contributes its boundary tris (computed via the standard
@@ -3181,6 +3096,7 @@ impl ModelBuilder {
             tet_indices: Buffer::from_vec(self.tet_indices, s),
             tet_dm_inv: Buffer::from_vec(self.tet_dm_inv, s),
             tet_rest_volume: Buffer::from_vec(self.tet_rest_volume, s),
+            tet_model: Buffer::from_vec(self.tet_model, s),
             tet_mu: Buffer::from_vec(self.tet_mu, s),
             tet_lambda: Buffer::from_vec(self.tet_lambda, s),
             tet_viscosity: Buffer::from_vec(self.tet_viscosity, s),
@@ -3209,6 +3125,31 @@ impl ModelBuilder {
             soft_surfaces_gpu: None,
             vertex_adjacent_tets_offsets: Buffer::from_vec(vertex_adjacent_tets_offsets, s),
             vertex_adjacent_tets: Buffer::from_vec(vertex_adjacent_tets, s),
+            membrane_count: self.membrane_measure.len(),
+            membrane_indices: Buffer::from_vec(self.membrane_indices, s),
+            membrane_inverse_rest: Buffer::from_vec(self.membrane_inverse_rest, s),
+            membrane_measure: Buffer::from_vec(self.membrane_measure, s),
+            membrane_model: Buffer::from_vec(self.membrane_model, s),
+            membrane_mu: Buffer::from_vec(self.membrane_mu, s),
+            membrane_lambda: Buffer::from_vec(self.membrane_lambda, s),
+            membrane_viscosity: Buffer::from_vec(self.membrane_viscosity, s),
+            vertex_adjacent_membranes_offsets: Buffer::from_vec(vertex_adjacent_membranes_offsets, s),
+            vertex_adjacent_membranes: Buffer::from_vec(vertex_adjacent_membranes, s),
+            hinge_count: self.hinge_stiffness.len(),
+            hinge_indices: Buffer::from_vec(self.hinge_indices, s),
+            hinge_stiffness: Buffer::from_vec(self.hinge_stiffness, s),
+            hinge_rest_angle: Buffer::from_vec(self.hinge_rest_angle, s),
+            hinge_coupling_offsets: Buffer::from_vec(hinge_coupling_offsets, s),
+            hinge_coupling_hinges: Buffer::from_vec(hinge_coupling_hinges, s),
+            hinge_coupling_stiffness: Buffer::from_vec(hinge_coupling_stiffness, s),
+            vertex_adjacent_hinges_offsets: Buffer::from_vec(vertex_adjacent_hinges_offsets, s),
+            vertex_adjacent_hinges: Buffer::from_vec(vertex_adjacent_hinges, s),
+            stretch_limit_count: limits.rest.len(),
+            stretch_limit_indices: Buffer::from_vec(limits.indices, s),
+            stretch_limit_rest: Buffer::from_vec(limits.rest, s),
+            stretch_limit_max: Buffer::from_vec(limits.max, s),
+            stretch_limit_upstream: Buffer::from_vec(limits.upstream, s),
+            stretch_limit_batch_offsets: Buffer::from_vec(limits.batch_offsets, s),
 
             body_count,
             body_mass: Buffer::from_vec(self.body_mass, s),
@@ -3659,85 +3600,8 @@ pub(crate) fn build_vertex_cable_bending_adjacency(
     (offsets, entries, ks)
 }
 
-/// Stage 33 — re-colour `particle_count` particles given a set of
-/// dynamic VT contact pairs (vertex/tri-vertex). Combines the static
-/// constraint adjacency (springs + tets + cable bending) with the
-/// supplied per-substep VT pairs and runs the same greedy colouring.
-///
-/// The VBD GPU port (Stage 33.2) will call this once per substep
-/// after `gather_vt_contacts` so the per-color sweep can include the
-/// VT penalty terms without races. v1 ships the projection as a
-/// separate post-substep pass and so doesn't need this — the function
-/// is provided to keep the API stable for the GPU port.
-#[allow(clippy::too_many_arguments, dead_code)]
-pub(crate) fn color_particles_with_vt_contacts(
-    particle_count: usize,
-    vertex_adj_offsets: &[u32],
-    vertex_adj_springs: &[u32],
-    spring_a: &[u32],
-    spring_b: &[u32],
-    tet_indices: &[u32],
-    cable_particle_offsets: &[u32],
-    cable_particles: &[u32],
-    cable_bending_stiffness: &[Real],
-    vt_pairs: &[(u32, u32)],
-) -> (usize, Vec<u32>, Vec<u32>) {
-    color_particles_with_extra_pairs(
-        particle_count,
-        vertex_adj_offsets,
-        vertex_adj_springs,
-        spring_a,
-        spring_b,
-        tet_indices,
-        cable_particle_offsets,
-        cable_particles,
-        cable_bending_stiffness,
-        vt_pairs,
-    )
-}
-
-/// Greedy graph colouring of particles (Stage 20.2). Within a colour,
-/// no two particles share a constraint, so VBD's per-vertex block
-/// solve can be dispatched in parallel without races. Returns
-/// `(color_count, csr_offsets, indices_sorted_by_color)`.
-///
-/// Incorporates tet adjacency edges *and* CABLE bending hinges in
-/// addition to spring-graph edges. Two particles `(u, v)` are coloured
-/// non-adjacent iff *any* of the following pairs them:
-///   - a spring connects them,
-///   - they share a tet, or
-///   - they appear in the same `(v_prev, v_mid, v_next)` bending
-///     hinge.
-///     Without this, the per-vertex VBD block solve would race within a
-///     colour whenever a non-spring constraint touches both endpoints.
-#[allow(clippy::too_many_arguments)]
-fn color_particles_with_tets_and_bending(
-    particle_count: usize,
-    vertex_adj_offsets: &[u32],
-    vertex_adj_springs: &[u32],
-    spring_a: &[u32],
-    spring_b: &[u32],
-    tet_indices: &[u32],
-    cable_particle_offsets: &[u32],
-    cable_particles: &[u32],
-    cable_bending_stiffness: &[Real],
-) -> (usize, Vec<u32>, Vec<u32>) {
-    color_particles_with_extra_pairs(
-        particle_count,
-        vertex_adj_offsets,
-        vertex_adj_springs,
-        spring_a,
-        spring_b,
-        tet_indices,
-        cable_particle_offsets,
-        cable_particles,
-        cable_bending_stiffness,
-        &[],
-    )
-}
-
-/// Internal — runs the greedy colouring with optional extra
-/// vertex-pair edges (e.g. VT contacts).
+/// Greedy colouring of particles such that no two particles sharing a spring, tet,
+/// cable hinge or extra pair (membrane, dihedral hinge) get the same colour.
 #[allow(clippy::too_many_arguments)]
 fn color_particles_with_extra_pairs(
     particle_count: usize,

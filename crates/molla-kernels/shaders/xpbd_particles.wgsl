@@ -14,7 +14,6 @@
 //   strain_zero_scratch — one thread per particle (zeros deltas/counts).
 //   strain_accumulate   — one thread per spring in the current colour.
 //   strain_apply        — one thread per particle (averaged correction).
-//   floor               — one thread per particle (Y=0 plane).
 //   velocity_recovery   — one thread per particle.
 //
 // The host (`XpbdParticlesKernel::dispatch`) drives the encoder,
@@ -32,7 +31,7 @@ struct Uniforms {
     color_index:       u32,
     /// Number of valid uniform-write slots in this dispatch — equals
     /// the colour's spring count when running a colour pass, else
-    /// `particle_count` for predict / floor / velocity dispatches.
+    /// `particle_count` for predict / shapes / velocity dispatches.
     work_count:        u32,
     /// Number of buckets in the self-collision spatial hash. The
     /// kernel hashes (cell.x, cell.y, cell.z) modulo this number.
@@ -238,20 +237,6 @@ fn strain_apply(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // ─────────────────────────────────────────────────────────────────
-// Y=0 plane floor collision.
-// ─────────────────────────────────────────────────────────────────
-@compute @workgroup_size(64)
-fn floor_clamp(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
-    if (i >= u.work_count) { return; }
-    if (particle_inv_mass[i] <= 0.0) { return; }
-    let r = particle_radius[i];
-    if (particle_q[i].y < r) {
-        particle_q[i] = vec4<f32>(particle_q[i].x, r, particle_q[i].z, 0.0);
-    }
-}
-
-// ─────────────────────────────────────────────────────────────────
 // Quaternion + transform helpers (mirrors raycast.wgsl).
 // ─────────────────────────────────────────────────────────────────
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -373,12 +358,7 @@ fn sd_cylinder(p_world: vec3<f32>, xf: Transform, half_h: f32, radius: f32) -> v
     if (r_xz > 1e-9) {
         let n_radial = vec3<f32>(p_local.x / r_xz, 0.0, p_local.z / r_xz);
         if (outside_len > 1e-9) {
-            // Outside surface: pick the dominant axis of `outside`.
-            if (outside.x > outside.y) {
-                n_local = n_radial;
-            } else {
-                n_local = vec3<f32>(0.0, sign(p_local.y), 0.0);
-            }
+            n_local = (n_radial * outside.x + vec3<f32>(0.0, sign(p_local.y), 0.0) * outside.y) / outside_len;
         } else {
             // Inside: nearest face.
             if (dx > dy) {

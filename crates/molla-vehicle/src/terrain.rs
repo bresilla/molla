@@ -29,12 +29,8 @@ pub trait Terrain {
     fn surface_velocity(&self, _x: f64, _z: f64) -> [f64; 3] {
         [0.0; 3]
     }
-    /// Water/film depth at `(x,z)` in metres.
-    ///
-    /// Defaults to dry terrain. Heightfields can override this for spatial
-    /// wet patches without collapsing the tire model into a single global
-    /// friction coefficient.
-    fn water_film_depth(&self, _x: f64, _z: f64) -> f64 {
+    /// Depth of the rut a wheel rolls in at `(x, z)` (m); soft grounds report their plastic sinkage.
+    fn sinkage(&self, _x: f64, _z: f64) -> f64 {
         0.0
     }
     /// Signed distance and closest-surface normal for a world point.
@@ -134,8 +130,6 @@ pub struct HeightfieldTerrain {
     pub friction: f64,
     /// Optional row-major friction samples. When present, sampled like height.
     pub friction_map: Option<Vec<f64>>,
-    /// Optional row-major water/film depth samples in metres.
-    pub water_film_map: Option<Vec<f64>>,
     /// Optional row-major surface velocity samples, in world m/s.
     pub surface_velocity_map: Option<Vec<[f64; 3]>>,
 }
@@ -159,7 +153,6 @@ impl HeightfieldTerrain {
             heights,
             friction,
             friction_map: None,
-            water_film_map: None,
             surface_velocity_map: None,
         }
     }
@@ -189,20 +182,8 @@ impl HeightfieldTerrain {
             heights,
             friction,
             friction_map: Some(friction_map),
-            water_film_map: None,
             surface_velocity_map: None,
         }
-    }
-
-    /// Attach a row-major water-film map, in metres, sampled like height.
-    pub fn with_water_film_map(mut self, water_film_map: Vec<f64>) -> Self {
-        assert_eq!(
-            water_film_map.len(),
-            self.nx * self.nz,
-            "water film map length must be nx * nz"
-        );
-        self.water_film_map = Some(water_film_map);
-        self
     }
 
     /// Attach a row-major local surface-velocity map, in world m/s, sampled
@@ -313,13 +294,6 @@ impl Terrain for HeightfieldTerrain {
             .as_ref()
             .map(|map| self.sample_from(map, x, z).max(0.0))
             .unwrap_or(self.friction)
-    }
-
-    fn water_film_depth(&self, x: f64, z: f64) -> f64 {
-        self.water_film_map
-            .as_ref()
-            .map(|map| self.sample_from(map, x, z).max(0.0))
-            .unwrap_or(0.0)
     }
 
     fn surface_velocity(&self, x: f64, z: f64) -> [f64; 3] {

@@ -6,8 +6,7 @@ use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::{
     AerialScanMetadata, CloudFilter, CloudFrame, CloudInput, CloudJob, CloudPoint, CloudProcessor,
     CloudProcessorConfig, CloudRaster, CloudSummary, Compare, DeviceSnapshotConfig,
-    DeviceSnapshotPool, LidarBatch, LidarPattern, LidarScan, ScanMetadata, SensorScene,
-    SensorSceneOptions,
+    DeviceSnapshotPool, LidarBatch, LidarScan, ScanMetadata, SensorScene, SensorSceneOptions,
     readback::{DeviceBuffer, ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp},
 };
 use molla_sim::ModelBuilder;
@@ -272,25 +271,16 @@ fn lidar_clouds_preserve_mount_grid_subray_shape_and_full_width_ids() {
     meta.phi_range = (-1.0, 1.0);
     meta.subray_count = 3;
     meta.beam_divergence = 0.1;
-    let mut up = meta;
+    let mut up = meta.clone();
     up.origin.x = 4.0;
     up.theta_range = (0.1, 0.5);
     let mut aerial =
         AerialScanMetadata::new(Vec3::new(-1.0, 0.0, -1.0), Vec3::new(1.0, 3.0, 1.0), 2.0);
     aerial.subray_count = 2;
     let scans = [
-        LidarScan {
-            sensor_id: u64::MAX,
-            pattern: LidarPattern::Terrestrial(meta),
-        },
-        LidarScan {
-            sensor_id: 0xabcdef0123456789,
-            pattern: LidarPattern::Terrestrial(up),
-        },
-        LidarScan {
-            sensor_id: 77,
-            pattern: LidarPattern::Aerial(aerial),
-        },
+        LidarScan::grid(u64::MAX, meta),
+        LidarScan::grid(0xabcdef0123456789, up),
+        LidarScan::aerial(77, aerial),
     ];
     let mut lidar = LidarBatch::new(&engine, 3, 226).unwrap();
     let view = lidar

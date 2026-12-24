@@ -689,30 +689,6 @@ test-soil-gpu:
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
-.PHONY: test-soil-brush-terrain test-soil-brush-terrain-gpu
-.PHONY: test-soil-prepared-chassis test-soil-prepared-chassis-gpu
-.PHONY: test-soil-prepared-fem test-soil-prepared-fem-gpu
-test-soil-prepared-fem:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_vehicle_fem_byte_contract -- --nocapture'
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test tire_fem_gpu --no-run'
-
-test-soil-prepared-fem-gpu: test-soil-prepared-fem
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_fem_gpu tire_fem_resident_vehicle_fem_atlas_owner_steps_gpu -- --ignored --nocapture --test-threads=1
-
-test-soil-prepared-chassis:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_chassis_step_budget_and_uniform_contract -- --nocapture'
-	@$(MAKE) test-soil-brush-terrain
-
-test-soil-prepared-chassis-gpu: test-soil-prepared-chassis
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu resident_terrain_ -- --ignored --nocapture --test-threads=1
-
-test-soil-brush-terrain:
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib prepared_brush_terrain_buffer_contract -- --nocapture'
-	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu --no-run'
-
-test-soil-brush-terrain-gpu: test-soil-brush-terrain
-	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test tire_vehicle_gpu resident_terrain_ -- --ignored --nocapture --test-threads=1
-
 test-soil-terrain-queries:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --lib soil_terrain_query_layout_and_source -- --nocapture'
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --release --test soil_terrain_queries_gpu --no-run'
@@ -1714,6 +1690,18 @@ capture-gallery-all:
 verify-gallery:
 	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)
 
+# --- C1 deformables ---
+DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_extended_gpu vbd_tets_gpu vbd_tets_v3_gpu vbd_tets_v4_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+.PHONY: test-deformables test-deformables-gpu
+test-deformables:
+	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements
+	@$(CARGO) test --release -p molla-solvers --lib vbd
+	@$(CARGO) test --release --no-fail-fast -p molla-solvers $(foreach t,$(DEFORMABLE_CPU_TESTS),--test $(t))
+
+test-deformables-gpu:
+	@$(RUN_WITH) $(CARGO) test --release --no-fail-fast -p molla-solvers --features $(GPU_FEATURES) $(foreach t,$(DEFORMABLE_GPU_TESTS),--test $(t)) -- --ignored --test-threads=1 $(A)
+
 # --- D1 sensors ---
 .PHONY: test-sensor-rig test-sensor-rig-gpu
 
@@ -1772,7 +1760,20 @@ PRIMITIVE_GPU_LANES += test-model-layer-gpu
 
 test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants'
 
 test-model-layer-gpu:
-	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1
+
+# --- D2 cameras lidar ---
+PRIMITIVE_CPU_LANES += test-cameras-lidar
+PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu
+.PHONY: test-cameras-lidar test-cameras-lidar-gpu
+
+test-cameras-lidar:
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib lidar'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
+
+test-cameras-lidar-gpu:
+	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done

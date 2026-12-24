@@ -8,7 +8,7 @@
 use molla_core::{BodyId, WorldId};
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder};
+use molla_sim::{Contacts, TetMaterial, ModelBuilder};
 use molla_solvers::{Solver, VbdSolver, gather_vt_contacts};
 
 /// Standard 6-tet decomposition of a unit cube — copied from
@@ -191,7 +191,7 @@ fn tet_self_collision_squeeze() {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(2.0e5, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let mesh_id = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)

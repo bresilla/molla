@@ -83,7 +83,7 @@ pub struct SoftRigidContactGpu {
     pub weights: [f32; 4],
 }
 
-/// Unilateral generalized velocity constraint: sign * velocity[dof] >= speed.
+/// Unilateral generalized velocity constraint: `sign * velocity[dof] >= speed`.
 #[derive(Clone, Copy, Debug)]
 pub struct SoftRigidDofBound {
     pub dof: u32,

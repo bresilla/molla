@@ -104,9 +104,9 @@ pub mod prelude {
         JointHandle, RigidScene, RigidSceneBuilder,
     };
     pub use molla_sim::{
-        BodyFlags, BodyParams, ColliderMass, Contacts, Control, Heightfield, JointTargetMode,
-        JointType, MassProperties, MaterialNeoHookean, Model, ModelBuilder, SdfShape, ShapeFlags,
-        ShapeGeometry, State, TriMesh, eval_fk,
+        BodyFlags, BodyParams, ClothMaterial, ColliderMass, Contacts, Control, Heightfield,
+        JointTargetMode, JointType, MassProperties, Model, ModelBuilder, SdfShape, ShapeFlags,
+        ShapeGeometry, State, TetMaterial, TriMesh, eval_fk,
     };
     pub use molla_solvers::rigid_world::{ContactPair, JointReaction, RigidWorld};
 
@@ -126,7 +126,9 @@ pub mod prelude {
 
     pub use molla_solvers::pressure_tire::PressureTireConfig;
     pub use molla_solvers::wheel_forces::{WheelDesc, WheelForces, WheelSample};
-    pub use molla_vehicle::{Pac89Tire, RigidTire, TireModel, TireOutput, TmSimpleTire};
+    pub use molla_vehicle::{
+        BrushTire, MagicFormula, MfCoefficients, TireModel, TireOutput, TireSlip, WheelContact,
+    };
 
     #[cfg(feature = "gpu")]
     pub use molla_compute::{Backend, Engine};

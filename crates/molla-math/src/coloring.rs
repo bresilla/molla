@@ -84,7 +84,7 @@ pub fn greedy_color(adjacency: &[Vec<u32>]) -> Vec<u32> {
 /// typically beats plain degree-ordered greedy by 1-2 colors.
 ///
 /// Complexity: `O(V + E)` with bucket-priority structure for the
-/// weight updates (see [`McsBuckets`]).
+/// weight updates (see `McsBuckets`).
 pub fn mcs_color(adjacency: &[Vec<u32>]) -> Vec<u32> {
     let n = adjacency.len();
     if n == 0 {

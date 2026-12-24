@@ -10,7 +10,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, Model, ModelBuilder, State};
+use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Six-tet decomposition of a unit-cell cube (sharing the cube
@@ -96,7 +96,7 @@ fn build_block_on_cloth(
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; tets.len()];
     let tet_id = b
         .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
@@ -444,7 +444,7 @@ fn gpu_soft_brake_matches_cpu() {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e6, 0.3)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e6, 0.3).unwrap()];
     let mat_idx: Vec<u32> = vec![0; block_tets.len()];
     let block_id = b
         .add_tet_mesh_per_material(&block_tets, &materials, &mat_idx, None)

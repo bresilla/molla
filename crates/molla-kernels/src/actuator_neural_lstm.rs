@@ -7,9 +7,8 @@
 //! writes back the next-step values in place, and the host reuses the
 //! same buffers across substeps so the recurrence carries forward.
 //!
-//! Reuses the MLP scatter pass (`actuator_neural_mlp_scatter.wgsl`)
-//! verbatim — the output-to-DOF copy is identical and there's no
-//! reason to fork the kernel.
+//! Reuses the MLP scatter pass (`actuator_neural_mlp_scatter.wgsl`) to copy
+//! the outputs into actuator controls.
 
 use molla_core::{Error, Result};
 use molla_storage::Buffer;
@@ -270,14 +269,14 @@ impl ActuatorNeuralLstmKernel {
         Ok(())
     }
 
-    /// Scatter `outputs[i]` into `joint_force[dof_indices[i]]`.
+    /// Scatter `outputs[i]` into `target[targets[i]]`.
     pub fn dispatch_scatter(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         outputs: &Buffer<molla_math::Real>,
-        dof_indices: &Buffer<u32>,
-        joint_force: &mut Buffer<molla_math::Real>,
+        targets: &Buffer<u32>,
+        target: &mut Buffer<molla_math::Real>,
         output_dim: u32,
     ) -> Result<()> {
         if output_dim == 0 {
@@ -289,8 +288,8 @@ impl ActuatorNeuralLstmKernel {
             layout: &self.scatter_layout_io,
             entries: &[
                 buffer_entry(0, outputs.device_buffer())?,
-                buffer_entry(1, dof_indices.device_buffer())?,
-                buffer_entry(2, joint_force.device_buffer())?,
+                buffer_entry(1, targets.device_buffer())?,
+                buffer_entry(2, target.device_buffer())?,
             ],
         });
 
@@ -335,7 +334,7 @@ impl ActuatorNeuralLstmKernel {
         }
         queue.submit(std::iter::once(encoder.finish()));
 
-        joint_force.mark_device_dirty();
+        target.mark_device_dirty();
         Ok(())
     }
 }

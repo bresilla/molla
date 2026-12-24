@@ -118,13 +118,18 @@ scenes! {
     dam_break_boxes,
     quadrotor,
     sensor_arm,
+    sensor_rover,
     collision_pour,
+    hammock,
     sand_pour,
     sand_collapse,
     sand_silo,
     sand_impact,
     sand_wheel,
     sand_footprint,
+    ilqr_cartpole,
+    ilqr_arm,
+    tendon_rig,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {
