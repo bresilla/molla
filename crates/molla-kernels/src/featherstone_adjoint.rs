@@ -43,7 +43,7 @@ use crate::math::{Real, Vec3};
 /// - `Auto` picks the best path given the runtime context. Stage 23.1.2:
 ///   single-articulation always picks `ForceCpuAnalyticQd` (fastest
 ///   CPU path); multi-chain GPU dispatch lives in
-///   [`crate::kernels::featherstone_adjoint_gpu::FeatherstoneAdjointGpuKernel`].
+///   `FeatherstoneAdjointGpuKernel` (`gpu` feature).
 /// - `ForceCpuClosedForm` keeps the Stage 23.1.1 default (CRBA + FD on
 ///   RNEA for both q and qd) — kept as a perf baseline.
 /// - `ForceCpuAnalyticQd` (new in 23.1.2) — closed-form `M⁻¹` for τ,
@@ -57,7 +57,7 @@ use crate::math::{Real, Vec3};
 ///   AnalyticQd path. Use it only if you want to force the "GPU label"
 ///   in the viewer or to test the fallback log path. Real GPU dispatch
 ///   for **multi-chain** workloads lives in
-///   [`crate::kernels::featherstone_adjoint_gpu::FeatherstoneAdjointGpuKernel::reverse_batched`].
+///   `FeatherstoneAdjointGpuKernel::reverse_batched` (`gpu` feature).
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum AdjointBackend {
     /// Pick the best backend at runtime.
@@ -78,7 +78,7 @@ pub enum AdjointBackend {
     /// than CPU at `n_links ≤ 6`, so this dispatcher routes through
     /// CPU even with a real device. For real multi-chain GPU
     /// dispatch use
-    /// [`crate::kernels::featherstone_adjoint_gpu::FeatherstoneAdjointGpuKernel::reverse_batched`]
+    /// `FeatherstoneAdjointGpuKernel::reverse_batched` (`gpu` feature)
     /// directly.
     GpuFallbackCpu,
 }
