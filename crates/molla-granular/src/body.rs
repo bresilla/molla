@@ -1,5 +1,6 @@
 //! Rigid bodies driven by the loads the granular medium puts on them.
 
+use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec3};
 
 use crate::collider::{Collider, ColliderShape};
@@ -104,27 +105,36 @@ impl Body {
         r * Mat3::from_diagonal(inv) * r.transpose()
     }
 
-    /// Advance free velocity components by the medium impulse, gravity and the
-    /// applied load over `dt`. The pose is advanced separately by the world.
-    pub(crate) fn apply_impulse(
-        &mut self,
-        impulse: Vec3,
-        angular_impulse: Vec3,
-        gravity: Vec3,
-        dt: f32,
-    ) {
-        let dv = (impulse + Vec3::from(self.applied_force) * dt) / self.mass + gravity * dt;
-        let dw =
-            self.inverse_inertia_world() * (angular_impulse + Vec3::from(self.applied_torque) * dt);
-        for a in 0..3 {
-            if self.free_linear[a] {
-                self.collider.linear_velocity[a] += dv[a];
-            }
-            if self.free_angular[a] {
-                self.collider.angular_velocity[a] += dw[a];
-            }
+    /// GPU record: the world integrates free axes every substep from the medium
+    /// impulse, gravity and the applied load.
+    pub(crate) fn gpu(&self) -> GpuBody {
+        let mask = |free: bool| if free { 1.0 } else { 0.0 };
+        let [fx, fy, fz] = self.free_linear.map(mask);
+        let [ax, ay, az] = self.free_angular.map(mask);
+        let f = self.applied_force;
+        let t = self.applied_torque;
+        GpuBody {
+            inv_mass: [1.0 / self.mass, fx, fy, fz],
+            inertia: [self.inertia[0], self.inertia[1], self.inertia[2], 0.0],
+            free_angular: [ax, ay, az, 0.0],
+            force: [f[0], f[1], f[2], 0.0],
+            torque: [t[0], t[1], t[2], 0.0],
+            seen_linear: [0.0; 4],
+            seen_angular: [0.0; 4],
         }
     }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct GpuBody {
+    pub inv_mass: [f32; 4],
+    pub inertia: [f32; 4],
+    pub free_angular: [f32; 4],
+    pub force: [f32; 4],
+    pub torque: [f32; 4],
+    pub seen_linear: [f32; 4],
+    pub seen_angular: [f32; 4],
 }
 
 #[cfg(test)]
@@ -153,28 +163,6 @@ mod tests {
         assert!((b.mass - 0.8).abs() < 1e-6);
         assert!((b.inertia[1] - 0.8 / 12.0 * (1.0 + 0.16)).abs() < 1e-6);
         assert!(Body::solid(Collider::new(ColliderShape::HalfSpace, [0.0; 3]), 1.0).is_none());
-    }
-
-    #[test]
-    fn driven_axes_ignore_loads() {
-        let mut b = Body::new(
-            Collider::new(ColliderShape::Sphere { radius: 0.1 }, [0.0; 3])
-                .with_velocity([1.0, 0.0, 0.0], [0.0, 0.0, -2.0]),
-            2.0,
-            [0.1; 3],
-        )
-        .with_free_axes([false, true, false], [false; 3])
-        .with_applied([0.0, -10.0, 0.0], [0.0; 3]);
-        b.apply_impulse(
-            Vec3::new(5.0, 2.0, 0.0),
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, -9.81, 0.0),
-            0.1,
-        );
-        assert_eq!(b.collider.linear_velocity[0], 1.0);
-        assert_eq!(b.collider.angular_velocity, [0.0, 0.0, -2.0]);
-        let vy = (2.0 - 1.0) / 2.0 - 0.981;
-        assert!((b.collider.linear_velocity[1] - vy).abs() < 1e-6);
     }
 
     #[test]

@@ -22,6 +22,7 @@ struct Params {
     sort_len: u32,
     stamp: u32,
     floor_friction: f32,
+    bodies: u32,
 }
 
 struct Material {
@@ -39,6 +40,20 @@ struct Collider {
     dims: vec4<f32>,
 }
 
+
+// rigid body integrated on the GPU after every grid update; its collider
+// follows at index colliders - bodies + i
+struct Body {
+    // 1 / mass, then 1 on free linear axes
+    inv_mass: vec4<f32>,
+    inertia: vec4<f32>,
+    free_angular: vec4<f32>,
+    force: vec4<f32>,
+    torque: vec4<f32>,
+    // wrench accumulator values already applied this step
+    seen_linear: vec4<f32>,
+    seen_angular: vec4<f32>,
+}
 struct SdfHead {
     origin_cell: vec4<f32>,
     dims_offset: vec4<u32>,
@@ -46,9 +61,10 @@ struct SdfHead {
 
 @group(0) @binding(0) var<uniform> P: Params;
 @group(0) @binding(1) var<storage, read> materials: array<Material>;
-@group(0) @binding(2) var<storage, read> colliders: array<Collider>;
+@group(0) @binding(2) var<storage, read_write> colliders: array<Collider>;
 @group(0) @binding(3) var<storage, read> sdf_heads: array<SdfHead>;
 @group(0) @binding(4) var<storage, read> sdf_values: array<f32>;
+@group(0) @binding(5) var<storage, read_write> bodies: array<Body>;
 
 @group(1) @binding(0) var<storage, read_write> px: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> pv: array<vec4<f32>>;
@@ -400,8 +416,9 @@ fn grid_update(
     }
     for (var i = 0u; i < P.colliders; i++) {
         let col = colliders[i];
-        let center = col.position_kind.xyz + col.linear_friction.xyz * P.time;
-        let q = quat_mul(spin(col.angular.xyz, P.time), col.rotation);
+        let t = select(P.time, 0.0, col.angular.w > 0.5);
+        let center = col.position_kind.xyz + col.linear_friction.xyz * t;
+        let q = quat_mul(spin(col.angular.xyz, t), col.rotation);
         let arm = x - center;
         let local = quat_rotate(vec4<f32>(-q.xyz, q.w), arm);
         let s = local_surface(u32(col.position_kind.w + 0.5), col.dims.xyz, local);
@@ -421,6 +438,37 @@ fn grid_update(
         wrench_add(o + 6u, torque.z);
     }
     gv[idx] = vec4<f32>(v, mass);
+}
+
+// ---- rigid bodies -----------------------------------------------------------
+
+// apply the medium impulse of this substep, the applied load and gravity on
+// free axes, then advance the pose with the new twist
+@compute @workgroup_size(64)
+fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if i >= P.bodies { return; }
+    let ci = P.colliders - P.bodies + i;
+    var col = colliders[ci];
+    var b = bodies[i];
+    let o = 8u * ci;
+    let total_l = vec3<f32>(wrench_get(o), wrench_get(o + 1u), wrench_get(o + 2u));
+    let total_a = vec3<f32>(wrench_get(o + 4u), wrench_get(o + 5u), wrench_get(o + 6u));
+    let jl = total_l - b.seen_linear.xyz;
+    let ja = total_a - b.seen_angular.xyz;
+    b.seen_linear = vec4<f32>(total_l, 0.0);
+    b.seen_angular = vec4<f32>(total_a, 0.0);
+    let dv = (jl + b.force.xyz * P.dt) * b.inv_mass.x + P.gravity * P.dt;
+    let v = col.linear_friction.xyz + dv * b.inv_mass.yzw;
+    let q = col.rotation;
+    let l = quat_rotate(vec4<f32>(-q.xyz, q.w), ja + b.torque.xyz * P.dt);
+    let w = col.angular.xyz + quat_rotate(q, l / b.inertia.xyz) * b.free_angular.xyz;
+    col.position_kind = vec4<f32>(col.position_kind.xyz + v * P.dt, col.position_kind.w);
+    col.rotation = normalize(quat_mul(spin(w, P.dt), q));
+    col.linear_friction = vec4<f32>(v, col.linear_friction.w);
+    col.angular = vec4<f32>(w, 1.0);
+    colliders[ci] = col;
+    bodies[i] = b;
 }
 
 // ---- grid to particle with plasticity -------------------------------------

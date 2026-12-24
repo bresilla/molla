@@ -8,7 +8,7 @@ use molla_compute::Engine;
 use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
-use crate::body::{Body, BodyId};
+use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
@@ -54,7 +54,8 @@ struct Params {
     sort_len: u32,
     stamp: u32,
     floor_friction: f32,
-    _pad: [u32; 2],
+    bodies: u32,
+    _pad: u32,
 }
 
 #[repr(C)]
@@ -123,11 +124,11 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
     )
 }
 
-/// Bind group 0: params at a dynamic offset, materials, colliders and SDF grids.
+/// Bind group 0: params at a dynamic offset, materials, colliders, SDF grids and bodies.
 fn params_bind_group(
     device: &wgpu::Device,
     layout: &wgpu::BindGroupLayout,
-    buffers: [&wgpu::Buffer; 5],
+    buffers: [&wgpu::Buffer; 6],
 ) -> wgpu::BindGroup {
     let mut entries = vec![wgpu::BindGroupEntry {
         binding: 0,
@@ -189,7 +190,8 @@ fn shader_prelude(native: bool) -> &'static str {
          fn grid_add(i: u32, v: f32) { atomicAdd(&grid[i], v); }\n\
          fn grid_get(i: u32) -> f32 { return atomicLoad(&grid[i]); }\n\
          fn grid_zero(i: u32) { atomicStore(&grid[i], 0.0); }\n\
-         fn wrench_add(i: u32, v: f32) { atomicAdd(&wrench[i], v); }\n"
+         fn wrench_add(i: u32, v: f32) { atomicAdd(&wrench[i], v); }\n\
+         fn wrench_get(i: u32) -> f32 { return atomicLoad(&wrench[i]); }\n"
     } else {
         "alias GridAtom = atomic<u32>;\n\
          fn grid_add(i: u32, v: f32) {\n\
@@ -202,6 +204,7 @@ fn shader_prelude(native: bool) -> &'static str {
          }\n\
          fn grid_get(i: u32) -> f32 { return bitcast<f32>(atomicLoad(&grid[i])); }\n\
          fn grid_zero(i: u32) { atomicStore(&grid[i], 0u); }\n\
+         fn wrench_get(i: u32) -> f32 { return bitcast<f32>(atomicLoad(&wrench[i])); }\n\
          fn wrench_add(i: u32, v: f32) {\n\
              var old = atomicLoad(&wrench[i]);\n\
              loop {\n\
@@ -217,6 +220,7 @@ struct Pipelines {
     p2g: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     g2p: wgpu::ComputePipeline,
+    body: wgpu::ComputePipeline,
     keys: wgpu::ComputePipeline,
     permute: wgpu::ComputePipeline,
 }
@@ -238,6 +242,7 @@ pub struct GranularWorld {
     materials: Vec<GranularMaterial>,
     material_buf: wgpu::Buffer,
     collider_buf: wgpu::Buffer,
+    body_buf: wgpu::Buffer,
     params: wgpu::Buffer,
     sets: [ParticleSet; 2],
     current: usize,
@@ -322,9 +327,10 @@ impl GranularWorld {
                     count: None,
                 },
                 layout_entry(1, true),
-                layout_entry(2, true),
+                layout_entry(2, false),
                 layout_entry(3, true),
                 layout_entry(4, true),
+                layout_entry(5, false),
             ],
         });
         let layout_particles = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -363,6 +369,7 @@ impl GranularWorld {
             p2g: pipeline("p2g"),
             grid: pipeline("grid_update"),
             g2p: pipeline("g2p"),
+            body: pipeline("body_update"),
             keys: pipeline("sort_keys"),
             permute: pipeline("permute"),
         };
@@ -398,6 +405,11 @@ impl GranularWorld {
         let sort_keys = storage(&device, "granular sort keys", capacity * 4);
         let sort_ids = storage(&device, "granular sort ids", capacity * 4);
 
+        let body_buf = storage(
+            &device,
+            "granular bodies",
+            (MAX_COLLIDERS * std::mem::size_of::<GpuBody>()) as u64,
+        );
         let sdf_heads = storage(&device, "granular sdf heads", 32);
         let sdf_values = storage(&device, "granular sdf values", 16);
         let bg_params = params_bind_group(
@@ -409,6 +421,7 @@ impl GranularWorld {
                 &collider_buf,
                 &sdf_heads,
                 &sdf_values,
+                &body_buf,
             ],
         );
         let bg_particles =
@@ -438,6 +451,7 @@ impl GranularWorld {
             materials: Vec::new(),
             material_buf,
             collider_buf,
+            body_buf,
             params,
             sets,
             current: 0,
@@ -750,6 +764,7 @@ impl GranularWorld {
                 &self.collider_buf,
                 &self.sdf_heads,
                 &self.sdf_values,
+                &self.body_buf,
             ],
         );
         Ok(SdfId(self.sdfs.len() as u32 - 1))
@@ -763,8 +778,8 @@ impl GranularWorld {
         &self.colliders
     }
 
-    /// Add a rigid body coupled two ways with the medium. Steps with bodies
-    /// read the medium loads back after every chunk of substeps.
+    /// Add a rigid body coupled two ways with the medium. The world will
+    /// integrate it on the GPU every substep and read its pose and load back once.
     pub fn add_body(&mut self, body: Body) -> Result<BodyId> {
         if self.colliders.len() + self.bodies.len() >= MAX_COLLIDERS {
             return Err(Error::Build(format!(
@@ -946,11 +961,35 @@ impl GranularWorld {
                 label: Some("granular step"),
             });
         encoder.clear_buffer(&self.wrench, 0, None);
-        let mut absorbed = vec![[0.0f32; 8]; self.bodies.len()];
+        if !self.bodies.is_empty() {
+            let first = (self.colliders.len() * std::mem::size_of::<GpuCollider>()) as u64;
+            let poses: Vec<GpuCollider> = self
+                .bodies
+                .iter()
+                .map(|b| {
+                    let mut g = b.collider.gpu();
+                    g.angular[3] = 1.0;
+                    g
+                })
+                .collect();
+            let records: Vec<GpuBody> = self.bodies.iter().map(Body::gpu).collect();
+            molla_core::gpu_write_buffer!(
+                self.queue,
+                &self.collider_buf,
+                first,
+                bytemuck::cast_slice(&poses)
+            );
+            molla_core::gpu_write_buffer!(
+                self.queue,
+                &self.body_buf,
+                0,
+                bytemuck::cast_slice(&records)
+            );
+        }
         let mut done = 0u32;
         while done < n {
             let chunk = (n - done).min(SUBMIT_CHUNK);
-            if done > 0 && self.bodies.is_empty() {
+            if done > 0 {
                 let full = std::mem::replace(
                     &mut encoder,
                     self.device
@@ -960,12 +999,7 @@ impl GranularWorld {
                 );
                 self.queue.submit(Some(full.finish()));
             }
-            let gpu: Vec<GpuCollider> = self
-                .colliders
-                .iter()
-                .chain(self.bodies.iter().map(|b| &b.collider))
-                .map(Collider::gpu)
-                .collect();
+            let gpu: Vec<GpuCollider> = self.colliders.iter().map(Collider::gpu).collect();
             if !gpu.is_empty() {
                 molla_core::gpu_write_buffer!(
                     self.queue,
@@ -987,6 +1021,7 @@ impl GranularWorld {
                 })
                 .collect();
             molla_core::gpu_write_buffer!(self.queue, &self.params, 0, &params);
+            let bodies = (self.bodies.len() as u32).div_ceil(64);
             for k in 0..chunk {
                 let offset = (u64::from(k) * PARAM_STRIDE) as u32;
                 if self
@@ -1009,6 +1044,10 @@ impl GranularWorld {
                             pass.set_pipeline(pipeline);
                             dispatch_groups(&mut pass, groups);
                         }
+                        if bodies > 0 {
+                            pass.set_pipeline(&self.pipelines.body);
+                            dispatch_groups(&mut pass, bodies);
+                        }
                     }
                     Some(s) => {
                         for (stage, pipeline, groups) in stages {
@@ -1022,51 +1061,55 @@ impl GranularWorld {
                             pass.set_pipeline(pipeline);
                             dispatch_groups(&mut pass, groups);
                         }
+                        if bodies > 0 {
+                            let mut pass = begin_pass(&mut encoder, "granular bodies", None);
+                            self.bind(&mut pass, offset);
+                            pass.set_pipeline(&self.pipelines.body);
+                            dispatch_groups(&mut pass, bodies);
+                        }
                     }
                 }
                 self.substeps += 1;
             }
             done += chunk;
-            let span = chunk as f32 * substep;
-            self.advance_colliders(span);
-            if !self.bodies.is_empty() {
-                let full = std::mem::replace(
-                    &mut encoder,
-                    self.device
-                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                            label: Some("granular step"),
-                        }),
-                );
-                self.queue.submit(Some(full.finish()));
-                self.absorb_body_impulses(&mut absorbed, span)?;
-            }
+            self.advance_colliders(chunk as f32 * substep);
         }
         self.queue.submit(Some(encoder.finish()));
         self.time += f64::from(total);
         self.wrench_time = total;
-        for (load, a) in self.body_loads.iter_mut().zip(&absorbed) {
-            *load = Wrench {
-                force: [a[0] / total, a[1] / total, a[2] / total],
-                torque: [a[4] / total, a[5] / total, a[6] / total],
-            };
+        if !self.bodies.is_empty() {
+            self.read_bodies(total)?;
         }
         Ok(())
     }
 
-    /// Read the accumulated body impulses and apply what arrived since the last read.
-    fn absorb_body_impulses(&mut self, absorbed: &mut [[f32; 8]], span: f32) -> Result<()> {
+    /// Copy the GPU-integrated body poses and twists back, with the step-averaged loads.
+    fn read_bodies(&mut self, total: f32) -> Result<()> {
         let first = self.colliders.len();
-        let bytes = ((first + self.bodies.len()) * 32) as u64;
-        let raw = self.read_buffer(&self.wrench, bytes)?;
+        let count = first + self.bodies.len();
+        let poses = self.read_buffer(
+            &self.collider_buf,
+            (count * std::mem::size_of::<GpuCollider>()) as u64,
+        )?;
+        let poses: &[GpuCollider] = bytemuck::cast_slice(&poses);
+        let raw = self.read_buffer(&self.wrench, (count * 32) as u64)?;
         let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
-        let gravity = Vec3::from(self.config.gravity);
-        for (i, body) in self.bodies.iter_mut().enumerate() {
-            let now = raw[first + i];
-            let seen = absorbed[i];
-            let impulse = Vec3::new(now[0] - seen[0], now[1] - seen[1], now[2] - seen[2]);
-            let angular = Vec3::new(now[4] - seen[4], now[5] - seen[5], now[6] - seen[6]);
-            body.apply_impulse(impulse, angular, gravity, span);
-            absorbed[i] = now;
+        for (i, (body, load)) in self.bodies.iter_mut().zip(&mut self.body_loads).enumerate() {
+            let g = &poses[first + i];
+            let c = &mut body.collider;
+            c.position = [g.position_kind[0], g.position_kind[1], g.position_kind[2]];
+            c.rotation = g.rotation;
+            c.linear_velocity = [
+                g.linear_friction[0],
+                g.linear_friction[1],
+                g.linear_friction[2],
+            ];
+            c.angular_velocity = [g.angular[0], g.angular[1], g.angular[2]];
+            let a = raw[first + i];
+            *load = Wrench {
+                force: [a[0] / total, a[1] / total, a[2] / total],
+                torque: [a[4] / total, a[5] / total, a[6] / total],
+            };
         }
         Ok(())
     }
@@ -1090,7 +1133,8 @@ impl GranularWorld {
             sort_len,
             stamp,
             floor_friction: c.floor_friction,
-            _pad: [0; 2],
+            bodies: self.bodies.len() as u32,
+            _pad: 0,
         }
     }
 
@@ -1177,8 +1221,7 @@ impl GranularWorld {
     }
 
     fn advance_colliders(&mut self, dt: f32) {
-        let bodies = self.bodies.iter_mut().map(|b| &mut b.collider);
-        for c in self.colliders.iter_mut().chain(bodies) {
+        for c in self.colliders.iter_mut() {
             let p = Vec3::from(c.position) + Vec3::from(c.linear_velocity) * dt;
             c.position = p.to_array();
             let w = Vec3::from(c.angular_velocity);
