@@ -1,0 +1,191 @@
+//! Pass/fail checks shared by every scene.
+
+/// Largest energy gain of a passive scene, as a fraction of its energy scale.
+pub const ENERGY_GAIN: f64 = 0.01;
+/// Deepest allowed point below the ground before a body counts as tunnelled (m).
+pub const TUNNEL_DEPTH: f64 = 0.01;
+
+/// Total mechanical energy and the scale its drift is measured against (J).
+#[derive(Clone, Copy, Debug)]
+pub struct Energy {
+    pub total: f64,
+    pub scale: f64,
+}
+
+/// One frame of generic measurements.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Sample {
+    pub finite: bool,
+    /// Set only by passive scenes, which must not gain energy.
+    pub energy: Option<Energy>,
+    /// Lowest point of any moving body above the ground (m); negative is penetration.
+    pub clearance: Option<f64>,
+}
+
+#[derive(Clone, Debug)]
+pub struct Check {
+    pub name: String,
+    pub value: f64,
+    pub limit: f64,
+    pub unit: &'static str,
+    pub at_most: bool,
+}
+
+impl Check {
+    pub fn at_most(name: impl Into<String>, value: f64, limit: f64, unit: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            limit,
+            unit,
+            at_most: true,
+        }
+    }
+
+    pub fn at_least(name: impl Into<String>, value: f64, limit: f64, unit: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            limit,
+            unit,
+            at_most: false,
+        }
+    }
+
+    pub fn pass(&self) -> bool {
+        if self.at_most {
+            self.value <= self.limit
+        } else {
+            self.value >= self.limit
+        }
+    }
+
+    pub fn line(&self) -> String {
+        format!(
+            "{} {:<38} {:>12} {:<3} {} {} {}",
+            if self.pass() { "PASS" } else { "FAIL" },
+            self.name,
+            number(self.value),
+            self.unit,
+            if self.at_most { "<=" } else { ">=" },
+            self.limit,
+            self.unit
+        )
+    }
+
+    pub fn short(&self) -> String {
+        format!(
+            "{} {} {} ({} {} {}, {})",
+            self.name,
+            number(self.value),
+            self.unit,
+            if self.at_most { "<=" } else { ">=" },
+            self.limit,
+            self.unit,
+            if self.pass() { "pass" } else { "FAIL" }
+        )
+    }
+}
+
+/// Four significant decimals, or scientific notation for tiny non-zero values.
+fn number(value: f64) -> String {
+    if value != 0.0 && value.abs() < 1e-3 {
+        format!("{value:.3e}")
+    } else {
+        format!("{value:.4}")
+    }
+}
+
+/// Accumulates generic samples over a run.
+#[derive(Default)]
+pub struct Monitor {
+    frames: usize,
+    non_finite: usize,
+    first_energy: Option<f64>,
+    energy_scale: f64,
+    max_gain: f64,
+    min_clearance: Option<f64>,
+}
+
+impl Monitor {
+    pub fn record(&mut self, sample: &Sample) {
+        self.frames += 1;
+        let energy_finite = sample
+            .energy
+            .is_none_or(|e| e.total.is_finite() && e.scale.is_finite());
+        let clearance_finite = sample.clearance.is_none_or(f64::is_finite);
+        if !sample.finite || !energy_finite || !clearance_finite {
+            self.non_finite += 1;
+            return;
+        }
+        if let Some(energy) = sample.energy {
+            let first = *self.first_energy.get_or_insert(energy.total);
+            self.energy_scale = self.energy_scale.max(energy.scale);
+            self.max_gain = self.max_gain.max(energy.total - first);
+        }
+        if let Some(clearance) = sample.clearance {
+            self.min_clearance = Some(self.min_clearance.map_or(clearance, |c| c.min(clearance)));
+        }
+    }
+
+    pub fn checks(&self) -> Vec<Check> {
+        let mut checks = vec![Check::at_most(
+            "non-finite frames",
+            self.non_finite as f64,
+            0.0,
+            "",
+        )];
+        if self.first_energy.is_some() {
+            checks.push(Check::at_most(
+                "energy gain / energy scale",
+                100.0 * self.max_gain / self.energy_scale.max(f64::MIN_POSITIVE),
+                100.0 * ENERGY_GAIN,
+                "%",
+            ));
+        }
+        if let Some(clearance) = self.min_clearance {
+            checks.push(Check::at_least(
+                "lowest point above ground",
+                clearance,
+                -TUNNEL_DEPTH,
+                "m",
+            ));
+        }
+        checks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample(total: f64, clearance: f64) -> Sample {
+        Sample {
+            finite: true,
+            energy: Some(Energy { total, scale: 10.0 }),
+            clearance: Some(clearance),
+        }
+    }
+
+    #[test]
+    fn monitor_flags_energy_gain_tunnelling_and_nan() {
+        let mut calm = Monitor::default();
+        for (e, c) in [(10.0, 0.2), (9.9, 0.1), (9.95, 0.0)] {
+            calm.record(&sample(e, c));
+        }
+        assert!(calm.checks().iter().all(Check::pass));
+
+        let mut gaining = Monitor::default();
+        gaining.record(&sample(10.0, 0.1));
+        gaining.record(&sample(10.2, 0.1));
+        assert!(!gaining.checks()[1].pass());
+
+        let mut sinking = Monitor::default();
+        sinking.record(&sample(10.0, -0.05));
+        assert!(!sinking.checks()[2].pass());
+
+        let mut broken = Monitor::default();
+        broken.record(&sample(f64::NAN, 0.1));
+        assert!(!broken.checks()[0].pass());
+    }
+}

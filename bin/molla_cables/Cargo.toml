@@ -37,6 +37,10 @@ path = "src/arm_ik.rs"
 name = "molla_arm_swarm"
 path = "src/arm_swarm.rs"
 
+[[bin]]
+name = "molla_gallery"
+path = "src/gallery.rs"
+
 [lints]
 workspace = true
 
