@@ -60,7 +60,7 @@ pub mod ray_sensors;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars, cone_rays, lookup,
+    LightSensors, LightSource, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};

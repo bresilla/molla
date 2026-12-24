@@ -127,8 +127,16 @@ impl SurfaceQuery for RigidRays<'_> {
     }
 }
 
+/// GPU casts on a [`SensorScene`](crate::SensorScene), with body motion read
+/// from the source `model` (the sensor scene keeps only shapes).
 #[cfg(feature = "gpu")]
-impl SurfaceQuery for crate::ray_sensors::SceneRays<'_> {
+pub struct SceneSurfaces<'a> {
+    pub rays: crate::ray_sensors::SceneRays<'a>,
+    pub model: &'a Model,
+}
+
+#[cfg(feature = "gpu")]
+impl SurfaceQuery for SceneSurfaces<'_> {
     fn cast_surfaces(
         &mut self,
         origins: &[Vec3],
@@ -143,12 +151,13 @@ impl SurfaceQuery for crate::ray_sensors::SceneRays<'_> {
             point: h.point,
             normal: h.normal,
         };
-        let mut hits: Vec<SurfaceHit> = self
+        let rays = &mut self.rays;
+        let mut hits: Vec<SurfaceHit> = rays
             .raycaster
             .cast_scene(
-                self.engine,
-                self.scene,
-                self.state,
+                rays.engine,
+                rays.scene,
+                rays.state,
                 origins,
                 directions,
                 max_distance,
@@ -176,10 +185,10 @@ impl SurfaceQuery for crate::ray_sensors::SceneRays<'_> {
                 .map(|(&i, &t)| origins[i] + directions[i] * t)
                 .collect();
             let dirs: Vec<Vec3> = again.iter().map(|&i| directions[i]).collect();
-            let more = self.raycaster.cast_scene(
-                self.engine,
-                self.scene,
-                self.state,
+            let more = rays.raycaster.cast_scene(
+                rays.engine,
+                rays.scene,
+                rays.state,
                 &starts,
                 &dirs,
                 max_distance,
@@ -202,10 +211,10 @@ impl SurfaceQuery for crate::ray_sensors::SceneRays<'_> {
     }
 
     fn motion(&self) -> Result<BodyMotion> {
-        BodyMotion::from_state(&self.scene.model, self.state)
+        BodyMotion::from_state(self.model, self.rays.state)
     }
 
     fn shape_count(&self) -> usize {
-        self.scene.model.shape_count
+        self.model.shape_count
     }
 }
