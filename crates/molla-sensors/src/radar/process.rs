@@ -124,7 +124,7 @@ fn phase_centre(n: usize) -> Real {
 }
 
 /// DFT bin response, one at the tone, of a tone `delta` bins above the bin
-/// under an `n`-point `kind` window, phase referred to [`phase_centre`].
+/// under an `n`-point `kind` window, phase referred to `phase_centre`.
 pub fn tone_response(kind: Window, n: usize, delta: Real) -> Complex64 {
     let response = match kind {
         Window::Rectangular => dirichlet(delta, n) / n as Real,
