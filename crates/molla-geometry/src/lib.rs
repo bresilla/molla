@@ -3,7 +3,6 @@
 pub mod aabb;
 pub mod broad_phase;
 pub mod cell_contact;
-pub mod bvh;
 pub mod collider_query;
 pub mod contact_extras;
 pub mod contact_reduction;
@@ -54,7 +53,6 @@ pub mod soft_ccd;
 #[cfg(feature = "gpu")]
 mod soft_ccd_gpu;
 pub mod sparse_grid;
-pub mod spatial_hash;
 pub mod support;
 pub mod tet_bvh;
 #[cfg(feature = "gpu")]
@@ -62,7 +60,6 @@ mod vbd_ccd_gpu;
 
 pub use aabb::Aabb;
 pub use broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
-pub use bvh::{Bvh, BvhNode as BroadBvhNode};
 pub use contact_extras::{build_contact_id_table, contact_id, match_contacts, reduce_contacts};
 pub use contact_reduction::{
     Contact as ReducedContact, reduce_contacts as reduce_contacts_per_pair, reduce_with_history,
@@ -140,7 +137,6 @@ pub use sparse_grid::{
     LEAF_SHIFT, Leaf, SparseGrid, SparseGridGpu, SparseSdf, bake_mesh_to_sparse_sdf, root_hash3,
     sparse_sdf_from_dense,
 };
-pub use spatial_hash::SpatialHashGrid;
 pub use support::{
     Placed, SupportMap, support, support_box, support_capsule, support_cone, support_convex_hull,
     support_cylinder, support_ellipsoid, support_minkowski, support_sphere, support_triangle,

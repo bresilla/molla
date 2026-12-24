@@ -4,8 +4,8 @@
 //! and narrow-phase pipeline and writes contacts into a
 //! [`crate::sim::Contacts`]. Building blocks include:
 //!
-//! - **Broad phase**: brute-force pairs ([`brute_force_pairs`]),
-//!   top-down [`Bvh`], and a GPU LBVH (in [`crate::kernels`]).
+//! - **Broad phase**: brute-force pairs ([`brute_force_pairs`]) and a
+//!   GPU LBVH (in [`crate::kernels`]).
 //! - **Narrow phase**: per-pair [`pair_contact`] dispatch, with
 //!   GJK/EPA ([`gjk`], [`epa`]) and MPR ([`mpr_collide`]) for convex
 //!   pairs, dedicated routines for sphere/box/capsule/cylinder/plane,
@@ -20,7 +20,6 @@
 
 mod aabb;
 mod broad_phase;
-mod bvh;
 pub mod contact_extras;
 pub mod contact_reduction;
 mod decimate;
@@ -40,7 +39,6 @@ pub mod soft_bvh;
 pub mod soft_ccd;
 pub mod soft_surface;
 pub mod sparse_grid;
-mod spatial_hash;
 mod support;
 pub mod tet_bvh;
 
@@ -53,7 +51,6 @@ pub use mpr::{Manifold as MprManifold, mpr_collide};
 
 pub use aabb::Aabb;
 pub use broad_phase::{BroadPhase, ShapePair, brute_force_pairs};
-pub use bvh::{Bvh, BvhNode as BroadBvhNode};
 pub use epa::{EpaContact, epa};
 pub use molla_geometry::{cell_contact, convex_cut};
 pub use narrow_phase::{ContactManifold, MAX_MANIFOLD_POINTS, pair_contact};
@@ -111,7 +108,6 @@ pub use decimate::{decimate, decimate_lod_chain};
 pub use hull::{ConvexHullMesh, convex_hull};
 pub use marching_cubes::marching_cubes;
 pub use sdf_bake::{SdfGrid, bake_mesh_to_sdf, closest_point_on_triangle};
-pub use spatial_hash::SpatialHashGrid;
 
 // ── Stage 24e: NanoVDB-equivalent sparse-volume storage ────────────
 // ── Stage 24e.1: GPU root hashing (`root_hash3`) ───────────────────
