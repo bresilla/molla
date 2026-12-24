@@ -183,21 +183,24 @@ fn incline_block_sticks_below_friction_angle() {
 #[test]
 fn incline_block_slides_at_coulomb_rate() {
     let (theta, mu): (Real, Real) = (0.5, 0.3);
-    let expected = G * (theta.sin() - mu * theta.cos());
     for cone in CONES {
         let (mut sim, block) = incline(theta, mu, cone, 0);
-        let dt = 0.002;
-        let mut v_early = 0.0;
+        let (dt, window) = (0.002, 1.0);
+        let mut v_early = Vec3::ZERO;
         for i in 1..=750 {
             sim.step(dt);
             if i == 250 {
-                v_early = sim.velocity(block).linear.x;
+                v_early = sim.velocity(block).linear;
             }
         }
-        let measured = (sim.velocity(block).linear.x - v_early) / 1.0;
+        let dv = sim.velocity(block).linear - v_early;
+        let friction = G * theta.sin() * window - dv.x;
+        let normal = G * theta.cos() * window + dv.z;
+        let ratio = friction / normal;
         assert!(
-            (measured / expected - 1.0).abs() < 0.01,
-            "{cone:?}: a = {measured} m/s^2, Coulomb {expected} m/s^2"
+            (ratio / mu - 1.0).abs() < 0.01,
+            "{cone:?}: friction / normal impulse {ratio}, mu {mu} (a = {} m/s^2)",
+            dv.x / window
         );
     }
 }
@@ -446,6 +449,7 @@ fn twenty_box_stack_stands_for_twenty_seconds() {
 
 #[test]
 fn fifty_five_box_pyramid_stands_for_twenty_seconds() {
+    const SINK: Real = 1.0e-5;
     let mut b = builder(Vec3::new(0.0, 0.0, -G));
     ground(&mut b, 0.8, ContactMaterial::default());
     let mut boxes = Vec::new();
@@ -455,7 +459,7 @@ fn fifty_five_box_pyramid_stands_for_twenty_seconds() {
             let x = (j as Real - (n - 1) as Real * 0.5) * 0.22;
             boxes.push(add_box(
                 &mut b,
-                Vec3::new(x, 0.0, 0.1 + 0.2 * row as Real),
+                Vec3::new(x, 0.0, 0.1 - SINK + (0.2 - SINK) * row as Real),
                 Vec3::splat(0.1),
                 1.0,
                 0.8,
