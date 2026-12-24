@@ -389,9 +389,8 @@ pub(crate) fn cross_polytope_qp(q: &[Real], c: &[Real], mu: &[Real], radius: Rea
 
 /// One noslip update of pyramidal contact block `b`: the frictional force
 /// `g_j = mu_j (f_j+ - f_j-)` minimizes the unregularized cost over the whole
-/// pyramid `sum |g_j| / mu_j <= N` at the current normal force `N` (sum of all
-/// edges), then `N` takes its regularized optimum with that friction held;
-/// returns the cost decrease.
+/// pyramid `sum |g_j| / mu_j <= N` with the normal force `N` (sum of all
+/// edges) held; returns the cost decrease.
 fn pyramid_noslip(p: &Problem<'_>, dual: &Dual, b: usize, a: &mut [Real], f: &mut [Real]) -> Real {
     let rows = p.rows;
     let blk = rows.blocks[b];
@@ -440,21 +439,6 @@ fn pyramid_noslip(p: &Problem<'_>, dual: &Dual, b: usize, a: &mut [Real], f: &mu
             let row = r0 + 2 * j + s;
             dual.apply(row, value - f[row], a);
             f[row] = value;
-        }
-    }
-    let (mut slope, mut curve, mut floor) = (0.0, 0.0, Real::INFINITY);
-    for e in 0..n {
-        let row = r0 + e;
-        slope += row_dot(p, row, a) - rows.aref[row] + rows.r[row] * f[row];
-        curve += rows.r[row] + ab[e * n..(e + 1) * n].iter().sum::<Real>();
-        floor = floor.min(f[row]);
-    }
-    if curve > MINVAL {
-        let delta = (-slope / curve).max(-floor);
-        decrease -= slope * delta + 0.5 * curve * delta * delta;
-        for e in 0..n {
-            dual.apply(r0 + e, delta, a);
-            f[r0 + e] += delta;
         }
     }
     decrease
