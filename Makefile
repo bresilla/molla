@@ -1726,3 +1726,14 @@ test-autograd:
 	@$(MAKE) test APP_TARGET='-p molla-autograd --lib'
 	@set -e; for t in $(AUTOGRAD_TESTS); do $(MAKE) test APP_TARGET="-p molla-autograd --test $$t"; done
 	@$(MAKE) test APP_TARGET='-p molla-optim --lib'
+
+# --- D2 cameras lidar ---
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu
+.PHONY: test-cameras-lidar test-cameras-lidar-gpu
+
+test-cameras-lidar:
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib lidar'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
+
+test-cameras-lidar-gpu:
+	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done
