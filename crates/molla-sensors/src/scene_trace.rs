@@ -2,6 +2,7 @@
 
 use crate::{
     SceneAcceleration, SceneRebuildPolicy, SceneStamp, SensorScene, dispatch::BindingsCache,
+    scene_deformable::DeformableTrace,
 };
 use molla_compute::Engine;
 use molla_core::Result;
@@ -15,6 +16,7 @@ pub(crate) struct SceneTrace {
     bindings: BindingsCache<SceneTraceBindings>,
     rebuild: Option<SceneRebuildKernel>,
     interval: u32,
+    deformable: Option<DeformableTrace>,
 }
 
 impl SceneTrace {
@@ -44,7 +46,15 @@ impl SceneTrace {
             rebuild.as_ref().map_or(0, SceneRebuildKernel::device_bytes),
             storage.device_bytes
         );
-        let kernel = SceneTraceKernel::new(engine.device().expect("checked engine"))?;
+        let device = engine.device().expect("checked engine");
+        let kernel = SceneTraceKernel::new(device)?;
+        let deformable = match &scene.deformable {
+            Some(geometry) => {
+                geometry.preflight(device, state)?;
+                Some(DeformableTrace::new(device, geometry)?)
+            }
+            None => None,
+        };
         Ok(Self {
             stamp: scene.stamp(),
             acceleration,
@@ -52,6 +62,7 @@ impl SceneTrace {
             bindings: BindingsCache::with_capacity(128),
             rebuild,
             interval: policy.interval,
+            deformable,
         })
     }
 
@@ -135,9 +146,22 @@ impl SceneTrace {
             },
         );
         self.kernel.encode(encoder, bindings);
+        let (overlay, overlay_prepared) = match (&mut self.deformable, &scene.deformable) {
+            (Some(trace), Some(geometry)) => trace.encode(
+                engine.device().expect("checked engine"),
+                encoder,
+                geometry,
+                state,
+                outputs,
+                count,
+                max_distance,
+                refresh_bounds,
+            )?,
+            _ => (0, 0),
+        };
         Ok((
-            1 + after.kernel_dispatches - before.kernel_dispatches + rebuild_dispatches,
-            u64::from(prepared),
+            1 + overlay + after.kernel_dispatches - before.kernel_dispatches + rebuild_dispatches,
+            u64::from(prepared) + overlay_prepared,
             after.binding_preparations - before.binding_preparations,
             rebuilt,
             quality_checked,

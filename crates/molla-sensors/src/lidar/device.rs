@@ -305,7 +305,7 @@ impl LidarBatch {
             }
             state.body_q.device_buffer_for(device)?;
         }
-        let (colors, color_count) = colors(&self.empty_colors, &scene.model);
+        let (colors, color_count) = scene_colors(&self.empty_colors, scene);
         let specs = self.output_specs();
         let ranges = std::array::from_fn::<_, LIDAR_CHANNELS, _>(|i| {
             0..if matches!(i, 0..=5 | 10) {
@@ -433,7 +433,10 @@ impl LidarBatch {
                 &self.host_descriptors,
                 &self.host_beams,
             );
-            let (colors, color_count) = colors(&self.empty_colors, model);
+            let (colors, color_count) = match scene {
+                Some(scene) => scene_colors(&self.empty_colors, scene),
+                None => colors(&self.empty_colors, model),
+            };
             let hits = self.raycaster.device_hits(0);
             let buffers = [
                 &self.descriptors,
@@ -569,6 +572,17 @@ fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> (&'m wgpu::Buffer
         Ok(buffer) if model.shape_count != 0 && model.shape_color.len() == model.shape_count => {
             (buffer, model.shape_count as u32)
         }
+        _ => (fallback, 0),
+    }
+}
+
+/// Albedo per scene shape id, including deformable ids.
+fn scene_colors<'s>(fallback: &'s wgpu::Buffer, scene: &'s SensorScene) -> (&'s wgpu::Buffer, u32) {
+    match scene.colors() {
+        (count, buffer) if count != 0 => match buffer.device_buffer_current() {
+            Ok(device) => (device, count),
+            Err(_) => (fallback, 0),
+        },
         _ => (fallback, 0),
     }
 }
