@@ -423,6 +423,7 @@ impl Field {
                 positions: self.sand.world.position_buffer().clone(),
                 count: self.sand.world.particle_count(),
                 radius,
+                world: -1,
             }),
         )?;
         let forward = pose.rotation * Vec3::X;

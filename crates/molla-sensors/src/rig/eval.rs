@@ -8,7 +8,7 @@ use super::bodies::{BodyKin, Kinematics, Topology};
 use super::{
     Actuator, Camera, FrameRef, Mount, PhysicsFrame, SensorKind, Zone, contact, geom, joint_type,
 };
-use crate::ray_query::RayQuery;
+use crate::ray_query::{RayFilter, RayQuery};
 
 /// Range used for rangefinder rays.
 const RAY_RANGE: Real = 1.0e6;
@@ -140,11 +140,11 @@ impl<'f, 'a> Context<'f, 'a> {
                     Error::Solver("rangefinder needs a ray query in the physics frame".into())
                 })?;
                 let pose = self.mount_pose(m);
-                let hit = rays.cast_excluding(
+                let hit = rays.cast_filtered(
                     &[pose.position],
                     &[pose.rotation * Vec3::Z],
                     RAY_RANGE,
-                    m.body,
+                    RayFilter::mounted(self.frame.model, m.body),
                 )?[0];
                 out[0] = if hit.t.is_finite() { hit.t } else { -1.0 };
             }

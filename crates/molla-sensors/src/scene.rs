@@ -401,6 +401,13 @@ impl SensorScene {
         model.shape_geom_kind = uploaded(engine, kinds)?;
         model.shape_geom_data = uploaded(engine, data)?;
         model.shape_color = uploaded(engine, colors.to_vec())?;
+        let worlds = source.body_world.host()?;
+        if !worlds.is_empty() && worlds.len() != source.body_count {
+            return Err(Error::Build(
+                "sensor scene: body world count differs from body count".into(),
+            ));
+        }
+        model.body_world = Buffer::from_vec(worlds.to_vec(), BufferUsage::Storage);
         let geometry = SceneGeometry::new(&device, &model, max_query_bytes)?;
         let deformable = DeformableGeometry::new(&device, source, n as u32)?;
         let layer = deformable

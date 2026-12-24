@@ -10,7 +10,11 @@
 
 use crate::ray_query::RayQuery;
 #[cfg(feature = "gpu")]
-use crate::{ray_query::NearestHit, raycast::Raycaster, scene::SensorScene};
+use crate::{
+    ray_query::{NearestHit, RayFilter},
+    raycast::Raycaster,
+    scene::SensorScene,
+};
 #[cfg(feature = "gpu")]
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
@@ -36,12 +40,34 @@ impl RayQuery for SceneRays<'_> {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<Vec<NearestHit>> {
-        let hits = self.raycaster.cast_scene(
+        self.cast_filtered(origins, directions, max_distance, RayFilter::ALL)
+    }
+
+    /// Filters by world on the device; excluding a body's shapes is not supported.
+    fn cast_filtered(
+        &mut self,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+        filter: RayFilter,
+    ) -> Result<Vec<NearestHit>> {
+        if filter.exclude != BodyId::NONE {
+            return Err(Error::Build(
+                "scene rays cannot exclude a body's shapes".into(),
+            ));
+        }
+        let worlds = if filter.world < 0 {
+            Vec::new()
+        } else {
+            vec![filter.world; origins.len()]
+        };
+        let hits = self.raycaster.cast_scene_in(
             self.engine,
             self.scene,
             self.state,
             origins,
             directions,
+            &worlds,
             max_distance,
         )?;
         Ok(hits

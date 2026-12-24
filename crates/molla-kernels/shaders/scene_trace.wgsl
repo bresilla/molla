@@ -1,4 +1,5 @@
-// Stackless instance and mesh traversal with separate infinite planes.
+// Stackless instance and mesh traversal with separate infinite planes. Shape record word 2
+// holds the shape world (-1 shared); ray origin w holds the ray world plus one (0 sees all).
 
 struct Params {
     count: u32, max_distance: f32, root: u32, plane_offset: u32,
@@ -66,6 +67,10 @@ fn write_invalid(i: u32) {
     hit_shape[i] = -2;
     hit_point[i] = vec4<f32>(0.0);
     hit_normal[i] = vec4<f32>(0.0);
+}
+fn visible(id: u32, ray_world: i32) -> bool {
+    let world = bitcast<i32>(shapes[id * 24u + 2u]);
+    return ray_world < 0 || world < 0 || world == ray_world;
 }
 fn wins(candidate: Hit, best: Hit) -> bool {
     if (candidate.shape < 0 || !(candidate.t > 0.0 && candidate.t < params.max_distance)) { return false; }
@@ -162,6 +167,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (!valid_plane_pose(shapes[params.plane_offset+p])) { write_invalid(i); return; }
     }
     let ro = origins[i].xyz;
+    let ray_world = i32(origins[i].w) - 1;
     let rd = ray_scaled_direction(directions[i].xyz);
     let len = length(rd);
     var best = miss();
@@ -174,8 +180,10 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             let limit = (best.t + margin) / len;
             if (intersects_box(ro, rd, lower[index].xyz, upper[index].xyz, limit)) {
                 if (node.left == 0xffffffffu) {
-                    let candidate = shape_hit(node.shape, ro, rd, len);
-                    if (wins(candidate, best)) { best = candidate; }
+                    if (visible(node.shape, ray_world)) {
+                        let candidate = shape_hit(node.shape, ro, rd, len);
+                        if (wins(candidate, best)) { best = candidate; }
+                    }
                 } else {
                     next = node.right;
                 }
@@ -183,7 +191,9 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
             index = next;
         }
         for (var p = 0u; p < params.plane_count; p++) {
-            let candidate = shape_hit(shapes[params.plane_offset+p], ro, rd, len);
+            let plane = shapes[params.plane_offset+p];
+            if (!visible(plane, ray_world)) { continue; }
+            let candidate = shape_hit(plane, ro, rd, len);
             if (wins(candidate, best)) { best = candidate; }
         }
     }

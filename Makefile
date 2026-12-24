@@ -1754,12 +1754,13 @@ test-model-layer-gpu:
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar
 PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
-CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu
 .PHONY: test-cameras-lidar test-cameras-lidar-gpu
 
 test-cameras-lidar:
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib lidar'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_query'
 
 test-cameras-lidar-gpu:
 	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done

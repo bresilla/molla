@@ -2,14 +2,16 @@
 // triangles and particle spheres read live from `particles`. Primitives are bounded in
 // chunks of 32 consecutive entries and chunks in groups of 32, recomputed every frame.
 // Bounds layout: triangle chunks, sphere chunks, triangle groups, sphere groups. In cloud
-// mode sphere k is particle k with the uniform cloud shape id and radius.
+// mode sphere k is particle k with the uniform cloud shape id and radius. Triangle k has world
+// worlds[k], sphere k worlds[tri_count + k] or the cloud world; -1 is shared. Ray origin w
+// holds the ray world plus one, zero seeing every world.
 
 const FAN: u32 = 32u;
 
 struct Params {
     count: u32, max_distance: f32, tri_count: u32, sphere_count: u32,
     tri_chunks: u32, sphere_chunks: u32, tri_groups: u32, sphere_groups: u32,
-    cloud: u32, cloud_shape: u32, cloud_radius: f32, pad: u32,
+    cloud: u32, cloud_shape: u32, cloud_radius: f32, cloud_world: i32,
 };
 struct Bounds { lo: vec4<f32>, hi: vec4<f32> };
 struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
@@ -19,14 +21,26 @@ struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
 @group(0) @binding(1) var<storage, read> tris: array<vec4<u32>>;
 // particle index, shape id, radius bits, unused.
 @group(0) @binding(2) var<storage, read> spheres: array<vec4<u32>>;
-@group(0) @binding(3) var<storage, read> origins: array<vec4<f32>>;
-@group(0) @binding(4) var<storage, read> directions: array<vec4<f32>>;
-@group(0) @binding(5) var<storage, read_write> bounds: array<Bounds>;
-@group(0) @binding(6) var<storage, read_write> hit_t: array<f32>;
-@group(0) @binding(7) var<storage, read_write> hit_shape: array<i32>;
-@group(0) @binding(8) var<storage, read_write> hit_point: array<vec4<f32>>;
-@group(0) @binding(9) var<storage, read_write> hit_normal: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> worlds: array<i32>;
+@group(0) @binding(4) var<storage, read> origins: array<vec4<f32>>;
+@group(0) @binding(5) var<storage, read> directions: array<vec4<f32>>;
+@group(0) @binding(6) var<storage, read_write> bounds: array<Bounds>;
+@group(0) @binding(7) var<storage, read_write> hit_t: array<f32>;
+@group(0) @binding(8) var<storage, read_write> hit_shape: array<i32>;
+@group(0) @binding(9) var<storage, read_write> hit_point: array<vec4<f32>>;
+@group(0) @binding(10) var<storage, read_write> hit_normal: array<vec4<f32>>;
 @group(1) @binding(0) var<uniform> params: Params;
+
+var<private> ray_world: i32 = -1;
+
+fn sees(world: i32) -> bool {
+    return ray_world < 0 || world < 0 || world == ray_world;
+}
+
+fn sphere_world(k: u32) -> i32 {
+    if (params.cloud != 0u) { return params.cloud_world; }
+    return worlds[params.tri_count + k];
+}
 
 // Particle index, shape id and radius bits of sphere k.
 fn sphere(k: u32) -> vec3<u32> {
@@ -120,6 +134,7 @@ fn trace_tris(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, best: Candidate) -> Ca
         for (var c = g * FAN; c < min(g * FAN + FAN, params.tri_chunks); c++) {
             if (!crosses(o, inv, bounds[c], out.t)) { continue; }
             for (var k = c * FAN; k < min(c * FAN + FAN, params.tri_count); k++) {
+                if (!sees(worlds[k])) { continue; }
                 let tri = tris[k];
                 let h = mesh_triangle_hit(o, d, particles[tri.x].xyz, particles[tri.y].xyz, particles[tri.z].xyz);
                 if (h.t > 0.0 && h.t < out.t) { out = Candidate(h.t, i32(tri.w), h.normal); }
@@ -137,6 +152,7 @@ fn trace_spheres(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, best: Candidate) ->
         for (var c = g * FAN; c < min(g * FAN + FAN, params.sphere_chunks); c++) {
             if (!crosses(o, inv, bounds[params.tri_chunks + c], out.t)) { continue; }
             for (var k = c * FAN; k < min(c * FAN + FAN, params.sphere_count); k++) {
+                if (!sees(sphere_world(k))) { continue; }
                 let t = sphere_hit(o, d, k);
                 if (t > 0.0 && t < out.t) {
                     let s = sphere(k);
@@ -157,6 +173,7 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     let len = length(directions[i].xyz);
     if (!(len > 0.0) || len > 3.4e38) { return; }
     let o = origins[i].xyz;
+    ray_world = i32(origins[i].w) - 1;
     let d = directions[i].xyz / len;
     let inv = 1.0 / select(d, vec3<f32>(1e-30), abs(d) < vec3<f32>(1e-30));
     let start = Candidate(select(params.max_distance, hit_t[i], current >= 0), -1, vec3<f32>(0.0));

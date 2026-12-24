@@ -221,6 +221,7 @@ scene.set_particle_cloud(0, Some(ParticleCloud {
     positions: world.position_buffer().clone(),
     count: world.particle_count(),
     radius: 0.5 * world.config().particle_spacing(),
+    world: -1,
 }))?;
 ```
 
@@ -237,6 +238,51 @@ around a rigid box, the count limit, buffer swaps, in-place writes and bounds gr
 without a scene rebuild, clouds kept across `replace_model`, and granular sand read back from a
 `GranularWorld` against a double-precision trace: every camera pixel and every
 ray from 8 m away agree in id and distance (1e-5 and 2e-5 m).
+
+## Worlds
+
+Many worlds can overlap at one origin, as in Newton and Isaac Lab: every ray
+cast has a world, and the rule is the one collision uses
+(`broad_phase::pair_passes_filters`).
+
+- A shape belongs to its body's world (`Model::body_world`).
+- Static shapes and bodies of world -1 are shared.
+- Deformable triangles and particle spheres take `Model::particle_world`.
+- A particle cloud takes `ParticleCloud::world`.
+
+A ray of world `w` sees world `w` and shared shapes. A ray of world -1 sees
+everything, which is the default for every query.
+
+| Caller | World |
+|---|---|
+| `Raycaster::cast_scene_in`, `dispatch_scene_in`, `encode_scene_in`, `cast_in`, `dispatch_in` | `worlds[i]` per ray; an empty slice is every world |
+| `TiledCamera::set_camera_world`, `CameraSpec::world` | per camera, in one batched dispatch |
+| `LidarScan::with_world` | per scan, in one batched dispatch |
+| `RayQuery::cast_filtered(.., RayFilter)` | per call, on the GPU `SceneRays` or the CPU `RigidRays` |
+| rig rangefinder | its mount body's world, skipping the mount body (`RayFilter::mounted`) |
+
+Sensors take their world from the mount body with `body_world(model, body)`.
+The host helpers `shape_world`, `world_sees`, `shape_in_world` and
+`collider_filter` apply the same rule on the CPU, so CPU and GPU casts agree.
+The runtime `RigidScene` holds world 0 only, so a CPU reference for many worlds
+is one scene per world.
+
+On the device, the ray world travels in ray origin `w` as `world + 1`, so ray
+writers that leave `w = 0` see every world. Shape records keep the shape world.
+The scene trace, deformable overlay, primitive and mesh kernels skip candidates
+of another world. Worlds share one instance hierarchy, so a ray still visits the
+bounds of overlapping worlds and skips their shapes at the leaves.
+
+`sensor_world_filter_gpu` places three worlds at one origin over a shared
+ground and pillar: rigid shapes in each world, a mesh and a particle cloud in
+world 1, free particles in world 2 and a cloth in world 0. Against a CPU cast of
+a scene holding only that world, these agree hit for hit within 2e-4 m:
+
+- rays on the scene and model paths, per world and mixed in one batch;
+- eight cameras of four worlds in one dispatch;
+- four LiDAR scans of four worlds in one batch.
+
+World -1 also matches the world-free query bit for bit.
 
 ## Legacy model queries
 
