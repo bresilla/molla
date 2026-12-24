@@ -634,3 +634,124 @@ fn four_bar_with_revolute_closure_keeps_its_loop_closed() {
     let (gap, _) = four_bar(ConvexSolverConfig::default(), 1.0 / 1920.0);
     assert!(gap < 2.0e-4, "default soft closure gap reached {gap:e} m");
 }
+
+/// A capsule lying along world y on the ground: a two-point contact patch.
+fn lying_capsule(gravity: Vec3, mu: Real, cfg: ConvexSolverConfig) -> (Sim, BodyId) {
+    let (half, radius, mass): (Real, Real, Real) = (0.2, 0.05, 1.0);
+    let length = 2.0 * half;
+    let across = mass * (3.0 * radius * radius + length * length) / 12.0;
+    let mut b = builder(gravity);
+    ground(&mut b, mu, ContactMaterial::default());
+    let body = b.add_body(
+        BodyParams::new()
+            .with_mass(mass)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(
+                across,
+                0.5 * mass * radius * radius,
+                across,
+            )))
+            .with_pose(Transform::from_translation(Vec3::new(
+                0.0,
+                0.0,
+                radius - 1.0e-3,
+            ))),
+    );
+    let shape = b
+        .add_shape_capsule(body, half, radius, Transform::IDENTITY)
+        .unwrap();
+    b.set_shape_material(shape, mu, 0.0).unwrap();
+    (Sim::new(b.build().unwrap(), cfg), body)
+}
+
+/// One step that must keep finite accelerations and, for the primal solvers,
+/// a converged solve; returns the number of contact points.
+fn patch_step(sim: &mut Sim, dt: Real, label: &str) -> u32 {
+    sim.step(dt);
+    let stats = sim.solver.stats();
+    assert!(
+        sim.solver.solution().qacc.iter().all(|a| a.is_finite()),
+        "{label}: non-finite qacc"
+    );
+    if stats.solver != ConstraintSolverKind::Pgs {
+        assert!(stats.converged, "{label}: not converged: {stats:?}");
+    }
+    sim.contacts.count
+}
+
+#[test]
+fn redundant_contact_patches_converge() {
+    let dt = 0.005;
+    let solvers = [
+        ConstraintSolverKind::Newton,
+        ConstraintSolverKind::Cg,
+        ConstraintSolverKind::Pgs,
+    ];
+    for cone in CONES {
+        for solver in solvers {
+            let label = format!("{cone:?} {solver:?}");
+            let cfg = ConvexSolverConfig {
+                solver,
+                noslip_iterations: 100,
+                noslip_tolerance: 1.0e-14,
+                ..config(cone)
+            };
+            let (mut sim, capsule) = lying_capsule(Vec3::new(0.0, 0.3 * G, -G), 0.8, cfg);
+            let sticking = format!("{label} sticking capsule");
+            let mut start = Vec3::ZERO;
+            for i in 0..250 {
+                assert_eq!(patch_step(&mut sim, dt, &sticking), 2, "{sticking}");
+                if i == 49 {
+                    start = sim.pose(capsule).position;
+                }
+            }
+            let drift = sim.pose(capsule).position - start;
+            assert!(
+                Vec3::new(drift.x, drift.y, 0.0).length() < 1.0e-4,
+                "{sticking}: drifted {drift:?}"
+            );
+
+            let (mu, push) = (0.3, 0.5);
+            let sliding = ConvexSolverConfig {
+                solver,
+                ..config(cone)
+            };
+            let (mut sim, capsule) = lying_capsule(Vec3::new(0.0, push * G, -G), mu, sliding);
+            let label_sliding = format!("{label} sliding capsule");
+            let (mut v_early, mut full) = (0.0, 0);
+            for i in 1..=300 {
+                let points = patch_step(&mut sim, dt, &label_sliding);
+                assert!(points <= 2, "{label_sliding}: {points} points");
+                full += usize::from(points == 2);
+                if i == 100 {
+                    v_early = sim.velocity(capsule).linear.y;
+                }
+            }
+            assert!(
+                full >= 20,
+                "{label_sliding}: two-point patch in {full} of 300 steps"
+            );
+            let rate = (sim.velocity(capsule).linear.y - v_early) / (200.0 * dt);
+            let expected = G * (push - mu);
+            assert!(
+                (rate / expected - 1.0).abs() < 0.08,
+                "{label_sliding}: {rate} m/s^2, Coulomb {expected} m/s^2"
+            );
+
+            let (model, boxes) = box_stack(3, ContactMaterial::default());
+            let mut sim = Sim::new(
+                model,
+                ConvexSolverConfig {
+                    solver,
+                    ..config(cone)
+                },
+            );
+            let start: Vec<Vec3> = boxes.iter().map(|&b| sim.pose(b).position).collect();
+            let stack = format!("{label} three-box stack");
+            for i in 0..400 {
+                let points = patch_step(&mut sim, dt, &stack);
+                assert!(i < 50 || points == 12, "{stack}: {points} points");
+            }
+            assert_standing(&sim, &boxes, &start, &stack);
+        }
+    }
+}

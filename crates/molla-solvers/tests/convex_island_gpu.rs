@@ -108,6 +108,39 @@ fn spinning(cone: FrictionCone, material: ContactMaterial) -> Sim {
     sim
 }
 
+/// A capsule lying along world y, pushed along its axis: a two-point patch.
+fn lying_capsule(cone: FrictionCone, push: Real, mu: Real) -> Sim {
+    let (half, radius): (Real, Real) = (0.2, 0.05);
+    let across = (3.0 * radius * radius + 4.0 * half * half) / 12.0;
+    let mut b = builder(Vec3::new(0.0, push * G, -G));
+    ground(&mut b, mu);
+    let body = b.add_body(
+        BodyParams::new()
+            .with_mass(1.0)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(
+                across,
+                0.5 * radius * radius,
+                across,
+            )))
+            .with_pose(Transform::from_translation(Vec3::new(
+                0.0,
+                0.0,
+                radius - 1.0e-3,
+            ))),
+    );
+    let shape = b
+        .add_shape_capsule(body, half, radius, Transform::IDENTITY)
+        .unwrap();
+    b.set_shape_material(shape, mu, 0.0).unwrap();
+    Sim::new(b.build().unwrap(), cone)
+}
+
+/// `sim` after it kept a patch of `points` contacts in its last step.
+fn patch(sim: Sim, points: u32) -> Sim {
+    assert_eq!(sim.contacts.count, points, "contact patch size");
+    sim
+}
+
 fn stacks(cone: FrictionCone, count: usize, columns: usize) -> Sim {
     let mut b = builder(Vec3::new(0.0, 0.0, -G));
     ground(&mut b, 0.8);
@@ -257,6 +290,18 @@ fn gpu_island_solve_matches_cpu_solver() {
             (
                 "spinning condim 6",
                 settle(spinning(cone, rolling), 5, 0.002),
+            ),
+            (
+                "sticking capsule",
+                patch(settle(lying_capsule(cone, 0.3, 0.8), 50, 0.002), 2),
+            ),
+            (
+                "sliding capsule",
+                patch(settle(lying_capsule(cone, 0.5, 0.3), 5, 0.002), 2),
+            ),
+            (
+                "three-box stack",
+                patch(settle(stacks(cone, 3, 1), 250, 0.002), 12),
             ),
             ("stack", settle(stacks(cone, 10, 1), 250, 0.002)),
             ("linked", settle(linked_pair(cone), 20, 0.002)),
@@ -466,6 +511,21 @@ fn device_built_rows_match_cpu_solver() {
                 "spinning condim 6",
                 settle(spinning(cone, rolling), 5, 0.002),
                 1,
+            ),
+            (
+                "sticking capsule",
+                patch(settle(lying_capsule(cone, 0.3, 0.8), 50, 0.002), 2),
+                1,
+            ),
+            (
+                "sliding capsule",
+                patch(settle(lying_capsule(cone, 0.5, 0.3), 5, 0.002), 2),
+                1,
+            ),
+            (
+                "three-box stack",
+                patch(settle(stacks(cone, 3, 1), 250, 0.002), 12),
+                4,
             ),
             ("stack", settle(stacks(cone, 10, 1), 250, 0.002), 4),
             ("pyramid", settle(pyramid(cone), 100, 0.002), 8),
