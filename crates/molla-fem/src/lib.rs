@@ -11,10 +11,9 @@
 //! - [`amg`], [`multigrid`]: algebraic and geometric multigrid.
 //! - [`amr_mesh`], [`nonconforming`]: adaptive mesh refinement and L²
 //!   projection between non-matching tetrahedral meshes.
-//! - [`stokes`], [`stam_fluid`], [`multiphase`], [`phase_field`],
-//!   [`dg_time_integrator`]: Taylor-Hood Stokes and Navier-Stokes, 2-D
-//!   stable fluids, multiphase flow, phase-field fracture and SSP time
-//!   integrators.
+//! - [`stokes`], [`multiphase`], [`phase_field`], [`dg_time_integrator`]:
+//!   Taylor-Hood Stokes and Navier-Stokes, multiphase flow, phase-field
+//!   fracture and SSP time integrators.
 //! - [`signorini`]: Signorini contact via Lagrange multipliers.
 //! - [`surface`]: surface extraction.
 //! - [`magneto`], [`eddy_current`]: magnetostatics and time-harmonic eddy

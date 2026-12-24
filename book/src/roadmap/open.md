@@ -517,7 +517,7 @@ the additive-CCD TOI kernel + α-reduction, and the Newton driver loop.
 5. Scale pass: pair compaction, warm-started PCG, Hessian reuse across
    Newton iterations where the constraint set is stable.
 
-**Oracles.** Phase 1: FD gradcheck (the `cloth_diff` recipe); analytic
+**Oracles.** Phase 1: FD gradcheck (`molla_autograd::gradcheck`); analytic
 sphere-drop rest depth → barrier gap ∈ (0, d̂); intersection scan after
 every test. Phase 3: the twisted-cloth-cylinder stress test (their
 `curriculum` scenes are Apache-2.0 — port the setups, compare

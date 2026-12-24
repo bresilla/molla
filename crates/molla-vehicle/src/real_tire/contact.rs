@@ -1,41 +1,42 @@
-//! Tire contact patch cell + aggregated contact output.
-//!
-//! Moved out of `real_tire/mod.rs` as part of PLAN_REALTIRE Stream A.
+//! Contact-patch cells and the aggregated output of the patch brush.
 
-use super::{RealTireTelemetrySample, TireContactCellTelemetry, TirePressureDistributionTelemetry};
-
-/// A single contact-patch sample.
+/// One tread cell in contact.
 #[derive(Clone, Copy, Debug)]
 pub struct TireContactCell {
-    /// FEM node that produced this contact cell, when the contact came from a
-    /// deformed `TetraTireFem` tread node. Ideal sampled brush contacts leave
-    /// this as `None`.
-    pub node_index: Option<usize>,
-    /// Local rolling coordinate in metres. Positive is forward of the wheel
-    /// centre.
+    /// Rolling coordinate (m), positive forward of the wheel centre.
     pub local_x: f64,
-    /// Local lateral/width coordinate in metres, at the brush-strip midpoint
-    /// or the deformed FEM tread-node position.
+    /// Width coordinate (m) of the cell's strip.
     pub local_z: f64,
     pub penetration: f64,
     pub area: f64,
     pub normal_load: f64,
-    /// Local terrain/contact normal at this contact cell.
-    ///
-    /// Flat floors report `[0, 1, 0]`; heightfields report their local slope.
-    /// Wheel-level `RealTireContact::force` accumulates these per-cell normals
-    /// instead of assuming one hub-centre normal for the whole patch.
+    /// Ground normal under the cell.
     pub normal: [f64; 3],
-    /// Longitudinal brush force for this cell, in the wheel heading
-    /// direction. Kept as `tangential_force` for compatibility with the
-    /// earlier longitudinal-only brush API.
+    /// Brush force along the heading (N).
     pub tangential_force: f64,
-    /// Lateral brush force for this cell, in the wheel side direction.
+    /// Brush force along the wheel side (N).
     pub lateral_force: f64,
     pub sliding: bool,
 }
 
-/// Total contact output for one tire.
+impl TireContactCell {
+    fn is_finite(&self) -> bool {
+        [
+            self.local_x,
+            self.local_z,
+            self.penetration,
+            self.area,
+            self.normal_load,
+            self.tangential_force,
+            self.lateral_force,
+        ]
+        .iter()
+        .chain(&self.normal)
+        .all(|v| v.is_finite())
+    }
+}
+
+/// Total contact output of one tyre.
 #[derive(Clone, Debug)]
 pub struct RealTireContact {
     pub in_contact: bool,
@@ -43,19 +44,15 @@ pub struct RealTireContact {
     pub normal_load: f64,
     pub longitudinal_force: f64,
     pub lateral_force: f64,
-    /// Self-aligning yaw moment around the terrain normal, N·m. Positive sign
-    /// follows the `heading × side` basis used by the contact patch.
+    /// Aligning moment about the ground normal (N m), in the `heading x side` basis.
     pub aligning_moment_z: f64,
-    /// Camber angle in radians. Positive sign follows the wheel up-vector's
-    /// projection onto the tire side direction.
+    /// Camber (rad): the wheel up-vector's projection onto the side direction.
     pub camber_angle_rad: f64,
-    /// Contact-pressure centre in local rolling coordinates (m). Positive is
-    /// forward of the wheel centre.
+    /// Pressure centre along the rolling axis (m).
     pub contact_center_x: f64,
-    /// Lateral-force resultant centre in local rolling coordinates (m).
+    /// Lateral-force centre along the rolling axis (m).
     pub force_resultant_x: f64,
-    /// `contact_center_x - force_resultant_x`, in metres. Positive pneumatic
-    /// trail with negative `Fy` produces a restoring/self-aligning moment.
+    /// `contact_center_x - force_resultant_x` (m).
     pub pneumatic_trail_m: f64,
     pub rolling_resistance_force: f64,
     pub slip_ratio: f64,
@@ -65,27 +62,20 @@ pub struct RealTireContact {
     pub patch_length: f64,
     pub contact_count: usize,
     pub sliding_count: usize,
-    /// Fraction of active contact cells still mostly in adhesion.
+    /// Fraction of cells in adhesion.
     pub adhesion_fraction: f64,
-    /// Fraction of active contact cells in the smooth sliding/saturation band.
+    /// Fraction of cells sliding.
     pub sliding_fraction: f64,
-    /// Sum of load-sensitive static friction budgets over the patch (N).
+    /// Sum of the static friction budgets of the cells (N).
     pub available_friction_budget: f64,
-    /// Magnitude of the actually consumed tangential friction budget (N).
+    /// Tangential friction actually used (N).
     pub consumed_friction_budget: f64,
-    /// Effective longitudinal tread stiffness at the current operating point
-    /// (N/m). This includes load sensitivity and smooth combined-slip
-    /// saturation.
+    /// Longitudinal tread stiffness at this operating point (N/m).
     pub effective_longitudinal_stiffness: f64,
-    /// Effective cornering stiffness at the current operating point (N/rad).
+    /// Cornering stiffness at this operating point (N/rad).
     pub effective_cornering_stiffness: f64,
     pub cells: Vec<TireContactCell>,
-    /// Stage (j) — instantaneous power dissipated at the contact this
-    /// substep (W). Equal to `|F_t · v_slip|` summed over the sliding
-    /// fraction of the patch — i.e. the energy going into tread heat,
-    /// rubber wear and tire body damping. Feed this into a thermal
-    /// integrator (see `TireThermalState` / `TireThermalLayers`) for
-    /// tire-temperature dynamics.
+    /// Power dissipated by the sliding cells (W).
     pub dissipated_power: f64,
 }
 
@@ -121,57 +111,38 @@ impl RealTireContact {
         }
     }
 
-    /// Build a compact, unit-labelled telemetry sample from this contact
-    /// result. This is intended for repeatable tire-rig tests and viewer
-    /// diagnostics; it does not perform any calibration/fitting.
-    pub fn telemetry_sample(&self, dt_s: f64) -> RealTireTelemetrySample {
-        RealTireTelemetrySample::from_contact(self, dt_s)
+    /// Total area of the cells in contact (m^2).
+    pub fn contact_area(&self) -> f64 {
+        self.cells.iter().map(|c| c.area).sum()
     }
 
     pub fn is_finite(&self) -> bool {
-        self.force.iter().all(|v| v.is_finite())
-            && self.normal_load.is_finite()
-            && self.longitudinal_force.is_finite()
-            && self.lateral_force.is_finite()
-            && self.aligning_moment_z.is_finite()
-            && self.camber_angle_rad.is_finite()
-            && self.contact_center_x.is_finite()
-            && self.force_resultant_x.is_finite()
-            && self.pneumatic_trail_m.is_finite()
-            && self.rolling_resistance_force.is_finite()
-            && self.slip_ratio.is_finite()
-            && self.slip_speed.is_finite()
-            && self.lateral_slip_speed.is_finite()
-            && self.slip_angle_rad.is_finite()
-            && self.patch_length.is_finite()
-            && self.adhesion_fraction.is_finite()
-            && self.sliding_fraction.is_finite()
-            && self.available_friction_budget.is_finite()
-            && self.consumed_friction_budget.is_finite()
-            && self.effective_longitudinal_stiffness.is_finite()
-            && self.effective_cornering_stiffness.is_finite()
-            && self.dissipated_power.is_finite()
-            && self
-                .cells
-                .iter()
-                .all(|cell| TireContactCellTelemetry::from_cell(cell).is_finite())
-    }
-
-    /// Build per-contact-cell telemetry rows for logging/debug overlays.
-    pub fn cell_telemetry(&self) -> Vec<TireContactCellTelemetry> {
-        self.cells
-            .iter()
-            .map(TireContactCellTelemetry::from_cell)
-            .collect()
-    }
-
-    /// Build pressure-distribution diagnostics along rolling/circumferential
-    /// (`local_x`) and tread-width (`local_z`) axes.
-    pub fn pressure_distribution(
-        &self,
-        longitudinal_bins: usize,
-        lateral_bins: usize,
-    ) -> TirePressureDistributionTelemetry {
-        TirePressureDistributionTelemetry::from_contact(self, longitudinal_bins, lateral_bins)
+        [
+            self.normal_load,
+            self.longitudinal_force,
+            self.lateral_force,
+            self.aligning_moment_z,
+            self.camber_angle_rad,
+            self.contact_center_x,
+            self.force_resultant_x,
+            self.pneumatic_trail_m,
+            self.rolling_resistance_force,
+            self.slip_ratio,
+            self.slip_speed,
+            self.lateral_slip_speed,
+            self.slip_angle_rad,
+            self.patch_length,
+            self.adhesion_fraction,
+            self.sliding_fraction,
+            self.available_friction_budget,
+            self.consumed_friction_budget,
+            self.effective_longitudinal_stiffness,
+            self.effective_cornering_stiffness,
+            self.dissipated_power,
+        ]
+        .iter()
+        .chain(&self.force)
+        .all(|v| v.is_finite())
+            && self.cells.iter().all(TireContactCell::is_finite)
     }
 }

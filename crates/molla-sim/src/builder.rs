@@ -557,6 +557,9 @@ pub struct ModelBuilder {
     contact_margin: Real,
     default_friction: Real,
     default_restitution: Real,
+
+    // Modelling layer: sites, keyframes, tendons, actuators, passive.
+    pub(crate) layer: crate::layer::LayerBuilder,
 }
 
 impl ModelBuilder {
@@ -1801,7 +1804,7 @@ impl ModelBuilder {
 
     /// Override the per-shape visual material (PBR-style colour +
     /// metallic + roughness). Consumed by the GPU camera-trace kernel
-    /// ([`crate::sensors::TiledCamera`]); does not affect collision /
+    /// (`molla_sensors::TiledCamera`); does not affect collision /
     /// dynamics. Default is white, non-metallic, mid-roughness.
     pub fn set_shape_visual_material(
         &mut self,
@@ -2150,7 +2153,7 @@ impl ModelBuilder {
     /// Stage 42 — attach a Hill-type muscle to a CABLE joint. The
     /// muscle drives the cable's **linear stretch DoF** with an
     /// active tensile force (sign: pulls `q_l` toward negative,
-    /// i.e. shorter cable). See [`crate::actuators::muscle`] for
+    /// i.e. shorter cable). See `molla_actuators::muscle` for
     /// the curve definitions.
     ///
     /// v2 supports multiple muscles per joint — call `add_muscle`
@@ -3126,7 +3129,8 @@ impl ModelBuilder {
             (offsets, indices)
         };
 
-        Ok(Model {
+        let layer = std::mem::take(&mut self.layer);
+        let model = Model {
             elastic_elements,
             particle_count,
             particle_mass: Buffer::from_vec(self.particle_mass, s),
@@ -3403,7 +3407,9 @@ impl ModelBuilder {
             contact_margin: self.contact_margin,
             default_friction: self.default_friction,
             default_restitution: self.default_restitution,
-        })
+            layer: crate::layer::ModelLayer::default(),
+        };
+        layer.compile_into(model)
     }
 }
 

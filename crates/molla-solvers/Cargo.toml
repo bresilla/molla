@@ -16,7 +16,6 @@ lazy-paired-drift = ["gpu", "molla-kernels/lazy-paired-drift"]
 native-geometry-drift = ["gpu", "molla-kernels/native-geometry-drift"]
 native-lazy-geometry-drift = ["native-geometry-drift", "lazy-paired-drift", "molla-kernels/native-lazy-geometry-drift"]
 resource-counters = ["gpu", "wgpu/counters", "molla-core/gpu-metrics"]
-autograd = ["dep:molla-autograd"]
 gpu = [
     "dep:molla-compute",
     "dep:molla-granular",
@@ -35,7 +34,6 @@ blake3 = "1.8"
 bytemuck = "1.18"
 glam = "0.30"
 molla-actuators = { path = "../molla-actuators", default-features = false }
-molla-autograd = { path = "../molla-autograd", optional = true }
 molla-core = { path = "../molla-core", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-sim = { path = "../molla-sim", default-features = false }

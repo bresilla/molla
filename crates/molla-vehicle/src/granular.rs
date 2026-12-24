@@ -1,23 +1,13 @@
-//! V5-deep — DEM (discrete element) granular soil.
-//!
-//! A genuine particle soil: discrete grains with pairwise spring-dashpot
-//! normal contact and Coulomb friction. Unlike continuum granular SPH
-//! (see `PLAN_ENGINE.md` F4), DEM is robust — the contact is
-//! unambiguous, so a column of grains reliably collapses into a heap
-//! with a real angle of repose.
-//!
-//! [`GranularBed`] implements [`Terrain`], so an existing
-//! [`Vehicle`](crate::Vehicle) drives on it unchanged via the
-//! grain-surface height; in the same loop the wheels are passed as
-//! [`GrainObstacle`]s that plough the grains — genuine two-way
-//! vehicle ↔ particle-soil coupling.
+//! Discrete-element granular ground: grains with spring-dashpot normal contact
+//! and Coulomb friction. [`GranularBed`] answers terrain queries from its grain
+//! surface, and wheels plough the grains as kinematic [`GrainObstacle`]s.
 
 use crate::real_tire::{RealTireContact, RealWheelState};
 use crate::terrain::Terrain;
-use crate::vehicle::Vehicle;
+use crate::tire::WheelContact;
 use std::collections::HashMap;
 
-/// A rigid kinematic sphere (a vehicle wheel) the grains collide with.
+/// A kinematic sphere the grains collide with.
 #[derive(Clone, Copy, Debug)]
 pub struct GrainObstacle {
     /// World centre.
@@ -26,6 +16,17 @@ pub struct GrainObstacle {
     pub radius: f64,
     /// Obstacle velocity (so the grains feel it ploughing).
     pub vel: [f64; 3],
+}
+
+impl GrainObstacle {
+    /// The sphere a wheel sweeps: at its hub, moving with it.
+    pub fn wheel(w: &WheelContact) -> Self {
+        Self {
+            center: w.hub.to_array(),
+            radius: w.radius,
+            vel: w.hub_velocity.to_array(),
+        }
+    }
 }
 
 /// Summary returned by direct tire-contact coupling into a DEM bed.
@@ -290,7 +291,7 @@ impl GranularBed {
 
     /// Apply an evaluated real-tire contact patch directly into the DEM bed.
     ///
-    /// This complements [`Self::wheel_obstacles`]: the obstacle path gives
+    /// This complements [`GrainObstacle::wheel`]: the obstacle path gives
     /// geometric two-way collision with the wheel envelope, while this method
     /// transfers the actual tire contact-cell normal/shear loads into nearby
     /// grains. That makes slip, pressure distribution, lateral force, and
@@ -397,22 +398,6 @@ impl GranularBed {
         feedback
     }
 
-    /// Wheel [`GrainObstacle`]s for `vehicle` — one sphere per wheel,
-    /// sitting at the current grain-surface height.
-    pub fn wheel_obstacles(&self, vehicle: &Vehicle) -> Vec<GrainObstacle> {
-        (0..vehicle.corners.len())
-            .map(|i| {
-                let p = vehicle.corner_world_pos(i);
-                let r = vehicle.corners[i].wheel_radius;
-                GrainObstacle {
-                    center: [p[0], self.height(p[0], p[2]) + r, p[2]],
-                    radius: r,
-                    vel: vehicle.vel,
-                }
-            })
-            .collect()
-    }
-
     /// Highest grain centre near `(x, z)` (within a grain radius).
     fn top_grain(&self, x: f64, z: f64) -> Option<f64> {
         let mut top: Option<f64> = None;
@@ -479,11 +464,11 @@ fn horizontal_unit(v: [f64; 3]) -> [f64; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::powertrain::{DriverInput, Powertrain};
     use crate::real_tire::{
         RealTireParams, RealWheelState, SurfaceMaterial, evaluate_brush_tire,
         solve_loaded_tire_hub_height,
     };
+    use crate::test_wheel::QuarterCar;
 
     #[test]
     fn dem_column_collapses_into_a_pile() {
@@ -542,51 +527,29 @@ mod tests {
     }
 
     #[test]
-    fn vehicle_ruts_the_dem_soil() {
-        // A vehicle driven over the DEM bed ploughs the grains: the bed
-        // surface along the wheel path is pushed down (a rut), and the
-        // grains stay finite and bounded.
+    fn driven_wheel_ruts_the_dem_soil() {
         let r = 0.06;
         let mut bed = GranularBed::lattice([-0.6, 0.0, -0.6], [1.4, 0.30, 0.6], r, 1.2, 0.7);
-        // Settle the freshly-laid bed.
         for _ in 0..400 {
             bed.step(&[], 5.0e-4);
         }
         let surface_before = bed.height(0.4, 0.0);
-
-        let mut pt = Powertrain::default();
-        let mut car = Vehicle::car();
-        let go = DriverInput {
-            throttle: 1.0,
-            ..Default::default()
-        };
-        for _ in 0..1500 {
-            let obstacles = bed.wheel_obstacles(&car);
-            bed.step(&obstacles, 5.0e-4);
-            car.apply_driver(&mut pt, &go);
-            car.step(&bed, 5.0e-4);
+        let mut wheel = QuarterCar::car(-0.2, bed.height(-0.2, 0.0));
+        for _ in 0..2400 {
+            bed.step(&[GrainObstacle::wheel(&wheel.contact())], 5.0e-4);
+            wheel.step(&bed, 120.0, 5.0e-4);
         }
-
-        for g in bed.grains() {
-            for &c in g {
-                assert!(c.is_finite(), "DEM grain went non-finite");
-            }
-        }
+        assert!(bed.grains().iter().flatten().all(|c| c.is_finite()));
+        assert!(wheel.hub.is_finite());
         assert!(
-            car.pos.iter().all(|c| c.is_finite()),
-            "vehicle state went non-finite"
+            wheel.hub.x > 0.3,
+            "no progress on the grains: x={}",
+            wheel.hub.x
         );
-        // The car drove forward on the soft soil (drawbar pull).
-        assert!(
-            car.pos[0] > 0.2,
-            "car made no progress on the soil: x={}",
-            car.pos[0]
-        );
-        // The wheels ploughed a rut — the surface mid-path dropped.
         let surface_after = bed.height(0.4, 0.0);
         assert!(
             surface_after < surface_before - 1e-3,
-            "no rut formed: surface {surface_before} → {surface_after}"
+            "no rut formed: surface {surface_before} -> {surface_after}"
         );
     }
 

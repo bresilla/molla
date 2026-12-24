@@ -39,6 +39,7 @@ pub mod contact_summary;
 pub use contact_summary::{BodyContactReading, contacts_from_samples, summarize_contacts};
 #[cfg(feature = "gpu")]
 pub mod dataset;
+pub mod echo;
 pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
@@ -50,6 +51,7 @@ pub use environment::{
     CompassReading, GeoReference, Geodetic, Gps, GpsReading, InertialReading, WorldFrame, compass,
     inertial_unit,
 };
+pub mod radar;
 pub use rig::{
     Actuator, Camera, ContactData, ContactMatch, ContactReduce, ContactSample, FrameRef, GeomSet,
     Mount, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig, Zone,
@@ -60,7 +62,7 @@ pub mod ray_sensors;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, RadarDetection, RadarSpec, RadarTarget, Radars, cone_rays, lookup,
+    LightSensors, LightSource, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};

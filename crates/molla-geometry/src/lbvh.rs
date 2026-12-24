@@ -663,7 +663,7 @@ impl LbvhBroadPhase {
 
     /// Convenience wrapper: walks a `Model` + `State` to build the
     /// per-shape AABB array, then runs the full broad phase. Mirrors
-    /// the CPU [`crate::geometry::BroadPhase::sap_pairs`] entry-point
+    /// the CPU [`crate::BroadPhase::sap_pairs`] entry-point
     /// signature.
     pub fn dispatch_from_model(
         &mut self,

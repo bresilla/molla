@@ -25,20 +25,17 @@ gpu = [
     "molla-geometry/gpu",
     "molla-storage/gpu",
     "molla-sim/gpu",
-    "dep:molla-vehicle",
 ]
 
 [dependencies]
 molla-core = { path = "../molla-core", default-features = false }
 molla-compute = { path = "../molla-compute", default-features = false, optional = true }
 molla-compute-primitives = { path = "../molla-compute-primitives", default-features = false }
-molla-autograd = { path = "../molla-autograd" }
 molla-geometry = { path = "../molla-geometry", default-features = false }
 molla-math = { path = "../molla-math" }
 molla-optim = { path = "../molla-optim" }
 molla-sim = { path = "../molla-sim", default-features = false }
 molla-storage = { path = "../molla-storage", default-features = false }
-molla-vehicle = { path = "../molla-vehicle", optional = true }
 bytemuck = { version = "1.18", features = ["derive"] }
 rayon = "1.10"
 wgpu = { version = "30", optional = true, default-features = false, features = [

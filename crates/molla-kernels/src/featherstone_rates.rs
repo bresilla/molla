@@ -295,7 +295,7 @@ impl FeatherstoneKernel {
         Ok(())
     }
 
-    /// Normalized vec2<f32> rates. Scalar joint_qd is only their high-part view.
+    /// Normalized `vec2<f32>` rates. Scalar `joint_qd` is only their high-part view.
     pub fn paired_rates_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         let mirror = state.joint_qd.device_buffer_current()?;
         let body_mirror = state.body_qd.device_buffer_current()?;
@@ -306,7 +306,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("unprepared paired generalized rate state".into()))
     }
 
-    /// Per-body spatial velocity residues, two padded vec4<f32>; restore with body_qd.
+    /// Per-body spatial velocity residues, two padded `vec4<f32>`; restore with `body_qd`.
     pub fn body_velocity_compensation_buffer(&self, state: &State) -> Result<&wgpu::Buffer> {
         let mirror = state.joint_qd.device_buffer_current()?;
         let body = state.body_qd.device_buffer_current()?;
@@ -317,7 +317,7 @@ impl FeatherstoneKernel {
             .ok_or_else(|| Error::Solver("unprepared paired body velocity state".into()))
     }
 
-    /// Vec2<f32> predictor changes; corrected drift leaves these unchanged.
+    /// `vec2<f32>` predictor changes; corrected drift leaves these unchanged.
     pub fn paired_velocity_delta_buffer(&self) -> Option<&wgpu::Buffer> {
         self.paired_delta.as_ref()
     }

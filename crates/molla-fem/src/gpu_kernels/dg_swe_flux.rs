@@ -1,6 +1,6 @@
 //! Stage 43 v4 — GPU dispatcher for the per-face SWE numerical flux
 //! (HLL / HLLC / Roe), porting the CPU library in
-//! [`crate::fem::dg_element::compute_swe_numerical_flux_*`] to WGSL.
+//! `crate::dg_element::compute_swe_numerical_flux_*` to WGSL.
 //!
 //! One pipeline per flux variant share a common bind-group layout:
 //!
