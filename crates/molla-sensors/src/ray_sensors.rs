@@ -9,9 +9,9 @@
 //! [`RayQuery`]: the GPU [`SceneRays`] on a [`SensorScene`], the CPU
 //! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
 
-use crate::ray_query::{NearestHit, RayQuery};
+use crate::ray_query::RayQuery;
 #[cfg(feature = "gpu")]
-use crate::{raycast::Raycaster, scene::SensorScene};
+use crate::{ray_query::NearestHit, raycast::Raycaster, scene::SensorScene};
 #[cfg(feature = "gpu")]
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
