@@ -338,7 +338,7 @@ fn scalar_equality_clears_velocity_and_holds_nonzero_coordinate_gpu() {
             assert!(
                 error
                     .to_string()
-                    .contains("contact response is not implemented")
+                    .contains("FeatherstoneSolver cannot integrate 1 contacts")
             );
             let unchanged =
                 gpu_readback::read::<f32>(&engine, output.joint_q.device_buffer().unwrap(), 1)[0];

@@ -26,7 +26,7 @@
 
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
-use crate::sim::{BodyFlags, Contacts, Control, Model, State};
+use crate::sim::{BodyFlags, Contacts, Control, EqualityType, JointType, Model, State};
 
 use super::Solver;
 
@@ -224,6 +224,16 @@ impl Solver for XpbdSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "XpbdSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[JointType::Free],
+                equalities: &[EqualityType::Connect, EqualityType::Weld],
+                contacts: true,
+            },
+        )?;
         if state_in.body_q.len() != model.body_count || state_out.body_q.len() != model.body_count {
             return Err(Error::Solver(format!(
                 "state size mismatch: model has {} bodies, state_in has {}, state_out has {}",

@@ -786,10 +786,20 @@ impl Solver for BarrierSolver {
         model: &Model,
         state_in: &State,
         _control: &Control,
-        _contacts: &Contacts,
+        contacts: &Contacts,
         dt: Real,
         state_out: &mut State,
     ) -> Result<()> {
+        crate::require_consumable(
+            "BarrierSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[],
+                equalities: &[],
+                contacts: false,
+            },
+        )?;
         self.params.validate()?;
         super::barrier_contact::validate_timestep(dt)?;
         validation::preflight(model, state_in, state_out)?;

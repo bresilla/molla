@@ -240,7 +240,7 @@ pub use xpbd::XpbdSolver;
 
 use molla_core::Result;
 use molla_math::Real;
-use molla_sim::{Contacts, Control, Model, State};
+use molla_sim::{Contacts, Control, EqualityType, JointType, Model, State};
 
 fn require_no_elastic_elements(model: &Model) -> Result<()> {
     if model.elastic_elements().is_empty() {
@@ -250,6 +250,76 @@ fn require_no_elastic_elements(model: &Model) -> Result<()> {
             "this solver does not implement Model elastic elements; use BarrierSolver".into(),
         ))
     }
+}
+
+/// Inputs a solver's `Solver::step` integrates.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Consumes {
+    pub(crate) joints: &'static [JointType],
+    pub(crate) equalities: &'static [EqualityType],
+    pub(crate) contacts: bool,
+}
+
+/// Every [`JointType`].
+pub(crate) const ALL_JOINT_TYPES: [JointType; 8] = [
+    JointType::Prismatic,
+    JointType::Revolute,
+    JointType::Ball,
+    JointType::Fixed,
+    JointType::Free,
+    JointType::Distance,
+    JointType::D6,
+    JointType::Cable,
+];
+
+/// Rejects enabled joints, enabled equality rows and contacts outside `consumes`.
+pub(crate) fn require_consumable(
+    solver: &str,
+    model: &Model,
+    contacts: &Contacts,
+    consumes: Consumes,
+) -> Result<()> {
+    let reject = |item: String| {
+        Err(molla_core::Error::Solver(format!(
+            "{solver} cannot integrate {item}"
+        )))
+    };
+    if model.joint_count > 0 {
+        let kinds = model.joint_type.host()?;
+        let enabled = model.joint_enabled.host()?;
+        for joint in 0..model.joint_count {
+            if enabled.get(joint).is_some_and(|&on| on == 0) {
+                continue;
+            }
+            let kind = kinds.get(joint).copied().unwrap_or(u32::MAX);
+            if !consumes.joints.iter().any(|&t| t as u32 == kind) {
+                let name = ALL_JOINT_TYPES
+                    .iter()
+                    .find(|&&t| t as u32 == kind)
+                    .map_or_else(|| format!("type {kind}"), |t| format!("{t:?}"));
+                return reject(format!("joint {joint} ({name})"));
+            }
+        }
+    }
+    if model.equality_count > 0 {
+        let kinds = model.equality_type.host()?;
+        let enabled = model.equality_enabled.host()?;
+        for row in 0..model.equality_count {
+            if enabled.get(row).is_some_and(|&on| on == 0) {
+                continue;
+            }
+            let kind = kinds.get(row).copied().unwrap_or(u32::MAX);
+            if !consumes.equalities.iter().any(|&t| t as u32 == kind) {
+                let name = EqualityType::from_u32(kind)
+                    .map_or_else(|| format!("type {kind}"), |t| format!("{t:?}"));
+                return reject(format!("equality row {row} ({name})"));
+            }
+        }
+    }
+    if contacts.count > 0 && !consumes.contacts {
+        return reject(format!("{} contacts", contacts.count));
+    }
+    Ok(())
 }
 
 /// Common interface for every time-integration scheme.

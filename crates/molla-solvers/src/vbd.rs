@@ -506,11 +506,21 @@ impl Solver for VbdSolver {
         model: &Model,
         state_in: &State,
         _control: &Control,
-        _contacts: &Contacts,
+        contacts: &Contacts,
         dt: Real,
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "VbdSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[],
+                equalities: &[],
+                contacts: false,
+            },
+        )?;
         // VBD operates on particles + springs only in v1. Bodies pass
         // through untouched (the demo scenes use kinematic-rigid
         // shapes, which the soft-contact pass reads via the model

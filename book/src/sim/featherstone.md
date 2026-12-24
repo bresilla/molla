@@ -161,15 +161,9 @@ After integration, **velocity clamping** applies:
 qd_k := clamp(qd_k, −velocity_limit_k, +velocity_limit_k)
 ```
 
-Joint **position limits** are not enforced inside Featherstone; the
-caller is expected to either:
-
-1. Use [XPBD](../solvers/xpbd.md) for the rigid-body solve and let it
-   project joint limits, or
-2. Use the post-step `joint_limit_lower / upper` clamp pass in the
-   viewer / wrapper layer, or
-3. Rely on a high `joint_target_ke` joint-drive stiffness to act as
-   a soft limit barrier.
+Joint **position limits** (`joint_limit_lower / upper`) are enforced
+inside the Featherstone step as one-sided stops. XPBD has no joint
+model and rejects every joint type except `Free`.
 
 ## Substepping
 

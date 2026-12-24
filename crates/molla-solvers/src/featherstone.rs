@@ -1032,6 +1032,20 @@ impl Solver for FeatherstoneSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        let consumes = if self.is_gpu() {
+            crate::Consumes {
+                joints: &crate::ALL_JOINT_TYPES,
+                equalities: &[],
+                contacts: false,
+            }
+        } else {
+            crate::Consumes {
+                joints: &crate::ALL_JOINT_TYPES,
+                equalities: &[EqualityType::Joint],
+                contacts: true,
+            }
+        };
+        crate::require_consumable("FeatherstoneSolver", model, contacts, consumes)?;
         self.contact_forces.clear();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(crate::core::Error::Solver(

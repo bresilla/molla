@@ -6,7 +6,7 @@
 
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
-use molla_sim::{BodyFlags, Contacts, Control, Model, State};
+use molla_sim::{BodyFlags, Contacts, Control, JointType, Model, State};
 
 #[cfg(feature = "gpu")]
 use std::sync::Arc;
@@ -132,6 +132,16 @@ impl Solver for SemiImplicitSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "SemiImplicitSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[JointType::Free],
+                equalities: &[],
+                contacts: false,
+            },
+        )?;
         match &mut self.backend {
             SemiImplicitBackend::Cpu => cpu_step(model, state_in, control, contacts, dt, state_out),
             #[cfg(feature = "gpu")]

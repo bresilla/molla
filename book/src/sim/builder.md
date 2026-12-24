@@ -2,7 +2,7 @@
 
 `ModelBuilder` is the **ergonomic authoring surface** for [`Model`](./model.md).
 It accumulates bodies, shapes, joints, particles, springs, cables,
-tetrahedra, equality constraints, mimics, and muscles in host-side
+tetrahedra, equality constraints and muscles in host-side
 `Vec<T>` buffers, then `build()` consumes the builder and emits a
 fully-baked `Model` with all CSR offsets, graph colourings, and BVHs
 computed.
@@ -155,7 +155,6 @@ pub fn set_joint_limits(&mut self, joint: JointId,
 pub fn set_joint_friction(&mut self, joint, friction: &[Real]) -> Result<()>;
 pub fn set_joint_effort_limit(&mut self, joint, effort: &[Real]) -> Result<()>;
 pub fn set_joint_velocity_limit(&mut self, joint, vel: &[Real]) -> Result<()>;
-pub fn set_joint_target_ke(&mut self, joint, ke: &[Real]) -> Result<()>;
 pub fn set_joint_enabled(&mut self, joint, enabled: bool) -> Result<()>;
 ```
 
@@ -211,7 +210,7 @@ pub fn set_tet_mesh_restitution(&mut self, mesh: TetMeshId, e: Real);
 plasticity knobs (yield stress, hardening, kinematic hardening — see
 [VBD plasticity](../solvers/vbd.md#plasticity)).
 
-## Equality, mimic, muscle
+## Equality, muscle
 
 ```rust,ignore
 // Equality (CONNECT = 3-constraint pin, WELD = 6-constraint rigid weld)
@@ -220,13 +219,9 @@ pub fn add_equality_connect(&mut self, body_a, body_b, anchor_a, anchor_b,
 pub fn add_equality_weld(&mut self, body_a, body_b, anchor_a, anchor_b,
     relative_rotation: Quat, world: WorldId) -> usize;
 
-// Joint mimic via 4th-order polynomial (Stage 32)
-pub fn add_equality_joint_mimic(&mut self, driver: JointId, driven: JointId,
-    poly: [Real; 5], world: WorldId) -> usize;
-
-// Linear mimic (q_a = c0 + c1·q_b) — simpler API
-pub fn add_mimic_constraint(&mut self, joint_a: JointId, joint_b: JointId,
-    c0: Real, c1: Real, world: WorldId) -> usize;
+// JOINT: q[driven] = c0 + c1·q[driver] + … + c4·q[driver]⁴
+pub fn add_equality_joint(&mut self, driven: JointId, driver: JointId,
+    polycoef: [Real; 5]) -> Result<usize>;
 
 // Hill-type muscle attached to a CABLE joint's linear DoF (Stage 42)
 pub fn add_muscle(&mut self, joint: JointId,

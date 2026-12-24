@@ -45,7 +45,7 @@ Frame transform is exercised in [Group F #07] and in `tests/sensor_frame_transfo
 | 29 | Conveyor      |        | Kinematic conveyor belt + dropped boxes that slide                       |
 | 37 | CartPole      |        | Cart on prismatic + pole on revolute; PD balance                         |
 | 38 | CartPoleSwarm |        | 16 cart-poles in a row, each independently balanced                      |
-| 39 | FourBar       |        | Closed kinematic loop via `EqualityType::JointMimic` for closure         |
+| 39 | FourBar       |        | Closed kinematic loop via `EqualityType::Joint` rows for closure         |
 
 ## Group D — GPU stages (broad / narrow phase, IK, broadphase)
 
