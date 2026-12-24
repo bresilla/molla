@@ -16,7 +16,7 @@ DOCS_DIR ?= $(TOP_DIR)/docs
 CARGO := cargo
 BACKEND ?= x11
 DISPLAY ?= :1
-APP_PKG ?= molla_viewer
+APP_PKG ?= molla_cables
 APP_TARGET := -p $(APP_PKG)
 RUN_WITH ?= nixVulkan
 BENCH_ARGS ?=
@@ -112,7 +112,7 @@ $(info Project: $(PROJECT_NAME) v$(PROJECT_VERSION))
 $(info Display: $(BACKEND) backend)
 $(info ------------------------------------------)
 
-.PHONY: build b compile c run r test t test-gpu test-sensors test-sensor-resources test-viewer-sensors test-all check check-all fmt-files fmt-check clippy-check harden bench bench-sensors bench-sensors-latency sensor-bench-info clean docs release help h
+.PHONY: build b compile c run r test t test-gpu test-sensors test-sensor-resources test-all check check-all fmt-files fmt-check clippy-check harden bench bench-sensors bench-sensors-latency sensor-bench-info clean docs release help h
 .PHONY: test-primitives-baseline test-primitives-baseline-gpu test-primitives-runtime-gpu test-primitives-distance-cpu test-primitives-distance-gpu
 .PHONY: test-primitives-cone-geometry-cpu test-primitives-cone-geometry-gpu
 .PHONY: test-primitives-loop-rows-cpu test-primitives-loop-rows-gpu test-primitives-loop-resources-gpu
@@ -974,15 +974,6 @@ SOIL_MACHINE_ROUNDING_FILTER ?= featherstone::rounding_tests::local_position_rou
 test-soil-machine-rounding:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-kernels --features gpu --lib $(SOIL_MACHINE_ROUNDING_FILTER) -- --ignored --nocapture --test-threads=1
 
-.PHONY: test-soil-rounding-capture check-soil-rounding-capture
-SOIL_ROUNDING_CAPTURE_REPORT ?= $(SOIL_ROUNDING_CAPTURE)/audit.json
-test-soil-rounding-capture:
-	@perl scripts/check-soil-rounding-capture.pl --self-test
-
-check-soil-rounding-capture:
-	@test -n "$(SOIL_ROUNDING_CAPTURE)" -a -n "$(SOIL_ROUNDING_CAPTURE_LOG)" || { echo "Set SOIL_ROUNDING_CAPTURE and SOIL_ROUNDING_CAPTURE_LOG" >&2; exit 2; }
-	@perl scripts/check-soil-rounding-capture.pl "$(SOIL_ROUNDING_CAPTURE)" "$(SOIL_ROUNDING_CAPTURE_LOG)" > "$(SOIL_ROUNDING_CAPTURE_REPORT)"
-
 test-soil-runtime:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features gpu,resource-counters --lib $(SOIL_RUNTIME_FILTER) -- --ignored --nocapture --test-threads=1
 
@@ -1145,17 +1136,13 @@ test-soil-gather:
 test-soil-command-batch:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features gpu,resource-counters --lib $(SOIL_BATCH_FILTER) -- --ignored --nocapture --test-threads=1
 
-.PHONY: test-soil-fem-feedback test-soil-fem-viewer
+.PHONY: test-soil-fem-feedback
 SOIL_FEM_FEEDBACK_ARGS ?= --skip benchmark
 test-soil-fem-feedback:
 	@$(MAKE) test-gpu P=molla-kernels T=soil_fem_feedback_gpu GPU_FEATURES='gpu,resource-counters' A='$(SOIL_FEM_FEEDBACK_ARGS) --nocapture --test-threads=1'
 
-test-soil-fem-viewer:
-	@$(RUN_WITH) $(CARGO) test -p molla_viewer --bin molla_viewer soil_retained_fem_bridge -- --ignored --nocapture --test-threads=1
-
 test-soil-feedback:
 	@$(MAKE) test-soil-fem-feedback
-	@$(MAKE) test-soil-fem-viewer
 	@$(MAKE) test-gpu P=molla-kernels T=soil_mpm_feedback_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=mpm_gpu GPU_FEATURES='gpu,resource-counters' A='mpm_retained_feedback --nocapture --test-threads=1'
 
@@ -1419,9 +1406,9 @@ test-soil-newton-root:
 test-soil-fast:
 	@case "$(PHASE)" in \
 	  S00) $(MAKE) test APP_TARGET='-p molla-solvers --test soil_benchmark_contract -- --nocapture' && $(MAKE) test-soil-frontier ;; \
-	  S01) $(MAKE) test APP_TARGET='-p molla-kernels --features gpu --test soil_material_gpu -- --nocapture' && $(MAKE) test APP_TARGET='-p molla_viewer --bin molla_viewer tire_testbench_soil_selection_tests -- --nocapture' ;; \
+	  S01) $(MAKE) test APP_TARGET='-p molla-kernels --features gpu --test soil_material_gpu -- --nocapture' ;; \
 	  S02) $(MAKE) test APP_TARGET='-p molla-kernels --features gpu --lib soil_mpm_raster::tests -- --nocapture' ;; \
-	  S03) $(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --test soil_mpm_observation_gpu --release -- --nocapture' && $(MAKE) test APP_TARGET='-p molla_viewer --bin molla_viewer tire_testbench_soil_selection_tests -- --nocapture' ;; \
+	  S03) $(MAKE) test APP_TARGET='-p molla-kernels --features gpu,resource-counters --test soil_mpm_observation_gpu --release -- --nocapture' ;; \
 	  S06) $(MAKE) test APP_TARGET='-p molla-solvers --features gpu,resource-counters --lib mpm::fused_gather::tests --release -- --nocapture' ;; \
 	  S07) $(MAKE) test APP_TARGET='-p molla-vehicle $(REL) --lib soil_state:: -- --nocapture' && $(MAKE) test APP_TARGET='-p molla-solvers --features gpu,resource-counters $(REL) --lib mpm::checkpoint:: -- --nocapture' && $(MAKE) test APP_TARGET='-p molla-solvers --features gpu,resource-counters $(REL) --lib mpm::soil_identity::tests -- --nocapture' ;; \
 	  *) echo 'Implemented fast lanes: PHASE=S00 through S03, S06, S07 (focused increments, not full-plan acceptance)'; exit 2 ;; \
@@ -1474,25 +1461,6 @@ test-soil-tractor-fixed-order:
 SOIL_TRACTOR_BENCH_PAIRED_RATES ?= 0
 SOIL_TRACTOR_BENCH_NATIVE_PREDICTION ?= 0
 SOIL_TRACTOR_BENCH_NEWTON ?= 0
-SOIL_REPLAY_RUN ?=
-SOIL_REPLAY_OUTPUT ?=
-SOIL_REPLAY_FRAME ?= final
-.PHONY: render-soil-tractor test-soil-replay
-SOIL_LIVE_OUTPUT ?=
-SOIL_LIVE_FRAMES ?= 3
-SOIL_LIVE_PARTICLES ?= 0
-SOIL_LIVE_HEADLESS ?= 0
-SOIL_LIVE_PROFILE ?= volatile
-SOIL_LIVE_TRANSFER ?= atomic
-SOIL_LIVE_PREDICTION ?= featherstone
-SOIL_LIVE_PREPARATION ?= default
-SOIL_LIVE_SUBMISSIONS ?= separate
-SOIL_LIVE_STAGE_PROFILE ?= 0
-SOIL_LIVE_DRIFT ?= full
-SOIL_LIVE_GEOMETRY ?= eager
-SOIL_LIVE_COMMA := ,
-SOIL_LIVE_FEATURES = $(if $(filter soa,$(SOIL_LIVE_PROFILE)),soil-live-soa,soil-live)$(if $(filter cooperative,$(SOIL_LIVE_PREPARATION)),$(SOIL_LIVE_COMMA)soil-live-row-preparation)$(if $(filter composed,$(SOIL_LIVE_SUBMISSIONS)),$(SOIL_LIVE_COMMA)soil-live-batched-projection)$(if $(filter deferred,$(SOIL_LIVE_DRIFT)),$(SOIL_LIVE_COMMA)soil-live-deferred-drift)$(if $(filter native-lazy,$(SOIL_LIVE_GEOMETRY)),$(SOIL_LIVE_COMMA)soil-live-native-lazy-drift)
-.PHONY: view-soil-tractor test-soil-live-viewer capture-soil-tractor-live
 .PHONY: test-soil-surface test-soil-surface-gpu
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
 .PHONY: test-soil-brush-terrain test-soil-brush-terrain-gpu
@@ -1535,21 +1503,6 @@ test-soil-surface-gpu: test-soil-surface
 	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-kernels --features gpu,resource-counters --release --test soil_surface_gpu -- --ignored --nocapture --test-threads=1
 	@$(RUN_WITH) timeout --kill-after=5s 90s $(CARGO) test -p molla-solvers --features gpu,resource-counters --release --test mpm_surface_gpu -- --ignored --nocapture --test-threads=1
 
-.PHONY: check-soil-live-profile
-check-soil-live-profile:
-	@case '$(SOIL_LIVE_PROFILE)' in volatile|soa) ;; *) echo 'SOIL_LIVE_PROFILE must be volatile or soa'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_TRANSFER)' in atomic|fixed-order|grid-reuse) ;; *) echo 'SOIL_LIVE_TRANSFER must be atomic, fixed-order or grid-reuse'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_PREDICTION)' in featherstone|native) ;; *) echo 'SOIL_LIVE_PREDICTION must be featherstone or native'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_PREPARATION)' in default|cooperative) ;; *) echo 'SOIL_LIVE_PREPARATION must be default or cooperative'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_SUBMISSIONS)' in separate|composed) ;; *) echo 'SOIL_LIVE_SUBMISSIONS must be separate or composed'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_STAGE_PROFILE)' in 0|1) ;; *) echo 'SOIL_LIVE_STAGE_PROFILE must be 0 or 1'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_DRIFT)' in full|deferred) ;; *) echo 'SOIL_LIVE_DRIFT must be full or deferred'; exit 2 ;; esac
-	@case '$(SOIL_LIVE_GEOMETRY)' in eager|native-lazy) ;; *) echo 'SOIL_LIVE_GEOMETRY must be eager or native-lazy'; exit 2 ;; esac
-	@test '$(SOIL_LIVE_DRIFT)' != deferred -o '$(SOIL_LIVE_PREDICTION)' = native || { echo 'Deferred drift requires SOIL_LIVE_PREDICTION=native'; exit 2; }
-
-test-soil-live-viewer: check-soil-live-profile
-	@$(MAKE) test APP_TARGET='-p molla_viewer --features $(SOIL_LIVE_FEATURES) --bin soil_tractor_viewer --release -- --nocapture'
-
 .PHONY: test-soil-frame-loads-gpu
 .PHONY: test-soil-machine-profile test-soil-machine-profile-gpu
 test-soil-machine-profile:
@@ -1567,48 +1520,6 @@ test-soil-geometry-program-cache-gpu:
 test-soil-frame-loads-gpu:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu,resource-counters --release --lib rigid_world::gpu::soil::loads:: --no-run'
 	@timeout --kill-after=5s 90s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu,resource-counters --release --lib rigid_world::gpu::soil::loads:: -- --ignored --nocapture --test-threads=1
-
-.PHONY: test-soil-live-idle-surface-gpu
-test-soil-live-idle-surface-gpu: check-soil-live-profile
-	@$(MAKE) test APP_TARGET='-p molla_viewer --features $(SOIL_LIVE_FEATURES) --bin soil_tractor_viewer --release --no-run'
-	@timeout --kill-after=5s 180s $(RUN_WITH) $(CARGO) test -p molla_viewer --features $(SOIL_LIVE_FEATURES) --bin soil_tractor_viewer --release live::tests::idle_surface_worker_gpu -- --ignored --exact --nocapture --test-threads=1
-
-view-soil-tractor: check-soil-live-profile
-	@test '$(SOIL_LIVE_STAGE_PROFILE)' = 0 || { echo 'Stage profiling requires capture-soil-tractor-live'; exit 2; }
-	@[[ '$(SOIL_LIVE_PARTICLES)' == 0 || '$(SOIL_LIVE_PARTICLES)' == 1 ]] || { echo 'SOIL_LIVE_PARTICLES must be 0 or 1'; exit 2; }
-	@$(MAKE) run APP_TARGET='-p molla_viewer --features $(SOIL_LIVE_FEATURES) --bin soil_tractor_viewer --release -- --expect-profile $(SOIL_LIVE_PROFILE) --expect-preparation $(SOIL_LIVE_PREPARATION) --expect-submissions $(SOIL_LIVE_SUBMISSIONS) --expect-geometry $(SOIL_LIVE_GEOMETRY) --expect-drift $(SOIL_LIVE_DRIFT) --soil-transfer $(SOIL_LIVE_TRANSFER) --machine-prediction $(SOIL_LIVE_PREDICTION) $(if $(filter 1,$(SOIL_LIVE_PARTICLES)),--particles)'
-
-capture-soil-tractor-live: check-soil-live-profile
-	@[[ '$(SOIL_LIVE_PARTICLES)' == 0 || '$(SOIL_LIVE_PARTICLES)' == 1 ]] || { echo 'SOIL_LIVE_PARTICLES must be 0 or 1'; exit 2; }
-	@[[ '$(SOIL_LIVE_HEADLESS)' == 0 || '$(SOIL_LIVE_HEADLESS)' == 1 ]] || { echo 'SOIL_LIVE_HEADLESS must be 0 or 1'; exit 2; }
-	@test -n '$(SOIL_LIVE_OUTPUT)' -a ! -e '$(SOIL_LIVE_OUTPUT)' || { echo 'Set a fresh SOIL_LIVE_OUTPUT directory'; exit 2; }
-	@[[ '$(SOIL_LIVE_FRAMES)' =~ ^[1-9][0-9]*$$ && '$(SOIL_LIVE_FRAMES)' -le 330 ]] || { echo 'Live capture frames must be 1..330'; exit 2; }
-	@$(MAKE) build APP_TARGET='-p molla_viewer --features $(SOIL_LIVE_FEATURES) --bin soil_tractor_viewer --release'
-	@mkdir -p '$(SOIL_LIVE_OUTPUT)'
-	@git rev-parse HEAD > '$(SOIL_LIVE_OUTPUT)/revision.txt'
-	@git status --short > '$(SOIL_LIVE_OUTPUT)/worktree.txt'
-	@{ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates bin/molla_viewer -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z | xargs -0 sha256sum > '$(SOIL_LIVE_OUTPUT)/source-sha256.txt'
-	@tar -czf '$(SOIL_LIVE_OUTPUT)/source.tar.gz' --null -T <({ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates bin/molla_viewer -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z)
-	@sha256sum target/release/soil_tractor_viewer > '$(SOIL_LIVE_OUTPUT)/executable-sha256.txt'
-	@set -o pipefail; \
-	  $(NVIDIA_SMI) --query-gpu=timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv -lms 500 > '$(SOIL_LIVE_OUTPUT)/hardware-timeline.csv' 2>&1 & monitor=$$!; \
-	  trap 'bash scripts/stop-soil-telemetry.sh "$(SOIL_LIVE_OUTPUT)/hardware-timeline.csv"; kill "$$monitor" 2>/dev/null || true; wait "$$monitor" 2>/dev/null || true' EXIT; \
-	  timeout --kill-after=5s 180s $(RUN_WITH) target/release/soil_tractor_viewer --expect-profile '$(SOIL_LIVE_PROFILE)' --expect-preparation '$(SOIL_LIVE_PREPARATION)' --expect-submissions '$(SOIL_LIVE_SUBMISSIONS)' --expect-geometry '$(SOIL_LIVE_GEOMETRY)' --expect-drift '$(SOIL_LIVE_DRIFT)' --soil-transfer '$(SOIL_LIVE_TRANSFER)' --machine-prediction '$(SOIL_LIVE_PREDICTION)' --capture-dir '$(SOIL_LIVE_OUTPUT)/capture' --frames '$(SOIL_LIVE_FRAMES)' $(if $(filter 1,$(SOIL_LIVE_PARTICLES)),--particles) $(if $(filter 1,$(SOIL_LIVE_HEADLESS)),--headless) $(if $(filter 1,$(SOIL_LIVE_STAGE_PROFILE)),--profile-stages) > '$(SOIL_LIVE_OUTPUT)/run.log' 2>&1; result=$$?; \
-	  echo $$result > '$(SOIL_LIVE_OUTPUT)/run.exit'; \
-	  sha256sum -c '$(SOIL_LIVE_OUTPUT)/source-sha256.txt' > '$(SOIL_LIVE_OUTPUT)/source-check.log'; source_result=$$?; echo $$source_result > '$(SOIL_LIVE_OUTPUT)/source-check.exit'; \
-	  if [[ $$result == 0 ]]; then result=$$source_result; fi; exit $$result
-	@test -s '$(SOIL_LIVE_OUTPUT)/capture/committed-frame.png'
-	@grep -q '"event":"capture_complete"' '$(SOIL_LIVE_OUTPUT)/capture/frames.jsonl'
-
-test-soil-replay:
-	@$(MAKE) test APP_TARGET='-p molla_viewer --example soil_tractor_replay --release -- --nocapture'
-
-render-soil-tractor:
-	@test -n '$(SOIL_REPLAY_RUN)' -a -n '$(SOIL_REPLAY_OUTPUT)' || { echo 'Set SOIL_REPLAY_RUN and a new SOIL_REPLAY_OUTPUT directory'; exit 2; }
-	@test ! -e '$(SOIL_REPLAY_OUTPUT)' || { echo 'Refusing to overwrite replay output'; exit 2; }
-	@$(MAKE) build APP_TARGET='-p molla_viewer --example soil_tractor_replay --release'
-	@timeout --kill-after=5s 120s $(RUN_WITH) target/release/examples/soil_tractor_replay '$(SOIL_REPLAY_RUN)' '$(SOIL_REPLAY_OUTPUT)' '$(SOIL_REPLAY_FRAME)'
-	@test -s '$(SOIL_REPLAY_OUTPUT)/snapshot.png'
 
 .PHONY: bench-soil-tractor
 .PHONY: test-soil-machine-lazy-anchors
@@ -1738,14 +1649,14 @@ bench-soil-tractor:
 	@mkdir -p '$(SOIL_RUN_DIR)'
 	@git rev-parse HEAD > '$(SOIL_RUN_DIR)/revision.txt'
 	@git status --short > '$(SOIL_RUN_DIR)/worktree.txt'
-	@{ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z | xargs -0 sha256sum > '$(SOIL_RUN_DIR)/source-sha256.txt'
-	@tar -czf '$(SOIL_RUN_DIR)/source.tar.gz' --null -T <({ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z)
+	@{ printf '%s\0' Makefile Cargo.toml Cargo.lock; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z | xargs -0 sha256sum > '$(SOIL_RUN_DIR)/source-sha256.txt'
+	@tar -czf '$(SOIL_RUN_DIR)/source.tar.gz' --null -T <({ printf '%s\0' Makefile Cargo.toml Cargo.lock; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name 'Cargo.toml' \) -print0; } | sort -z)
 	@sha256sum target/release/examples/soil_tractor_benchmark > '$(SOIL_RUN_DIR)/executable-sha256.txt'
 	@$(NVIDIA_SMI) --query-gpu=name,driver_version,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv > '$(SOIL_RUN_DIR)/hardware-before.csv'
 	@set -o pipefail; \
 	  monitor=; printf '%s\n' 'timeline=$(SOIL_TRACTOR_BENCH_TIMELINE)' > '$(SOIL_RUN_DIR)/telemetry-mode.txt'; \
 	  if [[ '$(SOIL_TRACTOR_BENCH_TIMELINE)' == 1 ]]; then $(NVIDIA_SMI) --query-gpu=timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv -lms 500 > '$(SOIL_RUN_DIR)/hardware-timeline.csv' 2>&1 & monitor=$$!; fi; \
-	  trap 'if [[ -n "$$monitor" ]]; then bash scripts/stop-soil-telemetry.sh "$(SOIL_RUN_DIR)/hardware-timeline.csv"; kill "$$monitor" 2>/dev/null || true; wait "$$monitor" 2>/dev/null || true; fi' EXIT; \
+	  trap 'if [[ -n "$$monitor" ]]; then kill "$$monitor" 2>/dev/null || true; wait "$$monitor" 2>/dev/null || true; fi' EXIT; \
 	  timeout --kill-after=5s $(SOIL_TRACTOR_BENCH_SECONDS)s $(RUN_WITH) target/release/examples/soil_tractor_benchmark --output '$(SOIL_RUN_DIR)/data' --frames '$(SOIL_TRACTOR_BENCH_FRAMES)' --warmup '$(SOIL_TRACTOR_BENCH_WARMUP)' --profile-mpm '$(SOIL_TRACTOR_BENCH_PROFILE)' --profile-preparation '$(SOIL_TRACTOR_BENCH_PREPARATION_PROFILE)' --frame-loads '$(SOIL_TRACTOR_BENCH_LOADS)' --contact-motion '$(SOIL_TRACTOR_BENCH_CONTACT_MOTION)' --mass-coupling-nodes '$(SOIL_TRACTOR_BENCH_COUPLING_NODES)' --machine-rounding '$(SOIL_TRACTOR_BENCH_ROUNDING)' --machine-execution '$(SOIL_TRACTOR_BENCH_EXECUTION)' --paired-machine-rates '$(SOIL_TRACTOR_BENCH_PAIRED_RATES)' --native-machine-prediction '$(SOIL_TRACTOR_BENCH_NATIVE_PREDICTION)' --boundary-scan '$(SOIL_TRACTOR_BENCH_BOUNDARY_SCAN)' --capture-every '$(SOIL_TRACTOR_BENCH_CAPTURE_EVERY)' --soil-grid '$(SOIL_TRACTOR_BENCH_GRID)' --soil-transfer '$(SOIL_TRACTOR_BENCH_TRANSFER)' --final-soil-state '$(SOIL_TRACTOR_BENCH_FINAL_STATE)' --soil-motion-bound '$(SOIL_TRACTOR_BENCH_MOTION_BOUND)' --soil-motion-fusion '$(SOIL_TRACTOR_BENCH_MOTION_FUSION)' $(SOIL_TRACTOR_UNILATERAL_ARGS) $(SOIL_TRACTOR_FRICTION_ARGS) 2>&1 | tee '$(SOIL_RUN_DIR)/run.log'; result=$$?; \
 	  echo $$result > '$(SOIL_RUN_DIR)/run.exit'; \
 	  sha256sum -c '$(SOIL_RUN_DIR)/source-sha256.txt' > '$(SOIL_RUN_DIR)/source-check.log'; source_result=$$?; echo $$source_result > '$(SOIL_RUN_DIR)/source-check.exit'; \
@@ -1770,14 +1681,14 @@ bench-soil:
 	@mkdir -p '$(SOIL_RUN_DIR)'
 	@git rev-parse HEAD > '$(SOIL_RUN_DIR)/revision.txt'
 	@git status --short > '$(SOIL_RUN_DIR)/worktree.txt'
-	@{ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name Cargo.toml \) -print0; } | sort -z | xargs -0 sha256sum > '$(SOIL_RUN_DIR)/source-sha256.txt'
-	@tar -czf '$(SOIL_RUN_DIR)/source.tar.gz' --null -T <({ printf '%s\0' Makefile Cargo.toml Cargo.lock scripts/stop-soil-telemetry.sh; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name Cargo.toml \) -print0; } | sort -z)
+	@{ printf '%s\0' Makefile Cargo.toml Cargo.lock; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name Cargo.toml \) -print0; } | sort -z | xargs -0 sha256sum > '$(SOIL_RUN_DIR)/source-sha256.txt'
+	@tar -czf '$(SOIL_RUN_DIR)/source.tar.gz' --null -T <({ printf '%s\0' Makefile Cargo.toml Cargo.lock; find crates -type f \( -name '*.rs' -o -name '*.wgsl' -o -name Cargo.toml \) -print0; } | sort -z)
 	@sha256sum target/release/examples/soil_benchmark > '$(SOIL_RUN_DIR)/executable-sha256.txt'
 	@cp target/release/examples/soil_benchmark '$(SOIL_RUN_DIR)/soil_benchmark'
 	@$(NVIDIA_SMI) --query-gpu=name,driver_version,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv > '$(SOIL_RUN_DIR)/hardware-before.csv'
 	@set -o pipefail; \
 	  $(NVIDIA_SMI) --query-gpu=timestamp,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv -lms 500 > '$(SOIL_RUN_DIR)/hardware-timeline.csv' 2>&1 & monitor=$$!; \
-	  trap 'bash scripts/stop-soil-telemetry.sh "$(SOIL_RUN_DIR)/hardware-timeline.csv"; kill "$$monitor" 2>/dev/null || true; wait "$$monitor" 2>/dev/null || true' EXIT; \
+	  trap 'kill "$$monitor" 2>/dev/null || true; wait "$$monitor" 2>/dev/null || true' EXIT; \
 	  timeout --kill-after=5s $(SOIL_BENCH_SECONDS)s $(RUN_WITH) $(CARGO) run --release -p molla-solvers --features $(SOIL_SMOKE_FEATURES) --example soil_benchmark -- smoke --backend '$(SOIL_SMOKE_BACKEND)' 2>&1 | tee '$(SOIL_RUN_DIR)/smoke.log'; result=$$?; echo $$result > '$(SOIL_RUN_DIR)/smoke.exit'; \
 	  sha256sum -c '$(SOIL_RUN_DIR)/source-sha256.txt' > '$(SOIL_RUN_DIR)/source-check.log'; echo $$? > '$(SOIL_RUN_DIR)/source-check.exit'; \
 	  $(NVIDIA_SMI) --query-gpu=name,driver_version,utilization.gpu,memory.used,temperature.gpu,power.draw --format=csv > '$(SOIL_RUN_DIR)/hardware-after.csv'; \
@@ -1793,7 +1704,7 @@ bench-soil:
 	@mkdir -p '$(SOIL_RUN_DIR)'
 	@git rev-parse HEAD > '$(SOIL_RUN_DIR)/revision.txt'
 	@sha256sum Makefile Cargo.lock crates/molla-kernels/Cargo.toml crates/molla-kernels/src/soil_{particle,mpm,dem}_raster.rs crates/molla-kernels/src/soil_dem_resident.rs crates/molla-kernels/src/tire_{mpm,dem}.rs crates/molla-kernels/shaders/soil_{raster_bins,mpm_raster,dem_raster}.wgsl crates/molla-kernels/shaders/tire_dem.wgsl crates/molla-kernels/tests/soil_{raster,residency,dem_topology}_gpu.rs crates/molla-compute-primitives/src/radix_sort.rs crates/molla-compute-primitives/shaders/radix_sort.wgsl > '$(SOIL_RUN_DIR)/source-sha256.txt'
-	@sha256sum crates/molla-kernels/src/soil_mpm_snapshot.rs crates/molla-kernels/shaders/soil_mpm_summary.wgsl crates/molla-kernels/tests/soil_mpm_snapshot_gpu.rs crates/molla-solvers/Cargo.toml crates/molla-solvers/src/mpm.rs crates/molla-solvers/shaders/mpm.wgsl crates/molla-solvers/tests/mpm_gpu.rs bin/molla_viewer/src/examples/122_tire_realistic.rs >> '$(SOIL_RUN_DIR)/source-sha256.txt'
+	@sha256sum crates/molla-kernels/src/soil_mpm_snapshot.rs crates/molla-kernels/shaders/soil_mpm_summary.wgsl crates/molla-kernels/tests/soil_mpm_snapshot_gpu.rs crates/molla-solvers/Cargo.toml crates/molla-solvers/src/mpm.rs crates/molla-solvers/shaders/mpm.wgsl crates/molla-solvers/tests/mpm_gpu.rs >> '$(SOIL_RUN_DIR)/source-sha256.txt'
 	@sha256sum crates/molla-solvers/src/mpm_active_tiles.rs crates/molla-solvers/shaders/mpm_active_tiles.wgsl crates/molla-solvers/tests/mpm_active_tiles_gpu.rs >> '$(SOIL_RUN_DIR)/source-sha256.txt'
 	@sha256sum crates/molla-solvers/tests/mpm_sparse_grid_gpu.rs crates/molla-solvers/src/mpm_replay_tests.rs >> '$(SOIL_RUN_DIR)/source-sha256.txt'
 	@sha256sum crates/molla-solvers/src/mpm_tile_map_tests.rs >> '$(SOIL_RUN_DIR)/source-sha256.txt'
@@ -2079,9 +1990,6 @@ test-sensors:
 # Warm-frame GPU object retention and heap-allocation attribution (wgpu counters).
 test-sensor-resources:
 	@$(RUN_WITH) $(CARGO) test $(REL) -p molla-sensors --features resource-counters --test sensor_resource_retention_gpu -- --ignored --test-threads=1 $(A)
-
-test-viewer-sensors:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p molla_viewer --bin molla_viewer -- sensor_ --include-ignored --test-threads=1 $(A)
 
 test-all:
 	@$(RUN_WITH) $(CARGO) test --workspace --all-targets $(TEST_ALL_ARGS)
@@ -2479,7 +2387,6 @@ help:
 	@echo "  example-primitives Run public CPU primitive examples (A=case)"
 	@echo "  example-primitives-gpu Run public GPU primitive examples (A=case)"
 	@echo "  test-sensors Run sensor host, feature and explicit GPU regression lanes"
-	@echo "  test-viewer-sensors Run headless viewer sensor lifecycle tests on GPU (RELEASE= A=)"
 	@echo "  test-all     Run the full workspace all-target test suite"
 	@echo "  check        Check $(APP_PKG)"
 	@echo "  check-all    Check the full workspace all-target suite"
