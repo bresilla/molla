@@ -674,10 +674,8 @@ fn tet_neo_hookean_block(
     let dm_inv = mat3x3<f32>(dm_inv_raw.col0.xyz, dm_inv_raw.col1.xyz, dm_inv_raw.col2.xyz);
 
     let rest_vol = tet_rest_volume[tet_id];
-    let mu_l = tet_mu[tet_id];
-    let lam_l = tet_lambda[tet_id];
-    let mu = mu_l;
-    let lam = lam_l + mu_l;
+    let mu = tet_mu[tet_id];
+    let lam = tet_lambda[tet_id];
 
     // Displacement-gradient form F = I + Du · Dm⁻¹.
     let previous_parts = tet_previous_parts(tet_id, mat3x3<f32>(v1, v2, v3), dm_inv);
@@ -708,6 +706,7 @@ fn tet_neo_hookean_block(
         return;
     }
     var f_mat = f_full;
+    var fp_inverse = IDENTITY3;
     // NaN/degenerate sentinel — bail to identity-F_p when the prior
     // step wrote something we can't safely invert (defensive — the
     // plasticity kernel clamps F_p, but a bug elsewhere shouldn't
@@ -717,7 +716,7 @@ fn tet_neo_hookean_block(
         f_mat = f_full;
     } else if (abs(fp_det - 1.0) > 1e-6) {
         // Real plastic deformation — multiply by F_p⁻¹ (3×3 inverse).
-        let fp_inverse = mat3_inverse(fp_mat);
+        fp_inverse = mat3_inverse(fp_mat);
         f_mat = f_full * fp_inverse;
         if strict {
             let elastic = tet_gradient_parts(f_full, fp_inverse, mat3x3<f32>());
@@ -759,8 +758,7 @@ fn tet_neo_hookean_block(
                 + cross(f_low[b], f_low[c]);
         }
         let j_low = dot(f_low[0], cof[0]) + dot(f_mat[0], cof_low[0]) + dot(f_low[0], cof_low[0]);
-        let lam_low = tet_sum_error(vec3<f32>(lam_l), vec3<f32>(mu_l), vec3<f32>(lam)).x;
-        let scalar_low = fma(lam, j_minus_one, -s_scalar) + lam_low * j_minus_one;
+        let scalar_low = fma(lam, j_minus_one, -s_scalar);
         for (var column = 0u; column < 3u; column++) {
             let difference = f_mat[column] - cof[column];
             let shear_term = difference * mu;
@@ -799,6 +797,7 @@ fn tet_neo_hookean_block(
     } else {
         m = vec3<f32>(dm_inv[0].z, dm_inv[1].z, dm_inv[2].z);
     }
+    m = m * fp_inverse;
 
     // Force = -P · m (column-major reduction).
     var f_clean = -(p_vec[0] * m.x + p_vec[1] * m.y + p_vec[2] * m.z);

@@ -6,7 +6,7 @@
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Contacts, MaterialNeoHookean, ModelBuilder};
+use molla_sim::{Contacts, TetMaterial, ModelBuilder};
 use molla_solvers::{Solver, VbdSolver};
 
 fn cube_to_six_tets(corners: [u32; 8]) -> [[u32; 4]; 6] {
@@ -70,7 +70,7 @@ fn vbd_tet_cube_contacts_sphere_and_settles_on_floor() {
             }
         }
     }
-    let materials = vec![MaterialNeoHookean::elastic(1.0e5, 0.4)];
+    let materials = vec![TetMaterial::neo_hookean(1.0e5, 0.4).unwrap()];
     let mat_idx = vec![0; tets.len()];
     b.add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
         .unwrap();
