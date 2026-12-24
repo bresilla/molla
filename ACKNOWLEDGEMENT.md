@@ -365,7 +365,7 @@ Xu, Xiangtao, Xu, Kenong, and Yu, Jiang. (2024). _AppleQSM: Geometry-Based 3D
 Characterization of Apple Tree Architecture in Orchards_. Plant Phenomics,
 6, Article 0179.** [Paper](https://doi.org/10.34133/plantphenomics.0179)
 
-The separate `molla_apple_tree` example includes a derived `tree1` skeleton
+The `apple_tree` example includes a derived `tree1` skeleton
 reconstructed by Appleskel from this dataset. The original dataset remains
 CC BY 4.0; Molla's code license does not replace that attribution obligation.
 The example converts Z-up to Y-up, translates the root, smooths and resamples
@@ -382,7 +382,7 @@ No endorsement by the authors is implied.
 The `tree1_characterization.json` geometry in the local Appleskel pipeline
 output is the apple-tree example's source. The local checkout was at
 `9731e7ebd7ccf8d20c6fe761490fbcdd8e2fe83a`; the output itself is identified by
-SHA-256 in `bin/molla_cables/data/ATTRIBUTION.md`. Its nearest-parent
+SHA-256 in `examples/data/ATTRIBUTION.md`. Its nearest-parent
 centerline attachment, smoothing, and radius-taper approach is adapted in
 the Rust example builder. No Blender/USD runtime, renderer assets, or Python
 source files are redistributed or required by this example.
@@ -508,7 +508,7 @@ disks with the simulated rotors, and drives their animation from motor speeds.
 The current orchard displays original Molla geometry instead; see [33].
 This is a visualization asset, not manufacturer CAD or a validated source
 of aerodynamic coefficients. Full provenance and checksum are recorded in
-[`data/drone/ATTRIBUTION.md`](bin/molla_cables/data/drone/ATTRIBUTION.md).
+[`data/drone/ATTRIBUTION.md`](examples/data/drone/ATTRIBUTION.md).
 
 ### [33] Freely falling plates and leaf aerodynamics
 
@@ -539,7 +539,7 @@ code or figures were copied; no DNS, wake-resolved flutter or experimental
 calibration is claimed.
 
 The revised agricultural quadcopter mesh is original procedural Molla geometry
-in `bin/molla_cables/src/drone_asset.rs`; it replaces the [32] visualization,
+in `examples/src/drones/drone_orchard/drone_asset.rs`; it replaces the [32] visualization,
 whose source, loader and attribution remain available. PX4's
 [Gazebo model catalogue](https://docs.px4.io/main/en/sim_gazebo_gz/vehicles)
 and [X500 model](https://github.com/PX4/PX4-gazebo-models/tree/main/models/x500_base)
@@ -554,9 +554,9 @@ The [LYGIA random-function source](https://github.com/patriciogonzalezvivo/lygia
 credits David Hoskins, Patricio Gonzalez Vivo and Inigo Quilez and identifies
 the Hoskins hash as MIT licensed, copyright 2014 David Hoskins.
 
-The hash in `bin/molla_cables/src/studio_vapor.wgsl` adapts the sinless
+The hash in `examples/src/render/studio_vapor.wgsl` adapts the sinless
 fractional/dot-product hash construction to WGSL with different constants.
-The retained [license notice](bin/molla_cables/data/HASH_NOISE_LICENSE.md)
+The retained [license notice](examples/data/HASH_NOISE_LICENSE.md)
 covers that attribution. The surrounding vapor renderer is Molla display code:
 animated value noise and Gaussian alpha falloff on depth-tested ribbons of
 sampled air trajectories. It is not a reproduced vapor, condensation, or
@@ -617,7 +617,7 @@ radii to the existing simulated rotors, and drives animation from actual motor
 phase. This replaces the procedural mesh described in [33]/[36]; it does not
 change the flight model or claim calibrated DJI flight performance. Full credits,
 checksum, exact source path and modifications are retained in
-[MAVIC_ATTRIBUTION.md](bin/molla_cables/data/drone/MAVIC_ATTRIBUTION.md).
+[MAVIC_ATTRIBUTION.md](examples/data/drone/MAVIC_ATTRIBUTION.md).
 
 ### [38] Agricultural sprayer layout and droplet drag
 
@@ -696,7 +696,7 @@ trajectories still integrate air drag and gravity; renderer size is unchanged.
 Reviewed 2026-11-19. Both are four-rotor agricultural platforms. Their low-profile
 chassis, modular battery/tank arrangement, exposed arm joints, motor housings,
 landing frames and plumbing informed the original procedural model in
-`bin/molla_cables/src/ag_drone.rs`. The new mesh uses restrained industrial colors,
+`examples/src/drones/drone_orchard/ag_drone.rs`. The new mesh uses restrained industrial colors,
 separate matte and metallic shading, tapered propellers and smaller mechanical
 details instead of the earlier domed canopy and decorative green stripe.
 No manufacturer CAD, texture or photograph is redistributed as a Molla asset.
@@ -725,7 +725,7 @@ the bond graph. Each leaf draws one scanned layer, optionally mirrored, and
 takes part of its palette from a second layer. Textures affect rendering only;
 blade area, contact, droplet capture and wood mechanics are unchanged. Hashes,
 the exact files and processing steps are recorded in
-[ATTRIBUTION.md](bin/molla_cables/data/foliage/ATTRIBUTION.md).
+[ATTRIBUTION.md](examples/data/foliage/ATTRIBUTION.md).
 
 ### [43] Attached leaves on elastic petioles
 

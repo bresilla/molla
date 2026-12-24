@@ -1,0 +1,229 @@
+//! molla examples: one runner for every scene and app under `src/<topic>/`.
+//!
+//! ```text
+//! molla-examples list [--topic T] [--names]
+//! molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
+//! molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]
+//! molla-examples run NAME [ARGS...]
+//! ```
+
+mod actuators;
+mod catalog;
+mod cloth;
+mod contact;
+mod control;
+mod drones;
+mod fluids;
+mod gradients;
+mod harness;
+mod joints;
+mod render;
+mod rods;
+mod sand;
+mod sensors;
+mod soft;
+mod space;
+mod trees;
+mod vehicles;
+
+use catalog::Entry;
+use harness::{Result, Spec};
+use std::path::Path;
+use std::process::ExitCode;
+
+const USAGE: &str = "usage: molla-examples list [--topic T] [--names]\n       \
+     molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]\n       \
+     molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]\n       \
+     molla-examples run NAME [ARGS...]";
+
+/// Command-line options after the command word.
+struct Options {
+    names: Vec<String>,
+    topic: Option<String>,
+    seconds: Option<f64>,
+    budget: f64,
+    video: Option<String>,
+    names_only: bool,
+}
+
+impl Options {
+    fn parse(args: &[String]) -> Result<Self> {
+        let mut options = Self {
+            names: Vec::new(),
+            topic: None,
+            seconds: None,
+            budget: harness::run::BUDGET,
+            video: None,
+            names_only: false,
+        };
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let mut value = || {
+                args.next()
+                    .cloned()
+                    .ok_or_else(|| format!("{arg} needs a value"))
+            };
+            match arg.as_str() {
+                "--topic" => options.topic = Some(value()?),
+                "--seconds" => options.seconds = Some(value()?.parse()?),
+                "--budget" => options.budget = value()?.parse()?,
+                "--video" => options.video = Some(value()?),
+                "--names" => options.names_only = true,
+                flag if flag.starts_with("--") => {
+                    return Err(format!("unknown option {flag}").into());
+                }
+                name => options.names.push(name.to_string()),
+            }
+        }
+        if let Some(topic) = &options.topic
+            && !catalog::TOPICS.iter().any(|(t, _)| t == topic)
+        {
+            return Err(format!("unknown topic '{topic}'").into());
+        }
+        Ok(options)
+    }
+
+    /// The named examples, or every example of the topic (all topics when none is given).
+    fn selected(&self) -> Result<Vec<&'static Entry>> {
+        if !self.names.is_empty() {
+            return self
+                .names
+                .iter()
+                .map(|name| lookup(name).map(|(_, entry)| entry))
+                .collect();
+        }
+        Ok(catalog::all()
+            .filter(|(topic, _)| self.topic.as_deref().is_none_or(|t| t == *topic))
+            .map(|(_, entry)| entry)
+            .collect())
+    }
+
+    fn length(&self, spec: &Spec) -> f64 {
+        self.seconds.unwrap_or(spec.seconds)
+    }
+}
+
+fn lookup(name: &str) -> Result<(&'static str, &'static Entry)> {
+    catalog::find(name).ok_or_else(|| format!("unknown example '{name}' (see `list`)").into())
+}
+
+fn list(options: &Options) -> Result<()> {
+    for entry in options.selected()? {
+        let (topic, _) = lookup(entry.name())?;
+        if options.names_only {
+            println!("{}", entry.name());
+        } else {
+            println!(
+                "{topic:<10} {:<5} {:<20} {}",
+                entry.kind(),
+                entry.name(),
+                entry.about()
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify(options: &Options) -> Result<()> {
+    let mut failed = Vec::new();
+    for entry in options.selected()? {
+        let passed = match entry {
+            Entry::Scene(spec) => {
+                match harness::run::verify(spec, options.length(spec), options.budget) {
+                    Ok(outcome) => {
+                        outcome.print(spec.name);
+                        outcome.pass()
+                    }
+                    Err(error) => {
+                        println!("{:<18} ERROR  {error}", spec.name);
+                        false
+                    }
+                }
+            }
+            Entry::App(app) => match app.verify {
+                Some(verify) => match verify() {
+                    Ok(()) => {
+                        println!("{:<18} PASS", app.name);
+                        true
+                    }
+                    Err(error) => {
+                        println!("{:<18} FAIL  {error}", app.name);
+                        false
+                    }
+                },
+                None => {
+                    println!("{:<18} FAIL  has no headless verification", app.name);
+                    false
+                }
+            },
+        };
+        if !passed {
+            failed.push(entry.name());
+        }
+    }
+    if failed.is_empty() {
+        println!("examples verify: all pass");
+        return Ok(());
+    }
+    Err(format!("examples verify failed: {}", failed.join(", ")).into())
+}
+
+fn record(options: &Options) -> Result<()> {
+    let [name] = options.names.as_slice() else {
+        return Err("record takes exactly one example name".into());
+    };
+    let video = options
+        .video
+        .as_deref()
+        .ok_or("record needs --video PATH")?;
+    match lookup(name)?.1 {
+        Entry::Scene(spec) => {
+            let outcome =
+                harness::run::record(spec, Path::new(video), options.length(spec), options.budget)?;
+            outcome.print(spec.name);
+            Ok(())
+        }
+        Entry::App(app) => {
+            let record = app
+                .record
+                .ok_or_else(|| format!("{} has no headless recording", app.name))?;
+            record(Path::new(video))
+        }
+    }
+}
+
+fn run(args: &[String]) -> Result<()> {
+    let (name, rest) = args.split_first().ok_or("run needs an example name")?;
+    match lookup(name)?.1 {
+        Entry::Scene(spec) => harness::play::window(spec),
+        Entry::App(app) => {
+            let mut argv = vec![app.name.to_string()];
+            argv.extend(rest.iter().cloned());
+            (app.main)(argv)
+        }
+    }
+}
+
+fn dispatch(args: &[String]) -> Result<()> {
+    let Some((command, rest)) = args.split_first() else {
+        return Err(USAGE.into());
+    };
+    match command.as_str() {
+        "list" => list(&Options::parse(rest)?),
+        "verify" => verify(&Options::parse(rest)?),
+        "record" => record(&Options::parse(rest)?),
+        "run" => run(rest),
+        _ => Err(USAGE.into()),
+    }
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match dispatch(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
