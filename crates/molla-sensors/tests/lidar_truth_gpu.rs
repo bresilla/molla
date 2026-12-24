@@ -295,7 +295,7 @@ fn intensity_follows_albedo_incidence_and_range_and_picks_the_strongest_echo() {
             out.intensity[0]
         );
     }
-    let mut edge = ray(Vec3::new(0.0, 0.0, 0.02), Vec3::X);
+    let mut edge = ray(Vec3::new(0.0, 0.0, -0.02), Vec3::X);
     edge.subray_count = 32;
     edge.beam_divergence = 0.05;
     let mut scan = LidarScan::grid(0, edge);
