@@ -520,7 +520,8 @@ impl RigidWorld {
     }
 
     pub(super) fn step_gpu(&mut self, dt: Real) -> Result<()> {
-        if !dt.is_finite() || dt <= 0.0 || !(dt as f32).is_finite() {
+        let device_dt = dt as f32;
+        if !dt.is_finite() || dt <= 0.0 || !device_dt.is_finite() || device_dt <= 0.0 {
             return Err(Error::Solver(
                 "step dt must be positive and finite on GPU".into(),
             ));
