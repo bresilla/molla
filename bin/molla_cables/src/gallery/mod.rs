@@ -19,6 +19,7 @@ pub mod panel;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod tracked;
 
 use crate::draw::Camera;
 pub use checks::{Check, Sample};
@@ -115,6 +116,7 @@ scenes! {
     car_abs,
     tractor_pull,
     diff_split_mu,
+    tracked_skid_steer,
     ik_arm,
     vbd_cable,
     jelly_cube,
