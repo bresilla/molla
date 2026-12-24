@@ -22,6 +22,7 @@ pub use molla_core as core;
 pub use molla_sim as sim;
 pub mod fem;
 pub mod geometry;
+pub mod granular;
 pub mod kernels;
 pub mod math;
 pub mod optim;

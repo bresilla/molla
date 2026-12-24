@@ -1629,6 +1629,7 @@ dependencies = [
  "molla-core",
  "molla-fem",
  "molla-geometry",
+ "molla-granular",
  "molla-kernels",
  "molla-math",
  "molla-optim",

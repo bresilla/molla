@@ -32,6 +32,7 @@ gpu = [
     "molla-sensors/gpu",
     "molla-solvers/gpu",
     "molla-fem/gpu",
+    "molla-granular/gpu",
 ]
 # Stage 36.7 — direct sparse linear solver (`fem::DirectSolver`,
 # `fem::solve_steady_state_direct`). Off by default. Enabled via
@@ -60,6 +61,7 @@ molla-solvers = { path = "../molla-solvers", default-features = false, features 
 molla-autograd = { path = "../molla-autograd" }
 molla-fem = { path = "../molla-fem", default-features = false }
 molla-vehicle = { path = "../molla-vehicle" }
+molla-granular = { path = "../molla-granular", default-features = false }
 glam = { version = "0.30", features = ["bytemuck"] }
 tracing = "0.1"
 slotmap = "1"
