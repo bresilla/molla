@@ -1441,7 +1441,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-agarwal test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1477,6 +1477,9 @@ test-granular-sparse:
 
 test-granular-field:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test field -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-agarwal:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test agarwal -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
@@ -1617,6 +1620,7 @@ help:
 	@echo "  test-granular-rest      Settled dry column and damp block keep their height for 10 s"
 	@echo "  test-granular-sparse    Sparse grid storage follows the grains, grows and reports overflow"
 	@echo "  test-granular-field     Four-wheel cart ruts a 10 m x 4 m bed; step time and memory"
+	@echo "  test-granular-agarwal   Wheel C on medium sand against Agarwal et al. 2019 at a 5 mm grid, and the grid error"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
