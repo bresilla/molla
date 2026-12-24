@@ -287,7 +287,7 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
     let before = world.scene.body_pose(body).unwrap();
     let mut parent = body;
     let mut added = Vec::new();
-    for _ in 0..64 {
+    for _ in 0..128 {
         let child = world.scene.insert_body(BodyDesc::default()).unwrap();
         world
             .scene
@@ -304,12 +304,12 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
         parent = child;
     }
     assert_eq!(world.scene.model().articulation_count, 1);
-    assert_eq!(world.scene.model().joint_count, 65);
+    assert_eq!(world.scene.model().joint_count, 129);
     let error = world.step(0.01).unwrap_err();
     assert!(
         error
             .to_string()
-            .contains("articulations larger than 64 joints"),
+            .contains("articulations larger than 128 joints"),
         "{error}"
     );
     assert_eq!(before, world.scene.body_pose(body).unwrap());
@@ -319,10 +319,10 @@ fn runtime_gpu_rejects_unsupported_mutation_without_advancing() {
     );
     assert_eq!(world.completed_steps(), 0);
     assert_eq!(world.gpu_diagnostics().unwrap().completed_frames, 0);
-    // Removing 1 body brings the articulation down to 64 joints, which must succeed on GPU.
+    // Removing 1 body brings the articulation down to 128 joints, which must succeed on GPU.
     let overflow_child = added.pop().unwrap();
     world.scene.remove_body(overflow_child).unwrap();
-    assert_eq!(world.scene.model().joint_count, 64);
+    assert_eq!(world.scene.model().joint_count, 128);
     world.step(0.01).unwrap();
     assert_ne!(before, world.scene.body_pose(body).unwrap());
     assert_eq!(world.completed_steps(), 1);

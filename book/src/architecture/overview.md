@@ -137,7 +137,7 @@ readers and no language bindings. Applications build scenes through the API;
   run.
 - With `gpu` on, solvers that have both paths offer `new_cpu()` and
   `new_gpu(&engine)`; the choice is made at construction. Some paths
-  exist on one side only (`MpmSimulation` and `SphSimulation` are GPU-only;
+  exist on one side only (`GranularWorld` and `SphSimulation` are GPU-only;
   GPU Featherstone as a `Solver` rejects any contact).
 - Parity tests live with the crate that owns the functionality
   (`crates/molla-solvers/tests/*_gpu.rs`,

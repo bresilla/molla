@@ -114,16 +114,13 @@ pub fn grab_matrix(
                         if let Some(b) = tree.model.fiber(a.id) {
                             if a.center().distance(b.center()) > if strong { 0.08 } else { 0.02 } {
                                 eprintln!(
-                                    "JUMP at t={} cell {} mass={} v={} omega={} grabbed={:?} snapped={}",
+                                    "JUMP at t={} cell {} mass={} v={:?}, before={:?}, at={:?} omega={} grabbed={:?} snapped={}",
                                     tree.time,
                                     b.id,
                                     b.mass.mass,
-                                    format!(
-                                        "{:?}, before={:?}, at={:?}",
-                                        b.motion.linear_velocity,
-                                        a.motion.linear_velocity,
-                                        b.center()
-                                    ),
+                                    b.motion.linear_velocity,
+                                    a.motion.linear_velocity,
+                                    b.center(),
                                     b.motion.angular_velocity.length(),
                                     tree.grab.map(|g| g.fiber),
                                     tree.stress_breaks

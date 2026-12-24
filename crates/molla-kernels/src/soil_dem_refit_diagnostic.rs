@@ -330,81 +330,78 @@ fn dem_refit_50k_first_divergence() {
             matched.0, matched.1, trajectory.0, trajectory.1
         )
         .unwrap();
-        if !traced {
-            if let Some(selected) = matched.2 {
-                traced = true;
-                save(&root, "first-input", &previous);
-                save(&root, "first-rebuild", &outputs[0]);
-                save(&root, "first-refit", &outputs[1]);
-                let state = kernel
-                    .create_resident_state(device, queue, &previous.positions, &previous.velocities)
-                    .unwrap();
-                let traces: [_; 2] = std::array::from_fn(|i| {
-                    trace(
-                        &kernel,
-                        device,
-                        queue,
-                        &state,
-                        owners[i].resident_lbvh().unwrap(),
-                        &contacts,
-                        params,
-                        selected,
-                    )
-                });
-                for (i, t) in traces.iter().enumerate() {
-                    assert_eq!(
-                        t.prefixes[50_000], outputs[i].positions[selected],
-                        "trace reproduces production position"
-                    );
-                    assert_eq!(
-                        t.pairs[50_000], outputs[i].velocities[selected],
-                        "trace reproduces production velocity"
-                    );
-                    t.record(
-                        &root.join(format!("trace-{i}.csv")),
-                        params.gravity,
-                        params.grain_mass,
-                    );
-                }
-                let mut oracle = Vec::new();
-                let a = previous.positions[selected];
-                for (j, b) in previous.positions.iter().enumerate() {
-                    let distance =
-                        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2))
-                            .sqrt();
-                    if j != selected && distance >= 1e-9 && distance < 2.0 * params.grain_radius {
-                        oracle.push(j);
-                    }
-                }
-                for t in &traces {
-                    let found = (0..50_000)
-                        .filter(|&j| t.pairs[j][3] > 0.0)
-                        .collect::<Vec<_>>();
-                    assert_eq!(
-                        found, oracle,
-                        "selected production contact set matches exhaustive search"
-                    );
-                }
-                for &j in &oracle {
-                    assert_eq!(
-                        traces[0].pairs[j], traces[1].pairs[j],
-                        "same pair force at neighbor {j}"
-                    );
-                }
-                let orders: [_; 2] = std::array::from_fn(|i| {
-                    traces[i]
-                        .order
-                        .iter()
-                        .copied()
-                        .filter(|&j| traces[i].pairs[j][3] > 0.0)
-                        .collect::<Vec<_>>()
-                });
-                assert_ne!(orders[0], orders[1], "changed contact summation order");
-                std::fs::write(root.join("first.txt"),format!("step={step}\nparticle={selected}\nmatched_position_max={}\nmatched_velocity_max={}\ncontacts={}\nrebuild_order={:?}\nrefit_order={:?}\n",matched.0,matched.1,oracle.len(),orders[0],orders[1])).unwrap();
-                println!(
-                    "first same-input divergence: step={step} particle={selected}; contact sets/pair forces exact, accumulation order differs"
+        if !traced && let Some(selected) = matched.2 {
+            traced = true;
+            save(&root, "first-input", &previous);
+            save(&root, "first-rebuild", &outputs[0]);
+            save(&root, "first-refit", &outputs[1]);
+            let state = kernel
+                .create_resident_state(device, queue, &previous.positions, &previous.velocities)
+                .unwrap();
+            let traces: [_; 2] = std::array::from_fn(|i| {
+                trace(
+                    &kernel,
+                    device,
+                    queue,
+                    &state,
+                    owners[i].resident_lbvh().unwrap(),
+                    &contacts,
+                    params,
+                    selected,
+                )
+            });
+            for (i, t) in traces.iter().enumerate() {
+                assert_eq!(
+                    t.prefixes[50_000], outputs[i].positions[selected],
+                    "trace reproduces production position"
+                );
+                assert_eq!(
+                    t.pairs[50_000], outputs[i].velocities[selected],
+                    "trace reproduces production velocity"
+                );
+                t.record(
+                    &root.join(format!("trace-{i}.csv")),
+                    params.gravity,
+                    params.grain_mass,
                 );
             }
+            let mut oracle = Vec::new();
+            let a = previous.positions[selected];
+            for (j, b) in previous.positions.iter().enumerate() {
+                let distance =
+                    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+                if j != selected && distance >= 1e-9 && distance < 2.0 * params.grain_radius {
+                    oracle.push(j);
+                }
+            }
+            for t in &traces {
+                let found = (0..50_000)
+                    .filter(|&j| t.pairs[j][3] > 0.0)
+                    .collect::<Vec<_>>();
+                assert_eq!(
+                    found, oracle,
+                    "selected production contact set matches exhaustive search"
+                );
+            }
+            for &j in &oracle {
+                assert_eq!(
+                    traces[0].pairs[j], traces[1].pairs[j],
+                    "same pair force at neighbor {j}"
+                );
+            }
+            let orders: [_; 2] = std::array::from_fn(|i| {
+                traces[i]
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|&j| traces[i].pairs[j][3] > 0.0)
+                    .collect::<Vec<_>>()
+            });
+            assert_ne!(orders[0], orders[1], "changed contact summation order");
+            std::fs::write(root.join("first.txt"),format!("step={step}\nparticle={selected}\nmatched_position_max={}\nmatched_velocity_max={}\ncontacts={}\nrebuild_order={:?}\nrefit_order={:?}\n",matched.0,matched.1,oracle.len(),orders[0],orders[1])).unwrap();
+            println!(
+                "first same-input divergence: step={step} particle={selected}; contact sets/pair forces exact, accumulation order differs"
+            );
         }
         if step == 52 {
             for (i, state) in outputs.iter().enumerate() {

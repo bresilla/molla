@@ -163,7 +163,7 @@ impl Movie {
             )?;
         }
         self.frame += 1;
-        if self.frame % 150 == 0 {
+        if self.frame.is_multiple_of(150) {
             eprintln!(
                 "Showcase frame {} / t={:.2} / {} cells",
                 self.frame,
@@ -329,61 +329,6 @@ fn collar_z(original: &Fiber, trunk: &[&Fiber]) -> f64 {
         }
     }
     (high + 0.001).max(lo + 0.008).min(hi - 0.03)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn branch_collars_cross_only_their_own_root_material() {
-        let built = leafy_model::build().unwrap().tree;
-        let trunk: Vec<_> = built
-            .trunk_cells
-            .iter()
-            .map(|&id| built.model.fiber(id).unwrap())
-            .collect();
-        assert!(trunk.len() > 5);
-        for b in built.model.bonds() {
-            let [a, c] = b.fibers;
-            if built.trunk_cells.contains(&a) && !built.trunk_cells.contains(&c) {
-                let f = built.model.fiber(c).unwrap();
-                let z = collar_z(f, &trunk);
-                let (lo, hi) = extent(f);
-                assert!(z > lo && z < hi);
-                assert!(f.contains_local(Vec3::Z * z));
-            }
-        }
-    }
-
-    #[test]
-    #[ignore = "requires Vulkan and FFmpeg"]
-    fn watermark_is_present_in_captured_frame() {
-        let engine = Engine::new_gpu().unwrap();
-        let directory =
-            std::env::temp_dir().join(format!("molla-leafy-overlay-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let path = directory.join("overlay.mp4");
-        smoke(&engine, &path).unwrap();
-        let pixels = image::open(path.with_extension("png")).unwrap().to_rgba8();
-        let bright = pixels
-            .enumerate_pixels()
-            .filter(|(x, y, p)| {
-                *x > 1600
-                    && *x < 1900
-                    && *y > 20
-                    && *y < 65
-                    && p[0] > 120
-                    && p[1] > 120
-                    && p[2] > 120
-            })
-            .count();
-        assert!(
-            bright > 250,
-            "version watermark is missing: {bright} bright pixels"
-        );
-        std::fs::remove_dir_all(directory).unwrap();
-    }
 }
 
 pub fn run(
@@ -802,4 +747,59 @@ fn run_variant(
         movie.frame, movie.world.tree.cuts
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn branch_collars_cross_only_their_own_root_material() {
+        let built = leafy_model::build().unwrap().tree;
+        let trunk: Vec<_> = built
+            .trunk_cells
+            .iter()
+            .map(|&id| built.model.fiber(id).unwrap())
+            .collect();
+        assert!(trunk.len() > 5);
+        for b in built.model.bonds() {
+            let [a, c] = b.fibers;
+            if built.trunk_cells.contains(&a) && !built.trunk_cells.contains(&c) {
+                let f = built.model.fiber(c).unwrap();
+                let z = collar_z(f, &trunk);
+                let (lo, hi) = extent(f);
+                assert!(z > lo && z < hi);
+                assert!(f.contains_local(Vec3::Z * z));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan and FFmpeg"]
+    fn watermark_is_present_in_captured_frame() {
+        let engine = Engine::new_gpu().unwrap();
+        let directory =
+            std::env::temp_dir().join(format!("molla-leafy-overlay-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("overlay.mp4");
+        smoke(&engine, &path).unwrap();
+        let pixels = image::open(path.with_extension("png")).unwrap().to_rgba8();
+        let bright = pixels
+            .enumerate_pixels()
+            .filter(|(x, y, p)| {
+                *x > 1600
+                    && *x < 1900
+                    && *y > 20
+                    && *y < 65
+                    && p[0] > 120
+                    && p[1] > 120
+                    && p[2] > 120
+            })
+            .count();
+        assert!(
+            bright > 250,
+            "version watermark is missing: {bright} bright pixels"
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 }
