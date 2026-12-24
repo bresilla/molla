@@ -1273,15 +1273,6 @@ impl FeatherstoneSolver {
             seed,
         )?;
         self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
-        if crate::distance_constraints::close_equalities(
-            scene,
-            output,
-            dt,
-            selected,
-            &mut readings,
-        )? {
-            self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
-        }
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
     }
