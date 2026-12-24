@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Plank bridge of 20 bonded strand cells hung between two fixed decks, released from a V shape (strands solver).",
     look_for: "the deck swings down from the V, sways, and settles into a smooth hanging curve whose sag matches the catenary of the same length.",
     view: View::Orbit {
-        start: camera([0.0, 1.6, 0.0], 8.2, 0.45, 0.16),
+        start: camera([0.0, 1.7, 0.0], 7.6, 0.05, 0.14),
         rate: 0.03,
     },
     seconds: 10.0,

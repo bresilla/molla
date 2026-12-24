@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, TMsimple tyres).",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Orbit {
-        start: camera([0.0, 0.4, 0.0], 13.5, 0.6, 0.42),
+        start: camera([-0.75, 0.3, 0.0], 16.0, 0.6, 0.7),
         rate: 0.05,
     },
     seconds: 10.0,
@@ -304,8 +304,8 @@ impl Scene for Vehicle {
                 for t in cells {
                     let h = (t[0].y + t[1].y + t[2].y) / 3.0;
                     let shade = palette::mix(
-                        palette::mix(palette::LIME, palette::GRAPHITE, 0.55),
-                        palette::SAND,
+                        palette::mix(palette::LIME, palette::GRAPHITE, 0.7),
+                        palette::mix(palette::SAND, palette::GRAPHITE, 0.5),
                         (h - 0.05) / 0.5,
                     );
                     canvas.sheet(t, shade);

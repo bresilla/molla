@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "7-DOF arm on Featherstone dynamics reaching four targets in turn (batch IK + PD + gravity compensation).",
     look_for: "the gripper moves to each glowing target and holds still on it; the HUD shows the remaining error in millimetres.",
     view: View::Orbit {
-        start: camera([0.35, 0.7, 0.0], 3.0, 0.75, 0.30),
+        start: camera([0.4, 0.72, 0.0], 2.4, 0.75, 0.28),
         rate: 0.03,
     },
     seconds: 10.0,

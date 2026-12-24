@@ -5,7 +5,7 @@ pub const SPEC: Spec = Spec {
     about: "Chain of 14 capsule links on ball joints dropped across a flight of five stairs.",
     look_for: "the chain lands, drapes over the step edges and slithers down; links stay joined and never sink into a step.",
     view: View::Orbit {
-        start: camera([0.4, 0.9, 0.0], 5.6, 0.75, 0.30),
+        start: camera([0.7, 0.7, 0.0], 6.8, 0.3, 0.32),
         rate: 0.04,
     },
     seconds: 10.0,
