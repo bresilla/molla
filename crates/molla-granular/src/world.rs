@@ -1273,6 +1273,9 @@ impl GranularWorld {
 
     /// Blocking readback of every particle.
     pub fn read_particles(&self) -> Result<Vec<Particle>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
         let n = u64::from(self.count);
         let set = &self.sets[self.current];
         let x = self.read_buffer(&set.x, n * 16)?;
@@ -1296,6 +1299,9 @@ impl GranularWorld {
 
     /// Blocking readback of particle positions.
     pub fn read_positions(&self) -> Result<Vec<[f32; 3]>> {
+        if self.count == 0 {
+            return Ok(Vec::new());
+        }
         let x = self.read_buffer(&self.sets[self.current].x, u64::from(self.count) * 16)?;
         Ok(bytemuck::cast_slice::<u8, [f32; 4]>(&x)
             .iter()
@@ -1305,6 +1311,9 @@ impl GranularWorld {
 
     /// Average force and torque on each collider over the last step.
     pub fn read_wrenches(&self) -> Result<Vec<Wrench>> {
+        if self.colliders.is_empty() {
+            return Ok(Vec::new());
+        }
         let n = self.colliders.len() as u64;
         let raw = self.read_buffer(&self.wrench, n * 32)?;
         let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
