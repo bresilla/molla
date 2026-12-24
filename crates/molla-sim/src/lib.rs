@@ -58,6 +58,7 @@ pub use state::State;
 pub use tet_viscosity::TetViscosity;
 
 pub mod actuator;
+pub mod fluid;
 mod keyframe;
 pub mod kinematics;
 mod layer;
@@ -69,12 +70,13 @@ pub use actuator::{
     ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorState, ActuatorTransmission,
     AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve, Transmission,
 };
+pub use fluid::ShapeFluid;
 pub use keyframe::Keyframe;
-pub use kinematics::{DofColumn, GeneralizedForce, PointChain, PointKinematics};
+pub use kinematics::{DofColumn, GeneralizedForce, PointChain, PointKinematics, rotvec};
 pub use layer::{EllipsoidFluid, FluidMedium, ModelLayer, PassiveParams};
 pub use site::Site;
 pub use tendon::{
-    FixedTendon, SpatialTendon, Tendon, TendonArc, TendonKinematics, TendonProperties,
-    TendonState, TendonTerm, TendonWaypoint, tendon_kinematics,
+    FixedTendon, SpatialTendon, Tendon, TendonArc, TendonKinematics, TendonProperties, TendonState,
+    TendonTerm, TendonWaypoint, tendon_kinematics,
 };
 pub use tendon_wrap::{Wrap, WrapKind, wrap_span};

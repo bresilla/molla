@@ -6,8 +6,9 @@ use molla_core::{BodyId, Error, JointId, Result, ShapeId};
 use molla_math::{Real, Vec3};
 
 use crate::actuator::GeneralActuator;
-use crate::kinematics::joint_type_from_u32;
+use crate::fluid::{ShapeFluid, fluid_semi_axes};
 use crate::keyframe::Keyframe;
+use crate::kinematics::joint_type_from_u32;
 use crate::site::Site;
 use crate::tendon::{Tendon, resolve_spring_lengths, validate_tendons};
 use crate::{JointType, Model, ModelBuilder};
@@ -69,7 +70,7 @@ pub struct PassiveParams {
     /// Fraction of each body's weight cancelled at its COM; length `body_count`.
     pub body_gravcomp: Vec<Real>,
     /// Ellipsoid fluid model per shape; bodies without one use the inertia-box model.
-    pub shape_fluid: Vec<Option<EllipsoidFluid>>,
+    pub shape_fluid: Vec<Option<ShapeFluid>>,
     /// Spring stiffness per joint; length `joint_count`.
     pub joint_stiffness: Vec<Real>,
     /// Spring reference per joint coordinate; length `joint_coord_total`.
@@ -141,16 +142,23 @@ impl LayerBuilder {
                 .ok_or_else(|| Error::Build(format!("gravcomp: unknown body {}", b.0)))? = g;
         }
         for (s, f) in self.shape_fluid {
-            *passive
-                .shape_fluid
-                .get_mut(s.index())
-                .ok_or_else(|| Error::Build(format!("fluid: unknown shape {}", s.0)))? = Some(f);
+            let axes = model
+                .shape_geometry
+                .get(s.index())
+                .and_then(fluid_semi_axes)
+                .ok_or_else(|| {
+                    Error::Build(format!("fluid: shape {} has no ellipsoid extent", s.0))
+                })?;
+            passive.shape_fluid[s.index()] = Some(ShapeFluid::new(f, axes));
         }
         let types = model.joint_type.host()?;
         let coord = model.joint_coord_offset.host()?;
         for (j, k) in self.joint_stiffness {
             if j.index() >= model.joint_count {
-                return Err(Error::Build(format!("joint stiffness: unknown joint {}", j.0)));
+                return Err(Error::Build(format!(
+                    "joint stiffness: unknown joint {}",
+                    j.0
+                )));
             }
             if !matches!(
                 joint_type_from_u32(types[j.index()]),
@@ -165,7 +173,10 @@ impl LayerBuilder {
         }
         for (j, r) in self.joint_spring_ref {
             if j.index() >= model.joint_count {
-                return Err(Error::Build(format!("joint spring ref: unknown joint {}", j.0)));
+                return Err(Error::Build(format!(
+                    "joint spring ref: unknown joint {}",
+                    j.0
+                )));
             }
             let (c0, c1) = (coord[j.index()] as usize, coord[j.index() + 1] as usize);
             if r.len() != c1 - c0 || r.iter().any(|v| !v.is_finite()) {
@@ -186,7 +197,9 @@ impl ModelBuilder {
     /// Cancel `fraction` of `body`'s weight with a force at its COM (MuJoCo `gravcomp`).
     pub fn set_body_gravcomp(&mut self, body: BodyId, fraction: Real) -> Result<()> {
         if body.index() >= self.body_count() || !fraction.is_finite() {
-            return Err(Error::Build("set_body_gravcomp: unknown body or non-finite fraction".into()));
+            return Err(Error::Build(
+                "set_body_gravcomp: unknown body or non-finite fraction".into(),
+            ));
         }
         self.layer.gravcomp.retain(|(b, _)| *b != body);
         self.layer.gravcomp.push((body, fraction));
@@ -195,11 +208,11 @@ impl ModelBuilder {
 
     /// Fill the scene with a fluid medium.
     pub fn set_fluid_medium(&mut self, medium: FluidMedium) -> Result<()> {
-        if !(medium.density >= 0.0 && medium.viscosity >= 0.0 && medium.wind.is_finite())
-            || !medium.density.is_finite()
-            || !medium.viscosity.is_finite()
-        {
-            return Err(Error::Build("set_fluid_medium: density and viscosity must be finite and nonnegative".into()));
+        let valid = |v: Real| v.is_finite() && v >= 0.0;
+        if !(valid(medium.density) && valid(medium.viscosity) && medium.wind.is_finite()) {
+            return Err(Error::Build(
+                "set_fluid_medium: density and viscosity must be finite and nonnegative".into(),
+            ));
         }
         self.layer.medium = medium;
         Ok(())
@@ -208,7 +221,10 @@ impl ModelBuilder {
     /// Use the ellipsoid fluid model for `shape` (its body then skips the inertia-box model).
     pub fn set_shape_fluid(&mut self, shape: ShapeId, fluid: EllipsoidFluid) -> Result<()> {
         if shape.index() >= self.shape_count() {
-            return Err(Error::Build(format!("set_shape_fluid: unknown shape {}", shape.0)));
+            return Err(Error::Build(format!(
+                "set_shape_fluid: unknown shape {}",
+                shape.0
+            )));
         }
         self.layer.shape_fluid.retain(|(s, _)| *s != shape);
         self.layer.shape_fluid.push((shape, fluid));
@@ -218,7 +234,9 @@ impl ModelBuilder {
     /// Passive joint spring stiffness (N/m, N m/rad), pulling toward the spring reference.
     pub fn set_joint_stiffness(&mut self, joint: JointId, stiffness: Real) -> Result<()> {
         if !(stiffness.is_finite() && stiffness >= 0.0) {
-            return Err(Error::Build("set_joint_stiffness: stiffness must be nonnegative".into()));
+            return Err(Error::Build(
+                "set_joint_stiffness: stiffness must be nonnegative".into(),
+            ));
         }
         self.layer.joint_stiffness.retain(|(j, _)| *j != joint);
         self.layer.joint_stiffness.push((joint, stiffness));
@@ -228,7 +246,9 @@ impl ModelBuilder {
     /// Spring reference coordinates of `joint` (defaults to its initial coordinates).
     pub fn set_joint_spring_ref(&mut self, joint: JointId, reference: &[Real]) -> Result<()> {
         self.layer.joint_spring_ref.retain(|(j, _)| *j != joint);
-        self.layer.joint_spring_ref.push((joint, reference.to_vec()));
+        self.layer
+            .joint_spring_ref
+            .push((joint, reference.to_vec()));
         Ok(())
     }
 }
