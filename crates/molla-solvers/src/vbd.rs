@@ -554,6 +554,14 @@ impl Solver for VbdSolver {
                     "VBD GPU backend evaluates stable Neo-Hookean tets only".into(),
                 ));
             }
+            if membrane_materials(model)?
+                .iter()
+                .any(|m| m.model != ElasticModel::StableNeoHookean)
+            {
+                return Err(Error::Solver(
+                    "VBD GPU backend evaluates stable Neo-Hookean membranes only".into(),
+                ));
+            }
             if n_sub == 1 {
                 // A single substep advances the full dt (VBD is an
                 // implicit-energy minimiser, stable at large dt given
@@ -1001,6 +1009,11 @@ impl VbdSolver {
         // 1/substeps speed. Callers that need multi-substep
         // accuracy on the GPU must drive the substep loop
         // externally. `dt_sub` is still used by the CPU arm.
+        gpu.kernel.set_contact_response(
+            self.contact_damping as f32,
+            self.friction_epsilon as f32,
+            self.stretch_limit_sweeps as u32,
+        );
         gpu.kernel.dispatch(
             &device,
             &queue,
@@ -1177,6 +1190,14 @@ impl VbdSolver {
                     (
                         state_in.body_q.device_buffer(),
                         state_out.body_q.device_buffer(),
+                    ),
+                    (
+                        state_in.body_qd.device_buffer(),
+                        scratch.body_qd.device_buffer(),
+                    ),
+                    (
+                        state_in.body_qd.device_buffer(),
+                        state_out.body_qd.device_buffer(),
                     ),
                 ],
             )?;
