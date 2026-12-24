@@ -102,7 +102,8 @@ pub struct TireTransient {
 }
 
 impl TireTransient {
-    /// Advance `sigma dk/dt + |Vx| k = -Vs` by implicit Euler for both directions.
+    /// Advance `sigma dk/dt + V k = -Vs` by implicit Euler for both directions, where
+    /// `V` is the speed the tread is transported through the contact.
     pub fn advance(
         &mut self,
         slip_velocity: [Real; 2],
@@ -231,19 +232,23 @@ pub fn wheel_ground_wrench(
         friction,
         pressure: None,
     };
+    let low = tire.low_speed().max(1.0e-3);
+    let standstill = 0.5 * (1.0 + (PI * (v_long.abs() / low).min(1.0)).cos());
     let mut compliance = tire.compliance(&slip);
     let step = transient.as_ref().map(|(_, dt)| *dt);
     if let Some(dt) = step
         && w.contact_mass > 0.0
     {
         for i in 0..2 {
-            let stable = compliance.slip_stiffness[i] * dt * dt / w.contact_mass;
+            let stable = 2.0 * compliance.slip_stiffness[i] * dt * dt / w.contact_mass;
             compliance.relaxation_length[i] = compliance.relaxation_length[i].max(stable);
         }
     }
     let (kappa, tan_alpha) = match transient {
         Some((state, dt)) => {
-            state.advance([vsx, v_lat], v_long, compliance.relaxation_length, dt);
+            let rolling = (spin * rolling_radius).abs().min(v_long.abs());
+            let transport = v_long.abs() + standstill * (rolling - v_long.abs());
+            state.advance([vsx, v_lat], transport, compliance.relaxation_length, dt);
             (state.kappa, state.tan_alpha)
         }
         None => {
@@ -256,7 +261,6 @@ pub fn wheel_ground_wrench(
     slip.alpha = tan_alpha.atan();
     let f = tire.forces(&slip);
     let mut tangent = long * (direction * f.fx) + lat * f.fy;
-    let low = tire.low_speed().max(1.0e-3);
     let sinkage = terrain.sinkage(w.hub.x, w.hub.z);
     if sinkage > 0.0 {
         let fade = (0.5 * PI * (v_long / low).clamp(-1.0, 1.0)).sin();
@@ -266,11 +270,10 @@ pub fn wheel_ground_wrench(
         && w.contact_mass > 0.0
         && v_long.abs() < low
     {
-        let fade = 0.5 * (1.0 + (PI * v_long.abs() / low).cos());
-        let limit = w.contact_mass / dt;
+        let limit = 0.5 * w.contact_mass / dt;
         let damping = compliance
             .carcass_stiffness()
-            .map(|k| fade * (2.0 * (k * w.contact_mass).sqrt()).min(limit));
+            .map(|k| standstill * (2.0 * (k * w.contact_mass).sqrt()).min(limit));
         tangent -= long * (damping[0] * vsx) + lat * (damping[1] * v_lat);
         let magnitude = tangent.length();
         if magnitude > compliance.grip && magnitude > 0.0 {

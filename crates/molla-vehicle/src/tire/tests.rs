@@ -365,7 +365,8 @@ fn parked_wheel_on_a_slope_holds_without_creeping() {
         let mut x = 0.0;
         let mut v = 0.0;
         let mut state = TireTransient::default();
-        for _ in 0..steps {
+        let mut half = 0.0;
+        for step in 0..steps {
             let wheel = WheelContact {
                 contact_mass: mass,
                 ..contact(
@@ -377,10 +378,44 @@ fn parked_wheel_on_a_slope_holds_without_creeping() {
             let out = wheel_ground_wrench(&wheel, &ground, &tyre, Some((&mut state, dt)));
             v += (out.force.x + slope_force) / mass * dt;
             x += v * dt;
+            if step == steps / 2 {
+                half = x;
+            }
         }
         assert!(v.abs() < 1.0e-6, "dt {dt}: still moving at {v} m/s");
-        assert!(x.abs() < 0.01, "dt {dt}: crept {x} m");
+        assert!((x - half).abs() < 1.0e-6, "dt {dt}: crept {} m", x - half);
+        assert!(x.abs() < 0.05, "dt {dt}: deflected {x} m");
     }
+}
+
+#[test]
+fn a_shaken_locked_wheel_does_not_ratchet_downhill() {
+    let tyre = MagicFormula::new(MfCoefficients::car_205_60r15());
+    let ground = FlatTerrain::new(0.0, 1.0);
+    let (mass, slope_force, dt) = (300.0, 900.0, 1.0e-3);
+    let (mut x, mut v) = (0.0, 0.0);
+    let mut state = TireTransient::default();
+    let mut samples = Vec::new();
+    for step in 0..10_000 {
+        let t = step as f64 * dt;
+        let wheel = WheelContact {
+            contact_mass: mass,
+            ..contact(
+                Vec3::new(x, 0.3 - 3000.0 / 2.0e5, 0.0),
+                Vec3::new(v, 0.0, 0.0),
+                0.0,
+            )
+        };
+        let out = wheel_ground_wrench(&wheel, &ground, &tyre, Some((&mut state, dt)));
+        let shake = 600.0 * (2.0 * PI * 5.0 * t).sin();
+        v += (out.force.x + slope_force + shake) / mass * dt;
+        x += v * dt;
+        if step % 1000 == 999 {
+            samples.push(x);
+        }
+    }
+    let drift = samples[9] - samples[4];
+    assert!(drift.abs() < 1.0e-5, "ratcheted {drift} m in 5 s");
 }
 
 #[test]
