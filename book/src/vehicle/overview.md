@@ -1,41 +1,36 @@
 # molla-vehicle overview
 
-`crates/molla-vehicle` is the wheeled-vehicle simulation crate: terrain,
-tires, suspension, driveline, a lightweight chassis, and the
-differentiable system-identification demo. It is deliberately
-**dependency-free** (no other workspace crates), and is re-exported
-through the facade as `molla::vehicle`. It is also the home of the
-`real_tire/` tree — the deformable tetra-FEM tire that the 40-wheel GPU
-scaling work builds on. `RigidWorld` drives its tyre models through
-`molla::solvers::wheel_forces::{WheelDesc, WheelForces}` (also in
-`molla::prelude`).
+`crates/molla-vehicle` holds the models of wheeled and tracked machines: tyres,
+drivelines, track contact laws, soft soil and terrain queries. It depends only
+on `molla-math` and is re-exported through the facade as `molla::vehicle`.
+`molla-solvers` puts these models on `RigidWorld`.
 
 ## Subsystems
 
 | Module | What it provides |
 |--------|------------------|
-| `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain, plus the Bekker-pressure-sinkage `DeformableTerrain` (`deformable.rs`); granular soil is `molla-granular` |
-| `tire` | Force-element tire models: `RigidTire`, `TmSimpleTire`, `Pac89Tire` (diagnostic shape only — molla ships no fitted Magic-Formula source), and the reusable `RealBrushTireModel` |
-| `real_tire/` | The deformable tire stack: tetra tire FEM (`TetraTireFem`), brush/bristle traction, cavity pressure, thermal/wear state, parity ledger against the GPU kernels in `molla-kernels`, and the embedded validation rig/report harness |
-| `suspension` | Per-corner spring/damper (`force()` from stiffness, damping, max compression). The `SuspensionKind` variants are descriptive labels: kind-driven camber/toe kinematics needs a chassis roll DOF the 3-DOF `Vehicle` does not have |
-| `powertrain` | `Engine` (torque curve + redline), `Transmission` (gear ratios + RPM-triggered auto-shift with hysteresis), `Driveline` (FWD/RWD/AWD split), Ackermann steering, and `Vehicle::apply_driver` |
-| `vehicle` | The 3-DOF chassis (`pos`/`vel`/`yaw`/`yaw_rate`, semi-implicit Euler) with four `Corner`s carrying wheel spin, steer, and tire state |
-| `sysid` | Differentiable-simulation demo: recover tyre-ground friction from an observed trajectory by Gauss-Newton over finite-difference rollouts (`identify_friction`) |
+| `tire` | The `TireModel` interface with Magic Formula 6.1 (`MagicFormula`, `MfCoefficients`) and the analytic brush model (`BrushTire`), relaxation-length transient slip (`TireTransient`), rolling resistance, and the wheel-ground force element `wheel_ground_wrench` |
+| `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
+| `driveline` | Engine torque curve with a governor droop, automatic clutch, gearbox, open, locked and limited-slip differentials (`DiffNode`), ABS and Ackermann geometry |
+| `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
+| `soil` | `BekkerSoil` (Bekker-Wong pressure-sinkage, Janosi-Hanamoto shear, elastic unloading stiffness and damping; `dry_sand()` and `loam()`) and `SoilColumn`, the loading state of one soil column |
+| `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |
+| `soil_state` | World-tile coordinates and bounded soil residency metadata |
 
-## GPU relationship
+## On RigidWorld (`molla-solvers`)
 
-The crate itself is host-side; its GPU twins live in `molla-kernels`
-(`tire_brush.wgsl`, `tire_fem*.wgsl`, bekker/MPM/thermal/transient tire
-kernels) and are validated by the `tire_*` hardware lanes:
+| Module | What it does |
+|--------|--------------|
+| `wheel_forces` | `WheelDesc` / `WheelForces`: tyre force elements on stable body handles, with relaxed transient slip |
+| `vehicle` | A wheeled machine: the driveline is solved on every world substep against that substep's tyre torque |
+| `track_forces` | `TrackDesc` / `TrackForces`: belt contacts and sprocket servos solved together by backward Euler, normal support from the machine load |
+| `tracked` | `TrackedVehicle`: skid steer through a steering drive and a differential |
+| `soil` | `SoilForces`: a soil contact model on a heightfield. Ball, cuboid and cylinder footprints press grid columns by Bekker pressure, shear them by Janosi-Hanamoto and leave plastic ruts; belt footprints react on their sprocket |
+| `tire_gpu` | Batched steady-state brush and Magic Formula 6.1 evaluation on the GPU, in `f32` |
 
-```bash
-make test-gpu P=molla-kernels T=tire_fem_gpu
-make test-gpu P=molla-kernels T=tire_brush_gpu
-```
-
-The CPU↔GPU status of each tire lane is recorded in
-`real_tire/parity_ledger.rs` and the `TireFemTorqueGpuStatus` /
-`TireFemMatrixFreeNewtonGpuStatus` contracts in `molla-kernels`.
+Call `SoilForces::apply` and `TrackedVehicle::drive` (or `WheelForces`) from
+the force callback of `RigidWorld::step_with_forces`. A soil footprint is a
+collider with `memberships = 0` that only the soil sees.
 
 ### Same-device machine transforms
 
@@ -54,30 +49,11 @@ state. This accessor performs no upload, submission or readback.
 
 ## Testing
 
-The crate is CPU-testable with plain `cargo test -p molla-vehicle`.
-The suite also hosts the tire validation harness (`real_tire/rig`,
-`real_tire/reports`) — structural truth gates (loaded radius, footprint,
-pressure distribution, bead drift) and force-shape checks that guard the
-tire physics without external measured-data calibration.
+```bash
+make test-vehicles       # molla-vehicle unit tests, vehicle, wheel_forces, track_forces, tracked, soil
+make test-vehicles-gpu   # tire_gpu against the CPU models
+```
 
-
-## Fully autonomous GPU substep loop (F2)
-
-The tire FEM substep loop runs with zero per-substep host values:
-`step_persistent → dispatch_resident(resident-spin) →
-step_hub_persistent_with_tread_forces_spinning`. The wheel spin DOF lives
-in `hub_state[1].zw` (integrated on-device with the exact
-`integrate_spin_dof` formula, soft-sign brake saturator included), and the
-feedback shader reads ω from the hub rows. Proven bit-identical to a
-host-bridged reference over 96 rolling substeps.
-
-The fused-atlas path scales this to fleets: one dispatch runs the bristle
-physics for every tire (`step_resident_atlas_feedback`), the hub-param
-bridge folds per-node force rows into each tire's `extf`, and
-`hub_reduce_atlas` integrates all hubs (spin DOF included). Measured:
-**1.53× realtime for 40 wheels** running the complete loop. A shared fleet
-heightfield (`TireFemAtlasTerrain`) adds bilinear terrain sampling — an
-all-zero heightfield is bitwise identical to the flat path, and an incline
-makes the wheel drift downhill (the tilted contact normal redirects the
-bristle reaction, which a flat-ground model cannot produce).
-
+The soil tests check static plate and rigid-wheel sinkage against Bekker's
+closed forms, the towed wheel's drag against compaction resistance, and belt
+drawbar pull over slip against Janosi-Hanamoto.
