@@ -5,9 +5,9 @@ use molla_core::BodyId;
 use molla_math::{GpuTransform, Real, Transform, Vec3};
 use molla_sensors::{
     CameraChannels, INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID,
-    LidarBatch, LidarPattern, LidarScan, PhysicalOptics, Raycaster, ScanMetadata,
-    SceneRebuildPolicy, SensorCommandBatch, SensorFrame, SensorFramePoolConfig, SensorScene,
-    TiledCamera, TiledCameraConfig,
+    LidarBatch, LidarScan, PhysicalOptics, Raycaster, ScanMetadata, SceneRebuildPolicy,
+    SensorCommandBatch, SensorFrame, SensorFramePoolConfig, SensorScene, TiledCamera,
+    TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackSource},
 };
 use molla_sim::{ModelBuilder, State, TriMesh};
@@ -370,15 +370,17 @@ fn direct_and_standalone_lidar_camera_keep_invalid_flags_and_historical_frames()
         let mut ray_pool = query.output_pool(&engine, config).unwrap();
         let mut lidar_pool = lidar.output_pool(&engine, config).unwrap();
         let mut camera_pool = camera.output_pool(&engine, config).unwrap();
-        let scans = [10.0, 0.5].map(|max_distance| LidarScan {
-            sensor_id: max_distance as u64,
-            pattern: LidarPattern::Terrestrial(ScanMetadata {
-                forward: Vec3::NEG_Z,
-                theta_range: (std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
-                subray_count: 3,
-                max_distance,
-                ..ScanMetadata::new(Vec3::ZERO, 1, 1)
-            }),
+        let scans = [10.0, 0.5].map(|max_distance| {
+            LidarScan::grid(
+                max_distance as u64,
+                ScanMetadata {
+                    forward: Vec3::NEG_Z,
+                    theta_range: (std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2),
+                    subray_count: 3,
+                    max_distance,
+                    ..ScanMetadata::new(Vec3::ZERO, 1, 1)
+                },
+            )
         });
         let valid: GpuTransform = Transform::from_translation(Vec3::NEG_Z * 5.0).into();
         let mut saved = Vec::new();
