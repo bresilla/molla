@@ -24,6 +24,7 @@
 //! let grains = world.read_particles()?;
 //! ```
 
+pub mod body;
 pub mod collider;
 pub mod config;
 pub mod cpu;
@@ -34,6 +35,7 @@ pub mod plasticity;
 #[cfg(feature = "gpu")]
 mod world;
 
+pub use body::{Body, BodyId};
 pub use collider::{Collider, ColliderShape, Wrench};
 pub use config::{GRID_MARGIN, GranularConfig};
 pub use emitter::Emitter;

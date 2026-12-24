@@ -8,6 +8,7 @@ use molla_compute::Engine;
 use molla_compute_primitives::{RadixSortDispatch, RadixSortKernel};
 use molla_core::{Error, Result};
 
+use crate::body::{Body, BodyId};
 use crate::collider::{Collider, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
@@ -221,6 +222,8 @@ pub struct GranularWorld {
     pipelines: Pipelines,
     sorter: Sorter,
     colliders: Vec<Collider>,
+    bodies: Vec<Body>,
+    body_loads: Vec<Wrench>,
     emitters: Vec<(Emitter, EmitterState)>,
     count: u32,
     next_id: u32,
@@ -427,6 +430,8 @@ impl GranularWorld {
                 prepared: None,
             },
             colliders: Vec::new(),
+            bodies: Vec::new(),
+            body_loads: Vec::new(),
             emitters: Vec::new(),
             count: 0,
             next_id: 0,
@@ -638,12 +643,12 @@ impl GranularWorld {
         self.emitters.get_mut(id.0).map(|(e, _)| e)
     }
 
-    /// Replace the collider set. Colliders move with their velocities during a
-    /// step and their poses are advanced at its end.
+    /// Replace the kinematic collider set. Colliders move with their velocities
+    /// during a step and their poses are advanced with it.
     pub fn set_colliders(&mut self, colliders: &[Collider]) -> Result<()> {
-        if colliders.len() > MAX_COLLIDERS {
+        if colliders.len() + self.bodies.len() > MAX_COLLIDERS {
             return Err(Error::Build(format!(
-                "granular world holds at most {MAX_COLLIDERS} colliders"
+                "granular world holds at most {MAX_COLLIDERS} colliders and bodies"
             )));
         }
         self.colliders = colliders.to_vec();
@@ -652,6 +657,41 @@ impl GranularWorld {
 
     pub fn colliders(&self) -> &[Collider] {
         &self.colliders
+    }
+
+    /// Add a rigid body coupled two ways with the medium. Steps with bodies
+    /// read the medium loads back after every chunk of substeps.
+    pub fn add_body(&mut self, body: Body) -> Result<BodyId> {
+        if self.colliders.len() + self.bodies.len() >= MAX_COLLIDERS {
+            return Err(Error::Build(format!(
+                "granular world holds at most {MAX_COLLIDERS} colliders and bodies"
+            )));
+        }
+        if !(body.mass > 0.0 && body.inertia.iter().all(|&i| i > 0.0)) {
+            return Err(Error::Build(
+                "granular body needs positive mass and inertia".into(),
+            ));
+        }
+        self.bodies.push(body);
+        self.body_loads.push(Wrench::default());
+        Ok(BodyId(self.bodies.len() - 1))
+    }
+
+    pub fn body(&self, id: BodyId) -> Option<&Body> {
+        self.bodies.get(id.0)
+    }
+
+    pub fn body_mut(&mut self, id: BodyId) -> Option<&mut Body> {
+        self.bodies.get_mut(id.0)
+    }
+
+    pub fn bodies(&self) -> &[Body] {
+        &self.bodies
+    }
+
+    /// Force and torque the medium exerted on a body, averaged over the last step.
+    pub fn body_load(&self, id: BodyId) -> Option<Wrench> {
+        self.body_loads.get(id.0).copied()
     }
 
     /// Largest stable substep from the wave speed and the known boundary speeds.
@@ -667,7 +707,11 @@ impl GranularWorld {
                 speed = speed.max(e.speed);
             }
         }
-        for c in &self.colliders {
+        for c in self
+            .colliders
+            .iter()
+            .chain(self.bodies.iter().map(|b| &b.collider))
+        {
             let reach = match c.shape {
                 crate::ColliderShape::HalfSpace => 0.0,
                 crate::ColliderShape::Sphere { radius } => radius,
@@ -784,25 +828,31 @@ impl GranularWorld {
             )));
         }
         let total = n as f32 * substep;
-        let gpu: Vec<GpuCollider> = self.colliders.iter().map(Collider::gpu).collect();
-        if !gpu.is_empty() {
-            molla_core::gpu_write_buffer!(
-                self.queue,
-                &self.collider_buf,
-                0,
-                bytemuck::cast_slice(&gpu)
-            );
-        }
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular step"),
             });
         encoder.clear_buffer(&self.wrench, 0, None);
+        let mut absorbed = vec![[0.0f32; 8]; self.bodies.len()];
         let mut done = 0u32;
         while done < n {
             let chunk = (n - done).min(SUBMIT_CHUNK);
-            if done > 0 {
+            let gpu: Vec<GpuCollider> = self
+                .colliders
+                .iter()
+                .chain(self.bodies.iter().map(|b| &b.collider))
+                .map(Collider::gpu)
+                .collect();
+            if !gpu.is_empty() {
+                molla_core::gpu_write_buffer!(
+                    self.queue,
+                    &self.collider_buf,
+                    0,
+                    bytemuck::cast_slice(&gpu)
+                );
+            }
+            if done > 0 && self.bodies.is_empty() {
                 let full = std::mem::replace(
                     &mut encoder,
                     self.device
@@ -819,7 +869,7 @@ impl GranularWorld {
                 .flat_map(|k| {
                     let mut bytes = vec![0u8; PARAM_STRIDE as usize];
                     let stamp = (self.substeps + u64::from(k) + 1) as u32;
-                    let p = self.params_at(substep, (done + k) as f32 * substep, sort_len, stamp);
+                    let p = self.params_at(substep, k as f32 * substep, sort_len, stamp);
                     bytes[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
                     bytes
                 })
@@ -865,11 +915,47 @@ impl GranularWorld {
                 self.substeps += 1;
             }
             done += chunk;
+            let span = chunk as f32 * substep;
+            self.advance_colliders(span);
+            if !self.bodies.is_empty() {
+                let full = std::mem::replace(
+                    &mut encoder,
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("granular step"),
+                        }),
+                );
+                self.queue.submit(Some(full.finish()));
+                self.absorb_body_impulses(&mut absorbed, span)?;
+            }
         }
         self.queue.submit(Some(encoder.finish()));
         self.time += f64::from(total);
         self.wrench_time = total;
-        self.advance_colliders(total);
+        for (load, a) in self.body_loads.iter_mut().zip(&absorbed) {
+            *load = Wrench {
+                force: [a[0] / total, a[1] / total, a[2] / total],
+                torque: [a[4] / total, a[5] / total, a[6] / total],
+            };
+        }
+        Ok(())
+    }
+
+    /// Read the accumulated body impulses and apply what arrived since the last read.
+    fn absorb_body_impulses(&mut self, absorbed: &mut [[f32; 8]], span: f32) -> Result<()> {
+        let first = self.colliders.len();
+        let bytes = ((first + self.bodies.len()) * 32) as u64;
+        let raw = self.read_buffer(&self.wrench, bytes)?;
+        let raw: &[[f32; 8]] = bytemuck::cast_slice(&raw);
+        let gravity = Vec3::from(self.config.gravity);
+        for (i, body) in self.bodies.iter_mut().enumerate() {
+            let now = raw[first + i];
+            let seen = absorbed[i];
+            let impulse = Vec3::new(now[0] - seen[0], now[1] - seen[1], now[2] - seen[2]);
+            let angular = Vec3::new(now[4] - seen[4], now[5] - seen[5], now[6] - seen[6]);
+            body.apply_impulse(impulse, angular, gravity, span);
+            absorbed[i] = now;
+        }
         Ok(())
     }
 
@@ -888,7 +974,7 @@ impl GranularWorld {
             wall_friction: c.wall_friction,
             particle_volume: c.particle_volume(),
             time,
-            colliders: self.colliders.len() as u32,
+            colliders: (self.colliders.len() + self.bodies.len()) as u32,
             sort_len,
             stamp,
             floor_friction: c.floor_friction,
@@ -979,7 +1065,8 @@ impl GranularWorld {
     }
 
     fn advance_colliders(&mut self, dt: f32) {
-        for c in &mut self.colliders {
+        let bodies = self.bodies.iter_mut().map(|b| &mut b.collider);
+        for c in self.colliders.iter_mut().chain(bodies) {
             let p = Vec3::from(c.position) + Vec3::from(c.linear_velocity) * dt;
             c.position = p.to_array();
             let w = Vec3::from(c.angular_velocity);
