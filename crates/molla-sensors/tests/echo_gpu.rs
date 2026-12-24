@@ -18,6 +18,11 @@ static GPU: Mutex<()> = Mutex::new(());
 /// Ground slab z <= 0; a wall face at x = 4.9 (y in +-2, z in [0, 4]); a
 /// sphere at (10, 6, 1) moving +X at 1 m/s; a sphere behind the wall at (10, 0, 1).
 fn scene() -> (RigidScene, EchoSurfaces) {
+    worlds(&[Vec3::ZERO])
+}
+
+/// One copy of [`scene`] per world, shifted by its origin.
+fn worlds(origins: &[Vec3]) -> (RigidScene, EchoSurfaces) {
     let mut scene = RigidScene::new().unwrap();
     let slab = |scene: &mut RigidScene, at: Vec3, half: Vec3| {
         let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: half });
@@ -25,30 +30,32 @@ fn scene() -> (RigidScene, EchoSurfaces) {
         let handle = scene.insert_collider(desc).unwrap();
         scene.collider_index(handle).unwrap().0
     };
-    let ground = slab(
-        &mut scene,
-        Vec3::new(0.0, 0.0, -0.05),
-        Vec3::new(40.0, 40.0, 0.05),
-    );
-    slab(
-        &mut scene,
-        Vec3::new(5.0, 0.0, 2.0),
-        Vec3::new(0.1, 2.0, 2.0),
-    );
-    for (centre, velocity) in [
-        (Vec3::new(10.0, 6.0, 1.0), Vec3::X),
-        (Vec3::new(10.0, 0.0, 1.0), Vec3::ZERO),
-    ] {
-        let mut body = BodyDesc::default();
-        body.params.pose = Transform::from_translation(centre);
-        body.velocity = SpatialVector::new(velocity, Vec3::ZERO);
-        let handle = scene.insert_body(body).unwrap();
-        let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.5 });
-        ball.parent = Some(handle);
-        scene.insert_collider(ball).unwrap();
-    }
     let mut surfaces = EchoSurfaces::of_class(MaterialClass::Metal, Wave::Radio, 77e9);
-    surfaces.set(ground, EchoMaterial::ABSORBER);
+    for &origin in origins {
+        let ground = slab(
+            &mut scene,
+            origin + Vec3::new(0.0, 0.0, -0.05),
+            Vec3::new(40.0, 40.0, 0.05),
+        );
+        surfaces.set(ground, EchoMaterial::ABSORBER);
+        slab(
+            &mut scene,
+            origin + Vec3::new(5.0, 0.0, 2.0),
+            Vec3::new(0.1, 2.0, 2.0),
+        );
+        for (centre, velocity) in [
+            (Vec3::new(10.0, 6.0, 1.0), Vec3::X),
+            (Vec3::new(10.0, 0.0, 1.0), Vec3::ZERO),
+        ] {
+            let mut body = BodyDesc::default();
+            body.params.pose = Transform::from_translation(origin + centre);
+            body.velocity = SpatialVector::new(velocity, Vec3::ZERO);
+            let handle = scene.insert_body(body).unwrap();
+            let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.5 });
+            ball.parent = Some(handle);
+            scene.insert_collider(ball).unwrap();
+        }
+    }
     (scene, surfaces)
 }
 
@@ -149,5 +156,94 @@ fn radar_on_the_gpu_scene_matches_the_cpu_scene() {
             "{c:?} {g:?}"
         );
         assert!((c.power_dbm - g.power_dbm).abs() < 0.2, "{c:?} {g:?}");
+    }
+}
+
+/// Body carrying a bumper plate 0.3 m ahead of a radar at `at`.
+fn mount(scene: &mut RigidScene, at: Vec3) -> BodyId {
+    let mut body = BodyDesc::default();
+    body.params.pose = Transform::from_translation(at);
+    let handle = scene.insert_body(body).unwrap();
+    let mut plate = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(0.01, 0.6, 0.3),
+    });
+    plate.parent = Some(handle);
+    plate.pose = Transform::from_translation(Vec3::new(0.3, 0.0, 0.0));
+    scene.insert_collider(plate).unwrap();
+    scene.body_index(handle).unwrap()
+}
+
+/// Three worlds 200 m apart in one GPU scene, each radar behind a bumper on
+/// its own mount, with mirror bounces on: one batched cast gives each radar
+/// its frame scanned alone, and the frame it gets on the CPU in a scene of
+/// its world only.
+#[test]
+#[ignore = "requires GPU"]
+fn radars_of_many_worlds_in_one_gpu_cast_match_one_world() {
+    let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = Engine::new_gpu().unwrap();
+    let spec = RadarSpec {
+        multipath: Some(0.5),
+        ..radar_spec()
+    };
+    let origins: Vec<Vec3> = (0..3)
+        .map(|w| Vec3::new(0.0, 200.0 * w as Real, 0.0))
+        .collect();
+    let (mut rigid, surfaces) = worlds(&origins);
+    let mounts: Vec<(Transform, BodyId)> = origins
+        .iter()
+        .map(|&o| {
+            let at = o + pose().position;
+            (Transform::from_translation(at), mount(&mut rigid, at))
+        })
+        .collect();
+    let device_scene = upload(&engine, &mut rigid);
+    let radar = |w: usize| Radar::new(spec.clone(), 3 + w as u64).unwrap();
+    let mut radars: Vec<Radar> = (0..3).map(radar).collect();
+    let rays = 3 * radars[0].grid().len() as u32;
+    let mut raycaster = Raycaster::new(&engine, rays).unwrap();
+    let mut gpu_query = SceneSurfaces {
+        rays: SceneRays {
+            engine: &engine,
+            raycaster: &mut raycaster,
+            scene: &device_scene,
+            state: rigid.state(),
+        },
+        model: rigid.model(),
+    };
+    let batch = Radar::scan_many(&mut radars, &mut gpu_query, &mounts, &surfaces).unwrap();
+
+    let (mut single, single_surfaces) = scene();
+    let single_mount = mount(&mut single, pose().position);
+    let mut caster = CpuRaycaster::default();
+    for (w, frame) in batch.iter().enumerate() {
+        let (at, mount) = mounts[w];
+        assert!(
+            frame.echoes.iter().any(|e| e.bounced),
+            "world {w}: no bounce"
+        );
+        assert!(frame.echoes.iter().all(|e| e.body != mount), "world {w}");
+        check_targets(&format!("world {w}"), &frame.detections);
+        let alone = radar(w).scan(&mut gpu_query, at, mount, &surfaces).unwrap();
+        assert_eq!(frame.echoes, alone.echoes, "world {w} alone");
+        assert_eq!(frame.detections, alone.detections, "world {w} alone");
+
+        let mut cpu_query = RigidRays {
+            scene: &single,
+            caster: &mut caster,
+        };
+        let own = radar(w)
+            .scan(&mut cpu_query, pose(), single_mount, &single_surfaces)
+            .unwrap();
+        assert_eq!(own.detections.len(), frame.detections.len(), "world {w}");
+        for (c, g) in own.detections.iter().zip(&frame.detections) {
+            assert!((c.range - g.range).abs() < 1e-3, "{c:?} {g:?}");
+            assert!((c.azimuth - g.azimuth).abs() < 1e-3, "{c:?} {g:?}");
+            assert!(
+                (c.radial_velocity - g.radial_velocity).abs() < 1e-3,
+                "{c:?} {g:?}"
+            );
+            assert!((c.power_dbm - g.power_dbm).abs() < 0.2, "{c:?} {g:?}");
+        }
     }
 }

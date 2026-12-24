@@ -491,9 +491,7 @@ impl TiledCamera {
                 state.body_q.device_buffer_for(&self.device)?;
             }
         }
-        let shape_count = u32::try_from(scene.model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
-        Ok((pixels, shape_count))
+        Ok((pixels, scene.colors().0))
     }
 
     /// Encode selected channels into a leased frame; scene/state/producer borrows last through submission.
@@ -577,7 +575,7 @@ impl TiledCamera {
                     if shape_count == 0 {
                         self.empty_color.device_buffer_current()?
                     } else {
-                        scene.model.shape_color.device_buffer_current()?
+                        scene.colors().1.device_buffer_current()?
                     },
                     &outputs[0],
                     &outputs[1],
@@ -883,12 +881,18 @@ impl TiledCamera {
                 "camera: inconsistent state or output sizes".into(),
             ));
         }
-        let shape_count = u32::try_from(model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
+        let (shape_count, colors) = match scene {
+            Some(scene) => scene.colors(),
+            None => (
+                u32::try_from(model.shape_count)
+                    .map_err(|_| Error::Solver("camera: too many shapes".into()))?,
+                &model.shape_color,
+            ),
+        };
         if model.body_count != 0 {
             state.body_q.device_buffer_current()?;
         }
-        if shape_count != 0 {
+        if model.shape_count != 0 {
             model.shape_geom_kind.device_buffer_current()?;
             model.shape_geom_data.device_buffer_current()?;
             model.shape_body.device_buffer_current()?;
@@ -902,7 +906,7 @@ impl TiledCamera {
             if shape_count == 0 {
                 self.empty_color.device_buffer_current()?
             } else {
-                model.shape_color.device_buffer_current()?
+                colors.device_buffer_current()?
             },
             self.depth.device_buffer_current()?,
             self.color.device_buffer_current()?,

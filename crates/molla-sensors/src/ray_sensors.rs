@@ -1,12 +1,12 @@
 //! Ray-based sensors on the owned scene: distance and light.
 //!
-//! Distance sensors cast a cone of rays and reduce them as a laser, an
-//! infra-red emitter or a sonar would. Light sensors add direct light from
+//! Distance sensors cast a cone of rays and reduce them as a laser or an
+//! infra-red emitter would. Light sensors add direct light from
 //! host-described sources that a ray finds unblocked, plus sky light. Both
 //! take sensor world poses from the host and cast through a [`RayQuery`]:
 //! the GPU [`SceneRays`] on a [`SensorScene`], the CPU
 //! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
-//! Radar echoes live in [`crate::radar`].
+//! Radar and sonar echoes live in [`crate::radar`] and [`crate::sonar`].
 
 use crate::ray_query::RayQuery;
 #[cfg(feature = "gpu")]
@@ -101,8 +101,6 @@ pub enum DistanceKind {
     Laser,
     /// Gaussian-weighted mean over the cone.
     InfraRed,
-    /// Nearest echo in the cone.
-    Sonar,
 }
 
 /// A distance sensor looking along its frame's +X.
@@ -252,12 +250,6 @@ impl DistanceSensors {
             };
             let (distance, body) = match spec.kind {
                 DistanceKind::Laser => (in_range(own[0].t), own[0].body),
-                DistanceKind::Sonar => own.iter().map(|h| (in_range(h.t), h.body)).fold(
-                    (Real::INFINITY, BodyId::NONE),
-                    |a, b| {
-                        if b.0 < a.0 { b } else { a }
-                    },
-                ),
                 DistanceKind::InfraRed => {
                     let width = (spec.gaussian_width * spec.aperture).max(1e-9);
                     let (mut sum, mut weights) = (0.0, 0.0);

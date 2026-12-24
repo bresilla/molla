@@ -214,10 +214,9 @@ rigid tendon (v1 compatibility).
   joint type a muscle can attach to (1-DoF linear stretch).
 - [`Sim / Featherstone ABA`](../sim/featherstone.md) — torque-
   injection consumer of the per-muscle force.
-- [`Composable actuator pipeline`](./pipeline.md) — currently
-  *separate* from the muscle path (Stage 42 deliberate); muscles
-  feed Featherstone directly without going through the
-  `Delay → Controller → Clamping` chain.
+- [`General actuators`](./general.md): the MuJoCo muscle actuator
+  (`GeneralActuator::muscle`); the Hill-type muscle here drives cable
+  joints directly.
 - References: Zajac 1989 ("Muscle and Tendon: Properties, Models,
   Scaling…"), Thelen 2003 ("Adjustment of Muscle Mechanics Model
   Parameters to Simulate Dynamic Contractions in Older Adults").

@@ -7,9 +7,8 @@ use molla_sim::{
     eval_body_velocities, eval_fk, tendon_kinematics,
 };
 use molla_solvers::{
-    Actuation, SemiImplicitSolver, Solver, apply_actuation_cpu, apply_passive_forces_cpu,
-    apply_tendon_forces_cpu, ellipsoid_fluid, gravity_torques, inertia_box_fluid, passive_forces,
-    tendon_passive_force,
+    SemiImplicitSolver, Solver, apply_passive_forces_cpu, apply_tendon_forces_cpu, ellipsoid_fluid,
+    gravity_torques, inertia_box_fluid, passive_forces, tendon_passive_force,
 };
 
 const PI: Real = std::f64::consts::PI;
@@ -434,7 +433,7 @@ fn tendon_pull_maps_through_the_tendon_jacobian() {
 }
 
 #[test]
-fn compiled_actuators_match_a_host_bank() {
+fn compiled_actuators_drive_like_a_host_bank() {
     let (mut b, _, joints) = arm();
     let servo = GeneralActuator::filtered_position_servo("servo", joints[0], 14.0, 1.2, 0.15, 25.0);
     let motor = GeneralActuator::motor("motor", Transmission::Joint(joints[1])).with_gear(3.0);
@@ -443,21 +442,24 @@ fn compiled_actuators_match_a_host_bank() {
     let model = b.build().unwrap();
     let mut state = model.state().unwrap();
     set_state(&model, &mut state, &[0.2, -0.3], &[0.5, 0.1]);
-    let mut bank = GeneralActuatorBank::new(vec![servo, motor]);
-    let mut actuation = Actuation::new(&model);
-    actuation.ctrl = vec![0.9, -0.4];
+    let mut compiled = GeneralActuatorBank::from_model(&model);
+    let mut host = GeneralActuatorBank::new(vec![servo, motor]);
+    let ctrl = [0.9, -0.4];
     let (mut c1, mut c2) = (model.control(), model.control());
     for _ in 0..5 {
-        let a = apply_actuation_cpu(&model, &state, &mut actuation, None, 0.01, &mut c1).unwrap();
-        let h = bank
-            .apply(&model, &state, &actuation.ctrl, 0.01, &mut c2)
+        let a = compiled
+            .apply(&model, &state, &ctrl, 0.01, &mut c1)
             .unwrap();
+        let h = host.apply(&model, &state, &ctrl, 0.01, &mut c2).unwrap();
         assert_eq!(a, h);
     }
     assert_eq!(
         c1.joint_force.host().unwrap(),
         c2.joint_force.host().unwrap()
     );
-    assert_eq!(actuation.activation[0], bank.actuators[0].activation);
-    assert!(actuation.activation[0] > 0.0);
+    assert_eq!(
+        compiled.actuators[0].activation,
+        host.actuators[0].activation
+    );
+    assert!(compiled.actuators[0].activation > 0.0);
 }

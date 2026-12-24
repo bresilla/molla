@@ -1,4 +1,4 @@
-//! Stage-31 fixed-architecture single-cell LSTM policy controller.
+//! Fixed-architecture single-cell LSTM policy that writes actuator controls on the GPU.
 //!
 //! Mirrors [`super::ControllerNeuralMlp`] one-for-one in shape, but
 //! the cell carries hidden state (`h`) + cell state (`c`) across
@@ -20,16 +20,14 @@
 //! when the caller wants to start a fresh trajectory (scene switch /
 //! episode boundary).
 //!
-//! Use case: stateful policies — recurrent balance / locomotion
-//! controllers, observation-history aggregators, etc. — that need to
-//! remember context across timesteps but should still inference
-//! entirely on-device alongside the rest of the actuator pipeline.
+//! Stateful policies (recurrent balance or locomotion controllers) write their
+//! outputs into the controls of a [`GpuActuatorBank`] with [`ControllerNeuralLstm::step`].
 
+use crate::GpuActuatorBank;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_kernels::ActuatorNeuralLstmKernel;
 use molla_math::Real;
-use molla_sim::Control;
 use molla_storage::{Buffer, BufferUsage};
 
 /// Construction-time configuration for [`ControllerNeuralLstm`].
@@ -97,9 +95,10 @@ pub struct ControllerNeuralLstm {
     input_dim: u32,
     hidden_dim: u32,
     output_dim: u32,
-    /// Per-output DOF index — `outputs[i]` lands in
-    /// `joint_force[dof_indices[i]]` after the scatter pass.
-    dof_indices: Buffer<u32>,
+    /// Bank control written by each output.
+    targets: Buffer<u32>,
+    /// Highest target, checked against the bank at each step.
+    max_target: u32,
     /// Network input vector. Updated host-side every substep via
     /// [`Self::set_inputs`].
     inputs: Buffer<Real>,
@@ -131,18 +130,10 @@ pub struct ControllerNeuralLstm {
 }
 
 impl ControllerNeuralLstm {
-    /// Allocate buffers + GPU resources for a fresh LSTM. Weights and
-    /// hidden / cell states all start at zero — call
-    /// [`Self::set_weights`] before stepping the pipeline if you have
-    /// pre-trained parameters.
+    /// Allocate buffers and GPU resources for a fresh LSTM with zero weights and state.
     ///
-    /// `dof_indices` maps each network output index to the DOF that
-    /// receives the output. Length must equal `output_dim`.
-    pub fn new(
-        engine: &Engine,
-        cfg: ControllerNeuralLstmConfig,
-        dof_indices: &[u32],
-    ) -> Result<Self> {
+    /// `targets[i]` is the bank control written by output `i`: one per output, no repeats.
+    pub fn new(engine: &Engine, cfg: ControllerNeuralLstmConfig, targets: &[u32]) -> Result<Self> {
         if cfg.input_dim == 0 || cfg.hidden_dim == 0 || cfg.output_dim == 0 {
             return Err(Error::Solver(
                 "ControllerNeuralLstm::new: all dims must be > 0".into(),
@@ -155,19 +146,19 @@ impl ControllerNeuralLstm {
                     .into(),
             ));
         }
-        if dof_indices.len() != cfg.output_dim as usize {
+        if targets.len() != cfg.output_dim as usize {
             return Err(Error::Solver(format!(
-                "ControllerNeuralLstm::new: dof_indices.len()={} expected {}",
-                dof_indices.len(),
+                "ControllerNeuralLstm::new: targets.len()={} expected {}",
+                targets.len(),
                 cfg.output_dim
             )));
         }
-        for i in 0..dof_indices.len() {
-            for j in (i + 1)..dof_indices.len() {
-                if dof_indices[i] == dof_indices[j] {
+        for i in 0..targets.len() {
+            for j in (i + 1)..targets.len() {
+                if targets[i] == targets[j] {
                     return Err(Error::Solver(format!(
-                        "ControllerNeuralLstm::new: duplicate dof {} at outputs {i} and {j}",
-                        dof_indices[i]
+                        "ControllerNeuralLstm::new: duplicate target {} at outputs {i} and {j}",
+                        targets[i]
                     )));
                 }
             }
@@ -184,7 +175,7 @@ impl ControllerNeuralLstm {
 
         let dims = expected_weight_dims(cfg.input_dim, cfg.hidden_dim, cfg.output_dim);
 
-        let mut dof_b = Buffer::from_vec(dof_indices.to_vec(), BufferUsage::Storage);
+        let mut targets_b = Buffer::from_vec(targets.to_vec(), BufferUsage::Storage);
         let mut inputs = Buffer::from_vec(
             vec![0.0 as Real; cfg.input_dim as usize],
             BufferUsage::Storage,
@@ -218,7 +209,7 @@ impl ControllerNeuralLstm {
         let mut w_y = Buffer::from_vec(vec![0.0 as Real; dims.w_y], BufferUsage::Storage);
         let mut b_y = Buffer::from_vec(vec![0.0 as Real; dims.b_y], BufferUsage::Storage);
 
-        dof_b.ensure_device(&device)?;
+        targets_b.ensure_device(&device)?;
         inputs.ensure_device(&device)?;
         outputs.ensure_device(&device)?;
         h_state.ensure_device(&device)?;
@@ -238,7 +229,7 @@ impl ControllerNeuralLstm {
         w_y.ensure_device(&device)?;
         b_y.ensure_device(&device)?;
 
-        dof_b.upload(&queue)?;
+        targets_b.upload(&queue)?;
         inputs.upload(&queue)?;
         outputs.upload(&queue)?;
         h_state.upload(&queue)?;
@@ -263,7 +254,8 @@ impl ControllerNeuralLstm {
             input_dim: cfg.input_dim,
             hidden_dim: cfg.hidden_dim,
             output_dim: cfg.output_dim,
-            dof_indices: dof_b,
+            targets: targets_b,
+            max_target: targets.iter().copied().max().unwrap_or(0),
             inputs,
             outputs,
             h_state,
@@ -419,10 +411,7 @@ impl ControllerNeuralLstm {
         Ok(())
     }
 
-    /// Read the most recent network outputs back to the host. Useful
-    /// for UI readouts; the pipeline's scatter pass already lands the
-    /// outputs in `joint_force` device-side, so this is purely
-    /// diagnostic.
+    /// Read the most recent network outputs back to the host.
     pub fn download_outputs(
         &mut self,
         device: &wgpu::Device,
@@ -454,10 +443,8 @@ impl ControllerNeuralLstm {
         Ok(self.c_state.host()?.to_vec())
     }
 
-    /// Pure forward pass — runs the LSTM cell + linear projection and
-    /// updates `h`, `c`, `outputs` on-device. Does NOT scatter into
-    /// `joint_force`. Call [`Self::download_outputs`] (or the
-    /// hidden-state download helpers) to inspect the result host-side.
+    /// Forward pass only: runs the cell and the projection and updates `h`, `c` and
+    /// `outputs` on the device; read them with the download helpers.
     pub fn forward(&mut self, engine: &Engine) -> Result<()> {
         let device = engine
             .device()
@@ -494,51 +481,30 @@ impl ControllerNeuralLstm {
         )
     }
 
-    /// Pipeline-flavoured step: forward pass, then scatter outputs
-    /// into `Control.joint_force` via the registered DOF indices.
-    pub fn step(&mut self, engine: &Engine, control: &mut Control) -> Result<()> {
+    /// Forward pass, then write output `i` into control `targets[i]` of `bank`.
+    pub fn step(&mut self, engine: &Engine, bank: &mut GpuActuatorBank) -> Result<()> {
+        if self.max_target as usize >= bank.actuator_count() {
+            return Err(Error::Solver(format!(
+                "ControllerNeuralLstm::step: target {} outside a bank of {} actuators",
+                self.max_target,
+                bank.actuator_count()
+            )));
+        }
+        self.forward(engine)?;
         let device = engine
             .device()
-            .ok_or_else(|| Error::Gpu("ControllerNeuralLstm::step: no device".into()))?
-            .clone();
+            .ok_or_else(|| Error::Gpu("ControllerNeuralLstm::step: no device".into()))?;
         let queue = engine
             .queue()
-            .ok_or_else(|| Error::Gpu("ControllerNeuralLstm::step: no queue".into()))?
-            .clone();
-        self.kernel.dispatch_forward(
-            &device,
-            &queue,
-            &self.inputs,
-            &mut self.outputs,
-            &mut self.h_state,
-            &mut self.c_state,
-            &self.w_i,
-            &self.u_i,
-            &self.b_i,
-            &self.w_f,
-            &self.u_f,
-            &self.b_f,
-            &self.w_g,
-            &self.u_g,
-            &self.b_g,
-            &self.w_o,
-            &self.u_o,
-            &self.b_o,
-            &self.w_y,
-            &self.b_y,
-            self.input_dim,
-            self.hidden_dim,
-            self.output_dim,
-        )?;
+            .ok_or_else(|| Error::Gpu("ControllerNeuralLstm::step: no queue".into()))?;
         self.kernel.dispatch_scatter(
-            &device,
-            &queue,
+            device,
+            queue,
             &self.outputs,
-            &self.dof_indices,
-            &mut control.joint_force,
+            &self.targets,
+            bank.ctrl_mut(),
             self.output_dim,
-        )?;
-        Ok(())
+        )
     }
 }
 
