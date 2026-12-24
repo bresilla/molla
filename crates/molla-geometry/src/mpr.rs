@@ -27,53 +27,9 @@
 //!
 //! All routines are pure CPU. A WGSL port is deferred to Stage 28.1.
 
-use molla_math::{Real, Transform, Vec3};
-use molla_sim::ShapeGeometry;
+use molla_math::{Real, Vec3};
 
-use crate::support::support_with_hulls;
-
-/// Trait for any convex shape exposing a support map. The MPR
-/// algorithm only ever talks to a shape via this trait; the same
-/// interface works for analytic primitives, convex hulls, and ad-hoc
-/// per-test fixtures (closures, mocks).
-pub trait SupportFn {
-    /// Point on the shape farthest along `dir` (world frame). `dir`
-    /// need not be unit-length; if it is zero, any point is valid.
-    fn support(&self, dir: Vec3) -> Vec3;
-}
-
-/// Adapter wrapping a `(ShapeGeometry, Transform, hulls)` triple as a
-/// `SupportFn`. Construct with [`ShapeSupport::new`] / [`ShapeSupport::with_hulls`].
-pub struct ShapeSupport<'a> {
-    geom: ShapeGeometry,
-    xf: &'a Transform,
-    hulls: &'a [Vec<Vec3>],
-}
-
-impl<'a> ShapeSupport<'a> {
-    /// Convenience constructor for shapes that don't reference the
-    /// hull table (everything except `ShapeGeometry::ConvexHull`).
-    pub fn new(geom: ShapeGeometry, xf: &'a Transform) -> Self {
-        Self {
-            geom,
-            xf,
-            hulls: &[],
-        }
-    }
-
-    /// Constructor with explicit hull table — required for
-    /// `ShapeGeometry::ConvexHull { hull_id }` to resolve.
-    pub fn with_hulls(geom: ShapeGeometry, xf: &'a Transform, hulls: &'a [Vec<Vec3>]) -> Self {
-        Self { geom, xf, hulls }
-    }
-}
-
-impl<'a> SupportFn for ShapeSupport<'a> {
-    #[inline]
-    fn support(&self, dir: Vec3) -> Vec3 {
-        support_with_hulls(self.geom, self.xf, dir, self.hulls)
-    }
-}
+use crate::support::SupportMap;
 
 /// MPR contact manifold — single canonical contact point, normal,
 /// and depth, plus closest points on each shape. Mirrors EPA's
@@ -104,7 +60,7 @@ struct Sp {
 }
 
 #[inline]
-fn pair_support<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(a: &A, b: &B, dir: Vec3) -> Sp {
+fn pair_support<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B, dir: Vec3) -> Sp {
     let pa = a.support(dir);
     let pb = b.support(-dir);
     Sp {
@@ -120,10 +76,7 @@ fn pair_support<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(a: &A, b: &B, dir:
 /// then return the difference. This is interior to `A − B` because
 /// the Minkowski difference is the set `{a − b : a ∈ A, b ∈ B}` and
 /// the centroid difference is a particular instance.
-fn interior_point<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(a: &A, b: &B) -> Sp {
-    // Use orthogonal direction pairs to get a stable centre estimate
-    // even on shapes whose +X/−X support pair degenerates (a flat
-    // plate normal to X collapses both supports to the same point).
+fn interior_point<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(a: &A, b: &B) -> Sp {
     let dirs = [Vec3::X, -Vec3::X, Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
     let mut a_sum = Vec3::ZERO;
     let mut b_sum = Vec3::ZERO;
@@ -151,7 +104,7 @@ fn interior_point<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(a: &A, b: &B) ->
 /// Returns `Some(Manifold)` on overlap (or surface contact) and
 /// `None` when the shapes are strictly disjoint. The shapes are
 /// assumed convex; behaviour on non-convex inputs is undefined.
-pub fn mpr_collide<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(
+pub fn mpr_collide<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     a: &A,
     b: &B,
     tolerance: Real,
@@ -269,7 +222,7 @@ pub fn mpr_collide<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(
 ///   plane → converged. Return the manifold.
 /// * Otherwise replace whichever of (v1, v2, v3) keeps the new
 ///   tetrahedron (v0, v1, v2, v3) bracketing the ray v0 → origin.
-fn refine_portal<A: SupportFn + ?Sized, B: SupportFn + ?Sized>(
+fn refine_portal<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     a: &A,
     b: &B,
     v0: Sp,
@@ -423,24 +376,21 @@ fn barycentric(a: Vec3, b: Vec3, c: Vec3, p: Vec3) -> (Real, Real, Real) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use molla_math::Quat;
+    use crate::support::Placed;
+    use molla_math::{Quat, Transform};
+    use molla_sim::ShapeGeometry;
 
-    #[test]
-    fn shape_support_adapter_matches_support_fn() {
-        // Sanity check the ShapeSupport adapter delegates correctly.
-        let xf = Transform::IDENTITY;
-        let s = ShapeSupport::new(ShapeGeometry::Sphere { radius: 2.0 }, &xf);
-        let p = s.support(Vec3::X);
-        assert!((p - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-12);
+    fn placed(geom: ShapeGeometry, xf: Transform) -> Placed<'static> {
+        Placed { geom, xf, hulls: &[] }
     }
 
     #[test]
     fn mpr_overlapping_spheres_returns_overlap() {
-        // Two unit spheres centres 1.5 apart → 0.5 overlap along +X.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(1.5, 0.0, 0.0));
-        let a = ShapeSupport::new(ShapeGeometry::Sphere { radius: 1.0 }, &xf_a);
-        let b = ShapeSupport::new(ShapeGeometry::Sphere { radius: 1.0 }, &xf_b);
+        let a = placed(ShapeGeometry::Sphere { radius: 1.0 }, Transform::IDENTITY);
+        let b = placed(
+            ShapeGeometry::Sphere { radius: 1.0 },
+            Transform::from_translation(Vec3::new(1.5, 0.0, 0.0)),
+        );
         let m = mpr_collide(&a, &b, 1e-6, 64).expect("expected overlap");
         assert!(
             (m.depth - 0.5).abs() < 5e-2,
@@ -456,24 +406,21 @@ mod tests {
 
     #[test]
     fn mpr_separated_spheres_returns_none() {
-        // Centres 3 apart, radii 1 each → 1.0 gap.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(3.0, 0.0, 0.0));
-        let a = ShapeSupport::new(ShapeGeometry::Sphere { radius: 1.0 }, &xf_a);
-        let b = ShapeSupport::new(ShapeGeometry::Sphere { radius: 1.0 }, &xf_b);
+        let a = placed(ShapeGeometry::Sphere { radius: 1.0 }, Transform::IDENTITY);
+        let b = placed(
+            ShapeGeometry::Sphere { radius: 1.0 },
+            Transform::from_translation(Vec3::new(3.0, 0.0, 0.0)),
+        );
         assert!(mpr_collide(&a, &b, 1e-6, 64).is_none());
     }
 
     #[test]
     fn mpr_box_box_shallow_overlap() {
-        // Identical unit boxes, 1.8 apart along +X → 0.2 shallow overlap.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::from_translation(Vec3::new(1.8, 0.0, 0.0));
         let g = ShapeGeometry::Box {
             half_extents: Vec3::splat(1.0),
         };
-        let a = ShapeSupport::new(g, &xf_a);
-        let b = ShapeSupport::new(g, &xf_b);
+        let a = placed(g, Transform::IDENTITY);
+        let b = placed(g, Transform::from_translation(Vec3::new(1.8, 0.0, 0.0)));
         let m = mpr_collide(&a, &b, 1e-6, 64).expect("expected overlap");
         assert!((m.depth - 0.2).abs() < 1e-2, "depth: {}", m.depth);
         assert!(
@@ -485,17 +432,17 @@ mod tests {
 
     #[test]
     fn mpr_rotated_box_overlap() {
-        // Box A at origin, box B rotated 45° about Y, partly overlapping.
-        let xf_a = Transform::IDENTITY;
-        let xf_b = Transform::new(
-            Vec3::new(1.4, 0.0, 0.0),
-            Quat::from_rotation_y(std::f64::consts::FRAC_PI_4),
-        );
         let g = ShapeGeometry::Box {
             half_extents: Vec3::splat(1.0),
         };
-        let a = ShapeSupport::new(g, &xf_a);
-        let b = ShapeSupport::new(g, &xf_b);
+        let a = placed(g, Transform::IDENTITY);
+        let b = placed(
+            g,
+            Transform::new(
+                Vec3::new(1.4, 0.0, 0.0),
+                Quat::from_rotation_y(std::f64::consts::FRAC_PI_4),
+            ),
+        );
         let m = mpr_collide(&a, &b, 1e-6, 64).expect("overlap");
         assert!(m.depth > 0.0);
     }

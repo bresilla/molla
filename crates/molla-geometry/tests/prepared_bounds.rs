@@ -1,6 +1,6 @@
 use molla_core::BodyId;
+use molla_geometry::CollisionPipeline;
 use molla_geometry::shape_world::{PreparedShapeBounds, shape_world_aabb};
-use molla_geometry::{CollisionPipeline, NarrowPhaseBackend};
 use molla_math::{Quat, Transform, Vec3};
 use molla_sim::{BodyParams, Contacts, Heightfield, Model, ModelBuilder, State};
 
@@ -64,50 +64,50 @@ fn equal_contacts(a: &Contacts, b: &Contacts) {
         a.body_contact_indices.host().unwrap(),
         b.body_contact_indices.host().unwrap()
     );
+    assert_eq!(a.dist, b.dist);
+    assert_eq!(a.id, b.id);
 }
 
 #[test]
 fn prepared_contacts_match_fresh_bounds_across_substeps_and_filters() {
     let (model, mut state) = fixture(17);
     let bounds = PreparedShapeBounds::new(&model);
-    for backend in [NarrowPhaseBackend::Gjk, NarrowPhaseBackend::MprCpu] {
-        let mut cached = CollisionPipeline::new().with_narrow_phase_backend(backend);
-        let mut oracle = CollisionPipeline::new().with_narrow_phase_backend(backend);
-        let mut a = Contacts::with_capacity(64);
-        let mut b = Contacts::with_capacity(64);
-        let mut contacts_seen = 0;
-        for tick in 0..40 {
-            state.body_q.host_mut().unwrap()[0] = Transform::new(
-                Vec3::new(10.0, -1.0 + tick as f64 * 0.05, 0.0),
-                Quat::from_rotation_z(tick as f64 * 0.003),
-            );
-            state.body_q.host_mut().unwrap()[1].position.y = 0.1 + (tick % 7) as f64 * 0.04;
-            let excluded = |a: Option<BodyId>, b: Option<BodyId>| {
-                tick % 3 == 0 && [a, b].contains(&Some(BodyId(1)))
-            };
-            cached
-                .collide_prepared(&bounds, &state, &mut a, excluded)
-                .unwrap();
-            oracle
-                .collide_filtered(&model, &state, &mut b, excluded)
-                .unwrap();
-            equal_contacts(&a, &b);
-            assert_eq!(
-                cached.last_broad_phase_pair_count(),
-                oracle.last_broad_phase_pair_count()
-            );
-            contacts_seen += a.count;
-            for shape in 0..model.shape_count {
-                for margin in [0.0, 0.01, 0.5] {
-                    let a = bounds.world_aabb(&state, shape, margin);
-                    let b = shape_world_aabb(&model, &state, shape, margin);
-                    assert_eq!(a.min, b.min);
-                    assert_eq!(a.max, b.max);
-                }
+    let mut cached = CollisionPipeline::new();
+    let mut oracle = CollisionPipeline::new();
+    let mut a = Contacts::with_capacity(64);
+    let mut b = Contacts::with_capacity(64);
+    let mut contacts_seen = 0;
+    for tick in 0..40 {
+        state.body_q.host_mut().unwrap()[0] = Transform::new(
+            Vec3::new(10.0, -1.0 + tick as f64 * 0.05, 0.0),
+            Quat::from_rotation_z(tick as f64 * 0.003),
+        );
+        state.body_q.host_mut().unwrap()[1].position.y = 0.1 + (tick % 7) as f64 * 0.04;
+        let excluded = |a: Option<BodyId>, b: Option<BodyId>| {
+            tick % 3 == 0 && [a, b].contains(&Some(BodyId(1)))
+        };
+        cached
+            .collide_prepared(&bounds, &state, &mut a, excluded)
+            .unwrap();
+        oracle
+            .collide_filtered(&model, &state, &mut b, excluded)
+            .unwrap();
+        equal_contacts(&a, &b);
+        assert_eq!(
+            cached.last_broad_phase_pair_count(),
+            oracle.last_broad_phase_pair_count()
+        );
+        contacts_seen += a.count;
+        for shape in 0..model.shape_count {
+            for margin in [0.0, 0.01, 0.5] {
+                let a = bounds.world_aabb(&state, shape, margin);
+                let b = shape_world_aabb(&model, &state, shape, margin);
+                assert_eq!(a.min, b.min);
+                assert_eq!(a.max, b.max);
             }
         }
-        assert!(contacts_seen > 0);
     }
+    assert!(contacts_seen > 0);
 }
 
 #[test]

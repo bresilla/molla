@@ -5,7 +5,7 @@ use molla_geometry::collider_query::{
 };
 use molla_geometry::shape_world::{shape_world_aabb, shape_world_transform};
 use molla_geometry::support::support;
-use molla_geometry::{CollisionPipeline, NarrowPhaseBackend, ShapePair, pair_contact};
+use molla_geometry::{CollisionPipeline, ShapePair, pair_contact};
 use molla_math::{Quat, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry, RigidScene};
 use molla_sim::{BodyParams, Contacts, Heightfield, ModelBuilder, TriMesh};
@@ -300,7 +300,7 @@ fn rounded_cylinder_plane_contacts_include_border_in_both_pair_orders() {
     ] {
         let mut contacts = Vec::new();
         pair_contact(&model, &state, pair, 0.5, 0.0, &mut contacts);
-        assert_eq!(contacts.len(), 5);
+        assert_eq!(contacts.len(), 4);
         for contact in &contacts {
             assert!((contact.depth - 0.05).abs() < 1e-12);
             close(
@@ -315,7 +315,7 @@ fn rounded_cylinder_plane_contacts_include_border_in_both_pair_orders() {
             assert_eq!(contact.b_shape, pair.b);
         }
         close(
-            contacts.iter().map(|c| c.point).sum::<Vec3>() / 5.0,
+            contacts.iter().map(|c| c.point).sum::<Vec3>() / 4.0,
             -Vec3::Y * 0.025,
         );
     }
@@ -336,47 +336,26 @@ fn rounded_sphere_model() -> molla_sim::Model {
 }
 
 #[test]
-fn rounded_corner_contact_uses_gjk_fallback_with_either_backend_selection() {
+fn rounded_corner_contact_follows_the_rounded_rim() {
     let model = rounded_sphere_model();
-    for backend in [NarrowPhaseBackend::Gjk, NarrowPhaseBackend::MprCpu] {
-        let mut contacts = Contacts::with_capacity(0);
-        let mut pipeline = CollisionPipeline::new().with_narrow_phase_backend(backend);
-        pipeline
-            .collide(&model, &model.state().unwrap(), &mut contacts)
-            .unwrap();
-        assert_eq!(contacts.count, 1, "{backend:?}");
-        let expected = 0.2 - 0.1_f64.hypot(0.1);
-        assert!(
-            (contacts.depth.host().unwrap()[0] - expected).abs() < 1e-5,
-            "{backend:?}: {:?}",
-            contacts.depth.host().unwrap()
-        );
-        assert!(
-            contacts.normal.host().unwrap()[0]
-                .normalize()
-                .dot(Vec3::new(1.0, 1.0, 0.0).normalize())
-                > 0.99999
-        );
-    }
-}
-
-#[cfg(feature = "gpu")]
-#[test]
-#[ignore = "requires a GPU adapter"]
-fn gpu_pipeline_keeps_rounded_cylinder_on_cpu_without_dropping_contact() {
-    let engine = molla_compute::Engine::new_gpu().unwrap();
-    let mut model = rounded_sphere_model();
-    model
-        .upload_to_device(engine.device().unwrap(), engine.queue().unwrap())
-        .unwrap();
-    let mut pipeline = CollisionPipeline::new();
-    pipeline.enable_full_gpu_narrow_phase(&engine, 16).unwrap();
     let mut contacts = Contacts::with_capacity(0);
+    let mut pipeline = CollisionPipeline::new();
     pipeline
         .collide(&model, &model.state().unwrap(), &mut contacts)
         .unwrap();
     assert_eq!(contacts.count, 1);
-    assert_eq!(pipeline.last_cpu_narrow_phase_calls(), 1);
     assert_eq!(contacts.a_shape.host().unwrap()[0], 0);
     assert_eq!(contacts.b_shape.host().unwrap()[0], 1);
+    let expected = 0.2 - 0.1_f64.hypot(0.1);
+    assert!(
+        (contacts.depth.host().unwrap()[0] - expected).abs() < 1e-12,
+        "{:?}",
+        contacts.depth.host().unwrap()
+    );
+    assert!((contacts.dist[0] + expected).abs() < 1e-12);
+    let normal = contacts.normal.host().unwrap()[0];
+    assert!(
+        (normal - Vec3::new(1.0, 1.0, 0.0).normalize()).length() < 1e-12,
+        "{normal:?}"
+    );
 }

@@ -137,8 +137,16 @@ pub fn collider_shape_view(scene: &RigidScene, id: ColliderHandle) -> Result<Col
                 edges,
             }
         }
+        ColliderGeometry::Triangle { v0, v1, v2 } => ColliderShapeView::ConvexPolyhedron {
+            points: vec![*v0, *v1, *v2],
+            edges: vec![[0, 1], [1, 2], [0, 2]],
+        },
         ColliderGeometry::TriMesh(_)
         | ColliderGeometry::Heightfield(_)
-        | ColliderGeometry::ConvexParts(_) => ColliderShapeView::Other,
+        | ColliderGeometry::ConvexParts(_)
+        | ColliderGeometry::Cone { .. }
+        | ColliderGeometry::Ellipsoid { .. }
+        | ColliderGeometry::Plane { .. }
+        | ColliderGeometry::Sdf(_) => ColliderShapeView::Other,
     })
 }

@@ -113,6 +113,7 @@ scenes! {
     rope_bridge,
     quadrotor,
     sensor_arm,
+    collision_pour,
 }
 
 pub fn find(name: &str) -> Option<&'static Spec> {

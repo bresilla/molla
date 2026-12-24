@@ -440,6 +440,8 @@ pub struct ModelBuilder {
     shape_rolling_friction: Vec<Real>,
     shape_torsional_friction: Vec<Real>,
     shape_restitution: Vec<Real>,
+    shape_margin: Vec<Real>,
+    shape_gap: Vec<Real>,
     meshes: Vec<super::TriMesh>,
     hulls: Vec<Vec<Vec3>>,
     heightfields: Vec<super::Heightfield>,
@@ -1616,7 +1618,7 @@ impl ModelBuilder {
         local_pose: Transform,
     ) -> Result<ShapeId> {
         self.validate_body_for_shape(body, "add_shape_cone")?;
-        if !(half_height > 0.0 && radius > 0.0) {
+        if !(half_height.is_finite() && radius.is_finite() && half_height > 0.0 && radius > 0.0) {
             return Err(Error::Build(format!(
                 "add_shape_cone: half_height ({half_height}) and radius ({radius}) must be > 0"
             )));
@@ -1774,6 +1776,8 @@ impl ModelBuilder {
         self.shape_rolling_friction.push(Real::NAN);
         self.shape_torsional_friction.push(Real::NAN);
         self.shape_restitution.push(Real::NAN);
+        self.shape_margin.push(0.0);
+        self.shape_gap.push(0.0);
         self.shape_collision_group.push(0xffff_ffff);
         self.shape_collision_mask.push(0xffff_ffff);
         // Visual material defaults: white Lambertian.
@@ -1852,6 +1856,32 @@ impl ModelBuilder {
             return Err(Error::Build("shape surface velocity must be finite".into()));
         }
         self.shape_surface_velocity[shape.index()] = velocity;
+        Ok(())
+    }
+
+    /// Contact margin of `shape` (m): contacts act once the surfaces of a
+    /// pair are closer than the larger margin of the two. Default 0.
+    pub fn set_shape_margin(&mut self, shape: ShapeId, margin: Real) -> Result<()> {
+        self.validate_shape_id(shape)?;
+        if !(margin.is_finite() && margin >= 0.0) {
+            return Err(Error::Build(
+                "shape margin must be finite and non-negative".into(),
+            ));
+        }
+        self.shape_margin[shape.index()] = margin;
+        Ok(())
+    }
+
+    /// Contact gap of `shape` (m): contacts out to the larger margin plus
+    /// the larger gap of a pair are reported but carry no force. Default 0.
+    pub fn set_shape_gap(&mut self, shape: ShapeId, gap: Real) -> Result<()> {
+        self.validate_shape_id(shape)?;
+        if !(gap.is_finite() && gap >= 0.0) {
+            return Err(Error::Build(
+                "shape gap must be finite and non-negative".into(),
+            ));
+        }
+        self.shape_gap[shape.index()] = gap;
         Ok(())
     }
 
@@ -3206,6 +3236,8 @@ impl ModelBuilder {
             shape_rolling_friction: Buffer::from_vec(self.shape_rolling_friction, s),
             shape_torsional_friction: Buffer::from_vec(self.shape_torsional_friction, s),
             shape_restitution: Buffer::from_vec(self.shape_restitution, s),
+            shape_margin: self.shape_margin,
+            shape_gap: self.shape_gap,
             meshes: self.meshes,
             hulls: self.hulls,
             heightfields: self.heightfields,

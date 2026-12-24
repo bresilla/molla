@@ -35,8 +35,8 @@
 
 use molla_compute::Engine;
 use molla_geometry::{
-    MPR_DEFAULT_TOLERANCE, MPR_STATUS_FALLBACK, MPR_STATUS_OK, MprKernel, ShapeSupport,
-    decode_mpr_out, mpr_collide,
+    MPR_DEFAULT_TOLERANCE, MPR_STATUS_FALLBACK, MPR_STATUS_OK, MprKernel, Placed, decode_mpr_out,
+    mpr_collide,
 };
 use molla_math::{Mat3, Quat, Real, SpatialInertia, Transform, Vec3 as V3};
 use molla_sim::{BodyParams, ModelBuilder, ShapeGeometry};
@@ -137,8 +137,16 @@ fn add_pair_to_model(b: &mut ModelBuilder, pair: &Pair) -> (u32, u32) {
 }
 
 fn cpu_mpr_for_pair(pair: &Pair) -> Option<molla_geometry::MprManifold> {
-    let a = ShapeSupport::new(pair.geom_a, &pair.xf_a);
-    let b = ShapeSupport::new(pair.geom_b, &pair.xf_b);
+    let a = Placed {
+        geom: pair.geom_a,
+        xf: pair.xf_a,
+        hulls: &[],
+    };
+    let b = Placed {
+        geom: pair.geom_b,
+        xf: pair.xf_b,
+        hulls: &[],
+    };
     mpr_collide(&a, &b, 1e-8, 64)
 }
 

@@ -78,6 +78,9 @@ pub struct XpbdSolver {
     /// from the caller is held fixed across all substeps, while
     /// each substep advances `dt/substeps`. Default 1.
     pub substeps: usize,
+    /// Static-friction anchors by contact id: the point on each side
+    /// that a sticking contact holds together across steps.
+    friction_anchors: std::collections::HashMap<u32, [Vec3; 2]>,
     backend: XpbdBackend,
     /// Device-resident scratch state for GPU multi-substep ping-pong
     /// (host round-trips per substep would defeat the point). Built
@@ -118,6 +121,7 @@ impl XpbdSolver {
             position_iterations: 4,
             velocity_iterations: 8,
             substeps: 1,
+            friction_anchors: Default::default(),
             backend: XpbdBackend::Cpu,
             #[cfg(feature = "gpu")]
             gpu_scratch: None,
@@ -143,6 +147,7 @@ impl XpbdSolver {
             position_iterations: 4,
             velocity_iterations: 8,
             substeps: 1,
+            friction_anchors: Default::default(),
             backend: XpbdBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -459,6 +464,7 @@ impl XpbdSolver {
                     AnchorPose::Host(q) => Some(q),
                     _ => None,
                 },
+                &mut self.friction_anchors,
             ),
             #[cfg(feature = "gpu")]
             XpbdBackend::Gpu(gpu) => {
@@ -589,6 +595,7 @@ fn cpu_step(
     position_iterations: usize,
     velocity_iterations: usize,
     q_at_contact: Option<&[Transform]>,
+    friction_anchors: &mut std::collections::HashMap<u32, [Vec3; 2]>,
 ) -> Result<()> {
     let n = model.body_count;
     let q_in = state_in.body_q.host()?;
@@ -700,12 +707,66 @@ fn cpu_step(
         (Vec::new(), Vec::new())
     };
 
+    // Contacts that reach penetration: those detected at or inside their
+    // margin, and gap or speculative ones the projection closes.
+    let mut touched: Vec<bool> = if n_contacts > 0 {
+        contacts.depth.host()?[..n_contacts]
+            .iter()
+            .map(|&d| d >= 0.0)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
     if n_contacts > 0 {
         let a_idx = contacts.a_index.host()?;
         let b_idx = contacts.b_index.host()?;
         let normal = contacts.normal.host()?;
         let depth = contacts.depth.host()?;
         let point = contacts.point.host()?;
+        let friction = contacts.friction.host()?;
+        let mut normal_load: Vec<Real> = vec![0.0; n_contacts];
+        let mut sticking = vec![false; n_contacts];
+        // Static-friction anchors: world points for the world body,
+        // body-local points otherwise; kept across steps by contact id.
+        let ids = (contacts.id.len() >= n_contacts).then(|| &contacts.id[..n_contacts]);
+        let held: Vec<[Vec3; 2]> = (0..n_contacts)
+            .map(|c| {
+                let stored = ids.and_then(|ids| friction_anchors.get(&ids[c]));
+                stored.copied().unwrap_or_else(|| {
+                    let side = |body: usize, local: Vec3| {
+                        if body >= n {
+                            point[c]
+                        } else if is_static_or_kinematic(flags, body) {
+                            q_anchor[body].inverse_transform_point(point[c])
+                        } else {
+                            local
+                        }
+                    };
+                    [
+                        side(a_idx[c] as usize, p_a_local[c]),
+                        side(b_idx[c] as usize, p_b_local[c]),
+                    ]
+                })
+            })
+            .collect();
+        // Where an anchor lies at the end of the substep; immovable
+        // bodies carry theirs along their own velocity.
+        let anchor_at = |q: &[Transform], body: usize, local: Vec3| {
+            if body >= n {
+                local
+            } else if is_static_or_kinematic(flags, body) {
+                let p = q_in[body].transform_point(local);
+                if flags[body] & BodyFlags::FIXED != 0 {
+                    p
+                } else {
+                    let r = p - com_world(q_in[body], body_com[body]);
+                    p + (qd_in[body].linear + qd_in[body].angular.cross(r)) * dt
+                }
+            } else {
+                q[body].transform_point(local)
+            }
+        };
 
         // Jacobi-style relaxation (matches Newton's
         // `solve_body_contact_positions` + `apply_body_deltas`). Each
@@ -789,21 +850,55 @@ fn cpu_step(
                 }
 
                 let current = initial + (p_a_now - p_b_now).dot(n_ab);
-                if current <= 0.0 {
+                let mut pushed = false;
+                if current > 0.0 {
+                    touched[c] = true;
+                    let lambda = current / denom;
+                    normal_load[c] = normal_load[c].max(lambda);
+                    pushed = true;
+                    if !kin_a {
+                        lin_delta[a] -= n_ab * lambda;
+                        ang_delta[a] -= ra_x_n * lambda;
+                        weight[a] += 1.0;
+                    }
+                    if !kin_b && b < lin_delta.len() {
+                        lin_delta[b] += n_ab * lambda;
+                        ang_delta[b] += rb_x_n * lambda;
+                        weight[b] += 1.0;
+                    }
+                }
+
+                // Static friction: pull the anchors together tangentially
+                // while the needed multiplier stays inside the cone.
+                sticking[c] = false;
+                if normal_load[c] <= 0.0 || friction[c] <= 0.0 {
                     continue;
                 }
-
-                let lambda = current / denom;
-
+                let moved = anchor_at(&q_pred, a, held[c][0]) - anchor_at(&q_pred, b, held[c][1]);
+                let slip = moved - n_ab * moved.dot(n_ab);
+                let slip_len = slip.length();
+                if !(slip_len > 0.0) {
+                    sticking[c] = true;
+                    continue;
+                }
+                let t_hat = slip / slip_len;
+                let (ra_x_t, rb_x_t) = (r_a.cross(t_hat), r_b.cross(t_hat));
+                let denom_t =
+                    inv_m_a + inv_m_b + ra_x_t.dot(i_inv_a * ra_x_t) + rb_x_t.dot(i_inv_b * rb_x_t);
+                let lambda_t = slip_len / denom_t;
+                if !(denom_t > 0.0) || lambda_t > friction[c] * normal_load[c] {
+                    continue;
+                }
+                sticking[c] = true;
                 if !kin_a {
-                    lin_delta[a] -= n_ab * lambda;
-                    ang_delta[a] -= ra_x_n * lambda;
-                    weight[a] += 1.0;
+                    lin_delta[a] -= t_hat * lambda_t;
+                    ang_delta[a] -= ra_x_t * lambda_t;
+                    weight[a] += if pushed { 0.0 } else { 1.0 };
                 }
                 if !kin_b && b < lin_delta.len() {
-                    lin_delta[b] += n_ab * lambda;
-                    ang_delta[b] += rb_x_n * lambda;
-                    weight[b] += 1.0;
+                    lin_delta[b] += t_hat * lambda_t;
+                    ang_delta[b] += rb_x_t * lambda_t;
+                    weight[b] += if pushed { 0.0 } else { 1.0 };
                 }
             }
 
@@ -821,6 +916,16 @@ fn cpu_step(
                 q_pred[i].rotation = apply_rotation_delta(q_pred[i].rotation, dtheta);
             }
         }
+
+        // Keep the anchors of contacts that stuck; the rest start afresh.
+        friction_anchors.clear();
+        if let Some(ids) = ids {
+            for c in (0..n_contacts).filter(|&c| sticking[c]) {
+                friction_anchors.insert(ids[c], held[c]);
+            }
+        }
+    } else {
+        friction_anchors.clear();
     }
 
     // ── 2b. Equality-constraint projection (CONNECT / WELD) ──
@@ -878,6 +983,9 @@ fn cpu_step(
         let mut v_weight = vec![0.0_f64; n];
 
         for c in 0..n_contacts {
+            if !touched[c] {
+                continue;
+            }
             let a = a_idx[c] as usize;
             let b = b_idx[c] as usize;
             let n_ab = normal[c];
