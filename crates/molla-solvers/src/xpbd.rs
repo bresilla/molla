@@ -1157,6 +1157,7 @@ fn cpu_step(
             model,
             &p_in,
             &v_in,
+            state_out.body_q.host()?,
             &mut p_out,
             &mut v_out,
             dt,
@@ -1505,6 +1506,7 @@ pub(crate) fn step_particles(
     model: &Model,
     particle_q_in: &[Vec3],
     particle_qd_in: &[Vec3],
+    body_q: &[Transform],
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
     dt: Real,
@@ -1512,6 +1514,11 @@ pub(crate) fn step_particles(
 ) -> Result<()> {
     if model.particle_count == 0 {
         return Ok(());
+    }
+    if model.membrane_count > 0 || model.hinge_count > 0 || model.tet_count > 0 {
+        return Err(Error::Solver(
+            "XPBD particles solve springs only; use VbdSolver for membranes, hinges and tets".into(),
+        ));
     }
     let n = model.particle_count;
     let inv_mass = model.particle_inv_mass.host()?;
@@ -1676,14 +1683,27 @@ pub(crate) fn step_particles(
         }
     }
 
-    // --- 3. Particle vs Y=0 plane (cheap floor collision) ----------
+    // --- 3. Project particles out of the model's collision shapes ---
+    let shape_kind = model.shape_geom_kind.host()?;
+    let shape_data = model.shape_geom_data.host()?;
+    let shape_body = model.shape_body.host()?;
+    let shape_local = model.shape_transform.host()?;
+    let shape_world: Vec<Transform> = (0..model.shape_count)
+        .map(|s| match body_q.get(shape_body[s].max(0) as usize) {
+            Some(q) if shape_body[s] >= 0 => q.compose(&shape_local[s]),
+            _ => shape_local[s],
+        })
+        .collect();
     for i in 0..n {
         if inv_mass[i] <= 0.0 {
             continue;
         }
-        let r = radius[i];
-        if p[i].y < r {
-            p[i].y = r;
+        for s in 0..model.shape_count {
+            let (normal, distance) =
+                crate::vbd::shape_signed_distance(shape_kind[s], shape_world[s], shape_data[s], p[i]);
+            if distance < radius[i] {
+                p[i] += normal * (radius[i] - distance);
+            }
         }
     }
 
