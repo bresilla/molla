@@ -16,6 +16,7 @@ fn material(ke: f64, kd: f64) -> ContactMaterial {
         friction_smoothing: 0.01,
         friction_combine: CoefficientCombineRule::Average,
         friction: None,
+        ..ContactMaterial::default()
     }
 }
 
