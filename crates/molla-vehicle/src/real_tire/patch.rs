@@ -1,181 +1,29 @@
-//! Tire-rig step-response + sweep + brush-evaluation runners.
-//!
-//! Moved out of `real_tire/mod.rs` as part of PLAN_REALTIRE Stream A.
+//! Patch brush: a pressure-dependent contact patch of tread cells, each a
+//! bristle with static and sliding friction, evaluated against a terrain.
 
-use super::super::{TireBrushState, TreadBristle, TreadBristleParams};
+use super::{TireBrushState, TreadBristle, TreadBristleParams};
 use crate::terrain::Terrain;
 
-mod brush_factors;
 mod coverage;
-use brush_factors::BrushFactors;
+mod factors;
+use factors::BrushFactors;
 
 #[cfg(test)]
-mod brush_factor_tests;
+mod factor_tests;
 
 #[cfg(test)]
 mod profile_tests;
 
-use super::super::internal::{
+use super::internal::{
     add, cross, dot, finite_nonnegative, finite_or, finite_positive_or, finite_vec3, normalize,
-    scale, sub,
+    project_to_ground, scale, sub,
 };
-use super::super::surface_material::sanitized_surface_material;
-use super::super::{
-    RealTireContact, RealTireParams, RealWheelOrientation, RealWheelState, SurfaceFilmState,
-    SurfaceMaterial, TireContactCell, TireRigStepResponseConfig, TireRigStepResponsePoint,
-    TireRigSweepPoint, TireWearState, brush_bristle_profile, brush_load_sensitivity,
-    brush_pressure_patch_gain, brush_pressure_stiffness_factor, project_to_ground,
-    sanitize_brush_params, smooth_combined_brush_force, tire_rig_point, tire_rig_step_response,
+use super::surface_material::sanitized_surface_material;
+use super::{
+    RealTireContact, RealTireParams, RealWheelOrientation, RealWheelState, SurfaceMaterial,
+    TireContactCell, brush_bristle_profile, brush_pressure_patch_gain, sanitize_brush_params,
+    smooth_combined_brush_force,
 };
-
-/// Deterministic drive-torque step fixture.
-pub fn tire_rig_step_torque_response(
-    params: &RealTireParams,
-    terrain: &dyn Terrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    drive_torque_after_nm: f64,
-    dt_s: f64,
-    steps: usize,
-) -> Vec<TireRigStepResponsePoint> {
-    tire_rig_step_response(
-        params,
-        terrain,
-        material,
-        TireRigStepResponseConfig {
-            load_n,
-            speed_m_per_s,
-            drive_torque_after_nm,
-            dt_s,
-            steps,
-            ..Default::default()
-        },
-    )
-}
-
-/// Deterministic brake-torque step fixture.
-pub fn tire_rig_step_brake_response(
-    params: &RealTireParams,
-    terrain: &dyn Terrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    brake_torque_after_nm: f64,
-    dt_s: f64,
-    steps: usize,
-) -> Vec<TireRigStepResponsePoint> {
-    tire_rig_step_response(
-        params,
-        terrain,
-        material,
-        TireRigStepResponseConfig {
-            load_n,
-            speed_m_per_s,
-            brake_torque_after_nm,
-            dt_s,
-            steps,
-            ..Default::default()
-        },
-    )
-}
-
-/// Deterministic steer-angle step fixture.
-pub fn tire_rig_step_steer_response(
-    params: &RealTireParams,
-    terrain: &dyn Terrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    steer_angle_after_rad: f64,
-    dt_s: f64,
-    steps: usize,
-) -> Vec<TireRigStepResponsePoint> {
-    tire_rig_step_response(
-        params,
-        terrain,
-        material,
-        TireRigStepResponseConfig {
-            load_n,
-            speed_m_per_s,
-            steer_angle_after_rad,
-            dt_s,
-            steps,
-            ..Default::default()
-        },
-    )
-}
-
-/// Deterministic combined longitudinal/lateral slip grid for tire-rig
-/// validation. Points are emitted with slip ratio as the outer loop and slip
-/// angle as the inner loop.
-pub fn tire_rig_combined_slip_sweep(
-    params: &RealTireParams,
-    terrain: &dyn Terrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    slip_ratios: &[f64],
-    slip_angles_rad: &[f64],
-) -> Vec<TireRigSweepPoint> {
-    let mut points = Vec::with_capacity(slip_ratios.len() * slip_angles_rad.len());
-    for &slip in slip_ratios {
-        for &angle in slip_angles_rad {
-            points.push(tire_rig_point(
-                params,
-                terrain,
-                material,
-                load_n,
-                speed_m_per_s,
-                slip,
-                angle,
-                0.0,
-            ));
-        }
-    }
-    points
-}
-
-/// Deterministic camber sweep for tire-rig validation.
-pub fn tire_rig_camber_sweep(
-    params: &RealTireParams,
-    terrain: &dyn Terrain,
-    material: &SurfaceMaterial,
-    load_n: f64,
-    speed_m_per_s: f64,
-    camber_angles_rad: &[f64],
-) -> Vec<TireRigSweepPoint> {
-    camber_angles_rad
-        .iter()
-        .map(|&camber| {
-            tire_rig_point(
-                params,
-                terrain,
-                material,
-                load_n,
-                speed_m_per_s,
-                0.0,
-                0.0,
-                camber,
-            )
-        })
-        .collect()
-}
-
-pub(crate) fn surface_material_with_terrain_film<T: Terrain + ?Sized>(
-    material: &SurfaceMaterial,
-    terrain: &T,
-    x: f64,
-    z: f64,
-    speed_mps: f64,
-) -> SurfaceMaterial {
-    let base = sanitized_surface_material(material);
-    let water_depth_m = finite_nonnegative(terrain.water_film_depth(x, z));
-    if water_depth_m <= 1.0e-7 {
-        return base;
-    }
-    SurfaceFilmState::wet(water_depth_m).apply_to(base, speed_mps, &TireWearState::default())
-}
 
 /// Solve the hub height that gives `target_load` on flat or heightfield-like
 /// terrain at the current `(x,z)` location.
@@ -483,14 +331,7 @@ fn evaluate_brush_inner<T: Terrain + ?Sized, const CACHED: bool>(
         let slip_speed_cell = wheel_speed - v_long_cell;
         let slip_ratio_cell = (slip_speed_cell / denom_cell).clamp(-8.0, 8.0);
         let lateral_slip_speed_cell = -v_lat_cell;
-        let cell_material = surface_material_with_terrain_film(
-            &material,
-            terrain,
-            world_x,
-            world_z,
-            (slip_speed_cell * slip_speed_cell + lateral_slip_speed_cell * lateral_slip_speed_cell)
-                .sqrt(),
-        );
+        let cell_material = material;
         let terrain_mu = finite_nonnegative(terrain.friction_at(world_x, world_z));
         let friction_scale = (terrain_mu / terrain_mu_ref).clamp(0.0, 3.0);
         let mu_static_cell = cell_material.mu_static * friction_scale;
@@ -593,7 +434,6 @@ fn evaluate_brush_inner<T: Terrain + ?Sized, const CACHED: bool>(
             sliding_count += 1;
         }
         cells.push(TireContactCell {
-            node_index: None,
             local_x,
             local_z,
             penetration,
@@ -677,4 +517,41 @@ fn evaluate_brush_inner<T: Terrain + ?Sized, const CACHED: bool>(
         cells,
         dissipated_power,
     })
+}
+
+/// Contact of a tyre held at the hub height that carries `load`, rolling at
+/// `speed` with commanded slip ratio, slip angle and camber.
+#[cfg(test)]
+pub(crate) fn contact_at_load(
+    params: &RealTireParams,
+    terrain: &dyn Terrain,
+    material: &SurfaceMaterial,
+    load: f64,
+    speed: f64,
+    slip_ratio: f64,
+    slip_angle: f64,
+    camber: f64,
+) -> (f64, RealTireContact) {
+    let hub_height = solve_loaded_tire_hub_height(params, terrain, 0.0, 0.0, load);
+    let normal = terrain.normal(0.0, 0.0);
+    let heading = normalize(project_to_ground([1.0, 0.0, 0.0], normal));
+    let side = normalize(cross(heading, normal));
+    let wheel_up = normalize(add(scale(normal, camber.cos()), scale(side, camber.sin())));
+    let state = RealWheelState {
+        hub_pos: [0.0, hub_height, 0.0],
+        hub_vel: add(
+            scale(heading, speed),
+            scale(side, speed.abs() * slip_angle.tan()),
+        ),
+        heading,
+        omega: speed * (1.0 + slip_ratio) / params.radius.max(1.0e-6),
+    };
+    let contact = evaluate_brush_tire_oriented(
+        params,
+        &state,
+        terrain,
+        material,
+        &RealWheelOrientation { wheel_up },
+    );
+    (hub_height, contact)
 }

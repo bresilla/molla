@@ -1,4 +1,4 @@
-use super::{brush_load_sensitivity, brush_pressure_stiffness_factor};
+use super::super::{brush_load_sensitivity, brush_pressure_stiffness_factor};
 
 pub(super) struct BrushFactors<const CACHED: bool> {
     pressure_pa: f64,

@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn mixed_slip_moment_is_odd_under_lateral_reversal() {
         use crate::FlatTerrain;
-        use crate::real_tire::{RealTireParams, SurfaceMaterial, tire_rig_point};
+        use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
 
         let material = SurfaceMaterial {
             rolling_resistance: 0.0,
@@ -174,24 +174,20 @@ mod tests {
             let mut moments = Vec::new();
             for angle in [0.01, 0.02, 0.035, 0.05, 0.07, 0.095, 0.125, 0.16] {
                 let positive =
-                    tire_rig_point(&params, &terrain, &material, 4200.0, 11.0, 0.08, angle, 0.0)
-                        .telemetry;
-                let negative = tire_rig_point(
+                    contact_at_load(&params, &terrain, &material, 4200.0, 11.0, 0.08, angle, 0.0).1;
+                let negative = contact_at_load(
                     &params, &terrain, &material, 4200.0, 11.0, 0.08, -angle, 0.0,
                 )
-                .telemetry;
-                assert!((positive.normal_load_n - 4200.0).abs() < 1e-6);
-                assert!((negative.normal_load_n - 4200.0).abs() < 1e-6);
+                .1;
+                assert!((positive.normal_load - 4200.0).abs() < 1e-6);
+                assert!((negative.normal_load - 4200.0).abs() < 1e-6);
+                assert!((positive.longitudinal_force - negative.longitudinal_force).abs() < 1e-8);
+                assert!((positive.lateral_force + negative.lateral_force).abs() < 1e-8);
+                assert!((positive.aligning_moment_z + negative.aligning_moment_z).abs() < 1e-8);
                 assert!(
-                    (positive.longitudinal_force_n - negative.longitudinal_force_n).abs() < 1e-8
+                    positive.consumed_friction_budget <= positive.available_friction_budget + 1e-8
                 );
-                assert!((positive.lateral_force_n + negative.lateral_force_n).abs() < 1e-8);
-                assert!((positive.aligning_moment_nm + negative.aligning_moment_nm).abs() < 1e-8);
-                assert!(
-                    positive.consumed_friction_budget_n
-                        <= positive.available_friction_budget_n + 1e-8
-                );
-                moments.push(positive.aligning_moment_nm);
+                moments.push(positive.aligning_moment_z);
             }
             eprintln!("partial coverage mixed-slip moments segments={segments}: {moments:?}");
         }
@@ -200,7 +196,7 @@ mod tests {
     #[test]
     fn static_dynamic_friction_gap_controls_moment_reversal_not_footprint() {
         use crate::FlatTerrain;
-        use crate::real_tire::{RealTireParams, SurfaceMaterial, tire_rig_point};
+        use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
 
         let material = SurfaceMaterial {
             rolling_resistance: 0.0,
@@ -218,24 +214,19 @@ mod tests {
             let mut has_negative = false;
             for angle in [0.01, 0.02, 0.035, 0.05, 0.07, 0.095, 0.125, 0.16] {
                 let variable =
-                    tire_rig_point(&params, &terrain, &material, 4200.0, 11.0, 0.08, angle, 0.0)
-                        .telemetry;
+                    contact_at_load(&params, &terrain, &material, 4200.0, 11.0, 0.08, angle, 0.0).1;
                 let constant =
-                    tire_rig_point(&params, &terrain, &equal, 4200.0, 11.0, 0.08, angle, 0.0)
-                        .telemetry;
-                assert_eq!(variable.normal_load_n, constant.normal_load_n);
-                assert_eq!(
-                    variable.patch.contact_area_m2,
-                    constant.patch.contact_area_m2
-                );
-                assert_eq!(variable.patch.patch_length_m, constant.patch.patch_length_m);
+                    contact_at_load(&params, &terrain, &equal, 4200.0, 11.0, 0.08, angle, 0.0).1;
+                assert_eq!(variable.normal_load, constant.normal_load);
+                assert_eq!(variable.contact_area(), constant.contact_area());
+                assert_eq!(variable.patch_length, constant.patch_length);
                 assert!(
-                    constant.aligning_moment_nm < 0.0,
+                    constant.aligning_moment_z < 0.0,
                     "constant-friction moment {} at {angle}, segments={segments}",
-                    constant.aligning_moment_nm
+                    constant.aligning_moment_z
                 );
-                has_positive |= variable.aligning_moment_nm > 0.1;
-                has_negative |= variable.aligning_moment_nm < -0.1;
+                has_positive |= variable.aligning_moment_z > 0.1;
+                has_negative |= variable.aligning_moment_z < -0.1;
             }
             assert!(has_positive && has_negative);
         }
@@ -244,7 +235,7 @@ mod tests {
     #[test]
     fn matched_load_footprint_obeys_inscribed_polygon_and_circle_bounds() {
         use crate::FlatTerrain;
-        use crate::real_tire::{RealTireParams, SurfaceMaterial, tire_rig_point};
+        use crate::real_tire::{RealTireParams, SurfaceMaterial, contact_at_load};
 
         let material = SurfaceMaterial::dry_asphalt();
         let terrain = FlatTerrain::new(0.0, material.mu_static);
@@ -257,18 +248,18 @@ mod tests {
                 };
                 for load in [1000.0, 3000.0, 5000.0, 8000.0] {
                     let point =
-                        tire_rig_point(&params, &terrain, &material, load, 0.0, 0.0, 0.0, 0.0);
-                    let h = point.hub_height_m;
+                        contact_at_load(&params, &terrain, &material, load, 0.0, 0.0, 0.0, 0.0);
+                    let h = point.0;
                     let inner = params.radius * (std::f64::consts::PI / segments as f64).cos();
                     let lower = 2.0 * (inner * inner - h * h).max(0.0).sqrt();
                     let upper = 2.0 * (params.radius * params.radius - h * h).max(0.0).sqrt();
-                    let patch = point.telemetry.patch;
-                    assert!(patch.patch_length_m >= lower - 1e-12);
-                    assert!(patch.patch_length_m <= upper + 1e-12);
+                    let patch = &point.1;
+                    assert!(patch.patch_length >= lower - 1e-12);
+                    assert!(patch.patch_length <= upper + 1e-12);
                     assert!(
-                        (patch.contact_area_m2 - params.width * patch.patch_length_m).abs() < 1e-12
+                        (patch.contact_area() - params.width * patch.patch_length).abs() < 1e-12
                     );
-                    assert!((point.telemetry.normal_load_n - load).abs() < 1e-6);
+                    assert!((point.1.normal_load - load).abs() < 1e-6);
                 }
             }
         }

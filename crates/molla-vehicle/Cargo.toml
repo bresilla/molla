@@ -5,9 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Wheeled-vehicle simulation for molla — terrain, tires, suspension, driveline."
+description = "Tyres, drivelines, tracks and terrain queries for molla machines."
 
 [lints]
 workspace = true
 
 [dependencies]
+molla-math = { path = "../molla-math" }

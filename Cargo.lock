@@ -1838,6 +1838,9 @@ dependencies = [
 [[package]]
 name = "molla-vehicle"
 version = "0.0.1"
+dependencies = [
+ "molla-math",
+]
 
 [[package]]
 name = "molla_cables"
