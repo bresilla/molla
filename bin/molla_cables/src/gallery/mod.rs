@@ -116,6 +116,7 @@ scenes! {
     rope_bridge,
     quadrotor,
     sensor_arm,
+    sensor_rover,
     collision_pour,
     sand_pour,
     sand_collapse,
