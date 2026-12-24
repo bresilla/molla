@@ -36,7 +36,7 @@ impl ResidentStepper {
         let Some(pipelines) = &self.grouped_refit else {
             return false;
         };
-        let padded = (self.tree.node_count as u32 + 1) / 2;
+        let padded = (self.tree.node_count as u32).div_ceil(2);
         let groups = padded / padded.min(64);
         for (index, dispatch) in [(0, (groups - 1).div_ceil(64)), (1, groups)] {
             if dispatch == 0 {

@@ -70,6 +70,7 @@ fn retained_precise_operator_chain_gpu_contract() {
     bias_chain(true);
 }
 
+#[allow(clippy::assertions_on_constants)]
 fn bias_chain(precise: bool) {
     assert!(molla_core::gpu_metrics::ENABLED);
     let start = std::time::Instant::now();

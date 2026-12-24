@@ -91,8 +91,8 @@ For hot solver loops (XPBD constraint projection, Featherstone
 ABA), molla ships hand-written closed-form adjoints that bypass the tape
 entirely. These live in their own modules:
 
-- [`xpbd_adjoint`](./xpbd_vbd.md) — manual reverse pass over the
-  XPBD distance-constraint Gauss-Seidel loop.
+- [`semi_implicit`](./differentiable.md) — the adjoint of
+  `SemiImplicitSolver`'s rigid-body step.
 - [`featherstone_adjoint`](./featherstone.md) — tape-recorded
   three-sweep ABA adjoint with a hybrid analytic / finite-difference
   per-step Jacobian.
@@ -108,28 +108,9 @@ but cleans up the heap for every recorded intermediate.
 
 ## Gradient checking
 
-The autograd tests in `crates/molla-autograd/tests/autograd_xpbd.rs` and
-`crates/molla-autograd/tests/autograd_featherstone.rs` exercise the hand-written gradients
-against central-difference finite differences with tolerance `1e-3`
-(the standard `gradcheck` tolerance Warp ships).
-
-For ad-hoc checks, the pattern is:
-
-```rust
-fn loss(p: &[Real]) -> Real { /* forward pass */ }
-
-let p = vec![/* ... */];
-let analytic = my_grad_fn(&p);
-let mut numerical = vec![0.0; p.len()];
-for i in 0..p.len() {
-    let mut pp = p.clone(); pp[i] += EPS;
-    let mut pn = p.clone(); pn[i] -= EPS;
-    numerical[i] = (loss(&pp) - loss(&pn)) / (2.0 * EPS);
-}
-for (a, n) in analytic.iter().zip(&numerical) {
-    assert!((a - n).abs() < 1e-3);
-}
-```
+Use `molla_autograd::gradcheck` (`fd_gradient`, `fd_jacobian`,
+`check_jacobian`, `check_rollout`); see
+[Differentiable stepping](./differentiable.md).
 
 ## Determinism
 
@@ -145,8 +126,8 @@ gradients across runs (verified by the
 
 - [`Featherstone reverse adjoint`](./featherstone.md) — Stage 23.1
   three-sweep ABA adjoint.
-- [`XPBD / VBD adjoint`](./xpbd_vbd.md) — hand-written distance-
-  constraint adjoint.
+- [`Differentiable stepping`](./differentiable.md) — the solver
+  adjoint contract and the shared gradient checker.
 - [`MPM adjoint`](./mpm.md) — particle-grid diff-MPM tape.
 - [`FEM adjoint`](./fem.md) — classical
   `Kᵀ · λ = ∂J/∂u` adjoint solve.

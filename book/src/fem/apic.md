@@ -157,10 +157,8 @@ particle count rises.
 
 ## Cross-references
 
-- [MPM](../solvers/mpm.md) — the raw
-  particle-grid transfer primitive that the FEM hybrid wraps.
-- [MPM solvers](../solvers/mpm.md) (when documented) — the pure-MPM
-  variant for the Stokes-free case.
+- [Granular media](../solvers/granular.md) — the GPU MLS-MPM solver
+  for sand, soil and grain; the FEM hybrid keeps its own transfer.
 - [Stokes / NS](./stokes_ns.md) — the planned full pressure-Poisson
   replacement for the viscous-smoothing placeholder.
 - [Mesh](./mesh.md) — `FemMesh` is what `ApicHybrid` owns.
