@@ -305,7 +305,7 @@ impl LidarBatch {
             }
             state.body_q.device_buffer_for(device)?;
         }
-        let (colors, color_count) = colors(&self.empty_colors, &scene.model);
+        let (colors, color_count) = scene_colors(&self.empty_colors, scene);
         let specs = self.output_specs();
         let ranges = std::array::from_fn::<_, LIDAR_CHANNELS, _>(|i| {
             0..if matches!(i, 0..=5 | 10) {
@@ -433,7 +433,10 @@ impl LidarBatch {
                 &self.host_descriptors,
                 &self.host_beams,
             );
-            let (colors, color_count) = colors(&self.empty_colors, model);
+            let (colors, color_count) = match scene {
+                Some(scene) => scene_colors(&self.empty_colors, scene),
+                None => colors(&self.empty_colors, model),
+            };
             let hits = self.raycaster.device_hits(0);
             let buffers = [
                 &self.descriptors,
@@ -573,6 +576,17 @@ fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> (&'m wgpu::Buffer
     }
 }
 
+/// Albedo per scene shape id, including deformable ids.
+fn scene_colors<'s>(fallback: &'s wgpu::Buffer, scene: &'s SensorScene) -> (&'s wgpu::Buffer, u32) {
+    match scene.colors() {
+        (count, buffer) if count != 0 => match buffer.device_buffer_current() {
+            Ok(device) => (device, count),
+            Err(_) => (fallback, 0),
+        },
+        _ => (fallback, 0),
+    }
+}
+
 fn upload(
     queue: &wgpu::Queue,
     descriptors: &wgpu::Buffer,
@@ -679,6 +693,7 @@ fn prepare(
     descriptor.forward[3] = divergence as f32;
     descriptor.extent[2] = f32::from_bits(scan.noise.seed);
     descriptor.extent[3] = min_distance as f32;
+    descriptor.world = [(scan.world.max(-1) + 1) as u32, 0, 0, 0];
     descriptor.linear = vector(scan.motion.linear, scan_time)?;
     descriptor.angular = vector(scan.motion.angular, scan.noise.std())?;
     let (rays, pulses, subrays) = (scan.ray_count()?, scan.pulse_count()?, scan.subray_count());

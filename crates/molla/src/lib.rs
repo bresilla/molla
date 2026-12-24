@@ -64,8 +64,9 @@
 //! [`SemiImplicitSolver`](solvers::SemiImplicitSolver),
 //! [`XpbdSolver`](solvers::XpbdSolver), [`VbdSolver`](solvers::VbdSolver) or
 //! [`BarrierSolver`](solvers::BarrierSolver). Each one reads a different part
-//! of the model: the semi-implicit, VBD and barrier solvers ignore the
-//! [`sim::Contacts`] argument, and only Featherstone steps articulated joints.
+//! of the model and returns an error for joints, equality rows or
+//! [`sim::Contacts`] it cannot integrate: the semi-implicit, VBD and barrier
+//! solvers take no contacts, and only Featherstone steps articulated joints.
 //!
 //! # Precision
 //!
@@ -104,9 +105,9 @@ pub mod prelude {
         JointHandle, RigidScene, RigidSceneBuilder,
     };
     pub use molla_sim::{
-        BodyFlags, BodyParams, ColliderMass, Contacts, Control, Heightfield, JointTargetMode,
-        JointType, MassProperties, MaterialNeoHookean, Model, ModelBuilder, SdfShape, ShapeFlags,
-        ShapeGeometry, State, TriMesh, eval_fk,
+        BodyFlags, BodyParams, ClothMaterial, ColliderMass, Contacts, Control, Heightfield,
+        JointTargetMode, JointType, MassProperties, Model, ModelBuilder, SdfShape, ShapeFlags,
+        ShapeGeometry, State, TetMaterial, TriMesh, eval_fk,
     };
     pub use molla_solvers::rigid_world::{ContactPair, JointReaction, RigidWorld};
 

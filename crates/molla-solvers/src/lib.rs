@@ -17,6 +17,7 @@ pub use molla_storage as storage;
 
 mod articulated_response;
 pub mod airflow;
+pub mod analysis;
 pub mod arm_control;
 pub mod attachments;
 pub mod barrier_contact;
@@ -103,11 +104,15 @@ pub mod sph;
 pub mod sph_diff;
 pub mod sph_oracle;
 pub mod sph_scene;
+#[cfg(feature = "gpu")]
+pub mod tire_gpu;
 pub mod track_forces;
+pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;
 pub mod vbd_soft_contact;
+pub mod vehicle;
 pub mod wheel_forces;
 pub mod world_reset;
 mod xpbd;
@@ -122,7 +127,7 @@ pub use arm_control::{
 pub use barrier_solver::BarrierSolver;
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
-pub use featherstone::{FeatherstoneSolver, JointEffort};
+pub use featherstone::{FeatherstoneSolver, Integrator, JointEffort};
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,
@@ -144,16 +149,19 @@ pub use vbd_soft_contact::{
 };
 pub use xpbd::XpbdSolver;
 
-pub mod actuation;
+pub mod actuator_constants;
 pub mod passive;
 pub mod tendon_forces;
-pub use actuation::{Actuation, apply_actuation_cpu};
+pub use actuator_constants::{
+    LengthRangeMode, LengthRangeOptions, actuator_acc0, actuator_length_range,
+    compile_actuator_constants, set_actuator_constants,
+};
 pub use passive::{apply_passive_forces_cpu, ellipsoid_fluid, inertia_box_fluid, passive_forces};
 pub use tendon_forces::{apply_tendon_forces_cpu, tendon_forces, tendon_passive_force};
 
 use molla_core::Result;
 use molla_math::Real;
-use molla_sim::{Contacts, Control, Model, State};
+use molla_sim::{Contacts, Control, EqualityType, JointType, Model, State};
 
 fn require_no_elastic_elements(model: &Model) -> Result<()> {
     if model.elastic_elements().is_empty() {
@@ -163,6 +171,76 @@ fn require_no_elastic_elements(model: &Model) -> Result<()> {
             "this solver does not implement Model elastic elements; use BarrierSolver".into(),
         ))
     }
+}
+
+/// Inputs a solver's `Solver::step` integrates.
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct Consumes {
+    pub(crate) joints: &'static [JointType],
+    pub(crate) equalities: &'static [EqualityType],
+    pub(crate) contacts: bool,
+}
+
+/// Every [`JointType`].
+pub(crate) const ALL_JOINT_TYPES: [JointType; 8] = [
+    JointType::Prismatic,
+    JointType::Revolute,
+    JointType::Ball,
+    JointType::Fixed,
+    JointType::Free,
+    JointType::Distance,
+    JointType::D6,
+    JointType::Cable,
+];
+
+/// Rejects enabled joints, enabled equality rows and contacts outside `consumes`.
+pub(crate) fn require_consumable(
+    solver: &str,
+    model: &Model,
+    contacts: &Contacts,
+    consumes: Consumes,
+) -> Result<()> {
+    let reject = |item: String| {
+        Err(molla_core::Error::Solver(format!(
+            "{solver} cannot integrate {item}"
+        )))
+    };
+    if model.joint_count > 0 {
+        let kinds = model.joint_type.host()?;
+        let enabled = model.joint_enabled.host()?;
+        for joint in 0..model.joint_count {
+            if enabled.get(joint).is_some_and(|&on| on == 0) {
+                continue;
+            }
+            let kind = kinds.get(joint).copied().unwrap_or(u32::MAX);
+            if !consumes.joints.iter().any(|&t| t as u32 == kind) {
+                let name = ALL_JOINT_TYPES
+                    .iter()
+                    .find(|&&t| t as u32 == kind)
+                    .map_or_else(|| format!("type {kind}"), |t| format!("{t:?}"));
+                return reject(format!("joint {joint} ({name})"));
+            }
+        }
+    }
+    if model.equality_count > 0 {
+        let kinds = model.equality_type.host()?;
+        let enabled = model.equality_enabled.host()?;
+        for row in 0..model.equality_count {
+            if enabled.get(row).is_some_and(|&on| on == 0) {
+                continue;
+            }
+            let kind = kinds.get(row).copied().unwrap_or(u32::MAX);
+            if !consumes.equalities.iter().any(|&t| t as u32 == kind) {
+                let name = EqualityType::from_u32(kind)
+                    .map_or_else(|| format!("type {kind}"), |t| format!("{t:?}"));
+                return reject(format!("equality row {row} ({name})"));
+            }
+        }
+    }
+    if contacts.count > 0 && !consumes.contacts {
+        return reject(format!("{} contacts", contacts.count));
+    }
+    Ok(())
 }
 
 /// Common interface for every time-integration scheme.

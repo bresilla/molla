@@ -130,6 +130,10 @@ impl TrackForces {
         Some(track.sample)
     }
 
+    pub fn descriptor(&self, sprocket: BodyHandle) -> Option<&TrackDesc> {
+        self.tracks.get(&sprocket).map(|t| &t.desc)
+    }
+
     pub fn remove(&mut self, sprocket: BodyHandle) -> bool {
         self.tracks.remove(&sprocket).is_some()
     }
@@ -310,7 +314,7 @@ impl TrackForces {
                 let mu = pair[other]
                     .and_then(|c| scene.collider(c))
                     .map_or(0.0, |c| c.friction);
-                let [fx, fy] = d.material.limit(desired, load.normal_force, mu);
+                let [fx, fy] = d.material.limit(desired, slip, load.normal_force, mu);
                 add_scaled(wrenches, &long_wrench, fx);
                 add_scaled(wrenches, &side_wrench, fy);
                 track.sample.longitudinal_force += fx;

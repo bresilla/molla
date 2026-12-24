@@ -48,19 +48,11 @@ mod annotation;
 pub use annotation::{AnnotationBindings, AnnotationKernel};
 
 #[cfg(feature = "gpu")]
-mod actuator_delay;
+mod actuator_bank;
 #[cfg(feature = "gpu")]
 mod actuator_neural_lstm;
 #[cfg(feature = "gpu")]
 mod actuator_neural_mlp;
-#[cfg(feature = "gpu")]
-mod actuator_pd;
-#[cfg(feature = "gpu")]
-mod actuator_pid;
-#[cfg(feature = "gpu")]
-mod actuator_pipeline_pd;
-#[cfg(feature = "gpu")]
-mod actuator_pipeline_pid;
 #[cfg(feature = "gpu")]
 mod barrier_newton;
 pub mod batch_ik;
@@ -80,12 +72,6 @@ pub use cloud_process::{CloudDescriptor, CloudProcessBindings, CloudProcessKerne
 mod cloud_grid;
 #[cfg(feature = "gpu")]
 pub use cloud_grid::{CloudGridBindings, CloudGridKernel, CloudGridParams};
-#[cfg(feature = "gpu")]
-mod clamping_dc_motor;
-#[cfg(feature = "gpu")]
-mod clamping_max_effort;
-#[cfg(feature = "gpu")]
-mod clamping_position_based;
 #[cfg(feature = "gpu")]
 mod contact_sensor;
 #[cfg(feature = "gpu")]
@@ -136,6 +122,8 @@ mod scan;
 #[cfg(feature = "gpu")]
 mod scene_bounds;
 #[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
 mod scene_rebuild;
 #[cfg(feature = "gpu")]
 mod scene_trace;
@@ -168,27 +156,13 @@ mod tiled_camera;
 #[cfg(feature = "gpu")]
 pub use camera_accumulate::{CameraAccumulateBindings, CameraAccumulateKernel};
 #[cfg(feature = "gpu")]
-mod soil_dem_raster;
-#[cfg(feature = "gpu")]
 mod soil_gpu_identity;
 #[cfg(feature = "gpu")]
 pub use soil_gpu_identity::validate_soil_device;
 #[cfg(feature = "gpu")]
 mod contact_terrain;
 #[cfg(feature = "gpu")]
-mod soil_mpm_raster;
-#[cfg(feature = "gpu")]
-mod soil_particle_raster;
-#[cfg(feature = "gpu")]
 mod tire_bekker;
-#[cfg(feature = "gpu")]
-mod tire_dem;
-#[cfg(feature = "gpu")]
-mod tire_mpm;
-#[cfg(feature = "gpu")]
-pub use soil_dem_raster::PreparedTireDemRaster;
-#[cfg(feature = "gpu")]
-pub use soil_mpm_raster::PreparedTireMpmRaster;
 #[cfg(feature = "gpu")]
 mod vbd_cloth;
 #[cfg(feature = "gpu")]
@@ -201,19 +175,14 @@ mod xpbd_equality;
 mod xpbd_particles;
 
 #[cfg(feature = "gpu")]
-pub use actuator_delay::ActuatorDelayKernel;
+pub use actuator_bank::{
+    ACTUATOR_BANK_INFO, ACTUATOR_BANK_PARAMS, ActuatorBankBuffers, ActuatorBankKernel,
+    ActuatorBankShape,
+};
 #[cfg(feature = "gpu")]
 pub use actuator_neural_lstm::ActuatorNeuralLstmKernel;
 #[cfg(feature = "gpu")]
 pub use actuator_neural_mlp::ActuatorNeuralMlpKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pd::ActuatorPdKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pid::ActuatorPidKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pipeline_pd::ActuatorPipelinePdKernel;
-#[cfg(feature = "gpu")]
-pub use actuator_pipeline_pid::ActuatorPipelinePidKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
     BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
@@ -226,12 +195,6 @@ pub use batch_ik::{
 #[cfg(feature = "gpu")]
 pub use bsr_solve::{BsrCgResult, BsrGmresResult, bsr_cg_gpu, bsr_gmres_gpu};
 #[cfg(feature = "gpu")]
-pub use clamping_dc_motor::ClampingDcMotorKernel;
-#[cfg(feature = "gpu")]
-pub use clamping_max_effort::ClampingMaxEffortKernel;
-#[cfg(feature = "gpu")]
-pub use clamping_position_based::ClampingPositionBasedKernel;
-#[cfg(feature = "gpu")]
 pub use contact_sensor::{ContactAggregateBindings, ContactAggregateKernel};
 #[cfg(feature = "gpu")]
 pub use contact_terrain::{
@@ -239,7 +202,6 @@ pub use contact_terrain::{
     ContactFeedbackPatchAccounting, ContactFeedbackResidentOutput, ContactTerrain,
     ContactTerrainGpu, ContactTerrainSdf, ContactTerrainTriangle, PreparedContactFeedback,
     PreparedSoilTerrainQueries, SoilTerrainSample, contact_terrain_bvh_rows,
-    contact_terrain_with_dem_surface_velocity,
 };
 #[cfg(feature = "gpu")]
 pub use crba::{MassMatrixDispatch, MassMatrixKernel};
@@ -297,6 +259,11 @@ pub use scan::ScanKernel;
 #[cfg(feature = "gpu")]
 pub use scene_bounds::{SceneBoundsBindings, SceneBoundsKernel};
 #[cfg(feature = "gpu")]
+pub use scene_deformable::{
+    DEFORMABLE_FAN, DeformableCounts, SceneDeformableBindings, SceneDeformableKernel,
+    deformable_bounds_len,
+};
+#[cfg(feature = "gpu")]
 pub use scene_rebuild::SceneRebuildKernel;
 #[cfg(feature = "gpu")]
 pub use scene_trace::{SceneTraceBindings, SceneTraceKernel};
@@ -329,32 +296,6 @@ pub use tire_bekker::{
     TireBekkerContactCell, TireBekkerFemTerrainOwner, TireBekkerGpuInput, TireBekkerGpuKernel,
     TireBekkerGpuOutput, TireBekkerGpuResidentTerrain, TireBekkerResidentOutput,
     tire_bekker_reference_writeback,
-};
-#[cfg(feature = "gpu")]
-pub use tire_dem::{
-    ResidentLbvhUpdate, TireDemContactAudit, TireDemContactCell, TireDemFemTerrainOwner,
-    TireDemFemTerrainStepReport, TireDemGpuBuiltGridStepInput, TireDemGpuInput, TireDemGpuKernel,
-    TireDemGpuLbvhLeafRows, TireDemGpuLbvhTreeRows, TireDemGpuMortonOrder, TireDemGpuOutput,
-    TireDemGpuRadixGridStepInput, TireDemGridStepGpuInput, TireDemLbvhDispatchPlan,
-    TireDemLbvhNode, TireDemLbvhStepGpuInput, TireDemResidentFemTerrainOwner, TireDemResidentLbvh,
-    TireDemResidentOutput, TireDemResidentState, TireDemResidentTerrainOutput,
-    TireDemResidentTerrainParams, TireDemResidentTerrainReadback, TireDemSparseLbvh,
-    TireDemStepGpuInput, TireDemStepParams, TireDemSurfaceVelocityMap, TireDemTopologyStats,
-    TireDemUnboundedSortedGrid, tire_dem_build_grid_step_input, tire_dem_build_sparse_lbvh,
-    tire_dem_build_sparse_lbvh_leaf_rows_gpu_radix,
-    tire_dem_build_sparse_lbvh_morton_order_gpu_radix, tire_dem_build_sparse_lbvh_step_input,
-    tire_dem_build_sparse_lbvh_tree_rows_gpu_radix,
-    tire_dem_build_unbounded_sorted_grid_step_input,
-    tire_dem_build_unbounded_sorted_grid_step_input_gpu_radix, tire_dem_raster_surface_height_map,
-    tire_dem_raster_surface_velocity_map, tire_dem_reference_grid_step,
-    tire_dem_reference_impulses, tire_dem_reference_sparse_lbvh_step, tire_dem_reference_step,
-    tire_dem_sparse_lbvh_dispatch_plan, tire_dem_sparse_lbvh_gpu_rows,
-};
-#[cfg(feature = "gpu")]
-pub use tire_mpm::{
-    PreparedTireMpmFeedback, TireMpmContactCell, TireMpmFemTerrainOwner, TireMpmGpuInPlaceParams,
-    TireMpmGpuInput, TireMpmGpuKernel, TireMpmGpuOutput, TireMpmResidentFeedback,
-    TireMpmTerrainRasterGpuOutput, TireMpmTerrainRasterParams, tire_mpm_reference_feedback,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};

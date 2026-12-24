@@ -358,7 +358,7 @@ pub fn strand_static_proxy(world: &RigidWorld) -> Result<Option<RigidProxy>> {
 ///
 /// Each [`StrandRigid::step`] steps the world first, solves the strands against proxies of
 /// `bodies` (and of the static colliders, appended last) at the world's end state, then
-/// applies the strands' impulse to every dynamic body.
+/// moves every dynamic body to its corrected proxy pose and applies the strands' impulse.
 #[derive(Clone, Debug)]
 pub struct StrandRigid {
     pub bodies: Vec<BodyHandle>,
@@ -396,7 +396,12 @@ impl StrandRigid {
         world.step(config.dt)?;
         let mut coupling = self.coupling(world)?;
         let report = crate::strands::step_coupled(model, config, &mut coupling)?;
-        for (&body, feedback) in self.bodies.iter().zip(&report.bodies) {
+        for ((&body, feedback), proxy) in
+            self.bodies.iter().zip(&report.bodies).zip(&coupling.bodies)
+        {
+            if proxy.inverse_mass > 0.0 {
+                world.scene.set_body_pose(body, proxy.pose)?;
+            }
             let BodyFeedback {
                 linear_impulse,
                 angular_impulse,
@@ -493,7 +498,9 @@ pub fn static_fluid_samples(world: &RigidWorld, spacing: Real) -> Result<Vec<[f3
 /// Couples [`crate::sph::SphSimulation`] rigid bodies to [`RigidWorld`] bodies:
 /// body `i` of the simulation follows `bodies[i]`. Each [`Self::step`] runs
 /// the fluid on the bodies' current state, then steps the world with the
-/// mean fluid wrench applied for that one step.
+/// mean fluid wrench applied for that one step. Under the DFSPH solver the
+/// fluid also moves every dynamic body, under its weight, inside each
+/// pressure iteration of that run.
 #[cfg(feature = "gpu")]
 #[derive(Clone, Debug)]
 pub struct SphRigid {
@@ -522,15 +529,25 @@ impl SphRigid {
         Ok((coupled, samples))
     }
 
-    /// Copy every body's pose and velocity into the simulation.
+    /// Copy every body's pose, velocity and, for dynamic bodies, mass
+    /// properties and weight into the simulation.
     pub fn sync(&self, world: &RigidWorld, sim: &mut crate::sph::SphSimulation) -> Result<()> {
         if sim.body_count() != self.bodies.len() {
             return Err(invalid(
                 "simulation and coupling disagree on the body count",
             ));
         }
+        let gravity = world.scene.gravity();
         for (i, &body) in self.bodies.iter().enumerate() {
-            set_fluid_body(sim.body_mut(i), &body_state(world, body)?);
+            let state = body_state(world, body)?;
+            let fluid = sim.body_mut(i);
+            set_fluid_body(fluid, &state);
+            fluid.dynamics = (state.inverse_mass > 0.0).then_some(crate::sph::SphBodyDynamics {
+                inverse_mass: state.inverse_mass,
+                inverse_inertia: state.inverse_inertia,
+                force: gravity * state.mass,
+                torque: Vec3::ZERO,
+            });
         }
         Ok(())
     }

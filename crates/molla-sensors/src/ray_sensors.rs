@@ -1,16 +1,20 @@
 //! Ray-based sensors on the owned scene: distance and light.
 //!
-//! Distance sensors cast a cone of rays and reduce them as a laser, an
-//! infra-red emitter or a sonar would. Light sensors add direct light from
+//! Distance sensors cast a cone of rays and reduce them as a laser or an
+//! infra-red emitter would. Light sensors add direct light from
 //! host-described sources that a ray finds unblocked, plus sky light. Both
 //! take sensor world poses from the host and cast through a [`RayQuery`]:
 //! the GPU [`SceneRays`] on a [`SensorScene`], the CPU
 //! [`RigidRays`](crate::RigidRays) on a live rigid scene, or the host's own.
-//! Radar echoes live in [`crate::radar`].
+//! Radar and sonar echoes live in [`crate::radar`] and [`crate::sonar`].
 
-use crate::ray_query::RayQuery;
+use crate::ray_query::{RayQuery, check_ray_worlds, sensor_filter};
 #[cfg(feature = "gpu")]
-use crate::{ray_query::NearestHit, raycast::Raycaster, scene::SensorScene};
+use crate::{
+    ray_query::{NearestHit, RayFilter, check_filters},
+    raycast::Raycaster,
+    scene::SensorScene,
+};
 #[cfg(feature = "gpu")]
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
@@ -36,12 +40,51 @@ impl RayQuery for SceneRays<'_> {
         directions: &[Vec3],
         max_distance: Real,
     ) -> Result<Vec<NearestHit>> {
-        let hits = self.raycaster.cast_scene(
+        self.cast_filtered(origins, directions, max_distance, RayFilter::ALL)
+    }
+
+    /// Filters by world on the device; excluding a body's shapes is not supported.
+    fn cast_filtered(
+        &mut self,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+        filter: RayFilter,
+    ) -> Result<Vec<NearestHit>> {
+        self.cast_each(
+            origins,
+            directions,
+            max_distance,
+            &vec![filter; origins.len()],
+        )
+    }
+
+    /// One device cast with a world per ray; excluding a body's shapes is not supported.
+    fn cast_each(
+        &mut self,
+        origins: &[Vec3],
+        directions: &[Vec3],
+        max_distance: Real,
+        filters: &[RayFilter],
+    ) -> Result<Vec<NearestHit>> {
+        check_filters(origins, directions, filters)?;
+        if filters.iter().any(|f| f.exclude != BodyId::NONE) {
+            return Err(Error::Build(
+                "scene rays cannot exclude a body's shapes".into(),
+            ));
+        }
+        let worlds: Vec<i32> = if filters.iter().all(|f| f.world < 0) {
+            Vec::new()
+        } else {
+            filters.iter().map(|f| f.world).collect()
+        };
+        let hits = self.raycaster.cast_scene_in(
             self.engine,
             self.scene,
             self.state,
             origins,
             directions,
+            &worlds,
             max_distance,
         )?;
         Ok(hits
@@ -51,6 +94,10 @@ impl RayQuery for SceneRays<'_> {
                 body: h.body_id,
             })
             .collect())
+    }
+
+    fn body_world(&self, body: BodyId) -> i32 {
+        crate::ray_query::body_world(&self.scene.model, body)
     }
 }
 
@@ -101,8 +148,6 @@ pub enum DistanceKind {
     Laser,
     /// Gaussian-weighted mean over the cone.
     InfraRed,
-    /// Nearest echo in the cone.
-    Sonar,
 }
 
 /// A distance sensor looking along its frame's +X.
@@ -117,6 +162,11 @@ pub struct DistanceSpec {
     pub gaussian_width: Real,
     /// Distance to output value; empty reports metres.
     pub lookup: Vec<[Real; 2]>,
+    /// Body the sensor rides on; its world is the sensor's default world.
+    pub mount: BodyId,
+    /// World the rays see with shared shapes in place of the mount's, -1 for every
+    /// world; see [`crate::body_world`].
+    pub world: Option<i32>,
 }
 
 impl Default for DistanceSpec {
@@ -128,6 +178,8 @@ impl Default for DistanceSpec {
             max_range: 10.0,
             gaussian_width: 1.0,
             lookup: Vec::new(),
+            mount: BodyId::NONE,
+            world: None,
         }
     }
 }
@@ -187,6 +239,9 @@ impl DistanceSensors {
                 "distance sensor: rays, range or aperture invalid".into(),
             ));
         }
+        for spec in &specs {
+            check_ray_worlds(spec.world.as_slice(), 1)?;
+        }
         let rays = specs
             .iter()
             .map(|s| cone_rays(s.rays, s.aperture))
@@ -229,15 +284,17 @@ impl DistanceSensors {
         if poses.len() != self.specs.len() {
             return Err(Error::Build("distance sensor: one pose per sensor".into()));
         }
-        let (mut origins, mut directions) = (Vec::new(), Vec::new());
-        for (pose, rays) in poses.iter().zip(&self.rays) {
+        let (mut origins, mut directions, mut filters) = (Vec::new(), Vec::new(), Vec::new());
+        for ((pose, rays), spec) in poses.iter().zip(&self.rays).zip(&self.specs) {
+            let filter = sensor_filter(query, spec.mount, spec.world);
             for ray in rays {
                 origins.push(pose.position);
                 directions.push(pose.rotation * *ray);
+                filters.push(filter);
             }
         }
         let range = self.specs.iter().map(|s| s.max_range).fold(0.0, Real::max);
-        let hits = query.cast(&origins, &directions, range)?;
+        let hits = query.cast_each(&origins, &directions, range, &filters)?;
         let mut offset = 0;
         let mut out = Vec::with_capacity(self.specs.len());
         for (spec, rays) in self.specs.iter().zip(&self.rays) {
@@ -252,12 +309,6 @@ impl DistanceSensors {
             };
             let (distance, body) = match spec.kind {
                 DistanceKind::Laser => (in_range(own[0].t), own[0].body),
-                DistanceKind::Sonar => own.iter().map(|h| (in_range(h.t), h.body)).fold(
-                    (Real::INFINITY, BodyId::NONE),
-                    |a, b| {
-                        if b.0 < a.0 { b } else { a }
-                    },
-                ),
                 DistanceKind::InfraRed => {
                     let width = (spec.gaussian_width * spec.aperture).max(1e-9);
                     let (mut sum, mut weights) = (0.0, 0.0);
@@ -317,9 +368,31 @@ pub struct LightReading {
     pub value: Real,
 }
 
+/// A light sensor facing its frame's +X.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LightSpec {
+    /// Irradiance to output value; empty reports W/m².
+    pub lookup: Vec<[Real; 2]>,
+    /// Body the sensor rides on; its world is the sensor's default world.
+    pub mount: BodyId,
+    /// World the shadow rays see with shared shapes in place of the mount's, -1 for
+    /// every world; see [`crate::body_world`].
+    pub world: Option<i32>,
+}
+
+impl Default for LightSpec {
+    fn default() -> Self {
+        Self {
+            lookup: Vec::new(),
+            mount: BodyId::NONE,
+            world: None,
+        }
+    }
+}
+
 /// A batch of light sensors facing their frames' +X.
 pub struct LightSensors {
-    lookups: Vec<Vec<[Real; 2]>>,
+    specs: Vec<LightSpec>,
     #[cfg(feature = "gpu")]
     raycaster: Option<Raycaster>,
     capacity: usize,
@@ -330,26 +403,32 @@ const SHADOW_REACH: Real = 10_000.0;
 
 impl LightSensors {
     /// Sensors that cast on the GPU sensor scene with [`Self::update`];
-    /// `lookups` holds one irradiance-to-value table per sensor and
     /// `max_sources` bounds the lights per update.
     #[cfg(feature = "gpu")]
-    pub fn new(engine: &Engine, lookups: Vec<Vec<[Real; 2]>>, max_sources: usize) -> Result<Self> {
-        let capacity = (lookups.len() * max_sources).max(1);
+    pub fn new(engine: &Engine, specs: Vec<LightSpec>, max_sources: usize) -> Result<Self> {
+        let capacity = (specs.len() * max_sources).max(1);
         Ok(Self {
             raycaster: Some(Raycaster::new(engine, capacity as u32)?),
-            lookups,
             capacity,
+            ..Self::host(specs)?
         })
     }
 
     /// Sensors that cast through a host [`RayQuery`] with [`Self::update_with`].
-    pub fn host(lookups: Vec<Vec<[Real; 2]>>) -> Self {
-        Self {
-            lookups,
+    pub fn host(specs: Vec<LightSpec>) -> Result<Self> {
+        for spec in &specs {
+            check_ray_worlds(spec.world.as_slice(), 1)?;
+        }
+        Ok(Self {
+            specs,
             #[cfg(feature = "gpu")]
             raycaster: None,
             capacity: usize::MAX,
-        }
+        })
+    }
+
+    pub fn specs(&self) -> &[LightSpec] {
+        &self.specs
     }
 
     /// Readings on the GPU.
@@ -370,14 +449,14 @@ impl LightSensors {
         out
     }
 
-    /// Readings for sensors at `poses` (world, one per table) under `environment`.
+    /// Readings for sensors at `poses` (world, one per spec) under `environment`.
     pub fn update_with(
         &self,
         query: &mut dyn RayQuery,
         poses: &[Transform],
         environment: &LightEnvironment,
     ) -> Result<Vec<LightReading>> {
-        if poses.len() != self.lookups.len()
+        if poses.len() != self.specs.len()
             || poses.len() * environment.sources.len() > self.capacity
         {
             return Err(Error::Build(
@@ -385,7 +464,9 @@ impl LightSensors {
             ));
         }
         let (mut origins, mut directions, mut reach) = (Vec::new(), Vec::new(), Vec::new());
-        for pose in poses {
+        let mut filters = Vec::new();
+        for (pose, spec) in poses.iter().zip(&self.specs) {
+            let filter = sensor_filter(query, spec.mount, spec.world);
             let normal = pose.rotation * Vec3::X;
             for source in &environment.sources {
                 let (dir, distance) = match *source {
@@ -398,16 +479,17 @@ impl LightSensors {
                 origins.push(pose.position + normal * 1e-3);
                 directions.push(if dir == Vec3::ZERO { normal } else { dir });
                 reach.push(distance);
+                filters.push(filter);
             }
         }
         let hits = if origins.is_empty() {
             Vec::new()
         } else {
-            query.cast(&origins, &directions, SHADOW_REACH)?
+            query.cast_each(&origins, &directions, SHADOW_REACH, &filters)?
         };
         let up = environment.up.normalize_or_zero();
         let mut out = Vec::with_capacity(poses.len());
-        for (index, (pose, table)) in poses.iter().zip(&self.lookups).enumerate() {
+        for (index, (pose, spec)) in poses.iter().zip(&self.specs).enumerate() {
             let normal = pose.rotation * Vec3::X;
             let (mut direct, mut visible) = (0.0, 0u32);
             for (k, source) in environment.sources.iter().enumerate() {
@@ -432,7 +514,7 @@ impl LightSensors {
                 direct,
                 sky,
                 visible,
-                value: lookup(table, irradiance),
+                value: lookup(&spec.lookup, irradiance),
             });
         }
         Ok(out)
@@ -490,7 +572,7 @@ mod tests {
             "{reading:?}"
         );
 
-        let light = LightSensors::host(vec![Vec::new()]);
+        let light = LightSensors::host(vec![LightSpec::default()]).unwrap();
         let sun = |towards: Vec3| LightEnvironment {
             sources: vec![LightSource::Directional {
                 towards: towards.normalize(),

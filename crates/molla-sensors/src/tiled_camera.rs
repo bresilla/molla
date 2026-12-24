@@ -280,6 +280,8 @@ pub struct TiledCamera {
     /// dispatch; the pose array is small (`num_cameras` entries).
     poses: Buffer<Transform>,
     pose_upload: Vec<<Transform as BufferElement>::Gpu>,
+    /// Per-camera ray world, -1 for every world.
+    worlds: Vec<i32>,
     empty_color: Buffer<Vec3>,
 
     /// Output channel buffers. Always allocated regardless of the
@@ -417,6 +419,7 @@ impl TiledCamera {
             shade_kernel: CameraShadeKernel::new(&device),
             poses,
             pose_upload,
+            worlds: crate::host_arrays::filled(num_cameras, -1)?,
             empty_color,
             raycaster,
             depth,
@@ -491,9 +494,7 @@ impl TiledCamera {
                 state.body_q.device_buffer_for(&self.device)?;
             }
         }
-        let shape_count = u32::try_from(scene.model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
-        Ok((pixels, shape_count))
+        Ok((pixels, scene.colors().0))
     }
 
     /// Encode selected channels into a leased frame; scene/state/producer borrows last through submission.
@@ -577,7 +578,7 @@ impl TiledCamera {
                     if shape_count == 0 {
                         self.empty_color.device_buffer_current()?
                     } else {
-                        scene.model.shape_color.device_buffer_current()?
+                        scene.colors().1.device_buffer_current()?
                     },
                     &outputs[0],
                     &outputs[1],
@@ -590,8 +591,7 @@ impl TiledCamera {
                     || self.shade_kernel.prepare(device, buffers),
                 )?;
                 self.dispatch_stats.trace_preparations += u64::from(prepared);
-                self.poses
-                    .upload_with_scratch(queue, &mut self.pose_upload)?;
+                upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
                 if self.rays_bindings.is_none() {
                     self.rays_bindings = Some(self.rays_kernel.prepare(
                         device,
@@ -762,6 +762,25 @@ impl TiledCamera {
         Ok(())
     }
 
+    /// Put camera `idx` in `world`: it sees that world and shared shapes; -1 sees every
+    /// world. Take it from the mount body with [`crate::body_world`].
+    pub fn set_camera_world(&mut self, idx: usize, world: i32) -> Result<()> {
+        crate::ray_query::check_ray_worlds(&[world], 1)?;
+        let slot = self.worlds.get_mut(idx).ok_or_else(|| {
+            Error::Solver(format!(
+                "TiledCamera::set_camera_world: idx {idx} out of range (n={})",
+                self.num_cameras
+            ))
+        })?;
+        *slot = world;
+        Ok(())
+    }
+
+    /// World of camera `idx`; -1 sees every world.
+    pub fn camera_world(&self, idx: usize) -> Option<i32> {
+        self.worlds.get(idx).copied()
+    }
+
     /// Convenience helper — point camera `idx` from world position
     /// `eye` toward world point `target`, with `up_world` as the
     /// approximate up direction (defaults to world +Y if you pass
@@ -883,12 +902,18 @@ impl TiledCamera {
                 "camera: inconsistent state or output sizes".into(),
             ));
         }
-        let shape_count = u32::try_from(model.shape_count)
-            .map_err(|_| Error::Solver("camera: too many shapes".into()))?;
+        let (shape_count, colors) = match scene {
+            Some(scene) => scene.colors(),
+            None => (
+                u32::try_from(model.shape_count)
+                    .map_err(|_| Error::Solver("camera: too many shapes".into()))?,
+                &model.shape_color,
+            ),
+        };
         if model.body_count != 0 {
             state.body_q.device_buffer_current()?;
         }
-        if shape_count != 0 {
+        if model.shape_count != 0 {
             model.shape_geom_kind.device_buffer_current()?;
             model.shape_geom_data.device_buffer_current()?;
             model.shape_body.device_buffer_current()?;
@@ -902,7 +927,7 @@ impl TiledCamera {
             if shape_count == 0 {
                 self.empty_color.device_buffer_current()?
             } else {
-                model.shape_color.device_buffer_current()?
+                colors.device_buffer_current()?
             },
             self.depth.device_buffer_current()?,
             self.color.device_buffer_current()?,
@@ -921,8 +946,7 @@ impl TiledCamera {
             || self.shade_kernel.prepare(device, buffers),
         )?;
         self.dispatch_stats.trace_preparations += u64::from(prepared);
-        self.poses
-            .upload_with_scratch(queue, &mut self.pose_upload)?;
+        upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
         if self.rays_bindings.is_none() {
             self.rays_bindings = Some(self.rays_kernel.prepare(
                 device,
@@ -1329,6 +1353,26 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     Ok(())
 }
 
+/// Upload camera poses with each camera world tag in position w.
+fn upload_poses(
+    poses: &mut Buffer<Transform>,
+    scratch: &mut Vec<<Transform as BufferElement>::Gpu>,
+    worlds: &[i32],
+    queue: &wgpu::Queue,
+) -> Result<()> {
+    poses.upload_with_scratch(queue, scratch)?;
+    if worlds.iter().any(|&w| w >= 0) {
+        for (pose, &world) in scratch.iter_mut().zip(worlds) {
+            pose.position[3] = crate::ray_query::world_tag(world);
+        }
+        let buffer = poses
+            .device_buffer()
+            .ok_or_else(|| Error::Gpu("camera: pose buffer has no device mirror".into()))?;
+        queue.write_buffer(buffer, 0, bytemuck::cast_slice(scratch));
+    }
+    Ok(())
+}
+
 pub(crate) fn validate_camera_pose(pose: Transform) -> Result<()> {
     if !pose.position.is_finite()
         || !pose.position.as_vec3().is_finite()
@@ -1397,7 +1441,8 @@ mod capacity_tests {
             + size_of_val(camera.normal.host().unwrap())
             + size_of_val(camera.albedo.host().unwrap())
             + size_of_val(camera.shape_index.host().unwrap())
-            + camera.pose_upload.capacity() * size_of::<<Transform as BufferElement>::Gpu>();
+            + camera.pose_upload.capacity() * size_of::<<Transform as BufferElement>::Gpu>()
+            + size_of_val(camera.worlds.as_slice());
         assert_eq!(host as u64 + rays.host_bytes, usage.host_bytes);
         let aperture = CameraAccumulateKernel::new(
             engine.device().unwrap(),

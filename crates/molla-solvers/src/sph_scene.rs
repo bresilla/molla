@@ -3,7 +3,7 @@
 //! Shared by the GPU solver [`crate::sph`] and the CPU reference
 //! [`crate::sph_oracle`].
 
-use crate::math::{Transform, Vec3};
+use crate::math::{Mat3, Transform, Vec3};
 
 /// WCSPH solver configuration. The neighbour grid is derived from
 /// `domain_*` and `h` (cell size = `2 * h`, the cubic-spline support).
@@ -99,6 +99,7 @@ impl SphConfig {
         0.4 * self.h / self.sound_speed()
     }
 
+    #[cfg(feature = "gpu")]
     pub(crate) fn cell_size(&self) -> f32 {
         2.0 * self.h
     }
@@ -276,6 +277,22 @@ pub struct SphRigidBody {
     pub linear_velocity: Vec3,
     /// Angular velocity (world frame).
     pub angular_velocity: Vec3,
+    /// Mass properties that let the DFSPH solver move the body with the
+    /// fluid inside every step; `None` holds it on its velocity.
+    pub dynamics: Option<SphBodyDynamics>,
+}
+
+/// Mass properties and held load of a body the fluid moves inside each step.
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub struct SphBodyDynamics {
+    /// Inverse mass; zero holds the body on its velocity.
+    pub inverse_mass: f64,
+    /// Body-frame inverse inertia about the centre of mass.
+    pub inverse_inertia: Mat3,
+    /// Force besides the fluid's held over the step, such as gravity.
+    pub force: Vec3,
+    /// Torque about the centre of mass besides the fluid's held over the step.
+    pub torque: Vec3,
 }
 
 impl SphRigidBody {
@@ -287,6 +304,7 @@ impl SphRigidBody {
             com: Vec3::ZERO,
             linear_velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
+            dynamics: None,
         }
     }
 

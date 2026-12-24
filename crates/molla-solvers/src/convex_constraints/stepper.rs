@@ -488,9 +488,7 @@ impl ConvexConstraintSolver {
                               tag: u64|
          -> Result<()> {
             let (Some((cn, kn)), Some((_, kd))) = (scalar_dof(driven), scalar_dof(driver)) else {
-                return Err(Error::Solver(
-                    "mimic constraints need one-dof joints".into(),
-                ));
+                return Err(Error::Solver("joint equalities need one-dof joints".into()));
             };
             let mut terms = Vec::with_capacity(2);
             if kn >= 0 {
@@ -516,19 +514,25 @@ impl ConvexConstraintSolver {
             let anchor_a = model.equality_anchor_a.host()?;
             let anchor_b = model.equality_anchor_b.host()?;
             let relrot = model.equality_relative_rotation.host()?;
-            let driver = model.equality_mimic_driver_joint.host()?;
-            let driven = model.equality_mimic_driven_joint.host()?;
-            let poly = model.equality_mimic_poly.host()?;
+            let driver = model.equality_joint_driver.host()?;
+            let driven = model.equality_joint_driven.host()?;
+            let poly = model.equality_polycoef.host()?;
             for e in 0..model.equality_count {
                 if enabled[e] == 0 {
                     continue;
                 }
                 let tag = (1u64 << 40) | e as u64;
-                match EqualityType::from_u32(kinds[e]) {
-                    EqualityType::JointMimic => {
+                let Some(kind) = EqualityType::from_u32(kinds[e]) else {
+                    return Err(Error::Solver(format!(
+                        "equality row {e} has unknown type {}",
+                        kinds[e]
+                    )));
+                };
+                match kind {
+                    EqualityType::Joint => {
                         let Some((cd, _)) = scalar_dof(driver[e]) else {
                             return Err(Error::Solver(
-                                "mimic constraints need one-dof joints".into(),
+                                "joint equalities need one-dof joints".into(),
                             ));
                         };
                         let x = q[cd];
@@ -611,26 +615,6 @@ impl ConvexConstraintSolver {
                         self.rows.set_body_weights(block, tran, rot)?;
                     }
                 }
-            }
-        }
-        if model.mimic_count > 0 {
-            let a = model.mimic_joint_a.host()?;
-            let b = model.mimic_joint_b.host()?;
-            let c0 = model.mimic_c0.host()?;
-            let c1 = model.mimic_c1.host()?;
-            let enabled = model.mimic_enabled.host()?;
-            for m in 0..model.mimic_count {
-                if enabled[m] == 0 {
-                    continue;
-                }
-                let Some((cb, _)) = scalar_dof(b[m]) else {
-                    return Err(Error::Solver(
-                        "mimic constraints need one-dof joints".into(),
-                    ));
-                };
-                let value = c0[m] + c1[m] * q[cb];
-                let tag = (2u64 << 40) | m as u64;
-                push_joint_row(&mut self.rows, a[m], b[m], value, [c1[m], 0.0], tag)?;
             }
         }
         Ok(())

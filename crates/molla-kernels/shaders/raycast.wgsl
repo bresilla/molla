@@ -1,4 +1,5 @@
-// Closest-hit primitive queries using shared rigid-shape intersections.
+// Closest-hit primitive queries using shared rigid-shape intersections. Ray origin w holds
+// the ray world plus one (zero sees every world); shapes of another body world are skipped.
 
 struct Uniforms {
     ray_count:    u32,
@@ -12,6 +13,7 @@ struct Uniforms {
 @group(0) @binding(2) var<storage, read>  shape_body:       array<i32>;
 @group(0) @binding(3) var<storage, read>  shape_transform:  array<Transform>;
 @group(0) @binding(4) var<storage, read>  body_q:           array<Transform>;
+@group(0) @binding(5) var<storage, read>  body_world:       array<i32>;
 
 @group(1) @binding(0) var<storage, read>  ray_origin:    array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read>  ray_direction: array<vec4<f32>>;
@@ -29,6 +31,7 @@ fn cast_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (tid >= uniforms.ray_count) { return; }
 
     let ro = ray_origin[tid].xyz;
+    let ray_world = i32(ray_origin[tid].w) - 1;
     let rd = ray_scaled_direction(ray_direction[tid].xyz);
     let rd_len = length(rd);
     if (rd_len < 1e-12) {
@@ -48,8 +51,12 @@ fn cast_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
         let kind = shape_geom_kind[i];
         if (kind == KIND_SKIP) { continue; }
 
-        // World transform = body × shape-local.
         let body = shape_body[i];
+        if (ray_world >= 0 && body >= 0) {
+            let world = body_world[u32(body)];
+            if (world >= 0 && world != ray_world) { continue; }
+        }
+        // World transform = body × shape-local.
         var world_xform: Transform;
         if (body >= 0) {
             world_xform = transform_compose(body_q[u32(body)], shape_transform[i]);

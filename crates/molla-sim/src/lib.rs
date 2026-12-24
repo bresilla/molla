@@ -30,10 +30,11 @@ pub mod soft_belt;
 mod soft_surface;
 pub mod spherical_cone;
 mod state;
+mod soft_material;
 mod tet_viscosity;
 
 pub use articulation::{eval_body_velocities, eval_fk};
-pub use builder::{BodyParams, MaterialNeoHookean, ModelBuilder, ShapeGeometry, TetMeshId};
+pub use builder::{BodyParams, ClothGrid, ModelBuilder, ShapeGeometry, TetMeshId};
 mod elastic_element;
 mod elastic_element_set;
 mod elastic_neighborhood;
@@ -56,6 +57,7 @@ pub use soft_surface::{
     compute_tet_surface_triangles,
 };
 pub use state::State;
+pub use soft_material::{ClothMaterial, TetMaterial};
 pub use tet_viscosity::TetViscosity;
 
 pub mod actuator;
@@ -63,18 +65,21 @@ pub mod fluid;
 mod keyframe;
 pub mod kinematics;
 mod layer;
+mod names;
 mod site;
 pub mod tendon;
 pub mod tendon_wrap;
 
 pub use actuator::{
-    ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorState, ActuatorTransmission,
-    AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve, Transmission,
+    ActuatorBias, ActuatorDynamics, ActuatorGain, ActuatorLimit, ActuatorState,
+    ActuatorTransmission, AdhesionActuator, GeneralActuator, GeneralActuatorBank, MuscleCurve,
+    Transmission,
 };
 pub use fluid::ShapeFluid;
 pub use keyframe::Keyframe;
 pub use kinematics::{DofColumn, GeneralizedForce, PointChain, PointKinematics, rotvec};
 pub use layer::{EllipsoidFluid, FluidMedium, ModelLayer, PassiveParams};
+pub use names::glob_match;
 pub use site::Site;
 pub use tendon::{
     FixedTendon, SpatialTendon, Tendon, TendonArc, TendonKinematics, TendonProperties, TendonState,

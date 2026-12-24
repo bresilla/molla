@@ -1,5 +1,5 @@
 //! A waffle stamp of three by three square pegs pressed into a dry bed and a
-//! damp-sand bed on either side of a divider, then lifted: the damp imprint
+//! damp-sand bed on either side of a divider, then lifted clear: the damp imprint
 //! keeps the thin walls between the pits, the dry one loses them.
 //!
 //! `cargo run --release -p molla-granular --example sand_stamp -- out.mp4`
@@ -32,6 +32,8 @@ const SPEED: f32 = 0.05;
 const SLOW_MOTION: f32 = 2.0;
 const HOLD: f32 = 0.3;
 const LIFT: f32 = 0.07;
+const CLEAR_SPEED: f32 = 0.6;
+const CLEAR_FRAMES: u32 = 15;
 const END_FRAMES: u32 = 120;
 
 /// Box `(centre, half extents)` parts of the stamp, peg tips at y = 0.
@@ -185,6 +187,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             left -= 1;
             (phases[phase].1, slow)
+        } else if frame < moving + CLEAR_FRAMES {
+            (CLEAR_SPEED, 1.0 / FPS as f32)
         } else {
             (0.0, 1.0 / FPS as f32)
         };
@@ -208,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let camera = Camera::orbit(
             Vec3::new(0.0, 0.03, 0.0),
             0.62 - 0.22 * k,
-            0.16 + 0.3 * k,
+            0.16 + 0.6 * k,
             200.0 + 40.0 * k,
             40.0,
         );

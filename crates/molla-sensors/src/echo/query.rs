@@ -1,7 +1,7 @@
 //! Surface ray casts behind the echo sensors: nearest hit with shape and
 //! normal, plus the body motion that gives each hit its velocity.
 
-use crate::ray_query::RigidRays;
+use crate::ray_query::{RayFilter, RigidRays, collider_filter};
 use molla_core::{BodyId, Result};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
 use molla_sim::{Model, State};
@@ -30,12 +30,13 @@ impl SurfaceHit {
     }
 }
 
-/// Poses, velocities and centres of mass of every body, read once per sensor update.
+/// Poses, velocities, centres of mass and worlds of every body, read once per sensor update.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct BodyMotion {
     pub pose: Vec<Transform>,
     pub velocity: Vec<SpatialVector>,
     pub com: Vec<Vec3>,
+    pub world: Vec<i32>,
 }
 
 impl BodyMotion {
@@ -45,7 +46,20 @@ impl BodyMotion {
             pose: state.body_q.host()?.to_vec(),
             velocity: state.body_qd.host()?.to_vec(),
             com: model.body_com.host()?.to_vec(),
+            world: model.body_world.host()?.to_vec(),
         })
+    }
+
+    /// Rays of `mount`'s world that skip `mount` itself; every world for `BodyId::NONE`.
+    pub fn mounted(&self, mount: BodyId) -> RayFilter {
+        let world = match self.world.get(mount.index()) {
+            Some(&w) if mount != BodyId::NONE => w.max(-1),
+            _ => -1,
+        };
+        RayFilter {
+            exclude: mount,
+            world,
+        }
     }
 
     /// World velocity of the material point of `body` at world `at`; zero for static geometry.
@@ -63,13 +77,13 @@ impl BodyMotion {
 /// Nearest-surface casts for the echo sensors.
 pub trait SurfaceQuery {
     /// Nearest surfaces along unit `directions` from `origins` within
-    /// `max_distance`, skipping every shape of body `exclude`.
+    /// `max_distance`; ray `i` skips the shapes `filters[i]` rules out.
     fn cast_surfaces(
         &mut self,
         origins: &[Vec3],
         directions: &[Vec3],
         max_distance: Real,
-        exclude: BodyId,
+        filters: &[RayFilter],
     ) -> Result<Vec<SurfaceHit>>;
 
     /// Body motion at the instant of the cast.
@@ -79,30 +93,39 @@ pub trait SurfaceQuery {
     fn shape_count(&self) -> usize;
 }
 
+fn check_filters(origins: &[Vec3], filters: &[RayFilter]) -> Result<()> {
+    if origins.len() == filters.len() {
+        Ok(())
+    } else {
+        Err(molla_core::Error::Build(format!(
+            "surface cast: {} rays but {} filters",
+            origins.len(),
+            filters.len()
+        )))
+    }
+}
+
 impl SurfaceQuery for RigidRays<'_> {
     fn cast_surfaces(
         &mut self,
         origins: &[Vec3],
         directions: &[Vec3],
         max_distance: Real,
-        exclude: BodyId,
+        filters: &[RayFilter],
     ) -> Result<Vec<SurfaceHit>> {
+        check_filters(origins, filters)?;
         let scene = self.scene;
-        let skip = (exclude != BodyId::NONE)
-            .then(|| scene.body_handle(exclude))
-            .flatten();
         origins
             .iter()
             .zip(directions)
-            .map(|(&origin, &direction)| {
+            .zip(filters)
+            .map(|((&origin, &direction), &filter)| {
                 let hit = self.caster.cast_ray_filtered(
                     scene,
                     origin,
                     direction,
                     max_distance,
-                    |id| {
-                        skip.is_none() || scene.collider(id).is_none_or(|desc| desc.parent != skip)
-                    },
+                    collider_filter(scene, filter),
                 )?;
                 Ok(hit.map_or(SurfaceHit::MISS, |h| SurfaceHit {
                     t: h.distance,
@@ -142,8 +165,9 @@ impl SurfaceQuery for SceneSurfaces<'_> {
         origins: &[Vec3],
         directions: &[Vec3],
         max_distance: Real,
-        exclude: BodyId,
+        filters: &[RayFilter],
     ) -> Result<Vec<SurfaceHit>> {
+        check_filters(origins, filters)?;
         let convert = |h: &crate::raycast::RayHit| SurfaceHit {
             t: h.t,
             shape: h.shape_id,
@@ -151,27 +175,36 @@ impl SurfaceQuery for SceneSurfaces<'_> {
             point: h.point,
             normal: h.normal,
         };
+        let worlds: Vec<i32> = if filters.iter().all(|f| f.world < 0) {
+            Vec::new()
+        } else {
+            filters.iter().map(|f| f.world.max(-1)).collect()
+        };
         let rays = &mut self.rays;
         let mut hits: Vec<SurfaceHit> = rays
             .raycaster
-            .cast_scene(
+            .cast_scene_in(
                 rays.engine,
                 rays.scene,
                 rays.state,
                 origins,
                 directions,
+                &worlds,
                 max_distance,
             )?
             .iter()
             .map(convert)
             .collect();
-        if exclude == BodyId::NONE {
+        let excluded = |hits: &[SurfaceHit], i: usize| {
+            hits[i].is_hit()
+                && filters[i].exclude != BodyId::NONE
+                && hits[i].body == filters[i].exclude
+        };
+        if filters.iter().all(|f| f.exclude == BodyId::NONE) {
             return Ok(hits);
         }
         for _ in 0..4 {
-            let again: Vec<usize> = (0..hits.len())
-                .filter(|&i| hits[i].is_hit() && hits[i].body == exclude)
-                .collect();
+            let again: Vec<usize> = (0..hits.len()).filter(|&i| excluded(&hits, i)).collect();
             if again.is_empty() {
                 break;
             }
@@ -185,12 +218,18 @@ impl SurfaceQuery for SceneSurfaces<'_> {
                 .map(|(&i, &t)| origins[i] + directions[i] * t)
                 .collect();
             let dirs: Vec<Vec3> = again.iter().map(|&i| directions[i]).collect();
-            let more = rays.raycaster.cast_scene(
+            let again_worlds: Vec<i32> = if worlds.is_empty() {
+                Vec::new()
+            } else {
+                again.iter().map(|&i| worlds[i]).collect()
+            };
+            let more = rays.raycaster.cast_scene_in(
                 rays.engine,
                 rays.scene,
                 rays.state,
                 &starts,
                 &dirs,
+                &again_worlds,
                 max_distance,
             )?;
             for ((&i, h), &offset) in again.iter().zip(&more).zip(&offsets) {
@@ -202,9 +241,9 @@ impl SurfaceQuery for SceneSurfaces<'_> {
                 hits[i] = hit;
             }
         }
-        for hit in &mut hits {
-            if hit.body == exclude && hit.is_hit() {
-                *hit = SurfaceHit::MISS;
+        for i in 0..hits.len() {
+            if excluded(&hits, i) {
+                hits[i] = SurfaceHit::MISS;
             }
         }
         Ok(hits)

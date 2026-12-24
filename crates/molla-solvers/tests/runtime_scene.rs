@@ -35,7 +35,7 @@ fn step(scene: &mut RigidScene, solver: &mut FeatherstoneSolver) {
 fn fixed_body_stays_at_current_pose_and_can_resume_dynamics() {
     let mut scene = RigidScene::new().unwrap();
     let body = scene.insert_body(BodyDesc::default()).unwrap();
-    let mut solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+    let mut solver = FeatherstoneSolver::new_cpu();
     step(&mut scene, &mut solver);
     assert!(scene.state().body_q.host().unwrap()[0].position.y < 0.0);
     assert!(scene.state().body_qd.host().unwrap()[0].linear.y < 0.0);
@@ -79,7 +79,7 @@ fn detach_retains_world_pose_and_velocity_after_stepping() {
             axis: Vec3::Z,
         })
         .unwrap();
-    let mut solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+    let mut solver = FeatherstoneSolver::new_cpu();
     for _ in 0..20 {
         step(&mut scene, &mut solver);
     }
@@ -107,7 +107,7 @@ fn free_body_dynamics_are_independent_of_world_translation() {
         desc.params.pose.position = position;
         desc.velocity = SpatialVector::new(Vec3::new(0.3, -0.2, 0.1), Vec3::new(0.2, 0.5, 0.4));
         scene.insert_body(desc).unwrap();
-        let mut solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..120 {
             step(&mut scene, &mut solver);
         }
@@ -143,7 +143,7 @@ fn fixed_link_mass_and_forces_reach_the_articulation_root() {
         })
         .unwrap();
     scene.state_mut().body_f.host_mut().unwrap()[1].linear.x = 20.0;
-    let mut solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+    let mut solver = FeatherstoneSolver::new_cpu();
     step(&mut scene, &mut solver);
     for velocity in scene.state().body_qd.host().unwrap() {
         assert!((velocity.linear.x - 2.0 / 120.0).abs() < 1e-10);

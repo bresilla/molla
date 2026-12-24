@@ -73,6 +73,7 @@
   - [Joint mimic](./sim/joints_mimic.md)
 - [Articulation (Featherstone ABA)](./sim/featherstone.md)
 - [CRBA / RNEA / Jacobian](./sim/spatial_kernels.md)
+- [Analysis queries](./sim/analysis.md)
 - [Inverse kinematics](./sim/ik.md)
 
 ---
@@ -146,10 +147,8 @@
 
 # Actuators & Control
 
-- [Composable actuator pipeline](./actuators/pipeline.md)
-- [PD / PID controllers](./actuators/pd_pid.md)
+- [General actuators](./actuators/general.md)
 - [Neural controllers](./actuators/neural.md)
-- [DC motor clamping](./actuators/dc_motor.md)
 - [Muscle (Hill-type + SEE)](./actuators/muscle.md)
 - [Rigid-world devices (Webots set)](./actuators/devices.md)
 

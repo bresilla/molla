@@ -96,9 +96,7 @@ fn external_prediction_modes_preserve_all_state_words() {
                         &a[0],
                         &control,
                         &Contacts::with_capacity(0),
-                        0.0,
                         0.001,
-                        true,
                         true,
                         &mut b[0],
                         None

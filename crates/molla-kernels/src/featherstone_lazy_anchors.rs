@@ -132,7 +132,7 @@ fn paired_native_geometry_sum_tractor_drift_cost() {
 #[test]
 #[ignore = "requires native f64 GPU; exact native geometry with lazy anchor comparison"]
 fn paired_native_geometry_lazy_tractor_drift_cost() {
-    paired_tractor_drift_cost(8);
+    paired_tractor_drift_cost(6);
 }
 
 #[test]
@@ -142,21 +142,9 @@ fn paired_native_geometry_tractor_acceleration_cost() {
 }
 
 #[test]
-#[ignore = "requires native f64 GPU; fixed-rigorous six-body acceleration comparison"]
-fn paired_rigorous_native_geometry_tractor_acceleration_cost() {
-    paired_tractor_drift_cost(5);
-}
-
-#[test]
-#[ignore = "requires native f64 GPU; shared-program storage/native acceleration comparison"]
-fn paired_switched_native_geometry_tractor_acceleration_cost() {
-    paired_tractor_drift_cost(6);
-}
-
-#[test]
 #[ignore = "requires native f64 GPU; zero-bias full ten-DOF acceleration operator"]
 fn paired_zero_bias_native_geometry_acceleration_operator() {
-    paired_tractor_drift_cost(7);
+    paired_tractor_drift_cost(5);
 }
 
 #[cfg(test)]
@@ -165,14 +153,12 @@ fn paired_tractor_drift_cost(mode: u32) {
     use molla_core::BodyId;
     use molla_math::{Mat3, Quat, Transform, Vec3};
     use molla_sim::{BodyParams, ModelBuilder};
-    assert!(mode <= 8);
-    let combined = mode == 8;
-    let basis = mode == 7;
+    assert!(mode <= 6);
+    let combined = mode == 6;
+    let basis = mode == 5;
     let steps = if basis { 11usize } else { 10 };
     let query_count = steps as u32 * 4;
-    let acceleration = (4..8).contains(&mode);
-    let fixed_rigorous = (5..8).contains(&mode);
-    let switched = (6..8).contains(&mode);
+    let acceleration = (4..6).contains(&mode);
     let native = mode != 0;
     let features = wgpu::Features::TIMESTAMP_QUERY
         | if native {
@@ -191,10 +177,6 @@ fn paired_tractor_drift_cost(mode: u32) {
         "native geometry lazy anchors"
     } else if basis {
         "zero bias native paired geometry acceleration"
-    } else if switched {
-        "switched rigorous native paired geometry acceleration"
-    } else if fixed_rigorous {
-        "fixed rigorous native paired geometry acceleration"
     } else if acceleration {
         "native paired geometry acceleration"
     } else if mode == 3 {
@@ -274,59 +256,47 @@ fn paired_tractor_drift_cost(mode: u32) {
     control.upload_to_device(device, queue).unwrap();
     let (offsets, rows) = kernel_configuration(&model);
     let mut runs = Vec::new();
-    let mut shared_program = None;
     for candidate in [false, true] {
         if acceleration {
             eprintln!("{label}: fixture ready; program candidate={candidate} begin");
         }
         let start = std::time::Instant::now();
-        if !switched || shared_program.is_none() {
-            shared_program = Some(FeatherstoneProgram::with_rate_precision(
-                device,
-                6,
-                rows,
-                false,
-                (candidate || switched || combined) && native,
-                false,
-                if combined {
-                    if candidate {
-                        FeatherstonePasses::UnrestrictedDriftNativeGeometryLazyAnchors
-                    } else {
-                        FeatherstonePasses::UnrestrictedDriftNativeGeometry
-                    }
-                } else if switched {
-                    FeatherstonePasses::PairedRigorousAccelerationSwitchedGeometry
-                } else if fixed_rigorous {
-                    if candidate {
-                        FeatherstonePasses::PairedRigorousAccelerationNativeGeometry
-                    } else {
-                        FeatherstonePasses::PairedRigorousAccelerationOnly
-                    }
-                } else if acceleration {
-                    if candidate {
-                        FeatherstonePasses::PairedAccelerationNativeGeometry
-                    } else {
-                        FeatherstonePasses::PairedAccelerationOnly
-                    }
-                } else if candidate && mode == 3 {
-                    FeatherstonePasses::UnrestrictedDriftNativeGeometry
-                } else if candidate && mode == 2 {
-                    FeatherstonePasses::UnrestrictedDriftNativePosition
-                } else if candidate && !native {
-                    FeatherstonePasses::UnrestrictedDriftLazyAnchors
+        let program = FeatherstoneProgram::with_rate_precision(
+            device,
+            6,
+            rows,
+            false,
+            (candidate || combined) && native,
+            false,
+            if combined {
+                if candidate {
+                    FeatherstonePasses::UnrestrictedDriftNativeGeometryLazyAnchors
                 } else {
-                    FeatherstonePasses::UnrestrictedDriftOnly
-                },
-                true,
-            ));
-        }
-        let program = shared_program.as_ref().unwrap();
+                    FeatherstonePasses::UnrestrictedDriftNativeGeometry
+                }
+            } else if acceleration {
+                if candidate {
+                    FeatherstonePasses::PairedAccelerationNativeGeometry
+                } else {
+                    FeatherstonePasses::PairedAccelerationOnly
+                }
+            } else if candidate && mode == 3 {
+                FeatherstonePasses::UnrestrictedDriftNativeGeometry
+            } else if candidate && mode == 2 {
+                FeatherstonePasses::UnrestrictedDriftNativePosition
+            } else if candidate && !native {
+                FeatherstonePasses::UnrestrictedDriftLazyAnchors
+            } else {
+                FeatherstonePasses::UnrestrictedDriftOnly
+            },
+            true,
+        );
         eprintln!(
             "{label} tractor program candidate={candidate} construction_ms={}",
             start.elapsed().as_secs_f64() * 1000.
         );
         let mut kernel =
-            FeatherstoneKernel::from_program(device, queue, &model, offsets.clone(), rows, program);
+            FeatherstoneKernel::from_program(device, queue, &model, offsets.clone(), rows, &program);
         let mut states = [initial.clone_host().unwrap(), initial.clone_host().unwrap()];
         for state in &mut states {
             state.upload_to_device(device, queue).unwrap();
@@ -398,9 +368,7 @@ fn paired_tractor_drift_cost(mode: u32) {
                         input,
                         &control,
                         &contacts,
-                        if switched && variant == 1 { 1.0 } else { 0.0 },
                         1.0 / 2040.0,
-                        true,
                         true,
                         output,
                         None,

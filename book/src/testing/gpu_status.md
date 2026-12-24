@@ -19,7 +19,7 @@ Notation:
 | `XpbdSolver` (rigid)    | yes | yes | `xpbd_gpu_parity.rs`              | Stage 4–5                                      |
 | `XpbdSolver` (particle) | yes | yes | `xpbd_particles_gpu.rs`           | Stage 12                                       |
 | `XpbdSolver` (equality) | yes | yes | `xpbd_equality_gpu.rs`            | CONNECT / weld / distance                      |
-| `XpbdSolver` (mimic)    | yes | yes | `equality_joint_mimic.rs`         | Stage 32                                       |
+| `FeatherstoneSolver` (joint equality) | yes | no | `equality_joint_mimic.rs` | CPU only                          |
 | `FeatherstoneSolver`    | yes | yes | `featherstone_gpu_parity.rs`      | Stage 3                                        |
 | `FeatherstoneSolver` (multi-DOF) | yes | yes | `featherstone_multidof_gpu.rs` | Stage 17                                   |
 | `VbdSolver` (cloth)     | yes | yes | `vbd_cloth_gpu.rs`                | Stage 20                                       |
@@ -43,15 +43,8 @@ Notation:
 
 | Actuator                  | CPU | GPU | Parity test                       | Notes                              |
 |---------------------------|-----|-----|-----------------------------------|------------------------------------|
-| `ControllerPd`            | yes | yes | `actuator_pd_gpu.rs`              | Stage 18                           |
-| `ControllerPid`           | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerPipelinePd`    | yes | yes | `actuator_pipeline_gpu.rs`        | Stage 18                           |
-| `ControllerPipelinePid`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `Delay`                   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingDcMotor`         | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingMaxEffort`       | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ClampingPositionBased`   | yes | yes | (covered by pipeline tests)       | Stage 18                           |
-| `ControllerNeuralMlp`     | yes | yes | (covered by Scene::NeuralPolicy)  | Stage 18.1                         |
+| `GeneralActuator` bank    | yes | yes | `actuator_bank_gpu.rs`            | hinge and slide joints, no muscle  |
+| `ControllerNeuralMlp`     | yes | yes | `actuator_bank_gpu.rs`            | Stage 18.1                         |
 | `ControllerNeuralLstm`    | yes | yes | `actuator_neural_lstm_gpu.rs`     | Stage 31                           |
 | Hill-type muscle          | yes | yes | (covered by `joint_muscle_gpu.rs`)| Stage 42                           |
 | Dahl friction             | yes | yes | (covered by cable tests)          | Stage 20.1                         |
@@ -153,8 +146,8 @@ Notation:
 
 - **Every solver in `prelude` has a GPU path and a parity test.**
 - **Every sensor has a GPU path and a parity test.**
-- **Every actuator has a GPU path; most have dedicated parity
-  tests, the rest are covered by pipeline tests.**
+- **Every joint-space `GeneralActuator` has a GPU path with a parity test;
+  `GeneralActuator` muscles and tendon, site and body transmissions run on the CPU.**
 - **The vast majority of FEM steppers have GPU paths.** A handful
   (AMR, magnetostatics, full Signorini, some adjoint paths) ship
   CPU-only with the GPU port still on the roadmap.

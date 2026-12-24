@@ -8,7 +8,10 @@ use molla_math::{Mat3, Real, SpatialInertia, SpatialVector, Transform, Vec3};
 use molla_storage::{Buffer, BufferUsage};
 
 use super::flags::BodyFlags;
-use super::{Model, TetViscosity};
+use super::{Model, TetMaterial, TetViscosity};
+
+mod cloth;
+pub use cloth::ClothGrid;
 
 /// Per-shape geometry tag. Stage 4 ships sphere, plane, and box;
 /// capsule / cylinder land in stage 6.1 (closed-form narrow phase
@@ -224,96 +227,6 @@ impl Default for BodyParams {
     }
 }
 
-/// Per-tet Neo-Hookean material parameters (Stage 20.3 multi-material
-/// extension). One material applies to one or more tets via the
-/// `material_idx` slice passed to
-/// [`ModelBuilder::add_tet_mesh_per_material`]. Convert to the per-tet
-/// Lamé `(μ, λ)` pair via the standard formulas at build time.
-///
-/// `yield_stress` + `hardening` are the v1 plasticity knobs:
-/// - `yield_stress = Real::INFINITY` (or just `1e30`) → purely elastic
-///   (the return-mapping pass is a no-op for that tet).
-/// - `hardening = 0` → perfectly plastic (yield surface stays at the
-///   initial radius).
-/// - `hardening > 0` → linear isotropic hardening
-///   (`σ_y(ε_p) = σ_y0 + H · ε_p`).
-#[derive(Copy, Clone, Debug)]
-pub struct MaterialNeoHookean {
-    /// Shear and bulk viscosity on total Green strain (Pa s).
-    pub viscosity: TetViscosity,
-    /// Young's modulus (Pa). Clamped to `[1, 1e9]` at build time.
-    pub youngs: Real,
-    /// Poisson ratio. Clamped to `[-0.49, 0.49]` to keep the Lamé
-    /// `λ` finite (ν → 0.5 is the incompressible limit).
-    pub poisson: Real,
-    /// von Mises yield stress `σ_y0` (Pa). Set to `Real::INFINITY` to
-    /// keep the material purely elastic.
-    pub yield_stress: Real,
-    /// Linear hardening modulus `H` (Pa). 0 = perfectly plastic.
-    pub hardening: Real,
-    /// Stage 20.4 — kinematic-hardening (back-stress) modulus `c`
-    /// (Pa). When `c > 0`, the yield function shifts from
-    /// `‖dev(τ)‖` to `‖dev(τ) - α‖` and `α` evolves per the Prager
-    /// rule; produces the Bauschinger effect under cyclic loading
-    /// (forward yielding lowers the reverse yield). `c = 0` reduces
-    /// to pure isotropic hardening (Stage 20.3 back-compat).
-    pub kinematic_hardening: Real,
-}
-
-impl MaterialNeoHookean {
-    /// Convenience for the elastic-only case (no plasticity).
-    #[must_use]
-    pub fn elastic(youngs: Real, poisson: Real) -> Self {
-        Self {
-            viscosity: TetViscosity::default(),
-            youngs,
-            poisson,
-            yield_stress: Real::INFINITY,
-            hardening: 0.0,
-            kinematic_hardening: 0.0,
-        }
-    }
-
-    /// Stage 20.4 — convenience for plastic with isotropic hardening
-    /// only (back-compat with Stage 20.3 four-arg construction).
-    #[must_use]
-    pub fn plastic(youngs: Real, poisson: Real, yield_stress: Real, hardening: Real) -> Self {
-        Self {
-            viscosity: TetViscosity::default(),
-            youngs,
-            poisson,
-            yield_stress,
-            hardening,
-            kinematic_hardening: 0.0,
-        }
-    }
-
-    /// Stage 20.4 — full plastic-with-kinematic-hardening recipe.
-    #[must_use]
-    pub fn plastic_kinematic(
-        youngs: Real,
-        poisson: Real,
-        yield_stress: Real,
-        hardening: Real,
-        kinematic_hardening: Real,
-    ) -> Self {
-        Self {
-            youngs,
-            poisson,
-            yield_stress,
-            hardening,
-            kinematic_hardening,
-            viscosity: TetViscosity::default(),
-        }
-    }
-}
-
-impl Default for MaterialNeoHookean {
-    fn default() -> Self {
-        Self::elastic(1.0e5, 0.4)
-    }
-}
-
 /// Stable identifier for a tetrahedral soft body added via
 /// [`ModelBuilder::add_tet_mesh`]. 0-based dense index into the
 /// model's `tet_mesh_offsets` CSR. Wrapped for type safety so a
@@ -371,6 +284,7 @@ pub struct ModelBuilder {
     tet_indices: Vec<u32>,
     tet_dm_inv: Vec<Mat3>,
     tet_rest_volume: Vec<Real>,
+    tet_model: Vec<u32>,
     tet_mu: Vec<Real>,
     tet_lambda: Vec<Real>,
     tet_viscosity: Vec<TetViscosity>,
@@ -418,6 +332,22 @@ pub struct ModelBuilder {
     cloth_mesh_friction: Vec<Real>,
     cloth_mesh_restitution: Vec<Real>,
 
+    // Cloth membranes, dihedral hinges and edge stretch limits.
+    membrane_indices: Vec<u32>,
+    membrane_inverse_rest: Vec<Mat3>,
+    membrane_measure: Vec<Real>,
+    membrane_model: Vec<u32>,
+    membrane_mu: Vec<Real>,
+    membrane_lambda: Vec<Real>,
+    membrane_viscosity: Vec<Real>,
+    hinge_indices: Vec<u32>,
+    hinge_stiffness: Vec<Real>,
+    hinge_rest_angle: Vec<Real>,
+    hinge_coupling: Vec<(u32, u32, Real)>,
+    stretch_limit_indices: Vec<u32>,
+    stretch_limit_rest: Vec<Real>,
+    stretch_limit_max: Vec<Real>,
+
     // Body arrays.
     body_mass: Vec<Real>,
     body_inv_mass: Vec<Real>,
@@ -461,22 +391,12 @@ pub struct ModelBuilder {
     equality_anchor_b: Vec<Vec3>,
     equality_relative_rotation: Vec<molla_math::Quat>,
     equality_enabled: Vec<u32>,
-    equality_constraint_world: Vec<i32>,
-    // Joint-mimic side-tables (Stage 32) — per-equality driver/driven
-    // joint + 5-coeff polynomial. Length matches `equality_type`; the
-    // entries are only consulted when the constraint's type is
-    // `EqualityType::JointMimic`. Non-mimic slots store `(-1, -1, [0; 5])`.
-    equality_mimic_driver_joint: Vec<i32>,
-    equality_mimic_driven_joint: Vec<i32>,
-    equality_mimic_poly: Vec<Real>, // 5 entries per equality, flat
-
-    // Mimic-constraint arrays.
-    mimic_joint_a: Vec<i32>,
-    mimic_joint_b: Vec<i32>,
-    mimic_c0: Vec<Real>,
-    mimic_c1: Vec<Real>,
-    mimic_enabled: Vec<u32>,
-    mimic_constraint_world: Vec<i32>,
+    equality_world: Vec<i32>,
+    // Joint rows: driver/driven joint and 5 coefficients per row;
+    // Connect/Weld rows store `(-1, -1, [0; 5])`.
+    equality_joint_driver: Vec<i32>,
+    equality_joint_driven: Vec<i32>,
+    equality_polycoef: Vec<Real>,
 
     // Joint arrays.
     joint_type: Vec<u32>,
@@ -517,8 +437,6 @@ pub struct ModelBuilder {
     joint_reversed: Vec<u32>,
     /// Per-joint ancestor index in the articulation tree.
     joint_ancestor: Vec<i32>,
-    /// Per-DOF static joint stiffness (default 0).
-    joint_target_ke: Vec<Real>,
     /// Per-joint linear (stretch) stiffness for CABLE joints (N/m).
     /// Length = joint_count; 0 for non-cable joints.
     joint_cable_stiffness_linear: Vec<Real>,
@@ -550,7 +468,7 @@ pub struct ModelBuilder {
     // Per-world arrays.
     world_gravity: Vec<Vec3>,
 
-    // Solver knobs (defaults match Newton's `SemiImplicitSolver`).
+    // Solver knobs.
     angular_damping: Real,
     linear_damping: Real,
     particle_velocity_max: Real,
@@ -582,7 +500,7 @@ impl ModelBuilder {
     pub fn new() -> Self {
         Self {
             world_gravity: vec![Vec3::new(0.0, -molla_math::GRAVITY, 0.0)],
-            angular_damping: 0.05,
+            angular_damping: 0.0,
             linear_damping: 0.0,
             contact_margin: 0.01,
             default_friction: 0.5,
@@ -803,36 +721,15 @@ impl ModelBuilder {
         }
     }
 
-    /// Add a tetrahedral mesh sharing the model's particle pool.
+    /// Add a stable Neo-Hookean tetrahedral mesh over existing particles.
     ///
-    /// Each `tets[i]` is `[v0, v1, v2, v3]` — particle indices forming
-    /// one tet. The builder pre-computes `Dm⁻¹` (inverse rest-state
-    /// basis) and the rest volume per element; the VBD per-vertex
-    /// block solve then folds in a Neo-Hookean stress + Hessian
-    /// contribution from each incident tet.
-    ///
-    /// * `youngs_modulus` — Young's modulus `E` (Pa = N/m²). Stiff
-    ///   rubber ≈ 5e6 Pa, jelly ≈ 1e4 Pa, gel ≈ 1e3 Pa. Capped at
-    ///   1e9 to keep the per-tet Hessian condition number sane.
-    /// * `poisson_ratio` — `ν ∈ [0, 0.5)`. 0.4 is a common default
-    ///   for elastic rubber-like material; 0.49+ approaches
-    ///   incompressibility but stiffens the volumetric Hessian
-    ///   significantly. Clamped to `[-0.49, 0.49]` so `(1 + ν)(1 -
-    ///   2ν)` doesn't blow up.
-    /// * `rest_volume` — optional override for per-element rest volume
-    ///   (m³). When `None`, the builder computes `det(Dm) / 6`. Pass
-    ///   `Some(...)` for rest configurations that aren't represented
-    ///   in `particle_q0` (rare; useful for plasticity Stage 20.3).
-    ///
-    /// Returns the new tet mesh id (0-based index).
+    /// `youngs_modulus` is in Pa and `poisson_ratio` in `(-1, 0.5)`.
+    /// `rest_volume` overrides the per-tet rest volume `det(Dm) / 6`.
     ///
     /// # Errors
     ///
-    /// Returns `Error::Build` when:
-    /// - any vertex index is out of range,
-    /// - the rest configuration produces a negative or zero `det(Dm)`
-    ///   (degenerate / inverted tet),
-    /// - `tets.is_empty()`.
+    /// Returns `Error::Build` for an empty mesh, out-of-range or degenerate
+    /// tets and invalid material parameters.
     pub fn add_tet_mesh(
         &mut self,
         tets: &[[u32; 4]],
@@ -840,10 +737,18 @@ impl ModelBuilder {
         poisson_ratio: Real,
         rest_volume: Option<&[Real]>,
     ) -> Result<TetMeshId> {
-        // Single-material shim: every tet shares the same material slot.
-        let materials = [MaterialNeoHookean::elastic(youngs_modulus, poisson_ratio)];
-        let material_idx: Vec<u32> = vec![0; tets.len()];
-        self.add_tet_mesh_per_material(tets, &materials, &material_idx, rest_volume)
+        let material = TetMaterial::neo_hookean(youngs_modulus, poisson_ratio)?;
+        self.add_tet_mesh_with_material(tets, material, rest_volume)
+    }
+
+    /// Add a tetrahedral mesh whose tets share one material.
+    pub fn add_tet_mesh_with_material(
+        &mut self,
+        tets: &[[u32; 4]],
+        material: TetMaterial,
+        rest_volume: Option<&[Real]>,
+    ) -> Result<TetMeshId> {
+        self.add_tet_mesh_per_material(tets, &[material], &vec![0; tets.len()], rest_volume)
     }
 
     /// Add material elements without replacing existing spring or tet energies.
@@ -900,7 +805,7 @@ impl ModelBuilder {
     pub fn add_tet_mesh_per_material(
         &mut self,
         tets: &[[u32; 4]],
-        materials: &[MaterialNeoHookean],
+        materials: &[TetMaterial],
         material_idx: &[u32],
         rest_volume: Option<&[Real]>,
     ) -> Result<TetMeshId> {
@@ -930,29 +835,8 @@ impl ModelBuilder {
         }
         let n_particles = self.particle_mass.len() as u32;
 
-        // Pre-compute Lamé `(μ, λ)` for each material. Clamp ν to keep
-        // `(1+ν)(1-2ν)` finite; clamp E to a sane range.
-        let mut lame: Vec<(Real, Real, Real, Real, Real)> = Vec::with_capacity(materials.len());
-        for m in materials {
-            m.viscosity.validate()?;
-            let nu = m.poisson.clamp(-0.49, 0.49);
-            let e = m.youngs.max(1.0).min(1.0e9);
-            let mu = e / (2.0 * (1.0 + nu));
-            let lambda = e * nu / ((1.0 + nu) * (1.0 - 2.0 * nu));
-            // Yield stress / hardening: keep INFINITY as the "purely
-            // elastic" sentinel; downstream kernels short-circuit when
-            // the trial deviator norm is below σ_y.
-            let yield_stress = if m.yield_stress.is_finite() {
-                m.yield_stress.max(0.0)
-            } else {
-                Real::INFINITY
-            };
-            let hardening = m.hardening.max(0.0);
-            // Stage 20.4 — kinematic-hardening modulus `c`. Clamped to
-            // ≥ 0 (negative `c` is unphysical and would destabilise the
-            // back-stress evolution).
-            let kin_hard = m.kinematic_hardening.max(0.0);
-            lame.push((mu, lambda, yield_stress, hardening, kin_hard));
+        for material in materials {
+            material.validate()?;
         }
 
         let mesh_id = self.tet_mesh_offsets.len().saturating_sub(1);
@@ -1019,17 +903,16 @@ impl ModelBuilder {
             }
             self.tet_dm_inv.push(dm_inv);
             self.tet_rest_volume.push(rest_vol);
-            let (mu, lambda, yield_s, hard, kin_hard) = lame[mi];
-            self.tet_mu.push(mu);
-            self.tet_lambda.push(lambda);
-            self.tet_viscosity.push(materials[mi].viscosity);
-            // Plasticity init: F_p = I, ε_p = 0, σ_y / H from material.
+            let material = materials[mi];
+            self.tet_model.push(material.elastic.model as u32);
+            self.tet_mu.push(material.elastic.mu);
+            self.tet_lambda.push(material.elastic.lambda);
+            self.tet_viscosity.push(material.viscosity);
             self.tet_f_plastic.push(Mat3::IDENTITY);
             self.tet_plastic_strain.push(0.0);
-            self.tet_yield_stress.push(yield_s);
-            self.tet_hardening.push(hard);
-            // Stage 20.4 — kinematic-hardening modulus c.
-            self.tet_kinematic_hardening.push(kin_hard);
+            self.tet_yield_stress.push(material.plasticity.yield_stress);
+            self.tet_hardening.push(material.plasticity.hardening);
+            self.tet_kinematic_hardening.push(material.plasticity.kinematic_hardening);
         }
         // Push the closing CSR offset (next mesh starts here).
         self.tet_mesh_offsets
@@ -2352,10 +2235,6 @@ impl ModelBuilder {
             }
         }
         self.joint_ancestor.push(ancestor);
-        // Per-DOF static stiffness defaults to 0.
-        for _ in 0..dc {
-            self.joint_target_ke.push(0.0);
-        }
         // Stage 39E — per-joint CABLE parameters. Pushed for *every*
         // joint (one row per joint, not per DoF) so the parallel
         // buffers stay length `joint_count`. Defaults to 0 for non-
@@ -2540,20 +2419,6 @@ impl ModelBuilder {
         Ok(())
     }
 
-    /// Per-DOF static joint stiffness (e.g. for spring-style drives).
-    pub fn set_joint_target_ke(&mut self, joint: JointId, ke: &[Real]) -> Result<()> {
-        let (start, end) = self.joint_dof_range(joint, "set_joint_target_ke")?;
-        let n = end - start;
-        if ke.len() != n {
-            return Err(Error::Build(format!(
-                "set_joint_target_ke: joint {joint:?} has {n} DOFs, got {}",
-                ke.len()
-            )));
-        }
-        self.joint_target_ke[start..end].copy_from_slice(ke);
-        Ok(())
-    }
-
     /// Set per-DOF velocity cap (rad/s or m/s). Pass `Real::INFINITY`
     /// (or `NaN` as a back-compat alias — substituted at finalize)
     /// for unlimited; finite values must be ≥ 0.
@@ -2625,14 +2490,10 @@ impl ModelBuilder {
         } else {
             0
         };
-        self.equality_constraint_world.push(world);
-        // Stage-32 joint-mimic side-tables stay length-aligned with the
-        // equality arrays. Non-mimic constraints get the sentinel
-        // `(-1, -1, [0; 5])` — the kernel branches on `equality_type`
-        // and never touches these for Connect / Weld.
-        self.equality_mimic_driver_joint.push(-1);
-        self.equality_mimic_driven_joint.push(-1);
-        self.equality_mimic_poly.extend_from_slice(&[0.0; 5]);
+        self.equality_world.push(world);
+        self.equality_joint_driver.push(-1);
+        self.equality_joint_driven.push(-1);
+        self.equality_polycoef.extend_from_slice(&[0.0; 5]);
         id
     }
 
@@ -2653,49 +2514,51 @@ impl ModelBuilder {
         id
     }
 
-    /// Add a JOINT-mimic equality constraint (Newton's third equality
-    /// kind, Stage 32): force the driven joint's coordinate to be a
-    /// polynomial of the driver's coordinate,
+    /// Add a JOINT equality row coupling `driven` to a quartic polynomial
+    /// of `driver`:
     ///
     /// ```text
-    /// q_driven = poly[0] + poly[1]·q_dr + poly[2]·q_dr²
-    ///          + poly[3]·q_dr³ + poly[4]·q_dr⁴
+    /// q[driven] = c0 + c1*q[driver] + c2*q[driver]^2 + c3*q[driver]^3 + c4*q[driver]^4
     /// ```
     ///
-    /// Both joints must be 1-DoF (revolute or prismatic) — only the
-    /// joint's first coordinate is read / written. Use
-    /// `[0, 1, 0, 0, 0]` for an identity mimic (`q_driven = q_driver`),
-    /// `[0, -1, 0, 0, 0]` for an antisymmetric Robotiq-style coupling.
-    ///
-    /// The constraint is projected during XPBD's equality-projection
-    /// step (one scalar Lagrange-multiplier solve per pair) — see
-    /// `crate::solvers::xpbd::equality_projection_pass` (private). Joint limits
-    /// on the *driven* joint are NOT enforced by this constraint:
-    /// `q_driven` follows the polynomial verbatim, even past its own
-    /// limit. The driver's limits / friction / effort caps are still
-    /// applied by the joint subsystem.
-    ///
-    /// Returns the newly-allocated equality-constraint slot (same
-    /// numbering as `add_equality_connect` / `add_equality_weld`).
-    pub fn add_equality_joint_mimic(
+    /// Both joints must exist, differ, and be 1-DoF (`Revolute` or
+    /// `Prismatic`); coefficients must be finite. `[0, 1, 0, 0, 0]` is an
+    /// identity coupling, `[0, -1, 0, 0, 0]` an antiparallel gripper.
+    /// The row's world is the driven joint's world. Returns the equality
+    /// row index (shared numbering with Connect/Weld rows).
+    pub fn add_equality_joint(
         &mut self,
-        driver_joint: JointId,
-        driven_joint: JointId,
-        polynomial: [Real; 5],
+        driven: JointId,
+        driver: JointId,
+        polycoef: [Real; 5],
     ) -> Result<usize> {
-        if driver_joint.index() >= self.joint_type.len()
-            || driven_joint.index() >= self.joint_type.len()
-        {
+        let joints = self.joint_type.len();
+        if driven.index() >= joints || driver.index() >= joints {
             return Err(Error::Build(
-                "add_equality_joint_mimic: joint id out of range".to_string(),
+                "add_equality_joint: joint id out of range".into(),
             ));
         }
-        // Allocate the equality slot. Bodies / anchors / relrot are
-        // unused for JointMimic but the parallel arrays still need a
-        // length-matched entry so per-equality indexing stays valid.
+        if driven == driver {
+            return Err(Error::Build(
+                "add_equality_joint: driven and driver are the same joint".into(),
+            ));
+        }
+        let one_dof = |joint: JointId| {
+            let kind = self.joint_type[joint.index()];
+            kind == super::JointType::Revolute as u32 || kind == super::JointType::Prismatic as u32
+        };
+        if !one_dof(driven) || !one_dof(driver) {
+            return Err(Error::Build(
+                "add_equality_joint: both joints must be Revolute or Prismatic".into(),
+            ));
+        }
+        if polycoef.iter().any(|c| !c.is_finite()) {
+            return Err(Error::Build(
+                "add_equality_joint: coefficients must be finite".into(),
+            ));
+        }
         let id = self.equality_type.len();
-        self.equality_type
-            .push(super::EqualityType::JointMimic as u32);
+        self.equality_type.push(super::EqualityType::Joint as u32);
         self.equality_body_a.push(-1);
         self.equality_body_b.push(-1);
         self.equality_anchor_a.push(Vec3::ZERO);
@@ -2703,43 +2566,11 @@ impl ModelBuilder {
         self.equality_relative_rotation
             .push(molla_math::Quat::IDENTITY);
         self.equality_enabled.push(1);
-        let world = self
-            .joint_world
-            .get(driver_joint.index())
-            .copied()
-            .unwrap_or(0);
-        self.equality_constraint_world.push(world);
-        // Mimic side-table.
-        self.equality_mimic_driver_joint.push(driver_joint.0 as i32);
-        self.equality_mimic_driven_joint.push(driven_joint.0 as i32);
-        self.equality_mimic_poly.extend_from_slice(&polynomial);
-        Ok(id)
-    }
-
-    /// Add a mimic constraint: forces `q_driven = c0 + c1 · q_driver`.
-    /// Both joints must already exist. The Featherstone solver
-    /// applies this in a pre-step pass — disabling the driven
-    /// joint's dynamics for that DOF.
-    pub fn add_mimic_constraint(
-        &mut self,
-        driven: JointId,
-        driver: JointId,
-        c0: Real,
-        c1: Real,
-    ) -> Result<usize> {
-        if driven.index() >= self.joint_type.len() || driver.index() >= self.joint_type.len() {
-            return Err(Error::Build(
-                "add_mimic_constraint: joint id out of range".to_string(),
-            ));
-        }
-        let id = self.mimic_joint_a.len();
-        self.mimic_joint_a.push(driven.0 as i32);
-        self.mimic_joint_b.push(driver.0 as i32);
-        self.mimic_c0.push(c0);
-        self.mimic_c1.push(c1);
-        self.mimic_enabled.push(1);
-        let world = self.joint_world.get(driver.index()).copied().unwrap_or(0);
-        self.mimic_constraint_world.push(world);
+        let world = self.joint_world.get(driven.index()).copied().unwrap_or(0);
+        self.equality_world.push(world);
+        self.equality_joint_driver.push(driver.0 as i32);
+        self.equality_joint_driven.push(driven.0 as i32);
+        self.equality_polycoef.extend_from_slice(&polycoef);
         Ok(id)
     }
 
@@ -2754,7 +2585,7 @@ impl ModelBuilder {
         self.world_gravity[w] = gravity;
     }
 
-    /// Set the global angular-damping coefficient (1/s) applied each step.
+    /// Set the global angular-damping coefficient (1/s) applied each step. Default 0.
     pub fn set_angular_damping(&mut self, damping: Real) {
         self.angular_damping = damping;
     }
@@ -2938,8 +2769,17 @@ impl ModelBuilder {
         // multiple tets share a vertex.
         let (vertex_adjacent_tets_offsets, vertex_adjacent_tets) =
             build_vertex_tet_adjacency(particle_count, &self.tet_indices);
+        let (vertex_adjacent_membranes_offsets, vertex_adjacent_membranes) =
+            cloth::element_adjacency(particle_count, &self.membrane_indices, 3);
+        let (vertex_adjacent_hinges_offsets, vertex_adjacent_hinges) =
+            cloth::element_adjacency(particle_count, &self.hinge_indices, 4);
+        let mut element_pairs = cloth::element_pairs(&self.membrane_indices, 3);
+        element_pairs.extend(cloth::element_pairs(&self.hinge_indices, 4));
+        element_pairs.extend(cloth::coupled_hinge_pairs(&self.hinge_indices, &self.hinge_coupling));
+        let (hinge_coupling_offsets, hinge_coupling_hinges, hinge_coupling_stiffness) =
+            cloth::hinge_coupling_csr(self.hinge_stiffness.len(), &self.hinge_coupling);
         let (particle_color_count, particle_color_offsets, particle_indices_by_color) =
-            color_particles_with_tets_and_bending(
+            color_particles_with_extra_pairs(
                 particle_count,
                 &vertex_adjacent_springs_offsets,
                 &vertex_adjacent_springs,
@@ -2949,7 +2789,18 @@ impl ModelBuilder {
                 &self.cable_particle_offsets,
                 &self.cable_particles,
                 &self.cable_bending_stiffness,
+                &element_pairs,
             );
+        let limits = cloth::stretch_limits(
+            &self.particle_inv_mass,
+            &self.spring_a,
+            &self.spring_b,
+            &self.spring_rest_length,
+            &self.spring_max_stretch,
+            &self.stretch_limit_indices,
+            &self.stretch_limit_rest,
+            &self.stretch_limit_max,
+        );
 
         // Stage 33 — build the soft-surface registry. Each tet mesh
         // contributes its boundary tris (computed via the standard
@@ -3181,6 +3032,7 @@ impl ModelBuilder {
             tet_indices: Buffer::from_vec(self.tet_indices, s),
             tet_dm_inv: Buffer::from_vec(self.tet_dm_inv, s),
             tet_rest_volume: Buffer::from_vec(self.tet_rest_volume, s),
+            tet_model: Buffer::from_vec(self.tet_model, s),
             tet_mu: Buffer::from_vec(self.tet_mu, s),
             tet_lambda: Buffer::from_vec(self.tet_lambda, s),
             tet_viscosity: Buffer::from_vec(self.tet_viscosity, s),
@@ -3209,6 +3061,31 @@ impl ModelBuilder {
             soft_surfaces_gpu: None,
             vertex_adjacent_tets_offsets: Buffer::from_vec(vertex_adjacent_tets_offsets, s),
             vertex_adjacent_tets: Buffer::from_vec(vertex_adjacent_tets, s),
+            membrane_count: self.membrane_measure.len(),
+            membrane_indices: Buffer::from_vec(self.membrane_indices, s),
+            membrane_inverse_rest: Buffer::from_vec(self.membrane_inverse_rest, s),
+            membrane_measure: Buffer::from_vec(self.membrane_measure, s),
+            membrane_model: Buffer::from_vec(self.membrane_model, s),
+            membrane_mu: Buffer::from_vec(self.membrane_mu, s),
+            membrane_lambda: Buffer::from_vec(self.membrane_lambda, s),
+            membrane_viscosity: Buffer::from_vec(self.membrane_viscosity, s),
+            vertex_adjacent_membranes_offsets: Buffer::from_vec(vertex_adjacent_membranes_offsets, s),
+            vertex_adjacent_membranes: Buffer::from_vec(vertex_adjacent_membranes, s),
+            hinge_count: self.hinge_stiffness.len(),
+            hinge_indices: Buffer::from_vec(self.hinge_indices, s),
+            hinge_stiffness: Buffer::from_vec(self.hinge_stiffness, s),
+            hinge_rest_angle: Buffer::from_vec(self.hinge_rest_angle, s),
+            hinge_coupling_offsets: Buffer::from_vec(hinge_coupling_offsets, s),
+            hinge_coupling_hinges: Buffer::from_vec(hinge_coupling_hinges, s),
+            hinge_coupling_stiffness: Buffer::from_vec(hinge_coupling_stiffness, s),
+            vertex_adjacent_hinges_offsets: Buffer::from_vec(vertex_adjacent_hinges_offsets, s),
+            vertex_adjacent_hinges: Buffer::from_vec(vertex_adjacent_hinges, s),
+            stretch_limit_count: limits.rest.len(),
+            stretch_limit_indices: Buffer::from_vec(limits.indices, s),
+            stretch_limit_rest: Buffer::from_vec(limits.rest, s),
+            stretch_limit_max: Buffer::from_vec(limits.max, s),
+            stretch_limit_upstream: Buffer::from_vec(limits.upstream, s),
+            stretch_limit_batch_offsets: Buffer::from_vec(limits.batch_offsets, s),
 
             body_count,
             body_mass: Buffer::from_vec(self.body_mass, s),
@@ -3330,18 +3207,10 @@ impl ModelBuilder {
             equality_anchor_b: Buffer::from_vec(self.equality_anchor_b, s),
             equality_relative_rotation: Buffer::from_vec(self.equality_relative_rotation, s),
             equality_enabled: Buffer::from_vec(self.equality_enabled, s),
-            equality_constraint_world: Buffer::from_vec(self.equality_constraint_world, s),
-            equality_mimic_driver_joint: Buffer::from_vec(self.equality_mimic_driver_joint, s),
-            equality_mimic_driven_joint: Buffer::from_vec(self.equality_mimic_driven_joint, s),
-            equality_mimic_poly: Buffer::from_vec(self.equality_mimic_poly, s),
-
-            mimic_count: self.mimic_joint_a.len(),
-            mimic_joint_a: Buffer::from_vec(self.mimic_joint_a, s),
-            mimic_joint_b: Buffer::from_vec(self.mimic_joint_b, s),
-            mimic_c0: Buffer::from_vec(self.mimic_c0, s),
-            mimic_c1: Buffer::from_vec(self.mimic_c1, s),
-            mimic_enabled: Buffer::from_vec(self.mimic_enabled, s),
-            mimic_constraint_world: Buffer::from_vec(self.mimic_constraint_world, s),
+            equality_world: Buffer::from_vec(self.equality_world, s),
+            equality_joint_driver: Buffer::from_vec(self.equality_joint_driver, s),
+            equality_joint_driven: Buffer::from_vec(self.equality_joint_driven, s),
+            equality_polycoef: Buffer::from_vec(self.equality_polycoef, s),
 
             joint_count: self.joint_type.len(),
             joint_type: Buffer::from_vec(self.joint_type, s),
@@ -3373,7 +3242,6 @@ impl ModelBuilder {
             joint_motion_flags: Buffer::from_vec(Vec::new(), s),
             joint_reversed: Buffer::from_vec(self.joint_reversed, s),
             joint_ancestor: Buffer::from_vec(self.joint_ancestor, s),
-            joint_target_ke: Buffer::from_vec(self.joint_target_ke, s),
             joint_cable_stiffness_linear: Buffer::from_vec(self.joint_cable_stiffness_linear, s),
             joint_cable_stiffness_bend: Buffer::from_vec(self.joint_cable_stiffness_bend, s),
             joint_cable_damping_linear: Buffer::from_vec(self.joint_cable_damping_linear, s),
@@ -3659,85 +3527,8 @@ pub(crate) fn build_vertex_cable_bending_adjacency(
     (offsets, entries, ks)
 }
 
-/// Stage 33 — re-colour `particle_count` particles given a set of
-/// dynamic VT contact pairs (vertex/tri-vertex). Combines the static
-/// constraint adjacency (springs + tets + cable bending) with the
-/// supplied per-substep VT pairs and runs the same greedy colouring.
-///
-/// The VBD GPU port (Stage 33.2) will call this once per substep
-/// after `gather_vt_contacts` so the per-color sweep can include the
-/// VT penalty terms without races. v1 ships the projection as a
-/// separate post-substep pass and so doesn't need this — the function
-/// is provided to keep the API stable for the GPU port.
-#[allow(clippy::too_many_arguments, dead_code)]
-pub(crate) fn color_particles_with_vt_contacts(
-    particle_count: usize,
-    vertex_adj_offsets: &[u32],
-    vertex_adj_springs: &[u32],
-    spring_a: &[u32],
-    spring_b: &[u32],
-    tet_indices: &[u32],
-    cable_particle_offsets: &[u32],
-    cable_particles: &[u32],
-    cable_bending_stiffness: &[Real],
-    vt_pairs: &[(u32, u32)],
-) -> (usize, Vec<u32>, Vec<u32>) {
-    color_particles_with_extra_pairs(
-        particle_count,
-        vertex_adj_offsets,
-        vertex_adj_springs,
-        spring_a,
-        spring_b,
-        tet_indices,
-        cable_particle_offsets,
-        cable_particles,
-        cable_bending_stiffness,
-        vt_pairs,
-    )
-}
-
-/// Greedy graph colouring of particles (Stage 20.2). Within a colour,
-/// no two particles share a constraint, so VBD's per-vertex block
-/// solve can be dispatched in parallel without races. Returns
-/// `(color_count, csr_offsets, indices_sorted_by_color)`.
-///
-/// Incorporates tet adjacency edges *and* CABLE bending hinges in
-/// addition to spring-graph edges. Two particles `(u, v)` are coloured
-/// non-adjacent iff *any* of the following pairs them:
-///   - a spring connects them,
-///   - they share a tet, or
-///   - they appear in the same `(v_prev, v_mid, v_next)` bending
-///     hinge.
-///     Without this, the per-vertex VBD block solve would race within a
-///     colour whenever a non-spring constraint touches both endpoints.
-#[allow(clippy::too_many_arguments)]
-fn color_particles_with_tets_and_bending(
-    particle_count: usize,
-    vertex_adj_offsets: &[u32],
-    vertex_adj_springs: &[u32],
-    spring_a: &[u32],
-    spring_b: &[u32],
-    tet_indices: &[u32],
-    cable_particle_offsets: &[u32],
-    cable_particles: &[u32],
-    cable_bending_stiffness: &[Real],
-) -> (usize, Vec<u32>, Vec<u32>) {
-    color_particles_with_extra_pairs(
-        particle_count,
-        vertex_adj_offsets,
-        vertex_adj_springs,
-        spring_a,
-        spring_b,
-        tet_indices,
-        cable_particle_offsets,
-        cable_particles,
-        cable_bending_stiffness,
-        &[],
-    )
-}
-
-/// Internal — runs the greedy colouring with optional extra
-/// vertex-pair edges (e.g. VT contacts).
+/// Greedy colouring of particles such that no two particles sharing a spring, tet,
+/// cable hinge or extra pair (membrane, dihedral hinge) get the same colour.
 #[allow(clippy::too_many_arguments)]
 fn color_particles_with_extra_pairs(
     particle_count: usize,

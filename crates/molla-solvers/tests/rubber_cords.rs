@@ -47,7 +47,7 @@ fn belt_energy(model: &Model, q: &[Vec3], v: &[Vec3]) -> Real {
             molla_math::Mat3::from_cols(b - a, c - a, d - a) * model.tet_dm_inv.host().unwrap()[i];
         let j = f.determinant();
         let mu = model.tet_mu.host().unwrap()[i];
-        let bulk = model.tet_lambda.host().unwrap()[i] + mu;
+        let bulk = model.tet_lambda.host().unwrap()[i];
         let alpha = 1.0 + mu / bulk;
         energy += model.tet_rest_volume.host().unwrap()[i]
             * (0.5 * mu * (f.to_cols_array().iter().map(|v| v * v).sum::<Real>() - 3.0)

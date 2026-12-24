@@ -1,7 +1,7 @@
 //! Analytic brush tyre: elastic tread bristles on a rigid carcass, parabolic
 //! contact pressure and one friction coefficient (Pacejka, ch. 3).
 
-use super::{TireCompliance, TireForces, TireModel, TireSlip};
+use super::{TireCompliance, TireForces, TireModel, TireParams, TireSlip};
 use molla_math::Real;
 use std::f64::consts::FRAC_PI_2;
 
@@ -138,5 +138,9 @@ impl TireModel for BrushTire {
 
     fn low_speed(&self) -> Real {
         self.low_speed
+    }
+
+    fn params(&self) -> Option<TireParams> {
+        Some(TireParams::Brush(*self))
     }
 }

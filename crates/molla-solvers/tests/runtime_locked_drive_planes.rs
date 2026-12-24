@@ -55,36 +55,21 @@ fn initial_oracle(case: &Case) -> AngularPair {
     let inverse = case
         .drive_rows
         .map(|row| responses.map(|column| dot(row, column)));
-    let mut torque = [0.; 2];
+    // Both drives at the end-of-step rates from rest: (c⁻¹ + dt·W)·τ = target, with
+    // c = gain, times 1/W_ii for the acceleration model.
+    let mut matrix = [[0.; 2]; 2];
     for i in 0..2 {
-        if case.models[i] == MotorModel::Acceleration {
-            torque[i] = GAINS[i] * TARGETS[i] / ((1. + INITIAL_DT * GAINS[i]) * inverse[i][i]);
+        let scale = if case.models[i] == MotorModel::Acceleration {
+            1. / inverse[i][i]
+        } else {
+            1.
+        };
+        for j in 0..2 {
+            matrix[i][j] = INITIAL_DT * inverse[i][j];
         }
+        matrix[i][i] += 1. / (GAINS[i] * scale);
     }
-    if case.models == [MotorModel::Force; 2] {
-        torque = solve(
-            [
-                [
-                    1. / GAINS[0] + INITIAL_DT * inverse[0][0],
-                    INITIAL_DT * inverse[0][1],
-                ],
-                [
-                    INITIAL_DT * inverse[1][0],
-                    1. / GAINS[1] + INITIAL_DT * inverse[1][1],
-                ],
-            ],
-            TARGETS,
-        );
-    } else {
-        for i in 0..2 {
-            if case.models[i] == MotorModel::Force {
-                let other = 1 - i;
-                torque[i] = GAINS[i]
-                    * (TARGETS[i] - INITIAL_DT * inverse[i][other] * torque[other])
-                    / (1. + INITIAL_DT * GAINS[i] * inverse[i][i]);
-            }
-        }
-    }
+    let torque = solve(matrix, TARGETS);
     [0, 1].map(|i| INITIAL_DT * (responses[0][i] * torque[0] + responses[1][i] * torque[1]))
 }
 

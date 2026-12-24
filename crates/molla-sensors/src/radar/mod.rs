@@ -10,11 +10,13 @@
 
 mod process;
 
+use crate::echo::scatter::check_mounts;
 use crate::echo::{
     Beam, BeamGrid, Echo, EchoSetup, EchoSurfaces, Medium, SurfaceQuery, db_to_linear, ray_grid,
-    trace,
+    trace, trace_many,
 };
 use crate::noise::SensorRng;
+use crate::ray_query::RayFilter;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
 pub use process::{
@@ -261,12 +263,12 @@ impl Radar {
         &self.grid
     }
 
-    /// Echo setup of a radar at `pose` moving at `velocity`, mounted on `mount`.
+    /// Echo setup of a radar at `pose` moving at `velocity`, casting with `filter`.
     pub fn setup<'a>(
         &self,
         pose: Transform,
         velocity: Vec3,
-        mount: BodyId,
+        filter: RayFilter,
         surfaces: &'a EchoSurfaces,
     ) -> EchoSetup<'a> {
         EchoSetup {
@@ -278,7 +280,8 @@ impl Radar {
             surfaces,
             multipath: self.spec.multipath,
             seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
-            exclude: mount,
+            filter,
+            cell_spread: None,
         }
     }
 
@@ -290,10 +293,40 @@ impl Radar {
         mount: BodyId,
         surfaces: &EchoSurfaces,
     ) -> Result<RadarFrame> {
-        let velocity = query.motion()?.point_velocity(mount, pose.position);
-        let setup = self.setup(pose, velocity, mount, surfaces);
+        let motion = query.motion()?;
+        let velocity = motion.point_velocity(mount, pose.position);
+        let setup = self.setup(pose, velocity, motion.mounted(mount), surfaces);
         let echoes = trace(query, &self.grid, &setup)?;
         Ok(self.process(echoes))
+    }
+
+    /// Frames of `radars` at `mounts` (world pose, body it rides on) from one
+    /// batched cast; frame `i` is what [`Self::scan`] gives radar `i`.
+    pub fn scan_many(
+        radars: &mut [Radar],
+        query: &mut dyn SurfaceQuery,
+        mounts: &[(Transform, BodyId)],
+        surfaces: &EchoSurfaces,
+    ) -> Result<Vec<RadarFrame>> {
+        check_mounts(radars.len(), mounts.len())?;
+        let motion = query.motion()?;
+        let sensors: Vec<_> = radars
+            .iter()
+            .zip(mounts)
+            .map(|(radar, &(pose, mount))| {
+                let velocity = motion.point_velocity(mount, pose.position);
+                (
+                    &radar.grid,
+                    radar.setup(pose, velocity, motion.mounted(mount), surfaces),
+                )
+            })
+            .collect();
+        let echoes = trace_many(query, &sensors)?;
+        Ok(radars
+            .iter_mut()
+            .zip(echoes)
+            .map(|(radar, echoes)| radar.process(echoes))
+            .collect())
     }
 
     /// Detections, map and optional raw samples of `echoes` traced with [`Self::setup`].

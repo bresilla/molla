@@ -20,6 +20,8 @@ pub struct CameraSpec {
     pub sensor_id: u64,
     pub config: TiledCameraConfig,
     pub pose: Transform,
+    /// World the camera sees with shared shapes, -1 for every world; see [`crate::body_world`].
+    pub world: i32,
 }
 
 /// Per-batch limits, independent of readback/snapshot and process-wide GPU memory.
@@ -305,6 +307,7 @@ impl CameraBatch {
             )?;
             for (index, member) in group.members.into_iter().enumerate() {
                 camera.set_camera_pose(index, specs[member].pose)?;
+                camera.set_camera_world(index, specs[member].world)?;
             }
             groups.push(camera);
         }
@@ -742,11 +745,13 @@ mod tests {
         };
         let specs = [
             CameraSpec {
+                world: -1,
                 sensor_id: 1,
                 config,
                 pose: Transform::IDENTITY,
             },
             CameraSpec {
+                world: -1,
                 sensor_id: 2,
                 config: TiledCameraConfig {
                     fov_y_radians: 0.8,
@@ -806,6 +811,7 @@ mod tests {
 
     fn spec(id: u64) -> CameraSpec {
         CameraSpec {
+            world: -1,
             sensor_id: id,
             config: TiledCameraConfig {
                 width: 3,
@@ -978,6 +984,7 @@ mod tests {
         assert!(plan(&specs, Default::default(), &device).is_err());
         let specs = [
             CameraSpec {
+                world: -1,
                 config: TiledCameraConfig {
                     width: 8,
                     height: 8,
@@ -986,6 +993,7 @@ mod tests {
                 ..spec(0)
             },
             CameraSpec {
+                world: -1,
                 config: TiledCameraConfig {
                     width: 8,
                     height: 8,

@@ -12,12 +12,12 @@ pub use annotation::{
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
 pub mod camera_model;
-pub use camera_model::{CameraModel, Intrinsics, Lens};
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
     CameraBatch, CameraBatchFrame, CameraBatchLimits, CameraBatchOutputPool, CameraBatchStamp,
     CameraBatchStats, CameraImage, CameraImageLayout, CameraSpec, EncodedCameraBatch,
 };
+pub use camera_model::{CameraModel, Intrinsics, Lens};
 
 pub mod camera_post;
 #[cfg(feature = "gpu")]
@@ -44,7 +44,10 @@ pub mod environment;
 pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
 pub mod ray_query;
-pub use ray_query::{NearestHit, RayQuery, RigidRays};
+pub use ray_query::{
+    MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world, collider_filter,
+    shape_in_world, shape_world, world_sees,
+};
 pub mod rig;
 pub mod space;
 pub use environment::{
@@ -59,10 +62,11 @@ pub use rig::{
 pub mod radio;
 pub use radio::{ALL_CHANNELS, Delivery, RadioEndpoint, RadioKind, RadioMedium};
 pub mod ray_sensors;
+pub mod sonar;
 pub use molla_geometry::raycast_cpu::CpuRaycaster;
 pub use ray_sensors::{
     DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment, LightReading,
-    LightSensors, LightSource, cone_rays, lookup,
+    LightSensors, LightSource, LightSpec, cone_rays, lookup,
 };
 #[cfg(feature = "gpu")]
 pub use ray_sensors::{SceneRays, range_finder};
@@ -107,6 +111,10 @@ pub mod readback;
 pub mod scene;
 #[cfg(feature = "gpu")]
 pub mod scene_acceleration;
+#[cfg(feature = "gpu")]
+mod scene_deformable;
+#[cfg(feature = "gpu")]
+pub use scene_deformable::{DeformableShapes, ParticleCloud};
 #[cfg(feature = "gpu")]
 mod scene_geometry;
 #[cfg(feature = "gpu")]
@@ -191,9 +199,9 @@ pub use raycast_adjoint::{
 };
 #[cfg(feature = "gpu")]
 pub use scene::{
-    INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID, SceneIdentitySnapshot,
-    SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions, SensorSceneRemap,
-    SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
+    DEFORMABLE_COLOR, INVALID_SCENE_DISTANCE, INVALID_SCENE_INDEX, INVALID_SCENE_SHAPE_ID,
+    SceneIdentitySnapshot, SceneStamp, SensorBodyHandle, SensorScene, SensorSceneOptions,
+    SensorSceneRemap, SensorShapeHandle, UnsupportedGeometryPolicy, UnsupportedShape,
 };
 pub use scheduler::{ScheduledSample, SensorSchedule, SensorScheduler};
 #[cfg(feature = "gpu")]

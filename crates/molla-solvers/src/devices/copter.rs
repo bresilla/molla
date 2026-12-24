@@ -362,7 +362,7 @@ fn control(
     let pose = scene.body_pose(spec.body)?;
     let velocity = scene.body_velocity(spec.body)?;
     let mass = scene.body_mass_properties(spec.body)?;
-    let gravity = scene.gravity();
+    let gravity = scene.body_gravity(spec.body)?;
     let g = gravity.length();
     let up = if g > 0.0 { -gravity / g } else { Vec3::Z };
     let rotation: Quat = pose.rotation * spec.frame.rotation;

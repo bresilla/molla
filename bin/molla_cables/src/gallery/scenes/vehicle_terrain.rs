@@ -10,8 +10,8 @@ pub const SPEC: Spec = Spec {
     about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, brush tyres).",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Orbit {
-        start: camera([-0.75, 0.3, 0.0], 16.0, 0.6, 0.7),
-        rate: 0.05,
+        start: camera([0.0, 0.0, 0.0], 8.5, 0.6, 0.5),
+        rate: 0.12,
     },
     seconds: 10.0,
     build,
@@ -50,9 +50,15 @@ struct Vehicle {
     travelled: f64,
     last: Vec3,
     deepest: f64,
+    sink: (f64, usize),
     lowest_up: f64,
     airborne_frames: usize,
     time: f64,
+}
+
+/// Radial tyre stiffness giving a static deflection of 6% of the radius.
+fn normal_stiffness() -> f64 {
+    TOTAL_MASS * 9.81 / 4.0 / (0.06 * RADIUS)
 }
 
 fn terrain(x: f64, z: f64) -> f64 {
@@ -193,8 +199,8 @@ fn build() -> Result<Box<dyn Scene>> {
                 local_hub: Vec3::ZERO,
                 spin_sign: 1.0,
                 radius: RADIUS,
-                normal_stiffness: load / (0.06 * RADIUS),
-                normal_damping: 0.15 * (load / (0.06 * RADIUS) * load / 9.81).sqrt(),
+                normal_stiffness: normal_stiffness(),
+                normal_damping: 0.15 * (normal_stiffness() * load / 9.81).sqrt(),
                 tire: Arc::new(BrushTire::from_slip_stiffness(
                     RADIUS,
                     load,
@@ -220,6 +226,7 @@ fn build() -> Result<Box<dyn Scene>> {
         travelled: 0.0,
         last: chassis_at,
         deepest: f64::INFINITY,
+        sink: (0.0, 0),
         lowest_up: 1.0,
         airborne_frames: 0,
         time: 0.0,
@@ -284,6 +291,8 @@ impl Scene for Vehicle {
             if self.time > SETTLE {
                 let gaps = self.tyre_gaps();
                 self.deepest = gaps.iter().copied().fold(self.deepest, f64::min);
+                self.sink.0 -= gaps.iter().sum::<f64>() / gaps.len() as f64;
+                self.sink.1 += 1;
             }
         }
         let at = self.pose(self.chassis).position;
@@ -316,6 +325,7 @@ impl Scene for Vehicle {
             }
         }
         let chassis = self.pose(self.chassis);
+        canvas.focus = Some(chassis.position);
         canvas.cuboid(chassis, CHASSIS_HALF, palette::CORAL);
         canvas.cuboid(
             chassis.compose(&Transform::from_translation(Vec3::new(
@@ -372,7 +382,21 @@ impl Scene for Vehicle {
     }
 
     fn checks(&self) -> Vec<Check> {
+        let static_deflection = TOTAL_MASS * 9.81 / 4.0 / normal_stiffness();
+        let mean_sink = self.sink.0 / self.sink.1.max(1) as f64;
         vec![
+            Check::at_least(
+                "mean tyre sink / (load / vertical stiffness)",
+                mean_sink / static_deflection,
+                0.95,
+                "",
+            ),
+            Check::at_most(
+                "mean tyre sink / (load / vertical stiffness) (upper)",
+                mean_sink / static_deflection,
+                1.05,
+                "",
+            ),
             Check::at_least(
                 "deepest tyre sink / radius after 1 s",
                 100.0 * self.deepest / RADIUS,

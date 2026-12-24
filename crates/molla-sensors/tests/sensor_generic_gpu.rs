@@ -8,7 +8,7 @@ use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::{
     DistanceKind, DistanceSensors, DistanceSpec, LightEnvironment, LightSensors, LightSource,
-    SensorScene, SensorSceneOptions, cone_rays,
+    LightSpec, SensorScene, SensorSceneOptions, cone_rays,
 };
 use molla_sim::{BodyParams, ModelBuilder, State};
 use std::sync::Mutex;
@@ -57,7 +57,7 @@ fn at(x: Real, y: Real, z: Real, rotation: Quat) -> Transform {
 
 #[test]
 #[ignore = "requires GPU"]
-fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
+fn distance_sensors_reduce_their_cones_like_laser_and_infrared() {
     let _guard = GPU.lock().unwrap_or_else(|e| e.into_inner());
     let engine = Engine::new_gpu().unwrap();
     let f = fixture(&engine);
@@ -69,13 +69,13 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         max_range: 20.0,
         gaussian_width: 1.0,
         lookup: vec![[0.0, 0.0], [10.0, 1000.0]],
+        ..Default::default()
     };
     let mut sensors = DistanceSensors::new(
         &engine,
         vec![
             spec(DistanceKind::Laser, 1),
             spec(DistanceKind::InfraRed, 5),
-            spec(DistanceKind::Sonar, 5),
             spec(DistanceKind::Laser, 1),
         ],
     )
@@ -88,12 +88,7 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         Quat::from_rotation_y(-std::f64::consts::FRAC_PI_2),
     );
     let readings = sensors
-        .update(
-            &engine,
-            &f.scene,
-            &f.state,
-            &[forward, forward, forward, skyward],
-        )
+        .update(&engine, &f.scene, &f.state, &[forward, forward, skyward])
         .unwrap();
 
     let face = 4.9;
@@ -121,18 +116,9 @@ fn distance_sensors_reduce_their_cones_like_laser_infrared_and_sonar() {
         "{} vs {expected}",
         readings[1].distance
     );
-    let nearest = ring.iter().copied().fold(face, Real::min);
-    assert!(nearest < face);
-    assert!(
-        (readings[2].distance - nearest).abs() < 1e-3,
-        "{} vs {nearest}",
-        readings[2].distance
-    );
+    assert!(readings[2].distance.is_infinite());
     assert_eq!(readings[2].body, BodyId::NONE);
-
-    assert!(readings[3].distance.is_infinite());
-    assert_eq!(readings[3].body, BodyId::NONE);
-    assert_eq!(readings[3].value, 1000.0);
+    assert_eq!(readings[2].value, 1000.0);
 }
 
 #[test]
@@ -152,7 +138,12 @@ fn light_sensors_add_unblocked_sun_and_sky_by_facing() {
     };
     let mut sensors = LightSensors::new(
         &engine,
-        vec![Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]],
+        [Vec::new(), Vec::new(), vec![[0.0, 0.0], [2000.0, 1.0]]]
+            .map(|lookup| LightSpec {
+                lookup,
+                ..Default::default()
+            })
+            .to_vec(),
         1,
     )
     .unwrap();

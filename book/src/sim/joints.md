@@ -103,7 +103,6 @@ pub joint_limit_upper:    Buffer<Real>,
 pub joint_friction:       Buffer<Real>,   // Coulomb damping
 pub joint_effort_limit:   Buffer<Real>,   // torque clamp
 pub joint_velocity_limit: Buffer<Real>,   // post-step qd clamp
-pub joint_target_ke:      Buffer<Real>,   // static joint-drive stiffness
 ```
 
 D6 joints encode **per-axis locks** by setting `lower == upper == 0`
@@ -139,4 +138,4 @@ equality solve.
 Choose `Fixed` for permanent welds; choose `Weld` for closed loops
 (impossible to express as a tree) and for runtime-toggleable rigid
 links. See [Joints — mimic](./joints_mimic.md) for the polynomial
-`JointMimic` equality that closes 4-bar linkages.
+`Joint` equality that couples one joint coordinate to another.

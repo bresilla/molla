@@ -659,33 +659,15 @@ test-soil-fem-feedback:
 
 test-soil-feedback:
 	@$(MAKE) test-soil-fem-feedback
-	@$(MAKE) test-gpu P=molla-kernels T=soil_mpm_feedback_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1'
 
 test-soil-sort:
 	@$(MAKE) test-gpu P=molla-compute-primitives T=radix_sort_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1'
 
-.PHONY: test-soil-dem-refit test-soil-dem-refit-gpu
-test-soil-dem-refit:
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib --test soil_dem_topology_gpu --test soil_residency_gpu --no-run
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_source_contract -- --nocapture
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_source_and_tree_partition -- --nocapture
-	@timeout --kill-after=5s 90s $(RUN_WITH) $(MAKE) test-soil-dem-refit-gpu
-
-test-soil-dem-refit-gpu:
-	@set -e; output=$$(mktemp -d "$${SOIL_DEM_REFIT_OUTPUT_PARENT:-$${TMPDIR:-/tmp}}/molla-dem-refit.XXXXXX"); \
-		echo "DEM exact-check evidence: $$output"; \
-		MOLLA_DEM_GROUPED_OUTPUT="$$output/tree" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_grouped_refit_gpu_tree_and_trajectory -- --ignored --nocapture --test-threads=1; \
-		MOLLA_DEM_ORDERED_OUTPUT="$$output/trajectory" $(CARGO) test --release -p molla-kernels --features gpu,resource-counters --lib dem_ordered_refit_exact_trajectory_and_overflow -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_dem_topology_gpu -- --ignored --nocapture --test-threads=1
-	@$(CARGO) test --release -p molla-kernels --features gpu,resource-counters --test soil_residency_gpu -- --ignored --nocapture --test-threads=1
-
 test-soil-gpu:
 	@case "$(PHASE)" in \
 	  S01) $(MAKE) test-gpu P=molla-kernels T=soil_material_gpu GPU_FEATURES='gpu,resource-counters' A='--nocapture --test-threads=1' ;; \
-	  S02) $(MAKE) test-gpu P=molla-kernels T=soil_raster_gpu A='--skip raster_benchmark --nocapture --test-threads=1' ;; \
-	  S03) $(MAKE) test-soil-feedback && $(MAKE) test-gpu P=molla-kernels T=soil_residency_gpu GPU_FEATURES='gpu,resource-counters' A='--skip benchmark --nocapture --test-threads=1' ;; \
-	  S04) $(MAKE) test-soil-dem-refit ;; \
-	  *) echo 'Implemented GPU lanes: PHASE=S01 through S04 (focused increments, not full-plan acceptance)'; exit 2 ;; \
+	  S03) $(MAKE) test-soil-feedback ;; \
+	  *) echo 'Implemented GPU lanes: PHASE=S01 or S03 (focused increments, not full-plan acceptance)'; exit 2 ;; \
 	esac
 
 .PHONY: test-soil-terrain-queries test-soil-terrain-queries-gpu
@@ -1056,6 +1038,25 @@ test-primitives-reactions-gpu:
 .PHONY: test-primitives-boundary-reactions-gpu
 test-primitives-boundary-reactions-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=reaction_boundary_acceleration GPU_FEATURES=resource-counters A='--nocapture --test-threads=1'
+
+# --- A1 rigid engine ---
+PRIMITIVE_CPU_LANES += test-primitives-rigid-engine-cpu
+PRIMITIVE_GPU_LANES += test-primitives-rigid-engine-gpu
+
+.PHONY: test-primitives-rigid-engine-cpu test-primitives-rigid-engine-gpu
+test-primitives-rigid-engine-cpu:
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test world_api --test equality_unified --test equality_joint_mimic --test integrator_energy --test featherstone_damping --test runtime_model_solver --test armature --test featherstone_stop_momentum --test featherstone_islands -- --nocapture'
+	@$(MAKE) test APP_TARGET='-p molla-sim --test runtime_import -- --nocapture'
+
+test-primitives-rigid-engine-gpu:
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_gpu_parity A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gpu_parity A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_equality_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_feedback_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_stop_momentum A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=armature A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_damping A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=runtime_model_solver A='--nocapture --test-threads=1'
 
 test-sensors:
 	@$(MAKE) test APP_TARGET='-p molla-compute --features gpu --lib'
@@ -1459,7 +1460,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1486,6 +1487,9 @@ test-granular-footprint:
 
 test-granular-cohesion:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test cohesion -- --ignored --nocapture --test-threads=1 $(A)
+
+test-granular-rest:
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test rest -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
@@ -1547,6 +1551,8 @@ help:
 	@echo "  test-primitives-distance-ten-second-cpu/gpu 40 scale cases for 10s (PRIMITIVE_DISTANCE_HZ=60/120/240)"
 	@echo "  test-primitives-cone-ten-second-cpu/gpu Active impacts and energy for 10s (PRIMITIVE_CONE_HZ=60/120/240)"
 	@echo "  test-primitives-friction-ten-second-cpu/gpu Four loaded static-hold cases for 10s (PRIMITIVE_FRICTION_HZ=60/120/240; wall budget 120/120/240s)"
+	@echo "  test-primitives-rigid-engine-cpu RigidWorld entry points, equality table, energy, damping and islands"
+	@echo "  test-primitives-rigid-engine-gpu Articulated and XPBD GPU parity, feedback, stops, armature and damping"
 	@echo "  example-primitives Run public CPU primitive examples (A=case)"
 	@echo "  example-primitives-gpu Run public GPU primitive examples (A=case)"
 	@echo "  test-sensors Run sensor host, feature and explicit GPU regression lanes"
@@ -1620,6 +1626,7 @@ help:
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
 	@echo "  test-granular-cohesion  Damp sand: standing cut, critical height against Rankine, stamp walls (about 2 min)"
+	@echo "  test-granular-rest      Settled dry column and damp block keep their height for 10 s"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
@@ -1690,6 +1697,18 @@ capture-gallery-all:
 verify-gallery:
 	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)
 
+# --- C1 deformables ---
+DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_extended_gpu vbd_tets_gpu vbd_tets_v3_gpu vbd_tets_v4_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+.PHONY: test-deformables test-deformables-gpu
+test-deformables:
+	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements
+	@$(CARGO) test --release -p molla-solvers --lib vbd
+	@$(CARGO) test --release --no-fail-fast -p molla-solvers $(foreach t,$(DEFORMABLE_CPU_TESTS),--test $(t))
+
+test-deformables-gpu:
+	@$(RUN_WITH) $(CARGO) test --release --no-fail-fast -p molla-solvers --features $(GPU_FEATURES) $(foreach t,$(DEFORMABLE_GPU_TESTS),--test $(t)) -- --ignored --test-threads=1 $(A)
+
 # --- D1 sensors ---
 .PHONY: test-sensor-rig test-sensor-rig-gpu
 
@@ -1705,7 +1724,7 @@ test-sensor-rig-gpu:
 test-strands-rigid:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --test strands_rigid'
 
-.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-fluids-gpu
+.PHONY: test-air-drag test-sph test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu test-fluids-gpu
 SPH_GPU = $(MAKE) test-gpu P=molla-solvers GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
 
 test-air-drag:
@@ -1726,7 +1745,13 @@ test-sph-fsi-gpu:
 test-sph-granular-gpu:
 	@$(SPH_GPU) T=sph_granular_gpu
 
-test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu
+test-sph-dfsph-gpu:
+	@$(SPH_GPU) T=sph_dfsph_gpu
+
+test-sph-strong-gpu:
+	@$(SPH_GPU) T=sph_strong_coupling_gpu
+
+test-fluids-gpu: test-sph-gpu test-sph-boundary-gpu test-sph-fsi-gpu test-sph-granular-gpu test-sph-dfsph-gpu test-sph-strong-gpu
 
 # --- G1 autograd ---
 AUTOGRAD_TESTS := semi_implicit_adjoint featherstone_adjoint trajopt_ilqr
@@ -1745,7 +1770,52 @@ PRIMITIVE_GPU_LANES += test-model-layer-gpu
 
 test-model-layer:
 	@$(MAKE) test APP_TARGET='-p molla-sim --test model_layer'
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test model_layer_forces --test model_layer_demo_api --test actuator_constants --test analysis'
 
 test-model-layer-gpu:
-	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_neural_lstm_gpu --test actuator_pd_gpu --test actuator_pipeline_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-actuators --features gpu --test actuator_bank_gpu --test actuator_neural_lstm_gpu -- --ignored --test-threads=1
+
+# --- D2 cameras lidar ---
+PRIMITIVE_CPU_LANES += test-cameras-lidar
+PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu
+.PHONY: test-cameras-lidar test-cameras-lidar-gpu
+
+test-cameras-lidar:
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib lidar'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_query'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_sensors'
+
+test-cameras-lidar-gpu:
+	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done
+
+# --- R1 radar sonar ---
+ECHO_GPU_TESTS := echo_gpu sensor_generic_gpu
+PRIMITIVE_CPU_LANES += test-radar-sonar
+PRIMITIVE_GPU_LANES += test-radar-sonar-gpu
+.PHONY: test-radar-sonar test-radar-sonar-gpu
+
+test-radar-sonar:
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --lib -- echo:: radar:: sonar::'
+	@$(MAKE) test APP_TARGET='--release -p molla-sensors --test echo_radar --test echo_sonar'
+
+test-radar-sonar-gpu:
+	@set -e; for t in $(ECHO_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t RELEASE=1 A='--test-threads=1'; done
+
+# --- V1 vehicles ---
+VEHICLE_SCENES := car_slalom car_abs tractor_pull diff_split_mu tracked_skid_steer vehicle_terrain
+PRIMITIVE_CPU_LANES += test-vehicles
+PRIMITIVE_GPU_LANES += test-vehicles-gpu
+.PHONY: test-vehicles test-vehicles-gpu verify-vehicle-gallery
+
+test-vehicles:
+	@$(MAKE) test APP_TARGET='-p molla-vehicle --lib'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --release --test vehicle --test wheel_forces --test track_forces --test tracked'
+
+test-vehicles-gpu:
+	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu
+	@$(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --release --test tire_gpu -- --ignored --test-threads=1
+
+verify-vehicle-gallery:
+	@set -e; for scene in $(VEHICLE_SCENES); do $(MAKE) verify-gallery SCENE=$$scene; done

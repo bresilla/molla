@@ -208,7 +208,10 @@ pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Re
         seconds,
         budget,
         |canvas, time| {
-            let camera = spec.view.at(time);
+            let mut camera = spec.view.at(time);
+            if let Some(focus) = canvas.focus {
+                camera.target = focus;
+            }
             let mut canvas = Some(canvas);
             capture.frame(
                 |ui| {

@@ -10,7 +10,7 @@ use molla_core::BodyId;
 use molla_math::{Mat3, Real, SpatialInertia, SpatialVector, Transform, Vec3};
 use molla_optim::IlqrConfig;
 use molla_sim::{BodyParams, Contacts, Control, JointTargetMode, Model, ModelBuilder, State};
-use molla_solvers::{FeatherstoneSolver, Solver};
+use molla_solvers::{FeatherstoneSolver, Integrator, Solver};
 
 fn link(mass: Real, com: Vec3, size: Vec3) -> BodyParams {
     let i = |a: Real, b: Real| mass * (a * a + b * b) / 12.0;
@@ -237,7 +237,7 @@ fn gradcheck(
     tune(&mut model);
     let state = seeded_state(&model, q, qd);
     let mut controls = controls(&model, steps, drive);
-    let mut solver = FeatherstoneSolver::new_cpu().with_damping(0.3);
+    let mut solver = FeatherstoneSolver::new_cpu();
     let seeds = weights(&model, 0.4);
     let report = check_rollout(
         &mut solver,
@@ -289,13 +289,9 @@ fn rollout_matches_plain_solver_steps_bitwise() {
     let state = seeded_state(&model, &q, &[0.1; 7]);
     let controls = controls(&model, 25, true);
     let contacts = Contacts::with_capacity(0);
-    let mut solver = FeatherstoneSolver::new_cpu()
-        .with_damping(0.2)
-        .with_substeps(3);
+    let mut solver = FeatherstoneSolver::new_cpu().with_substeps(3);
     let run = rollout(&mut solver, &model, &state, &controls, &contacts, 0.01).unwrap();
-    let mut plain = FeatherstoneSolver::new_cpu()
-        .with_damping(0.2)
-        .with_substeps(3);
+    let mut plain = FeatherstoneSolver::new_cpu().with_substeps(3);
     let mut current = state.clone_host().unwrap();
     for (t, control) in controls.iter().enumerate() {
         let mut next = current.clone_host().unwrap();
@@ -369,6 +365,17 @@ fn unsupported_features_are_errors() {
             .forward(&model, &state, &control, &none, 0.01, &mut out)
             .is_err()
     );
+    let mut rk4 = FeatherstoneSolver::new_cpu().with_integrator(Integrator::Rk4);
+    let error = rk4
+        .forward(&model, &state, &control, &none, 0.01, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("RK4"), "{error}");
+    let mut damped = cartpole();
+    damped.angular_damping = 0.1;
+    let error = solver
+        .forward(&damped, &state, &control, &none, 0.01, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("global body damping"), "{error}");
     let mut b = ModelBuilder::new();
     let ball = b.add_body(link(1.0, Vec3::ZERO, Vec3::ONE));
     b.add_joint_ball(BodyId::NONE, ball, Transform::IDENTITY, Transform::IDENTITY)

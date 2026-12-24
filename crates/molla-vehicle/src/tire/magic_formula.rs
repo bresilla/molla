@@ -1,6 +1,6 @@
 //! Pacejka Magic Formula 6.1 steady-state tyre (Fx, Fy, Mz, My, combined slip).
 
-use super::{TireCompliance, TireForces, TireModel, TireSlip};
+use super::{TireCompliance, TireForces, TireModel, TireParams, TireSlip};
 use molla_math::Real;
 use std::f64::consts::PI;
 
@@ -857,5 +857,9 @@ impl TireModel for MagicFormula {
 
     fn low_speed(&self) -> Real {
         self.coefficients.vxlow
+    }
+
+    fn params(&self) -> Option<TireParams> {
+        Some(TireParams::MagicFormula(Box::new(self.coefficients)))
     }
 }

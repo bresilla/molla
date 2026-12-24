@@ -4,13 +4,10 @@ use molla_core::{BodyId, JointId, ShapeId, SiteId, TendonId, WorldId};
 use molla_geometry::CollisionPipeline;
 use molla_sim::{
     ActuatorDynamics, ActuatorState, AdhesionActuator, BodyParams, ContactMaterial, Contacts,
-    Control, FixedTendon, GeneralActuator, Keyframe, Model, ModelBuilder, SpatialTendon, State,
-    TendonState, TendonWaypoint, Transmission, tendon_kinematics,
+    Control, FixedTendon, GeneralActuator, GeneralActuatorBank, Keyframe, Model, ModelBuilder,
+    SpatialTendon, State, TendonState, TendonWaypoint, Transmission, tendon_kinematics,
 };
-use molla_solvers::{
-    Actuation, FeatherstoneSolver, apply_actuation_cpu, apply_passive_forces_cpu,
-    apply_tendon_forces_cpu,
-};
+use molla_solvers::{FeatherstoneSolver, apply_passive_forces_cpu, apply_tendon_forces_cpu};
 
 pub const SPEC: Spec = Spec {
     name: "tendon_rig",
@@ -54,7 +51,7 @@ struct Rig {
     stepped: Contacts,
     pipeline: CollisionPipeline,
     solver: FeatherstoneSolver,
-    actuation: Actuation,
+    actuators: GeneralActuatorBank,
     suction: AdhesionActuator,
     links: [BodyId; 2],
     finger: [BodyId; 3],
@@ -318,7 +315,7 @@ impl Rig {
         let mut control = model.control();
         let damping = [0.4, 0.3, 0.04, 0.03, 0.02, 0.0, 0.0];
         control.joint_damping.host_mut()?[..damping.len()].copy_from_slice(&damping);
-        let actuation = Actuation::new(&model);
+        let actuators = GeneralActuatorBank::from_model(&model);
         Ok(Rig {
             suction: AdhesionActuator::new("cup", h.pad, SUCTION).with_shape(h.pad_shape),
             model,
@@ -329,7 +326,7 @@ impl Rig {
             stepped: Contacts::with_capacity(256),
             pipeline: CollisionPipeline::new(),
             solver: FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true),
-            actuation,
+            actuators,
             links: h.links,
             finger: h.finger,
             pad: h.pad,
@@ -410,19 +407,15 @@ impl Rig {
     fn substep(&mut self, rail: f64, lift: f64, suction: f64) -> Result<()> {
         let pull = 19.0 + 9.0 * (std::f64::consts::TAU * self.time / 4.0).sin();
         let curl = 1.0 - 1.0 * (std::f64::consts::TAU * self.time / 3.0).cos();
-        self.actuation.ctrl = vec![pull, curl, rail, lift];
         self.control.joint_force.host_mut()?.fill(0.0);
         let (fixed, spatial) =
             apply_tendon_forces_cpu(&self.model, &mut self.state, &[], &[], &mut self.control)?;
         apply_passive_forces_cpu(&self.model, &self.state, &mut self.control)?;
-        self.forces = apply_actuation_cpu(
-            &self.model,
-            &self.state,
-            &mut self.actuation,
-            None,
-            DT,
-            &mut self.control,
-        )?;
+        let ctrl = [pull, curl, rail, lift];
+        let (model, state) = (&self.model, &self.state);
+        self.forces = self
+            .actuators
+            .apply(model, state, &ctrl, DT, &mut self.control)?;
         self.pipeline
             .collide(&self.model, &self.state, &mut self.contacts)?;
         self.state.body_f.host_mut()?.fill(SpatialVector::ZERO);
