@@ -934,6 +934,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "space_docking",
     about: "Zero-g docking on RigidWorld: soft-capture ring, hard-capture hooks and vestibule pressurisation.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--verify", "target/examples/space_docking.json"])),
     record: Some(|path| APP.run(&["--video", &path.to_string_lossy()])),
 };

@@ -802,6 +802,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "apple_tree",
     about: "A measured apple skeleton on GPU strands: bend, cut, break and drop its branches.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--verify"])),
     record: Some(|path| APP.run(&["--showcase-video", &path.to_string_lossy()])),
 };

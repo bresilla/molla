@@ -10,6 +10,9 @@ pub struct App {
     pub about: &'static str,
     /// Runs the app with `args`; `args[0]` is the example name.
     pub main: fn(Vec<String>) -> Result<()>,
+    /// Headless scene that verifies and records the app; when set, `verify` and `record`
+    /// are not used.
+    pub scene: Option<&'static Spec>,
     /// Its headless verification run, if it has one.
     pub verify: Option<fn() -> Result<()>>,
     /// Its headless recording to a video path, if it has one.
@@ -50,6 +53,14 @@ impl Entry {
             Self::App(_) => "app",
         }
     }
+
+    /// The scene that verifies and records this example, if it has one.
+    pub fn scene(&self) -> Option<&'static Spec> {
+        match self {
+            Self::Scene(spec) => Some(spec),
+            Self::App(app) => app.scene,
+        }
+    }
 }
 
 /// Topic folders under `src/`, in listing order.
@@ -78,13 +89,10 @@ pub fn all() -> impl Iterator<Item = (&'static str, &'static Entry)> {
         .flat_map(|(topic, entries)| entries.iter().map(move |entry| (*topic, entry)))
 }
 
-/// Every headless scene.
+/// Every headless scene, the apps' own included.
 #[cfg(test)]
 pub fn scenes() -> impl Iterator<Item = &'static Spec> {
-    all().filter_map(|(_, entry)| match entry {
-        Entry::Scene(spec) => Some(*spec),
-        Entry::App(_) => None,
-    })
+    all().filter_map(|(_, entry)| entry.scene())
 }
 
 pub fn find(name: &str) -> Option<(&'static str, &'static Entry)> {

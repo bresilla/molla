@@ -982,6 +982,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "starship",
     about: "Two-stage launch vehicle on the rocket devices: ascent, hot staging, flip and tower catch.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--validate-physics"])),
     record: None,
 };

@@ -127,20 +127,20 @@ fn list(options: &Options) -> Result<()> {
 fn verify(options: &Options) -> Result<()> {
     let mut failed = Vec::new();
     for entry in options.selected()? {
-        let passed = match entry {
-            Entry::Scene(spec) => {
+        let passed = match (entry.scene(), entry) {
+            (Some(spec), _) => {
                 match harness::run::verify(spec, options.length(spec), options.budget) {
                     Ok(outcome) => {
-                        outcome.print(spec.name);
+                        outcome.print(entry.name());
                         outcome.pass()
                     }
                     Err(error) => {
-                        println!("{:<18} ERROR  {error}", spec.name);
+                        println!("{:<18} ERROR  {error}", entry.name());
                         false
                     }
                 }
             }
-            Entry::App(app) => match app.verify {
+            (None, Entry::App(app)) => match app.verify {
                 Some(verify) => match verify() {
                     Ok(()) => {
                         println!("{:<18} PASS", app.name);
@@ -156,6 +156,7 @@ fn verify(options: &Options) -> Result<()> {
                     false
                 }
             },
+            (None, Entry::Scene(_)) => unreachable!("a scene entry is its own scene"),
         };
         if !passed {
             failed.push(entry.name());
@@ -176,20 +177,20 @@ fn record(options: &Options) -> Result<()> {
         .video
         .as_deref()
         .ok_or("record needs --video PATH")?;
-    match lookup(name)?.1 {
-        Entry::Scene(spec) => {
-            let outcome =
-                harness::run::record(spec, Path::new(video), options.length(spec), options.budget)?;
-            outcome.print(spec.name);
-            Ok(())
-        }
-        Entry::App(app) => {
-            let record = app
-                .record
-                .ok_or_else(|| format!("{} has no headless recording", app.name))?;
-            record(Path::new(video))
-        }
+    let entry = lookup(name)?.1;
+    if let Some(spec) = entry.scene() {
+        let outcome =
+            harness::run::record(spec, Path::new(video), options.length(spec), options.budget)?;
+        outcome.print(entry.name());
+        return Ok(());
     }
+    let Entry::App(app) = entry else {
+        unreachable!("a scene entry is its own scene")
+    };
+    let record = app
+        .record
+        .ok_or_else(|| format!("{} has no headless recording", app.name))?;
+    record(Path::new(video))
 }
 
 fn run(args: &[String]) -> Result<()> {

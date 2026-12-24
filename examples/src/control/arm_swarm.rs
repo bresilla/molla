@@ -452,6 +452,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "arm_swarm",
     about: "100 7-DOF arms stepped in parallel by VectorizedArmEnv with IK targets and episode resets.",
     main,
+    scene: None,
     verify: None,
     record: None,
 };

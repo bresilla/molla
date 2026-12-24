@@ -844,6 +844,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "drone_orchard",
     about: "A quadrotor flying apple rows on two-way coupled airflow, its downwash moving the leaves.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--verify", "target/examples/drone_orchard.json", "--seconds", "4"])),
     record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "78"])),
 };

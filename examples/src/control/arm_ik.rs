@@ -729,6 +729,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "arm_ik",
     about: "Interactive 7-DOF arm: drag the target, IK with obstacle avoidance and gravity compensation.",
     main,
+    scene: None,
     verify: None,
     record: None,
 };

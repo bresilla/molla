@@ -724,6 +724,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "leafy_tree",
     about: "The apple skeleton in leaf: shaken until leaves shed and a loaded branch breaks.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--verify"])),
     record: Some(|path| APP.run(&["--showcase-video", &path.to_string_lossy()])),
 };

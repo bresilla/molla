@@ -625,6 +625,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "cable_lab",
     about: "GPU VBD cables and coupled oriented-fiber branches with cut, break and push tools.",
     main,
+    scene: None,
     verify: Some(|| APP.run(&["--verify"])),
     record: None,
 };
