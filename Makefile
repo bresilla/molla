@@ -2582,3 +2582,13 @@ capture-gallery-all:
 
 verify-gallery:
 	@$(GALLERY_RUN) --verify $(if $(SCENE),--scene $(SCENE),)
+
+# --- D1 sensors ---
+.PHONY: test-sensor-rig test-sensor-rig-gpu
+
+test-sensor-rig:
+	@$(CARGO) test -p molla-sensors --no-default-features --lib --test sensor_rig
+	@$(CARGO) test -p molla-solvers --test spacecraft --test starship_physics
+
+test-sensor-rig-gpu:
+	@$(RUN_WITH) $(CARGO) test -p molla-sensors --features gpu --test sensor_rig_gpu --test sensor_contact_gpu --test sensor_aux_device_gpu -- --ignored --test-threads=1
