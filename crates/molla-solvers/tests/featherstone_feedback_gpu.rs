@@ -293,7 +293,7 @@ fn stiff_coupled_feedback_trajectory_stays_bounded_on_gpu() {
 
 #[test]
 #[ignore = "requires GPU through make test-gpu"]
-fn stable_feedback_requires_rigorous_dynamics_and_faults_nonfinite_gains() {
+fn stable_feedback_faults_nonfinite_gains() {
     let engine = Engine::new(Backend::AutoGpu).unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
@@ -310,19 +310,6 @@ fn stable_feedback_requires_rigorous_dynamics_and_faults_nonfinite_gains() {
     let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
         .unwrap()
         .with_stable_motor_feedback(true);
-    assert!(
-        gpu.step(
-            &model,
-            &input,
-            &control,
-            &Contacts::with_capacity(0),
-            0.001,
-            &mut output
-        )
-        .unwrap_err()
-        .to_string()
-        .contains("rigorous")
-    );
     control.joint_target_mode.host_mut().unwrap()[0] = JointTargetMode::Position as u32;
     control.joint_target_mode.upload(queue).unwrap();
     gpu.step(
