@@ -42,8 +42,6 @@ mod contact_reaction_gpu;
 pub mod contact_response_gpu;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
-#[cfg(feature = "gpu")]
-pub mod coupled_constraint_gpu;
 pub mod coupled_constraints;
 pub mod crba;
 pub mod devices;
