@@ -117,6 +117,7 @@ scenes! {
     tractor_pull,
     diff_split_mu,
     tracked_skid_steer,
+    soft_field_ruts,
     ik_arm,
     vbd_cable,
     jelly_cube,
