@@ -444,8 +444,33 @@ fn grid_update(
 
 // ---- rigid bodies -----------------------------------------------------------
 
+struct Extent {
+    centre: vec3<f32>,
+    half: vec3<f32>,
+}
+
+// world-axis bounds of a collider shape rotated by `q`, relative to its position
+fn shape_extent(kind: u32, d: vec3<f32>, q: vec4<f32>) -> Extent {
+    let c0 = abs(quat_rotate(q, vec3<f32>(1.0, 0.0, 0.0)));
+    let c1 = quat_rotate(q, vec3<f32>(0.0, 1.0, 0.0));
+    let c2 = abs(quat_rotate(q, vec3<f32>(0.0, 0.0, 1.0)));
+    switch kind {
+        case 1u: { return Extent(vec3<f32>(0.0), vec3<f32>(d.x)); }
+        case 2u: { return Extent(vec3<f32>(0.0), c0 * d.x + abs(c1) * d.y + c2 * d.z); }
+        case 3u: { return Extent(vec3<f32>(0.0), abs(c1) * d.y + vec3<f32>(d.x)); }
+        case 4u: {
+            return Extent(vec3<f32>(0.0), abs(c1) * d.y + d.x * sqrt(max(vec3<f32>(1.0) - c1 * c1, vec3<f32>(0.0))));
+        }
+        default: {
+            let h = sdf_heads[u32(d.x + 0.5)];
+            let half = 0.5 * vec3<f32>(vec3<i32>(h.dims_offset.xyz) - 1) * h.origin_cell.w;
+            return Extent(quat_rotate(q, h.origin_cell.xyz + half), c0 * half.x + abs(c1) * half.y + c2 * half.z);
+        }
+    }
+}
+
 // apply the medium impulse of this substep, the applied load and gravity on
-// free axes, then advance the pose with the new twist
+// free axes, advance the pose with the new twist, and keep free axes inside the domain
 @compute @workgroup_size(64)
 fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
@@ -461,11 +486,31 @@ fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
     b.seen_linear = vec4<f32>(total_l, 0.0);
     b.seen_angular = vec4<f32>(total_a, 0.0);
     let dv = (jl + b.force.xyz * P.dt) * b.inv_mass.x + P.gravity * P.dt;
-    let v = col.linear_friction.xyz + dv * b.inv_mass.yzw;
+    var v = col.linear_friction.xyz + dv * b.inv_mass.yzw;
     let q = col.rotation;
     let l = quat_rotate(vec4<f32>(-q.xyz, q.w), ja + b.torque.xyz * P.dt);
     let w = col.angular.xyz + quat_rotate(q, l / b.inertia.xyz) * b.free_angular.xyz;
-    col.position_kind = vec4<f32>(col.position_kind.xyz + v * P.dt, col.position_kind.w);
+    var x = col.position_kind.xyz + v * P.dt;
+    let kind = u32(col.position_kind.w + 0.5);
+    if kind != 0u {
+        let e = shape_extent(kind, col.dims.xyz, q);
+        let free = b.inv_mass.yzw;
+        for (var a = 0; a < 3; a++) {
+            if free[a] < 0.5 { continue; }
+            var n = vec3<f32>(0.0);
+            n[a] = 1.0;
+            let lo = x[a] + e.centre[a] - e.half[a] - P.domain_min[a];
+            let hi = x[a] + e.centre[a] + e.half[a] - P.domain_max[a];
+            if lo < 0.0 {
+                x[a] -= lo;
+                v = mix(v, friction_project(v, n, select(P.wall_friction, P.floor_friction, a == 1)), free);
+            } else if hi > 0.0 {
+                x[a] -= hi;
+                v = mix(v, friction_project(v, -n, P.wall_friction), free);
+            }
+        }
+    }
+    col.position_kind = vec4<f32>(x, col.position_kind.w);
     col.rotation = normalize(quat_mul(spin(w, P.dt), q));
     col.linear_friction = vec4<f32>(v, col.linear_friction.w);
     col.angular = vec4<f32>(w, 1.0);
