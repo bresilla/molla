@@ -17,7 +17,6 @@ use crate::{MAX_TAG, MaterialId, Particle};
 const WG: u32 = 128;
 const MAX_MATERIALS: usize = 16;
 const MAX_COLLIDERS: usize = 64;
-const MAX_SUBSTEPS: usize = 1024;
 const PARAM_STRIDE: u64 = 256;
 const SORT_BUCKET: u32 = 1 << 15;
 const SUBMIT_CHUNK: u32 = 16;
@@ -335,7 +334,7 @@ impl GranularWorld {
             device,
             &wgpu::BufferDescriptor {
                 label: Some("granular params"),
-                size: PARAM_STRIDE * MAX_SUBSTEPS as u64,
+                size: PARAM_STRIDE * u64::from(SUBMIT_CHUNK),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }
@@ -699,7 +698,8 @@ impl GranularWorld {
         Ok(n)
     }
 
-    /// Advance `n` substeps of `substep` seconds each in one submission.
+    /// Advance `n` substeps of `substep` seconds each; emitters release grains
+    /// before every submitted chunk of substeps.
     pub fn step_substeps(&mut self, substep: f32, n: u32) -> Result<()> {
         self.run_substeps(substep, n, None)
     }
@@ -784,7 +784,6 @@ impl GranularWorld {
             )));
         }
         let total = n as f32 * substep;
-        self.emit(total)?;
         let gpu: Vec<GpuCollider> = self.colliders.iter().map(Collider::gpu).collect();
         if !gpu.is_empty() {
             molla_core::gpu_write_buffer!(
@@ -794,8 +793,6 @@ impl GranularWorld {
                 bytemuck::cast_slice(&gpu)
             );
         }
-        let sort_len = self.count.div_ceil(SORT_BUCKET).max(1) * SORT_BUCKET;
-        let sort_len = sort_len.min(self.config.max_particles);
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -804,8 +801,21 @@ impl GranularWorld {
         encoder.clear_buffer(&self.wrench, 0, None);
         let mut done = 0u32;
         while done < n {
-            let batch = (n - done).min(MAX_SUBSTEPS as u32);
-            let params: Vec<u8> = (0..batch)
+            let chunk = (n - done).min(SUBMIT_CHUNK);
+            if done > 0 {
+                let full = std::mem::replace(
+                    &mut encoder,
+                    self.device
+                        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                            label: Some("granular step"),
+                        }),
+                );
+                self.queue.submit(Some(full.finish()));
+            }
+            self.emit(chunk as f32 * substep)?;
+            let sort_len = self.count.div_ceil(SORT_BUCKET).max(1) * SORT_BUCKET;
+            let sort_len = sort_len.min(self.config.max_particles);
+            let params: Vec<u8> = (0..chunk)
                 .flat_map(|k| {
                     let mut bytes = vec![0u8; PARAM_STRIDE as usize];
                     let stamp = (self.substeps + u64::from(k) + 1) as u32;
@@ -814,26 +824,8 @@ impl GranularWorld {
                     bytes
                 })
                 .collect();
-            if done > 0 {
-                self.queue.submit(Some(encoder.finish()));
-                encoder = self
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("granular step"),
-                    });
-            }
             molla_core::gpu_write_buffer!(self.queue, &self.params, 0, &params);
-            for k in 0..batch {
-                if k > 0 && k % SUBMIT_CHUNK == 0 {
-                    let full = std::mem::replace(
-                        &mut encoder,
-                        self.device
-                            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                                label: Some("granular step"),
-                            }),
-                    );
-                    self.queue.submit(Some(full.finish()));
-                }
+            for k in 0..chunk {
                 let offset = (u64::from(k) * PARAM_STRIDE) as u32;
                 if self
                     .substeps
@@ -872,7 +864,7 @@ impl GranularWorld {
                 }
                 self.substeps += 1;
             }
-            done += batch;
+            done += chunk;
         }
         self.queue.submit(Some(encoder.finish()));
         self.time += f64::from(total);
