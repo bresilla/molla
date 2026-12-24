@@ -563,15 +563,10 @@ struct Projection {
     plastic: f32,
 }
 
-fn expm1(d: f32) -> f32 {
-    if abs(d) < 1e-2 { return d * (1.0 + d * (0.5 + d * (1.0 / 6.0 + d / 24.0))); }
-    return exp(d) - 1.0;
-}
-
 // F_trial plus the change of the principal stretches from `strain` to `eps`
 fn returned_gradient(f: mat3x3<f32>, svd: Svd, strain: vec3<f32>, eps: vec3<f32>) -> mat3x3<f32> {
     let a = max(abs(svd.s), vec3<f32>(1e-4));
-    let d = a * vec3<f32>(expm1(eps.x - strain.x), expm1(eps.y - strain.y), expm1(eps.z - strain.z)) + (a - svd.s);
+    let d = a * (exp(eps - strain) - vec3<f32>(1.0)) + (a - svd.s);
     return f + svd.u * mat3x3<f32>(
         vec3<f32>(d.x, 0.0, 0.0),
         vec3<f32>(0.0, d.y, 0.0),
