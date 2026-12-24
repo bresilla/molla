@@ -3,8 +3,14 @@
 use crate::{Mat3, Real, Vec3, dense3::svd3};
 use molla_core::{Error, Result};
 
+mod bending;
+mod plasticity;
 mod strain_limit;
+mod vertex;
+pub use bending::{Hinge, dihedral_angle};
+pub use plasticity::{PlasticStep, VonMises};
 pub use strain_limit::MembraneStrainLimit;
+pub use vertex::{VertexBlock, contract, shape_gradient};
 
 /// Material selectors matching the pinned PPF energy functions.
 #[repr(u32)]
@@ -77,6 +83,32 @@ fn deformation(mut f: Mat3, dimensions: usize) -> Result<(Mat3, Real)> {
 }
 
 impl ElasticMaterial {
+    /// Coefficients matching linear elasticity with Young's modulus and Poisson ratio;
+    /// membranes (`dimensions == 2`) use plane-stress Lame parameters.
+    pub fn from_youngs_poisson(
+        model: ElasticModel,
+        youngs: Real,
+        poisson: Real,
+        dimensions: usize,
+    ) -> Result<Self> {
+        if !youngs.is_finite() || youngs <= 0.0 || !poisson.is_finite() || !(-1.0..0.5).contains(&poisson) {
+            return Err(invalid("Young's modulus or Poisson ratio"));
+        }
+        let mu = youngs / (2.0 * (1.0 + poisson));
+        let lame = if dimensions == 2 {
+            youngs * poisson / (1.0 - poisson * poisson)
+        } else {
+            youngs * poisson / ((1.0 + poisson) * (1.0 - 2.0 * poisson))
+        };
+        let lambda = match model {
+            ElasticModel::StableNeoHookean => lame + mu,
+            _ => lame,
+        };
+        let material = Self { model, mu, lambda };
+        material.validate(dimensions)?;
+        Ok(material)
+    }
+
     pub fn validate(&self, dimensions: usize) -> Result<()> {
         if !(2..=3).contains(&dimensions)
             || (dimensions == 3 && self.model == ElasticModel::BaraffWitkin)
