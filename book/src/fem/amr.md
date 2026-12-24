@@ -232,7 +232,7 @@ one — used by the **Krylov restart** workflow:
 3. Transfer current iterate to the new mesh via `transfer_state`.
 4. Use it as the warm start for the new-mesh CG.
 
-This is how the `AmrHeat` viewer scene (#100) gets to a sharp
+This is how AMR heat problems get a sharp
 near-source profile without paying for a global fine mesh.
 
 ## DG-AMR coarsening — Stage 45 v5

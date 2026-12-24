@@ -5,7 +5,7 @@ that the narrow phase will probe for actual contact. molla ships
 three CPU broad phases plus a GPU one. All four produce the same
 pair set (modulo order) — they're benchmarked head-to-head and
 parity-tested against brute force in
-`crates/molla/src/geometry/bvh.rs:332-371`.
+`crates/molla-geometry/src/bvh.rs:332-371`.
 
 | Algorithm | Source | Default | When to prefer |
 |-----------|--------|---------|----------------|

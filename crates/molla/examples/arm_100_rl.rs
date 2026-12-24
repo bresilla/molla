@@ -1,7 +1,7 @@
 //! 100-arm pure-Rust vectorized RL example on GPU (with CPU fallback).
 //!
 //! Run:
-//!   cargo run --release --manifest-path vendor/molla/Cargo.toml -p molla --example arm_100_rl
+//!   cargo run --release -p molla --example arm_100_rl
 
 use std::time::Instant;
 

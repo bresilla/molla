@@ -115,11 +115,10 @@ Submit before changing a reused parameter buffer; distinct pending parameter
 sets require separate prepared bindings. Public `encode` supports mixed producer
 batches and leased output slots, including explicit clearing on empty contacts.
 
-Viewer example 07 asynchronously collects the four displayed aggregate channels.
-Reset discards old displayed/pending results and waits for a new physics step;
-it does not reinterpret stale collision data as a sample of the reset scene.
-The arrows display signed geometric normal sums, not forces. See
-[viewer integration and acceptance status](viewer.md).
+The aggregate channels are signed geometric normal sums, not forces. For
+contact forces on the CPU, read `RigidWorld::contact_pairs()` and reduce them
+with `molla::sensors::TouchSensor`, as `crates/molla/examples/step_scene.rs`
+does for the support force under a resting box.
 
 ## Performance
 

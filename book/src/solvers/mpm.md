@@ -110,7 +110,7 @@ exploding.
 
 ```rust,ignore
 // Explicit + semi-implicit:
-use molla::compute::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
+use molla::solvers::{MpmSimulation, MpmConfig, MpmRheology, MpmTimeStep};
 
 let mut cfg = MpmConfig::sand_calibrated();
 cfg.time_step = MpmTimeStep::Implicit { jacobi_iters: 3 };
@@ -123,7 +123,7 @@ for _ in 0..240 {
 let wrenches = sim.read_rigid_wrenches(&engine)?;
 
 // Implicit Bingham:
-use molla::compute::implicit_mpm::{
+use molla::solvers::implicit_mpm::{
     implicit_mpm_step, implicit_mpm_step_with_stencil,
     HessianStencil, MpmState, ImplicitMpmConfig, RigidSphere,
 };

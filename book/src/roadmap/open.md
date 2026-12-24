@@ -33,7 +33,6 @@
 > real 1–2 day scope; the WGSL side additionally needs a per-(contact,
 > side) accumulator buffer indexed by the body-contact CSR entry to stay
 > race-free under the per-body threading model.
-> | X2 (bottom of file) | Viewer scenes for the v3–v6 solver work — HELD with the maintainer's GUI split (see GUI_SPLIT.md) | held |
 
 A concrete inventory of work from the v3–v6 push, grouped by tier:
 
@@ -117,7 +116,7 @@ math already supports it.
 hopper/finger demos; multi-fiber bio-mechanics is the use case that
 actually needs this.
 
-**Would change my mind if** a viewer scene needs anisotropic muscles
+**Would change my mind if** a scene needs anisotropic muscles
 (typing-finger biomechanics, soft gripper with antagonist pairs).
 
 ### A3. SH GPU forward for diffuse/view split (Stage 44 v5)
@@ -522,7 +521,7 @@ the additive-CCD TOI kernel + α-reduction, and the Newton driver loop.
 sphere-drop rest depth → barrier gap ∈ (0, d̂); intersection scan after
 every test. Phase 3: the twisted-cloth-cylinder stress test (their
 `curriculum` scenes are Apache-2.0 — port the setups, compare
-qualitative outcomes). Performance target: real-time for viewer-scale
+qualitative outcomes). Performance target: real-time for interactive-scale
 scenes (10k–50k vertices) — we are NOT chasing their 180M-contact offline
 regime; we are chasing their *invariant* at our scale.
 
@@ -757,10 +756,3 @@ a focused audit**. The `d38739e` round did spot-fixes for Stages 39–46
 but was reactive, not systematic. A planned audit pass (1 day,
 read-only) is overdue. Expect 0–2 critical-math issues and 5–10 contract
 / doc issues, by historical base rate.
-
-### X2. Viewer scenes for the v3–v6 work
-
-Scenes #94–#101 (`0076a36` through `40e9ed7`) cover the v1/v2 capabilities
-of Stages 39–46. The v3–v6 work (Stages 40 v4, 41 v4–v6, 43 v3–v4,
-44 v3–v4, 45 v3–v4, 47 v2–v4, 48 v3–v4, 49, 50, 51) has zero new viewer
-scenes. ~1 day of mechanical work, high marginal demo impact.

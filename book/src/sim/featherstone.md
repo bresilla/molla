@@ -103,7 +103,7 @@ of `dt`.
 
 After integration, a final FK pass writes `state_out.body_q` from the
 new `joint_q` so downstream consumers (sensors, contact pipeline,
-viewer) see consistent body world transforms.
+renderers) see consistent body world transforms.
 
 ## Multi-DoF joint support (Stage 17)
 
@@ -167,7 +167,7 @@ caller is expected to either:
 1. Use [XPBD](../solvers/xpbd.md) for the rigid-body solve and let it
    project joint limits, or
 2. Use the post-step `joint_limit_lower / upper` clamp pass in the
-   viewer / wrapper layer, or
+   calling application, or
 3. Rely on a high `joint_target_ke` joint-drive stiffness to act as
    a soft limit barrier.
 

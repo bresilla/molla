@@ -202,7 +202,7 @@ Each iteration assembles the global gradient \\( g \\) and Hessian
 \\( H \\) SPD on degenerate elements, then solves \\( H \, dx = -g \\)
 via CG. Termination: \\( \|dx\|_\infty < \text{tol} \\).
 
-This is the driver behind the `WarpFemDistortion` viewer scene and the
+This is the driver for the
 canonical "snap perturbed positions back to a low-distortion map" use
 case.
 
@@ -246,7 +246,7 @@ and scratch (`m_uold`, `b`). The per-step source is
 rebuilding the stepper.
 
 Both steppers expose `read_u()`, `read_state()`, `write_state()` /
-`write_u()` for the viewer reset path. The contract is "render thread
+`write_u()` for resets. The contract is "render thread
 reads back once per frame, simulation thread steps many times per
 frame without ever touching the host".
 

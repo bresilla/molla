@@ -75,8 +75,8 @@ pub fn dg_nodal_positions(cell: &FemCell, vertices: &[Vec3], degree: usize) -> V
 ```
 
 — useful for the limiters (which need cell averages and neighbour
-cell values at the parent face's quadrature points) and for the
-viewer (which renders the per-cell solution at each nodal location).
+cell values at the parent face's quadrature points) and for
+rendering the per-cell solution at each nodal location.
 
 ## Lagrange vs Bernstein basis
 
