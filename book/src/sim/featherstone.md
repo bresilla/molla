@@ -19,8 +19,6 @@ use molla::solvers::{FeatherstoneSolver, Solver};
 
 let mut solver = FeatherstoneSolver::new_cpu()        // or new_gpu(engine, &model)
     .with_substeps(4)
-    .with_damping(0.05)
-    .with_rigorous_d_solve(true)                       // dense Chol on D
     .with_rigorous_distance(true);                     // multiplier on Distance
 
 solver.step(&model, &state_in, &control, &contacts, dt, &mut state_out)?;
@@ -58,11 +56,11 @@ For each joint, processed in reverse declaration order:
 For each DoF column S_k of joint i:
     U_k  = I^A_i · S_k
     D_k  = S_kᵀ · U_k
-    u_k  = τ_drive_k + τ_ff_k + τ_friction_k + τ_cable_k − d · q̇_k
+    u_k  = τ_drive_k + τ_ff_k + τ_friction_k + τ_cable_k
                                                           [− muscle_k]
     u_k -= S_kᵀ · p^A_i
 
-    # Sequential rank-1 deflation (default path):
+    # Single-DoF joint (multi-DoF joints deflate with the dense D block):
     I^A_i := I^A_i − U_k U_kᵀ / D_k
     p^A_i := p^A_i + U_k · u_k / D_k
 
@@ -71,13 +69,10 @@ I^A_p += transform(I^A_i)
 p^A_p += transform(p^A_i)
 ```
 
-The **sequential rank-1 deflation** is exact when the per-joint matrix
-`D = Sᵀ I^A S` is diagonal, which covers Revolute, Prismatic, Ball,
-decoupled Free (no COM offset), Distance, and D6 with axis-aligned
-locks. For asymmetric Free joints where the COM offset cross-couples
-linear and angular DoFs the off-diagonal entries of `D` matter — the
-Stage 17.1 polish path (`with_rigorous_d_solve(true)`) builds the
-full `D` matrix and `D · q̈ = u_τ` is solved via dense Cholesky.
+Single-DoF joints use the scalar rank-1 update. Multi-DoF joints build
+the full per-joint matrix `D = Sᵀ I^A S` and solve `D · q̈ = u_τ` by
+dense Cholesky, so the off-diagonal entries that couple linear and
+angular DoFs (a Free joint with a COM offset) are kept.
 
 ### Pass 3 — forward acceleration solve (root → leaf)
 
@@ -122,10 +117,9 @@ Cable         2      2       (z_w; 0), (0; x_w)
 
 The Stage 17 work generalised the backward pass from a 1-DoF rank-1
 update to a per-DoF column rank-1 deflation — the same algorithm
-sequence, just looped over `dof_count(joint)` columns. Stage 17.1
-added the rigorous dense-`D` solve for the asymmetric Free case
-(`with_rigorous_d_solve`) and the velocity-level Lagrange multiplier
-for the Distance constraint (`with_rigorous_distance`).
+sequence, just looped over `dof_count(joint)` columns. Multi-DoF joints
+solve their `D` block densely; the Distance constraint uses a
+velocity-level Lagrange multiplier (`with_rigorous_distance`).
 
 ## Joint drives, limits, friction
 
@@ -134,7 +128,6 @@ sum of:
 
 ```text
 u_k = τ_drive_k + τ_ff_k + τ_friction_k + τ_cable_k + τ_muscle_k
-                                                  − d · q̇_k
 ```
 
 - `τ_drive_k` — from `Control.joint_target_mode`:
@@ -147,7 +140,6 @@ u_k = τ_drive_k + τ_ff_k + τ_friction_k + τ_cable_k + τ_muscle_k
 - `τ_cable_k = −k_l q_l − c_l q̇_l` / `−k_b q_b − c_b q̇_b` for cable joints.
 - `τ_muscle_k` — Hill-type muscle force on a CABLE linear DoF
   (Stage 42; pre-computed by the muscle kernel into a per-DoF accumulator).
-- `d · q̇_k` — uniform `solver.joint_damping`.
 
 After `u_k` is assembled, **effort clamping** applies:
 
