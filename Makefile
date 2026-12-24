@@ -2616,7 +2616,7 @@ help:
 	@echo "  test-granular-bodies Rigid bodies on sand: resting load and impact depth (about 30 s)"
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
-	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, motor cart"
+	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
 	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
