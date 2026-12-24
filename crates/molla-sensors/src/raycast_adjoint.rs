@@ -21,7 +21,7 @@
 //! - **Image** = flat `Vec<Real>` of per-ray hit distances. Misses
 //!   carry [`Real::INFINITY`]. The L2 loss skips any pixel where
 //!   either side is `∞` — so silhouettes don't blow up the residual.
-//! - **Params** are unstructured: each [`SphereParam`] consumes 3
+//! - **Params** are unstructured: each sphere centre consumes 3
 //!   slots (xyz). Layout = `[s0.x, s0.y, s0.z, s1.x, s1.y, s1.z, ...]`.
 //! - **Determinism** — forward depends only on `(params, rays)`; FD
 //!   gradient depends only on `(params, target, rays, ε)`.
