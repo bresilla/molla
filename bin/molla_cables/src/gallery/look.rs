@@ -94,6 +94,12 @@ impl Canvas {
         });
     }
 
+    /// Flat quad facing away from `inside`.
+    pub fn quad(&mut self, q: [Vec3; 4], inside: Vec3, color: Color32) {
+        self.facet([q[0], q[1], q[2]], None, inside, color);
+        self.facet([q[0], q[2], q[3]], None, inside, color);
+    }
+
     /// Two-sided flat triangle.
     pub fn sheet(&mut self, p: [Vec3; 3], color: Color32) {
         let normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or_zero();
