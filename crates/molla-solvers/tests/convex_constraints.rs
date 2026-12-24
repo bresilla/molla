@@ -564,8 +564,7 @@ fn hinge(
         .unwrap();
 }
 
-#[test]
-fn four_bar_with_revolute_closure_keeps_its_loop_closed() {
+fn four_bar(cfg: ConvexSolverConfig, dt: Real) -> (Real, Real) {
     let ground_a = Vec3::new(-0.5, 1.2, 0.0);
     let ground_d = Vec3::new(0.5, 1.2, 0.0);
     let (crank_len, coupler_len, rocker_len) = (0.3, 0.9, 0.7);
@@ -592,27 +591,16 @@ fn four_bar_with_revolute_closure_keeps_its_loop_closed() {
             rocker.1.inverse().transform_point(p),
         );
     }
-    let model = b.build().unwrap();
-    let cfg = ConvexSolverConfig {
-        equality_solref: SolRef::new(0.001, 1.0),
-        equality_solimp: SolImp {
-            dmin: 0.9999,
-            dmax: 0.9999,
-            ..SolImp::default()
-        },
-        ..ConvexSolverConfig::default()
-    };
-    let mut sim = Sim::new(model, cfg);
+    let mut sim = Sim::new(b.build().unwrap(), cfg);
     let speed = std::f64::consts::TAU / 3.0;
     sim.control.joint_target_mode.host_mut().unwrap()[0] = JointTargetMode::Velocity as u32;
     sim.control.joint_target_vel.host_mut().unwrap()[0] = speed;
     sim.control.joint_target_kd.host_mut().unwrap()[0] = 20.0;
     sim.control.joint_motor_max_force.host_mut().unwrap()[0] = 40.0;
 
-    let dt = 1.0 / 1920.0;
     let mut gap: Real = 0.0;
     let mut turned = 0.0;
-    for _ in 0..19_200 {
+    for _ in 0..(10.0 / dt).round() as usize {
         sim.step(dt);
         let (pc, pr) = (sim.pose(coupler.0), sim.pose(rocker.0));
         for p in pins {
@@ -622,10 +610,27 @@ fn four_bar_with_revolute_closure_keeps_its_loop_closed() {
         }
         turned += sim.state.joint_qd.host().unwrap()[0] * dt;
     }
+    (gap, turned / (speed * 10.0))
+}
+
+#[test]
+fn four_bar_with_revolute_closure_keeps_its_loop_closed() {
+    let cfg = ConvexSolverConfig {
+        equality_solref: SolRef::new(0.001, 1.0),
+        equality_solimp: SolImp {
+            dmin: 0.9999,
+            dmax: 0.9999,
+            ..SolImp::default()
+        },
+        ..ConvexSolverConfig::default()
+    };
+    let (gap, turned) = four_bar(cfg, 1.0 / 1920.0);
     assert!(gap < 1.0e-6, "loop gap reached {gap:e} m");
     assert!(
-        (turned / (speed * 10.0) - 1.0).abs() < 0.05,
-        "crank turned {turned} rad, commanded {}",
-        speed * 10.0
+        (turned - 1.0).abs() < 0.05,
+        "crank turned {turned} of its command"
     );
+
+    let (gap, _) = four_bar(ConvexSolverConfig::default(), 1.0 / 1920.0);
+    assert!(gap < 2.0e-4, "default soft closure gap reached {gap:e} m");
 }
