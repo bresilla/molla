@@ -553,3 +553,14 @@ fn body_follows_applied_loads_on_free_axes() {
     assert!((x / (0.25 * time * time) - 1.0).abs() < 0.02, "x {x}");
     assert!((c.position[1] - 0.5 - 0.3 * time).abs() < 1e-4);
 }
+
+#[test]
+#[ignore = "needs a GPU"]
+fn empty_world_reads_back_nothing() {
+    let cfg = GranularConfig::new([0.0; 3], [0.2, 0.2, 0.2]);
+    let mut world = GranularWorld::new(&engine(), cfg, GranularMaterial::dry_sand()).unwrap();
+    world.step_substeps(1e-4, 2).unwrap();
+    assert!(world.read_particles().unwrap().is_empty());
+    assert!(world.read_positions().unwrap().is_empty());
+    assert!(world.read_wrenches().unwrap().is_empty());
+}

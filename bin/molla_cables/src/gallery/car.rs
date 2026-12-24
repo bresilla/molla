@@ -1,0 +1,368 @@
+//! Wheeled machines for gallery scenes: chassis, steered knuckles and wheels on
+//! `RigidWorld`, driven through `molla_solvers::vehicle`, and their drawing.
+
+use super::Result;
+use super::look::{Canvas, palette};
+use eframe::egui::Color32;
+use molla_math::{Mat3, SpatialVector, Transform, Vec3};
+use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
+use molla_sim::{BodyParams, JointType, MassProperties};
+use molla_solvers::rigid_world::RigidWorld;
+use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleWheel};
+use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
+use molla_vehicle::TireModel;
+use std::sync::Arc;
+
+pub const G: f64 = 9.81;
+
+/// Tyre for a wheel of `radius` under a static `load`.
+pub type Tyre = fn(f64, f64) -> Arc<dyn TireModel>;
+
+#[derive(Clone)]
+pub struct MachineSpec {
+    pub chassis_mass: f64,
+    /// Half extents of the drawn body.
+    pub body_half: Vec3,
+    /// Draws a cabin on top of the body.
+    pub cabin: bool,
+    pub wheel_mass: f64,
+    pub wheel_inertia: f64,
+    pub radius: f64,
+    pub width: f64,
+    pub wheelbase: f64,
+    /// Chassis centre of mass ahead of the rear axle.
+    pub com_ahead: f64,
+    pub com_height: f64,
+    pub track: f64,
+    pub tyre: Tyre,
+    pub brake_torque: f64,
+}
+
+impl MachineSpec {
+    pub fn total_mass(&self) -> f64 {
+        self.chassis_mass + 4.0 * self.wheel_mass
+    }
+
+    /// Static load on one wheel of the front or rear axle.
+    pub fn wheel_load(&self, front: bool) -> f64 {
+        let share = if front {
+            self.com_ahead / self.wheelbase
+        } else {
+            1.0 - self.com_ahead / self.wheelbase
+        };
+        0.5 * self.chassis_mass * G * share + self.wheel_mass * G
+    }
+}
+
+pub struct Machine {
+    pub chassis: BodyHandle,
+    pub vehicle: Vehicle,
+    pub spec: MachineSpec,
+    pub knuckles: Vec<BodyHandle>,
+}
+
+/// Flat static ground with its top face at y = 0, registered as wheel ground.
+pub fn wheel_ground(
+    world: &mut RigidWorld,
+    half: Vec3,
+    friction: f64,
+    grid: Option<FrictionGrid>,
+) -> Result<()> {
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(half.x, 0.5, half.z),
+    });
+    ground.pose = Transform::from_translation(Vec3::new(0.0, -0.5, 0.0));
+    ground.friction = friction;
+    let ground = world.scene.insert_collider(ground)?;
+    world.wheels.register_ground(&world.scene, ground, grid)?;
+    Ok(())
+}
+
+fn body(world: &mut RigidWorld, at: Vec3, mass: f64, inertia: Mat3) -> Result<BodyHandle> {
+    Ok(world.scene.insert_body(BodyDesc {
+        params: BodyParams::new().with_pose(Transform::from_translation(at)),
+        additional_mass: Some(MassProperties {
+            mass,
+            local_com: Vec3::ZERO,
+            inertia,
+        }),
+        ..Default::default()
+    })?)
+}
+
+/// Four-wheeled machine facing +X with its rear axle centre above `rear_axle`.
+pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Result<Machine> {
+    let com = rear_axle + Vec3::new(spec.com_ahead, spec.com_height, 0.0);
+    let h = spec.body_half;
+    let m = spec.chassis_mass;
+    let chassis = body(
+        world,
+        com,
+        m,
+        Mat3::from_diagonal(Vec3::new(
+            m * (h.y * h.y + h.z * h.z) / 3.0,
+            m * (h.x * h.x + h.z * h.z) / 3.0,
+            m * (h.x * h.x + h.y * h.y) / 3.0,
+        )),
+    )?;
+    let spin_inertia = Mat3::from_diagonal(Vec3::new(0.6, 0.6, 1.0) * spec.wheel_inertia);
+    let mut wheels = Vec::new();
+    let mut knuckles = Vec::new();
+    for (front, z) in [(true, -1.0), (true, 1.0), (false, -1.0), (false, 1.0)] {
+        let load = spec.wheel_load(front);
+        let normal_stiffness = load / (0.015 * spec.radius);
+        let along = if front { spec.wheelbase } else { 0.0 };
+        let hub = rear_axle
+            + Vec3::new(
+                along,
+                spec.radius - load / normal_stiffness,
+                z * 0.5 * spec.track,
+            );
+        let wheel_mass = if front {
+            spec.wheel_mass - 2.0
+        } else {
+            spec.wheel_mass
+        };
+        let wheel = body(world, hub, wheel_mass, spin_inertia)?;
+        let (carrier, steer, frame) = if front {
+            let knuckle = body(world, hub, 2.0, Mat3::IDENTITY * 0.05)?;
+            let joint = world.scene.insert_joint(JointDesc {
+                parent: Some(chassis),
+                child: knuckle,
+                kind: JointType::Revolute,
+                frame_parent: Transform::from_translation(hub - com),
+                frame_child: Transform::IDENTITY,
+                axis: Vec3::Y,
+            })?;
+            knuckles.push(knuckle);
+            let steer = SteerJoint {
+                joint,
+                sign: 1.0,
+                along,
+                lateral: -z * 0.5 * spec.track,
+            };
+            (knuckle, Some(steer), Transform::IDENTITY)
+        } else {
+            (chassis, None, Transform::from_translation(hub - com))
+        };
+        let spin = world.scene.insert_joint(JointDesc {
+            parent: Some(carrier),
+            child: wheel,
+            kind: JointType::Revolute,
+            frame_parent: frame,
+            frame_child: Transform::IDENTITY,
+            axis: -Vec3::Z,
+        })?;
+        world.wheels.insert(
+            &world.scene,
+            WheelDesc {
+                body: wheel,
+                spin_joint: spin,
+                heading_body: carrier,
+                local_heading: Vec3::X,
+                local_hub: Vec3::ZERO,
+                spin_sign: 1.0,
+                radius: spec.radius,
+                normal_stiffness,
+                normal_damping: 0.4 * (normal_stiffness * load / G).sqrt(),
+                tire: (spec.tyre)(spec.radius, load),
+            },
+        )?;
+        wheels.push(VehicleWheel {
+            body: wheel,
+            steer,
+            brake_torque: spec.brake_torque,
+            handbrake_torque: 0.0,
+        });
+    }
+    let steering = SteeringMotor {
+        stiffness: 40.0 * spec.chassis_mass,
+        damping: 0.8 * spec.chassis_mass,
+        max_torque: 4.0 * spec.chassis_mass,
+        max_angle: 0.6,
+    };
+    Ok(Machine {
+        chassis,
+        vehicle: Vehicle::new(wheels, spec.wheelbase, steering),
+        spec,
+        knuckles,
+    })
+}
+
+impl Machine {
+    pub fn pose(&self, world: &RigidWorld) -> Transform {
+        world
+            .scene
+            .body_pose(self.chassis)
+            .unwrap_or(Transform::IDENTITY)
+    }
+
+    pub fn velocity(&self, world: &RigidWorld) -> SpatialVector {
+        world
+            .scene
+            .body_velocity(self.chassis)
+            .unwrap_or(SpatialVector::ZERO)
+    }
+
+    pub fn heading(&self, world: &RigidWorld) -> Vec3 {
+        self.pose(world).rotation * Vec3::X
+    }
+
+    /// Sets every body to move at `speed` along +X with rolling wheels.
+    pub fn launch(&self, world: &mut RigidWorld, speed: f64) -> Result<()> {
+        let v = Vec3::X * speed;
+        for b in std::iter::once(self.chassis).chain(self.knuckles.iter().copied()) {
+            world
+                .scene
+                .set_body_velocity(b, SpatialVector::new(v, Vec3::ZERO))?;
+        }
+        for w in &self.vehicle.wheels {
+            let spin = world.scene.body_pose(w.body)?.rotation * -Vec3::Z;
+            world.scene.set_body_velocity(
+                w.body,
+                SpatialVector::new(v, spin * (speed / self.spec.radius)),
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Body, cabin, wheels with a spoke and the axles.
+    pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas, colour: Color32) {
+        let pose = self.pose(world);
+        let h = self.spec.body_half;
+        let body_centre = Vec3::new(0.5 * self.spec.wheelbase - self.spec.com_ahead, 0.1, 0.0);
+        canvas.cuboid(
+            pose.compose(&Transform::from_translation(body_centre)),
+            h,
+            colour,
+        );
+        if self.spec.cabin {
+            canvas.cuboid(
+                pose.compose(&Transform::from_translation(
+                    body_centre + Vec3::new(-0.15 * h.x, h.y + 0.45 * h.y, 0.0),
+                )),
+                Vec3::new(0.45 * h.x, 0.45 * h.y, 0.9 * h.z),
+                palette::mix(colour, palette::IVORY, 0.35),
+            );
+        }
+        for wheel in &self.vehicle.wheels {
+            let Ok(w) = world.scene.body_pose(wheel.body) else {
+                continue;
+            };
+            let axle = w.rotation * Vec3::Z * (0.5 * self.spec.width);
+            canvas.cylinder(
+                w.position - axle,
+                w.position + axle,
+                self.spec.radius,
+                palette::GRAPHITE,
+            );
+            canvas.cylinder(
+                w.position - axle * 1.02,
+                w.position + axle * 1.02,
+                0.55 * self.spec.radius,
+                palette::STEEL,
+            );
+            let spoke = w.rotation * Vec3::X * (0.8 * self.spec.radius);
+            canvas.cylinder(
+                w.position - spoke + axle * 1.05,
+                w.position + spoke + axle * 1.05,
+                0.05 * self.spec.radius,
+                palette::AMBER,
+            );
+        }
+    }
+
+    /// Latest slip ratio and slip angle of each wheel, in vehicle wheel order.
+    pub fn wheel_slips(&self, world: &RigidWorld) -> Vec<(f64, f64)> {
+        let samples = world.wheels.samples(&world.scene);
+        self.vehicle
+            .wheels
+            .iter()
+            .map(|w| {
+                samples
+                    .iter()
+                    .rfind(|s| s.wheel == w.body && s.dt > 0.0)
+                    .map_or((0.0, 0.0), |s| (s.output.slip_ratio, s.output.slip_angle))
+            })
+            .collect()
+    }
+
+    /// Settles the machine on its tyres with the steering held straight.
+    pub fn settle(&mut self, world: &mut RigidWorld, seconds: f64) -> Result<()> {
+        let dt = 1.0 / 120.0;
+        for _ in 0..(seconds / dt) as usize {
+            self.vehicle.apply(world, Default::default(), dt)?;
+            world.step(dt)?;
+        }
+        Ok(())
+    }
+
+    /// Ground force arrows at each contact, coloured from grip (green) to sliding (red).
+    pub fn draw_forces(&self, world: &RigidWorld, canvas: &mut Canvas, per_newton: f64) {
+        for sample in world.wheels.samples(&world.scene) {
+            if !sample.output.in_contact || sample.dt <= 0.0 {
+                continue;
+            }
+            let o = &sample.output;
+            let start = o.contact_point + Vec3::Y * 0.02;
+            let planar = o.force - o.normal * o.force.dot(o.normal);
+            let tip = start + planar * per_newton;
+            let colour = palette::mix(
+                palette::LIME,
+                palette::CORAL,
+                (slip(o.slip_ratio, o.slip_angle) / 0.12).clamp(0.0, 1.0),
+            );
+            if (tip - start).length() > 0.02 {
+                canvas.cylinder(start, tip, 0.035, colour);
+                canvas.ball(tip, 0.07, colour);
+            }
+        }
+    }
+}
+
+/// Combined slip of a tyre.
+pub fn slip(ratio: f64, angle: f64) -> f64 {
+    ratio.hypot(angle.tan())
+}
+
+/// Tyre marks: contact points of sliding tyres, drawn as dark patches on the ground.
+#[derive(Default)]
+pub struct SkidMarks {
+    marks: Vec<(Vec3, Vec3, f64)>,
+}
+
+impl SkidMarks {
+    /// Records the contacts of `world` whose combined slip exceeds `threshold`.
+    pub fn record(&mut self, world: &RigidWorld, threshold: f64) {
+        for sample in world.wheels.samples(&world.scene) {
+            let o = &sample.output;
+            let s = slip(o.slip_ratio, o.slip_angle);
+            if o.in_contact && sample.dt > 0.0 && s > threshold {
+                let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
+                self.marks.push((o.contact_point.with_y(0.004), along, s));
+            }
+        }
+    }
+
+    pub fn draw(&self, canvas: &mut Canvas, width: f64) {
+        for &(p, along, s) in &self.marks {
+            let side = Vec3::Y.cross(along).normalize_or(Vec3::Z) * (0.5 * width);
+            let length = along * 0.12;
+            let shade = palette::mix(
+                palette::mix(palette::GRAPHITE, palette::STEEL, 0.6),
+                Color32::from_rgb(24, 26, 30),
+                (s / 0.5).clamp(0.3, 1.0),
+            );
+            canvas.quad(
+                [
+                    p - side - length,
+                    p + side - length,
+                    p + side + length,
+                    p - side + length,
+                ],
+                p - Vec3::Y,
+                shade,
+            );
+        }
+    }
+}

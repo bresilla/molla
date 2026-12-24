@@ -165,6 +165,23 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
     }
 }
 
+/// Deformation gradient after the return mapping: `f_trial` plus the change of
+/// the principal stretches of `svd` (its decomposition) to `exp(log_strain)`.
+///
+/// An elastic step returns `f_trial` bit for bit.
+pub fn returned_gradient(f_trial: Mat3, svd: &Svd3, log_strain: Vec3) -> Mat3 {
+    let change = |s: f32, e: f32| {
+        let a = s.abs().max(1e-4);
+        a * (e - a.ln()).exp_m1() + (a - s)
+    };
+    let d = Vec3::new(
+        change(svd.sigma.x, log_strain.x),
+        change(svd.sigma.y, log_strain.y),
+        change(svd.sigma.z, log_strain.z),
+    );
+    f_trial + svd.u * Mat3::from_diagonal(d) * svd.v.transpose()
+}
+
 /// Principal Kirchhoff stresses of the Hencky model for log strains `eps`.
 pub fn hencky_kirchhoff(eps: Vec3, mu: f32, lambda: f32) -> Vec3 {
     Vec3::splat(lambda * (eps.x + eps.y + eps.z)) + 2.0 * mu * eps
@@ -206,6 +223,53 @@ mod tests {
         let tr = tau.x + tau.y + tau.z;
         let bulk = c.lambda + 2.0 * c.mu / 3.0;
         (tau - Vec3::splat(tr / 3.0)) / (2.0 * c.mu) + Vec3::splat(tr / (9.0 * bulk))
+    }
+
+    fn loaded_gradient(stretch: Vec3) -> Mat3 {
+        use glam::{EulerRot, Quat};
+        Mat3::from_quat(Quat::from_euler(EulerRot::XYZ, 0.3, -0.7, 1.1))
+            * Mat3::from_diagonal(stretch)
+            * Mat3::from_quat(Quat::from_euler(EulerRot::XYZ, -0.4, 0.2, 0.5))
+    }
+
+    fn rebuilt(s: &Svd3, eps: Vec3) -> Mat3 {
+        s.u * Mat3::from_diagonal(Vec3::new(eps.x.exp(), eps.y.exp(), eps.z.exp()))
+            * s.v.transpose()
+    }
+
+    #[test]
+    fn elastic_returns_keep_the_trial_gradient_bit_for_bit() {
+        let start = loaded_gradient(Vec3::new(0.9991, 0.9987, 0.9962));
+        let mut f = start;
+        for _ in 0..1000 {
+            let s = svd3(f);
+            let p = project(s.sigma, 0.0, cone());
+            assert_eq!(p.plastic, 0.0);
+            f = returned_gradient(f, &s, p.log_strain);
+        }
+        assert_eq!(f, start);
+    }
+
+    #[test]
+    fn plastic_return_sets_the_projected_stretches() {
+        let f = loaded_gradient(Vec3::new(1.03, 0.99, 0.96));
+        let s = svd3(f);
+        let p = project(s.sigma, 0.0, cone());
+        assert!(p.plastic > 0.0);
+        let g = returned_gradient(f, &s, p.log_strain);
+        assert!(g.abs_diff_eq(rebuilt(&s, p.log_strain), 1e-6));
+        assert!(!g.abs_diff_eq(f, 1e-3));
+    }
+
+    #[test]
+    fn inverted_trial_returns_with_positive_stretches() {
+        let f = loaded_gradient(Vec3::new(0.99, 0.98, -0.97));
+        let s = svd3(f);
+        assert!(s.sigma.min_element() < 0.0);
+        let p = project(s.sigma, 0.0, cone());
+        let g = returned_gradient(f, &s, p.log_strain);
+        assert!(g.abs_diff_eq(rebuilt(&s, p.log_strain), 1e-6));
+        assert!(g.determinant() > 0.0);
     }
 
     #[test]

@@ -6,7 +6,9 @@ use crate::collider::Collider;
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
 use crate::material::GranularMaterial;
-use crate::plasticity::{Cone, hencky_kirchhoff, kirchhoff_tensor, project, svd3};
+use crate::plasticity::{
+    Cone, hencky_kirchhoff, kirchhoff_tensor, project, returned_gradient, svd3,
+};
 use crate::sdf::SdfGrid;
 
 /// Host-side material point state.
@@ -213,9 +215,7 @@ impl CpuGranular {
             let s = svd3(f_trial);
             let pr = project(s.sigma, p.volume_correction, Cone::new(&m, phi));
             let e = pr.log_strain;
-            let f = s.u
-                * Mat3::from_diagonal(Vec3::new(e.x.exp(), e.y.exp(), e.z.exp()))
-                * s.v.transpose();
+            let f = returned_gradient(f_trial, &s, e);
             let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(e, mu, lambda));
             self.particles[idx] = CpuParticle {
                 x,
