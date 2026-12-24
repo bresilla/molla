@@ -204,37 +204,17 @@ fn native_geometry_acceleration_source_contract() {
         FeatherstonePasses::PairedAccelerationNativeGeometry,
     );
     assert_eq!(candidate, native_geometry_source(&original));
-    let switched = switched_rigorous_acceleration_source(&candidate);
-    assert_eq!(
-        switched.replace(
-            "if uniforms.joint_damping == 0.0 || !fk_pair_rounding",
-            "if !fk_pair_rounding"
-        ),
-        fixed_rigorous_acceleration_source(&candidate).replace("uniforms.joint_damping", "0.0")
-    );
-    let module = naga::front::wgsl::parse_str(&rates::dispatch_source(&switched, true)).unwrap();
-    naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::all(),
-    )
-    .validate(&module)
-    .unwrap();
     for source in [&original, &candidate] {
-        let fixed = fixed_rigorous_acceleration_source(source);
         let source = rates::split_acceleration_source(source, true);
-        assert_eq!(fixed, source.replace("uniforms.rigorous_d_solve", "1u"));
         assert!(!source.contains("// Reconstruct body poses and world COM velocities."));
         assert!(!source.contains("// ── Integrate q, qd"));
         assert!(source.contains("velocity_delta[dof+d]=q_dd_arr[k][d]"));
-        for shader in [&source, &fixed] {
-            let module =
-                naga::front::wgsl::parse_str(&rates::dispatch_source(shader, true)).unwrap();
-            naga::valid::Validator::new(
-                naga::valid::ValidationFlags::all(),
-                naga::valid::Capabilities::all(),
-            )
-            .validate(&module)
-            .unwrap();
-        }
+        let module = naga::front::wgsl::parse_str(&rates::dispatch_source(&source, true)).unwrap();
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&module)
+        .unwrap();
     }
 }

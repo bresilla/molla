@@ -1039,6 +1039,25 @@ test-primitives-reactions-gpu:
 test-primitives-boundary-reactions-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=reaction_boundary_acceleration GPU_FEATURES=resource-counters A='--nocapture --test-threads=1'
 
+# --- A1 rigid engine ---
+PRIMITIVE_CPU_LANES += test-primitives-rigid-engine-cpu
+PRIMITIVE_GPU_LANES += test-primitives-rigid-engine-gpu
+
+.PHONY: test-primitives-rigid-engine-cpu test-primitives-rigid-engine-gpu
+test-primitives-rigid-engine-cpu:
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test world_api --test equality_unified --test equality_joint_mimic --test integrator_energy --test featherstone_damping --test runtime_model_solver --test armature --test featherstone_stop_momentum --test featherstone_islands -- --nocapture'
+	@$(MAKE) test APP_TARGET='-p molla-sim --test runtime_import -- --nocapture'
+
+test-primitives-rigid-engine-gpu:
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_gpu_parity A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_gpu_parity A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=xpbd_equality_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_feedback_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_stop_momentum A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=armature A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_damping A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=runtime_model_solver A='--nocapture --test-threads=1'
+
 test-sensors:
 	@$(MAKE) test APP_TARGET='-p molla-compute --features gpu --lib'
 	@$(MAKE) test APP_TARGET='-p molla-geometry --no-default-features --lib mesh_bvh::tests'
@@ -1532,6 +1551,8 @@ help:
 	@echo "  test-primitives-distance-ten-second-cpu/gpu 40 scale cases for 10s (PRIMITIVE_DISTANCE_HZ=60/120/240)"
 	@echo "  test-primitives-cone-ten-second-cpu/gpu Active impacts and energy for 10s (PRIMITIVE_CONE_HZ=60/120/240)"
 	@echo "  test-primitives-friction-ten-second-cpu/gpu Four loaded static-hold cases for 10s (PRIMITIVE_FRICTION_HZ=60/120/240; wall budget 120/120/240s)"
+	@echo "  test-primitives-rigid-engine-cpu RigidWorld entry points, equality table, energy, damping and islands"
+	@echo "  test-primitives-rigid-engine-gpu Articulated and XPBD GPU parity, feedback, stops, armature and damping"
 	@echo "  example-primitives Run public CPU primitive examples (A=case)"
 	@echo "  example-primitives-gpu Run public GPU primitive examples (A=case)"
 	@echo "  test-sensors Run sensor host, feature and explicit GPU regression lanes"

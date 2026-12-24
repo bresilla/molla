@@ -275,7 +275,6 @@ fn gpu_raw_coupled_roots_work_without_coordinate_compensation() {
     next.upload_to_device(device, queue).unwrap();
     let mut solver = molla_solvers::FeatherstoneSolver::new_gpu(&engine, scene.model())
         .unwrap()
-        .with_rigorous_d_solve(true)
         .with_stable_motor_feedback(true);
     solver
         .step(

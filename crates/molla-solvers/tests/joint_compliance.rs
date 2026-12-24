@@ -35,7 +35,6 @@ fn model(mass: f64, frequency: f64, damping: f64) -> Model {
 
 fn advance(model: &Model, state: &mut State, dt: f64, count: usize, substeps: usize) {
     let mut solver = FeatherstoneSolver::new_cpu();
-    solver.rigorous_d_solve = true;
     solver.substeps = substeps;
     let mut out = model.state().unwrap();
     let control = model.control();

@@ -518,6 +518,16 @@ impl Solver for VbdSolver {
         state_out: &mut State,
     ) -> Result<()> {
         crate::require_no_elastic_elements(model)?;
+        crate::require_consumable(
+            "VbdSolver",
+            model,
+            contacts,
+            crate::Consumes {
+                joints: &[],
+                equalities: &[],
+                contacts: true,
+            },
+        )?;
         if model.particle_count == 0 {
             return Ok(());
         }

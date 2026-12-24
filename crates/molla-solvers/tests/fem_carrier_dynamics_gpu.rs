@@ -93,7 +93,6 @@ fn floating_carrier_and_fixed_payload_match_cpu_dynamics() {
             control.joint_force.host_mut().unwrap()[6] = 2.0;
         }
         FeatherstoneSolver::new_cpu()
-            .with_rigorous_d_solve(true)
             .step(
                 &model,
                 &start,
@@ -110,7 +109,6 @@ fn floating_carrier_and_fixed_payload_match_cpu_dynamics() {
         gpu.upload_to_device(device, queue).unwrap();
         FeatherstoneSolver::new_gpu(&engine, &model)
             .unwrap()
-            .with_rigorous_d_solve(true)
             .step(
                 &model,
                 &start,
@@ -136,10 +134,9 @@ fn floating_carrier_and_fixed_payload_match_cpu_dynamics() {
         );
         errors.push(error);
         if moving {
-            let mut cpu_solver = FeatherstoneSolver::new_cpu().with_rigorous_d_solve(true);
+            let mut cpu_solver = FeatherstoneSolver::new_cpu();
             let mut gpu_solver = FeatherstoneSolver::new_gpu(&engine, &model)
-                .unwrap()
-                .with_rigorous_d_solve(true);
+                .unwrap();
             let mut cpu_next = model.state().unwrap();
             let mut gpu_next = model.state().unwrap();
             gpu_next.upload_to_device(device, queue).unwrap();

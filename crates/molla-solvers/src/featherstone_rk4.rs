@@ -1,0 +1,277 @@
+use super::activation::ActiveSet;
+use super::{JointEffort, apply_joint_equalities, clamp_joint_pos, clamp_or_passthrough};
+use super::{cpu_euler_step, integration, joint_type_from_u32};
+use crate::core::Result;
+use crate::joint_mass::MassSeed;
+use crate::math::Real;
+use crate::penalty_contact::ContactForce;
+use crate::sim::{
+    BodyFlags, Contacts, Control, JointType, Model, State, eval_body_velocities, eval_fk,
+};
+
+/// Stage weights of the classic Runge-Kutta tableau.
+const WEIGHTS: [Real; 4] = [1.0, 2.0, 2.0, 1.0];
+/// Offsets of stages two to four as fractions of the step.
+const NODES: [Real; 3] = [0.5, 0.5, 1.0];
+
+/// Inputs shared by the four stage evaluations of one step.
+pub(super) struct Stages<'a, 'm> {
+    pub(super) model: &'m Model,
+    pub(super) control: &'a Control,
+    pub(super) contacts: &'a Contacts,
+    pub(super) dt: Real,
+    pub(super) stable_motor_feedback: bool,
+    pub(super) rigorous_distance: bool,
+    pub(super) activation: Option<&'a ActiveSet>,
+    pub(super) defer_constraints: bool,
+}
+
+impl<'m> Stages<'_, 'm> {
+    /// One Euler step of length `dt` from `input`.
+    fn evaluate(
+        &self,
+        input: &State,
+        output: &mut State,
+        readings: &mut Vec<ContactForce>,
+        efforts: &mut Vec<JointEffort>,
+        seed: &mut MassSeed<'m>,
+    ) -> Result<()> {
+        cpu_euler_step(
+            self.model,
+            input,
+            self.control,
+            self.contacts,
+            self.dt,
+            output,
+            self.stable_motor_feedback,
+            self.rigorous_distance,
+            readings,
+            efforts,
+            self.activation,
+            seed,
+            self.defer_constraints,
+        )
+    }
+
+    /// Coordinates reached from `q` moving at `rate` for `dt`.
+    fn positions(&self, q: &[Real], rate: &[Real], dt: Real) -> Result<Vec<Real>> {
+        let mut next = q.to_vec();
+        let mut unused = rate.to_vec();
+        integration::integrate(
+            self.model,
+            0..self.model.joint_count,
+            q,
+            rate,
+            &vec![0.0; rate.len()],
+            dt,
+            self.rigorous_distance,
+            true,
+            false,
+            &mut next,
+            &mut unused,
+        )?;
+        Ok(next)
+    }
+
+    /// Joints the Euler step advances.
+    fn advancing(&self) -> Result<Vec<bool>> {
+        let model = self.model;
+        let enabled = model.joint_enabled.host()?;
+        let children = model.joint_child.host()?;
+        let flags = model.body_flags.host()?;
+        Ok((0..model.joint_count)
+            .map(|j| {
+                enabled[j] != 0
+                    && flags[children[j] as usize] & BodyFlags::IMMOVABLE == 0
+                    && self.activation.is_none_or(|active| active.joints[j])
+            })
+            .collect())
+    }
+
+    /// Caps joint rates and projects scalar coordinates into their limits.
+    fn bound(&self, advancing: &[bool], q: &mut [Real], qd: &mut [Real]) -> Result<()> {
+        let model = self.model;
+        let kinds = model.joint_type.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let lower = model.joint_limit_lower.host()?;
+        let upper = model.joint_limit_upper.host()?;
+        let caps = model.joint_velocity_limit.host()?;
+        for j in (0..model.joint_count).filter(|&j| advancing[j]) {
+            let (c, d) = (coords[j] as usize, dofs[j] as usize);
+            for k in d..dofs[j + 1] as usize {
+                qd[k] = clamp_or_passthrough(qd[k], caps[k]);
+            }
+            if matches!(
+                joint_type_from_u32(kinds[j]),
+                JointType::Revolute | JointType::Prismatic
+            ) {
+                (q[c], qd[d]) = clamp_joint_pos(q[c], qd[d], lower[d], upper[d]);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
+/// rate change of an Euler step of length `dt` from the stage state; the
+/// coordinates of every stage and of the result advance from the start.
+pub(super) fn step<'m>(
+    stages: &Stages<'_, 'm>,
+    state_in: &State,
+    state_out: &mut State,
+    contact_forces: &mut Vec<ContactForce>,
+    efforts: &mut Vec<JointEffort>,
+    mass_seed: &mut MassSeed<'m>,
+) -> Result<()> {
+    let model = stages.model;
+    let dt = stages.dt;
+    stages.evaluate(state_in, state_out, contact_forces, efforts, mass_seed)?;
+    if model.joint_count == 0 {
+        return Ok(());
+    }
+    let active_joints = stages.activation.map(|active| active.joints.as_slice());
+    let mut q0 = state_in.joint_q.host()?.to_vec();
+    let mut v0 = state_in.joint_qd.host()?.to_vec();
+    apply_joint_equalities(model, &mut q0, &mut v0, active_joints)?;
+
+    let mut slope = accelerations(state_out.joint_qd.host()?, &v0, dt);
+    let mut acceleration_sum: Vec<Real> = slope.iter().map(|a| WEIGHTS[0] * a).collect();
+    let mut rate_sum: Vec<Real> = v0.iter().map(|v| WEIGHTS[0] * v).collect();
+    let mut readings = Readings::start(contact_forces, efforts);
+    let mut stage = state_in.clone_host()?;
+    let mut output = state_in.clone_host()?;
+    let mut stage_forces = Vec::new();
+    let mut stage_efforts = Vec::new();
+    let mut previous = v0.clone();
+    for (node, &weight) in NODES.into_iter().zip(&WEIGHTS[1..]) {
+        let q = stages.positions(&q0, &previous, node * dt)?;
+        let rate: Vec<Real> = v0
+            .iter()
+            .zip(&slope)
+            .map(|(v, a)| v + node * dt * a)
+            .collect();
+        stage.joint_q.host_mut()?.copy_from_slice(&q);
+        stage.joint_qd.host_mut()?.copy_from_slice(&rate);
+        stages.evaluate(
+            &stage,
+            &mut output,
+            &mut stage_forces,
+            &mut stage_efforts,
+            &mut MassSeed::new(model),
+        )?;
+        slope = accelerations(output.joint_qd.host()?, &rate, dt);
+        for (sum, a) in acceleration_sum.iter_mut().zip(&slope) {
+            *sum += weight * a;
+        }
+        for (sum, v) in rate_sum.iter_mut().zip(&rate) {
+            *sum += weight * v;
+        }
+        readings.add(&stage_forces, &stage_efforts, weight);
+        previous = rate;
+    }
+
+    let total: Real = WEIGHTS.iter().sum();
+    let mean_rate: Vec<Real> = rate_sum.iter().map(|v| v / total).collect();
+    let mut q = stages.positions(&q0, &mean_rate, dt)?;
+    let mut qd: Vec<Real> = v0
+        .iter()
+        .zip(&acceleration_sum)
+        .map(|(v, a)| v + dt * a / total)
+        .collect();
+    let advancing = stages.advancing()?;
+    keep_euler(model, &advancing, state_out, &mut q, &mut qd)?;
+    if !stages.defer_constraints {
+        stages.bound(&advancing, &mut q, &mut qd)?;
+    }
+    apply_joint_equalities(model, &mut q, &mut qd, active_joints)?;
+    state_out.joint_q.host_mut()?.copy_from_slice(&q);
+    state_out.joint_qd.host_mut()?.copy_from_slice(&qd);
+    if !stages.defer_constraints {
+        eval_fk(model, state_out)?;
+        eval_body_velocities(model, state_out)?;
+    }
+    if let Some(active) = stages.activation {
+        active.restore(model, state_in, state_out)?;
+    }
+    readings.finish(total, contact_forces, efforts);
+    Ok(())
+}
+
+fn accelerations(output: &[Real], input: &[Real], dt: Real) -> Vec<Real> {
+    output
+        .iter()
+        .zip(input)
+        .map(|(o, i)| (o - i) / dt)
+        .collect()
+}
+
+/// Copies the Euler result into the joints RK4 does not advance.
+fn keep_euler(
+    model: &Model,
+    advancing: &[bool],
+    euler: &State,
+    q: &mut [Real],
+    qd: &mut [Real],
+) -> Result<()> {
+    let coords = model.joint_coord_offset.host()?;
+    let dofs = model.joint_dof_offset.host()?;
+    let euler_q = euler.joint_q.host()?;
+    let euler_qd = euler.joint_qd.host()?;
+    for j in (0..model.joint_count).filter(|&j| !advancing[j]) {
+        let c = coords[j] as usize..coords[j + 1] as usize;
+        let d = dofs[j] as usize..dofs[j + 1] as usize;
+        q[c.clone()].copy_from_slice(&euler_q[c]);
+        qd[d.clone()].copy_from_slice(&euler_qd[d]);
+    }
+    Ok(())
+}
+
+/// Weighted sums of the stage contact readings (by index) and joint efforts.
+struct Readings {
+    forces: Vec<ContactForce>,
+    efforts: Vec<JointEffort>,
+}
+
+impl Readings {
+    fn start(forces: &[ContactForce], efforts: &[JointEffort]) -> Self {
+        let mut sum = Self {
+            forces: forces.to_vec(),
+            efforts: vec![JointEffort::default(); efforts.len()],
+        };
+        for reading in &mut sum.forces {
+            reading.normal_force = 0.0;
+            reading.force_on_b = crate::math::Vec3::ZERO;
+            reading.tangent_impulse = crate::math::Vec3::ZERO;
+        }
+        sum.add(forces, efforts, WEIGHTS[0]);
+        sum
+    }
+
+    fn add(&mut self, forces: &[ContactForce], efforts: &[JointEffort], weight: Real) {
+        for (sum, reading) in self.forces.iter_mut().zip(forces) {
+            sum.normal_force += weight * reading.normal_force;
+            sum.force_on_b += reading.force_on_b * weight;
+            sum.tangent_impulse += reading.tangent_impulse * weight;
+            sum.acted |= reading.acted;
+        }
+        for (sum, effort) in self.efforts.iter_mut().zip(efforts) {
+            sum.drive += weight * effort.drive;
+            sum.brake += weight * effort.brake;
+        }
+    }
+
+    fn finish(self, total: Real, forces: &mut Vec<ContactForce>, efforts: &mut Vec<JointEffort>) {
+        *forces = self.forces;
+        *efforts = self.efforts;
+        for reading in forces.iter_mut() {
+            reading.normal_force /= total;
+            reading.force_on_b /= total;
+            reading.tangent_impulse /= total;
+        }
+        for effort in efforts.iter_mut() {
+            effort.drive /= total;
+            effort.brake /= total;
+        }
+    }
+}

@@ -95,15 +95,12 @@ fn project(
     Ok(())
 }
 
-/// `friction` false leaves contact friction to the penalty forces:
-/// only joint and distance rows are solved.
 /// `seed` holds mass matrices already factored at `input`.
 pub(crate) fn apply(
     scene: &RigidScene,
     input: &State,
     output: &mut State,
     dt: Real,
-    friction: bool,
     forces: &mut [ContactForce],
     selected: Option<&[bool]>,
     seed: Option<&MassSeed<'_>>,
@@ -146,9 +143,7 @@ pub(crate) fn apply(
         }
     }
     if angular.is_empty() {
-        return apply_iteration(
-            scene, input, output, dt, friction, forces, selected, None, seed,
-        );
+        return apply_iteration(scene, input, output, dt, forces, selected, None, seed);
     }
     let base = output.joint_qd.host()?.to_vec();
     let mut prediction = base.clone();
@@ -162,7 +157,6 @@ pub(crate) fn apply(
             input,
             output,
             dt,
-            friction,
             forces,
             selected,
             Some(&prediction),
@@ -196,7 +190,6 @@ fn apply_iteration(
     input: &State,
     output: &mut State,
     dt: Real,
-    friction: bool,
     forces: &mut [ContactForce],
     selected: Option<&[bool]>,
     prediction: Option<&[Real]>,
@@ -227,16 +220,11 @@ fn apply_iteration(
                 .direct
                 .is_none_or(|(dof, sign)| (sign * predicted[dof] - row.target) * dt <= STOP_REACH)
     });
-    // No stop near and no friction to solve: nothing couples this step.
-    if scalars.is_empty() && !friction {
-        return Ok(readings);
-    }
     let dof_owners = scalars
         .iter()
         .any(|row| row.direct.is_some())
         .then(|| dof_articulations(starts, offsets, &arts, model.joint_dof_total));
-    let frictional: &[ContactForce] = if friction { forces } else { &[] };
-    let (owners, contacts) = contact_friction::prepare(model, input, frictional, dt)?;
+    let (owners, contacts) = contact_friction::prepare(model, input, forces, dt)?;
     let contacts: Vec<_> = contacts
         .into_values()
         .flatten()

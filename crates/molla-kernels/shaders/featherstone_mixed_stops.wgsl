@@ -327,7 +327,6 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
 fn mixed_build_rows(begin: u32, n: u32, advance: f32, predicted: ptr<function, StopScalars>, predicted_low: ptr<function, StopScalars>,
     stops: ptr<function, MixedStopRows>, lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>, rows: ptr<function, u32>) -> bool {
     let infinity=bitcast<f32>(0x7f800000u);
-    let damp=max(1.0-uniforms.joint_damping*uniforms.dt,0.0);
     for (var k=0u; k<n; k++) {
         let j=begin+k;
         if joint_enabled[j]==0u || (body_flags[u32(joint_child[j])] & 3u)!=0u { continue; }
@@ -391,7 +390,7 @@ fn mixed_build_rows(begin: u32, n: u32, advance: f32, predicted: ptr<function, S
             let cap=joint_velocity_limit[dof+d];
             if !xyz_chart_finite(cap) { continue; }
             var gradient=vec3<f32>(0.0); gradient[d%3u]=1.0;
-            if !mixed_append(k,select(0u,3u,d>=3u),gradient,-cap/damp,cap/damp,stops,lo,hi,rows) { return false; }
+            if !mixed_append(k,select(0u,3u,d>=3u),gradient,-cap,cap,stops,lo,hi,rows) { return false; }
         }
     }
     return true;
@@ -467,7 +466,7 @@ fn react_mixed_stops_iteration(
     acceleration: ptr<function, StopScalars>,
     converged_prediction: ptr<function, bool>,
 ) -> bool {
-    let advance = uniforms.dt * max(1.0 - uniforms.joint_damping * uniforms.dt, 0.0);
+    let advance = uniforms.dt;
     if advance == 0.0 { *converged_prediction=true; return true; }
     var parents: StopParents;
     var stops: MixedStopRows;

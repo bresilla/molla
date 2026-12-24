@@ -69,7 +69,7 @@ fn armature_shifts_crba_diagonal_and_satisfies_rnea_aba_identity_cpu() {
     let mut st_out = model_arm.state().unwrap();
     let contacts = Contacts::with_capacity(0);
     let dt = 1.0e-5;
-    let mut solver = FeatherstoneSolver::new().with_rigorous_d_solve(true);
+    let mut solver = FeatherstoneSolver::new_cpu();
     solver
         .step(&model_arm, &st1, &ctrl, &contacts, dt, &mut st_out)
         .unwrap();
@@ -116,7 +116,7 @@ fn armature_stabilizes_lightweight_gripper_finger_under_stiff_pd() {
         ctrl.joint_target_kp.host_mut().unwrap()[0] = 100.0;
         ctrl.joint_target_kd.host_mut().unwrap()[0] = 4.0;
         let contacts = Contacts::with_capacity(0);
-        let mut solver = FeatherstoneSolver::new();
+        let mut solver = FeatherstoneSolver::new_cpu();
         for _ in 0..120 {
             solver
                 .step(model, &s0, &ctrl, &contacts, 1.0 / 60.0, &mut s1)
@@ -185,8 +185,7 @@ fn armature_matches_cpu_across_gpu_featherstone_crba_and_rnea() {
     let contacts = Contacts::with_capacity(0);
     let dt = 1.0e-3;
     let mut st_cpu_out = model.state().unwrap();
-    FeatherstoneSolver::new()
-        .with_rigorous_d_solve(true)
+    FeatherstoneSolver::new_cpu()
         .step(&model, &st_in, &ctrl, &contacts, dt, &mut st_cpu_out)
         .unwrap();
     let qd_cpu = st_cpu_out.joint_qd.host().unwrap().to_vec();
@@ -200,8 +199,7 @@ fn armature_matches_cpu_across_gpu_featherstone_crba_and_rnea() {
             FeatherstoneRounding::Storage,
             exec,
         )
-        .unwrap()
-        .with_rigorous_d_solve(true);
+        .unwrap();
         gpu_solver
             .step(&model, &st_in, &ctrl, &contacts, dt, &mut st_gpu_out)
             .unwrap();

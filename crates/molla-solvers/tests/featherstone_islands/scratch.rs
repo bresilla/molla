@@ -60,65 +60,62 @@ fn chains(sizes: &[(usize, usize)]) -> (Model, State, Control) {
 #[test]
 fn heterogeneous_articulations_match_separate_worlds_through_wake_changes() {
     let sizes = [(0, 1), (1, 7), (2, 3), (3, 11), (4, 2)];
-    for rigorous in [false, true] {
-        for substeps in [1, 8] {
-            let (model, mut state, control) = chains(&sizes);
-            let mut next = state.clone_host().unwrap();
-            let mut separate: Vec<_> = sizes
-                .iter()
-                .map(|&pair| {
-                    let (model, state, control) = chains(&[pair]);
-                    let next = state.clone_host().unwrap();
-                    (model, state, control, next)
-                })
+    for substeps in [1, 8] {
+        let (model, mut state, control) = chains(&sizes);
+        let mut next = state.clone_host().unwrap();
+        let mut separate: Vec<_> = sizes
+            .iter()
+            .map(|&pair| {
+                let (model, state, control) = chains(&[pair]);
+                let next = state.clone_host().unwrap();
+                (model, state, control, next)
+            })
+            .collect();
+        let mut solver = FeatherstoneSolver::new_cpu()
+            .with_substeps(substeps)
+            .with_stable_motor_feedback(true);
+        let contacts = Contacts::with_capacity(0);
+        for step in 0..80 {
+            let active: Vec<_> = (0..sizes.len())
+                .map(|art| (step / 10 + art) % 3 != 0)
                 .collect();
-            let mut solver = FeatherstoneSolver::new_cpu()
-                .with_substeps(substeps)
-                .with_rigorous_d_solve(rigorous)
-                .with_stable_motor_feedback(true);
-            let contacts = Contacts::with_capacity(0);
-            for step in 0..80 {
-                let active: Vec<_> = (0..sizes.len())
-                    .map(|art| (step / 10 + art) % 3 != 0)
-                    .collect();
-                solver
-                    .step_active_articulations(
-                        &model, &state, &control, &contacts, 0.005, &mut next, &active,
-                    )
-                    .unwrap();
-                std::mem::swap(&mut state, &mut next);
-                let mut body = 0;
-                for (art, (local_model, local, control, next)) in separate.iter_mut().enumerate() {
-                    if active[art] {
-                        solver
-                            .step(local_model, local, control, &contacts, 0.005, next)
-                            .unwrap();
-                        std::mem::swap(local, next);
-                    }
-                    let start = model.articulation_start.host().unwrap()[art] as usize;
-                    let end = model.articulation_start.host().unwrap()[art + 1] as usize;
-                    let coords = model.joint_coord_offset.host().unwrap();
-                    let dofs = model.joint_dof_offset.host().unwrap();
-                    assert_eq!(
-                        &state.joint_q.host().unwrap()
-                            [coords[start] as usize..coords[end] as usize],
-                        local.joint_q.host().unwrap()
-                    );
-                    assert_eq!(
-                        &state.joint_qd.host().unwrap()[dofs[start] as usize..dofs[end] as usize],
-                        local.joint_qd.host().unwrap()
-                    );
-                    let count = sizes[art].1;
-                    assert_eq!(
-                        &state.body_q.host().unwrap()[body..body + count],
-                        local.body_q.host().unwrap()
-                    );
-                    assert_eq!(
-                        &state.body_qd.host().unwrap()[body..body + count],
-                        local.body_qd.host().unwrap()
-                    );
-                    body += count;
+            solver
+                .step_active_articulations(
+                    &model, &state, &control, &contacts, 0.005, &mut next, &active,
+                )
+                .unwrap();
+            std::mem::swap(&mut state, &mut next);
+            let mut body = 0;
+            for (art, (local_model, local, control, next)) in separate.iter_mut().enumerate() {
+                if active[art] {
+                    solver
+                        .step(local_model, local, control, &contacts, 0.005, next)
+                        .unwrap();
+                    std::mem::swap(local, next);
                 }
+                let start = model.articulation_start.host().unwrap()[art] as usize;
+                let end = model.articulation_start.host().unwrap()[art + 1] as usize;
+                let coords = model.joint_coord_offset.host().unwrap();
+                let dofs = model.joint_dof_offset.host().unwrap();
+                assert_eq!(
+                    &state.joint_q.host().unwrap()
+                        [coords[start] as usize..coords[end] as usize],
+                    local.joint_q.host().unwrap()
+                );
+                assert_eq!(
+                    &state.joint_qd.host().unwrap()[dofs[start] as usize..dofs[end] as usize],
+                    local.joint_qd.host().unwrap()
+                );
+                let count = sizes[art].1;
+                assert_eq!(
+                    &state.body_q.host().unwrap()[body..body + count],
+                    local.body_q.host().unwrap()
+                );
+                assert_eq!(
+                    &state.body_qd.host().unwrap()[body..body + count],
+                    local.body_qd.host().unwrap()
+                );
+                body += count;
             }
         }
     }
@@ -176,71 +173,68 @@ fn reused_solver_matches_fresh_solver_across_models_and_selection() {
         &[(1, 17)],
     ];
     let contacts = Contacts::with_capacity(0);
-    for rigorous in [false, true] {
-        for substeps in [1, 4] {
-            let new_solver = || {
-                FeatherstoneSolver::new_cpu()
-                    .with_substeps(substeps)
-                    .with_rigorous_d_solve(rigorous)
-                    .with_stable_motor_feedback(true)
-            };
-            let mut reused = new_solver();
-            for &layout in layouts.iter().cycle().take(layouts.len() * 2) {
-                let (model, mut state, control) = chains(layout);
-                let mut actual = state.clone_host().unwrap();
-                let mut expected = state.clone_host().unwrap();
-                for step in 0..12 {
-                    let selected: Vec<_> = (0..model.articulation_count)
-                        .map(|art| step % 5 != 0 && (step + art) % 3 != 0)
-                        .collect();
-                    assert!(
-                        reused
-                            .step_active_articulations(
-                                &model,
-                                &state,
-                                &control,
-                                &contacts,
-                                f64::NAN,
-                                &mut actual,
-                                &selected,
-                            )
-                            .is_err()
-                    );
-                    let mut fresh = new_solver();
-                    if step % 4 == 0 {
-                        reused
-                            .step(&model, &state, &control, &contacts, 0.002, &mut actual)
-                            .unwrap();
-                        fresh
-                            .step(&model, &state, &control, &contacts, 0.002, &mut expected)
-                            .unwrap();
-                    } else {
-                        reused
-                            .step_active_articulations(
-                                &model,
-                                &state,
-                                &control,
-                                &contacts,
-                                0.002,
-                                &mut actual,
-                                &selected,
-                            )
-                            .unwrap();
-                        fresh
-                            .step_active_articulations(
-                                &model,
-                                &state,
-                                &control,
-                                &contacts,
-                                0.002,
-                                &mut expected,
-                                &selected,
-                            )
-                            .unwrap();
-                    }
-                    assert_state_bits(&actual, &expected);
-                    std::mem::swap(&mut state, &mut actual);
+    for substeps in [1, 4] {
+        let new_solver = || {
+            FeatherstoneSolver::new_cpu()
+                .with_substeps(substeps)
+                .with_stable_motor_feedback(true)
+        };
+        let mut reused = new_solver();
+        for &layout in layouts.iter().cycle().take(layouts.len() * 2) {
+            let (model, mut state, control) = chains(layout);
+            let mut actual = state.clone_host().unwrap();
+            let mut expected = state.clone_host().unwrap();
+            for step in 0..12 {
+                let selected: Vec<_> = (0..model.articulation_count)
+                    .map(|art| step % 5 != 0 && (step + art) % 3 != 0)
+                    .collect();
+                assert!(
+                    reused
+                        .step_active_articulations(
+                            &model,
+                            &state,
+                            &control,
+                            &contacts,
+                            f64::NAN,
+                            &mut actual,
+                            &selected,
+                        )
+                        .is_err()
+                );
+                let mut fresh = new_solver();
+                if step % 4 == 0 {
+                    reused
+                        .step(&model, &state, &control, &contacts, 0.002, &mut actual)
+                        .unwrap();
+                    fresh
+                        .step(&model, &state, &control, &contacts, 0.002, &mut expected)
+                        .unwrap();
+                } else {
+                    reused
+                        .step_active_articulations(
+                            &model,
+                            &state,
+                            &control,
+                            &contacts,
+                            0.002,
+                            &mut actual,
+                            &selected,
+                        )
+                        .unwrap();
+                    fresh
+                        .step_active_articulations(
+                            &model,
+                            &state,
+                            &control,
+                            &contacts,
+                            0.002,
+                            &mut expected,
+                            &selected,
+                        )
+                        .unwrap();
                 }
+                assert_state_bits(&actual, &expected);
+                std::mem::swap(&mut state, &mut actual);
             }
         }
     }

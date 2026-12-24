@@ -103,7 +103,7 @@ fn build() -> Result<Box<dyn Scene>> {
         next,
         control,
         contacts: Contacts::with_capacity(0),
-        solver: FeatherstoneSolver::new().with_stable_motor_feedback(true),
+        solver: FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true),
         controller,
         time: 0.0,
         errors: [0.0; 4],

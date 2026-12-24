@@ -300,8 +300,6 @@ impl Default for LidarReading {
 
 /// What the physics side tells the space sensors each step.
 pub struct SpaceInputs<'a> {
-    /// Uniform gravity of the scene (m/s^2).
-    pub gravity: Vec3,
     /// Gravitational acceleration of other fields on a body (orbital), which no accelerometer feels.
     pub field_acceleration: &'a dyn Fn(BodyHandle) -> Vec3,
     /// Unit direction towards the sun in world axes.
@@ -567,10 +565,11 @@ impl SpaceSensors {
         let now = self.time_s;
 
         for imu in self.imus.values_mut() {
-            let (Ok(pose), Ok(vel), Ok(mass)) = (
+            let (Ok(pose), Ok(vel), Ok(mass), Ok(gravity)) = (
                 scene.body_pose(imu.spec.body),
                 scene.body_velocity(imu.spec.body),
                 scene.body_mass_properties(imu.spec.body),
+                scene.body_gravity(imu.spec.body),
             ) else {
                 continue;
             };
@@ -585,7 +584,7 @@ impl SpaceSensors {
                 alpha,
                 vel.angular,
                 lever,
-                inputs.gravity + (inputs.field_acceleration)(imu.spec.body),
+                gravity + (inputs.field_acceleration)(imu.spec.body),
             );
             let to_sensor = sensor.rotation.conjugate();
             let to_mount = imu.spec.mount_frame.rotation.conjugate();
