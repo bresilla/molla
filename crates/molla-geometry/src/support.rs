@@ -91,12 +91,12 @@ pub fn support_with_hulls(
     dir_world: Vec3,
     hulls: &[Vec<Vec3>],
 ) -> Vec3 {
-    let len_sq = dir_world.length_squared();
-    if len_sq < 1e-24 {
+    let scale = dir_world.abs().max_element();
+    if !(scale > 0.0 && scale.is_finite()) {
         return xf.position;
     }
     let inv_rot = xf.rotation.conjugate();
-    let dir_local = inv_rot * dir_world;
+    let dir_local = inv_rot * (dir_world / scale);
     let local_p = match geom {
         ShapeGeometry::Sphere { radius } => support_sphere(radius, dir_local),
         ShapeGeometry::Plane { .. } => Vec3::ZERO,

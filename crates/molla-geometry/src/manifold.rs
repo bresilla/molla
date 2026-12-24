@@ -297,22 +297,6 @@ impl<'a> Convex<'a> {
         (points, self.radius)
     }
 
-    /// World face normals of a box or merged hull core; empty for others.
-    fn face_normals(&self) -> Vec<Vec3> {
-        let Core::Shape(s) = self.core else {
-            return Vec::new();
-        };
-        match (s.geom, self.polytope) {
-            (ShapeGeometry::Box { .. }, _) => [Vec3::X, Vec3::Y, Vec3::Z]
-                .map(|axis| s.xf.rotation * axis)
-                .to_vec(),
-            (ShapeGeometry::ConvexHull { .. }, Some(p)) => {
-                p.faces.iter().map(|f| s.xf.rotation * f.0).collect()
-            }
-            _ => Vec::new(),
-        }
-    }
-
     fn curved(&self) -> bool {
         match self.core {
             Core::Point(_) | Core::Segment(..) => false,
@@ -461,9 +445,6 @@ pub fn closest_contact(a: &Convex, b: &Convex, max_dist: Real) -> Option<Contact
     let depth_along = |n: Vec3| (a.core.support(n) - b.core.support(-n)).dot(n);
     let towards = b.core.centre() - a.core.centre();
     let mut candidates = vec![-normal, towards.normalize_or_zero()];
-    for n in a.face_normals().into_iter().chain(b.face_normals()) {
-        candidates.push(if n.dot(towards) < 0.0 { -n } else { n });
-    }
     if let (Core::Segment(a0, a1), Core::Segment(b0, b1)) = (a.core, b.core) {
         let across = (a1 - a0).cross(b1 - b0).normalize_or_zero();
         candidates.push(if across.dot(towards) < 0.0 {
@@ -588,7 +569,7 @@ fn feature_points(
             let normal_a = polygon_normal(&fa, n);
             let normal_b = polygon_normal(&fb, -n);
             let a_reference = if na >= 3 && nb >= 3 {
-                normal_a.dot(n) >= -normal_b.dot(n)
+                normal_a.dot(n) >= -normal_b.dot(n) - 1e-6
             } else {
                 na >= 3
             };
@@ -729,7 +710,9 @@ fn polygon_normal(points: &[Vec3], toward: Vec3) -> Vec3 {
     }
 }
 
-/// Two points spanning the overlap of near-parallel segments.
+/// Two points spanning the overlap of near-parallel segments, each kept
+/// only where the segments pass within reach of each other and separated
+/// along `n` by the gap between the spheres swept along them.
 fn parallel_segments(
     fa: &[Vec3],
     fb: &[Vec3],
@@ -755,7 +738,14 @@ fn parallel_segments(
         let qa = a0 + axis * t;
         let s = ((qa - b0).dot(db) / (lb * lb)).clamp(0.0, 1.0);
         let qb = b0 + db * s;
-        let separation = (qb - qa).dot(n) - radii.0 - radii.1;
+        let offset = qb - qa;
+        let along = offset.dot(n);
+        let lateral = (offset - n * along).length();
+        let reach = radii.0 + radii.1;
+        if lateral > reach + 1e-9 * la {
+            continue;
+        }
+        let separation = along - (reach * reach - lateral * lateral).max(0.0).sqrt();
         if separation <= max_dist {
             let point_a = qa + n * radii.0;
             out.push(ContactPoint {
@@ -1258,6 +1248,95 @@ mod tests {
         for c in &out {
             assert!(c.normal.z > 0.9999, "{c:?}");
             assert!((-1.0e-4..=0.0).contains(&c.separation), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn offset_boxes_with_coplanar_supports_keep_the_face_normal() {
+        let pyramid = (
+            0.1,
+            Transform::new(
+                Vec3::new(0.11, 0.0, 0.09999337162162163),
+                Quat::from_xyzw(0.0, 2.2783753502001184e-20, 0.0, 1.0),
+            ),
+            Vec3::new(0.0, 0.0, 0.29975475000000007),
+            Vec3::Z,
+        );
+        let scaled = (
+            0.5,
+            Transform::IDENTITY,
+            Vec3::new(-0.55, 0.0, 0.9988068918918921),
+            Vec3::Z,
+        );
+        for (half, lower, upper, up) in [pyramid, scaled] {
+            let cube = ShapeGeometry::Box {
+                half_extents: Vec3::splat(half),
+            };
+            let a = convex(cube, lower);
+            let b = convex(cube, Transform::from_translation(upper));
+            let depth = 2.0 * half - (upper - lower.position).dot(up);
+            let GjkResult::Overlap(simplex) = gjk_maps(&a.core, &b.core) else {
+                panic!("{half}: disjoint");
+            };
+            let epa = epa_maps(&a.core, &b.core, &simplex).unwrap();
+            assert!((epa.normal - up).length() < 1e-12, "{epa:?}");
+            assert!((epa.depth - depth).abs() < 1e-12, "{epa:?}");
+            let mut out = Vec::new();
+            convex_manifold(&a, &b, 0.0, &mut out);
+            assert_eq!(out.len(), 4, "{half}: {out:?}");
+            for c in &out {
+                assert!((c.normal - up).length() < 1e-12, "{c:?}");
+                assert!((c.separation + depth).abs() < 1e-12, "{c:?}");
+            }
+        }
+    }
+
+    fn lying_capsule(radius: Real, xf: Transform) -> Convex<'static> {
+        let lying = xf.rotation * Quat::from_rotation_z(std::f64::consts::FRAC_PI_2);
+        convex(
+            ShapeGeometry::Capsule {
+                half_height: 0.5,
+                radius,
+            },
+            Transform::new(xf.position, lying),
+        )
+    }
+
+    #[test]
+    fn thin_crossing_capsules_touch_only_at_the_crossing() {
+        let a = lying_capsule(1e-3, Transform::IDENTITY);
+        let b = lying_capsule(
+            1e-3,
+            Transform::new(Vec3::new(0.0, 1.5e-3, 0.0), Quat::from_rotation_y(0.01)),
+        );
+        for max_dist in [0.0, 2e-3] {
+            let mut out = Vec::new();
+            convex_manifold(&a, &b, max_dist, &mut out);
+            assert_eq!(out.len(), 1, "{max_dist}: {out:?}");
+            assert!((out[0].separation + 5e-4).abs() < 1e-12, "{out:?}");
+            assert!(out[0].point_a.x.abs() < 1e-9, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn near_parallel_capsule_ends_measure_the_offset_spheres() {
+        let a = lying_capsule(0.05, Transform::IDENTITY);
+        let b = lying_capsule(
+            0.05,
+            Transform::new(Vec3::new(0.0, 0.09, 0.0), Quat::from_rotation_y(0.01)),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        let ends: Vec<_> = out.iter().filter(|c| c.point_a.x.abs() > 0.4).collect();
+        assert_eq!(ends.len(), 2, "{out:?}");
+        for c in ends {
+            assert!(
+                (c.point_a.x.abs() - 0.5 * 0.01_f64.cos()).abs() < 1e-12,
+                "{c:?}"
+            );
+            let lateral = 0.5 * 0.01_f64.cos() * 0.01_f64.sin();
+            let expected = 0.09 - (0.01 - lateral * lateral).sqrt();
+            assert!((c.separation - expected).abs() < 1e-9, "{c:?} {expected}");
         }
     }
 
