@@ -6,6 +6,7 @@
 //! down the rows: texel `(x, y)` covers `u` in `[x, x + 1) / width` and `v` in
 //! `[y, y + 1) / height`. A shape's color multiplies the sampled texel.
 
+use crate::camera_post::srgb_to_linear;
 use molla_core::{Error, Result};
 
 /// Pixels of one texture, `width * height` entries row by row; alpha is ignored.
@@ -58,15 +59,6 @@ pub struct Texture {
     height: u32,
     texels: Vec<[f32; 3]>,
     pub sampler: TextureSampler,
-}
-
-/// sRGB transfer function decoded to linear, for `c` in `[0, 1]`.
-pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
 }
 
 impl Texture {
