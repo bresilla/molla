@@ -518,6 +518,12 @@ impl RigidWorld {
         let mut events = Vec::new();
         let mut contacts = Vec::new();
         let result = (|| {
+            self.gpu.as_ref().unwrap().check_frame(
+                &self.scene,
+                &self.solver,
+                dt,
+                self.reaction_readout,
+            )?;
             if !self.devices.is_empty() {
                 self.devices.before_step(&mut self.scene, dt)?;
             }
@@ -1319,6 +1325,35 @@ impl RuntimeGpu {
         Ok((next, created, bind_groups))
     }
 
+    /// Rejects a frame the device cannot run: lost device, replaced solver, f32 substep
+    /// underflow, or a captured substep count beyond `u32`.
+    fn check_frame(
+        &self,
+        scene: &RigidScene,
+        solver: &FeatherstoneSolver,
+        dt: Real,
+        capture: bool,
+    ) -> Result<()> {
+        self.engine.check_device()?;
+        if self
+            .compiled
+            .as_ref()
+            .is_some_and(|c| solver.gpu_status_buffer() != Some(&c.solver_status))
+        {
+            return Err(Error::Solver("GPU runtime solver was replaced".into()));
+        }
+        let substeps = solver.substeps.max(1);
+        if (dt / substeps as Real) as f32 == 0.0 {
+            return Err(Error::Solver("GPU substep underflows f32".into()));
+        }
+        if (capture || scene.breakable_joints().next().is_some())
+            && u32::try_from(substeps).is_err()
+        {
+            return Err(Error::Gpu("reaction substep count overflow".into()));
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn step(
         &mut self,
@@ -1335,19 +1370,9 @@ impl RuntimeGpu {
     ) -> Result<Segment> {
         let selected = selection.bodies;
         let active = selection.articulations;
-        self.engine.check_device()?;
-        if self
-            .compiled
-            .as_ref()
-            .is_some_and(|c| solver.gpu_status_buffer() != Some(&c.solver_status))
-        {
-            return Err(Error::Solver("GPU runtime solver was replaced".into()));
-        }
+        self.check_frame(scene, solver, dt, capture)?;
         let substeps = solver.substeps.max(1);
         let sub_dt = dt / substeps as Real;
-        if sub_dt as f32 == 0.0 {
-            return Err(Error::Solver("GPU substep underflows f32".into()));
-        }
         let mut native_substep_changed = false;
         let previous_native = self.native_prediction;
         if let Some((expected, budget)) = self.native_prediction
