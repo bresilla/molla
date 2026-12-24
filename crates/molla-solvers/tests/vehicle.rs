@@ -9,7 +9,7 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
-    Abs, BrushTire, Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
+    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
     MfCoefficients, Output, TireModel, TireSlip, TorqueCurve,
 };
 
@@ -248,11 +248,11 @@ fn engine(peak: Real, idle: Real, redline: Real) -> Engine {
 fn car_driveline(rear: Differential) -> Driveline {
     Driveline {
         engine: engine(300.0, 90.0, 650.0),
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
             engage: [100.0, 180.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![3.6, 2.2, 1.5, 1.1, 0.9],
             reverse: 3.3,
@@ -689,11 +689,11 @@ fn tractor_driveline(four_wheel: bool) -> Driveline {
     };
     Driveline {
         engine: engine(700.0, 80.0, 250.0),
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1400.0,
             engage: [85.0, 120.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![4.0, 2.5, 1.5],
             reverse: 4.0,
@@ -831,11 +831,11 @@ fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
         redline: 240.0,
         drag: 0.4,
     };
-    driveline.clutch = Clutch {
+    driveline.coupling = Coupling::Clutch(Clutch {
         stiffness: 400.0,
         capacity: 1600.0,
         engage: [90.0, 130.0],
-    };
+    });
     driveline.gearbox.forward = vec![4.5, 2.8, 1.8];
     let mut car = build(spec.clone());
     car.vehicle = car

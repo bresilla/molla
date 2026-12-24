@@ -31,11 +31,11 @@ fn gearbox() -> Gearbox {
 fn driveline(diff: DiffNode) -> Driveline {
     Driveline {
         engine: engine(250.0),
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 50.0,
             capacity: 400.0,
             engage: [90.0, 160.0],
-        },
+        }),
         gearbox: gearbox(),
         diff,
     }
@@ -189,11 +189,11 @@ fn stiff_clutch_locks_up_without_overshoot_at_large_steps() {
     line.engine.drag = 0.0;
     line.engine.idle = 1e-3;
     line.engine.redline = 1e4;
-    line.clutch = Clutch {
+    line.coupling = Coupling::Clutch(Clutch {
         stiffness: 1e9,
         capacity: 1e9,
         engage: [-2.0, -1.0],
-    };
+    });
     line.gearbox.efficiency = 1.0;
     let dt = 0.05;
     let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
@@ -299,4 +299,274 @@ fn automatic_shifts_wait_the_shift_time_between_gears() {
         line.step(&mut state, 0.0, &wheels, dt, &mut torques);
     }
     assert_eq!(state.gear, Gear::Forward(3));
+}
+
+fn converter(lockup: Option<Clutch>) -> TorqueConverter {
+    TorqueConverter {
+        impeller: TorqueCurve::new(vec![
+            [0.0, 4.7e-3],
+            [0.6, 4.5e-3],
+            [0.85, 3.0e-3],
+            [1.0, 0.0],
+            [1.1, -6.0e-3],
+        ])
+        .unwrap(),
+        torque_ratio: TorqueCurve::new(vec![[0.0, 2.0], [0.85, 1.0], [1.2, 1.0]]).unwrap(),
+        lockup,
+    }
+}
+
+fn automatic(lockup: Option<Clutch>) -> Driveline {
+    Driveline {
+        coupling: Coupling::Converter(converter(lockup)),
+        ..driveline(DiffNode::axle(Differential::Open, 0, 1))
+    }
+}
+
+/// Root of a function that changes sign once over `[lo, hi]`.
+fn bisect(mut lo: Real, mut hi: Real, f: impl Fn(Real) -> Real) -> Real {
+    let rising = f(hi) > f(lo);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if (f(mid) > 0.0) == rising {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    0.5 * (lo + hi)
+}
+
+/// Steady torque of a lock-up clutch at engine speed `e` and turbine speed `t`.
+fn locked(c: &TorqueConverter, e: Real, t: Real) -> Real {
+    c.lockup.map_or(0.0, |l| {
+        let n = l.engagement(t);
+        (n * l.stiffness * (e - t)).clamp(-n * l.capacity, n * l.capacity)
+    })
+}
+
+/// Steady engine and wheel speed of a two-wheel axle against a road load of
+/// `drag` times wheel speed per wheel, at full throttle.
+fn cruise(line: &Driveline, gear: Gear, drag: Real) -> [Real; 2] {
+    let Coupling::Converter(c) = &line.coupling else {
+        unreachable!()
+    };
+    let (ratio, eta) = (line.gearbox.ratio(gear), line.gearbox.efficiency);
+    let engine = |w: Real| {
+        let t = ratio * w;
+        bisect(100.0, 640.0, |e| {
+            line.engine.torque(e, 1.0) - c.torques(e, t)[0] - locked(c, e, t)
+        })
+    };
+    let w = bisect(1.0, 640.0 / ratio, |w| {
+        let (e, t) = (engine(w), ratio * w);
+        ratio * eta * (c.torques(e, t)[1] + locked(c, e, t)) - 2.0 * drag * w
+    });
+    [engine(w), w]
+}
+
+#[test]
+fn held_converter_stalls_where_the_engine_meets_the_impeller() {
+    let line = automatic(None);
+    let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
+    let wheels = [shaft(0.0, 1e12, 0.0); 2];
+    let mut torques = [0.0; 2];
+    for _ in 0..4000 {
+        torques = [0.0; 2];
+        line.step(&mut state, 1.0, &wheels, 1e-3, &mut torques);
+    }
+    let c0 = 4.7e-3;
+    let stall = bisect(100.0, 640.0, |e| line.engine.torque(e, 1.0) - c0 * e * e);
+    let want = line.gearbox.ratio(Gear::Forward(1)) * 0.95 * 2.0 * c0 * stall * stall;
+    let drive = torques[0] + torques[1];
+    eprintln!(
+        "stall: engine {} vs {stall}, drive {drive} vs {want}",
+        state.engine_speed
+    );
+    assert!(
+        (state.engine_speed / stall - 1.0).abs() < 1e-9,
+        "{} vs {stall}",
+        state.engine_speed
+    );
+    assert!(
+        (drive / want - 1.0).abs() < 1e-9,
+        "stall drive {drive} vs {want}"
+    );
+    assert!((state.clutch_torque / (c0 * stall * stall) - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn converter_drives_to_the_balance_of_pump_turbine_and_road_load() {
+    let drag = 17.0;
+    let lockup = |capacity: Real, engage: [Real; 2]| {
+        Some(Clutch {
+            stiffness: 50.0,
+            capacity,
+            engage,
+        })
+    };
+    for lockup in [
+        None,
+        lockup(600.0, [150.0, 260.0]),
+        lockup(100.0, [150.0, 200.0]),
+    ] {
+        let line = automatic(lockup);
+        let gear = Gear::Forward(3);
+        let mut state = DrivelineState::idling(&line.engine, gear, false);
+        let mut wheels = [shaft(0.0, 1.0, 0.0); 2];
+        for _ in 0..20_000 {
+            let mut torques = [0.0; 2];
+            line.step(&mut state, 1.0, &wheels, 1e-3, &mut torques);
+            let speeds = advance(&wheels, &torques, 1e-3);
+            wheels = [0, 1].map(|i| shaft(speeds[i], 1.0, -drag * speeds[i]));
+        }
+        let [engine, wheel] = cruise(&line, gear, drag);
+        let Coupling::Converter(c) = &line.coupling else {
+            unreachable!()
+        };
+        let turbine = line.gearbox.ratio(gear) * wheels[0].speed;
+        let lock = locked(c, state.engine_speed, turbine);
+        eprintln!(
+            "cruise: engine {} vs {engine}, wheel {} vs {wheel}, speed ratio {}, lock-up {lock}",
+            state.engine_speed,
+            wheels[0].speed,
+            turbine / state.engine_speed
+        );
+        assert!(
+            (state.engine_speed / engine - 1.0).abs() < 1e-6
+                && (wheels[0].speed / wheel - 1.0).abs() < 1e-6,
+            "engine {} vs {engine}, wheel {} vs {wheel}",
+            state.engine_speed,
+            wheels[0].speed
+        );
+    }
+}
+
+#[test]
+fn overrunning_turbine_brakes_a_closed_throttle_engine() {
+    let slipping = Clutch {
+        stiffness: 50.0,
+        capacity: 20.0,
+        engage: [0.0, 1.0],
+    };
+    for lockup in [None, Some(slipping)] {
+        let line = automatic(lockup);
+        let gear = Gear::Forward(2);
+        let turbine = 300.0;
+        let wheel = turbine / line.gearbox.ratio(gear);
+        let mut state = DrivelineState::idling(&line.engine, gear, false);
+        state.engine_speed = turbine;
+        let wheels = [shaft(wheel, 1e12, 0.0); 2];
+        let mut torques = [0.0; 2];
+        for _ in 0..4000 {
+            torques = [0.0; 2];
+            line.step(&mut state, 0.0, &wheels, 1e-3, &mut torques);
+        }
+        let Coupling::Converter(c) = &line.coupling else {
+            unreachable!()
+        };
+        let engine = bisect(200.0, 299.9, |e| {
+            line.engine.torque(e, 0.0) - c.torques(e, turbine)[0] - locked(c, e, turbine)
+        });
+        let lock = locked(c, engine, turbine);
+        let want = line.gearbox.ratio(gear) * 0.95 * (c.torques(engine, turbine)[1] + lock);
+        let drive = torques[0] + torques[1];
+        eprintln!(
+            "overrun: engine {} vs {engine}, drive {drive} vs {want}, lock-up {lock}",
+            state.engine_speed
+        );
+        assert!(
+            (state.engine_speed / engine - 1.0).abs() < 1e-9,
+            "{} vs {engine}",
+            state.engine_speed
+        );
+        assert!(
+            drive < 0.0 && state.clutch_torque < 0.0,
+            "no engine braking: {torques:?}"
+        );
+        assert!((drive / want - 1.0).abs() < 1e-9, "drive {drive} vs {want}");
+    }
+}
+#[test]
+fn converter_tables_and_lockup_are_validated() {
+    let mut line = automatic(None);
+    assert!(line.validate(2).is_ok());
+    line.coupling = Coupling::Converter(TorqueConverter {
+        torque_ratio: TorqueCurve::new(vec![[0.0, -1.0]]).unwrap(),
+        ..converter(None)
+    });
+    assert!(line.validate(2).is_err());
+    line.coupling = Coupling::Converter(converter(Some(Clutch {
+        stiffness: 50.0,
+        capacity: 0.0,
+        engage: [150.0, 200.0],
+    })));
+    assert!(line.validate(2).is_err());
+    assert_eq!(converter(None).torques(0.0, 100.0), [0.0, 0.0]);
+    assert_eq!(converter(None).torques(-1.0, 0.0), [0.0, 0.0]);
+}
+
+#[test]
+fn converter_step_misses_its_end_speed_torques_at_second_order() {
+    let lock = Clutch {
+        stiffness: 2.0,
+        capacity: 1e4,
+        engage: [0.0, 1.0],
+    };
+    for lockup in [None, Some(lock)] {
+        let line = automatic(lockup);
+        let gear = Gear::Forward(1);
+        let ratio = line.gearbox.ratio(gear);
+        let Coupling::Converter(c) = &line.coupling else {
+            unreachable!()
+        };
+        let wheels = [shaft(5.0, 50.0, -50.0); 2];
+        let start = c.torques(300.0, ratio * 5.0);
+        let miss = |dt: Real| {
+            let mut state = DrivelineState::idling(&line.engine, gear, false);
+            state.engine_speed = 300.0;
+            let mut torques = [0.0; 2];
+            line.step(&mut state, 1.0, &wheels, dt, &mut torques);
+            let speeds = advance(&wheels, &torques, dt);
+            let (e, t) = (state.engine_speed, ratio * speeds[0]);
+            let held = lockup.map_or(0.0, |l| l.stiffness * (e - t));
+            let end = c.torques(e, t);
+            let input = (torques[0] + torques[1]) / (ratio * 0.95);
+            [
+                (state.clutch_torque - end[0] - held).abs() / (end[0] - start[0]).abs(),
+                (input - end[1] - held).abs() / (end[1] - start[1]).abs(),
+            ]
+        };
+        let (long, short) = (miss(0.004), miss(0.002));
+        eprintln!(
+            "converter step, lock {}: miss at 4 ms {long:?}, at 2 ms {short:?}",
+            lockup.is_some()
+        );
+        for i in 0..2 {
+            assert!(
+                long[i] < 0.03 && short[i] < 0.53 * long[i],
+                "{long:?} then {short:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn neutral_leaves_the_crank_free_of_either_coupling() {
+    for line in [
+        automatic(None),
+        driveline(DiffNode::axle(Differential::Open, 0, 1)),
+    ] {
+        let mut state = DrivelineState::idling(&line.engine, Gear::Neutral, false);
+        state.engine_speed = 300.0;
+        let wheels = [shaft(0.0, 1.0, 0.0); 2];
+        let mut torques = [0.0; 2];
+        let crank = line.engine.torque(300.0, 1.0);
+        line.step(&mut state, 1.0, &wheels, 1e-3, &mut torques);
+        assert_eq!((state.clutch_torque, torques), (0.0, [0.0; 2]));
+        assert_eq!(
+            state.engine_speed,
+            300.0 + 1e-3 * crank / line.engine.inertia
+        );
+    }
 }

@@ -1,13 +1,14 @@
-//! Driveline of a wheeled machine: engine torque curve, automatic clutch,
-//! gearbox, a tree of open, locked or limited-slip differentials, threshold
-//! ABS and Ackermann steering geometry.
+//! Driveline of a wheeled machine: engine torque curve, automatic clutch or
+//! torque converter, gearbox, a tree of open, locked or limited-slip
+//! differentials, threshold ABS and Ackermann steering geometry.
 //!
 //! Speeds are in rad/s, torques in N·m and inertias in kg·m². Wheel speeds and
 //! torques are signed positive in the forward rolling direction.
 
 use molla_math::Real;
 
-/// Full-load engine torque against crank speed, linearly interpolated.
+/// Piecewise-linear curve over a nonnegative increasing abscissa: engine
+/// torque against crank speed, or a converter characteristic against speed ratio.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TorqueCurve {
     points: Vec<[Real; 2]>,
@@ -99,6 +100,55 @@ impl Clutch {
         let t = ((speed - self.engage[0]) / (self.engage[1] - self.engage[0])).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if !(self.stiffness > 0.0 && self.capacity > 0.0 && self.engage[0] < self.engage[1]) {
+            return Err("clutch stiffness and capacity must be positive and engage increasing");
+        }
+        Ok(())
+    }
+}
+
+/// Hydrodynamic torque converter. The impeller takes `C(SR) w_I^2` from the
+/// crank and the turbine gives `TR(SR)` times that to the gearbox, where the
+/// speed ratio `SR` is turbine over impeller speed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TorqueConverter {
+    /// Impeller torque over impeller speed squared, `1 / K^2` for a capacity
+    /// factor `K`, against speed ratio; zero at the coupling point and negative
+    /// beyond it, where the turbine overruns.
+    pub impeller: TorqueCurve,
+    /// Turbine over impeller torque against speed ratio.
+    pub torque_ratio: TorqueCurve,
+    /// Lock-up clutch in parallel with the fluid path, engaged by turbine speed.
+    pub lockup: Option<Clutch>,
+}
+
+impl TorqueConverter {
+    /// Impeller and turbine torque at impeller speed `impeller` and turbine speed
+    /// `turbine`; speed ratios outside the tables read their end values.
+    pub fn torques(&self, impeller: Real, turbine: Real) -> [Real; 2] {
+        if impeller <= 0.0 {
+            return [0.0, 0.0];
+        }
+        let ratio = turbine / impeller;
+        let pump = self.impeller.torque(ratio) * impeller * impeller;
+        [pump, self.torque_ratio.torque(ratio) * pump]
+    }
+
+    fn validate(&self) -> Result<(), &'static str> {
+        if self.torque_ratio.points.iter().any(|p| p[1] < 0.0) {
+            return Err("converter torque ratio must be nonnegative");
+        }
+        self.lockup.as_ref().map_or(Ok(()), Clutch::validate)
+    }
+}
+
+/// Coupling between the crank and the gearbox input.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Coupling {
+    Clutch(Clutch),
+    Converter(TorqueConverter),
 }
 
 /// Selected gear.
@@ -317,11 +367,11 @@ impl DiffNode {
     }
 }
 
-/// Engine, clutch, gearbox and differential tree.
+/// Engine, clutch or torque converter, gearbox and differential tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Driveline {
     pub engine: Engine,
-    pub clutch: Clutch,
+    pub coupling: Coupling,
     pub gearbox: Gearbox,
     pub diff: DiffNode,
 }
@@ -333,7 +383,7 @@ pub struct DrivelineState {
     pub gear: Gear,
     pub automatic: bool,
     pub since_shift: Real,
-    /// Torque the clutch carried in the last step.
+    /// Torque the coupling took from the crank in the last step.
     pub clutch_torque: Real,
 }
 
@@ -353,17 +403,19 @@ impl Driveline {
     pub fn validate(&self, wheel_count: usize) -> Result<(), &'static str> {
         self.engine.validate()?;
         self.gearbox.validate()?;
-        let c = self.clutch;
-        if !(c.stiffness > 0.0 && c.capacity > 0.0 && c.engage[0] < c.engage[1]) {
-            return Err("clutch stiffness and capacity must be positive and engage increasing");
+        match &self.coupling {
+            Coupling::Clutch(c) => c.validate()?,
+            Coupling::Converter(c) => c.validate()?,
         }
         self.diff.validate(wheel_count)
     }
 
     /// Advances the engine over `dt` and adds the drive torque of each wheel to `torques`.
     ///
-    /// Clutch torque comes from a backward-Euler step of the crank and the
-    /// differential carrier coupled through the clutch, capped by its capacity.
+    /// The coupling torque comes from a backward-Euler step of the crank and the
+    /// differential carrier coupled through it: exact for the clutch, linearised
+    /// about the current speeds for the converter, with each clutch capped by its
+    /// capacity.
     pub fn step(
         &self,
         state: &mut DrivelineState,
@@ -377,29 +429,84 @@ impl Driveline {
         let carrier = self.diff.branch(wheels);
         let engine = &self.engine;
         let crank = engine.torque(state.engine_speed, throttle);
-        let engaged = if state.gear == Gear::Neutral {
-            0.0
-        } else {
-            self.clutch.engagement(state.engine_speed)
+        let [taken, input] = match &self.coupling {
+            _ if state.gear == Gear::Neutral => [0.0, 0.0],
+            Coupling::Clutch(clutch) => {
+                let engaged = clutch.engagement(state.engine_speed);
+                let k = engaged * clutch.stiffness;
+                let slip = state.engine_speed - ratio * carrier.speed
+                    + dt * (crank / engine.inertia - ratio * carrier.load / carrier.inertia);
+                let compliance = 1.0 / engine.inertia + ratio * ratio * eta / carrier.inertia;
+                let cap = engaged * clutch.capacity;
+                let torque = (k * slip / (1.0 + k * dt * compliance)).clamp(-cap, cap);
+                [torque, torque]
+            }
+            Coupling::Converter(converter) => {
+                self.converter(converter, state.engine_speed, crank, ratio, carrier, dt)
+            }
         };
-        let k = engaged * self.clutch.stiffness;
-        let slip = state.engine_speed - ratio * carrier.speed
-            + dt * (crank / engine.inertia - ratio * carrier.load / carrier.inertia);
-        let compliance = 1.0 / engine.inertia + ratio * ratio * eta / carrier.inertia;
-        let clutch = (k * slip / (1.0 + k * dt * compliance)).clamp(
-            -engaged * self.clutch.capacity,
-            engaged * self.clutch.capacity,
-        );
-        state.clutch_torque = clutch;
-        state.engine_speed = (state.engine_speed + dt * (crank - clutch) / engine.inertia).max(0.0);
+        state.clutch_torque = taken;
+        state.engine_speed = (state.engine_speed + dt * (crank - taken) / engine.inertia).max(0.0);
         state.since_shift += dt;
         if state.automatic {
             self.shift(state, carrier.speed);
         }
         if state.gear != Gear::Neutral {
             self.diff
-                .distribute(ratio * eta * clutch, wheels, dt, torques);
+                .distribute(ratio * eta * input, wheels, dt, torques);
         }
+    }
+
+    /// Crank-side and gearbox-side torque of the converter and its lock-up clutch
+    /// at the end of a backward-Euler step of the crank and the carrier.
+    fn converter(
+        &self,
+        converter: &TorqueConverter,
+        engine_speed: Real,
+        crank: Real,
+        ratio: Real,
+        carrier: Branch,
+        dt: Real,
+    ) -> [Real; 2] {
+        let (je, jc, eta) = (
+            self.engine.inertia,
+            carrier.inertia,
+            self.gearbox.efficiency,
+        );
+        let (e, t) = (engine_speed, ratio * carrier.speed);
+        let d = 1e-6 * (e.abs() + t.abs() + 1.0);
+        let at = |de: Real, dt: Real| converter.torques(e + de, t + dt);
+        let [p0, t0] = at(0.0, 0.0);
+        let slope =
+            |a: [Real; 2], b: [Real; 2]| [(a[0] - b[0]) / (2.0 * d), (a[1] - b[1]) / (2.0 * d)];
+        let [pe, te] = slope(at(d, 0.0), at(-d, 0.0));
+        let [pt, tt] = slope(at(0.0, d), at(0.0, -d));
+        let slip = e - t;
+        let solve = |k: Real, held: Real| {
+            let a11 = je + dt * (pe + k);
+            let a12 = dt * ratio * (pt - k);
+            let b1 = dt * (crank - p0 - held - k * slip);
+            let a21 = -dt * ratio * eta * (te + k);
+            let a22 = jc - dt * ratio * ratio * eta * (tt - k);
+            let b2 = dt * (ratio * eta * (t0 + held + k * slip) + carrier.load);
+            let det = a11 * a22 - a12 * a21;
+            let de = (b1 * a22 - a12 * b2) / det;
+            let dc = (a11 * b2 - a21 * b1) / det;
+            let lock = held + k * (slip + de - ratio * dc);
+            let pump = p0 + pe * de + pt * ratio * dc;
+            let turbine = t0 + te * de + tt * ratio * dc;
+            ([pump + lock, turbine + lock], lock)
+        };
+        let Some(lockup) = &converter.lockup else {
+            return solve(0.0, 0.0).0;
+        };
+        let engaged = lockup.engagement(t);
+        let cap = engaged * lockup.capacity;
+        let (torques, lock) = solve(engaged * lockup.stiffness, 0.0);
+        if lock.abs() <= cap {
+            return torques;
+        }
+        solve(0.0, cap.copysign(lock)).0
     }
 
     fn shift(&self, state: &mut DrivelineState, carrier_speed: Real) {

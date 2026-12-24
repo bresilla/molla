@@ -2,7 +2,7 @@ use crate::gallery::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::gallery::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula, MfCoefficients,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula, MfCoefficients,
     TireModel, TorqueCurve,
 };
 use std::sync::Arc;
@@ -59,11 +59,11 @@ pub fn car_driveline() -> Driveline {
             redline: 650.0,
             drag: 0.08,
         },
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
             engage: [100.0, 180.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![3.6, 2.2, 1.5, 1.1, 0.9],
             reverse: 3.3,

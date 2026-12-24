@@ -11,7 +11,7 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 |--------|------------------|
 | `tire` | The `TireModel` interface with Magic Formula 6.1 (`MagicFormula`, `MfCoefficients`) and the analytic brush model (`BrushTire`), relaxation-length transient slip (`TireTransient`), rolling resistance, and the wheel-ground force element `wheel_ground_wrench` |
 | `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
-| `driveline` | Engine torque curve with a governor droop, automatic clutch, gearbox, open, locked and limited-slip differentials (`DiffNode`), ABS and Ackermann geometry |
+| `driveline` | Engine torque curve with a governor droop, a `Coupling` that is either an automatic clutch or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`), ABS and Ackermann geometry |
 | `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
 | `soil` | `BekkerSoil` (Bekker-Wong pressure-sinkage, Janosi-Hanamoto shear, elastic unloading stiffness and damping; `dry_sand()` and `loam()`) and `SoilColumn`, the loading state of one soil column |
 | `terrain` | `FlatTerrain`, `HeightfieldTerrain`, SDF and triangle-mesh terrain queries; granular soil is `molla-granular` |

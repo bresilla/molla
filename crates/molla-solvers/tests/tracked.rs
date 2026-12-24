@@ -6,7 +6,7 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_solvers::tracked::{SteeringDrive, TrackedInput, TrackedVehicle};
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 use molla_vehicle::{
-    Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
 };
 
 const DT: Real = 1.0 / 120.0;
@@ -44,11 +44,11 @@ fn driveline() -> Driveline {
             redline: 240.0,
             drag: 0.4,
         },
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: CLUTCH,
             capacity: 1600.0,
             engage: [90.0, 130.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: FORWARD.to_vec(),
             reverse: 4.5,
