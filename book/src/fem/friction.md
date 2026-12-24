@@ -229,7 +229,7 @@ Friction is implemented (and tested) for these non-FEM paths:
 | `kernels/soft_vt_contact.rs`              | Position-form Coulomb friction for soft-vs-tri contact |
 | `geometry/hydroelastic.rs`                | Default `μ` per hydroelastic patch |
 | `sim/model.rs`, `sim/builder.rs`          | Per-shape `μ` storage + builders |
-| `compute/implicit_mpm.rs`                 | Coulomb friction for MPM particles |
+| `granular/shaders/granular.wgsl`          | Coulomb friction for grains on walls and colliders |
 
 These all live at the **rigid / particle / cloth** layer; the
 FEM-multiplier version is the missing piece that will unify the

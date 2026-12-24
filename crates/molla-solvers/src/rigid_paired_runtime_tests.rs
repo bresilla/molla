@@ -241,11 +241,11 @@ fn scene_momentum(scene: &RigidScene) -> SpatialVector {
 #[test]
 #[ignore = "requires real GPU"]
 fn paired_six_body_tractor_drives_and_rolls_back() {
-    use crate::soil_tractor::build_soil_tractor_scene;
+    use crate::tractor_fixture::build_tractor_scene;
     let engine = Arc::new(Engine::new_gpu().unwrap());
     assert!(!engine.adapter_info().unwrap().is_software);
     let configure = || {
-        let (mut scene, handles) = build_soil_tractor_scene().unwrap();
+        let (mut scene, handles) = build_tractor_scene().unwrap();
         for axle in handles.axles {
             scene
                 .set_joint_motor(

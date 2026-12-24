@@ -116,9 +116,9 @@ sets require separate prepared bindings. Public `encode` supports mixed producer
 batches and leased output slots, including explicit clearing on empty contacts.
 
 The aggregate channels are signed geometric normal sums, not forces. For
-contact forces on the CPU, read `RigidWorld::contact_pairs()` and reduce them
-with `molla::sensors::TouchSensor`, as `crates/molla/examples/step_scene.rs`
-does for the support force under a resting box.
+contact forces on the CPU, use the `SensorRig` touch and contact sensors fed by
+`WorldReadout`, as `crates/molla/examples/step_scene.rs` does for the support
+force under a resting box.
 
 ## Performance
 
