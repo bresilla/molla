@@ -426,12 +426,13 @@ fn tendon_and_site_transmissions_project_their_jacobians() {
     assert!((trn.velocity + 3.0 * tendons[0].velocity).abs() < 1e-12);
     assert!(tendons[0].terms.iter().any(|t| matches!(t, TendonTerm::Point { .. })));
 
-    let site = GeneralActuator::motor("push", Transmission::Site { site: tip, ref_site: None }).with_gear6([1.0, 0.0, 0.0, 0.0, 0.0, 0.5]);
+    let site = GeneralActuator::motor("push", Transmission::Site { site: tip, ref_site: None }).with_gear6([1.0, 0.0, 0.0, 0.0, 0.5, 0.0]);
     let trn = actuator_transmission(&kin, &site, &tendons, None).unwrap();
     let pose = model.site_world_pose(tip, &s).unwrap();
     let v = kin.point_velocity(links[1], pose.position);
     let w = kin.angular_velocity(links[1]);
-    let expect = (pose.rotation * Vec3::X).dot(v) + (pose.rotation * Vec3::Z * 0.5).dot(w);
+    let expect = (pose.rotation * Vec3::X).dot(v) + (pose.rotation * Vec3::Y * 0.5).dot(w);
+    assert!((pose.rotation * Vec3::Y).dot(w).abs() > 0.1);
     assert!((trn.velocity - expect).abs() < 1e-12);
     assert_eq!(trn.length, 0.0);
     let _ = joints;
@@ -490,6 +491,7 @@ fn muscle_curves_and_activation_follow_mujoco() {
     assert!((muscle_gain(&curve, 0.35, -1.5, range)).abs() < 1e-12);
     assert!((muscle_gain(&curve, 0.35, -0.75, range) + 25.0).abs() < 1e-12);
     assert!((muscle_gain(&curve, 0.35, 10.0, range) + 120.0).abs() < 1e-12);
+    assert!((muscle_gain(&curve, 0.35, 0.15, range) + 115.0).abs() < 1e-9);
     assert_eq!(muscle_bias(&curve, 0.35, range), 0.0);
     assert!((muscle_bias(&curve, 0.1 + 0.85 * 1.0, range) + 195.0).abs() < 1e-9);
     assert!((muscle_activation_rate(1.0, 0.0, 0.01, 0.04, 0.0) - 200.0).abs() < 1e-9);
