@@ -8,7 +8,7 @@ contact normals + bodies as constants for both forward and
 reverse, and differentiate only the smooth constraint-projection
 math.
 
-Source: `crates/molla/src/autograd/xpbd_adjoint.rs` (XPBD), plus
+Source: `crates/molla-autograd/src/xpbd_adjoint.rs` (XPBD), plus
 the VBD adjoint scaffolding in the same module. Shader (partial
 GPU XPBD adjoint): `crates/molla-kernels/shaders/xpbd_equality.wgsl` gives
 the equality-constraint forward; the adjoint counterpart is

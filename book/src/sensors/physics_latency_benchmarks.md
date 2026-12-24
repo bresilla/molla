@@ -103,7 +103,7 @@ After that change, the eight-case timestamped quick run and all 48 no-timestamp
 matrix smoke cases completed with transfer/output checks. The full sensor lane
 passed 371 executions across 105 suites. Additional release smoke matrices passed
 120 LiDAR, 96 cloud/grid and 56 camera/image/annotation cases, including detailed
-meshes. Both headless viewer lanes passed 17 tests. Evidence is archived under
+meshes. Evidence was archived under
 `benchmarks/sensors/2026-09-25-threaded-traversal/`.
 
 The smoke matrix has only one measured sample per case; it establishes execution

@@ -1,11 +1,8 @@
-//! Exhaustive smoke-test coverage for ALL 46 viewer scenes.
+//! Smoke tests for 46 `ModelBuilder` scenes (piles, ropes, cloth, soft
+//! bodies, articulations, ...) stepped through the `Solver` family.
 //!
-//! Each scene's `build_*_model` is mirrored inline here — we don't depend
-//! on `molla_viewer` because the viewer crate pulls in Bevy / wgpu /
-//! egui and tests live in `crates/molla` for fast iteration.
-//!
-//! Goal: catch slow-burn bugs (NaN over time, particle escape, buffer
-//! corruption) by stepping the engine for ~1 simulated second on CPU.
+//! Each test steps its scene for about one simulated second on the CPU to
+//! catch slow-burn bugs (NaN over time, particle escape, buffer corruption).
 //! Per-scene physical correctness is the job of `scene_correctness.rs`;
 //! this file only asserts:
 //!   1. No NaN/Inf in any body or particle position/velocity at the END.
@@ -23,7 +20,7 @@ use molla::prelude::*;
 use molla::sim::Heightfield as MollaHeightfield;
 
 // ──────────────────────────────────────────────────────────────────────
-// Inertia helpers — duplicated from `molla_viewer/src/main.rs`.
+// Inertia helpers.
 // ──────────────────────────────────────────────────────────────────────
 
 fn box_inertia(mass: f64, half: f64) -> Mat3 {
@@ -226,12 +223,12 @@ fn run_build_only(model: &Model, label: &str) {
 }
 
 // ══════════════════════════════════════════════════════════════════════
-// Group A — Original viewer scenes (Pile, Rope, Tower, Cloth, …)
+// Group A — piles, ropes, towers, cloth, …
 // ══════════════════════════════════════════════════════════════════════
 
 // ── Scene 01: Pile ───────────────────────────────────────────────────
 
-const PILE_GRID_N: usize = 6; // smaller than the viewer's 12 for test speed
+const PILE_GRID_N: usize = 6;
 const PILE_SPACING: f64 = 0.95;
 const PILE_SPHERE_RADIUS: f64 = 0.40;
 const PILE_BOX_HALF: f64 = 0.40;
@@ -434,7 +431,7 @@ fn scene_03_tower_smoke() {
 
 // ── Scene 04: Cloth (XPBD particle cloth) ────────────────────────────
 
-const CLOTH_GRID: u32 = 16; // smaller than the viewer's 36 for speed
+const CLOTH_GRID: u32 = 16;
 const CLOTH_SIZE: f64 = 1.8;
 const CLOTH_TOP_Y: f64 = 5.0;
 const CLOTH_PARTICLE_MASS: f64 = 0.05;
@@ -634,7 +631,7 @@ fn scene_08_arm_smoke() {
 
 // ── Scene 09: Shapes (cone / hull / heightfield / SDF / ellipsoid) ──
 
-const SHAPES_FIELD_N: u32 = 12; // smaller than viewer's 16 for speed
+const SHAPES_FIELD_N: u32 = 12;
 const SHAPES_FIELD_CELL: f64 = 0.6;
 const SHAPES_TORUS_MAJOR: f64 = 1.0;
 const SHAPES_TORUS_MINOR: f64 = 0.25;
@@ -857,8 +854,7 @@ fn build_gpu_ik_arm_smoke() -> Model {
 
 #[test]
 fn scene_10_gpu_ik_arm_smoke() {
-    // Host-driven (kinematic IK); the viewer skips `step_simulation` for
-    // this scene. Just verify the build + initial state are sane.
+    // Host-driven (kinematic IK): verify the build and initial state.
     let m = build_gpu_ik_arm_smoke();
     run_build_only(&m, "10 GpuIkArm");
 }
@@ -1168,7 +1164,7 @@ fn build_broad_phase_smoke() -> Model {
     b.set_linear_damping(0.20);
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
         .unwrap();
-    let nx: i32 = 8; // viewer uses 32×32×4; smaller for speed.
+    let nx: i32 = 8;
     let nz: i32 = 8;
     let ny: i32 = 2;
     let spacing: f64 = 0.8;
@@ -1211,7 +1207,7 @@ fn scene_15_broad_phase_smoke() {
 
 // ── Scene 16: VbdCloth (cloth + sphere) ──────────────────────────────
 
-const VBD_CLOTH_GRID: u32 = 16; // viewer uses 32; smaller for CPU speed
+const VBD_CLOTH_GRID: u32 = 16;
 const VBD_CLOTH_SIZE: f64 = 1.8;
 const VBD_CLOTH_TOP_Y: f64 = 4.5;
 const VBD_CLOTH_PARTICLE_MASS: f64 = 0.04;
@@ -1354,7 +1350,7 @@ fn build_diff_arm_smoke() -> Model {
 
 #[test]
 fn scene_18_diff_arm_smoke() {
-    // Pure host-driven — viewer skips `step_simulation`; so do we.
+    // Host-driven: build only.
     run_build_only(&build_diff_arm_smoke(), "18 DiffArm");
 }
 
@@ -1525,7 +1521,7 @@ fn scene_24_mpm_smoke() {
 
 // ── Scene 25: Jelly (8×8×8 tet cube + plane + puller) ───────────────
 
-const JELLY_GRID: u32 = 6; // viewer uses 8; smaller for CPU speed
+const JELLY_GRID: u32 = 6;
 const JELLY_SIDE: f64 = 0.8;
 const JELLY_TOP_Y: f64 = 3.0;
 const JELLY_PARTICLE_MASS: f64 = 0.05;
@@ -1786,7 +1782,7 @@ fn build_heightfield_smoke() -> Model {
     let mut b = ModelBuilder::new();
     b.set_angular_damping(0.05);
     b.set_linear_damping(0.2);
-    let n: u32 = 16; // viewer uses 32; smaller for speed
+    let n: u32 = 16;
     let cell = 0.5;
     let half = (n as f64 - 1.0) * cell * 0.5;
     let mut heights = Vec::with_capacity((n * n) as usize);
@@ -1826,7 +1822,7 @@ fn build_heightfield_smoke() -> Model {
         let angle = rng_uniform(s) * std::f64::consts::PI;
         Quat::from_axis_angle(axis, angle)
     }
-    let drop_grid = 4; // viewer uses 6×5; smaller for speed
+    let drop_grid = 4;
     let drop_spacing = 1.6_f64;
     for ix in 0..drop_grid {
         for iz in 0..3 {
@@ -2019,8 +2015,8 @@ fn scene_30_pyramid_smoke() {
 
 // ── Scene 31: ClothBending (two strips, bending compliance A/B) ─────
 
-const CLOTH_BEND_GRID_X: u32 = 8; // viewer uses 12
-const CLOTH_BEND_GRID_Y: u32 = 12; // viewer uses 18
+const CLOTH_BEND_GRID_X: u32 = 8;
+const CLOTH_BEND_GRID_Y: u32 = 12;
 const CLOTH_BEND_W: f64 = 0.9;
 const CLOTH_BEND_H: f64 = 1.4;
 const CLOTH_BEND_TOP_Y: f64 = 4.0;
@@ -2063,8 +2059,8 @@ fn scene_31_cloth_bending_smoke() {
 
 // ── Scene 32: ClothTwist (top + bottom pinned) ──────────────────────
 
-const CLOTH_TWIST_GRID_X: u32 = 10; // viewer uses 18
-const CLOTH_TWIST_GRID_Y: u32 = 14; // viewer uses 24
+const CLOTH_TWIST_GRID_X: u32 = 10;
+const CLOTH_TWIST_GRID_Y: u32 = 14;
 const CLOTH_TWIST_W: f64 = 1.0;
 const CLOTH_TWIST_H: f64 = 1.6;
 const CLOTH_TWIST_TOP_Y: f64 = 4.0;
@@ -2140,7 +2136,7 @@ fn build_cable_pile_smoke() -> Model {
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
         .unwrap();
     let cable_len = 1.4;
-    let particles_per_cable: u32 = 16; // viewer uses 24
+    let particles_per_cable: u32 = 16;
     let mut rng_state: u64 = 0xFEEDFACECAFEBEEF;
     fn rng(s: &mut u64) -> f64 {
         *s = s
@@ -2149,7 +2145,6 @@ fn build_cable_pile_smoke() -> Model {
         ((*s >> 11) as f64 / (1u64 << 53) as f64) * 2.0 - 1.0
     }
     for i in 0..4 {
-        // viewer uses 8; smaller for speed
         let h = 1.5 + (i as f64) * 0.30;
         let yaw = (i as f64) * 0.7 + rng(&mut rng_state) * 0.2;
         let dx = yaw.cos() * cable_len * 0.5;
@@ -2228,8 +2223,7 @@ fn scene_34_cable_y_junction_smoke() {
 #[test]
 #[ignore = "MPM requires GPU runtime; build alone is the empty model. CPU smoke is meaningless without an MpmSimulation backend."]
 fn scene_35_mpm_snow_ball_smoke() {
-    // The viewer's `build_mpm_model()` returns an empty `Model`; the
-    // particles + grid live in `MpmSimulation` which is GPU-only.
+    // MPM particles and grid live in the GPU-only `MpmSimulation`.
     let m = build_mesh_tools_smoke();
     run_build_only(&m, "35 MpmSnowBall");
 }
@@ -2253,7 +2247,7 @@ fn scene_37_cartpole_smoke() {
 
 // ── Scene 38: CartPoleSwarm (16 independent cart-poles) ─────────────
 
-const CARTPOLE_SWARM_N: usize = 8; // viewer uses 16; smaller for speed
+const CARTPOLE_SWARM_N: usize = 8;
 const CARTPOLE_SWARM_SPACING: f64 = 1.2;
 
 fn build_cartpole_swarm_smoke() -> Model {
@@ -2529,11 +2523,11 @@ fn scene_42_brick_wall_smoke() {
 
 // ── Scene 43: SoftbodyDrop (tet cube on hanging cloth) ──────────────
 
-const SOFT_DROP_TET_NX: u32 = 4; // viewer uses 6
-const SOFT_DROP_TET_NY: u32 = 4; // viewer uses 6
+const SOFT_DROP_TET_NX: u32 = 4;
+const SOFT_DROP_TET_NY: u32 = 4;
 const SOFT_DROP_TET_NZ: u32 = 3;
 const SOFT_DROP_TET_DX: f64 = 0.10;
-const SOFT_DROP_CLOTH_NX: u32 = 12; // viewer uses 24
+const SOFT_DROP_CLOTH_NX: u32 = 12;
 const SOFT_DROP_CLOTH_W: f64 = 1.6;
 
 fn build_softbody_drop_smoke() -> Model {
@@ -2618,7 +2612,7 @@ fn scene_43_softbody_drop_smoke() {
 
 // ── Scene 44: ClothCollar (pinned cloth tube + self-collision) ──────
 
-const COLLAR_NX: u32 = 16; // viewer uses 24
+const COLLAR_NX: u32 = 16;
 const COLLAR_W: f64 = 0.6;
 const COLLAR_TOP_Y: f64 = 1.6;
 
@@ -2661,7 +2655,7 @@ fn scene_44_cloth_collar_smoke() {
 fn build_fast_soft_impact_smoke() -> Model {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.20);
-    let cloth_n = 12u32; // viewer uses 16
+    let cloth_n = 12u32;
     let cloth_w = 0.6;
     let cloth_y = 1.0;
     let (cloth_first, _, _) = b.add_cloth_grid(
@@ -2733,10 +2727,7 @@ fn build_fast_soft_impact_smoke() -> Model {
 
 #[test]
 fn scene_45_fast_soft_impact_smoke() {
-    // The viewer uses CPU VBD with CCD on for this scene; we run the
-    // same backend (also CPU) without CCD because the simple smoke loop
-    // doesn't pre-launch the cube (it just falls under gravity, no
-    // tunneling concern at smoke-test cadence).
+    // CPU VBD without CCD: the cube falls under gravity only.
     let model = build_fast_soft_impact_smoke();
     let mut s_a = model.state().expect("state_a");
     let mut s_b = model.state().expect("state_b");

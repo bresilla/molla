@@ -17,10 +17,10 @@ structures that every solver consumes via the
   └──────────┘       └────────────┘  └─────────┘  └──────────┘
 ```
 
-All four types are defined in [`crates/molla/src/sim/`][sim] and re-exported
+All four types are defined in [`crates/molla-sim/src/`][sim] and re-exported
 from `molla::sim`.
 
-[sim]: https://github.com/molla/molla/tree/main/crates/molla/src/sim
+[sim]: https://github.com/molla/molla/tree/main/crates/molla-sim/src
 
 ## `Model` — static, immutable scene description
 
@@ -320,5 +320,5 @@ falling back to `Model.default_friction` / `Model.default_restitution`.
 All four upload to GPU via their respective `upload_to_device(device,
 queue)` helpers. The model uploads once before the first step; the
 state uploads on initial sim startup and is read back via
-`download_from_device` for the viewer / sensors; the control + contacts
+`download_from_device` for rendering / sensors; the control + contacts
 re-upload every step (the contact set turns over completely).

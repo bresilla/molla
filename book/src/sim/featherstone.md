@@ -102,7 +102,7 @@ stage rate. The GPU backend runs Euler only.
 
 After integration, a final FK pass writes `state_out.body_q` from the
 new `joint_q` so downstream consumers (sensors, contact pipeline,
-viewer) see consistent body world transforms.
+renderers) see consistent body world transforms.
 
 ## Multi-DoF joint support (Stage 17)
 

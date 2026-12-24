@@ -1,8 +1,8 @@
 # Vectors, matrices, transforms
 
-`crates/molla/src/math/mod.rs` is the type-aliases hub for the host
+`crates/molla-math/src/lib.rs` is the type-aliases hub for the host
 side. Everything physics-facing on the CPU runs in `f64`; the matching
-`f32` mirrors live in `crates/molla/src/math/gpu.rs` and are produced
+`f32` mirrors live in `crates/molla-math/src/gpu.rs` and are produced
 at the buffer boundary by [`BufferElement::to_gpu`](./../compute/storage.md).
 
 ## The `Real` scalar and glam aliases
@@ -38,7 +38,7 @@ pub struct Transform {
 }
 ```
 
-`crates/molla/src/math/transform.rs` defines a rigid transform as
+`crates/molla-math/src/transform.rs` defines a rigid transform as
 `(position, rotation)` — first apply `rotation` to the body-local
 frame, then translate by `position`. The layout matches Warp's
 `wp.transform` byte-for-byte, so a `Transform` (host `f64`, padded to

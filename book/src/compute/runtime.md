@@ -1,6 +1,6 @@
 # GPU runtime
 
-`crates/molla/src/compute/engine.rs` owns the `wgpu` runtime. One
+`crates/molla-compute/src/engine.rs` owns the `wgpu` runtime. One
 `Engine` per process holds the `Device` + `Queue` references that
 every kernel dispatcher borrows.
 
@@ -113,8 +113,8 @@ pub struct AdapterInfo {
 }
 ```
 
-Surfaces in `--version` output of `molla_viewer` and as a sanity
-check at startup. Software adapters (llvmpipe, SwiftShader) are
+`engine.adapter_info()` returns it; the `bin/molla_cables` showcases print
+it at startup. Software adapters (llvmpipe, SwiftShader) are
 allowed — they run but at a fraction of native speed; they exist
 mainly so the GPU paths can be exercised on CI without real
 hardware.

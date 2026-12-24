@@ -2,7 +2,7 @@
 
 A 1024³ dense SDF needs `1024³ × 4 B = 4 GiB` even though the
 non-empty (narrow-band) voxels typically cover well under 1% of
-the volume. `crates/molla/src/geometry/sparse_grid.rs` implements
+the volume. `crates/molla-geometry/src/sparse_grid.rs` implements
 a clean-room WGSL-friendly port of NanoVDB's three-level Root →
 Internal → Leaf topology (Museth 2013, "VDB: High-Resolution
 Sparse Volumes with Dynamic Topology"; the "NanoVDB" name comes

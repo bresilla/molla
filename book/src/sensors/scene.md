@@ -537,7 +537,7 @@ pipeline startup and poor spatial partitions remain optimization targets. The fi
 completed; 2.7273 ms collected); the final collection interval is wide and includes
 a high-severity outlier. The preliminary shader preceded the overflow-safe traversal
 range margin. No causal attribution or application-wide speedup follows from that
-run-to-run difference. Full performance-matrix and viewer acceptance remain open.
+run-to-run difference. Full performance-matrix acceptance remains open.
 
 ### Periodic rebuild measurements
 

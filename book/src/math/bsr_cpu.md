@@ -1,6 +1,6 @@
 # `BsrMatrix` (CPU)
 
-`crates/molla/src/math/sparse.rs` defines the host-side block-sparse-row
+`crates/molla-math/src/sparse.rs` defines the host-side block-sparse-row
 matrix and its iterative solvers.
 
 ## Layout

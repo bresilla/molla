@@ -125,7 +125,7 @@ with a different reference), once with the chain root.
 
 - **End-effector tracking** for IK / manipulation: register the tool
   tip with the robot base as reference. The `relative.position` is
-  what an IK solver targets; the `world.position` is what the viewer
+  what an IK solver targets; the `world.position` is what a renderer
   draws.
 - **Chase-camera targets**: register the head bone with the world
   root as reference. The camera follows `world.position`.

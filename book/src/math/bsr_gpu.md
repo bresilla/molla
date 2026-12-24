@@ -1,6 +1,6 @@
 # `BsrGpu` (GPU)
 
-`crates/molla/src/math/sparse_gpu.rs` is the on-device mirror of
+`crates/molla-kernels/src/sparse_gpu.rs` is the on-device mirror of
 [`BsrMatrix`](./bsr_cpu.md). It carries the three CSR buffers and
 gates compute through a single `BsrAlgebraKernel` that owns all the
 compiled pipelines.

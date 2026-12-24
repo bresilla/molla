@@ -1619,9 +1619,7 @@ dependencies = [
 name = "molla"
 version = "0.0.1"
 dependencies = [
- "bytemuck",
  "criterion",
- "glam",
  "molla-actuators",
  "molla-autograd",
  "molla-compute",
@@ -1638,10 +1636,6 @@ dependencies = [
  "molla-storage",
  "molla-vehicle",
  "pollster",
- "rayon",
- "rustfft",
- "slotmap",
- "tracing",
  "wgpu 30.0.0",
 ]
 
@@ -1783,6 +1777,7 @@ dependencies = [
  "molla-kernels",
  "molla-math",
  "molla-sim",
+ "molla-solvers",
  "molla-storage",
  "pollster",
  "wgpu 30.0.0",
@@ -1817,6 +1812,7 @@ dependencies = [
  "molla-kernels",
  "molla-math",
  "molla-optim",
+ "molla-sensors",
  "molla-sim",
  "molla-storage",
  "molla-vehicle",
@@ -1854,8 +1850,10 @@ dependencies = [
  "molla-core",
  "molla-geometry",
  "molla-math",
+ "molla-sensors",
  "molla-sim",
  "molla-solvers",
+ "molla-vehicle",
  "pollster",
  "serde_json",
 ]

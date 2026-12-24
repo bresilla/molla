@@ -1,6 +1,6 @@
 # Spatial hash
 
-`crates/molla/src/geometry/spatial_hash.rs` exposes a CPU-side,
+`crates/molla-geometry/src/spatial_hash.rs` exposes a CPU-side,
 host-friendly version of the same fixed-bucket spatial hash that
 the cloth particle self-collision kernel
 (`shaders/xpbd_particles.wgsl`) embeds for GPU parallelism. The two

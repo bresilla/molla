@@ -2,7 +2,7 @@
 //! gravity compensation under full Featherstone dynamics.
 //!
 //! Run:
-//!   cargo run --release --manifest-path vendor/molla/Cargo.toml -p molla --example arm_ik_gravcomp
+//!   cargo run --release -p molla --example arm_ik_gravcomp
 
 use std::time::Instant;
 

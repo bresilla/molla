@@ -5,8 +5,6 @@
 //! in linear space. [`crate::ImageProcessor`] executes corresponding device-only
 //! pipelines with per-image white-balance reductions.
 
-#![cfg(feature = "gpu")]
-
 /// Unpack `0xAABBGGRR` (the `u32` layout `TiledCamera::download_color`
 /// returns) into normalized RGBA in `[0, 1]`, without color-space conversion.
 pub fn unpack_rgba8(p: u32) -> [f32; 4] {
