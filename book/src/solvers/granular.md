@@ -12,7 +12,6 @@ with MLS-MPM and affine (APIC) transfers on a block-sparse background grid.
 | `Collider` | analytic half-space, sphere, box, capsule, cylinder or sampled SDF grid, with Coulomb friction |
 | `Body` | collider integrated on the GPU against the grains (`body_update`) |
 | `DrivenWheel` | rigid wheel driven at a set forward speed and slip, free to sink under a vertical load |
-| `terramechanics` | Wong-Reece rigid-wheel reference: Bekker pressure-sinkage and Janosi-Hanamoto shear |
 | `measure` | height fields, heap slope, radial profile and deposit front of a particle set |
 | `cpu` | single-threaded host implementation of the GPU substep |
 
@@ -88,13 +87,16 @@ wrench goes through the persistent body force, not a host force callback.
 
 | Lane | Checks |
 |---|---|
-| `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, terramechanics |
+| `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, and the Wong-Reece oracle of the wheel lane |
 | `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
 | `make test-granular-repose` | angle of repose of a poured heap |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
 | `make test-granular-silo` | silo discharge against Beverloo |
 | `make test-granular-bodies` | resting box load, penetration against impact energy |
-| `make test-granular-wheel` | plate sinkage and wheel loads against Wong-Reece |
+| `make test-granular-wheel` | plate sinkage and wheel loads against a Wong-Reece oracle kept in `tests/wong_reece` |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
+| `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
+| `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
+| `make test-granular-agarwal` | wheel C against Agarwal et al. 2019 on medium sand at a 5 mm grid (fitted friction angle), and the change at 2.5 mm |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |

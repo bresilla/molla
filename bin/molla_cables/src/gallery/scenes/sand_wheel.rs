@@ -1,6 +1,5 @@
 use crate::gallery::prelude::*;
 use crate::gallery::sand::{LAYERS, Sand};
-use molla_granular::terramechanics::{BekkerSoil, RigidWheel};
 use molla_granular::{
     BodyId, Collider, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, WheelReport,
 };
@@ -8,7 +7,7 @@ use molla_granular::{
 pub const SPEC: Spec = Spec {
     name: "sand_wheel",
     about: "A rigid wheel driven at 40% slip through layered sand, cut along a mirror wall (molla-granular bodies).",
-    look_for: "a steady rut with bent layers below it and a bow wave ahead; the sand carries the load and the pull is forward, near Wong-Reece.",
+    look_for: "a steady rut with bent layers below it and a bow wave ahead; the sand carries the load, and pull and drive torque are forward.",
     view: View::Orbit {
         start: camera([0.25, 0.08, 0.0], 0.95, 3.5, 0.25),
         rate: 0.03,
@@ -101,14 +100,6 @@ impl WheelScene {
             ..tail[tail.len() - 1]
         })
     }
-
-    /// Wong-Reece prediction for the whole wheel on the published dry-sand set.
-    fn model(&self) -> Option<(f64, f64)> {
-        let model = RigidWheel::new(f64::from(self.wheel.radius), f64::from(self.wheel.width));
-        let load = 2.0 * f64::from(self.wheel.load);
-        let f = model.settle(&BekkerSoil::dry_sand(), load, f64::from(self.wheel.slip))?;
-        Some((f.drawbar_pull, f.driving_torque))
-    }
 }
 
 impl Scene for WheelScene {
@@ -147,9 +138,8 @@ impl Scene for WheelScene {
                 1e3 * m.sinkage,
                 m.normal_load
             ));
-            let (pull, torque) = self.model().unwrap_or((f64::NAN, f64::NAN));
             canvas.text(format!(
-                "pull {:+5.2} N (Wong-Reece {pull:+5.2})  torque {:5.3} N m (Wong-Reece {torque:5.3})",
+                "pull {:+5.2} N  torque {:5.3} N m",
                 m.drawbar_pull, m.driving_torque
             ));
         }
@@ -167,9 +157,7 @@ impl Scene for WheelScene {
         let Some(m) = self.mean() else {
             return vec![Check::at_most("wheel never stepped", 1.0, 0.0, "")];
         };
-        let (pull, torque) = self.model().unwrap_or((f64::NAN, f64::NAN));
         let load = 2.0 * f64::from(self.wheel.load);
-        let order = |a: f32, b: f64| (f64::from(a) / b).ln().abs() / 3f64.ln();
         vec![
             Check::at_most(
                 "normal load error",
@@ -178,19 +166,7 @@ impl Scene for WheelScene {
                 "%",
             ),
             Check::at_least("drawbar pull", f64::from(m.drawbar_pull), 0.0, "N"),
-            Check::at_least("Wong-Reece drawbar pull", pull, 0.0, "N"),
-            Check::at_most(
-                "pull vs Wong-Reece, in factors of 3",
-                order(m.drawbar_pull, pull),
-                1.0,
-                "",
-            ),
-            Check::at_most(
-                "torque vs Wong-Reece, in factors of 3",
-                order(m.driving_torque, torque),
-                1.0,
-                "",
-            ),
+            Check::at_least("driving torque", f64::from(m.driving_torque), 0.0, "N m"),
             Check::at_most(
                 "sinkage over radius",
                 f64::from(m.sinkage / self.wheel.radius),
