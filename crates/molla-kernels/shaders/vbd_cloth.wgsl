@@ -52,7 +52,15 @@ struct Uniforms {
     /// AVBD mode: 0 = soft (Stage 20), 1 = hard (Stage 20.1
     /// augmented-Lagrangian dual updates).
     is_hard:           u32,
-    _pad1:             f32,
+    /// Substep parity selecting the friction-load table read this substep.
+    load_parity:       u32,
+    contact_damping:   f32,
+    friction_epsilon:  f32,
+    /// 1 in the last outer iteration, which records the loads of the next substep.
+    record_loads:      u32,
+    _pad0:             u32,
+    _pad1:             u32,
+    _pad2:             u32,
 };
 
 const MAX_STRETCH_DISABLED: f32 = 1.0;
@@ -328,6 +336,34 @@ fn sd_box(p: vec3<f32>, xf: Transform, half: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(n_world, sd);
 }
 
+// Capsule of half height data.x and radius data.y along local y.
+fn sd_capsule(p: vec3<f32>, xf: Transform, data: vec3<f32>) -> vec4<f32> {
+    let local = quat_rotate(quat_conj(xf.rotation), p - xf.position.xyz);
+    let d = local - vec3<f32>(0.0, clamp(local.y, -data.x, data.x), 0.0);
+    let len = length(d);
+    let n_local = select(vec3<f32>(1.0, 0.0, 0.0), d / len, len > 1e-9);
+    return vec4<f32>(quat_rotate(xf.rotation, n_local), len - data.y);
+}
+
+// Cylinder of half height data.x and radius data.y along local y.
+fn sd_cylinder(p: vec3<f32>, xf: Transform, data: vec3<f32>) -> vec4<f32> {
+    let local = quat_rotate(quat_conj(xf.rotation), p - xf.position.xyz);
+    var radial = vec3<f32>(local.x, 0.0, local.z);
+    let r = length(radial);
+    radial = select(vec3<f32>(1.0, 0.0, 0.0), radial / r, r > 1e-9);
+    let axial = vec3<f32>(0.0, select(1.0, -1.0, local.y < 0.0), 0.0);
+    let dx = r - data.y;
+    let dy = abs(local.y) - data.x;
+    let ox = max(dx, 0.0);
+    let oy = max(dy, 0.0);
+    let outside = sqrt(ox * ox + oy * oy);
+    var n_local = select(axial, radial, dx > dy);
+    if outside > 1e-9 {
+        n_local = (radial * ox + axial * oy) / outside;
+    }
+    return vec4<f32>(quat_rotate(xf.rotation, n_local), outside + min(max(dx, dy), 0.0));
+}
+
 fn shape_sd(p: vec3<f32>, s: u32) -> vec4<f32> {
     let kind = shape_geom_kind[s];
     let xf = world_xf_of(s);
@@ -335,7 +371,8 @@ fn shape_sd(p: vec3<f32>, s: u32) -> vec4<f32> {
     if (kind == KIND_SPHERE) { return sd_sphere(p, xf, data.x); }
     if (kind == KIND_PLANE)  { return sd_plane(p, xf, data); }
     if (kind == KIND_BOX)    { return sd_box(p, xf, data); }
-    // Capsule + cylinder fall back to "no contact" for v1.
+    if (kind == KIND_CAPSULE) { return sd_capsule(p, xf, data); }
+    if (kind == KIND_CYLINDER) { return sd_cylinder(p, xf, data); }
     return vec4<f32>(0.0, 1.0, 0.0, 1e6);
 }
 
@@ -948,7 +985,7 @@ fn spring_force_hessian(
         id[1] - outer_scaled[1],
         id[2] - outer_scaled[2],
     );
-    let l0_over_l = rest / len;
+    let l0_over_l = min(rest / len, 1.0);
     let h = mat3x3<f32>(
         k * (id[0] - l0_over_l * bracket[0]),
         k * (id[1] - l0_over_l * bracket[1]),
@@ -1079,46 +1116,39 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
         );
     }
 
-    // Soft rigid-contact penalty (Augmented VBD soft-mode).
-    // For each rigid shape with sd(p) < pr (penetration), add a
-    // quadratic penalty `½ k_c · (pr - sd)²` along the outward
-    // normal. Contributes:
-    //   f_c = +k_c · (pr - sd) · n      (push outward)
-    //   H_c = +k_c · n nᵀ               (rank-1 outer product)
-    // We use the gradient at the current iterate `x`, which is
-    // a Gauss-Newton (rather than full Newton) approximation.
-    // u.color_index doubles as `shape_count` in the contact dispatch
-    // — but here in `solve_color` it's the colour index, so we read
-    // shape_count from u.work_count when contact_stiffness > 0?
-    // No — work_count is the colour size. Use a separate uniform
-    // field `contact_shape_count`? Avoid bloating the uniform by
-    // reading the global shape count from `arrayLength(&shape_geom_kind)`.
+    // FEM membranes of incident cloth triangles.
+    for (var slot = vertex_adj_membranes_offsets[v]; slot < vertex_adj_membranes_offsets[v + 1u]; slot += 2u) {
+        var f_m: vec3<f32>;
+        var h_m: mat3x3<f32>;
+        membrane_block(vertex_adj_membranes[slot], vertex_adj_membranes[slot + 1u], &f_m, &h_m);
+        f += f_m;
+        h += h_m;
+    }
+
+    // Coupled plate bending of incident hinges.
+    if vertex_adj_hinges_offsets[v + 1u] > vertex_adj_hinges_offsets[v] {
+        var f_b: vec3<f32>;
+        var h_b: mat3x3<f32>;
+        hinge_block(v, &f_b, &h_b);
+        f += f_b;
+        h += h_b;
+    }
+
+    // Rigid shape contacts with damping and lagged friction; hard mode adds the dual force.
+    let record = !residual_only && u.record_loads == 1u;
+    if record {
+        clear_friction_loads(v);
+    }
     if (u.contact_stiffness > 0.0) {
-        let pr = particle_radius[v];
-        // Hard-mode AVBD adds the per-particle multiplier λ on top of
-        // the quadratic penalty. λ is updated once per outer iteration
-        // by `update_dual` and is always 0 in soft mode.
         let lam = select(0.0, contact_lambda[v], u.is_hard == 1u);
         let shape_count = arrayLength(&shape_geom_kind);
         for (var s: u32 = 0u; s < shape_count; s = s + 1u) {
-            let kind = shape_geom_kind[s];
-            if (kind == KIND_SKIP) { continue; }
-            let nd = shape_sd(x, s);
-            let pen = pr - nd.w;
-            if (pen > 0.0) {
-                let n_dir = nd.xyz;
-                let mag = lam + u.contact_stiffness * pen;
-                f = f + n_dir * mag;
-                let outer = mat3x3<f32>(
-                    vec3<f32>(n_dir.x * n_dir.x, n_dir.y * n_dir.x, n_dir.z * n_dir.x),
-                    vec3<f32>(n_dir.x * n_dir.y, n_dir.y * n_dir.y, n_dir.z * n_dir.y),
-                    vec3<f32>(n_dir.x * n_dir.z, n_dir.y * n_dir.z, n_dir.z * n_dir.z),
-                );
-                h = mat3x3<f32>(
-                    h[0] + outer[0] * u.contact_stiffness,
-                    h[1] + outer[1] * u.contact_stiffness,
-                    h[2] + outer[2] * u.contact_stiffness,
-                );
+            if (shape_geom_kind[s] == KIND_SKIP) { continue; }
+            var f_c: vec3<f32>;
+            var h_c: mat3x3<f32>;
+            if shape_contact_block(v, s, x, lam, record, &f_c, &h_c) {
+                f += f_c;
+                h += h_c;
             }
         }
     }
@@ -1468,4 +1498,348 @@ fn plasticity_return_map(@builtin(global_invocation_id) gid: vec3<u32>) {
             );
         }
     }
+}
+
+// ── Cloth elements: FEM membranes, coupled plate hinges, stretch limits ──
+@group(5) @binding(17) var<storage, read> membrane_indices:             array<u32>;
+@group(5) @binding(18) var<storage, read> membrane_inverse_rest:        array<Mat3Cols>;
+@group(5) @binding(19) var<storage, read> membrane_measure:             array<f32>;
+@group(5) @binding(20) var<storage, read> membrane_mu:                  array<f32>;
+@group(5) @binding(21) var<storage, read> membrane_lambda:              array<f32>;
+@group(5) @binding(22) var<storage, read> vertex_adj_membranes_offsets: array<u32>;
+@group(5) @binding(23) var<storage, read> vertex_adj_membranes:         array<u32>;
+@group(5) @binding(24) var<storage, read> hinge_indices:                array<u32>;
+@group(5) @binding(25) var<storage, read> hinge_stiffness:              array<f32>;
+@group(5) @binding(26) var<storage, read> hinge_rest_angle:             array<f32>;
+@group(5) @binding(27) var<storage, read> hinge_coupling_offsets:       array<u32>;
+@group(5) @binding(28) var<storage, read> hinge_coupling_hinges:        array<u32>;
+@group(5) @binding(29) var<storage, read> hinge_coupling_stiffness:     array<f32>;
+@group(5) @binding(30) var<storage, read> vertex_adj_hinges_offsets:    array<u32>;
+@group(5) @binding(31) var<storage, read> vertex_adj_hinges:            array<u32>;
+@group(5) @binding(32) var<storage, read> stretch_limit_indices:        array<u32>;
+@group(5) @binding(33) var<storage, read> stretch_limit_rest:           array<f32>;
+@group(5) @binding(34) var<storage, read> stretch_limit_max:            array<f32>;
+@group(5) @binding(35) var<storage, read> stretch_limit_upstream:       array<u32>;
+@group(5) @binding(36) var<storage, read> membrane_viscosity:           array<f32>;
+
+// ── Rigid contact friction: shape surface motion, body motion, lagged loads ──
+struct BodyVelocity {
+    linear: vec4<f32>,
+    angular: vec4<f32>,
+};
+/// Per shape: surface velocity in the shape frame (xyz) and friction coefficient (w).
+@group(4) @binding(5) var<storage, read>       shape_material: array<vec4<f32>>;
+@group(4) @binding(6) var<storage, read>       body_qd:        array<BodyVelocity>;
+@group(4) @binding(7) var<storage, read>       body_com:       array<vec4<f32>>;
+@group(4) @binding(8) var<storage, read>       body_flags:     array<u32>;
+/// Per particle four vec4: shape ids + 1 and loads of table A, then of table B.
+@group(4) @binding(9) var<storage, read_write> friction_loads: array<vec4<f32>>;
+
+const BODY_FIXED: u32 = 2u;
+
+const MAX_VERTEX_HINGES: u32 = 24u;
+
+fn cloth_point(i: u32) -> vec3<f32> {
+    return particle_q_in[i].xyz + particle_delta[i].xyz;
+}
+
+fn outer3(a: vec3<f32>, b: vec3<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(a * b.x, a * b.y, a * b.z);
+}
+
+fn skew3(v: vec3<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(vec3<f32>(0.0, v.z, -v.y), vec3<f32>(-v.z, 0.0, v.x), vec3<f32>(v.y, -v.x, 0.0));
+}
+
+// Stable Neo-Hookean membrane force and projected block at corner `order` of triangle `tri`,
+// plus the viscous stress `2 eta dE/dt` on the Green strain rate over the substep.
+fn membrane_block(tri: u32, order: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) {
+    *out_force = vec3<f32>(0.0);
+    *out_hess = mat3x3<f32>();
+    let o = cloth_point(membrane_indices[3u * tri]);
+    let raw = membrane_inverse_rest[tri];
+    let inv = mat3x3<f32>(raw.col0.xyz, raw.col1.xyz, raw.col2.xyz);
+    let f = mat3x3<f32>(
+        cloth_point(membrane_indices[3u * tri + 1u]) - o,
+        cloth_point(membrane_indices[3u * tri + 2u]) - o,
+        vec3<f32>(0.0),
+    ) * inv;
+    let row0 = vec3<f32>(inv[0].x, inv[1].x, inv[2].x);
+    let row1 = vec3<f32>(inv[0].y, inv[1].y, inv[2].y);
+    var m = row0;
+    if order == 0u {
+        m = -(row0 + row1);
+    } else if order == 2u {
+        m = row1;
+    }
+    let a = f[0];
+    let b = f[1];
+    let area = cross(a, b);
+    let j = length(area);
+    if !(j > 0.0) {
+        return;
+    }
+    let n = area / j;
+    let ga = cross(b, n);
+    let gb = cross(n, a);
+    let mu = membrane_mu[tri];
+    let lam = membrane_lambda[tri];
+    let s = lam * (j - 1.0) - mu;
+    let dj = ga * m.x + gb * m.y;
+    let w = b * m.x - a * m.y;
+    let r = max(s, 0.0) / j;
+    let diagonal = mu * (m.x * m.x + m.y * m.y) + r * dot(w, w);
+    let measure = membrane_measure[tri];
+    *out_force = -((a * mu + ga * s) * m.x + (b * mu + gb * s) * m.y) * measure;
+    *out_hess = (IDENTITY3 * diagonal + outer3(dj, dj) * (lam - r) - outer3(w, w) * r) * measure;
+    let eta = membrane_viscosity[tri];
+    if eta > 0.0 {
+        let i0 = membrane_indices[3u * tri];
+        let i1 = membrane_indices[3u * tri + 1u];
+        let i2 = membrane_indices[3u * tri + 2u];
+        let d = mat3x3<f32>(
+            particle_delta[i1].xyz - particle_delta[i0].xyz,
+            particle_delta[i2].xyz - particle_delta[i0].xyz,
+            vec3<f32>(0.0),
+        ) * inv;
+        let pa = a - d[0];
+        let pb = b - d[1];
+        let rate = vec3<f32>(dot(d[0], a + pa), dot(d[0], b) + dot(pa, d[1]), dot(d[1], b + pb)) / u.dt;
+        let g0 = a * (2.0 * m.x);
+        let g1 = b * m.x + a * m.y;
+        let g2 = b * (2.0 * m.y);
+        let k = 0.5 * eta * measure;
+        *out_force -= (g0 * rate.x + g1 * (2.0 * rate.y) + g2 * rate.z) * k;
+        *out_hess += (outer3(g0, g0) + outer3(g1, g1) * 2.0 + outer3(g2, g2)) * (k / u.dt);
+    }
+}
+
+struct HingeGeometry {
+    theta: f32,
+    valid: bool,
+    n1: vec3<f32>,
+    n2: vec3<f32>,
+    l1: f32,
+    l2: f32,
+    e: vec3<f32>,
+    x: array<vec3<f32>, 4>,
+};
+
+fn hinge_geometry(hinge: u32) -> HingeGeometry {
+    var g: HingeGeometry;
+    for (var i = 0u; i < 4u; i++) {
+        g.x[i] = cloth_point(hinge_indices[4u * hinge + i]);
+    }
+    g.e = g.x[3] - g.x[2];
+    let n1 = cross(g.x[2] - g.x[0], g.x[3] - g.x[0]);
+    let n2 = cross(g.x[3] - g.x[1], g.x[2] - g.x[1]);
+    g.l1 = length(n1);
+    g.l2 = length(n2);
+    let le = length(g.e);
+    let eps = 1.0e-2 * le * le;
+    g.valid = le >= 1.0e-9 && g.l1 >= eps && g.l2 >= eps;
+    if !g.valid {
+        return g;
+    }
+    g.n1 = n1 / g.l1;
+    g.n2 = n2 / g.l2;
+    g.theta = atan2(dot(cross(g.n1, g.n2), g.e / le), dot(g.n1, g.n2));
+    return g;
+}
+
+// Gradient of the dihedral angle with respect to hinge corner `v`.
+fn hinge_gradient(g: HingeGeometry, v: u32) -> vec3<f32> {
+    var r0 = mat3x3<f32>();
+    var r1 = mat3x3<f32>();
+    if v == 0u {
+        r0 = skew3(g.e);
+    } else if v == 1u {
+        r1 = skew3(-g.e);
+    } else if v == 2u {
+        r0 = skew3(g.x[0] - g.x[3]);
+        r1 = skew3(g.x[3] - g.x[1]);
+    } else {
+        r0 = skew3(g.x[2] - g.x[0]);
+        r1 = skew3(g.x[1] - g.x[2]);
+    }
+    let e_hat = normalize(g.e);
+    let d1 = (IDENTITY3 - outer3(g.n1, g.n1)) * r0 * (1.0 / g.l1);
+    let d2 = (IDENTITY3 - outer3(g.n2, g.n2)) * r1 * (1.0 / g.l2);
+    let dsin = transpose(skew3(g.n1) * d2 - skew3(g.n2) * d1) * e_hat;
+    let dcos = transpose(d1) * g.n2 + transpose(d2) * g.n1;
+    return dsin * cos(g.theta) - dcos * sin(g.theta);
+}
+
+fn hinge_offset(hinge: u32) -> f32 {
+    let g = hinge_geometry(hinge);
+    return select(0.0, g.theta - hinge_rest_angle[hinge], g.valid);
+}
+
+fn hinge_coupling(a: u32, b: u32) -> f32 {
+    if a == b {
+        return hinge_stiffness[a];
+    }
+    for (var c = hinge_coupling_offsets[a]; c < hinge_coupling_offsets[a + 1u]; c++) {
+        if hinge_coupling_hinges[c] == b {
+            return hinge_coupling_stiffness[c];
+        }
+    }
+    return 0.0;
+}
+
+// Coupled plate bending force and Gauss-Newton block at vertex `v`.
+fn hinge_block(v: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) {
+    var force = vec3<f32>(0.0);
+    var hess = mat3x3<f32>();
+    var hinges: array<u32, MAX_VERTEX_HINGES>;
+    var grads: array<vec3<f32>, MAX_VERTEX_HINGES>;
+    var count = 0u;
+    for (var slot = vertex_adj_hinges_offsets[v]; slot < vertex_adj_hinges_offsets[v + 1u]; slot += 2u) {
+        let hinge = vertex_adj_hinges[slot];
+        let g = hinge_geometry(hinge);
+        if !g.valid || count >= MAX_VERTEX_HINGES {
+            continue;
+        }
+        let grad = hinge_gradient(g, vertex_adj_hinges[slot + 1u]);
+        var moment = hinge_stiffness[hinge] * (g.theta - hinge_rest_angle[hinge]);
+        for (var c = hinge_coupling_offsets[hinge]; c < hinge_coupling_offsets[hinge + 1u]; c++) {
+            moment += hinge_coupling_stiffness[c] * hinge_offset(hinge_coupling_hinges[c]);
+        }
+        force -= grad * moment;
+        hinges[count] = hinge;
+        grads[count] = grad;
+        count += 1u;
+    }
+    for (var a = 0u; a < count; a++) {
+        for (var b = 0u; b < count; b++) {
+            let k = hinge_coupling(hinges[a], hinges[b]);
+            if k != 0.0 {
+                hess += outer3(grads[a], grads[b]) * k;
+            }
+        }
+    }
+    *out_force = force;
+    *out_hess = hess;
+}
+
+// Lagged friction load of particle `v` on shape `s`; negative when not recorded.
+fn friction_load(v: u32, s: u32) -> f32 {
+    let base = 4u * v + select(0u, 2u, (u.load_parity & 1u) == 1u);
+    let ids = friction_loads[base];
+    let loads = friction_loads[base + 1u];
+    let key = f32(s + 1u);
+    for (var k = 0u; k < 4u; k++) {
+        if ids[k] == key {
+            return loads[k];
+        }
+    }
+    return -1.0;
+}
+
+fn clear_friction_loads(v: u32) {
+    let base = 4u * v + select(2u, 0u, (u.load_parity & 1u) == 1u);
+    friction_loads[base] = vec4<f32>(0.0);
+    friction_loads[base + 1u] = vec4<f32>(0.0);
+}
+
+fn record_friction_load(v: u32, s: u32, load: f32) {
+    let base = 4u * v + select(2u, 0u, (u.load_parity & 1u) == 1u);
+    var ids = friction_loads[base];
+    var loads = friction_loads[base + 1u];
+    let key = f32(s + 1u);
+    for (var k = 0u; k < 4u; k++) {
+        if ids[k] == 0.0 || ids[k] == key {
+            ids[k] = key;
+            loads[k] = load;
+            friction_loads[base] = ids;
+            friction_loads[base + 1u] = loads;
+            return;
+        }
+    }
+}
+
+// Displacement over the substep of the surface point `p` of shape `s`; bodies move with
+// their input velocity.
+fn shape_point_motion(s: u32, p: vec3<f32>) -> vec3<f32> {
+    var motion = quat_rotate(world_xf_of(s).rotation, shape_material[s].xyz) * u.dt;
+    let body = shape_body[s];
+    if body < 0 || (body_flags[u32(body)] & BODY_FIXED) != 0u {
+        return motion;
+    }
+    let q = body_q[u32(body)];
+    let com = q.position.xyz + quat_rotate(q.rotation, body_com[u32(body)].xyz);
+    let v = body_qd[u32(body)];
+    return motion + (v.linear.xyz + cross(v.angular.xyz, p - com)) * u.dt;
+}
+
+// Penalty normal force, damping over the penetration gained this substep and lagged
+// regularised Coulomb friction of particle `v` against shape `s`.
+fn shape_contact_block(v: u32, s: u32, x: vec3<f32>, extra: f32, record: bool, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) -> bool {
+    let nd = shape_sd(x, s);
+    let depth = particle_radius[v] - nd.w;
+    if !(depth > 0.0) {
+        return false;
+    }
+    let n = nd.xyz;
+    let nn = outer3(n, n);
+    let normal_force = u.contact_stiffness * depth + extra;
+    var force = n * normal_force;
+    var hess = nn * u.contact_stiffness;
+    let slip = particle_delta[v].xyz - shape_point_motion(s, x - n * nd.w);
+    let stroke = max(min(-dot(n, slip), depth), 0.0);
+    if stroke > 0.0 && u.contact_damping > 0.0 {
+        force += n * (u.contact_damping / u.dt * stroke);
+        hess += nn * (u.contact_damping / u.dt);
+    }
+    var load = friction_load(v, s);
+    if load < 0.0 {
+        load = normal_force;
+    }
+    if record {
+        record_friction_load(v, s, normal_force);
+    }
+    let tangential = slip - n * dot(n, slip);
+    let len = length(tangential);
+    let mu = shape_material[s].w;
+    if mu > 0.0 && load > 0.0 && len > 0.0 {
+        let eps = u.friction_epsilon * u.dt;
+        let reciprocal = select((2.0 - len / eps) / eps, 1.0 / len, len > eps);
+        let scale = mu * load * reciprocal;
+        force -= tangential * scale;
+        hess += (IDENTITY3 - nn) * scale;
+    }
+    *out_force = force;
+    *out_hess = hess;
+    return true;
+}
+
+// Shortens limited edges of batch `[color_index, color_index + work_count)` longer than their cap.
+@compute @workgroup_size(64)
+fn project_stretch_limits(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x >= u.work_count {
+        return;
+    }
+    let l = u.color_index + gid.x;
+    let a = stretch_limit_indices[2u * l];
+    let b = stretch_limit_indices[2u * l + 1u];
+    var wa = particle_inv_mass[a];
+    var wb = particle_inv_mass[b];
+    let upstream = stretch_limit_upstream[l];
+    if upstream == 1u {
+        wa = 0.0;
+    } else if upstream == 2u {
+        wb = 0.0;
+    }
+    let w = wa + wb;
+    let d = cloth_point(b) - cloth_point(a);
+    let len = length(d);
+    let cap = stretch_limit_rest[l] * (1.0 + stretch_limit_max[l]);
+    if w <= 0.0 || len <= cap {
+        return;
+    }
+    let correction = d * ((len - cap) / (len * w));
+    particle_delta[a] = vec4<f32>(particle_delta[a].xyz + correction * wa, 0.0);
+    particle_delta[b] = vec4<f32>(particle_delta[b].xyz - correction * wb, 0.0);
+    particle_q[a] = vec4<f32>(cloth_point(a), 0.0);
+    particle_q[b] = vec4<f32>(cloth_point(b), 0.0);
 }
