@@ -1820,7 +1820,6 @@ dependencies = [
  "molla-sim",
  "molla-storage",
  "molla-vehicle",
- "naga 29.0.4",
  "naga 30.0.0",
  "serde_json",
  "spirv-tools",
