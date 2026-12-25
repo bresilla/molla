@@ -629,7 +629,11 @@ impl RocketPropulsion {
         Ok(())
     }
 
-    pub fn insert_tank(&mut self, scene: &mut RigidScene, mut spec: PropellantTankSpec) -> Result<TankId> {
+    pub fn insert_tank(
+        &mut self,
+        scene: &mut RigidScene,
+        mut spec: PropellantTankSpec,
+    ) -> Result<TankId> {
         if scene.body(spec.body).is_none() {
             return Err(Error::Build("propellant tank body is missing".into()));
         }
@@ -691,7 +695,11 @@ impl RocketPropulsion {
         Ok(id)
     }
 
-    pub fn insert_engine(&mut self, scene: &RigidScene, spec: RocketEngineSpec) -> Result<RocketEngineId> {
+    pub fn insert_engine(
+        &mut self,
+        scene: &RigidScene,
+        spec: RocketEngineSpec,
+    ) -> Result<RocketEngineId> {
         if scene.body(spec.body).is_none() {
             return Err(Error::Build("rocket engine body is missing".into()));
         }
@@ -774,7 +782,12 @@ impl RocketPropulsion {
         Ok(())
     }
 
-    pub fn set_tank_mass(&mut self, scene: &mut RigidScene, id: TankId, mass_kg: Real) -> Result<()> {
+    pub fn set_tank_mass(
+        &mut self,
+        scene: &mut RigidScene,
+        id: TankId,
+        mass_kg: Real,
+    ) -> Result<()> {
         let body = {
             let t = self
                 .tanks
@@ -842,7 +855,11 @@ impl RocketPropulsion {
     }
 
     /// Exact parallel-axis recombination of dry stage mass + all live liquid tanks!
-    fn recompute_body_mass_properties(&self, scene: &mut RigidScene, body: BodyHandle) -> Result<()> {
+    fn recompute_body_mass_properties(
+        &self,
+        scene: &mut RigidScene,
+        body: BodyHandle,
+    ) -> Result<()> {
         let Some(dry_entry) = self.dry_masses.get(&body) else {
             return Ok(());
         };
@@ -857,8 +874,8 @@ impl RocketPropulsion {
                 continue;
             }
             let area = std::f64::consts::PI * t.spec.radius_m * t.spec.radius_m;
-            let fill_h = (t.mass_kg / (t.spec.liquid_density_kg_m3 * area))
-                .clamp(0.02, t.spec.height_m);
+            let fill_h =
+                (t.mass_kg / (t.spec.liquid_density_kg_m3 * area)).clamp(0.02, t.spec.height_m);
             let com_t = t.spec.base_local + t.spec.axis_local * (0.5 * fill_h);
             let r = t.spec.radius_m;
             let i_axial = 0.5 * t.mass_kg * r * r;
@@ -961,8 +978,10 @@ impl RocketPropulsion {
                 for k in 0..2 {
                     let prev_rate = eng.gimbal_rate[k];
                     let acc = wn * wn * (cmd_g[k] - eng.gimbal[k]) - 2.0 * zeta * wn * prev_rate;
-                    let mut next_rate = (prev_rate + acc * dt)
-                        .clamp(-eng.spec.max_gimbal_rate_rad_s, eng.spec.max_gimbal_rate_rad_s);
+                    let mut next_rate = (prev_rate + acc * dt).clamp(
+                        -eng.spec.max_gimbal_rate_rad_s,
+                        eng.spec.max_gimbal_rate_rad_s,
+                    );
                     let mut next_g = eng.gimbal[k] + next_rate * dt;
                     if next_g.abs() > max_g {
                         next_g = next_g.clamp(-max_g, max_g);
@@ -995,7 +1014,8 @@ impl RocketPropulsion {
             };
             let cavitating = cav_factor < 0.995 && eng.chamber_throttle > 1e-3;
 
-            let wants_burn = eng.cmd.ignited && !eng.failed && eng.cmd.throttle >= eng.spec.min_throttle;
+            let wants_burn =
+                eng.cmd.ignited && !eng.failed && eng.cmd.throttle >= eng.spec.min_throttle;
             let starved = wants_burn && !has_fuel;
             let target_throttle = if wants_burn && has_fuel {
                 eng.cmd.throttle.clamp(eng.spec.min_throttle, 1.0)
@@ -1009,7 +1029,8 @@ impl RocketPropulsion {
                 eng.spec.shutdown_tau_s.max(1e-4)
             };
             let alpha = (-dt / tau).exp();
-            eng.chamber_throttle = target_throttle + (eng.chamber_throttle - target_throttle) * alpha;
+            eng.chamber_throttle =
+                target_throttle + (eng.chamber_throttle - target_throttle) * alpha;
             if eng.chamber_throttle < 1e-4 && target_throttle == 0.0 {
                 eng.chamber_throttle = 0.0;
             }
@@ -1079,7 +1100,9 @@ impl RocketPropulsion {
             // Prandtl–Pack shock-cell spacing λ = 1.22 D_e sqrt(M_e² - 1)
             let shock_len = 1.22
                 * eng.spec.exit_diameter_m
-                * (eng.spec.exit_mach * eng.spec.exit_mach - 1.0).max(0.0).sqrt();
+                * (eng.spec.exit_mach * eng.spec.exit_mach - 1.0)
+                    .max(0.0)
+                    .sqrt();
             let pressure_ratio = if p_a > 1.0 { p_e / p_a } else { 1_000.0 };
             let eff_isp = if mdot > 1e-6 {
                 net_thrust_n / (mdot * GRAVITY)
@@ -1122,7 +1145,8 @@ impl RocketPropulsion {
             let ullage_h = (tank.spec.height_m - fill_h).max(0.15);
             // Adiabatic ullage expansion during rapid drain + vigorous slosh collapse, restored by
             // autogenous pressurization regulator valve (`tau_reg ≈ 0.55 s`)!
-            let dv_over_v = (dm / (tank.spec.liquid_density_kg_m3 * area * ullage_h)).clamp(0.0, 0.25);
+            let dv_over_v =
+                (dm / (tank.spec.liquid_density_kg_m3 * area * ullage_h)).clamp(0.0, 0.25);
             let slosh_frac = (tank.slosh_disp_body.length() / tank.spec.radius_m).clamp(0.0, 0.8);
             let slosh_drop = slosh_frac * slosh_frac * 0.14 * dt;
             tank.ullage_pa *= (1.0 - 1.3 * dv_over_v - slosh_drop).clamp(0.5, 1.0);
@@ -1143,7 +1167,8 @@ impl RocketPropulsion {
             let hydro_pa = tank.spec.liquid_density_kg_m3 * a_axial_signed.max(0.0) * fill_h;
             let mdot_t = dm / dt.max(1e-6);
             // Feedline friction drop scaling with `mdot² / ρ` (realistic ~20–40 kPa at full 33-Raptor flow!).
-            let line_loss_pa = (0.0012 * mdot_t * mdot_t / tank.spec.liquid_density_kg_m3).min(85_000.0);
+            let line_loss_pa =
+                (0.0012 * mdot_t * mdot_t / tank.spec.liquid_density_kg_m3).min(85_000.0);
             let p_inlet = (tank.ullage_pa + hydro_pa - line_loss_pa).max(0.0);
             let npsh_a = ((p_inlet - tank.vapor_pressure_pa)
                 / (tank.spec.liquid_density_kg_m3 * GRAVITY))
@@ -1300,7 +1325,8 @@ impl RocketPropulsion {
                     // Ventilated hot-stage ring deflects ~55% radially; remaining axial blast decays with distance.
                     let spread_r = (0.5 * d_e + 0.30 * dist).max(0.5);
                     let capture_frac = ((dome_r * dome_r) / (spread_r * spread_r)).min(1.0);
-                    let f_blast_mag = thrust_n * 0.42 * align.powi(2) * capture_frac / (1.0 + 0.08 * dist);
+                    let f_blast_mag =
+                        thrust_n * 0.42 * align.powi(2) * capture_frac / (1.0 + 0.08 * dist);
                     let f_blast = exh_w * f_blast_mag;
                     wrenches[li].linear += f_blast;
                     wrenches[li].angular += (dome_w - l_com).cross(f_blast);
@@ -1350,8 +1376,8 @@ impl RocketPropulsion {
                 let i = bi.index();
                 let bp = poses[i];
                 let com_w = bp.transform_point(coms[i]);
-                let slosh_pt_w =
-                    bp.transform_point(tank.spec.base_local + tank.spec.axis_local * (0.75 * fill_h));
+                let slosh_pt_w = bp
+                    .transform_point(tank.spec.base_local + tank.spec.axis_local * (0.75 * fill_h));
                 let r_slosh_w = slosh_pt_w - com_w;
                 let (a_spec_w, alpha_w) = self
                     .dry_masses
@@ -1382,7 +1408,8 @@ impl RocketPropulsion {
                 let c_over_m = 2.0 * tank.spec.slosh_damping_ratio * omega;
 
                 // Equation of motion in tank lateral plane: q̈ + 2ζω q̇ + ω² q = -a_lat
-                let mut acc_s = -a_lat_b - tank.slosh_disp_body * omega2 - tank.slosh_vel_body * c_over_m;
+                let mut acc_s =
+                    -a_lat_b - tank.slosh_disp_body * omega2 - tank.slosh_vel_body * c_over_m;
                 // Keep strictly orthogonal to tank axis.
                 acc_s -= ax * acc_s.dot(ax);
                 tank.slosh_vel_body += acc_s * sub_dt;
@@ -1401,7 +1428,8 @@ impl RocketPropulsion {
                 }
 
                 // Reaction force exerted by sloshing fluid onto the tank wall (Newton's 3rd Law).
-                let f_wall_b = (tank.slosh_disp_body * omega2 + tank.slosh_vel_body * c_over_m) * m_slosh;
+                let f_wall_b =
+                    (tank.slosh_disp_body * omega2 + tank.slosh_vel_body * c_over_m) * m_slosh;
                 let f_wall_w = bp.rotation * f_wall_b;
                 let tau_w = r_slosh_w.cross(f_wall_w);
                 wrenches[i].linear += f_wall_w;

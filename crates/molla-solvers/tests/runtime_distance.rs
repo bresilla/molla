@@ -332,7 +332,7 @@ fn closed_triangle_and_redundant_link_preserve_linear_momentum() {
 }
 
 #[test]
-fn infeasible_fixed_constraint_fails_atomically_and_invalidates_readout() {
+fn failed_step_invalidates_readout_and_fixed_ends_ignore_unmeetable_limits() {
     let mut world = RigidWorld::new().unwrap();
     world.scene.set_gravity(Vec3::ZERO).unwrap();
     let b = body(&mut world, Vec3::X, 1.0, Vec3::ZERO);
@@ -355,9 +355,10 @@ fn infeasible_fixed_constraint_fails_atomically_and_invalidates_readout() {
             },
         )
         .unwrap();
-    let stamp = world.scene.stamp();
     let pose = world.scene.body_pose(b).unwrap();
-    assert!(world.step(0.01).is_err());
-    assert_eq!(world.scene.stamp(), stamp);
+    world.step(0.01).unwrap();
     assert_eq!(world.scene.body_pose(b).unwrap(), pose);
+    let reading = world.distance_reading(j).unwrap();
+    assert!((reading.separation - 1.0).abs() < 1e-12);
+    assert_eq!(reading.force, Vec3::ZERO);
 }

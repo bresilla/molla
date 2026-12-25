@@ -81,7 +81,9 @@ impl PreparedGeneralizedPrediction {
         dt: f64,
         budget: u64,
     ) -> Result<Self> {
-        Self::build(device, queue, model, inputs, drive, outputs, dt, budget, None)
+        Self::build(
+            device, queue, model, inputs, drive, outputs, dt, budget, None,
+        )
     }
 
     /// Suppresses publication for an inactive articulation; caller seeds output rates first.

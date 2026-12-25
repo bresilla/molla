@@ -239,7 +239,12 @@ pub struct SurfaceFacetSpec {
 
 impl SurfaceFacetSpec {
     /// Typical LEO photovoltaic solar array panel (`double_sided = true`).
-    pub fn solar_panel(body: BodyHandle, local_center: Vec3, local_normal: Vec3, area: Real) -> Self {
+    pub fn solar_panel(
+        body: BodyHandle,
+        local_center: Vec3,
+        local_normal: Vec3,
+        area: Real,
+    ) -> Self {
         Self {
             body,
             local_center,
@@ -255,7 +260,12 @@ impl SurfaceFacetSpec {
     }
 
     /// Typical white ceramic / Kapton spacecraft bulkhead (`double_sided = false`).
-    pub fn hull_panel(body: BodyHandle, local_center: Vec3, local_normal: Vec3, area: Real) -> Self {
+    pub fn hull_panel(
+        body: BodyHandle,
+        local_center: Vec3,
+        local_normal: Vec3,
+        area: Real,
+    ) -> Self {
         Self {
             body,
             local_center,
@@ -519,7 +529,9 @@ impl SpaceEnvironment {
                 || !m.planet_angular_velocity.is_finite()
                 || m.planet_center.is_some_and(|c| !c.is_finite()))
         {
-            return Err(Error::Build("invalid NRLMSISE atmosphere parameters".into()));
+            return Err(Error::Build(
+                "invalid NRLMSISE atmosphere parameters".into(),
+            ));
         }
         self.nrlmsise = model;
         Ok(())
@@ -527,9 +539,7 @@ impl SpaceEnvironment {
 
     pub fn set_atmosphere(&mut self, atmosphere: Option<OrbitalAtmosphere>) -> Result<()> {
         if let Some(a) = atmosphere
-            && (!a.density.is_finite()
-                || a.density < 0.0
-                || !a.frame_orbital_velocity.is_finite())
+            && (!a.density.is_finite() || a.density < 0.0 || !a.frame_orbital_velocity.is_finite())
         {
             return Err(Error::Build("invalid orbital atmosphere parameters".into()));
         }
@@ -657,11 +667,7 @@ impl SpaceEnvironment {
         Ok(id)
     }
 
-    pub fn set_magnetorquer_dipole(
-        &mut self,
-        id: MagnetorquerId,
-        dipole_body: Vec3,
-    ) -> Result<()> {
+    pub fn set_magnetorquer_dipole(&mut self, id: MagnetorquerId, dipole_body: Vec3) -> Result<()> {
         if !dipole_body.is_finite() {
             return Err(Error::Build("magnetorquer dipole must be finite".into()));
         }
@@ -959,9 +965,9 @@ impl SpaceEnvironment {
                             origin,
                             ..
                         } => {
-                            let r_chief = orbital.chief_radius().unwrap_or(
-                                nrl.planet_radius_m + nrl.reference_altitude_m,
-                            );
+                            let r_chief = orbital
+                                .chief_radius()
+                                .unwrap_or(nrl.planet_radius_m + nrl.reference_altitude_m);
                             let spd_chief = orbital.chief_speed().unwrap_or(0.0);
                             let dr = (pos_w - origin).dot(radial_axis);
                             let fv = if nrl.frame_orbital_velocity.length_squared() > 0.0 {
@@ -982,7 +988,10 @@ impl SpaceEnvironment {
                                 nrl.frame_orbital_velocity,
                             )
                         }
-                        _ => (nrl.reference_altitude_m.max(0.0), nrl.frame_orbital_velocity),
+                        _ => (
+                            nrl.reference_altitude_m.max(0.0),
+                            nrl.frame_orbital_velocity,
+                        ),
                     };
                     (alt, bv.linear + bv.angular.cross(arm) + frame_v)
                 };
@@ -1011,7 +1020,12 @@ impl SpaceEnvironment {
                     };
                     if proj > 0.0 {
                         f_aero = -v_hat
-                            * (0.5 * density * facet.spec.drag_cd * facet.spec.area * proj * speed2);
+                            * (0.5
+                                * density
+                                * facet.spec.drag_cd
+                                * facet.spec.area
+                                * proj
+                                * speed2);
                     }
                 }
             }
@@ -1092,12 +1106,14 @@ impl SpaceEnvironment {
                     // Dettleff hyperthermal free-molecular normal pressure & tangential shear:
                     //   p_n = q * [ 2(2 - σ_n) cos²α + σ_n * 0.28 * cosα ] along `-active_n`
                     //   p_t = q * 2 σ_t cosα * sinα along surface-projected flow tangent `t_hat`.
-                    let p_n = q * (2.0 * (2.0 - sn) * cos_alpha * cos_alpha + sn * 0.28 * cos_alpha);
+                    let p_n =
+                        q * (2.0 * (2.0 - sn) * cos_alpha * cos_alpha + sn * 0.28 * cos_alpha);
                     let tang = u_inc + active_n * cos_alpha;
                     let sin_alpha = tang.length();
                     let f_n = -active_n * (p_n * facet.spec.area);
                     let f_t = if sin_alpha > 1e-6 {
-                        (tang / sin_alpha) * (q * 2.0 * st * cos_alpha * sin_alpha * facet.spec.area)
+                        (tang / sin_alpha)
+                            * (q * 2.0 * st * cos_alpha * sin_alpha * facet.spec.area)
                     } else {
                         Vec3::ZERO
                     };
@@ -1105,7 +1121,11 @@ impl SpaceEnvironment {
                     // Energy-safe cap: single facet cannot intercept more than 2× thruster force.
                     let mag = f_local.length();
                     let cap = 2.0 * thrust;
-                    f_plume += if mag > cap { f_local * (cap / mag) } else { f_local };
+                    f_plume += if mag > cap {
+                        f_local * (cap / mag)
+                    } else {
+                        f_local
+                    };
                 }
             }
 
@@ -1123,10 +1143,9 @@ impl SpaceEnvironment {
         // 2. Geomagnetic Field + Magnetorquers & Residual Dipoles (`τ = m × B`).
         if !matches!(self.magnetic_field, MagneticField::None) {
             for mtb in self.magnetorquers.values_mut() {
-                let (Some(bi), Some(desc)) = (
-                    scene.body_index(mtb.spec.body),
-                    scene.body(mtb.spec.body),
-                ) else {
+                let (Some(bi), Some(desc)) =
+                    (scene.body_index(mtb.spec.body), scene.body(mtb.spec.body))
+                else {
                     continue;
                 };
                 if !desc.enabled || desc.kind != BodyKind::Dynamic {
@@ -1149,10 +1168,9 @@ impl SpaceEnvironment {
         // 3. Microgravity Propellant Slosh EMM (3-DOF capillary spring-damper mass).
         if sub_dt > 0.0 {
             for tank in self.slosh_tanks.values_mut() {
-                let (Some(bi), Some(desc)) = (
-                    scene.body_index(tank.spec.body),
-                    scene.body(tank.spec.body),
-                ) else {
+                let (Some(bi), Some(desc)) =
+                    (scene.body_index(tank.spec.body), scene.body(tank.spec.body))
+                else {
                     continue;
                 };
                 if !desc.enabled || desc.kind != BodyKind::Dynamic {

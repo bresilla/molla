@@ -279,7 +279,10 @@ impl SpacecraftControllers {
                 }
                 for &wid in &craft.spec.reaction_wheels {
                     let _ = reaction_wheels.set_torque(wid, 0.0);
-                    if reaction_wheels.spec(wid).is_some_and(|s| s.gimbal.is_some()) {
+                    if reaction_wheels
+                        .spec(wid)
+                        .is_some_and(|s| s.gimbal.is_some())
+                    {
                         let _ = reaction_wheels.set_gimbal_rate(wid, 0.0);
                     }
                 }
@@ -685,10 +688,10 @@ fn allocate_reaction_wheels(
             continue;
         };
         cols.push(-(to_ctrl * read.spin_axis));
-        let max_pos = ((spec.max_speed - read.speed) * spec.inertia / dt)
-            .clamp(0.0, spec.max_torque);
-        let max_neg = ((-spec.max_speed - read.speed) * spec.inertia / dt)
-            .clamp(-spec.max_torque, 0.0);
+        let max_pos =
+            ((spec.max_speed - read.speed) * spec.inertia / dt).clamp(0.0, spec.max_torque);
+        let max_neg =
+            ((-spec.max_speed - read.speed) * spec.inertia / dt).clamp(-spec.max_torque, 0.0);
         lo.push(max_neg);
         hi.push(max_pos);
     }

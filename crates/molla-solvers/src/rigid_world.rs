@@ -84,6 +84,7 @@ pub struct RigidWorld {
     reaction_readout: bool,
     reaction_frame: ReactionFrame,
     reaction_stamp: Option<molla_sim::runtime::DynamicsStamp>,
+    row_stats: crate::rigid_rows::RowSolveStats,
     break_events: Vec<JointBreakEvent>,
     completed_steps: u64,
     /// Counts the steps whose contacts became current.
@@ -142,6 +143,7 @@ impl RigidWorld {
             reaction_readout: false,
             reaction_frame: ReactionFrame::default(),
             reaction_stamp: None,
+            row_stats: crate::rigid_rows::RowSolveStats::default(),
             break_events: Vec::new(),
             completed_steps: 0,
             contact_epoch: 0,
@@ -186,6 +188,11 @@ impl RigidWorld {
 
     pub fn reaction_readout_enabled(&self) -> bool {
         self.reaction_readout
+    }
+
+    /// Joint, stop and friction row solves of the last CPU step.
+    pub fn row_stats(&self) -> crate::RowSolveStats {
+        self.row_stats
     }
 
     /// Solved frame's mean and peak loads; sleeping joints have no sample.
@@ -537,6 +544,8 @@ impl RigidWorld {
         self.contact_revision = None;
         if !is_shared {
             self.wheels.invalidate();
+            self.solver.take_row_stats();
+            self.row_stats = crate::rigid_rows::RowSolveStats::default();
             if !dt.is_finite() || dt <= 0.0 {
                 return Err(Error::Solver("step dt must be positive and finite".into()));
             }
@@ -733,6 +742,8 @@ impl RigidWorld {
         self.scene.commit_step(next)?;
         self.impacts = impacts;
         self.impacts.record_published(&self.scene);
+        self.row_stats.absorb(self.solver.take_row_stats());
+        self.row_stats.absorb(readings.rows);
         self.distance_readings = readings.distance;
         self.cone_readings = readings.cones;
         self.distance_stamp = Some(self.scene.dynamics_stamp());
