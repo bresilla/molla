@@ -114,7 +114,9 @@ pub struct TireTransient {
 
 impl TireTransient {
     /// Advance `sigma dk/dt + V k = -Vs` by implicit Euler for both directions, where
-    /// `V` is the speed the tread is transported through the contact.
+    /// `V` is the speed the tread is transported through the contact. Past
+    /// `|kappa| = 2` or `|tan alpha| = 3` both are scaled by one factor, which
+    /// keeps the slip direction.
     pub fn advance(
         &mut self,
         slip_velocity: [Real; 2],
@@ -126,9 +128,11 @@ impl TireTransient {
             let sigma = sigma.max(1.0e-4);
             (sigma * state - dt * vs) / (sigma + dt * vx.abs())
         };
-        self.kappa = relax(self.kappa, slip_velocity[0], relaxation_length[0]).clamp(-2.0, 2.0);
-        self.tan_alpha =
-            relax(self.tan_alpha, -slip_velocity[1], relaxation_length[1]).clamp(-3.0, 3.0);
+        let kappa = relax(self.kappa, slip_velocity[0], relaxation_length[0]);
+        let tan_alpha = relax(self.tan_alpha, -slip_velocity[1], relaxation_length[1]);
+        let scale = (2.0 / kappa.abs()).min(3.0 / tan_alpha.abs()).min(1.0);
+        self.kappa = scale * kappa;
+        self.tan_alpha = scale * tan_alpha;
     }
 }
 
