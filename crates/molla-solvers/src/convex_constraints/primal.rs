@@ -18,6 +18,9 @@ pub struct ConvexSolveStats {
     pub cost: Real,
     /// Last scaled cost decrease.
     pub improvement: Real,
+    /// Half the last measured Newton decrement `g' H^-1 g`, or its upper
+    /// bound `g' M^-1 g` when that already settles the solve (always for CG).
+    pub decrement: Real,
     /// Scaled gradient norm (primal) at the returned iterate.
     pub gradient: Real,
     pub converged: bool,
@@ -365,6 +368,32 @@ impl Problem<'_> {
         self.scale * s.grad.iter().map(|g| g * g).sum::<Real>().sqrt()
     }
 
+    /// Half the Newton decrement of the gradient's rounding error at `a`,
+    /// `ROUNDOFF` ulps of each term's magnitude: through `M^-1` for the mass,
+    /// smooth and force terms, and through each loaded row's `D` for the
+    /// cancellation in its residual `J a - aref`.
+    fn roundoff(&self, a: &[Real], s: &mut Scratch) -> Real {
+        let ulp = ROUNDOFF * Real::EPSILON;
+        for k in 0..s.trial.len() {
+            s.trial[k] = ulp * (s.ma[k].abs() + self.qfrc_smooth[k].abs());
+        }
+        let mut stiff = 0.0;
+        for (i, &fi) in s.force.iter().enumerate() {
+            if fi != 0.0 {
+                let (idx, val) = self.rows.jacobian_row(i);
+                let mut size = self.rows.aref[i].abs();
+                for (&c, &v) in idx.iter().zip(val) {
+                    s.trial[c as usize] += ulp * (v * fi).abs();
+                    size += (v * a[c as usize]).abs();
+                }
+                stiff += self.rows.d[i] * (ulp * size).powi(2);
+            }
+        }
+        s.md.copy_from_slice(&s.trial);
+        self.mass.solve(&mut s.md);
+        0.5 * (s.trial.iter().zip(&s.md).map(|(e, m)| e * m).sum::<Real>() + stiff)
+    }
+
     /// First and second derivative of the cost along `dir` at step `alpha`.
     fn line_derivatives(&self, s: &mut Scratch, g1: Real, g2: Real, alpha: Real) -> (Real, Real) {
         let rows = self.rows;
@@ -528,8 +557,22 @@ fn primal(
         .map(|(g, m)| g * m)
         .sum::<Real>();
     stats.iterations = 0;
-    stats.converged = stats.gradient < cfg.tolerance;
-    while !stats.converged && stats.iterations < cfg.iterations {
+    stats.converged = false;
+    loop {
+        if newton {
+            s.mgrad.copy_from_slice(&s.grad);
+            p.mass.solve(&mut s.mgrad);
+        }
+        stats.decrement = 0.5
+            * s.grad
+                .iter()
+                .zip(&s.mgrad)
+                .map(|(g, m)| g * m)
+                .sum::<Real>();
+        if decrement_settled(stats.decrement, cost, cfg.tolerance) {
+            stats.converged = true;
+            break;
+        }
         if newton {
             s.hess.assemble(p.mass, p.rows, &s.state, &s.cone_h);
             let ok = s.hess.factor();
@@ -542,6 +585,15 @@ fn primal(
             for d in s.dir.iter_mut() {
                 *d = -*d;
             }
+            stats.decrement = -0.5 * s.grad.iter().zip(&s.dir).map(|(g, d)| g * d).sum::<Real>();
+            if decrement_settled(stats.decrement, cost, cfg.tolerance) {
+                stats.converged = true;
+                break;
+            }
+        }
+        // Stop unconverged once the decrement is within the gradient's roundoff.
+        if stats.iterations >= cfg.iterations || stats.decrement <= p.roundoff(a, s) {
+            break;
         }
         let alpha = p.line_search(cfg, a, s, &mut stats.line_search_evaluations);
         stats.iterations += 1;
@@ -555,10 +607,6 @@ fn primal(
         stats.improvement = p.scale * (cost - new_cost);
         cost = new_cost;
         stats.gradient = p.gradient(s);
-        if stats.improvement < cfg.tolerance || stats.gradient < cfg.tolerance {
-            stats.converged = true;
-            break;
-        }
         if !newton {
             s.trial.copy_from_slice(&s.mgrad);
             s.mgrad.copy_from_slice(&s.grad);
@@ -572,6 +620,14 @@ fn primal(
         }
     }
     stats.cost = cost;
+}
+
+/// Ulps of each gradient term taken as its rounding error.
+const ROUNDOFF: Real = 16.0;
+
+/// Half a Newton decrement within `tolerance` of the cost's own scale.
+fn decrement_settled(half: Real, cost: Real, tolerance: Real) -> bool {
+    half <= tolerance * cost.abs().max(1.0)
 }
 
 /// Solve one constraint problem: minimize
@@ -676,4 +732,159 @@ pub(crate) fn solve_with_scratch(
     jac_tmul_add(rows, &out.force, &mut out.qfrc_constraint);
     out.stats = stats;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{FrictionCone, TreeWork};
+    use super::*;
+    use molla_sim::{SolImp, SolRef};
+
+    #[test]
+    fn a_stiff_kink_does_not_stop_the_newton_solve_short() {
+        let mut mass = TreeMass::new(&[-1, -1, -1]).unwrap();
+        for k in 0..3 {
+            mass.add(k, k, 1.0);
+        }
+        mass.factor().unwrap();
+        let (solref, solimp) = (SolRef::default(), SolImp::default());
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let mut rows = ConstraintRows::new(3, FrictionCone::Elliptic);
+        rows.add_equality(
+            &[&[(2, 1.0)], &[(2, 1.0)]],
+            &[0.0; 2],
+            &[0.0; 2],
+            solref,
+            solimp,
+            0,
+        )
+        .unwrap();
+        rows.add_limit(&[(0, half), (1, half)], 0.0, 0.0, 0.0, solref, solimp, 1)
+            .unwrap();
+        rows.add_limit(&[(0, -1.0)], 0.0, 0.0, 0.0, solref, solimp, 2)
+            .unwrap();
+        let pull = 3.5e-4;
+        let (offset, stop) = (20.0_f64.sqrt(), 1e-12);
+        rows.prepare_direct(
+            &mass,
+            &[offset, -offset, pull, -stop],
+            &[1.0, 1.0, 1.0, 1e-12],
+            &[1.0; 4],
+            &mut TreeWork::default(),
+        )
+        .unwrap();
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            iterations: 64,
+            tolerance: 1e-14,
+            ls_tolerance: 1e-10,
+            warm_start: false,
+            ..ConvexSolverConfig::default()
+        };
+        let mut out = ConstraintSolution::default();
+        solve_constraints(&config, &mass, &rows, &[0.0; 3], &[0.0; 3], None, &mut out).unwrap();
+        let stats = out.stats;
+        assert!(stats.converged && stats.iterations >= 2, "{stats:?}");
+        assert!((stats.cost - 20.0).abs() < 1e-6, "{stats:?}");
+        let y = (pull - half * out.qacc[0]) * half / 1.5;
+        assert!(out.qacc[0] <= 2.0 * stop, "{:?}", out.qacc);
+        assert!(
+            (out.qacc[1] - y).abs() < 1e-12 * y,
+            "{:?} against {y}",
+            out.qacc
+        );
+    }
+
+    #[test]
+    fn a_solve_asked_past_its_roundoff_stops_there_unconverged() {
+        let mut mass = TreeMass::new(&[-1, 0]).unwrap();
+        mass.add(0, 0, 3.0);
+        mass.add(1, 1, 0.5);
+        mass.add(1, 0, 0.4);
+        mass.factor().unwrap();
+        let (solref, solimp) = (SolRef::default(), SolImp::default());
+        let mut rows = ConstraintRows::new(2, FrictionCone::Elliptic);
+        rows.add_equality(&[&[(0, 1.0), (1, 0.3)]], &[0.0], &[0.0], solref, solimp, 0)
+            .unwrap();
+        rows.add_limit(&[(1, 1.0)], 0.0, 0.0, 0.0, solref, solimp, 1)
+            .unwrap();
+        rows.prepare_direct(
+            &mass,
+            &[7.0, 2.5],
+            &[1e-9, 1e-6],
+            &[1.0; 2],
+            &mut TreeWork::default(),
+        )
+        .unwrap();
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            iterations: 64,
+            tolerance: 0.0,
+            warm_start: false,
+            ..ConvexSolverConfig::default()
+        };
+        let mut out = ConstraintSolution::default();
+        solve_constraints(
+            &config,
+            &mass,
+            &rows,
+            &[1.0, -2.0],
+            &[2.2, -0.6],
+            None,
+            &mut out,
+        )
+        .unwrap();
+        let stats = out.stats;
+        assert!(stats.iterations < 16, "{stats:?}");
+        assert!(stats.converged == (stats.decrement == 0.0), "{stats:?}");
+    }
+
+    #[test]
+    fn a_warm_start_within_the_newton_decrement_takes_no_iteration() {
+        let mut mass = TreeMass::new(&[-1]).unwrap();
+        mass.add(0, 0, 1.0);
+        mass.factor().unwrap();
+        let mut rows = ConstraintRows::new(1, FrictionCone::Elliptic);
+        rows.add_equality(
+            &[&[(0, 1.0)]],
+            &[0.0],
+            &[0.0],
+            SolRef::default(),
+            SolImp::default(),
+            0,
+        )
+        .unwrap();
+        let stiffness = 1e6;
+        rows.prepare_direct(
+            &mass,
+            &[0.0],
+            &[1.0 / stiffness],
+            &[1.0],
+            &mut TreeWork::default(),
+        )
+        .unwrap();
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            iterations: 64,
+            tolerance: 1e-14,
+            warm_start: true,
+            ..ConvexSolverConfig::default()
+        };
+        let warm = [1.0 / (1.0 + stiffness) + 1e-11];
+        let mut out = ConstraintSolution::default();
+        solve_constraints(&config, &mass, &rows, &[1.0], &[1.0], Some(&warm), &mut out).unwrap();
+        let stats = out.stats;
+        assert!(
+            stats.warm_start_used && stats.converged && stats.iterations == 0,
+            "{stats:?}"
+        );
+    }
+
+    #[test]
+    fn the_stop_scales_with_the_cost() {
+        assert!(decrement_settled(1e-13, 20.0, 1e-14));
+        assert!(!decrement_settled(3e-13, 20.0, 1e-14));
+        assert!(decrement_settled(1e-14, 1e-6, 1e-14));
+        assert!(!decrement_settled(2e-14, 1e-6, 1e-14));
+    }
 }
