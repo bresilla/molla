@@ -405,7 +405,7 @@ fn texture_bindings_validate_and_reset_with_the_model() {
     assert_eq!(scene.mesh_uvs(0).unwrap().len(), 4);
     assert_eq!(
         scene.appearance_device_bytes(),
-        16 * (3 * 6 + 16 + 16 + 128 + 128 + 16)
+        16 * (6 * 6 + 16 + 16 + 128 + 128 + 16)
     );
     scene.replace_model(engine, &setup.model).unwrap();
     assert_eq!(scene.texture_count(), 0);
