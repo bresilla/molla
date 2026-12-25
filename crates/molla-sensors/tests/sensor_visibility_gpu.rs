@@ -187,7 +187,7 @@ fn nearest(o: Vec3, d: Vec3, visible: [bool; SOLIDS]) -> Option<(usize, Real)> {
 
 /// [`nearest`] unless a ray `eps` off `d` picks another solid, as near an edge.
 fn settled(o: Vec3, d: Vec3, visible: [bool; SOLIDS]) -> Option<Option<(usize, Real)>> {
-    let eps = 2e-3;
+    let eps = 2e-4;
     let want = nearest(o, d, visible);
     let offsets = [Vec3::Y, -Vec3::Y, Vec3::Z, -Vec3::Z];
     let stable = offsets
@@ -466,7 +466,7 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
         let depth = camera.download_depth(engine).unwrap().to_vec();
         let color = camera.download_hdr_color(engine).unwrap().to_vec();
         let visible = visible_with(&hidden, BodyId::NONE);
-        let (mut shaded, mut empty, mut unveiled, mut footprint) = (0, 0, 0, 0);
+        let (mut shaded, mut empty, mut behind, mut footprint) = (0, 0, 0, 0);
         for y in 0..height {
             for x in 0..width {
                 let i = camera.pixel_index(0, x, y);
@@ -478,14 +478,10 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
                     shape[i]
                 );
                 footprint += usize::from(nearest(EYE, d, visible).is_some());
-                let want = settled(EYE, d, visible);
                 let unmasked = nearest(EYE, d, every).map(|h| h.0);
-                if want.is_some() && unmasked.is_some_and(|k| hidden.contains(&k)) {
-                    unveiled += 1;
-                }
-                let Some(want) = want else {
-                    continue;
-                };
+                behind += usize::from(unmasked.is_some_and(|k| hidden.contains(&k)));
+                let want = settled(EYE, d, visible)
+                    .unwrap_or_else(|| panic!("{what}: camera ray grazes an edge"));
                 let Some((k, t)) = want else {
                     assert_eq!(shape[i], u32::MAX, "{what}: expected a miss");
                     assert!(depth[i] < 0.0, "{what}: miss depth {}", depth[i]);
@@ -500,9 +496,8 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
                 );
                 let p = EYE + d * t;
                 let ray = sun.shadow_ray(p, -Vec3::X, t, RANGE).unwrap();
-                let Some(blocker) = settled(ray.origin, ray.direction, visible) else {
-                    continue;
-                };
+                let blocker = settled(ray.origin, ray.direction, visible)
+                    .unwrap_or_else(|| panic!("{what}: shadow ray grazes an edge"));
                 if view == 0b1 && blocker.is_none() {
                     let unmasked = settled(ray.origin, ray.direction, every).flatten();
                     blocked_by_hidden_a += usize::from(unmasked.is_some_and(|h| h.0 == 0));
@@ -514,21 +509,19 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
                 shaded += 1;
             }
         }
+        let misses = (width * height) as usize - footprint;
         eprintln!(
-            "view {view:#b}: {shaded} of {footprint} hits and {empty} misses match the closed form; \
-             {unveiled} settled pixels look past masked shapes"
+            "view {view:#b}: {shaded} of {footprint} hits and {empty} of {misses} misses match \
+             the closed form; {behind} pixels look past masked shapes"
         );
         assert!(
-            footprint > 0 && shaded + width as usize >= footprint,
-            "view {view:#b}: {shaded} of {footprint} hit pixels checked"
+            footprint > 0 && shaded == footprint && empty == misses,
+            "view {view:#b}: {shaded} of {footprint} hits and {empty} of {misses} misses checked"
         );
-        assert!(empty >= 300, "view {view:#b}: {empty} misses checked");
-        if view == 0b1 {
-            assert!(
-                unveiled >= 100,
-                "view {view:#b}: {unveiled} pixels behind A"
-            );
-        }
+        assert!(
+            view != 0b1 || behind > 0,
+            "view {view:#b}: nothing behind A"
+        );
     }
     eprintln!("{blocked_by_hidden_a} lit pixels of B lie in the shadow of the hidden A");
     assert!(blocked_by_hidden_a >= 10);
