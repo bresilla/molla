@@ -277,3 +277,67 @@ fn trace(@builtin(global_invocation_id) gid: vec3<u32>) {
     hit_point[i] = vec4<f32>(best.point, best.uv.x);
     hit_normal[i] = vec4<f32>(best.normal, best.uv.y);
 }
+
+// Pixel boxes of labelled shapes, ten words per camera and label: the tight box and count of
+// the pixels whose nearest hit is the shape, then the loose box and count of the pixels whose
+// ray meets the shape at all. Frame: image width, height, label count, label map length.
+@group(0) @binding(13) var<storage, read> label_of: array<u32>;
+@group(0) @binding(14) var<storage, read_write> boxes: array<atomic<u32>>;
+@group(1) @binding(1) var<uniform> frame: vec4<u32>;
+
+fn label_slot(shape: u32, camera: u32) -> u32 {
+    if (shape >= frame.w || label_of[shape] == 0xffffffffu) { return 0xffffffffu; }
+    return (camera * frame.z + label_of[shape]) * 10u;
+}
+fn grow(slot: u32, x: u32, y: u32) {
+    atomicMin(&boxes[slot], x);
+    atomicMin(&boxes[slot + 1u], y);
+    atomicMax(&boxes[slot + 2u], x);
+    atomicMax(&boxes[slot + 3u], y);
+    atomicAdd(&boxes[slot + 4u], 1u);
+}
+fn meet(shape: u32, slot: u32, x: u32, y: u32, ro: vec3<f32>, rd: vec3<f32>, len: f32, ray_world: i32, exclude: i32) {
+    if (slot == 0xffffffffu || !visible(shape, ray_world, exclude)) { return; }
+    let hit = shape_hit(shape, ro, rd, len);
+    if (hit.shape >= 0 && hit.t > 0.0 && hit.t < params.max_distance) { grow(slot + 5u, x, y); }
+}
+
+@compute @workgroup_size(64)
+fn footprint(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= params.count) { return; }
+    let nearest = hit_shape[i];
+    if (nearest == -2) { return; }
+    let pixels = frame.x * frame.y;
+    let camera = i / pixels;
+    let x = (i % pixels) % frame.x;
+    let y = (i % pixels) / frame.x;
+    if (nearest >= 0) {
+        let slot = label_slot(u32(nearest), camera);
+        if (slot != 0xffffffffu) { grow(slot, x, y); }
+    }
+    let ro = origins[i].xyz;
+    let ray_world = i32(origins[i].w) - 1;
+    let exclude = i32(directions[i].w) - 1;
+    let rd = ray_scaled_direction(directions[i].xyz);
+    let len = length(rd);
+    if (len < 1e-12) { return; }
+    let limit = (params.max_distance * (1.0 + 1e-5) + 1e-5) / len;
+    var index = params.root;
+    while (index != 0xffffffffu) {
+        let node = nodes[index];
+        var next = node.escape;
+        if (intersects_box(ro, rd, lower[index].xyz, upper[index].xyz, limit)) {
+            if (node.left == 0xffffffffu) {
+                meet(node.shape, label_slot(node.shape, camera), x, y, ro, rd, len, ray_world, exclude);
+            } else {
+                next = node.right;
+            }
+        }
+        index = next;
+    }
+    for (var p = 0u; p < params.plane_count; p++) {
+        let plane = shapes[params.plane_offset + p];
+        meet(plane, label_slot(plane, camera), x, y, ro, rd, len, ray_world, exclude);
+    }
+}

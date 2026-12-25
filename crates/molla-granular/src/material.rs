@@ -27,12 +27,26 @@ impl Hardening {
     }
 }
 
+/// Yield surface of the plastic return in principal stress space.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum YieldSurface {
+    /// Drucker-Prager cone through the Mohr-Coulomb compression meridian,
+    /// stronger than Mohr-Coulomb away from triaxial compression.
+    #[default]
+    DruckerPrager,
+    /// Mohr-Coulomb pyramid `(t1 - t3) + (t1 + t3) sin(phi) <= 2 c cos(phi)`
+    /// on the largest and smallest principal stresses. The flow keeps volume,
+    /// so in plane-strain shear the medium fails at `atan(sin(phi))` (Davis
+    /// 1968), and heaps stand near that lower angle.
+    MohrCoulomb,
+}
+
 /// Elastoplastic description of one granular medium.
 ///
 /// Elasticity is Hencky (logarithmic strain) with Lame parameters derived
-/// from `youngs` and `poisson`; plasticity is a Drucker-Prager cone whose
-/// opening follows `friction_angle`, optionally hardened by plastic strain.
-/// Cohesion shifts the cone apex into tension, where a cap on the mean
+/// from `youngs` and `poisson`; plasticity returns isochorically onto the
+/// `yield_surface` set by `friction_angle`, optionally hardened by plastic
+/// strain. Cohesion shifts the apex into tension, where a cap on the mean
 /// stress bounds how hard the medium can be pulled apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GranularMaterial {
@@ -46,6 +60,8 @@ pub struct GranularMaterial {
     pub friction_angle: f32,
     /// Optional plastic-strain dependence of the friction angle.
     pub hardening: Option<Hardening>,
+    /// Surface the friction angle and cohesion define.
+    pub yield_surface: YieldSurface,
     /// Mohr-Coulomb cohesion, Pa; zero for dry grains.
     pub cohesion: f32,
     /// Largest mean tensile stress, Pa, capped at the cone apex
@@ -65,6 +81,7 @@ impl GranularMaterial {
             poisson: 0.3,
             friction_angle: 33.0,
             hardening: None,
+            yield_surface: YieldSurface::DruckerPrager,
             cohesion: 0.0,
             tensile_strength: 0.0,
             grain_diameter: 3.0e-4,

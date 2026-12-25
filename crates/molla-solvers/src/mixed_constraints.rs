@@ -7,7 +7,7 @@ use crate::{
     featherstone::JointEffort,
     joint_mass::MassSeed,
     penalty_contact::ContactForce,
-    rigid_rows::{self, Domain, Projection},
+    rigid_rows::{self, Domain, Projection, RowSolveStats},
 };
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
@@ -17,6 +17,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// How close (m or rad) a joint stop must come within one step to be a row.
 const STOP_REACH: Real = 0.02;
+/// Angular limit violation, over one radian plus the step's rotation, that
+/// the common prediction accepts.
+const PREDICTION_TOLERANCE: Real = 1e-12;
+/// Solves of the common response per step while predicting angular limits.
+const PREDICTION_PASSES: usize = 16;
 
 pub(crate) fn needed(scene: &RigidScene) -> Result<bool> {
     let model = scene.model();
@@ -156,14 +161,15 @@ pub(crate) fn apply(
             scene, input, output, dt, forces, selected, None, seed, implicit, efforts, loops,
         );
     }
+    let stops = react_angular_stops(scene, input, output, dt, selected)?;
     let base = output.joint_qd.host()?.to_vec();
     let mut prediction = base.clone();
     let original_forces = forces.to_vec();
-    let mut maximum_error = 0.0_f64;
-    for _ in 0..16 {
+    let mut pass = 0;
+    loop {
         output.joint_qd.host_mut()?.copy_from_slice(&base);
         forces.clone_from_slice(&original_forces);
-        let readings = apply_iteration(
+        let mut readings = apply_iteration(
             scene,
             input,
             output,
@@ -178,25 +184,80 @@ pub(crate) fn apply(
         )?;
         prediction.copy_from_slice(output.joint_qd.host()?);
         let q = input.joint_q.host()?;
-        let mut feasible = true;
-        maximum_error = 0.;
+        let mut residual: Real = 0.;
         for &(start, coord, lo, hi) in &angular {
             let half_delta = Vec3::from_slice(&prediction[start..start + 3]) * (0.5 * dt);
             let initial = Quat::from_xyzw(q[coord], q[coord + 1], q[coord + 2], q[coord + 3]);
             let rotation =
                 Quat::from_xyzw(half_delta.x, half_delta.y, half_delta.z, 1.).normalize() * initial;
+            let travel = 2. * half_delta.length();
             for row in crate::joint_angles::stops(rotation, lo, hi)? {
-                maximum_error = maximum_error.max(-row.error);
-                feasible &= row.error.is_finite() && row.error >= -1e-12;
+                if !row.error.is_finite() {
+                    return Err(Error::Solver(
+                        "non-finite common angular limit prediction".into(),
+                    ));
+                }
+                residual = residual.max(-row.error / (1. + travel));
             }
         }
-        if feasible {
+        if residual <= PREDICTION_TOLERANCE || pass + 1 == PREDICTION_PASSES {
+            readings.rows.absorb(stops);
+            readings.rows.absorb(RowSolveStats {
+                solves: usize::from(pass > 0),
+                passes: pass,
+                residual,
+                converged: residual <= PREDICTION_TOLERANCE,
+                ..RowSolveStats::default()
+            });
             return Ok(readings);
         }
+        pass += 1;
     }
-    Err(Error::Solver(format!(
-        "nonlinear common angular limit prediction did not converge: residual={maximum_error:e}"
-    )))
+}
+
+/// Coupled angular stop reactions of the selected articulations, from
+/// `input`'s rates to those in `output`; articulations the stops leave
+/// unchanged keep their rates.
+pub(crate) fn react_angular_stops(
+    scene: &RigidScene,
+    input: &State,
+    output: &mut State,
+    dt: Real,
+    selected: Option<&[bool]>,
+) -> Result<RowSolveStats> {
+    let model = scene.model();
+    let starts = model.articulation_start.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let start = input.joint_qd.host()?;
+    let rates = output.joint_qd.host_mut()?;
+    let mut acceleration: Vec<_> = rates.iter().zip(start).map(|(r, s)| (r - s) / dt).collect();
+    let mut mass = crate::joint_mass::JointMass::new(model, input);
+    let mut stats = RowSolveStats::default();
+    for art in 0..model.articulation_count {
+        let joints = starts[art] as usize..starts[art + 1] as usize;
+        if selected.is_some_and(|mask| !mask[art])
+            || !crate::joint_limits::has_mixed_stops(model, joints.clone(), false)?
+        {
+            continue;
+        }
+        let dofs = offsets[joints.start] as usize..offsets[joints.end] as usize;
+        let incoming = acceleration[dofs.clone()].to_vec();
+        stats.absorb(crate::joint_limits::react_scalar_stops(
+            model,
+            input,
+            art,
+            &mut acceleration,
+            dt,
+            false,
+            &mut mass,
+        )?);
+        if acceleration[dofs.clone()] != incoming[..] {
+            for k in dofs {
+                rates[k] = start[k] + dt * acceleration[k];
+            }
+        }
+    }
+    Ok(stats)
 }
 
 fn apply_iteration(

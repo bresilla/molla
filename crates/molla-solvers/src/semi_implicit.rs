@@ -2,7 +2,12 @@
 //!
 //! CPU path is a direct port of Newton's `integrate_rigid_body` (see
 //! `xtra/newton/newton/_src/solvers/solver.py`); the GPU path runs the
-//! same algorithm in WGSL via [`crate::kernels::IntegrateBodiesKernel`].
+//! same algorithm in WGSL via
+#![cfg_attr(feature = "gpu", doc = "[`crate::kernels::IntegrateBodiesKernel`].")]
+#![cfg_attr(
+    not(feature = "gpu"),
+    doc = "`kernels::IntegrateBodiesKernel` (`gpu` feature)."
+)]
 
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
@@ -64,7 +69,7 @@ impl GpuBackend {
 }
 
 /// Semi-implicit Euler integrator. Construct via [`Self::new_cpu`] or
-/// [`Self::new_gpu`].
+/// `Self::new_gpu` (`gpu` feature).
 pub struct SemiImplicitSolver {
     backend: SemiImplicitBackend,
 }

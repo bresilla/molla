@@ -1,11 +1,13 @@
-//! Hencky elasticity and Drucker-Prager return mapping on principal stretches.
+//! Hencky elasticity and Mohr-Coulomb or Drucker-Prager return mapping on principal stretches.
 //!
 //! These host functions define the constitutive update; the GPU kernels in
 //! `shaders/granular.wgsl` implement the same arithmetic.
 
 use glam::{Mat3, Vec3};
 
-use crate::material::{GranularMaterial, drucker_prager_alpha, drucker_prager_intercept};
+use crate::material::{
+    GranularMaterial, YieldSurface, drucker_prager_alpha, drucker_prager_intercept,
+};
 
 /// Singular value decomposition `F = U diag(sigma) V^T` with rotations `U`, `V`.
 /// `sigma` is sorted descending; only `sigma.z` can be negative (inverted `F`).
@@ -80,7 +82,7 @@ pub fn svd3(f: Mat3) -> Svd3 {
     }
 }
 
-/// Result of projecting a trial elastic state onto the Drucker-Prager cone.
+/// Result of projecting a trial elastic state onto the yield surface.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {
     /// Projected logarithmic principal strains `ln(sigma)`.
@@ -91,25 +93,32 @@ pub struct Projection {
     pub plastic: f32,
 }
 
-/// Constants of the return mapping onto `|dev tau| <= alpha (-tr tau) + k`
-/// with the mean stress `tr tau / 3` capped at `tension`.
+/// Constants of the return mapping with the mean stress `tr tau / 3` capped
+/// at `tension`: onto the Drucker-Prager cone `|dev tau| <= alpha (-tr tau) + k`,
+/// or onto the Mohr-Coulomb pyramid `(t1 - t3) + (t1 + t3) sin(phi) <= 2 c cos(phi)`
+/// over the largest and smallest principal Kirchhoff stresses `t1 >= t3`.
 #[derive(Clone, Copy, Debug)]
 pub struct Cone {
     pub mu: f32,
     pub lambda: f32,
+    pub surface: YieldSurface,
     pub alpha: f32,
     /// Cohesive intercept of the cone, Pa.
     pub k: f32,
-    /// Mean tensile stress cap, Pa, no higher than the apex `k / (3 alpha)`.
+    pub sin_phi: f32,
+    /// `2 c cos(phi)`, Pa.
+    pub coulomb: f32,
+    /// Mean tensile stress cap, Pa, no higher than the apex `c / tan(phi)`.
     pub tension: f32,
 }
 
 impl Cone {
-    /// Cone of `material` at friction angle `phi` in degrees.
+    /// Surface of `material` at friction angle `phi` in degrees.
     pub fn new(material: &GranularMaterial, phi: f32) -> Self {
         let (mu, lambda) = material.lame();
         let alpha = drucker_prager_alpha(phi);
         let k = drucker_prager_intercept(phi, material.cohesion);
+        let (sin_phi, cos_phi) = phi.to_radians().sin_cos();
         let tension = if alpha > 0.0 {
             material.tensile_strength.min(k / (3.0 * alpha))
         } else {
@@ -118,8 +127,11 @@ impl Cone {
         Self {
             mu,
             lambda,
+            surface: material.yield_surface,
             alpha,
             k,
+            sin_phi,
+            coulomb: 2.0 * material.cohesion * cos_phi,
             tension,
         }
     }
@@ -128,7 +140,8 @@ impl Cone {
 /// Return mapping of principal stretches `sigma` with stored volume correction `vc`.
 ///
 /// A trace beyond the tension cap is clamped to it and the excess is stored
-/// as separation; the deviatoric part then returns radially onto the cone.
+/// as separation; the deviatoric part then returns at that trace onto the
+/// surface, radially for the cone.
 pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
     let eps = Vec3::new(
         sigma.x.abs().max(1e-4).ln(),
@@ -143,6 +156,19 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
         (tr, 0.0)
     };
     let dev = eps - Vec3::splat(tr / 3.0);
+    if cone.surface == YieldSurface::MohrCoulomb {
+        let trial = if excess == 0.0 {
+            eps
+        } else {
+            dev + Vec3::splat(tr_e / 3.0)
+        };
+        let (log_strain, dgamma) = mohr_coulomb(trial, cone);
+        return Projection {
+            log_strain,
+            volume_correction: excess,
+            plastic: (dgamma * dgamma + excess * excess / 3.0).sqrt(),
+        };
+    }
     let norm = dev.length();
     let kappa = (3.0 * cone.lambda + 2.0 * cone.mu) / (2.0 * cone.mu);
     let dgamma = (norm + kappa * tr_e * cone.alpha - cone.k / (2.0 * cone.mu)).max(0.0);
@@ -163,6 +189,61 @@ pub fn project(sigma: Vec3, vc: f32, cone: Cone) -> Projection {
         volume_correction: excess,
         plastic: (dgamma * dgamma + excess * excess / 3.0).sqrt(),
     }
+}
+
+/// Isochoric return of log strains `e` onto the Mohr-Coulomb pyramid of
+/// `cone` at their trace: a step along `(-1, 0, 1)` in the sorted principal
+/// strains onto the main face, or along two such directions onto the edge the
+/// face step would cross. Returns the strains and the length of the plastic
+/// strain step.
+///
+/// The face and edge cases are those of the principal-stress return of de
+/// Souza Neto, Peric and Owen, Computational Methods for Plasticity (Wiley
+/// 2008), ch. 8, with zero dilatancy, taken in log strains: Hencky elasticity
+/// maps them to Kirchhoff stresses linearly. Their apex case has no
+/// counterpart: the step keeps the trace, which the cap in `project` holds at
+/// or below the apex, and the case test keeps both edge multipliers positive
+/// up to rounding, which is clamped.
+pub fn mohr_coulomb(e: Vec3, cone: Cone) -> (Vec3, f32) {
+    let (mu, s) = (cone.mu, cone.sin_phi);
+    let tr = e.x + e.y + e.z;
+    let tau = |x: f32| cone.lambda * tr + 2.0 * mu * x;
+    let yield_of = |a: f32, b: f32| tau(a) - tau(b) + (tau(a) + tau(b)) * s - cone.coulomb;
+    let mut order = [0usize, 1, 2];
+    order.sort_by(|&a, &b| e[b].total_cmp(&e[a]));
+    let [i1, i2, i3] = order;
+    let (e1, e2, e3) = (e[i1], e[i2], e[i3]);
+    let fa = yield_of(e1, e3);
+    if fa <= 0.0 {
+        return (e, 0.0);
+    }
+    let d = fa / (4.0 * mu);
+    let edge = |fb: f32, coupling: f32| {
+        let m = 2.0 * mu * coupling;
+        let det = 16.0 * mu * mu - m * m;
+        let da = (4.0 * mu * fa - m * fb) / det;
+        let db = (4.0 * mu * fb - m * fa) / det;
+        (da.max(0.0), db.max(0.0))
+    };
+    let (da, db, extension) = if e1 - d >= e2 && e2 >= e3 + d {
+        (d, 0.0, true)
+    } else if e1 - d < e2 {
+        let (da, db) = edge(yield_of(e2, e3), 1.0 - s);
+        (da, db, true)
+    } else {
+        let (da, dc) = edge(yield_of(e1, e2), 1.0 + s);
+        (da, dc, false)
+    };
+    let step = if extension {
+        Vec3::new(-da, -db, da + db)
+    } else {
+        Vec3::new(-(da + db), db, da)
+    };
+    let mut out = e;
+    out[i1] = e1 + step.x;
+    out[i2] = e2 + step.y;
+    out[i3] = e3 + step.z;
+    (out, step.length())
 }
 
 /// Deformation gradient after the return mapping: `f_trial` plus the change of
@@ -202,6 +283,191 @@ mod tests {
 
     fn damp() -> Cone {
         Cone::new(&GranularMaterial::damp_sand(), 33.0)
+    }
+
+    fn pyramid(m: GranularMaterial, phi: f32) -> Cone {
+        let m = GranularMaterial {
+            yield_surface: YieldSurface::MohrCoulomb,
+            ..m
+        };
+        Cone::new(&m, phi)
+    }
+
+    fn coulomb() -> Cone {
+        pyramid(GranularMaterial::damp_sand(), 33.0)
+    }
+
+    /// Pyramid value `(t1 - t3) + (t1 + t3) sin(phi) - coulomb` of log strains `eps`.
+    fn coulomb_yield(eps: Vec3, c: Cone) -> f32 {
+        let tau = hencky_kirchhoff(eps, c.mu, c.lambda);
+        let (t1, t3) = (tau.max_element(), tau.min_element());
+        t1 - t3 + (t1 + t3) * c.sin_phi - c.coulomb
+    }
+
+    fn sigma_of(eps: Vec3) -> Vec3 {
+        Vec3::new(eps.x.exp(), eps.y.exp(), eps.z.exp())
+    }
+
+    /// Principal stresses `-(minor, major, major)` and `-(minor, minor, major)`
+    /// at `scale` times the Mohr-Coulomb strength of `c` for a minor
+    /// compression `minor`, sorted descending.
+    fn meridian_states(c: Cone, minor: f32, scale: f32) -> [Vec3; 2] {
+        let s = c.sin_phi;
+        let major = minor + scale * ((1.0 + s) / (1.0 - s) * minor + c.coulomb / (1.0 - s) - minor);
+        [
+            -Vec3::new(minor, major, major),
+            -Vec3::new(minor, minor, major),
+        ]
+    }
+
+    #[test]
+    fn coulomb_pyramid_holds_on_both_meridians() {
+        let c = coulomb();
+        let dp = damp();
+        for minor in [0.0f32, 400.0, 3000.0] {
+            for tau in meridian_states(c, minor, 0.97) {
+                let eps = strain_of(tau, c);
+                let p = project(sigma_of(eps), 0.0, c);
+                assert_eq!(p.plastic, 0.0, "{tau}");
+            }
+            for tau in meridian_states(c, minor, 1.05) {
+                let eps = strain_of(tau, c);
+                let p = project(sigma_of(eps), 0.0, c);
+                assert!(p.plastic > 0.0, "{tau}");
+                let f = coulomb_yield(p.log_strain, c);
+                assert!(f.abs() < 2e-3 * (c.coulomb + minor), "{tau}: f {f}");
+                let (tr_in, tr_out) = (eps.element_sum(), p.log_strain.element_sum());
+                assert!((tr_in - tr_out).abs() < 1e-6);
+            }
+            let wide = meridian_states(c, minor, 1.05)[0];
+            let held = project(sigma_of(strain_of(wide, dp)), 0.0, dp);
+            assert_eq!(held.plastic, 0.0, "the cone is wider at {wide}");
+        }
+    }
+
+    #[test]
+    fn coulomb_edge_returns_keep_the_paired_stresses_equal() {
+        let c = coulomb();
+        for tau in meridian_states(c, 500.0, 1.6) {
+            let p = project(sigma_of(strain_of(tau, c)), 0.0, c);
+            let out = hencky_kirchhoff(p.log_strain, c.mu, c.lambda);
+            assert!(coulomb_yield(p.log_strain, c).abs() < 2e-3 * c.coulomb);
+            let pair = if tau.y == tau.z {
+                (out.y, out.z)
+            } else {
+                (out.x, out.y)
+            };
+            assert!((pair.0 - pair.1).abs() < 1e-2 * c.coulomb, "{tau} to {out}");
+        }
+        let face = Vec3::new(-500.0, -2500.0, -6000.0);
+        let p = project(sigma_of(strain_of(face, c)), 0.0, c);
+        let out = hencky_kirchhoff(p.log_strain, c.mu, c.lambda);
+        assert!(coulomb_yield(p.log_strain, c).abs() < 2e-3 * c.coulomb);
+        let mean_in = face.element_sum() / 3.0;
+        assert!((out.y - face.y).abs() < 1e-3 * mean_in.abs(), "{out}");
+    }
+
+    #[test]
+    fn coulomb_returns_keep_the_trial_gradient_when_elastic() {
+        let start = loaded_gradient(Vec3::new(0.9991, 0.9987, 0.9962));
+        let mut f = start;
+        for _ in 0..1000 {
+            let s = svd3(f);
+            let p = project(s.sigma, 0.0, coulomb());
+            assert_eq!(p.plastic, 0.0);
+            f = returned_gradient(f, &s, p.log_strain);
+        }
+        assert_eq!(f, start);
+    }
+
+    #[test]
+    fn coulomb_returns_land_on_the_pyramid_in_stress_order() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0
+        };
+        for c in [coulomb(), pyramid(GranularMaterial::dry_sand(), 33.0)] {
+            let scale = 4.0 * (c.coulomb + 2000.0);
+            for _ in 0..4000 {
+                let tau = Vec3::new(next(), next(), next()) * scale - Vec3::splat(0.5 * scale);
+                let eps = strain_of(tau, c);
+                let p = project(sigma_of(eps), 0.0, c);
+                let out = hencky_kirchhoff(p.log_strain, c.mu, c.lambda);
+                let f = coulomb_yield(p.log_strain, c);
+                assert!(f < 2e-3 * scale, "{tau} to {out}: f {f}");
+                if p.volume_correction == 0.0 {
+                    let drift = (eps.element_sum() - p.log_strain.element_sum()).abs();
+                    assert!(drift < 1e-6, "{tau}: trace moved {drift}");
+                    if p.plastic > 0.0 {
+                        assert!(f.abs() < 2e-3 * scale, "{tau} to {out}: off by {f}");
+                    }
+                }
+                for (a, b) in [(0, 1), (1, 2), (0, 2)] {
+                    if tau[a] > tau[b] {
+                        assert!(out[a] >= out[b] - 1e-3 * scale, "{tau} to {out}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn coulomb_pyramid_shares_the_cone_apex() {
+        let m = GranularMaterial::damp_sand();
+        let c = coulomb();
+        let (sin_phi, cos_phi) = 33.0f32.to_radians().sin_cos();
+        assert!((c.sin_phi - sin_phi).abs() < 1e-6);
+        assert!((c.coulomb - 2.0 * m.cohesion * cos_phi).abs() < 1e-3);
+        let apex = m.cohesion * cos_phi / sin_phi;
+        let bulk = c.lambda + 2.0 * c.mu / 3.0;
+        assert!(coulomb_yield(Vec3::splat(apex / bulk / 3.0), c).abs() < 1e-3 * m.cohesion);
+        assert!(c.tension <= apex && damp().tension <= apex);
+    }
+
+    /// Steady simple shear of the non-dilatant pyramid at small elastic strain
+    /// mobilises `atan(sin(phi))` on the shear plane, the plane-strain strength
+    /// Davis (1968) gives a Mohr-Coulomb material that flows without dilation.
+    #[test]
+    fn simple_shear_mobilises_the_davis_angle() {
+        for phi in [22.0f32, 33.0, 40.0] {
+            let m = GranularMaterial::dry_sand();
+            let c = pyramid(
+                GranularMaterial {
+                    youngs: 10.0 * m.youngs,
+                    ..m
+                },
+                phi,
+            );
+            let shear = Mat3::from_cols(Vec3::X, Vec3::new(1e-5, 1.0, 0.0), Vec3::Z);
+            let mut f = Mat3::from_diagonal(Vec3::splat(0.999));
+            for _ in 0..20000 {
+                let trial = shear * f;
+                let s = svd3(trial);
+                f = returned_gradient(trial, &s, project(s.sigma, 0.0, c).log_strain);
+            }
+            let s = svd3(f);
+            let eps = Vec3::new(s.sigma.x.ln(), s.sigma.y.ln(), s.sigma.z.ln());
+            let tau = kirchhoff_tensor(s.u, hencky_kirchhoff(eps, c.mu, c.lambda));
+            let angle = (tau.col(1).x / -tau.col(1).y).atan().to_degrees();
+            let davis = phi.to_radians().sin().atan().to_degrees();
+            assert!(
+                (angle - davis).abs() < 0.25,
+                "phi {phi}: mobilised {angle}, Davis {davis}"
+            );
+        }
+    }
+
+    #[test]
+    fn dry_coulomb_face_cannot_stand_with_a_free_normal() {
+        let c = pyramid(GranularMaterial::dry_sand(), 33.0);
+        for tau in [
+            Vec3::new(0.0, -200.0, -200.0),
+            Vec3::new(0.0, -50.0, -200.0),
+        ] {
+            let p = project(sigma_of(strain_of(tau, c)), 0.0, c);
+            assert!(p.plastic > 0.0, "{tau}");
+        }
     }
 
     fn yield_value(eps: Vec3, c: Cone) -> f32 {

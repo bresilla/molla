@@ -232,7 +232,7 @@ impl Tracked {
                 let p = pose.transform_point(
                     p + Vec3::Y * -(self.spec.roller_drop + self.spec.roller_radius),
                 );
-                p.with_y(2.0 * super::car::DECAL)
+                p.with_y(super::car::MARK)
             })
             .collect()
     }

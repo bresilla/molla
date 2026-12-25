@@ -12,7 +12,6 @@ with MLS-MPM and affine (APIC) transfers on a block-sparse background grid.
 | `Collider` | analytic half-space, sphere, box, capsule, cylinder or sampled SDF grid, with Coulomb friction |
 | `Body` | collider integrated on the GPU against the grains (`body_update`) |
 | `DrivenWheel` | rigid wheel driven at a set forward speed and slip, free to sink under a vertical load |
-| `terramechanics` | Wong-Reece rigid-wheel reference: Bekker pressure-sinkage and Janosi-Hanamoto shear |
 | `measure` | height fields, heap slope, radial profile and deposit front of a particle set |
 | `cpu` | single-threaded host implementation of the GPU substep |
 
@@ -24,6 +23,27 @@ log-strains. A stored volume correction lets separated grains carry no stress
 until they touch again. Cohesion shifts the cone into tension, matched to
 Mohr-Coulomb in triaxial compression, and a cap on the mean stress bounds how
 hard damp sand can be pulled apart.
+
+`YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
+with the face and edge returns of de Souza Neto, Peric and Owen
+(Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
+material that keeps its volume while it flows fails in plane strain at
+`atan(sin(phi))`, not `phi` (Davis 1968, Theories of plasticity and the
+failure of soil masses), and the pyramid's heaps stand near that lower
+angle. Pick it where shear should follow a non-dilatant Mohr-Coulomb material,
+as in comparisons with zero-dilatancy plasticity solutions; keep the cone
+where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
+5 mm cells, in degrees:
+
+| friction angle | cone heap | pyramid heap | `atan(sin(phi))` |
+|---|---|---|---|
+| 22 | 24.7 | 21.1 | 20.5 |
+| 33 | 31.3 | 28.8 | 28.6 |
+| 40 | 36.1 | 32.3 | 32.7 |
+
+Each face of the domain box is a frictional wall or, with
+`GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
+and a free tangent, so half a symmetric scene runs as the whole.
 
 ## Stepping
 
@@ -88,13 +108,17 @@ wrench goes through the persistent body force, not a host force callback.
 
 | Lane | Checks |
 |---|---|
-| `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, terramechanics |
+| `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, and the Wong-Reece oracle of the wheel lane |
 | `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
-| `make test-granular-repose` | angle of repose of a poured heap |
+| `make test-granular-repose` | angle of repose of a poured heap, on the cone and on the pyramid |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
 | `make test-granular-silo` | silo discharge against Beverloo |
 | `make test-granular-bodies` | resting box load, penetration against impact energy |
-| `make test-granular-wheel` | plate sinkage and wheel loads against Wong-Reece |
+| `make test-granular-wheel` | plate sinkage and wheel loads against a Wong-Reece oracle kept in `tests/wong_reece` |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
+| `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
+| `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
+| `make test-granular-agarwal` | wheel C on medium sand at a 5 mm grid against Agarwal et al. 2019: sinkage and torque within 1.5x the error of their MPM at 80 and 130 N; braking drawbar pull, with driven pull printed as a known gap; the change at 2.5 mm |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |
+| `make test-granular-mirror` | half a damp column against a mirror plane matches the whole column, collapsing and stretched |

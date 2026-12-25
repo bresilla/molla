@@ -6,11 +6,13 @@
 //!
 //! Run with `make test-granular-wheel`.
 
-use molla_granular::terramechanics::{BekkerSoil, RigidWheel};
+mod wong_reece;
+
 use molla_granular::{
     Collider, ColliderShape, DrivenWheel, GranularConfig, GranularMaterial, GranularWorld,
     MaterialId, WheelReport,
 };
+use wong_reece::{WongReeceSoil, WongReeceWheel};
 
 const CELL: f32 = 0.005;
 const RADIUS: f32 = 0.1;
@@ -128,22 +130,22 @@ fn wheel_loads_follow_wong_reece_in_sign_and_size() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
     let (k, n) = plate_sinkage(&engine);
     let material = GranularMaterial::dry_sand();
-    let calibrated = BekkerSoil {
+    let calibrated = WongReeceSoil {
         density: f64::from(material.density),
         exponent: n,
         cohesive_modulus: 0.0,
         frictional_modulus: k,
         cohesion: 0.0,
         friction_angle: f64::from(material.friction_angle),
-        ..BekkerSoil::dry_sand()
+        ..WongReeceSoil::dry_sand()
     };
     println!(
         "plate sinkage: p = {:.3e} z^{n:.2} Pa ({:.1} kPa at 1 cm)",
         k,
         1e-3 * k * 0.01f64.powf(n)
     );
-    let model = RigidWheel::new(f64::from(RADIUS), f64::from(WIDTH));
-    let published = BekkerSoil::dry_sand();
+    let model = WongReeceWheel::new(f64::from(RADIUS), f64::from(WIDTH));
+    let published = WongReeceSoil::dry_sand();
     println!(
         "slip | MPM pull N, torque N m, sinkage mm | Wong-Reece calibrated | published dry sand"
     );
