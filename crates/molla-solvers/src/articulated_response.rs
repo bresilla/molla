@@ -122,6 +122,13 @@ impl<'a> ArticulatedResponse<'a> {
         self.factor(art, n)?.add_gram(projected, response)
     }
 
+    /// Joint-space mass matrix (`n x n`, row-major) the response factors for
+    /// `art`, when that factor is a full-rank Cholesky.
+    pub(crate) fn matrix(&mut self, art: usize, n: usize) -> Result<Option<&[Real]>> {
+        let full = self.factor(art, n)?.full_rank_cholesky(n).is_some();
+        Ok(full.then_some(self.masses[&art].0.as_slice()))
+    }
+
     pub(crate) fn solve(&mut self, art: usize, rhs: &[Real]) -> Result<Vec<Real>> {
         self.factor(art, rhs.len())?.solve(rhs)
     }
