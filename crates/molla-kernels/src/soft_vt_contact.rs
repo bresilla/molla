@@ -94,6 +94,8 @@ pub struct SoftVtContactKernel {
     materials: wgpu::Buffer,
     edges: wgpu::Buffer,
     tri_edges: wgpu::Buffer,
+    ring_offsets: wgpu::Buffer,
+    ring: wgpu::Buffer,
     pairs: wgpu::Buffer,
     slots: wgpu::Buffer,
     slot_count: wgpu::Buffer,
@@ -147,7 +149,7 @@ impl SoftVtContactKernel {
                 "molla::soft_vt_contact state",
                 &[Read, Read, Read, Read, Read, Write, Write],
             ),
-            layout("molla::soft_vt_contact topology", &[Read; 5]),
+            layout("molla::soft_vt_contact topology", &[Read; 7]),
             layout("molla::soft_vt_contact bvh", &[Write, Read, Read, Read]),
             layout(
                 "molla::soft_vt_contact pairs",
@@ -274,12 +276,26 @@ impl SoftVtContactKernel {
                 bytemuck::cast_slice(&tri_edges),
                 storage,
             ),
+            ring_offsets: upload(
+                "molla::soft_vt_contact ring offsets",
+                bytemuck::cast_slice(&model.soft_vertex_ring_offsets),
+                storage,
+            ),
+            ring: upload(
+                "molla::soft_vt_contact rings",
+                bytemuck::cast_slice(&model.soft_vertex_ring),
+                storage,
+            ),
             pairs: scratch(
                 "molla::soft_vt_contact pairs",
                 u64::from(pair_capacity) * PAIR_BYTES,
             ),
             slots: scratch("molla::soft_vt_contact slots", n * u64::from(SLOTS) * 4),
-            slot_count: scratch("molla::soft_vt_contact slot count", (n + 1) * 4),
+            slot_count: upload(
+                "molla::soft_vt_contact slot count",
+                &vec![0u8; ((n + 1) * 4).max(16) as usize],
+                storage | wgpu::BufferUsages::COPY_SRC,
+            ),
             load_keys: scratch(
                 "molla::soft_vt_contact load keys",
                 owners * u64::from(SLOTS) * 4,
@@ -477,7 +493,12 @@ impl SoftVtContactKernel {
             ],
         );
         self.encode(&groups, &[(&self.pipe_restitute, 1)]);
-        self.read_count()
+        self.read_word(&self.load_count, self.particle_count + self.edge_count)
+    }
+
+    /// Pairs of the last gather or re-detection, before the capacity cut.
+    pub fn pair_count(&self) -> Result<u32> {
+        self.read_word(&self.slot_count, self.particle_count)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -543,6 +564,8 @@ impl SoftVtContactKernel {
                 self.materials.clone(),
                 self.edges.clone(),
                 self.tri_edges.clone(),
+                self.ring_offsets.clone(),
+                self.ring.clone(),
             ],
             vec![
                 lbvh.primitive_aabb_buffer().clone(),
@@ -608,7 +631,7 @@ impl SoftVtContactKernel {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
-    fn read_count(&self) -> Result<u32> {
+    fn read_word(&self, buffer: &wgpu::Buffer, index: u32) -> Result<u32> {
         let staging = molla_core::gpu_create_buffer!(
             self.device,
             &wgpu::BufferDescriptor {
@@ -623,13 +646,7 @@ impl SoftVtContactKernel {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("molla::soft_vt_contact count readback"),
             });
-        encoder.copy_buffer_to_buffer(
-            &self.load_count,
-            u64::from(self.particle_count + self.edge_count) * 4,
-            &staging,
-            0,
-            4,
-        );
+        encoder.copy_buffer_to_buffer(buffer, u64::from(index) * 4, &staging, 0, 4);
         self.queue.submit(std::iter::once(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();

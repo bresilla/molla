@@ -54,7 +54,7 @@ pub use model::{Heightfield, Model, SdfShape, TriMesh};
 pub use muscle::{DEFAULT_TAU_ACTIVATION, DEFAULT_TENDON_STIFFNESS_RATIO, MuscleConfig};
 pub use soft_surface::{
     ClothMeshId, INVALID_VERT, SoftSurface, SoftSurfaceKind, compute_surface_edges,
-    compute_tet_surface_triangles, first_soft_crossing,
+    compute_tet_surface_triangles, first_soft_crossing, soft_vertex_rings,
 };
 pub use state::State;
 pub use soft_material::{ClothMaterial, TetMaterial};

@@ -325,6 +325,8 @@ pub struct ModelBuilder {
     // Stage 33.3 — per-mesh "self-collision enabled" toggle.
     tet_mesh_self_collision: Vec<bool>,
     cloth_mesh_self_collision: Vec<bool>,
+    /// Edge rings within which a soft surface ignores contact with itself; `None` is 2.
+    soft_self_contact_rings: Option<u32>,
     // Stage 33.5 — per-mesh friction/restitution overrides for the
     // soft-surface registry.
     tet_mesh_friction: Vec<Real>,
@@ -912,7 +914,8 @@ impl ModelBuilder {
             self.tet_plastic_strain.push(0.0);
             self.tet_yield_stress.push(material.plasticity.yield_stress);
             self.tet_hardening.push(material.plasticity.hardening);
-            self.tet_kinematic_hardening.push(material.plasticity.kinematic_hardening);
+            self.tet_kinematic_hardening
+                .push(material.plasticity.kinematic_hardening);
         }
         // Push the closing CSR offset (next mesh starts here).
         self.tet_mesh_offsets
@@ -1189,6 +1192,13 @@ impl ModelBuilder {
         if cloth_mesh_id < self.cloth_mesh_self_collision.len() {
             self.cloth_mesh_self_collision[cloth_mesh_id] = enable;
         }
+    }
+
+    /// Set the edge rings within which a self-colliding surface makes no contact pairs: a
+    /// vertex never pairs with a triangle, nor an edge with an edge, that has a vertex fewer
+    /// than `rings` edges away from it. 1 drops only incident primitives; the default is 2.
+    pub fn set_soft_self_contact_rings(&mut self, rings: u32) {
+        self.soft_self_contact_rings = Some(rings.max(1));
     }
 
     /// Stage 33.5 — set the Coulomb friction coefficient for a tet
@@ -2775,7 +2785,10 @@ impl ModelBuilder {
             cloth::element_adjacency(particle_count, &self.hinge_indices, 4);
         let mut element_pairs = cloth::element_pairs(&self.membrane_indices, 3);
         element_pairs.extend(cloth::element_pairs(&self.hinge_indices, 4));
-        element_pairs.extend(cloth::coupled_hinge_pairs(&self.hinge_indices, &self.hinge_coupling));
+        element_pairs.extend(cloth::coupled_hinge_pairs(
+            &self.hinge_indices,
+            &self.hinge_coupling,
+        ));
         let (hinge_coupling_offsets, hinge_coupling_hinges, hinge_coupling_stiffness) =
             cloth::hinge_coupling_csr(self.hinge_stiffness.len(), &self.hinge_coupling);
         let (particle_color_count, particle_color_offsets, particle_indices_by_color) =
@@ -2925,38 +2938,11 @@ impl ModelBuilder {
             )));
         }
 
-        // Stage 33.3 — build the per-vertex incident-tri CSR over the
-        // flat `soft_surface_tris` array. One pass: count incidence
-        // per vertex, prefix-sum into offsets, then fill the payload.
-        // The self-collision filter in `gather_vt_contacts` walks this
-        // in O(incident-tris-per-vertex) (typically 6 for tets / 6 for
-        // cloth) and skips candidate tris that are in the set.
-        let mut svit_offsets: Vec<u32> = vec![0u32; particle_count + 1];
-        for tri in &soft_surface_tris {
-            for &v in tri {
-                let v = v as usize;
-                if v < particle_count {
-                    svit_offsets[v + 1] += 1;
-                }
-            }
-        }
-        for i in 1..svit_offsets.len() {
-            svit_offsets[i] += svit_offsets[i - 1];
-        }
-        let total = *svit_offsets.last().unwrap_or(&0) as usize;
-        let mut svit: Vec<u32> = vec![0u32; total];
-        // Cursor copy of offsets → bumped per insertion.
-        let mut cursor: Vec<u32> = svit_offsets.clone();
-        for (tri_global, tri) in soft_surface_tris.iter().enumerate() {
-            for &v in tri {
-                let v = v as usize;
-                if v < particle_count {
-                    let pos = cursor[v] as usize;
-                    svit[pos] = tri_global as u32;
-                    cursor[v] += 1;
-                }
-            }
-        }
+        let (ring_offsets, ring) = crate::soft_vertex_rings(
+            particle_count,
+            &soft_surface_edges,
+            self.soft_self_contact_rings.unwrap_or(2),
+        );
 
         // Stage 42 v2 — build joint → muscle CSR before the Model
         // literal moves `joint_type` and `muscle_joint`.
@@ -3065,8 +3051,8 @@ impl ModelBuilder {
             ),
             soft_surfaces,
             soft_surface_tris,
-            soft_vertex_incident_tris_offsets: svit_offsets,
-            soft_vertex_incident_tris: svit,
+            soft_vertex_ring_offsets: ring_offsets,
+            soft_vertex_ring: ring,
             soft_surface_edges,
             #[cfg(feature = "gpu")]
             soft_surface_tris_gpu: None,
@@ -3082,7 +3068,10 @@ impl ModelBuilder {
             membrane_mu: Buffer::from_vec(self.membrane_mu, s),
             membrane_lambda: Buffer::from_vec(self.membrane_lambda, s),
             membrane_viscosity: Buffer::from_vec(self.membrane_viscosity, s),
-            vertex_adjacent_membranes_offsets: Buffer::from_vec(vertex_adjacent_membranes_offsets, s),
+            vertex_adjacent_membranes_offsets: Buffer::from_vec(
+                vertex_adjacent_membranes_offsets,
+                s,
+            ),
             vertex_adjacent_membranes: Buffer::from_vec(vertex_adjacent_membranes, s),
             hinge_count: self.hinge_stiffness.len(),
             hinge_indices: Buffer::from_vec(self.hinge_indices, s),

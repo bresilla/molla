@@ -61,6 +61,10 @@ const UNBOUNDED: f32 = 3.0e38;
 @group(1) @binding(3) var<storage, read> edges: array<vec4<u32>>;
 /// Edges of each soft triangle.
 @group(1) @binding(4) var<storage, read> tri_edges: array<vec4<u32>>;
+/// Offsets of each particle's self-contact ring.
+@group(1) @binding(5) var<storage, read> ring_offsets: array<u32>;
+/// Sorted particles of each self-contact ring.
+@group(1) @binding(6) var<storage, read> ring: array<u32>;
 
 @group(2) @binding(0) var<storage, read_write> tri_aabbs: array<Aabb>;
 @group(2) @binding(1) var<storage, read> bvh_nodes: array<LbvhNode>;
@@ -212,11 +216,22 @@ fn emit(kind: u32, ids: vec4<u32>, owner: u32, key: u32, mine: u32, theirs: u32,
     }
 }
 
+// Whether particle `w` is `v` or in the self-contact ring of `v`.
+fn near(v: u32, w: u32) -> bool {
+    if w == v { return true; }
+    for (var k = ring_offsets[v]; k < ring_offsets[v + 1u]; k++) {
+        if ring[k] == w { return true; }
+    }
+    return false;
+}
+
 fn consider_tri(v: u32, own: u32, t: u32) {
     let tri = tris[t];
     if tri.x == v || tri.y == v || tri.z == v { return; }
     let other = tri.w;
-    if other == own && surfaces[own].z == 0u { return; }
+    if other == own && (surfaces[own].z == 0u || near(v, tri.x) || near(v, tri.y) || near(v, tri.z)) {
+        return;
+    }
     let ids = vec4<u32>(tri.x, tri.y, tri.z, v);
     if pinned(ids) { return; }
     let q = closest_point_on_triangle(start(v), start(tri.x), start(tri.y), start(tri.z));
@@ -239,7 +254,10 @@ fn consider_edges(ea: u32, t: u32) {
         let b = edges[eb];
         if b.z != t { continue; }
         if b.x == a.x || b.x == a.y || b.y == a.x || b.y == a.y { continue; }
-        if a.w == b.w && surfaces[a.w].z == 0u { continue; }
+        if a.w == b.w && (surfaces[a.w].z == 0u || near(a.x, b.x) || near(a.x, b.y) || near(a.y, b.x)
+            || near(a.y, b.y)) {
+            continue;
+        }
         let ids = vec4<u32>(a.x, a.y, b.x, b.y);
         if pinned(ids) { continue; }
         let q0 = start(b.x);
