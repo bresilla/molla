@@ -1,6 +1,6 @@
 //! Stretch caps held inside the VBD solve: a soft membrane hung by two corners, alone or
-//! draped over a sphere, stops at its cap with no projection after the solve, and one hit
-//! by a dropped box holds together.
+//! draped over a sphere, stops at its cap with no projection after the solve, holds together
+//! at one iteration per substep, and one hit by a dropped box holds together.
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
@@ -48,9 +48,9 @@ fn run(model: &Model, solver: &mut VbdSolver, frames: usize, mut visit: impl FnM
     }
 }
 
-/// A 1 m sheet of a 100 N/m membrane hung by two corners; worst stretch over the last
-/// second of three.
-fn hung_sheet(cap: Option<Real>) -> Real {
+/// A 1 m sheet of a 100 N/m membrane hung by two corners, solved at `iterations` per
+/// substep; worst stretch over the last second of three.
+fn hung_sheet(cap: Option<Real>, iterations: usize) -> Real {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(1.0);
     let mut material = ClothMaterial::neo_hookean(1.0e5, 0.3, 1.0e-3, 0.2)
@@ -76,7 +76,7 @@ fn hung_sheet(cap: Option<Real>) -> Real {
     let model = b.build().unwrap();
     let edges = edges(&model, &grid);
     let mut solver = VbdSolver::new_cpu()
-        .with_iterations(12)
+        .with_iterations(iterations)
         .with_substeps(4)
         .with_stretch_limit_sweeps(0);
     let (mut frame, mut worst) = (0, 0.0);
@@ -91,8 +91,8 @@ fn hung_sheet(cap: Option<Real>) -> Real {
 
 #[test]
 fn hung_soft_sheet_stops_at_its_cap_inside_the_solve() {
-    let free = hung_sheet(None);
-    let capped = hung_sheet(Some(0.05));
+    let free = hung_sheet(None, 12);
+    let capped = hung_sheet(Some(0.05), 12);
     eprintln!(
         "hung sheet: worst stretch {:.2} % free, {:.2} % capped at 5 %",
         free * 100.0,
@@ -103,6 +103,21 @@ fn hung_soft_sheet_stops_at_its_cap_inside_the_solve() {
     assert!(
         capped >= 0.045,
         "capped sheet stops short of its cap at {capped}"
+    );
+}
+
+#[test]
+fn hung_capped_sheet_holds_together_at_one_iteration() {
+    let free = hung_sheet(None, 12);
+    let capped = hung_sheet(Some(0.05), 1);
+    eprintln!(
+        "hung sheet at one iteration: worst stretch {:.2} % capped at 5 %, {:.2} % free at 12",
+        capped * 100.0,
+        free * 100.0
+    );
+    assert!(
+        capped < free,
+        "capped sheet at one iteration stretches {capped}, the free one {free}"
     );
 }
 
