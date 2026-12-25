@@ -391,7 +391,7 @@ fn granular_sand_seen_by_a_camera_and_from_eight_meters() {
     let pixels = (0..height).flat_map(|y| (0..width).map(move |x| (x, y)));
     let rays = pixels.map(|(x, y)| {
         let i = camera.pixel_index(0, x, y);
-        let d = pose.rotation * projection.pixel_direction(x, y);
+        let d = pose.rotation * projection.pixel_ray(x, y).1;
         (
             pose.position,
             d,

@@ -11,7 +11,7 @@ jq -n -e --argjson target 0.30 --argjson tolerance 0.03 --slurpfile baseline art
 The original compact AG quadrotor has a tank, four articulated-looking arms,
 motor-driven propellers, landing skids, plumbing and four downward nozzles. Its
 rotors follow the integrated motor phases. This is a separate `--ag-spray` mode;
-the old orchard, flight lab and Mavic asset remain available.
+the orchard and flight lab modes remain available.
 
 The mission travels in a serpentine route over all 16 trees, returns to the first
 tree and holds. Every travel leg uses the bounded-jerk reference and existing

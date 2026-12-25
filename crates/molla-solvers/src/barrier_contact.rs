@@ -272,6 +272,8 @@ pub struct BarrierShell {
     strain_faces: Vec<usize>,
     strain_neighbors: Vec<Vec<u32>>,
     strain_weights: Vec<Real>,
+    /// Vertices of some non-adjacent vertex-triangle or edge-edge pair.
+    travel: Vec<bool>,
     /// Lagged friction contacts, rebuilt at each step start from the
     /// committed positions (IPC semi-implicit friction: the normal
     /// force λ and the contact frame are FROZEN for the whole step's
@@ -395,6 +397,7 @@ impl BarrierShell {
             strain_faces: Vec::new(),
             strain_neighbors: Vec::new(),
             strain_weights: Vec::new(),
+            travel: Vec::new(),
             lagged_friction: Vec::new(),
             lagged_pair_friction: Vec::new(),
             vertex_ksum,
@@ -734,6 +737,37 @@ impl BarrierShell {
             (Some(x), Some(y)) => x == y,
             _ => false,
         }
+    }
+
+    /// Marks the vertices that belong to at least one pair `self_candidates` may return.
+    fn travel_vertices(&self) -> Vec<bool> {
+        let mut travel = vec![false; self.positions.len()];
+        for tri in &self.triangles {
+            for v in 0..self.positions.len() as u32 {
+                if !tri.contains(&v) && !self.same_body(v, tri[0]) {
+                    travel[v as usize] = true;
+                    for &k in tri {
+                        travel[k as usize] = true;
+                    }
+                }
+            }
+        }
+        for i in 0..self.collision_edges.len() {
+            let e1 = self.collision_edges[i];
+            for j in (i + 1)..self.collision_edges.len() {
+                let e2 = self.collision_edges[j];
+                if e1[0] == e2[0] || e1[0] == e2[1] || e1[1] == e2[0] || e1[1] == e2[1] {
+                    continue;
+                }
+                if self.same_body(e1[0], e2[0]) || self.chain_neighbors(i, j) {
+                    continue;
+                }
+                for k in [e1[0], e1[1], e2[0], e2[1]] {
+                    travel[k as usize] = true;
+                }
+            }
+        }
+        travel
     }
 
     fn self_candidates(&self, x: &[Vec3]) -> Vec<SelfPair> {
@@ -1224,11 +1258,15 @@ impl BarrierShell {
         let mut alpha: Real = 1.0;
         // (Pinned vertices never move — p is zero on their rows — so
         // their below-surface anchors cannot truncate the step.)
-        // Global travel cap: no vertex moves more than d̂ in one
-        // accepted line-search step. This is what makes the 3·d̂
-        // candidate margin airtight (see `self_candidates`).
+        // Travel cap: no vertex of a possible self-contact pair moves more than d̂ in one
+        // accepted line-search step, so pairs outside the 3·d̂ margin stay outside d̂.
         if !self.triangles.is_empty() {
-            let p_max = p.iter().map(|q| q.length()).fold(0.0, Real::max);
+            let p_max = p
+                .iter()
+                .zip(&self.travel)
+                .filter(|(_, travel)| **travel)
+                .map(|(q, _)| q.length())
+                .fold(0.0, Real::max);
             if p_max > 0.0 {
                 alpha = alpha.min(self.params.dhat / p_max);
             }
@@ -1620,6 +1658,7 @@ impl BarrierShell {
             self.params.reject_intersecting_start,
         )?;
         self.strain_neighborhoods()?;
+        self.travel = self.travel_vertices();
         if !self.affine_bodies.is_empty() {
             return self.step_abd(h);
         }

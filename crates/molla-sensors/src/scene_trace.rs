@@ -77,6 +77,7 @@ impl SceneTrace {
         max_distance: f32,
         refresh_bounds: bool,
         until_rebuild: &mut u32,
+        view_mask: u32,
     ) -> Result<(u64, u64, u64, bool, bool)> {
         self.acceleration.preflight(engine, scene, state)?;
         let before = self.acceleration.stats();
@@ -114,6 +115,7 @@ impl SceneTrace {
             &outputs[3],
             &outputs[4],
             &outputs[5],
+            scene.masks().device_buffer_current()?,
         ];
         let parameters = [
             count,
@@ -125,7 +127,7 @@ impl SceneTrace {
                 .unwrap_or(u32::MAX),
             geometry.plane_offset,
             geometry.plane_count,
-            0,
+            view_mask,
             0,
             0,
         ];
@@ -150,6 +152,7 @@ impl SceneTrace {
                 count,
                 max_distance,
                 refresh_bounds,
+                view_mask,
             )?,
             None => (0, 0),
         };

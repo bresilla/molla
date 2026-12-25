@@ -10,7 +10,7 @@
 use molla_compute::Engine;
 use molla_core::WorldId;
 use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State};
+use molla_sim::{Contacts, Model, ModelBuilder, State, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
 /// Six-tet decomposition of a unit cube — same layout as the CPU
@@ -220,8 +220,7 @@ fn run_gpu_steps(
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let control = model.control();
     let contacts = Contacts::with_capacity(8);
     let dt: Real = 1.0 / 240.0;
@@ -240,8 +239,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.05)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.05);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -360,6 +358,120 @@ fn gpu_jelly_rests_on_cloth_no_passthrough() {
         assert!(
             p.x.is_finite() && p.y.is_finite() && p.z.is_finite(),
             "GPU particle {i} non-finite: {p:?}"
+        );
+    }
+}
+
+/// A 3³ soft tet cube 15 cm above a taut 16×16 cloth pinned on its edges; returns the model,
+/// the cube's first particle and count, and the cloth's first particle and count.
+fn fast_cube_over_cloth() -> (Model, u32, u32, u32, u32) {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.20);
+    let n = 16u32;
+    let (cloth, _, _) = b.add_cloth_grid(
+        Vec3::new(-0.3, 0.5, -0.3),
+        Vec3::new(0.6, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.6),
+        n,
+        n,
+        0.05,
+        0.02,
+        5.0e-6,
+        0.05,
+        WorldId(0),
+    );
+    for i in 0..n {
+        for p in [i, (n - 1) * n + i, i * n, i * n + n - 1] {
+            b.pin_particle(cloth + p);
+        }
+    }
+    let (nx, dx) = (3u32, 0.05);
+    let cube = cloth + n * n;
+    let origin = Vec3::new(-dx, 0.65, -dx);
+    for k in 0..nx {
+        for j in 0..nx {
+            for i in 0..nx {
+                let p = origin + Vec3::new(i as Real, j as Real, k as Real) * dx;
+                b.add_particle(p, 0.05, dx * 0.4, WorldId(0));
+            }
+        }
+    }
+    let at = |i: u32, j: u32, k: u32| cube + (k * nx + j) * nx + i;
+    let mut tets = Vec::new();
+    for k in 0..nx - 1 {
+        for j in 0..nx - 1 {
+            for i in 0..nx - 1 {
+                tets.extend_from_slice(&cube_to_six_tets([
+                    at(i, j, k),
+                    at(i + 1, j, k),
+                    at(i, j + 1, k),
+                    at(i + 1, j + 1, k),
+                    at(i, j, k + 1),
+                    at(i + 1, j, k + 1),
+                    at(i, j + 1, k + 1),
+                    at(i + 1, j + 1, k + 1),
+                ]));
+            }
+        }
+    }
+    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
+    b.add_tet_mesh_per_material(&tets, &materials, &vec![0; tets.len()], None)
+        .unwrap();
+    (b.build().unwrap(), cube, nx * nx * nx, cloth, n * n)
+}
+
+/// GPU port of the CPU `fast_soft_impact_no_tunnel`: the cube launched at 5 m/s stops on the
+/// cloth with no CCD pass, at 8 and 32 iterations. No cube vertex drops more than 1 mm below the
+/// lowest cloth vertex and the cube leaves no faster than it arrived.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_vt_contact_gpu"]
+fn gpu_fast_soft_impact_does_not_tunnel() {
+    for iterations in [8, 32] {
+        let (model, cube, cube_count, cloth, cloth_count) = fast_cube_over_cloth();
+        let engine = Engine::new_gpu().expect("GPU adapter required");
+        let device = engine.device().unwrap().clone();
+        let queue = engine.queue().unwrap().clone();
+        let mut model = model;
+        model.upload_to_device(&device, &queue).unwrap();
+        let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+        for v in &mut a.particle_qd.host_mut().unwrap()[cube as usize..(cube + cube_count) as usize]
+        {
+            *v = Vec3::new(0.0, -5.0, 0.0);
+        }
+        a.upload_to_device(&device, &queue).unwrap();
+        b.upload_to_device(&device, &queue).unwrap();
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(iterations)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(0.02);
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let cube_range = cube as usize..(cube + cube_count) as usize;
+        let cloth_range = cloth as usize..(cloth + cloth_count) as usize;
+        let (mut gap, mut rebound) = (Real::INFINITY, Real::NEG_INFINITY);
+        for _ in 0..60 {
+            solver
+                .step(&model, &a, &control, &contacts, 1.0 / 120.0, &mut b)
+                .unwrap();
+            std::mem::swap(&mut a, &mut b);
+            a.particle_q.download(&device, &queue).unwrap();
+            a.particle_qd.download(&device, &queue).unwrap();
+            let q = a.particle_q.host().unwrap();
+            let qd = a.particle_qd.host().unwrap();
+            let lowest =
+                |r: std::ops::Range<usize>| r.map(|i| q[i].y).fold(Real::INFINITY, Real::min);
+            gap = gap.min(lowest(cube_range.clone()) - lowest(cloth_range.clone()));
+            rebound = rebound
+                .max(cube_range.clone().map(|i| qd[i].y).sum::<Real>() / Real::from(cube_count));
+        }
+        eprintln!("GPU iterations {iterations}: lowest gap {gap:.4} m, rebound {rebound:.3} m/s");
+        assert!(
+            gap > -1.0e-3,
+            "cube passed {gap} m below the cloth at {iterations} iterations"
+        );
+        assert!(
+            rebound < 5.0,
+            "cube rebounds at {rebound} m/s at {iterations} iterations"
         );
     }
 }

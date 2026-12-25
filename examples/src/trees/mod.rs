@@ -1,6 +1,7 @@
 //! Trees: strand branches that bend, cut and break, with leaves and wind.
 
 pub mod adaptive_step;
+pub mod apple_branch_break;
 pub mod apple_tree;
 pub mod apple_tree_model;
 pub mod apple_tree_sim;
@@ -13,4 +14,8 @@ pub mod leafy_tree;
 
 use crate::catalog::Entry;
 
-pub const EXAMPLES: &[Entry] = &[Entry::App(&apple_tree::APP), Entry::App(&leafy_tree::APP)];
+pub const EXAMPLES: &[Entry] = &[
+    Entry::Scene(&apple_branch_break::SPEC),
+    Entry::App(&apple_tree::APP),
+    Entry::App(&leafy_tree::APP),
+];

@@ -90,11 +90,10 @@ the broader dense-fiber fracture roadmap's outstanding validation cases.
 
 ## Data and captures
 
-`data/apple_tree1.json` is embedded, so running does not require the adjacent
-Appleskel checkout, Python, Blender, or USD. Refresh it from that checkout
-using `TREE_ARGS='--skeleton /path/to/tree_characterization.json'`.
+`examples/data/apple_tree1.json` is compiled into the binary; the example reads no
+files at run time.
 
-`TREE_ARGS='--screenshot /tmp/molla-apple-tree.png'` captures the intact,
+`ARGS='--screenshot PATH.png'` captures the intact,
 paused tree's native framebuffer and exits. The UI verification target
 clicks Cut and Break, advances GPU physics, captures the result, and resets.
 Add `--live` to capture after 300 frames of the wall-clock-paced simulation.

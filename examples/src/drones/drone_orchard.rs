@@ -4,8 +4,7 @@ mod ag_drone;
 mod ag_mission;
 mod ag_model_lab;
 mod crosswind;
-mod drone_asset;
-mod drone_flight_lab;
+pub(crate) mod drone_asset;
 mod leaf_flight_lab;
 mod leaf_focus;
 mod orchard_model;
@@ -420,9 +419,6 @@ fn airflow_visualization_requires_explicit_opt_in() {
 pub fn main(args: Vec<String>) -> video_capture::Result<()> {
     if args.iter().any(|a| a == "--ag-model-lab") {
         return ag_model_lab::capture(&args);
-    }
-    if args.iter().any(|a| a == "--flight-lab") {
-        return drone_flight_lab::capture(&args);
     }
     if args.iter().any(|a| a == "--leaf-lab") {
         return leaf_flight_lab::capture(&args);
@@ -846,5 +842,5 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     main,
     scene: None,
     verify: Some(|| APP.run(&["--verify", "target/examples/drone_orchard.json", "--seconds", "4"])),
-    record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "78"])),
+    record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "24"])),
 };

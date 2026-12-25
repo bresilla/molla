@@ -85,7 +85,10 @@ let batch = pipeline.dispatch_scene(&engine, &scene, &state, &[front, rear])?;
 ```
 
 A scan of `with_world(w)` sees world `w` and shared shapes, so scans of overlapping
-worlds share one batch; see [worlds](scene.md#worlds).
+worlds share one batch; see [worlds](scene.md#worlds). A scan of `with_exclude(body)`
+skips that body's shapes, such as the link carrying the sensor, and
+`LidarBatch::set_view_mask` hides shapes by sensor mask for every scan of the batch; see
+[excluded bodies and sensor masks](scene.md#excluded-bodies-and-sensor-masks).
 
 Scans occupy contiguous ray and pulse slices in input order (`batch.scans`). Grid pulses
 are `row * n_phi + col`, aerial pulses are Halton indices; sub-rays are contiguous

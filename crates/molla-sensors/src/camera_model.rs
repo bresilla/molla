@@ -1,5 +1,6 @@
 //! Camera projection: pinhole intrinsics with Brown-Conrady or Kannala-Brandt (fisheye) lens
-//! distortion, shared by the GPU ray generator and the host `project`/`unproject`.
+//! distortion, or an orthographic projection, shared by the GPU ray generator and the host
+//! `project`/`unproject_ray`.
 //!
 //! Camera-local frame: +X right, +Y up, looking down -Z. Image frame: column `u` to the
 //! right, row `v` down, pixel `(0, 0)` covering `[0, 1]^2`, so the centre of pixel `(x, y)`
@@ -8,7 +9,8 @@
 use molla_core::{Error, Result};
 use molla_math::{Real, Vec3};
 
-/// Focal lengths and principal point, in pixels.
+/// Focal lengths and principal point in pixels; `fx`, `fy` are pixels per metre for
+/// [`Lens::Orthographic`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Intrinsics {
     pub fx: Real,
@@ -28,9 +30,21 @@ impl Intrinsics {
             cy: 0.5 * Real::from(height),
         }
     }
+
+    /// Orthographic scale: square pixels, principal point at the image centre and
+    /// `view_height` metres from the top to the bottom row.
+    pub fn orthographic(width: u32, height: u32, view_height: Real) -> Self {
+        let f = Real::from(height) / view_height;
+        Self {
+            fx: f,
+            fy: f,
+            cx: 0.5 * Real::from(width),
+            cy: 0.5 * Real::from(height),
+        }
+    }
 }
 
-/// Lens distortion applied to normalized image coordinates.
+/// Lens model: distortion of normalized image coordinates, or an orthographic projection.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum Lens {
     #[default]
@@ -50,6 +64,9 @@ pub enum Lens {
         k3: Real,
         k4: Real,
     },
+    /// Parallel rays along the optical axis from the image plane through the camera origin;
+    /// `fx`, `fy` in pixels per metre.
+    Orthographic,
 }
 
 impl Lens {
@@ -63,12 +80,13 @@ impl Lens {
             Self::KannalaBrandt { k1, k2, k3, k4 } => {
                 (2, [k1, k2, k3, k4, 0.0, 0.0, 0.0, 0.0].map(|v| v as f32))
             }
+            Self::Orthographic => (3, [0.0; 8]),
         }
     }
 
     fn coefficients(&self) -> [Real; 5] {
         match *self {
-            Self::Pinhole => [0.0; 5],
+            Self::Pinhole | Self::Orthographic => [0.0; 5],
             Self::BrownConrady { k1, k2, p1, p2, k3 } => [k1, k2, p1, p2, k3],
             Self::KannalaBrandt { k1, k2, k3, k4 } => [k1, k2, k3, k4, 0.0],
         }
@@ -131,7 +149,7 @@ impl CameraModel {
         )
     }
 
-    /// Image-frame direction (+Z forward, +Y down) to pixel; `None` behind a non-fisheye lens.
+    /// Image-frame point (+Z forward, +Y down) to pixel; `None` behind a non-fisheye lens.
     fn project_image(&self, d: Vec3) -> Option<[Real; 2]> {
         let k = self.intrinsics;
         let (xd, yd) = match self.lens {
@@ -146,12 +164,9 @@ impl CameraModel {
                     (theta_d * d.x / r, theta_d * d.y / r)
                 }
             }
-            _ => {
-                if d.z <= 0.0 {
-                    return None;
-                }
-                self.distort(d.x / d.z, d.y / d.z)
-            }
+            Lens::Orthographic if d.z > 0.0 => (d.x, d.y),
+            _ if d.z <= 0.0 => return None,
+            _ => self.distort(d.x / d.z, d.y / d.z),
         };
         Some([k.fx * xd + k.cx, k.fy * yd + k.cy])
     }
@@ -161,11 +176,14 @@ impl CameraModel {
         self.project_image(Vec3::new(p.x, -p.y, -p.z))
     }
 
-    /// Unit camera-local direction seen at pixel coordinates `pixel`.
-    pub fn unproject(&self, pixel: [Real; 2]) -> Vec3 {
+    /// Camera-local origin and unit direction of the ray seen at pixel coordinates `pixel`.
+    /// Origins are the camera origin except for [`Lens::Orthographic`], whose rays start on
+    /// the image plane `z = 0`.
+    pub fn unproject_ray(&self, pixel: [Real; 2]) -> (Vec3, Vec3) {
         let k = self.intrinsics;
         let (xd, yd) = ((pixel[0] - k.cx) / k.fx, (pixel[1] - k.cy) / k.fy);
         let image = match self.lens {
+            Lens::Orthographic => return (Vec3::new(xd, -yd, 0.0), Vec3::NEG_Z),
             Lens::Pinhole => Vec3::new(xd, yd, 1.0),
             Lens::BrownConrady { k1, k2, p1, p2, k3 } => {
                 let (mut x, mut y) = (xd, yd);
@@ -198,12 +216,12 @@ impl CameraModel {
             }
         }
         .normalize();
-        Vec3::new(image.x, -image.y, -image.z)
+        (Vec3::ZERO, Vec3::new(image.x, -image.y, -image.z))
     }
 
-    /// Unit camera-local direction through the centre of pixel `(x, y)`.
-    pub fn pixel_direction(&self, x: u32, y: u32) -> Vec3 {
-        self.unproject([Real::from(x) + 0.5, Real::from(y) + 0.5])
+    /// Camera-local origin and unit direction of the ray through the centre of pixel `(x, y)`.
+    pub fn pixel_ray(&self, x: u32, y: u32) -> (Vec3, Vec3) {
+        self.unproject_ray([Real::from(x) + 0.5, Real::from(y) + 0.5])
     }
 }
 
@@ -298,7 +316,8 @@ mod tests {
             let model = CameraModel::pinhole(320, 240, 1.2).with_lens(lens);
             for (x, y) in [(0, 0), (319, 239), (160, 120), (17, 201), (300, 5)] {
                 let pixel = [Real::from(x) + 0.5, Real::from(y) + 0.5];
-                let d = model.unproject(pixel);
+                let (o, d) = model.unproject_ray(pixel);
+                assert_eq!(o, Vec3::ZERO);
                 assert!((d.length() - 1.0).abs() < 1e-12);
                 let back = model.project(d * 3.0).unwrap();
                 assert!(
@@ -307,6 +326,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn orthographic_rays_are_parallel_and_scale_by_the_intrinsics() {
+        let model = CameraModel {
+            width: 200,
+            height: 100,
+            intrinsics: Intrinsics::orthographic(200, 100, 4.0),
+            lens: Lens::Orthographic,
+        };
+        assert_eq!(model.intrinsics.fx, 25.0);
+        let (o, d) = model.unproject_ray([150.0, 25.0]);
+        assert_eq!(d, Vec3::NEG_Z);
+        assert!((o - Vec3::new(2.0, 1.0, 0.0)).length() < 1e-12);
+        for z in [-0.5, -3.0, -40.0] {
+            let [u, v] = model.project(o + d * -z).unwrap();
+            assert!((u - 150.0).abs() < 1e-12 && (v - 25.0).abs() < 1e-12);
+        }
+        assert!(model.project(Vec3::new(0.0, 0.0, 0.5)).is_none());
+        let (top, _) = model.pixel_ray(0, 0);
+        let (bottom, _) = model.pixel_ray(0, 99);
+        assert!((top.y - bottom.y - 99.0 / 25.0).abs() < 1e-12);
     }
 
     #[test]

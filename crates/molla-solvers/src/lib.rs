@@ -112,6 +112,7 @@ pub mod tracked;
 mod tractor_fixture;
 mod vbd;
 pub mod vbd_soft_contact;
+mod vbd_soft_pairs;
 pub mod vehicle;
 pub mod wheel_forces;
 pub mod world_reset;
