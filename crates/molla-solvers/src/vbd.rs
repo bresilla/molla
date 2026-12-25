@@ -205,6 +205,9 @@ pub struct VbdSolver {
     /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
     /// substep.
     vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
+    /// Particle count and rest clearance of the primitives the default self-contact rings
+    /// keep apart.
+    ring_clearance: Option<(usize, Real)>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
     backend: VbdBackend,
@@ -246,6 +249,7 @@ impl VbdSolver {
             stretch_cap: Default::default(),
             air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
+            ring_clearance: None,
             seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
@@ -317,6 +321,7 @@ impl VbdSolver {
             stretch_cap: Default::default(),
             air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
+            ring_clearance: None,
             seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
@@ -366,6 +371,24 @@ impl VbdSolver {
         self.iterations = n.max(1);
         self
     }
+    /// Whether the self-contact rings of `model` apply: always when set by the builder, and by
+    /// default only when the contact margin reaches the rest clearance they keep.
+    fn soft_rings(&mut self, model: &Model) -> Result<bool> {
+        if !model.soft_ring_auto {
+            return Ok(true);
+        }
+        let clearance = match self.ring_clearance {
+            Some((count, clearance)) if count == model.particle_count => clearance,
+            _ => {
+                let rest = model.initial_particle_q.host()?;
+                let clearance = super::vbd_soft_pairs::ring_clearance(model, rest);
+                self.ring_clearance = Some((model.particle_count, clearance));
+                clearance
+            }
+        };
+        Ok(self.vt_contact_margin >= clearance)
+    }
+
     /// Substep count: each outer `step(dt)` runs `n` substeps with
     /// `dt/n`. Defaults to 1.
     #[must_use]
@@ -597,6 +620,7 @@ impl Solver for VbdSolver {
                     friction_epsilon: self.friction_epsilon,
                 };
                 let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
+                let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 for _ in 0..n_sub {
                     let air: Vec<Vec3> = super::vbd_air::velocity_change(
@@ -612,7 +636,7 @@ impl Solver for VbdSolver {
                     let pair_loads = &self.vt_loads;
                     let mut detect = |start: &[Vec3], predicted: &[Vec3]| {
                         super::vbd_soft_pairs::gather_pairs(
-                            model, bvh, start, predicted, &inv_mass, margin, pair_loads,
+                            model, bvh, start, predicted, &inv_mass, margin, rings, pair_loads,
                         )
                     };
                     let mut vt = if soft_contact {
@@ -929,6 +953,7 @@ impl VbdSolver {
         state_out: &mut State,
         dt: Real,
     ) -> Result<()> {
+        let rings = self.soft_rings(model)?;
         let VbdBackend::Gpu(gpu) = &mut self.backend else {
             unreachable!("gpu_substep on CPU backend")
         };
@@ -952,18 +977,7 @@ impl VbdSolver {
         let queue = gpu.queue.clone();
         let contact_k = self.contact_stiffness as f32;
         let hard = matches!(self.vbd_mode, VbdMode::Hard);
-        // The GPU backend runs a SINGLE VBD substep per step,
-        // advancing the full `dt` (VBD is an implicit-energy
-        // minimiser, stable at large dt given enough inner
-        // iterations). It cannot honour `self.substeps > 1`:
-        // a device-side substep loop would need to ping-pong
-        // through `state_in`, but `state_in` is an immutable
-        // borrow here. Passing `dt` (not `dt / substeps`)
-        // keeps the GPU path advancing real-time — an earlier
-        // version passed `dt_sub` and ran the sim at
-        // 1/substeps speed. Callers that need multi-substep
-        // accuracy on the GPU must drive the substep loop
-        // externally. `dt_sub` is still used by the CPU arm.
+        // One substep of `dt`; `gpu_multi_substep` ping-pongs it for `substeps > 1`.
         gpu.kernel.set_contact_response(
             self.contact_damping as f32,
             self.friction_epsilon as f32,
@@ -994,6 +1008,7 @@ impl VbdSolver {
             }
             let soft_bvh = gpu.soft_bvh_gpu.as_mut().unwrap();
             let pairs = gpu.soft_vt_kernel.as_mut().unwrap();
+            pairs.set_rings(rings);
             pairs.gather(
                 model,
                 state_in,

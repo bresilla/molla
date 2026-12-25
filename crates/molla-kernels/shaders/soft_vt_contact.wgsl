@@ -35,7 +35,7 @@ struct Uniforms {
     stiffness: f32,
     damping: f32,
     load_slots: u32,
-    pad0: u32,
+    rings: u32,
     pad1: u32,
     pad2: u32,
 };
@@ -227,9 +227,10 @@ fn emit(kind: u32, ids: vec4<u32>, owner: u32, key: u32, mine: u32, theirs: u32,
     }
 }
 
-// Whether particle `w` is `v` or in the self-contact ring of `v`.
+// Whether particle `w` is `v` or, with the rings on, in the self-contact ring of `v`.
 fn near(v: u32, w: u32) -> bool {
     if w == v { return true; }
+    if u.rings == 0u { return false; }
     for (var k = ring_offsets[v]; k < ring_offsets[v + 1u]; k++) {
         if ring[k] == w { return true; }
     }
