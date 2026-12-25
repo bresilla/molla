@@ -86,6 +86,7 @@ pub struct VbdClothKernel {
     pipe_polish_color: wgpu::ComputePipeline,
     pipe_shape_contacts: wgpu::ComputePipeline,
     pipe_update_dual: wgpu::ComputePipeline,
+    pipe_soft_pair_ramp: wgpu::ComputePipeline,
     pipe_velocity: wgpu::ComputePipeline,
     /// Stage 20.3 — von Mises return mapping. Dispatched once per
     /// substep, after the per-vertex block iterations converge, with
@@ -302,6 +303,7 @@ impl VbdClothKernel {
         let pipe_polish_color = make_pipeline("polish_color");
         let pipe_shape_contacts = make_pipeline("apply_shape_contacts");
         let pipe_update_dual = make_pipeline("update_dual");
+        let pipe_soft_pair_ramp = make_pipeline("soft_pair_ramp");
         let pipe_velocity = make_pipeline("velocity_recovery");
         let pipe_plasticity = make_pipeline("plasticity_return_map");
         let pipe_stretch_limits = make_pipeline("project_stretch_limits");
@@ -430,6 +432,7 @@ impl VbdClothKernel {
             pipe_polish_color,
             pipe_shape_contacts,
             pipe_update_dual,
+            pipe_soft_pair_ramp,
             pipe_velocity,
             pipe_plasticity,
             pipe_stretch_limits,
@@ -468,13 +471,13 @@ impl VbdClothKernel {
         }
     }
 
-    /// Contact damping (N s/m per unit stiffness), friction regularisation velocity
-    /// (m/s) and stretch-limit sweeps applied by later dispatches.
     /// Soft vertex-triangle pairs the next dispatches solve with; `None` drops them.
     pub fn set_soft_pairs(&mut self, pairs: Option<SoftPairBinding>) {
         self.soft_pairs = pairs;
     }
 
+    /// Contact damping (N s/m per unit stiffness), friction regularisation velocity
+    /// (m/s) and stretch-limit sweeps applied by later dispatches.
     pub fn set_contact_response(
         &mut self,
         damping: f32,
@@ -1651,9 +1654,9 @@ impl VbdClothKernel {
         };
 
         let is_hard_u: u32 = if hard_mode { 1 } else { 0 };
-        let (vt_slots, vt_margin) = match (&self.soft_pairs, residual_only) {
-            (Some(pairs), false) => (pairs.slots, pairs.margin),
-            _ => (0, 0.0),
+        let (vt_slots, vt_margin, vt_capacity) = match (&self.soft_pairs, residual_only) {
+            (Some(pairs), false) => (pairs.slots, pairs.margin, pairs.capacity),
+            _ => (0, 0.0, 0),
         };
         let tet_count_u = model.tet_count as u32;
         let base = |work_count: u32, color_index: u32, contact_k: f32| Uniforms {
@@ -1693,6 +1696,9 @@ impl VbdClothKernel {
         }
         if hard_mode {
             push_uniforms(&base(particle_count_u, 0, contact_stiffness));
+        }
+        if vt_slots > 0 {
+            push_uniforms(&base(vt_capacity, 0, contact_stiffness));
         }
         for &(lo, hi) in &stretch_batches {
             push_uniforms(&base(hi - lo, lo, 0.0));
@@ -1903,11 +1909,15 @@ impl VbdClothKernel {
                     if hard_mode {
                         dispatch(&mut pass, &self.pipe_update_dual, dual, particle_count_u);
                     }
+                    if vt_slots > 0 {
+                        let ramp = dual + usize::from(hard_mode);
+                        dispatch(&mut pass, &self.pipe_soft_pair_ramp, ramp, vt_capacity);
+                    }
                     if redetect && iteration + 1 < iterations {
                         between!();
                     }
                 }
-                idx = dual + usize::from(hard_mode);
+                idx = dual + usize::from(hard_mode) + usize::from(vt_slots > 0);
                 for _ in 0..stretch_sweeps {
                     for (b, &(lo, hi)) in stretch_batches.iter().enumerate() {
                         dispatch(&mut pass, &self.pipe_stretch_limits, idx + b, hi - lo);
