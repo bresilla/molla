@@ -12,14 +12,13 @@ mod starship_sim;
 
 use crate::render::{draw, studio, video_capture};
 
+use std::path::Path;
 use std::time::Instant;
 
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use molla_math::Vec3;
 use starship_mesh::RENDER_SCALE;
-use starship_sim::{
-    BoosterPhase, SIM_DT, ShipPhase, StarshipScenario, StarshipSim,
-};
+use starship_sim::{BoosterPhase, SIM_DT, ShipPhase, StarshipScenario, StarshipSim};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum FocusTarget {
@@ -451,6 +450,125 @@ fn paint_hud(
         });
 }
 
+impl App {
+    fn new(scenario: StarshipScenario) -> video_capture::Result<Self> {
+        let mut app = Self {
+            sim: StarshipSim::new(scenario)?,
+            camera: default_camera(scenario),
+            camera_ship: draw::Camera {
+                target: Vec3::ZERO,
+                distance: 7.4,
+                yaw: 0.48,
+                pitch: 0.14,
+            },
+            focus: FocusTarget::ActiveVehicle,
+            split_mode: SplitMode::Auto,
+            was_split: false,
+            render_origin: Vec3::ZERO,
+            paused: false,
+            time_scale: 1.0,
+            last: Instant::now(),
+            accumulator: 0.0,
+            error: None,
+        };
+        app.render_origin = app.focus_world_pos();
+        Ok(app)
+    }
+
+    /// Draws the viewports (split once the stages separate) and the HUD.
+    fn paint(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        // Auto split-screen the instant Booster & Ship separate at Hot-Staging (or when forced via [S])!
+        let split_active = self.is_split_active();
+        if split_active && !self.was_split {
+            self.camera_ship.yaw = self.camera.yaw;
+            self.camera_ship.pitch = self.camera.pitch;
+            self.camera_ship.target = Vec3::ZERO;
+            self.camera_ship.distance = (self.camera.distance * 0.85).clamp(5.0, 10.5);
+        }
+        self.was_split = split_active;
+
+        let full_rect = ui.available_rect_before_wrap();
+        ui.allocate_rect(full_rect, egui::Sense::hover());
+
+        if split_active {
+            let mid_x = full_rect.center().x;
+            let left_rect =
+                egui::Rect::from_min_max(full_rect.min, egui::pos2(mid_x - 1.0, full_rect.max.y));
+            let right_rect =
+                egui::Rect::from_min_max(egui::pos2(mid_x + 1.0, full_rect.min.y), full_rect.max);
+            let bp = self.booster_world_pos();
+            let sp = self.ship_world_pos();
+            let (b_label, s_label) = match self.sim.telemetry() {
+                Ok(t) => (
+                    format!(
+                        "SUPER HEAVY · {} · {:.0}m · {}/33",
+                        t.booster_phase.label(),
+                        t.booster_alt_m,
+                        t.booster_active_engines
+                    ),
+                    format!(
+                        "STARSHIP · {} · {:.0}m · {}/6",
+                        t.ship_phase.label(),
+                        t.ship_alt_m,
+                        t.ship_active_engines
+                    ),
+                ),
+                Err(_) => ("SUPER HEAVY BOOSTER".into(), "STARSHIP UPPER STAGE".into()),
+            };
+            paint_viewport(
+                ui,
+                left_rect,
+                "vp_booster",
+                &mut self.sim,
+                &mut self.camera,
+                bp,
+                0,
+                Some((&b_label, Color32::from_rgb(255, 198, 92))),
+            );
+            paint_viewport(
+                ui,
+                right_rect,
+                "vp_ship",
+                &mut self.sim,
+                &mut self.camera_ship,
+                sp,
+                1,
+                Some((&s_label, Color32::from_rgb(130, 224, 255))),
+            );
+            // Crisp vertical broadcast split divider between Booster (left) and Ship (right)!
+            ui.painter().line_segment(
+                [
+                    egui::pos2(mid_x, full_rect.top()),
+                    egui::pos2(mid_x, full_rect.bottom()),
+                ],
+                Stroke::new(2.0_f32, Color32::from_rgb(68, 98, 140)),
+            );
+        } else {
+            self.render_origin = self.focus_world_pos();
+            paint_viewport(
+                ui,
+                full_rect,
+                "vp_single",
+                &mut self.sim,
+                &mut self.camera,
+                self.render_origin,
+                0,
+                None,
+            );
+        }
+        paint_hud(
+            &ctx,
+            &self.sim,
+            self.focus,
+            self.split_mode,
+            split_active,
+            self.paused,
+            self.time_scale,
+        );
+    }
+}
+
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -522,89 +640,7 @@ impl eframe::App for App {
             }
         }
 
-        // Auto split-screen the instant Booster & Ship separate at Hot-Staging (or when forced via [S])!
-        let split_active = self.is_split_active();
-        if split_active && !self.was_split {
-            self.camera_ship.yaw = self.camera.yaw;
-            self.camera_ship.pitch = self.camera.pitch;
-            self.camera_ship.target = Vec3::ZERO;
-            self.camera_ship.distance = (self.camera.distance * 0.85).clamp(5.0, 10.5);
-        }
-        self.was_split = split_active;
-
-        let full_rect = ui.available_rect_before_wrap();
-        ui.allocate_rect(full_rect, egui::Sense::hover());
-
-        if split_active {
-            let mid_x = full_rect.center().x;
-            let left_rect = egui::Rect::from_min_max(full_rect.min, egui::pos2(mid_x - 1.0, full_rect.max.y));
-            let right_rect = egui::Rect::from_min_max(egui::pos2(mid_x + 1.0, full_rect.min.y), full_rect.max);
-            let bp = self.booster_world_pos();
-            let sp = self.ship_world_pos();
-            let (b_label, s_label) = match self.sim.telemetry() {
-                Ok(t) => (
-                    format!(
-                        "SUPER HEAVY · {} · {:.0}m · {}/33",
-                        t.booster_phase.label(),
-                        t.booster_alt_m,
-                        t.booster_active_engines
-                    ),
-                    format!(
-                        "STARSHIP · {} · {:.0}m · {}/6",
-                        t.ship_phase.label(),
-                        t.ship_alt_m,
-                        t.ship_active_engines
-                    ),
-                ),
-                Err(_) => ("SUPER HEAVY BOOSTER".into(), "STARSHIP UPPER STAGE".into()),
-            };
-            paint_viewport(
-                ui,
-                left_rect,
-                "vp_booster",
-                &mut self.sim,
-                &mut self.camera,
-                bp,
-                0,
-                Some((&b_label, Color32::from_rgb(255, 198, 92))),
-            );
-            paint_viewport(
-                ui,
-                right_rect,
-                "vp_ship",
-                &mut self.sim,
-                &mut self.camera_ship,
-                sp,
-                1,
-                Some((&s_label, Color32::from_rgb(130, 224, 255))),
-            );
-            // Crisp vertical broadcast split divider between Booster (left) and Ship (right)!
-            ui.painter().line_segment(
-                [egui::pos2(mid_x, full_rect.top()), egui::pos2(mid_x, full_rect.bottom())],
-                Stroke::new(2.0_f32, Color32::from_rgb(68, 98, 140)),
-            );
-        } else {
-            self.render_origin = self.focus_world_pos();
-            paint_viewport(
-                ui,
-                full_rect,
-                "vp_single",
-                &mut self.sim,
-                &mut self.camera,
-                self.render_origin,
-                0,
-                None,
-            );
-        }
-        paint_hud(
-            &ctx,
-            &self.sim,
-            self.focus,
-            self.split_mode,
-            split_active,
-            self.paused,
-            self.time_scale,
-        );
+        self.paint(ui);
 
         if let Some(err) = &self.error {
             egui::Window::new("Simulation Error").show(&ctx, |ui| {
@@ -688,7 +724,12 @@ fn run_validation() -> video_capture::Result<()> {
         let (bw, sw) = peak_body_rates_deg_s(&sim_mars)?;
         mars_bw = mars_bw.max(bw);
         mars_sw = mars_sw.max(sw);
-        if let Some(ar) = sim_mars.world.devices.rocket_aero.body_reading(sim_mars.ship_aero) {
+        if let Some(ar) = sim_mars
+            .world
+            .devices
+            .rocket_aero
+            .body_reading(sim_mars.ship_aero)
+        {
             mars_peak_mach = mars_peak_mach.max(ar.mach);
             mars_min_srp = mars_min_srp.min(ar.srp_drag_factor);
         }
@@ -850,8 +891,16 @@ fn run_audit_all() -> video_capture::Result<()> {
             let sv = sim.world.scene.body_velocity(sim.ship)?;
             let bw = (bp.rotation.conjugate() * bv.angular) * (180.0 / std::f64::consts::PI);
             let sw = (sp.rotation.conjugate() * sv.angular) * (180.0 / std::f64::consts::PI);
-            max_b_w = Vec3::new(max_b_w.x.max(bw.x.abs()), max_b_w.y.max(bw.y.abs()), max_b_w.z.max(bw.z.abs()));
-            max_s_w = Vec3::new(max_s_w.x.max(sw.x.abs()), max_s_w.y.max(sw.y.abs()), max_s_w.z.max(sw.z.abs()));
+            max_b_w = Vec3::new(
+                max_b_w.x.max(bw.x.abs()),
+                max_b_w.y.max(bw.y.abs()),
+                max_b_w.z.max(bw.z.abs()),
+            );
+            max_s_w = Vec3::new(
+                max_s_w.x.max(sw.x.abs()),
+                max_s_w.y.max(sw.y.abs()),
+                max_s_w.z.max(sw.z.abs()),
+            );
             let stride = 600;
             if k % stride == 0 || k + 1 == steps {
                 let t = sim.telemetry()?;
@@ -915,6 +964,42 @@ fn run_audit_all() -> video_capture::Result<()> {
     Ok(())
 }
 
+/// Renders `seconds` of `scenario` to `path`, at `speed` simulated seconds per video second.
+fn record(
+    path: &Path,
+    scenario: StarshipScenario,
+    seconds: f64,
+    speed: f64,
+) -> video_capture::Result<()> {
+    if !(seconds > 0.0 && speed > 0.0 && seconds.is_finite() && speed.is_finite()) {
+        return Err("seconds and speed must be finite and positive".into());
+    }
+    let mut app = App::new(scenario)?;
+    let mut capture = video_capture::Capture::new_with_title(path, "Molla | Starship")?;
+    let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
+    let steps = (speed / video_capture::FPS as f64 / SIM_DT)
+        .round()
+        .max(1.0) as usize;
+    for _ in 0..frames {
+        for _ in 0..steps {
+            app.sim.step(SIM_DT)?;
+        }
+        capture.frame(|ui| app.paint(ui), None)?;
+    }
+    capture.finish()?;
+    let t = app.sim.telemetry()?;
+    println!(
+        "VIDEO {}: {frames} frames, {:.2} s simulated, booster {} at {:.0} m, ship {} at {:.0} m",
+        path.display(),
+        app.sim.time_s,
+        t.booster_phase.label(),
+        t.booster_alt_m,
+        t.ship_phase.label(),
+        t.ship_alt_m
+    );
+    Ok(())
+}
+
 pub fn main(args: Vec<String>) -> video_capture::Result<()> {
     if args.iter().any(|a| a == "--validate-physics") {
         return run_validation();
@@ -936,7 +1021,17 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         StarshipScenario::FullStackMission
     };
 
-    let sim = StarshipSim::new(scenario)?;
+    let value = |name: &str| {
+        args.windows(2)
+            .find(|p| p[0] == name)
+            .map(|p| p[1].as_str())
+    };
+    if let Some(path) = value("--video") {
+        let seconds: f64 = value("--seconds").unwrap_or("45").parse()?;
+        let speed: f64 = value("--speed").unwrap_or("1").parse()?;
+        return record(Path::new(path), scenario, seconds, speed);
+    }
+    let app = App::new(scenario)?;
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Molla | Full-Scale Starship + Super Heavy + Mechazilla")
@@ -950,28 +1045,11 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         "Molla | Full-Scale Starship + Super Heavy + Mechazilla",
         options,
         Box::new(move |creation| {
-            let render = creation.wgpu_render_state.as_ref().expect("wgpu render state");
+            let render = creation
+                .wgpu_render_state
+                .as_ref()
+                .expect("wgpu render state");
             studio::initialize(render);
-            let mut app = App {
-                sim,
-                camera: default_camera(scenario),
-                camera_ship: draw::Camera {
-                    target: Vec3::ZERO,
-                    distance: 7.4,
-                    yaw: 0.48,
-                    pitch: 0.14,
-                },
-                focus: FocusTarget::ActiveVehicle,
-                split_mode: SplitMode::Auto,
-                was_split: false,
-                render_origin: Vec3::ZERO,
-                paused: false,
-                time_scale: 1.0,
-                last: Instant::now(),
-                accumulator: 0.0,
-                error: None,
-            };
-            app.render_origin = app.focus_world_pos();
             Ok(Box::new(app))
         }),
     )?;
@@ -984,5 +1062,15 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     main,
     scene: None,
     verify: Some(|| APP.run(&["--validate-physics"])),
-    record: None,
+    record: Some(|path| {
+        APP.run(&[
+            "--video",
+            &path.to_string_lossy(),
+            "--catch",
+            "--seconds",
+            "42",
+            "--speed",
+            "1.5",
+        ])
+    }),
 };
