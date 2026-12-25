@@ -5,13 +5,12 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "hammock",
-    about: "A 1 kg box dropped into a viscous VBD cloth hammock pinned on two edges; box and cloth exchange contact forces both ways.",
+    about: "A 1 kg box dropped into a viscous VBD cloth hammock pinned along two bars; box and cloth exchange contact forces both ways.",
     look_for: "the cloth sags and wraps under the box, the box decelerates and is held by the cloth instead of falling through.",
-    view: View::Orbit {
-        start: camera([0.0, 0.55, 0.0], 2.0, 0.5, 0.35),
-        rate: 0.05,
-    },
+    view: View::Fixed(camera([0.0, 0.5, 0.0], 1.35, 0.35, 0.12)),
     seconds: 8.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 
@@ -147,6 +146,23 @@ impl Scene for Hammock {
             palette::mix(palette::TEAL, palette::LIME, 0.3),
         );
         canvas.cuboid(self.pose(), Vec3::splat(HALF), palette::cycle(1));
+        let end = SIZE / 2.0 + 0.04;
+        for x in [-SIZE / 2.0, SIZE / 2.0] {
+            canvas.cylinder(
+                Vec3::new(x, HEIGHT, -end),
+                Vec3::new(x, HEIGHT, end),
+                0.012,
+                palette::STEEL,
+            );
+            for z in [-end, end] {
+                canvas.cylinder(
+                    Vec3::new(x, 0.0, z),
+                    Vec3::new(x, HEIGHT, z),
+                    0.015,
+                    palette::STEEL,
+                );
+            }
+        }
         let v = self
             .state
             .body_qd

@@ -244,40 +244,21 @@ fn oracle(f: &Fixture) -> (Vec<f64>, Vec<f64>, Vec<bool>) {
     let n = count * 2;
     let gram: Vec<_> = f.gram.iter().map(|&x| x as f64).collect();
     let free: Vec<_> = f.free.iter().map(|&x| x as f64).collect();
-    let mut moving: Vec<_> = f
+    let domains: Vec<_> = f
         .contacts
         .iter()
-        .map(|c| (c.initial_velocity[0] as f64).hypot(c.initial_velocity[1] as f64) > 1e-4)
+        .map(|c| crate::rigid_rows::Domain::Disk {
+            static_cap: c.static_cap as f64,
+            dynamic_cap: c.dynamic_cap as f64,
+            moving: (c.initial_velocity[0] as f64).hypot(c.initial_velocity[1] as f64) > 1e-4,
+        })
         .collect();
-    for _ in 0..=count {
-        let caps: Vec<_> = f
-            .contacts
-            .iter()
-            .zip(&moving)
-            .map(|(c, &m)| {
-                if m {
-                    c.dynamic_cap as f64
-                } else {
-                    c.static_cap as f64
-                }
-            })
-            .collect();
-        let (impulse, _) = crate::contact_friction::disks(&gram, &free, &caps).unwrap();
-        let slip: Vec<_> = (0..n)
-            .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * impulse[j]).sum::<f64>())
-            .collect();
-        let mut changed = false;
-        for c in 0..count {
-            if !moving[c] && slip[2 * c].hypot(slip[2 * c + 1]) > 1e-4 {
-                moving[c] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            return (impulse, slip, moving);
-        }
-    }
-    panic!("CPU reference regime transition did not converge");
+    let solution = crate::rigid_rows::solve_gram(&gram, &free, &domains, &vec![0.0; n]).unwrap();
+    let impulse = solution.impulses;
+    let slip: Vec<_> = (0..n)
+        .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * impulse[j]).sum::<f64>())
+        .collect();
+    (impulse, slip, solution.dynamic)
 }
 
 struct Sequence {

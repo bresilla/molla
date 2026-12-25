@@ -2,8 +2,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula, MfCoefficients,
-    TireModel, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
+    MfCoefficients, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ pub const SPEC: Spec = Spec {
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 15.0, 2.35, 0.42)),
     seconds: 12.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 
@@ -59,11 +61,11 @@ pub fn car_driveline() -> Driveline {
             redline: 650.0,
             drag: 0.08,
         },
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
             engage: [100.0, 180.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![3.6, 2.2, 1.5, 1.1, 0.9],
             reverse: 3.3,
@@ -74,6 +76,7 @@ pub fn car_driveline() -> Driveline {
             shift_time: 0.4,
         },
         diff: DiffNode::axle(Differential::Open, 2, 3),
+        pto: None,
     }
 }
 
@@ -192,10 +195,10 @@ impl Scene for Slalom {
                 let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
                 canvas.quad(
                     [
-                        Vec3::new(x, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z + tile),
-                        Vec3::new(x, 0.0, z + tile),
+                        Vec3::new(x, car::DECAL, z),
+                        Vec3::new(x + tile, car::DECAL, z),
+                        Vec3::new(x + tile, car::DECAL, z + tile),
+                        Vec3::new(x, car::DECAL, z + tile),
                     ],
                     Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
                     palette::mix(palette::GRAPHITE, palette::STEEL, shade),

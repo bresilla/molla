@@ -20,10 +20,6 @@ mod plume;
 #[allow(unused_imports)]
 pub use plume::{PlumeBillboard, paint as paint_plume, paint_slot as paint_plume_slot};
 
-#[allow(dead_code)]
-#[path = "drone_gltf.rs"]
-pub(crate) mod model_asset;
-
 #[path = "studio_foliage.rs"]
 mod foliage;
 
@@ -60,10 +56,6 @@ struct Renderer {
     shadow_bindings: wgpu::BindGroup,
     capacity: u64,
     uploads: wgpu::util::StagingBelt,
-    shadow_sampler: wgpu::Sampler,
-    material_sampler: wgpu::Sampler,
-    textured: bool,
-    nature: Nature,
     leaf_pipeline: wgpu::RenderPipeline,
     leaf_shadow_pipeline: wgpu::RenderPipeline,
     leaf_bindings: wgpu::BindGroup,
@@ -109,17 +101,13 @@ impl Nature {
     }
 }
 
-fn material_texture(device: &wgpu::Device, queue: &wgpu::Queue, model: bool) -> wgpu::TextureView {
-    let images = if model {
-        model_asset::textures()
-    } else {
-        vec![image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])); 2]
-    };
+fn material_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+    let images = vec![image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4])); 2];
     let width = images.iter().map(|i| i.width()).max().unwrap();
     let height = images.iter().map(|i| i.height()).max().unwrap();
     let levels = width.max(height).ilog2() + 1;
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("Mavic albedo mip chain"),
+        label: Some("material albedo"),
         size: wgpu::Extent3d {
             width,
             height,
@@ -339,13 +327,13 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         }],
     });
     let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("Mavic trilinear filtering"),
+        label: Some("material filtering"),
         mag_filter: wgpu::FilterMode::Linear,
         min_filter: wgpu::FilterMode::Linear,
         mipmap_filter: wgpu::MipmapFilterMode::Linear,
         ..Default::default()
     });
-    let material = material_texture(device, &state.queue, false);
+    let material = material_texture(device, &state.queue);
     let nature = Nature::new(device, &state.queue);
     let bindings = bindings(
         device,
@@ -448,10 +436,6 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         shadow_bindings,
         capacity,
         uploads: wgpu::util::StagingBelt::new(device.clone(), capacity),
-        shadow_sampler: sampler,
-        material_sampler,
-        textured: false,
-        nature,
         leaf_pipeline,
         leaf_shadow_pipeline,
         leaf_bindings,
@@ -512,7 +496,16 @@ pub fn paint_space_slot(
     triangles: Vec<Triangle>,
     slot: usize,
 ) {
-    paint_internal(painter, camera, rect, triangles, Vec::new(), true, slot.min(1), 3.0);
+    paint_internal(
+        painter,
+        camera,
+        rect,
+        triangles,
+        Vec::new(),
+        true,
+        slot.min(1),
+        3.0,
+    );
 }
 
 /// Paint triangles and instanced leaves in one shaded and shadowed pass.
@@ -552,7 +545,9 @@ fn paint_internal(
     let shadow_vertices = (triangles.len() * 3) as u32;
     let shadow_extent = triangles
         .iter()
-        .filter(|t| t.material < 3.0 || (t.material >= 10.0 && (t.material < 13.8 || t.material > 14.5)))
+        .filter(|t| {
+            t.material < 3.0 || (t.material >= 10.0 && (t.material < 13.8 || t.material > 14.5))
+        })
         .flat_map(|t| t.p)
         .map(|p| (p - if space { Vec3::ZERO } else { Vec3::Y }).length() as f32 + 0.5)
         .fold(3.5_f32, f32::max);
@@ -648,7 +643,11 @@ impl egui_wgpu::CallbackTrait for Frame {
             if !bytes.is_empty() {
                 queue.write_buffer(&renderer.secondary_vertices, 0, bytes);
             }
-            queue.write_buffer(&renderer.secondary_uniform, 0, bytemuck::cast_slice(&self.camera));
+            queue.write_buffer(
+                &renderer.secondary_uniform,
+                0,
+                bytemuck::cast_slice(&self.camera),
+            );
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("studio shadows slot 1"),
                 color_attachments: &[],
@@ -669,35 +668,6 @@ impl egui_wgpu::CallbackTrait for Frame {
             pass.set_vertex_buffer(0, renderer.secondary_vertices.slice(..));
             pass.draw(0..self.shadow_vertices, 0..1);
             return Vec::new();
-        }
-        if !renderer.textured
-            && self
-                .vertices
-                .iter()
-                .any(|v| v.color[3] >= 8.0 && v.color[3] < 10.0)
-        {
-            let texture = material_texture(device, queue, true);
-            renderer.bindings = bindings(
-                device,
-                &renderer.pipeline,
-                &renderer.uniform,
-                &renderer.shadow,
-                &renderer.shadow_sampler,
-                &texture,
-                &renderer.material_sampler,
-                &renderer.nature,
-            );
-            renderer.leaf_bindings = bindings(
-                device,
-                &renderer.leaf_pipeline,
-                &renderer.uniform,
-                &renderer.shadow,
-                &renderer.shadow_sampler,
-                &texture,
-                &renderer.material_sampler,
-                &renderer.nature,
-            );
-            renderer.textured = true;
         }
         let bytes = bytemuck::cast_slice(&self.vertices);
         if bytes.len() as u64 > renderer.capacity {

@@ -219,7 +219,7 @@ fn overlay(
     cache: &mut BindingsCache<SceneDeformableBindings>,
     device: &wgpu::Device,
     encoder: &mut wgpu::CommandEncoder,
-    sources: [&wgpu::Buffer; 4],
+    sources: [&wgpu::Buffer; 5],
     bounds: &wgpu::Buffer,
     outputs: &[wgpu::Buffer],
     counts: &DeformableCounts,
@@ -237,6 +237,7 @@ fn overlay(
         &outputs[3],
         &outputs[4],
         &outputs[5],
+        sources[4],
     ];
     let (bindings, prepared) = cache.get_or_prepare(
         |b| b.matches(buffers, counts),
@@ -287,8 +288,8 @@ impl DeformableTrace {
     }
 
     /// Overlay `outputs` (origin, direction, distance, shape, point, normal) with the
-    /// deformable layer and every set particle cloud; returns dispatches and binding
-    /// preparations. Cloud bounds are refreshed on every call.
+    /// deformable layer and every set particle cloud whose shape shares a bit of `view_mask`;
+    /// returns dispatches and binding preparations. Cloud bounds are refreshed on every call.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -300,7 +301,9 @@ impl DeformableTrace {
         count: u32,
         max_distance: f32,
         refresh_bounds: bool,
+        view_mask: u32,
     ) -> Result<(u64, u64)> {
+        let masks = scene.masks().device_buffer_current()?;
         let mut totals = (0, 0);
         let mut add = |(d, p): (u64, u64)| {
             totals.0 += d;
@@ -315,6 +318,7 @@ impl DeformableTrace {
                 tris: geometry.tri_count,
                 spheres: geometry.sphere_count,
                 cloud: None,
+                view_mask,
             };
             add(overlay(
                 &self.kernel,
@@ -326,6 +330,7 @@ impl DeformableTrace {
                     &geometry.tris,
                     &geometry.spheres,
                     &geometry.worlds,
+                    masks,
                 ],
                 bounds,
                 outputs,
@@ -359,13 +364,20 @@ impl DeformableTrace {
                 tris: 0,
                 spheres: cloud.count,
                 cloud: Some((shape, cloud.radius, cloud.world)),
+                view_mask,
             };
             add(overlay(
                 &self.kernel,
                 &mut scratch.bindings,
                 device,
                 encoder,
-                [&cloud.positions, &self.empty, &self.empty, &self.empty],
+                [
+                    &cloud.positions,
+                    &self.empty,
+                    &self.empty,
+                    &self.empty,
+                    masks,
+                ],
                 scratch.bounds.as_ref().expect("allocated cloud bounds"),
                 outputs,
                 &counts,

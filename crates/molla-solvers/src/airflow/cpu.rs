@@ -69,7 +69,9 @@ impl AirState {
     /// the whole air mass by the change in background wind.
     pub fn set_background(&mut self, ambient: Vec3, gust_strength: f64) -> Result<()> {
         if !ambient.is_finite() || !gust_strength.is_finite() || gust_strength < 0.0 {
-            return Err(invalid("background wind must be finite with non-negative gusts"));
+            return Err(invalid(
+                "background wind must be finite with non-negative gusts",
+            ));
         }
         self.drive += ambient - self.config.ambient;
         self.config.ambient = ambient;

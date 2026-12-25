@@ -1499,7 +1499,8 @@ pub(crate) fn step_particles(
     }
     if model.membrane_count > 0 || model.hinge_count > 0 || model.tet_count > 0 {
         return Err(Error::Solver(
-            "XPBD particles solve springs only; use VbdSolver for membranes, hinges and tets".into(),
+            "XPBD particles solve springs only; use VbdSolver for membranes, hinges and tets"
+                .into(),
         ));
     }
     let n = model.particle_count;
@@ -1681,8 +1682,12 @@ pub(crate) fn step_particles(
             continue;
         }
         for s in 0..model.shape_count {
-            let (normal, distance) =
-                crate::vbd::shape_signed_distance(shape_kind[s], shape_world[s], shape_data[s], p[i]);
+            let (normal, distance) = crate::vbd::shape_signed_distance(
+                shape_kind[s],
+                shape_world[s],
+                shape_data[s],
+                p[i],
+            );
             if distance < radius[i] {
                 p[i] += normal * (radius[i] - distance);
             }

@@ -1,5 +1,6 @@
 // Closest-hit primitive queries using shared rigid-shape intersections. Ray origin w holds
 // the ray world plus one (zero sees every world); shapes of another body world are skipped.
+// Direction w holds an excluded body plus one (zero excludes none).
 
 struct Uniforms {
     ray_count:    u32,
@@ -32,6 +33,7 @@ fn cast_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let ro = ray_origin[tid].xyz;
     let ray_world = i32(ray_origin[tid].w) - 1;
+    let exclude = i32(ray_direction[tid].w) - 1;
     let rd = ray_scaled_direction(ray_direction[tid].xyz);
     let rd_len = length(rd);
     if (rd_len < 1e-12) {
@@ -52,6 +54,7 @@ fn cast_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (kind == KIND_SKIP) { continue; }
 
         let body = shape_body[i];
+        if (exclude >= 0 && body == exclude) { continue; }
         if (ray_world >= 0 && body >= 0) {
             let world = body_world[u32(body)];
             if (world >= 0 && world != ray_world) { continue; }

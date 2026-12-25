@@ -1,17 +1,20 @@
 use crate::harness::prelude::*;
 use molla_core::WorldId;
+use molla_math::GRAVITY;
 use molla_sim::{ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "flags",
-    about: "Three VBD banners of the same FEM membrane and mass, clamped in a split horizontal pole and released flat; plate bending rigidity 0.01, 0.25 and 2 N m.",
+    about: "Three VBD banners of the same FEM membrane and mass, clamped in a split horizontal pole and released flat; plate bending rigidity 0.01, 0.25 and 2 N m, each settled droop checked against the heavy-cantilever elastica.",
     look_for: "the limp banner swings down and hangs, the middle one bends into a deep curve, the stiff one bobs and holds out like a board; none of them stretch.",
     view: View::Orbit {
         start: camera([0.4, 1.1, 0.25], 3.6, 1.1, 0.18),
         rate: 0.02,
     },
     seconds: 10.0,
+    budget: 900.0,
+    gpu: false,
     build,
 };
 
@@ -22,7 +25,9 @@ const NY: u32 = 11;
 const POLE_TOP: f64 = 1.5;
 const SPACING: f64 = 1.0;
 const RIGIDITY: [f64; 3] = [0.01, 0.25, 2.0];
+const AREAL_DENSITY: f64 = 0.2;
 const FRAME_DT: f64 = 1.0 / 60.0;
+const SETTLED_FROM: f64 = 8.0;
 
 struct Flags {
     model: Model,
@@ -34,16 +39,60 @@ struct Flags {
     grids: Vec<ClothGrid>,
     triangles: Vec<[usize; 3]>,
     worst_stretch: f64,
+    settled: [f64; 3],
+    samples: usize,
     time: f64,
+}
+
+/// Tip drop of the heavy-cantilever elastica `D θ'' = -q (L - s) cos θ`, `θ(0) = 0`, `θ'(L) = 0`.
+fn elastica_droop(q: f64, rigidity: f64, length: f64) -> f64 {
+    let rate = |s: f64, theta: f64| -q / rigidity * (length - s) * theta.cos();
+    let shoot = |curvature: f64| {
+        let n = 2000;
+        let h = length / f64::from(n);
+        let (mut theta, mut bend, mut drop) = (0.0_f64, curvature, 0.0);
+        for i in 0..n {
+            let s = f64::from(i) * h;
+            let (a1, b1) = (bend, rate(s, theta));
+            let (a2, b2) = (bend + 0.5 * h * b1, rate(s + 0.5 * h, theta + 0.5 * h * a1));
+            let (a3, b3) = (bend + 0.5 * h * b2, rate(s + 0.5 * h, theta + 0.5 * h * a2));
+            let (a4, b4) = (bend + h * b3, rate(s + h, theta + h * a3));
+            let next = theta + h / 6.0 * (a1 + 2.0 * a2 + 2.0 * a3 + a4);
+            drop += 0.5 * h * (theta.sin() + next.sin());
+            bend += h / 6.0 * (b1 + 2.0 * b2 + 2.0 * b3 + b4);
+            theta = next;
+        }
+        (bend, drop)
+    };
+    let (mut lo, mut hi) = (0.0, q * length * length / (2.0 * rigidity));
+    while shoot(hi).0 < 0.0 {
+        lo = hi;
+        hi *= 2.0;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (lo + hi);
+        if shoot(mid).0 < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    shoot(0.5 * (lo + hi)).1
+}
+
+/// Elastica droop of a banner; the first free hinge clamps half a cell inside the pinned strip.
+fn theory(rigidity: f64) -> f64 {
+    let cell = LENGTH / f64::from(NX - 1);
+    elastica_droop(AREAL_DENSITY * GRAVITY, rigidity, LENGTH - 0.5 * cell)
 }
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.3);
+    b.set_linear_damping(1.5);
     let mut grids = Vec::new();
     for (k, &rigidity) in RIGIDITY.iter().enumerate() {
         let z = (k as f64 - 1.0) * SPACING;
-        let material = ClothMaterial::neo_hookean(2.0e6, 0.3, 4.0e-4, 0.2)?
+        let material = ClothMaterial::neo_hookean(2.0e6, 0.3, 4.0e-4, AREAL_DENSITY)?
             .with_bending(rigidity)
             .with_max_stretch(0.02)
             .with_viscosity(2.0e4);
@@ -85,6 +134,8 @@ fn build() -> Result<Box<dyn Scene>> {
         grids,
         triangles,
         worst_stretch: 0.0,
+        settled: [0.0; 3],
+        samples: 0,
         time: 0.0,
     }))
 }
@@ -133,6 +184,13 @@ impl Scene for Flags {
             )?;
             std::mem::swap(&mut self.state, &mut self.next);
             self.time += FRAME_DT;
+            if self.time > SETTLED_FROM {
+                let points = self.points();
+                for k in 0..3 {
+                    self.settled[k] += self.droop(&points, k);
+                }
+                self.samples += 1;
+            }
         }
         let points = self.points();
         self.worst_stretch = self.worst_stretch.max(self.stretch(&points));
@@ -167,8 +225,9 @@ impl Scene for Flags {
         }
         for (k, rigidity) in RIGIDITY.iter().enumerate() {
             canvas.text(format!(
-                "D {rigidity:6.3} N m   droop {:6.0} mm",
-                self.droop(&points, k) * 1e3
+                "D {rigidity:6.3} N m   droop {:6.0} mm   elastica {:6.0} mm",
+                self.droop(&points, k) * 1e3,
+                theory(*rigidity) * 1e3
             ));
         }
         canvas.text(format!(
@@ -186,9 +245,22 @@ impl Scene for Flags {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let points = self.points();
-        let droop: Vec<f64> = (0..3).map(|k| self.droop(&points, k)).collect();
-        vec![
+        let droop: Vec<f64> = (0..3)
+            .map(|k| self.settled[k] / self.samples.max(1) as f64)
+            .collect();
+        let mut checks: Vec<Check> = RIGIDITY
+            .iter()
+            .zip(&droop)
+            .map(|(&rigidity, &d)| {
+                Check::at_most(
+                    format!("D {rigidity} settled droop off the elastica"),
+                    (d / theory(rigidity) - 1.0).abs() * 100.0,
+                    10.0,
+                    "%",
+                )
+            })
+            .collect();
+        checks.extend([
             Check::at_least(
                 "limp flag droops more than the middle one",
                 droop[0] - droop[1],
@@ -202,6 +274,7 @@ impl Scene for Flags {
                 "m",
             ),
             Check::at_most("worst edge stretch", self.worst_stretch * 100.0, 2.5, "%"),
-        ]
+        ]);
+        checks
     }
 }

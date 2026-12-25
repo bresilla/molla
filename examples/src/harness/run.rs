@@ -208,7 +208,7 @@ pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Re
         seconds,
         budget,
         |canvas, time| {
-            let mut camera = spec.view.at(time);
+            let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
             if let Some(focus) = canvas.focus {
                 camera.target = focus;
             }
@@ -282,6 +282,8 @@ mod tests {
         look_for: "",
         view: View::Fixed(camera([0.0; 3], 1.0, 0.0, 0.0)),
         seconds: 1.0,
+        budget: BUDGET,
+        gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };
 

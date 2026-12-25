@@ -615,7 +615,8 @@ pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Er
     }
     for (flag, record) in [("--showcase-video", true), ("--verify-showcase", false)] {
         if let Some(path) = value(flag) {
-            leafy_showcase::run(&engine, std::path::Path::new(&path), record, false)?;
+            let stride = value("--stride").map_or(Ok(1), |s| s.parse())?;
+            leafy_showcase::run(&engine, std::path::Path::new(&path), record, false, stride)?;
             return Ok(());
         }
     }
@@ -634,7 +635,7 @@ pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Er
         return Ok(());
     }
     if let Some(path) = value("--verify-intro") {
-        leafy_showcase::run(&engine, std::path::Path::new(&path), false, true)?;
+        leafy_showcase::run(&engine, std::path::Path::new(&path), false, true, 1)?;
         return Ok(());
     }
     if args.iter().any(|a| a == "--probe-release") {
@@ -726,5 +727,5 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     main,
     scene: None,
     verify: Some(|| APP.run(&["--verify"])),
-    record: Some(|path| APP.run(&["--showcase-video", &path.to_string_lossy()])),
+    record: Some(|path| APP.run(&["--showcase-video", &path.to_string_lossy(), "--stride", "5"])),
 };

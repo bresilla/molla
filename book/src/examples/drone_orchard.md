@@ -265,9 +265,7 @@ a shaped pearl/orange fairing, dark structural arms, detailed motor housings
 and cooling rings, twisted propeller blades, landing skids, GPS, status lights
 and gimbal camera. Cached meshes need no runtime assets or downloads. Motor
 spacing and blade radii match the simulated aircraft. It is not manufacturer
-CAD or the source of flight coefficients. The rejected Innerscene asset,
-legacy loader and [asset provenance](data/drone/ATTRIBUTION.md) remain available
-but are no longer the displayed model.
+CAD or the source of flight coefficients.
 
 ## Evidence and current limits
 
@@ -360,4 +358,3 @@ used by this example.
 - Andersen, Pesavento and Wang (2005), [*Unsteady aerodynamics of fluttering and tumbling plates*](https://doi.org/10.1017/S002211200500594X): falling-plate aerodynamics reference.
 - Andersen, Pesavento and Wang (2005), [*Analysis of transitions between fluttering, tumbling and steady descent of falling cards*](https://doi.org/10.1017/S0022112005005847): implemented planar equations, with original reduced 3D and curved-leaf extensions; not an experimental reproduction.
 - Bridson, Hourihan and Nordenstam (2007), [*Curl-Noise for Procedural Fluid Flow*](https://www.cs.ubc.ca/~rbridson/docs/bridson-siggraph2007-curlnoise.pdf): curl potentials and floor-boundary treatment; Molla uses analytic evolving modes rather than the paper's Perlin-noise implementation.
-- Innerscene Corp. (2026), [*Quadcopter with flight electronics*](https://www.innerscene.com/tools/library/3d-parts/quadcopter-with-flight-electronics-a25968c1): superseded CC0 visualization mesh, retained with attribution.

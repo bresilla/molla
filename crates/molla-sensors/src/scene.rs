@@ -8,6 +8,7 @@ pub use crate::scene_identity::{
     SceneIdentitySnapshot, SensorBodyHandle, SensorSceneRemap, SensorShapeHandle,
 };
 use crate::scene_trace::SceneTrace;
+use crate::texture::{ShapeTexture, Texture};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
@@ -20,6 +21,7 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+use wgpu::util::DeviceExt;
 
 /// A closest-hit hierarchy over a scene, shared by every query of one policy.
 pub(crate) type SharedTrace = Arc<Mutex<SceneTrace>>;
@@ -82,7 +84,13 @@ pub struct SensorScene {
     pub(crate) geometry: SceneGeometry,
     pub(crate) deformable: Option<DeformableGeometry>,
     clouds: Vec<Option<ParticleCloud>>,
-    colors: Buffer<Vec3>,
+    colors: Vec<Vec3>,
+    appearance: wgpu::Buffer,
+    textures: Vec<Texture>,
+    shape_textures: Vec<Option<ShapeTexture>>,
+    mesh_uvs: Vec<Vec<[f32; 2]>>,
+    source_meshes: HashMap<u32, u32>,
+    masks: Buffer<u32>,
     max_query_bytes: u64,
     stamp: SceneStamp,
     options: SensorSceneOptions,
@@ -408,12 +416,26 @@ impl SensorScene {
             ));
         }
         model.body_world = Buffer::from_vec(worlds.to_vec(), BufferUsage::Storage);
-        let geometry = SceneGeometry::new(&device, &model, max_query_bytes)?;
+        let mut mesh_uvs = vec![Vec::new(); model.meshes.len()];
+        let mut source_meshes = HashMap::new();
+        for (&(tag, source_id), &id) in &remap {
+            if tag == 0 {
+                source_meshes.insert(source_id, id);
+            } else if tag == 2 {
+                let field = &source.heightfields[source_id as usize];
+                let (nx, nz) = (field.nx, field.nz);
+                mesh_uvs[id as usize] = (0..nz)
+                    .flat_map(|z| (0..nx).map(move |x| [x, z]))
+                    .map(|[x, z]| [x as f32 / (nx - 1) as f32, z as f32 / (nz - 1) as f32])
+                    .collect();
+            }
+        }
+        let geometry = SceneGeometry::new(&device, &model, max_query_bytes, &mesh_uvs)?;
         let deformable = DeformableGeometry::new(&device, source, n as u32)?;
         let layer = deformable
             .as_ref()
             .map_or(0, |d| d.shapes.id_count() as usize);
-        let all_colors = colors
+        let all_colors: Vec<Vec3> = colors
             .iter()
             .copied()
             .chain(std::iter::repeat_n(
@@ -421,13 +443,24 @@ impl SensorScene {
                 layer + options.particle_clouds as usize,
             ))
             .collect();
+        let shape_textures = vec![None; all_colors.len()];
+        let appearance = appearance_buffer(&device, &all_colors, &shape_textures, &[])?;
         Ok(Self {
             device,
             model,
             geometry,
             deformable,
             clouds: vec![None; options.particle_clouds as usize],
-            colors: uploaded(engine, all_colors)?,
+            colors: all_colors,
+            appearance,
+            textures: Vec::new(),
+            shape_textures,
+            mesh_uvs,
+            source_meshes,
+            masks: uploaded(
+                engine,
+                vec![u32::MAX; n + layer + options.particle_clouds as usize],
+            )?,
             max_query_bytes,
             stamp,
             options,
@@ -512,8 +545,30 @@ impl SensorScene {
         Ok(())
     }
     /// Albedo per shape id and the id count.
-    pub(crate) fn colors(&self) -> (u32, &Buffer<Vec3>) {
-        (self.colors.len() as u32, &self.colors)
+    pub(crate) fn colors(&self) -> (u32, &wgpu::Buffer) {
+        (self.colors.len() as u32, &self.appearance)
+    }
+    pub(crate) fn masks(&self) -> &Buffer<u32> {
+        &self.masks
+    }
+    /// Sensor visibility bits of every shape id, all set by default and after a model
+    /// replacement. A query sees a shape only when its view mask shares a bit with them.
+    pub fn shape_sensor_masks(&self) -> Result<&[u32]> {
+        self.masks.host()
+    }
+    /// Replace the sensor masks of every shape id, in [`Self::set_shape_colors`] order.
+    pub fn set_shape_sensor_masks(&mut self, engine: &Engine, masks: &[u32]) -> Result<()> {
+        self.check_engine(engine)?;
+        if masks.len() != self.masks.len() {
+            return Err(Error::Build(format!(
+                "sensor scene: {} sensor masks for {} shape ids",
+                masks.len(),
+                self.masks.len()
+            )));
+        }
+        self.masks.host_mut()?.copy_from_slice(masks);
+        self.masks.upload(engine.queue().expect("checked engine"))?;
+        Ok(())
     }
     pub fn unsupported_shapes(&self) -> &[UnsupportedShape] {
         &self.unsupported
@@ -547,9 +602,113 @@ impl SensorScene {
             .host_mut()?
             .copy_from_slice(&colors[..shapes]);
         self.model.shape_color.upload(queue)?;
-        self.colors.host_mut()?.copy_from_slice(colors);
-        self.colors.upload(queue)?;
+        self.colors.copy_from_slice(colors);
+        self.write_shape_appearance(queue);
         Ok(())
+    }
+
+    /// Store `texture` as texture `id`: an existing id is replaced, `texture_count()` appends.
+    /// Cameras sample it on shapes bound with [`Self::set_shape_texture`]; LiDAR intensity
+    /// keeps the plain shape color.
+    pub fn set_texture(&mut self, engine: &Engine, id: u32, texture: Texture) -> Result<()> {
+        self.check_engine(engine)?;
+        let mut textures = self.textures.clone();
+        match (id as usize).cmp(&textures.len()) {
+            std::cmp::Ordering::Less => textures[id as usize] = texture,
+            std::cmp::Ordering::Equal => textures.push(texture),
+            std::cmp::Ordering::Greater => {
+                return Err(Error::Build(format!(
+                    "sensor scene: texture {id} after {} textures",
+                    textures.len()
+                )));
+            }
+        }
+        self.appearance =
+            appearance_buffer(&self.device, &self.colors, &self.shape_textures, &textures)?;
+        self.textures = textures;
+        Ok(())
+    }
+
+    pub fn texture(&self, id: u32) -> Option<&Texture> {
+        self.textures.get(id as usize)
+    }
+
+    pub fn texture_count(&self) -> u32 {
+        self.textures.len() as u32
+    }
+
+    /// Bind a texture to model shape `shape`, or unbind it with `None`. Deformable and
+    /// particle-cloud ids stay untextured.
+    pub fn set_shape_texture(
+        &mut self,
+        engine: &Engine,
+        shape: u32,
+        binding: Option<ShapeTexture>,
+    ) -> Result<()> {
+        self.check_engine(engine)?;
+        if shape as usize >= self.model.shape_count {
+            return Err(Error::Build(format!(
+                "sensor scene: shape {shape} is not a model shape"
+            )));
+        }
+        if let Some(binding) = &binding {
+            binding.validate()?;
+            if binding.texture as usize >= self.textures.len() {
+                return Err(Error::Build(format!(
+                    "sensor scene: no texture {}",
+                    binding.texture
+                )));
+            }
+        }
+        self.shape_textures[shape as usize] = binding;
+        self.write_shape_appearance(engine.queue().expect("checked engine"));
+        Ok(())
+    }
+
+    pub fn shape_texture(&self, shape: u32) -> Option<ShapeTexture> {
+        self.shape_textures.get(shape as usize).copied().flatten()
+    }
+
+    /// Replace the vertex UVs of model mesh `mesh`, one per vertex. Meshes start at zero UVs,
+    /// heightfields at `(x / (nx - 1), z / (nz - 1))` of their grid.
+    pub fn set_mesh_uvs(&mut self, engine: &Engine, mesh: u32, uvs: &[[f32; 2]]) -> Result<()> {
+        self.check_engine(engine)?;
+        let id = *self
+            .source_meshes
+            .get(&mesh)
+            .ok_or_else(|| Error::Build(format!("sensor scene: mesh {mesh} is not traced")))?;
+        let vertices = self.model.meshes[id as usize].vertices.len();
+        if uvs.len() != vertices {
+            return Err(Error::Build(format!(
+                "sensor scene: {} UVs for {vertices} vertices",
+                uvs.len()
+            )));
+        }
+        if uvs.iter().flatten().any(|c| !c.is_finite()) {
+            return Err(Error::Build("sensor scene: non-finite mesh UV".into()));
+        }
+        let words: Vec<u32> = uvs.iter().flatten().map(|c| c.to_bits()).collect();
+        let offset = u64::from(self.geometry.uv_offsets[id as usize]) * 4;
+        let queue = engine.queue().expect("checked engine");
+        queue.write_buffer(&self.geometry.meshes, offset, bytemuck::cast_slice(&words));
+        self.mesh_uvs[id as usize] = uvs.to_vec();
+        Ok(())
+    }
+
+    /// Vertex UVs of model mesh `mesh`; empty while still all zero.
+    pub fn mesh_uvs(&self, mesh: u32) -> Option<&[[f32; 2]]> {
+        let id = *self.source_meshes.get(&mesh)?;
+        Some(&self.mesh_uvs[id as usize])
+    }
+
+    /// Device bytes of colors, texture bindings and texels.
+    pub fn appearance_device_bytes(&self) -> u64 {
+        self.appearance.size()
+    }
+
+    fn write_shape_appearance(&self, queue: &wgpu::Queue) {
+        let entries = shape_entries(&self.colors, &self.shape_textures, &self.textures);
+        queue.write_buffer(&self.appearance, 0, bytemuck::cast_slice(&entries));
     }
 
     /// Compile a replacement with new handles; failures preserve geometry, revision and identities.
@@ -629,6 +788,76 @@ impl SensorScene {
         }
         Ok(())
     }
+}
+
+/// Shape entries of the appearance buffer, in `vec4` words.
+///
+/// - Entry `k < n` is `[r, g, b, record]` of shape id `k`; record 0 is untextured.
+/// - Records start at `n + 2k`: `[scale, offset]`, then `[first texel, width, height, sampler]`.
+/// - Texels follow at `3n`, texture after texture, one linear `[r, g, b, 0]` each.
+fn shape_entries(
+    colors: &[Vec3],
+    bindings: &[Option<ShapeTexture>],
+    textures: &[Texture],
+) -> Vec<[u32; 4]> {
+    let n = colors.len();
+    let mut first = Vec::with_capacity(textures.len());
+    let mut next = 3 * n as u64;
+    for texture in textures {
+        first.push(next as u32);
+        next += u64::from(texture.width()) * u64::from(texture.height());
+    }
+    let mut out = vec![[0u32; 4]; 3 * n];
+    for (k, (color, binding)) in colors.iter().zip(bindings).enumerate() {
+        let c = color.as_vec3();
+        let record = binding.map_or(0, |_| (n + 2 * k) as u32);
+        out[k] = [c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), record];
+        if let Some(b) = binding {
+            let t = &textures[b.texture as usize];
+            out[n + 2 * k] = [b.scale[0], b.scale[1], b.offset[0], b.offset[1]].map(f32::to_bits);
+            out[n + 2 * k + 1] = [
+                first[b.texture as usize],
+                t.width(),
+                t.height(),
+                t.sampler.bits(),
+            ];
+        }
+    }
+    out
+}
+
+fn appearance_buffer(
+    device: &wgpu::Device,
+    colors: &[Vec3],
+    bindings: &[Option<ShapeTexture>],
+    textures: &[Texture],
+) -> Result<wgpu::Buffer> {
+    let mut words = shape_entries(colors, bindings, textures);
+    for texture in textures {
+        words.extend(
+            texture
+                .texels()
+                .iter()
+                .map(|c| [c[0].to_bits(), c[1].to_bits(), c[2].to_bits(), 0]),
+        );
+    }
+    if words.is_empty() {
+        words.push([0; 4]);
+    }
+    let bytes = words.len() as u64 * 16;
+    let limits = device.limits();
+    if bytes > limits.max_storage_buffer_binding_size || bytes > limits.max_buffer_size {
+        return Err(Error::Build(
+            "sensor scene: textures exceed GPU buffer limits".into(),
+        ));
+    }
+    Ok(
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("molla::scene appearance"),
+            contents: bytemuck::cast_slice(&words),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        }),
+    )
 }
 
 fn uploaded<T: molla_storage::BufferElement>(engine: &Engine, values: Vec<T>) -> Result<Buffer<T>> {

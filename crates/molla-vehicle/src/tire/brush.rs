@@ -1,5 +1,8 @@
 //! Analytic brush tyre: elastic tread bristles on a rigid carcass, parabolic
-//! contact pressure and one friction coefficient (Pacejka, ch. 3).
+//! contact pressure and one friction coefficient (Pacejka, ch. 3). Adhesion
+//! acts along the stiffness-weighted slip and sliding friction along the slip
+//! velocity, so with unequal stiffnesses the force turns toward the slip as the
+//! patch slides.
 
 use super::{TireCompliance, TireForces, TireModel, TireParams, TireSlip};
 use molla_math::Real;
@@ -63,13 +66,6 @@ impl BrushTire {
     pub fn mu_at(&self, fz: Real, friction: Real) -> Real {
         (self.mu * (1.0 + self.mu_load * (fz - self.fz0) / self.fz0)).max(0.0) * friction.max(0.0)
     }
-
-    /// Theoretical slip `(sigma_x, sigma_y)` with the lateral sign of the force,
-    /// or `None` when the wheel spins backwards against its travel.
-    fn theoretical_slip(s: &TireSlip) -> Option<[Real; 2]> {
-        let rolling = 1.0 + s.kappa;
-        (rolling > 0.0).then(|| [s.kappa / rolling, -s.alpha.tan() / rolling])
-    }
 }
 
 impl TireModel for BrushTire {
@@ -89,39 +85,40 @@ impl TireModel for BrushTire {
             };
         }
         let cap = mu * fz;
-        let (dir, psi) = match Self::theoretical_slip(s) {
-            Some([sx, sy]) => {
-                let (tx, ty) = (self.cpx * sx, self.cpy * sy);
-                let k = tx.hypot(ty);
-                if k == 0.0 {
-                    return TireForces {
-                        my,
-                        ..TireForces::default()
-                    };
-                }
-                ([tx / k, ty / k], 2.0 * a * a * k / (3.0 * cap))
-            }
-            None => {
-                let (tx, ty) = (self.cpx * s.kappa, -self.cpy * s.alpha.tan());
-                let k = tx.hypot(ty).max(Real::MIN_POSITIVE);
-                ([tx / k, ty / k], Real::INFINITY)
-            }
+        let slip = [s.kappa, -s.alpha.tan()];
+        let stiff = [self.cpx * slip[0], self.cpy * slip[1]];
+        let k = stiff[0].hypot(stiff[1]);
+        if k == 0.0 {
+            return TireForces {
+                my,
+                ..TireForces::default()
+            };
+        }
+        let adhesion = [stiff[0] / k, stiff[1] / k];
+        let along = slip[0].hypot(slip[1]);
+        let sliding = [slip[0] / along, slip[1] / along];
+        let rolling = 1.0 + s.kappa;
+        let psi = if rolling > 0.0 {
+            2.0 * a * a * k / (3.0 * cap * rolling)
+        } else {
+            Real::INFINITY
         };
-        let (force, moment) = if psi < 1.0 {
-            let force = cap * (3.0 * psi - 3.0 * psi * psi + psi * psi * psi);
+        let [stuck, slide, stuck_moment, slide_moment] = if psi < 1.0 {
             let xs = a * (2.0 * psi - 1.0);
             let k = 3.0 * cap * psi / (2.0 * a * a);
-            let stuck = k * (a * a * a / 6.0 - a * xs * xs / 2.0 + xs * xs * xs / 3.0);
-            let sliding =
-                cap * 3.0 / (4.0 * a) * (xs * xs / 2.0 - xs.powi(4) / (4.0 * a * a) - a * a / 4.0);
-            (force, stuck + sliding)
+            [
+                3.0 * cap * psi * (1.0 - psi) * (1.0 - psi),
+                cap * psi * psi * (3.0 - 2.0 * psi),
+                k * (a * a * a / 6.0 - a * xs * xs / 2.0 + xs * xs * xs / 3.0),
+                cap * 3.0 / (4.0 * a) * (xs * xs / 2.0 - xs.powi(4) / (4.0 * a * a) - a * a / 4.0),
+            ]
         } else {
-            (cap, 0.0)
+            [0.0, cap, 0.0, 0.0]
         };
         TireForces {
-            fx: force * dir[0],
-            fy: force * dir[1],
-            mz: moment * dir[1],
+            fx: stuck * adhesion[0] + slide * sliding[0],
+            fy: stuck * adhesion[1] + slide * sliding[1],
+            mz: stuck_moment * adhesion[1] + slide_moment * sliding[1],
             my,
         }
     }

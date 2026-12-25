@@ -1,19 +1,33 @@
 //! Granular media: MLS-MPM sand with Drucker-Prager plasticity.
 
+pub mod sand_castle;
 pub mod sand_collapse;
+pub mod sand_collapse_gate;
 pub mod sand_footprint;
+pub mod sand_footprint_fine;
 pub mod sand_impact;
+pub mod sand_impact_large;
 pub mod sand_pour;
+pub mod sand_pour_large;
 pub mod sand_silo;
+pub mod sand_silo_deep;
 pub mod sand_wheel;
+pub mod sand_wheel_heavy;
 
 use crate::catalog::Entry;
 
 pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_pour::SPEC),
+    Entry::Scene(&sand_pour_large::SPEC),
     Entry::Scene(&sand_collapse::SPEC),
+    Entry::Scene(&sand_collapse_gate::SPEC),
     Entry::Scene(&sand_silo::SPEC),
+    Entry::Scene(&sand_silo_deep::SPEC),
     Entry::Scene(&sand_impact::SPEC),
+    Entry::Scene(&sand_impact_large::SPEC),
     Entry::Scene(&sand_wheel::SPEC),
+    Entry::Scene(&sand_wheel_heavy::SPEC),
     Entry::Scene(&sand_footprint::SPEC),
+    Entry::Scene(&sand_footprint_fine::SPEC),
+    Entry::Scene(&sand_castle::SPEC),
 ];

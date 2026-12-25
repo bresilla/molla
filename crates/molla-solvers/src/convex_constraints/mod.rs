@@ -6,11 +6,15 @@ mod dual;
 mod hessian;
 mod multibody;
 mod primal;
+mod proximal;
 mod rows;
 mod stepper;
 mod tree;
 
 pub use primal::{ConstraintSolution, ConvexSolveStats, solve_constraints};
+pub(crate) use primal::{Scratch, solve_with_scratch};
+pub use proximal::ExactSolveStats;
+pub(crate) use proximal::solve_exact;
 pub use rows::{ConstraintKind, ConstraintRows};
 pub use stepper::ConvexConstraintSolver;
 pub use tree::{TreeMass, TreeWork};

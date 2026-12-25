@@ -157,6 +157,78 @@ fn validate(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<()> {
     Ok(())
 }
 
+/// `-(A + shift I)^{-1} v` for the symmetric 2x2 `A = [a0 a1; a1 a2]`.
+fn solve_block(a: [Real; 3], v: [Real; 2], shift: Real) -> [Real; 2] {
+    let scale = a[0].max(a[2]).max(shift);
+    if scale == 0.0 {
+        return [0.0; 2];
+    }
+    let x = (a[0] + shift) / scale;
+    let z = (a[2] + shift) / scale;
+    let y = a[1] / scale;
+    let determinant = x * z - y * y;
+    if determinant <= 0.0 {
+        return [Real::INFINITY; 2];
+    }
+    [
+        (-z * v[0] + y * v[1]) / scale / determinant,
+        (y * v[0] - x * v[1]) / scale / determinant,
+    ]
+}
+
+/// Tangent impulse of one disk: the sticking impulse when it fits `static_cap`,
+/// else the impulse on the `dynamic_cap` circle that `(A + mu I) f = -v` gives,
+/// with `mu` from Newton steps on `1/|f(mu)| - 1/cap` kept inside a bracket
+/// that starts at `[0, |v| / cap]`, bisecting when a step leaves it.
+fn impulse(a: [Real; 3], v: [Real; 2], static_cap: Real, dynamic_cap: Real) -> ([Real; 2], bool) {
+    let scale = a[0].max(a[2]);
+    let trial = solve_block(a, v, scale * 1e-12);
+    let residual = [
+        v[0] + a[0] * trial[0] + a[1] * trial[1],
+        v[1] + a[1] * trial[0] + a[2] * trial[1],
+    ];
+    if trial[0].hypot(trial[1]) <= static_cap && residual[0].hypot(residual[1]) <= 1e-9 {
+        return (trial, true);
+    }
+    if dynamic_cap == 0.0 {
+        return ([0.0; 2], false);
+    }
+    let mut low = 0.0;
+    let mut high = (v[0].hypot(v[1]) / dynamic_cap).max(scale * 1e-12);
+    let mut shift = high;
+    let mut value = solve_block(a, v, shift);
+    for _ in 0..128 {
+        let length = value[0].hypot(value[1]);
+        if (length - dynamic_cap).abs() <= 1e-13 * dynamic_cap {
+            break;
+        }
+        if length < dynamic_cap {
+            high = shift;
+        } else {
+            low = shift;
+        }
+        let mut next = 0.5 * (low + high);
+        if length.is_finite() {
+            let inner = solve_block(a, [-value[0], -value[1]], shift);
+            let curvature = value[0] * inner[0] + value[1] * inner[1];
+            let step = (1.0 / dynamic_cap - 1.0 / length) * length.powi(3) / curvature;
+            if step.is_finite() && shift + step > low && shift + step < high {
+                next = shift + step;
+            }
+        }
+        if next <= low || next >= high {
+            break;
+        }
+        shift = next;
+        value = solve_block(a, v, shift);
+    }
+    let length = value[0].hypot(value[1]);
+    if length > dynamic_cap {
+        value = value.map(|f| f * (dynamic_cap / length));
+    }
+    (value, false)
+}
+
 fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<[Real; 3]> {
     let evaluate = |normal: Real| -> Result<(Real, [Real; 3], Real)> {
         let velocity = [free[1] + a[1] * normal, free[2] + a[2] * normal];
@@ -165,7 +237,7 @@ fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<
         if !radius.is_finite() || !scale.is_finite() || velocity.iter().any(|v| !v.is_finite()) {
             return Err(Error::Solver("nonfinite impact disk".into()));
         }
-        let (tangent, _) = crate::contact_friction::impulse(
+        let (tangent, _) = impulse(
             [a[3] / scale, a[4] / scale, a[5] / scale],
             velocity.map(|v| v / scale),
             radius,
@@ -188,8 +260,9 @@ fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<
     if a[0] == 0. {
         return Err(Error::Solver("infeasible immovable impact normal".into()));
     }
-    let mut low = 0.;
+    let (mut low, mut low_residual) = (0., initial);
     let mut high = -initial / a[0];
+    let mut high_residual = Real::NAN;
     let mut bracketed = false;
     for _ in 0..128 {
         let (residual, value, tolerance) = evaluate(high)?;
@@ -197,10 +270,11 @@ fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<
             return Ok(value);
         }
         if residual > 0. {
+            high_residual = residual;
             bracketed = true;
             break;
         }
-        low = high;
+        (low, low_residual) = (high, residual);
         high *= 2.;
     }
     if !bracketed {
@@ -208,8 +282,13 @@ fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<
             "impact normal root could not be bracketed".into(),
         ));
     }
+    let mut kept = 0;
     for _ in 0..128 {
-        let middle = 0.5 * low + 0.5 * high;
+        let mut middle =
+            (low * high_residual - high * low_residual) / (high_residual - low_residual);
+        if !(middle > low && middle < high) {
+            middle = 0.5 * low + 0.5 * high;
+        }
         let (residual, value, tolerance) = evaluate(middle)?;
         if residual.abs() <= tolerance {
             return Ok(value);
@@ -218,9 +297,17 @@ fn contact_block(a: [Real; 6], free: [Real; 3], mu: Real, base: Real) -> Result<
             break;
         }
         if residual > 0. {
-            high = middle;
+            (high, high_residual) = (middle, residual);
+            if kept == 1 {
+                low_residual *= 0.5;
+            }
+            kept = 1;
         } else {
-            low = middle;
+            (low, low_residual) = (middle, residual);
+            if kept == -1 {
+                high_residual *= 0.5;
+            }
+            kept = -1;
         }
     }
     Err(Error::Solver(
@@ -407,13 +494,21 @@ fn solve_with_velocity(
     if shifted.iter().any(|v| !v.is_finite()) {
         return Err(Error::Solver("nonfinite impact target".into()));
     }
+    let columns: Vec<Vec<usize>> = (0..n)
+        .map(|i| (0..n).filter(|&j| gram[i * n + j] != 0.).collect())
+        .collect();
     let gradient = |i: usize, lambda: &[Real]| {
-        shifted[i] + (0..n).map(|j| gram[i * n + j] * lambda[j]).sum::<Real>()
+        shifted[i]
+            + columns[i]
+                .iter()
+                .map(|&j| gram[i * n + j] * lambda[j])
+                .sum::<Real>()
     };
     let scale = |i: usize, lambda: &[Real]| {
         1. + shifted[i].abs()
-            + (0..n)
-                .map(|j| (gram[i * n + j] * lambda[j]).abs())
+            + columns[i]
+                .iter()
+                .map(|&j| (gram[i * n + j] * lambda[j]).abs())
                 .sum::<Real>()
     };
     let cap = |c: Contact, normal: Real, dynamic: bool| {
@@ -436,10 +531,10 @@ fn solve_with_velocity(
                 let r = offsets[b];
                 if let Domain::Contact(c) = domain {
                     let mut velocity = [shifted[r], shifted[r + 1], shifted[r + 2]];
-                    for j in 0..n {
-                        if !(r..r + 3).contains(&j) {
-                            for i in 0..3 {
-                                velocity[i] += gram[(r + i) * n + j] * lambda[j];
+                    for (i, v) in velocity.iter_mut().enumerate() {
+                        for &j in &columns[r + i] {
+                            if !(r..r + 3).contains(&j) {
+                                *v += gram[(r + i) * n + j] * lambda[j];
                             }
                         }
                     }

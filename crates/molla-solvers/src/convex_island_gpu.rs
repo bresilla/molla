@@ -161,6 +161,11 @@ impl ConvexIsland {
                     | ConstraintKind::ContactFrictionless
                     | ConstraintKind::ContactPyramidal => KIND_UNILATERAL,
                     ConstraintKind::ContactElliptic => KIND_CONE,
+                    ConstraintKind::Interval | ConstraintKind::Disk => {
+                        return Err(Error::Solver(
+                            "the GPU island solve has no interval or disk rows".into(),
+                        ));
+                    }
                 };
                 if kind == KIND_CONE {
                     let blk = &rows.blocks[b];

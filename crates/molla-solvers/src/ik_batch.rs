@@ -27,9 +27,8 @@ pub const MAX_BATCH_IK_DOFS: usize = 16;
 pub const MAX_BATCH_IK_SPHERES: usize = 8;
 const MAX_TRI: usize = (MAX_BATCH_IK_DOFS * (MAX_BATCH_IK_DOFS + 1)) / 2;
 
-const HALTON_PRIMES: [u32; MAX_BATCH_IK_DOFS] = [
-    2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
-];
+const HALTON_PRIMES: [u32; MAX_BATCH_IK_DOFS] =
+    [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53];
 
 /// Van der Corput / Halton radical inverse in `[0, 1)`.
 #[inline]
@@ -259,7 +258,10 @@ impl CompiledChain {
                     "ik_batch: articulation {articulation} out of range"
                 )));
             }
-            (starts[articulation] as usize, starts[articulation + 1] as usize)
+            (
+                starts[articulation] as usize,
+                starts[articulation + 1] as usize,
+            )
         };
 
         let joint_type = model.joint_type.host()?;
@@ -335,7 +337,10 @@ impl CompiledChain {
 
             let dof_global = dof_offsets[j] as usize;
             let dof_local = dof_global - qd_base;
-            let lo = limit_lo.get(dof_global).copied().unwrap_or(Real::NEG_INFINITY);
+            let lo = limit_lo
+                .get(dof_global)
+                .copied()
+                .unwrap_or(Real::NEG_INFINITY);
             let hi = limit_hi.get(dof_global).copied().unwrap_or(Real::INFINITY);
             let mut axis = joint_axis[j];
             if joint_reversed[j] != 0 {
@@ -808,8 +813,9 @@ fn solve_single_candidate_cpu(
             cost = cost_t;
             max_viol = viol_t;
             damping = (damping / cfg.damping_shrink).max(1.0e-12);
-            converged =
-                pos_err <= cfg.pos_tol && (w_r <= 0.0 || rot_err <= cfg.rot_tol) && max_viol <= 1.0e-4;
+            converged = pos_err <= cfg.pos_tol
+                && (w_r <= 0.0 || rot_err <= cfg.rot_tol)
+                && max_viol <= 1.0e-4;
         } else {
             damping *= cfg.damping_grow;
             if damping > 1.0e12 {
@@ -818,7 +824,14 @@ fn solve_single_candidate_cpu(
         }
     }
 
-    (q[..n].to_vec(), pos_err, rot_err, cost, converged, iters_used)
+    (
+        q[..n].to_vec(),
+        pos_err,
+        rot_err,
+        cost,
+        converged,
+        iters_used,
+    )
 }
 
 fn solve_one_query_cpu(
@@ -1099,7 +1112,12 @@ impl BatchIkSolver {
                     t.target_pos.z as f32,
                     r_w,
                 ],
-                target_rot: [t_rot.x as f32, t_rot.y as f32, t_rot.z as f32, t_rot.w as f32],
+                target_rot: [
+                    t_rot.x as f32,
+                    t_rot.y as f32,
+                    t_rot.z as f32,
+                    t_rot.w as f32,
+                ],
                 ee_local: [
                     t.point_local.x as f32,
                     t.point_local.y as f32,
@@ -1220,7 +1238,12 @@ impl BatchIkSolver {
                 target.target_pos.z as f32,
                 r_w,
             ],
-            target_rot: [t_rot.x as f32, t_rot.y as f32, t_rot.z as f32, t_rot.w as f32],
+            target_rot: [
+                t_rot.x as f32,
+                t_rot.y as f32,
+                t_rot.z as f32,
+                t_rot.w as f32,
+            ],
             ee_local: [
                 target.point_local.x as f32,
                 target.point_local.y as f32,

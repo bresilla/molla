@@ -10,29 +10,31 @@ pub struct SceneTraceKernel {
 }
 
 pub struct SceneTraceBindings {
-    buffers: [wgpu::Buffer; 12],
+    buffers: [wgpu::Buffer; 13],
     groups: [wgpu::BindGroup; 2],
     parameters: [u32; 8],
 }
 
 impl SceneTraceBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 12], parameters: [u32; 8]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 13], parameters: [u32; 8]) -> bool {
         self.parameters == parameters && self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
 
 impl SceneTraceKernel {
     pub fn new(device: &wgpu::Device) -> Result<Self> {
-        if device.limits().max_storage_buffers_per_shader_stage < 12 {
+        if device.limits().max_storage_buffers_per_shader_stage < 13 {
             return Err(Error::Gpu(
-                "scene trace requires twelve storage bindings".into(),
+                "scene trace requires thirteen storage bindings".into(),
             ));
         }
-        let entries = std::array::from_fn::<_, 12, _>(|i| wgpu::BindGroupLayoutEntry {
+        let entries = std::array::from_fn::<_, 13, _>(|i| wgpu::BindGroupLayoutEntry {
             binding: i as u32,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: i < 8 },
+                ty: wgpu::BufferBindingType::Storage {
+                    read_only: i < 8 || i == 12,
+                },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -87,16 +89,17 @@ impl SceneTraceKernel {
         })
     }
 
-    /// Parameters are immutable: ray count, range bits, root, plane offset/count and padding.
+    /// Parameters are immutable: ray count, range bits, root, plane offset/count, view mask and
+    /// padding. Buffers end with the per-shape sensor masks.
     /// Topology records are [left, right, shape, escape]; leaf children and terminal escapes are u32::MAX.
     /// Mesh node word seven contains its mesh-local escape index.
     pub fn prepare(
         &self,
         device: &wgpu::Device,
-        buffers: [&wgpu::Buffer; 12],
+        buffers: [&wgpu::Buffer; 13],
         parameters: [u32; 8],
     ) -> SceneTraceBindings {
-        let entries = std::array::from_fn::<_, 12, _>(|i| wgpu::BindGroupEntry {
+        let entries = std::array::from_fn::<_, 13, _>(|i| wgpu::BindGroupEntry {
             binding: i as u32,
             resource: buffers[i].as_entire_binding(),
         });

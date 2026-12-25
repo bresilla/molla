@@ -1136,12 +1136,12 @@ clean:
 # Granular media (crates/molla-granular). GPU lanes use the system Vulkan ICD
 # when it exists and fall back to RUN_WITH; extra args go in A.
 #   make test-granular-gpu A=free_fall
-#   make capture-sand-pour GRANULAR_VIDEO_DIR=target/videos
-#   make verify-granular-video V=target/granular/sand_pour.mp4
+#   make record-example NAME=sand_pour
+#   make verify-granular-video V=target/examples/sand_pour.mp4
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1183,27 +1183,6 @@ test-granular-coupling:
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
-
-capture-sand-pour:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_pour -- $(GRANULAR_VIDEO_DIR)/sand_pour.mp4 $(A)
-
-capture-sand-collapse:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_collapse -- $(GRANULAR_VIDEO_DIR)/sand_collapse.mp4
-
-capture-sand-silo:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_silo -- $(GRANULAR_VIDEO_DIR)/sand_silo.mp4
-
-capture-sand-impact:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_impact -- $(GRANULAR_VIDEO_DIR)/sand_impact.mp4
-
-capture-sand-wheel:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_wheel -- $(GRANULAR_VIDEO_DIR)/sand_wheel.mp4
-
-capture-sand-footprint:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_footprint -- $(GRANULAR_VIDEO_DIR)/sand_footprint.mp4
-
-capture-sand-castle:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_castle -- $(GRANULAR_VIDEO_DIR)/sand_castle.mp4
 
 capture-sand-mound:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_mound -- $(GRANULAR_VIDEO_DIR)/sand_mound.mp4
@@ -1325,13 +1304,6 @@ help:
 	@echo "  test-granular-field     Four-wheel cart ruts a 10 m x 4 m bed; step time and memory"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
-	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
-	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-silo Render the layered silo discharge video (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-impact Render steel balls dropped into a sand bed, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-wheel  Render a wheel driven at fixed slip through sand, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-footprint Render a shoe-sole SDF stamp pressed into sand, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-castle Render dry and damp sand castles side by side (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-mound Render a steel ball driven through dry and damp mounds, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-stamp Render a waffle stamp pressed into dry and damp beds (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-field Render a cart rutting a 24 m x 3.5 m bed on the sparse grid (A=length width cell load)"
@@ -1418,12 +1390,16 @@ record-examples: build-examples
 	done; \
 	test -z "$$failed" || { echo "examples failed:$$failed"; exit 1; }
 
+# The GPU scene smoke test holds GPU_LOCK; point it at the lock other GPU jobs share.
+GPU_LOCK ?= $(or $(CARGO_TARGET_DIR),$(TOP_DIR)/target)/gpu.lock
 test-examples:
 	@$(CARGO) test --release -p molla-examples $(A)
+	@mkdir -p '$(dir $(GPU_LOCK))'
+	@flock '$(GPU_LOCK)' $(RUN_WITH) $(CARGO) test --release -p molla-examples gpu_scenes_build -- --ignored
 
 # --- C1 deformables ---
-DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
-DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
 .PHONY: test-deformables test-deformables-gpu
 test-deformables:
 	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements
@@ -1502,7 +1478,7 @@ test-model-layer-gpu:
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar
 PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
-CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu camera_lights_gpu sensor_visibility_gpu camera_textures_gpu
 .PHONY: test-cameras-lidar test-cameras-lidar-gpu
 
 test-cameras-lidar:
@@ -1510,6 +1486,9 @@ test-cameras-lidar:
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_query'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_sensors'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_light'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib texture'
+	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --test camera_shaders'
 
 test-cameras-lidar-gpu:
 	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done

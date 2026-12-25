@@ -175,10 +175,13 @@ impl SurfaceQuery for SceneSurfaces<'_> {
             point: h.point,
             normal: h.normal,
         };
-        let worlds: Vec<i32> = if filters.iter().all(|f| f.world < 0) {
+        let worlds: Vec<RayFilter> = if filters.iter().all(|f| f.world < 0) {
             Vec::new()
         } else {
-            filters.iter().map(|f| f.world.max(-1)).collect()
+            filters
+                .iter()
+                .map(|f| RayFilter::world(f.world.max(-1)))
+                .collect()
         };
         let rays = &mut self.rays;
         let mut hits: Vec<SurfaceHit> = rays
@@ -218,7 +221,7 @@ impl SurfaceQuery for SceneSurfaces<'_> {
                 .map(|(&i, &t)| origins[i] + directions[i] * t)
                 .collect();
             let dirs: Vec<Vec3> = again.iter().map(|&i| directions[i]).collect();
-            let again_worlds: Vec<i32> = if worlds.is_empty() {
+            let again_worlds: Vec<RayFilter> = if worlds.is_empty() {
                 Vec::new()
             } else {
                 again.iter().map(|&i| worlds[i]).collect()

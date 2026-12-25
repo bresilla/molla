@@ -154,6 +154,24 @@ impl SoftBvh {
         }
     }
 
+    /// Refits every triangle's box at `q`, grown by the largest `pad` of its corners.
+    pub fn refit_padded_arrays(&mut self, q: &[Vec3], pad: &[Real], tris: &[[u32; 3]]) {
+        if tris.len() != self.tri_aabbs.len() {
+            return;
+        }
+        for (i, tri) in tris.iter().enumerate() {
+            let grow = tri.iter().map(|&c| pad[c as usize]).fold(0.0, Real::max);
+            let a = tri_aabb(tri, q);
+            self.tri_aabbs[i] = Aabb {
+                min: a.min - Vec3::splat(grow),
+                max: a.max + Vec3::splat(grow),
+            };
+        }
+        if self.root >= 0 {
+            self.refit_node(self.root);
+        }
+    }
+
     /// Stage 33.4 — query: indices of every tri whose AABB intersects
     /// the swept-point AABB (the union of `p_t0` and `p_t1`, inflated
     /// by `margin`). Pair with [`Self::refit_swept`] to find every tri
