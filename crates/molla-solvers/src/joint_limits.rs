@@ -180,7 +180,9 @@ pub(crate) fn has_mixed_stops(
 /// Stop reactions with total impulses from the incoming rates: a solve
 /// linearised at the step's start rotation, then solves re-linearised at the
 /// predicted rotations, each kept along its direction while it lowers the
-/// distance to the incoming rates plus the weighted stop violation. Pushes
+/// distance to the incoming rates plus the weighted stop violation; the start
+/// solve stays when the first of them moves its end pose by less than the
+/// tolerance. Pushes
 /// from the last rates then close what those solves leave open. A result that
 /// still misses the stops, or holds more kinetic energy than the incoming
 /// rates, gives way to the nearer of the largest feasible scalings of the
@@ -247,6 +249,12 @@ fn react_mixed_stops(
         let step = pass(acceleration, false, Reaction::Total)?;
         stats.passes += 1;
         if !step.residual.is_finite() {
+            acceleration.copy_from_slice(&start);
+            break;
+        }
+        // The first solve stays, for the pushes to close, when re-linearising
+        // moves its end pose by less than the tolerance.
+        if stats.passes == 2 && step.moved * dt <= MIXED_TOLERANCE {
             acceleration.copy_from_slice(&start);
             break;
         }
