@@ -156,7 +156,13 @@ fn gpu_loop_break_keeps_tree_load_sharing_and_unrelated_sleep() {
     );
 }
 
-fn compliant_loop_repair(make: impl FnOnce(RigidScene) -> RigidWorld, tolerance: f64) {
+/// A compliant loop broken and repaired under a constant load; `staged` adds
+/// the load after the spring as the GPU loop rows still do.
+fn compliant_loop_repair(
+    make: impl FnOnce(RigidScene) -> RigidWorld,
+    tolerance: f64,
+    staged: bool,
+) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(Vec3::ZERO).unwrap();
     let b = body(&mut scene);
@@ -202,13 +208,15 @@ fn compliant_loop_repair(make: impl FnOnce(RigidScene) -> RigidWorld, tolerance:
         for frame in 0..16 {
             let mut reaction = 0.0;
             for _ in 0..4 {
+                let load = h * 4.0 / mass;
+                let seen = velocity + if staged { 0.0 } else { load };
                 let impulse = if enabled {
-                    (-velocity - stiffness * position / (damping + h * stiffness))
+                    (-seen - stiffness * position / (damping + h * stiffness))
                         / (1.0 / mass + 1.0 / (h * (damping + h * stiffness)))
                 } else {
                     0.0
                 };
-                velocity += impulse / mass + h * 4.0 / mass;
+                velocity += impulse / mass + load;
                 position += h * velocity;
                 reaction += impulse / dt;
             }
@@ -259,7 +267,7 @@ fn compliant_loop_repair(make: impl FnOnce(RigidScene) -> RigidWorld, tolerance:
 
 #[test]
 fn cpu_broken_compliant_loop_is_free_until_explicit_repair_restores_response() {
-    compliant_loop_repair(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-10);
+    compliant_loop_repair(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-10, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -273,6 +281,7 @@ fn gpu_broken_compliant_loop_is_free_until_explicit_repair_restores_response() {
     compliant_loop_repair(
         |scene| RigidWorld::from_scene_gpu(scene, engine).unwrap(),
         2e-5,
+        true,
     );
 }
 

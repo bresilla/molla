@@ -1392,6 +1392,7 @@ impl FeatherstoneSolver {
         dt: Real,
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
         let mask: Vec<_> = (0..scene.model().articulation_count)
             .map(|art| selected.is_none_or(|mask| mask[art]))
@@ -1421,6 +1422,7 @@ impl FeatherstoneSolver {
             seed,
             implicit.as_deref(),
             &self.substep_efforts,
+            loops,
         )?;
         if implicit.is_some() || !readings.couplings.is_empty() {
             // Their torques follow the corrected rates, or the coupled rows' impulses.
@@ -1559,6 +1561,7 @@ impl FeatherstoneSolver {
         seed: &crate::joint_mass::MassSeed<'_>,
         common: bool,
         selected: Option<&[bool]>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<(
         crate::distance_constraints::ConstraintReadings,
         Option<State>,
@@ -1569,25 +1572,36 @@ impl FeatherstoneSolver {
                 output.clone_host()?,
                 self.contact_forces.clone(),
                 cache.clone(),
+                (self.substep_efforts.clone(), self.joint_efforts.clone()),
             ))
         } else {
             None
         };
-        let mut readings =
-            self.correct_resting_cpu(scene, input, output, dt, Some(&resting), seed, common)?;
+        let mut readings = self.correct_resting_cpu(
+            scene,
+            input,
+            output,
+            dt,
+            Some(&resting),
+            seed,
+            common,
+            loops,
+        )?;
         match self.correct_impact_cpu(cache, scene, input, output, dt, &mut readings, selected)? {
             Impact::Applied(reference) => return Ok((readings, Some(*reference))),
             Impact::Absent => return Ok((readings, None)),
             Impact::Stalled => {}
         }
-        let (state, forces, before) = saved.ok_or_else(|| {
+        let (state, forces, before, (substep, efforts)) = saved.ok_or_else(|| {
             Error::Solver("stalled impact without impacting articulations".into())
         })?;
         *cache = before;
         output.copy_host_from(&state)?;
         self.contact_forces = forces;
+        self.substep_efforts = substep;
+        self.joint_efforts = efforts;
         let mut readings =
-            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common)?;
+            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common, loops)?;
         readings.rows.stalled_impacts += 1;
         Ok((readings, None))
     }
@@ -1604,9 +1618,10 @@ impl FeatherstoneSolver {
         selected: Option<&[bool]>,
         seed: &crate::joint_mass::MassSeed<'_>,
         common: bool,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
         if common {
-            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed))
+            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed), loops)
         } else {
             crate::distance_constraints::apply_selected(scene, self, input, output, dt, selected)
         }
@@ -1629,8 +1644,10 @@ impl FeatherstoneSolver {
             dt,
             &mut self.contact_forces,
             readings,
+            &mut self.substep_efforts,
             selected,
         )? {
+            self.joint_efforts.clone_from(&self.substep_efforts);
             let model = scene.model();
             let mut projected = input.clone_host()?;
             projected.joint_qd.host_mut()?.fill(0.);
