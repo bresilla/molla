@@ -955,6 +955,11 @@ impl RigidScene {
     }
 
     /// Set COM velocity projected onto the body's joint freedoms; descendants follow.
+    ///
+    /// The part of the twist the body's joint cannot represent is dropped:
+    /// linear velocity on a Ball joint at the COM, or rates off a Revolute
+    /// joint's axis. [`Self::set_generalized_velocities_with_wake`] sets
+    /// exact joint rates.
     pub fn set_body_velocity(&mut self, id: BodyHandle, velocity: SpatialVector) -> Result<()> {
         self.set_body_velocity_with_wake(id, velocity, true)
     }
@@ -3132,7 +3137,11 @@ fn measure_joint(
     let linear = parent_frame.rotation.conjugate() * (v_child - v_parent);
     let angular = parent_frame.rotation.conjugate() * (child_v.angular - parent_v.angular);
     // Angles read from the quaternion's w >= 0 half, in [-pi, pi].
-    let r = if relative.rotation.w < 0.0 { -relative.rotation } else { relative.rotation };
+    let r = if relative.rotation.w < 0.0 {
+        -relative.rotation
+    } else {
+        relative.rotation
+    };
     match link.kind {
         JointType::Free | JointType::D6 | JointType::Distance => {
             q[..3].copy_from_slice(&relative.position.to_array());

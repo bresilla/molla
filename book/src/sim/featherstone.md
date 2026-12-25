@@ -329,6 +329,12 @@ substepping when:
   multiplier-update frequency.
 - Coupling with an XPBD contact pass that runs at higher rate.
 
+## Contact impacts
+
+On the CPU, `RigidWorld` answers each new contact with an impact, and an
+impact that does not converge falls back to the resting rows; see
+[Rigid impacts](../solvers/impacts.md).
+
 ## GPU port
 
 The WGSL kernel `featherstone.wgsl` implements all three passes inline
