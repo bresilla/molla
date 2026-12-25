@@ -62,10 +62,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "scalar_publication",
             include_str!("../shaders/scalar_joint_publication.wgsl"),
         ),
-        ("coulomb_disk", include_str!("../shaders/coulomb_disk.wgsl")),
+        (
+            "coulomb_disk",
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../shaders/coulomb_disk.wgsl"),
+            ),
+        ),
         (
             "contact_response",
-            include_str!("../shaders/contact_response.wgsl"),
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../shaders/contact_response.wgsl"),
+            ),
         ),
         (
             "floating_momentum",
