@@ -1134,6 +1134,15 @@ mod tests {
                     .fold(0.0, |m: Real, (a, b)| m.max((a - b).abs()));
                 assert!(gap <= 1e-9 * scale, "seed {seed} round {round} gap {gap:e}");
                 assert_eq!(solved.dynamic, cold.dynamic, "seed {seed} round {round}");
+                let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
+                let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
+                    panic!("seed {seed} has inert rows");
+                };
+                assert_eq!(
+                    (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
+                    (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
+                    "seed {seed} round {round}"
+                );
                 if round > 0 {
                     warm_work += solved.stats.newton_iterations;
                     cold_work += cold.stats.newton_iterations;
