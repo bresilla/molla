@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "diff_split_mu",
-    about: "Three rear-drive cars launching with their left wheels on ice (mu 0.1) and right wheels on asphalt (mu 1.0): open, limited-slip (bias 3) and locked differentials (molla-vehicle driveline, WheelForces friction grid).",
-    look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and runs away while steering against the yaw from the uneven grip.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 30.0, 2.3, 0.5)),
+    about: "Rear-drive cars launching with their left wheels on ice (mu 0.1) and right wheels on asphalt (mu 1.0) on a throttle that holds the rear slip: open, limited-slip (bias 3) and locked differentials with a driver counter-steering to hold the heading, and an open and a locked car with no driver (molla-vehicle driveline, WheelForces friction grid).",
+    look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and pulls hardest while its driver counter-steers against the yaw; without a driver the open car still runs straight, but the locked car yaws toward the ice side.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.5)),
     seconds: 5.0,
     build,
 };
@@ -18,9 +18,12 @@ pub const SPEC: Spec = Spec {
 const ICE: f64 = 0.1;
 const ASPHALT: f64 = 1.0;
 const LANE: f64 = 6.0;
-const LOOKAHEAD: f64 = 6.0;
 const SUBSTEPS: usize = 4;
 const WINDOW: [f64; 2] = [0.75, 2.25];
+const SLIP_TARGET: f64 = 0.5;
+const SLIP_BAND: f64 = 0.3;
+const YAW_GAIN: f64 = 3.0;
+const LANE_GAIN: f64 = 0.05;
 
 fn tyre(radius: f64, load: f64) -> Arc<dyn TireModel> {
     Arc::new(BrushTire::from_slip_stiffness(
@@ -39,7 +42,12 @@ struct Run {
     lane: f64,
     /// Drive force per rear-axle load at the traction limit.
     mu: f64,
+    /// Forward share of the rear friction once both rear tyres slide.
+    share: f64,
+    driver: bool,
     speeds: [Option<f64>; 2],
+    /// Heading at the start and the end of the window.
+    yaws: [f64; 2],
     colour: Color32,
 }
 
@@ -51,39 +59,71 @@ struct Split {
     lowest_up: f64,
 }
 
+/// Forward share of two sliding rear tyres whose friction differs by side:
+/// with no lateral acceleration and no yaw acceleration the rear axle carries
+/// the lateral force that balances the yaw moment of the uneven drive, so both
+/// forces tilt by `tan theta = (mu_r - mu_l) / (mu_r + mu_l) * track / (2 L)`.
+fn sliding_share(left: f64, right: f64, track: f64, wheelbase: f64) -> f64 {
+    let tilt = (right - left) / (right + left) * track / (2.0 * wheelbase);
+    tilt.atan().cos()
+}
+
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
     let grid = FrictionGrid {
-        origin: [-50.0, -1.5 * LANE],
+        origin: [-50.0, -2.5 * LANE],
         cell_size: [400.0, 0.5 * LANE],
         cols: 1,
-        rows: 6,
-        values: vec![ICE, ASPHALT, ICE, ASPHALT, ICE, ASPHALT],
+        rows: 10,
+        values: [ICE, ASPHALT].repeat(5),
     };
     car::wheel_ground(&mut world, Vec3::new(300.0, 0.0, 300.0), 1.0, Some(grid))?;
+    let spec = car_spec(tyre);
+    let locked_share = sliding_share(ICE, ASPHALT, spec.track, spec.wheelbase);
+    let limited = Differential::LimitedSlip {
+        preload: 0.0,
+        bias: 3.0,
+    };
     let mut runs = Vec::new();
-    for (k, (name, kind, mu, colour)) in [
-        ("open", Differential::Open, ICE, palette::SKY),
+    for (k, (name, kind, mu, share, driver, colour)) in [
+        (
+            "locked, no driver",
+            Differential::Locked,
+            0.5 * (ICE + ASPHALT),
+            locked_share,
+            false,
+            palette::ROSE,
+        ),
+        (
+            "open, no driver",
+            Differential::Open,
+            ICE,
+            1.0,
+            false,
+            palette::TEAL,
+        ),
+        ("open", Differential::Open, ICE, 1.0, true, palette::SKY),
         (
             "limited slip",
-            Differential::LimitedSlip {
-                preload: 0.0,
-                bias: 3.0,
-            },
+            limited,
             0.5 * ICE * (1.0 + 3.0),
+            1.0,
+            true,
             palette::AMBER,
         ),
         (
             "locked",
             Differential::Locked,
             0.5 * (ICE + ASPHALT),
+            locked_share,
+            true,
             palette::CORAL,
         ),
     ]
     .into_iter()
     .enumerate()
     {
-        let lane = (k as f64 - 1.0) * LANE;
+        let lane = (k as f64 - 2.0) * LANE;
         let mut car = car::build(&mut world, car_spec(tyre), Vec3::new(0.0, 0.0, lane))?;
         let mut driveline = car_driveline();
         driveline.diff = DiffNode::axle(kind, 2, 3);
@@ -96,7 +136,10 @@ fn build() -> Result<Box<dyn Scene>> {
             car,
             lane,
             mu,
+            share,
+            driver,
             speeds: [None; 2],
+            yaws: [0.0; 2],
             colour,
         });
     }
@@ -113,15 +156,27 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Run {
-    /// Pure pursuit back to the lane centre line.
+    /// Heading of the car from the lane direction, positive toward +z.
+    fn heading(&self, world: &RigidWorld) -> f64 {
+        let ahead = self.car.heading(world);
+        ahead.z.atan2(ahead.x)
+    }
+
+    /// Counter-steer that holds the heading along the lane, with a weak pull
+    /// back to the lane centre; no steering without a driver.
     fn steer(&self, world: &RigidWorld) -> f64 {
-        let pose = self.car.pose(world);
-        let rear = pose.transform_point(Vec3::new(-self.car.spec.com_ahead, 0.0, 0.0));
-        let target = Vec3::new(rear.x + LOOKAHEAD, 0.0, self.lane);
-        let heading = self.car.heading(world);
-        let to = (target - rear).with_y(0.0);
-        let alpha = heading.cross(to).y.atan2(heading.dot(to));
-        (2.0 * self.car.spec.wheelbase * alpha.sin()).atan2(to.length())
+        if !self.driver {
+            return 0.0;
+        }
+        let drift = self.car.pose(world).position.z - self.lane;
+        YAW_GAIN * (self.heading(world) + LANE_GAIN * drift)
+    }
+
+    /// Throttle that backs off once both rear wheels slip past the target.
+    fn throttle(&self) -> f64 {
+        let r = self.car.vehicle.readout();
+        let slip = r[2].slip_ratio.min(r[3].slip_ratio);
+        (1.0 - (slip - SLIP_TARGET) / SLIP_BAND).clamp(0.0, 1.0)
     }
 
     /// Closed-form launch acceleration at the traction limit with rear load transfer.
@@ -129,7 +184,8 @@ impl Run {
         let spec = &self.car.spec;
         let rear = 2.0 * spec.wheel_load(false);
         let rolling = spec.total_mass() + 2.0 * spec.wheel_inertia / (spec.radius * spec.radius);
-        self.mu * rear / (rolling * (1.0 - self.mu * spec.com_height / spec.wheelbase))
+        let mu = self.mu * self.share;
+        mu * rear / (rolling * (1.0 - mu * spec.com_height / spec.wheelbase))
     }
 
     fn measured(&self) -> f64 {
@@ -146,7 +202,7 @@ impl Scene for Split {
         for _ in 0..SUBSTEPS {
             for run in &mut self.runs {
                 let input = VehicleInput {
-                    throttle: 1.0,
+                    throttle: run.throttle(),
                     steer: run.steer(&self.world),
                     ..Default::default()
                 };
@@ -166,9 +222,11 @@ impl Scene for Split {
             self.time += h;
             for run in &mut self.runs {
                 let v = run.car.velocity(&self.world).linear.x;
-                for (slot, at) in run.speeds.iter_mut().zip(WINDOW) {
+                let heading = run.heading(&self.world);
+                for ((slot, yaw), at) in run.speeds.iter_mut().zip(&mut run.yaws).zip(WINDOW) {
                     if slot.is_none() && self.time >= at {
                         *slot = Some(v);
+                        *yaw = heading;
                     }
                 }
                 let up = run.car.pose(&self.world).rotation * Vec3::Y;
@@ -188,13 +246,10 @@ impl Scene for Split {
             / self.runs.len() as f64;
         canvas.focus = Some(Vec3::new(centre.x + 4.0, 0.5, 0.0));
         let (x0, x1) = (-20.0, 80.0);
-        for (k, mu) in [ICE, ASPHALT, ICE, ASPHALT, ICE, ASPHALT]
-            .iter()
-            .enumerate()
-        {
-            let z0 = -1.5 * LANE + k as f64 * 0.5 * LANE;
+        for k in 0..10 {
+            let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             let z1 = z0 + 0.5 * LANE;
-            let colour = if *mu < 0.5 {
+            let colour = if k % 2 == 0 {
                 palette::mix(palette::SKY, palette::IVORY, 0.65)
             } else {
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.35)
@@ -220,8 +275,13 @@ impl Scene for Split {
             let v = run.car.velocity(&self.world).linear.x;
             let r = run.car.vehicle.readout();
             canvas.text(format!(
-                "{:12}  speed {:5.2} m/s  drive L {:5.0} R {:5.0} N m  spin L {:5.1} R {:5.1} rad/s",
-                run.name, v, r[2].drive_torque, r[3].drive_torque, r[2].spin, r[3].spin
+                "{:18}  speed {:5.2} m/s  heading {:+6.1} deg  steer {:+5.1} deg  slip L {:4.2} R {:4.2}",
+                run.name,
+                v,
+                run.heading(&self.world).to_degrees(),
+                run.steer(&self.world).to_degrees(),
+                r[2].slip_ratio,
+                r[3].slip_ratio
             ));
         }
     }
@@ -236,7 +296,7 @@ impl Scene for Split {
 
     fn checks(&self) -> Vec<Check> {
         let mut checks = Vec::new();
-        for run in &self.runs {
+        for run in self.runs.iter().filter(|r| r.driver) {
             let ratio = run.measured() / run.expected();
             checks.push(Check::at_least(
                 format!("{} launch accel / closed form", run.name),
@@ -250,6 +310,30 @@ impl Scene for Split {
                 1.08,
                 "",
             ));
+            checks.push(Check::at_most(
+                format!("{} heading change over the window", run.name),
+                (run.yaws[1] - run.yaws[0]).abs().to_degrees(),
+                1.0,
+                "deg",
+            ));
+        }
+        for run in self.runs.iter().filter(|r| !r.driver) {
+            let toward_ice = -run.yaws[1].to_degrees();
+            checks.push(if run.share < 1.0 {
+                Check::at_least(
+                    format!("{} heading toward the ice at the window end", run.name),
+                    toward_ice,
+                    5.0,
+                    "deg",
+                )
+            } else {
+                Check::at_most(
+                    format!("{} |heading| at the window end", run.name),
+                    toward_ice.abs(),
+                    0.5,
+                    "deg",
+                )
+            });
         }
         checks.push(Check::at_least(
             "lowest chassis up.y",
