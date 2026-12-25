@@ -10,11 +10,11 @@ use crate::sim::Model;
 /// Share of the tension and penalty carried to the next substep.
 const CARRY: Real = 0.99;
 /// Largest penalty as a multiple of the edge's mass over dt².
-const STIFFEST: Real = 1.0e3;
+const STIFFEST: Real = 300.0;
 /// Share of the penalty force the tension takes per iteration.
 const DUAL_STEP: Real = 0.1;
 /// Share of the overstretch at the start of a substep left to the next.
-const START_SHARE: Real = 0.9;
+const START_SHARE: Real = 0.7;
 
 /// Dual state of every stretch cap of a model.
 #[derive(Debug, Default)]

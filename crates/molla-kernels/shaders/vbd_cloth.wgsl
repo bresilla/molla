@@ -1152,6 +1152,16 @@ fn spring_force_hessian(
         return;
     }
     let k = spring_stiffness[spring_idx];
+    let cable = cable_slot(spring_idx);
+    if cable != NO_CABLE {
+        let state = cable_state[cable];
+        let tension = state.x + state.y * (extension - state.x / k);
+        let n = diff / len;
+        let along = outer3(n, n);
+        *out_force = -tension * n;
+        *out_hess = along * state.y + (IDENTITY3 - along) * max(tension / len, 0.0);
+        return;
+    }
 
     let f = -k * (extension / len) * diff;
     let outer = mat3x3<f32>(
@@ -1321,6 +1331,13 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
         f += f_b;
         h += h_b;
     }
+
+    // Stretch caps held inside the solve.
+    var f_cap: vec3<f32>;
+    var h_cap: mat3x3<f32>;
+    stretch_cap_block(v, &f_cap, &h_cap);
+    f += f_cap;
+    h += h_cap;
 
     // Rigid shape contacts with damping and lagged friction; hard mode adds the dual force.
     let record = !residual_only && u.record_loads == 1u;
@@ -1552,6 +1569,9 @@ fn update_dual(@builtin(global_invocation_id) gid: vec3<u32>) {
     let new_lam = contact_lambda[i] + u.contact_stiffness * max_pen;
     contact_lambda[i] = max(new_lam, 0.0);
 }
+
+
+
 
 // Ramps the stiffness of every soft pair after an outer iteration. One thread per pair, up to
 // `work_count`.
@@ -1833,6 +1853,14 @@ fn plasticity_return_map(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(5) @binding(34) var<storage, read> stretch_limit_max:            array<f32>;
 @group(5) @binding(35) var<storage, read> stretch_limit_upstream:       array<u32>;
 @group(5) @binding(36) var<storage, read> membrane_viscosity:           array<f32>;
+/// Stretch caps of each particle as CSR: offsets into this array, then cap ids.
+@group(5) @binding(37) var<storage, read> stretch_cap_csr:              array<u32>;
+/// Per stretch cap: tension, penalty, held length and the substep's largest penalty.
+@group(5) @binding(38) var<storage, read_write> stretch_cap_state:      array<vec4<f32>>;
+/// Cable segment slot of each spring (NO_CABLE outside cables), then the spring of each slot.
+@group(5) @binding(39) var<storage, read> cable_map:                    array<u32>;
+/// Per cable segment: tension and penalty stiffness.
+@group(5) @binding(40) var<storage, read_write> cable_state:            array<vec2<f32>>;
 
 // ── Rigid contact friction: shape surface motion, body motion, lagged loads ──
 struct BodyVelocity {
@@ -2155,4 +2183,130 @@ fn project_stretch_limits(@builtin(global_invocation_id) gid: vec3<u32>) {
     particle_delta[b] = vec4<f32>(particle_delta[b].xyz - correction * wb, 0.0);
     particle_q[a] = vec4<f32>(cloth_point(a), 0.0);
     particle_q[b] = vec4<f32>(cloth_point(b), 0.0);
+}
+
+const CAP_CARRY: f32 = 0.99;
+const CAP_STIFFEST: f32 = 300.0;
+const CAP_DUAL_STEP: f32 = 0.1;
+const CAP_START_SHARE: f32 = 0.7;
+
+fn stretch_cap_ends(l: u32) -> vec2<u32> {
+    return vec2<u32>(stretch_limit_indices[2u * l], stretch_limit_indices[2u * l + 1u]);
+}
+
+// Warm start of caps `[0, work_count)` from the substep's start positions: tension and
+// penalty keep CAP_CARRY of themselves, the penalty between the edge's mass over dt² and
+// CAP_STIFFEST times that; the held length takes CAP_START_SHARE of the start overstretch.
+@compute @workgroup_size(64)
+fn stretch_cap_begin(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let l = gid.x;
+    if l >= u.work_count {
+        return;
+    }
+    let e = stretch_cap_ends(l);
+    let cap = stretch_limit_rest[l] * (1.0 + stretch_limit_max[l]);
+    let over = length(particle_q_in[e.x].xyz - particle_q_in[e.y].xyz) - cap;
+    let w = particle_inv_mass[e.x] + particle_inv_mass[e.y];
+    let start = select(0.0, 1.0 / (w * u.dt * u.dt), w > 0.0);
+    let s = stretch_cap_state[l];
+    stretch_cap_state[l] = vec4<f32>(
+        CAP_CARRY * s.x,
+        min(max(CAP_CARRY * s.y, start), CAP_STIFFEST * start),
+        cap + CAP_START_SHARE * max(over, 0.0),
+        CAP_STIFFEST * start,
+    );
+}
+
+// Dual update of caps `[0, work_count)` after an iteration: the tension takes
+// CAP_DUAL_STEP of the penalty force, floored at zero; an overstretched cap's penalty
+// doubles and a slack one's returns to the edge's mass over dt².
+@compute @workgroup_size(64)
+fn stretch_cap_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let l = gid.x;
+    if l >= u.work_count {
+        return;
+    }
+    let e = stretch_cap_ends(l);
+    var s = stretch_cap_state[l];
+    let over = length(cloth_point(e.x) - cloth_point(e.y)) - s.z;
+    s.x = max(s.x + CAP_DUAL_STEP * s.y * over, 0.0);
+    if over > 0.0 {
+        s.y = min(2.0 * s.y, s.w);
+    } else if s.x == 0.0 {
+        s.y = s.w / CAP_STIFFEST;
+    }
+    stretch_cap_state[l] = s;
+}
+
+// Force and tangent the stretch caps of particle `v` add.
+fn stretch_cap_block(v: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) {
+    var force = vec3<f32>(0.0);
+    var hess = mat3x3<f32>(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+    if arrayLength(&stretch_cap_csr) > u.particle_count {
+        let x = cloth_point(v);
+        for (var c = stretch_cap_csr[v]; c < stretch_cap_csr[v + 1u]; c++) {
+            let l = stretch_cap_csr[c];
+            let e = stretch_cap_ends(l);
+            let d = x - cloth_point(select(e.x, e.y, e.x == v));
+            let len = length(d);
+            let s = stretch_cap_state[l];
+            let tension = s.x + s.y * (len - s.z);
+            if tension <= 0.0 || len < 1.0e-12 {
+                continue;
+            }
+            let n = d / len;
+            let along = outer3(n, n);
+            force -= n * tension;
+            hess += along * s.y + (IDENTITY3 - along) * (tension / len);
+        }
+    }
+    *out_force = force;
+    *out_hess = hess;
+}
+
+const NO_CABLE: u32 = 0xffffffffu;
+const CABLE_RAMP: f32 = 1.0e8;
+const CABLE_CARRY: f32 = 0.99;
+
+fn cable_slot(spring: u32) -> u32 {
+    if arrayLength(&cable_map) <= u.spring_count {
+        return NO_CABLE;
+    }
+    return cable_map[spring];
+}
+
+// Warm start of cable segments `[0, work_count)`: the penalty keeps CABLE_CARRY of itself,
+// at least the segment's mass over dt² and at most its stiffness; the tension is carried.
+@compute @workgroup_size(64)
+fn cable_stretch_begin(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    if slot >= u.work_count {
+        return;
+    }
+    let spring = cable_map[u.spring_count + slot];
+    let w = particle_inv_mass[spring_a[spring]] + particle_inv_mass[spring_b[spring]];
+    let stiffness = spring_stiffness[spring];
+    let start = select(stiffness, 1.0 / (w * u.dt * u.dt), w > 0.0);
+    let state = cable_state[slot];
+    cable_state[slot] = vec2<f32>(state.x, min(max(CABLE_CARRY * state.y, start), stiffness));
+}
+
+// Dual update of cable segments `[0, work_count)` after an iteration: the tension takes the
+// penalty force of the error `length - rest - tension / stiffness`, and the penalty grows
+// by CABLE_RAMP times that error, up to the stiffness.
+@compute @workgroup_size(64)
+fn cable_stretch_update(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let slot = gid.x;
+    if slot >= u.work_count {
+        return;
+    }
+    let spring = cable_map[u.spring_count + slot];
+    let stiffness = spring_stiffness[spring];
+    let len = length(cloth_point(spring_a[spring]) - cloth_point(spring_b[spring]));
+    let state = cable_state[slot];
+    let residual = len - spring_rest_length[spring] - state.x / stiffness;
+    cable_state[slot] = vec2<f32>(
+        state.x + state.y * residual,
+        min(state.y + CABLE_RAMP * abs(residual), stiffness),
+    );
 }

@@ -66,6 +66,130 @@ enum DispatchMode {
     Linearization,
 }
 
+/// Stretch caps of a model held in the solve: per particle CSR and per cap dual state.
+struct StretchCapBuffers {
+    /// Particle and cap counts the buffers were made for.
+    key: (usize, usize),
+    csr: wgpu::Buffer,
+    state: wgpu::Buffer,
+}
+
+impl StretchCapBuffers {
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Result<Self> {
+        let (n, count) = (model.particle_count, model.stretch_limit_count);
+        let ids = model.stretch_limit_indices.host()?;
+        let mut csr = vec![0u32; n + 1 + 2 * count];
+        for &p in &ids[..2 * count] {
+            csr[p as usize + 1] += 1;
+        }
+        csr[0] = (n + 1) as u32;
+        for p in 0..n {
+            csr[p + 1] += csr[p];
+        }
+        let mut fill = csr[..n].to_vec();
+        for (l, pair) in ids[..2 * count].chunks_exact(2).enumerate() {
+            for &p in pair {
+                csr[fill[p as usize] as usize] = l as u32;
+                fill[p as usize] += 1;
+            }
+        }
+        let csr_buffer = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth stretch cap csr"),
+                size: 4 * csr.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        queue.write_buffer(&csr_buffer, 0, bytemuck::cast_slice(&csr));
+        let state = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth stretch cap state"),
+                size: 16 * count.max(1) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        Ok(Self {
+            key: (n, count),
+            csr: csr_buffer,
+            state,
+        })
+    }
+}
+
+/// Cable segment springs held by a tension multiplier: spring slots and per slot dual state.
+struct CableBuffers {
+    /// Number of segment slots.
+    count: u32,
+    map: wgpu::Buffer,
+    state: wgpu::Buffer,
+}
+
+impl CableBuffers {
+    /// Slots of the springs joining consecutive particles of a cable, or `None` without any.
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Result<Option<Self>> {
+        let offsets = model.cable_particle_offsets.host()?;
+        let particles = model.cable_particles.host()?;
+        let mut segments = std::collections::HashSet::new();
+        for range in offsets.windows(2) {
+            for pair in particles[range[0] as usize..range[1] as usize].windows(2) {
+                segments.insert((pair[0].min(pair[1]), pair[0].max(pair[1])));
+            }
+        }
+        let (a, b) = (model.spring_a.host()?, model.spring_b.host()?);
+        let tension_only = model.spring_tension_only.host()?;
+        let mut map = vec![u32::MAX; a.len()];
+        let mut springs = Vec::new();
+        for s in 0..a.len() {
+            if tension_only[s] == 0 && segments.contains(&(a[s].min(b[s]), a[s].max(b[s]))) {
+                map[s] = springs.len() as u32;
+                springs.push(s as u32);
+            }
+        }
+        if springs.is_empty() {
+            return Ok(None);
+        }
+        let count = springs.len() as u32;
+        map.extend(springs);
+        let map_buffer = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth cable map"),
+                size: 4 * map.len() as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        queue.write_buffer(&map_buffer, 0, bytemuck::cast_slice(&map));
+        let state = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth cable state"),
+                size: 8 * u64::from(count),
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            }
+        );
+        Ok(Some(Self {
+            count,
+            map: map_buffer,
+            state,
+        }))
+    }
+}
+
+/// Spring, particle and cable particle counts of `model`.
+fn cable_key(model: &Model) -> Result<(usize, usize, usize)> {
+    Ok((
+        model.spring_count,
+        model.particle_count,
+        model.cable_particles.host()?.len(),
+    ))
+}
+
 #[derive(PartialEq, Eq)]
 struct MaterialContinuation {
     groups: [wgpu::BindGroup; 5],
@@ -101,6 +225,14 @@ pub struct VbdClothKernel {
     /// host skips the dispatch).
     pipe_plasticity: wgpu::ComputePipeline,
     pipe_stretch_limits: wgpu::ComputePipeline,
+    pipe_cap_begin: wgpu::ComputePipeline,
+    pipe_cap_update: wgpu::ComputePipeline,
+    /// Stretch caps held in the solve, made for the model last stepped.
+    stretch_caps: Option<StretchCapBuffers>,
+    pipe_cable_begin: wgpu::ComputePipeline,
+    pipe_cable_update: wgpu::ComputePipeline,
+    /// Cable segment multipliers and the key of the model they were made for.
+    cables: Option<(Option<CableBuffers>, (usize, usize, usize))>,
 
     layout_state: wgpu::BindGroupLayout,
     layout_topo: wgpu::BindGroupLayout,
@@ -271,6 +403,14 @@ impl VbdClothKernel {
             e.binding += 17;
             e
         }));
+        // Binding 37: stretch caps of each particle; 38: their dual state (read-write);
+        // 39: cable segment slots; 40: their dual state (read-write).
+        for (binding, read_only) in [(37, true), (38, false), (39, true), (40, false)] {
+            tet_entries.extend(storage_entries(1, read_only).into_iter().map(|mut e| {
+                e.binding += binding;
+                e
+            }));
+        }
         let layout_tets = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::vbd_cloth tets"),
             entries: &tet_entries,
@@ -316,6 +456,10 @@ impl VbdClothKernel {
         let pipe_velocity = make_pipeline("velocity_recovery");
         let pipe_plasticity = make_pipeline("plasticity_return_map");
         let pipe_stretch_limits = make_pipeline("project_stretch_limits");
+        let pipe_cap_begin = make_pipeline("stretch_cap_begin");
+        let pipe_cap_update = make_pipeline("stretch_cap_update");
+        let pipe_cable_begin = make_pipeline("cable_stretch_begin");
+        let pipe_cable_update = make_pipeline("cable_stretch_update");
 
         let pn = particle_count.max(1) as usize;
         let sn = spring_count.max(1) as usize;
@@ -445,6 +589,12 @@ impl VbdClothKernel {
             pipe_velocity,
             pipe_plasticity,
             pipe_stretch_limits,
+            pipe_cap_begin,
+            pipe_cap_update,
+            stretch_caps: None,
+            pipe_cable_begin,
+            pipe_cable_update,
+            cables: None,
             layout_state,
             layout_topo,
             layout_out,
@@ -1013,6 +1163,22 @@ impl VbdClothKernel {
                 "VBD GPU: a particle is in more than {MAX_VERTEX_HINGES} bending hinges"
             )));
         }
+        let cap_key = (model.particle_count, model.stretch_limit_count);
+        if cap_key.1 == 0 {
+            self.stretch_caps = None;
+        } else if self.stretch_caps.as_ref().map(|caps| caps.key) != Some(cap_key) {
+            self.stretch_caps = Some(StretchCapBuffers::new(device, queue, model)?);
+        }
+        let cap_count = cap_key.1 as u32;
+        let key = cable_key(model)?;
+        if self.cables.as_ref().map(|c| c.1) != Some(key) {
+            self.cables = Some((CableBuffers::new(device, queue, model)?, key));
+        }
+        let cable_count = self
+            .cables
+            .as_ref()
+            .and_then(|c| c.0.as_ref())
+            .map_or(0, |c| c.count);
         let previous = self.continuation.take();
         if let Some(linearization) = &mut self.linearization {
             linearization.material_groups = None;
@@ -1603,6 +1769,20 @@ impl VbdClothKernel {
                 resource: buffer.as_entire_binding(),
             }
         }));
+        let caps = match &self.stretch_caps {
+            Some(caps) => [&caps.csr, &caps.state],
+            None => [dummy_u32_buf, dummy_mat3_rw_buf],
+        };
+        let cables = match self.cables.as_ref().and_then(|c| c.0.as_ref()) {
+            Some(cables) => [&cables.map, &cables.state],
+            None => [dummy_u32_buf, dummy_mat3_rw_buf],
+        };
+        tet_group_entries.extend(caps.iter().chain(&cables).zip(37u32..).map(
+            |(buffer, binding)| wgpu::BindGroupEntry {
+                binding,
+                resource: buffer.as_entire_binding(),
+            },
+        ));
         let bg_tets = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -1720,6 +1900,12 @@ impl VbdClothKernel {
         }
         if vt_slots > 0 {
             push_uniforms(&base(vt_capacity, 0, contact_stiffness));
+        }
+        if cap_count > 0 {
+            push_uniforms(&base(cap_count, 0, 0.0));
+        }
+        if cable_count > 0 {
+            push_uniforms(&base(cable_count, 0, 0.0));
         }
         for &(lo, hi) in &stretch_batches {
             push_uniforms(&base(hi - lo, lo, 0.0));
@@ -1868,7 +2054,21 @@ impl VbdClothKernel {
                     idx,
                     particle_count_u,
                 );
+                let dual = 3 + 2 * color_count as usize;
+                let cap_uniform = dual + usize::from(hard_mode) + usize::from(vt_slots > 0);
+                let cable_uniform = cap_uniform + usize::from(cap_count > 0);
                 if !reuse {
+                    if cap_count > 0 {
+                        dispatch(&mut pass, &self.pipe_cap_begin, cap_uniform, cap_count);
+                    }
+                    if cable_count > 0 {
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_cable_begin,
+                            cable_uniform,
+                            cable_count,
+                        );
+                    }
                     if seed {
                         dispatch(&mut pass, &self.pipe_seed_forces, 1, particle_count_u);
                         let groups = self.body_count.min(MAX_BODY_GROUPS);
@@ -1910,7 +2110,6 @@ impl VbdClothKernel {
                 // hard mode we follow each outer iteration with an
                 // `update_dual` dispatch that bumps the per-particle λ
                 // by the residual penetration.
-                let dual = 3 + 2 * color_count as usize;
                 for iteration in 0..iterations {
                     idx = 3 + usize::from(iteration + 1 == iterations) * color_count as usize;
                     for k in 0..color_count {
@@ -1934,11 +2133,22 @@ impl VbdClothKernel {
                         let ramp = dual + usize::from(hard_mode);
                         dispatch(&mut pass, &self.pipe_soft_pair_ramp, ramp, vt_capacity);
                     }
+                    if cap_count > 0 {
+                        dispatch(&mut pass, &self.pipe_cap_update, cap_uniform, cap_count);
+                    }
+                    if cable_count > 0 {
+                        dispatch(
+                            &mut pass,
+                            &self.pipe_cable_update,
+                            cable_uniform,
+                            cable_count,
+                        );
+                    }
                     if redetect && iteration + 1 < iterations {
                         between!();
                     }
                 }
-                idx = dual + usize::from(hard_mode) + usize::from(vt_slots > 0);
+                idx = cable_uniform + usize::from(cable_count > 0);
                 for _ in 0..stretch_sweeps {
                     for (b, &(lo, hi)) in stretch_batches.iter().enumerate() {
                         dispatch(&mut pass, &self.pipe_stretch_limits, idx + b, hi - lo);
