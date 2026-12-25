@@ -665,33 +665,14 @@ impl RigidWorld {
                     .anchors_momentum()
                     .then(|| crate::rigid_momentum::anchor(scene.model(), output, None))
                     .transpose()?;
-                let resting = impacts.borrow_mut().resting_selection(scene, None)?;
-                let mut next_readings = if common {
-                    solver.correct_mixed_cpu(
-                        scene,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                        Some(seed),
-                    )?
-                } else {
-                    crate::distance_constraints::apply_selected(
-                        scene,
-                        solver,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                    )?
-                };
-                let position_reference = solver.correct_impact_cpu(
+                let (mut next_readings, position_reference) = solver.correct_substep_cpu(
                     &mut impacts.borrow_mut(),
                     scene,
                     input,
                     output,
                     sub_dt,
-                    &mut next_readings,
+                    seed,
+                    common,
                     None,
                 )?;
                 if capture {

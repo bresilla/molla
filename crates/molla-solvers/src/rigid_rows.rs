@@ -67,6 +67,9 @@ pub struct RowSolveStats {
     /// Steps of angularly limited Ball and D6 joints whose end rate turns
     /// more than half a turn over the step.
     pub aliased: usize,
+    /// Substeps whose impact response did not converge and whose impacting
+    /// articulations were corrected by the resting rows instead.
+    pub stalled_impacts: usize,
 }
 
 impl Default for RowSolveStats {
@@ -79,6 +82,7 @@ impl Default for RowSolveStats {
             converged: true,
             stalled: 0,
             aliased: 0,
+            stalled_impacts: 0,
         }
     }
 }
@@ -92,6 +96,7 @@ impl RowSolveStats {
         self.converged &= other.converged;
         self.stalled += other.stalled;
         self.aliased += other.aliased;
+        self.stalled_impacts += other.stalled_impacts;
     }
 }
 

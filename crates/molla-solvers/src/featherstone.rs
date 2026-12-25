@@ -1457,7 +1457,76 @@ impl FeatherstoneSolver {
         }))
     }
 
-    pub(crate) fn correct_impact_cpu(
+    /// Corrects one substep of the articulations in `selected`: the resting
+    /// rows, then the impacts of new contacts. An impact whose response does
+    /// not converge leaves its articulations to the resting rows, solved again
+    /// from the integrator's end state together with the others. Returns the
+    /// readings and the impact's position reference.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn correct_substep_cpu(
+        &mut self,
+        cache: &mut crate::rigid_impact::ImpactCache,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+        selected: Option<&[bool]>,
+    ) -> Result<(
+        crate::distance_constraints::ConstraintReadings,
+        Option<State>,
+    )> {
+        let resting = cache.resting_selection(scene, selected)?;
+        let saved = if cache.selection().contains(&true) {
+            Some((
+                output.clone_host()?,
+                self.contact_forces.clone(),
+                cache.clone(),
+            ))
+        } else {
+            None
+        };
+        let mut readings =
+            self.correct_resting_cpu(scene, input, output, dt, Some(&resting), seed, common)?;
+        match self.correct_impact_cpu(cache, scene, input, output, dt, &mut readings, selected)? {
+            Impact::Applied(reference) => return Ok((readings, Some(*reference))),
+            Impact::Absent => return Ok((readings, None)),
+            Impact::Stalled => {}
+        }
+        let (state, forces, before) = saved.ok_or_else(|| {
+            Error::Solver("stalled impact without impacting articulations".into())
+        })?;
+        *cache = before;
+        output.copy_host_from(&state)?;
+        self.contact_forces = forces;
+        let mut readings =
+            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common)?;
+        readings.rows.stalled_impacts += 1;
+        Ok((readings, None))
+    }
+
+    /// The deferred rows of the articulations in `selected`: the common solve,
+    /// or the distance rows alone.
+    #[allow(clippy::too_many_arguments)]
+    fn correct_resting_cpu(
+        &mut self,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        selected: Option<&[bool]>,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+    ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        if common {
+            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed))
+        } else {
+            crate::distance_constraints::apply_selected(scene, self, input, output, dt, selected)
+        }
+    }
+
+    fn correct_impact_cpu(
         &mut self,
         cache: &mut crate::rigid_impact::ImpactCache,
         scene: &molla_sim::runtime::RigidScene,
@@ -1466,7 +1535,7 @@ impl FeatherstoneSolver {
         dt: Real,
         readings: &mut crate::distance_constraints::ConstraintReadings,
         selected: Option<&[bool]>,
-    ) -> Result<Option<State>> {
+    ) -> Result<Impact> {
         if cache.apply(
             scene,
             input,
@@ -1482,8 +1551,22 @@ impl FeatherstoneSolver {
             projected.body_qd.host_mut()?.fill(SpatialVector::ZERO);
             let rows = cache.position_rows(scene, &projected, selected)?;
             let drives = cache.position_drives(scene, selected)?;
-            crate::rigid_impulse::apply_impact_with_drives(model, &mut projected, &rows, &drives)
-                .map_err(|e| Error::Solver(format!("runtime impact position correction: {e}")))?;
+            match crate::rigid_impulse::apply_impact_with_drives(
+                model,
+                &mut projected,
+                &rows,
+                &drives,
+            ) {
+                Ok(_) => {}
+                Err(Error::Solver(message)) if message.contains("did not converge") => {
+                    return Ok(Impact::Stalled);
+                }
+                Err(e) => {
+                    return Err(Error::Solver(format!(
+                        "runtime impact position correction: {e}"
+                    )));
+                }
+            }
             let mut q = input.joint_q.host()?.to_vec();
             let mut rates = projected.joint_qd.host()?.to_vec();
             let acceleration = vec![0.; model.joint_dof_total];
@@ -1539,9 +1622,13 @@ impl FeatherstoneSolver {
                 .rows
                 .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
-            return Ok(Some(projected));
+            return Ok(Impact::Applied(Box::new(projected)));
         }
-        Ok(None)
+        Ok(if cache.stalled() {
+            Impact::Stalled
+        } else {
+            Impact::Absent
+        })
     }
 
     fn step_inner(
@@ -3125,6 +3212,16 @@ fn project_angular_limits(
         rotation
     };
     (rotation, velocity)
+}
+
+/// What one substep's impact correction did.
+enum Impact {
+    /// No new contact asked for an impact.
+    Absent,
+    /// The impact applied; holds the poses its position correction reached.
+    Applied(Box<State>),
+    /// The velocity or the position response did not converge.
+    Stalled,
 }
 
 /// The poses and rates an integrator other than Euler reached for the

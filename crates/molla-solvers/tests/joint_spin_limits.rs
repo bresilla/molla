@@ -5,7 +5,7 @@ use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{
-    BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc, RigidScene,
+    BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, DistanceLimits, JointDesc, RigidScene,
 };
 use molla_sim::{
     BodyParams, ColliderMass, Contacts, JointType, MassProperties, Model, ModelBuilder, State,
@@ -557,6 +557,100 @@ fn swings_inside_limits_follow_the_unlimited_run() {
                 reached = reached.max(x.abs()).max(y.abs()).max(z.abs());
             }
             assert!((0.2..0.45).contains(&reached), "{case}: swing {reached}");
+        }
+    }
+}
+
+/// A pendulum whose bob starts 0.02 inside a wall it moves into, tied by
+/// distance joints from world anchors to the bob at the given lengths.
+fn stalled_impact(ties: &[(Vec3, f64)]) -> (RigidWorld, BodyHandle) {
+    let bob = Vec3::new(0., -1., 0.);
+    let (mut scene, link) = limited_scene([-INF; 3], [INF; 3], Vec3::new(0.01, 0.013, 0.007), bob);
+    let mut wall = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(0.5, 2., 2.),
+    });
+    wall.pose = Transform::from_translation(bob + Vec3::new(0.58, 0., 0.));
+    wall.friction = 0.;
+    wall.restitution = 0.;
+    scene.insert_collider(wall).unwrap();
+    for &(anchor, length) in ties {
+        let tie = scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child: link,
+                kind: JointType::Distance,
+                axis: Vec3::X,
+                frame_parent: Transform::from_translation(anchor),
+                frame_child: Transform::from_translation(bob),
+            })
+            .unwrap();
+        scene
+            .set_distance_limits(
+                tie,
+                DistanceLimits {
+                    min: Some(length),
+                    max: Some(length),
+                },
+            )
+            .unwrap();
+    }
+    scene.set_gravity(Vec3::new(0., -9.81, 0.)).unwrap();
+    scene
+        .set_generalized_velocities_with_wake(&[0.3, 0.2, 2.], true)
+        .unwrap();
+    (RigidWorld::from_scene(scene).unwrap(), link)
+}
+
+/// An impact whose response does not converge leaves its articulation to the
+/// resting rows: their solve converges, the ties it can meet hold, the bob
+/// goes no deeper into the wall and gains no energy, and the stall is counted.
+#[test]
+fn stalled_impacts_fall_back_to_the_resting_rows() {
+    let bob = Vec3::new(0., -1., 0.);
+    let normal = (bob - Vec3::X, 1.);
+    let tilted = bob - Vec3::X + Vec3::Z * 0.01;
+    // A pivot tie no motion can lengthen stalls the velocity response; a tie
+    // nearly parallel to the one along the wall normal stalls the position one.
+    let cases = [
+        ("velocity", [(Vec3::ZERO, 1.2), normal], 1..2),
+        (
+            "position",
+            [normal, (tilted, (bob - tilted).length())],
+            0..2,
+        ),
+    ];
+    for (name, ties, held) in cases {
+        for integrator in Integrator::ALL {
+            for substeps in [1, 4] {
+                let case = format!("{name}/{integrator:?}/{substeps}");
+                let (mut world, link) = stalled_impact(&ties);
+                world.solver.integrator = integrator;
+                world.solver.substeps = substeps;
+                let end = |world: &RigidWorld| {
+                    let pose = world.scene.body_pose(link).unwrap();
+                    pose.position + pose.rotation * bob
+                };
+                let (start, energy) = (end(&world), kinetic(&world, link));
+                world
+                    .step(DT)
+                    .unwrap_or_else(|error| panic!("{case}: {error}"));
+                let stats = world.row_stats();
+                assert!(stats.stalled_impacts >= 1, "{case}: no stalled impact");
+                assert!(
+                    stats.converged && stats.residual <= 1e-9,
+                    "{case}: rows left at {:e}",
+                    stats.residual
+                );
+                let reached = end(&world);
+                for &(anchor, length) in &ties[held.clone()] {
+                    let error = ((reached - anchor).length() - length).abs();
+                    assert!(error <= 1e-5, "{case}: tie off by {error:e}");
+                }
+                let deeper = reached.x - start.x;
+                assert!(deeper <= 1e-12, "{case}: bob deeper by {deeper:e}");
+                let gain = kinetic(&world, link) - energy;
+                assert!(gain <= 1e-12 * energy, "{case}: energy gain {gain:e}");
+            }
         }
     }
 }
