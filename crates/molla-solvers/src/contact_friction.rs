@@ -299,6 +299,46 @@ fn solve_island(
     Ok((solution, bases, projections))
 }
 
+/// Solves of an island with friction caps rescaled to its latest normal impulses.
+const CAP_ROUNDS: usize = 8;
+/// Relative gap between a disk's tangent impulse and its cap within which the cap binds.
+const BIND: Real = 1e-6;
+/// Relative change of a binding cap that calls for another solve.
+const CAP_TOLERANCE: Real = 1e-9;
+
+/// The normal impulses of `solution` when a disk at or beyond its cap would get
+/// a cap from them that differs by more than `CAP_TOLERANCE` from the one
+/// `normals` gave it.
+fn recapped(
+    contacts: &[Contact],
+    readings: &[ContactForce],
+    solution: &Solution,
+    bases: &[usize],
+    normals: &[Real],
+) -> Option<Vec<Real>> {
+    let next: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+    let mut domain = 0;
+    let mut stale = false;
+    for (c, (contact, &base)) in contacts.iter().zip(bases).enumerate() {
+        let disk = domain + 1;
+        domain += 1 + usize::from(contact.friction);
+        if !contact.friction {
+            continue;
+        }
+        let reading = &readings[contact.reading];
+        let mu = if solution.dynamic[disk] {
+            reading.friction
+        } else {
+            reading.static_friction
+        };
+        let (used, cap) = (mu * normals[c], mu * next[c]);
+        let tangent = solution.impulses[base + 1].hypot(solution.impulses[base + 2]);
+        let binds = tangent >= used * (1.0 - BIND) || tangent > cap;
+        stale |= binds && (cap - used).abs() > CAP_TOLERANCE * used.max(cap);
+    }
+    stale.then_some(next)
+}
+
 pub(crate) fn apply(
     model: &Model,
     input: &State,
@@ -361,19 +401,25 @@ pub(crate) fn apply(
         stats.absorb(solution.stats);
         let friction = contacts.iter().any(|c| c.friction);
         if friction {
-            let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
-            (solution, bases, projections) = solve_island(
-                &mut response,
-                &contacts,
-                readings,
-                &body_art,
-                &spans,
-                &couplings,
-                rates,
-                start,
-                Some(&normals),
-            )?;
-            stats.absorb(solution.stats);
+            let mut normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+            for _ in 0..CAP_ROUNDS {
+                (solution, bases, projections) = solve_island(
+                    &mut response,
+                    &contacts,
+                    readings,
+                    &body_art,
+                    &spans,
+                    &couplings,
+                    rates,
+                    start,
+                    Some(&normals),
+                )?;
+                stats.absorb(solution.stats);
+                match recapped(&contacts, readings, &solution, &bases, &normals) {
+                    Some(next) => normals = next,
+                    None => break,
+                }
+            }
         }
         for (projection, delta) in projections.iter().zip(&solution.rates) {
             for (k, value) in delta.iter().enumerate() {
