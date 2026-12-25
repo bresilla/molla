@@ -144,6 +144,33 @@ pub(crate) fn sample_cpu(
             )?;
         }
     }
+    // The continued compliant rows act on top of the loop wrenches in `body_f`.
+    let mut springs = compliant.to_vec();
+    crate::loop_forces::add_reactions(&mut springs, &constraints.loops);
+    let compliant = &springs[..];
+    for &(id, reaction) in &constraints.loops {
+        let joint = scene
+            .joint(id)
+            .ok_or_else(|| Error::Solver("continued loop row lost its joint".into()))?;
+        let anchors = crate::distance_constraints::anchors(scene, input, joint)?;
+        let child = SpatialVector::new(reaction.force, reaction.torque);
+        add_load(
+            scene,
+            input,
+            &mut external,
+            Some(joint.child),
+            anchors[1],
+            child,
+        )?;
+        add_load(
+            scene,
+            input,
+            &mut external,
+            joint.parent,
+            anchors[0],
+            opposite_at(child, anchors[1], anchors[0]),
+        )?;
+    }
     for (id, joint) in scene.loop_joints() {
         if !crate::distance_constraints::enabled(scene, id, joint) {
             continue;

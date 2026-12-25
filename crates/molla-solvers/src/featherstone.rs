@@ -1280,6 +1280,7 @@ impl FeatherstoneSolver {
         dt: Real,
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
         // Held implicit rows resist the correction as `dt·gain` on their rate.
         let implicit: Option<Vec<Real>> = (self.substep_efforts.len()
@@ -1305,6 +1306,7 @@ impl FeatherstoneSolver {
             seed,
             implicit.as_deref(),
             &self.substep_efforts,
+            loops,
         )?;
         if implicit.is_some() || !readings.couplings.is_empty() {
             // Their torques follow the corrected rates, or the coupled rows' impulses.
