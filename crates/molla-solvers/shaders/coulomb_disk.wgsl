@@ -726,35 +726,20 @@ fn canonicalize(island: u32, count: u32, matrix: u32, basis: u32, vector: u32,
 struct Polish { outcome: u32, residual: f32 }
 
 // A coordinate the polish moves: a sticking interior disk lane or a loaded or bilateral scalar.
-fn polish_free(island: u32, i: u32, physical: u32, caps: u32, gradient: u32) -> bool {
+// Coordinates strictly inside their cone or domain; the rest keep the iterate's value.
+fn polish_free(island: u32, i: u32, physical: u32, caps: u32) -> bool {
     let c = i / 2u;
     let slot = island * u.contacts + c;
     let kind = block_kind(slot);
     if kind == 0u {
-        let cap = sread(caps + c);
         let impulse = vec2<f32>(sread(physical + 2u*c), sread(physical + 2u*c + 1u));
-        let slip = vec2<f32>(sread(gradient + 2u*c), sread(gradient + 2u*c + 1u));
-        return cap > 0.0 && norm2(impulse) < cap * (1.0 - ALLOCATION_TOLERANCE) && norm2(slip) <= u.tolerance;
+        return norm2(impulse) < sread(caps + c) * (1.0 - ALLOCATION_TOLERANCE);
     }
     if i % 2u == 1u { return false; }
     let value = sread(physical + i);
     if unilateral(kind) { return value > 0.0; }
     if kind == 3u { return value > contact_data[slot].x && value < contact_data[slot].y; }
     return true;
-}
-
-// Value of a pinned coordinate: the iterate's, except an interior disk that slips, which
-// moves to its cap against the slip.
-fn polish_pinned(island: u32, i: u32, physical: u32, caps: u32, gradient: u32) -> f32 {
-    let c = i / 2u;
-    let cap = sread(caps + c);
-    let impulse = vec2<f32>(sread(physical + 2u*c), sread(physical + 2u*c + 1u));
-    let slip = vec2<f32>(sread(gradient + 2u*c), sread(gradient + 2u*c + 1u));
-    if block_kind(island * u.contacts + c) != 0u || cap == 0.0
-        || norm2(impulse) >= cap * (1.0 - ALLOCATION_TOLERANCE) || norm2(slip) <= u.tolerance {
-        return sread(physical + i);
-    }
-    return (-unit2(slip) * cap)[i % 2u];
 }
 
 // Least-force weight of coordinate i: the mean Gram diagonal of its block.
@@ -771,8 +756,8 @@ fn polish_root(island: u32, stride: u32, i: u32, heaviest: f32) -> f32 {
     return sqrt(max(polish_weight(island, stride, i), POLISH_FLOOR * heaviest) / heaviest);
 }
 
-// Exact active-set solve of a converged iterate: free coordinates meet zero velocity with
-// the least weighted impulse norm, pinned ones take `polish_pinned`. The candidate replaces
+// Exact solve on the active set of the iterate: free coordinates meet zero velocity with
+// the least weighted impulse norm, pinned ones keep their value. The candidate replaces
 // `physical` and `gradient` only when it stays in every cone and domain and meets the
 // tolerance, and, for a unique problem, only when the iterate was not already exact.
 fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u32, basis: u32,
@@ -790,7 +775,7 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
             magnitude += abs(solve_entry(island, stride, i, j) * sread(physical + j));
         }
         exact = max(exact, magnitude);
-        if polish_free(island, i, physical, caps, gradient) {
+        if polish_free(island, i, physical, caps) {
             free += 1u;
             heaviest = max(heaviest, polish_weight(island, stride, i));
         }
@@ -801,15 +786,15 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
     let independent = f32(n) * EPSILON;
     var rank = 0u;
     for (var i = 0u; i < n; i += 1u) {
-        if !polish_free(island, i, physical, caps, gradient) { continue; }
+        if !polish_free(island, i, physical, caps) { continue; }
         var goal = -free_velocity[island*stride + i];
         var maximum = 0.0;
         for (var j = 0u; j < n; j += 1u) {
             var entry = 0.0;
-            if polish_free(island, j, physical, caps, gradient) {
+            if polish_free(island, j, physical, caps) {
                 entry = solve_entry(island, stride, i, j) / polish_root(island, stride, j, heaviest);
             } else {
-                goal -= solve_entry(island, stride, i, j) * polish_pinned(island, j, physical, caps, gradient);
+                goal -= solve_entry(island, stride, i, j) * sread(physical + j);
             }
             swrite(candidate + j, entry);
             maximum = max(maximum, abs(entry));
@@ -845,8 +830,8 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
     }
     if rank == free && previous <= exact { return kept; }
     for (var j = 0u; j < n; j += 1u) {
-        if !polish_free(island, j, physical, caps, gradient) {
-            swrite(candidate + j, polish_pinned(island, j, physical, caps, gradient));
+        if !polish_free(island, j, physical, caps) {
+            swrite(candidate + j, sread(physical + j));
             continue;
         }
         var scaled = 0.0;
@@ -862,7 +847,7 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
         let value = vec2<f32>(sread(candidate + 2u*c), sread(candidate + 2u*c + 1u));
         if !finite(value.x) || !finite(value.y) { return rejected; }
         if kind == 0u {
-            if polish_free(island, 2u*c, physical, caps, gradient) && norm2(value) > sread(caps + c) {
+            if polish_free(island, 2u*c, physical, caps) && norm2(value) > sread(caps + c) {
                 return rejected;
             }
             continue;

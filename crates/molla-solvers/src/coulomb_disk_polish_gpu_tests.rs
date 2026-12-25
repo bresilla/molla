@@ -7,6 +7,8 @@ const TOLERANCE: f32 = 2e-3;
 /// Island width over [`POLISH_SLOTS`]: the same problem padded with zero-cap disks keeps
 /// its PGS iterate, the reference for bit-identical results.
 const PADDED: usize = POLISH_SLOTS as usize + 2;
+/// Iteration limit of the runtime friction stage.
+const ITERATIONS: u32 = 128;
 
 fn buffer(device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) -> wgpu::Buffer {
     let buffer = storage(device, "polish test input", bytes.len().max(4) as u64);
@@ -39,15 +41,16 @@ fn read(device: &wgpu::Device, queue: &wgpu::Queue, source: &wgpu::Buffer) -> Ve
 }
 
 /// One pure-disk island of `width` slots holding `gram` and `free` over its first disks
-/// and zero-cap disks after them; returns status, disk solutions and polish counts.
+/// and zero-cap disks after them, `caps` static and dynamic, stopping after `iterations`;
+/// returns status, disk solutions and polish counts.
 fn solve(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     width: usize,
     gram: &[f32],
     free: &[f32],
-    caps: &[f32],
-    dynamic: &[f32],
+    caps: &[[f32; 2]],
+    iterations: u32,
 ) -> (u32, Vec<CoulombDiskSolution>, FrictionPolishCounts) {
     let n = free.len();
     let stride = 2 * width;
@@ -58,14 +61,14 @@ fn solve(
     }
     velocity[..n].copy_from_slice(free);
     let mut data = vec![CoulombDiskInput::default(); width];
-    for (c, (&cap, &sliding)) in caps.iter().zip(dynamic).enumerate() {
+    for (c, &[cap, sliding]) in caps.iter().enumerate() {
         data[c].static_cap = cap;
         data[c].dynamic_cap = sliding;
     }
     let config = CoulombDiskConfig {
         island_capacity: 1,
         contacts_per_island: width as u32,
-        max_iterations: 128,
+        max_iterations: iterations,
         velocity_tolerance: TOLERANCE,
     };
     let status = buffer(device, queue, &[0; 4]);
@@ -101,7 +104,8 @@ fn twin(
     free: &[f32],
     caps: &[f32],
 ) -> [(u32, Vec<CoulombDiskSolution>, FrictionPolishCounts); 2] {
-    [caps.len(), PADDED].map(|width| solve(device, queue, width, gram, free, caps, caps))
+    let caps: Vec<_> = caps.iter().map(|&cap| [cap; 2]).collect();
+    [caps.len(), PADDED].map(|width| solve(device, queue, width, gram, free, &caps, ITERATIONS))
 }
 
 fn bits(rows: &[CoulombDiskSolution], disks: usize) -> Vec<[u32; 2]> {
@@ -198,8 +202,8 @@ fn creep_under_the_tolerance_keeps_a_pad_sticking() {
         2,
         &gram,
         &free,
-        &[cap, 100.0],
-        &[sliding, 100.0],
+        &[[cap, sliding], [100.0; 2]],
+        ITERATIONS,
     );
     assert_eq!(status, 0);
     assert_eq!(polish, counts(1, 0, 0, 0));
@@ -216,6 +220,90 @@ fn creep_under_the_tolerance_keeps_a_pad_sticking() {
     );
     assert!(error <= bound, "{error:e} > {bound:e}");
     assert!(rows[0].slip[0].abs() <= TOLERANCE * 1e-3);
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn polish_finishes_an_island_the_iterations_left_unconverged() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    // The coupled pads of the capture case cut off after eight iterations, still slipping
+    // past the tolerance but under the interactive fallback.
+    let (c, a, b) = (-0.9_f32, 0.1_f32, 1.0_f32);
+    let gram = [
+        1.0, 0.0, c, 0.0, 0.0, 1.0, 0.0, 0.0, c, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let free = [-a, 0.0, -b, 0.0];
+    let [own, padded] =
+        [2, PADDED].map(|width| solve(device, queue, width, &gram, &free, &[[10.0; 2]; 2], 8));
+    assert_eq!((own.0, padded.0), (0, 0));
+    assert_eq!(own.2, counts(1, 0, 0, 0));
+    assert_eq!(padded.2, counts(0, 0, 0, 1));
+    let creep = padded.1[0].slip[0].abs();
+    assert!(creep > TOLERANCE, "the iterate converged: {creep:e}");
+    let (c, a, b) = (f64::from(c), f64::from(a), f64::from(b));
+    let exact = [(a - c * b) / (1.0 - c * c), (b - c * a) / (1.0 - c * c)];
+    let impulse = [own.1[0].impulse[0], own.1[1].impulse[0]].map(f64::from);
+    // Half-ulp model: four rounded products of the 2x2 solve, relative to the impulse.
+    let bound = 4.0 * 0.5 * EPSILON * exact[1] / (1.0 - c * c);
+    let error = (impulse[0] - exact[0])
+        .abs()
+        .max((impulse[1] - exact[1]).abs());
+    eprintln!(
+        "unconverged island: iterate slip {creep:e}, polished {impulse:?}, exact {exact:?}, \
+         error {error:e} (bound {bound:e})"
+    );
+    assert!(error <= bound, "{error:e} > {bound:e}");
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn polish_splits_redundant_pads_by_their_gram_diagonals() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    // Two pads whose x lanes push one direction with arms 1 and 2: only a1 l1 + a2 l2 is
+    // fixed, and the split minimises the impulse norm weighted by each pad's Gram diagonal.
+    let arm = [1.0_f32, 2.0];
+    let gram = [
+        arm[0] * arm[0],
+        0.0,
+        arm[0] * arm[1],
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        arm[1] * arm[0],
+        0.0,
+        arm[1] * arm[1],
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+    ];
+    let free = [-arm[0], 0.0, -arm[1], 0.0];
+    let [own, padded] = twin(device, queue, &gram, &free, &[10.0; 2]);
+    assert_eq!((own.0, padded.0), (0, 0));
+    assert_eq!(own.2, counts(1, 0, 0, 0));
+    let weight = arm.map(|a| 0.5 * (f64::from(a * a) + 1.0));
+    let total: f64 = (0..2).map(|i| f64::from(arm[i]).powi(2) / weight[i]).sum();
+    let exact: [f64; 2] = std::array::from_fn(|i| f64::from(arm[i]) / weight[i] / total);
+    let impulse = [own.1[0].impulse, own.1[1].impulse].map(|v| v.map(f64::from));
+    let n = free.len() as f64;
+    let spread = (weight[1] / weight[0]).sqrt();
+    // Gram-Schmidt keeps each basis row orthogonal to n half-ulps per sweep, two sweeps,
+    // stretched by the spread of the weights.
+    let bound = 2.0 * n * 0.5 * EPSILON * n * exact[0].max(exact[1]) * spread;
+    let error = (0..2)
+        .map(|i| (impulse[i][0] - exact[i]).abs().max(impulse[i][1].abs()))
+        .fold(0.0, f64::max);
+    eprintln!(
+        "weighted split: impulse {impulse:?}, exact {exact:?}, error {error:e} (bound {bound:e}), \
+         iterate {:?}",
+        [padded.1[0].impulse, padded.1[1].impulse]
+    );
+    assert!(error <= bound, "{error:e} > {bound:e}");
 }
 
 /// Gram and free velocity of four pads at (±0.4, -0.4, ±0.4) under a 2 kg body of
