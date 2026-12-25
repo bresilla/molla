@@ -550,7 +550,9 @@ pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<Con
 }
 
 /// The clipped feature contacts of a pair already known to touch at
-/// `witness`, plus the witness itself when it is deeper than them.
+/// `witness`. The witness joins them when clipping finds nothing, or when
+/// it is deeper and the features are segments or curved approximations
+/// rather than exact polygons.
 fn feature_points(
     a: &Convex,
     b: &Convex,
@@ -563,6 +565,7 @@ fn feature_points(
     let fa = a.feature(n);
     let fb = b.feature(-n);
     let radii = (a.radius, b.radius);
+    let mut exact = false;
     match (fa.len(), fb.len()) {
         (2, 2) => parallel_segments(&fa, &fb, n, radii, max_dist, out),
         (na, nb) if (na >= 3 && nb >= 2) || (nb >= 3 && na >= 2) => {
@@ -578,6 +581,7 @@ fn feature_points(
             } else {
                 clip_against(&fa, &fb, normal_b, n, radii, max_dist, true, out);
             }
+            exact = !a.curved() && !b.curved();
         }
         _ => {}
     }
@@ -586,7 +590,7 @@ fn feature_points(
         .iter()
         .map(|c| c.separation)
         .fold(Real::INFINITY, Real::min);
-    if witness.separation < deepest - tolerance {
+    if out.len() == start || (!exact && witness.separation < deepest - tolerance) {
         out.push(witness);
     }
 }
@@ -1518,5 +1522,144 @@ mod tests {
         let mut out = Vec::new();
         triangle_manifold(&post, tri, bits[target], 0.05, &mut out);
         assert!(out.iter().all(|c| c.separation >= 0.0), "{out:?}");
+    }
+
+    /// Normals and points of EPA contacts captured on the loaded-incline box,
+    /// at step 1, substep 3 and in a planar-lever run: each the box's own face
+    /// normal, about 2.4e-5 rad off the ground's.
+    const CAPTURED: [(Vec3, Vec3); 2] = [
+        (
+            Vec3::new(-0.295544, 0.955329, 0.0),
+            Vec3::new(-0.477296, -0.148982, -0.5),
+        ),
+        (
+            Vec3::new(-0.295543, 0.955329, 0.0),
+            Vec3::new(-0.477308, -0.148941, 0.5),
+        ),
+    ];
+
+    /// The 200 m ground cuboid of that test sloped 0.3 rad, the unit box
+    /// turned onto `normal` with its deepest corner 6.3e-5 into the ground,
+    /// the ground's up axis, and the box's bottom corners.
+    fn loaded_incline(normal: Vec3) -> (Convex<'static>, Convex<'static>, Vec3, [Vec3; 4]) {
+        let frame = Quat::from_rotation_z(0.3);
+        let up = frame * Vec3::Y;
+        let ground = convex(
+            ShapeGeometry::Box {
+                half_extents: Vec3::new(100.0, 0.1, 100.0),
+            },
+            Transform::new(-up * 0.1, frame),
+        );
+        let tilt = Quat::from_rotation_arc(up, normal.normalize()) * frame;
+        let bottom = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(x, z)| tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z));
+        let low = bottom
+            .iter()
+            .map(|c| c.dot(up))
+            .fold(Real::INFINITY, Real::min);
+        let centre = up * (-6.3e-5 - low);
+        let cube = convex(
+            ShapeGeometry::Box {
+                half_extents: Vec3::splat(0.5),
+            },
+            Transform::new(centre, tilt),
+        );
+        (ground, cube, up, bottom.map(|c| c + centre))
+    }
+
+    /// The contact EPA reports along unit `normal` at `point`, its depth the
+    /// overlap of the supports along that normal.
+    fn epa_witness(a: &Convex, b: &Convex, normal: Vec3, point: Vec3) -> ContactPoint {
+        let depth = (a.core.support(normal) - b.core.support(-normal)).dot(normal);
+        ContactPoint {
+            point_a: point,
+            point_b: point - normal * depth,
+            normal,
+            separation: -depth,
+        }
+    }
+
+    /// Every corner has one point at its own signed height above the ground
+    /// plane, and nothing else is in the manifold.
+    fn assert_corners(out: &[ContactPoint], corners: &[Vec3; 4], up: Vec3, tolerance: Real) {
+        assert_eq!(out.len(), 4, "{out:?}");
+        for corner in corners {
+            let hit = out
+                .iter()
+                .find(|c| (c.midpoint() - corner).length() < 1e-4)
+                .unwrap_or_else(|| panic!("corner {corner:?} dropped: {out:?}"));
+            assert!(
+                (hit.separation - corner.dot(up)).abs() < tolerance,
+                "{corner:?}: {hit:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_tilted_epa_normal_on_a_huge_ground_keeps_four_exact_corners() {
+        let (normal, point) = CAPTURED[0];
+        let (ground, cube, _, _) = loaded_incline(normal);
+        let first = epa_witness(&ground, &cube, normal.normalize(), point);
+        assert!((first.separation + 2.5544e-3).abs() < 2e-5, "{first:?}");
+        let tolerance = 1e3 * Real::EPSILON * 200.0;
+        for ((normal, point), flip) in CAPTURED.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+            let (ground, cube, up, corners) = loaded_incline(normal);
+            let witness = epa_witness(&ground, &cube, normal.normalize(), point);
+            assert!(witness.separation < -2e-3, "{witness:?}");
+            let (a, b, w) = if flip {
+                (&cube, &ground, witness.flipped())
+            } else {
+                (&ground, &cube, witness)
+            };
+            let mut out = Vec::new();
+            feature_points(a, b, w, 0.0, &mut out);
+            reduce_points(&mut out, 0);
+            assert!(out.iter().all(|c| c.normal == w.normal), "{flip}: {out:?}");
+            assert_corners(&out, &corners, up, tolerance);
+            assert!(
+                (out.iter().map(|c| c.separation).fold(1.0, Real::min) + 6.3e-5).abs() < tolerance
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_triangle_faces_leave_out_a_falsely_deep_witness() {
+        let (normal, point) = CAPTURED[0];
+        let (ground, cube, up, corners) = loaded_incline(normal);
+        let Core::Shape(placed) = ground.core else {
+            unreachable!()
+        };
+        let tri = [(-100.0, -100.0), (-100.0, 300.0), (300.0, -100.0)]
+            .map(|(x, z)| placed.xf.transform_point(Vec3::new(x, 0.1, z)));
+        let floor = Convex::triangle(tri);
+        let witness = epa_witness(&cube, &floor, -normal.normalize(), point);
+        assert!(witness.separation < -2e-3, "{witness:?}");
+        let mut out = Vec::new();
+        feature_points(&cube, &floor, witness, 0.0, &mut out);
+        reduce_points(&mut out, 0);
+        assert_corners(&out, &corners, up, 1e3 * Real::EPSILON * 400.0);
+    }
+
+    #[test]
+    fn faces_that_clip_to_nothing_leave_the_witness() {
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.5),
+        };
+        let lower = convex(cube, Transform::IDENTITY);
+        let upper = convex(
+            cube,
+            Transform::from_translation(Vec3::new(1.2, 0.999, 0.0)),
+        );
+        let witness = ContactPoint {
+            point_a: Vec3::new(0.5, 0.5, 0.0),
+            point_b: Vec3::new(0.5, 0.499, 0.0),
+            normal: Vec3::Y,
+            separation: -1e-3,
+        };
+        let mut out = Vec::new();
+        feature_points(&lower, &upper, witness, 0.0, &mut out);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0].point_a, witness.point_a);
+        assert_eq!(out[0].separation, witness.separation);
     }
 }
