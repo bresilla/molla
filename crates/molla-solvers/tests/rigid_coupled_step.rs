@@ -34,12 +34,11 @@ fn crate_at(world: &mut RigidWorld, position: Vec3) -> BodyHandle {
         .unwrap();
     let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: HALF });
     desc.parent = Some(body);
-    desc.friction = 0.0;
     world.scene.insert_collider(desc).unwrap();
     body
 }
 
-/// Frictionless crates: crate 0 sinks 0.1 mm into the floor, crate 1 sinks
+/// Crates on a rough floor: crate 0 sinks 0.1 mm into the floor, crate 1 sinks
 /// 0.1 mm into crate 0 and crate 2, left out of the coupling, sits 0.1 mm
 /// into crate 0's side. Crate 3 falls in the air beside them.
 fn scene() -> (RigidWorld, Vec<BodyHandle>) {

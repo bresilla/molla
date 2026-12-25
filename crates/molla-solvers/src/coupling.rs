@@ -523,11 +523,13 @@ pub fn static_fluid_samples(world: &RigidWorld, spacing: Real) -> Result<Vec<[f3
 }
 
 /// Couples [`crate::sph::SphSimulation`] rigid bodies to [`RigidWorld`] bodies:
-/// body `i` of the simulation follows `bodies[i]`. Each [`Self::step`] runs
-/// the fluid on the bodies' current state, then steps the world with the
-/// mean fluid wrench applied for that one step. Under the DFSPH solver the
-/// fluid also moves every dynamic body, under its weight, inside each
-/// pressure iteration of that run.
+/// body `i` of the simulation follows `bodies[i]`. Under the DFSPH solver
+/// each fluid substep of [`Self::step`] is one [`RigidWorld::begin_coupled_step`]
+/// of the world: every density iteration solves the world's step, its
+/// contacts and joints included, under the fluid's impulse so far, the
+/// fluid sees the bodies' answer, and the world commits the last one. Under
+/// WCSPH the fluid runs on the bodies' current state and the world then
+/// steps once under the mean fluid wrench.
 #[cfg(feature = "gpu")]
 #[derive(Clone, Debug)]
 pub struct SphRigid {
@@ -556,31 +558,21 @@ impl SphRigid {
         Ok((coupled, samples))
     }
 
-    /// Copy every body's pose, velocity and, for dynamic bodies, mass
-    /// properties and weight into the simulation.
+    /// Copy every body's pose and velocity into the simulation.
     pub fn sync(&self, world: &RigidWorld, sim: &mut crate::sph::SphSimulation) -> Result<()> {
         if sim.body_count() != self.bodies.len() {
             return Err(invalid(
                 "simulation and coupling disagree on the body count",
             ));
         }
-        let gravity = world.scene.gravity();
         for (i, &body) in self.bodies.iter().enumerate() {
-            let state = body_state(world, body)?;
-            let fluid = sim.body_mut(i);
-            set_fluid_body(fluid, &state);
-            fluid.dynamics = (state.inverse_mass > 0.0).then_some(crate::sph::SphBodyDynamics {
-                inverse_mass: state.inverse_mass,
-                inverse_inertia: state.inverse_inertia,
-                force: gravity * state.mass,
-                torque: Vec3::ZERO,
-            });
+            set_fluid_body(sim.body_mut(i), &body_state(world, body)?);
         }
         Ok(())
     }
 
-    /// `substeps` fluid steps of `dt`, then one world step of `dt * substeps`
-    /// under the mean fluid wrench. Returns those wrenches.
+    /// `substeps` fluid substeps of `dt` with the world; returns the mean
+    /// fluid wrench on each body over them.
     pub fn step(
         &self,
         world: &mut RigidWorld,
@@ -589,6 +581,9 @@ impl SphRigid {
         dt: f32,
         substeps: u32,
     ) -> Result<Vec<crate::sph::SphWrench>> {
+        if matches!(sim.pressure_solver(), crate::sph::PressureSolver::Dfsph(_)) {
+            return self.step_coupled(world, sim, engine, dt, substeps);
+        }
         self.sync(world, sim)?;
         let wrenches = sim.step_fsi(engine, dt, substeps)?;
         for (&body, w) in self.bodies.iter().zip(&wrenches) {
@@ -599,6 +594,49 @@ impl SphRigid {
             add_wrench(world, body, -w.force, -w.torque)?;
         }
         Ok(wrenches)
+    }
+
+    /// [`Self::step`] under DFSPH: one coupled world step per fluid substep.
+    fn step_coupled(
+        &self,
+        world: &mut RigidWorld,
+        sim: &mut crate::sph::SphSimulation,
+        engine: &crate::compute::Engine,
+        dt: f32,
+        substeps: u32,
+    ) -> Result<Vec<crate::sph::SphWrench>> {
+        let mut mean = vec![crate::sph::SphWrench::default(); self.bodies.len()];
+        for _ in 0..substeps {
+            self.sync(world, sim)?;
+            let mut held = Vec::with_capacity(self.bodies.len());
+            let mut pushed = Vec::new();
+            for (i, &body) in self.bodies.iter().enumerate() {
+                let desc = world
+                    .scene
+                    .body(body)
+                    .ok_or_else(|| invalid("unknown coupled body"))?;
+                held.push(world.scene.body_velocity(body)?);
+                if desc.enabled && desc.kind == molla_sim::runtime::BodyKind::Dynamic {
+                    pushed.push(i);
+                }
+            }
+            let handles: Vec<_> = pushed.iter().map(|&i| self.bodies[i]).collect();
+            let mut step = world.begin_coupled_step(Real::from(dt), &handles)?;
+            let wrenches = sim.step_coupled(engine, dt, &mut |impulses| {
+                let mine: Vec<_> = pushed.iter().map(|&i| impulses[i]).collect();
+                let mut twists = held.clone();
+                for (&i, &t) in pushed.iter().zip(step.solve(&mine)?) {
+                    twists[i] = t;
+                }
+                Ok(twists)
+            })?;
+            step.commit()?;
+            for (m, w) in mean.iter_mut().zip(&wrenches) {
+                m.force += w.force / Real::from(substeps);
+                m.torque += w.torque / Real::from(substeps);
+            }
+        }
+        Ok(mean)
     }
 }
 

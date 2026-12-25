@@ -1,0 +1,578 @@
+//! `SphSimulation::step_coupled` asks its rigid solver for the bodies'
+//! twists in every density iteration and ends on the last answer; through
+//! `SphRigid` that solver is `RigidWorld`, whose contacts hold crates on the
+//! tank floor, its walls and each other at every substep, in an empty tank
+//! and under water, and whose friction stops a crate sliding on the floor. Run with `make test-sph-coupled-gpu`.
+#![cfg(feature = "gpu")]
+
+use molla_compute::Engine;
+use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
+use molla_sim::MassProperties;
+use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry};
+use molla_solvers::coupling::SphRigid;
+use molla_solvers::rigid_world::RigidWorld;
+use molla_solvers::sph::{DfsphSettings, PressureSolver, surface_box};
+use molla_solvers::{SphConfig, SphRigidBody, SphSimulation, box_tank_walls};
+
+const S: f32 = 0.01;
+const TANK: [f32; 3] = [0.4, 0.3, 0.4];
+const DEPTH: f32 = 0.2;
+const HALF: Vec3 = Vec3::new(0.06, 0.03, 0.06);
+const DENSITY: f64 = 2500.0;
+/// DFSPH substep: 16 per 1/30 s frame.
+const DT: f64 = 1.0 / 480.0;
+/// Penetration allowed at any substep: a tenth of the spacing.
+const SLOP: f64 = 0.1 * S as f64;
+const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
+const FRICTION: f64 = 0.5;
+
+fn engine() -> Engine {
+    Engine::new_gpu().expect("GPU adapter required")
+}
+
+fn config() -> SphConfig {
+    SphConfig {
+        domain_min: [-2.0 * S; 3],
+        domain_max: [TANK[0] + 2.0 * S, TANK[1] + 2.0 * S, TANK[2] + 2.0 * S],
+        ..SphConfig::water().with_spacing(S).with_sound_speed(20.0)
+    }
+}
+
+fn settings() -> DfsphSettings {
+    DfsphSettings {
+        max_density_error: 5e-4,
+        ..DfsphSettings::default()
+    }
+}
+
+fn mass() -> f64 {
+    DENSITY * 8.0 * HALF.x * HALF.y * HALF.z
+}
+
+/// Water at `DEPTH` over the tank, clear of the crates at `centres`.
+fn pool(centres: &[Vec3]) -> Vec<[f32; 3]> {
+    let n = |k: usize| (TANK[k] / S).round() as i32;
+    let top = (DEPTH / S).round() as i32;
+    let clear = HALF + Vec3::splat(0.25 * S as f64);
+    let mut v = Vec::new();
+    for ix in 0..n(0) {
+        for iy in 0..top {
+            for iz in 0..n(2) {
+                let p = [
+                    (ix as f32 + 0.5) * S,
+                    (iy as f32 + 0.5) * S,
+                    (iz as f32 + 0.5) * S,
+                ];
+                let q = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
+                if centres
+                    .iter()
+                    .all(|c| (0..3).any(|k| (q - *c)[k].abs() > clear[k]))
+                {
+                    v.push(p);
+                }
+            }
+        }
+    }
+    v
+}
+
+/// A fluid simulation in the tank with one free crate at `centre`, under water.
+fn pool_with_crate(engine: &Engine, centre: Vec3, solver: PressureSolver) -> SphSimulation {
+    let mut body = SphRigidBody::new(surface_box(HALF, S as f64));
+    body.pose = Transform::from_translation(centre);
+    body.com = centre;
+    let mut sim = SphSimulation::new(engine, config()).unwrap();
+    sim.set_pressure_solver(solver).unwrap();
+    let walls = box_tank_walls([0.0; 3], TANK, S);
+    sim.set_fsi_scene(
+        engine.queue().unwrap(),
+        &pool(&[centre]),
+        &walls,
+        vec![body],
+    )
+    .unwrap();
+    sim
+}
+
+/// Floor and side walls as static slabs of `friction` around the tank.
+fn tank(world: &mut RigidWorld, friction: f64) {
+    let [x, y, z] = TANK.map(f64::from);
+    let slabs = [
+        (
+            Vec3::new(0.5 * x, -0.05, 0.5 * z),
+            Vec3::new(0.5 * x + 0.1, 0.05, 0.5 * z + 0.1),
+        ),
+        (
+            Vec3::new(-0.05, 0.5 * y, 0.5 * z),
+            Vec3::new(0.05, 0.5 * y, 0.5 * z + 0.1),
+        ),
+        (
+            Vec3::new(x + 0.05, 0.5 * y, 0.5 * z),
+            Vec3::new(0.05, 0.5 * y, 0.5 * z + 0.1),
+        ),
+        (
+            Vec3::new(0.5 * x, 0.5 * y, -0.05),
+            Vec3::new(0.5 * x + 0.1, 0.5 * y, 0.05),
+        ),
+        (
+            Vec3::new(0.5 * x, 0.5 * y, z + 0.05),
+            Vec3::new(0.5 * x + 0.1, 0.5 * y, 0.05),
+        ),
+    ];
+    for (centre, half) in slabs {
+        let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: half });
+        desc.pose = Transform::from_translation(centre);
+        desc.friction = friction;
+        world.scene.insert_collider(desc).unwrap();
+    }
+}
+
+fn crate_body(world: &mut RigidWorld, pose: Transform, friction: f64) -> BodyHandle {
+    let mass = mass();
+    let d = HALF * 2.0;
+    let inertia = Vec3::new(
+        d.y * d.y + d.z * d.z,
+        d.x * d.x + d.z * d.z,
+        d.x * d.x + d.y * d.y,
+    ) * (mass / 12.0);
+    let body = world
+        .scene
+        .insert_body(BodyDesc {
+            params: molla_sim::BodyParams::new().with_pose(pose),
+            additional_mass: Some(MassProperties {
+                mass,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(inertia),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: HALF });
+    desc.parent = Some(body);
+    desc.friction = friction;
+    world.scene.insert_collider(desc).unwrap();
+    body
+}
+
+struct Rig {
+    world: RigidWorld,
+    sim: SphSimulation,
+    coupled: SphRigid,
+    crates: Vec<BodyHandle>,
+}
+
+/// Crates at `poses` in the tank, in water when `wet`, everything of `FRICTION`.
+fn rig(engine: &Engine, poses: &[Transform], wet: bool) -> Rig {
+    rig_rough(engine, poses, wet, FRICTION)
+}
+
+fn rig_rough(engine: &Engine, poses: &[Transform], wet: bool, friction: f64) -> Rig {
+    let mut world = RigidWorld::new().unwrap();
+    tank(&mut world, friction);
+    let crates: Vec<_> = poses
+        .iter()
+        .map(|&pose| crate_body(&mut world, pose, friction))
+        .collect();
+    let centres: Vec<_> = poses.iter().map(|p| p.position).collect();
+    let (coupled, samples) = SphRigid::sample(&world, crates.clone(), S as f64).unwrap();
+    let mut sim = SphSimulation::new(engine, config()).unwrap();
+    sim.set_pressure_solver(PressureSolver::Dfsph(settings()))
+        .unwrap();
+    let walls = box_tank_walls([0.0; 3], TANK, S);
+    let water = if wet { pool(&centres) } else { Vec::new() };
+    sim.set_fsi_scene(engine.queue().unwrap(), &water, &walls, samples)
+        .unwrap();
+    Rig {
+        world,
+        sim,
+        coupled,
+        crates,
+    }
+}
+
+fn corners(pose: Transform) -> impl Iterator<Item = Vec3> {
+    (0..8).map(move |k| {
+        let sign = |bit: usize| if k & bit == 0 { -1.0 } else { 1.0 };
+        pose.transform_point(Vec3::new(
+            sign(1) * HALF.x,
+            sign(2) * HALF.y,
+            sign(4) * HALF.z,
+        ))
+    })
+}
+
+/// Deepest crate corner below the floor or behind a side wall.
+fn wall_depth(pose: Transform) -> f64 {
+    let [x, _, z] = TANK.map(f64::from);
+    corners(pose)
+        .map(|c| (-c.y).max(-c.x).max(c.x - x).max(-c.z).max(c.z - z))
+        .fold(0.0, f64::max)
+}
+
+/// Overlap depth of two crates along their least-overlapping separating
+/// axis; negative when they are apart.
+fn overlap(a: Transform, b: Transform) -> f64 {
+    let axes = |pose: Transform| [Vec3::X, Vec3::Y, Vec3::Z].map(|v| pose.rotation * v);
+    let (ua, ub) = (axes(a), axes(b));
+    let mut candidates: Vec<Vec3> = ua.iter().chain(&ub).copied().collect();
+    for p in ua {
+        for q in ub {
+            let c = p.cross(q);
+            if c.length() > 1e-6 {
+                candidates.push(c.normalize());
+            }
+        }
+    }
+    let half = HALF.to_array();
+    let reach = |u: &[Vec3; 3], n: Vec3| (0..3).map(|k| half[k] * u[k].dot(n).abs()).sum::<f64>();
+    let d = b.position - a.position;
+    candidates
+        .into_iter()
+        .map(|n| reach(&ua, n) + reach(&ub, n) - d.dot(n).abs())
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// Deepest wall penetration and crate overlap after every substep.
+struct Track {
+    wall: f64,
+    overlap: f64,
+}
+
+fn run(engine: &Engine, rig: &mut Rig, seconds: f64) -> Track {
+    let mut track = Track {
+        wall: 0.0,
+        overlap: f64::NEG_INFINITY,
+    };
+    for _ in 0..(seconds / DT).round() as usize {
+        rig.coupled
+            .step(&mut rig.world, &mut rig.sim, engine, DT as f32, 1)
+            .unwrap();
+        let poses: Vec<_> = rig.crates.iter().map(|&c| pose(rig, c)).collect();
+        for &p in &poses {
+            track.wall = track.wall.max(wall_depth(p));
+        }
+        if let [a, b] = poses[..] {
+            track.overlap = track.overlap.max(overlap(a, b));
+        }
+    }
+    track
+}
+
+fn pose(rig: &Rig, body: BodyHandle) -> Transform {
+    rig.world.scene.body_pose(body).unwrap()
+}
+
+fn speed_of(rig: &Rig, body: BodyHandle) -> f64 {
+    rig.world.scene.body_velocity(body).unwrap().linear.length()
+}
+
+fn bottom(pose: Transform) -> f64 {
+    corners(pose).map(|c| c.y).fold(f64::INFINITY, f64::min)
+}
+
+fn top(pose: Transform) -> f64 {
+    corners(pose).map(|c| c.y).fold(f64::NEG_INFINITY, f64::max)
+}
+
+/// A free crate of `mass` under gravity, and every impulse it was handed.
+struct Free {
+    mass: f64,
+    start: SpatialVector,
+    asked: Vec<SpatialVector>,
+}
+
+impl Free {
+    fn answer(&self, j: SpatialVector) -> SpatialVector {
+        let d = HALF * 2.0;
+        let inertia = (d.x * d.x + d.y * d.y) * self.mass / 12.0;
+        SpatialVector::new(
+            self.start.linear + GRAVITY * DT + j.linear / self.mass,
+            self.start.angular + j.angular / inertia,
+        )
+    }
+
+    fn twist(&mut self, impulses: &[SpatialVector]) -> Vec<SpatialVector> {
+        self.asked.push(impulses[0]);
+        vec![self.answer(impulses[0])]
+    }
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn the_density_solve_asks_every_iteration_and_ends_on_the_last_answer() {
+    let engine = engine();
+    let centre = Vec3::new(0.2, 0.1, 0.2);
+    let mut sim = pool_with_crate(&engine, centre, PressureSolver::Dfsph(settings()));
+    for _ in 0..(0.3 / DT).round() as usize {
+        sim.step_coupled(&engine, DT as f32, &mut |_| Ok(vec![SpatialVector::ZERO]))
+            .unwrap();
+    }
+    let mut free = Free {
+        mass: 1000.0 * 8.0 * HALF.x * HALF.y * HALF.z,
+        start: SpatialVector::ZERO,
+        asked: Vec::new(),
+    };
+    let mut iterations = 0;
+    for _ in 0..8 {
+        free.asked.clear();
+        let wrench = sim
+            .step_coupled(&engine, DT as f32, &mut |j| Ok(free.twist(j)))
+            .unwrap()[0];
+        let stats = sim.read_dfsph_stats(&engine).unwrap();
+        let last = *free.asked.last().unwrap();
+        let end = SpatialVector::new(sim.body(0).linear_velocity, sim.body(0).angular_velocity);
+        assert_eq!(
+            free.asked.len(),
+            stats.density_iterations as usize + 2,
+            "{} questions for {} density iterations",
+            free.asked.len(),
+            stats.density_iterations
+        );
+        iterations = iterations.max(stats.density_iterations);
+        let dt = f64::from(DT as f32);
+        assert!((wrench.force * dt - last.linear).length() <= 1e-12 * last.linear.length());
+        assert!(
+            (wrench.torque * dt - last.angular).length() <= 1e-15 + 1e-12 * last.angular.length()
+        );
+        assert_eq!(end, free.answer(last));
+        free.start = end;
+    }
+    let held = free.asked[0].linear.y;
+    let last = free.asked.last().unwrap().linear.y;
+    let weight = free.mass * 9.81 * DT;
+    println!(
+        "neutral crate: asked {} times in the last step, up to {iterations} density iterations, \
+         held impulse {held:.4e} N s, last {last:.4e} N s of its weight {weight:.4e} N s, end \
+         speed {:.2e} m/s",
+        free.asked.len(),
+        free.start.linear.length()
+    );
+    assert!(iterations > 1, "every density solve stopped at once");
+    assert!(
+        last - held > 0.5 * weight,
+        "the density pressure lifts the submerged crate by {:.4e} N s only",
+        last - held
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn the_density_solve_refuses_twists_it_cannot_use() {
+    let engine = engine();
+    let centre = Vec3::new(0.2, 0.1, 0.2);
+    let mut sim = pool_with_crate(&engine, centre, PressureSolver::Dfsph(settings()));
+    let message =
+        |r: molla_core::Result<Vec<_>>| r.err().map(|e| e.to_string()).unwrap_or_default();
+    let none = message(sim.step_coupled(&engine, DT as f32, &mut |_| Ok(Vec::new())));
+    assert!(none.contains("0 twists for 1 bodies"), "{none}");
+    let nan = SpatialVector::new(Vec3::splat(f64::NAN), Vec3::ZERO);
+    let bad = message(sim.step_coupled(&engine, DT as f32, &mut |_| Ok(vec![nan])));
+    assert!(bad.contains("non-finite"), "{bad}");
+    let mut tait = pool_with_crate(&engine, centre, PressureSolver::Wcsph);
+    let wcsph =
+        message(tait.step_coupled(&engine, DT as f32, &mut |_| Ok(vec![SpatialVector::ZERO])));
+    assert!(wcsph.contains("DFSPH"), "{wcsph}");
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn crate_dropped_in_an_empty_tank_rests_on_the_floor() {
+    let engine = engine();
+    let start = Transform::from_translation(Vec3::new(0.2, HALF.y + 0.01, 0.2));
+    let mut rig = rig(&engine, &[start], false);
+    let track = run(&engine, &mut rig, 0.4);
+    let (pose, speed) = (pose(&rig, rig.crates[0]), speed_of(&rig, rig.crates[0]));
+    println!(
+        "dry floor: deepest corner {:.3} mm over every substep, rests {:+.3} mm above the \
+         floor, speed {speed:.2e} m/s",
+        track.wall * 1e3,
+        bottom(pose) * 1e3,
+    );
+    assert!(
+        track.wall < SLOP,
+        "the crate sank {:.3} mm",
+        track.wall * 1e3
+    );
+    assert!(
+        bottom(pose).abs() < SLOP,
+        "rests {:+.3} mm off",
+        bottom(pose) * 1e3
+    );
+    assert!(speed < 0.01, "the crate never comes to rest ({speed} m/s)");
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn crate_dropped_on_a_crate_in_an_empty_tank_rests_on_it() {
+    let engine = engine();
+    let low = Vec3::new(0.2, HALF.y, 0.2);
+    let high = low + Vec3::new(0.0, 2.0 * HALF.y + 0.01, 0.0);
+    let poses = [low, high].map(Transform::from_translation);
+    let mut rig = rig(&engine, &poses, false);
+    let track = run(&engine, &mut rig, 0.5);
+    let (a, b) = (pose(&rig, rig.crates[0]), pose(&rig, rig.crates[1]));
+    let gap = bottom(b) - top(a);
+    println!(
+        "dry stack: deepest overlap {:+.3} mm and deepest corner {:.3} mm over every \
+         substep, gap {:+.3} mm, speed {:.2e} m/s",
+        track.overlap * 1e3,
+        track.wall * 1e3,
+        gap * 1e3,
+        speed_of(&rig, rig.crates[1])
+    );
+    assert!(
+        track.overlap < SLOP,
+        "the crates overlap {:.3} mm",
+        track.overlap * 1e3
+    );
+    assert!(
+        track.wall < SLOP,
+        "the lower crate sank {:.3} mm",
+        track.wall * 1e3
+    );
+    assert!(
+        gap.abs() < SLOP,
+        "the top crate rests {:+.3} mm off",
+        gap * 1e3
+    );
+    assert!(speed_of(&rig, rig.crates[1]) < 0.01);
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn sinking_crate_lands_on_the_floor_and_rests_on_it() {
+    let engine = engine();
+    let start = Transform::from_translation(Vec3::new(0.2, HALF.y + 0.05, 0.2));
+    let mut rig = rig(&engine, &[start], true);
+    let track = run(&engine, &mut rig, 1.0);
+    let (pose, speed) = (pose(&rig, rig.crates[0]), speed_of(&rig, rig.crates[0]));
+    println!(
+        "wet floor: deepest corner {:.3} mm over every substep, rests {:+.3} mm above the \
+         floor, speed {speed:.2e} m/s",
+        track.wall * 1e3,
+        bottom(pose) * 1e3,
+    );
+    assert!(
+        track.wall < SLOP,
+        "the crate sank {:.3} mm",
+        track.wall * 1e3
+    );
+    assert!(
+        (0.0..S as f64).contains(&bottom(pose)),
+        "the crate rests {:+.3} mm off the floor, not on one layer of water",
+        bottom(pose) * 1e3
+    );
+    assert!(speed < 0.01, "the crate never comes to rest ({speed} m/s)");
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn crate_thrown_at_a_wall_stops_at_it_without_gaining_speed() {
+    let engine = engine();
+    let throw = 2.0;
+    let start = Transform::from_translation(Vec3::new(0.3, HALF.y, 0.2));
+    let mut rig = rig(&engine, &[start], false);
+    let body = rig.crates[0];
+    rig.world
+        .scene
+        .set_body_velocity(
+            body,
+            SpatialVector::new(Vec3::new(throw, 0.0, 0.0), Vec3::ZERO),
+        )
+        .unwrap();
+    let mut fastest: f64 = 0.0;
+    let mut track = Track {
+        wall: 0.0,
+        overlap: 0.0,
+    };
+    for _ in 0..(0.3 / DT).round() as usize {
+        let part = run(&engine, &mut rig, DT);
+        track.wall = track.wall.max(part.wall);
+        fastest = fastest.max(speed_of(&rig, body));
+    }
+    let v = rig.world.scene.body_velocity(body).unwrap().linear;
+    let reach = pose(&rig, body).position.x + HALF.x - f64::from(TANK[0]);
+    println!(
+        "throw: deepest corner {:.3} mm over every substep, ends {:+.3} mm from the wall at \
+         {:+.3} m/s, fastest {fastest:.3} m/s of {throw} m/s",
+        track.wall * 1e3,
+        reach * 1e3,
+        v.x
+    );
+    assert!(
+        track.wall < SLOP,
+        "the crate entered the wall {:.3} mm",
+        track.wall * 1e3
+    );
+    assert!(
+        fastest <= throw * (1.0 + 1e-3),
+        "the crate sped up to {fastest} m/s"
+    );
+    assert!(
+        v.x <= 0.0 && v.x.abs() < 0.25 * throw,
+        "the crate rebounds at {} m/s",
+        v.x
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn crate_sliding_on_a_rough_floor_stops_after_its_coulomb_distance() {
+    let engine = engine();
+    let (speed, mu) = (1.0, 0.4);
+    let start = Transform::from_translation(Vec3::new(0.1, HALF.y, 0.2));
+    let mut rig = rig_rough(&engine, &[start], false, mu);
+    let body = rig.crates[0];
+    rig.world
+        .scene
+        .set_body_velocity(
+            body,
+            SpatialVector::new(Vec3::new(speed, 0.0, 0.0), Vec3::ZERO),
+        )
+        .unwrap();
+    let track = run(&engine, &mut rig, 0.4);
+    let travel = pose(&rig, body).position.x - start.position.x;
+    let coulomb = speed * speed / (2.0 * mu * 9.81);
+    println!(
+        "rough floor: slid {:.2} mm vs Coulomb {:.2} mm, end speed {:.2e} m/s, deepest corner \
+         {:.3} mm",
+        travel * 1e3,
+        coulomb * 1e3,
+        speed_of(&rig, body),
+        track.wall * 1e3
+    );
+    assert!(
+        (travel / coulomb - 1.0).abs() < 0.05,
+        "slid {travel} m of {coulomb} m"
+    );
+    assert!(speed_of(&rig, body) < 1e-3, "still sliding");
+    assert!(
+        track.wall < SLOP,
+        "the crate sank {:.3} mm",
+        track.wall * 1e3
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn tilted_stack_falls_without_overlap_at_any_substep() {
+    let engine = engine();
+    let low = Transform::from_translation(Vec3::new(0.2, HALF.y, 0.2));
+    let high = Transform::new(
+        Vec3::new(0.22, 3.0 * HALF.y + 0.02, 0.2),
+        Quat::from_rotation_z(0.3),
+    );
+    let mut rig = rig(&engine, &[low, high], false);
+    let track = run(&engine, &mut rig, 0.6);
+    println!(
+        "tilted stack: deepest overlap {:+.3} mm and deepest corner {:.3} mm over every substep",
+        track.overlap * 1e3,
+        track.wall * 1e3
+    );
+    assert!(
+        track.overlap < SLOP,
+        "the crates overlap {:.3} mm",
+        track.overlap * 1e3
+    );
+    assert!(track.wall < SLOP, "a crate sank {:.3} mm", track.wall * 1e3);
+}
