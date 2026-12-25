@@ -20,7 +20,7 @@
 //!    For each DOF: `q̈_k = (u_k − U_k · a_p) / D_k`, accumulating
 //!    `a_i = a_p + Σ_k S_k · q̈_k + c_i`.
 //!
-//! Then symplectic Euler integrates `q̇` and `q`. Final FK pass
+//! Then the selected [`Integrator`] advances `q̇` and `q`. Final FK pass
 //! refreshes `body_q` for downstream consumers.
 //!
 //! Supported joint types: Revolute, Prismatic (1-DOF), Ball (3 angular
@@ -58,6 +58,10 @@ mod integration;
 
 #[path = "featherstone_rk4.rs"]
 mod rk4;
+
+#[path = "featherstone_symplectic.rs"]
+mod symplectic;
+pub use symplectic::{SymplecticSettings, SymplecticStats};
 
 /// Maximum DOFs in any single joint — Free/Distance/D6 hit 6.
 pub(crate) const MAX_JOINT_DOFS: usize = 6;
@@ -100,6 +104,17 @@ pub enum Integrator {
     Euler,
     /// Classic fourth-order Runge-Kutta over four dynamics evaluations per substep.
     Rk4,
+    /// First-order symplectic Euler in joint momentum `p = M(q)·q̇`: the variational integrator
+    /// of the left-point discrete Lagrangian `h·L(q_n, ξ)`, with `ξ = (q_{n+1} − q_n)/h` on scalar
+    /// and translation coordinates and `ξ = log(R_{n+1}·R_nᵀ)/h` on ball and free rotations.
+    /// Each substep solves `M(q_n)·ξ = D(ξ)·(p_n + h·(∂L/∂q(q_n, ξ) + f_n))` by quasi-Newton
+    /// iteration, where `D` is `dexp_{h·ω}ᵀ` on each rotation and identity elsewhere, moves the
+    /// coordinates with `ξ` (rotations by the exponential map) and stores the rates
+    /// `M(q_{n+1})⁻¹·p_{n+1}`. Applied and constraint forces `f_n` come from one Euler
+    /// evaluation at the start of the substep. Iteration controls are
+    /// [`FeatherstoneSolver::symplectic`]; counters are [`FeatherstoneSolver::symplectic_stats`].
+    /// CPU only.
+    SymplecticEuler,
 }
 
 /// Forward-dynamics solver for articulated rigid bodies.
@@ -128,6 +143,9 @@ pub struct FeatherstoneSolver {
     pub contact_impacts: bool,
     /// Time integration of the CPU backend; the GPU backend steps [`Integrator::Euler`] only.
     pub integrator: Integrator,
+    /// Fixed-point controls of [`Integrator::SymplecticEuler`].
+    pub symplectic: SymplecticSettings,
+    symplectic_stats: SymplecticStats,
     backend: FeatherstoneBackend,
 }
 
@@ -148,6 +166,8 @@ impl FeatherstoneSolver {
             momentum_transport: true,
             contact_impacts: true,
             integrator: Integrator::Euler,
+            symplectic: SymplecticSettings::default(),
+            symplectic_stats: SymplecticStats::default(),
             backend: FeatherstoneBackend::Cpu,
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
@@ -270,6 +290,8 @@ impl FeatherstoneSolver {
             momentum_transport: true,
             contact_impacts: true,
             integrator: Integrator::Euler,
+            symplectic: SymplecticSettings::default(),
+            symplectic_stats: SymplecticStats::default(),
             backend: FeatherstoneBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -1006,6 +1028,12 @@ impl FeatherstoneSolver {
 }
 
 impl FeatherstoneSolver {
+    /// Counters of the [`Integrator::SymplecticEuler`] substeps this solver has taken.
+    #[must_use]
+    pub fn symplectic_stats(&self) -> SymplecticStats {
+        self.symplectic_stats
+    }
+
     /// Friction row solves since the last call.
     pub(crate) fn take_row_stats(&mut self) -> crate::rigid_rows::RowSolveStats {
         std::mem::take(&mut self.row_stats)
@@ -1417,6 +1445,8 @@ impl FeatherstoneSolver {
             FeatherstoneBackend::Cpu => {
                 cpu_step(
                     self.integrator,
+                    &self.symplectic,
+                    &mut self.symplectic_stats,
                     model,
                     state_in,
                     control,
@@ -1628,6 +1658,8 @@ pub(crate) fn build_motion_subspace(
 #[allow(clippy::too_many_arguments)]
 fn cpu_step<'m>(
     integrator: Integrator,
+    symplectic: &SymplecticSettings,
+    symplectic_stats: &mut SymplecticStats,
     model: &'m Model,
     state_in: &State,
     control: &Control,
@@ -1671,6 +1703,25 @@ fn cpu_step<'m>(
                 activation,
                 defer_constraints,
             },
+            state_in,
+            state_out,
+            contact_forces,
+            efforts,
+            mass_seed,
+        ),
+        Integrator::SymplecticEuler => symplectic::step(
+            &rk4::Stages {
+                model,
+                control,
+                contacts,
+                dt,
+                stable_motor_feedback,
+                rigorous_distance,
+                activation,
+                defer_constraints,
+            },
+            symplectic,
+            symplectic_stats,
             state_in,
             state_out,
             contact_forces,
