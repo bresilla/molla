@@ -187,7 +187,8 @@ pub(crate) fn has_mixed_stops(
 /// still misses the stops, or holds more kinetic energy than the incoming
 /// rates, gives way to the nearer of the largest feasible scalings of the
 /// incoming rates and of the last rates, or of the first solve when the last
-/// rates gained energy.
+/// rates gained energy. Non-finite stop rows at the incoming or the last rates
+/// are an error.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops(
     model: &Model,
@@ -235,6 +236,11 @@ fn react_mixed_stops(
         stats.converged = true;
         stats.aliased = aliased_joints(model, articulation, &incoming.rates, dt)?;
         return Ok(stats);
+    }
+    if !incoming.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limits at the incoming rates".into(),
+        ));
     }
     let origin = incoming.rates;
     let distance = |rates: &[Real]| {
@@ -295,14 +301,15 @@ fn react_mixed_stops(
         stats.passes += 1;
         last = pass(acceleration, false, Reaction::Measure)?;
     }
+    if !last.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limit reaction".into(),
+        ));
+    }
     let ceiling = 0.5 * quadratic(&origin, &origin);
     let gained = 0.5 * quadratic(&last.rates, &last.rates) > ceiling * (1. + 1e-12);
     if !(last.residual <= MIXED_TOLERANCE) || gained {
-        let solved = if gained || !last.residual.is_finite() {
-            anchor
-        } else {
-            last.rates.clone()
-        };
+        let solved = if gained { anchor } else { last.rates.clone() };
         // The nearer of the largest feasible scalings of the solve and of the incoming rates.
         let mut nearest: Option<Vec<Real>> = None;
         for candidate in [solved, origin.clone()] {

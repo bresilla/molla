@@ -1,5 +1,6 @@
 //! Implicit gyroscopic Euler of the articulated solver: bounded kinetic energy of a struck,
-//! limited ball joint, agreement with a body-frame implicit Euler solve, constant linear
+//! limited ball joint and an error for its Euler divergence, agreement with a body-frame
+//! implicit Euler solve, constant linear
 //! momentum of a free body, exact world momentum of halved and fallen-back spins under
 //! transport, the implicit step equation on a floating chain, heavy-top
 //! precession and Dzhanibekov flips against their closed forms.
@@ -175,6 +176,45 @@ fn struck_limited_ball_joint_never_gains_kinetic_energy() {
             stats.solves > 0 && stats.halvings == 0 && stats.fallbacks == 0,
             "transport {transport}: {stats:?}"
         );
+    }
+}
+
+#[test]
+fn struck_link_divergence_under_euler_is_an_error() {
+    for integrator in Integrator::ALL {
+        for transport in [false, true] {
+            let (mut world, link, shot) = struck_link(integrator, transport);
+            let start = kinetic(&world, link) + kinetic(&world, shot);
+            let mut peak: Real = 0.0;
+            let mut failure = None;
+            for step in 1..=1000 {
+                if let Err(error) = world.step(0.01) {
+                    failure = Some((step, error.to_string()));
+                    break;
+                }
+                let now = kinetic(&world, link) + kinetic(&world, shot);
+                assert!(
+                    now.is_finite(),
+                    "{integrator:?}, transport {transport}, step {step}: kinetic energy {now}"
+                );
+                peak = peak.max(now);
+            }
+            match (integrator, failure) {
+                (Integrator::Euler, Some((step, error))) => assert!(
+                    step <= 96
+                        && peak > 1e6 * start
+                        && error.contains("non-finite mixed joint limits"),
+                    "transport {transport}: step {step}, peak {peak} from {start}: {error}"
+                ),
+                (Integrator::Euler, None) => {
+                    panic!("transport {transport}: Euler ran 1000 steps, peak {peak} from {start}")
+                }
+                (_, failure) => assert!(
+                    failure.is_none(),
+                    "{integrator:?}, transport {transport}: {failure:?}"
+                ),
+            }
+        }
     }
 }
 
