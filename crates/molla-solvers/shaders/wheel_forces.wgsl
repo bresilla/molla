@@ -264,13 +264,22 @@ fn wheel_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     tan_alpha = scale * tan_alpha;
     transients[i] = vec2<f32>(kappa, tan_alpha);
 
-    // Tyre forces, with low-speed carcass damping capped at the grip.
+    // Tyre forces read in the travel direction, blended at standstill toward the
+    // mean of both directions except the rolling moment, which fades at rest on
+    // its own, with low-speed carcass damping capped at the grip.
     var direction = 1.0;
     if (v_long < 0.0) { direction = -1.0; }
-    slip.kappa = direction * kappa;
     slip.alpha = atan(tan_alpha);
-    let f = tire_eval(w.ids.z, slip);
-    var tangent = long * (direction * f.fx) + lat * f.fy;
+    slip.kappa = direction * kappa;
+    let e = tire_eval(w.ids.z, slip);
+    var f = vec4<f32>(direction * e.fx, e.fy, direction * e.mz, direction * e.my);
+    if (standstill > 0.0) {
+        slip.kappa = -direction * kappa;
+        let o = tire_eval(w.ids.z, slip);
+        let other = vec3<f32>(-direction * o.fx, o.fy, -direction * o.mz);
+        f = vec4<f32>(f.xyz + standstill * (0.5 * (f.xyz + other) - f.xyz), f.w);
+    }
+    var tangent = long * f.x + lat * f.y;
     if (contact_mass > 0.0 && abs(v_long) < low) {
         let limit = 0.5 * contact_mass / dt;
         let kx = c.kx / max(relax_x, 1.0e-6);
@@ -287,8 +296,8 @@ fn wheel_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     // Wrench on the wheel body and the sample of this substep.
     let force = tangent + n * fz;
     let point = hub - n * radius;
-    let aligning = direction * f.mz;
-    let rolling_moment = direction * f.my;
+    let aligning = f.z;
+    let rolling_moment = f.w;
     let torque = cross(point - center, force) + n * aligning + axle * rolling_moment;
     let wrench = body_f[body];
     body_f[body] = SpatialVec(

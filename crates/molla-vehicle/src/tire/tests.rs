@@ -430,6 +430,40 @@ fn parked_wheel_on_a_slope_holds_without_creeping() {
 }
 
 #[test]
+fn held_slip_force_is_continuous_across_zero_speed() {
+    let ground = FlatTerrain::new(0.0, 1.0);
+    let (fz, dt, creep) = (3000.0, 1.0e-3, 1.0e-12);
+    let brush = BrushTire::from_slip_stiffness(0.3, fz, 0.07, 10.0, 8.0, 1.0);
+    let mf = MagicFormula::new(MfCoefficients::car_205_60r15());
+    for tyre in [&brush as &dyn TireModel, &mf] {
+        let read = |v: f64| {
+            let mut state = TireTransient {
+                kappa: -0.0188,
+                tan_alpha: 0.01,
+            };
+            let wheel = contact(Vec3::new(0.0, 0.3 - fz / 2.0e5, 0.0), Vec3::X * v, 0.0);
+            wheel_ground_wrench(&wheel, &ground, tyre, Some((&mut state, dt)))
+        };
+        let [ahead, back] = [read(creep), read(-creep)];
+        let c = tyre.compliance(&TireSlip::rolling(fz, 0.0));
+        let state = c.slip_stiffness[0] * 2.0 * dt * creep / c.relaxation_length[0];
+        let bound = state + 8.0 * f64::EPSILON * ahead.force.length();
+        let gap = (ahead.force - back.force).length();
+        assert!(ahead.force.x.abs() > 100.0, "held force {}", ahead.force.x);
+        assert!(
+            gap <= bound,
+            "force steps by {gap} N across v = 0, bound {bound}"
+        );
+        let turn = (ahead.aligning_moment - back.aligning_moment).abs();
+        let lever = state * 0.3 + 8.0 * f64::EPSILON * ahead.aligning_moment.abs();
+        assert!(
+            turn <= lever,
+            "aligning moment steps by {turn} N m, bound {lever}"
+        );
+    }
+}
+
+#[test]
 fn a_shaken_locked_wheel_does_not_ratchet_downhill() {
     let tyre = MagicFormula::new(MfCoefficients::car_205_60r15());
     let ground = FlatTerrain::new(0.0, 1.0);
