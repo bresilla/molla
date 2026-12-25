@@ -93,6 +93,14 @@ enum Response {
     Assembled,
 }
 
+/// Iteration counts of one solve.
+#[derive(Clone, Copy, Default, Debug)]
+struct Work {
+    passes: usize,
+    sweeps: usize,
+    factored: bool,
+}
+
 /// Pivoted `L D L^T` of the unit-diagonal `scaled` matrix, pivoting on the
 /// largest remaining diagonal while it exceeds `1e-10 / n`. True when the
 /// Schur complement left over has Frobenius norm at most `1e-10`; every
@@ -127,7 +135,8 @@ fn semidefinite(mut scaled: Vec<Real>, n: usize) -> bool {
     remainder <= 1e-20
 }
 
-fn validate(gram: &[Real], free: &[Real], domains: &[Domain], response: Response) -> Result<()> {
+/// Checks the problem; true when it factored the response matrix.
+fn validate(gram: &[Real], free: &[Real], domains: &[Domain], response: Response) -> Result<bool> {
     let invalid = || Error::Solver("invalid impact constraint problem".into());
     let n = free.len();
     if domains.iter().map(|d| d.width()).sum::<usize>() != n
@@ -186,7 +195,7 @@ fn validate(gram: &[Real], free: &[Real], domains: &[Domain], response: Response
     if factored && !semidefinite(scaled, n) {
         return Err(invalid());
     }
-    Ok(())
+    Ok(factored)
 }
 
 /// `-(A + shift I)^{-1} v` for the symmetric 2x2 `A = [a0 a1; a1 a2]`.
@@ -483,6 +492,7 @@ pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solutio
         FrictionVelocity::PostImpact,
         Response::Factor,
     )
+    .map(|(solution, _)| solution)
 }
 
 /// Solve impact friction against the average pre/post impulse relative velocity.
@@ -500,6 +510,7 @@ pub fn solve_midpoint(gram: &[Real], free: &[Real], domains: &[Domain]) -> Resul
         FrictionVelocity::Midpoint,
         Response::Factor,
     )
+    .map(|(solution, _)| solution)
 }
 
 /// [`solve_midpoint`] for a `gram` that is positive semidefinite by construction.
@@ -519,6 +530,7 @@ pub(crate) fn solve_midpoint_assembled(
         FrictionVelocity::Midpoint,
         Response::Assembled,
     )
+    .map(|(solution, _)| solution)
 }
 
 fn solve_with_velocity(
@@ -527,8 +539,11 @@ fn solve_with_velocity(
     domains: &[Domain],
     friction_velocity: FrictionVelocity,
     response: Response,
-) -> Result<Solution> {
-    validate(gram, free, domains, response)?;
+) -> Result<(Solution, Work)> {
+    let mut work = Work {
+        factored: validate(gram, free, domains, response)?,
+        ..Work::default()
+    };
     let n = free.len();
     let mut shifted = free.to_vec();
     let mut offsets = Vec::with_capacity(domains.len());
@@ -586,11 +601,12 @@ fn solve_with_velocity(
     let mut lambda = vec![0.; n];
     let mut sticking = vec![false; domains.len()];
     for _ in 0..=domains.len() {
-        lambda.fill(0.);
+        work.passes += 1;
         let (mut converged, mut stalled) = (false, false);
         // The best residual so far and the sweep that last halved it.
         let (mut best, mut best_sweep) = (Real::INFINITY, 0);
         for sweep in 0..32768 {
+            work.sweeps += 1;
             for (b, &domain) in domains.iter().enumerate() {
                 let r = offsets[b];
                 if let Domain::Contact(c) = domain {
@@ -718,24 +734,36 @@ fn solve_with_velocity(
                 ));
             }
         }
-        let mut promoted = false;
+        // Promoted contacts whose friction coefficient changes restart the
+        // iteration from the current impulses; otherwise the pass is final.
+        let mut changed = false;
         for (b, &domain) in domains.iter().enumerate() {
-            if matches!(domain, Domain::Contact(_)) && !dynamic[b] {
+            if let Domain::Contact(c) = domain
+                && !dynamic[b]
+            {
                 let t = offsets[b] + 1;
                 if gradient(t, &lambda).hypot(gradient(t + 1, &lambda)) * friction_velocity.factor()
                     > 1e-4
                 {
                     dynamic[b] = true;
-                    promoted = true;
+                    changed |= c.static_friction != c.dynamic_friction;
                 }
             }
         }
-        if !promoted {
-            return Ok(Solution {
+        if !changed {
+            tracing::debug!(
+                rows = n,
+                passes = work.passes,
+                sweeps = work.sweeps,
+                factored = work.factored,
+                "impact solve"
+            );
+            let solution = Solution {
                 impulses: lambda,
                 dynamic,
                 sticking,
-            });
+            };
+            return Ok((solution, work));
         }
     }
     Err(Error::Solver(
@@ -1599,5 +1627,45 @@ mod tests {
             solve_midpoint(&gram, &free, &domains),
             Err(Error::Solver(message)) if message.contains("invalid")
         ));
+    }
+
+    #[test]
+    fn promotion_restarts_warm_only_when_the_friction_coefficient_changes() {
+        let mut gram = diagonal(6, 1.);
+        for (i, j, value) in [(0, 3, 0.25), (1, 4, 0.2), (0, 4, 0.1), (2, 5, -0.2)] {
+            gram[i * 6 + j] = value;
+            gram[j * 6 + i] = value;
+        }
+        let free = [-1., 3., -1., -0.5, -2., 1.];
+        for (static_friction, dynamic_friction, passes) in [(0.6, 0.4, 2), (0.5, 0.5, 1)] {
+            let domains = |moving: bool| {
+                [0, 3].map(|r| {
+                    Domain::Contact(Contact {
+                        static_friction,
+                        dynamic_friction,
+                        moving,
+                        incoming_normal_velocity: free[r],
+                        ..contact()
+                    })
+                })
+            };
+            let (promoted, work) = solve_with_velocity(
+                &gram,
+                &free,
+                &domains(false),
+                FrictionVelocity::Midpoint,
+                Response::Factor,
+            )
+            .unwrap();
+            let reference = solve_midpoint(&gram, &free, &domains(true)).unwrap();
+            assert_eq!(work.passes, passes);
+            assert_eq!(promoted.dynamic, [true, true]);
+            for (actual, expected) in promoted.impulses.iter().zip(&reference.impulses) {
+                assert!((actual - expected).abs() <= 1e-9 * (1. + expected.abs()));
+            }
+            if passes == 1 {
+                assert_eq!(promoted.impulses, reference.impulses);
+            }
+        }
     }
 }
