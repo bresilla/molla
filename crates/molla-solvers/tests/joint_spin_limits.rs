@@ -319,7 +319,10 @@ fn common_solve_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
     let two_sided = |&(lower, upper, locked): &([f64; 3], [f64; 3], bool)| {
         !locked && (0..3).all(|k| lower[k].is_finite() == upper[k].is_finite())
     };
-    let kinetic = |rate: Vec3| 0.5 * rate.dot(INERTIA * rate);
+    let kinetic = |rotation: Quat, rate: Vec3| {
+        let local = rotation.conjugate() * rate;
+        0.5 * local.dot(INERTIA * local)
+    };
     // RK4 runs up to 1e3 rad/s, inside its explicit stability region.
     let integrators = [
         (Integrator::Euler, INF),
@@ -335,15 +338,15 @@ fn common_solve_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
                     let (rotation, rate, _) = common_step(integrator, lower, upper, axis * speed);
                     let violation = violation(rotation, lower, upper);
                     assert!(violation <= 1e-9, "{case}: violation {violation:e}");
-                    // A stop never adds kinetic energy to the unlimited step, at the start pose.
+                    // A stop never adds kinetic energy to the unlimited step, at their end poses.
                     if starts_inside(lower, upper) {
-                        let (_, free, _) =
+                        let (reached, free, _) =
                             common_step(integrator, [-INF; 3], [INF; 3], axis * speed);
                         assert!(
-                            kinetic(rate) <= kinetic(free) * (1. + 1e-12),
+                            kinetic(rotation, rate) <= kinetic(reached, free) * (1. + 1e-12),
                             "{case}: energy {:e} over {:e}",
-                            kinetic(rate),
-                            kinetic(free)
+                            kinetic(rotation, rate),
+                            kinetic(reached, free)
                         );
                     }
                     if let Some(expected) = principal_rate(lower, upper, axis, speed) {
@@ -392,18 +395,40 @@ fn kinetic(world: &RigidWorld, body: BodyHandle) -> f64 {
 
 #[test]
 fn contacts_driving_a_link_into_its_limits_keep_them_without_energy_gain() {
-    let (lower, upper, _) = LIMITS[0];
     let bob = Vec3::new(0., -1., 0.);
+    // Explicit Euler stays at 10 m/s, short of its gyroscopic divergence.
+    let integrators = [
+        (Integrator::Euler, 10.),
+        (Integrator::SymplecticEuler, 50.),
+        (Integrator::Rk4, 50.),
+    ];
+    for (integrator, fastest) in integrators {
+        for (lower, upper, _) in [LIMITS[0], LIMITS[1]] {
+            drive_into_limits(integrator, fastest, lower, upper, bob);
+        }
+    }
+}
+
+/// Shots of each direction, speed up to `fastest` and mass driving a link on
+/// `bob` into `lower` and `upper` under `integrator`.
+fn drive_into_limits(
+    integrator: Integrator,
+    fastest: f64,
+    lower: [f64; 3],
+    upper: [f64; 3],
+    bob: Vec3,
+) {
     for direction in [
         Vec3::Z,
         Vec3::new(1., 0., 1.).normalize(),
         Vec3::new(0.3, 0.2, 1.).normalize(),
     ] {
-        for speed in [2., 10.] {
+        for speed in [2., 10., 50.].into_iter().filter(|&speed| speed <= fastest) {
             for heavy in [1., 100.] {
-                for substeps in [1, 4] {
+                // A 50 m/s shot crosses the gap in one 0.01 s step.
+                for substeps in [1, 4].into_iter().filter(|&n| speed < 50. || n > 1) {
                     let case = format!(
-                        "direction={direction:?} speed={speed} heavy={heavy} substeps={substeps}"
+                        "{integrator:?} lower={lower:?} direction={direction:?} speed={speed} heavy={heavy} substeps={substeps}"
                     );
                     let (mut scene, link) =
                         limited_scene(lower, upper, Vec3::new(0.01, 0.013, 0.007), bob);
@@ -425,6 +450,7 @@ fn contacts_driving_a_link_into_its_limits_keep_them_without_energy_gain() {
                     scene.insert_collider(ball).unwrap();
                     let mut world = RigidWorld::from_scene(scene).unwrap();
                     world.solver.substeps = substeps;
+                    world.solver.integrator = integrator;
                     let start = kinetic(&world, link) + kinetic(&world, shot);
                     let mut reached: f64 = 0.;
                     for _ in 0..100 {
