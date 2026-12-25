@@ -278,9 +278,10 @@ A 1 kg link sits on a world ball joint, with rotation about two axes
 limited to ±0.5 rad, and a 100 kg ball strikes it at 50 m/s in zero
 gravity, with 4 substeps of 2.5 ms:
 
-- Under Euler, kinetic energy rises above its start from step 45, and
-  the step fails at step 95 with the energy 2.5e92 times its start.
-- With the limits removed, it fails at step 307.
+- Under Euler, kinetic energy rises above its start from step 42 and
+  peaks at 6.6e101 times its start at step 78.
+- With the limits removed, it reaches 1.2e52 times its start at step 307
+  and fails at step 308.
 - Under `ImplicitGyroscopic`, it never exceeds 0.989 of the start over
   1000 steps.
 
@@ -397,7 +398,7 @@ None of them halved or fell back.
 | cartpole | 3.2 µs | 6.6 µs | 2.78 | 14.8 µs |
 | 32-link chain, 0.02 rad swing | 27.4 µs | 114.8 µs | 3.00 | 118.0 µs |
 | 32-link chain, 0.2 rad swing, first 0.5 s | 28.6 µs | 126.0 µs | 3.62 | 127.6 µs |
-| struck link, per substep | fails at step 95 | 30.2 µs | 4.72 | 44.0 µs |
+| struck link, per substep | 6.6e101 × start energy at step 78 | 30.2 µs | 4.72 | 44.0 µs |
 
 In the struck link the ball's bias is exactly zero, so about half the
 articulation substeps skip the solve.
