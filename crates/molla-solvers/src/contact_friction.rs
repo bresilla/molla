@@ -220,7 +220,8 @@ pub(crate) fn prepare(
 
 /// Solves one island of `contacts`; with `normals`, the normal impulses of a
 /// frictionless solve, the disks join with caps scaled by them. Returns the
-/// solution, the first row of each contact and the projections.
+/// solution, the first row of each contact, the projections and the prepared
+/// [`Rounds`] that re-solve the island for new caps.
 #[allow(clippy::too_many_arguments)]
 fn solve_island(
     response: &mut ArticulatedResponse<'_>,
