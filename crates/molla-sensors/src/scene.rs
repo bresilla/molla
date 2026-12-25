@@ -101,6 +101,11 @@ pub struct SensorScene {
 }
 
 impl SensorScene {
+    /// `vec4` words of the appearance buffer per shape id, ahead of the texels.
+    pub const APPEARANCE_WORDS_PER_SHAPE: usize = 6;
+    /// Bytes of one appearance `vec4` word.
+    pub const APPEARANCE_WORD_BYTES: u64 = 16;
+
     pub fn from_model(
         engine: &Engine,
         source: &Model,
@@ -849,7 +854,8 @@ impl SensorScene {
 ///   sampler]`.
 /// - Entry `3n + k` is `[reflectivity, record, 0, 0]`, a negative reflectivity reading the
 ///   albedo luminance; its texture record starts at `4n + 2k`.
-/// - Texels follow at `6n`, texture after texture, one linear `[r, g, b, 0]` each.
+/// - Texels follow at `APPEARANCE_WORDS_PER_SHAPE * n`, texture after texture, one linear
+///   `[r, g, b, 0]` each.
 fn shape_entries(
     colors: &[Vec3],
     bindings: &[Option<ShapeTexture>],
@@ -858,7 +864,7 @@ fn shape_entries(
 ) -> Vec<[u32; 4]> {
     let n = colors.len();
     let mut first = Vec::with_capacity(textures.len());
-    let mut next = 6 * n as u64;
+    let mut next = (SensorScene::APPEARANCE_WORDS_PER_SHAPE * n) as u64;
     for texture in textures {
         first.push(next as u32);
         next += u64::from(texture.width()) * u64::from(texture.height());
@@ -875,7 +881,7 @@ fn shape_entries(
             ],
         ]
     };
-    let mut out = vec![[0u32; 4]; 6 * n];
+    let mut out = vec![[0u32; 4]; SensorScene::APPEARANCE_WORDS_PER_SHAPE * n];
     for (k, color) in colors.iter().enumerate() {
         let c = color.as_vec3();
         let camera = bindings[k].map_or(0, |_| (n + 2 * k) as u32);
@@ -917,7 +923,7 @@ fn appearance_buffer(
     if words.is_empty() {
         words.push([0; 4]);
     }
-    let bytes = words.len() as u64 * 16;
+    let bytes = words.len() as u64 * SensorScene::APPEARANCE_WORD_BYTES;
     let limits = device.limits();
     if bytes > limits.max_storage_buffer_binding_size || bytes > limits.max_buffer_size {
         return Err(Error::Build(

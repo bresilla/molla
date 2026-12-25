@@ -403,9 +403,10 @@ fn texture_bindings_validate_and_reset_with_the_model() {
     assert!(scene.set_mesh_uvs(engine, 0, &[[0.0; 2]; 3]).is_err());
     assert!(scene.set_mesh_uvs(engine, 7, &[[0.0; 2]; 4]).is_err());
     assert_eq!(scene.mesh_uvs(0).unwrap().len(), 4);
+    let words = SensorScene::APPEARANCE_WORDS_PER_SHAPE * scene.shape_id_count();
     assert_eq!(
         scene.appearance_device_bytes(),
-        16 * (6 * 6 + 16 + 16 + 128 + 128 + 16)
+        SensorScene::APPEARANCE_WORD_BYTES * (words + 16 + 16 + 128 + 128 + 16) as u64
     );
     scene.replace_model(engine, &setup.model).unwrap();
     assert_eq!(scene.texture_count(), 0);
