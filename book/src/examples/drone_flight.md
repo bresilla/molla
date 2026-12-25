@@ -4,13 +4,11 @@ The aircraft is one six-degree-of-freedom rigid body. Four motor-driven rotors
 apply thrust, lever-arm moments and opposite shaft torques. Its mesh follows
 the integrated body pose; neither position nor bank angle is animated.
 
-The current visual mesh is a textured **DJI Mavic 3** model by llirikslon,
-reduced/converted by Lexik and Krutnet under CC BY 4.0. Source credits, license,
-checksum and modifications are in [MAVIC_ATTRIBUTION.md](data/drone/MAVIC_ATTRIBUTION.md).
-It replaces the rejected procedural model. It is fitted to the existing simulated
-rotor positions/radii; it does not change the 5.6 kg orchard flight model into a
-calibrated or true-scale Mavic. Smooth normals and filtered texture mipmaps are
-rendered by wgpu; the source remains 12,701 triangles with separate propellers.
+The visual mesh is procedural geometry built in
+`examples/src/drones/drone_orchard/drone_asset.rs`: a shell, four arms, motors,
+landing skids, a camera and two-blade rotors. Hub spacing and blade radius come
+from the simulated quadrotor configuration, and each rotor turns with its
+propeller phase. The example reads no mesh files.
 
 ## Flight references
 

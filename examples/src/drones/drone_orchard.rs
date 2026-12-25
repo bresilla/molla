@@ -846,5 +846,5 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     main,
     scene: None,
     verify: Some(|| APP.run(&["--verify", "target/examples/drone_orchard.json", "--seconds", "4"])),
-    record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "78"])),
+    record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "24"])),
 };
