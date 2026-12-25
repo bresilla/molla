@@ -1,6 +1,6 @@
 // Device contact manifolds: supporting features of both cores clipped
-// against each other, the witness added when it is deeper, and the
-// result reduced to at most four points. Mirrors `manifold.rs`.
+// against each other, the witness added where `feature_contacts` allows,
+// and the result reduced to at most four points. Mirrors `manifold.rs`.
 
 const MANIFOLD_POINTS: u32 = 4u;
 const RAW_POINTS: u32 = 24u;
@@ -292,10 +292,13 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
     }
 }
 
-// Clipped feature contacts of a pair touching along `n` at `witness_a`,
-// plus the witness when it is deeper than them. Coordinates are framed.
+// Clipped feature contacts of a pair touching along `n` at `witness_a`.
+// The witness joins them when clipping finds nothing, or when it is deeper
+// and the features are segments or, with `curved`, approximations of
+// curved surfaces. Coordinates are framed.
 fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
-    witness_a: vec3<f32>, witness_sep: f32) {
+    witness_a: vec3<f32>, witness_sep: f32, curved: bool) {
+    var exact = false;
     if (fa.count == 2u && fb.count == 2u) {
         parallel_segments(fa, fb, n, ra, rb, max_dist);
     } else if ((fa.count >= 3u && fb.count >= 2u) || (fb.count >= 3u && fa.count >= 2u)) {
@@ -305,8 +308,11 @@ fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, ma
         if (fa.count >= 3u && fb.count >= 3u) { a_reference = dot(normal_a, n) >= -dot(normal_b, n) - 1e-6; }
         if (a_reference) { clip_against(fb, fa, normal_a, n, ra, rb, max_dist, false); }
         else { clip_against(fa, fb, normal_b, n, ra, rb, max_dist, true); }
+        exact = !curved;
     }
-    if (witness_sep < deepest_raw() - MANIFOLD_EPS) { push_contact(witness_a, n, witness_sep); }
+    if (raw_count == 0u || (!exact && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
+        push_contact(witness_a, n, witness_sep);
+    }
 }
 
 // Drop repeated contacts and keep at most four spanning the widest area
@@ -697,7 +703,8 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     let cb = framed_core(sb, point_a, scale);
     var normal = start;
     var witness = vec3<f32>(0.0);
-    if (curved_kind(ka) || curved_kind(kb)) {
+    let curved = curved_kind(ka) || curved_kind(kb);
+    if (curved) {
         normal = refine_normal(ca, cb, start, -start * ra);
         witness = refined_witness + normal * ra;
     }
@@ -711,7 +718,7 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         } else if (fb.count == 1u) {
             witness = fb.p[0] - normal * (rb + separation);
         }
-        feature_contacts(fa, fb, normal, ra, rb, skin.y / scale, witness, separation);
+        feature_contacts(fa, fb, normal, ra, rb, skin.y / scale, witness, separation, curved);
         reduce_contacts();
     }
     emit_contacts(i, false, skin.x, point_a, vec3<f32>(0.0), scale);
