@@ -313,12 +313,32 @@ fn the_density_solve_asks_every_iteration_and_ends_on_the_last_answer() {
         asked: Vec::new(),
     };
     let mut iterations = 0;
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
     for _ in 0..8 {
         free.asked.clear();
         let wrench = sim
             .step_coupled(&engine, DT as f32, &mut |j| Ok(free.twist(j)))
             .unwrap()[0];
         let stats = sim.read_dfsph_stats(&engine).unwrap();
+        let body = sim.body(0).clone();
+        let forces = sim.read_boundary_forces_with(device, queue).unwrap();
+        let on_body = &forces[forces.len() - body.samples.len()..];
+        let force: Vec3 = on_body.iter().copied().sum();
+        let torque: Vec3 = body
+            .world_samples()
+            .zip(on_body)
+            .map(|((x, _), &f)| (x - body.com).cross(f))
+            .sum();
+        assert!(
+            (wrench.force - force).length() <= 1e-4 * force.length(),
+            "wrench {:?} vs the samples' {force:?}",
+            wrench.force
+        );
+        assert!(
+            (wrench.torque - torque).length() <= 1e-4 * force.length() * HALF.length(),
+            "torque {:?} vs the samples' {torque:?}",
+            wrench.torque
+        );
         let last = *free.asked.last().unwrap();
         let end = SpatialVector::new(sim.body(0).linear_velocity, sim.body(0).angular_velocity);
         assert_eq!(
@@ -352,6 +372,41 @@ fn the_density_solve_asks_every_iteration_and_ends_on_the_last_answer() {
         last - held > 0.5 * weight,
         "the density pressure lifts the submerged crate by {:.4e} N s only",
         last - held
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-coupled-gpu`"]
+fn a_body_the_rigid_solver_keeps_on_its_velocity_moves_the_water_as_a_kinematic_one() {
+    let engine = engine();
+    let centre = Vec3::new(0.2, 0.1, 0.2);
+    let twist = SpatialVector::new(Vec3::new(0.3, 0.0, 0.0), Vec3::new(0.0, 0.0, 1.0));
+    let mut kinematic = pool_with_crate(&engine, centre, PressureSolver::Dfsph(settings()));
+    let mut coupled = pool_with_crate(&engine, centre, PressureSolver::Dfsph(settings()));
+    for sim in [&mut kinematic, &mut coupled] {
+        sim.body_mut(0).linear_velocity = twist.linear;
+        sim.body_mut(0).angular_velocity = twist.angular;
+    }
+    let (mut gap, mut scale) = (0.0_f64, 0.0_f64);
+    for _ in 0..10 {
+        let a = kinematic.step_fsi(&engine, DT as f32, 1).unwrap()[0];
+        let b = coupled
+            .step_coupled(&engine, DT as f32, &mut |_| Ok(vec![twist]))
+            .unwrap()[0];
+        gap = gap.max((a.force - b.force).length());
+        scale = scale.max(a.force.length());
+    }
+    println!(
+        "held crate: largest force gap {gap:.3e} N between the coupled and the kinematic step, \
+         largest force {scale:.3} N"
+    );
+    assert!(
+        scale > 1.0,
+        "the water barely loads the moving crate ({scale} N)"
+    );
+    assert!(
+        gap <= 1e-3 * scale,
+        "the coupled step is {gap} N off the kinematic one"
     );
 }
 
