@@ -221,6 +221,10 @@ use drift_backend::DriftBackend;
 mod quaternion_joint_tests;
 
 #[cfg(test)]
+#[path = "featherstone_concurrent_tests.rs"]
+mod concurrent_tests;
+
+#[cfg(test)]
 #[path = "featherstone_construction_tests.rs"]
 mod construction_tests;
 
@@ -1215,7 +1219,7 @@ fn pass_pipelines(
     label: &str,
     source: PassSource,
     constants: &[(&str, f64)],
-    trace: &dyn Fn(&str),
+    trace: &(dyn Fn(&str) + Sync),
 ) -> (Vec<wgpu::ComputePipeline>, u64) {
     let (module, entries, stride) = match source {
         PassSource::Text(text, dynamics) => {
@@ -1228,26 +1232,86 @@ fn pass_pipelines(
         }
         PassSource::Module(module) => (module.clone(), vec!["featherstone_step".into()], 0),
     };
-    let pipelines = entries
-        .iter()
-        .map(|entry| {
-            trace(&format!("pipeline {label} {entry} begin"));
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: Some(layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                cache,
-            });
-            trace(&format!("pipeline {label} {entry} ready"));
-            pipeline
-        })
-        .collect();
+    let create = |entry: &String| {
+        trace(&format!("pipeline {label} {entry} begin"));
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
+            cache,
+        });
+        trace(&format!("pipeline {label} {entry} ready"));
+        pipeline
+    };
+    #[cfg(target_arch = "wasm32")]
+    let pipelines = entries.iter().map(create).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    let pipelines = create_concurrently(device, &entries, &create);
     (pipelines, stride)
+}
+
+/// Creates one pipeline per entry on up to half the available cores, in entry order.
+/// An entry whose creation raised a device error is created again on the calling thread,
+/// so the error reaches the caller's error scopes.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_concurrently(
+    device: &wgpu::Device,
+    entries: &[String],
+    create: &(dyn Fn(&String) -> wgpu::ComputePipeline + Sync),
+) -> Vec<wgpu::ComputePipeline> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() / 2)
+        .clamp(1, entries.len().max(1));
+    let chunk = entries.len().div_ceil(threads).max(1);
+    let created: Vec<Option<wgpu::ComputePipeline>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = entries
+            .chunks(chunk)
+            .map(|part| {
+                let worker = scope.spawn(move || {
+                    part.iter()
+                        .map(|entry| without_device_error(device, || create(entry)))
+                        .collect::<Vec<_>>()
+                });
+                (part.len(), worker)
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|(count, worker)| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| (0..count).map(|_| None).collect())
+            })
+            .collect()
+    });
+    created
+        .into_iter()
+        .zip(entries)
+        .map(|(pipeline, entry)| pipeline.unwrap_or_else(|| create(entry)))
+        .collect()
+}
+
+/// Runs `create` inside this thread's own error scopes; `None` when it raised a device error.
+#[cfg(not(target_arch = "wasm32"))]
+fn without_device_error<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Option<T> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let value = create();
+    let clean = [internal, allocation, validation].map(|scope| {
+        let mut pop = std::pin::pin!(scope.pop());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        matches!(
+            pop.as_mut().poll(&mut context),
+            std::task::Poll::Ready(None)
+        )
+    });
+    clean.iter().all(|&ok| ok).then_some(value)
 }
 
 fn program_source(
