@@ -59,6 +59,10 @@ mod integration;
 #[path = "featherstone_rk4.rs"]
 mod rk4;
 
+#[path = "featherstone_gyroscopic.rs"]
+mod gyroscopic;
+pub use gyroscopic::ImplicitStats;
+
 #[path = "featherstone_symplectic.rs"]
 mod symplectic;
 pub use symplectic::{SymplecticSettings, SymplecticStats};
@@ -115,6 +119,15 @@ pub enum Integrator {
     /// [`FeatherstoneSolver::symplectic`]; counters are [`FeatherstoneSolver::symplectic_stats`].
     /// CPU only.
     SymplecticEuler,
+    /// [`Integrator::Euler`] with the velocity-product bias `v ×* (I·v)` of every body (its
+    /// Coriolis, centrifugal and gyroscopic terms) taken at the end-of-substep rates. Each
+    /// substep solves `M(q_n)·(q̇⁺ − q̇*) + h·Σᵢ Sᵢᵀ·(vᵢ⁺ ×* Iᵢ·vᵢ⁺) = 0` for every
+    /// articulation by Newton iteration, where `q̇*` is the Euler rate without that bias, `Sᵢ`
+    /// maps joint rates to the spatial velocity `vᵢ` of body `i` and `Iᵢ` is its spatial inertia
+    /// at `q_n`. A solve that does not converge retries as two half steps, up to three times,
+    /// then keeps `q̇*`. Everything else is as [`Integrator::Euler`]. Counters are
+    /// [`FeatherstoneSolver::implicit_stats`]. CPU only.
+    ImplicitGyroscopic,
 }
 
 /// Forward-dynamics solver for articulated rigid bodies.
@@ -146,6 +159,7 @@ pub struct FeatherstoneSolver {
     /// Fixed-point controls of [`Integrator::SymplecticEuler`].
     pub symplectic: SymplecticSettings,
     symplectic_stats: SymplecticStats,
+    implicit_stats: ImplicitStats,
     backend: FeatherstoneBackend,
 }
 
@@ -168,6 +182,7 @@ impl FeatherstoneSolver {
             integrator: Integrator::Euler,
             symplectic: SymplecticSettings::default(),
             symplectic_stats: SymplecticStats::default(),
+            implicit_stats: ImplicitStats::default(),
             backend: FeatherstoneBackend::Cpu,
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
@@ -292,6 +307,7 @@ impl FeatherstoneSolver {
             integrator: Integrator::Euler,
             symplectic: SymplecticSettings::default(),
             symplectic_stats: SymplecticStats::default(),
+            implicit_stats: ImplicitStats::default(),
             backend: FeatherstoneBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -839,7 +855,8 @@ impl FeatherstoneSolver {
         self
     }
 
-    /// Rejects what the GPU backend does not integrate: RK4 and global body damping.
+    /// Rejects what the GPU backend does not integrate: integrators other than Euler and global
+    /// body damping.
     pub(crate) fn require_gpu_integration(&self, model: &Model) -> Result<()> {
         if self.integrator != Integrator::Euler {
             return Err(Error::Solver(
@@ -1032,6 +1049,13 @@ impl FeatherstoneSolver {
     #[must_use]
     pub fn symplectic_stats(&self) -> SymplecticStats {
         self.symplectic_stats
+    }
+
+    /// Counters of the [`Integrator::ImplicitGyroscopic`] articulation solves this solver has
+    /// run.
+    #[must_use]
+    pub fn implicit_stats(&self) -> ImplicitStats {
+        self.implicit_stats
     }
 
     /// Friction row solves since the last call.
@@ -1676,7 +1700,7 @@ fn cpu_step<'m>(
     row_stats: &mut crate::rigid_rows::RowSolveStats,
 ) -> Result<()> {
     match integrator {
-        Integrator::Euler => cpu_euler_step(
+        Integrator::Euler | Integrator::ImplicitGyroscopic => cpu_euler_step(
             model,
             state_in,
             control,
