@@ -60,6 +60,8 @@ pub struct VehicleInput {
     pub steer: Real,
     /// PTO clutch engagement in [0, 1].
     pub pto: Real,
+    /// Hydrostatic pump stroke in [-1, 1].
+    pub stroke: Real,
 }
 
 /// Per-wheel state of the last step.
@@ -226,6 +228,9 @@ impl Vehicle {
             None => None,
         };
         self.pto_engagement = input.pto.clamp(0.0, 1.0);
+        if let Some(power) = &mut self.powertrain {
+            power.state.stroke = input.stroke;
+        }
         self.pto_impulse = 0.0;
         let steer = input
             .steer

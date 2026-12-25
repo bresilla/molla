@@ -10,7 +10,8 @@ use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, V
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
     Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox,
-    MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip, TorqueConverter, TorqueCurve,
+    Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip, TorqueConverter,
+    TorqueCurve,
 };
 
 const G: Real = 9.81;
@@ -1151,6 +1152,66 @@ fn parked_tractor_pto_droops_the_engine_to_its_implement_load() {
     assert!(
         car.velocity().length() < 1e-2,
         "parked tractor moves at {}",
+        car.velocity()
+    );
+}
+
+#[test]
+fn braked_hydrostatic_tractor_holds_its_relief_torque() {
+    let hst = Hydrostatic {
+        pump: 45e-6 / std::f64::consts::TAU,
+        motor: 45e-6 / std::f64::consts::TAU,
+        leakage: 4e-12,
+        compliance: 5e-13,
+        relief: 4e7,
+    };
+    let line = Driveline {
+        coupling: Coupling::Hydrostatic(hst),
+        ..tractor_driveline(false)
+    };
+    let engine = line.engine.clone();
+    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let mut spec = tractor_spec();
+    spec.brake_torque = 2e4;
+    let mut car = build(spec);
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Forward(1), false)
+        .unwrap();
+    car.settle(0.5);
+    for i in 0..(4.0 / DT) as usize {
+        car.step(VehicleInput {
+            throttle: 1.0,
+            brake: 1.0,
+            stroke: (i as Real * DT).min(1.0),
+            ..Default::default()
+        });
+    }
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if engine.torque(mid, 1.0) > hst.pump * hst.relief {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let stall = 0.5 * (lo + hi);
+    let state = car.vehicle.powertrain.as_ref().unwrap().state;
+    let r = car.vehicle.readout();
+    let drive = r[2].drive_torque + r[3].drive_torque;
+    let want = ratio * hst.motor * hst.relief;
+    eprintln!(
+        "hydrostatic stall: engine {} vs {stall}, drive {drive} vs {want}, pressure {}",
+        state.engine_speed, state.pressure
+    );
+    assert_eq!(state.pressure, hst.relief);
+    assert!((state.engine_speed / stall - 1.0).abs() < 1e-6);
+    assert!((drive / want - 1.0).abs() < 1e-9);
+    assert!(
+        car.velocity().length() < 1e-2,
+        "held tractor moves at {}",
         car.velocity()
     );
 }

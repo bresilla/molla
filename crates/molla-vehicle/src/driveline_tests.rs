@@ -829,3 +829,146 @@ fn idle_pto_leaves_the_engine_alone_and_bad_ptos_are_refused() {
         assert!(with_pto(plain.clone(), bad).validate(2).is_err());
     }
 }
+
+fn hydro() -> Hydrostatic {
+    Hydrostatic {
+        pump: 28e-6 / std::f64::consts::TAU,
+        motor: 28e-6 / std::f64::consts::TAU,
+        leakage: 2.9e-12,
+        compliance: 3.3e-13,
+        relief: 3.5e7,
+    }
+}
+
+fn hydrostatic(h: Hydrostatic) -> Driveline {
+    Driveline {
+        coupling: Coupling::Hydrostatic(h),
+        ..driveline(DiffNode::axle(Differential::Open, 0, 1))
+    }
+}
+
+#[test]
+fn hydrostatic_loop_pressure_rises_at_its_leakage_time_constant() {
+    let h = hydro();
+    let mut line = hydrostatic(h);
+    line.engine.inertia = 1e12;
+    let mut state = DrivelineState::idling(&line.engine, Gear::Forward(1), false);
+    state.engine_speed = 100.0;
+    state.stroke = 0.1;
+    let wheels = [shaft(0.0, 1e12, 0.0); 2];
+    let dt = 1e-3;
+    let settled = 0.1 * h.pump * 100.0 / h.leakage;
+    let keep = h.compliance / (h.compliance + dt * h.leakage);
+    for k in 1..=300 {
+        line.step(&mut state, 1.0, &wheels, None, dt, &mut [0.0; 2]);
+        let want = settled * (1.0 - keep.powi(k));
+        assert!(
+            (state.pressure / want - 1.0).abs() < 1e-9,
+            "step {k}: {} vs {want}",
+            state.pressure
+        );
+    }
+    assert!(state.pressure > 0.9 * settled && settled < h.relief);
+}
+
+#[test]
+fn held_hydrostatic_drive_takes_the_relief_torque() {
+    let h = hydro();
+    let line = hydrostatic(h);
+    let gear = Gear::Forward(1);
+    let mut state = DrivelineState::idling(&line.engine, gear, false);
+    state.stroke = 1.0;
+    let wheels = [shaft(0.0, 1e12, 0.0); 2];
+    let mut torques = [0.0; 2];
+    for _ in 0..10_000 {
+        torques = [0.0; 2];
+        line.step(&mut state, 1.0, &wheels, None, 1e-3, &mut torques);
+    }
+    let engine = bisect(350.0, 650.0, |e| {
+        line.engine.torque(e, 1.0) - h.pump * h.relief
+    });
+    let want = line.gearbox.ratio(gear) * line.gearbox.efficiency * h.motor * h.relief;
+    let drive = torques[0] + torques[1];
+    eprintln!(
+        "hydrostatic stall: engine {} vs {engine}, drive {drive} vs {want}, pressure {}",
+        state.engine_speed, state.pressure
+    );
+    assert_eq!(state.pressure, h.relief);
+    assert!((state.engine_speed / engine - 1.0).abs() < 1e-9);
+    assert!((drive / want - 1.0).abs() < 1e-12);
+}
+
+#[test]
+fn hydrostatic_drives_to_the_balance_of_pump_motor_leakage_and_road_load() {
+    let (h, drag, gear) = (hydro(), 20.0, Gear::Forward(1));
+    for (stroke, pto) in [(0.6, None), (-0.6, None), (0.6, Some(pto_spec()))] {
+        let mut line = hydrostatic(h);
+        line.pto = pto;
+        let mut state = DrivelineState::idling(&line.engine, gear, false);
+        state.stroke = stroke;
+        let mut wheels = [shaft(0.0, 1.0, 0.0); 2];
+        let engagement = if pto.is_some() { 1.0 } else { 0.0 };
+        spin_pto(&line, &mut state, &mut wheels, drag, engagement, 8.0);
+        let (ratio, eta) = (line.gearbox.ratio(gear), line.gearbox.efficiency);
+        let (pump, motor) = (stroke * h.pump, ratio * h.motor);
+        let loop_gain = 1.0 / (h.leakage + eta * motor * motor / (2.0 * drag));
+        let shaft_gain = pto.map_or(0.0, |p| pto_gain(&p, 8.0));
+        let engine = bisect(100.0, 650.0, |e| {
+            line.engine.torque(e, 1.0) - (pump * pump * loop_gain + shaft_gain) * e
+        });
+        let pressure = pump * engine * loop_gain;
+        let wheel = eta * motor * pressure / (2.0 * drag);
+        eprintln!(
+            "hydrostatic cruise at {stroke}: engine {} vs {engine}, wheel {} vs {wheel}, pressure {} vs {pressure}",
+            state.engine_speed, wheels[0].speed, state.pressure
+        );
+        assert!((state.engine_speed / engine - 1.0).abs() < 1e-9);
+        assert!((wheels[0].speed / wheel - 1.0).abs() < 1e-9);
+        assert!((state.pressure / pressure - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn hydrostatic_is_validated_clamps_its_stroke_and_idles_in_neutral() {
+    let line = hydrostatic(hydro());
+    assert!(line.validate(2).is_ok());
+    for bad in [
+        Hydrostatic {
+            pump: 0.0,
+            ..hydro()
+        },
+        Hydrostatic {
+            motor: -1.0,
+            ..hydro()
+        },
+        Hydrostatic {
+            leakage: -1e-12,
+            ..hydro()
+        },
+        Hydrostatic {
+            compliance: 0.0,
+            ..hydro()
+        },
+        Hydrostatic {
+            relief: Real::NAN,
+            ..hydro()
+        },
+    ] {
+        assert!(hydrostatic(bad).validate(2).is_err());
+    }
+    let wheels = [shaft(3.0, 1.0, -2.0); 2];
+    let run = |gear: Gear, stroke: Real| {
+        let mut state = DrivelineState::idling(&line.engine, gear, false);
+        state.stroke = stroke;
+        state.pressure = 1e6;
+        let mut torques = [0.0; 2];
+        for _ in 0..20 {
+            line.step(&mut state, 0.7, &wheels, None, 1e-3, &mut torques);
+        }
+        (state.engine_speed, state.pressure, torques)
+    };
+    assert_eq!(run(Gear::Forward(1), 1.5), run(Gear::Forward(1), 1.0));
+    assert_eq!(run(Gear::Forward(1), -2.0), run(Gear::Forward(1), -1.0));
+    let (_, pressure, torques) = run(Gear::Neutral, 1.0);
+    assert_eq!((pressure, torques), (0.0, [0.0; 2]));
+}

@@ -1,7 +1,7 @@
-//! Driveline of a wheeled machine: engine torque curve, automatic clutch or
-//! torque converter, gearbox, a tree of open, locked or limited-slip
-//! differentials, a power take-off, threshold ABS and Ackermann steering
-//! geometry.
+//! Driveline of a wheeled machine: engine torque curve, automatic clutch,
+//! torque converter or hydrostatic transmission, gearbox, a tree of open,
+//! locked or limited-slip differentials, a power take-off, threshold ABS and
+//! Ackermann steering geometry.
 //!
 //! Speeds are in rad/s, torques in N·m and inertias in kg·m². Wheel speeds and
 //! torques are signed positive in the forward rolling direction.
@@ -180,11 +180,44 @@ impl TorqueConverter {
     }
 }
 
+/// Hydrostatic transmission: a variable pump on the crank feeds a fixed motor
+/// on the gearbox input through a closed loop. Loop pressure `p` follows
+/// `C dp/dt = n D_p w_e - D_m w_m - L p` for a pump stroke `n` in [-1, 1] and is
+/// held within the relief pressure; the pump takes `n D_p p` from the crank and
+/// the motor gives `D_m p` to the gearbox.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hydrostatic {
+    /// Pump displacement at full stroke, m³/rad.
+    pub pump: Real,
+    /// Motor displacement, m³/rad.
+    pub motor: Real,
+    /// Leakage across the loop per unit pressure, m³/(s·Pa).
+    pub leakage: Real,
+    /// Loop volume over the effective bulk modulus, m³/Pa.
+    pub compliance: Real,
+    /// Relief pressure, Pa.
+    pub relief: Real,
+}
+
+impl Hydrostatic {
+    fn validate(&self) -> Result<(), &'static str> {
+        let positive = [self.pump, self.motor, self.compliance, self.relief];
+        if positive.iter().any(|v| !(v.is_finite() && *v > 0.0)) {
+            return Err("hydrostatic displacements, compliance and relief must be positive");
+        }
+        if !(self.leakage.is_finite() && self.leakage >= 0.0) {
+            return Err("hydrostatic leakage must be nonnegative");
+        }
+        Ok(())
+    }
+}
+
 /// Coupling between the crank and the gearbox input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Coupling {
     Clutch(Clutch),
     Converter(TorqueConverter),
+    Hydrostatic(Hydrostatic),
 }
 
 /// Selected gear.
@@ -433,6 +466,10 @@ pub struct DrivelineState {
     pub clutch_torque: Real,
     /// Torque the PTO clutch gave its shaft in the last step.
     pub pto_torque: Real,
+    /// Hydrostatic pump stroke in [-1, 1], set by the driver.
+    pub stroke: Real,
+    /// Hydrostatic loop pressure, Pa.
+    pub pressure: Real,
 }
 
 impl DrivelineState {
@@ -444,8 +481,20 @@ impl DrivelineState {
             since_shift: 0.0,
             clutch_torque: 0.0,
             pto_torque: 0.0,
+            stroke: 0.0,
+            pressure: 0.0,
         }
     }
+}
+
+/// Crank-side and gearbox-side coupling torques, the crank-side PTO clutch
+/// torque and the hydrostatic loop pressure at the end of a step.
+#[derive(Clone, Copy, Default)]
+struct Loads {
+    taken: Real,
+    input: Real,
+    pto: Real,
+    pressure: Real,
 }
 
 impl Driveline {
@@ -455,6 +504,7 @@ impl Driveline {
         match &self.coupling {
             Coupling::Clutch(c) => c.validate()?,
             Coupling::Converter(c) => c.validate()?,
+            Coupling::Hydrostatic(h) => h.validate()?,
         }
         if let Some(pto) = &self.pto {
             pto.validate()?;
@@ -466,10 +516,11 @@ impl Driveline {
     /// `torques` and leaves the PTO shaft torque in `state.pto_torque`.
     ///
     /// The coupling torque comes from a backward-Euler step of the crank and the
-    /// differential carrier coupled through it: exact for the clutch, linearised
-    /// about the current speeds for the converter, with each clutch capped by its
-    /// capacity. The PTO shaft is stepped with them, eliminated into the crank as
-    /// the linear load of its clutch, or as its capacity once that clutch slips.
+    /// differential carrier coupled through it: exact for the clutch and the
+    /// hydrostatic loop, linearised about the current speeds for the converter,
+    /// with each clutch capped by its capacity and the loop by its relief. The
+    /// PTO shaft is stepped with them, eliminated into the crank as the linear
+    /// load of its clutch, or as its capacity once that clutch slips.
     pub fn step(
         &self,
         state: &mut DrivelineState,
@@ -489,35 +540,34 @@ impl Driveline {
             torque: engine.torque(state.engine_speed, throttle),
         };
         let pto = self.pto.zip(pto);
-        let [taken, input, geared] = self.crank_loads(state.gear, crank, pto, ratio, carrier, dt);
-        state.clutch_torque = taken;
-        state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * geared);
+        let loads = self.crank_loads(state, crank, pto, ratio, carrier, dt);
+        state.clutch_torque = loads.taken;
+        state.pressure = loads.pressure;
+        state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * loads.pto);
         state.engine_speed =
-            (crank.speed + dt * (crank.torque - taken - geared) / crank.inertia).max(0.0);
+            (crank.speed + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia).max(0.0);
         state.since_shift += dt;
         if state.automatic {
             self.shift(state, carrier.speed);
         }
         if state.gear != Gear::Neutral {
             self.diff
-                .distribute(ratio * eta * input, wheels, dt, torques);
+                .distribute(ratio * eta * loads.input, wheels, dt, torques);
         }
     }
 
-    /// Coupling torques `[taken, input]` and the crank-side PTO clutch torque
-    /// at the end of the step.
+    /// Coupling and PTO loads on the crank at the end of the step.
     fn crank_loads(
         &self,
-        gear: Gear,
+        state: &DrivelineState,
         crank: Crank,
         pto: Option<(Pto, PtoDrive)>,
         ratio: Real,
         carrier: Branch,
         dt: Real,
-    ) -> [Real; 3] {
+    ) -> Loads {
         let Some((pto, drive)) = pto else {
-            let [taken, input] = self.couple(gear, crank, ratio, carrier, dt);
-            return [taken, input, 0.0];
+            return self.couple(state, crank, ratio, carrier, dt);
         };
         let engaged = drive.engagement.clamp(0.0, 1.0);
         let (shaft, r) = (drive.shaft, pto.ratio);
@@ -529,34 +579,40 @@ impl Driveline {
             torque: crank.torque - gain * (crank.speed - r * free),
             ..crank
         };
-        let [taken, input] = self.couple(gear, linear, ratio, carrier, dt);
-        let end = crank.speed + dt * (linear.torque - taken) / linear.inertia;
+        let loads = self.couple(state, linear, ratio, carrier, dt);
+        let end = crank.speed + dt * (linear.torque - loads.taken) / linear.inertia;
         let geared = gain * (end - r * free);
         let cap = engaged * pto.capacity;
         if geared.abs() <= cap {
-            return [taken, input, geared];
+            return Loads {
+                pto: geared,
+                ..loads
+            };
         }
         let held = cap.copysign(geared);
         let slipping = Crank {
             torque: crank.torque - held,
             ..crank
         };
-        let [taken, input] = self.couple(gear, slipping, ratio, carrier, dt);
-        [taken, input, held]
+        Loads {
+            pto: held,
+            ..self.couple(state, slipping, ratio, carrier, dt)
+        }
     }
 
-    /// Crank-side and gearbox-side torque of the main coupling.
+    /// Crank-side and gearbox-side torque of the main coupling and the loop
+    /// pressure of a hydrostatic one.
     fn couple(
         &self,
-        gear: Gear,
+        state: &DrivelineState,
         crank: Crank,
         ratio: Real,
         carrier: Branch,
         dt: Real,
-    ) -> [Real; 2] {
+    ) -> Loads {
         let eta = self.gearbox.efficiency;
-        match &self.coupling {
-            _ if gear == Gear::Neutral => [0.0, 0.0],
+        let [taken, input, pressure] = match &self.coupling {
+            _ if state.gear == Gear::Neutral => [0.0; 3],
             Coupling::Clutch(clutch) => {
                 let engaged = clutch.engagement(crank.speed);
                 let k = engaged * clutch.stiffness;
@@ -565,9 +621,31 @@ impl Driveline {
                 let compliance = 1.0 / crank.inertia + ratio * ratio * eta / carrier.inertia;
                 let cap = engaged * clutch.capacity;
                 let torque = (k * slip / (1.0 + k * dt * compliance)).clamp(-cap, cap);
-                [torque, torque]
+                [torque, torque, 0.0]
             }
-            Coupling::Converter(converter) => self.converter(converter, crank, ratio, carrier, dt),
+            Coupling::Converter(converter) => {
+                let [taken, input] = self.converter(converter, crank, ratio, carrier, dt);
+                [taken, input, 0.0]
+            }
+            Coupling::Hydrostatic(h) => {
+                let pump = state.stroke.clamp(-1.0, 1.0) * h.pump;
+                let motor = ratio * h.motor;
+                let flow = pump * (crank.speed + dt * crank.torque / crank.inertia)
+                    - motor * (carrier.speed + dt * carrier.load / carrier.inertia);
+                let stiff = h.compliance
+                    + dt * h.leakage
+                    + dt * dt
+                        * (pump * pump / crank.inertia + eta * motor * motor / carrier.inertia);
+                let p = ((h.compliance * state.pressure + dt * flow) / stiff)
+                    .clamp(-h.relief, h.relief);
+                [pump * p, h.motor * p, p]
+            }
+        };
+        Loads {
+            taken,
+            input,
+            pto: 0.0,
+            pressure,
         }
     }
 
