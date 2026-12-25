@@ -118,6 +118,20 @@ pub enum Integrator {
     SymplecticEuler,
 }
 
+impl Integrator {
+    /// Every integrator.
+    pub const ALL: [Self; 3] = [Self::Euler, Self::Rk4, Self::SymplecticEuler];
+
+    /// Whether the integrator's own update conserves the momentum of a free
+    /// articulation, so runtime corrections keep it rather than rebuild it.
+    pub(crate) fn conserves_momentum(self) -> bool {
+        match self {
+            Self::Euler | Self::Rk4 => false,
+            Self::SymplecticEuler => true,
+        }
+    }
+}
+
 /// Forward-dynamics solver for articulated rigid bodies.
 /// State and control body wrenches add once per substep, in world axes at COM.
 /// Control wrenches are not accumulated into the output state's force buffer.
@@ -139,9 +153,9 @@ pub struct FeatherstoneSolver {
     /// Enabled by default; false selects the standalone position-clamp path.
     pub rigorous_distance: bool,
     /// Move each unrestricted floating articulation to the world momentum its
-    /// substep impulses imply after the runtime corrections, under
-    /// [`Integrator::Euler`] and [`Integrator::Rk4`]; under
-    /// [`Integrator::SymplecticEuler`], keep the momentum of its own update plus
+    /// substep impulses imply after the runtime corrections; under an
+    /// integrator whose own update conserves momentum, such as
+    /// [`Integrator::SymplecticEuler`], keep the momentum of that update plus
     /// the corrections' impulses. Default `true`.
     pub momentum_transport: bool,
     /// Arrest each new contact with a velocity impact and a position projection
@@ -1044,12 +1058,12 @@ impl FeatherstoneSolver {
 
     /// Whether runtime corrections transport floating momentum after a substep.
     pub(crate) fn transports_momentum(&self) -> bool {
-        self.momentum_transport && self.integrator != Integrator::SymplecticEuler
+        self.momentum_transport && !self.integrator.conserves_momentum()
     }
 
     /// Whether runtime corrections keep the integrator's floating momentum.
     pub(crate) fn anchors_momentum(&self) -> bool {
-        self.momentum_transport && self.integrator == Integrator::SymplecticEuler
+        self.momentum_transport && self.integrator.conserves_momentum()
     }
 
     /// Stages and end rates of the latest RK4 substep, when it recorded them.
