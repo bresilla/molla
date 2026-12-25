@@ -1,9 +1,10 @@
 //! Stretch caps held inside the VBD solve: a soft membrane hung by two corners, alone or
-//! draped over a sphere, stops at its cap with no projection after the solve.
+//! draped over a sphere, stops at its cap with no projection after the solve, and one hit
+//! by a dropped box holds together.
 
 use molla_core::{BodyId, WorldId};
-use molla_math::{Real, Transform, Vec3};
-use molla_sim::{ClothGrid, ClothMaterial, Contacts, Model, ModelBuilder, State};
+use molla_math::{Mat3, Quat, Real, Transform, Vec3};
+use molla_sim::{BodyParams, ClothGrid, ClothMaterial, Contacts, Model, ModelBuilder, State};
 use molla_solvers::{Solver, VbdSolver};
 
 const DT: Real = 1.0 / 60.0;
@@ -169,4 +170,57 @@ fn draped_soft_sheet_stops_at_its_cap_on_a_sphere() {
     assert!(free > 0.15, "the free membrane stretches only {free}");
     assert!(capped <= 0.0515, "capped sheet stretches {capped}");
     assert!(depth < 0.005, "a node sank {depth} m into the sphere");
+}
+
+#[test]
+fn capped_soft_sheet_survives_a_dropped_box() {
+    let (nodes, size, height, half) = (40, 0.6, 0.6, 0.1);
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.3);
+    let material = ClothMaterial::neo_hookean(1650.0 / 8.0e-4, 0.35, 8.0e-4, 0.3)
+        .unwrap()
+        .with_bending(5.0e-5)
+        .with_max_stretch(0.03);
+    let grid = b
+        .add_cloth_sheet(
+            Vec3::new(-size / 2.0, height, -size / 2.0),
+            Vec3::X * size,
+            Vec3::Z * size,
+            nodes,
+            nodes,
+            material,
+            0.006,
+            WorldId(0),
+        )
+        .unwrap();
+    for iy in 0..nodes {
+        b.pin_particle(grid.particle(0, iy));
+        b.pin_particle(grid.particle(nodes - 1, iy));
+    }
+    let inertia = (2.0 * half) * (2.0 * half) / 6.0;
+    let body = b.add_body(
+        BodyParams::new()
+            .with_mass(1.0)
+            .with_inertia(Mat3::from_diagonal(Vec3::splat(inertia)))
+            .with_pose(Transform::new(
+                Vec3::new(0.05, height + 0.45, 0.0),
+                Quat::from_rotation_z(0.3) * Quat::from_rotation_x(0.2),
+            )),
+    );
+    b.add_shape_box(body, Vec3::splat(half), Transform::IDENTITY)
+        .unwrap();
+    let model = b.build().unwrap();
+    let mut solver = VbdSolver::new_cpu()
+        .with_iterations(10)
+        .with_substeps(4)
+        .with_stretch_limit_sweeps(0)
+        .with_contact_stiffness(1.0e4)
+        .with_contact_damping(20.0);
+    let mut lowest: Real = Real::INFINITY;
+    run(&model, &mut solver, 150, |s| {
+        let q = s.particle_q.host().unwrap();
+        lowest = q.iter().map(|p| p.y).fold(lowest, Real::min);
+    });
+    eprintln!("dropped box: lowest node {:.1} mm", lowest * 1e3);
+    assert!(lowest > -1.0, "the sheet flew apart to {lowest} m");
 }

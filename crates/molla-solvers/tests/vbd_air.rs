@@ -1,7 +1,8 @@
 //! Air drag on VBD cloth: a flap hinged along its top edge in a steady wind hangs, on
 //! average, at the angle where the pressure across it carries the weight across it,
 //! `sin θ / cos² θ = ρ C U² / (2 ρ_A g)`, and a sheet falling flat in still air reaches
-//! `sqrt(2 ρ_A g / (ρ C))`.
+//! `sqrt(2 ρ_A g / (ρ C))`, and one edge-on to the wind gains speed by skin friction alone,
+//! `U - v = U / (1 + ρ C_t U t / (2 ρ_A))`.
 
 use molla_core::WorldId;
 use molla_math::{GRAVITY, Real, Vec3};
@@ -119,5 +120,40 @@ fn sheet_falling_flat_reaches_its_terminal_speed() {
     assert!(
         (speed / theory - 1.0).abs() < 0.01,
         "falls at {speed}, theory {theory}"
+    );
+}
+
+#[test]
+fn sheet_edge_on_to_the_wind_gains_speed_by_skin_friction() {
+    let (density, wind) = (0.1, 5.0);
+    let air = Air::new(Vec3::Z * wind);
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
+    let material = ClothMaterial::neo_hookean(1.0e3 / 5.0e-4, 0.3, 5.0e-4, density)
+        .unwrap()
+        .with_bending(1.0e-5);
+    b.add_cloth_sheet(
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::Z * 0.2,
+        Vec3::NEG_Y * 0.3,
+        11,
+        16,
+        material,
+        0.004,
+        WorldId(0),
+    )
+    .unwrap();
+    let model = b.build().unwrap();
+    let (seconds, mut speed) = (2.0, 0.0);
+    run(&model, air, seconds, |_, s| {
+        let qd = s.particle_qd.host().unwrap();
+        speed = qd.iter().map(|v| v.z).sum::<Real>() / qd.len() as Real;
+    });
+    let rate = 0.5 * air.density * air.skin_friction / density;
+    let theory = wind - wind / (1.0 + rate * wind * seconds);
+    eprintln!("edge-on sheet reaches {speed:.4} m/s, theory {theory:.4} m/s");
+    assert!(
+        (speed / theory - 1.0).abs() < 0.01,
+        "reaches {speed}, theory {theory}"
     );
 }
