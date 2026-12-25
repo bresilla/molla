@@ -20,6 +20,7 @@
 use crate::camera_light::{CameraLight, CameraLights, LightKind, SHADOW_BIAS};
 use crate::camera_model::{CameraModel, Intrinsics, Lens};
 use crate::camera_motion::{MotionOutputs, MotionPass, MotionVector};
+use crate::camera_noise::CameraNoise;
 use crate::{
     CameraStorageUsage, TiledCameraLimits,
     device_results::{
@@ -34,10 +35,10 @@ use crate::{
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_kernels::{
-    CameraAccumulateBindings, CameraAccumulateKernel, CameraMotionParams, CameraRaysBindings,
-    CameraRaysKernel, CameraRaysParams, CameraShadeBindings, CameraShadeKernel, CameraShadeLight,
-    CameraShadeParams, CameraShadowBindings, CameraShadowKernel, CameraShadowParams,
-    MAX_SHADE_LIGHTS,
+    CameraAccumulateBindings, CameraAccumulateKernel, CameraMotionParams, CameraNoiseBindings,
+    CameraNoiseKernel, CameraNoiseParams, CameraRaysBindings, CameraRaysKernel, CameraRaysParams,
+    CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
+    CameraShadowBindings, CameraShadowKernel, CameraShadowParams, MAX_SHADE_LIGHTS,
 };
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sim::{Model, State};
@@ -61,6 +62,7 @@ pub struct CameraDispatchStats {
     pub accumulator_buffer_allocations: u64,
     pub motion_passes: u64,
     pub motion_preparations: u64,
+    pub noise_passes: u64,
 }
 
 /// Channels: depth, color, normal, albedo, shape ID, HDR color, motion, body ID; disabled
@@ -190,6 +192,8 @@ pub struct TiledCameraConfig {
     /// Sensor mask bits a shape must share to appear in the image or cast a shadow in it;
     /// see [`crate::SensorScene::set_shape_sensor_masks`].
     pub view_mask: u32,
+    /// Sensor noise on the colour, HDR colour and depth images; see [`CameraNoise`].
+    pub noise: CameraNoise,
 }
 
 impl TiledCameraConfig {
@@ -295,6 +299,7 @@ impl Default for TiledCameraConfig {
             intrinsics: None,
             lens: Lens::Pinhole,
             view_mask: u32::MAX,
+            noise: CameraNoise::NONE,
         }
     }
 }
@@ -318,6 +323,9 @@ pub struct TiledCamera {
     raycaster: Raycaster,
     shadow: Option<ShadowPass>,
     motion: Option<MotionPass>,
+    noise_kernel: Option<CameraNoiseKernel>,
+    noise_bindings: BindingsCache<CameraNoiseBindings>,
+    noise_frame: u32,
     rays_bindings: Option<CameraRaysBindings>,
     shade_bindings: BindingsCache<CameraShadeBindings>,
     direct_shade: BindingsCache<CameraShadeBindings>,
@@ -659,6 +667,9 @@ impl TiledCamera {
             raycaster,
             shadow: None,
             motion: None,
+            noise_kernel: None,
+            noise_bindings: BindingsCache::new(),
+            noise_frame: 0,
             depth,
             color,
             normal,
@@ -749,6 +760,58 @@ impl TiledCamera {
             pass.outputs = Some(MotionOutputs::new(device, queue, pixels)?);
         }
         Ok(true)
+    }
+
+    /// Noise parameters of the next frame, or `None` when it draws no noise.
+    fn noise_params(&self) -> Option<CameraNoiseParams> {
+        let noisy = CameraChannels::COLOR.0 | CameraChannels::DEPTH.0 | CameraChannels::HDR_COLOR.0;
+        let channels = self.config.channels.bits() & noisy;
+        let noise = self.config.noise;
+        (!noise.is_none() && channels != 0).then_some(CameraNoiseParams {
+            width: self.config.width,
+            height: self.config.height,
+            camera_count: self.num_cameras,
+            channels,
+            seed: noise.seed,
+            frame: self.noise_frame,
+            photons: noise.photons,
+            read: noise.read,
+            depth: noise.depth,
+        })
+    }
+
+    /// Add the configured noise to the `[color, hdr, depth]` outputs of a frame and advance
+    /// the noise frame; returns the passes encoded.
+    fn encode_noise(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: [&wgpu::Buffer; 3],
+    ) -> Result<u64> {
+        let Some(params) = self.noise_params() else {
+            return Ok(0);
+        };
+        let kernel = self
+            .noise_kernel
+            .get_or_insert_with(|| CameraNoiseKernel::new(device));
+        let (bindings, _) = self.noise_bindings.try_get_or_prepare(
+            |bindings| bindings.matches(buffers),
+            || kernel.prepare(device, buffers),
+        )?;
+        kernel.encode_prepared(queue, encoder, bindings, params)?;
+        self.noise_frame = self.noise_frame.wrapping_add(1);
+        self.dispatch_stats.noise_passes += 1;
+        Ok(1)
+    }
+
+    /// Noise frame index the next noisy frame draws with; see [`CameraNoise`].
+    pub fn noise_frame(&self) -> u32 {
+        self.noise_frame
+    }
+
+    pub fn set_noise_frame(&mut self, frame: u32) {
+        self.noise_frame = frame;
     }
 
     fn motion_params(&self, model: &Model, state: &State) -> Result<CameraMotionParams> {
@@ -1046,6 +1109,12 @@ impl TiledCamera {
                     self.dispatch_stats.accumulation_passes += samples as u64;
                     self.dispatch_stats.resolve_passes += 1;
                 }
+                dispatches += self.encode_noise(
+                    device,
+                    queue,
+                    encoder,
+                    [&outputs[1], &outputs[5], &outputs[0]],
+                )?;
                 self.dispatch_stats.ray_passes += samples as u64;
                 self.dispatch_stats.trace_passes += samples as u64;
                 Ok(dispatches)
@@ -1451,6 +1520,12 @@ impl TiledCamera {
                 .expect("aperture accumulator")
                 .encode_resolve(&mut encoder);
         }
+        let outputs = [
+            self.color.device_buffer_current()?.clone(),
+            self.hdr_color.device_buffer_current()?.clone(),
+            self.depth.device_buffer_current()?.clone(),
+        ];
+        self.encode_noise(device, queue, &mut encoder, outputs.each_ref())?;
         queue.submit([encoder.finish()]);
         self.dispatch_stats.submissions += 1;
         self.dispatch_stats.ray_passes += samples as u64;
@@ -1840,6 +1915,7 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     }
     config.camera_model().validate()?;
     config.lights.validate()?;
+    config.noise.validate()?;
     Ok(())
 }
 

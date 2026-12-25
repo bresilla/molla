@@ -774,3 +774,126 @@ impl CameraMotionKernel {
         Ok(())
     }
 }
+
+/// Sensor noise of one camera frame; see `camera_noise.wgsl`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraNoiseParams {
+    pub width: u32,
+    pub height: u32,
+    pub camera_count: u32,
+    /// Bit 1 colour, bit 2 depth, bit 32 HDR colour.
+    pub channels: u32,
+    pub seed: u32,
+    pub frame: u32,
+    pub photons: f32,
+    pub read: f32,
+    /// Constant and quadratic depth noise terms.
+    pub depth: [f32; 2],
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct NoiseUniforms {
+    width: u32,
+    height: u32,
+    camera_count: u32,
+    channels: u32,
+    seed: u32,
+    frame: u32,
+    pad: [u32; 2],
+    photons: f32,
+    read: f32,
+    depth: [f32; 2],
+}
+
+/// In-place sensor noise on the colour, HDR colour and depth images of a camera batch.
+pub struct CameraNoiseKernel {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+pub struct CameraNoiseBindings {
+    buffers: [wgpu::Buffer; 3],
+    group: wgpu::BindGroup,
+    uniforms: UniformSlots,
+}
+
+impl CameraNoiseBindings {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 3]) -> bool {
+        self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
+    }
+}
+
+impl CameraNoiseKernel {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let label = "molla::camera noise";
+        let layout = slotted_layout(device, label, 3, |_| false);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/camera_noise.wgsl").into()),
+        });
+        let pipeline = slotted_pipeline(device, label, &layout, &shader, "noise");
+        Self { pipeline, layout }
+    }
+
+    /// Buffers: packed colour, HDR colour and depth.
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        buffers: [&wgpu::Buffer; 3],
+    ) -> Result<CameraNoiseBindings> {
+        let uniforms = UniformSlots::new(device, size_of::<NoiseUniforms>() as u64, 1)?;
+        let group = slotted_group(
+            device,
+            "molla::camera noise",
+            &self.layout,
+            buffers,
+            &uniforms,
+        );
+        Ok(CameraNoiseBindings {
+            buffers: buffers.map(Clone::clone),
+            group,
+            uniforms,
+        })
+    }
+
+    /// Encode one frame. Submit before changing parameters already used by pending commands.
+    pub fn encode_prepared(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &CameraNoiseBindings,
+        params: CameraNoiseParams,
+    ) -> Result<()> {
+        if params.width == 0 || params.height == 0 || params.camera_count == 0 {
+            return Ok(());
+        }
+        let uniforms = NoiseUniforms {
+            width: params.width,
+            height: params.height,
+            camera_count: params.camera_count,
+            channels: params.channels,
+            seed: params.seed,
+            frame: params.frame,
+            pad: [0; 2],
+            photons: params.photons,
+            read: params.read,
+            depth: params.depth,
+        };
+        let offset = bindings
+            .uniforms
+            .write(queue, 0, bytemuck::bytes_of(&uniforms))?;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("molla::camera noise"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bindings.group, &[offset]);
+        pass.dispatch_workgroups(
+            params.width.div_ceil(8),
+            params.height.div_ceil(8),
+            params.camera_count,
+        );
+        Ok(())
+    }
+}

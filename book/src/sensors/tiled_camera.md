@@ -349,6 +349,28 @@ once more and returns one `ShapeBoxes` per camera and `ShapeLabel`:
 
 The call blocks until the boxes are read back.
 
+## Sensor noise
+
+`TiledCameraConfig::noise` takes a `CameraNoise`. A GPU pass adds it in place to the
+final colour, HDR colour and depth images, after aperture samples resolve:
+
+- Colour and HDR colour: shot and read noise on each linear channel value `v`, with
+  `sigma^2 = max(v, 0) / photons + read^2`. Colour values stay in 0..1 and HDR values
+  stay non-negative. `photons = 0` turns shot noise off.
+- Depth: `sigma = depth[0] + depth[1] * d^2` on hits. Misses keep their sentinel.
+
+Each pixel draws one standard normal per lane from a PCG hash of
+`(seed, frame, pixel, lane)`. Lanes 0 to 2 are red, green and blue (both colour images
+share them) and lane 3 is depth. `pixel` is the batch pixel index, and `frame` is the
+camera's noise frame. `noise_frame()` reads that counter and `set_noise_frame` sets it.
+Each noisy frame advances it by one.
+
+`CameraNoise::{gaussian, hdr, color, depth}` reproduce every draw on the host, so a CPU
+pipeline can add the same noise to its own images. `camera_noise_gpu` checks every pixel
+of two frames against the host model. It also checks that the residuals over a flat lit
+wall have the configured deviations, and that pooled frames draw the same noise as raw
+dispatches.
+
 ## API
 
 ### Direct leased outputs

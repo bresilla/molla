@@ -166,6 +166,8 @@ pub use device_results::{
 pub mod camera_motion;
 #[cfg(feature = "gpu")]
 pub use camera_motion::{MotionVector, WORLD_BODY_ID};
+pub mod camera_noise;
+pub use camera_noise::CameraNoise;
 #[cfg(feature = "gpu")]
 pub mod camera_storage;
 #[cfg(feature = "gpu")]

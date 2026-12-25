@@ -43,6 +43,7 @@ fn tiny_config() -> TiledCameraConfig {
         intrinsics: None,
         lens: Default::default(),
         view_mask: u32::MAX,
+        noise: Default::default(),
     }
 }
 
