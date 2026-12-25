@@ -13,6 +13,9 @@ use molla_math::{GRAVITY, Real, Vec3};
 use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, State, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
+/// Soft pair contact margin of the block tests.
+const MARGIN: Real = 0.01;
+
 /// Six-tet decomposition of a unit-cell cube (sharing the cube
 /// diagonal `(0, 7)`). Same convention as `tests/soft_friction.rs` on
 /// the CPU side.
@@ -196,7 +199,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
 fn gpu_coulomb_stick_below_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 0.02;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -210,7 +213,7 @@ fn gpu_coulomb_stick_below_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -256,7 +259,7 @@ fn gpu_coulomb_stick_below_threshold() {
 fn gpu_coulomb_slip_above_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 1.5;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -270,7 +273,7 @@ fn gpu_coulomb_slip_above_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
