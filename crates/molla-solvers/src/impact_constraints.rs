@@ -1668,4 +1668,92 @@ mod tests {
             }
         }
     }
+
+    /// Running-bond wall of `columns` bricks a course, each brick falling onto
+    /// the course below and sliding, with contacts at the corners of every overlap.
+    fn falling_wall(
+        columns: usize,
+        courses: usize,
+        slide: Real,
+        grip: Real,
+    ) -> (Vec<Real>, Vec<Real>, Vec<Domain>) {
+        let half = [0.15, 0.075, 0.075];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as Real / (1u64 << 53) as Real * 2. - 1.
+        };
+        let (mut bodies, mut velocity, mut contacts) = (Vec::new(), Vec::new(), Vec::new());
+        for course in 0..courses {
+            let shift = (course % 2) as Real * half[0];
+            let z = half[2] * (2 * course + 1) as Real;
+            for column in 0..columns {
+                let x = 2. * half[0] * column as Real + shift;
+                let index = bodies.len();
+                bodies.push(([x, 0., z], 4.05, half));
+                let fall = -0.2 * (course + 1) as Real - 0.05 * random().abs();
+                velocity.push([slide * random(), slide * random(), fall, 0., 0., 0.]);
+                let below: Vec<(Option<usize>, Real)> = if course == 0 {
+                    vec![(None, x)]
+                } else {
+                    (index - columns - column..index - column)
+                        .map(|b| (Some(b), bodies[b].0[0]))
+                        .collect()
+                };
+                for (lower, centre) in below {
+                    let (low, high) = (x.max(centre) - half[0], x.min(centre) + half[0]);
+                    if high - low > 1e-9 {
+                        for [px, py] in [
+                            [high, half[1]],
+                            [high, -half[1]],
+                            [low, -half[1]],
+                            [low, half[1]],
+                        ] {
+                            contacts.push((Some(index), lower, [px, py, z - half[2]]));
+                        }
+                    }
+                }
+            }
+        }
+        let (gram, free) = stacked(&bodies, &contacts, &velocity);
+        let domains = (0..contacts.len())
+            .map(|k| {
+                let r = 3 * k;
+                Domain::Contact(Contact {
+                    static_friction: grip,
+                    dynamic_friction: 0.7,
+                    moving: false,
+                    base_normal_impulse: 0.,
+                    restitution: 0.,
+                    incoming_normal_velocity: free[r],
+                })
+            })
+            .collect();
+        (gram, free, domains)
+    }
+
+    #[test]
+    fn falling_wall_impact_work_stays_bounded() {
+        for (columns, courses, slide, grip, passes, sweeps) in [
+            (10, 3, 1., 0.7, 1, 308),
+            (10, 3, 0.3, 0.9, 2, 1474),
+            (4, 7, 0., 0.7, 1, 972),
+        ] {
+            let (gram, free, domains) = falling_wall(columns, courses, slide, grip);
+            assert!(free.len() >= 500);
+            let (_, work) = solve_with_velocity(
+                &gram,
+                &free,
+                &domains,
+                FrictionVelocity::Midpoint,
+                Response::Assembled,
+            )
+            .unwrap();
+            assert!(!work.factored);
+            assert!(work.passes <= passes, "{work:?}");
+            assert!(4 * work.sweeps <= 5 * sweeps, "{work:?}");
+        }
+    }
 }
