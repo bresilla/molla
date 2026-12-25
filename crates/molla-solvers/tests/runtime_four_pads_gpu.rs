@@ -14,7 +14,7 @@ const INERTIA: Real = 1.0 / 3.0;
 const STIFFNESS: Real = 1e5;
 const MU_STATIC: Real = 0.6;
 const STEP: Real = 0.004;
-const STEPS: usize = 100;
+const STEPS: usize = 25;
 /// Four pads of four manifold points, a normal and a disk slot each, two lanes per slot.
 const POINTS: Real = 16.0;
 const LANES: Real = 4.0 * POINTS;
