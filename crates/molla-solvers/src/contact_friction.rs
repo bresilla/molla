@@ -344,7 +344,7 @@ pub(crate) fn apply(
         let couplings: Vec<_> = spans
             .iter()
             .flat_map(|&(_, first, n)| {
-                crate::joint_drives::couplings(efforts, first..first + n, dt)
+                crate::joint_drives::couplings(efforts, first..first + n, rates, dt)
             })
             .collect();
         let (mut solution, mut bases, mut projections) = solve_island(

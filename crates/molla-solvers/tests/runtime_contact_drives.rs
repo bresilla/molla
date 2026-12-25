@@ -1,7 +1,10 @@
 //! Joint drives and brakes answer backward-Euler contact rows inside the same
 //! step: a slider pressed into the ground by its own contact meets the coupled
-//! law, and a capped drive stays at its cap when the contact pushes past it,
-//! through the runtime world's deferred solve and the model solver's own.
+//! law, a capped drive stays at its cap when the contact pushes past it and
+//! comes back inside it when the contact helps, and a contact the drive lifts
+//! off leaves the step as if it were absent under either integrator, through
+//! the runtime world's contact solve, its common solve under joint limits, and
+//! the model solver's own.
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Transform, Vec3};
@@ -12,7 +15,7 @@ use molla_sim::{
     JointType, MassProperties, ModelBuilder,
 };
 use molla_solvers::rigid_world::RigidWorld;
-use molla_solvers::{FeatherstoneSolver, Solver};
+use molla_solvers::{FeatherstoneSolver, Integrator, Solver};
 
 const MASS: f64 = 2.0;
 const DEPTH: f64 = 1e-3;
@@ -22,9 +25,16 @@ const KP: f64 = 1e3;
 const KD: f64 = 50.0;
 const H: f64 = 1.0 / 240.0;
 
-/// A ball on a vertical slider to the world, sunk `DEPTH` into the ground at
-/// rest, held at its start by a position drive of `cap` and a `brake`.
-fn slider(cap: f64, brake: f64) -> (RigidWorld, JointHandle) {
+/// A ball on a vertical slider to the world, sunk `depth` into the ground at
+/// rest, driven toward `target` by a position drive of `cap` against a `brake`,
+/// within wide joint limits when `limited`.
+fn slider(
+    cap: f64,
+    brake: f64,
+    target: f64,
+    depth: f64,
+    limited: bool,
+) -> (RigidWorld, JointHandle) {
     let mut world = RigidWorld::new().unwrap();
     world.scene.set_gravity(Vec3::ZERO).unwrap();
     world.solver.substeps = 1;
@@ -34,7 +44,7 @@ fn slider(cap: f64, brake: f64) -> (RigidWorld, JointHandle) {
         friction: Some(FrictionCoefficients::uniform(0.0)),
         ..Default::default()
     };
-    let start = Vec3::Y * (0.5 - DEPTH);
+    let start = Vec3::Y * (0.5 - depth);
     let body = world
         .scene
         .insert_body(BodyDesc {
@@ -77,7 +87,7 @@ fn slider(cap: f64, brake: f64) -> (RigidWorld, JointHandle) {
             JointMotor {
                 mode: JointTargetMode::Position,
                 model: MotorModel::Force,
-                target_position: 0.0,
+                target_position: target,
                 stiffness: KP,
                 damping: KD,
                 max_force: cap,
@@ -89,6 +99,12 @@ fn slider(cap: f64, brake: f64) -> (RigidWorld, JointHandle) {
         world
             .scene
             .set_joint_brake(joint, JointAxis::LinX, brake)
+            .unwrap();
+    }
+    if limited {
+        world
+            .scene
+            .set_joint_limits(joint, JointAxis::LinX, Some([-1.0, 1.0]))
             .unwrap();
     }
     (world, joint)
@@ -112,13 +128,13 @@ fn first_step(world: &mut RigidWorld, joint: JointHandle) -> (f64, f64, f64, f64
 
 #[test]
 fn drives_and_brakes_answer_the_contact_in_the_same_step() {
-    for brake in [0.0, 30.0] {
-        let (mut world, joint) = slider(1e6, brake);
+    for (limited, brake) in [(false, 0.0), (false, 30.0), (true, 0.0), (true, 30.0)] {
+        let (mut world, joint) = slider(1e6, brake, 0.0, DEPTH, limited);
         let (rate, drive, braking, impulse) = first_step(&mut world, joint);
         let gain = KD + H * KP;
         let spring = STIFFNESS * H + DAMPING;
         let law = H * STIFFNESS * DEPTH / (MASS + H * (gain + brake + spring));
-        eprintln!("brake={brake} rate {rate:e} law {law:e} drive {drive:e} brake {braking:e}");
+        eprintln!("limited={limited} brake={brake} rate {rate:e} law {law:e} drive {drive:e}");
         assert!((rate - law).abs() <= 1e-12 * law, "rate {rate} law {law}");
         assert!((drive + gain * law).abs() <= 1e-9, "drive {drive}");
         assert!((braking + brake * law).abs() <= 1e-9, "brake {braking}");
@@ -130,13 +146,73 @@ fn drives_and_brakes_answer_the_contact_in_the_same_step() {
 #[test]
 fn a_drive_pushed_past_its_cap_by_a_contact_stays_at_the_cap() {
     let cap = 2.0;
-    let (mut world, joint) = slider(cap, 0.0);
-    let (rate, drive, _, _) = first_step(&mut world, joint);
-    let spring = STIFFNESS * H + DAMPING;
-    let law = H * (STIFFNESS * DEPTH - cap) / (MASS + H * spring);
-    eprintln!("capped rate {rate:e} law {law:e} drive {drive:e}");
-    assert!((rate - law).abs() <= 1e-12 * law, "rate {rate} law {law}");
-    assert!((drive + cap).abs() <= 1e-12, "drive {drive} past cap {cap}");
+    for limited in [false, true] {
+        let (mut world, joint) = slider(cap, 0.0, 0.0, DEPTH, limited);
+        let (rate, drive, _, _) = first_step(&mut world, joint);
+        let spring = STIFFNESS * H + DAMPING;
+        let law = H * (STIFFNESS * DEPTH - cap) / (MASS + H * spring);
+        eprintln!("limited={limited} capped rate {rate:e} law {law:e} drive {drive:e}");
+        assert!((rate - law).abs() <= 1e-12 * law, "rate {rate} law {law}");
+        assert!((drive + cap).abs() <= 1e-12, "drive {drive} past cap {cap}");
+    }
+}
+
+#[test]
+fn a_contact_that_helps_a_capped_drive_brings_it_back_inside_its_cap() {
+    let (cap, target) = (16.0, 0.02);
+    for limited in [false, true] {
+        let (mut world, joint) = slider(cap, 0.0, target, DEPTH, limited);
+        let (rate, drive, _, impulse) = first_step(&mut world, joint);
+        let gain = KD + H * KP;
+        assert!(
+            KP * target - gain * H * cap / MASS > cap,
+            "free drive not capped"
+        );
+        let spring = STIFFNESS * H + DAMPING;
+        let law = H * (STIFFNESS * DEPTH + KP * target) / (MASS + H * (spring + gain));
+        let torque = KP * target - gain * law;
+        eprintln!("limited={limited} helped rate {rate:e} law {law:e} drive {drive:e}");
+        assert!(
+            torque.abs() < cap && impulse > 0.0,
+            "torque {torque} impulse {impulse}"
+        );
+        assert!((rate - law).abs() <= 1e-12 * law, "rate {rate} law {law}");
+        assert!(
+            (drive - torque).abs() <= 1e-12 * torque,
+            "drive {drive} law {torque}"
+        );
+    }
+}
+
+#[test]
+fn a_contact_the_drive_lifts_off_leaves_the_step_unchanged() {
+    for limited in [false, true] {
+        for integrator in [Integrator::Euler, Integrator::Rk4] {
+            let lift = |depth: f64| {
+                let (mut world, joint) = slider(1e6, 30.0, 0.5, depth, limited);
+                world.solver.integrator = integrator;
+                first_step(&mut world, joint)
+            };
+            let (rate, drive, brake, impulse) = lift(DEPTH);
+            let (alone, driving, braking, _) = lift(-1.0);
+            eprintln!(
+                "limited={limited} {integrator:?} rate {rate:e} alone {alone:e} drive {drive:e} {driving:e}"
+            );
+            assert!(rate > 0.0 && impulse.abs() <= 1e-12, "impulse {impulse}");
+            assert!(
+                (rate - alone).abs() <= 1e-12 * alone,
+                "rate {rate} alone {alone}"
+            );
+            assert!(
+                (drive - driving).abs() <= 1e-12 * driving.abs(),
+                "drive {drive}"
+            );
+            assert!(
+                (brake - braking).abs() <= 1e-12 * braking.abs(),
+                "brake {brake}"
+            );
+        }
+    }
 }
 
 /// Rate, drive and brake after one model-solver step of the slider with stable

@@ -370,7 +370,7 @@ fn apply_iteration(
                     .flat_map(|&art| {
                         let first = offsets[starts[art] as usize] as usize;
                         let last = offsets[starts[art + 1] as usize] as usize;
-                        crate::joint_drives::couplings(efforts, first..last, dt)
+                        crate::joint_drives::couplings(efforts, first..last, &predicted, dt)
                     })
                     .collect()
             };

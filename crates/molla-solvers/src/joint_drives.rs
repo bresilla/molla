@@ -38,10 +38,12 @@ pub(crate) struct Coupling {
     pub(crate) bounds: [Real; 2],
 }
 
-/// The coupling rows of the solved drives and brakes on `dofs`.
+/// The coupling rows of the solved drives and brakes on `dofs`, centred on
+/// the torques they hold at the predicted `rates`.
 pub(crate) fn couplings(
     efforts: &[JointEffort],
     dofs: std::ops::Range<usize>,
+    rates: &[Real],
     dt: Real,
 ) -> Vec<Coupling> {
     let mut rows = Vec::new();
@@ -54,10 +56,20 @@ pub(crate) fn couplings(
             (true, effort.brake_law, effort.brake),
         ] {
             if let Some(law) = law {
+                // A held row continues its torque; a bound one its law past the bound.
+                let rate = rates[dof];
+                let free = law.gain * (law.target - rate);
+                let centre = if torque >= law.bounds[1] {
+                    free.max(torque)
+                } else if torque <= law.bounds[0] {
+                    free.min(torque)
+                } else {
+                    torque
+                };
                 rows.push(Coupling {
                     dof,
                     brake,
-                    offset: torque / law.gain - law.target,
+                    offset: (torque - centre) / law.gain - rate,
                     softness: 1.0 / (dt * law.gain),
                     bounds: law.bounds.map(|bound| dt * (bound - torque)),
                 });
