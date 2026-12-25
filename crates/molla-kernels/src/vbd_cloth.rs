@@ -41,6 +41,13 @@ struct Uniforms {
     vt_slots: u32,
     vt_margin: f32,
     vt_stiffness: f32,
+    /// Wind velocity (m/s).
+    wind: [f32; 3],
+    /// Air density times the pressure drag coefficient (kg/m³).
+    air_normal: f32,
+    /// Air density times the friction drag coefficient (kg/m³).
+    air_friction: f32,
+    _pad: [f32; 3],
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -137,6 +144,8 @@ pub struct VbdClothKernel {
     contact_damping: f32,
     friction_epsilon: f32,
     stretch_limit_sweeps: u32,
+    /// Wind and the density-weighted pressure and friction drag coefficients of the air.
+    air: ([f32; 3], f32, f32),
     /// Friction-load table read by the next substep; flips after every substep.
     load_parity: u32,
 
@@ -457,6 +466,7 @@ impl VbdClothKernel {
             contact_damping: 0.0,
             friction_epsilon: 0.0,
             stretch_limit_sweeps: 0,
+            air: ([0.0; 3], 0.0, 0.0),
             load_parity: 0,
             dummy_u32,
             dummy_real,
@@ -496,6 +506,12 @@ impl VbdClothKernel {
         self.contact_damping = damping;
         self.friction_epsilon = friction_epsilon;
         self.stretch_limit_sweeps = stretch_limit_sweeps;
+    }
+
+    /// Sets the wind and the air density times the pressure and friction drag coefficients
+    /// of the drag on cloth triangles.
+    pub fn set_air(&mut self, wind: [f32; 3], normal: f32, friction: f32) {
+        self.air = (wind, normal, friction);
     }
 
     /// Push a fresh per-spring stiffness table (host-side) and re-upload
@@ -1637,6 +1653,7 @@ impl VbdClothKernel {
             };
         let (contact_damping, friction_epsilon) = (self.contact_damping, self.friction_epsilon);
         let stretch_sweeps = self.stretch_limit_sweeps;
+        let air = self.air;
         let load_parity = self.load_parity;
         if !matches!(
             mode,
@@ -1676,6 +1693,10 @@ impl VbdClothKernel {
             vt_slots,
             vt_margin,
             vt_stiffness: soft_stiffness,
+            wind: air.0,
+            air_normal: air.1,
+            air_friction: air.2,
+            _pad: [0.0; 3],
         };
 
         // Predict, the seed force pass, and the seed start, flagged when the seed ran.

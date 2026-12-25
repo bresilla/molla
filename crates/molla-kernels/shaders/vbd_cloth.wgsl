@@ -64,6 +64,16 @@ struct Uniforms {
     vt_margin:         f32,
     /// Soft pair penalty stiffness, kept without rigid shapes.
     vt_stiffness:      f32,
+    /// Wind velocity.
+    wind_x:            f32,
+    wind_y:            f32,
+    wind_z:            f32,
+    /// Air density times the pressure and friction drag coefficients.
+    air_normal:        f32,
+    air_friction:      f32,
+    pad_air0:          f32,
+    pad_air1:          f32,
+    pad_air2:          f32,
 };
 
 const MAX_STRETCH_DISABLED: f32 = 1.0;
@@ -241,15 +251,49 @@ fn predict(@builtin(global_invocation_id) gid: vec3<u32>) {
         inertia_y[i]   = vec4<f32>(0.0);
         return;
     }
-    let g = gravity[u32(max(particle_world[i], 0))].xyz;
-    let y = (particle_qd_in[i].xyz * max(0.0, 1.0 - u.linear_damping * u.dt) + g * u.dt) * u.dt;
+    let kick = particle_fall(i) / u.dt;
+    let y = (particle_qd_in[i].xyz * max(0.0, 1.0 - u.linear_damping * u.dt) + kick) * u.dt;
     inertia_y[i]    = vec4<f32>(y, 0.0);
     particle_q[i]   = vec4<f32>(x, 0.0);
     particle_qd[i]  = vec4<f32>(y / u.dt, 0.0); // tentative; rewritten by velocity_recovery
 }
 
+// Velocity change over dt of the air drag on the cloth triangles around particle `i`,
+// each sharing `-½ ρ A (C_n |u_n| u_n n + C_t |u_t| u_t)` equally among its corners.
+fn air_velocity_change(i: u32, inv_m: f32) -> vec3<f32> {
+    if (u.air_normal == 0.0 && u.air_friction == 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let wind = vec3<f32>(u.wind_x, u.wind_y, u.wind_z);
+    var dv = vec3<f32>(0.0);
+    var rate = 0.0;
+    for (var slot = vertex_adj_membranes_offsets[i]; slot < vertex_adj_membranes_offsets[i + 1u]; slot += 2u) {
+        let tri = vertex_adj_membranes[slot];
+        let a = membrane_indices[3u * tri];
+        let b = membrane_indices[3u * tri + 1u];
+        let c = membrane_indices[3u * tri + 2u];
+        let xa = particle_q_in[a].xyz;
+        let cr = cross(particle_q_in[b].xyz - xa, particle_q_in[c].xyz - xa);
+        let twice_area = length(cr);
+        if (twice_area <= 0.0) {
+            continue;
+        }
+        let n = cr / twice_area;
+        let rel = (particle_qd_in[a].xyz + particle_qd_in[b].xyz + particle_qd_in[c].xyz) / 3.0 - wind;
+        let un = dot(rel, n);
+        let ut = rel - n * un;
+        let utl = length(ut);
+        let scale = twice_area / 12.0 * inv_m * u.dt;
+        dv -= (n * (u.air_normal * abs(un) * un) + ut * (u.air_friction * utl)) * scale;
+        rate += (u.air_normal * abs(un) + u.air_friction * utl) * scale;
+    }
+    return dv / max(1.0, rate);
+}
+
+// Free step over dt of gravity and the air drag.
 fn particle_fall(i: u32) -> vec3<f32> {
-    return gravity[u32(max(particle_world[i], 0))].xyz * (u.dt * u.dt);
+    let g = gravity[u32(max(particle_world[i], 0))].xyz;
+    return (g * u.dt + air_velocity_change(i, particle_inv_mass[i])) * u.dt;
 }
 
 @compute @workgroup_size(64)

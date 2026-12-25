@@ -15,7 +15,9 @@
 //!
 //! ## Elements
 //!
-//! - Springs with optional strain caps, projected outward from the pins after the sweep.
+//! - Springs and cloth edges with optional strain caps, held in the sweep by an augmented
+//!   Lagrangian and projected outward from the pins after it.
+//! - Quadratic air drag on cloth triangles in a uniform wind, applied with gravity.
 //! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
 //!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
 //! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
@@ -146,6 +148,8 @@ pub struct VbdSolver {
     /// Solves the vertices of one colour on the rayon pool on the CPU backend; the
     /// positions match the serial sweep bit for bit.
     pub parallel: bool,
+    /// Air whose drag acts on cloth triangles.
+    pub air: super::vbd_air::Air,
     /// Soft contact stiffness against rigid SDFs (N/m). 0 disables
     /// rigid coupling entirely. Recommended ~1e5 for a 1cm-radius
     /// cloth particle dropping onto a kinematic sphere.
@@ -196,6 +200,8 @@ pub struct VbdSolver {
     friction_loads: Option<bodies::FrictionLoads>,
     /// Tensions and penalties of the cable segment springs.
     cable_stretch: super::vbd_cable_stretch::CableStretch,
+    /// Tensions and penalties of the stretch caps.
+    stretch_cap: super::vbd_stretch_cap::StretchCap,
     /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
     /// substep.
     vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
@@ -237,6 +243,8 @@ impl VbdSolver {
             soft_bvh: None,
             friction_loads: None,
             cable_stretch: Default::default(),
+            stretch_cap: Default::default(),
+            air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
@@ -306,6 +314,8 @@ impl VbdSolver {
             soft_bvh: None,
             friction_loads: None,
             cable_stretch: Default::default(),
+            stretch_cap: Default::default(),
+            air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
@@ -368,6 +378,16 @@ impl VbdSolver {
     pub fn with_parallel(mut self, parallel: bool) -> Self {
         self.parallel = parallel;
         self
+    }
+    /// Air whose drag acts on cloth triangles. Defaults to none.
+    #[must_use]
+    pub fn with_air(mut self, air: super::vbd_air::Air) -> Self {
+        self.air = air;
+        self
+    }
+    /// Sets the wind of the air.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.air.wind = wind;
     }
     /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
     #[must_use]
@@ -579,6 +599,12 @@ impl Solver for VbdSolver {
                 let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 for _ in 0..n_sub {
+                    let air: Vec<Vec3> = super::vbd_air::velocity_change(
+                        model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
+                    )?
+                    .into_iter()
+                    .map(|dv| dv / dt_sub)
+                    .collect();
                     let bvh = self
                         .soft_bvh
                         .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
@@ -605,6 +631,9 @@ impl Solver for VbdSolver {
                     if !self.cable_stretch.fits(model.spring_count) {
                         self.cable_stretch = super::vbd_cable_stretch::CableStretch::new(model)?;
                     }
+                    if !self.stretch_cap.fits(model) {
+                        self.stretch_cap = super::vbd_stretch_cap::StretchCap::new(model)?;
+                    }
                     cpu_step(
                         model,
                         &p_in,
@@ -615,6 +644,8 @@ impl Solver for VbdSolver {
                         &mut redetect,
                         &mut self.seed_accel,
                         &mut self.cable_stretch,
+                        &mut self.stretch_cap,
+                        &air,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -937,6 +968,11 @@ impl VbdSolver {
             self.contact_damping as f32,
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
+        );
+        gpu.kernel.set_air(
+            self.air.wind.as_vec3().to_array(),
+            (self.air.density * self.air.normal_drag) as f32,
+            (self.air.density * self.air.skin_friction) as f32,
         );
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
@@ -1390,6 +1426,8 @@ pub(crate) fn cpu_step(
     redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
     cables: &mut super::vbd_cable_stretch::CableStretch,
+    caps: &mut super::vbd_stretch_cap::StretchCap,
+    external: &[Vec3],
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1428,7 +1466,8 @@ pub(crate) fn cpu_step(
             continue;
         }
         let world = world_idx[i].max(0) as usize;
-        let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
+        let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO)
+            + external.get(i).copied().unwrap_or(Vec3::ZERO);
         let v = particle_qd_in[i] * (1.0 - lin_damp * dt).max(0.0) + g * dt;
         fall[i] = g * (dt * dt);
         y[i] = x_prev[i] + v * dt;
@@ -1504,6 +1543,7 @@ pub(crate) fn cpu_step(
         })
         .collect();
     cables.begin((spring_a, spring_b), inv_mass, &stiffness, dt);
+    caps.begin(&x_prev, inv_mass, dt);
 
     let dt2 = dt * dt;
 
@@ -1788,6 +1828,11 @@ pub(crate) fn cpu_step(
             f += block.force;
             h += block.hessian;
 
+            // Stretch caps held inside the solve.
+            let (cap_force, cap_tangent) = caps.vertex_block(x, v);
+            f += cap_force;
+            h += cap_tangent;
+
             // Cable bending contributions: for every cable that
             // includes `v` as an *interior* particle (not an
             // endpoint), the discrete hinge `(v_{i-1}, v_i,
@@ -2064,6 +2109,7 @@ pub(crate) fn cpu_step(
 
         soft.ramp(&x, inv_mass, dt, law.stiffness);
         cables.update(&x, (spring_a, spring_b), spring_rest, &stiffness);
+        caps.update(&x);
 
         // Hard-mode AVBD dual update — once per outer iteration,
         // bump `λ` by the residual penetration. Negative λ would
