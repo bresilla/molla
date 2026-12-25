@@ -1,6 +1,9 @@
 use crate::harness::prelude::*;
+use molla_compute::Engine;
 use molla_solvers::coupling::{self, StrandRigid, box_cell};
-use molla_solvers::strands::{Bond, BondMaterial, Fiber, Pin, StepConfig, StrandModel, step_cpu};
+use molla_solvers::strands::{
+    Bond, BondMaterial, Fiber, GpuStrands, Pin, StepConfig, StrandModel, step_cpu,
+};
 
 pub const SPEC: Spec = Spec {
     name: "cargo_bridge",
@@ -36,6 +39,8 @@ struct CargoBridge {
     world: RigidWorld,
     model: StrandModel,
     coupled: StrandRigid,
+    /// The strands resident on the GPU, stepped there instead of `model`.
+    gpu: Option<(Engine, GpuStrands)>,
     config: StepConfig,
     cargo: Vec<BodyHandle>,
     weight: f64,
@@ -203,6 +208,11 @@ fn cargo(
 }
 
 fn build() -> Result<Box<dyn Scene>> {
+    build_on(false)
+}
+
+/// The scene with its strands on the CPU, or resident on the GPU when `gpu`.
+pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
     let (model, decks) = bridge()?;
     let mut world = RigidWorld::new()?;
     rigid::ground(&mut world, 0.8)?;
@@ -250,10 +260,18 @@ fn build() -> Result<Box<dyn Scene>> {
         contact_margin: 0.005,
         static_colliders: false,
     };
+    let gpu = if gpu {
+        let engine = Engine::new_gpu()?;
+        let strands = GpuStrands::new(&engine, model.clone())?;
+        Some((engine, strands))
+    } else {
+        None
+    };
     Ok(Box::new(CargoBridge {
         world,
         model,
         coupled,
+        gpu,
         config: settle_config(),
         cargo: cargo_bodies,
         weight,
@@ -329,15 +347,24 @@ impl Scene for CargoBridge {
             self.momentum.push(start);
         }
         for _ in 0..(dt / DT).round() as usize {
-            let report = self
-                .coupled
-                .step(&mut self.world, &mut self.model, self.config)?;
+            let report = match &mut self.gpu {
+                Some((engine, strands)) => {
+                    self.coupled
+                        .step_gpu(&mut self.world, strands, engine, self.config)?
+                }
+                None => self
+                    .coupled
+                    .step(&mut self.world, &mut self.model, self.config)?,
+            };
             self.broken += report.step.broken_bonds.len();
             let lift: f64 = report.bodies.iter().map(|b| b.linear_impulse.y).sum();
             self.held.push(lift / DT);
             let momentum = self.vertical_momentum()?;
             self.momentum.push(momentum);
             self.time += DT;
+        }
+        if let Some((engine, strands)) = &mut self.gpu {
+            self.model = strands.snapshot(engine)?;
         }
         for (a, b) in self.hinges() {
             self.max_gap = self.max_gap.max((a - b).length());
