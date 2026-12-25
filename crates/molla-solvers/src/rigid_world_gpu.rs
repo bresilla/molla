@@ -495,6 +495,9 @@ impl RigidWorld {
             crate::Integrator::SymplecticEuler => {
                 return Err(unsupported("symplectic Euler integration"));
             }
+            crate::Integrator::ImplicitGyroscopic => {
+                return Err(unsupported("implicit gyroscopic integration"));
+            }
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;

@@ -206,7 +206,7 @@ fn add_root_rates(
 
 /// Moves each unrestricted floating articulation of `output` to the world
 /// momentum of `input` plus the impulses of the substep. The impulses come
-/// from the rate change at `input`; with an RK4 `trace`, from the
+/// from the rate change at `input`; with an RK4 or implicit `trace`, from the
 /// stage-weighted wrenches of its stages plus the rate change the corrections
 /// added to its end rates, at `input`.
 pub(crate) fn transport(
@@ -216,7 +216,7 @@ pub(crate) fn transport(
     dt: Real,
     position_reference: Option<&State>,
     selected: Option<&[bool]>,
-    trace: Option<&crate::featherstone::RungeKuttaTrace>,
+    trace: Option<&crate::featherstone::StagedTrace>,
 ) -> Result<()> {
     if !dt.is_finite() || dt <= 0.0 {
         return Err(Error::Solver(
@@ -247,7 +247,7 @@ pub(crate) fn transport(
     } else {
         None
     };
-    // Each RK4 stage evaluated at its own pose.
+    // Each recorded stage evaluated at its own pose and rates.
     let staged = match trace {
         Some(trace) if !trace.stages.is_empty() => {
             let mut states = Vec::with_capacity(trace.stages.len());
