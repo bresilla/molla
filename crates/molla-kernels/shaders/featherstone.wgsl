@@ -926,9 +926,11 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     var q_dd_arr: StopScalars;
     var root_applied: array<f32,6>;
 
-    if uniforms.drift_only == 0u || has_stops
-        || (mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only) {
+    let run_dynamics = uniforms.drift_only == 0u || has_stops
+        || (mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only);
+
     // ── Pass 1 — FK + body kinematics + motion subspace ─────────
+    if run_dynamics {
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let parent = joint_parent[j];
@@ -1129,8 +1131,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         p_lin[k] = bias_l - f_g_lin - f_ext_lin;
         p_ang[k] = bias_a - f_g_ang - f_ext_ang;
     }
+    }
 
     // ── Pass 2 — backward articulated-inertia accumulation ───────
+    if run_dynamics {
     for (var ki = 0u; ki < n; ki = ki + 1u) {
         let k = n - 1u - ki;
         let j = j_begin + k;
@@ -1397,8 +1401,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
         }
     }
+    }
 
     // ── Pass 3 — forward acceleration solve + integrate ─────────
+    if run_dynamics {
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let child = u32(joint_child[j]);
@@ -1513,7 +1519,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 fk_pair_rounding=false;
             }
         }
+    }
 
+    // ── Pass 4 — joint drives, feedback, compliance and stops ─────
+    if run_dynamics {
         if uniforms.drift_only==0u && !prepare_drive_locks(j_begin,n,&n_dof_arr,&s_lin,&s_ang,&u_lin,&u_ang,&d_dense_inv) {
             atomicOr(&stop_status,32u);
             return;
@@ -1831,7 +1840,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
     }
 
-    // Reconstruct body poses and world COM velocities.
+    // ── Reconstruct body poses and world COM velocities
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let parent = joint_parent[j];

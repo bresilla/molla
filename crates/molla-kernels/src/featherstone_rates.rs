@@ -76,9 +76,7 @@ pub(super) fn split_acceleration_source(source: &str, acceleration: bool) -> Str
         result.replace_range(integration..end, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        for (var d=0u; d<joint_dof_offset[j+1u]-dof; d++) { velocity_delta[dof+d]=q_dd_arr[k][d]; }\n    }\n");
         result = result.replace("uniforms.drift_only", "0u");
     } else {
-        let dynamics = result
-            .find("    if uniforms.drift_only == 0u || has_stops")
-            .unwrap();
+        let dynamics = result.find("    let run_dynamics = ").unwrap();
         result.replace_range(dynamics..integration, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        n_dof_arr[k]=joint_dof_offset[j+1u]-dof;\n        if uniforms.drift_only==0u {\n            for (var d=0u; d<n_dof_arr[k]; d++) { q_dd_arr[k][d]=velocity_delta[dof+d]; }\n        }\n    }\n\n");
     }
     result

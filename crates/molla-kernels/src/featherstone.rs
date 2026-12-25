@@ -223,6 +223,8 @@ mod construction_tests;
 #[cfg(test)]
 #[path = "featherstone_external_prediction_tests.rs"]
 mod external_prediction_tests;
+#[path = "featherstone_passes.rs"]
+mod passes;
 #[cfg(test)]
 #[path = "featherstone_pipeline_cache_tests.rs"]
 mod pipeline_cache_tests;
@@ -248,12 +250,8 @@ impl FeatherstoneBindings {
         layouts: [&wgpu::BindGroupLayout; 5],
         buffers: &[&wgpu::Buffer],
     ) -> Self {
-        let ranges = if buffers.len() == 57 {
-            [0..18, 18..31, 31..41, 41..51, 51..57]
-        } else {
-            debug_assert_eq!(buffers.len(), 56);
-            [0..18, 18..31, 31..41, 41..50, 50..56]
-        };
+        debug_assert_eq!(buffers.len(), 57);
+        let ranges = [0..18, 18..31, 31..41, 41..51, 51..57];
         let groups = std::array::from_fn(|i| {
             let entries: Vec<_> = buffers[ranges[i].clone()]
                 .iter()
@@ -292,11 +290,11 @@ pub struct FeatherstoneKernel {
     specialized_joint_types: Option<std::sync::Arc<[u32]>>,
     split_acceleration: bool,
     external_prediction_only: bool,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: Vec<wgpu::ComputePipeline>,
     execution: FeatherstoneExecution,
-    dynamics_pipeline: wgpu::ComputePipeline,
+    dynamics_pipeline: Vec<wgpu::ComputePipeline>,
     dynamics_workgroup_size: u32,
-    unrestricted_drift_pipeline: wgpu::ComputePipeline,
+    unrestricted_drift_pipeline: Vec<wgpu::ComputePipeline>,
     #[cfg(test)]
     force_generic_drift: bool,
     #[cfg(test)]
@@ -341,7 +339,8 @@ pub struct FeatherstoneKernel {
     paired_delta: Option<wgpu::Buffer>,
     rate_fallback: [wgpu::Buffer; 2],
     body_velocity_fallback: wgpu::Buffer,
-    wide_scratch: Option<wgpu::Buffer>,
+    wide_scratch: bool,
+    scratch: wgpu::Buffer,
     dispatch_timestamps: Option<(wgpu::QuerySet, [Option<u32>; 2])>,
 }
 
@@ -351,11 +350,12 @@ struct FeatherstoneProgram {
     external_prediction_only: bool,
     paired_rates: bool,
     wide_scratch: bool,
-    pipeline: wgpu::ComputePipeline,
+    pass_scratch_stride: u64,
+    pipeline: Vec<wgpu::ComputePipeline>,
     execution: FeatherstoneExecution,
-    dynamics_pipeline: wgpu::ComputePipeline,
+    dynamics_pipeline: Vec<wgpu::ComputePipeline>,
     dynamics_workgroup_size: u32,
-    unrestricted_drift_pipeline: wgpu::ComputePipeline,
+    unrestricted_drift_pipeline: Vec<wgpu::ComputePipeline>,
     drift_backend: DriftBackend,
     layout_model: wgpu::BindGroupLayout,
     layout_state: wgpu::BindGroupLayout,
@@ -825,9 +825,10 @@ impl FeatherstoneProgram {
                 external_prediction_only: false,
                 paired_rates: false,
                 wide_scratch: true,
-                dynamics_pipeline: pipeline.clone(),
-                unrestricted_drift_pipeline: pipeline.clone(),
-                pipeline,
+                pass_scratch_stride: 0,
+                dynamics_pipeline: vec![pipeline.clone()],
+                unrestricted_drift_pipeline: vec![pipeline.clone()],
+                pipeline: vec![pipeline],
                 execution: FeatherstoneExecution::Generic,
                 dynamics_workgroup_size: 1,
                 drift_backend: DriftBackend::Eager,
@@ -848,33 +849,7 @@ impl FeatherstoneProgram {
             );
             assert!(bytes <= device.limits().max_compute_workgroup_storage_size);
         }
-        let source = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../shaders/featherstone.wgsl"),
-            include_str!("../shaders/featherstone_stops.wgsl"),
-            include_str!("../shaders/featherstone_feedback.wgsl"),
-            include_str!("../shaders/featherstone_mass_inverse.wgsl"),
-            include_str!("../shaders/quaternion_precision.wgsl"),
-            include_str!("../shaders/joint_euler_chart.wgsl"),
-            include_str!("../shaders/euler_bound_precision.wgsl"),
-            include_str!("../shaders/featherstone_mixed_stops.wgsl"),
-            include_str!("../shaders/cone_geometry.wgsl"),
-            include_str!("../shaders/featherstone_rates.wgsl"),
-            include_str!("../shaders/featherstone_body_rates.wgsl")
-        )
-        .replace(
-            "const MAX_JOINTS_PER_ART: u32 = 32u;",
-            &format!("const MAX_JOINTS_PER_ART: u32 = {joint_capacity}u;"),
-        );
-        let source = source.replace(
-            "const MAX_MIXED_STOP_ROWS: u32 = 1u;",
-            &format!("const MAX_MIXED_STOP_ROWS: u32 = {mixed_stop_rows}u;"),
-        );
-        let source = if paired_rates {
-            rates::shader_source(&source)
-        } else {
-            source.replace("uniforms.paired_rates", "0u")
-        };
+        let source = program_source(joint_capacity, mixed_stop_rows, paired_rates);
         #[cfg(test)]
         let source = if matches!(
             passes,
@@ -966,53 +941,46 @@ impl FeatherstoneProgram {
             _ => primary_source,
         };
         trace("modules begin");
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("molla::featherstone"),
-            source: wgpu::ShaderSource::Wgsl(
-                rates::dispatch_source(&primary_source, paired_rates).into(),
-            ),
-        });
+        let generic_source = rates::dispatch_source(&primary_source, paired_rates);
         #[cfg(test)]
-        let shader = if let FeatherstonePasses::LoopHintOnly(hint) = passes {
-            construction_tests::loop_hint_shader(device, &primary_source, hint)
+        let generic_module = if let FeatherstonePasses::LoopHintOnly(hint) = passes {
+            Some(construction_tests::loop_hint_shader(
+                device,
+                &primary_source,
+                hint,
+            ))
         } else {
-            shader
+            None
         };
-        let dynamics_shader = passes.dynamics_source(&source).map(|candidate| {
-            let candidate = rates::dispatch_source(&candidate, paired_rates);
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndResidualRounding {
-                return no_contraction_tests::residual_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndIntermediateRounding {
-                return no_contraction_tests::intermediate_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndPassthroughControl {
-                return no_contraction_tests::control_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndNoContractionDynamics {
-                return no_contraction_tests::shader(device, &candidate, "featherstone_step");
-            }
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("molla::featherstone dynamics"),
-                source: wgpu::ShaderSource::Wgsl(candidate.into()),
-            })
-        });
+        #[cfg(not(test))]
+        let generic_module: Option<wgpu::ShaderModule> = None;
+        let dynamics_source = passes
+            .dynamics_source(&source)
+            .map(|candidate| rates::dispatch_source(&candidate, paired_rates));
+        #[cfg(test)]
+        let dynamics_module = dynamics_source
+            .as_deref()
+            .and_then(|candidate| match passes {
+                FeatherstonePasses::GenericAndResidualRounding => Some(
+                    no_contraction_tests::residual_shader(device, candidate, "featherstone_step"),
+                ),
+                FeatherstonePasses::GenericAndIntermediateRounding => {
+                    Some(no_contraction_tests::intermediate_shader(
+                        device,
+                        candidate,
+                        "featherstone_step",
+                    ))
+                }
+                FeatherstonePasses::GenericAndPassthroughControl => Some(
+                    no_contraction_tests::control_shader(device, candidate, "featherstone_step"),
+                ),
+                FeatherstonePasses::GenericAndNoContractionDynamics => Some(
+                    no_contraction_tests::shader(device, candidate, "featherstone_step"),
+                ),
+                _ => None,
+            });
+        #[cfg(not(test))]
+        let dynamics_module: Option<wgpu::ShaderModule> = None;
 
         trace("modules ready");
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1039,6 +1007,7 @@ impl FeatherstoneProgram {
                 storage_entries(7, false)[6],
                 storage_entries(8, false)[7],
                 storage_entries(9, false)[8],
+                storage_entries(10, false)[9],
             ],
         });
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1085,25 +1054,31 @@ impl FeatherstoneProgram {
         let constants = [("local_position_rounding", f64::from(local))];
         let constants: &[(&str, f64)] = &constants;
         #[cfg(test)]
-        let constants = if matches!(passes, FeatherstonePasses::LoopHintOnly(_)) {
+        let generic_constants = if matches!(passes, FeatherstonePasses::LoopHintOnly(_)) {
             &[][..]
         } else {
             constants
         };
-        trace("generic pipeline begin");
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("molla::featherstone"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("featherstone_step"),
-            compilation_options: wgpu::PipelineCompilationOptions {
+        #[cfg(not(test))]
+        let generic_constants = constants;
+        let build = |label: &str, source: PassSource, constants: &[(&str, f64)]| {
+            pass_pipelines(
+                device,
+                &pipeline_layout,
+                cache,
+                label,
+                source,
                 constants,
-                ..Default::default()
-            },
-            cache,
-        });
-
-        trace("generic pipeline ready");
+                &trace,
+            )
+        };
+        let (pipeline, generic_stride) = build(
+            "molla::featherstone",
+            generic_module
+                .as_ref()
+                .map_or(PassSource::Text(&generic_source, true), PassSource::Module),
+            generic_constants,
+        );
         #[cfg(test)]
         if let Some(start) = construction {
             eprintln!(
@@ -1111,7 +1086,6 @@ impl FeatherstoneProgram {
                 start.elapsed().as_secs_f64()
             );
         }
-        trace("unrestricted drift begin");
         let drift_backend = if matches!(
             passes,
             FeatherstonePasses::Both
@@ -1128,70 +1102,48 @@ impl FeatherstoneProgram {
         drift_backend
             .validate_features(device.features())
             .expect("validated paired drift device features");
-        let unrestricted_drift_pipeline = if matches!(
+        let (unrestricted_drift_pipeline, drift_stride) = if matches!(
             passes,
             FeatherstonePasses::Both
                 | FeatherstonePasses::BothSharedDynamics
                 | FeatherstonePasses::BothConstraintScratch
                 | FeatherstonePasses::BothSingleLaneDynamics
-        ) || (drift_backend != DriftBackend::Eager
+        ) || (drift_backend
+            != DriftBackend::Eager
             && matches!(
                 passes,
                 FeatherstonePasses::PairedUnrestricted
                     | FeatherstonePasses::PairedExternalPrediction
             )) {
-            let drift_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("molla::featherstone unrestricted drift"),
-                source: wgpu::ShaderSource::Wgsl(
-                    rates::dispatch_source(
-                        &drift_backend.source(&source, paired_rates),
-                        paired_rates,
-                    )
-                    .into(),
-                ),
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("molla::featherstone unrestricted drift"),
-                layout: Some(&pipeline_layout),
-                module: &drift_shader,
-                entry_point: Some("featherstone_step"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("local_position_rounding", f64::from(local))],
-                    ..Default::default()
-                },
-                cache,
-            })
+            let drift_source =
+                rates::dispatch_source(&drift_backend.source(&source, paired_rates), paired_rates);
+            build(
+                "molla::featherstone unrestricted drift",
+                PassSource::Text(&drift_source, false),
+                constants,
+            )
         } else {
-            pipeline.clone()
+            (pipeline.clone(), 0)
         };
-
-        trace("unrestricted drift ready");
-        let dynamics_pipeline = if let Some(shader) = dynamics_shader {
-            trace("dynamics pipeline begin");
+        let (dynamics_pipeline, dynamics_stride) = if let Some(candidate) = &dynamics_source {
             #[cfg(test)]
             let dynamics_construction = construction.map(|_| {
                 eprintln!("selective pipeline: candidate construction begin");
                 std::time::Instant::now()
             });
-            let constants = [("local_position_rounding", f64::from(local))];
-            let constants: &[(&str, f64)] = &constants;
             #[cfg(test)]
             let constants = if passes.uses_passthrough() {
                 &[][..]
             } else {
                 constants
             };
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("molla::featherstone dynamics"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some("featherstone_step"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                cache,
-            });
+            let built = build(
+                "molla::featherstone dynamics",
+                dynamics_module
+                    .as_ref()
+                    .map_or(PassSource::Text(candidate, true), PassSource::Module),
+                constants,
+            );
             #[cfg(test)]
             if let Some(start) = dynamics_construction {
                 eprintln!(
@@ -1199,9 +1151,9 @@ impl FeatherstoneProgram {
                     start.elapsed().as_secs_f64()
                 );
             }
-            pipeline
+            built
         } else {
-            pipeline.clone()
+            (pipeline.clone(), 0)
         };
 
         trace("program ready");
@@ -1211,6 +1163,7 @@ impl FeatherstoneProgram {
             external_prediction_only: passes == FeatherstonePasses::PairedExternalPrediction,
             paired_rates,
             wide_scratch: false,
+            pass_scratch_stride: generic_stride.max(drift_stride).max(dynamics_stride),
             pipeline,
             execution: if specialized_joint_types.is_some() {
                 FeatherstoneExecution::ExperimentalJointTypes
@@ -1238,6 +1191,83 @@ impl FeatherstoneProgram {
             layout_cable_muscle,
             layout_uniforms,
         }
+    }
+}
+
+enum PassSource<'a> {
+    Text(&'a str, bool),
+    Module(&'a wgpu::ShaderModule),
+}
+
+fn pass_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    cache: Option<&wgpu::PipelineCache>,
+    label: &str,
+    source: PassSource,
+    constants: &[(&str, f64)],
+    trace: &dyn Fn(&str),
+) -> (Vec<wgpu::ComputePipeline>, u64) {
+    let (module, entries, stride) = match source {
+        PassSource::Text(text, dynamics) => {
+            let split = passes::split(text, dynamics);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(split.source.into()),
+            });
+            (module, split.entries, split.scratch_stride)
+        }
+        PassSource::Module(module) => (module.clone(), vec!["featherstone_step".into()], 0),
+    };
+    let pipelines = entries
+        .iter()
+        .map(|entry| {
+            trace(&format!("pipeline {label} {entry} begin"));
+            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                cache,
+            });
+            trace(&format!("pipeline {label} {entry} ready"));
+            pipeline
+        })
+        .collect();
+    (pipelines, stride)
+}
+
+fn program_source(joint_capacity: u32, mixed_stop_rows: usize, paired_rates: bool) -> String {
+    let source = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        include_str!("../shaders/featherstone.wgsl"),
+        include_str!("../shaders/featherstone_stops.wgsl"),
+        include_str!("../shaders/featherstone_feedback.wgsl"),
+        include_str!("../shaders/featherstone_mass_inverse.wgsl"),
+        include_str!("../shaders/quaternion_precision.wgsl"),
+        include_str!("../shaders/joint_euler_chart.wgsl"),
+        include_str!("../shaders/euler_bound_precision.wgsl"),
+        include_str!("../shaders/featherstone_mixed_stops.wgsl"),
+        include_str!("../shaders/cone_geometry.wgsl"),
+        include_str!("../shaders/featherstone_rates.wgsl"),
+        include_str!("../shaders/featherstone_body_rates.wgsl")
+    )
+    .replace(
+        "const MAX_JOINTS_PER_ART: u32 = 32u;",
+        &format!("const MAX_JOINTS_PER_ART: u32 = {joint_capacity}u;"),
+    )
+    .replace(
+        "const MAX_MIXED_STOP_ROWS: u32 = 1u;",
+        &format!("const MAX_MIXED_STOP_ROWS: u32 = {mixed_stop_rows}u;"),
+    );
+    if paired_rates {
+        rates::shader_source(&source)
+    } else {
+        source.replace("uniforms.paired_rates", "0u")
     }
 }
 
@@ -1842,19 +1872,22 @@ impl FeatherstoneKernel {
                     mapped_at_creation: false,
                 }
             ),
-            wide_scratch: program.wide_scratch.then(|| {
-                let floats = (model.joint_count.max(1) as u64) * 192
-                    + (articulation_count.max(1) as u64) * 640;
-                molla_core::gpu_create_buffer!(
-                    device,
-                    &wgpu::BufferDescriptor {
-                        label: Some("molla::featherstone wide scratch"),
-                        size: floats * 4,
-                        usage: wgpu::BufferUsages::STORAGE,
-                        mapped_at_creation: false,
-                    }
-                )
-            }),
+            wide_scratch: program.wide_scratch,
+            scratch: molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::featherstone scratch"),
+                    size: if program.wide_scratch {
+                        ((model.joint_count.max(1) as u64) * 192
+                            + (articulation_count.max(1) as u64) * 640)
+                            * 4
+                    } else {
+                        program.pass_scratch_stride.max(16) * u64::from(articulation_count.max(1))
+                    },
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            ),
             rate_fallback: std::array::from_fn(|_| {
                 molla_core::gpu_create_buffer!(
                     device,
@@ -2538,9 +2571,7 @@ impl FeatherstoneKernel {
                 .map(|(_, output)| &output.body_low)
                 .unwrap_or(&self.body_velocity_fallback),
         ];
-        if let Some(scratch) = self.wide_scratch.as_ref() {
-            buffers.push(scratch);
-        }
+        buffers.push(&self.scratch);
         buffers.extend_from_slice(&[
             binding_buffer(&model.joint_cable_stiffness_linear, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_stiffness_bend, &self.zero_dof_buf)?,
@@ -2627,14 +2658,13 @@ impl FeatherstoneKernel {
             } else {
                 pipeline
             };
-            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings.groups[0], &[]);
             pass.set_bind_group(1, &bindings.groups[1], &[]);
             pass.set_bind_group(2, &bindings.groups[2], &[]);
             pass.set_bind_group(3, &bindings.groups[3], &[]);
             pass.set_bind_group(4, &self.uniform_groups[uniform_slot], &[]);
             pass.set_bind_group(5, &bindings.groups[4], &[]);
-            let workgroup_size = if self.wide_scratch.is_some() {
+            let workgroup_size = if self.wide_scratch {
                 1
             } else if dynamics {
                 self.dynamics_workgroup_size
@@ -2643,12 +2673,15 @@ impl FeatherstoneKernel {
             } else {
                 WORKGROUP_SIZE
             };
-            let groups = self.articulation_count.div_ceil(workgroup_size);
-            pass.dispatch_workgroups(groups.max(1), 1, 1);
-            molla_core::gpu_metrics::record_dispatch();
-            if dynamics && self.split_acceleration {
-                pass.set_pipeline(&self.pipeline);
-                pass.dispatch_workgroups(groups.max(1), 1, 1);
+            let groups = self.articulation_count.div_ceil(workgroup_size).max(1);
+            let sequence = if dynamics && self.split_acceleration {
+                pipeline.iter().chain(&self.pipeline).collect::<Vec<_>>()
+            } else {
+                pipeline.iter().collect()
+            };
+            for pipeline in sequence {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(groups, 1, 1);
                 molla_core::gpu_metrics::record_dispatch();
             }
         }
