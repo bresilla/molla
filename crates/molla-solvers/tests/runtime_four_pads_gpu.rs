@@ -3,9 +3,10 @@
 //! gravity to f32 rounding and follows the CPU in it.
 
 use molla_compute::Engine;
-use molla_math::{Mat3, Real, Transform, Vec3};
+use molla_math::{Mat3, Real, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, RigidScene};
 use molla_sim::{BodyParams, ColliderMass, ContactMaterial, FrictionCoefficients, MassProperties};
+use molla_solvers::penalty_contact::FrictionRegime;
 use molla_solvers::rigid_world::RigidWorld;
 use std::sync::Arc;
 
@@ -23,6 +24,9 @@ const ARM: Real = 0.79;
 /// Largest coordinate entering a pad depth: body height, pad offset and radius.
 const REACH: Real = 1.0;
 const HALF_ULP: Real = 0.5 * f32::EPSILON as Real;
+/// Cap rounds per substep of the sliding scene when a cap settles only on a bit-exact
+/// repeat, measured on the RTX 4080.
+const EXACT_SETTLE_ROUNDS: Real = 4.63;
 
 fn scene(gravity: Vec3) -> (RigidScene, BodyHandle) {
     let mut scene = RigidScene::new().unwrap();
@@ -165,4 +169,48 @@ fn four_pads_stay_in_the_plane_of_gravity_with_one_substep() {
 #[ignore = "requires GPU; run via make test-gpu"]
 fn four_pads_mirror_the_hold_across_x() {
     hold("along_z", Vec3::new(0.0, -10.0, 2.0), 4, 0);
+}
+
+/// Every pad slides at mu_d: the cap rounds settle at the rounding floor, a fifth sooner
+/// than a bit-exact settle, and each sliding point carries mu_d times its normal impulse
+/// to the island's rounding floor.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn sliding_pads_settle_their_caps_before_the_rounds_run_out() {
+    let engine = Arc::new(Engine::new_gpu().unwrap());
+    let (mut scene, body) = scene(Vec3::new(6.0, -10.0, 0.0));
+    scene
+        .set_body_velocity(body, SpatialVector::new(Vec3::X * 0.1, Vec3::ZERO))
+        .unwrap();
+    let mut gpu = RigidWorld::from_scene_gpu(scene, engine).unwrap();
+    gpu.solver.substeps = 4;
+    // Settle floor n ε over the island's LANES coordinates, plus readout roundings: two
+    // for the cap product, three for the projection onto it, two for the unit tangents,
+    // two for the world mapping, one each for the residue word, the force publication,
+    // the f32 substep and the normal part of the friction vector.
+    let floor = LANES * 2.0 * HALF_ULP + 13.0 * HALF_ULP;
+    let mut peak = 0.0_f64;
+    for _ in 0..STEPS {
+        gpu.step(STEP).unwrap();
+        for point in gpu.contact_pairs().iter().flat_map(|p| &p.points) {
+            assert_eq!(point.friction_regime, FrictionRegime::Sliding);
+            let cap = point.applied_friction * point.normal_impulse;
+            let gap = (point.tangent_impulse.length() - cap).abs() / cap;
+            peak = peak.max(gap);
+            assert!(
+                gap <= floor,
+                "sliding point off its cap by {gap:e} > {floor:e}"
+            );
+        }
+    }
+    let polish = gpu.gpu_friction_polish().unwrap().unwrap();
+    let solves = polish.accepted + polish.rejected + polish.exact + polish.oversized;
+    let rounds = solves as Real / (STEPS * 4) as Real - 1.0;
+    eprintln!(
+        "sliding: {rounds} cap rounds per substep, cap gap {peak:e} (floor {floor:e}); polish {polish:?}"
+    );
+    assert!(
+        rounds <= 0.8 * EXACT_SETTLE_ROUNDS,
+        "{rounds} cap rounds per substep"
+    );
 }

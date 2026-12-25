@@ -54,7 +54,7 @@ const NORMAL_SLOT: u32 = 0x80000000u;
 const SMALLEST_NORMAL: f32 = 1.17549435e-38;
 const CAPTURE: f32 = 1e-4;
 const BIND: f32 = 1e-6;
-const CAP_TOLERANCE: f32 = 1e-9;
+const EPSILON: f32 = 1.1920929e-7;
 
 fn width() -> u32 { return select(2u, 3u, u.impact != 0u); }
 // Friction islands flag the normal slot of a contact; its disk slot follows it.
@@ -329,11 +329,13 @@ fn disk_sliding(slot: u32) -> bool {
 }
 // Recaps the disks of an island from its last normal impulses. The first round caps
 // every disk; later rounds recap only while a binding disk's cap moves by more than
-// CAP_TOLERANCE relative, and otherwise mark the island skipped for the remaining solves.
+// the island's rounding floor n ε relative, and otherwise mark the island skipped for
+// the remaining solves.
 fn recap_island(island: u32, first: bool) {
     if (u.impact != 0u || atomicLoad(&status) != 0u || island >= island_count[0] || skipped[island] != 0u) { return; }
     let base = island * u.contacts;
     var stale = first; var friction = false;
+    let settle = f32(2u * counts[island]) * EPSILON;
     for (var c = 0u; c < counts[island]; c += 1u) {
         let slot = base + c; let index = indices[slot];
         if (index >= u.rows) { continue; }
@@ -346,7 +348,7 @@ fn recap_island(island: u32, first: bool) {
         let next = select(cap.x, cap.y, sliding);
         let tangent = norm2(vec2<f32>(impulse(slot,0u) + impulse_residue(slot,0u), impulse(slot,1u) + impulse_residue(slot,1u)));
         let binds = tangent >= used * (1.0 - BIND) || tangent > next;
-        stale = stale || (binds && abs(next - used) > CAP_TOLERANCE * max(used, next));
+        stale = stale || (binds && abs(next - used) > settle * max(used, next));
     }
     if (atomicLoad(&status) != 0u) { return; }
     if (!stale || (first && !friction)) { skipped[island] = 1u; return; }
