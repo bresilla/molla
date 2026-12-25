@@ -776,6 +776,8 @@ const HEADLESS: Spec = Spec {
     look_for: "the wrist following the target orb and its triad closely while the arm sweeps a figure eight.",
     view: View::Fixed(harness::camera([0.42, 0.65, 0.0], 2.9, 0.72, 0.36)),
     seconds: 12.0,
+    budget: harness::run::BUDGET,
+    gpu: false,
     build: || Ok(Box::new(Headless::new())),
 };
 

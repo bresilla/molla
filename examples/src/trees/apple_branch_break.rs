@@ -10,11 +10,28 @@ use std::collections::BTreeMap;
 pub const SPEC: Spec = Spec {
     name: "apple_branch_break",
     about: "An apple limb pulled out and down, across its own axis and away from the trunk, by a growing load until its wood fails; the broken piece falls (GPU strand fracture).",
-    look_for: "the limb bending out under the rising load (amber arrow), a snap at its weakest joint, the piece dropping clear of the canopy to the floor and the tree springing back.",
-    view: View::Fixed(camera([-0.15, 1.15, 0.0], 3.7, -0.73, 0.16)),
-    seconds: 8.0,
+    look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy and the camera follows it down to the floor.",
+    view: View::Fixed(camera(
+        [-0.17, 1.85, 0.0],
+        2.3,
+        std::f64::consts::PI + 0.3,
+        0.12,
+    )),
+    seconds: 11.0,
+    budget: BUDGET,
+    gpu: true,
     build,
 };
+
+/// Slow-motion factor, and how long before the snap it starts (s).
+const SLOW: f64 = 4.0;
+const LEAD: f64 = 0.5;
+/// Simulated time the snap burst stays drawn (s).
+const BURST: f64 = 0.3;
+/// Time constant of the camera following the limb and the piece (s of video).
+const FOLLOW: f64 = 0.25;
+/// Lowest camera target height, which keeps the floor in frame (m).
+const LOW: f64 = 0.55;
 
 /// Cell the load pulls on.
 const LOADED: u64 = 10;
@@ -61,10 +78,21 @@ struct BranchBreak {
     kept_mass: f64,
     /// Time and fastest rooted cell speed of every frame after the snap.
     swing: Vec<(f64, f64)>,
+    /// Simulated time slow motion starts (s), infinite when no snap was found.
+    slow_from: f64,
+    /// Centre of the fracture faces on the piece at the snap.
+    snap_point: Option<Vec3>,
+    /// Camera target, eased each frame.
+    focus: Vec3,
 }
 
+/// A rehearsal run finds the snap time, so slow motion can start before it;
+/// the rehearsal only sets the time scale and the camera, never the physics.
 fn build() -> Result<Box<dyn Scene>> {
-    Ok(Box::new(BranchBreak::new(LOADED, RATE)?))
+    let snap = BranchBreak::new(LOADED, RATE)?.rehearse()?;
+    let mut scene = BranchBreak::new(LOADED, RATE)?;
+    scene.slow_from = snap - LEAD;
+    Ok(Box::new(scene))
 }
 
 impl BranchBreak {
@@ -89,7 +117,48 @@ impl BranchBreak {
             piece_share: f64::NAN,
             kept_mass: f64::NAN,
             swing: Vec::new(),
+            slow_from: f64::INFINITY,
+            snap_point: None,
+            focus: Vec3::NAN,
         })
+    }
+
+    /// Slow motion runs from `slow_from` until the piece is down.
+    fn slow(&self) -> bool {
+        self.tree.time + 1e-9 >= self.slow_from && self.phase != Phase::Down
+    }
+
+    /// Load the limb until it snaps, without slow motion, and return the snap time (s),
+    /// infinite when it holds past the ceiling.
+    fn rehearse(mut self) -> Result<f64> {
+        let limit = SETTLE + CEILING / self.rate + 1.0;
+        while self.break_time.is_none() && self.tree.time < limit {
+            self.step(1.0 / 30.0)?;
+        }
+        Ok(self.break_time.unwrap_or(f64::INFINITY))
+    }
+
+    /// Ease the camera target toward the loaded limb, then the broken piece, never so low
+    /// that the floor leaves the frame.
+    fn follow(&mut self, frame: f64) {
+        let piece = self.piece();
+        let goal = match self.phase {
+            Phase::Settling | Phase::Loading => self
+                .tree
+                .model
+                .fiber(self.loaded)
+                .map(|f| f.center() + Vec3::Y * 0.1),
+            _ => (!piece.is_empty()).then(|| centre(&piece).0),
+        };
+        let Some(goal) = goal else {
+            return;
+        };
+        let goal = Vec3::new(goal.x, goal.y.max(LOW), goal.z);
+        self.focus = if self.focus.is_finite() {
+            self.focus + (goal - self.focus) * (1.0 - (-frame / FOLLOW).exp())
+        } else {
+            goal
+        };
     }
 
     fn rooted(&self) -> Vec<u64> {
@@ -158,6 +227,7 @@ impl BranchBreak {
         let piece = self.piece();
         let mass: f64 = piece.iter().map(|f| f.mass.mass).sum();
         let (cells, height) = (piece.len(), centre(&piece).0.y);
+        self.snap_point = fracture_centre(&piece);
         self.piece_cells = cells;
         self.break_height = height;
         self.piece_share = 100.0 * mass / loose;
@@ -226,7 +296,8 @@ impl BranchBreak {
 }
 
 impl Scene for BranchBreak {
-    fn step(&mut self, dt: f64) -> Result<()> {
+    fn step(&mut self, frame: f64) -> Result<()> {
+        let dt = if self.slow() { frame / SLOW } else { frame };
         if self.phase == Phase::Settling && self.tree.time + 1e-9 >= SETTLE {
             self.start_load();
         }
@@ -254,6 +325,7 @@ impl Scene for BranchBreak {
         if self.break_time.is_some() {
             self.swing.push((self.tree.time, self.rooted_speed()));
         }
+        self.follow(frame);
         Ok(())
     }
 
@@ -261,6 +333,15 @@ impl Scene for BranchBreak {
         canvas
             .triangles
             .extend(branch_draw::wood(&self.tree.model, false));
+        canvas.focus = self.focus.is_finite().then_some(self.focus);
+        let since = self.break_time.map_or(f64::NAN, |t| self.tree.time - t);
+        if let Some(point) = self.snap_point.filter(|_| since < BURST) {
+            burst(canvas, point, 0.03 + 0.2 * since, palette::CORAL);
+        }
+        for f in self.piece() {
+            let (a, b, radius) = capsule(f);
+            canvas.capsule(a, b, radius + 0.004, palette::AMBER);
+        }
         if let Some(grab) = self.tree.grab {
             let point = self
                 .tree
@@ -271,7 +352,8 @@ impl Scene for BranchBreak {
                 .pose
                 .transform_point(grab.local_point);
             let pull = (grab.target - point).normalize_or_zero();
-            arrow(canvas, point, pull, 0.06 + 0.04 * self.load, palette::AMBER);
+            canvas.ball(point, 0.022, palette::AMBER);
+            arrow(canvas, point, pull, 0.08 + 0.05 * self.load, palette::AMBER);
         }
         canvas.text(match self.phase {
             Phase::Settling => "tree settling under its own weight".to_string(),
@@ -286,6 +368,9 @@ impl Scene for BranchBreak {
             "pieces     {:6}",
             self.tree.model.components().len()
         ));
+        if self.slow() {
+            canvas.text(format!("slow motion x{SLOW}"));
+        }
         if self.fall.len() >= FIT_FRAMES {
             let (raw, corrected) = self.fall_acceleration();
             canvas.text(format!("fall       {raw:6.2} m/s^2"));
@@ -417,6 +502,23 @@ fn rooted(model: &StrandModel) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// Mean world position of the fracture-face vertices of `cells`, `None` without any.
+fn fracture_centre(cells: &[&Fiber]) -> Option<Vec3> {
+    let points: Vec<Vec3> = cells
+        .iter()
+        .flat_map(|f| {
+            let vertices = f.shape.vertices();
+            f.shape
+                .faces()
+                .iter()
+                .filter(|face| matches!(face.origin, FaceOrigin::Fracture { .. }))
+                .flat_map(move |face| face.vertices.iter().map(move |&i| vertices[i as usize]))
+                .map(|v| f.motion.pose.transform_point(v))
+        })
+        .collect();
+    (!points.is_empty()).then(|| points.iter().sum::<Vec3>() / points.len() as f64)
+}
+
 /// Mass-weighted centre and velocity of `cells`.
 fn centre(cells: &[&Fiber]) -> (Vec3, Vec3) {
     let mass: f64 = cells.iter().map(|f| f.mass.mass).sum();
@@ -528,18 +630,29 @@ fn fall_fit(fall: &[(f64, f64, f64)], drag: f64) -> (f64, f64) {
     (-slope(&raw), -slope(&corrected))
 }
 
+/// Fourteen spikes of `length` out of `centre`, marking the snap.
+fn burst(canvas: &mut Canvas, centre: Vec3, length: f64, color: Color32) {
+    let axes = [Vec3::X, Vec3::Y, Vec3::Z];
+    let diagonals = [-1.0, 1.0]
+        .into_iter()
+        .flat_map(|y| [-1.0, 1.0].map(|z| Vec3::new(1.0, y, z).normalize()));
+    for d in axes.into_iter().chain(diagonals) {
+        canvas.cylinder(centre - d * length, centre + d * length, 0.005, color);
+    }
+}
+
 /// Arrow of `length` from `tail` along the unit `direction`, the head at the far end.
 fn arrow(canvas: &mut Canvas, tail: Vec3, direction: Vec3, length: f64, color: Color32) {
-    let head = 0.045_f64.min(0.5 * length);
+    let head = 0.07_f64.min(0.5 * length);
     let tip = tail + direction * length;
     let base = tip - direction * head;
-    canvas.cylinder(tail, base, 0.006, color);
+    canvas.cylinder(tail, base, 0.011, color);
     let side = direction.any_orthonormal_vector();
     let up = direction.cross(side);
     let mut points: Vec<_> = (0..16)
         .map(|i| {
             let a = std::f64::consts::TAU * f64::from(i) / 16.0;
-            base + (side * a.cos() + up * a.sin()) * 0.018
+            base + (side * a.cos() + up * a.sin()) * 0.03
         })
         .collect();
     points.push(tip);
@@ -613,6 +726,11 @@ mod tests {
         let tree = super::super::apple_tree_model::build(SOURCE, DEFAULT_LIMBS).unwrap();
         let all = rooted(&tree.model);
         assert_eq!(all.len(), tree.model.fibers().len());
+        let cells: Vec<_> = tree.model.fibers().iter().collect();
+        assert!(
+            fracture_centre(&cells).is_none(),
+            "an intact tree has no fracture faces"
+        );
         let mut bonds = tree.model.bonds().to_vec();
         let bond = bonds.iter_mut().find(|b| b.fibers == [9, 10]);
         bond.expect("the upper leader holds cell 10 through cell 9")
