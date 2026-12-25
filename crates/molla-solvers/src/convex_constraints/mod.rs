@@ -64,7 +64,8 @@ pub struct ConvexSolverConfig {
     pub integrator: Integrator,
     /// Maximum solver iterations.
     pub iterations: usize,
-    /// Scaled cost-improvement and gradient tolerance.
+    /// Primal solves stop once half the Newton decrement is at most
+    /// `tolerance * max(1, |cost|)`; PGS stops on its scaled cost decrease.
     pub tolerance: Real,
     /// Maximum line-search evaluations per iteration.
     pub ls_iterations: usize,

@@ -177,8 +177,9 @@ pub(crate) fn has_mixed_stops(
     }))
 }
 
-/// Re-linearised stop reactions, reporting the residual of the last iterate
-/// when the passes run out.
+/// Re-linearised stop reactions over the predicted rotations. When those
+/// passes do not settle, they restart from a reaction linearised at the
+/// step's start rotation.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops(
     model: &Model,
@@ -188,17 +189,51 @@ fn react_mixed_stops(
     dt: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<RowSolveStats> {
+    let initial = acceleration.to_vec();
+    let predicted = settle_mixed_stops(model, state, articulation, acceleration, dt, mass, false)?;
+    if predicted.converged {
+        return Ok(predicted);
+    }
+    acceleration.copy_from_slice(&initial);
+    let anchored = settle_mixed_stops(model, state, articulation, acceleration, dt, mass, true)?;
+    let mut refined =
+        settle_mixed_stops(model, state, articulation, acceleration, dt, mass, false)?;
+    if !refined.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limit reaction".into(),
+        ));
+    }
+    refined.passes += predicted.passes + anchored.passes;
+    refined.solves += predicted.solves + anchored.solves;
+    Ok(refined)
+}
+
+/// Passes of [`react_mixed_stops_iteration`] until its residual meets the
+/// tolerance, stops being finite, or the passes run out.
+#[allow(clippy::too_many_arguments)]
+fn settle_mixed_stops(
+    model: &Model,
+    state: &State,
+    articulation: usize,
+    acceleration: &mut [Real],
+    dt: Real,
+    mass: &mut crate::joint_mass::JointMass<'_>,
+    anchored: bool,
+) -> Result<RowSolveStats> {
     let mut stats = RowSolveStats::default();
     loop {
         let solve = stats.passes < MIXED_PASSES;
-        let residual =
-            react_mixed_stops_iteration(model, state, articulation, acceleration, dt, mass, solve)?;
-        if !residual.is_finite() {
-            return Err(Error::Solver(
-                "non-finite mixed joint limit reaction".into(),
-            ));
-        }
-        if residual > MIXED_TOLERANCE && solve {
+        let residual = react_mixed_stops_iteration(
+            model,
+            state,
+            articulation,
+            acceleration,
+            dt,
+            mass,
+            solve,
+            anchored,
+        )?;
+        if residual > MIXED_TOLERANCE && residual.is_finite() && solve {
             stats.passes += 1;
             continue;
         }
@@ -211,6 +246,7 @@ fn react_mixed_stops(
 
 /// Relative violation of the stop rows at `acceleration` (infinite when they
 /// are not finite), then one stop reaction when `solve` and above tolerance.
+/// `anchored` linearises every angular stop at the step's start rotation.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops_iteration(
     model: &Model,
@@ -220,6 +256,7 @@ fn react_mixed_stops_iteration(
     dt: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
     solve: bool,
+    anchored: bool,
 ) -> Result<Real> {
     use crate::rigid_rows::Domain;
     let starts = model.articulation_start.host()?;
@@ -316,7 +353,7 @@ fn react_mixed_stops_iteration(
             let rate =
                 Vec3::from_slice(&predicted[start - first + angular..start - first + angular + 3]);
             let half_delta = rate * (0.5 * advance);
-            let nonlinear = !(angular..angular + 3).any(locked);
+            let nonlinear = !anchored && !(angular..angular + 3).any(locked);
             let rotation = if nonlinear {
                 Quat::from_xyzw(half_delta.x, half_delta.y, half_delta.z, 1.).normalize() * initial
             } else {
