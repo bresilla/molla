@@ -1,0 +1,174 @@
+use crate::harness::prelude::*;
+use molla_core::{BodyId, WorldId};
+use molla_sim::{Contacts, Control, Model, ModelBuilder, State};
+use molla_solvers::{Solver, VbdSolver};
+
+pub const SPEC: Spec = Spec {
+    name: "vbd_cable",
+    about: "VBD cable of 48 particles pinned at one end, released horizontal: it swings down and drapes on the floor.",
+    look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves and the cable never stretches.",
+    view: View::Orbit {
+        start: camera([0.6, 1.0, 0.0], 5.0, 0.35, 0.18),
+        rate: 0.03,
+    },
+    seconds: 10.0,
+    build,
+};
+
+const COUNT: usize = 48;
+const LENGTH: f64 = 2.6;
+const PIN: Vec3 = Vec3::new(-0.6, 2.1, 0.0);
+const RADIUS: f64 = 0.025;
+const MASS: f64 = 0.03;
+const MAX_STRETCH: f64 = 0.01;
+const DT: f64 = 1.0 / 240.0;
+
+struct VbdCable {
+    model: Model,
+    state: State,
+    next: State,
+    control: Control,
+    contacts: Contacts,
+    solver: VbdSolver,
+    rest: f64,
+    max_stretch: f64,
+    pin_drift: f64,
+    lowest: f64,
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.15);
+    let mut ids = Vec::with_capacity(COUNT);
+    for i in 0..COUNT {
+        let t = i as f64 / (COUNT - 1) as f64;
+        let at = PIN + Vec3::new(LENGTH * t, 0.0, -0.4 * t * t);
+        ids.push(b.add_particle(at, MASS, RADIUS, WorldId(0)));
+    }
+    let cable = b.add_cable(&ids, 5.0e5, MAX_STRETCH);
+    b.set_cable_bending_stiffness(cable, 1.0e2);
+    b.pin_particle(ids[0]);
+    b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)?;
+    let model = b.build()?;
+    let state = model.state()?;
+    let next = model.state()?;
+    let control = model.control();
+    let q = state.particle_q.host()?;
+    let rest = (q[1] - q[0]).length();
+    Ok(Box::new(VbdCable {
+        model,
+        state,
+        next,
+        control,
+        contacts: Contacts::with_capacity(64),
+        solver: VbdSolver::new_cpu()
+            .with_iterations(18)
+            .with_contact_stiffness(2.0e5),
+        rest,
+        max_stretch: 0.0,
+        pin_drift: 0.0,
+        lowest: f64::INFINITY,
+    }))
+}
+
+impl VbdCable {
+    fn points(&self) -> Vec<Vec3> {
+        self.state
+            .particle_q
+            .host()
+            .map(<[Vec3]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    fn stretch(points: &[Vec3], rest: f64) -> f64 {
+        points
+            .windows(2)
+            .map(|w| (w[1] - w[0]).length() / rest - 1.0)
+            .fold(0.0, f64::max)
+    }
+}
+
+impl Scene for VbdCable {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        for _ in 0..(dt / DT).round() as usize {
+            Solver::step(
+                &mut self.solver,
+                &self.model,
+                &self.state,
+                &self.control,
+                &self.contacts,
+                DT,
+                &mut self.next,
+            )?;
+            std::mem::swap(&mut self.state, &mut self.next);
+        }
+        let points = self.points();
+        self.max_stretch = self.max_stretch.max(Self::stretch(&points, self.rest));
+        self.pin_drift = self.pin_drift.max((points[0] - PIN).length());
+        self.lowest = points
+            .iter()
+            .map(|p| p.y - RADIUS)
+            .fold(self.lowest, f64::min);
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.cylinder(
+            PIN.with_y(0.0) - Vec3::Z * 0.25,
+            PIN - Vec3::Z * 0.25,
+            0.04,
+            palette::STEEL,
+        );
+        canvas.cylinder(PIN - Vec3::Z * 0.25, PIN, 0.03, palette::STEEL);
+        canvas.ball(PIN, 0.05, palette::GRAPHITE);
+        let points = self.points();
+        for (i, pair) in points.windows(2).enumerate() {
+            let colour = palette::mix(palette::TEAL, palette::VIOLET, i as f64 / COUNT as f64);
+            canvas.capsule(pair[0], pair[1], RADIUS, colour);
+        }
+        canvas.text(format!(
+            "max segment stretch {:7.3} %",
+            100.0 * Self::stretch(&points, self.rest)
+        ));
+        canvas.text(format!(
+            "pinned end drift    {:9.2e} m",
+            (points[0] - PIN).length()
+        ));
+        let speed = self.state.particle_qd.host().map_or(f64::NAN, |v| {
+            v.iter().map(|v| v.length()).fold(0.0, f64::max)
+        });
+        canvas.text(format!("fastest particle    {speed:7.3} m/s"));
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        let finite = self.state.particle_q.host()?.iter().all(|p| p.is_finite())
+            && self.state.particle_qd.host()?.iter().all(|v| v.is_finite());
+        let clearance = self
+            .points()
+            .iter()
+            .map(|p| p.y - RADIUS)
+            .fold(f64::INFINITY, f64::min);
+        Ok(Sample {
+            finite,
+            energy: None,
+            clearance: Some(clearance),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let speed = self.state.particle_qd.host().map_or(f64::NAN, |v| {
+            v.iter().map(|v| v.length()).fold(0.0, f64::max)
+        });
+        vec![
+            Check::at_most(
+                "max segment stretch vs hard cap",
+                100.0 * self.max_stretch,
+                100.0 * MAX_STRETCH,
+                "%",
+            ),
+            Check::at_most("pinned end drift", self.pin_drift * 1e3, 1e-3, "mm"),
+            Check::at_most("lowest surface above floor", self.lowest * 1e3, 30.0, "mm"),
+            Check::at_most("fastest particle at the end", speed, 0.2, "m/s"),
+        ]
+    }
+}

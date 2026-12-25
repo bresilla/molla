@@ -1695,6 +1695,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "molla-examples"
+version = "0.0.1"
+dependencies = [
+ "bytemuck",
+ "eframe",
+ "image",
+ "molla-autograd",
+ "molla-compute",
+ "molla-core",
+ "molla-geometry",
+ "molla-granular",
+ "molla-math",
+ "molla-optim",
+ "molla-sensors",
+ "molla-sim",
+ "molla-solvers",
+ "molla-vehicle",
+ "pollster",
+ "serde_json",
+]
+
+[[package]]
 name = "molla-fem"
 version = "0.0.1"
 dependencies = [
@@ -1857,28 +1879,6 @@ name = "molla-vehicle"
 version = "0.0.1"
 dependencies = [
  "molla-math",
-]
-
-[[package]]
-name = "molla_cables"
-version = "0.0.1"
-dependencies = [
- "bytemuck",
- "eframe",
- "image",
- "molla-autograd",
- "molla-compute",
- "molla-core",
- "molla-geometry",
- "molla-granular",
- "molla-math",
- "molla-optim",
- "molla-sensors",
- "molla-sim",
- "molla-solvers",
- "molla-vehicle",
- "pollster",
- "serde_json",
 ]
 
 [[package]]

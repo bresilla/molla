@@ -1,9 +1,62 @@
-# Examples and gallery
+# Examples
 
-molla is a library; everything you can run lives in crate examples, in the
-`bin/molla_cables` showcase package, and in the headless gallery.
+molla is a library. Everything you can watch lives in the top-level `examples/` package
+(`molla-examples`): one runner binary over every example, grouped by topic under
+`examples/src/<topic>/`. The crate examples under `crates/*/examples` are short API
+snippets.
 
-## `step_scene`: build, step, read
+## The runner
+
+```sh
+make examples-list                       # topic, kind, name and one line per example
+make examples-list TOPIC=trees
+make example NAME=apple_tree             # an app's own window and tools
+make example NAME=apple_tree ARGS='--verify-tools'
+make example NAME=pendulum               # a scene played live: Space pauses, R restarts
+make verify-example NAME=pendulum        # headless checks, exit 1 on any failure
+make verify-examples [TOPIC=vehicles]    # every example, one process each
+make record-example NAME=pendulum [SECONDS=10]   # 1920x1080 H.264 into EXAMPLES_OUT
+make record-examples
+make test-examples                       # registry, harness and helper unit tests
+```
+
+The binary takes the same commands: `molla-examples list | verify | record | run`.
+`RUN_WITH` prefixes every run (the `nixVulkan` wrapper by default; empty on NixOS hosts with
+a system Vulkan driver).
+
+There are two kinds of example:
+
+- **scenes** implement the harness `Scene` contract (`step`, `draw`, `sample`,
+  `checks`): `verify` steps them headless and checks their invariants, `record` writes the
+  same frames to video, `run` plays them in a window. The scene list and every check are on
+  [Scenes and checks](./scenes.md).
+- **apps** have their own window and tools (cut, break, grab, orbit, sliders) and their own
+  command-line modes after `ARGS=`, plus a headless `verify` and `record` through the same
+  runner.
+
+| Topic | Examples |
+|---|---|
+| `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs |
+| `contact` | box_pyramid, brick_wall, collision_pour |
+| `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts |
+| `rods` | vbd_cable, rope_bridge, cargo_bridge, app [cable_lab](./cable_lab.md) |
+| `cloth` | hammock, cloth_table, cloth_snap, flags |
+| `soft` | jelly_cube, jelly_stairs |
+| `fluids` | dam_break_boxes |
+| `sand` | sand_pour, sand_collapse, sand_silo, sand_impact, sand_wheel, sand_footprint |
+| `sensors` | sensor_arm, sensor_rover, sensor_field, radar_traffic, ultrasonic_barn, sonar_survey |
+| `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
+| `gradients` | ilqr_cartpole, ilqr_arm |
+| `actuators` | tendon_rig, muscle_arm |
+| `drones` | quadrotor, app [drone_orchard](./drone_orchard.md) |
+| `trees` | apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
+| `space` | apps space_docking and starship |
+
+Every new feature lands with an example here: a scene with verify checks and a video.
+
+## Crate examples
+
+### `step_scene`: build, step, read
 
 ```bash
 cargo run -p molla --example step_scene
@@ -47,35 +100,3 @@ Other `molla` examples:
 
 Run them with `cargo run --release -p molla --example NAME`.
 
-## `bin/molla_cables` showcases
-
-`bin/molla_cables` is an eframe/egui application with its own `wgpu`
-renderer (`src/studio.rs`) and offscreen ffmpeg capture
-(`src/video_capture.rs`). Its binaries:
-
-| Binary | Make target | Shows |
-|---|---|---|
-| `molla_cables` | `make run-cables` | branch and cable interaction |
-| `molla_apple_tree` | `make run-apple-tree` | an apple tree built from a characterised tree |
-| `molla_leafy_tree` | `make run-leafy-tree` | a leafy tree with foliage and fracture preview |
-| `molla_drone_orchard` | `make run-drone-orchard` | a drone flying an orchard, spray mission (`make run-ag-orchard`) |
-| `molla_space_docking` | `make run-space-docking`, `make capture-space-docking` | spacecraft docking on `RigidWorld` with the space devices |
-| `molla_starship` | | two-stage launch vehicle on the rocket devices |
-| `molla_arm_ik` | | interactive 7-DOF arm with IK and gravity compensation |
-| `molla_arm_swarm` | | 100 arms stepped by `VectorizedArmEnv` |
-| `molla_foliage_bake` | | bakes leaf atlases into packed foliage textures |
-
-GPU runs go through `nixVulkan` (the Makefile's `RUN_WITH`).
-
-## Gallery
-
-`molla_gallery` (also in `bin/molla_cables`) renders one scene per file under
-`src/gallery/`, headless, and checks a physical invariant for each:
-
-```bash
-cargo run -p molla_cables --bin molla_gallery -- --list
-make capture-gallery SCENE=pendulum
-make verify-gallery
-```
-
-The scene list, invariants and videos are on the [gallery page](../gallery.md).

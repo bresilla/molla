@@ -60,13 +60,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         if let Ok(p) = world.profile_substeps(dt, 64) {
             println!(
-                "    gpu per substep: p2g {:.3}  grid {:.3}  g2p {:.3}  sort {:.3} ({} sorts / 64)  total {:.3} ms",
+                "    gpu per substep: blocks {:.3}  p2g {:.3}  grid {:.3}  g2p {:.3}  sort {:.3} ({} sorts / 64)  total {:.3} ms  {:?}",
+                p.blocks_ms,
                 p.p2g_ms,
                 p.grid_ms,
                 p.g2p_ms,
                 p.sort_ms,
                 p.sorts,
-                p.total_ms()
+                p.total_ms(),
+                world.grid_usage()
             );
         }
     }

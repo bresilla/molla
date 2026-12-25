@@ -84,7 +84,7 @@
 //!   pipeline (locate, P2G, grid-update, viscous-smoothing, BCs, G2P)
 //!   on the device. Mirrors the CPU mathematics exactly; the only
 //!   semantic delta is f32 vs f64 round-off. See
-//!   [`ApicHybrid::step_gpu`].
+//!   `ApicHybrid::step_gpu` (`gpu` feature).
 //! - **No particle re-seeding** if a tet empties (particles can drift
 //!   slightly out of bounds when the explicit advect overshoots a
 //!   wall). The `falling-particles-settle` contract test clamps to

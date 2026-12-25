@@ -2,13 +2,13 @@
 
 molla is split into crates by functionality, not by CPU versus GPU. The
 umbrella crate `molla` holds no code: it re-exports each member crate under a
-short module name and adds `molla::prelude`. `bin/molla_cables` is a
-separate showcase package that depends on the member crates directly.
+short module name and adds `molla::prelude`. `examples/` is a
+separate example package that depends on the member crates directly.
 
 ```
             ┌────────────────────┐        ┌────────────────────┐
-            │       molla        │        │   molla_cables     │
-            │ re-exports+prelude │        │ bin/molla_cables   │
+            │       molla        │        │   molla-examples   │
+            │ re-exports+prelude │        │ examples/          │
             └─────────┬──────────┘        └─────────┬──────────┘
                       │                             │
                       ▼                             ▼
@@ -64,7 +64,7 @@ separate showcase package that depends on the member crates directly.
 [workspace]
 resolver = "2"
 members = [
-    "bin/molla_cables",
+    "examples",
     "crates/molla-core",
     "crates/molla-math",
     "crates/molla-storage",
