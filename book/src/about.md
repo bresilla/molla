@@ -61,8 +61,8 @@ substantial change, please:
      where appropriate.
    - Use `crates/molla` tests/benches only for top-level coverage that
      goes through the `molla::prelude`.
-   - If the feature has a user-visible behaviour: a gallery scene in
-     `bin/molla_cables` (see [the gallery](./gallery.md)).
+   - Every feature gets an example in `examples/src/<topic>/` with verify checks
+     and a video (see [Examples](./examples/overview.md)).
 
 ## License
 

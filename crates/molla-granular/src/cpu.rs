@@ -1,5 +1,7 @@
 //! Single-threaded host implementation of the GPU substep, for small reference runs.
 
+use std::collections::HashMap;
+
 use glam::{Mat3, Vec3};
 
 use crate::collider::Collider;
@@ -32,7 +34,7 @@ pub struct CpuGranular {
     /// Grids for [`ColliderShape::Grid`](crate::ColliderShape::Grid) colliders, by [`SdfId`](crate::SdfId).
     pub grids: Vec<SdfGrid>,
     pub particles: Vec<CpuParticle>,
-    grid: Vec<[f32; 4]>,
+    grid: HashMap<u64, [f32; 4]>,
 }
 
 fn bspline(fx: Vec3) -> [Vec3; 3] {
@@ -58,7 +60,7 @@ fn friction_project(v: Vec3, n: Vec3, mu: f32) -> Vec3 {
 impl CpuGranular {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Self {
         Self {
-            grid: vec![[0.0; 4]; config.node_count() as usize],
+            grid: HashMap::new(),
             config,
             materials: vec![material],
             colliders: Vec::new(),
@@ -86,9 +88,9 @@ impl CpuGranular {
         }
     }
 
-    fn node(&self, c: [i32; 3]) -> usize {
-        let d = self.config.grid_dims();
-        c[0] as usize + d[0] as usize * (c[1] as usize + d[1] as usize * c[2] as usize)
+    fn node(&self, c: [i32; 3]) -> u64 {
+        let d = self.config.grid_dims().map(u64::from);
+        c[0] as u64 + d[0] * (c[1] as u64 + d[1] * c[2] as u64)
     }
 
     /// One substep at time `time` within the current step.
@@ -98,7 +100,7 @@ impl CpuGranular {
         let inv_dx = 1.0 / dx;
         let origin = Vec3::from(cfg.grid_origin());
         let volume = cfg.particle_volume();
-        self.grid.iter_mut().for_each(|g| *g = [0.0; 4]);
+        self.grid.clear();
 
         for p in &self.particles {
             let mass = self.materials[p.material as usize].density * volume;
@@ -115,7 +117,7 @@ impl CpuGranular {
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
                         let m = weight * (p.v * mass + affine * dpos);
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
-                        let g = &mut self.grid[n];
+                        let g = self.grid.entry(n).or_insert([0.0; 4]);
                         g[0] += m.x;
                         g[1] += m.y;
                         g[2] += m.z;
@@ -125,20 +127,19 @@ impl CpuGranular {
             }
         }
 
-        let dims = cfg.grid_dims();
+        let dims = cfg.grid_dims().map(u64::from);
         let eps = 1e-4 * dx;
-        for (idx, g) in self.grid.iter_mut().enumerate() {
+        for (&idx, g) in self.grid.iter_mut() {
             let mass = g[3];
             if mass <= 0.0 {
                 *g = [0.0; 4];
                 continue;
             }
             let mut v = Vec3::new(g[0], g[1], g[2]) / mass + dt * Vec3::from(cfg.gravity);
-            let i = idx as u32;
             let c = [
-                i % dims[0],
-                (i / dims[0]) % dims[1],
-                i / (dims[0] * dims[1]),
+                idx % dims[0],
+                (idx / dims[0]) % dims[1],
+                idx / (dims[0] * dims[1]),
             ];
             let x = origin + Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32) * dx;
             for a in 0..3 {
@@ -188,7 +189,8 @@ impl CpuGranular {
                         let dpos = (Vec3::new(i as f32, j as f32, k as f32) - fx) * dx;
                         let n = self.node([b.x + i as i32, b.y + j as i32, b.z + k as i32]);
                         let g =
-                            Vec3::new(self.grid[n][0], self.grid[n][1], self.grid[n][2]) * weight;
+                            Vec3::from_slice(&self.grid.get(&n).copied().unwrap_or_default()[..3])
+                                * weight;
                         vel += g;
                         bm += Mat3::from_cols(g * dpos.x, g * dpos.y, g * dpos.z);
                     }

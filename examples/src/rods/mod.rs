@@ -1,0 +1,15 @@
+//! Rods and strands: VBD cables, bonded strand bridges and the cable lab.
+
+pub mod cable_lab;
+pub mod cargo_bridge;
+pub mod rope_bridge;
+pub mod vbd_cable;
+
+use crate::catalog::Entry;
+
+pub const EXAMPLES: &[Entry] = &[
+    Entry::Scene(&vbd_cable::SPEC),
+    Entry::Scene(&rope_bridge::SPEC),
+    Entry::Scene(&cargo_bridge::SPEC),
+    Entry::App(&cable_lab::APP),
+];
