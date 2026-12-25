@@ -99,6 +99,8 @@ struct Work {
     passes: usize,
     sweeps: usize,
     factored: bool,
+    /// A stall above `STALLED_ACCEPTED` kept sweeping.
+    persisted: bool,
 }
 
 /// Pivoted `L D L^T` of the unit-diagonal `scaled` matrix, pivoting on the
@@ -476,6 +478,12 @@ const CONVERGED: Real = 1e-10;
 const STALL_SWEEPS: usize = 256;
 /// Scaled residual a stalled iteration still answers with.
 const STALLED_ACCEPTED: Real = 1e-4;
+/// Sweeps of one pass after which an iteration stalled above
+/// `STALLED_ACCEPTED` fails.
+const STALL_BUDGET: usize = 4096;
+/// Growth of the largest impulse since the first stall above
+/// `STALLED_ACCEPTED` at which the iteration fails.
+const STALL_GROWTH: Real = 2.;
 
 /// Solve normal complementarity and maximum-dissipation tangent disks jointly.
 ///
@@ -483,7 +491,9 @@ const STALLED_ACCEPTED: Real = 1e-4;
 /// Normal residual is `v_n + e * min(v_incoming, 0)`. Each tangent disk has radius
 /// `mu * (base_normal_impulse + solved_normal_impulse)`. Normal complementarity
 /// does not include the derivative of that radius. An iteration that stalls
-/// above `STALLED_ACCEPTED` without a sticking fallback is an error.
+/// above `STALLED_ACCEPTED` without a sticking fallback keeps sweeping, and is
+/// an error when it is still above it after `STALL_BUDGET` sweeps or when its
+/// largest impulse grows by `STALL_GROWTH`.
 pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solution> {
     solve_with_velocity(
         gram,
@@ -491,8 +501,8 @@ pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solutio
         domains,
         FrictionVelocity::PostImpact,
         Response::Factor,
+        &mut Work::default(),
     )
-    .map(|(solution, _)| solution)
 }
 
 /// Solve impact friction against the average pre/post impulse relative velocity.
@@ -509,8 +519,8 @@ pub fn solve_midpoint(gram: &[Real], free: &[Real], domains: &[Domain]) -> Resul
         domains,
         FrictionVelocity::Midpoint,
         Response::Factor,
+        &mut Work::default(),
     )
-    .map(|(solution, _)| solution)
 }
 
 /// [`solve_midpoint`] for a `gram` that is positive semidefinite by construction.
@@ -529,21 +539,20 @@ pub(crate) fn solve_midpoint_assembled(
         domains,
         FrictionVelocity::Midpoint,
         Response::Assembled,
+        &mut Work::default(),
     )
-    .map(|(solution, _)| solution)
 }
 
+/// Records its iteration counts in `work`, also when it fails.
 fn solve_with_velocity(
     gram: &[Real],
     free: &[Real],
     domains: &[Domain],
     friction_velocity: FrictionVelocity,
     response: Response,
-) -> Result<(Solution, Work)> {
-    let mut work = Work {
-        factored: validate(gram, free, domains, response)?,
-        ..Work::default()
-    };
+    work: &mut Work,
+) -> Result<Solution> {
+    work.factored = validate(gram, free, domains, response)?;
     let n = free.len();
     let mut shifted = free.to_vec();
     let mut offsets = Vec::with_capacity(domains.len());
@@ -605,6 +614,9 @@ fn solve_with_velocity(
         let (mut converged, mut stalled) = (false, false);
         // The best residual so far and the sweep that last halved it.
         let (mut best, mut best_sweep) = (Real::INFINITY, 0);
+        // The sticking fallback, once searched at a stall above the bar, and
+        // the impulse bound of the sweeps after it.
+        let (mut fallback, mut bound) = (None, Real::INFINITY);
         for sweep in 0..32768 {
             work.sweeps += 1;
             for (b, &domain) in domains.iter().enumerate() {
@@ -712,13 +724,26 @@ fn solve_with_velocity(
                 (best, best_sweep) = (residual, sweep);
             } else if sweep - best_sweep >= STALL_SWEEPS {
                 stalled = residual <= STALLED_ACCEPTED;
+                if !stalled && fallback.is_none() {
+                    fallback = Some(sticking_active_set(gram, &shifted, domains, &dynamic));
+                    bound = STALL_GROWTH * lambda.iter().fold(0., |m: Real, v| m.max(v.abs()));
+                }
+                if stalled || matches!(fallback, Some(Some(_))) || sweep + 1 >= STALL_BUDGET {
+                    break;
+                }
+                work.persisted = true;
+            }
+            if lambda.iter().any(|v| v.abs() > bound) {
+                stalled = false;
                 break;
             }
         }
         // The exact sticking set answers a small stalled problem; a larger one
         // keeps the stalled impulses when they are close enough.
         if !converged {
-            if let Some(candidate) = sticking_active_set(gram, &shifted, domains, &dynamic) {
+            let candidate =
+                fallback.unwrap_or_else(|| sticking_active_set(gram, &shifted, domains, &dynamic));
+            if let Some(candidate) = candidate {
                 lambda = candidate;
                 for (b, &domain) in domains.iter().enumerate() {
                     if matches!(domain, Domain::Contact(_)) {
@@ -756,6 +781,7 @@ fn solve_with_velocity(
                 passes = work.passes,
                 sweeps = work.sweeps,
                 factored = work.factored,
+                persisted = work.persisted,
                 "impact solve"
             );
             let solution = Solution {
@@ -763,7 +789,7 @@ fn solve_with_velocity(
                 dynamic,
                 sticking,
             };
-            return Ok((solution, work));
+            return Ok(solution);
         }
     }
     Err(Error::Solver(
@@ -1649,12 +1675,14 @@ mod tests {
                     })
                 })
             };
-            let (promoted, work) = solve_with_velocity(
+            let mut work = Work::default();
+            let promoted = solve_with_velocity(
                 &gram,
                 &free,
                 &domains(false),
                 FrictionVelocity::Midpoint,
                 Response::Factor,
+                &mut work,
             )
             .unwrap();
             let reference = solve_midpoint(&gram, &free, &domains(true)).unwrap();
@@ -1736,24 +1764,81 @@ mod tests {
 
     #[test]
     fn falling_wall_impact_work_stays_bounded() {
-        for (columns, courses, slide, grip, passes, sweeps) in [
-            (10, 3, 1., 0.7, 1, 308),
-            (10, 3, 0.3, 0.9, 2, 1474),
-            (4, 7, 0., 0.7, 1, 972),
+        for (columns, courses, slide, grip, passes, sweeps, persisted) in [
+            (10, 3, 1., 0.7, 1, 308, false),
+            (10, 3, 0.3, 0.9, 2, 1474, false),
+            (4, 7, 0., 0.7, 1, 972, false),
+            (4, 7, 0.6, 0.7, 1, 1007, true),
         ] {
             let (gram, free, domains) = falling_wall(columns, courses, slide, grip);
             assert!(free.len() >= 500);
-            let (_, work) = solve_with_velocity(
+            let mut work = Work::default();
+            solve_with_velocity(
                 &gram,
                 &free,
                 &domains,
                 FrictionVelocity::Midpoint,
                 Response::Assembled,
+                &mut work,
             )
             .unwrap();
+            assert_eq!(work.persisted, persisted);
             assert!(!work.factored);
             assert!(work.passes <= passes, "{work:?}");
             assert!(4 * work.sweeps <= 5 * sweeps, "{work:?}");
         }
+    }
+
+    #[test]
+    fn a_stall_above_the_bar_fails_after_the_sweep_budget() {
+        let mut gram = vec![0.; 16];
+        for i in 0..3 {
+            gram[i * 5] = 1.;
+        }
+        let free = [-2., 0.3, 0., 20.];
+        let domains = [
+            Domain::Contact(Contact {
+                incoming_normal_velocity: -2.,
+                ..contact()
+            }),
+            Domain::Bilateral,
+        ];
+        let mut work = Work::default();
+        let result = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::Midpoint,
+            Response::Factor,
+            &mut work,
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Solver(message)) if message.contains("did not converge")
+        ));
+        assert!(work.persisted);
+        assert_eq!((work.passes, work.sweeps), (1, STALL_BUDGET));
+    }
+
+    #[test]
+    fn a_diverging_stall_fails_when_its_impulses_grow() {
+        let gram = [1.; 4];
+        let free = [-0.02, 0.];
+        let domains = [Domain::Nonnegative, Domain::Bilateral];
+        let mut work = Work::default();
+        let result = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::PostImpact,
+            Response::Factor,
+            &mut work,
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Solver(message)) if message.contains("did not converge")
+        ));
+        assert!(work.persisted);
+        assert!(work.sweeps < STALL_BUDGET / 2, "{work:?}");
     }
 }
