@@ -289,7 +289,7 @@ impl Scene for Split {
             .fold(Vec3::ZERO, |a, b| a + b)
             / self.runs.len() as f64;
         canvas.focus = Some(Vec3::new(centre.x + 4.0, 0.5, 0.0));
-        let lift = 0.005;
+        let lift = car::DECAL;
         for k in 0..10 {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             let z1 = z0 + 0.5 * LANE;
