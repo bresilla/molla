@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
         start: camera([0.16, 0.06, 0.03], 0.62, 0.3, 0.28),
         rate: 0.03,
     },
-    seconds: 4.0,
+    seconds: 5.0,
     build,
 };
 

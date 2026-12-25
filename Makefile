@@ -1136,12 +1136,12 @@ clean:
 # Granular media (crates/molla-granular). GPU lanes use the system Vulkan ICD
 # when it exists and fall back to RUN_WITH; extra args go in A.
 #   make test-granular-gpu A=free_fall
-#   make capture-sand-pour GRANULAR_VIDEO_DIR=target/videos
-#   make verify-granular-video V=target/granular/sand_pour.mp4
+#   make record-example NAME=sand_pour
+#   make verify-granular-video V=target/examples/sand_pour.mp4
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-pour capture-sand-collapse capture-sand-silo capture-sand-impact capture-sand-wheel capture-sand-footprint capture-sand-castle capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1183,27 +1183,6 @@ test-granular-coupling:
 
 bench-granular:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_bench -- $(A)
-
-capture-sand-pour:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_pour -- $(GRANULAR_VIDEO_DIR)/sand_pour.mp4 $(A)
-
-capture-sand-collapse:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_collapse -- $(GRANULAR_VIDEO_DIR)/sand_collapse.mp4
-
-capture-sand-silo:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_silo -- $(GRANULAR_VIDEO_DIR)/sand_silo.mp4
-
-capture-sand-impact:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_impact -- $(GRANULAR_VIDEO_DIR)/sand_impact.mp4
-
-capture-sand-wheel:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_wheel -- $(GRANULAR_VIDEO_DIR)/sand_wheel.mp4
-
-capture-sand-footprint:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_footprint -- $(GRANULAR_VIDEO_DIR)/sand_footprint.mp4
-
-capture-sand-castle:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_castle -- $(GRANULAR_VIDEO_DIR)/sand_castle.mp4
 
 capture-sand-mound:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_mound -- $(GRANULAR_VIDEO_DIR)/sand_mound.mp4
@@ -1325,13 +1304,6 @@ help:
 	@echo "  test-granular-field     Four-wheel cart ruts a 10 m x 4 m bed; step time and memory"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
-	@echo "  capture-sand-pour Render the sand pour video (GRANULAR_VIDEO_DIR=, A=seconds)"
-	@echo "  capture-sand-collapse Render the layered column collapse video (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-silo Render the layered silo discharge video (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-impact Render steel balls dropped into a sand bed, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-wheel  Render a wheel driven at fixed slip through sand, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-footprint Render a shoe-sole SDF stamp pressed into sand, in section (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-castle Render dry and damp sand castles side by side (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-mound Render a steel ball driven through dry and damp mounds, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-stamp Render a waffle stamp pressed into dry and damp beds (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-field Render a cart rutting a 24 m x 3.5 m bed on the sparse grid (A=length width cell load)"
