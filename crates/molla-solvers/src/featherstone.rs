@@ -1371,7 +1371,8 @@ impl FeatherstoneSolver {
     /// for the articulations in `mask`, after scaling each one's rates in
     /// `output` so their kinetic energy at `input`'s pose equals that at the
     /// pose from which the Euler map of the rates over `dt` reaches `output`'s
-    /// pose; `None` for Euler or an empty mask.
+    /// pose; `None` for Euler or an empty mask. A floating articulation scales
+    /// only the part of its rates that carries no momentum at `input`'s pose.
     fn integrated(
         &self,
         model: &Model,
@@ -1419,16 +1420,30 @@ impl FeatherstoneSolver {
                 .map(|i| rates[i] * (0..n).map(|j| matrix[i * n + j] * rates[j]).sum::<Real>())
                 .sum::<Real>()
         };
+        let floating = crate::rigid_momentum::floating_articulations(model)?;
         let mut scaled = qd.clone();
         for art in (0..mask.len()).filter(|&art| mask[art]) {
             let span = dofs[starts[art] as usize] as usize..dofs[starts[art + 1] as usize] as usize;
             let rates = &qd[span.clone()];
-            let at_start = energy(start.matrix(art)?, rates);
-            let at_origin = energy(reached.matrix(art)?, rates);
-            if at_start > 0. && at_origin.is_finite() && at_origin >= 0. {
-                let scale = (at_origin / at_start).sqrt();
-                for rate in &mut scaled[span] {
-                    *rate *= scale;
+            let matrix = start.matrix(art)?;
+            let n = rates.len();
+            // Root rates that carry the articulation's momentum rigidly at the start pose.
+            let mut locked = vec![0.0; n];
+            if floating.get(art).copied().unwrap_or(false) && n >= 6 {
+                let root: Vec<Real> = (0..36).map(|k| matrix[(k / 6) * n + k % 6]).collect();
+                let momentum: Vec<Real> = (0..6)
+                    .map(|i| (0..n).map(|j| matrix[i * n + j] * rates[j]).sum())
+                    .collect();
+                locked[..6]
+                    .copy_from_slice(&crate::rigid_impulse::solve_mass(&root, &momentum, 6)?);
+            }
+            let moving: Vec<Real> = rates.iter().zip(&locked).map(|(v, l)| v - l).collect();
+            let at_start = energy(matrix, &moving);
+            let at_origin = energy(reached.matrix(art)?, rates) - energy(matrix, &locked);
+            if at_start > 1e-12 * energy(matrix, rates) && at_origin.is_finite() {
+                let scale = (at_origin.max(0.) / at_start).sqrt();
+                for ((rate, lock), motion) in scaled[span].iter_mut().zip(&locked).zip(&moving) {
+                    *rate = lock + scale * motion;
                 }
             }
         }
