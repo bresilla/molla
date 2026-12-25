@@ -176,7 +176,7 @@ impl ResidentCoulombDisks {
                             wgpu::BufferBindingType::Uniform
                         } else {
                             wgpu::BufferBindingType::Storage {
-                                read_only: binding < 5 || binding >= 10,
+                                read_only: !(5..10).contains(&binding),
                             }
                         },
                         has_dynamic_offset: false,
