@@ -1685,7 +1685,7 @@ impl FeatherstoneKernel {
                 "external prediction articulation dispatch limit".into(),
             ));
         }
-        let build = |device: &wgpu::Device| {
+        let build = |device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>| {
             Ok(FeatherstoneProgram::with_rate_precision_cached(
                 device,
                 capacity,
@@ -1695,7 +1695,7 @@ impl FeatherstoneKernel {
                 false,
                 FeatherstonePasses::PairedExternalPrediction,
                 true,
-                engine.pipeline_cache(),
+                cache,
                 None,
                 quaternion_joints,
             ))
@@ -1710,7 +1710,7 @@ impl FeatherstoneKernel {
             build,
         )?;
         #[cfg(target_arch = "wasm32")]
-        let program = build(device)?;
+        let program = build(device, None)?;
         Ok(Self::from_program(
             device, queue, model, offsets, rows, &program,
         ))
@@ -1774,7 +1774,7 @@ impl FeatherstoneKernel {
             Self::paired_drift_build_variant()
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let program = engine.cached_gpu_program(&variant, |device| {
+        let program = engine.cached_gpu_program(&variant, |device, cache| {
             Ok(FeatherstoneProgram::with_options(
                 device,
                 joint_capacity,
@@ -1783,7 +1783,7 @@ impl FeatherstoneKernel {
                 execution,
                 paired_rates,
                 unrestricted,
-                engine.pipeline_cache(),
+                cache,
                 specialized_joint_types,
                 quaternion_joints,
             ))
