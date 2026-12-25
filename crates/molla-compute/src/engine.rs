@@ -357,11 +357,23 @@ impl Engine {
     }
 }
 
-fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine> {
+/// The process-wide wgpu instance for `backends`, created on first use.
+fn shared_instance(backends: wgpu::Backends) -> wgpu::Instance {
+    static INSTANCES: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
+    let mut instances = INSTANCES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, instance)) = instances.iter().find(|(b, _)| *b == backends) {
+        return instance.clone();
+    }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
+    instances.push((backends, instance.clone()));
+    instance
+}
+
+fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine> {
+    let instance = shared_instance(backends);
 
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         apply_limit_buckets: false,
@@ -443,6 +455,73 @@ mod loss_tests {
                 .to_string()
                 .contains("first loss")
         );
+    }
+
+    /// Device memory this process holds, in MiB, when `nvidia-smi` lists it.
+    fn process_memory_mib() -> Option<u64> {
+        let output = std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok()?;
+        let pid = std::process::id().to_string();
+        String::from_utf8(output.stdout)
+            .ok()?
+            .lines()
+            .filter_map(|line| line.split_once(','))
+            .find(|(p, _)| p.trim() == pid)?
+            .1
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// Creates and drops 48 engines one after another with none kept alive, past the
+    /// roughly 22 releases of the last wgpu Instance after which the NVIDIA ICD stops
+    /// listing its adapter. Every engine must match the first one's adapter kind, and this
+    /// process's device memory with one engine alive must return to its first value.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires GPU; run via make test-engine-adapter-gpu"]
+    fn gpu_engines_keep_their_adapter_and_release_memory_when_dropped() {
+        let open = |round: usize, software: Option<bool>| {
+            let engine = Engine::new_gpu().unwrap();
+            drop(
+                engine
+                    .device()
+                    .unwrap()
+                    .create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("engine churn"),
+                        size: 16 << 20,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }),
+            );
+            let info = engine.adapter_info().unwrap();
+            if let Some(software) = software {
+                assert_eq!(info.is_software, software, "round {round}: {}", info.name);
+            }
+            engine
+        };
+        let first = open(0, None);
+        let software = first.adapter_info().unwrap().is_software;
+        let baseline = process_memory_mib();
+        drop(first);
+        for round in 1..48 {
+            drop(open(round, Some(software)));
+        }
+        let last = open(48, Some(software));
+        let after = process_memory_mib();
+        eprintln!("process device memory {baseline:?} MiB before, {after:?} MiB after");
+        if let (Some(before), Some(after)) = (baseline, after) {
+            assert!(
+                after <= before + 64,
+                "{before} MiB before, {after} MiB after"
+            );
+        }
+        assert!(last.check_device().is_ok());
     }
 }
 
