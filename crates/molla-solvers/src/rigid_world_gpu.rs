@@ -489,8 +489,12 @@ impl RigidWorld {
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
         }
-        if self.solver.integrator != crate::Integrator::Euler {
-            return Err(unsupported("RK4 integration"));
+        match self.solver.integrator {
+            crate::Integrator::Euler => {}
+            crate::Integrator::Rk4 => return Err(unsupported("RK4 integration")),
+            crate::Integrator::SymplecticEuler => {
+                return Err(unsupported("symplectic Euler integration"));
+            }
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
