@@ -120,6 +120,18 @@ fn floating(model: &Model, selected: Option<&[bool]>) -> Result<Vec<Floating>> {
     Ok(found)
 }
 
+/// Whether each articulation floats freely, as [`transport`] and [`anchor`] treat it.
+pub(crate) fn floating_articulations(model: &Model) -> Result<Vec<bool>> {
+    let count = model
+        .articulation_count
+        .max(usize::from(model.joint_count > 0));
+    let mut mask = vec![false; count];
+    for floating in floating(model, None)? {
+        mask[floating.art] = true;
+    }
+    Ok(mask)
+}
+
 /// Root rates, in root coordinates, that move the momentum `after` measured on
 /// `state` about `origin` to `target`.
 fn steer(

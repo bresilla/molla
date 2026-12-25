@@ -71,7 +71,8 @@ const CASE: Case = Case {
 /// Driving, cornering with camber, braking on MF, creeping, parked on the
 /// slope, a light wheel, a wheel off every ground, one above the ground, a
 /// locked wheel creeping on a built-up braking slip, a lightly loaded locked
-/// wheel and one reversing.
+/// wheel, one reversing, held brush and MF wheels creeping backwards, and brush
+/// and MF wheels rolling on held slips at half the standstill weight.
 fn cases() -> Vec<Case> {
     vec![
         Case {
@@ -160,6 +161,35 @@ fn cases() -> Vec<Case> {
             tyre: Tyre::Mf,
             velocity: [-6.0, 0.5, 0.0],
             transient: [0.0, -0.03],
+            ..CASE
+        },
+        Case {
+            at: [2.0, -3.0],
+            velocity: [-0.003, 0.002, 0.0],
+            slip: -1.0,
+            transient: [-0.0188, 0.01],
+            ..CASE
+        },
+        Case {
+            at: [-3.0, -4.0],
+            tyre: Tyre::Mf,
+            velocity: [-0.02, -0.01, 0.0],
+            slip: -1.0,
+            transient: [0.02, -0.01],
+            ..CASE
+        },
+        Case {
+            at: [4.0, -8.0],
+            velocity: [0.25, 0.0, 0.0],
+            transient: [-0.05, 0.0],
+            ..CASE
+        },
+        Case {
+            at: [-5.0, 5.0],
+            tyre: Tyre::Mf,
+            velocity: [-0.25, 0.0, 0.0],
+            sink: 0.03,
+            transient: [0.03, 0.0],
             ..CASE
         },
     ]
