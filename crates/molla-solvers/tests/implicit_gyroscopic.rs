@@ -1,6 +1,7 @@
 //! Implicit gyroscopic Euler of the articulated solver: bounded kinetic energy of a struck,
 //! limited ball joint, agreement with a body-frame implicit Euler solve, constant linear
-//! momentum of a free body, the implicit step equation on a floating chain, heavy-top
+//! momentum of a free body, exact world momentum of halved and fallen-back spins under
+//! transport, the implicit step equation on a floating chain, heavy-top
 //! precession and Dzhanibekov flips against their closed forms.
 
 use molla_core::{BodyId, WorldId};
@@ -301,6 +302,74 @@ fn free_body_keeps_its_linear_momentum_with_and_without_transport() {
                 && stats.halvings == 0
                 && stats.fallbacks == 0,
             "transport {transport}: {stats:?}"
+        );
+    }
+}
+
+/// World linear momentum and angular momentum about the origin of `body`.
+fn world_momentum(world: &RigidWorld, body: BodyHandle) -> (Vec3, Vec3) {
+    let mass = world.scene.body_mass_properties(body).unwrap();
+    let pose = world.scene.body_pose(body).unwrap();
+    let v = world.scene.body_velocity(body).unwrap();
+    let r = Mat3::from_quat(pose.rotation);
+    let linear = v.linear * mass.mass;
+    let com = pose.transform_point(mass.local_com);
+    (
+        linear,
+        r * mass.inertia * r.transpose() * v.angular + com.cross(linear),
+    )
+}
+
+#[test]
+fn halved_and_fallen_back_spins_keep_world_momentum_under_transport() {
+    // One 0.01 s step about (1, 1, 1) on central moments (1, 1.3, 0.7): 1e3 rad/s halves, 1e5
+    // rad/s also falls back.
+    let inertia = Vec3::new(1.0, 1.3, 0.7);
+    for (speed, falls_back) in [(1e3, false), (1e5, true)] {
+        let mut scene = RigidScene::new().unwrap();
+        scene.set_gravity(Vec3::ZERO).unwrap();
+        let body = scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_position(Vec3::new(0.0, 1.0, 0.0)),
+                velocity: SpatialVector::new(
+                    Vec3::new(0.3, 0.0, -0.2),
+                    Vec3::ONE.normalize() * speed,
+                ),
+                additional_mass: Some(MassProperties {
+                    mass: 1.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(inertia),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut world = RigidWorld::from_scene(scene).unwrap();
+        world.solver.substeps = 1;
+        world.solver.integrator = Integrator::ImplicitGyroscopic;
+        world.solver.momentum_transport = true;
+        let (p0, l0) = world_momentum(&world, body);
+        let spin = inertia * Vec3::ONE.normalize() * speed;
+        world.step(0.01).unwrap();
+        let stats = world.solver.implicit_stats();
+        assert!(
+            stats.halvings > 0 && (stats.fallbacks > 0) == falls_back,
+            "{speed:e}: {stats:?}"
+        );
+        let (p, l) = world_momentum(&world, body);
+        assert!(
+            (p - p0).length() <= 1e-12 * p0.length(),
+            "{speed:e}: {p:?} against {p0:?}"
+        );
+        assert!(
+            (l - l0).length() <= 1e-12 * l0.length(),
+            "{speed:e}: {l:?} against {l0:?}"
+        );
+        let bound =
+            0.5 * p0.length_squared() + spin.length_squared() / (2.0 * inertia.min_element());
+        let energy = kinetic(&world, body);
+        assert!(
+            energy <= bound * (1.0 + 1e-12),
+            "{speed:e}: {energy} above {bound}"
         );
     }
 }

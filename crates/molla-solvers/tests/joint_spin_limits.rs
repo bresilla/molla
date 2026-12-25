@@ -1,4 +1,5 @@
-//! Ball and D6 angular limits under spins up to a half turn of the Cayley step.
+//! Ball and D6 angular limits under spins up to a half turn of the Cayley step, under Euler
+//! and implicit gyroscopic Euler.
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
@@ -6,7 +7,7 @@ use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{BodyDesc, ColliderDesc, ColliderGeometry, JointDesc, RigidScene};
 use molla_sim::{BodyParams, Contacts, JointType, MassProperties, Model, ModelBuilder};
 use molla_solvers::rigid_world::RigidWorld;
-use molla_solvers::{FeatherstoneSolver, Solver};
+use molla_solvers::{FeatherstoneSolver, ImplicitStats, Integrator, Solver};
 
 const DT: f64 = 0.01;
 const INF: f64 = f64::INFINITY;
@@ -97,8 +98,10 @@ fn model(d6: bool, lower: [f64; 3], upper: [f64; 3]) -> Model {
     builder.build().unwrap()
 }
 
-#[test]
-fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+/// One Featherstone step of every limit set, axis and speed under `integrator`,
+/// asserting finite results and held limits; returns the implicit counters.
+fn featherstone_sweep(integrator: Integrator) -> ImplicitStats {
+    let mut total = ImplicitStats::default();
     for d6 in [false, true] {
         let angular = if d6 { 3 } else { 0 };
         for (lower, upper, locked) in LIMITS {
@@ -110,8 +113,11 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
                         .copy_from_slice(&(axis * speed).to_array());
                     molla_sim::eval_fk(&model, &mut initial).unwrap();
                     let mut next = model.state().unwrap();
-                    let case = format!("d6={d6} lower={lower:?} axis={axis:?} speed={speed:e}");
-                    FeatherstoneSolver::new_cpu()
+                    let case = format!(
+                        "{integrator:?} d6={d6} lower={lower:?} axis={axis:?} speed={speed:e}"
+                    );
+                    let mut solver = FeatherstoneSolver::new_cpu().with_integrator(integrator);
+                    solver
                         .step(
                             &model,
                             &initial,
@@ -121,6 +127,11 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
                             &mut next,
                         )
                         .unwrap_or_else(|error| panic!("{case}: {error}"));
+                    let stats = solver.implicit_stats();
+                    total.solves += stats.solves;
+                    total.skips += stats.skips;
+                    total.halvings += stats.halvings;
+                    total.fallbacks += stats.fallbacks;
                     let q = next.joint_q.host().unwrap();
                     let qd = next.joint_qd.host().unwrap();
                     assert!(q.iter().chain(qd).all(|v| v.is_finite()), "{case}");
@@ -141,6 +152,18 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
             }
         }
     }
+    total
+}
+
+#[test]
+fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+    featherstone_sweep(Integrator::Euler);
+}
+
+#[test]
+fn implicit_gyroscopic_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+    let stats = featherstone_sweep(Integrator::ImplicitGyroscopic);
+    assert!(stats.solves > 0, "{stats:?}");
 }
 
 #[test]

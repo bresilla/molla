@@ -133,14 +133,23 @@ pub enum Integrator {
     /// keeps `q̇*`. The step never returns an error for non-convergence. The
     /// step cannot add kinetic energy where the joint velocity products do no work: a single
     /// body on a fixed-base hinge, slider or ball joint, and a body on a free joint whose
-    /// centre of mass sits at the joint. Everything else is as [`Integrator::Euler`]. Counters
-    /// are [`FeatherstoneSolver::implicit_stats`]. CPU only.
+    /// centre of mass sits at the joint. With momentum transport, the runtime moves each
+    /// floating articulation to its start momentum plus the substep's external impulses,
+    /// read from the bias-free rates `q̇*` and the impulses applied after the solve, so world
+    /// momentum is kept exactly and a free body's kinetic energy is bounded by
+    /// `|L|²/(2·I_min)` rather than by its start. Everything else is as
+    /// [`Integrator::Euler`]. Counters are [`FeatherstoneSolver::implicit_stats`]. CPU only.
     ImplicitGyroscopic,
 }
 
 impl Integrator {
     /// Every integrator.
-    pub const ALL: [Self; 3] = [Self::Euler, Self::Rk4, Self::SymplecticEuler];
+    pub const ALL: [Self; 4] = [
+        Self::Euler,
+        Self::Rk4,
+        Self::SymplecticEuler,
+        Self::ImplicitGyroscopic,
+    ];
 
     /// Whether the integrator's own update conserves the momentum of a free
     /// articulation, so runtime corrections keep it rather than rebuild it.
@@ -161,7 +170,7 @@ pub struct FeatherstoneSolver {
     joint_efforts: Vec<JointEffort>,
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
-    /// Stages and end rates of the latest RK4 substep.
+    /// Stages and end rates of the latest RK4 or implicit gyroscopic substep.
     rk4_trace: RungeKuttaTrace,
     row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
@@ -1097,10 +1106,14 @@ impl FeatherstoneSolver {
         self.momentum_transport && self.integrator.conserves_momentum()
     }
 
-    /// Stages and end rates of the latest RK4 substep, when it recorded them.
+    /// Stages and end rates of the latest RK4 or implicit gyroscopic substep,
+    /// when it recorded them.
     pub(crate) fn runge_kutta_trace(&self) -> Option<&RungeKuttaTrace> {
-        (self.integrator == Integrator::Rk4 && !self.rk4_trace.stages.is_empty())
-            .then_some(&self.rk4_trace)
+        (matches!(
+            self.integrator,
+            Integrator::Rk4 | Integrator::ImplicitGyroscopic
+        ) && !self.rk4_trace.stages.is_empty())
+        .then_some(&self.rk4_trace)
     }
 
     /// Friction row solves since the last call.
@@ -1764,7 +1777,7 @@ fn cpu_step<'m>(
             mass_seed,
             defer_constraints,
             row_stats,
-            (integrator == Integrator::ImplicitGyroscopic).then_some(implicit_stats),
+            (integrator == Integrator::ImplicitGyroscopic).then_some((implicit_stats, recorded)),
         ),
         Integrator::Rk4 => rk4::step(
             &rk4::Stages {
@@ -1806,7 +1819,9 @@ fn cpu_step<'m>(
     }
 }
 
-/// One semi-implicit Euler substep.
+/// One semi-implicit Euler substep. `implicit`, when given, solves the
+/// velocity-product bias implicitly, counts the solves, and records into its
+/// trace the bias-free stage at zero rates and the rates the solve ends at.
 #[allow(clippy::too_many_arguments)]
 fn cpu_euler_step<'m>(
     model: &'m Model,
@@ -1823,7 +1838,7 @@ fn cpu_euler_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
-    implicit: Option<&mut ImplicitStats>,
+    implicit: Option<(&mut ImplicitStats, Option<&mut RungeKuttaTrace>)>,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -1881,9 +1896,13 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
-    implicit: Option<&mut ImplicitStats>,
+    mut implicit: Option<(&mut ImplicitStats, Option<&mut RungeKuttaTrace>)>,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
+    if let Some((_, Some(trace))) = implicit.as_mut() {
+        trace.stages.clear();
+        trace.rates.clear();
+    }
     if model.joint_count == 0 {
         state_out.copy_host_from(state_in)?;
         for (i, &flags) in model.body_flags.host()?.iter().enumerate() {
@@ -2039,13 +2058,20 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         model.joint_count
     };
     let implicit_on = implicit.is_some();
+    // Per-DOF rates before and after the implicit solve, when recorded.
+    let mut bias_rates: Vec<(Real, Real)> = if matches!(implicit, Some((_, Some(_)))) {
+        qd_in.iter().map(|&rate| (rate, rate)).collect()
+    } else {
+        Vec::new()
+    };
     // ── Per-articulation outer loop ─────────────────────────────────
     let step_articulations = |articulations: std::ops::Range<usize>,
                               q_dd: &mut [Real],
                               q_new: &mut [Real],
                               qd_new: &mut [Real],
                               efforts: &mut [JointEffort],
-                              joint_mass: &mut crate::joint_mass::JointMass<'_>|
+                              joint_mass: &mut crate::joint_mass::JointMass<'_>,
+                              bias_rates: &mut [(Real, Real)]|
      -> Result<(crate::RowSolveStats, ImplicitStats)> {
         let mut stats = crate::RowSolveStats::default();
         let mut implicit_stats = ImplicitStats::default();
@@ -2753,6 +2779,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     })
                     .collect();
                 let start: Vec<Real> = (first..last).map(|i| qd_in[i] + dt * q_dd[i]).collect();
+                let mut end = None;
                 if !gyroscopic::negligible(&joints, &start, &mut implicit_stats) {
                     let mass = joint_mass.matrix(art)?;
                     if mass.len() == start.len() * start.len() {
@@ -2763,9 +2790,15 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             dt,
                             &mut implicit_stats,
                         );
-                        for (i, rate) in rates.into_iter().enumerate() {
+                        for (i, &rate) in rates.iter().enumerate() {
                             q_dd[first + i] = (rate - qd_in[first + i]) / dt;
                         }
+                        end = Some(rates);
+                    }
+                }
+                if !bias_rates.is_empty() {
+                    for (i, &rate) in start.iter().enumerate() {
+                        bias_rates[first + i] = (rate, end.as_ref().map_or(rate, |end| end[i]));
                     }
                 }
             }
@@ -2842,6 +2875,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             &mut qd_new,
             efforts,
             &mut joint_mass,
+            &mut bias_rates,
         )?;
         row_stats.absorb(rows);
         implicit_total.absorb(implicit_part);
@@ -2853,6 +2887,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 let mut q_new = q_new.clone();
                 let mut qd_new = qd_new.clone();
                 let mut efforts = efforts.to_vec();
+                let mut bias_rates = bias_rates.clone();
                 let stepped = step_articulations(
                     part,
                     &mut q_dd,
@@ -2860,19 +2895,29 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     &mut qd_new,
                     &mut efforts,
                     &mut mass,
+                    &mut bias_rates,
                 );
                 (
                     mass,
-                    stepped.map(|stats| (q_dd, q_new, qd_new, efforts, stats)),
+                    stepped.map(|stats| (q_dd, q_new, qd_new, efforts, bias_rates, stats)),
                 )
             },
         );
         for (part, (mass, stepped)) in parts.iter().zip(stepped) {
-            let (part_q_dd, part_q_new, part_qd_new, part_efforts, (rows, implicit_part)) =
-                stepped?;
+            let (
+                part_q_dd,
+                part_q_new,
+                part_qd_new,
+                part_efforts,
+                part_bias_rates,
+                (rows, implicit_part),
+            ) = stepped?;
             row_stats.absorb(rows);
             implicit_total.absorb(implicit_part);
             let (dofs, coords) = part_spans(model, part)?;
+            if !bias_rates.is_empty() {
+                bias_rates[dofs.clone()].copy_from_slice(&part_bias_rates[dofs.clone()]);
+            }
             q_dd[dofs.clone()].copy_from_slice(&part_q_dd[dofs.clone()]);
             qd_new[dofs.clone()].copy_from_slice(&part_qd_new[dofs.clone()]);
             efforts[dofs.clone()].copy_from_slice(&part_efforts[dofs]);
@@ -2880,8 +2925,23 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             joint_mass.absorb(mass);
         }
     }
-    if let Some(stats) = implicit {
+    if let Some((stats, recorded)) = implicit {
         stats.absorb(implicit_total);
+        // The bias-free stage at zero rates and the rates the solve ends at.
+        if let Some(trace) = recorded {
+            trace.stages.push(rk4::Stage {
+                q: q_in.clone(),
+                qd: vec![0.0; qd_in.len()],
+                acceleration: bias_rates
+                    .iter()
+                    .zip(&qd_in)
+                    .map(|(&(start, _), &rate)| (start - rate) / dt)
+                    .collect(),
+                weight: 1.0,
+                drift: 1.0,
+            });
+            trace.rates = bias_rates.iter().map(|&(_, end)| end).collect();
+        }
     }
     joint_mass.export(mass_seed)?;
 
