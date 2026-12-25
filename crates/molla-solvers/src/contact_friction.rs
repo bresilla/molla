@@ -5,7 +5,7 @@ use crate::{
     penalty_contact::{ContactForce, FrictionRegime},
     rigid_rows::{self, Domain, Projection, RowSolveStats},
 };
-use molla_core::Result;
+use molla_core::{Result, ShapeId};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, Model, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +16,23 @@ pub(crate) struct Contact {
     pub ends: [Vec<(usize, SpatialVector)>; 2],
     pub rates: [Real; 2],
     pub moving: bool,
+}
+
+/// Mean offset `p . n` of each collider pair's loaded points, for pairs whose
+/// normals all agree.
+fn planes(readings: &[ContactForce]) -> BTreeMap<[Option<ShapeId>; 2], Option<Real>> {
+    let mut sums: BTreeMap<_, Option<(Vec3, Real, usize)>> = BTreeMap::new();
+    for reading in readings.iter().filter(|r| r.normal_force > 0.0) {
+        let entry = sums
+            .entry(reading.colliders)
+            .or_insert(Some((reading.normal, 0.0, 0)));
+        *entry = entry
+            .filter(|(normal, _, _)| normal.dot(reading.normal) >= 1.0 - 1e-12)
+            .map(|(normal, sum, count)| (normal, sum + reading.point.dot(normal), count + 1));
+    }
+    sums.into_iter()
+        .map(|(key, sum)| (key, sum.map(|(_, sum, count)| sum / count as Real)))
+        .collect()
 }
 
 fn root(parents: &[usize], mut i: usize) -> usize {
@@ -51,11 +68,18 @@ pub(crate) fn prepare(
     let poses = input.body_q.host()?;
     let velocities = input.body_qd.host()?;
     let centers = model.body_com.host()?;
+    let planes = planes(readings);
     let mut contacts = Vec::new();
     for (index, reading) in readings.iter().enumerate() {
         if reading.normal_force <= 0.0 || reading.static_friction == 0.0 {
             continue;
         }
+        let point = match planes.get(&reading.colliders) {
+            Some(&Some(offset)) => {
+                reading.point + reading.normal * (offset - reading.point.dot(reading.normal))
+            }
+            _ => reading.point,
+        };
         let normal = reading.normal;
         let basis = if normal.x.abs() < 0.6 {
             Vec3::X
@@ -80,8 +104,7 @@ pub(crate) fn prepare(
                 .unwrap_or(Vec3::ZERO);
             if let Some(body) = body {
                 belt = poses[body].rotation * belt;
-                let arm =
-                    reading.point - (poses[body].position + poses[body].rotation * centers[body]);
+                let arm = point - (poses[body].position + poses[body].rotation * centers[body]);
                 for row in 0..2 {
                     let wrench = SpatialVector::new(
                         directions[row] * sign,
