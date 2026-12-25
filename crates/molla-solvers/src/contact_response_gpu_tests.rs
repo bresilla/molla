@@ -442,7 +442,7 @@ fn box_model() -> Model {
 
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
-fn tilted_box_corners_measure_the_planar_arm_divergence() {
+fn tilted_box_corners_share_their_pair_plane() {
     const HALF: Vec3 = Vec3::new(0.2, 0.1, 0.15);
     let model = box_model();
     let tilts = [0.0, 0.01, 0.03];
@@ -488,7 +488,7 @@ fn tilted_box_corners_measure_the_planar_arm_divergence() {
                 Vec3::Y,
                 pose.transform_point(corner),
             );
-            // A pair of its own leaves each raw corner on its own plane.
+            // Raw arms: each corner on a collider pair of its own.
             let mut alone = reading.clone();
             alone.colliders[0] = Some(ShapeId::from_index(1000 + k));
             normal_rows.push(row);
@@ -504,7 +504,7 @@ fn tilted_box_corners_measure_the_planar_arm_divergence() {
         references.push((solve(&mut planar), solve(&mut raw)));
         cases.push((state, predicted, normal_rows));
     }
-    let mut divergence = [0.0_f64; 3];
+    let (mut error, mut spread) = ([0.0_f64; 3], [0.0_f64; 3]);
     for (case, ((code, diagnostic, rates, _), (planar, raw))) in device_response(model, cases)
         .iter()
         .zip(&references)
@@ -514,16 +514,19 @@ fn tilted_box_corners_measure_the_planar_arm_divergence() {
         for (k, &actual) in rates.iter().enumerate() {
             let actual = actual as f64;
             assert!(
-                (actual - raw[k]).abs() < 2e-5,
-                "case={case} dof={k}: {actual:e} != raw arms {:e}",
-                raw[k]
+                (actual - planar[k]).abs() < 2e-5,
+                "case={case} dof={k}: {actual:e} != planar arms {:e}",
+                planar[k]
             );
-            divergence[case / 2] = divergence[case / 2].max((actual - planar[k]).abs());
+            error[case / 2] = error[case / 2].max((actual - planar[k]).abs());
+            spread[case / 2] = spread[case / 2].max((planar[k] - raw[k]).abs());
         }
     }
-    eprintln!("tilted box: device against planar CPU arms at tilts {tilts:?}: {divergence:?}");
-    assert!(divergence[0] < 2e-5, "flat corners diverge: {divergence:?}");
-    assert!(divergence[2] > 2e-5, "tilted corners agree: {divergence:?}");
+    eprintln!("tilted box at tilts {tilts:?}: device error {error:?}, raw arm spread {spread:?}");
+    assert!(
+        spread[2] > 1e-3,
+        "tilted corners keep their raw arms: {spread:?}"
+    );
 }
 
 #[test]
