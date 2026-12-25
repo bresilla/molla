@@ -45,24 +45,26 @@ impl HingeGeometry {
         })
     }
 
-    fn angle_gradient(&self) -> [Vec3; 4] {
+    fn corner_gradient(&self, v: usize) -> Vec3 {
         let [x0, x1, x2, x3] = self.x;
-        let raw = [
-            [skew(self.e), Mat3::ZERO],
-            [Mat3::ZERO, -skew(self.e)],
-            [-skew(x3 - x0), skew(x3 - x1)],
-            [skew(x2 - x0), -skew(x2 - x1)],
-        ];
+        let raw = match v {
+            0 => [skew(self.e), Mat3::ZERO],
+            1 => [Mat3::ZERO, -skew(self.e)],
+            2 => [-skew(x3 - x0), skew(x3 - x1)],
+            _ => [skew(x2 - x0), -skew(x2 - x1)],
+        };
         let e_hat = self.e.normalize();
         let (sin, cos) = self.theta.sin_cos();
         let [n1, n2] = self.n;
-        std::array::from_fn(|v| {
-            let d1 = (Mat3::IDENTITY - outer(n1, n1)) * raw[v][0] / self.lengths[0];
-            let d2 = (Mat3::IDENTITY - outer(n2, n2)) * raw[v][1] / self.lengths[1];
-            let dsin = (skew(n1) * d2 - skew(n2) * d1).transpose() * e_hat;
-            let dcos = d1.transpose() * n2 + d2.transpose() * n1;
-            dsin * cos - dcos * sin
-        })
+        let d1 = (Mat3::IDENTITY - outer(n1, n1)) * raw[0] / self.lengths[0];
+        let d2 = (Mat3::IDENTITY - outer(n2, n2)) * raw[1] / self.lengths[1];
+        let dsin = (skew(n1) * d2 - skew(n2) * d1).transpose() * e_hat;
+        let dcos = d1.transpose() * n2 + d2.transpose() * n1;
+        dsin * cos - dcos * sin
+    }
+
+    fn angle_gradient(&self) -> [Vec3; 4] {
+        std::array::from_fn(|v| self.corner_gradient(v))
     }
 }
 
@@ -75,6 +77,11 @@ pub fn dihedral_angle(x: [Vec3; 4]) -> Option<Real> {
 /// Dihedral angle and its gradient with respect to every hinge vertex.
 pub fn dihedral_angle_gradient(x: [Vec3; 4]) -> Option<(Real, [Vec3; 4])> {
     HingeGeometry::new(x).map(|g| (g.theta, g.angle_gradient()))
+}
+
+/// Dihedral angle and its gradient with respect to hinge vertex `corner`.
+pub fn dihedral_corner_gradient(x: [Vec3; 4], corner: usize) -> Option<(Real, Vec3)> {
+    HingeGeometry::new(x).map(|g| (g.theta, g.corner_gradient(corner)))
 }
 
 /// One vertex of a set of coupled hinges with energy `1/2 sum_ij K_ij d_i d_j`,

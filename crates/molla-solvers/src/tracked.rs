@@ -59,6 +59,8 @@ pub struct TrackedVehicle {
     impulse: [[Real; 2]; 2],
     time: Real,
     readout: [TrackReadout; 2],
+    /// Sprocket torques of the last substep.
+    last: [Real; 2],
 }
 
 impl TrackedVehicle {
@@ -72,6 +74,7 @@ impl TrackedVehicle {
             impulse: [[0.0; 2]; 2],
             time: 0.0,
             readout: [TrackReadout::default(); 2],
+            last: [0.0; 2],
         }
     }
 
@@ -102,8 +105,10 @@ impl TrackedVehicle {
         )
     }
 
-    /// Latches the input and both sprocket shafts for [`TrackedVehicle::drive`].
-    pub fn apply(&mut self, world: &RigidWorld, input: TrackedInput, dt: Real) -> Result<()> {
+    /// Latches the input and both sprocket shafts for [`TrackedVehicle::drive`]
+    /// and gives the tracks the sprocket torques of the last substep as their
+    /// expected drive.
+    pub fn apply(&mut self, world: &mut RigidWorld, input: TrackedInput, dt: Real) -> Result<()> {
         if !(dt > 0.0 && dt.is_finite()) {
             return Err(Error::Solver("tracked step needs a positive dt".into()));
         }
@@ -135,6 +140,9 @@ impl TrackedVehicle {
                 local_axle: axle,
                 inertia: local.dot(inertias[rotor] * local),
             });
+        }
+        for (side, &sprocket) in self.sprockets.iter().enumerate() {
+            world.tracks.set_drive_torque(sprocket, self.last[side])?;
         }
         self.shafts = shafts;
         self.input = input;
@@ -203,6 +211,7 @@ impl TrackedVehicle {
             let s = self.shafts[i];
             wrenches[s.rotor].angular += axles[i] * torque;
             wrenches[s.carrier].angular -= axles[i] * torque;
+            self.last[i] = torque;
             self.impulse[i][0] += torque * dt;
             self.impulse[i][1] += couple[i] * dt;
             self.readout[i].torque = self.impulse[i][0] / self.time;

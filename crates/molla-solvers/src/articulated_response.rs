@@ -136,6 +136,70 @@ impl<'a> ArticulatedResponse<'a> {
         self.factor(art, n)?.add_gram_compact(projected, response)
     }
 
+    /// Articulation and degree-of-freedom count driving `body`, if it moves.
+    pub(crate) fn locate(&self, body: usize) -> Result<Option<(usize, usize)>> {
+        let model = self.model;
+        let children = model.joint_child.host()?;
+        let starts = model.articulation_start.host()?;
+        let Some(joint) = children.iter().position(|&child| child == body as i32) else {
+            return Ok(None);
+        };
+        let (art, begin, end) = if model.articulation_count == 0 {
+            (0, 0, model.joint_count)
+        } else {
+            let (art, range) = starts
+                .windows(2)
+                .enumerate()
+                .find(|(_, range)| (range[0] as usize..range[1] as usize).contains(&joint))
+                .ok_or_else(|| Error::Solver("missing wrench articulation".into()))?;
+            (art, range[0] as usize, range[1] as usize)
+        };
+        let offsets = model.joint_dof_offset.host()?;
+        let n = (offsets[end] - offsets[begin]) as usize;
+        Ok((n > 0).then_some((art, n)))
+    }
+
+    /// Generalized force `Σ Jᵀ w` of COM wrenches, per articulation.
+    pub(crate) fn generalized(
+        &mut self,
+        forces: &[(usize, SpatialVector)],
+    ) -> Result<BTreeMap<usize, Vec<Real>>> {
+        let mut out: BTreeMap<usize, Vec<Real>> = BTreeMap::new();
+        for &(body, w) in forces {
+            if !w.linear.is_finite() || !w.angular.is_finite() {
+                return Err(Error::Solver("non-finite articulated wrench".into()));
+            }
+            let Some((art, n)) = self.locate(body)? else {
+                continue;
+            };
+            let j = self.jacobian(art, body)?;
+            let g: Vec<Real> = (0..n)
+                .map(|i| {
+                    w.linear.x * j[i]
+                        + w.linear.y * j[n + i]
+                        + w.linear.z * j[2 * n + i]
+                        + w.angular.x * j[3 * n + i]
+                        + w.angular.y * j[4 * n + i]
+                        + w.angular.z * j[5 * n + i]
+                })
+                .collect();
+            let slot = out.entry(art).or_insert_with(|| vec![0.0; n]);
+            for (s, v) in slot.iter_mut().zip(g) {
+                *s += v;
+            }
+        }
+        Ok(out)
+    }
+
+    /// `M⁻¹ g` per articulation.
+    pub(crate) fn solve_generalized(
+        &mut self,
+        g: &BTreeMap<usize, Vec<Real>>,
+    ) -> Result<BTreeMap<usize, Vec<Real>>> {
+        g.iter()
+            .map(|(&art, rhs)| Ok((art, self.solve(art, rhs)?)))
+            .collect()
+    }
     /// COM wrench quadratic response `wᵀ J M⁻¹ Jᵀ w` at the current substep state.
     pub(crate) fn quadratic(&mut self, body: usize, wrench: SpatialVector) -> Result<Real> {
         if !wrench.linear.is_finite() || !wrench.angular.is_finite() {

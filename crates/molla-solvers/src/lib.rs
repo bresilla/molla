@@ -98,6 +98,7 @@ pub mod rl_arm_env;
 pub mod rnea;
 pub mod semi_implicit;
 pub mod soft_rigid_contact;
+pub mod soil;
 pub mod strands;
 #[cfg(feature = "gpu")]
 pub mod sph;

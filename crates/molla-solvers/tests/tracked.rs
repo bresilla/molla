@@ -22,7 +22,8 @@ const ROLLER: Real = 0.2;
 const MU_LONG: Real = 0.8;
 const MU_LAT: Real = 0.5;
 const CLUTCH: Real = 400.0;
-const RATIO: Real = 1.8 * 30.0;
+const FORWARD: [Real; 3] = [4.5, 2.8, 1.8];
+const FINAL_DRIVE: Real = 30.0;
 
 struct Machine {
     world: RigidWorld,
@@ -49,9 +50,9 @@ fn driveline() -> Driveline {
             engage: [90.0, 130.0],
         },
         gearbox: Gearbox {
-            forward: vec![4.5, 2.8, 1.8],
+            forward: FORWARD.to_vec(),
             reverse: 4.5,
-            final_drive: 30.0,
+            final_drive: FINAL_DRIVE,
             efficiency: 0.9,
             shift_up: 230.0,
             shift_down: 100.0,
@@ -61,7 +62,19 @@ fn driveline() -> Driveline {
     }
 }
 
+fn material() -> TrackMaterial {
+    TrackMaterial {
+        longitudinal_friction: MU_LONG,
+        lateral_friction: MU_LAT,
+        ..Default::default()
+    }
+}
+
 fn machine(gear: Gear, grounded: bool) -> Machine {
+    machine_on(gear, grounded, material())
+}
+
+fn machine_on(gear: Gear, grounded: bool, material: TrackMaterial) -> Machine {
     let mut world = RigidWorld::new().unwrap();
     world
         .scene
@@ -140,11 +153,7 @@ fn machine(gear: Gear, grounded: bool) -> Machine {
                     local_axle: Vec3::X,
                     local_forward: Vec3::Z,
                     pitch_radius: PITCH,
-                    material: TrackMaterial {
-                        longitudinal_friction: MU_LONG,
-                        lateral_friction: MU_LAT,
-                        slip_damping: 1e6,
-                    },
+                    material,
                     motor: TrackMotor {
                         max_torque: 0.0,
                         max_power: 0.0,
@@ -324,8 +333,64 @@ fn steady(m: &mut Machine, input: TrackedInput, seconds: Real, window: Real) -> 
 }
 
 #[test]
-fn drawbar_pull_at_full_slip_is_mu_w() {
-    let mut m = machine(Gear::Forward(3), true);
+fn drawbar_pull_at_full_slip_is_mu_w_in_every_gear() {
+    for (gear, belt) in [(1, 0.3), (3, 1.0)] {
+        let p = drawbar_pull(gear, material());
+        let want = MU_LONG * weight();
+        assert!(
+            (p.pull / want - 1.0).abs() < 0.01,
+            "gear {gear}: drawbar pull {} N vs mu W {want} N",
+            p.pull
+        );
+        assert!(
+            p.belt > belt,
+            "gear {gear}: tracks must slide, belt speed {}",
+            p.belt
+        );
+        assert!(
+            p.jump < 0.02 * p.clutch,
+            "clutch torque jumps {} about {} N m",
+            p.jump,
+            p.clutch
+        );
+        assert!(
+            (p.slip - p.clutch / CLUTCH).abs() < 0.1,
+            "clutch slip {} rad/s vs torque / stiffness {}",
+            p.slip,
+            p.clutch / CLUTCH
+        );
+    }
+}
+
+#[test]
+fn soft_lightly_damped_tracks_power_hop_at_full_slip() {
+    let soft = TrackMaterial {
+        sinkage: 0.04,
+        damping_ratio: 0.08,
+        ..material()
+    };
+    let want = MU_LONG * weight();
+    let p = drawbar_pull(3, soft);
+    eprintln!("power hop: drawbar pull {} of mu W {want}", p.pull);
+    assert!(
+        p.pull < 0.9 * want,
+        "soft tracks must lose pull to hop: {} N of {want} N",
+        p.pull
+    );
+}
+
+/// Mean drawbar pull, belt speed, clutch torque and clutch slip speed over
+/// the last two seconds, and the largest clutch torque change in a step.
+struct Pull {
+    pull: Real,
+    belt: Real,
+    clutch: Real,
+    jump: Real,
+    slip: Real,
+}
+
+fn drawbar_pull(gear: usize, material: TrackMaterial) -> Pull {
+    let mut m = machine_on(Gear::Forward(gear), true, material);
     let chassis = m.world.scene.body_index(m.chassis).unwrap().index();
     let hitch_local = Vec3::new(0.0, -0.3, -LENGTH / 2.0 - 0.4);
     let anchor = m
@@ -345,7 +410,7 @@ fn drawbar_pull_at_full_slip_is_mu_w() {
             throttle: 1.0,
             turn: 0.0,
         };
-        m.vehicle.apply(&m.world, input, DT).unwrap();
+        m.vehicle.apply(&mut m.world, input, DT).unwrap();
         let vehicle = &mut m.vehicle;
         m.world
             .step_with_forces(
@@ -370,38 +435,31 @@ fn drawbar_pull_at_full_slip_is_mu_w() {
             spin += r[0].spin * DT / window;
             let state = m.vehicle.powertrain.as_ref().unwrap().state;
             clutch.push(state.clutch_torque);
-            slip += (state.engine_speed - RATIO * (r[0].spin + r[1].spin) / 2.0) * DT / window;
+            let ratio = FORWARD[gear - 1] * FINAL_DRIVE;
+            slip += (state.engine_speed - ratio * (r[0].spin + r[1].spin) / 2.0) * DT / window;
         }
     }
-    let want = MU_LONG * weight();
-    eprintln!("drawbar pull {mean} mu W {want} belt {}", spin * PITCH);
-    assert!(
-        (mean / want - 1.0).abs() < 0.01,
-        "drawbar pull {mean} N vs mu W {want} N"
-    );
-    assert!(
-        spin * PITCH > 1.0,
-        "tracks must slide, belt speed {}",
-        spin * PITCH
-    );
     let late = clutch.iter().sum::<Real>() / clutch.len() as Real;
     let jump = clutch
         .windows(2)
         .map(|w| (w[1] - w[0]).abs())
         .fold(0.0, Real::max);
     eprintln!(
-        "clutch {late} N m, jump {jump}, slip {slip} vs {}",
+        "gear {gear}: clutch {late} N m, jump {jump}, slip {slip} vs {}",
         late / CLUTCH
     );
-    assert!(
-        jump < 0.02 * late,
-        "clutch torque jumps {jump} about {late} N m"
+    eprintln!(
+        "gear {gear}: drawbar pull {mean} mu W {} belt {}",
+        MU_LONG * weight(),
+        spin * PITCH
     );
-    assert!(
-        (slip - late / CLUTCH).abs() < 0.1,
-        "clutch slip {slip} rad/s vs torque / stiffness {}",
-        late / CLUTCH
-    );
+    Pull {
+        pull: mean,
+        belt: spin * PITCH,
+        clutch: late,
+        jump,
+        slip,
+    }
 }
 
 #[test]
