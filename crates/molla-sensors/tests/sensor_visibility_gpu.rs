@@ -466,15 +466,32 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
         let depth = camera.download_depth(engine).unwrap().to_vec();
         let color = camera.download_hdr_color(engine).unwrap().to_vec();
         let visible = visible_with(&hidden, BodyId::NONE);
-        let mut shaded = 0;
+        let (mut shaded, mut empty, mut unveiled, mut footprint) = (0, 0, 0, 0);
         for y in 0..height {
             for x in 0..width {
                 let i = camera.pixel_index(0, x, y);
                 let d = (pose.rotation * model.pixel_ray(x, y).1).normalize();
-                let Some(Some((k, t))) = settled(EYE, d, visible) else {
+                let what = format!("view {view:#b} pixel ({x}, {y})");
+                assert!(
+                    hidden.iter().all(|&k| shape[i] != setup.ids[k]),
+                    "{what}: masked shape {} in the image",
+                    shape[i]
+                );
+                footprint += usize::from(nearest(EYE, d, visible).is_some());
+                let want = settled(EYE, d, visible);
+                let unmasked = nearest(EYE, d, every).map(|h| h.0);
+                if want.is_some() && unmasked.is_some_and(|k| hidden.contains(&k)) {
+                    unveiled += 1;
+                }
+                let Some(want) = want else {
                     continue;
                 };
-                let what = format!("view {view:#b} pixel ({x}, {y})");
+                let Some((k, t)) = want else {
+                    assert_eq!(shape[i], u32::MAX, "{what}: expected a miss");
+                    assert!(depth[i] < 0.0, "{what}: miss depth {}", depth[i]);
+                    empty += 1;
+                    continue;
+                };
                 assert_eq!(shape[i], setup.ids[k], "{what}");
                 assert!(
                     (depth[i] - t).abs() < 1e-3,
@@ -497,8 +514,21 @@ fn cameras_skip_masked_shapes_in_images_and_shadows() {
                 shaded += 1;
             }
         }
-        eprintln!("view {view:#b}: {shaded} pixels match the closed form");
-        assert!(shaded >= 40, "view {view:#b}: {shaded} pixels checked");
+        eprintln!(
+            "view {view:#b}: {shaded} of {footprint} hits and {empty} misses match the closed form; \
+             {unveiled} settled pixels look past masked shapes"
+        );
+        assert!(
+            footprint > 0 && shaded + width as usize >= footprint,
+            "view {view:#b}: {shaded} of {footprint} hit pixels checked"
+        );
+        assert!(empty >= 300, "view {view:#b}: {empty} misses checked");
+        if view == 0b1 {
+            assert!(
+                unveiled >= 100,
+                "view {view:#b}: {unveiled} pixels behind A"
+            );
+        }
     }
     eprintln!("{blocked_by_hidden_a} lit pixels of B lie in the shadow of the hidden A");
     assert!(blocked_by_hidden_a >= 10);
