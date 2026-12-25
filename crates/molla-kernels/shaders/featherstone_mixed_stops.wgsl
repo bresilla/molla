@@ -449,7 +449,7 @@ fn react_mixed_stops(
     inverse: ptr<function, StopBlocks>,
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
-    for (var iteration=0u; iteration<16u; iteration++) {
+    for (var iteration=0u; iteration<uniforms.stop_iterations; iteration++) {
         var converged=false;
         if !react_mixed_stops_iteration(begin,n,counts,sl,sa,ul,ua,inverse,acceleration,&converged) { return false; }
         if converged { return true; }

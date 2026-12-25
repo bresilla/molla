@@ -826,6 +826,7 @@ fn rate_probe() {
         compensated_coordinates: 1,
         control_body_wrenches: 0,
         paired_rates: 1,
+        stop_iterations: 16,
     };
     let params = allocate(bytemuck::bytes_of(&uniforms), true);
     let sets: [Vec<(u32, &wgpu::Buffer)>; 5] = [

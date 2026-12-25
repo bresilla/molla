@@ -27,6 +27,7 @@ struct Uniforms {
     stable_motor_feedback: u32,
     external_scalar_bounds: u32,
     compensated_coordinates: u32, control_body_wrenches: u32, paired_rates: u32,
+    stop_iterations: u32,
 };
 
 const JOINT_PRISMATIC: u32 = 0u;

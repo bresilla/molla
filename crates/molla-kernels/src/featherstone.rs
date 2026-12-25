@@ -25,6 +25,7 @@ struct Uniforms {
     compensated_coordinates: u32,
     control_body_wrenches: u32,
     paired_rates: u32,
+    stop_iterations: u32,
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -2590,6 +2591,7 @@ impl FeatherstoneKernel {
             compensated_coordinates,
             control_body_wrenches: u32::from(!control.body_external_f.is_empty()),
             paired_rates: u32::from(rates.is_some()),
+            stop_iterations: 16,
         };
         let uniform_slot = (uniforms.drift_only as usize).min(3);
         molla_core::gpu_write_buffer!(
