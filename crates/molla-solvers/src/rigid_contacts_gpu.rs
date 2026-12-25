@@ -6,7 +6,7 @@ use crate::contact_response_gpu::{
     ContactResponseConfig, ContactResponseState, ImpactPositionConfig, ImpactResponseConfig,
     ResidentContactResponse, ResidentImpactPositionResponse, ResidentImpactResponse,
 };
-use crate::coulomb_disk_gpu::{CoulombDiskConfig, CoulombDiskSolution};
+use crate::coulomb_disk_gpu::{CoulombDiskConfig, CoulombDiskSolution, FrictionPolishCounts};
 use crate::distance_gpu::{DistanceGpu, ScalarJointPublication};
 use crate::impact_constraints_gpu::{ImpactGpuConfig, ImpactGpuSolution};
 use crate::impact_episodes_gpu::{
@@ -935,6 +935,33 @@ impl RuntimeContacts {
         self.episode_layout.record_published(scene);
         self.episode_layout_checkpoint = None;
         self.episode_checkpoint = false;
+    }
+
+    pub(super) fn friction_polish(&self, engine: &Engine) -> Result<FrictionPolishCounts> {
+        let device = engine
+            .device()
+            .ok_or_else(|| Error::Gpu("missing GPU device".into()))?;
+        let source = self.response.disks().polish_count_buffer();
+        let readback = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("runtime friction polish counts"),
+                size: source.size(),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(source, 0, &readback, 0, source.size());
+        engine
+            .queue()
+            .ok_or_else(|| Error::Gpu("missing GPU queue".into()))?
+            .submit([encoder.finish()]);
+        super::map_read(device, &readback)?;
+        let counts: [u32; 4] =
+            bytemuck::pod_read_unaligned(&molla_core::gpu_readback!(readback.slice(..))[..16]);
+        readback.unmap();
+        Ok(FrictionPolishCounts::from(counts))
     }
 
     pub(super) fn fault_diagnostics(&self, engine: &Engine) -> Result<String> {

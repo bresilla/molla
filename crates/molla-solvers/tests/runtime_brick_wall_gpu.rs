@@ -175,4 +175,8 @@ fn the_standing_brick_wall_gains_no_energy_beyond_gravity_work_on_gpu() {
         peak_drift * 1e3,
         clock.elapsed().as_secs_f64()
     );
+    eprintln!(
+        "gpu brick wall friction polish: {:?}",
+        world.gpu_friction_polish().unwrap().unwrap()
+    );
 }
