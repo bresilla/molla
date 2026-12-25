@@ -46,16 +46,59 @@ fn copy_to_mapped(destination: &mut wgpu::BufferViewMut, source: &[u8]) {
     remainder.copy_from_slice(tail);
 }
 
+/// Vertex buffer written through a staging belt whose chunks are as large as the buffer, so
+/// every upload fits a recalled chunk.
+struct MeshUpload {
+    vertices: wgpu::Buffer,
+    capacity: u64,
+    belt: wgpu::util::StagingBelt,
+}
+
+impl MeshUpload {
+    fn new(device: &wgpu::Device, capacity: u64) -> Self {
+        Self {
+            vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("studio mesh"),
+                size: capacity,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            capacity,
+            belt: wgpu::util::StagingBelt::new(device.clone(), capacity),
+        }
+    }
+
+    /// Write `bytes` to the start of the vertex buffer, growing it and the belt to the next
+    /// power of two when they do not fit.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) {
+        if bytes.len() as u64 > self.capacity {
+            *self = Self::new(device, (bytes.len() as u64).next_power_of_two());
+        }
+        let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) else {
+            return;
+        };
+        let mut commands = device.create_command_encoder(&Default::default());
+        let mut upload = self
+            .belt
+            .write_buffer(&mut commands, &self.vertices, 0, size);
+        copy_to_mapped(&mut upload, bytes);
+        drop(upload);
+        self.belt.finish();
+        queue.submit([commands.finish()]);
+        self.belt.recall();
+    }
+}
+
 struct Renderer {
     pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow: wgpu::TextureView,
-    vertices: wgpu::Buffer,
+    mesh: MeshUpload,
     uniform: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     shadow_bindings: wgpu::BindGroup,
-    capacity: u64,
-    uploads: wgpu::util::StagingBelt,
     leaf_pipeline: wgpu::RenderPipeline,
     leaf_shadow_pipeline: wgpu::RenderPipeline,
     leaf_bindings: wgpu::BindGroup,
@@ -373,13 +416,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let leaf_capacity = 1 << 20;
     let leaf_instances = leaf_instance_buffer(device, leaf_capacity);
-    let capacity = 4 * 1024 * 1024;
-    let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("studio mesh"),
-        size: capacity,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let mesh = MeshUpload::new(device, 4 * 1024 * 1024);
     let secondary_capacity = 2 * 1024 * 1024;
     let secondary_vertices = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("studio mesh slot 1"),
@@ -430,12 +467,10 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         pipeline,
         shadow_pipeline,
         shadow,
-        vertices,
+        mesh,
         uniform,
         bindings,
         shadow_bindings,
-        capacity,
-        uploads: wgpu::util::StagingBelt::new(device.clone(), capacity),
         leaf_pipeline,
         leaf_shadow_pipeline,
         leaf_bindings,
@@ -670,29 +705,7 @@ impl egui_wgpu::CallbackTrait for Frame {
             return Vec::new();
         }
         let bytes = bytemuck::cast_slice(&self.vertices);
-        if bytes.len() as u64 > renderer.capacity {
-            renderer.capacity = (bytes.len() as u64).next_power_of_two();
-            renderer.vertices = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("studio mesh"),
-                size: renderer.capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if !bytes.is_empty() {
-            let mut upload_commands = device.create_command_encoder(&Default::default());
-            let mut upload = renderer.uploads.write_buffer(
-                &mut upload_commands,
-                &renderer.vertices,
-                0,
-                wgpu::BufferSize::new(bytes.len() as u64).unwrap(),
-            );
-            copy_to_mapped(&mut upload, bytes);
-            drop(upload);
-            renderer.uploads.finish();
-            queue.submit([upload_commands.finish()]);
-            renderer.uploads.recall();
-        }
+        renderer.mesh.upload(device, queue, bytes);
         let leaf_bytes: &[u8] = bytemuck::cast_slice(&self.leaves);
         if leaf_bytes.len() as u64 > renderer.leaf_capacity {
             renderer.leaf_capacity = (leaf_bytes.len() as u64).next_power_of_two();
@@ -719,7 +732,7 @@ impl egui_wgpu::CallbackTrait for Frame {
         });
         pass.set_pipeline(&renderer.shadow_pipeline);
         pass.set_bind_group(0, &renderer.shadow_bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.vertices.slice(..));
+        pass.set_vertex_buffer(0, renderer.mesh.vertices.slice(..));
         pass.draw(0..self.shadow_vertices, 0..1);
         if !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_shadow_pipeline);
@@ -746,7 +759,7 @@ impl egui_wgpu::CallbackTrait for Frame {
             return;
         }
         pass.set_bind_group(0, &renderer.bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.vertices.slice(..));
+        pass.set_vertex_buffer(0, renderer.mesh.vertices.slice(..));
         pass.draw(0..self.vertices.len() as u32, 0..1);
         if !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
@@ -762,9 +775,7 @@ impl egui_wgpu::CallbackTrait for Frame {
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "requires Vulkan; renderer upload readback"]
-    fn bounded_renderer_upload_preserves_partial_blocks_and_large_meshes() {
+    fn vulkan() -> (wgpu::Device, wgpu::Queue) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             flags: wgpu::InstanceFlags::default(),
@@ -773,8 +784,65 @@ mod tests {
             display: None,
         });
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        pollster::block_on(adapter.request_device(&Default::default())).unwrap()
+    }
+
+    fn wait(device: &wgpu::Device) {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .unwrap();
+    }
+
+    /// Chunk count of `belt` from its debug listing of active, closed and free chunks.
+    fn chunks(belt: &wgpu::util::StagingBelt) -> usize {
+        let text = format!("{belt:?}");
+        ["active_chunks: ", "closed_chunks: ", "free_chunks: "]
+            .iter()
+            .map(|key| {
+                let rest = &text[text.find(key).unwrap() + key.len()..];
+                let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap();
+                rest[..end].parse::<usize>().unwrap()
+            })
+            .sum()
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan; renderer upload chunks"]
+    fn mesh_uploads_that_grow_every_frame_reuse_a_bounded_set_of_chunks() {
+        let (device, queue) = vulkan();
+        let mut mesh = MeshUpload::new(&device, 1 << 20);
+        let mut last = Vec::new();
+        for frame in 0..48u32 {
+            last = (0..(1 << 20) + 4096 * (frame as usize + 1))
+                .map(|i| (i * 31 + frame as usize) as u8)
+                .collect();
+            mesh.upload(&device, &queue, &last);
+            wait(&device);
+        }
+        assert!(chunks(&mesh.belt) <= 2, "{:?}", mesh.belt);
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("studio mesh test readback"),
+            size: last.len() as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&mesh.vertices, 0, &target, 0, last.len() as u64);
+        queue.submit([encoder.finish()]);
+        target
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        wait(&device);
+        assert!(*target.slice(..).get_mapped_range() == *last);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan; renderer upload readback"]
+    fn bounded_renderer_upload_preserves_partial_blocks_and_large_meshes() {
+        let (device, queue) = vulkan();
         for len in [4, 128, 256, 260, 65540, 2_000_012, 32_000_012] {
             let expected: Vec<u8> = (0..len).map(|i| (i * 163 + i / 251) as u8).collect();
             let source = device.create_buffer(&wgpu::BufferDescriptor {
