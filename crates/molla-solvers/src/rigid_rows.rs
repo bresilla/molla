@@ -53,7 +53,10 @@ pub struct RowSolveStats {
     pub newton_iterations: usize,
     /// Largest target violation of an exact row over that row's own scale.
     pub residual: Real,
+    /// Every solve met the tolerance or stalled within the accepted residual.
     pub converged: bool,
+    /// Solves whose passes stopped on a stalled residual.
+    pub stalled: usize,
 }
 
 impl Default for RowSolveStats {
@@ -64,6 +67,7 @@ impl Default for RowSolveStats {
             newton_iterations: 0,
             residual: 0.0,
             converged: true,
+            stalled: 0,
         }
     }
 }
@@ -75,6 +79,7 @@ impl RowSolveStats {
         self.newton_iterations += other.newton_iterations;
         self.residual = self.residual.max(other.residual);
         self.converged &= other.converged;
+        self.stalled += other.stalled;
     }
 }
 
@@ -517,6 +522,7 @@ fn solve_rows(
             newton_iterations: exact.newton_iterations,
             residual: exact.residual,
             converged: exact.converged,
+            stalled: usize::from(exact.stalled),
         });
         for (r, v) in velocity.iter_mut().enumerate() {
             *v = free[r] + unit * terms[r].iter().map(|&(k, j)| j * out.qacc[k]).sum::<Real>();
