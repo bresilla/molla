@@ -56,6 +56,10 @@ pub struct Contacts {
     /// Identifier that a contact keeps across steps while its shapes stay
     /// in touch at the same place. Host-side, alongside `dist`.
     pub id: Vec<u32>,
+    /// Owner flag of contacts whose force a force law outside the contact
+    /// solve applies (track belts), holding that force on `b`; the contact
+    /// solve skips them. Host-side; empty or `None` for unowned contacts.
+    pub law_force: Vec<Option<Vec3>>,
 
     /// CSR offsets into `body_contact_indices`, length `body_count + 1`.
     /// Body `i` owns entries `body_contact_indices[offsets[i]..offsets[i+1]]`.
@@ -103,6 +107,7 @@ impl Contacts {
             restitution: Buffer::from_vec(vec![0.0; capacity], StorageReadWrite),
             dist: Vec::new(),
             id: Vec::new(),
+            law_force: Vec::new(),
             body_contact_offsets: Buffer::from_vec(Vec::new(), StorageReadWrite),
             body_contact_indices: Buffer::from_vec(Vec::new(), StorageReadWrite),
         }
@@ -114,6 +119,7 @@ impl Contacts {
         self.count = 0;
         self.dist.clear();
         self.id.clear();
+        self.law_force.clear();
     }
 
     /// Allocate device buffers and upload host data. Re-uploads every

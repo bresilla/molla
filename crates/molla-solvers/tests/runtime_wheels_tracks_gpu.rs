@@ -416,3 +416,49 @@ fn gpu_track_forces_match_cpu_propulsion_and_pivot() {
     let sample_after = gpu.tracks.sample(&gpu.scene, rotors_g[0]).unwrap();
     assert_eq!(sample_after.travel, sample_before.travel);
 }
+
+#[test]
+#[ignore = "requires GPU adapter"]
+fn gpu_track_contacts_carry_only_the_track_law() {
+    let (scene, _, _, descs) = track_scene(true, 0.85);
+    let mut gpu = RigidWorld::from_scene_gpu(scene, gpu_engine()).unwrap();
+    let belts: Vec<_> = descs
+        .iter()
+        .flat_map(|d| d.contact_colliders.clone())
+        .collect();
+    let sinkage = descs[0].material.sinkage;
+    for desc in descs {
+        gpu.tracks.insert(&gpu.scene, desc).unwrap();
+    }
+    gpu.solver.substeps = 4;
+    let dt = 1.0 / 120.0;
+    for _ in 0..240 {
+        gpu.step(dt).unwrap();
+    }
+    let weight = 9.81
+        * gpu
+            .scene
+            .bodies()
+            .map(|(id, _)| gpu.scene.body_mass_properties(id).unwrap().mass)
+            .sum::<f64>();
+    let points: Vec<_> = gpu
+        .contact_pairs()
+        .into_iter()
+        .filter(|pair| pair.colliders.iter().any(|c| belts.contains(c)))
+        .flat_map(|pair| pair.points)
+        .collect();
+    assert!(!points.is_empty());
+    assert!(
+        points.iter().all(|p| p.law_owned && p.acted),
+        "belt readings must come from the track law: {points:?}"
+    );
+    let load = points
+        .iter()
+        .map(|p| p.normal_force * p.sample_dt)
+        .sum::<f64>()
+        / dt;
+    let depth = points.iter().map(|p| p.penetration).sum::<f64>() / points.len() as f64;
+    eprintln!("track law carries {load} N of {weight} N at depth {depth} of {sinkage}");
+    assert!((load / weight - 1.0).abs() < 1e-3, "{load} N of {weight} N");
+    assert!((depth / sinkage - 1.0).abs() < 1e-3, "{depth} of {sinkage}");
+}
