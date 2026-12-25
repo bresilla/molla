@@ -194,11 +194,13 @@ const RESPONSE_SLOTS: usize = 10;
 const RESPONSE_TOLERANCE: f32 = 16.0 * 0.5 * f32::EPSILON;
 
 /// Status, disk diagnostic, corrected rates, Gram matrix and published rows of the
-/// device contact response for each `(state, predicted rates, normal rows)` case.
+/// device contact response for each `(state, predicted rates, normal rows)` case, solved to
+/// the disk velocity `tolerance`.
 #[allow(clippy::type_complexity)]
 fn device_response(
     mut model: Model,
     cases: Vec<(State, Vec<f32>, Vec<NormalContactRow>)>,
+    tolerance: f32,
 ) -> Vec<(u32, Vec<u32>, Vec<f32>, Vec<f32>, Vec<NormalContactRow>)> {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
@@ -230,7 +232,7 @@ fn device_response(
             island_capacity: 2,
             contacts_per_island: RESPONSE_SLOTS as u32,
             max_iterations: 8192,
-            velocity_tolerance: RESPONSE_TOLERANCE,
+            velocity_tolerance: tolerance,
         },
     };
     let component = ResidentContactResponse::new(
@@ -437,7 +439,9 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
     let mut peak_gram: f64 = 0.0;
     let mut peak_rate: f64 = 0.0;
     for (case, (code, diagnostic, rates, actual, _)) in
-        device_response(model, cases).iter().enumerate()
+        device_response(model, cases, RESPONSE_TOLERANCE)
+            .iter()
+            .enumerate()
     {
         assert_eq!(*code, 0, "case={case} diagnostic={diagnostic:?}");
         for (k, &actual) in rates.iter().enumerate() {
@@ -569,7 +573,7 @@ fn tilted_box_corners_share_their_pair_plane() {
     let com = model.body_com.host().unwrap()[0].length();
     let mass = model.body_mass.host().unwrap()[0];
     for (case, ((code, diagnostic, rates, _, published), (planar, raw, load))) in
-        device_response(model, cases)
+        device_response(model, cases, 1e-7)
             .iter()
             .zip(&references)
             .enumerate()
