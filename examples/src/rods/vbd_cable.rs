@@ -32,7 +32,7 @@ struct VbdCable {
     control: Control,
     contacts: Contacts,
     solver: VbdSolver,
-    rest: f64,
+    rest: Vec<f64>,
     max_stretch: f64,
     pin_drift: f64,
     lowest: f64,
@@ -56,7 +56,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let next = model.state()?;
     let control = model.control();
     let q = state.particle_q.host()?;
-    let rest = (q[1] - q[0]).length();
+    let rest = q.windows(2).map(|w| (w[1] - w[0]).length()).collect();
     Ok(Box::new(VbdCable {
         model,
         state,
@@ -82,10 +82,11 @@ impl VbdCable {
             .unwrap_or_default()
     }
 
-    fn stretch(points: &[Vec3], rest: f64) -> f64 {
+    fn stretch(points: &[Vec3], rest: &[f64]) -> f64 {
         points
             .windows(2)
-            .map(|w| (w[1] - w[0]).length() / rest - 1.0)
+            .zip(rest)
+            .map(|(w, r)| (w[1] - w[0]).length() / r - 1.0)
             .fold(0.0, f64::max)
     }
 }
@@ -105,7 +106,7 @@ impl Scene for VbdCable {
             std::mem::swap(&mut self.state, &mut self.next);
         }
         let points = self.points();
-        self.max_stretch = self.max_stretch.max(Self::stretch(&points, self.rest));
+        self.max_stretch = self.max_stretch.max(Self::stretch(&points, &self.rest));
         self.pin_drift = self.pin_drift.max((points[0] - PIN).length());
         self.lowest = points
             .iter()
@@ -130,7 +131,7 @@ impl Scene for VbdCable {
         }
         canvas.text(format!(
             "max segment stretch {:7.3} %",
-            100.0 * Self::stretch(&points, self.rest)
+            100.0 * Self::stretch(&points, &self.rest)
         ));
         canvas.text(format!(
             "pinned end drift    {:9.2e} m",

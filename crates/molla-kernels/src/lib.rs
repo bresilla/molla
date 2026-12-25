@@ -264,7 +264,9 @@ pub use scene_deformable::{
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::SceneRebuildKernel;
 #[cfg(feature = "gpu")]
-pub use scene_trace::{SceneTraceBindings, SceneTraceKernel};
+pub use scene_trace::{
+    SceneFootprintBindings, SceneFootprintKernel, SceneTraceBindings, SceneTraceKernel,
+};
 #[cfg(feature = "gpu")]
 pub use soft_bvh_gpu::SoftBvhGpu;
 #[cfg(feature = "gpu")]
@@ -286,10 +288,11 @@ pub use splat_raytrace::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraRaysBindings, CameraRaysKernel, CameraRaysParams, CameraShadeBindings, CameraShadeKernel,
-    CameraShadeLight, CameraShadeParams, CameraShadowBindings, CameraShadowKernel,
-    CameraShadowParams, CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
-    MAX_SHADE_LIGHTS,
+    CameraMotionBindings, CameraMotionKernel, CameraMotionParams, CameraNoiseBindings,
+    CameraNoiseKernel, CameraNoiseParams, CameraRaysBindings, CameraRaysKernel, CameraRaysParams,
+    CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
+    CameraShadowBindings, CameraShadowKernel, CameraShadowParams, CameraTraceBindings,
+    CameraTraceKernel, CameraTraceParams, MAX_SHADE_LIGHTS,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};

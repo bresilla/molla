@@ -1,0 +1,281 @@
+use crate::harness::prelude::*;
+use molla_core::{BodyId, WorldId};
+use molla_sim::{
+    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, SoftSurface, State,
+    first_soft_crossing,
+};
+use molla_solvers::{Solver, VbdSolver};
+
+pub const SPEC: Spec = Spec {
+    name: "cloth_fold",
+    about: "Two cloth ribbons, 2 m by 25 cm, lowered by their top edge onto the floor at 0.4 m/s at steps of 1/240 s. VBD pairs the left ribbon with itself, vertex-triangle and edge-edge, outside two edge rings with a 1 cm margin; the right ribbon has self-collision off.",
+    look_for: "both ribbons buckle where they reach the floor and fold over; the left one piles up in layers that stay about a margin apart and never pass through each other, the right one folds alike but its layers pass through each other, so its pile stays lower; the HUD shows when each ribbon first crosses itself and how high the bottom half of each piles up.",
+    view: View::Orbit {
+        start: camera([0.0, 0.25, 0.0], 2.6, 0.6, 0.45),
+        rate: 0.05,
+    },
+    seconds: 10.0,
+    budget: BUDGET,
+    gpu: false,
+    build,
+};
+
+const WIDTH: f64 = 0.25;
+const LENGTH: f64 = 2.0;
+const NODES: (u32, u32) = (6, 41);
+const BOTTOM: f64 = 0.03;
+const SPEED: f64 = 0.4;
+const STOP: f64 = 0.2;
+const MARGIN: f64 = 0.01;
+const RADIUS: f64 = 0.004;
+const OFFSET: f64 = 0.45;
+const WAVE: (f64, f64) = (0.005, 0.3);
+const DT: f64 = 1.0 / 240.0;
+
+/// One ribbon: its grid, its surface on its own with self-collision on, and what it did.
+struct Ribbon {
+    grid: ClothGrid,
+    surface: SoftSurface,
+    tris: Vec<[u32; 3]>,
+    edges: Vec<[u32; 2]>,
+    triangles: Vec<[usize; 3]>,
+    first_crossing: Option<f64>,
+    crossing_frames: usize,
+}
+
+impl Ribbon {
+    fn new(model: &Model, grid: ClothGrid) -> Result<Self> {
+        let surface = model
+            .soft_surfaces
+            .iter()
+            .find(|s| s.cloth_mesh_id == Some(grid.mesh))
+            .ok_or("ribbon surface missing")?;
+        let tri_span =
+            surface.tri_offset as usize..(surface.tri_offset + surface.tri_count) as usize;
+        let edge_span =
+            surface.edge_offset as usize..(surface.edge_offset + surface.edge_count) as usize;
+        let tris = model.soft_surface_tris[tri_span].to_vec();
+        let edges = model.soft_surface_edges[edge_span].to_vec();
+        let triangles = tris.iter().map(|t| t.map(|i| i as usize)).collect();
+        let mut surface = *surface;
+        surface.tri_offset = 0;
+        surface.edge_offset = 0;
+        surface.self_collision = true;
+        Ok(Self {
+            grid,
+            surface,
+            tris,
+            edges,
+            triangles,
+            first_crossing: None,
+            crossing_frames: 0,
+        })
+    }
+
+    fn crosses(&self, q: &[Vec3]) -> bool {
+        first_soft_crossing(
+            q,
+            std::slice::from_ref(&self.surface),
+            &self.tris,
+            &self.edges,
+        )
+        .is_some()
+    }
+
+    fn pins(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.grid.nx).map(|ix| self.grid.particle(ix, self.grid.ny - 1))
+    }
+
+    /// Highest particle of the bottom half of the ribbon.
+    fn pile(&self, q: &[Vec3]) -> f64 {
+        (0..self.grid.ny / 2)
+            .flat_map(|iy| (0..self.grid.nx).map(move |ix| (ix, iy)))
+            .map(|(ix, iy)| q[self.grid.particle(ix, iy) as usize].y)
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+}
+
+struct ClothFold {
+    model: Model,
+    state: State,
+    next: State,
+    control: Control,
+    contacts: Contacts,
+    solver: VbdSolver,
+    ribbons: [Ribbon; 2],
+    time: f64,
+}
+
+fn top(time: f64) -> (f64, f64) {
+    let y = BOTTOM + LENGTH - SPEED * time;
+    if y > STOP { (y, -SPEED) } else { (STOP, 0.0) }
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.1);
+    let material = ClothMaterial::neo_hookean(5.0e4, 0.3, 5.0e-4, 0.25)?.with_bending(2.0e-4);
+    let mut grids = Vec::new();
+    for (x, self_collision) in [(-OFFSET, true), (OFFSET, false)] {
+        let grid = b.add_cloth_sheet(
+            Vec3::new(x - WIDTH / 2.0, BOTTOM, 0.0),
+            Vec3::X * WIDTH,
+            Vec3::Y * LENGTH,
+            NODES.0,
+            NODES.1,
+            material,
+            RADIUS,
+            WorldId(0),
+        )?;
+        for ix in 0..grid.nx {
+            b.pin_particle(grid.particle(ix, grid.ny - 1));
+        }
+        b.set_cloth_mesh_self_collision(grid.mesh.index(), self_collision);
+        grids.push(grid);
+    }
+    let ground = b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)?;
+    b.set_shape_material(ground, 0.6, 0.0)?;
+    let model = b.build()?;
+    let mut state = model.state()?;
+    for p in state.particle_q.host_mut()? {
+        p.z += WAVE.0 * (std::f64::consts::TAU * p.y / WAVE.1).sin();
+    }
+    let [left, right] = [grids[0], grids[1]];
+    let ribbons = [Ribbon::new(&model, left)?, Ribbon::new(&model, right)?];
+    Ok(Box::new(ClothFold {
+        next: model.state()?,
+        control: model.control(),
+        contacts: Contacts::with_capacity(64),
+        solver: VbdSolver::new_cpu()
+            .with_iterations(10)
+            .with_contact_stiffness(1.0e3)
+            .with_vt_contact_margin(MARGIN),
+        state,
+        model,
+        ribbons,
+        time: 0.0,
+    }))
+}
+
+impl ClothFold {
+    fn points(&self) -> Vec<Vec3> {
+        self.state
+            .particle_q
+            .host()
+            .map(<[Vec3]>::to_vec)
+            .unwrap_or_default()
+    }
+
+    fn lower(&mut self) -> Result<()> {
+        let (y, speed) = top(self.time);
+        let pins: Vec<u32> = self.ribbons.iter().flat_map(Ribbon::pins).collect();
+        let q = self.state.particle_q.host_mut()?;
+        for &i in &pins {
+            q[i as usize].y = y;
+        }
+        let qd = self.state.particle_qd.host_mut()?;
+        for &i in &pins {
+            qd[i as usize] = Vec3::Y * speed;
+        }
+        Ok(())
+    }
+
+    fn speed(&self) -> f64 {
+        self.state.particle_qd.host().map_or(f64::NAN, |v| {
+            v.iter().map(|v| v.length()).fold(0.0, f64::max)
+        })
+    }
+}
+
+impl Scene for ClothFold {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        for _ in 0..(dt / DT).round() as usize {
+            self.time += DT;
+            self.lower()?;
+            Solver::step(
+                &mut self.solver,
+                &self.model,
+                &self.state,
+                &self.control,
+                &self.contacts,
+                DT,
+                &mut self.next,
+            )?;
+            std::mem::swap(&mut self.state, &mut self.next);
+        }
+        let q = self.points();
+        for ribbon in &mut self.ribbons {
+            if ribbon.crosses(&q) {
+                ribbon.crossing_frames += 1;
+                ribbon.first_crossing.get_or_insert(self.time);
+            }
+        }
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        let q = self.points();
+        let colours = [palette::TEAL, palette::CORAL];
+        let names = ["self-collision on ", "self-collision off"];
+        for ((ribbon, colour), name) in self.ribbons.iter().zip(colours).zip(names) {
+            canvas.surface(&q, &ribbon.triangles, colour);
+            let ends = [0, ribbon.grid.nx - 1]
+                .map(|ix| q[ribbon.grid.particle(ix, ribbon.grid.ny - 1) as usize]);
+            canvas.cylinder(ends[0], ends[1], 0.012, palette::STEEL);
+            let crossed = ribbon
+                .first_crossing
+                .map_or("never".to_string(), |t| format!("at {t:4.2} s"));
+            canvas.text(format!(
+                "{name}: bottom half piles {:5.1} mm high, crosses itself {crossed}",
+                1e3 * ribbon.pile(&q)
+            ));
+        }
+        canvas.text(format!(
+            "top edge {:5.2} m, time {:5.2} s",
+            top(self.time).0,
+            self.time
+        ));
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        let q = self.state.particle_q.host()?;
+        Ok(Sample {
+            finite: q.iter().all(|p| p.is_finite())
+                && self.state.particle_qd.host()?.iter().all(|v| v.is_finite()),
+            energy: None,
+            clearance: Some(q.iter().map(|p| p.y).fold(f64::INFINITY, f64::min)),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let q = self.points();
+        let [on, off] = &self.ribbons;
+        vec![
+            Check::at_most(
+                "frames the self-colliding ribbon crosses itself",
+                on.crossing_frames as f64,
+                0.0,
+                "",
+            ),
+            Check::at_least(
+                "frames the other ribbon crosses itself",
+                off.crossing_frames as f64,
+                1.0,
+                "",
+            ),
+            Check::at_least(
+                "self-colliding pile over two margins",
+                on.pile(&q) * 1e3,
+                2.0 * MARGIN * 1e3,
+                "mm",
+            ),
+            Check::at_least(
+                "self-colliding pile over the other's",
+                (on.pile(&q) - off.pile(&q)) * 1e3,
+                2.0 * MARGIN * 1e3,
+                "mm",
+            ),
+            Check::at_most("fastest particle at the end", self.speed(), 0.2, "m/s"),
+        ]
+    }
+}
