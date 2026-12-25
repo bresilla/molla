@@ -107,7 +107,7 @@ pub enum Integrator {
     /// First-order symplectic Euler in joint momentum `p = M(q)·q̇`: the variational integrator
     /// of the left-point discrete Lagrangian `h·L(q_n, ξ)`, with `ξ = (q_{n+1} − q_n)/h` on scalar
     /// and translation coordinates and `ξ = log(R_{n+1}·R_nᵀ)/h` on ball and free rotations.
-    /// Each substep solves `M(q_n)·ξ = D(ξ)·(p_n + h·(∂L/∂q(q_n, ξ) + f_n))` by fixed-point
+    /// Each substep solves `M(q_n)·ξ = D(ξ)·(p_n + h·(∂L/∂q(q_n, ξ) + f_n))` by quasi-Newton
     /// iteration, where `D` is `dexp_{h·ω}ᵀ` on each rotation and identity elsewhere, moves the
     /// coordinates with `ξ` (rotations by the exponential map) and stores the rates
     /// `M(q_{n+1})⁻¹·p_{n+1}`. Applied and constraint forces `f_n` come from one Euler

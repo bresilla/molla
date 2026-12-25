@@ -10,13 +10,13 @@ use crate::penalty_contact::ContactForce;
 use crate::rigid_impulse::MassFactor;
 use crate::sim::{BodyFlags, JointType, Model, State, eval_body_velocities, eval_fk};
 
-/// Fixed-point controls of [`Integrator::SymplecticEuler`](super::Integrator::SymplecticEuler).
+/// Quasi-Newton controls of [`Integrator::SymplecticEuler`](super::Integrator::SymplecticEuler).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SymplecticSettings {
-    /// Most fixed-point iterations in one momentum solve.
+    /// Most quasi-Newton iterations in one momentum solve.
     pub max_iterations: u32,
-    /// Bound on the kinetic-energy norm `√(Δq̇ᵀ M Δq̇)` of the last rate change, relative to
-    /// the kinetic-energy norm of the rates.
+    /// Bound on the kinetic-energy norm `√(Δq̇ᵀ M Δq̇)` of the last correction, relative
+    /// to the kinetic-energy norm of the rates.
     pub tolerance: Real,
     /// Most times an unconverged substep is retried as two half substeps before the
     /// substep takes the Euler update.
@@ -39,18 +39,24 @@ impl Default for SymplecticSettings {
 pub struct SymplecticStats {
     /// Momentum solves run, half-substep retries included.
     pub solves: u64,
-    /// Fixed-point iterations over all solves.
+    /// Quasi-Newton iterations over all solves.
     pub iterations: u64,
+    /// Forward-difference Jacobians built over all solves, one residual evaluation per DOF of
+    /// the widest articulation each.
+    pub jacobians: u64,
     /// Most iterations one solve used.
     pub max_iterations: u32,
     /// Iterations of the latest solve.
     pub last_iterations: u32,
-    /// Relative residual of the latest solve.
+    /// Relative size of the last correction of the latest solve.
     pub last_residual: Real,
     /// Substeps retried as two half substeps.
     pub halvings: u64,
     /// Substeps that took the Euler update after every retry failed to converge.
     pub fallbacks: u64,
+    /// Converged solves rejected for ending farther from the explicit predictor `M(q_n)⁻¹·D·p(q̇_n)`
+    /// than half their distance from the starting rates.
+    pub rejections: u64,
 }
 
 /// Outcome of one momentum solve.
@@ -162,20 +168,203 @@ fn settle(
     Ok(())
 }
 
-/// Mass matrix factor and dimension of each articulation at the poses of `state`.
-fn factors(model: &Model, state: &State, spans: &Spans) -> Result<Vec<(Vec<Real>, MassFactor)>> {
-    spans
+/// Mass matrix of each articulation at the poses of `state`.
+fn mass_matrices(model: &Model, state: &State, spans: &Spans) -> Result<Vec<Vec<Real>>> {
+    (0..spans.len())
+        .map(|a| crate::crba::mass_matrix(model, state, a))
+        .collect()
+}
+
+/// Mass matrix factor of each articulation, `None` when one is singular.
+fn mass_factors(matrices: &[Vec<Real>], spans: &Spans) -> Option<Vec<MassFactor>> {
+    matrices
         .iter()
-        .enumerate()
-        .map(|(a, (_, [d0, d1]))| {
-            let matrix = crate::crba::mass_matrix(model, state, a)?;
-            let factor = MassFactor::new(&matrix, d1 - d0)?;
-            Ok((matrix, factor))
-        })
+        .zip(spans)
+        .map(|(matrix, (_, [d0, d1]))| MassFactor::new(matrix, d1 - d0).ok())
         .collect()
 }
 
 type Spans = Vec<([usize; 2], [usize; 2])>;
+
+/// Dense LU factorization with partial pivoting of a row-major square matrix.
+struct Lu {
+    n: usize,
+    lu: Vec<Real>,
+    rows: Vec<usize>,
+}
+
+impl Lu {
+    /// Factors `a`, or `None` when a pivot vanishes or is not finite.
+    fn new(mut a: Vec<Real>, n: usize) -> Option<Self> {
+        let mut rows: Vec<usize> = (0..n).collect();
+        for col in 0..n {
+            let pivot =
+                (col..n).max_by(|&i, &j| a[i * n + col].abs().total_cmp(&a[j * n + col].abs()))?;
+            let value = a[pivot * n + col];
+            if !value.is_finite() || value.abs() < Real::MIN_POSITIVE {
+                return None;
+            }
+            if pivot != col {
+                for k in 0..n {
+                    a.swap(col * n + k, pivot * n + k);
+                }
+                rows.swap(col, pivot);
+            }
+            for row in col + 1..n {
+                let factor = a[row * n + col] / value;
+                a[row * n + col] = factor;
+                for k in col + 1..n {
+                    a[row * n + k] -= factor * a[col * n + k];
+                }
+            }
+        }
+        Some(Self { n, lu: a, rows })
+    }
+
+    /// Solution `x` of `A·x = b`.
+    fn solve(&self, b: &[Real]) -> Vec<Real> {
+        let n = self.n;
+        let mut x: Vec<Real> = self.rows.iter().map(|&r| b[r]).collect();
+        for row in 0..n {
+            let lower: Real = (0..row).map(|k| self.lu[row * n + k] * x[k]).sum();
+            x[row] -= lower;
+        }
+        for row in (0..n).rev() {
+            let upper: Real = (row + 1..n).map(|k| self.lu[row * n + k] * x[k]).sum();
+            x[row] = (x[row] - upper) / self.lu[row * n + row];
+        }
+        x
+    }
+}
+
+/// Momentum equation `M(q_n)·ξ = D(ξ)·(base + h·∂L/∂q(q_n, ξ))` of one substep.
+struct Equation<'a> {
+    model: &'a Model,
+    spans: &'a Spans,
+    matrices: &'a [Vec<Real>],
+    rotations: &'a [usize],
+    base: &'a [Real],
+    h: Real,
+}
+
+impl Equation<'_> {
+    /// Residual `M·ξ − D(ξ)·p(ξ)` and momentum `p(ξ) = base + h·∂L/∂q(q_n, ξ)`, with `at`
+    /// posed at `q_n`.
+    fn residual(&self, at: &mut State, xi: &[Real]) -> Result<(Vec<Real>, Vec<Real>)> {
+        at.joint_qd.host_mut()?.copy_from_slice(xi);
+        eval_body_velocities(self.model, at)?;
+        let force = lagrangian_forces(self.model, at, self.spans)?;
+        let momentum: Vec<Real> = self
+            .base
+            .iter()
+            .zip(&force)
+            .map(|(b, f)| b + self.h * f)
+            .collect();
+        let mut out: Vec<Real> = momentum.iter().map(|p| -p).collect();
+        for &d in self.rotations {
+            let omega = Vec3::new(xi[d], xi[d + 1], xi[d + 2]);
+            let part = Vec3::new(momentum[d], momentum[d + 1], momentum[d + 2]);
+            let moved = dexp_transpose(omega * self.h, part);
+            out[d..d + 3].copy_from_slice(&[-moved.x, -moved.y, -moved.z]);
+        }
+        for ((_, [d0, d1]), matrix) in self.spans.iter().zip(self.matrices) {
+            for (k, value) in product(matrix, &xi[*d0..*d1]).into_iter().enumerate() {
+                out[d0 + k] += value;
+            }
+        }
+        Ok((out, momentum))
+    }
+
+    /// LU factors of the forward-difference Jacobian of the residual at `xi`, one per
+    /// articulation; DOF `k` of every articulation is perturbed in the same evaluation.
+    fn jacobian(&self, at: &mut State, xi: &[Real], residual: &[Real]) -> Result<Option<Vec<Lu>>> {
+        let sizes: Vec<usize> = self.spans.iter().map(|(_, [d0, d1])| d1 - d0).collect();
+        let mut blocks: Vec<Vec<Real>> = sizes.iter().map(|n| vec![0.0; n * n]).collect();
+        for k in 0..sizes.iter().copied().max().unwrap_or(0) {
+            let mut shifted = xi.to_vec();
+            let mut steps = vec![0.0; sizes.len()];
+            for (a, (_, [d0, _])) in self.spans.iter().enumerate() {
+                if k < sizes[a] {
+                    let d = d0 + k;
+                    shifted[d] += Real::EPSILON.sqrt() * xi[d].abs().max(1.0);
+                    steps[a] = shifted[d] - xi[d];
+                }
+            }
+            let (moved, _) = self.residual(at, &shifted)?;
+            for (a, (_, [d0, _])) in self.spans.iter().enumerate() {
+                let n = sizes[a];
+                if k < n {
+                    for row in 0..n {
+                        blocks[a][row * n + k] = (moved[d0 + row] - residual[d0 + row]) / steps[a];
+                    }
+                }
+            }
+        }
+        Ok(blocks
+            .into_iter()
+            .zip(sizes)
+            .map(|(block, n)| Lu::new(block, n))
+            .collect())
+    }
+
+    /// Quasi-Newton iteration from `xi`: the rates, their momentum, the iterations used and the
+    /// relative size of the last correction. Corrections start with `M(q_n)` as the Jacobian,
+    /// which is the fixed-point iteration, and switch to the forward-difference Jacobian at the
+    /// current rates whenever a correction exceeds a tenth of the one before; the first correction
+    /// with a new Jacobian is not compared.
+    fn newton(
+        &self,
+        at: &mut State,
+        mut xi: Vec<Real>,
+        start: &[MassFactor],
+        settings: &SymplecticSettings,
+        stats: &mut SymplecticStats,
+    ) -> Result<(Vec<Real>, Vec<Real>, u32, Real)> {
+        let (mut residual, mut momentum) = self.residual(at, &xi)?;
+        let mut jacobian: Option<Vec<Lu>> = None;
+        let mut previous = Real::INFINITY;
+        let mut change = Real::NAN;
+        let mut used = 0;
+        while used < settings.max_iterations.max(1) {
+            if residual.iter().any(|r| !r.is_finite()) {
+                change = Real::NAN;
+                break;
+            }
+            used += 1;
+            let delta = match &jacobian {
+                Some(blocks) => {
+                    let mut delta = vec![0.0; xi.len()];
+                    for ((_, [d0, d1]), lu) in self.spans.iter().zip(blocks) {
+                        delta[*d0..*d1].copy_from_slice(&lu.solve(&residual[*d0..*d1]));
+                    }
+                    delta
+                }
+                None => solve_rates(start, self.spans, &residual)?,
+            };
+            for (x, d) in xi.iter_mut().zip(&delta) {
+                *x -= d;
+            }
+            change = energy_norm(self.matrices, self.spans, &delta)
+                / energy_norm(self.matrices, self.spans, &xi).max(Real::MIN_POSITIVE);
+            (residual, momentum) = self.residual(at, &xi)?;
+            if change <= settings.tolerance {
+                break;
+            }
+            let slow = change > 0.1 * previous;
+            previous = change;
+            if slow && residual.iter().all(|r| r.is_finite()) {
+                stats.jacobians += 1;
+                jacobian = self.jacobian(at, &xi, &residual)?;
+                if jacobian.is_none() {
+                    change = Real::NAN;
+                    break;
+                }
+                previous = Real::INFINITY;
+            }
+        }
+        Ok((xi, momentum, used, change))
+    }
+}
 
 /// First rate of every unreversed ball or free-like rotation with three unlocked axes.
 fn rotation_blocks(model: &Model) -> Result<Vec<usize>> {
@@ -215,9 +404,9 @@ fn dexp_transpose(x: Vec3, momentum: Vec3) -> Vec3 {
     momentum - turned * a + x.cross(turned) * b
 }
 
-/// Solves `M(q_n)·q̇* = D(q̇*)·(p_n + h·(f_n + ∂L/∂q(q_n, q̇*)))` by fixed-point iteration, where
-/// `D` is `dexp_{h·ω*}ᵀ` on each rotation and identity elsewhere; then moves the coordinates
-/// with `q̇*` and returns the rates `M(q_{n+1})⁻¹·p_{n+1}`.
+/// Solves `M(q_n)·ξ = D(ξ)·(p_n + h·(f_n + ∂L/∂q(q_n, ξ)))` by quasi-Newton iteration, where `D` is
+/// `dexp_{h·ω}ᵀ` on each rotation and identity elsewhere; then moves the coordinates with `ξ`
+/// and returns the rates `M(q_{n+1})⁻¹·p_{n+1}`.
 fn solve(
     stages: &Stages<'_, '_>,
     settings: &SymplecticSettings,
@@ -238,6 +427,11 @@ fn solve(
         .zip(&v0)
         .map(|(out, v)| (out - v) / h)
         .collect();
+    let finite = |values: &[Real]| values.iter().all(|value| value.is_finite());
+    if !(finite(&q0) && finite(&v0) && finite(&acceleration)) {
+        record(stats, 0, Real::NAN);
+        return Ok(Solve::Diverged);
+    }
 
     let mut at = state.clone_host()?;
     at.joint_q.host_mut()?.copy_from_slice(&q0);
@@ -245,9 +439,9 @@ fn solve(
     eval_fk(model, &mut at)?;
     eval_body_velocities(model, &mut at)?;
     let spans = articulations(model)?;
-    let start = factors(model, &at, &spans)?;
+    let matrices = mass_matrices(model, &at, &spans)?;
     let mut base = vec![0.0; model.joint_dof_total];
-    for (a, ((_, [d0, d1]), (matrix, _))) in spans.iter().zip(&start).enumerate() {
+    for (a, ((_, [d0, d1]), matrix)) in spans.iter().zip(&matrices).enumerate() {
         let applied = crate::rnea::inverse_dynamics(model, &at, a, &acceleration[*d0..*d1])?;
         let momentum = product(matrix, &v0[*d0..*d1]);
         for (k, d) in (*d0..*d1).enumerate() {
@@ -256,63 +450,70 @@ fn solve(
     }
 
     let rotations = rotation_blocks(model)?;
-    let mut rates = v0;
-    let mut momentum = base.clone();
-    let mut residual = Real::INFINITY;
-    let mut used = 0;
-    while used < settings.max_iterations.max(1) {
-        used += 1;
-        at.joint_qd.host_mut()?.copy_from_slice(&rates);
-        eval_body_velocities(model, &mut at)?;
-        let force = lagrangian_forces(model, &at, &spans)?;
-        for (p, (b, f)) in momentum.iter_mut().zip(base.iter().zip(&force)) {
-            *p = b + h * f;
-        }
-        if momentum.iter().any(|p| !p.is_finite()) {
-            residual = Real::NAN;
-            break;
-        }
-        let mut transported = momentum.clone();
-        for &d in &rotations {
-            let omega = Vec3::new(rates[d], rates[d + 1], rates[d + 2]);
-            let part = Vec3::new(momentum[d], momentum[d + 1], momentum[d + 2]);
-            let moved = dexp_transpose(omega * h, part);
-            transported[d..d + 3].copy_from_slice(&[moved.x, moved.y, moved.z]);
-        }
-        let next = solve_rates(&start, &spans, &transported)?;
-        let delta: Vec<Real> = next.iter().zip(&rates).map(|(n, r)| n - r).collect();
-        residual = energy_norm(&start, &spans, &delta)
-            / energy_norm(&start, &spans, &next).max(Real::MIN_POSITIVE);
-        rates = next;
-        if residual <= settings.tolerance {
-            break;
-        }
+    let equation = Equation {
+        model,
+        spans: &spans,
+        matrices: &matrices,
+        rotations: &rotations,
+        base: &base,
+        h,
+    };
+    let Some(start) = mass_factors(&matrices, &spans) else {
+        record(stats, 0, Real::NAN);
+        return Ok(Solve::Diverged);
+    };
+    let (explicit, _) = equation.residual(&mut at, &v0)?;
+    let guess: Vec<Real> = v0
+        .iter()
+        .zip(solve_rates(&start, &spans, &explicit)?)
+        .map(|(v, step)| v - step)
+        .collect();
+    let (mut rates, momentum, used, change) =
+        equation.newton(&mut at, guess.clone(), &start, settings, stats)?;
+    record(stats, used, change);
+    if change.is_nan() || change > settings.tolerance {
+        return Ok(Solve::Diverged);
     }
-    stats.solves += 1;
-    stats.iterations += u64::from(used);
-    stats.max_iterations = stats.max_iterations.max(used);
-    stats.last_iterations = used;
-    stats.last_residual = residual;
-    if residual.is_nan() || residual > settings.tolerance {
+    let distance = |from: &[Real]| {
+        let gap: Vec<Real> = rates.iter().zip(from).map(|(r, f)| r - f).collect();
+        energy_norm(&matrices, &spans, &gap)
+    };
+    let floor = Real::EPSILON.sqrt() * energy_norm(&matrices, &spans, &rates);
+    if distance(&guess) > 0.5 * distance(&v0) + floor {
+        stats.rejections += 1;
         return Ok(Solve::Diverged);
     }
 
     let advancing = stages.advancing()?;
     let mut q = exponential_positions(stages, &advancing, &q0, &rates, h)?;
     if !stages.defer_constraints {
-        stages.bound(&advancing, &mut q, &mut rates.clone())?;
+        stages.bound(&advancing, &mut q, &mut rates)?;
     }
-    if q.iter().any(|value| !value.is_finite()) {
+    if !finite(&q) {
         return Ok(Solve::Diverged);
     }
     at.joint_q.host_mut()?.copy_from_slice(&q);
     eval_fk(model, &mut at)?;
-    let end = factors(model, &at, &spans)?;
+    let Some(end) = mass_factors(&mass_matrices(model, &at, &spans)?, &spans) else {
+        return Ok(Solve::Diverged);
+    };
     let mut qd = solve_rates(&end, &spans, &momentum)?;
     if !stages.defer_constraints {
         stages.bound(&advancing, &mut q, &mut qd)?;
     }
+    if !finite(&qd) {
+        return Ok(Solve::Diverged);
+    }
     Ok(Solve::Converged { q, qd })
+}
+
+/// Adds one momentum solve of `used` iterations ending at relative correction `change`.
+fn record(stats: &mut SymplecticStats, used: u32, change: Real) {
+    stats.solves += 1;
+    stats.iterations += u64::from(used);
+    stats.max_iterations = stats.max_iterations.max(used);
+    stats.last_iterations = used;
+    stats.last_residual = change;
 }
 
 fn product(matrix: &[Real], v: &[Real]) -> Vec<Real> {
@@ -322,24 +523,20 @@ fn product(matrix: &[Real], v: &[Real]) -> Vec<Real> {
         .collect()
 }
 
-fn solve_rates(
-    factors: &[(Vec<Real>, MassFactor)],
-    spans: &Spans,
-    momentum: &[Real],
-) -> Result<Vec<Real>> {
+fn solve_rates(factors: &[MassFactor], spans: &Spans, momentum: &[Real]) -> Result<Vec<Real>> {
     let mut rates = vec![0.0; momentum.len()];
-    for ((_, [d0, d1]), (_, factor)) in spans.iter().zip(factors) {
+    for ((_, [d0, d1]), factor) in spans.iter().zip(factors) {
         rates[*d0..*d1].copy_from_slice(&factor.solve(&momentum[*d0..*d1])?);
     }
     Ok(rates)
 }
 
 /// `√(vᵀ M v)` over every articulation.
-fn energy_norm(factors: &[(Vec<Real>, MassFactor)], spans: &Spans, v: &[Real]) -> Real {
+fn energy_norm(matrices: &[Vec<Real>], spans: &Spans, v: &[Real]) -> Real {
     spans
         .iter()
-        .zip(factors)
-        .map(|((_, [d0, d1]), (matrix, _))| {
+        .zip(matrices)
+        .map(|((_, [d0, d1]), matrix)| {
             let part = &v[*d0..*d1];
             product(matrix, part)
                 .iter()
