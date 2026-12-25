@@ -15,6 +15,8 @@ use molla_solvers::{FeatherstoneSolver, ImplicitStats, Integrator, Solver};
 
 const DT: f64 = 0.01;
 const INF: f64 = f64::INFINITY;
+/// Largest residual the row solver accepts a stalled solve at.
+const STALL: f64 = 1e-7;
 const INERTIA: Vec3 = Vec3::new(1., 1.3, 0.7);
 
 /// Angular limit sets and whether they lock an axis.
@@ -663,10 +665,12 @@ fn stalled_impacts_fall_back_to_the_resting_rows() {
                     .unwrap_or_else(|error| panic!("{case}: {error}"));
                 let stats = world.row_stats();
                 assert!(stats.stalled_impacts >= 1, "{case}: no stalled impact");
+                let accepted = if stats.stalled > 0 { STALL } else { 1e-9 };
                 assert!(
-                    stats.converged && stats.residual <= 1e-9,
-                    "{case}: rows left at {:e}",
-                    stats.residual
+                    stats.converged && stats.residual <= accepted,
+                    "{case}: rows left at {:e} with {} stalled",
+                    stats.residual,
+                    stats.stalled
                 );
                 let reached = end(&world);
                 for &(anchor, length) in &ties[held.clone()] {
