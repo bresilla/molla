@@ -454,7 +454,8 @@ impl Scene for Presets {
             .iter()
             .step_by(cloud.len().div_ceil(POINTS_DRAWN).max(1))
         {
-            canvas.ball(*p, 0.03, panel::turbo(*intensity));
+            let pose = Transform::from_translation(*p);
+            canvas.cuboid(pose, Vec3::splat(0.025), panel::turbo(*intensity));
         }
         for p in &self.panels {
             canvas.panel(p.clone());
