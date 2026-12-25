@@ -55,6 +55,8 @@ pub struct Canvas {
     pub panels: Vec<Panel>,
     /// Camera target for this frame in place of the scene view target.
     pub focus: Option<Vec3>,
+    /// Camera for this frame in place of the scene view.
+    pub camera: Option<Camera>,
 }
 
 impl Canvas {
@@ -83,6 +85,7 @@ impl Canvas {
             hud: self.hud.clone(),
             panels: self.panels.clone(),
             focus: self.focus,
+            camera: self.camera,
         }
     }
 

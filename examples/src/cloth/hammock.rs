@@ -9,6 +9,8 @@ pub const SPEC: Spec = Spec {
     look_for: "the cloth sags and wraps under the box, the box decelerates and is held by the cloth instead of falling through.",
     view: View::Fixed(camera([0.0, 0.5, 0.0], 1.35, 0.35, 0.12)),
     seconds: 8.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 

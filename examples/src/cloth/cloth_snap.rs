@@ -6,9 +6,11 @@ use molla_solvers::{Solver, VbdSolver};
 pub const SPEC: Spec = Spec {
     name: "cloth_snap",
     about: "Cloth patches launched up at 30, 60 and 90 m/s, one pulled up by springs that press it into the sheet with 1.6 MN, and a cloth strip launched crosswise at 90 m/s, toward pinned cloth 0.7 m away, at steps of 1/60 s. VBD pairs them through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass.",
-    look_for: "each patch stops flat under the sheet, the pressed one microns under it, the crosswise strip stops under the pinned strip where only their edges meet; nothing passes through, and a start threaded through the sheet is refused at build.",
-    view: View::Fixed(camera([0.9, 0.75, 0.0], 4.6, 0.45, -0.12)),
-    seconds: 7.0,
+    look_for: "seen from under the sheet, each patch stops flat against it within one step; the video holds 1 s on that step, then pulls back to show in dashed violet the same step run with contact off, which the springs carry 2 to 3 m past the sheet; sheet cells glow amber to coral by how deep the cloth sits in the 10 mm contact margin, the pressed patch hottest; the crosswise strip stops under the pinned strip where only their edges meet, and a start threaded through the sheet is refused at build.",
+    view: View::Fixed(camera([-1.05, SHEET_Y, 0.0], 1.2, 0.35, -0.85)),
+    seconds: 12.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 
@@ -35,18 +37,38 @@ const STRIP: usize = 4;
 const MASS: f64 = 0.01;
 const MARGIN: f64 = 0.01;
 const FRAME_DT: f64 = 1.0 / 60.0;
+/// Video time held on the step in which a tether reaches the pinned cloth (s).
+const HOLD: f64 = 1.0;
+const SHEET_NODES: (u32, u32) = (13, 6);
+const SHEET_TONE: Color32 = Color32::from_rgb(92, 150, 158);
+const FREE_TONE: Color32 = Color32::from_rgb(131, 219, 119);
+const GHOST: Color32 = Color32::from_rgb(150, 124, 222);
+const SPRING_TONE: Color32 = Color32::from_rgb(70, 78, 92);
 
 /// Free cloth launched up at `snap_at`, when the anchors of its springs jump above the pinned
 /// cloth.
 struct Tether {
     first: u32,
     count: u32,
+    /// Nodes per side of its square grid.
+    side: u32,
     corners: Vec<u32>,
     anchors: Vec<u32>,
     snap_at: f64,
     launch: f64,
     highest: f64,
     top: f64,
+    touched: bool,
+    /// Its nodes just before launch, and in the contact-free run when it first touched.
+    launched_from: Vec<Vec3>,
+    ghost: Vec<Vec3>,
+}
+
+/// The same model stepped with contact off.
+struct Ghost {
+    solver: VbdSolver,
+    state: State,
+    next: State,
 }
 
 struct ClothSnap {
@@ -56,6 +78,7 @@ struct ClothSnap {
     control: Control,
     contacts: Contacts,
     solver: VbdSolver,
+    ghost: Option<Ghost>,
     sheet: Vec<[usize; 3]>,
     patches: Vec<[usize; 3]>,
     strips: Vec<[usize; 3]>,
@@ -63,6 +86,10 @@ struct ClothSnap {
     fixed_strip: u32,
     refusal: String,
     time: f64,
+    /// Video frames left in the hold, its length, and the tether it shows.
+    hold: usize,
+    hold_frames: usize,
+    shown: Option<usize>,
 }
 
 fn grid_triangles(first: u32, nx: u32, ny: u32, out: &mut Vec<[usize; 3]>) {
@@ -98,19 +125,23 @@ fn tether(b: &mut ModelBuilder, [origin, u, v]: [Vec3; 3], n: u32, k: usize) -> 
     Ok(Tether {
         first,
         count: n * n,
+        side: n,
         corners,
         anchors,
         snap_at,
         launch,
         highest: f64::NEG_INFINITY,
         top: f64::NEG_INFINITY,
+        touched: false,
+        launched_from: Vec::new(),
+        ghost: Vec::new(),
     })
 }
 
 /// Pinned sheet, the tethered patches under it and a crosswise strip pair beside it.
 fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
     let mut b = ModelBuilder::new();
-    let (nx, nz) = (13, 6);
+    let (nx, nz) = SHEET_NODES;
     let sheet = cloth(
         &mut b,
         Vec3::new(-1.5, SHEET_Y, -0.6),
@@ -167,20 +198,25 @@ fn build() -> Result<Box<dyn Scene>> {
     let (b, tethers, fixed_strip) = scene(false)?;
     let model = b.build()?;
     let (mut sheet, mut patches, mut strips) = (Vec::new(), Vec::new(), Vec::new());
-    grid_triangles(0, 13, 6, &mut sheet);
+    grid_triangles(0, SHEET_NODES.0, SHEET_NODES.1, &mut sheet);
     for t in &tethers[..STRIP] {
         grid_triangles(t.first, PATCH_NODES, PATCH_NODES, &mut patches);
     }
     grid_triangles(fixed_strip, 2, 2, &mut strips);
     grid_triangles(tethers[STRIP].first, 2, 2, &mut strips);
+    let solver = || VbdSolver::new_cpu().with_iterations(8);
     Ok(Box::new(ClothSnap {
         state: model.state()?,
         next: model.state()?,
+        ghost: Some(Ghost {
+            solver: solver().with_contact_stiffness(0.0),
+            state: model.state()?,
+            next: model.state()?,
+        }),
         control: model.control(),
         model,
         contacts: Contacts::with_capacity(1),
-        solver: VbdSolver::new_cpu()
-            .with_iterations(8)
+        solver: solver()
             .with_contact_stiffness(1.0e5)
             .with_vt_contact_margin(MARGIN),
         sheet,
@@ -190,6 +226,9 @@ fn build() -> Result<Box<dyn Scene>> {
         fixed_strip,
         refusal,
         time: 0.0,
+        hold: 0,
+        hold_frames: 0,
+        shown: None,
     }))
 }
 
@@ -216,14 +255,15 @@ impl ClothSnap {
         highest
     }
 
-    fn snap(&mut self) -> Result<()> {
-        for t in &self.tethers {
-            if self.time >= t.snap_at && self.time < t.snap_at + FRAME_DT {
-                let q = self.state.particle_q.host_mut()?;
+    /// Launches the tethers due at the current time in `state`.
+    fn snap(tethers: &[Tether], time: f64, state: &mut State) -> Result<()> {
+        for t in tethers {
+            if time >= t.snap_at && time < t.snap_at + FRAME_DT {
+                let q = state.particle_q.host_mut()?;
                 for &a in &t.anchors {
                     q[a as usize].y = SNAP_Y;
                 }
-                let qd = self.state.particle_qd.host_mut()?;
+                let qd = state.particle_qd.host_mut()?;
                 for v in &mut qd[t.first as usize..(t.first + t.count) as usize] {
                     v.y = t.launch;
                 }
@@ -231,35 +271,161 @@ impl ClothSnap {
         }
         Ok(())
     }
+
+    /// One step of both runs; returns the tether that first reached the pinned cloth in it.
+    fn advance(&mut self) -> Result<Option<usize>> {
+        let q = self.state.particle_q.host()?;
+        for t in &mut self.tethers {
+            if self.time >= t.snap_at && self.time < t.snap_at + FRAME_DT {
+                t.launched_from = q[t.first as usize..(t.first + t.count) as usize].to_vec();
+            }
+        }
+        Self::snap(&self.tethers, self.time, &mut self.state)?;
+        Solver::step(
+            &mut self.solver,
+            &self.model,
+            &self.state,
+            &self.control,
+            &self.contacts,
+            FRAME_DT,
+            &mut self.next,
+        )?;
+        std::mem::swap(&mut self.state, &mut self.next);
+        if let Some(ghost) = &mut self.ghost {
+            Self::snap(&self.tethers, self.time, &mut ghost.state)?;
+            Solver::step(
+                &mut ghost.solver,
+                &self.model,
+                &ghost.state,
+                &self.control,
+                &self.contacts,
+                FRAME_DT,
+                &mut ghost.next,
+            )?;
+            std::mem::swap(&mut ghost.state, &mut ghost.next);
+        }
+        self.time += FRAME_DT;
+        let q = self.state.particle_q.host()?;
+        let mut touched = None;
+        for k in 0..self.tethers.len() {
+            let t = &self.tethers[k];
+            let range = t.first as usize..(t.first + t.count) as usize;
+            let top = if k == STRIP {
+                self.crossing(q)
+            } else {
+                range
+                    .clone()
+                    .map(|i| q[i].y)
+                    .fold(f64::NEG_INFINITY, f64::max)
+            };
+            let ghost = match &self.ghost {
+                Some(ghost) => ghost.state.particle_q.host()?[range].to_vec(),
+                None => Vec::new(),
+            };
+            let t = &mut self.tethers[k];
+            t.top = top;
+            t.highest = t.highest.max(top);
+            if self.time > t.snap_at && !t.touched && top >= SHEET_Y - MARGIN {
+                t.touched = true;
+                t.ghost = ghost;
+                touched = Some(k);
+            }
+        }
+        if self.tethers.iter().all(|t| t.touched) {
+            self.ghost = None;
+        }
+        Ok(touched)
+    }
+
+    /// Depth into the contact margin, as a fraction of it, of the free cloth nodes under each
+    /// sheet triangle.
+    fn activity(&self, q: &[Vec3]) -> Vec<f64> {
+        let free: Vec<Vec3> = self
+            .tethers
+            .iter()
+            .flat_map(|t| &q[t.first as usize..(t.first + t.count) as usize])
+            .copied()
+            .filter(|p| p.y <= SHEET_Y && p.y > SHEET_Y - MARGIN)
+            .collect();
+        self.sheet
+            .iter()
+            .map(|t| {
+                let [a, b, c] = t.map(|i| q[i]);
+                free.iter()
+                    .filter(|p| {
+                        let side = |u: Vec3, v: Vec3| {
+                            (v.x - u.x) * (p.z - u.z) - (v.z - u.z) * (p.x - u.x)
+                        };
+                        let s = [side(a, b), side(b, c), side(c, a)];
+                        s.iter().all(|&x| x >= 0.0) || s.iter().all(|&x| x <= 0.0)
+                    })
+                    .map(|p| 1.0 - (SHEET_Y - p.y) / MARGIN)
+                    .fold(0.0, f64::max)
+            })
+            .collect()
+    }
+
+    /// Camera target x, gliding from each tether to the next after it lands.
+    fn watch(&self) -> f64 {
+        let mut x = TETHERS[0].0;
+        for pair in TETHERS.windows(2) {
+            let (from, to) = (pair[0].3 + 0.15, pair[1].3 - 0.35);
+            let s = ((self.time - from) / (to - from)).clamp(0.0, 1.0);
+            if self.time > from {
+                x = pair[0].0 + (pair[1].0 - pair[0].0) * s * s * (3.0 - 2.0 * s);
+            }
+        }
+        x
+    }
+}
+
+/// Glow of a sheet cell at `activity`, amber at the edge of the margin to coral at contact.
+fn heat(activity: f64) -> Color32 {
+    palette::mix(palette::AMBER, palette::CORAL, activity)
+}
+
+/// Rows and columns of a `side`×`side` node grid.
+fn grid_lines(points: &[Vec3], side: usize, radius: f64, color: Color32, canvas: &mut Canvas) {
+    for i in 0..side {
+        let row: Vec<Vec3> = (0..side).map(|j| points[i * side + j]).collect();
+        let column: Vec<Vec3> = (0..side).map(|j| points[j * side + i]).collect();
+        canvas.polyline(&row, radius, color);
+        canvas.polyline(&column, radius, color);
+    }
+}
+
+/// Dashes of `DASH` m every `2 DASH` m from `a` to `b`.
+fn dashed(a: Vec3, b: Vec3, radius: f64, color: Color32, canvas: &mut Canvas) {
+    const DASH: f64 = 0.05;
+    let length = (b - a).length();
+    let mut s = 0.0;
+    while s < length {
+        let end = (s + DASH).min(length);
+        canvas.cylinder(
+            a.lerp(b, s / length),
+            a.lerp(b, end / length),
+            radius,
+            color,
+        );
+        s += 2.0 * DASH;
+    }
 }
 
 impl Scene for ClothSnap {
     fn step(&mut self, dt: f64) -> Result<()> {
+        if self.hold > 0 {
+            self.hold -= 1;
+            if self.hold == 0 {
+                self.shown = None;
+            }
+            return Ok(());
+        }
         for _ in 0..(dt / FRAME_DT).round() as usize {
-            self.snap()?;
-            Solver::step(
-                &mut self.solver,
-                &self.model,
-                &self.state,
-                &self.control,
-                &self.contacts,
-                FRAME_DT,
-                &mut self.next,
-            )?;
-            std::mem::swap(&mut self.state, &mut self.next);
-            self.time += FRAME_DT;
-            let q = self.state.particle_q.host()?;
-            for k in 0..self.tethers.len() {
-                let t = &self.tethers[k];
-                let top = if k == STRIP {
-                    self.crossing(q)
-                } else {
-                    let range = t.first as usize..(t.first + t.count) as usize;
-                    range.map(|i| q[i].y).fold(f64::NEG_INFINITY, f64::max)
-                };
-                let t = &mut self.tethers[k];
-                t.top = top;
-                t.highest = t.highest.max(top);
+            if let Some(k) = self.advance()? {
+                self.shown = Some(k);
+                self.hold = (HOLD / dt).round() as usize;
+                self.hold_frames = self.hold;
+                break;
             }
         }
         Ok(())
@@ -267,30 +433,79 @@ impl Scene for ClothSnap {
 
     fn draw(&self, canvas: &mut Canvas) {
         let q = self.points();
-        canvas.surface(
-            &q,
-            &self.sheet,
-            palette::mix(palette::STEEL, palette::TEAL, 0.35),
+        let shown = self.shown.map(|k| &self.tethers[k]);
+        let wide = shown.filter(|_| 2 * self.hold <= self.hold_frames);
+        let scale = match wide {
+            Some(t) => {
+                let (low, high) = t
+                    .launched_from
+                    .iter()
+                    .chain(&t.ghost)
+                    .fold((SHEET_Y, SHEET_Y), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+                let centre = 0.5 * (low + high);
+                let distance = (high - low + 1.2) / 0.7;
+                let pitch = ((0.6 - centre) / distance).clamp(-0.6, 0.0).asin();
+                let x = TETHERS[self.shown.unwrap_or(0)].0;
+                canvas.camera = Some(camera([x, centre, 0.0], distance, 0.35, pitch));
+                distance / 1.2
+            }
+            None => {
+                canvas.focus = Some(Vec3::new(self.watch(), SHEET_Y, 0.0));
+                1.0
+            }
+        };
+        for (t, a) in self.sheet.iter().zip(self.activity(&q)) {
+            if a > 0.0 {
+                canvas.surface(&q, std::slice::from_ref(t), heat(a));
+            }
+        }
+        let (nx, nz) = (SHEET_NODES.0 as usize, SHEET_NODES.1 as usize);
+        for j in 0..nz {
+            canvas.polyline(&q[j * nx..(j + 1) * nx], 0.0025 * scale, SHEET_TONE);
+        }
+        for i in 0..nx {
+            let column: Vec<Vec3> = (0..nz).map(|j| q[j * nx + i]).collect();
+            canvas.polyline(&column, 0.0025 * scale, SHEET_TONE);
+        }
+        canvas.surface(&q, &self.patches, FREE_TONE);
+        let crossing = self.tethers[STRIP].top;
+        let fixed = if crossing <= SHEET_Y && crossing > SHEET_Y - MARGIN {
+            heat(1.0 - (SHEET_Y - crossing) / MARGIN)
+        } else {
+            SHEET_TONE
+        };
+        let half = self.strips.len() / 2;
+        canvas.surface(&q, &self.strips[..half], fixed);
+        canvas.surface(&q, &self.strips[half..], FREE_TONE);
+        let (pinned, free) = (
+            self.fixed_strip as usize,
+            self.tethers[STRIP].first as usize,
         );
-        canvas.surface(
-            &q,
-            &self.patches,
-            palette::mix(palette::LIME, palette::TEAL, 0.2),
-        );
-        canvas.surface(&q, &self.strips, palette::cycle(1));
-        let free = self.tethers[STRIP].first as usize;
-        for (a, b) in [
-            (self.fixed_strip as usize, self.fixed_strip as usize + 1),
-            (self.fixed_strip as usize + 2, self.fixed_strip as usize + 3),
-            (free, free + 2),
-            (free + 1, free + 3),
+        for (a, b, color) in [
+            (pinned, pinned + 1, fixed),
+            (pinned + 2, pinned + 3, fixed),
+            (free, free + 2, FREE_TONE),
+            (free + 1, free + 3, FREE_TONE),
         ] {
-            canvas.cylinder(q[a], q[b], 0.006, palette::cycle(1));
+            canvas.cylinder(q[a], q[b], 0.006, color);
         }
         for t in &self.tethers {
             for (&c, &a) in t.corners.iter().zip(&t.anchors) {
-                canvas.cylinder(q[c as usize], q[a as usize], 0.003, palette::STEEL);
+                canvas.cylinder(q[c as usize], q[a as usize], 0.001 * scale, SPRING_TONE);
             }
+        }
+        if let Some(t) = shown {
+            for &c in &t.corners {
+                let i = (c - t.first) as usize;
+                dashed(
+                    t.launched_from[i],
+                    t.ghost[i],
+                    0.0025 * scale,
+                    GHOST,
+                    canvas,
+                );
+            }
+            grid_lines(&t.ghost, t.side as usize, 0.003 * scale, GHOST, canvas);
         }
         for (k, t) in self.tethers.iter().enumerate() {
             let name = match k {
@@ -312,6 +527,20 @@ impl Scene for ClothSnap {
                 "refused"
             }
         ));
+        canvas.text("sheet glow: depth of the cloth into the 10 mm contact margin");
+        canvas.text(format!("sim t = {:.3} s", self.time));
+        if let Some(t) = shown {
+            let past = t
+                .ghost
+                .iter()
+                .map(|p| p.y)
+                .fold(f64::NEG_INFINITY, f64::max)
+                - SHEET_Y;
+            canvas.text("held 1 s on the step it stopped in");
+            canvas.text(format!(
+                "dashed violet: that step with contact off, {past:.2} m past the sheet"
+            ));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {

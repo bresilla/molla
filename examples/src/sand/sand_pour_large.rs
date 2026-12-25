@@ -1,0 +1,105 @@
+use crate::harness::prelude::*;
+use crate::harness::sand::{LAYERS, Sand};
+use molla_granular::measure::{heap_slope, radial_profile};
+use molla_granular::{Emitter, EmitterId, GranularConfig, GranularMaterial};
+
+pub const SPEC: Spec = Spec {
+    name: "sand_pour_large",
+    about: "Dry sand poured for 11 s from a 35 mm nozzle 0.3 m above a rough floor in a 1.2 m box, in alternating bands, then left to rest (molla-granular).",
+    look_for: "a wide banded cone that grows while the nozzle runs and then stands still at a flank angle near the 33 degree friction angle.",
+    view: View::Orbit {
+        start: camera([0.0, 0.1, 0.0], 1.0, 0.61, 0.36),
+        rate: 0.105,
+    },
+    seconds: 16.0,
+    budget: BUDGET,
+    gpu: true,
+    build,
+};
+
+const CELL: f32 = 0.008;
+const NOZZLE: [f32; 3] = [0.0, 0.3, 0.0];
+const RADIUS: f32 = 0.035;
+/// Time the nozzle runs, and the length of each colour band (s).
+const POUR: f64 = 11.0;
+const BAND: f64 = 1.5;
+const RINGS: usize = 70;
+
+struct PourLarge {
+    sand: Sand,
+    time: f64,
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut cfg = GranularConfig::new([-0.6, 0.0, -0.6], [0.6, 0.6, 0.6]);
+    cfg.cell_size = CELL;
+    cfg.wall_friction = 0.6;
+    cfg.floor_friction = 0.6;
+    cfg.max_particles = 700_000;
+    let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
+    sand.world
+        .add_emitter(Emitter::new(NOZZLE, [0.0, -1.0, 0.0], RADIUS, 0.6));
+    Ok(Box::new(PourLarge { sand, time: 0.0 }))
+}
+
+impl PourLarge {
+    fn flank(&self) -> Option<f64> {
+        let spacing = self.sand.world.config().particle_spacing();
+        let profile = radial_profile(&self.sand.points(), [0.0, 0.0], 0.0, CELL, RINGS);
+        heap_slope(&profile, CELL, 2.0 * spacing, 0.3, 0.9).map(|s| f64::from(s.angle_deg))
+    }
+}
+
+impl Scene for PourLarge {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        if let Some(e) = self.sand.world.emitter_mut(EmitterId(0)) {
+            e.enabled = self.time < POUR;
+            e.tag = (self.time / BAND) as u32 % 2;
+        }
+        self.sand.step(dt)?;
+        self.time += dt;
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        let y = f64::from(NOZZLE[1]);
+        canvas.cylinder(
+            Vec3::new(0.0, y, 0.0),
+            Vec3::new(0.0, y + 0.1, 0.0),
+            f64::from(RADIUS) + 0.006,
+            palette::STEEL,
+        );
+        self.sand.draw(canvas, 0.75 * f64::from(CELL), &LAYERS);
+        canvas.text(format!("grains     {:7}", self.sand.grains.len()));
+        if self.time >= POUR {
+            canvas.text("nozzle     off");
+        }
+        match self.flank() {
+            Some(angle) => canvas.text(format!("flank      {angle:7.1} deg")),
+            None => canvas.text("flank       heap too small"),
+        }
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: self.sand.finite(),
+            energy: None,
+            clearance: self.sand.lowest(),
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let angle = self.flank().unwrap_or(f64::NAN);
+        vec![
+            Check::at_least(
+                "grains poured",
+                self.sand.grains.len() as f64,
+                150_000.0,
+                "",
+            ),
+            Check::at_least("heap flank angle", angle, 26.0, "deg"),
+            Check::at_most("heap flank angle", angle, 40.0, "deg"),
+            Check::at_most("fastest grain at the end", self.sand.fastest(), 0.05, "m/s"),
+        ]
+    }
+}
