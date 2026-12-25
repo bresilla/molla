@@ -753,7 +753,7 @@ impl Rows {
         let mut start = self.start.take();
         if start.is_none() && !disks.is_empty() {
             for &b in &disks {
-                rows.set_disk_radius(blocks[b], Real::INFINITY);
+                rows.unbound_disk(blocks[b]);
             }
             solve_with_scratch(
                 &config,
@@ -776,7 +776,7 @@ impl Rows {
             } = domains[b]
             {
                 let cap = if dynamic[b] { dynamic_cap } else { static_cap };
-                rows.set_disk_radius(blocks[b], cap / unit);
+                rows.set_disk_radius(blocks[b], cap / unit)?;
             }
         }
         for _ in 0..=domains.len() {
@@ -811,7 +811,7 @@ impl Rows {
                     && slip(&velocity, offsets[b]) > CAPTURE_SPEED
                 {
                     dynamic[b] = true;
-                    rows.set_disk_radius(blocks[b], dynamic_cap / unit);
+                    rows.set_disk_radius(blocks[b], dynamic_cap / unit)?;
                     promoted = true;
                 }
             }
