@@ -48,7 +48,7 @@ There are two kinds of example:
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
-| `drones` | quadrotor, [drone_flight](./drone_flight.md), app [drone_orchard](./drone_orchard.md) |
+| `drones` | quadrotor, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
 | `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
 | `space` | apps space_docking and starship |
 

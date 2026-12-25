@@ -213,11 +213,13 @@ fn report(
             "nozzle_positions_local_m":([0,1,2,3].map(|i| orchard_spray::nozzle_local(i).to_array()))
         });
         let per_tree = spray.wet_litres.len() / orchard_model::TREE_COUNT;
-        result["spray"]["wet_leaves_per_tree"] = serde_json::json!(spray
-            .wet_litres
-            .chunks(per_tree)
-            .map(|a| a.iter().filter(|v| **v > 0.0).count())
-            .collect::<Vec<_>>());
+        result["spray"]["wet_leaves_per_tree"] = serde_json::json!(
+            spray
+                .wet_litres
+                .chunks(per_tree)
+                .map(|a| a.iter().filter(|v| **v > 0.0).count())
+                .collect::<Vec<_>>()
+        );
         result["spray"]["parcels_per_tree"] = serde_json::json!(spray.deposits.iter().fold(
             vec![0usize; orchard_model::TREE_COUNT],
             |mut n, d| {
@@ -707,9 +709,10 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             } else if focus_still.is_some() {
                 focus_still
             } else if !wind_shown
-                && world.crosswind.and_then(|w| w.onset()).is_some_and(|t| {
-                    world.time() >= t + crosswind::RAMP_S * 0.5
-                })
+                && world
+                    .crosswind
+                    .and_then(|w| w.onset())
+                    .is_some_and(|t| world.time() >= t + crosswind::RAMP_S * 0.5)
             {
                 wind_shown = true;
                 Some(Path::new(path).with_extension("wind.png"))
@@ -841,6 +844,32 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     about: "A quadrotor flying apple rows on two-way coupled airflow, its downwash moving the leaves.",
     main,
     scene: None,
-    verify: Some(|| APP.run(&["--verify", "target/examples/drone_orchard.json", "--seconds", "4"])),
+    verify: Some(|| {
+        APP.run(&[
+            "--verify",
+            "target/examples/drone_orchard.json",
+            "--seconds",
+            "4",
+        ])
+    }),
     record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--seconds", "24"])),
+};
+
+pub const AG_SPRAY: crate::catalog::App = crate::catalog::App {
+    name: "ag_spray",
+    about: "Stop-and-spray orchard mission: the AG quadrotor holds over each tree and sprays droplet parcels into the canopy.",
+    main: |mut args| {
+        args.push("--ag-spray".into());
+        main(args)
+    },
+    scene: None,
+    verify: Some(|| {
+        AG_SPRAY.run(&[
+            "--verify",
+            "target/examples/ag_spray.json",
+            "--seconds",
+            "4",
+        ])
+    }),
+    record: Some(|path| AG_SPRAY.run(&["--video", &path.to_string_lossy(), "--seconds", "30"])),
 };
