@@ -217,7 +217,7 @@ fn linear(c: Color32) -> Vec3 {
 }
 
 fn sensors(world: &RigidWorld) -> Result<Sensors> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let colours: Vec<Vec3> = (0..scene.shape_id_count())

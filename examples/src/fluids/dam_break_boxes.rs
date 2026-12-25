@@ -184,7 +184,7 @@ pub fn stoker_bore(upstream: f64, downstream: f64, g: f64) -> (f64, f64) {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let mut world = RigidWorld::new()?;
     tank_colliders(&mut world)?;
     let draft = CRATE_DENSITY / 1000.0 * 2.0 * CRATE_HALF.y;

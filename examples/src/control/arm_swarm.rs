@@ -105,7 +105,11 @@ fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, Strin
         },
         ..Default::default()
     };
-    if use_gpu && let Ok(engine) = Engine::new_gpu() {
+    if use_gpu
+        && let Ok(engine) = Engine::new_gpu()
+            .map_err(Into::into)
+            .and_then(crate::harness::gpu::cached)
+    {
         let name = engine
             .adapter_info()
             .map(|i| i.name.clone())
@@ -271,7 +275,13 @@ impl SwarmApp {
                 let p1 = tf.position + tf.rotation * Vec3::new(LENGTHS[d], 0.0, 0.0);
                 let col = if d % 2 == 0 { link_a } else { link_b };
                 let radius = 0.038 - 0.0025 * d as Real;
-                hex_tube(&mut tris, to_grid_y_up(p0, w), to_grid_y_up(p1, w), radius, col);
+                hex_tube(
+                    &mut tris,
+                    to_grid_y_up(p0, w),
+                    to_grid_y_up(p1, w),
+                    radius,
+                    col,
+                );
             }
 
             // Goal orb floating in each arm's workspace.
@@ -334,7 +344,8 @@ impl SwarmApp {
     }
 
     fn paint_hud(&mut self, ctx: &egui::Context) {
-        let mean_mm = self.last_ee_err.iter().map(|&e| e as f64).sum::<f64>() * 1e3 / NUM_ENVS as f64;
+        let mean_mm =
+            self.last_ee_err.iter().map(|&e| e as f64).sum::<f64>() * 1e3 / NUM_ENVS as f64;
         let reached = self.last_ee_err.iter().filter(|&&e| e < 0.035).count();
 
         egui::Area::new(egui::Id::new("arm_swarm_hud"))
