@@ -372,6 +372,25 @@ fn shared_instance(backends: wgpu::Backends) -> wgpu::Instance {
     instance
 }
 
+/// Refuses a software `chosen` adapter while `hardware` names a hardware one.
+fn admit_adapter(chosen: &AdapterInfo, hardware: Option<&str>) -> Result<()> {
+    match hardware {
+        Some(name) if chosen.is_software => Err(Error::Gpu(format!(
+            "software adapter {} chosen while hardware adapter {name} is available",
+            chosen.name
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Prints the software adapter's name the first time the process uses one.
+fn note_software_adapter(name: &str) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::Relaxed) {
+        eprintln!("molla: running on software adapter {name}");
+    }
+}
+
 fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine> {
     let instance = shared_instance(backends);
 
@@ -384,6 +403,15 @@ fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine
     .map_err(|e| Error::Gpu(format!("no compatible wgpu adapter: {e}")))?;
 
     let adapter_info = AdapterInfo::from_wgpu(adapter.get_info());
+    if adapter_info.is_software {
+        let hardware = pollster::block_on(instance.enumerate_adapters(backends))
+            .into_iter()
+            .map(|a| a.get_info())
+            .find(|info| info.device_type != wgpu::DeviceType::Cpu)
+            .map(|info| info.name);
+        admit_adapter(&adapter_info, hardware.as_deref())?;
+        note_software_adapter(&adapter_info.name);
+    }
 
     // Request whatever this adapter natively supports — `downlevel_defaults`
     // caps storage buffers at 4 per stage, which we exceed in the rigid-body
@@ -455,6 +483,35 @@ mod loss_tests {
                 .to_string()
                 .contains("first loss")
         );
+    }
+
+    fn adapter(name: &str, is_software: bool) -> AdapterInfo {
+        AdapterInfo {
+            vendor: 0,
+            name: name.into(),
+            backend: "Vulkan".into(),
+            is_software,
+            driver: String::new(),
+            driver_info: String::new(),
+        }
+    }
+
+    #[test]
+    fn software_adapter_is_refused_while_a_hardware_one_is_listed() {
+        let error = admit_adapter(&adapter("llvmpipe", true), Some("RTX"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("llvmpipe") && error.contains("RTX"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn software_adapter_is_admitted_when_no_hardware_is_listed() {
+        assert!(admit_adapter(&adapter("llvmpipe", true), None).is_ok());
+        assert!(admit_adapter(&adapter("RTX", false), Some("RTX")).is_ok());
+        assert!(admit_adapter(&adapter("RTX", false), None).is_ok());
     }
 
     /// Device memory this process holds, in MiB, when `nvidia-smi` lists it.
