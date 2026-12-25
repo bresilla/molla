@@ -11,6 +11,10 @@ pub use annotation::{
 
 #[cfg(feature = "gpu")]
 pub mod camera_batch;
+pub mod camera_light;
+pub use camera_light::{
+    CameraLight, CameraLights, LightKind, MAX_CAMERA_LIGHTS, SHADOW_BIAS, ShadowRay,
+};
 pub mod camera_model;
 #[cfg(feature = "gpu")]
 pub use camera_batch::{
@@ -45,8 +49,8 @@ pub mod noise;
 pub use noise::{Noise, SensorRng, Timing};
 pub mod ray_query;
 pub use ray_query::{
-    MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world, collider_filter,
-    shape_in_world, shape_world, world_sees,
+    MAX_RAY_EXCLUDE, MAX_RAY_WORLD, NearestHit, RayFilter, RayQuery, RigidRays, body_world,
+    collider_filter, shape_in_world, shape_world, world_sees,
 };
 pub mod rig;
 pub mod space;
@@ -133,6 +137,11 @@ pub use scene_acceleration::{
 #[cfg(feature = "gpu")]
 pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
 pub mod scheduler;
+pub mod texture;
+pub use texture::{
+    ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler, TextureWrap, primitive_uv,
+    triangle_uv,
+};
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;
 #[cfg(feature = "gpu")]
@@ -211,6 +220,6 @@ pub use snapshot::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraChannels, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
+    CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
     TiledCameraConfig,
 };

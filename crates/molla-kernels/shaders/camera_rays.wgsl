@@ -3,7 +3,8 @@
 // Output linear index = `c * (width * height) + y * width + x`.
 //
 // Projection: intrinsics `fx, fy, cx, cy` in pixels with lens model 0 pinhole,
-// 1 Brown-Conrady (k1, k2, p1, p2, k3) or 2 Kannala-Brandt fisheye (k1, k2, k3, k4).
+// 1 Brown-Conrady (k1, k2, p1, p2, k3), 2 Kannala-Brandt fisheye (k1, k2, k3, k4) or
+// 3 orthographic, with `fx, fy` in pixels per metre and rays along -Z from the plane z = 0.
 // Thin-lens depth of field when `lens_radius > 0`, aiming every aperture sample at the
 // point on the focal plane `focal_distance` along the optical axis.
 //
@@ -93,8 +94,19 @@ fn generate_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pose = camera_pose[cam];
     let pixels_per_cam = uniforms.width * uniforms.height;
     let idx = cam * pixels_per_cam + py * uniforms.width + px;
-    let dir_local = unproject(vec2<f32>(f32(px) + 0.5, f32(py) + 0.5));
+    let pixel = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
 
+    if (uniforms.lens == 3u) {
+        // Orthographic: parallel rays from the image plane through the camera origin.
+        let k = uniforms.intrinsics;
+        let d = (pixel - k.zw) / k.xy;
+        let offset = quat_rotate(pose.rotation, vec3<f32>(d.x, -d.y, 0.0));
+        ray_origin[idx]    = vec4<f32>(pose.position.xyz + offset, pose.position.w);
+        ray_direction[idx] = vec4<f32>(quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0)), 0.0);
+        return;
+    }
+
+    let dir_local = unproject(pixel);
     if (uniforms.lens_radius > 0.0 && uniforms.focal_distance > 0.0) {
         // Thin lens: aperture-offset origin aimed at the focal-plane point of the pinhole ray.
         let t_focal = uniforms.focal_distance / max(-dir_local.z, 1.0e-6);
