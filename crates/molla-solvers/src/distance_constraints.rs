@@ -19,6 +19,8 @@ pub(crate) struct ConstraintReadings {
     pub cones: BTreeMap<JointHandle, ConeReading>,
     pub rigid: BTreeMap<JointHandle, SpatialVector>,
     pub rows: crate::rigid_rows::RowSolveStats,
+    /// Impulses of the drive and brake rows coupled into contact islands.
+    pub(crate) couplings: Vec<(crate::joint_drives::Coupling, Real)>,
 }
 
 pub(crate) fn point_constraints(

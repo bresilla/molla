@@ -266,8 +266,15 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
         let (normal_rows, mut readings) = rows(&model, &state, case % 2 != 0);
         let gram = gram_reference(&model, &state, &readings);
         let mut rates: Vec<f64> = predicted.iter().map(|&v| v as f64).collect();
-        crate::contact_friction::apply(&model, &state, &mut rates, 0.01_f32 as f64, &mut readings)
-            .unwrap();
+        crate::contact_friction::apply(
+            &model,
+            &state,
+            &mut rates,
+            0.01_f32 as f64,
+            &mut readings,
+            &mut [],
+        )
+        .unwrap();
         references.push((gram, rates));
         inputs.push(normal_rows);
         state.upload_to_device(device, queue).unwrap();

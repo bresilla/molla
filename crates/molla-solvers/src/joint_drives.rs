@@ -18,6 +18,77 @@ pub(crate) struct DriveRow {
     pub(crate) bounds: [Real; 2],
 }
 
+/// Law of a solved implicit row, `τ = gain·(target − v⁺)` inside `bounds`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct DriveLaw {
+    pub(crate) gain: Real,
+    pub(crate) target: Real,
+    pub(crate) bounds: [Real; 2],
+}
+
+/// A solved drive or brake as a soft row of a later impulse solve on the
+/// same step; its impulse is `dt` times the change of its torque.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Coupling {
+    pub(crate) dof: usize,
+    pub(crate) brake: bool,
+    /// Row velocity minus the DOF rate.
+    pub(crate) offset: Real,
+    pub(crate) softness: Real,
+    pub(crate) bounds: [Real; 2],
+}
+
+/// The coupling rows of the solved drives and brakes on `dofs`.
+pub(crate) fn couplings(
+    efforts: &[JointEffort],
+    dofs: std::ops::Range<usize>,
+    dt: Real,
+) -> Vec<Coupling> {
+    let mut rows = Vec::new();
+    for dof in dofs {
+        let Some(effort) = efforts.get(dof) else {
+            continue;
+        };
+        for (brake, law, torque) in [
+            (false, effort.drive_law, effort.drive),
+            (true, effort.brake_law, effort.brake),
+        ] {
+            if let Some(law) = law {
+                rows.push(Coupling {
+                    dof,
+                    brake,
+                    offset: torque / law.gain - law.target,
+                    softness: 1.0 / (dt * law.gain),
+                    bounds: law.bounds.map(|bound| dt * (bound - torque)),
+                });
+            }
+        }
+    }
+    rows
+}
+
+/// Adds coupled impulses to their torques; a row keeps answering later rate
+/// changes with its gain while its torque stays inside its bounds.
+pub(crate) fn absorb(efforts: &mut [JointEffort], rows: &[(Coupling, Real)], dt: Real) {
+    for (row, impulse) in rows {
+        let effort = &mut efforts[row.dof];
+        let (torque, gain, law) = if row.brake {
+            (&mut effort.brake, &mut effort.brake_gain, effort.brake_law)
+        } else {
+            (&mut effort.drive, &mut effort.drive_gain, effort.drive_law)
+        };
+        let Some(law) = law else {
+            continue;
+        };
+        *torque += impulse / dt;
+        *gain = if *torque > law.bounds[0] && *torque < law.bounds[1] {
+            law.gain
+        } else {
+            0.0
+        };
+    }
+}
+
 impl DriveRow {
     /// The drive row of a feedback target mode, or none when its gain is zero.
     #[allow(clippy::too_many_arguments)]
@@ -134,12 +205,19 @@ pub(crate) fn solve(
         // Rows inside their box keep answering later rate changes with their gain.
         let held = torque > row.bounds[0] && torque < row.bounds[1];
         let effort = &mut efforts[row.dof];
+        let law = Some(DriveLaw {
+            gain: *gain,
+            target: row.target,
+            bounds: row.bounds,
+        });
         if row.brake {
             effort.brake = torque;
             effort.brake_gain = if held { *gain } else { 0.0 };
+            effort.brake_law = law;
         } else {
             effort.drive = torque;
             effort.drive_gain = if held { *gain } else { 0.0 };
+            effort.drive_law = law;
         }
     }
     if acceleration[first..first + count]

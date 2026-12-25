@@ -3,10 +3,11 @@
 
 use crate::{
     articulated_response::ArticulatedResponse,
+    featherstone::JointEffort,
     penalty_contact::{ContactForce, FrictionRegime},
     rigid_rows::{self, Domain, Projection, RowSolveStats, Solution},
 };
-use molla_core::{Result, ShapeId};
+use molla_core::{Error, Result, ShapeId};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, Model, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -227,6 +228,7 @@ fn solve_island(
     readings: &[ContactForce],
     body_art: &[Option<usize>],
     spans: &[(usize, usize, usize)],
+    couplings: &[crate::joint_drives::Coupling],
     rates: &[Real],
     start: &[Real],
     normals: Option<&[Real]>,
@@ -276,6 +278,20 @@ fn solve_island(
         softness.extend(std::iter::repeat_n(0.0, width - 1));
         contact.domains(&readings[contact.reading], normal(c), &mut domains);
     }
+    for (r, row) in couplings.iter().enumerate() {
+        let projection = projections
+            .iter_mut()
+            .find(|p| (p.first..p.first + p.dofs).contains(&row.dof))
+            .ok_or_else(|| Error::Solver("coupled drive outside its contact island".into()))?;
+        let column = row.dof - projection.first;
+        projection.row_mut(count + r)[column] = 1.0;
+        free.push(start[row.dof] + row.offset);
+        softness.push(row.softness);
+        domains.push(Domain::Interval {
+            lower: row.bounds[0],
+            upper: row.bounds[1],
+        });
+    }
     for projection in &projections {
         projection.add_velocity(rates, start, &mut free);
     }
@@ -289,6 +305,7 @@ pub(crate) fn apply(
     rates: &mut [Real],
     dt: Real,
     readings: &mut [ContactForce],
+    efforts: &mut [JointEffort],
 ) -> Result<Option<RowSolveStats>> {
     if !readings.iter().any(|r| r.normal_force > 0.0) {
         return Ok(None);
@@ -324,12 +341,19 @@ pub(crate) fn apply(
             })
             .filter(|&(_, _, n)| n > 0)
             .collect();
+        let couplings: Vec<_> = spans
+            .iter()
+            .flat_map(|&(_, first, n)| {
+                crate::joint_drives::couplings(efforts, first..first + n, dt)
+            })
+            .collect();
         let (mut solution, mut bases, mut projections) = solve_island(
             &mut response,
             &contacts,
             readings,
             &body_art,
             &spans,
+            &couplings,
             rates,
             start,
             None,
@@ -344,6 +368,7 @@ pub(crate) fn apply(
                 readings,
                 &body_art,
                 &spans,
+                &couplings,
                 rates,
                 start,
                 Some(&normals),
@@ -367,6 +392,12 @@ pub(crate) fn apply(
                 dt,
             );
         }
+        let first = solution.impulses.len() - couplings.len();
+        let coupled: Vec<_> = couplings
+            .into_iter()
+            .zip(solution.impulses[first..].iter().copied())
+            .collect();
+        crate::joint_drives::absorb(efforts, &coupled, dt);
     }
     Ok(Some(stats))
 }

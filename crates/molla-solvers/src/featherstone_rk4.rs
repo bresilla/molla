@@ -261,6 +261,8 @@ impl Readings {
             sum.brake += weight * effort.brake;
             sum.drive_gain += weight * effort.drive_gain;
             sum.brake_gain += weight * effort.brake_gain;
+            sum.drive_law = effort.drive_law;
+            sum.brake_law = effort.brake_law;
         }
     }
 

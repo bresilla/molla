@@ -4,6 +4,7 @@ use crate::{
     articulated_response::ArticulatedResponse,
     contact_friction,
     distance_constraints::{self, ConstraintReadings, DistanceBound},
+    featherstone::JointEffort,
     joint_mass::MassSeed,
     penalty_contact::ContactForce,
     rigid_rows::{self, Domain, Projection},
@@ -105,6 +106,7 @@ pub(crate) fn apply(
     selected: Option<&[bool]>,
     seed: Option<&MassSeed<'_>>,
     implicit: Option<&[Real]>,
+    efforts: &[JointEffort],
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -145,7 +147,7 @@ pub(crate) fn apply(
     }
     if angular.is_empty() {
         return apply_iteration(
-            scene, input, output, dt, forces, selected, None, seed, implicit,
+            scene, input, output, dt, forces, selected, None, seed, implicit, efforts,
         );
     }
     let base = output.joint_qd.host()?.to_vec();
@@ -165,6 +167,7 @@ pub(crate) fn apply(
             Some(&prediction),
             seed,
             implicit,
+            efforts,
         )?;
         prediction.copy_from_slice(output.joint_qd.host()?);
         let q = input.joint_q.host()?;
@@ -199,6 +202,7 @@ fn apply_iteration(
     prediction: Option<&[Real]>,
     seed: Option<&MassSeed<'_>>,
     implicit: Option<&[Real]>,
+    efforts: &[JointEffort],
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -299,16 +303,28 @@ fn apply_iteration(
             .1
             .push(i);
     }
-    let mut response = match seed {
-        Some(seed) => ArticulatedResponse::seeded(model, input, seed)?,
-        None => ArticulatedResponse::new(model, input),
+    let fresh = || -> Result<ArticulatedResponse<'_>> {
+        Ok(match seed {
+            Some(seed) => ArticulatedResponse::seeded(model, input, seed)?,
+            None => ArticulatedResponse::new(model, input),
+        })
     };
-    if let Some(inertia) = implicit {
-        response = response.plus_joint_inertia(inertia);
-    }
+    let mut plain = None;
+    let mut held = match implicit {
+        Some(inertia) => Some(fresh()?.plus_joint_inertia(inertia)),
+        None => None,
+    };
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
     for (contact_ids, scalar_ids) in islands.into_values() {
+        // Contact islands carry held drives as coupling rows, others as joint inertia.
+        let response = match (&mut held, contact_ids.is_empty()) {
+            (Some(held), true) => held,
+            _ => match &mut plain {
+                Some(plain) => plain,
+                slot => slot.insert(fresh()?),
+            },
+        };
         let friction = contact_ids.iter().any(|&id| contacts[id].friction);
         let mut normals: Option<Vec<Real>> = None;
         loop {
@@ -346,6 +362,27 @@ fn apply_iteration(
                 });
                 members.extend(&scalar_arts[id]);
             }
+            let couplings: Vec<_> = if contact_ids.is_empty() {
+                Vec::new()
+            } else {
+                members
+                    .iter()
+                    .flat_map(|&art| {
+                        let first = offsets[starts[art] as usize] as usize;
+                        let last = offsets[starts[art + 1] as usize] as usize;
+                        crate::joint_drives::couplings(efforts, first..last, dt)
+                    })
+                    .collect()
+            };
+            let start = input.joint_qd.host()?;
+            for row in &couplings {
+                free.push(start[row.dof] + row.offset);
+                softness.push(row.softness);
+                domains.push(Domain::Interval {
+                    lower: row.bounds[0],
+                    upper: row.bounds[1],
+                });
+            }
             let mut projections = Vec::new();
             for &art in &members {
                 let first = offsets[starts[art] as usize] as usize;
@@ -359,7 +396,7 @@ fn apply_iteration(
                         let ends = &contacts[id].ends[d];
                         if ends.iter().any(|(body, _)| owners[*body] == Some(art)) {
                             let row = projection.row_mut(bases[c] + d);
-                            project(&mut response, &owners, art, ends, row)?;
+                            project(response, &owners, art, ends, row)?;
                         }
                     }
                 }
@@ -374,12 +411,17 @@ fn apply_iteration(
                         continue;
                     }
                     let coef = projection.row_mut(scalar_start + s);
-                    project(&mut response, &owners, art, &row.ends, coef)?;
+                    project(response, &owners, art, &row.ends, coef)?;
                     if let Some((dof, sign)) = direct {
                         coef[dof - first] = sign;
                     }
                 }
-                projection.add_velocity(&predicted, input.joint_qd.host()?, &mut free);
+                for (r, row) in couplings.iter().enumerate() {
+                    if (first..first + n).contains(&row.dof) {
+                        projection.row_mut(count + r)[row.dof - first] = 1.0;
+                    }
+                }
+                projection.add_velocity(&predicted, start, &mut free);
                 projections.push(projection);
             }
             for (s, &id) in scalar_ids.iter().enumerate() {
@@ -387,13 +429,18 @@ fn apply_iteration(
                     softness[scalar_start + s] = feedback.diagonal;
                 }
             }
-            let solution =
-                rigid_rows::solve(&mut response, &projections, &free, &domains, &softness)?;
+            let solution = rigid_rows::solve(response, &projections, &free, &domains, &softness)?;
             readings.rows.absorb(solution.stats);
             if friction && normals.is_none() {
                 normals = Some(bases.iter().map(|&b| solution.impulses[b]).collect());
                 continue;
             }
+            readings.couplings.extend(
+                couplings
+                    .iter()
+                    .copied()
+                    .zip(solution.impulses[count..].iter().copied()),
+            );
             for (projection, delta) in projections.iter().zip(&solution.rates) {
                 for (c, value) in delta.iter().enumerate() {
                     rates[projection.first + c] += value;

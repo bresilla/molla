@@ -93,6 +93,9 @@ pub struct JointEffort {
     /// Gains of the implicit drive and brake rows that ended inside their bounds.
     pub(crate) drive_gain: Real,
     pub(crate) brake_gain: Real,
+    /// Laws of the implicit drive and brake rows, for row solves that follow.
+    pub(crate) drive_law: Option<crate::joint_drives::DriveLaw>,
+    pub(crate) brake_law: Option<crate::joint_drives::DriveLaw>,
 }
 
 /// Time integration of the articulated CPU substep.
@@ -1301,15 +1304,22 @@ impl FeatherstoneSolver {
             selected,
             seed,
             implicit.as_deref(),
+            &self.substep_efforts,
         )?;
-        if implicit.is_some() {
-            // Their torques follow the corrected rates.
+        if implicit.is_some() || !readings.couplings.is_empty() {
+            // Their torques follow the corrected rates, or the coupled rows' impulses.
+            let coupled: std::collections::BTreeSet<usize> =
+                readings.couplings.iter().map(|(row, _)| row.dof).collect();
             let after = output.joint_qd.host()?;
             for (dof, effort) in self.substep_efforts.iter_mut().enumerate() {
+                if implicit.is_none() || coupled.contains(&dof) {
+                    continue;
+                }
                 let change = after[dof] - before[dof];
                 effort.drive -= effort.drive_gain * change;
                 effort.brake -= effort.brake_gain * change;
             }
+            crate::joint_drives::absorb(&mut self.substep_efforts, &readings.couplings, dt);
             self.joint_efforts.clone_from(&self.substep_efforts);
         }
         self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
@@ -2689,8 +2699,14 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     joint_mass.export(mass_seed)?;
 
     if !defer_constraints
-        && let Some(stats) =
-            crate::contact_friction::apply(model, state_out, &mut qd_new, dt, contact_forces)?
+        && let Some(stats) = crate::contact_friction::apply(
+            model,
+            state_out,
+            &mut qd_new,
+            dt,
+            contact_forces,
+            efforts,
+        )?
     {
         row_stats.absorb(stats);
         let corrected = qd_new.clone();
