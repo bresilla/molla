@@ -24,7 +24,7 @@ fn bounded_active_set_matches_dense_path_through_clamps_and_releases() {
                     _ => [Real::NEG_INFINITY, Real::INFINITY],
                 })
                 .collect();
-            let expected = bounded_solve(&matrix, &rhs, &bounds).unwrap();
+            let expected = bounded_solve_inner::<false, false>(&matrix, &rhs, &bounds).unwrap();
             let actual = bounded_solve_inner::<true, false>(&matrix, &rhs, &bounds).unwrap();
             assert_eq!(actual, expected);
         }

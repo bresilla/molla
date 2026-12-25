@@ -262,3 +262,48 @@ fn crossed_ribbons_meet_edge_on_without_passing() {
         "upper ribbon fell through the lower one: center y = {center_y:.4}"
     );
 }
+
+/// A lone vertex starts 50 d̂ above a pinned triangle, beyond the 3 d̂ candidate margin, and
+/// moves 200 d̂ toward it in one step. Each paired vertex moves at most d̂ per accepted
+/// line-search step, so a pair's gap closes by at most 2 d̂ between candidate rebuilds and
+/// no pair outside 3 d̂ reaches d̂ unseen. The vertex must reach the barrier band without
+/// passing the triangle at 8 and 40 Newton iterations.
+#[test]
+fn fast_vertex_from_outside_the_margin_stops_at_the_triangle() {
+    for iterations in [8, 40] {
+        let params = BarrierParams {
+            gravity: Vec3::ZERO,
+            max_newton_iters: iterations,
+            ..BarrierParams::default()
+        };
+        let dhat = params.dhat;
+        let pos = vec![
+            Vec3::new(-0.5, 0.0, -0.5),
+            Vec3::new(0.5, 0.0, -0.5),
+            Vec3::new(0.0, 0.0, 0.5),
+            Vec3::new(0.0, 50.0 * dhat, -0.1),
+        ];
+        let mut shell = BarrierShell::new(pos, vec![0.02; 4], Vec::new(), Vec::new(), params)
+            .expect("shell")
+            .with_triangles(vec![[0, 1, 2]]);
+        shell.pin_vertices(&[0, 1, 2]);
+        let h = 0.01;
+        shell.velocities[3] = Vec3::new(0.0, -200.0 * dhat / h, 0.0);
+        let mut lowest = Real::INFINITY;
+        for step in 0..60 {
+            let stats = shell.step(h).expect("step");
+            let y = shell.positions[3].y;
+            lowest = lowest.min(y);
+            assert!(
+                y > 0.0 && stats.min_gap > 0.0,
+                "{iterations} iterations, step {step}: vertex at y {y:.3e}, gap {:.3e}",
+                stats.min_gap
+            );
+        }
+        eprintln!("{iterations} iterations: lowest {:.3} d̂", lowest / dhat);
+        assert!(
+            lowest < dhat,
+            "{iterations} iterations: never reached the band"
+        );
+    }
+}

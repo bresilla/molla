@@ -31,8 +31,9 @@ line says what to look for and lists every check with its value and PASS or FAIL
 Every scene runs the generic checks:
 
 - simulated time completed: the run reached the full 10 s. A step error or a spent wall
-  budget (default 300 s, `--budget`) halts the run, and the rest of the video repeats the
-  last frame with a `HALTED:` line;
+  budget (the spec's `budget`, 300 s for most scenes, `--budget` overrides it) halts the
+  run, and the rest of the video repeats the last frame with a `HALTED:` line. `list` marks
+  scenes with a longer budget as long scenes;
 - non-finite frames: no NaN or infinity in the state;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
@@ -54,6 +55,8 @@ Each scene adds its own invariants:
 | `jelly_cube` | VbdSolver (Neo-Hookean tets) | settled volume change <= twice the hydrostatic estimate rho g h / (2 K); rebound >= 20 mm; rests on the floor within 5 mm |
 | `rope_bridge` | strands | sag within 2 % of the catenary and 0.5 % of the hinged-chain equilibrium; no broken bonds; decks fixed; deck settles |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
+| `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
+| `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
 | `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
@@ -62,7 +65,8 @@ Each scene adds its own invariants:
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
    `use crate::harness::prelude::*;`, set `pub const SPEC: Spec` (name, `about`, `look_for`,
-   `view`, `seconds`, `build`) and implement `Scene`:
+   `view`, `seconds`, `budget`, `gpu`, `build`; `gpu: true` when the build creates a GPU
+   engine) and implement `Scene`:
    - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
@@ -70,5 +74,7 @@ Each scene adds its own invariants:
    - `checks()` returns `Check::at_most` / `Check::at_least` invariants.
 2. Declare `pub mod <name>;` in `examples/src/<topic>/mod.rs` and add
    `Entry::Scene(&<name>::SPEC)` to that topic's `EXAMPLES`.
-3. Run `make verify-example NAME=<name>` and `make record-example NAME=<name>`. The registry
-   test (`make test-examples`) builds and draws every registered scene.
+3. Run `make verify-example NAME=<name>` and `make record-example NAME=<name>`. The smoke
+   tests (`make test-examples`) build and draw every registered scene: CPU scenes in a child
+   process with no Vulkan driver, so an undeclared GPU scene fails there, and `gpu: true`
+   scenes in an ignored test that the recipe runs under `flock $(GPU_LOCK)`.

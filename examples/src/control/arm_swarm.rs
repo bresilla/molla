@@ -7,6 +7,7 @@
 //! Run:
 //!   make example NAME=arm_swarm
 
+use crate::harness::{self, Canvas, Check, Sample, Scene, Spec, View};
 use crate::render::{draw, studio};
 
 use std::time::Instant;
@@ -22,6 +23,9 @@ const GRID_SPACING: Real = 2.3;
 const DOFS: usize = 7;
 const LENGTHS: [Real; DOFS] = [0.28, 0.30, 0.25, 0.25, 0.20, 0.16, 0.12];
 const MAX_POS_DELTA: Real = 0.06;
+/// Physics steps per policy step, and the policy step (s) at the 240 Hz default.
+const DECIMATION: usize = 4;
+const POLICY_DT: Real = DECIMATION as Real / 240.0;
 
 /// Map Molla Z-up coordinates to studio Y-up coordinates with a grid offset.
 #[inline]
@@ -91,7 +95,7 @@ fn octa_orb(tris: &mut Vec<draw::Triangle>, c: Vec3, r: f64, color: Color32) {
 fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, String) {
     let cfg = ArmEnvConfig {
         num_envs: NUM_ENVS,
-        control_decimation: 4,
+        control_decimation: DECIMATION,
         max_episode_steps: 180,
         gravity_compensation: gravity_comp,
         action_mode: ArmActionMode::CartesianDeltaPose {
@@ -134,8 +138,8 @@ struct SwarmApp {
 }
 
 impl SwarmApp {
-    fn new() -> Self {
-        let (env, is_gpu, backend_label) = make_env(true, true);
+    fn new(use_gpu: bool) -> Self {
+        let (env, is_gpu, backend_label) = make_env(use_gpu, true);
         Self {
             env,
             use_gpu: is_gpu,
@@ -169,8 +173,8 @@ impl SwarmApp {
         self.ema_env_sps = 0.0;
     }
 
-    fn compute_actions(&self) -> Vec<f32> {
-        let obs = self.env.observe().unwrap();
+    fn compute_actions(&self) -> molla_core::Result<Vec<f32>> {
+        let obs = self.env.observe()?;
         let od = self.env.obs_dim();
         let mut actions = Vec::with_capacity(NUM_ENVS * 3);
         for w in 0..NUM_ENVS {
@@ -179,13 +183,13 @@ impl SwarmApp {
             actions.push(((obs[b + 21] as Real) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32);
             actions.push(((obs[b + 22] as Real) / MAX_POS_DELTA).clamp(-1.0, 1.0) as f32);
         }
-        actions
+        Ok(actions)
     }
 
     fn step_swarm(&mut self) {
         let t0 = Instant::now();
         for _ in 0..self.steps_per_frame {
-            let actions = self.compute_actions();
+            let actions = self.compute_actions().unwrap();
             let out = if self.auto_reset {
                 self.env.step_auto_reset(&actions).unwrap()
             } else {
@@ -442,7 +446,7 @@ pub fn main(_args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 .as_ref()
                 .expect("wgpu render state");
             studio::initialize(render);
-            Ok(Box::new(SwarmApp::new()))
+            Ok(Box::new(SwarmApp::new(true)))
         }),
     )?;
     Ok(())
@@ -452,7 +456,90 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "arm_swarm",
     about: "100 7-DOF arms stepped in parallel by VectorizedArmEnv with IK targets and episode resets.",
     main,
-    scene: None,
+    scene: Some(&HEADLESS),
     verify: None,
     record: None,
 };
+
+/// Headless run of the app on the CPU environment, so it is deterministic and needs no GPU.
+const HEADLESS: Spec = Spec {
+    name: "arm_swarm",
+    about: "100 7-DOF arms on the CPU VectorizedArmEnv, each steered to random goals by a proportional Cartesian policy with auto-reset.",
+    look_for: "arms reaching their goal orbs, the orbs turning green and new goals appearing in waves.",
+    view: View::Fixed(harness::camera([0.0, 0.6, 0.0], 19.5, 0.62, 0.48)),
+    seconds: 12.0,
+    budget: harness::run::BUDGET,
+    gpu: false,
+    build: || {
+        Ok(Box::new(Headless {
+            app: SwarmApp::new(false),
+            finished: 0,
+            reached: 0,
+            policy_steps: 0,
+        }))
+    },
+};
+
+/// Distance under which an episode counts as reaching its goal (m).
+const REACHED: f32 = 0.025;
+
+struct Headless {
+    app: SwarmApp,
+    finished: usize,
+    reached: usize,
+    policy_steps: usize,
+}
+
+impl Scene for Headless {
+    fn step(&mut self, dt: f64) -> harness::Result<()> {
+        let steps = (dt / POLICY_DT).round().max(1.0) as usize;
+        for _ in 0..steps {
+            let actions = self.app.compute_actions()?;
+            let out = self.app.env.step_auto_reset(&actions)?;
+            for (w, &done) in out.dones.iter().enumerate() {
+                if done {
+                    self.finished += 1;
+                    self.reached += usize::from(out.ee_err[w] <= REACHED);
+                    self.app.reset_flash[w] = 1.0;
+                }
+            }
+            self.app.last_ee_err = out.ee_err;
+            self.policy_steps += 1;
+        }
+        for f in &mut self.app.reset_flash {
+            *f = (*f - 0.06).max(0.0);
+        }
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.triangles.extend(self.app.build_mesh());
+        canvas.text(format!("episodes  {:6}", self.finished));
+        canvas.text(format!("reached   {:6}", self.reached));
+    }
+
+    fn sample(&self) -> harness::Result<Sample> {
+        let finite = self
+            .app
+            .env
+            .state()
+            .body_q
+            .host()?
+            .iter()
+            .all(|q| q.position.is_finite() && q.rotation.is_finite());
+        Ok(Sample {
+            finite,
+            energy: None,
+            clearance: None,
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let share = self.reached as f64 / self.finished.max(1) as f64;
+        vec![
+            Check::at_least("policy steps", self.policy_steps as f64, 600.0, ""),
+            Check::at_least("episodes finished", self.finished as f64, 300.0, ""),
+            Check::at_least("episodes that reached the goal", 100.0 * share, 90.0, "%"),
+        ]
+    }
+}

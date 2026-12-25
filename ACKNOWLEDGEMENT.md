@@ -497,19 +497,6 @@ gusts. This removes the former one-cell wake cutoff without extending the
 pressure solve. It is not a published wake model or a divergence-free exterior
 CFD solution. The in-grid solver and its source attribution remain unchanged.
 
-### [32] Innerscene quadcopter visualization model (legacy)
-
-**Innerscene Corp. (2026). _Quadcopter with flight electronics_.**
-[Original model and CC0 dedication](https://www.innerscene.com/tools/library/3d-parts/quadcopter-with-flight-electronics-a25968c1).
-
-The repository retains the original GLB under CC0 1.0 Universal.
-The legacy loader adapts axis orientation and visual scale, aligns the propeller
-disks with the simulated rotors, and drives their animation from motor speeds.
-The current orchard displays original Molla geometry instead; see [33].
-This is a visualization asset, not manufacturer CAD or a validated source
-of aerodynamic coefficients. Full provenance and checksum are recorded in
-[`data/drone/ATTRIBUTION.md`](examples/data/drone/ATTRIBUTION.md).
-
 ### [33] Freely falling plates and leaf aerodynamics
 
 **A. Andersen, U. Pesavento and Z. Jane Wang (2005). _Unsteady aerodynamics
@@ -538,9 +525,8 @@ replace the earlier purely resistive surface-panel approximation. No source
 code or figures were copied; no DNS, wake-resolved flutter or experimental
 calibration is claimed.
 
-The revised agricultural quadcopter mesh is original procedural Molla geometry
-in `examples/src/drones/drone_orchard/drone_asset.rs`; it replaces the [32] visualization,
-whose source, loader and attribution remain available. PX4's
+The orchard quadcopter mesh is original procedural Molla geometry in
+`examples/src/drones/drone_orchard/drone_asset.rs`. PX4's
 [Gazebo model catalogue](https://docs.px4.io/main/en/sim_gazebo_gz/vehicles)
 and [X500 model](https://github.com/PX4/PX4-gazebo-models/tree/main/models/x500_base)
 were consulted while evaluating alternatives; no PX4 mesh was imported.
@@ -603,22 +589,6 @@ stability guarantees. Motor/thrust/drag/inertia values remain illustrative rathe
 than identified from flight data. The revised survey-drone mesh is original
 procedural Molla geometry, not manufacturer CAD. No upstream code/assets copied.
 
-### [37] DJI Mavic 3 visualization asset
-
-**llirikslon. *DJI Mavic 3*.**
-[Original model](https://sketchfab.com/3d-models/dji-mavic-3-c5a5abae1dea468ab73b1bdc7d616fa6),
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-The 12,701-triangle derivative was reduced and converted by **Lexik and Krutnet**
-and distributed in [Skyfront, pinned source and attribution](https://github.com/Lexik-mqslll/Skyfront/tree/31f4791441329e969968d3793fd3f41b5e8c516b).
-Only that separately licensed model is imported, not Skyfront software.
-
-Molla preserves UV textures and smooth normals, fits the visual hubs and blade
-radii to the existing simulated rotors, and drives animation from actual motor
-phase. This replaces the procedural mesh described in [33]/[36]; it does not
-change the flight model or claim calibrated DJI flight performance. Full credits,
-checksum, exact source path and modifications are retained in
-[MAVIC_ATTRIBUTION.md](examples/data/drone/MAVIC_ATTRIBUTION.md).
-
 ### [38] Agricultural sprayer layout and droplet drag
 
 **DJI Agriculture. *AGRAS T25: product overview and specifications*.**
@@ -641,7 +611,7 @@ many droplets; their visible billboard footprint is enlarged for readability.
 Spray deposition uses swept intersections with moving elliptical leaf patches
 and the ground. These are illustrative water-spray visuals, not calibrated crop
 coverage, dosing advice or an application recommendation. Flight control and
-shared GPU air references remain [32]–[36].
+shared GPU air references remain [33]–[36].
 
 ### [39] Nozzle pressure and flow scaling
 

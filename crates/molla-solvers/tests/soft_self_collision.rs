@@ -8,7 +8,7 @@
 use molla_core::{BodyId, WorldId};
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Transform, Vec3};
-use molla_sim::{Contacts, TetMaterial, ModelBuilder};
+use molla_sim::{Contacts, ModelBuilder, TetMaterial};
 use molla_solvers::{Solver, VbdSolver, gather_vt_contacts};
 
 /// Standard 6-tet decomposition of a unit cube — copied from
@@ -209,8 +209,7 @@ fn tet_self_collision_squeeze() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.04)
-        .with_vt_contact_sweeps(4);
+        .with_vt_contact_margin(0.04);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -336,8 +335,7 @@ fn cloth_self_collision_fold() {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(12)
         .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.04)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.04);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();

@@ -7,7 +7,7 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::{FeatherstoneSolver, Solver, XpbdSolver};
 
 const DT: Real = 1.0 / 240.0;
-const RIGID_SUBSTEPS: usize = 32;
+const RIGID_SUBSTEPS: usize = 8;
 const A: Vec3 = Vec3::new(0.0, 0.0, 0.0);
 const D: Vec3 = Vec3::new(1.2, 0.0, 0.0);
 const CRANK: Real = 0.4;
@@ -203,7 +203,7 @@ fn connect_closed_four_bar_holds_under_rigid_world() {
     assert!(swing > 0.2, "four-bar did not move: {swing}");
     assert!(
         drift < 1e-6,
-        "connect drift {drift:e} m at {RIGID_SUBSTEPS} substeps (measured 4.3e-7)"
+        "connect drift {drift:e} m at {RIGID_SUBSTEPS} substeps (measured 4.2e-8)"
     );
 }
 
@@ -217,7 +217,7 @@ fn weld_closed_four_bar_holds_under_rigid_world() {
     assert!(swing > 0.2, "four-bar did not move: {swing}");
     assert!(
         drift < 1e-6,
-        "weld drift {drift:e} at {RIGID_SUBSTEPS} substeps (measured 4.4e-7)"
+        "weld drift {drift:e} at {RIGID_SUBSTEPS} substeps (measured 4.2e-8)"
     );
 }
 

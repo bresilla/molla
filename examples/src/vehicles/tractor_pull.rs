@@ -2,8 +2,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    BrushTire, Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, Output, TireModel,
-    TorqueCurve,
+    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, Output,
+    TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -13,6 +13,8 @@ pub const SPEC: Spec = Spec {
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 18.0, 2.2, 0.42)),
     seconds: 12.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 
@@ -42,7 +44,7 @@ fn trailer_tyre(radius: f64, load: f64) -> Arc<dyn TireModel> {
     ))
 }
 
-fn tractor_spec() -> MachineSpec {
+pub fn tractor_spec() -> MachineSpec {
     MachineSpec {
         chassis_mass: 5200.0,
         body_half: Vec3::new(1.9, 0.45, 0.6),
@@ -78,7 +80,7 @@ fn trailer_spec() -> MachineSpec {
     }
 }
 
-fn tractor_driveline() -> Driveline {
+pub fn tractor_driveline() -> Driveline {
     let axle = |l, r| Output::Diff(Box::new(DiffNode::axle(Differential::Locked, l, r)));
     Driveline {
         engine: Engine {
@@ -89,11 +91,11 @@ fn tractor_driveline() -> Driveline {
             redline: 240.0,
             drag: 0.4,
         },
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,
             engage: [90.0, 130.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![4.5, 2.8, 1.8],
             reverse: 4.5,
@@ -104,6 +106,7 @@ fn tractor_driveline() -> Driveline {
             shift_time: 1.0,
         },
         diff: DiffNode::new(Differential::Locked, axle(0, 1), axle(2, 3)),
+        pto: None,
     }
 }
 

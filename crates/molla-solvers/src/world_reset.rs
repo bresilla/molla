@@ -148,9 +148,10 @@ pub fn reset_worlds_cpu(
 
 fn joint_local_xform(jt: u32, qj: &[Real], axis: Vec3) -> Transform {
     match jt {
-        x if x == JointType::Revolute as u32 => {
-            Transform::from_rotation(Quat::from_axis_angle(axis, qj.first().copied().unwrap_or(0.0)))
-        }
+        x if x == JointType::Revolute as u32 => Transform::from_rotation(Quat::from_axis_angle(
+            axis,
+            qj.first().copied().unwrap_or(0.0),
+        )),
         x if x == JointType::Prismatic as u32 => {
             Transform::from_translation(axis * qj.first().copied().unwrap_or(0.0))
         }
@@ -169,10 +170,7 @@ fn joint_local_xform(jt: u32, qj: &[Real], axis: Vec3) -> Transform {
         x if x == JointType::Cable as u32 => {
             let ql = qj.first().copied().unwrap_or(0.0);
             let qb = qj.get(1).copied().unwrap_or(0.0);
-            Transform::new(
-                Vec3::new(0.0, 0.0, ql),
-                Quat::from_axis_angle(Vec3::X, qb),
-            )
+            Transform::new(Vec3::new(0.0, 0.0, ql), Quat::from_axis_angle(Vec3::X, qb))
         }
         _ => Transform::IDENTITY,
     }
@@ -204,7 +202,12 @@ impl WorldResetter {
     }
 
     /// Reset masked worlds to the template initial state (uses GPU when attached, else CPU).
-    pub fn reset_worlds(&self, model: &Model, state: &mut State, world_mask: &[bool]) -> Result<()> {
+    pub fn reset_worlds(
+        &self,
+        model: &Model,
+        state: &mut State,
+        world_mask: &[bool],
+    ) -> Result<()> {
         self.reset_worlds_with_joints(model, state, world_mask, None, None)
     }
 

@@ -41,7 +41,7 @@ struct Options {
     names: Vec<String>,
     topic: Option<String>,
     seconds: Option<f64>,
-    budget: f64,
+    budget: Option<f64>,
     video: Option<String>,
     names_only: bool,
 }
@@ -52,7 +52,7 @@ impl Options {
             names: Vec::new(),
             topic: None,
             seconds: None,
-            budget: harness::run::BUDGET,
+            budget: None,
             video: None,
             names_only: false,
         };
@@ -66,7 +66,7 @@ impl Options {
             match arg.as_str() {
                 "--topic" => options.topic = Some(value()?),
                 "--seconds" => options.seconds = Some(value()?.parse()?),
-                "--budget" => options.budget = value()?.parse()?,
+                "--budget" => options.budget = Some(value()?.parse()?),
                 "--video" => options.video = Some(value()?),
                 "--names" => options.names_only = true,
                 flag if flag.starts_with("--") => {
@@ -101,6 +101,11 @@ impl Options {
     fn length(&self, spec: &Spec) -> f64 {
         self.seconds.unwrap_or(spec.seconds)
     }
+
+    /// Wall budget of one run: `--budget`, else the scene's own.
+    fn budget(&self, spec: &Spec) -> f64 {
+        self.budget.unwrap_or(spec.budget)
+    }
 }
 
 fn lookup(name: &str) -> Result<(&'static str, &'static Entry)> {
@@ -113,8 +118,17 @@ fn list(options: &Options) -> Result<()> {
         if options.names_only {
             println!("{}", entry.name());
         } else {
+            let mut notes = String::new();
+            if let Some(spec) = entry.scene() {
+                if spec.gpu {
+                    notes.push_str(" [gpu]");
+                }
+                if spec.budget > harness::run::BUDGET {
+                    notes.push_str(&format!(" [long scene: wall budget {:.0} s]", spec.budget));
+                }
+            }
             println!(
-                "{topic:<10} {:<5} {:<20} {}",
+                "{topic:<10} {:<5} {:<20} {}{notes}",
                 entry.kind(),
                 entry.name(),
                 entry.about()
@@ -129,7 +143,7 @@ fn verify(options: &Options) -> Result<()> {
     for entry in options.selected()? {
         let passed = match (entry.scene(), entry) {
             (Some(spec), _) => {
-                match harness::run::verify(spec, options.length(spec), options.budget) {
+                match harness::run::verify(spec, options.length(spec), options.budget(spec)) {
                     Ok(outcome) => {
                         outcome.print(entry.name());
                         outcome.pass()
@@ -179,8 +193,12 @@ fn record(options: &Options) -> Result<()> {
         .ok_or("record needs --video PATH")?;
     let entry = lookup(name)?.1;
     if let Some(spec) = entry.scene() {
-        let outcome =
-            harness::run::record(spec, Path::new(video), options.length(spec), options.budget)?;
+        let outcome = harness::run::record(
+            spec,
+            Path::new(video),
+            options.length(spec),
+            options.budget(spec),
+        )?;
         outcome.print(entry.name());
         return Ok(());
     }
@@ -190,7 +208,19 @@ fn record(options: &Options) -> Result<()> {
     let record = app
         .record
         .ok_or_else(|| format!("{} has no headless recording", app.name))?;
-    record(Path::new(video))
+    record(Path::new(video))?;
+    let log = Path::new(video).with_extension("ffmpeg.log");
+    if log.exists() {
+        std::fs::remove_file(log)?;
+    }
+    std::fs::write(
+        Path::new(video).with_extension("txt"),
+        format!(
+            "{}\nHeadless recording of the app; `molla-examples verify {}` runs its checks.\n",
+            app.about, app.name
+        ),
+    )?;
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<()> {
@@ -226,5 +256,27 @@ fn main() -> ExitCode {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn options(args: &[&str]) -> Options {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        Options::parse(&args).unwrap()
+    }
+
+    #[test]
+    fn runs_take_the_scene_budget_unless_overridden() {
+        let pour = catalog::find("sand_pour").unwrap().1.scene().unwrap();
+        let long = Spec {
+            budget: 4.0 * harness::run::BUDGET,
+            ..*pour
+        };
+        assert_eq!(options(&[]).budget(pour), harness::run::BUDGET);
+        assert_eq!(options(&[]).budget(&long), long.budget);
+        assert_eq!(options(&["--budget", "12"]).budget(&long), 12.0);
     }
 }

@@ -3,10 +3,10 @@
 use crate::{
     articulated_response::ArticulatedResponse,
     contact_friction,
-    coupled_constraints::{self, Domain},
     distance_constraints::{self, ConstraintReadings, DistanceBound},
     joint_mass::MassSeed,
     penalty_contact::{ContactForce, FrictionRegime},
+    rigid_rows::{self, Domain, Projection},
 };
 use molla_core::{Error, Result};
 use molla_math::{Quat, Real, SpatialVector, Vec3};
@@ -198,7 +198,9 @@ fn apply_iteration(
     let model = scene.model();
     let starts = model.articulation_start.host()?;
     let offsets = model.joint_dof_offset.host()?;
-    let (groups, mut readings) = distance_constraints::prepare(scene, input, dt, selected)?;
+    let ahead = crate::featherstone::coast(model, input, dt)?;
+    let (groups, mut readings) =
+        distance_constraints::prepare(scene, input, Some(&ahead), dt, selected)?;
     let arts: Vec<_> = (0..model.articulation_count)
         .filter(|&a| selected.is_none_or(|mask| mask[a]))
         .collect();
@@ -301,12 +303,6 @@ fn apply_iteration(
     for (contact_ids, scalar_ids) in islands.into_values() {
         let scalar_start = 2 * contact_ids.len();
         let count = scalar_start + scalar_ids.len();
-        let mut gram = vec![
-            0.;
-            count.checked_mul(count).ok_or_else(|| Error::Solver(
-                "common response capacity overflow".into()
-            ))?
-        ];
         let mut free = Vec::with_capacity(count);
         let mut domains = Vec::with_capacity(contact_ids.len() + scalar_ids.len());
         let mut members = BTreeSet::new();
@@ -323,7 +319,7 @@ fn apply_iteration(
         }
         for &id in &scalar_ids {
             let scalar = &scalars[id];
-            free.push(scalar.rate - scalar.target);
+            free.push(scalar.rate - scalar.target + scalar.curvature / dt);
             domains.push(if let Some(feedback) = scalar.feedback {
                 Domain::Interval {
                     lower: feedback.impulses[0],
@@ -343,59 +339,45 @@ fn apply_iteration(
             if n == 0 {
                 continue;
             }
-            let mut projected = vec![vec![0.; n]; count];
+            let mut projection = Projection::new(art, first, n);
             for (c, &id) in contact_ids.iter().enumerate() {
                 for d in 0..2 {
-                    project(
-                        &mut response,
-                        &owners,
-                        art,
-                        &contacts[id].ends[d],
-                        &mut projected[2 * c + d],
-                    )?;
+                    let ends = &contacts[id].ends[d];
+                    if ends.iter().any(|(body, _)| owners[*body] == Some(art)) {
+                        let row = projection.row_mut(2 * c + d);
+                        project(&mut response, &owners, art, ends, row)?;
+                    }
                 }
             }
             for (s, &id) in scalar_ids.iter().enumerate() {
                 let row = &scalars[id];
-                project(
-                    &mut response,
-                    &owners,
-                    art,
-                    &row.ends,
-                    &mut projected[scalar_start + s],
-                )?;
-                if let Some((dof, sign)) = row.direct
-                    && (first..first + n).contains(&dof)
+                let direct = row
+                    .direct
+                    .filter(|(dof, _)| (first..first + n).contains(dof));
+                if direct.is_none() && !row.ends.iter().any(|(body, _)| owners[*body] == Some(art))
                 {
-                    projected[scalar_start + s][dof - first] = sign;
+                    continue;
+                }
+                let coef = projection.row_mut(scalar_start + s);
+                project(&mut response, &owners, art, &row.ends, coef)?;
+                if let Some((dof, sign)) = direct {
+                    coef[dof - first] = sign;
                 }
             }
-            for r in 0..count {
-                for c in 0..n {
-                    free[r] += projected[r][c]
-                        * (predicted[first + c] - input.joint_qd.host()?[first + c]);
-                }
-            }
-            response.add_gram(art, n, &projected, &mut gram)?;
-            projections.push((art, first, projected));
+            projection.add_velocity(&predicted, input.joint_qd.host()?, &mut free);
+            projections.push(projection);
         }
+        let mut softness = vec![0.; count];
         for (s, &id) in scalar_ids.iter().enumerate() {
             if let Some(feedback) = scalars[id].feedback {
-                let i = scalar_start + s;
-                gram[i * count + i] += feedback.diagonal;
+                softness[scalar_start + s] = feedback.diagonal;
             }
         }
-        let solution = coupled_constraints::solve(&gram, &free, &domains)?;
-        for (art, first, projected) in projections {
-            let load: Vec<_> = (0..projected[0].len())
-                .map(|c| {
-                    (0..count)
-                        .map(|r| projected[r][c] * solution.impulses[r])
-                        .sum()
-                })
-                .collect();
-            for (c, value) in response.solve(art, &load)?.into_iter().enumerate() {
-                rates[first + c] += value;
+        let solution = rigid_rows::solve(&mut response, &projections, &free, &domains, &softness)?;
+        readings.rows.absorb(solution.stats);
+        for (projection, delta) in projections.iter().zip(&solution.rates) {
+            for (c, value) in delta.iter().enumerate() {
+                rates[projection.first + c] += value;
             }
         }
         for (c, &id) in contact_ids.iter().enumerate() {

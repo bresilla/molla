@@ -12,7 +12,9 @@ pub const SPEC: Spec = Spec {
         start: camera([0.0, 0.08, 0.0], 0.7, 3.4, 0.2),
         rate: 0.03,
     },
-    seconds: 3.0,
+    seconds: 5.0,
+    budget: BUDGET,
+    gpu: true,
     build,
 };
 
@@ -54,12 +56,19 @@ fn build() -> Result<Box<dyn Scene>> {
         sand.world.step(1.0 / 60.0)?;
     }
     sand.read()?;
-    let surface = sand.grains.iter().map(|g| g.position[1]).fold(0.0, f32::max);
+    let surface = sand
+        .grains
+        .iter()
+        .map(|g| g.position[1])
+        .fold(0.0, f32::max);
     let mut balls = Vec::new();
     for (x, h) in DROPS {
         let at = [x, surface + h + RADIUS, 0.0];
-        let full = Body::solid(Collider::new(ColliderShape::Sphere { radius: RADIUS }, at), DENSITY)
-            .ok_or("sphere has a solid mass")?;
+        let full = Body::solid(
+            Collider::new(ColliderShape::Sphere { radius: RADIUS }, at),
+            DENSITY,
+        )
+        .ok_or("sphere has a solid mass")?;
         let half = Body {
             mass: 0.5 * full.mass,
             ..full
@@ -120,7 +129,11 @@ impl Scene for Impact {
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         for (&id, (_, h)) in self.balls.iter().zip(DROPS) {
             let c = self.ball(id);
-            canvas.ball(Vec3::from(c.position.map(f64::from)), f64::from(RADIUS), palette::STEEL);
+            canvas.ball(
+                Vec3::from(c.position.map(f64::from)),
+                f64::from(RADIUS),
+                palette::STEEL,
+            );
             let d = self.depth(id);
             canvas.text(format!(
                 "drop {h:4.2} m  depth {:5.1} mm  Ambroso {:5.1} mm",
@@ -153,7 +166,12 @@ impl Scene for Impact {
             ));
         }
         let rising = depths.windows(2).filter(|p| p[1] <= p[0]).count();
-        checks.push(Check::at_most("depth not rising with drop", rising as f64, 0.0, ""));
+        checks.push(Check::at_most(
+            "depth not rising with drop",
+            rising as f64,
+            0.0,
+            "",
+        ));
         let speed = self
             .balls
             .iter()

@@ -170,6 +170,46 @@ impl BlockHessian {
         }
     }
 
+    /// Adds `coef * a b'` for sparse rows `a` and `b`, one block lookup per
+    /// run of columns in one tree.
+    fn add_outer(&mut self, coef: Real, a: (&[u32], &[Real]), b: (&[u32], &[Real])) {
+        let mut i = 0;
+        while i < a.0.len() {
+            let tp = self.tree[a.0[i] as usize];
+            let ie = i + a.0[i..]
+                .iter()
+                .take_while(|&&p| self.tree[p as usize] == tp)
+                .count();
+            let mut j = 0;
+            while j < b.0.len() {
+                let tq = self.tree[b.0[j] as usize];
+                let je = j + b.0[j..]
+                    .iter()
+                    .take_while(|&&q| self.tree[q as usize] == tq)
+                    .count();
+                let base = if tp == tq {
+                    Some(self.diag_val[tp as usize])
+                } else if self.rank[tp as usize] > self.rank[tq as usize] {
+                    Some(self.lookup[&(tp, tq)])
+                } else {
+                    None
+                };
+                if let Some(base) = base {
+                    let n = self.size[tq as usize];
+                    for (&p, &jp) in a.0[i..ie].iter().zip(&a.1[i..ie]) {
+                        let row = base + self.local[p as usize] as usize * n;
+                        let s = coef * jp;
+                        for (&q, &jq) in b.0[j..je].iter().zip(&b.1[j..je]) {
+                            self.values[row + self.local[q as usize] as usize] += s * jq;
+                        }
+                    }
+                }
+                j = je;
+            }
+            i = ie;
+        }
+    }
+
     /// Fill with `M` plus the Hessian of the active constraint cost.
     pub fn assemble(
         &mut self,
@@ -189,38 +229,29 @@ impl BlockHessian {
             }
         }
         for (b, blk) in rows.blocks.iter().enumerate() {
-            if blk.kind == ConstraintKind::ContactElliptic {
+            if matches!(
+                blk.kind,
+                ConstraintKind::ContactElliptic | ConstraintKind::Disk
+            ) {
                 if state[blk.row] == RowState::Satisfied {
                     continue;
                 }
                 let h = &cone_h[b];
                 for r in 0..blk.dim {
-                    let (ri, rv) = rows.jacobian_row(blk.row + r);
                     for c in 0..blk.dim {
                         let coef = h[r * blk.dim + c];
-                        if coef == 0.0 {
-                            continue;
-                        }
-                        let (ci, cv) = rows.jacobian_row(blk.row + c);
-                        for (&p, &jp) in ri.iter().zip(rv) {
-                            for (&q, &jq) in ci.iter().zip(cv) {
-                                self.add(p as usize, q as usize, coef * jp * jq);
-                            }
+                        if coef != 0.0 {
+                            let (ri, ci) = (blk.row + r, blk.row + c);
+                            self.add_outer(coef, rows.jacobian_row(ri), rows.jacobian_row(ci));
                         }
                     }
                 }
                 continue;
             }
             for i in blk.row..blk.row + blk.len {
-                if state[i] != RowState::Quadratic {
-                    continue;
-                }
-                let d = rows.d[i];
-                let (idx, val) = rows.jacobian_row(i);
-                for (&p, &jp) in idx.iter().zip(val) {
-                    for (&q, &jq) in idx.iter().zip(val) {
-                        self.add(p as usize, q as usize, d * jp * jq);
-                    }
+                if state[i] == RowState::Quadratic {
+                    let row = rows.jacobian_row(i);
+                    self.add_outer(rows.d[i], row, row);
                 }
             }
         }

@@ -61,6 +61,8 @@ impl MaterialLinearization {
         let source = concat!(
             include_str!("../../shaders/tet_viscosity.wgsl"),
             "\n",
+            include_str!("../../shaders/soft_vt_geometry.wgsl"),
+            "\n",
             include_str!("../../shaders/vbd_cloth.wgsl"),
             "\n",
             include_str!("../../shaders/fem_material_linearization.wgsl"),

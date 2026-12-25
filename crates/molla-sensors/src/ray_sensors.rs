@@ -43,7 +43,7 @@ impl RayQuery for SceneRays<'_> {
         self.cast_filtered(origins, directions, max_distance, RayFilter::ALL)
     }
 
-    /// Filters by world on the device; excluding a body's shapes is not supported.
+    /// Filters by world and excluded body on the device.
     fn cast_filtered(
         &mut self,
         origins: &[Vec3],
@@ -59,7 +59,7 @@ impl RayQuery for SceneRays<'_> {
         )
     }
 
-    /// One device cast with a world per ray; excluding a body's shapes is not supported.
+    /// One device cast with a world and an excluded body per ray.
     fn cast_each(
         &mut self,
         origins: &[Vec3],
@@ -68,15 +68,10 @@ impl RayQuery for SceneRays<'_> {
         filters: &[RayFilter],
     ) -> Result<Vec<NearestHit>> {
         check_filters(origins, directions, filters)?;
-        if filters.iter().any(|f| f.exclude != BodyId::NONE) {
-            return Err(Error::Build(
-                "scene rays cannot exclude a body's shapes".into(),
-            ));
-        }
-        let worlds: Vec<i32> = if filters.iter().all(|f| f.world < 0) {
-            Vec::new()
+        let filters = if filters.iter().all(RayFilter::is_all) {
+            &[]
         } else {
-            filters.iter().map(|f| f.world).collect()
+            filters
         };
         let hits = self.raycaster.cast_scene_in(
             self.engine,
@@ -84,7 +79,7 @@ impl RayQuery for SceneRays<'_> {
             self.state,
             origins,
             directions,
-            &worlds,
+            filters,
             max_distance,
         )?;
         Ok(hits

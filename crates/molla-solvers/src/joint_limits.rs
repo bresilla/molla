@@ -45,14 +45,7 @@ pub(crate) fn react_scalar_stops(
         return Ok(());
     }
     if has_mixed_stops(model, begin..end, rigorous_distance)? {
-        return react_mixed_stops(
-            model,
-            state,
-            articulation,
-            acceleration,
-            dt,
-            joint_mass,
-        );
+        return react_mixed_stops(model, state, articulation, acceleration, dt, joint_mass);
     }
     let mut velocity: Vec<_> = (first..first + count)
         .map(|i| qd[i] + dt * acceleration[i])
@@ -178,8 +171,7 @@ fn react_mixed_stops(
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<()> {
     for _ in 0..16 {
-        if react_mixed_stops_iteration(model, state, articulation, acceleration, dt, mass)?
-        {
+        if react_mixed_stops_iteration(model, state, articulation, acceleration, dt, mass)? {
             return Ok(());
         }
     }
@@ -197,7 +189,7 @@ fn react_mixed_stops_iteration(
     dt: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<bool> {
-    use crate::coupled_constraints::Domain;
+    use crate::rigid_rows::Domain;
     let starts = model.articulation_start.host()?;
     let (begin, end) = if model.articulation_count == 0 {
         (0, model.joint_count)
@@ -409,15 +401,8 @@ fn react_mixed_stops_iteration(
             gram[j * n + i] = value;
         }
     }
-    let impulses = match crate::coupled_constraints::solve(&gram, &free, &domains) {
-        Ok(solution) => solution.impulses,
-        Err(Error::Solver(message))
-            if message.starts_with("common joint/contact response did not converge:") =>
-        {
-            projected_stop_impulses(&gram, &free, &domains, &targets)?
-        }
-        Err(error) => return Err(error),
-    };
+    let impulses =
+        crate::rigid_rows::solve_gram(&gram, &free, &domains, &vec![0.; free.len()])?.impulses;
     for (response, impulse) in responses.iter().zip(impulses) {
         for (d, value) in response.iter().enumerate() {
             acceleration[first + d] += value * impulse / dt;
@@ -450,64 +435,6 @@ fn react_mixed_stops_iteration(
         ));
     }
     Ok(false)
-}
-
-fn projected_stop_impulses(
-    gram: &[Real],
-    free: &[Real],
-    domains: &[crate::coupled_constraints::Domain],
-    targets: &[Real],
-) -> Result<Vec<Real>> {
-    use crate::coupled_constraints::Domain;
-    let n = free.len();
-    let mut impulses = vec![0.; n];
-    if (0..n).any(|r| {
-        gram[r * n + r] <= 0. || !matches!(domains[r], Domain::Bilateral | Domain::Nonnegative)
-    }) {
-        return Err(Error::Solver("invalid projected joint stop problem".into()));
-    }
-    for _ in 0..32768 {
-        for r in 0..n {
-            let value = free[r]
-                + (0..n)
-                    .filter(|&c| c != r)
-                    .map(|c| gram[r * n + c] * impulses[c])
-                    .sum::<Real>();
-            impulses[r] = -value / gram[r * n + r];
-            if matches!(domains[r], Domain::Nonnegative) {
-                impulses[r] = impulses[r].max(0.);
-            }
-        }
-        let converged = (0..n).all(|r| {
-            let value = free[r] + (0..n).map(|c| gram[r * n + c] * impulses[c]).sum::<Real>();
-            let residual = if matches!(domains[r], Domain::Nonnegative) && impulses[r] == 0. {
-                (-value).max(0.)
-            } else {
-                value.abs()
-            };
-            let tolerance = 1e-10 * (1. + free[r].abs());
-            value.is_finite() && impulses[r].is_finite() && residual <= tolerance
-        });
-        if converged {
-            return Ok(impulses);
-        }
-    }
-    let (row, residual) = (0..n)
-        .map(|r| {
-            let value = free[r] + (0..n).map(|c| gram[r * n + c] * impulses[c]).sum::<Real>();
-            let residual = if matches!(domains[r], Domain::Nonnegative) && impulses[r] == 0. {
-                (-value).max(0.)
-            } else {
-                value.abs()
-            };
-            (r, residual)
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .unwrap_or((0, 0.));
-    Err(Error::Solver(format!(
-        "projected joint stop response did not converge: row={row} residual={residual:e} target={:e} free={:e}",
-        targets[row], free[row]
-    )))
 }
 
 fn nonnegative_impulses(gram: &[Real], rhs: &[Real]) -> Result<Vec<Real>> {

@@ -127,7 +127,7 @@ fn generate(@builtin(global_invocation_id) gid: vec3<u32>) {
         central = turn(s, normalize(vec3<f32>(sin(radius) * cos(angle), -cos(radius), sin(radius) * sin(angle))), t);
     }
     origins[i] = vec4<f32>(origin, f32(s.world.x));
-    directions[i] = vec4<f32>(cone(central, s.forward.w, s.counts.w, subray), 0.0);
+    directions[i] = vec4<f32>(cone(central, s.forward.w, s.counts.w, subray), f32(s.world.y));
     if (subray == 0u) { pulse_time[s.counts.y + pulse] = t; }
 }
 
