@@ -42,6 +42,37 @@ pub(super) fn joint_count_uniform(device: &wgpu::Device) -> wgpu::Buffer {
     })
 }
 
+/// Layout of a component kernel: read-only storage at binding 0, the [`barrier_prelude`] uniform at
+/// binding 1 and read-write storage at `output`, bound whether or not the module reads each one.
+pub(super) fn component_layout(
+    device: &wgpu::Device,
+    output: u32,
+) -> (wgpu::BindGroupLayout, wgpu::PipelineLayout) {
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: None,
+        entries: &[
+            storage_entries(1, true)[0],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            storage_entries(output + 1, false)[output as usize],
+        ],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: None,
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    (layout, pipeline_layout)
+}
+
 pub(super) fn control_source(source: &str) -> String {
     let scratch = "var<workgroup> position_rounding_scratch: array<atomic<u32>,64>;";
     assert_eq!(source.matches(scratch).count(), 1);
@@ -861,9 +892,10 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
         label: None,
         source: wgpu::ShaderSource::Wgsl(source.into()),
     });
+    let (layout, pipeline_layout) = component_layout(device, 3);
     let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: None,
-        layout: None,
+        layout: Some(&pipeline_layout),
         module: &module,
         entry_point: Some("evaluate"),
         compilation_options: Default::default(),
@@ -871,7 +903,7 @@ fn rounding_barrier_keeps_products_out_of_compensated_sums() {
     });
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
-        layout: &pipeline.get_bind_group_layout(0),
+        layout: &layout,
         entries: &[
             buffer_entry(0, &input),
             buffer_entry(1, &joint_count),
@@ -997,28 +1029,7 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
     let joint_count = joint_count_uniform(device);
     let output = buffer(cases.len() as u64 * 16);
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
-    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-        label: None,
-        entries: &[
-            storage_entries(1, true)[0],
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            storage_entries(4, false)[3],
-        ],
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: None,
-        bind_group_layouts: &[Some(&layout)],
-        immediate_size: 0,
-    });
+    let (layout, pipeline_layout) = component_layout(device, 3);
     let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &layout,

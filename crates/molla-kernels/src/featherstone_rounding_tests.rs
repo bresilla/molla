@@ -443,11 +443,12 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
     let shared = toggle
         .is_none()
         .then(|| module(shared_position_source(&source)));
+    let (layout, pipeline_layout) = no_contraction_tests::component_layout(device, 2);
     let mut results = Vec::new();
     for local in [false, true] {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("rounding component"),
-            layout: None,
+            layout: Some(&pipeline_layout),
             module: match (local, &shared) {
                 (true, Some(shared)) => shared,
                 _ => &storage,
@@ -463,7 +464,7 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rounding component"),
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &layout,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,

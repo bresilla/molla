@@ -214,10 +214,11 @@ fn evaluate(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocati
     };
     let shared = module(super::shared_position_source(&shader_source));
     let storage = module(shader_source);
+    let (layout, pipeline_layout) = super::no_contraction_tests::component_layout(device, 2);
     for local in [false, true] {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
-            layout: None,
+            layout: Some(&pipeline_layout),
             module: if local { &shared } else { &storage },
             entry_point: Some("evaluate"),
             compilation_options: Default::default(),
@@ -225,7 +226,7 @@ fn evaluate(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocati
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
-            layout: &pipeline.get_bind_group_layout(0),
+            layout: &layout,
             entries: &[&input, &joint_count, &output]
                 .iter()
                 .enumerate()
