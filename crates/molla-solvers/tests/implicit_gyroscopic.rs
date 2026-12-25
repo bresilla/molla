@@ -203,9 +203,10 @@ fn struck_link_divergence_under_euler_is_an_error() {
                 (Integrator::Euler, Some((step, error))) => {
                     eprintln!("transport {transport}: step {step}, peak {peak:e} from {start}");
                     assert!(
-                        step <= 120
+                        step <= 82
                             && peak > 1e6 * start
-                            && error.contains("non-finite mixed joint limits"),
+                            && (error.contains("non-finite mixed joint limits at the incoming")
+                                || error.contains("past the step's resolution at the incoming")),
                         "transport {transport}: step {step}, peak {peak} from {start}: {error}"
                     )
                 }
