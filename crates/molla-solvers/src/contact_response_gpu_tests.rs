@@ -127,7 +127,8 @@ fn rows(model: &Model, state: &State, reverse: bool) -> (Vec<NormalContactRow>, 
 }
 
 /// The device row and CPU reading of a contact pressing bodies `a` and `b`
-/// (each with the collider of its own index) together with 20 N at `point`.
+/// (each with the collider of its own index) 1 cm deep at `point`, with a 20 N
+/// explicit estimate that admits it.
 fn contact_row(
     model: &Model,
     state: &State,
@@ -150,6 +151,7 @@ fn contact_row(
             surface += sign * (pose.rotation * model.shape_surface_velocity[body]);
         }
     }
+    let material = crate::penalty_contact::pair_material(model, [a, b]);
     let row = NormalContactRow {
         point_depth: packed(point, 0.01),
         normal_force: packed(normal, 20.0),
@@ -162,6 +164,7 @@ fn contact_row(
         ],
         relative_velocity: packed(relative, 0.0),
         surface_velocity: packed(surface, 0.0),
+        penalty: [material.stiffness as f32, material.damping as f32, 0.0, 0.0],
         ..Default::default()
     };
     let reading = ContactForce {
@@ -169,7 +172,7 @@ fn contact_row(
         colliders: [a.map(ShapeId::from_index), b.map(ShapeId::from_index)],
         point,
         normal,
-        penetration: 0.01,
+        penetration: 0.01_f32 as f64,
         friction: 0.2_f32 as f64,
         static_friction: 0.6_f32 as f64,
         friction_regime: FrictionRegime::Inactive,
@@ -184,12 +187,19 @@ fn contact_row(
     (row, reading)
 }
 
-/// Status, disk diagnostic, corrected rates and Gram matrix of the device
-/// contact response for each `(state, predicted rates, normal rows)` case.
+/// Island slots of [`device_response`]: five contacts, each a normal and a disk slot.
+const RESPONSE_SLOTS: usize = 10;
+/// Disk tolerance of the five-contact islands: sixteen half-ulps of a unit speed, the f32
+/// rounding of single-word impulses over up to sixteen coupled Gram products.
+const RESPONSE_TOLERANCE: f32 = 16.0 * 0.5 * f32::EPSILON;
+
+/// Status, disk diagnostic, corrected rates, Gram matrix and published rows of the
+/// device contact response for each `(state, predicted rates, normal rows)` case.
+#[allow(clippy::type_complexity)]
 fn device_response(
     mut model: Model,
     cases: Vec<(State, Vec<f32>, Vec<NormalContactRow>)>,
-) -> Vec<(u32, Vec<u32>, Vec<f32>, Vec<f32>)> {
+) -> Vec<(u32, Vec<u32>, Vec<f32>, Vec<f32>, Vec<NormalContactRow>)> {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
@@ -218,9 +228,9 @@ fn device_response(
         row_capacity: 8,
         disks: CoulombDiskConfig {
             island_capacity: 2,
-            contacts_per_island: 8,
+            contacts_per_island: RESPONSE_SLOTS as u32,
             max_iterations: 8192,
-            velocity_tolerance: 1e-7,
+            velocity_tolerance: RESPONSE_TOLERANCE,
         },
     };
     let component = ResidentContactResponse::new(
@@ -236,7 +246,7 @@ fn device_response(
     .unwrap();
     let rate_bytes = model.joint_dof_total as u64 * 4;
     let gram_bytes = component.gram_buffer().size();
-    let stride = 4 + rate_bytes + gram_bytes + 32;
+    let stride = 4 + rate_bytes + gram_bytes + 32 + normal.size();
     let output = staging(device, stride * states.len() as u64);
     let mut encoder = device.create_command_encoder(&Default::default());
     for (case, data) in inputs.iter().enumerate() {
@@ -245,6 +255,7 @@ fn device_response(
         let source = input(device, queue, bytemuck::cast_slice(&data));
         encoder.copy_buffer_to_buffer(&source, 0, &normal, 0, normal.size());
         component.encode(&mut encoder, case).unwrap();
+        component.encode_publish(&mut encoder, case).unwrap();
         let offset = case as u64 * stride;
         encoder.copy_buffer_to_buffer(&status, 0, &output, offset, 4);
         encoder.copy_buffer_to_buffer(
@@ -268,6 +279,13 @@ fn device_response(
             offset + 4 + rate_bytes + gram_bytes,
             32,
         );
+        encoder.copy_buffer_to_buffer(
+            &normal,
+            0,
+            &output,
+            offset + 4 + rate_bytes + gram_bytes + 32,
+            normal.size(),
+        );
     }
     queue.submit([encoder.finish()]);
     let floats = |bytes: &[u8]| -> Vec<f32> {
@@ -280,22 +298,29 @@ fn device_response(
         .chunks_exact(stride as usize)
         .map(|frame| {
             let rates = 4 + rate_bytes as usize;
-            let diagnostic = frame.len() - 32;
+            let diagnostic = rates + gram_bytes as usize;
+            let published = diagnostic + 32;
             (
                 bytemuck::pod_read_unaligned::<u32>(&frame[..4]),
-                frame[diagnostic..]
+                frame[diagnostic..published]
                     .chunks_exact(4)
                     .map(bytemuck::pod_read_unaligned)
                     .collect(),
                 floats(&frame[4..rates]),
                 floats(&frame[rates..diagnostic]),
+                frame[published..]
+                    .chunks_exact(128)
+                    .map(bytemuck::pod_read_unaligned)
+                    .collect(),
             )
         })
         .collect()
 }
 
-fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Vec<f64> {
-    let nrows = readings.len() * 2;
+/// Gram of each reading's normal slot (normal lane, empty lane) and disk slot, with
+/// the normal lane's softness `1 / (dt (k dt + c))` on its diagonal.
+fn gram_reference(model: &Model, state: &State, readings: &[ContactForce], dt: f64) -> Vec<f64> {
+    let nrows = readings.len() * 4;
     let mut gram = vec![0.0; nrows * nrows];
     let mut response = ArticulatedResponse::new(model, state);
     let starts = model.articulation_start.host().unwrap();
@@ -313,9 +338,14 @@ fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Ve
                     Vec3::Y
                 })
                 .normalize();
-            for (axis, direction) in [tangent, reading.normal.cross(tangent)]
-                .into_iter()
-                .enumerate()
+            for (axis, direction) in [
+                reading.normal,
+                Vec3::ZERO,
+                tangent,
+                reading.normal.cross(tangent),
+            ]
+            .into_iter()
+            .enumerate()
             {
                 for (body, sign) in reading.bodies.into_iter().zip([-1.0, 1.0]) {
                     let Some(body) = body else {
@@ -333,7 +363,7 @@ fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Ve
                     let torque = arm.cross(direction);
                     let j = response.jacobian(art, b).unwrap();
                     for k in 0..n {
-                        projections[2 * c + axis][k] += sign
+                        projections[4 * c + axis][k] += sign
                             * (direction.x * j[k]
                                 + direction.y * j[n + k]
                                 + direction.z * j[2 * n + k]
@@ -345,6 +375,13 @@ fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Ve
             }
         }
         response.add_gram(art, n, &projections, &mut gram).unwrap();
+    }
+    for (c, reading) in readings.iter().enumerate() {
+        let material = crate::penalty_contact::pair_material(
+            model,
+            reading.colliders.map(|s| s.map(|s| s.index())),
+        );
+        gram[4 * c * (nrows + 1)] += 1.0 / (dt * (material.stiffness * dt + material.damping));
     }
     gram
 }
@@ -383,7 +420,7 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
             .map(|(k, v)| (*v + ((k * 3 % 7) as f64 - 3.0) * 0.0002) as f32)
             .collect();
         let (normal_rows, mut readings) = rows(&model, &state, case % 2 != 0);
-        let gram = gram_reference(&model, &state, &readings);
+        let gram = gram_reference(&model, &state, &readings, 0.01_f32 as f64);
         let mut rates: Vec<f64> = predicted.iter().map(|&v| v as f64).collect();
         crate::contact_friction::apply(
             &model,
@@ -399,7 +436,7 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
     }
     let mut peak_gram: f64 = 0.0;
     let mut peak_rate: f64 = 0.0;
-    for (case, (code, diagnostic, rates, actual)) in
+    for (case, (code, diagnostic, rates, actual, _)) in
         device_response(model, cases).iter().enumerate()
     {
         assert_eq!(*code, 0, "case={case} diagnostic={diagnostic:?}");
@@ -412,15 +449,15 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
                 "case={case} dof={k}: {actual:e} != {expected:e}"
             );
         }
-        for r in 0..10 {
-            for c in 0..10 {
-                let expected = references[case].0[r * 10 + c];
-                let error = (actual[r * 16 + c] as f64 - expected).abs();
+        for r in 0..20 {
+            for c in 0..20 {
+                let expected = references[case].0[r * 20 + c];
+                let error = (actual[r * 2 * RESPONSE_SLOTS + c] as f64 - expected).abs();
                 peak_gram = peak_gram.max(error);
                 assert!(
                     error < 5e-5 * expected.abs().max(1.0),
                     "case={case} [{r},{c}] {} != {expected}",
-                    actual[r * 16 + c]
+                    actual[r * 2 * RESPONSE_SLOTS + c]
                 );
             }
         }
@@ -430,7 +467,8 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
     );
 }
 
-/// A dynamic box on a free joint, with one collider at the body's index.
+/// A dynamic box on a free joint, with its collider at the body's index and four
+/// spare colliders that give each corner a collider pair of its own.
 fn box_model() -> Model {
     let mut builder = ModelBuilder::new();
     let body = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
@@ -444,6 +482,11 @@ fn box_model() -> Model {
     builder
         .add_shape_sphere(body, 0.1, Transform::IDENTITY)
         .unwrap();
+    for _ in 0..4 {
+        builder
+            .add_shape_sphere(body, 0.01, Transform::IDENTITY)
+            .unwrap();
+    }
     builder.build().unwrap()
 }
 
@@ -497,7 +540,7 @@ fn tilted_box_corners_share_their_pair_plane() {
             );
             // Raw arms: each corner on a collider pair of its own.
             let mut alone = reading.clone();
-            alone.colliders[0] = Some(ShapeId::from_index(1000 + k));
+            alone.colliders[0] = Some(ShapeId::from_index(1 + k));
             normal_rows.push(row);
             planar.push(reading);
             raw.push(alone);
@@ -515,14 +558,21 @@ fn tilted_box_corners_share_their_pair_plane() {
             .unwrap();
             rates
         };
-        references.push((solve(&mut planar), solve(&mut raw)));
+        let rates = solve(&mut planar);
+        let load: f64 = planar.iter().map(|r| r.normal_force).sum();
+        references.push((rates, solve(&mut raw), load));
         cases.push((state, predicted, normal_rows));
     }
-    let (mut error, mut spread) = ([0.0_f64; 3], [0.0_f64; 3]);
-    for (case, ((code, diagnostic, rates, _), (planar, raw))) in device_response(model, cases)
-        .iter()
-        .zip(&references)
-        .enumerate()
+    let (mut error, mut spread, mut peak_load) = ([0.0_f64; 3], [0.0_f64; 3], 0.0_f64);
+    // Published load against the CPU load: m sqrt(3) 2e-5 (1 + |c|) / dt from the per-dof rate
+    // bound on the y momentum, plus half an ulp of each published f32 force.
+    let com = model.body_com.host().unwrap()[0].length();
+    let mass = model.body_mass.host().unwrap()[0];
+    for (case, ((code, diagnostic, rates, _, published), (planar, raw, load))) in
+        device_response(model, cases)
+            .iter()
+            .zip(&references)
+            .enumerate()
     {
         assert_eq!(*code, 0, "case={case} diagnostic={diagnostic:?}");
         for (k, &actual) in rates.iter().enumerate() {
@@ -535,8 +585,24 @@ fn tilted_box_corners_share_their_pair_plane() {
             error[case / 2] = error[case / 2].max((actual - planar[k]).abs());
             spread[case / 2] = spread[case / 2].max((planar[k] - raw[k]).abs());
         }
+        let total: f64 = published[..4]
+            .iter()
+            .map(|r| r.normal_force[3] as f64)
+            .sum();
+        let bound = mass * 3f64.sqrt() * 2e-5 * (1.0 + com) / 0.01_f32 as f64
+            + published[..4]
+                .iter()
+                .map(|r| (r.normal_force[3] as f64).abs() * 0.5 * f32::EPSILON as f64)
+                .sum::<f64>();
+        assert!(
+            (total - load).abs() <= bound,
+            "case={case}: published load {total} != cpu {load} within {bound:e}"
+        );
+        peak_load = peak_load.max((total - load).abs());
     }
-    eprintln!("tilted box at tilts {tilts:?}: device error {error:?}, raw arm spread {spread:?}");
+    eprintln!(
+        "tilted box at tilts {tilts:?}: device error {error:?}, raw arm spread {spread:?}, load error {peak_load:e}"
+    );
     assert!(
         spread[2] > 1e-3,
         "tilted corners keep their raw arms: {spread:?}"
@@ -812,14 +878,22 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -
             row_capacity: 64 * RESIDENT_MANIFOLD_POINTS,
             disks: CoulombDiskConfig {
                 island_capacity: 1,
-                contacts_per_island: 4,
+                contacts_per_island: SLOTS as u32,
                 max_iterations: 8192,
                 velocity_tolerance: 1e-7,
             },
         },
     )
     .unwrap();
-    const STRIDE: usize = 572;
+    // Four contacts, each a normal slot followed by its disk slot.
+    const SLOTS: usize = 8;
+    const LANES: usize = 2 * SLOTS;
+    const GRAM: usize = 88;
+    const FREE: usize = GRAM + LANES * LANES * 4;
+    const DISKS: usize = FREE + LANES * 4;
+    const SOLUTIONS: usize = DISKS + SLOTS * 16;
+    const COUNT: usize = SOLUTIONS + SLOTS * 32;
+    const STRIDE: usize = COUNT + 4;
     gpu.set_gpu_status_buffer(narrow.status_buffer()).unwrap();
     let publication_bindings: Vec<_> = (0..2)
         .flat_map(|side| {
@@ -895,27 +969,39 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -
             offset + 72,
             16,
         );
-        encoder.copy_buffer_to_buffer(response.gram_buffer(), 0, &snapshot, offset + 88, 256);
+        encoder.copy_buffer_to_buffer(
+            response.gram_buffer(),
+            0,
+            &snapshot,
+            offset + GRAM as u64,
+            (LANES * LANES * 4) as u64,
+        );
         encoder.copy_buffer_to_buffer(
             response.free_velocity_buffer(),
             0,
             &snapshot,
-            offset + 344,
-            32,
+            offset + FREE as u64,
+            (LANES * 4) as u64,
         );
-        encoder.copy_buffer_to_buffer(response.disk_input_buffer(), 0, &snapshot, offset + 376, 64);
+        encoder.copy_buffer_to_buffer(
+            response.disk_input_buffer(),
+            0,
+            &snapshot,
+            offset + DISKS as u64,
+            (SLOTS * 16) as u64,
+        );
         encoder.copy_buffer_to_buffer(
             response.disks().solution_buffer(),
             0,
             &snapshot,
-            offset + 440,
-            128,
+            offset + SOLUTIONS as u64,
+            (SLOTS * 32) as u64,
         );
         encoder.copy_buffer_to_buffer(
             response.islands().contact_counts_buffer(),
             0,
             &snapshot,
-            offset + 568,
+            offset + COUNT as u64,
             4,
         );
         queue.submit([encoder.finish()]);
@@ -966,21 +1052,29 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -
         peak_position = peak_position.max((point - references[step].0.position).length());
         peak_velocity = peak_velocity.max((rate - references[step].1.linear).length());
         peak_drift = peak_drift.max(point.x.hypot(point.z));
-        let count = bytemuck::pod_read_unaligned::<u32>(&frame[568..572]) as usize;
-        assert_eq!(count, 4, "step={step}");
-        let gram: Vec<f64> = frame[88..344]
-            .chunks_exact(4)
-            .map(|b| bytemuck::pod_read_unaligned::<f32>(b) as f64)
-            .collect();
-        let free: Vec<f64> = frame[344..376]
-            .chunks_exact(4)
-            .map(|b| bytemuck::pod_read_unaligned::<f32>(b) as f64)
-            .collect();
-        let solutions: Vec<crate::coulomb_disk_gpu::CoulombDiskSolution> = frame[440..568]
+        let count = bytemuck::pod_read_unaligned::<u32>(&frame[COUNT..STRIDE]) as usize;
+        assert_eq!(count, SLOTS, "step={step}");
+        let floats = |range: std::ops::Range<usize>| -> Vec<f64> {
+            frame[range]
+                .chunks_exact(4)
+                .map(|b| bytemuck::pod_read_unaligned::<f32>(b) as f64)
+                .collect()
+        };
+        let gram = floats(GRAM..FREE);
+        let free = floats(FREE..DISKS);
+        let solutions: Vec<crate::coulomb_disk_gpu::CoulombDiskSolution> = frame[SOLUTIONS..COUNT]
             .chunks_exact(32)
             .map(bytemuck::pod_read_unaligned)
             .collect();
-        let mut regimes: Vec<_> = solutions.iter().map(|sample| sample.regime).collect();
+        for normal in solutions.iter().step_by(2) {
+            assert_eq!(normal.regime, 7, "step={step}");
+        }
+        let mut regimes: Vec<_> = solutions
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .map(|sample| sample.regime)
+            .collect();
         regimes.sort_unstable();
         if case == Trajectory::Breakaway
             && samples.last().map(|s: &(Vec3, Vec3, Vec<u32>)| &s.2) != Some(&regimes)
@@ -1000,20 +1094,34 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -
                 "case={case:?} step={step}"
             );
         }
+        // Normal slots carry a high/low impulse pair on their first lane.
         let impulses: Vec<_> = solutions
             .iter()
-            .flat_map(|r| r.impulse.map(f64::from))
+            .enumerate()
+            .flat_map(|(slot, r)| {
+                let [high, low] = r.impulse.map(f64::from);
+                if slot % 2 == 0 {
+                    [high + low, 0.0]
+                } else {
+                    [high, low]
+                }
+            })
             .collect();
-        let slip: Vec<_> = (0..8)
-            .map(|r| free[r] + (0..8).map(|c| gram[r * 8 + c] * impulses[c]).sum::<f64>())
+        let slip: Vec<_> = (0..LANES)
+            .map(|r| {
+                free[r]
+                    + (0..LANES)
+                        .map(|c| gram[r * LANES + c] * impulses[c])
+                        .sum::<f64>()
+            })
             .collect();
-        let energy: f64 = (0..8)
+        let energy: f64 = (0..LANES)
             .map(|r| 0.5 * impulses[r] * (free[r] + slip[r]))
             .sum();
         assert!(energy <= 1e-10, "step={step} energy={energy:e}");
-        for c in 0..count {
+        for c in (1..count).step_by(2) {
             let authored = bytemuck::pod_read_unaligned::<crate::coulomb_disk_gpu::CoulombDiskInput>(
-                &frame[376 + c * 16..392 + c * 16],
+                &frame[DISKS + c * 16..DISKS + c * 16 + 16],
             );
             assert!(
                 solutions[c].applied_cap == authored.static_cap
@@ -1038,8 +1146,8 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -
                 let pressure =
                     (-(slip[2 * c] * direction[0] + slip[2 * c + 1] * direction[1])).max(0.0);
                 let r = 2 * c;
-                let curvature = (gram[r * 8 + r].abs() + gram[r * 8 + r + 1].abs())
-                    .max(gram[(r + 1) * 8 + r + 1].abs() + gram[r * 8 + r + 1].abs());
+                let curvature = (gram[r * LANES + r].abs() + gram[r * LANES + r + 1].abs())
+                    .max(gram[(r + 1) * LANES + r + 1].abs() + gram[r * LANES + r + 1].abs());
                 (slip[2 * c] + pressure * direction[0])
                     .hypot(slip[2 * c + 1] + pressure * direction[1])
                     .max(speed * (1.0 - length / cap).abs())
@@ -1141,9 +1249,9 @@ fn contact_response_faults_preserve_status_and_retire_rates_and_impulses() {
         row_capacity: 8,
         disks: CoulombDiskConfig {
             island_capacity: 2,
-            contacts_per_island: 8,
+            contacts_per_island: RESPONSE_SLOTS as u32,
             max_iterations: 8192,
-            velocity_tolerance: 1e-7,
+            velocity_tolerance: RESPONSE_TOLERANCE,
         },
     };
     let response =
@@ -1181,10 +1289,7 @@ fn contact_response_faults_preserve_status_and_retire_rates_and_impulses() {
                     2 => data[0].normal_force[0..3].fill(0.0),
                     3 => data[0].point_depth[0] = f32::NAN,
                     4 => rates[0] = f32::NAN,
-                    5 => {
-                        time = 1e30;
-                        data[0].normal_force[3] = 1e30;
-                    }
+                    5 => data[0].point_depth[3] = 3e38,
                     6 => time = 1e-40,
                     _ => {
                         let stopped = input(device, queue, bytemuck::bytes_of(&(1_u32 << 30)));
@@ -1458,6 +1563,7 @@ fn coordinate_null_mass_is_supported_and_oblique_rank_deficiency_fails_closed() 
                 normal_force: [0.0, 1.0, 0.0, 10.0],
                 coefficients: [0.6, 0.2, 0.0, 1.0],
                 endpoints: [u32::MAX, 0, u32::MAX, 0],
+                penalty: [1e5, 1e3, 0.0, 0.0],
                 ..Default::default()
             }),
         );
@@ -1479,19 +1585,19 @@ fn coordinate_null_mass_is_supported_and_oblique_rank_deficiency_fails_closed() 
                 row_capacity: 1,
                 disks: CoulombDiskConfig {
                     island_capacity: 1,
-                    contacts_per_island: 1,
+                    contacts_per_island: 2,
                     max_iterations: 256,
                     velocity_tolerance: 1e-7,
                 },
             },
         )
         .unwrap();
-        let output = staging(device, 44);
+        let output = staging(device, 92);
         let mut encoder = device.create_command_encoder(&Default::default());
         response.encode(&mut encoder, 0).unwrap();
         encoder.copy_buffer_to_buffer(&status, 0, &output, 0, 4);
         encoder.copy_buffer_to_buffer(response.corrected_rates_buffer(), 0, &output, 4, 24);
-        encoder.copy_buffer_to_buffer(response.gram_buffer(), 0, &output, 28, 16);
+        encoder.copy_buffer_to_buffer(response.gram_buffer(), 0, &output, 28, 64);
         queue.submit([encoder.finish()]);
         let result = read(device, &output);
         let code = bytemuck::pod_read_unaligned::<u32>(&result[..4]);
@@ -1501,8 +1607,10 @@ fn coordinate_null_mass_is_supported_and_oblique_rank_deficiency_fails_closed() 
                 .chunks_exact(4)
                 .map(bytemuck::pod_read_unaligned)
                 .collect();
-            assert!((gram[0] - 0.5).abs() < 1e-6);
-            assert!((gram[3] - 0.75).abs() < 1e-6);
+            // Normal lane with its softness 1 / (dt (k dt + c)) = 0.05, then the two tangents.
+            assert!((gram[0] - 0.55).abs() < 1e-6);
+            assert!((gram[10] - 0.5).abs() < 1e-6);
+            assert!((gram[15] - 0.75).abs() < 1e-6);
         } else {
             assert_eq!(code, CONTACT_RESPONSE_FAULT_MASS);
             assert!(result[4..28].iter().all(|&b| b == 0));

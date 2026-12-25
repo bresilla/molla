@@ -35,7 +35,8 @@ pub struct CoulombDiskSolution {
     /// Physical relative velocity without the feedback diagonal.
     pub slip: [f32; 2],
     pub applied_cap: f32,
-    /// 0: inactive, 2: sticking, 3: sliding, 4: bilateral, 5: nonnegative, 6: interval.
+    /// 0: inactive, 2: sticking, 3: sliding, 4: bilateral, 5: nonnegative, 6: interval,
+    /// 7: nonnegative soft contact normal.
     pub regime: u32,
     pub iterations: u32,
     /// Island maximum disk or scalar KKT velocity error, including feedback.
@@ -74,10 +75,13 @@ impl ResidentCoulombDisks {
             island_count,
             status,
             None,
+            None,
             config,
         )
     }
 
+    /// Scalar block kinds per slot, and islands whose nonzero `skipped` word keeps
+    /// their previous solution.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_block_kinds(
         device: &wgpu::Device,
@@ -88,6 +92,7 @@ impl ResidentCoulombDisks {
         island_count: &wgpu::Buffer,
         status: &wgpu::Buffer,
         block_kinds: Option<&wgpu::Buffer>,
+        skipped: Option<&wgpu::Buffer>,
         config: CoulombDiskConfig,
     ) -> Result<Self> {
         let invalid = || Error::Gpu("invalid Coulomb-disk capacity or buffers".into());
@@ -127,6 +132,7 @@ impl ResidentCoulombDisks {
                     islands * 4
                 },
             ),
+            (skipped.unwrap_or(contact_counts), islands * 4),
         ] {
             if input.size() < bytes
                 || input.size() > limits.max_storage_buffer_binding_size
@@ -154,13 +160,13 @@ impl ResidentCoulombDisks {
             config.velocity_tolerance.to_bits(),
             scratch_stride as u32,
             u32::from(block_kinds.is_some()),
-            0,
+            u32::from(skipped.is_some()),
             0,
         ]));
         uniform.unmap();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Coulomb disk layout"),
-            entries: &(0..11)
+            entries: &(0..12)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -170,7 +176,7 @@ impl ResidentCoulombDisks {
                             wgpu::BufferBindingType::Uniform
                         } else {
                             wgpu::BufferBindingType::Storage {
-                                read_only: binding < 5 || binding == 10,
+                                read_only: binding < 5 || binding >= 10,
                             }
                         },
                         has_dynamic_offset: false,
@@ -208,6 +214,7 @@ impl ResidentCoulombDisks {
             &uniform,
             &diagnostics,
             block_kinds.unwrap_or(contact_counts),
+            skipped.unwrap_or(contact_counts),
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Coulomb disk bindings"),

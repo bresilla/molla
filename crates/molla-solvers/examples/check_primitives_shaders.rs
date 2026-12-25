@@ -68,6 +68,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             include_str!("../shaders/contact_response.wgsl"),
         ),
         (
+            "contact_islands",
+            include_str!("../shaders/contact_islands.wgsl"),
+        ),
+        (
+            "normal_contact",
+            include_str!("../shaders/normal_contact.wgsl"),
+        ),
+        (
             "floating_momentum",
             include_str!("../shaders/rigid_momentum.wgsl"),
         ),
