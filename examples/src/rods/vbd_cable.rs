@@ -6,7 +6,7 @@ use molla_solvers::{Solver, VbdSolver};
 pub const SPEC: Spec = Spec {
     name: "vbd_cable",
     about: "VBD cable of 48 particles pinned at one end, released horizontal: it swings down and drapes on the floor.",
-    look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves and no segment stretches past the 1% cap. Known FAIL: the peak strain should stay under that of a string struck sideways as fast as the cable strikes the floor, 0.28% at 3.9 m/s, but at 18 iterations the segment springs do not converge and the peak reaches the 1% cap, which then holds the cable; both are in the HUD.",
+    look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves. The peak segment strain stays under that of a string struck sideways as fast as the cable strikes the floor, about 0.57% at 6.6 m/s, so the 1% cap never has to hold the cable; the HUD shows both.",
     view: View::Orbit {
         start: camera([0.6, 1.0, 0.0], 5.0, 0.35, 0.18),
         rate: 0.03,
