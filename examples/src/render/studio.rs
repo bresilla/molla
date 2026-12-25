@@ -576,10 +576,28 @@ fn leaf_instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     })
 }
 
+/// Triangles lying within this height of y = 0 are ground marks: drawn and shadowed, but kept
+/// out of the shadow map so they do not shadow themselves (m).
+const GROUND_LAYER: f64 = 0.01;
+
+/// Move ground marks behind the shadow casters, keeping both in order; returns the caster count.
+fn casters_first(triangles: &mut Vec<Triangle>) -> usize {
+    let (casters, marks): (Vec<_>, Vec<_>) = std::mem::take(triangles)
+        .into_iter()
+        .partition(|t| t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
+    let count = casters.len();
+    *triangles = casters;
+    triangles.extend(marks);
+    count
+}
+
 struct Frame {
     slot: usize,
     vertices: Vec<Vertex>,
+    /// Vertices drawn into the shadow map, from the start.
     shadow_vertices: u32,
+    /// First vertex of the floor, drawn with the floor depth bias.
+    floor_start: u32,
     camera: [[f32; 4]; 5],
     leaves: Vec<LeafInstance>,
 }
@@ -656,7 +674,8 @@ fn paint_internal(
     ground_material: f32,
 ) {
     use molla_math::Vec3;
-    let shadow_vertices = (triangles.len() * 3) as u32;
+    let casters = casters_first(&mut triangles);
+    let shadow_vertices = (casters * 3) as u32;
     let shadow_extent = triangles
         .iter()
         .filter(|t| {
@@ -665,6 +684,7 @@ fn paint_internal(
         .flat_map(|t| t.p)
         .map(|p| (p - if space { Vec3::ZERO } else { Vec3::Y }).length() as f32 + 0.5)
         .fold(3.5_f32, f32::max);
+    let floor_start = (triangles.len() * 3) as u32;
     if !space {
         let ground = [
             Vec3::new(-100.0, -0.001, -100.0),
@@ -716,6 +736,7 @@ fn paint_internal(
             slot,
             vertices,
             shadow_vertices,
+            floor_start,
             leaves,
             camera: [
                 vector(eye),
@@ -838,9 +859,9 @@ impl egui_wgpu::CallbackTrait for Frame {
         pass.set_bind_group(0, bindings, &[]);
         pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_pipeline(&renderer.pipeline);
-        pass.draw(0..self.shadow_vertices, 0..1);
+        pass.draw(0..self.floor_start, 0..1);
         pass.set_pipeline(&renderer.floor_pipeline);
-        pass.draw(self.shadow_vertices..self.vertices.len() as u32, 0..1);
+        pass.draw(self.floor_start..self.vertices.len() as u32, 0..1);
         if self.slot == 0 && !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
             pass.set_bind_group(0, &renderer.leaf_bindings, &[]);
@@ -887,6 +908,27 @@ mod tests {
                 rest[..end].parse::<usize>().unwrap()
             })
             .sum()
+    }
+
+    #[test]
+    fn ground_marks_follow_the_shadow_casters_in_order() {
+        use molla_math::Vec3;
+        let at = |y: f64, tag: u8| Triangle {
+            p: [Vec3::new(0.0, y, 0.0), Vec3::X, Vec3::Z].map(|p| p.with_y(y)),
+            color: egui::Color32::from_gray(tag),
+            material: 0.0,
+            surface: None,
+        };
+        let mut triangles = vec![
+            at(0.0, 1),
+            at(0.5, 2),
+            at(GROUND_LAYER, 3),
+            at(-0.2, 4),
+            at(0.005, 5),
+        ];
+        assert_eq!(casters_first(&mut triangles), 2);
+        let tags: Vec<u8> = triangles.iter().map(|t| t.color.r()).collect();
+        assert_eq!(tags, [2, 4, 1, 3, 5]);
     }
 
     /// Pixels of a frame where the floor shows and where a red decal shows, for 2 m decal tiles
