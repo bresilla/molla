@@ -113,8 +113,8 @@ impl Default for XpbdSolver {
 
 impl XpbdSolver {
     /// CPU backend (used by tests + as a fallback). The molla project
-    /// is GPU-first — prefer [`Self::new_gpu`] for any user-facing
-    /// scene.
+    /// is GPU-first — prefer `Self::new_gpu` (`gpu` feature) for any
+    /// user-facing scene.
     #[must_use]
     pub fn new_cpu() -> Self {
         Self {
