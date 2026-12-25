@@ -22,6 +22,7 @@
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
 
+mod broad_phase;
 mod precondition;
 mod strain;
 mod validation;
@@ -774,48 +775,11 @@ impl BarrierShell {
     }
 
     fn self_candidates(&self, x: &[Vec3]) -> Vec<SelfPair> {
-        let margin = 3.0 * self.params.dhat;
-        let mut out = Vec::new();
-        for (t_idx, tri) in self.triangles.iter().enumerate() {
-            let (a, b, c) = (x[tri[0] as usize], x[tri[1] as usize], x[tri[2] as usize]);
-            for v in 0..x.len() as u32 {
-                if tri.contains(&v) || self.same_body(v, tri[0]) {
-                    continue;
-                }
-                let w = Self::tri_closest_weights(x[v as usize], a, b, c);
-                let cp = a * w[0] + b * w[1] + c * w[2];
-                if (x[v as usize] - cp).length() < margin {
-                    out.push(SelfPair::VertTri(v, t_idx as u32, w));
-                }
-            }
-        }
-        for i in 0..self.collision_edges.len() {
-            let e1 = self.collision_edges[i];
-            for j in (i + 1)..self.collision_edges.len() {
-                let e2 = self.collision_edges[j];
-                if e1[0] == e2[0] || e1[0] == e2[1] || e1[1] == e2[0] || e1[1] == e2[1] {
-                    continue;
-                }
-                if self.same_body(e1[0], e2[0]) {
-                    continue;
-                }
-                if self.chain_neighbors(i, j) {
-                    continue;
-                }
-                let (s, t) = Self::seg_closest_params(
-                    x[e1[0] as usize],
-                    x[e1[1] as usize],
-                    x[e2[0] as usize],
-                    x[e2[1] as usize],
-                );
-                let pa = x[e1[0] as usize] * (1.0 - s) + x[e1[1] as usize] * s;
-                let pb = x[e2[0] as usize] * (1.0 - t) + x[e2[1] as usize] * t;
-                if (pa - pb).length() < margin {
-                    out.push(SelfPair::EdgeEdge(i as u32, j as u32, s, t));
-                }
-            }
-        }
-        out
+        let bvh = self.shell_bvh(x);
+        self.self_pairs_within(x, &bvh, 3.0 * self.params.dhat)
+            .into_iter()
+            .map(|(pair, _)| pair)
+            .collect()
     }
 
     /// Reduced mass of a pair's stencil (harmonic mean of the two
@@ -1555,47 +1519,6 @@ impl BarrierShell {
             }
         }
         g.min(self.min_self_gap(&self.positions))
-    }
-
-    /// Smallest non-adjacent VT/EE distance — the SELF-intersection
-    /// scan half of the invariant (O(V·T + E²), oracle-grade).
-    pub fn min_self_gap(&self, x: &[Vec3]) -> Real {
-        let mut g = Real::INFINITY;
-        for tri in &self.triangles {
-            let (a, b, c) = (x[tri[0] as usize], x[tri[1] as usize], x[tri[2] as usize]);
-            for v in 0..x.len() as u32 {
-                if tri.contains(&v) || self.same_body(v, tri[0]) {
-                    continue;
-                }
-                let w = Self::tri_closest_weights(x[v as usize], a, b, c);
-                g = g.min((x[v as usize] - (a * w[0] + b * w[1] + c * w[2])).length());
-            }
-        }
-        for i in 0..self.collision_edges.len() {
-            let e1 = self.collision_edges[i];
-            for j in (i + 1)..self.collision_edges.len() {
-                let e2 = self.collision_edges[j];
-                if e1[0] == e2[0] || e1[0] == e2[1] || e1[1] == e2[0] || e1[1] == e2[1] {
-                    continue;
-                }
-                if self.same_body(e1[0], e2[0]) {
-                    continue;
-                }
-                if self.chain_neighbors(i, j) {
-                    continue;
-                }
-                let (s, t) = Self::seg_closest_params(
-                    x[e1[0] as usize],
-                    x[e1[1] as usize],
-                    x[e2[0] as usize],
-                    x[e2[1] as usize],
-                );
-                let pa = x[e1[0] as usize] * (1.0 - s) + x[e1[1] as usize] * s;
-                let pb = x[e2[0] as usize] * (1.0 - t) + x[e2[1] as usize] * t;
-                g = g.min((pa - pb).length());
-            }
-        }
-        g
     }
 
     /// Expand a composite direction (cloth verts free, proxies
