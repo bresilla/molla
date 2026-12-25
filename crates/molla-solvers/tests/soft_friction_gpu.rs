@@ -9,9 +9,12 @@
 
 use molla_compute::Engine;
 use molla_core::WorldId;
-use molla_math::{Real, Vec3};
-use molla_sim::{Contacts, TetMaterial, Model, ModelBuilder, State};
+use molla_math::{GRAVITY, Real, Vec3};
+use molla_sim::{ClothMeshId, Contacts, Model, ModelBuilder, State, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
+
+/// Soft pair contact margin of the block tests.
+const MARGIN: Real = 0.01;
 
 /// Six-tet decomposition of a unit-cell cube (sharing the cube
 /// diagonal `(0, 7)`). Same convention as `tests/soft_friction.rs` on
@@ -153,8 +156,7 @@ fn run_gpu_steps(
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let control = model.control();
     let contacts = Contacts::with_capacity(8);
     let dt: Real = 1.0 / 240.0;
@@ -173,8 +175,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
     let mut solver = VbdSolver::new_cpu()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(0.01);
     let mut s_a = model.state().unwrap();
     let mut s_b = model.state().unwrap();
     let control = model.control();
@@ -198,7 +199,7 @@ fn run_cpu_steps(model: &Model, n_steps: usize) -> Vec<Vec3> {
 fn gpu_coulomb_stick_below_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 0.02;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -212,8 +213,7 @@ fn gpu_coulomb_stick_below_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -259,7 +259,7 @@ fn gpu_coulomb_stick_below_threshold() {
 fn gpu_coulomb_slip_above_threshold() {
     let mu: Real = 0.5;
     let alpha: Real = 1.5;
-    let drop_height: Real = 0.001;
+    let drop_height: Real = MARGIN + 0.001;
     let (mut b, _cloth_first, cube_first, n_cube_verts) =
         build_block_on_cloth(mu, 0.0, drop_height);
     b.set_world_gravity(WorldId(0), Vec3::new(alpha * 9.81, -9.81, 0.0));
@@ -273,8 +273,7 @@ fn gpu_coulomb_slip_above_threshold() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.01)
-        .with_vt_contact_sweeps(8);
+        .with_vt_contact_margin(MARGIN);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -462,8 +461,7 @@ fn gpu_soft_brake_matches_cpu() {
         .unwrap()
         .with_iterations(8)
         .with_contact_stiffness(2.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_vt_contact_sweeps(10);
+        .with_vt_contact_margin(0.02);
     let mut s_a = s_a;
     let mut s_b = s_b;
     let control = model.control();
@@ -513,4 +511,118 @@ fn gpu_soft_brake_matches_cpu() {
         "GPU SoftBrake creep is outside the CPU-reference 1.5–4.0 m window: \
          drift={drift} m"
     );
+}
+
+/// Restitution of the slab and the sheet in the rebound tests.
+const REBOUND_E: Real = 0.8;
+/// Top face of the pinned slab under the rebound sheet.
+const SLAB_TOP: Real = 1.0;
+/// Height of the released sheet above the slab.
+const SHEET_DROP: Real = 0.1;
+/// Contact margin of the rebound tests.
+const REBOUND_MARGIN: Real = 0.01;
+
+/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, both with
+/// restitution `REBOUND_E`; returns the model and the sheet's first particle and count.
+fn sheet_over_slab() -> (Model, u32, u32) {
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.0);
+    let lo = Vec3::new(-0.25, SLAB_TOP - 0.05, -0.25);
+    let hi = Vec3::new(0.25, SLAB_TOP, 0.25);
+    let mut corners = Vec::with_capacity(8);
+    for z in [lo.z, hi.z] {
+        for y in [lo.y, hi.y] {
+            for x in [lo.x, hi.x] {
+                corners.push(b.add_particle(Vec3::new(x, y, z), 0.0, 0.02, WorldId(0)));
+            }
+        }
+    }
+    let slab = b
+        .add_tet_mesh(
+            &cube_to_six_tets(corners.try_into().unwrap()),
+            1.0e6,
+            0.3,
+            None,
+        )
+        .unwrap();
+    b.set_tet_mesh_restitution(slab, REBOUND_E);
+    let n = 7;
+    let (first, _, _) = b.add_cloth_grid(
+        Vec3::new(-0.15, SLAB_TOP + SHEET_DROP, -0.15),
+        Vec3::new(0.3, 0.0, 0.0),
+        Vec3::new(0.0, 0.0, 0.3),
+        n,
+        n,
+        0.01,
+        0.005,
+        1.0e-6,
+        0.05,
+        WorldId(0),
+    );
+    b.set_cloth_restitution(ClothMeshId(0), REBOUND_E);
+    (b.build().unwrap(), first, n * n)
+}
+
+/// Rise of the first rebound apex over the fall, both measured from the lowest point of the
+/// sheet's mean height `y`.
+fn rebound_ratio(y: &[Real]) -> Real {
+    let bottom = (1..y.len() - 1)
+        .find(|&i| y[i] < y[i - 1] && y[i] <= y[i + 1])
+        .expect("sheet never landed");
+    let apex = (bottom + 1..y.len() - 1)
+        .find(|&i| y[i] >= y[i - 1] && y[i] > y[i + 1])
+        .expect("sheet never rebounded");
+    (y[apex] - y[bottom]) / (SLAB_TOP + SHEET_DROP - y[bottom])
+}
+
+/// Bound on `|ratio - e²|` at step `dt` for the fall `d` to the margin at speed `v`: implicit
+/// Euler lowers the landing `v²` by `g v dt` and the rise by `e v dt / 2`, and the impact step
+/// starts up to `v dt` above the lowest point.
+fn rebound_bound(dt: Real) -> Real {
+    let fall = SHEET_DROP - REBOUND_MARGIN;
+    let speed = (2.0 * GRAVITY * fall).sqrt();
+    (1.5 * REBOUND_E * REBOUND_E + 0.5 * REBOUND_E) * speed * dt / fall
+}
+
+/// GPU port of `flat_sheet_rebounds_to_e_squared_of_its_fall`: the sheet rises to `e²` of its
+/// fall within `rebound_bound` at 1/240 s and 1/960 s steps.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_flat_sheet_rebounds_to_e_squared_of_its_fall() {
+    for dt in [1.0 / 240.0, 1.0 / 960.0] {
+        let (model, first, count) = sheet_over_slab();
+        let (engine, model, mut a, mut b) = setup_gpu(model).expect("GPU adapter required");
+        let device = engine.device().unwrap().clone();
+        let queue = engine.queue().unwrap().clone();
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut heights = Vec::new();
+        for _ in 0..(0.6 / dt) as usize {
+            solver
+                .step(&model, &a, &control, &contacts, dt, &mut b)
+                .unwrap();
+            std::mem::swap(&mut a, &mut b);
+            a.particle_q.download(&device, &queue).unwrap();
+            let q = a.particle_q.host().unwrap();
+            heights.push(
+                (first..first + count)
+                    .map(|i| q[i as usize].y)
+                    .sum::<Real>()
+                    / Real::from(count),
+            );
+        }
+        let (ratio, e2) = (rebound_ratio(&heights), REBOUND_E * REBOUND_E);
+        eprintln!(
+            "GPU dt {dt:.5}: rebound {ratio:.4}, e² {e2:.4}, bound {:.4}",
+            rebound_bound(dt)
+        );
+        assert!(
+            (ratio - e2).abs() < rebound_bound(dt),
+            "dt {dt}: rebound {ratio}, e² {e2}"
+        );
+    }
 }

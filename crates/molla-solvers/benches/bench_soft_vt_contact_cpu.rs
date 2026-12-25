@@ -1,4 +1,4 @@
-//! Stage 33 — soft VT (vertex-triangle) contact gather + project on CPU.
+//! Stage 33 — soft VT (vertex-triangle) contact gather and a contact step on CPU.
 //! Cloth-grid sandwich on top of a tet jelly cube; sizes scale both
 //! `cloth_grid_n` and `tet_n`.
 //!
@@ -12,9 +12,8 @@ use criterion::{BenchmarkId, Criterion, black_box, criterion_group, criterion_ma
 use molla_core::WorldId;
 use molla_geometry::SoftBvh;
 use molla_math::{Real, Vec3};
-use molla_sim::{Model, ModelBuilder};
-use molla_solvers::gather_vt_contacts;
-use molla_solvers::vbd_soft_contact::project_vt_contacts;
+use molla_sim::{Contacts, Model, ModelBuilder};
+use molla_solvers::{Solver, VbdSolver, gather_vt_contacts};
 
 const MARGIN: Real = 0.05;
 
@@ -124,7 +123,7 @@ fn bench_gather(c: &mut Criterion) {
 }
 
 fn bench_project(c: &mut Criterion) {
-    let mut group = c.benchmark_group("soft_vt_project_cpu");
+    let mut group = c.benchmark_group("soft_vt_step_cpu");
     group
         .sample_size(10)
         .measurement_time(Duration::from_secs(15));
@@ -136,25 +135,26 @@ fn bench_project(c: &mut Criterion) {
                 BenchmarkId::from_parameter(label),
                 &cloth_n,
                 |bencher, _| {
+                    let state = model.state().unwrap();
+                    let mut out = model.state().unwrap();
+                    let control = model.control();
+                    let contacts = Contacts::with_capacity(0);
                     bencher.iter(|| {
-                        let mut state = model.state().unwrap();
-                        let mut bvh = SoftBvh::build(&model, &state);
-                        let q_pre = state.particle_q.host().unwrap().to_vec();
-                        let qd_pre = state.particle_qd.host().unwrap().to_vec();
-                        let prev: Vec<_> = Vec::new();
-                        let res = project_vt_contacts(
+                        let mut solver = VbdSolver::new_cpu()
+                            .with_iterations(4)
+                            .with_contact_stiffness(1.0e5)
+                            .with_vt_contact_margin(MARGIN);
+                        Solver::step(
+                            &mut solver,
                             black_box(&model),
-                            &mut state,
-                            &mut bvh,
-                            MARGIN,
-                            4,
+                            &state,
+                            &control,
+                            &contacts,
                             1.0 / 240.0,
-                            &prev,
-                            &q_pre,
-                            &qd_pre,
+                            &mut out,
                         )
                         .unwrap();
-                        black_box(res.len())
+                        black_box(solver.last_vt_contact_count)
                     });
                 },
             );
