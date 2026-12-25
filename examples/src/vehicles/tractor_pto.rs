@@ -206,10 +206,10 @@ impl Scene for Mower {
             };
             canvas.quad(
                 [
-                    Vec3::new(x0, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z + 0.5 * row),
-                    Vec3::new(x0, 0.0, z + 0.5 * row),
+                    Vec3::new(x0, car::DECAL, z - 0.5 * row),
+                    Vec3::new(x1, car::DECAL, z - 0.5 * row),
+                    Vec3::new(x1, car::DECAL, z + 0.5 * row),
+                    Vec3::new(x0, car::DECAL, z + 0.5 * row),
                 ],
                 Vec3::new(at.x, -1.0, z),
                 colour,
@@ -219,10 +219,10 @@ impl Scene for Mower {
         if mown > cut {
             canvas.quad(
                 [
-                    Vec3::new(cut, 0.005, -1.0),
-                    Vec3::new(mown, 0.005, -1.0),
-                    Vec3::new(mown, 0.005, 1.0),
-                    Vec3::new(cut, 0.005, 1.0),
+                    Vec3::new(cut, 2.0 * car::DECAL, -1.0),
+                    Vec3::new(mown, 2.0 * car::DECAL, -1.0),
+                    Vec3::new(mown, 2.0 * car::DECAL, 1.0),
+                    Vec3::new(cut, 2.0 * car::DECAL, 1.0),
                 ],
                 Vec3::new(cut, -1.0, 0.0),
                 palette::mix(palette::SAND, palette::LIME, 0.4),

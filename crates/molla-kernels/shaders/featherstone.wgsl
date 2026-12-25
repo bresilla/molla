@@ -1527,8 +1527,8 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             atomicOr(&stop_status, 32u);
             return;
         }
-        if uniforms.drift_only == 0u && uniforms.stable_motor_feedback != 0u
-            && !react_velocity_feedback(j_begin, n, &n_dof_arr, &s_lin, &s_ang, &u_lin, &u_ang, &d_dense_inv, &q_dd_arr) {
+        if uniforms.drift_only == 0u
+            && !solve_joint_drives(j_begin, n, &n_dof_arr, &s_lin, &s_ang, &u_lin, &u_ang, &d_dense_inv, &q_dd_arr) {
             atomicOr(&stop_status, 32u);
             return;
         }

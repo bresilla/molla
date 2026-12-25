@@ -90,6 +90,9 @@ pub struct GpuBackend {
 pub struct JointEffort {
     pub drive: Real,
     pub brake: Real,
+    /// Gains of the implicit drive and brake rows that ended inside their bounds.
+    pub(crate) drive_gain: Real,
+    pub(crate) brake_gain: Real,
 }
 
 /// Time integration of the articulated CPU substep.
@@ -115,7 +118,8 @@ pub struct FeatherstoneSolver {
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
     pub substeps: usize,
-    /// Feedback gains use a per-DOF effective-inertia backward-Euler denominator.
+    /// Position and velocity drives act implicitly, solved with the brakes in one
+    /// bounded joint solve per articulation.
     pub stable_motor_feedback: bool,
     /// Solve radial bounds and caps through coupled anchor effective mass.
     /// Enabled by default; false selects the standalone position-clamp path.
@@ -1274,6 +1278,20 @@ impl FeatherstoneSolver {
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        // Held implicit rows resist the correction as `dt·gain` on their rate.
+        let implicit: Option<Vec<Real>> = (self.substep_efforts.len()
+            == scene.model().joint_dof_total
+            && self
+                .substep_efforts
+                .iter()
+                .any(|e| e.drive_gain > 0.0 || e.brake_gain > 0.0))
+        .then(|| {
+            self.substep_efforts
+                .iter()
+                .map(|e| dt * (e.drive_gain + e.brake_gain))
+                .collect()
+        });
+        let before = output.joint_qd.host()?.to_vec();
         let mut readings = crate::mixed_constraints::apply(
             scene,
             input,
@@ -1282,7 +1300,18 @@ impl FeatherstoneSolver {
             &mut self.contact_forces,
             selected,
             seed,
+            implicit.as_deref(),
         )?;
+        if implicit.is_some() {
+            // Their torques follow the corrected rates.
+            let after = output.joint_qd.host()?;
+            for (dof, effort) in self.substep_efforts.iter_mut().enumerate() {
+                let change = after[dof] - before[dof];
+                effort.drive -= effort.drive_gain * change;
+                effort.brake -= effort.brake_gain * change;
+            }
+            self.joint_efforts.clone_from(&self.substep_efforts);
+        }
         self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
@@ -1924,6 +1953,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         let mut l_chol_per_joint =
             JointScratch::<_, LOCAL>::new(scratch_len, [0.0_f64; MAX_JOINT_DOFS * MAX_JOINT_DOFS]);
         let mut a_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
+        let mut drive_rows = Vec::new();
         for art in articulations {
             if activation.is_some_and(|active| !active.articulations[art]) {
                 continue;
@@ -1947,6 +1977,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             u_tau_per_dof.reset(j_begin, j_end);
             l_chol_per_joint.reset(j_begin, j_end);
             a_body.reset(j_begin, j_end);
+            drive_rows.clear();
             let mut root_applied_tau = [0.0; MAX_JOINT_DOFS];
 
             // ── Pass 1: forward kinematics + body kinematics ─────────────────
@@ -2114,61 +2145,29 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             }
                             JointTargetMode::Effort => pos_t,
                         };
-                        let scale = if mode != JointTargetMode::Effort
-                            && motor_models.get(dof_g) == Some(&1)
-                        {
+                        let acceleration_model = motor_models.get(dof_g) == Some(&1);
+                        let feedback = (1..=3).contains(&(mode as u32));
+                        // Stable feedback drives and brakes act in the joint solve;
+                        // the rest is explicit and part of the load it sees.
+                        let implicit = stable_motor_feedback && feedback;
+                        let scale = if feedback && acceleration_model {
                             motor_inertias[dof_g]
                         } else {
                             1.0
                         };
-                        let inertia = motor_inertias[dof_g];
+                        let cap = motor_max_force
+                            .get(dof_g)
+                            .copied()
+                            .unwrap_or(Real::INFINITY);
                         let damping = brake_damping.get(dof_g).copied().unwrap_or(0.0);
-                        let brake_load = if damping > 0.0 && inertia > 0.0 {
-                            damping * dt / inertia
-                        } else {
+                        let drive_torque = if implicit {
                             0.0
-                        };
-                        // The generalised force the rest of the subtree, gravity
-                        // and contacts put on this DOF.
-                        let load =
-                            -sv_dot(s_k, p_a[j]) + control_force.get(dof_g).copied().unwrap_or(0.0);
-                        // Backward Euler over drive and brake together under that
-                        // load; the brake takes −c·q̇⁺ of the predicted rate, the
-                        // drive the rest.
-                        let implicit_drive = if stable_motor_feedback
-                            && (1..=3).contains(&(mode as u32))
-                            && inertia > 0.0
-                        {
-                            let stiffness = if mode == JointTargetMode::Velocity {
-                                0.0
-                            } else {
-                                kp
-                            };
-                            let drive_load = (kd + stiffness * dt) * scale * dt / inertia;
-                            let total = ((drive - stiffness * dt * qd_now) * scale
-                                - damping * qd_now
-                                - (drive_load + brake_load) * load)
-                                / (1.0 + drive_load + brake_load);
-                            total + damping * (qd_now + dt / inertia * (total + load))
                         } else {
-                            drive * scale
-                        };
-                        let drive_torque = clamp_or_passthrough(
-                            implicit_drive,
-                            motor_max_force
-                                .get(dof_g)
-                                .copied()
-                                .unwrap_or(Real::INFINITY),
-                        );
-                        let brake_torque = if brake_load > 0.0 {
-                            -damping * (qd_now + dt / inertia * (drive_torque + load))
-                                / (1.0 + brake_load)
-                        } else {
-                            0.0
+                            clamp_or_passthrough(drive * scale, cap)
                         };
                         efforts[dof_g] = JointEffort {
                             drive: drive_torque,
-                            brake: brake_torque,
+                            ..JointEffort::default()
                         };
                         let mu = joint_friction.get(dof_g).copied().unwrap_or(0.0);
                         let friction_torque = -mu * qd_now;
@@ -2250,14 +2249,46 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                             };
                         let tau_raw = control_force.get(dof_g).copied().unwrap_or(0.0)
                             + drive_torque
-                            + brake_torque
                             + friction_torque
                             + cable_torque
                             + muscle_torque;
-                        let tau_app = clamp_or_passthrough(
-                            tau_raw,
-                            effort_limit.get(dof_g).copied().unwrap_or(Real::NAN),
-                        );
+                        let effort = effort_limit.get(dof_g).copied().unwrap_or(Real::NAN);
+                        let tau_app = clamp_or_passthrough(tau_raw, effort);
+                        // Joint solve rows keep the total inside the effort limit.
+                        let room = if effort.is_finite() {
+                            [-effort - tau_app, effort - tau_app]
+                        } else {
+                            [Real::NEG_INFINITY, Real::INFINITY]
+                        };
+                        let locked = limit_lower
+                            .get(dof_g)
+                            .zip(limit_upper.get(dof_g))
+                            .is_some_and(|(lo, hi)| (hi - lo).abs() < 1e-12);
+                        if implicit
+                            && !locked
+                            && let Some(row) = crate::joint_drives::DriveRow::drive(
+                                dof_g,
+                                mode,
+                                q_now,
+                                [kp, kd],
+                                [pos_t, vel_t],
+                                acceleration_model,
+                                [room[0].max(-cap.abs()), room[1].min(cap.abs())],
+                                dt,
+                            )
+                        {
+                            drive_rows.push(row);
+                        }
+                        if damping > 0.0 && !locked {
+                            drive_rows.push(crate::joint_drives::DriveRow {
+                                dof: dof_g,
+                                gain: damping,
+                                target: 0.0,
+                                acceleration: false,
+                                brake: true,
+                                bounds: room,
+                            });
+                        }
                         u_tau_per_dof[j][k] = tau_app - sv_dot(s_k, p_a[j]);
                         if j == j_begin {
                             root_applied_tau[k] = tau_app;
@@ -2566,11 +2597,16 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 q_dd[first..first + acceleration.len()].copy_from_slice(&acceleration);
             }
 
-            if stable_motor_feedback {
-                crate::joint_drives::react_velocity_drives(
-                    model, control, state_out, art, q_dd, efforts, dt, joint_mass,
-                )?;
-            }
+            crate::joint_drives::solve(
+                model,
+                state_out,
+                art,
+                &drive_rows,
+                q_dd,
+                efforts,
+                dt,
+                joint_mass,
+            )?;
             if !defer_constraints {
                 crate::joint_limits::react_scalar_stops(
                     model,
@@ -2992,7 +3028,7 @@ fn part_spans(
     ))
 }
 
-/// Compute 1 / (M^-1)[i,i] for active feedback motors and joint springs.
+/// Compute 1 / (M^-1)[i,i] for explicit acceleration-model motors and joint springs.
 fn effective_drive_inertias(
     model: &Model,
     control: &Control,
@@ -3027,14 +3063,13 @@ fn drive_inertias_of(
     let models = control.joint_motor_model.host()?;
     let modes = control.joint_target_mode.host()?;
     let compliance = model.joint_compliance.host()?;
-    let brakes = control.joint_damping.host()?;
     let requested = |dof: usize| {
-        ((stable_feedback || models.get(dof) == Some(&1))
+        (!stable_feedback
+            && models.get(dof) == Some(&1)
             && modes.get(dof).is_some_and(|m| (1..=3).contains(m)))
             || compliance
                 .get(dof)
                 .is_some_and(|c| c.enabled != 0 && c.natural_frequency > 0.0)
-            || brakes.get(dof).is_some_and(|&c| c > 0.0)
     };
     if !(0..model.joint_dof_total).any(requested) {
         return Ok(());
@@ -3504,9 +3539,10 @@ mod tests {
                     .host_mut()
                     .unwrap()
                     .fill(JointTargetMode::Velocity as u32);
+                control.joint_motor_model.host_mut().unwrap().fill(1);
                 let mut cache = crate::joint_mass::JointMass::new(&model, &state);
                 let result =
-                    effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap();
+                    effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap();
                 let mass = crate::mass_matrix(&model, &state, 0).unwrap();
                 let shared = cache.factor(0, 5).unwrap();
                 for (i, actual) in result.iter().enumerate() {
@@ -3522,7 +3558,7 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap(),
+                    effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap(),
                     vec![1.0; 5]
                 );
             }
@@ -3549,8 +3585,9 @@ mod tests {
             .host_mut()
             .unwrap()
             .fill(JointTargetMode::Velocity as u32);
+        control.joint_motor_model.host_mut().unwrap().fill(1);
         let mut cache = crate::joint_mass::JointMass::new(&model, &state);
-        let actual = effective_drive_inertias(&model, &control, true, &mut cache, None).unwrap();
+        let actual = effective_drive_inertias(&model, &control, false, &mut cache, None).unwrap();
         let mass = crate::mass_matrix(&model, &state, 0).unwrap();
         let mut compact = vec![0.0; 25];
         for i in 0..5 {

@@ -60,8 +60,7 @@ fn stable_feedback_matches_cpu_caps_and_coupled_momentum() {
         for stops in [false, true] {
             let mut model = model(rotational, stops);
             model.upload_to_device(device, queue).unwrap();
-            let mut cpu = FeatherstoneSolver::new_cpu()
-                .with_stable_motor_feedback(true);
+            let mut cpu = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
             let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
                 .unwrap()
                 .with_stable_motor_feedback(true);
@@ -208,8 +207,7 @@ fn stiff_coupled_feedback_trajectory_stays_bounded_on_gpu() {
     let mut gpu_output = model.state().unwrap();
     gpu_input.upload_to_device(device, queue).unwrap();
     gpu_output.upload_to_device(device, queue).unwrap();
-    let mut cpu = FeatherstoneSolver::new_cpu()
-        .with_stable_motor_feedback(true);
+    let mut cpu = FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true);
     let mut gpu = FeatherstoneSolver::new_gpu(&engine, &model)
         .unwrap()
         .with_stable_motor_feedback(true);
@@ -219,14 +217,21 @@ fn stiff_coupled_feedback_trajectory_stays_bounded_on_gpu() {
     let inertia = 0.168460975;
     let kp = 572957.795;
     let kd = 8594.367;
-    let denominator = 1.0 + (kd + kp * h) * h * (1.0 / inertia + 0.25);
+    // Both servos solve (C⁻¹ + hW)τ = v* − v with W = diag(1/I) + 0.25·11ᵀ.
+    let compliance = 1.0 / (kd + kp * h);
+    let diagonal = compliance + h * (1.0 / inertia + 0.25);
+    let coupling = h * 0.25;
+    let determinant = diagonal * diagonal - coupling * coupling;
     let mut angles = [0.0; 2];
     let mut rates = [0.0; 2];
     let mut root_rate = 0.0;
     for step in 1..=512 {
-        let torques: [f64; 2] = std::array::from_fn(|i| {
-            (kp * ([1e-4, 4e-5][i] - angles[i]) - (kd + kp * h) * rates[i]) / denominator
-        });
+        let rhs: [f64; 2] =
+            std::array::from_fn(|i| kp * ([1e-4, 4e-5][i] - angles[i]) * compliance - rates[i]);
+        let torques = [
+            (diagonal * rhs[0] - coupling * rhs[1]) / determinant,
+            (diagonal * rhs[1] - coupling * rhs[0]) / determinant,
+        ];
         let reaction = (torques[0] + torques[1]) * 0.25;
         root_rate -= h * reaction;
         for i in 0..2 {
