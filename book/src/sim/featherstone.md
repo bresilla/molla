@@ -104,6 +104,153 @@ After integration, a final FK pass writes `state_out.body_q` from the
 new `joint_q` so downstream consumers (sensors, contact pipeline,
 renderers) see consistent body world transforms.
 
+## Choosing an integrator
+
+`FeatherstoneSolver::with_integrator` selects how the CPU substep is
+integrated. The GPU backend and the differentiable step run Euler only;
+they return an error for the other two.
+
+| `Integrator` | Per substep | Order |
+|---|---|---|
+| `Euler` (default) | one forward-dynamics evaluation | 1 |
+| `Rk4` | four forward-dynamics evaluations | 4 |
+| `SymplecticEuler` | one Euler evaluation plus a quasi-Newton momentum solve | 1 |
+
+### Cost
+
+Cost per step: release build, median of 20000 steps after 200 warm-up
+steps. The whipping chain was timed over its first 0.5 s (760 steps).
+The host had a load average near 80 on 24 cores, so treat these as ratios
+rather than absolute times.
+
+| Scene | Euler | RK4 | SymplecticEuler |
+|---|---|---|---|
+| double pendulum | 3.1 µs | 14.4 µs | 13.8 µs |
+| cartpole | 2.9 µs | 13.2 µs | 11.7 µs |
+| 32-link chain, 0.02 rad swing | 24.9 µs | 110.1 µs | 223.1 µs |
+| 32-link chain, 0.2 rad swing (tail whips) | 24.7 µs | 110.6 µs | 1512 µs |
+
+### Energy and momentum
+
+Over 100 s at `h = 1/1920` s, with no damping and no contacts, the
+largest relative energy error is:
+
+| Scene | Euler | RK4 | SymplecticEuler |
+|---|---|---|---|
+| double pendulum | 15.7 %, drifting | 1.6e-8 % | 0.33 %, bounded |
+| cartpole | 11.5 %, drifting | 1.3e-9 % | 0.075 %, bounded |
+| spherical double pendulum | 8.1 %, drifting | 7.2e-5 % | 0.14 %, bounded |
+
+SymplecticEuler conserves momenta to rounding, about 1e-14 relative,
+at every step:
+
+- cyclic momenta, such as the cartpole's horizontal momentum and the
+  vertical angular momentum of a chain on ball joints;
+- a free body's world angular momentum.
+
+On a free body spinning near its intermediate axis (100 s at `1/240` s),
+the relative error of the world angular momentum is:
+
+- Euler: 2.9e-2;
+- RK4: 3.1e-6;
+- SymplecticEuler: 7e-15.
+
+On the whipping 32-link chain, whose tail reaches 100-270 rad/s, both
+first-order schemes leave their regime:
+
+- After 1 s, Euler has gained 110 % energy and SymplecticEuler 4.8 %,
+  against 8.7e-5 % for RK4.
+- Euler goes to NaN within 5 s.
+
+SymplecticEuler pays for this regime twice:
+
+- **The per-substep solve needs halvings.** Over the first 1 s the 1920
+  substeps took 4904 solves and 1492 halvings. Over 5 s, 26047 halvings
+  and 414 substeps that fell back to Euler.
+- **Cost.** It costs 1512 µs per step (p90 4376 µs), against 24.7 µs for
+  Euler and 110.6 µs for RK4.
+- **Energy is no longer bounded.** Its energy error peaks at −106.6 % at
+  t = 2.82 s, during a run of substeps that fell back to Euler, and is
+  −68.2 % at 5 s. RK4's largest error over the same 5 s is 0.037 %.
+
+The halvings make the step variable, and the energy bound of a
+symplectic scheme holds only at a fixed step:
+
+- **On this chain.** The halvings start at t = 0.27 s, when the fastest
+  joint turns at 3.8 rad/s and the solver's near-root check starts
+  rejecting solutions. Euler fallbacks follow from t = 2.5 s, at
+  59 rad/s.
+- **At a fixed step.** The calm 32-link chain never halves, and its
+  energy error stays at 1.8e-4 over 20 s.
+
+Use RK4 for fast, large-amplitude chains like this one.
+
+### Which to pick
+
+- **Euler** is the default and the fastest. Use it for control loops and
+  short horizons where a few percent of energy drift does not matter.
+- **RK4** costs about 4.5 times Euler and is by far the most accurate
+  over short and medium horizons. Use it for stiff or fast chains such as
+  the whipping chain above.
+- **SymplecticEuler** costs about the same as RK4 on small systems and
+  2 times RK4 on a calm 32-link chain. Use it for very long rollouts,
+  where energy must stay bounded rather than merely small, and for
+  systems whose cyclic or angular momenta must not drift.
+
+An explicit momentum-form step was also tried: carry `p = M(q)·q̇` and
+take the rates from `M(q_n)⁻¹·p_{n+1}` without solving the implicit
+equation. It keeps the cartpole's horizontal momentum exact, but its
+energy error still grows secularly:
+
+- in a scalar reference model of the same scenes, 8.3 % for the cartpole
+  and 27 % for the double pendulum after 100 s;
+- that is no better than Euler.
+
+Do not use it in place of the implicit solve.
+
+### The SymplecticEuler scheme
+
+It is the variational integrator of the left-point discrete Lagrangian
+`L_d = h·L(q_n, ξ)`.
+
+- **Rates.**
+  - On scalar and translation coordinates, `ξ = (q_{n+1} − q_n)/h`.
+  - On ball and free rotations, `ξ = log(R_{n+1}·R_nᵀ)/h`, a Lie-group
+    update by the exponential map.
+- **Each substep solves**
+  `M(q_n)·ξ = D(ξ)·(p_n + h·(∂L/∂q(q_n, ξ) + f_n))`.
+  - `D` is `dexp_{h·ω}ᵀ` on each rotation and the identity elsewhere.
+  - Applied and constraint forces `f_n` come from one Euler evaluation at
+    the start of the substep.
+- **Stored rates.** It stores `q̇_{n+1} = M(q_{n+1})⁻¹·p_{n+1}`.
+- **Classification.** This is the `α = 0` member of the discrete
+  Lagrangian family in Marsden and West, "Discrete mechanics and
+  variational integrators", Acta Numerica 10 (2001) 357-514,
+  Example 2.3.2; the forced form follows their Example 2.4.2. Lie-group
+  variational integrators for multibody systems are treated by Lee, Liu,
+  Park and Srinivasa, WAFR 2016 (arXiv:1609.02898).
+
+**The solve.**
+- It starts from the explicit momentum predictor and corrects with
+  `M(q_n)` as the Jacobian, which is the fixed-point iteration.
+- It switches to a forward-difference Jacobian when the corrections stop
+  shrinking by a factor of 10.
+- It converges when the kinetic-energy norm of the last correction,
+  relative to that of the rates, is below `tolerance` (1e-12).
+- `FeatherstoneSolver::symplectic` holds the controls (`max_iterations`
+  16, `tolerance`, `max_halvings` 3). `symplectic_stats()` reports
+  solves, iterations, Jacobians, halvings, rejections and fallbacks.
+
+**When it does not converge.** A substep whose solve does not converge,
+or converges to a root far from the predictor, is split into two half
+steps, up to `max_halvings` times. If that still fails, the substep takes
+the Euler result, which was already computed for `f_n`.
+
+- The solver counts each such substep in `fallbacks` and never returns
+  an error for non-convergence.
+- Non-finite rates or an indefinite mass matrix take the same Euler
+  fallback.
+
 ## Multi-DoF joint support (Stage 17)
 
 ```text
