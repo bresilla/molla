@@ -73,10 +73,7 @@ fn poses(x: f32) -> [f32; 16] {
 fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
     use molla_core::ShapeId;
     use molla_geometry::{ShapePair, pair_contact};
-    use molla_math::{GpuTransform, Quat};
-    let engine = Engine::new_gpu().unwrap();
-    let device = engine.device().unwrap();
-    let queue = engine.queue().unwrap();
+    use molla_math::Quat;
     let mut builder = ModelBuilder::new();
     let mut pairs = Vec::new();
     let mut labels = Vec::new();
@@ -247,6 +244,26 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
         assert!(expected.iter().any(|c| c.len() == len), "{len}");
     }
     assert!(expected.iter().flatten().any(|c| c.depth < 0.0));
+    let tolerances = vec![1e-5; pairs.len()];
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
+/// Runs the resident narrow phase on `pairs` and asserts that each pair's
+/// manifold has the CPU contacts in `expected`, every device point matching
+/// a distinct CPU point within that pair's tolerance in midpoint and depth
+/// and within 1e-5 in normal.
+fn assert_resident_matches_cpu(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    labels: &[String],
+    expected: &[Vec<molla_geometry::ContactManifold>],
+    tolerances: &[f64],
+) {
+    use molla_math::GpuTransform;
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let state = model.state().unwrap();
     let transforms: Vec<_> = state
         .body_q
         .host()
@@ -269,7 +286,7 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
     );
     let count = buffer(device, queue, &[pairs.len() as u32]);
     let narrow =
-        ResidentNarrowPhase::new(device, &model, &[&pose], &a, &b, &count, pairs.len() as u32)
+        ResidentNarrowPhase::new(device, model, &[&pose], &a, &b, &count, pairs.len() as u32)
             .unwrap();
     let row_bytes = 4 + MANIFOLD_BYTES;
     let output = staging(device, 4 + row_bytes * pairs.len() as u64);
@@ -293,6 +310,7 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
     for (slot, row) in words[1..].chunks_exact(row_bytes as usize / 4).enumerate() {
         let label = &labels[slot];
         let reference = &expected[slot];
+        let tolerance = tolerances[slot];
         assert_eq!(row[0] as usize, reference.len(), "{label}");
         let mut matched = vec![false; reference.len()];
         for (index, point) in row[1..].chunks_exact(16).enumerate() {
@@ -313,9 +331,9 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
             let midpoint = (pa + pb) * 0.5;
             let found = reference.iter().enumerate().position(|(j, contact)| {
                 !matched[j]
-                    && (contact.point - midpoint).length() < 1e-5
+                    && (contact.point - midpoint).length() < tolerance
                     && (contact.normal - normal).length() < 1e-5
-                    && (contact.depth - depth).abs() < 1e-5
+                    && (contact.depth - depth).abs() < tolerance
             });
             let found = found.unwrap_or_else(|| {
                 panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
@@ -323,6 +341,62 @@ fn convex_manifolds_match_cpu_clipping_margins_and_exchange() {
             matched[found] = true;
         }
     }
+}
+
+/// The unit box of the loaded-incline test turned onto its captured EPA
+/// normal, 2.5e-5 rad off a ground box of half width `half` sloped 0.3 rad,
+/// its deepest corner 6.3e-5 into the ground.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_manifolds_on_a_huge_incline_ground_match_cpu() {
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    let mut tolerances = Vec::new();
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, Vec3::new(-0.295544, 0.955329, 0.0).normalize()) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    for (half, tolerance) in [(100.0, 4e-5), (10.0, 1e-5)] {
+        let floor = builder.add_body(BodyParams::new().with_pose(Transform::new(-up * 0.1, frame)));
+        let ground = builder
+            .add_shape_box(floor, Vec3::new(half, 0.1, half), Transform::IDENTITY)
+            .unwrap();
+        let body = builder
+            .add_body(BodyParams::new().with_pose(Transform::new(up * (-6.3e-5 - low), tilt)));
+        let cube = builder
+            .add_shape_box(body, Vec3::splat(0.5), Transform::IDENTITY)
+            .unwrap();
+        for (a, b) in [(ground.0, cube.0), (cube.0, ground.0)] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("incline ground {half} pair={a},{b}"));
+            tolerances.push(tolerance);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for (contacts, label) in expected.iter().zip(&labels) {
+        assert_eq!(contacts.len(), 4, "{label}: {contacts:?}");
+        let deepest = contacts
+            .iter()
+            .map(|c| c.separation)
+            .fold(f64::INFINITY, f64::min);
+        assert!((deepest + 6.3e-5).abs() < 1e-9, "{label}: {contacts:?}");
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
 }
 
 #[test]

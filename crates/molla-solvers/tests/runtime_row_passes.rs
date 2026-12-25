@@ -11,6 +11,7 @@ const ROWS: usize = 10;
 const DENSITY: f64 = 500.0;
 const FRICTION: f64 = 0.6;
 const DT: f64 = 1.0 / 240.0;
+const NEWTON_PER_PASS: f64 = 8.0;
 
 fn wood(desc: &mut ColliderDesc) {
     desc.friction = FRICTION;
@@ -72,6 +73,7 @@ fn pyramid() -> RigidWorld {
 fn resting_pyramid_rows_stop_on_stalled_residuals_within_six_passes() {
     let mut world = pyramid();
     let (mut solves, mut passes, mut stalled, mut unconverged) = (0, 0, 0, 0);
+    let mut newton = 0;
     let mut worst: f64 = 0.0;
     for _ in 0..120 {
         world.step(DT).unwrap();
@@ -79,12 +81,18 @@ fn resting_pyramid_rows_stop_on_stalled_residuals_within_six_passes() {
         unconverged += usize::from(!stats.converged);
         solves += stats.solves;
         passes += stats.passes;
+        newton += stats.newton_iterations;
         stalled += stats.stalled;
         worst = worst.max(stats.residual);
     }
     let mean = passes as f64 / solves as f64;
+    let iterations = newton as f64 / passes as f64;
     eprintln!(
-        "solves {solves} passes {passes} mean {mean} stalled {stalled} unconverged {unconverged} worst {worst:e}"
+        "solves {solves} passes {passes} mean {mean} newton per pass {iterations} stalled {stalled} unconverged {unconverged} worst {worst:e}"
+    );
+    assert!(
+        iterations <= NEWTON_PER_PASS,
+        "newton iterations per pass {iterations}"
     );
     assert!(solves > 0 && stalled > 0);
     assert_eq!(unconverged, 0);

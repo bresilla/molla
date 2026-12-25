@@ -300,7 +300,7 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64,
                         .filter(|sample| sample.joint == case.joint)
                         .collect();
                     assert_eq!(actual.len(), substeps);
-                    let mut mean = SpatialVector::ZERO;
+                    let (mut mean, mut spread) = (SpatialVector::ZERO, 0.0);
                     for (sample, &(child, parent)) in actual.iter().zip(samples) {
                         let label = format!(
                             "hz={hz} substeps={substeps} frame={frame} axis={:?} mass={} origin={:?} sample={}",
@@ -318,12 +318,11 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64,
                             "parent torque",
                         );
                         mean = mean + child.scale(1.0 / substeps as f64);
+                        spread += bound / substeps as f64;
                     }
                     let reading = world.joint_reaction(case.joint).unwrap();
-                    let bound = tolerance
-                        * (1.0 + case.mass + mean.linear.length() + mean.angular.length());
-                    close(reading.child.linear, mean.linear, bound, "mean force");
-                    close(reading.child.angular, mean.angular, bound, "mean torque");
+                    close(reading.child.linear, mean.linear, spread, "mean force");
+                    close(reading.child.angular, mean.angular, spread, "mean torque");
                 }
             }
             assert!(cases.iter().all(|case| case.seen == [true, true]));

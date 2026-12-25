@@ -46,16 +46,68 @@ fn copy_to_mapped(destination: &mut wgpu::BufferViewMut, source: &[u8]) {
     remainder.copy_from_slice(tail);
 }
 
+/// Vertex buffer written through a staging belt whose chunks are as large as the buffer, so
+/// every upload fits a recalled chunk.
+struct MeshUpload {
+    vertices: wgpu::Buffer,
+    capacity: u64,
+    belt: wgpu::util::StagingBelt,
+}
+
+impl MeshUpload {
+    fn new(device: &wgpu::Device, capacity: u64) -> Self {
+        Self {
+            vertices: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("studio mesh"),
+                size: capacity,
+                usage: wgpu::BufferUsages::VERTEX
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: false,
+            }),
+            capacity,
+            belt: wgpu::util::StagingBelt::new(device.clone(), capacity),
+        }
+    }
+
+    /// Write `bytes` to the start of the vertex buffer, growing it and the belt to the next
+    /// power of two when they do not fit.
+    fn upload(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, bytes: &[u8]) {
+        if bytes.len() as u64 > self.capacity {
+            *self = Self::new(device, (bytes.len() as u64).next_power_of_two());
+        }
+        let Some(size) = wgpu::BufferSize::new(bytes.len() as u64) else {
+            return;
+        };
+        let mut commands = device.create_command_encoder(&Default::default());
+        let mut upload = self
+            .belt
+            .write_buffer(&mut commands, &self.vertices, 0, size);
+        copy_to_mapped(&mut upload, bytes);
+        drop(upload);
+        self.belt.finish();
+        queue.submit([commands.finish()]);
+        self.belt.recall();
+    }
+}
+
+/// Depth bias of the floor pass: the floor loses depth ties to anything drawn on or just above
+/// it, by a margin that grows with depth as the depth buffer's resolution does.
+const FLOOR_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: 64,
+    slope_scale: 4.0,
+    clamp: 0.0,
+};
+
 struct Renderer {
     pipeline: wgpu::RenderPipeline,
+    floor_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow: wgpu::TextureView,
-    vertices: wgpu::Buffer,
+    mesh: MeshUpload,
     uniform: wgpu::Buffer,
     bindings: wgpu::BindGroup,
     shadow_bindings: wgpu::BindGroup,
-    capacity: u64,
-    uploads: wgpu::util::StagingBelt,
     leaf_pipeline: wgpu::RenderPipeline,
     leaf_shadow_pipeline: wgpu::RenderPipeline,
     leaf_bindings: wgpu::BindGroup,
@@ -162,9 +214,68 @@ fn material_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture
     })
 }
 
+/// Group 0 of the shaded surface pipelines: camera, shadow map, materials and foliage.
+fn surface_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty,
+        count: None,
+    };
+    let array = |binding| {
+        entry(
+            binding,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        )
+    };
+    let filter = |binding| {
+        entry(
+            binding,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        )
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("studio lighting and surfaces"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            ),
+            array(3),
+            filter(4),
+            array(5),
+            array(6),
+            array(7),
+            array(8),
+            filter(9),
+            filter(10),
+        ],
+    })
+}
+
 fn bindings(
     device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
+    layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     shadow: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
@@ -183,7 +294,7 @@ fn bindings(
     let t = &nature.textures;
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("studio lighting and surfaces"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -259,43 +370,53 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let surfaces = surface_layout(device);
+    let shaded_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("studio shaded surfaces"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            compilation_options: Default::default(),
-            buffers: &vertices,
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: 4,
-            ..Default::default()
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fragment"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: state.target_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
+        bind_group_layouts: &[Some(&surfaces)],
+        immediate_size: 0,
     });
+    let shaded = |label, bias| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&shaded_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &vertices,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 4,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: state.target_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline = shaded("studio shaded surfaces", wgpu::DepthBiasState::default());
+    let floor_pipeline = shaded("studio floor", FLOOR_BIAS);
     let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("studio shadow depth"),
         layout: None,
@@ -337,7 +458,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let nature = Nature::new(device, &state.queue);
     let bindings = bindings(
         device,
-        &pipeline,
+        &surfaces,
         &uniform,
         &shadow,
         &sampler,
@@ -357,7 +478,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let leaf_bindings = self::bindings(
         device,
-        &leaf_pipeline,
+        &leaf_pipeline.get_bind_group_layout(0),
         &uniform,
         &shadow,
         &sampler,
@@ -373,13 +494,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let leaf_capacity = 1 << 20;
     let leaf_instances = leaf_instance_buffer(device, leaf_capacity);
-    let capacity = 4 * 1024 * 1024;
-    let vertices = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("studio mesh"),
-        size: capacity,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
+    let mesh = MeshUpload::new(device, 4 * 1024 * 1024);
     let secondary_capacity = 2 * 1024 * 1024;
     let secondary_vertices = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("studio mesh slot 1"),
@@ -418,7 +533,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let secondary_bindings = self::bindings(
         device,
-        &pipeline,
+        &surfaces,
         &secondary_uniform,
         &secondary_shadow,
         &sampler,
@@ -428,14 +543,13 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     );
     state.renderer.write().callback_resources.insert(Renderer {
         pipeline,
+        floor_pipeline,
         shadow_pipeline,
         shadow,
-        vertices,
+        mesh,
         uniform,
         bindings,
         shadow_bindings,
-        capacity,
-        uploads: wgpu::util::StagingBelt::new(device.clone(), capacity),
         leaf_pipeline,
         leaf_shadow_pipeline,
         leaf_bindings,
@@ -462,10 +576,28 @@ fn leaf_instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     })
 }
 
+/// Triangles lying within this height of y = 0 are ground marks: drawn and shadowed, but kept
+/// out of the shadow map so they do not shadow themselves (m).
+const GROUND_LAYER: f64 = 0.01;
+
+/// Move ground marks behind the shadow casters, keeping both in order; returns the caster count.
+fn casters_first(triangles: &mut Vec<Triangle>) -> usize {
+    let (casters, marks): (Vec<_>, Vec<_>) = std::mem::take(triangles)
+        .into_iter()
+        .partition(|t| t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
+    let count = casters.len();
+    *triangles = casters;
+    triangles.extend(marks);
+    count
+}
+
 struct Frame {
     slot: usize,
     vertices: Vec<Vertex>,
+    /// Vertices drawn into the shadow map, from the start.
     shadow_vertices: u32,
+    /// First vertex of the floor, drawn with the floor depth bias.
+    floor_start: u32,
     camera: [[f32; 4]; 5],
     leaves: Vec<LeafInstance>,
 }
@@ -542,7 +674,8 @@ fn paint_internal(
     ground_material: f32,
 ) {
     use molla_math::Vec3;
-    let shadow_vertices = (triangles.len() * 3) as u32;
+    let casters = casters_first(&mut triangles);
+    let shadow_vertices = (casters * 3) as u32;
     let shadow_extent = triangles
         .iter()
         .filter(|t| {
@@ -551,6 +684,7 @@ fn paint_internal(
         .flat_map(|t| t.p)
         .map(|p| (p - if space { Vec3::ZERO } else { Vec3::Y }).length() as f32 + 0.5)
         .fold(3.5_f32, f32::max);
+    let floor_start = (triangles.len() * 3) as u32;
     if !space {
         let ground = [
             Vec3::new(-100.0, -0.001, -100.0),
@@ -602,6 +736,7 @@ fn paint_internal(
             slot,
             vertices,
             shadow_vertices,
+            floor_start,
             leaves,
             camera: [
                 vector(eye),
@@ -670,29 +805,7 @@ impl egui_wgpu::CallbackTrait for Frame {
             return Vec::new();
         }
         let bytes = bytemuck::cast_slice(&self.vertices);
-        if bytes.len() as u64 > renderer.capacity {
-            renderer.capacity = (bytes.len() as u64).next_power_of_two();
-            renderer.vertices = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("studio mesh"),
-                size: renderer.capacity,
-                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            });
-        }
-        if !bytes.is_empty() {
-            let mut upload_commands = device.create_command_encoder(&Default::default());
-            let mut upload = renderer.uploads.write_buffer(
-                &mut upload_commands,
-                &renderer.vertices,
-                0,
-                wgpu::BufferSize::new(bytes.len() as u64).unwrap(),
-            );
-            copy_to_mapped(&mut upload, bytes);
-            drop(upload);
-            renderer.uploads.finish();
-            queue.submit([upload_commands.finish()]);
-            renderer.uploads.recall();
-        }
+        renderer.mesh.upload(device, queue, bytes);
         let leaf_bytes: &[u8] = bytemuck::cast_slice(&self.leaves);
         if leaf_bytes.len() as u64 > renderer.leaf_capacity {
             renderer.leaf_capacity = (leaf_bytes.len() as u64).next_power_of_two();
@@ -719,7 +832,7 @@ impl egui_wgpu::CallbackTrait for Frame {
         });
         pass.set_pipeline(&renderer.shadow_pipeline);
         pass.set_bind_group(0, &renderer.shadow_bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.vertices.slice(..));
+        pass.set_vertex_buffer(0, renderer.mesh.vertices.slice(..));
         pass.draw(0..self.shadow_vertices, 0..1);
         if !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_shadow_pipeline);
@@ -738,17 +851,18 @@ impl egui_wgpu::CallbackTrait for Frame {
         resources: &egui_wgpu::CallbackResources,
     ) {
         let renderer = resources.get::<Renderer>().unwrap();
+        let (bindings, vertices) = if self.slot == 1 {
+            (&renderer.secondary_bindings, &renderer.secondary_vertices)
+        } else {
+            (&renderer.bindings, &renderer.mesh.vertices)
+        };
+        pass.set_bind_group(0, bindings, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_pipeline(&renderer.pipeline);
-        if self.slot == 1 {
-            pass.set_bind_group(0, &renderer.secondary_bindings, &[]);
-            pass.set_vertex_buffer(0, renderer.secondary_vertices.slice(..));
-            pass.draw(0..self.vertices.len() as u32, 0..1);
-            return;
-        }
-        pass.set_bind_group(0, &renderer.bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.vertices.slice(..));
-        pass.draw(0..self.vertices.len() as u32, 0..1);
-        if !self.leaves.is_empty() {
+        pass.draw(0..self.floor_start, 0..1);
+        pass.set_pipeline(&renderer.floor_pipeline);
+        pass.draw(self.floor_start..self.vertices.len() as u32, 0..1);
+        if self.slot == 0 && !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
             pass.set_bind_group(0, &renderer.leaf_bindings, &[]);
             pass.set_vertex_buffer(0, renderer.leaf_mesh.slice(..));
@@ -762,9 +876,7 @@ impl egui_wgpu::CallbackTrait for Frame {
 mod tests {
     use super::*;
 
-    #[test]
-    #[ignore = "requires Vulkan; renderer upload readback"]
-    fn bounded_renderer_upload_preserves_partial_blocks_and_large_meshes() {
+    fn vulkan() -> (wgpu::Device, wgpu::Queue) {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: wgpu::Backends::VULKAN,
             flags: wgpu::InstanceFlags::default(),
@@ -773,8 +885,153 @@ mod tests {
             display: None,
         });
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        pollster::block_on(adapter.request_device(&Default::default())).unwrap()
+    }
+
+    fn wait(device: &wgpu::Device) {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(std::time::Duration::from_secs(30)),
+            })
+            .unwrap();
+    }
+
+    /// Chunk count of `belt` from its debug listing of active, closed and free chunks.
+    fn chunks(belt: &wgpu::util::StagingBelt) -> usize {
+        let text = format!("{belt:?}");
+        ["active_chunks: ", "closed_chunks: ", "free_chunks: "]
+            .iter()
+            .map(|key| {
+                let rest = &text[text.find(key).unwrap() + key.len()..];
+                let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap();
+                rest[..end].parse::<usize>().unwrap()
+            })
+            .sum()
+    }
+
+    #[test]
+    fn ground_marks_follow_the_shadow_casters_in_order() {
+        use molla_math::Vec3;
+        let at = |y: f64, tag: u8| Triangle {
+            p: [Vec3::new(0.0, y, 0.0), Vec3::X, Vec3::Z].map(|p| p.with_y(y)),
+            color: egui::Color32::from_gray(tag),
+            material: 0.0,
+            surface: None,
+        };
+        let mut triangles = vec![
+            at(0.0, 1),
+            at(0.5, 2),
+            at(GROUND_LAYER, 3),
+            at(-0.2, 4),
+            at(0.005, 5),
+        ];
+        assert_eq!(casters_first(&mut triangles), 2);
+        let tags: Vec<u8> = triangles.iter().map(|t| t.color.r()).collect();
+        assert_eq!(tags, [2, 4, 1, 3, 5]);
+    }
+
+    /// Pixels of a frame where the floor shows and where a red decal shows, for 2 m decal tiles
+    /// at y = 0 covering the floor, seen from a low camera `distance` away.
+    fn floor_through_decals(distance: f64) -> (usize, usize) {
+        use crate::render::video_capture::Capture;
+        use molla_math::Vec3;
+        let dir = std::env::temp_dir().join(format!("molla-decal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = dir.join("decal.png");
+        let mut capture = Capture::new(&dir.join("decal.mp4")).unwrap();
+        let tiles = || {
+            let mut out = Vec::new();
+            for i in -50..50 {
+                for k in -50..50 {
+                    let at = |x: i32, z: i32| Vec3::new(2.0 * x as f64, 0.0, 2.0 * z as f64);
+                    let q = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+                    for ids in [[0, 1, 2], [0, 2, 3]] {
+                        out.push(Triangle {
+                            p: ids.map(|j| q[j]),
+                            color: egui::Color32::from_rgb(220, 40, 30),
+                            material: 0.0,
+                            surface: None,
+                        });
+                    }
+                }
+            }
+            out
+        };
+        let camera = Camera {
+            yaw: 0.3,
+            pitch: 0.06,
+            distance,
+            target: Vec3::ZERO,
+        };
+        for _ in 0..2 {
+            capture
+                .frame(
+                    |ui| paint(ui.painter(), &camera, ui.max_rect(), tiles()),
+                    Some(&still),
+                )
+                .unwrap();
+        }
+        capture.finish().unwrap();
+        let image = image::open(&still).unwrap().to_rgba8();
+        std::fs::remove_dir_all(&dir).unwrap();
+        image.pixels().fold((0, 0), |(floor, decal), p| {
+            let [r, g, b, _] = p.0.map(i32::from);
+            (
+                floor + usize::from(b > r && b > 16),
+                decal + usize::from(r > g + b),
+            )
+        })
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan and ffmpeg; far ground decal frame"]
+    fn ground_decals_win_the_depth_test_over_the_floor_from_far_away() {
+        for distance in [8.0, 40.0, 80.0] {
+            let (floor, decal) = floor_through_decals(distance);
+            println!("camera {distance} m: floor {floor} px, decal {decal} px");
+            assert!(decal > 100_000, "decal {decal} px at {distance} m");
+            assert!(
+                floor * 10_000 < decal,
+                "floor {floor} px through {decal} px at {distance} m"
+            );
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan; renderer upload chunks"]
+    fn mesh_uploads_that_grow_every_frame_reuse_a_bounded_set_of_chunks() {
+        let (device, queue) = vulkan();
+        let mut mesh = MeshUpload::new(&device, 1 << 20);
+        let mut last = Vec::new();
+        for frame in 0..48u32 {
+            last = (0..(1 << 20) + 4096 * (frame as usize + 1))
+                .map(|i| (i * 31 + frame as usize) as u8)
+                .collect();
+            mesh.upload(&device, &queue, &last);
+            wait(&device);
+        }
+        assert!(chunks(&mesh.belt) <= 2, "{:?}", mesh.belt);
+        let target = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("studio mesh test readback"),
+            size: last.len() as u64,
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&mesh.vertices, 0, &target, 0, last.len() as u64);
+        queue.submit([encoder.finish()]);
+        target
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        wait(&device);
+        assert!(*target.slice(..).get_mapped_range() == *last);
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan; renderer upload readback"]
+    fn bounded_renderer_upload_preserves_partial_blocks_and_large_meshes() {
+        let (device, queue) = vulkan();
         for len in [4, 128, 256, 260, 65540, 2_000_012, 32_000_012] {
             let expected: Vec<u8> = (0..len).map(|i| (i * 163 + i / 251) as u8).collect();
             let source = device.create_buffer(&wgpu::BufferDescriptor {

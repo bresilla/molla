@@ -131,6 +131,58 @@ pub fn compute_surface_edges(tris: &[[u32; 3]]) -> Vec<[u32; 2]> {
     out
 }
 
+/// Per-particle CSR `(offsets, vertices)` of the other particles fewer than `rings` soft edges
+/// away, each row sorted. `rings` of 1 leaves every row empty.
+#[must_use]
+pub fn soft_vertex_rings(
+    particle_count: usize,
+    edges: &[[u32; 2]],
+    rings: u32,
+) -> (Vec<u32>, Vec<u32>) {
+    let mut start = vec![0u32; particle_count + 1];
+    for e in edges {
+        start[e[0] as usize + 1] += 1;
+        start[e[1] as usize + 1] += 1;
+    }
+    for i in 0..particle_count {
+        start[i + 1] += start[i];
+    }
+    let mut fill = start.clone();
+    let mut next = vec![0u32; start[particle_count] as usize];
+    for e in edges {
+        for (a, b) in [(e[0], e[1]), (e[1], e[0])] {
+            next[fill[a as usize] as usize] = b;
+            fill[a as usize] += 1;
+        }
+    }
+    let mut offsets = Vec::with_capacity(particle_count + 1);
+    offsets.push(0u32);
+    let mut out = Vec::new();
+    let mut row = Vec::new();
+    for v in 0..particle_count as u32 {
+        row.clear();
+        row.push(v);
+        let mut frontier = 0;
+        for _ in 1..rings {
+            let end = row.len();
+            for k in frontier..end {
+                let u = row[k] as usize;
+                for &w in &next[start[u] as usize..start[u + 1] as usize] {
+                    if !row.contains(&w) {
+                        row.push(w);
+                    }
+                }
+            }
+            frontier = end;
+        }
+        let mut ring = row[1..].to_vec();
+        ring.sort_unstable();
+        out.extend(ring);
+        offsets.push(out.len() as u32);
+    }
+    (offsets, out)
+}
+
 /// First soft edge and soft triangle, by edge then triangle index, that cross at positions
 /// `q`. Only pairs that can come into contact count: an edge and a triangle of different
 /// surfaces, or of one self-colliding surface when they share no vertex.

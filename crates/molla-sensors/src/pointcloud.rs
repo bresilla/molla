@@ -488,6 +488,7 @@ mod tests {
             last: (0..pulses as u32).map(Some).collect(),
             strongest: (0..pulses as u32).map(Some).collect(),
             echoes: vec![1; pulses],
+            flags: vec![crate::ReturnFlags::NONE; pulses],
         }
     }
 

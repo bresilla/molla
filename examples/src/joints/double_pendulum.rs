@@ -1,16 +1,17 @@
 use crate::harness::prelude::*;
+use molla_solvers::Integrator;
 use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "double_pendulum",
-    about: "Chaotic double pendulum: two revolute links released at 120 and 150 degrees.",
-    look_for: "wild flips of the lower link while the total energy (HUD) should stay put. Known FAIL: the energy drifts down about 2 % in 10 s because the CPU Featherstone step is semi-implicit Euler in joint coordinates (first order, not symplectic once the mass matrix depends on q); the fix is the Integrator::Rk4 option on branch feat/one-rigid-engine, and this scene switches to RK4 once that merges.",
+    about: "Chaotic double pendulum: two revolute links released at 120 and 150 degrees, integrated with the CPU Featherstone solver's fourth-order Runge-Kutta (Integrator::Rk4).",
+    look_for: "wild flips of the lower link while the total energy (HUD) stays put: RK4 in joint coordinates holds it to well under 0.5 % over 10 s, where the default semi-implicit Euler drifts about 2 %.",
     view: View::Orbit {
         start: camera([0.0, 1.95, 0.0], 5.4, 0.24, 0.12),
         rate: 0.02,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -34,6 +35,7 @@ struct DoublePendulum {
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
+    world.solver.integrator = Integrator::Rk4;
     let elbow = PIVOT + Vec3::new(ANGLES[0].sin(), -ANGLES[0].cos(), 0.0) * LENGTHS[0];
     let tip = elbow + Vec3::new(ANGLES[1].sin(), -ANGLES[1].cos(), 0.0) * LENGTHS[1];
     let mut bobs = Vec::new();

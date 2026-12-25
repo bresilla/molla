@@ -160,24 +160,10 @@ pub fn gather_vt_contacts(
             let mut best_per_surface: Vec<Option<VtContact>> =
                 vec![None; model.soft_surfaces.len()];
             for tri_global in candidates {
-                // Stage 33.3 — same-surface filter:
-                //   * cross-mesh   → emit
-                //   * same surface AND self_collision OFF → skip
-                //   * same surface AND self_collision ON  → skip only
-                //     incident triangles (vertex IS one of the corners)
-                //     so non-adjacent same-surface tris (folded layers)
-                //     do produce contacts.
+                // Same-surface triangles pair only on a self-colliding surface.
                 let tri_surface = bvh.tri_to_surface[tri_global as usize];
-                if tri_surface == s_idx as u32 {
-                    if !s.self_collision {
-                        continue;
-                    }
-                    // self-collision ON: filter out incident tris.
-                    let off = model.soft_vertex_incident_tris_offsets[v_global] as usize;
-                    let off_next = model.soft_vertex_incident_tris_offsets[v_global + 1] as usize;
-                    if model.soft_vertex_incident_tris[off..off_next].contains(&tri_global) {
-                        continue;
-                    }
+                if tri_surface == s_idx as u32 && !s.self_collision {
+                    continue;
                 }
                 let tri = tris[tri_global as usize];
                 let v0 = q[tri[0] as usize];
