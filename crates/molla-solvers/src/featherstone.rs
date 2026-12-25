@@ -1301,6 +1301,10 @@ impl FeatherstoneSolver {
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        let mask: Vec<_> = (0..scene.model().articulation_count)
+            .map(|art| selected.is_none_or(|mask| mask[art]))
+            .collect();
+        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         let mut readings = crate::mixed_constraints::apply(
             scene,
             input,
@@ -1318,8 +1322,86 @@ impl FeatherstoneSolver {
             selected,
             true,
         )?);
+        if let Some(integrated) = &integrated {
+            integrated.restore(scene.model(), output)?;
+        }
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
+    }
+
+    /// For integrators other than Euler, the poses and rates `output` holds
+    /// for the articulations in `mask`, after scaling each one's rates in
+    /// `output` so their kinetic energy at `input`'s pose equals that at the
+    /// pose from which the Euler map of the rates over `dt` reaches `output`'s
+    /// pose; `None` for Euler or an empty mask.
+    fn integrated(
+        &self,
+        model: &Model,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        mask: &[bool],
+    ) -> Result<Option<Integrated>> {
+        if self.integrator == Integrator::Euler || !mask.contains(&true) {
+            return Ok(None);
+        }
+        let q = output.joint_q.host()?.to_vec();
+        let qd = output.joint_qd.host()?.to_vec();
+        let back: Vec<Real> = qd.iter().map(|rate| -rate).collect();
+        let zeros = vec![0.0; qd.len()];
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let mut origin = input.clone_host()?;
+        {
+            let mut base = origin.joint_q.host()?.to_vec();
+            let mut unused = back.clone();
+            for art in (0..mask.len()).filter(|&art| mask[art]) {
+                integration::integrate(
+                    model,
+                    starts[art] as usize..starts[art + 1] as usize,
+                    &q,
+                    &back,
+                    &zeros,
+                    dt,
+                    self.rigorous_distance,
+                    true,
+                    false,
+                    &mut base,
+                    &mut unused,
+                )?;
+            }
+            origin.joint_q.host_mut()?.copy_from_slice(&base);
+        }
+        eval_fk(model, &mut origin)?;
+        let mut start = crate::joint_mass::JointMass::new(model, input);
+        let mut reached = crate::joint_mass::JointMass::new(model, &origin);
+        let energy = |matrix: &[Real], rates: &[Real]| {
+            let n = rates.len();
+            (0..n)
+                .map(|i| rates[i] * (0..n).map(|j| matrix[i * n + j] * rates[j]).sum::<Real>())
+                .sum::<Real>()
+        };
+        let mut scaled = qd.clone();
+        for art in (0..mask.len()).filter(|&art| mask[art]) {
+            let span = dofs[starts[art] as usize] as usize..dofs[starts[art + 1] as usize] as usize;
+            let rates = &qd[span.clone()];
+            let at_start = energy(start.matrix(art)?, rates);
+            let at_origin = energy(reached.matrix(art)?, rates);
+            if at_start > 0. && at_origin.is_finite() && at_origin >= 0. {
+                let scale = (at_origin / at_start).sqrt();
+                for rate in &mut scaled[span] {
+                    *rate *= scale;
+                }
+            }
+        }
+        output.joint_qd.host_mut()?.copy_from_slice(&scaled);
+        eval_body_velocities(model, output)?;
+        Ok(Some(Integrated {
+            mask: mask.to_vec(),
+            q,
+            qd,
+            scaled,
+        }))
     }
 
     pub(crate) fn correct_impact_cpu(
@@ -1332,6 +1414,13 @@ impl FeatherstoneSolver {
         readings: &mut crate::distance_constraints::ConstraintReadings,
         selected: Option<&[bool]>,
     ) -> Result<Option<State>> {
+        let mask: Vec<_> = (0..scene.model().articulation_count)
+            .map(|art| {
+                cache.selection().get(art).copied().unwrap_or(false)
+                    && selected.is_none_or(|mask| mask[art])
+            })
+            .collect();
+        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         if cache.apply(
             scene,
             input,
@@ -1403,8 +1492,15 @@ impl FeatherstoneSolver {
             readings
                 .rows
                 .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
+            if let Some(integrated) = &integrated {
+                integrated.restore(model, output)?;
+            }
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
             return Ok(Some(projected));
+        }
+        if let Some(integrated) = &integrated {
+            output.joint_qd.host_mut()?.copy_from_slice(&integrated.qd);
+            eval_body_velocities(scene.model(), output)?;
         }
         Ok(None)
     }
@@ -2987,6 +3083,101 @@ fn project_angular_limits(
         rotation
     };
     (rotation, velocity)
+}
+
+/// The poses and rates an integrator other than Euler reached for the
+/// articulations in `mask`, and the rates deferred corrections start from.
+struct Integrated {
+    mask: Vec<bool>,
+    q: Vec<Real>,
+    qd: Vec<Real>,
+    scaled: Vec<Real>,
+}
+
+impl Integrated {
+    /// Puts back the reached poses and rates of the articulations whose
+    /// corrected rates in `output` still equal the scaled ones and whose
+    /// reached poses keep their joint limits.
+    fn restore(&self, model: &Model, output: &mut State) -> Result<()> {
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let mut limited = self.q.clone();
+        let mut restored = false;
+        {
+            let rates = output.joint_qd.host()?.to_vec();
+            let (mut poses, mut speeds) = (output.joint_q.host()?.to_vec(), rates.clone());
+            for art in (0..self.mask.len()).filter(|&art| self.mask[art]) {
+                let (first, last) = (starts[art] as usize, starts[art + 1] as usize);
+                let span = dofs[first] as usize..dofs[last] as usize;
+                let place = coords[first] as usize..coords[last] as usize;
+                if rates[span.clone()] != self.scaled[span.clone()] {
+                    continue;
+                }
+                project_into_limits(model, first..last, &mut limited)?;
+                if limited[place.clone()] == self.q[place.clone()] {
+                    poses[place.clone()].copy_from_slice(&self.q[place]);
+                    speeds[span.clone()].copy_from_slice(&self.qd[span]);
+                    restored = true;
+                }
+            }
+            if restored {
+                output.joint_q.host_mut()?.copy_from_slice(&poses);
+                output.joint_qd.host_mut()?.copy_from_slice(&speeds);
+            }
+        }
+        if restored {
+            eval_fk(model, output)?;
+            eval_body_velocities(model, output)?;
+        }
+        Ok(())
+    }
+}
+
+/// Moves the limited coordinates of `joints` in `q` into their limits.
+fn project_into_limits(
+    model: &Model,
+    joints: std::ops::Range<usize>,
+    q: &mut [Real],
+) -> Result<()> {
+    let kinds = model.joint_type.host()?;
+    let enabled = model.joint_enabled.host()?;
+    let coords = model.joint_coord_offset.host()?;
+    let dofs = model.joint_dof_offset.host()?;
+    let lower = model.joint_limit_lower.host()?;
+    let upper = model.joint_limit_upper.host()?;
+    let clamp = |value: Real, dof: usize| value.max(lower[dof]).min(upper[dof]);
+    let rotate = |q: &mut [Real], dof: usize| {
+        if (dof..dof + 3).any(|k| lower[k].is_finite() || upper[k].is_finite()) {
+            let rotation = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+            let (rotation, _) =
+                project_angular_limits(rotation, Vec3::ZERO, dof, lower, upper, None);
+            q.copy_from_slice(&rotation.to_array());
+        }
+    };
+    for joint in joints.filter(|&joint| enabled[joint] != 0) {
+        let (c, d) = (coords[joint] as usize, dofs[joint] as usize);
+        match joint_type_from_u32(kinds[joint]) {
+            JointType::Revolute | JointType::Prismatic => q[c] = clamp(q[c], d),
+            JointType::Ball => rotate(&mut q[c..c + 4], d),
+            JointType::D6 => {
+                for k in 0..3 {
+                    q[c + k] = clamp(q[c + k], d + k);
+                }
+                rotate(&mut q[c + 3..c + 7], d + 3);
+            }
+            JointType::Distance => {
+                let position = Vec3::from_slice(&q[c..c + 3]);
+                let length = position.length();
+                let bounded = if upper[d] == 0. { 0. } else { clamp(length, d) };
+                if bounded != length && length > 1e-12 {
+                    q[c..c + 3].copy_from_slice(&(position * (bounded / length)).to_array());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Fewest squared articulation DOFs worth splitting a step across the pool.
