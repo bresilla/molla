@@ -235,6 +235,34 @@ These all live at the **rigid / particle / cloth** layer; the
 FEM-multiplier version is the missing piece that will unify the
 contact-friction story across all body types.
 
+### Rigid contacts: cap rounds
+
+`solvers/contact_friction.rs` solves each contact island in
+`rigid_rows` as backward-Euler normal rows plus a Coulomb disk per
+contact. The disk caps are \\( \mu_s \lambda_n \\) (sticking) or
+\\( \mu_d \lambda_n \\) (sliding):
+
+1. Solve the island with normal rows only.
+2. Re-solve the whole island with the caps taken from the latest normal
+   impulses.
+3. Repeat step 2, up to `CAP_ROUNDS = 8` solves.
+
+A disk binds when its tangent impulse reaches its cap. The rounds stop
+when no binding cap moves by more than `CAP_TOLERANCE = 1e-7` times
+the island's largest binding cap.
+
+Small islands settle after one or two rounds, and a sliding box gets
+its kinetic friction to \\( 10^{-9} \\). Large islands may end on
+round 8's caps instead. In the debris window of the brick-wall scene
+(islands of 150 rows or more), the largest normal change left after
+round 8 was:
+
+| Percentile | Change, relative to the island's largest normal |
+|------------|------------------------------------------------|
+| Median     | \\( 1.2 \times 10^{-7} \\)                      |
+| p90        | \\( 1.5 \times 10^{-6} \\)                      |
+| Max        | \\( 7.0 \times 10^{-5} \\)                      |
+
 ## Why this is non-trivial
 
 Three reasons it isn't a simple copy-paste from particles:
