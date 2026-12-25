@@ -799,7 +799,9 @@ pub(crate) fn apply_selected(
         }
     }
     if changed {
-        solver.drift_cpu_selected(model, input, dt, output, selected)?;
+        readings
+            .rows
+            .absorb(solver.drift_cpu_selected(model, input, dt, output, selected)?);
     }
     refresh_readings(scene, output, &mut readings)?;
     Ok(readings)
