@@ -523,7 +523,11 @@ fn product(matrix: &[Real], v: &[Real]) -> Vec<Real> {
         .collect()
 }
 
+/// `M⁻¹·momentum` per articulation, all NaN when `momentum` is not finite.
 fn solve_rates(factors: &[MassFactor], spans: &Spans, momentum: &[Real]) -> Result<Vec<Real>> {
+    if momentum.iter().any(|value| !value.is_finite()) {
+        return Ok(vec![Real::NAN; momentum.len()]);
+    }
     let mut rates = vec![0.0; momentum.len()];
     for ((_, [d0, d1]), factor) in spans.iter().zip(factors) {
         rates[*d0..*d1].copy_from_slice(&factor.solve(&momentum[*d0..*d1])?);
