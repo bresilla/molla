@@ -255,7 +255,7 @@ everything, which is the default for every query.
 
 | Caller | World |
 |---|---|
-| `Raycaster::cast_scene_in`, `dispatch_scene_in`, `encode_scene_in`, `cast_in`, `dispatch_in` | `worlds[i]` per ray; an empty slice is every world |
+| `Raycaster::cast_scene_in`, `dispatch_scene_in`, `encode_scene_in`, `cast_in`, `dispatch_in` | `filters[i].world` per ray; an empty slice is every world |
 | `TiledCamera::set_camera_world`, `CameraSpec::world` | per camera, in one batched dispatch |
 | `LidarScan::with_world` | per scan, in one batched dispatch |
 | `RayQuery::cast_filtered(.., RayFilter)` | per call, on the GPU `SceneRays` or the CPU `RigidRays` |
@@ -285,6 +285,60 @@ a scene holding only that world, these agree hit for hit within 2e-4 m:
 - four LiDAR scans of four worlds in one batch.
 
 World -1 also matches the world-free query bit for bit.
+
+## Excluded bodies and sensor masks
+
+A ray can skip every shape of one body, as MuJoCo's `mj_ray` does with
+`bodyexclude`: a rangefinder or LiDAR mounted inside a robot's link does not
+see that link. A `RayFilter { exclude, world }` per ray carries both the world
+and the excluded body.
+
+| Caller | Excluded body |
+|---|---|
+| `Raycaster::cast_scene_in` and the other `_in` queries | `filters[i].exclude` per ray, on the scene and model paths |
+| `RayQuery::cast_filtered`, `cast_each` on the GPU `SceneRays` | per call or per ray, as on the CPU `RigidRays` |
+| `LidarScan::with_exclude` | per scan, in one batched dispatch |
+| rig rangefinder | its mount body (`RayFilter::mounted`) |
+
+On the device the excluded body travels in ray direction `w` as `body + 1`, so
+ray writers that leave `w = 0` exclude nothing. Bodies up to
+`MAX_RAY_EXCLUDE` (2^24 - 2) are carried exactly. The scene trace compares the
+shape record's body, the primitive kernel `Model::shape_body` and the mesh
+kernel the instance body. Deformables belong to no body and are never excluded.
+
+Every shape id also has a 32-bit sensor mask, all bits set by default and again
+after `replace_model`. A query hits a shape only when its view mask shares a
+bit with the shape's mask, like Newton's per-shape visibility flags and
+MuJoCo's geom groups:
+
+```rust,ignore
+let mut masks = vec![0b01; scene.shape_id_count()];
+masks[robot_shell as usize] = 0b10;
+scene.set_shape_sensor_masks(&engine, &masks)?;
+camera_config.view_mask = 0b01; // cameras skip the shell
+lidar_batch.set_view_mask(0b11)?; // LiDAR sees it
+```
+
+Masks follow `set_shape_colors` order: model shapes, deformable ids, then
+particle-cloud ids. The view mask is per query: `Raycaster::set_view_mask`,
+`LidarBatch::set_view_mask` for every scan of the batch, and
+`TiledCameraConfig::view_mask` for the image and its shadow rays, so a shape a
+camera cannot see casts no shadow in it either. A view mask must have a bit set.
+Model queries without a scene see every shape.
+
+`sensor_visibility_gpu` checks this against closed forms. A mesh box and a box
+on two bodies sit ahead of the eye, static walls close both directions, and a
+cloth and a particle cloud hang behind. Ray hits on the scene and model paths
+match slab, plane and sphere intersections of the remaining solids within
+2e-4 m:
+
+- excluding either body, per ray and mixed in one batch;
+- for five view masks, with and without an excluded body;
+- for three LiDAR scans that each exclude a different body, under two view masks.
+
+Camera shape, depth and HDR pixels follow the same intersections under a tilted
+shadowing sun. With the near box masked out, the box behind it is lit where the
+hidden box would shadow it.
 
 ## Legacy model queries
 

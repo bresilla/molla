@@ -23,8 +23,9 @@ on other hosts.
 | `make docs`            | Build this mdBook into `docs/`                                      |
 | `make clean`           | `cargo clean`                                                       |
 
-There is no `make fmt` target — run `cargo fmt --all` directly (or rely
-on `make harden`, which checks formatting).
+There is no `make fmt` target. Format only the changed files with
+`make fmt-files FILES='crates/<crate>/src/<file>.rs ...'`, never
+`cargo fmt --all`; `make fmt-check` and `make harden` check formatting.
 
 Useful variables: `APP_PKG=<pkg>` (the package that `build`, `run`, `test`
 and `check` act on; `APP_TARGET` defaults to `-p $(APP_PKG)`), `RUN_WITH=`
@@ -115,12 +116,12 @@ ratio at matched problem sizes.
 
 ```bash
 cargo run -p molla --example step_scene
-make run-cables
-cargo run -p molla_cables --bin molla_gallery -- --list
+make examples-list
+make example NAME=apple_tree
 ```
 
-`step_scene` needs no GPU. The `bin/molla_cables` showcases and the gallery
-are listed in [Examples and gallery](../examples/overview.md).
+`step_scene` needs no GPU. The `examples/` runner and its examples
+are listed in [Examples](../examples/overview.md).
 
 ## Common gotchas
 

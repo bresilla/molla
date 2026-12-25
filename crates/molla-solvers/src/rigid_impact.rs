@@ -207,7 +207,8 @@ impl ImpactCache {
             }
             rows.push(ImpactConstraint::Nonnegative(row));
         }
-        let (groups, _) = distance_constraints::prepare(scene, state, 1., Some(&self.selection))?;
+        let (groups, _) =
+            distance_constraints::prepare(scene, state, None, 1., Some(&self.selection))?;
         let mut scalars: Vec<_> = groups.into_values().flatten().collect();
         let arts: Vec<_> = (0..scene.model().articulation_count)
             .filter(|&a| self.selection[a] && selected.is_none_or(|s| s[a]))
@@ -502,7 +503,7 @@ impl ImpactCache {
             ids.push(id);
         }
         let (groups, initial) =
-            distance_constraints::prepare(scene, input, dt, Some(&self.selection))?;
+            distance_constraints::prepare(scene, input, None, dt, Some(&self.selection))?;
         readings.distance.extend(initial.distance);
         readings.cones.extend(initial.cones);
         readings.rigid.extend(initial.rigid);

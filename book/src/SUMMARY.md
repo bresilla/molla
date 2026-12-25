@@ -174,8 +174,16 @@
 
 # Examples
 
-- [Examples and gallery](./examples/overview.md)
-- [Gallery](./gallery.md)
+- [Examples](./examples/overview.md)
+  - [Scenes and checks](./examples/scenes.md)
+  - [Apple tree](./examples/apple_tree.md)
+    - [Apple tree video](./examples/apple_tree_showcase.md)
+  - [Leafy tree](./examples/leafy_tree.md)
+    - [Leafy bending detail](./examples/leafy_detail.md)
+  - [Drone orchard](./examples/drone_orchard.md)
+    - [Drone flight](./examples/drone_flight.md)
+    - [Agricultural spray](./examples/ag_spray.md)
+  - [Cable lab](./examples/cable_lab.md)
 
 ---
 

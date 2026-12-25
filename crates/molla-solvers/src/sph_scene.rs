@@ -264,7 +264,7 @@ pub fn surface_capsule(radius: f64, half_height: f64, spacing: f64) -> Vec<Vec3>
 }
 
 /// A rigid body seen by the fluid: boundary samples fixed in the body
-/// frame, placed from the body state before every [`SphSimulation::step_fsi`].
+/// frame, placed from the body state before every `SphSimulation::step_fsi`.
 #[derive(Clone, Debug)]
 pub struct SphRigidBody {
     /// Sample positions in the body frame.

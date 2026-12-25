@@ -309,6 +309,7 @@ impl FeatherstoneSolver {
                 Some(&active),
                 &mut mass_seed,
                 defer_constraints,
+                &mut self.row_stats,
             )?;
             constraints(self, &scratch, output, sub_dt, &mask, &mass_seed)?;
             for reading in &mut self.contact_forces {
@@ -374,6 +375,7 @@ impl FeatherstoneSolver {
                 Some(&active),
                 &mut crate::joint_mass::MassSeed::new(model),
                 false,
+                &mut self.row_stats,
             )?;
             for reading in &mut self.contact_forces {
                 reading.sample_dt = sub_dt;

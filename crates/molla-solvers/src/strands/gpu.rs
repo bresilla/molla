@@ -3,9 +3,8 @@ use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_geometry::convex_cut::CutPlane;
 use molla_kernels::strands::{
-    KRYLOV_BYTES,
-    BondRecord, BondStateRecord, FiberRecord, MotionRecord, StrandDispatch, StrandParams,
-    StrandProgram,
+    BondRecord, BondStateRecord, FiberRecord, KRYLOV_BYTES, MotionRecord, StrandDispatch,
+    StrandParams, StrandProgram,
 };
 use molla_math::{Mat3, Quat, Vec3};
 use std::sync::Arc;
@@ -309,7 +308,12 @@ impl Packed {
             let first = u32::try_from(levels.len()).map_err(|_| invalid("tree plan overflow"))?;
             for level in (0..=deepest).rev() {
                 levels.push(order.len() as u32);
-                order.extend(visit.iter().filter(|&&i| depth[i] == level).map(|&i| i as u32));
+                order.extend(
+                    visit
+                        .iter()
+                        .filter(|&&i| depth[i] == level)
+                        .map(|&i| i as u32),
+                );
             }
             levels.push(order.len() as u32);
             table.extend([first, deepest as u32 + 1]);
@@ -320,7 +324,12 @@ impl Packed {
             self.colors.extend(values);
             Ok(offset)
         };
-        self.tree = [append(parent)?, append(table)?, append(levels)?, append(order)?];
+        self.tree = [
+            append(parent)?,
+            append(table)?,
+            append(levels)?,
+            append(order)?,
+        ];
         Ok(())
     }
 }

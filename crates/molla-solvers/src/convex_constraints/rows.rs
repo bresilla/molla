@@ -25,6 +25,10 @@ pub enum ConstraintKind {
     ContactPyramidal,
     /// Contact with an elliptic cone: normal row then `condim - 1` friction rows.
     ContactElliptic,
+    /// One row whose force lies in `[lower, upper]`.
+    Interval,
+    /// Two rows whose force lies in a disk of fixed radius.
+    Disk,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -58,6 +62,7 @@ pub struct ConstraintRows {
     pub(crate) acc_bias: Vec<Real>,
     pub(crate) weight: Vec<Real>,
     pub(crate) floss: Vec<Real>,
+    pub(crate) bounds: Vec<[Real; 2]>,
     pub(crate) blocks: Vec<Block>,
     pub(crate) vel: Vec<Real>,
     pub(crate) diag_a: Vec<Real>,
@@ -82,6 +87,7 @@ impl ConstraintRows {
             acc_bias: Vec::new(),
             weight: Vec::new(),
             floss: Vec::new(),
+            bounds: Vec::new(),
             blocks: Vec::new(),
             vel: Vec::new(),
             diag_a: Vec::new(),
@@ -115,6 +121,7 @@ impl ConstraintRows {
             v.clear();
         }
         self.col.clear();
+        self.bounds.clear();
         self.blocks.clear();
     }
 
@@ -225,6 +232,7 @@ impl ConstraintRows {
         self.acc_bias.push(0.0);
         self.weight.push(0.0);
         self.floss.push(floss);
+        self.bounds.push([Real::NEG_INFINITY, Real::INFINITY]);
     }
 
     /// Replace the exact `diag(J M^{-1} J')` of `block` by body inverse
@@ -448,6 +456,73 @@ impl ConstraintRows {
         Ok(self.push_block(kind, start, dim, mu, solref, solimp, tag))
     }
 
+    /// One row whose force lies in `[lower, upper]` (for [`Self::prepare_direct`]).
+    pub fn add_interval(
+        &mut self,
+        row: &[(usize, Real)],
+        lower: Real,
+        upper: Real,
+        tag: u64,
+    ) -> Result<usize> {
+        self.check_terms(row)?;
+        if lower.is_nan() || upper.is_nan() || lower > upper || lower == Real::INFINITY {
+            return Err(Error::Solver(
+                "interval rows need lower <= upper with a finite side".into(),
+            ));
+        }
+        let start = self.nefc();
+        self.push_row(row, None);
+        self.push_meta(0.0, 0.0, 0.0, 0.0);
+        self.bounds[start] = [lower, upper];
+        Ok(self.push_block(
+            ConstraintKind::Interval,
+            start,
+            1,
+            [0.0; 5],
+            SolRef::default(),
+            SolImp::default(),
+            tag,
+        ))
+    }
+
+    /// Two rows whose force lies in a disk of `radius` (for [`Self::prepare_direct`]).
+    pub fn add_disk(
+        &mut self,
+        rows: [&[(usize, Real)]; 2],
+        radius: Real,
+        tag: u64,
+    ) -> Result<usize> {
+        if !(radius.is_finite() && radius >= 0.0) {
+            return Err(Error::Solver(
+                "disk radius must be finite and nonnegative".into(),
+            ));
+        }
+        let start = self.nefc();
+        for terms in rows {
+            self.check_terms(terms)?;
+            self.push_row(terms, None);
+            self.push_meta(0.0, 0.0, 0.0, 0.0);
+            let last = self.nefc() - 1;
+            self.bounds[last] = [0.0, radius];
+        }
+        Ok(self.push_block(
+            ConstraintKind::Disk,
+            start,
+            2,
+            [0.0; 5],
+            SolRef::default(),
+            SolImp::default(),
+            tag,
+        ))
+    }
+
+    /// Radius of a disk block.
+    pub(crate) fn set_disk_radius(&mut self, block: usize, radius: Real) {
+        let row = self.blocks[block].row;
+        self.bounds[row][1] = radius;
+        self.bounds[row + 1][1] = radius;
+    }
+
     /// Row velocities, `diag(J M^{-1} J')` (exact unless body weights are set),
     /// `R`, `D` and `aref` for a
     /// factored `mass`, velocities `qvel`, step `dt` and friction-to-normal
@@ -539,8 +614,86 @@ impl ConstraintRows {
                         set_row(self, r0 + j, r1 * ratio * ratio, imp0, false);
                     }
                 }
+                ConstraintKind::Interval | ConstraintKind::Disk => {
+                    return Err(Error::Solver(
+                        "interval and disk rows take prepare_direct".into(),
+                    ));
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Rows with targets given directly: `aref` per row, `R = softness` where
+    /// it is positive, else `hardness * diag(J M^{-1} J')` floored at
+    /// `1e-12` of the largest diagonal, both per row. A disk takes the mean
+    /// `R` of its rows.
+    pub fn prepare_direct(
+        &mut self,
+        mass: &TreeMass,
+        aref: &[Real],
+        softness: &[Real],
+        hardness: &[Real],
+        work: &mut TreeWork,
+    ) -> Result<()> {
+        let n = self.nefc();
+        if mass.nv() != self.nv || aref.len() != n || softness.len() != n || hardness.len() != n {
+            return Err(Error::Solver(
+                "direct rows need one target and softness per row".into(),
+            ));
+        }
+        if hardness.iter().any(|h| !(h.is_finite() && *h > 0.0))
+            || aref.iter().chain(softness).any(|v| !v.is_finite())
+        {
+            return Err(Error::Solver(
+                "direct row targets and regularizers must be finite".into(),
+            ));
+        }
+        if let Some(b) = self.blocks.iter().find(|b| {
+            !matches!(
+                b.kind,
+                ConstraintKind::Equality
+                    | ConstraintKind::Limit
+                    | ConstraintKind::Interval
+                    | ConstraintKind::Disk
+            )
+        }) {
+            return Err(Error::Solver(format!(
+                "direct rows take equality, limit, interval and disk blocks, not {:?}",
+                b.kind
+            )));
+        }
+        self.vel.clear();
+        self.vel.resize(n, 0.0);
+        self.diag_a.resize(n, 0.0);
+        for i in 0..n {
+            let range = self.row_ptr[i]..self.row_ptr[i + 1];
+            self.diag_a[i] = mass.inv_quadratic(&self.col[range.clone()], &self.val[range], work);
+        }
+        let floor = 1e-12
+            * self
+                .diag_a
+                .iter()
+                .fold(0.0, |m: Real, &v| m.max(v))
+                .max(MINVAL);
+        self.r.clear();
+        self.r.extend((0..n).map(|i| {
+            if softness[i] > 0.0 {
+                softness[i]
+            } else {
+                hardness[i] * self.diag_a[i].max(floor)
+            }
+        }));
+        for blk in &self.blocks {
+            if blk.kind == ConstraintKind::Disk {
+                let mean = 0.5 * (self.r[blk.row] + self.r[blk.row + 1]);
+                self.r[blk.row..blk.row + 2].fill(mean);
+            }
+        }
+        self.d.clear();
+        self.d.extend(self.r.iter().map(|r| 1.0 / r));
+        self.aref.clear();
+        self.aref.extend_from_slice(aref);
         Ok(())
     }
 }

@@ -5,11 +5,15 @@ use molla_core::{Error, Result};
 /// Grid nodes kept outside the domain box on every side.
 pub const GRID_MARGIN: u32 = 3;
 
+/// Most 4x4x4 node blocks a domain box may span, so a node key fits 32 bits.
+pub const MAX_BLOCKS: u64 = 1 << 26;
+
 /// Simulation domain and solver settings.
 ///
 /// The domain is an axis-aligned box whose six faces are frictional walls; the
 /// floor is `domain_min.y`. The background grid covers the box plus
-/// [`GRID_MARGIN`] cells on each side.
+/// [`GRID_MARGIN`] cells on each side and stores only the 4x4x4 node blocks
+/// under particle stencils.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GranularConfig {
     pub domain_min: [f32; 3],
@@ -28,6 +32,9 @@ pub struct GranularConfig {
     pub cfl: f32,
     /// Upper bound on one substep, s.
     pub max_substep: f32,
+    /// Initial slots of the sparse grid, in 4x4x4 node blocks; the world grows
+    /// it to keep at least half the slots free.
+    pub block_capacity: u32,
     /// Substeps between particle reorderings by grid block.
     pub sort_interval: u32,
 }
@@ -46,6 +53,7 @@ impl GranularConfig {
             floor_friction: 0.5,
             cfl: 0.45,
             max_substep: 2.0e-3,
+            block_capacity: 1024,
             sort_interval: 16,
         }
     }
@@ -84,13 +92,12 @@ impl GranularConfig {
         })
     }
 
-    pub fn node_count(&self) -> u64 {
-        self.grid_dims().iter().map(|&n| u64::from(n)).product()
-    }
-
-    /// Number of 4x4x4 node blocks covering the grid.
-    pub fn block_count(&self) -> u32 {
-        self.grid_dims().iter().map(|&n| n.div_ceil(4)).product()
+    /// Number of 4x4x4 node blocks the grid spans; only blocks under particles are stored.
+    pub fn block_count(&self) -> u64 {
+        self.grid_dims()
+            .iter()
+            .map(|&n| u64::from(n.div_ceil(4)))
+            .product()
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
@@ -113,7 +120,8 @@ impl GranularConfig {
             && self.cfl <= 1.0
             && self.max_substep > 0.0
             && self.sort_interval > 0
-            && self.node_count() < u64::from(u32::MAX / 4);
+            && self.block_capacity > 0
+            && self.block_count() <= MAX_BLOCKS;
         if ok {
             Ok(())
         } else {

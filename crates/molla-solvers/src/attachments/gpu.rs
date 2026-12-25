@@ -350,7 +350,13 @@ impl GpuAttachments {
         if !self.coupled || reaction_scale.is_some_and(|s| !s.is_finite() || s < 0.0) {
             return Err(invalid());
         }
-        self.advance(engine, anchors, config, Air::Coupled(reaction_scale), Some(frames))
+        self.advance(
+            engine,
+            anchors,
+            config,
+            Air::Coupled(reaction_scale),
+            Some(frames),
+        )
     }
 
     fn advance(
@@ -429,7 +435,10 @@ impl GpuAttachments {
         let queue = engine.queue().unwrap();
         let mut commands = self.owner.create_command_encoder(&Default::default());
         for (buffer, bytes) in [
-            (&self.buffers[5], bytemuck::cast_slice::<_, u8>(&blade_frames)),
+            (
+                &self.buffers[5],
+                bytemuck::cast_slice::<_, u8>(&blade_frames),
+            ),
             (&self.buffers[4], bytemuck::cast_slice(&local)),
             (&self.buffers[2], bytemuck::cast_slice(&packed)),
         ] {

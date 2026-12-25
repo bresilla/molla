@@ -18,10 +18,10 @@
 //! orientation constraints).
 
 use crate::core::{Error, Result};
+use crate::ik_batch::rot_error_vec;
 pub use crate::ik_batch::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkSphereObstacle, IkTarget, halton, halton_seeds,
 };
-use crate::ik_batch::rot_error_vec;
 use crate::jacobian::jacobian;
 use crate::math::{
     Quat, Real, Vec3,
@@ -474,8 +474,7 @@ impl IkSolver {
                     let jcols = jacobian(model, state, self.config.articulation, body, Vec3::ZERO)?;
                     for r in 0..3 {
                         for k in 0..dof_total {
-                            j[(row + r) * dof_total + k] =
-                                weight * jcols[(r + 3) * dof_total + k];
+                            j[(row + r) * dof_total + k] = weight * jcols[(r + 3) * dof_total + k];
                         }
                     }
                     row += 3;

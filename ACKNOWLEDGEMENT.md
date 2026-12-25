@@ -365,7 +365,7 @@ Xu, Xiangtao, Xu, Kenong, and Yu, Jiang. (2024). _AppleQSM: Geometry-Based 3D
 Characterization of Apple Tree Architecture in Orchards_. Plant Phenomics,
 6, Article 0179.** [Paper](https://doi.org/10.34133/plantphenomics.0179)
 
-The separate `molla_apple_tree` example includes a derived `tree1` skeleton
+The `apple_tree` example includes a derived `tree1` skeleton
 reconstructed by Appleskel from this dataset. The original dataset remains
 CC BY 4.0; Molla's code license does not replace that attribution obligation.
 The example converts Z-up to Y-up, translates the root, smooths and resamples
@@ -382,7 +382,7 @@ No endorsement by the authors is implied.
 The `tree1_characterization.json` geometry in the local Appleskel pipeline
 output is the apple-tree example's source. The local checkout was at
 `9731e7ebd7ccf8d20c6fe761490fbcdd8e2fe83a`; the output itself is identified by
-SHA-256 in `bin/molla_cables/data/ATTRIBUTION.md`. Its nearest-parent
+SHA-256 in `examples/data/ATTRIBUTION.md`. Its nearest-parent
 centerline attachment, smoothing, and radius-taper approach is adapted in
 the Rust example builder. No Blender/USD runtime, renderer assets, or Python
 source files are redistributed or required by this example.
@@ -497,19 +497,6 @@ gusts. This removes the former one-cell wake cutoff without extending the
 pressure solve. It is not a published wake model or a divergence-free exterior
 CFD solution. The in-grid solver and its source attribution remain unchanged.
 
-### [32] Innerscene quadcopter visualization model (legacy)
-
-**Innerscene Corp. (2026). _Quadcopter with flight electronics_.**
-[Original model and CC0 dedication](https://www.innerscene.com/tools/library/3d-parts/quadcopter-with-flight-electronics-a25968c1).
-
-The repository retains the original GLB under CC0 1.0 Universal.
-The legacy loader adapts axis orientation and visual scale, aligns the propeller
-disks with the simulated rotors, and drives their animation from motor speeds.
-The current orchard displays original Molla geometry instead; see [33].
-This is a visualization asset, not manufacturer CAD or a validated source
-of aerodynamic coefficients. Full provenance and checksum are recorded in
-[`data/drone/ATTRIBUTION.md`](bin/molla_cables/data/drone/ATTRIBUTION.md).
-
 ### [33] Freely falling plates and leaf aerodynamics
 
 **A. Andersen, U. Pesavento and Z. Jane Wang (2005). _Unsteady aerodynamics
@@ -538,9 +525,8 @@ replace the earlier purely resistive surface-panel approximation. No source
 code or figures were copied; no DNS, wake-resolved flutter or experimental
 calibration is claimed.
 
-The revised agricultural quadcopter mesh is original procedural Molla geometry
-in `bin/molla_cables/src/drone_asset.rs`; it replaces the [32] visualization,
-whose source, loader and attribution remain available. PX4's
+The orchard quadcopter mesh is original procedural Molla geometry in
+`examples/src/drones/drone_orchard/drone_asset.rs`. PX4's
 [Gazebo model catalogue](https://docs.px4.io/main/en/sim_gazebo_gz/vehicles)
 and [X500 model](https://github.com/PX4/PX4-gazebo-models/tree/main/models/x500_base)
 were consulted while evaluating alternatives; no PX4 mesh was imported.
@@ -554,9 +540,9 @@ The [LYGIA random-function source](https://github.com/patriciogonzalezvivo/lygia
 credits David Hoskins, Patricio Gonzalez Vivo and Inigo Quilez and identifies
 the Hoskins hash as MIT licensed, copyright 2014 David Hoskins.
 
-The hash in `bin/molla_cables/src/studio_vapor.wgsl` adapts the sinless
+The hash in `examples/src/render/studio_vapor.wgsl` adapts the sinless
 fractional/dot-product hash construction to WGSL with different constants.
-The retained [license notice](bin/molla_cables/data/HASH_NOISE_LICENSE.md)
+The retained [license notice](examples/data/HASH_NOISE_LICENSE.md)
 covers that attribution. The surrounding vapor renderer is Molla display code:
 animated value noise and Gaussian alpha falloff on depth-tested ribbons of
 sampled air trajectories. It is not a reproduced vapor, condensation, or
@@ -603,22 +589,6 @@ stability guarantees. Motor/thrust/drag/inertia values remain illustrative rathe
 than identified from flight data. The revised survey-drone mesh is original
 procedural Molla geometry, not manufacturer CAD. No upstream code/assets copied.
 
-### [37] DJI Mavic 3 visualization asset
-
-**llirikslon. *DJI Mavic 3*.**
-[Original model](https://sketchfab.com/3d-models/dji-mavic-3-c5a5abae1dea468ab73b1bdc7d616fa6),
-[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
-The 12,701-triangle derivative was reduced and converted by **Lexik and Krutnet**
-and distributed in [Skyfront, pinned source and attribution](https://github.com/Lexik-mqslll/Skyfront/tree/31f4791441329e969968d3793fd3f41b5e8c516b).
-Only that separately licensed model is imported, not Skyfront software.
-
-Molla preserves UV textures and smooth normals, fits the visual hubs and blade
-radii to the existing simulated rotors, and drives animation from actual motor
-phase. This replaces the procedural mesh described in [33]/[36]; it does not
-change the flight model or claim calibrated DJI flight performance. Full credits,
-checksum, exact source path and modifications are retained in
-[MAVIC_ATTRIBUTION.md](bin/molla_cables/data/drone/MAVIC_ATTRIBUTION.md).
-
 ### [38] Agricultural sprayer layout and droplet drag
 
 **DJI Agriculture. *AGRAS T25: product overview and specifications*.**
@@ -641,7 +611,7 @@ many droplets; their visible billboard footprint is enlarged for readability.
 Spray deposition uses swept intersections with moving elliptical leaf patches
 and the ground. These are illustrative water-spray visuals, not calibrated crop
 coverage, dosing advice or an application recommendation. Flight control and
-shared GPU air references remain [32]–[36].
+shared GPU air references remain [33]–[36].
 
 ### [39] Nozzle pressure and flow scaling
 
@@ -696,7 +666,7 @@ trajectories still integrate air drag and gravity; renderer size is unchanged.
 Reviewed 2026-11-19. Both are four-rotor agricultural platforms. Their low-profile
 chassis, modular battery/tank arrangement, exposed arm joints, motor housings,
 landing frames and plumbing informed the original procedural model in
-`bin/molla_cables/src/ag_drone.rs`. The new mesh uses restrained industrial colors,
+`examples/src/drones/drone_orchard/ag_drone.rs`. The new mesh uses restrained industrial colors,
 separate matte and metallic shading, tapered propellers and smaller mechanical
 details instead of the earlier domed canopy and decorative green stripe.
 No manufacturer CAD, texture or photograph is redistributed as a Molla asset.
@@ -725,7 +695,7 @@ the bond graph. Each leaf draws one scanned layer, optionally mirrored, and
 takes part of its palette from a second layer. Textures affect rendering only;
 blade area, contact, droplet capture and wood mechanics are unchanged. Hashes,
 the exact files and processing steps are recorded in
-[ATTRIBUTION.md](bin/molla_cables/data/foliage/ATTRIBUTION.md).
+[ATTRIBUTION.md](examples/data/foliage/ATTRIBUTION.md).
 
 ### [43] Attached leaves on elastic petioles
 

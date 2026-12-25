@@ -10,8 +10,8 @@ use molla_core::{BodyId, WorldId};
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::{
     CpuRaycaster, DistanceKind, DistanceReading, DistanceSensors, DistanceSpec, LightEnvironment,
-    LightReading, LightSensors, LightSource, LightSpec, MAX_RAY_WORLD, RayFilter, RayQuery,
-    Raycaster, RigidRays, SceneRays, SensorScene, SensorSceneOptions,
+    LightReading, LightSensors, LightSource, LightSpec, MAX_RAY_EXCLUDE, MAX_RAY_WORLD, RayFilter,
+    RayQuery, Raycaster, RigidRays, SceneRays, SensorScene, SensorSceneOptions,
 };
 use molla_sim::runtime::{BodyDesc, BodyKind, ColliderDesc, ColliderGeometry, RigidScene};
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
@@ -347,6 +347,14 @@ fn scene_rays_cast_each_ray_in_its_own_world_and_reject_bad_worlds() {
     );
     let mut excluding = filters.clone();
     excluding[1] = RayFilter::excluding(BodyId(4));
+    let passed = rays
+        .cast_each(&origins, &directions, 12.0, &excluding)
+        .unwrap();
+    for (i, hit) in passed.iter().enumerate() {
+        let expected = if i == 1 { 2.9 } else { hits[i].t };
+        assert!((hit.t - expected).abs() < 2e-4, "ray {i}: {hit:?}");
+    }
+    excluding[1] = RayFilter::excluding(BodyId(MAX_RAY_EXCLUDE + 1));
     assert!(
         rays.cast_each(&origins, &directions, 12.0, &excluding)
             .is_err()

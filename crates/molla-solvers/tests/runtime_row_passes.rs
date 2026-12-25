@@ -1,0 +1,93 @@
+//! Proximal passes of the exact rows in a resting box pyramid.
+
+use molla_math::{Mat3, Transform, Vec3};
+use molla_sim::runtime::{BodyDesc, BodyKind, ColliderDesc, ColliderGeometry};
+use molla_sim::{ContactMaterial, MassProperties};
+use molla_solvers::rigid_world::RigidWorld;
+
+const HALF: f64 = 0.15;
+const PITCH: f64 = 0.31;
+const ROWS: usize = 10;
+const DENSITY: f64 = 500.0;
+const FRICTION: f64 = 0.6;
+const DT: f64 = 1.0 / 240.0;
+
+fn wood(desc: &mut ColliderDesc) {
+    desc.friction = FRICTION;
+    desc.restitution = 0.0;
+    desc.contact_material = ContactMaterial {
+        stiffness: 1e6,
+        damping: 1e3,
+        ..ContactMaterial::default()
+    };
+}
+
+fn pyramid() -> RigidWorld {
+    let mut world = RigidWorld::new().unwrap();
+    let ground = world
+        .scene
+        .insert_body(BodyDesc {
+            kind: BodyKind::Fixed,
+            params: molla_sim::BodyParams::new()
+                .with_pose(Transform::from_translation(Vec3::new(0.0, -0.5, 0.0))),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut floor = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(60.0, 0.5, 60.0),
+    });
+    floor.parent = Some(ground);
+    wood(&mut floor);
+    world.scene.insert_collider(floor).unwrap();
+    let half = Vec3::splat(HALF);
+    let mass = DENSITY * (2.0 * HALF).powi(3);
+    let inertia = Vec3::splat(mass * (2.0 * HALF).powi(2) / 6.0);
+    for row in 0..ROWS {
+        let count = ROWS - row;
+        for i in 0..count {
+            let x = (i as f64 - (count - 1) as f64 * 0.5) * PITCH;
+            let at = Vec3::new(x, HALF + row as f64 * 2.0 * HALF, 0.0);
+            let body = world
+                .scene
+                .insert_body(BodyDesc {
+                    params: molla_sim::BodyParams::new().with_pose(Transform::from_translation(at)),
+                    additional_mass: Some(MassProperties {
+                        mass,
+                        local_com: Vec3::ZERO,
+                        inertia: Mat3::from_diagonal(inertia),
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+            let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: half });
+            desc.parent = Some(body);
+            wood(&mut desc);
+            world.scene.insert_collider(desc).unwrap();
+        }
+    }
+    world
+}
+
+#[test]
+fn resting_pyramid_rows_stop_on_stalled_residuals_within_six_passes() {
+    let mut world = pyramid();
+    let (mut solves, mut passes, mut stalled, mut unconverged) = (0, 0, 0, 0);
+    let mut worst: f64 = 0.0;
+    for _ in 0..120 {
+        world.step(DT).unwrap();
+        let stats = world.row_stats();
+        unconverged += usize::from(!stats.converged);
+        solves += stats.solves;
+        passes += stats.passes;
+        stalled += stats.stalled;
+        worst = worst.max(stats.residual);
+    }
+    let mean = passes as f64 / solves as f64;
+    eprintln!(
+        "solves {solves} passes {passes} mean {mean} stalled {stalled} unconverged {unconverged} worst {worst:e}"
+    );
+    assert!(solves > 0 && stalled > 0);
+    assert_eq!(unconverged, 0);
+    assert!(mean <= 6.0, "mean passes {mean}");
+    assert!(worst <= 1e-7, "residual {worst:e}");
+}

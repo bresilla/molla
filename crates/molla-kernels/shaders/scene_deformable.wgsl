@@ -4,7 +4,8 @@
 // Bounds layout: triangle chunks, sphere chunks, triangle groups, sphere groups. In cloud
 // mode sphere k is particle k with the uniform cloud shape id and radius. Triangle k has world
 // worlds[k], sphere k worlds[tri_count + k] or the cloud world; -1 is shared. Ray origin w
-// holds the ray world plus one, zero seeing every world.
+// holds the ray world plus one, zero seeing every world. A primitive is seen only when the
+// sensor mask of its shape id shares a bit with the query view mask.
 
 const FAN: u32 = 32u;
 
@@ -12,6 +13,7 @@ struct Params {
     count: u32, max_distance: f32, tri_count: u32, sphere_count: u32,
     tri_chunks: u32, sphere_chunks: u32, tri_groups: u32, sphere_groups: u32,
     cloud: u32, cloud_shape: u32, cloud_radius: f32, cloud_world: i32,
+    view_mask: u32, _pad0: u32, _pad1: u32, _pad2: u32,
 };
 struct Bounds { lo: vec4<f32>, hi: vec4<f32> };
 struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
@@ -29,12 +31,14 @@ struct Candidate { t: f32, shape: i32, normal: vec3<f32> };
 @group(0) @binding(8) var<storage, read_write> hit_shape: array<i32>;
 @group(0) @binding(9) var<storage, read_write> hit_point: array<vec4<f32>>;
 @group(0) @binding(10) var<storage, read_write> hit_normal: array<vec4<f32>>;
+@group(0) @binding(11) var<storage, read> masks: array<u32>;
 @group(1) @binding(0) var<uniform> params: Params;
 
 var<private> ray_world: i32 = -1;
 
-fn sees(world: i32) -> bool {
-    return ray_world < 0 || world < 0 || world == ray_world;
+fn sees(world: i32, shape: u32) -> bool {
+    return (masks[shape] & params.view_mask) != 0u
+        && (ray_world < 0 || world < 0 || world == ray_world);
 }
 
 fn sphere_world(k: u32) -> i32 {
@@ -134,7 +138,7 @@ fn trace_tris(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, best: Candidate) -> Ca
         for (var c = g * FAN; c < min(g * FAN + FAN, params.tri_chunks); c++) {
             if (!crosses(o, inv, bounds[c], out.t)) { continue; }
             for (var k = c * FAN; k < min(c * FAN + FAN, params.tri_count); k++) {
-                if (!sees(worlds[k])) { continue; }
+                if (!sees(worlds[k], tris[k].w)) { continue; }
                 let tri = tris[k];
                 let h = mesh_triangle_hit(o, d, particles[tri.x].xyz, particles[tri.y].xyz, particles[tri.z].xyz);
                 if (h.t > 0.0 && h.t < out.t) { out = Candidate(h.t, i32(tri.w), h.normal); }
@@ -152,7 +156,7 @@ fn trace_spheres(o: vec3<f32>, d: vec3<f32>, inv: vec3<f32>, best: Candidate) ->
         for (var c = g * FAN; c < min(g * FAN + FAN, params.sphere_chunks); c++) {
             if (!crosses(o, inv, bounds[params.tri_chunks + c], out.t)) { continue; }
             for (var k = c * FAN; k < min(c * FAN + FAN, params.sphere_count); k++) {
-                if (!sees(sphere_world(k))) { continue; }
+                if (!sees(sphere_world(k), sphere(k).y)) { continue; }
                 let t = sphere_hit(o, d, k);
                 if (t > 0.0 && t < out.t) {
                     let s = sphere(k);

@@ -205,8 +205,7 @@ fn native_prediction_drift_gpu_contract() {
         s.upload_to_device(device, queue).unwrap();
     }
     eprintln!("native prediction: drift program begin");
-    let mut solver = FeatherstoneSolver::new_gpu_for_native_prediction(&engine, &model)
-        .unwrap();
+    let mut solver = FeatherstoneSolver::new_gpu_for_native_prediction(&engine, &model).unwrap();
     solver
         .prepare_gpu_coordinate_compensation(&states.each_ref())
         .unwrap();

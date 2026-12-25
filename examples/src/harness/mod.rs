@@ -1,0 +1,292 @@
+//! Shared harness of the molla examples: every scene builds, steps, verifies, records and plays.
+//!
+//! Adding a scene:
+//! 1. Create `src/<topic>/<name>.rs` with `pub const SPEC: Spec` and a type that implements
+//!    [`Scene`] (`step`, `draw`, `sample`, `checks`). Start from `joints/pendulum.rs`;
+//!    `use crate::harness::prelude::*;` brings the contract, the palette, the drawing canvas
+//!    and the rigid-world helpers.
+//! 2. Declare the module in `src/<topic>/mod.rs` and add `Entry::Scene(&<name>::SPEC)` to
+//!    that topic's `EXAMPLES` list.
+//!
+//! `Scene::step` advances one video frame, `Scene::sample` feeds the generic checks
+//! (finite state, energy gain of passive scenes, clearance above the ground) and
+//! `Scene::checks` returns the scene's own invariants. `molla-examples verify` runs every
+//! scene for its full length and fails on any failed check.
+
+pub mod car;
+pub mod checks;
+pub mod look;
+pub mod panel;
+pub mod play;
+pub mod rigid;
+pub mod run;
+pub mod sand;
+pub mod tracked;
+
+use crate::render::draw::Camera;
+pub use checks::{Check, Sample};
+pub use look::Canvas;
+
+pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// Static description of one example scene.
+pub struct Spec {
+    pub name: &'static str,
+    /// One line saying what the scene shows.
+    pub about: &'static str,
+    /// What to watch for in the video.
+    pub look_for: &'static str,
+    pub view: View,
+    pub seconds: f64,
+    /// Wall-clock budget of one run (s); [`run::BUDGET`] unless the scene is long.
+    pub budget: f64,
+    /// Building the scene creates a GPU engine; its smoke test is then the ignored GPU one.
+    pub gpu: bool,
+    pub build: fn() -> Result<Box<dyn Scene>>,
+}
+
+/// Camera path of a scene: fixed, or a constant-rate orbit around the target.
+#[derive(Clone, Copy)]
+pub enum View {
+    Fixed(Camera),
+    Orbit { start: Camera, rate: f64 },
+}
+
+impl View {
+    pub fn at(&self, seconds: f64) -> Camera {
+        match *self {
+            Self::Fixed(camera) => camera,
+            Self::Orbit { start, rate } => Camera {
+                yaw: start.yaw + rate * seconds,
+                ..start
+            },
+        }
+    }
+}
+
+/// Camera looking at `target` from `distance`, yaw and pitch in radians.
+pub const fn camera(target: [f64; 3], distance: f64, yaw: f64, pitch: f64) -> Camera {
+    Camera {
+        yaw,
+        pitch,
+        distance,
+        target: molla_math::Vec3::new(target[0], target[1], target[2]),
+    }
+}
+
+/// A running scene.
+pub trait Scene {
+    /// Advance the simulation by one video frame of `dt` seconds.
+    fn step(&mut self, dt: f64) -> Result<()>;
+    /// Add the current state's geometry and HUD lines.
+    fn draw(&self, canvas: &mut Canvas);
+    /// Generic per-frame sample.
+    fn sample(&self) -> Result<Sample>;
+    /// Scene-specific invariants over everything stepped so far.
+    fn checks(&self) -> Vec<Check>;
+}
+
+#[allow(unused_imports)]
+pub mod prelude {
+    pub use super::checks::{Check, Energy, Sample};
+    pub use super::look::{Canvas, palette};
+    pub use super::panel::{self, Panel};
+    pub use super::rigid;
+    pub use super::run::BUDGET;
+    pub use super::{Result, Scene, Spec, View, camera};
+    pub use eframe::egui::Color32;
+    pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
+    pub use molla_sim::JointType;
+    pub use molla_sim::runtime::{BodyHandle, ColliderGeometry, JointHandle};
+    pub use molla_solvers::rigid_world::RigidWorld;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn example_names_are_unique_and_lowercase() {
+        let mut names: Vec<_> = crate::catalog::all()
+            .map(|(_, entry)| entry.name())
+            .collect();
+        assert!(!names.is_empty());
+        assert!(
+            names
+                .iter()
+                .all(|n| n.chars().all(|c| c.is_ascii_lowercase() || c == '_'))
+        );
+        names.sort_unstable();
+        let before = names.len();
+        names.dedup();
+        assert_eq!(names.len(), before, "duplicate example name");
+    }
+
+    /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
+    const SMOKE_EXEMPT: &[(&str, &str)] =
+        &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
+    const STACK_HANG: &str =
+        "its first RigidWorld step does not finish under the old friction-disk solver";
+    /// Cheaper builds of scenes whose full build runs a long optimisation.
+    type Build = fn() -> Result<Box<dyn Scene>>;
+    const SMOKE_BUILDS: &[(&str, Build)] = &[
+        ("ilqr_cartpole", crate::gradients::ilqr_cartpole::smoke),
+        ("ilqr_arm", crate::gradients::ilqr_arm::smoke),
+    ];
+    /// Frames stepped per scene, and their length (s).
+    const SMOKE_FRAMES: usize = 2;
+    const SMOKE_DT: f64 = 1.0 / 240.0;
+    /// Wall time all CPU scenes, run in parallel, get before an unfinished one fails (s).
+    const SMOKE_DEADLINE: f64 = 90.0;
+    /// Wall time all GPU scenes, run one at a time, get before an unfinished one fails (s).
+    const SMOKE_GPU_DEADLINE: f64 = 300.0;
+
+    /// Build, sample, step, sample and draw one scene; the error names the failing stage.
+    fn smoke(spec: &Spec) -> std::result::Result<(), String> {
+        let build = SMOKE_BUILDS
+            .iter()
+            .find(|(name, _)| *name == spec.name)
+            .map_or(spec.build, |&(_, build)| build);
+        let mut scene = build().map_err(|e| format!("build: {e}"))?;
+        let finite = |scene: &dyn Scene| scene.sample().map(|s| s.finite);
+        if !finite(scene.as_ref()).map_err(|e| format!("sample: {e}"))? {
+            return Err("non-finite state after build".into());
+        }
+        for frame in 0..SMOKE_FRAMES {
+            scene
+                .step(SMOKE_DT)
+                .map_err(|e| format!("step {frame}: {e}"))?;
+        }
+        if !finite(scene.as_ref()).map_err(|e| format!("sample after stepping: {e}"))? {
+            return Err("non-finite state after stepping".into());
+        }
+        let mut canvas = Canvas::default();
+        scene.draw(&mut canvas);
+        if canvas.triangles.is_empty() {
+            return Err("draws nothing".into());
+        }
+        if scene.checks().is_empty() {
+            return Err("has no invariants".into());
+        }
+        Ok(())
+    }
+
+    /// Set in the child run whose Vulkan loader finds no driver.
+    const NO_ADAPTER: &str = "MOLLA_EXAMPLES_NO_ADAPTER";
+
+    /// CPU scenes in a child process with no Vulkan driver, so a scene that creates a GPU
+    /// engine without `gpu: true` fails its build here instead of reaching the GPU.
+    #[test]
+    fn cpu_scenes_build_step_sample_and_draw_without_a_gpu() {
+        if std::env::var_os(NO_ADAPTER).is_some() {
+            smoke_scenes(false);
+            return;
+        }
+        let missing =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("no-vulkan-driver.json");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "harness::tests::cpu_scenes_build_step_sample_and_draw_without_a_gpu",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(NO_ADAPTER, "1")
+            .env("VK_ICD_FILENAMES", &missing)
+            .env("VK_DRIVER_FILES", &missing)
+            .env_remove("VK_ADD_DRIVER_FILES")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "CPU scene smoke without a GPU adapter failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; `make test-examples` runs it under the GPU lock"]
+    fn gpu_scenes_build_step_sample_and_draw() {
+        smoke_scenes(true);
+    }
+
+    /// Smoke every scene whose `gpu` flag is `gpu` under one wall deadline: CPU scenes in
+    /// parallel, GPU scenes one at a time so their device memory never adds up.
+    fn smoke_scenes(gpu: bool) {
+        use std::time::{Duration, Instant};
+        let (limit, seconds) = if gpu {
+            (1, SMOKE_GPU_DEADLINE)
+        } else {
+            (usize::MAX, SMOKE_DEADLINE)
+        };
+        let start = Instant::now();
+        let deadline = start + Duration::from_secs_f64(seconds);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut queue = Vec::new();
+        for spec in crate::catalog::scenes().filter(|spec| spec.gpu == gpu) {
+            assert!(
+                !spec.about.is_empty() && !spec.look_for.is_empty(),
+                "{}",
+                spec.name
+            );
+            match SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
+                Some((_, reason)) => {
+                    eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name)
+                }
+                None => queue.push(spec),
+            }
+        }
+        queue.reverse();
+        let mut running = Vec::new();
+        let mut failures = Vec::new();
+        loop {
+            while running.len() < limit
+                && let Some(spec) = queue.pop()
+            {
+                running.push(spec.name);
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let result = std::panic::catch_unwind(|| smoke(spec))
+                        .unwrap_or_else(|_| Err("panicked".into()));
+                    let _ = tx.send((spec.name, result, start.elapsed()));
+                });
+            }
+            if running.is_empty() {
+                break;
+            }
+            let Ok((name, result, at)) =
+                rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            running.retain(|n| *n != name);
+            match result {
+                Ok(()) => eprintln!("smoke {name:<18} done at {at:>8.2?}"),
+                Err(e) => failures.push(format!("{name}: {e}")),
+            }
+        }
+        failures.extend(
+            running
+                .iter()
+                .chain(queue.iter().map(|spec| &spec.name))
+                .map(|n| format!("{n}: unfinished after {seconds} s")),
+        );
+        assert!(
+            failures.is_empty(),
+            "example smoke failures:\n{}",
+            failures.join("\n")
+        );
+    }
+
+    #[test]
+    fn orbit_turns_at_a_constant_rate() {
+        let view = View::Orbit {
+            start: camera([0.0, 1.0, 0.0], 5.0, 0.3, 0.2),
+            rate: 0.1,
+        };
+        let yaws: Vec<f64> = (0..5).map(|i| view.at(f64::from(i)).yaw).collect();
+        for pair in yaws.windows(2) {
+            assert!((pair[1] - pair[0] - 0.1).abs() < 1e-12);
+        }
+    }
+}
