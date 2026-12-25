@@ -6,6 +6,7 @@
 //! Run:
 //!   make example NAME=arm_ik
 
+use crate::harness::{self, Canvas, Check, Sample, Scene, Spec, View};
 use crate::render::{draw, studio};
 
 use std::time::Instant;
@@ -13,7 +14,9 @@ use std::time::Instant;
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
-use molla_sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State, eval_fk};
+use molla_sim::{
+    BodyParams, Contacts, Control, JointTargetMode, Model, ModelBuilder, State, eval_fk,
+};
 use molla_solvers::{
     ArmController, ArmPdConfig, BatchIkConfig, FeatherstoneSolver, IkSphereObstacle, IkTarget,
     Solver, gravity_compensation_torques,
@@ -57,6 +60,13 @@ fn z_to_y(p: Vec3) -> Vec3 {
 #[inline]
 fn y_to_z(p: Vec3) -> Vec3 {
     Vec3::new(p.x, -p.z, p.y)
+}
+
+/// Drive every arm joint toward both its position and its velocity target.
+fn track_velocity(control: &mut Control) {
+    if let Ok(mode) = control.joint_target_mode.host_mut() {
+        mode[..DOFS].fill(JointTargetMode::PositionVelocity as u32);
+    }
 }
 
 fn build_arm_model(armature: Real) -> (Model, BodyId) {
@@ -126,6 +136,8 @@ struct ArmApp {
     ee_trail: Vec<Vec3>,
     last_frame: Instant,
     accumulator: Real,
+    failures: usize,
+    previous_targets: Option<[Real; DOFS]>,
 }
 
 impl ArmApp {
@@ -149,6 +161,7 @@ impl ArmApp {
         let controller = ArmController::new_cpu(&model, vec![0], ee_body, ik_cfg, pd).unwrap();
         let mut control = model.control();
         controller.configure_drives(&mut control).unwrap();
+        track_velocity(&mut control);
         controller.set_joint_targets(&HOME_Q, &mut control).unwrap();
 
         let ee0 = state_a.body_q.host().unwrap()[ee_body.0 as usize];
@@ -195,6 +208,8 @@ impl ArmApp {
             ee_trail: Vec::with_capacity(160),
             last_frame: Instant::now(),
             accumulator: 0.0,
+            failures: 0,
+            previous_targets: None,
         }
     }
 
@@ -219,6 +234,7 @@ impl ArmApp {
         let controller = ArmController::new_cpu(&model, vec![0], ee_body, ik_cfg, pd).unwrap();
         let mut control = model.control();
         controller.configure_drives(&mut control).unwrap();
+        track_velocity(&mut control);
         controller.set_joint_targets(&q_prev, &mut control).unwrap();
 
         self.model = model;
@@ -234,7 +250,10 @@ impl ArmApp {
         pd.kp.fill(self.kp);
         pd.kd.fill(self.kd);
         pd.gravity_compensation = self.gravity_comp;
-        let _ = self.controller.configure_drives(&mut self.control);
+        if self.controller.configure_drives(&mut self.control).is_err() {
+            self.failures += 1;
+        }
+        track_velocity(&mut self.control);
     }
 
     fn update_trajectory(&mut self) {
@@ -297,21 +316,34 @@ impl ArmApp {
                 });
             }
         }
-
         let t0 = Instant::now();
-        if let Ok(res) = self
+        let previous = self.previous_targets;
+        match self
             .controller
             .set_cartesian_targets(&self.state_a, &[target], &mut self.control)
         {
-            self.last_ik_us = t0.elapsed().as_secs_f64() * 1e6;
-            self.last_ik_iters = res[0].iters;
+            Ok(res) => {
+                self.last_ik_us = t0.elapsed().as_secs_f64() * 1e6;
+                self.last_ik_iters = res[0].iters;
+            }
+            Err(_) => self.failures += 1,
+        }
+        if let (Ok(q), Ok(v)) = (
+            self.control.joint_target_pos.host().map(|q| q[..DOFS].to_vec()),
+            self.control.joint_target_vel.host_mut(),
+        ) {
+            let span = substeps as Real * SIM_DT;
+            for d in 0..DOFS {
+                v[d] = previous.map_or(0.0, |p| (q[d] - p[d]) / span);
+            }
+            self.previous_targets = q.try_into().ok();
         }
 
         for _ in 0..substeps {
-            let _ = self
-                .controller
-                .apply_feedforward_cpu(&self.model, &self.state_a, &mut self.control);
-            let _ = self.solver.step(
+            let feedforward =
+                self.controller
+                    .apply_feedforward_cpu(&self.model, &self.state_a, &mut self.control);
+            let step = self.solver.step(
                 &self.model,
                 &self.state_a,
                 &self.control,
@@ -319,6 +351,9 @@ impl ArmApp {
                 SIM_DT,
                 &mut self.state_b,
             );
+            if feedforward.is_err() || step.is_err() {
+                self.failures += 1;
+            }
             std::mem::swap(&mut self.state_a, &mut self.state_b);
             self.time_s += SIM_DT;
         }
@@ -729,7 +764,83 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     name: "arm_ik",
     about: "Interactive 7-DOF arm: drag the target, IK with obstacle avoidance and gravity compensation.",
     main,
-    scene: None,
+    scene: Some(&HEADLESS),
     verify: None,
     record: None,
 };
+
+/// Headless run of the app: the figure-eight target with gravity compensation.
+const HEADLESS: Spec = Spec {
+    name: "arm_ik",
+    about: "7-DOF arm tracking a figure-eight pose target with IK, PD drives and gravity compensation.",
+    look_for: "the wrist following the target orb and its triad closely while the arm sweeps a figure eight.",
+    view: View::Fixed(harness::camera([0.42, 0.65, 0.0], 2.9, 0.72, 0.36)),
+    seconds: 12.0,
+    build: || Ok(Box::new(Headless::new())),
+};
+
+/// Time the arm gets to reach the moving target before tracking is measured (s).
+const SETTLE: Real = 2.0;
+
+struct Headless {
+    app: ArmApp,
+    worst_mm: f64,
+    worst_deg: f64,
+    sum_mm: f64,
+    frames: usize,
+}
+
+impl Headless {
+    fn new() -> Self {
+        Self {
+            app: ArmApp::new(),
+            worst_mm: 0.0,
+            worst_deg: 0.0,
+            sum_mm: 0.0,
+            frames: 0,
+        }
+    }
+}
+
+impl Scene for Headless {
+    fn step(&mut self, dt: f64) -> harness::Result<()> {
+        let substeps = (dt / SIM_DT).round().max(1.0) as usize;
+        self.app.step_physics(substeps);
+        if self.app.time_s >= SETTLE {
+            self.worst_mm = self.worst_mm.max(self.app.last_pos_mm);
+            self.worst_deg = self.worst_deg.max(self.app.last_rot_deg);
+            self.sum_mm += self.app.last_pos_mm;
+            self.frames += 1;
+        }
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.triangles.extend(self.app.build_mesh());
+        canvas.text(format!("position error {:6.1} mm", self.app.last_pos_mm));
+        canvas.text(format!("orientation    {:6.2} deg", self.app.last_rot_deg));
+        canvas.text(format!("IK iterations  {:6}", self.app.last_ik_iters));
+    }
+
+    fn sample(&self) -> harness::Result<Sample> {
+        let state = &self.app.state_a;
+        let finite = state.joint_q.host()?.iter().all(|q| q.is_finite())
+            && state.joint_qd.host()?.iter().all(|v| v.is_finite());
+        Ok(Sample {
+            finite,
+            energy: None,
+            clearance: None,
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        let mean = self.sum_mm / self.frames.max(1) as f64;
+        vec![
+            Check::at_most("solver and IK failures", self.app.failures as f64, 0.0, ""),
+            Check::at_least("tracked frames", self.frames as f64, 1.0, ""),
+            Check::at_most("mean position error", mean, 10.0, "mm"),
+            Check::at_most("worst position error", self.worst_mm, 25.0, "mm"),
+            Check::at_most("worst orientation error", self.worst_deg, 5.0, "deg"),
+        ]
+    }
+}
