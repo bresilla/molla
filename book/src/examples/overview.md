@@ -17,7 +17,7 @@ make verify-example NAME=pendulum        # headless checks, exit 1 on any failur
 make verify-examples [TOPIC=vehicles]    # every example, one process each
 make record-example NAME=pendulum [SECONDS=10]   # 1920x1080 H.264 into EXAMPLES_OUT
 make record-examples
-make test-examples                       # registry, harness and helper unit tests
+make test-examples                       # unit tests, CPU scene smoke, then GPU scene smoke under GPU_LOCK
 ```
 
 The binary takes the same commands: `molla-examples list | verify | record | run`.

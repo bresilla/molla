@@ -11,6 +11,8 @@ pub const SPEC: Spec = Spec {
         rate: 0.04,
     },
     seconds: 9.0,
+    budget: BUDGET,
+    gpu: true,
     build,
 };
 

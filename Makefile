@@ -1390,8 +1390,12 @@ record-examples: build-examples
 	done; \
 	test -z "$$failed" || { echo "examples failed:$$failed"; exit 1; }
 
+# The GPU scene smoke test holds GPU_LOCK; point it at the lock other GPU jobs share.
+GPU_LOCK ?= $(or $(CARGO_TARGET_DIR),$(TOP_DIR)/target)/gpu.lock
 test-examples:
 	@$(CARGO) test --release -p molla-examples $(A)
+	@mkdir -p '$(dir $(GPU_LOCK))'
+	@flock '$(GPU_LOCK)' $(RUN_WITH) $(CARGO) test --release -p molla-examples gpu_scenes_build -- --ignored
 
 # --- C1 deformables ---
 DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes

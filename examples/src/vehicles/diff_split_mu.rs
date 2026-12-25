@@ -12,6 +12,8 @@ pub const SPEC: Spec = Spec {
     look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and runs away while steering against the yaw from the uneven grip.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 30.0, 2.3, 0.5)),
     seconds: 5.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 

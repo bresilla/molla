@@ -38,6 +38,10 @@ pub struct Spec {
     pub look_for: &'static str,
     pub view: View,
     pub seconds: f64,
+    /// Wall-clock budget of one run (s); [`run::BUDGET`] unless the scene is long.
+    pub budget: f64,
+    /// Building the scene creates a GPU engine; its smoke test is then the ignored GPU one.
+    pub gpu: bool,
     pub build: fn() -> Result<Box<dyn Scene>>,
 }
 
@@ -88,6 +92,7 @@ pub mod prelude {
     pub use super::look::{Canvas, palette};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
+    pub use super::run::BUDGET;
     pub use super::{Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
@@ -117,8 +122,6 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Scenes that need a GPU adapter to build.
-    const GPU_SCENES: &[&str] = &["apple_branch_break", "dam_break_boxes"];
     /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
     const SMOKE_EXEMPT: &[(&str, &str)] =
         &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
@@ -166,14 +169,52 @@ mod tests {
         Ok(())
     }
 
+    /// Set in the child run whose Vulkan loader finds no driver.
+    const NO_ADAPTER: &str = "MOLLA_EXAMPLES_NO_ADAPTER";
+
+    /// CPU scenes in a child process with no Vulkan driver, so a scene that creates a GPU
+    /// engine without `gpu: true` fails its build here instead of reaching the GPU.
     #[test]
-    fn every_scene_builds_steps_samples_and_draws() {
+    fn cpu_scenes_build_step_sample_and_draw_without_a_gpu() {
+        if std::env::var_os(NO_ADAPTER).is_some() {
+            smoke_scenes(false);
+            return;
+        }
+        let missing =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("no-vulkan-driver.json");
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "harness::tests::cpu_scenes_build_step_sample_and_draw_without_a_gpu",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(NO_ADAPTER, "1")
+            .env("VK_ICD_FILENAMES", &missing)
+            .env("VK_DRIVER_FILES", &missing)
+            .env_remove("VK_ADD_DRIVER_FILES")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "CPU scene smoke without a GPU adapter failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    #[ignore = "needs a GPU adapter; `make test-examples` runs it under the GPU lock"]
+    fn gpu_scenes_build_step_sample_and_draw() {
+        smoke_scenes(true);
+    }
+
+    /// Smoke every scene whose `gpu` flag is `gpu`, in parallel, under one wall deadline.
+    fn smoke_scenes(gpu: bool) {
         use std::time::{Duration, Instant};
-        let gpu = molla_compute::Engine::new_gpu().is_ok();
         let start = Instant::now();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut pending = Vec::new();
-        for spec in crate::catalog::scenes() {
+        for spec in crate::catalog::scenes().filter(|spec| spec.gpu == gpu) {
             assert!(
                 !spec.about.is_empty() && !spec.look_for.is_empty(),
                 "{}",
@@ -181,13 +222,6 @@ mod tests {
             );
             if let Some((_, reason)) = SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
                 eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name);
-                continue;
-            }
-            if GPU_SCENES.contains(&spec.name) && !gpu {
-                eprintln!(
-                    "SKIPPED example scene {}: no GPU adapter, so it was not built, stepped or drawn",
-                    spec.name
-                );
                 continue;
             }
             pending.push(spec.name);
