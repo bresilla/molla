@@ -19,8 +19,8 @@ pub const BUDGET: f64 = 300.0;
 /// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
 pub const BUILD_BUDGET: f64 = 600.0;
 
-/// Wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts even
-/// though its CPU time is under budget (a run blocked without computing).
+/// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
+/// even though its CPU time is under budget (a run blocked without computing).
 pub const BACKSTOP: f64 = 10.0;
 
 /// Longest single wait for the stepping thread before the budget is looked at again (s).
@@ -193,7 +193,8 @@ impl Drop for Stepper {
 /// A step error or a spent budget halts the simulation: the remaining frames repeat the last
 /// state and the run fails the "simulated time completed" check. The budget counts process
 /// CPU time, so box load does not change the result; GPU scenes count wall time, which also
-/// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
+/// covers their GPU waits. A CPU-budgeted run still halts after `spec.limits.backstop` budgets
+/// of wall.
 /// These clocks start when the scene's build returns; the build has its own wall-time budget,
 /// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
@@ -209,7 +210,7 @@ fn drive(
     let (clock, backstop) = if spec.gpu {
         ("wall", budget)
     } else {
-        ("CPU", BACKSTOP * budget)
+        ("CPU", spec.limits.backstop * budget)
     };
     let since =
         |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
@@ -476,8 +477,31 @@ mod tests {
         ..FAULTY
     };
 
+    /// Backstop past any CPU share a loaded box leaves a test, so only the CPU budget halts.
+    const PATIENT: Limits = Limits {
+        backstop: 1000.0,
+        ..Limits::DEFAULT
+    };
+
+    const PATIENT_SLEEPER: Spec = Spec {
+        name: "patient sleeper",
+        limits: PATIENT,
+        ..SLEEPER
+    };
+
+    /// A sleeper whose backstop is one budget of wall.
+    const TIGHT_SLEEPER: Spec = Spec {
+        name: "tight sleeper",
+        limits: Limits {
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPER
+    };
+
     const SPINNER: Spec = Spec {
         name: "spinner",
+        limits: PATIENT,
         build: || {
             Ok(Box::new(Load {
                 busy: true,
@@ -584,7 +608,7 @@ mod tests {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
-        let asleep = verify(&SLEEPER, 1.0, 0.3).unwrap();
+        let asleep = verify(&PATIENT_SLEEPER, 1.0, 0.3).unwrap();
         assert!(asleep.pass(), "{}", halted(&asleep));
         assert!(
             asleep.wall > 0.3 && asleep.cpu < 0.3,
@@ -593,11 +617,19 @@ mod tests {
             asleep.cpu
         );
         let busy = verify(&SPINNER, 1.0, 0.3).unwrap();
-        assert!(!busy.pass() && halted(&busy).contains("CPU budget"));
+        assert!(
+            !busy.pass() && halted(&busy).contains("CPU budget") && busy.cpu >= 0.3,
+            "{} after {} s CPU, {} s wall",
+            halted(&busy),
+            busy.cpu,
+            busy.wall
+        );
         let gpu = verify(&GPU_SLEEPER, 1.0, 0.3).unwrap();
         assert!(!gpu.pass() && halted(&gpu).contains("wall budget"));
         let blocked = verify(&SLEEPER, 1.0, 0.3 / BACKSTOP).unwrap();
         assert!(!blocked.pass() && halted(&blocked).contains("wall backstop"));
+        let tight = verify(&TIGHT_SLEEPER, 1.0, 0.3).unwrap();
+        assert!(!tight.pass() && halted(&tight).contains("wall backstop"));
     }
 
     /// Set when a `Lingering` scene is dropped.
