@@ -268,7 +268,7 @@ pub use scene_trace::{SceneTraceBindings, SceneTraceKernel};
 #[cfg(feature = "gpu")]
 pub use soft_bvh_gpu::SoftBvhGpu;
 #[cfg(feature = "gpu")]
-pub use soft_vt_contact::{SoftVtContactKernel, SoftVtContactStats, VtContactGpu};
+pub use soft_vt_contact::{SoftPairBinding, SoftVtContactKernel};
 #[cfg(feature = "gpu")]
 pub use sparse_gpu::{BsrAlgebraKernel, BsrGpu, SPGEMM_GPU_SYMBOLIC_CUTOVER};
 #[cfg(feature = "gpu")]
@@ -287,7 +287,9 @@ pub use splat_raytrace::{
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
     CameraRaysBindings, CameraRaysKernel, CameraRaysParams, CameraShadeBindings, CameraShadeKernel,
-    CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
+    CameraShadeLight, CameraShadeParams, CameraShadowBindings, CameraShadowKernel,
+    CameraShadowParams, CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
+    MAX_SHADE_LIGHTS,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};

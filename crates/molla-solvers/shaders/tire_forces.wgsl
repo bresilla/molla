@@ -273,34 +273,33 @@ fn brush_eval(b: Brush, s: Slip) -> Eval {
     r.grip = mu * fz;
     if (fz <= 0.0 || mu <= 0.0 || a <= 0.0) { return r; }
     let cap = mu * fz;
+    let slip = vec2<f32>(s.kappa, -tan(s.alpha));
+    let stiff = vec2<f32>(b.cpx, b.cpy) * slip;
+    let k = length(stiff);
+    if (k == 0.0) { return r; }
+    let adhesion = stiff / k;
+    let sliding = slip / length(slip);
     let rolling = 1.0 + s.kappa;
-    var dir: vec2<f32>;
-    var psi: f32;
+    var psi = 2.0;
     if (rolling > 0.0) {
-        let t = vec2<f32>(b.cpx * s.kappa / rolling, -b.cpy * tan(s.alpha) / rolling);
-        let k = length(t);
-        if (k == 0.0) { return r; }
-        dir = t / k;
-        psi = 2.0 * a * a * k / (3.0 * cap);
-    } else {
-        let t = vec2<f32>(b.cpx * s.kappa, -b.cpy * tan(s.alpha));
-        dir = t / max(length(t), 1.0e-30);
-        psi = 2.0;
+        psi = 2.0 * a * a * k / (3.0 * cap * rolling);
     }
-    var force = cap;
-    var moment = 0.0;
+    var stuck = 0.0;
+    var slide = cap;
+    var stuck_moment = 0.0;
+    var slide_moment = 0.0;
     if (psi < 1.0) {
-        force = cap * (3.0 * psi - 3.0 * psi * psi + psi * psi * psi);
+        stuck = 3.0 * cap * psi * (1.0 - psi) * (1.0 - psi);
+        slide = cap * psi * psi * (3.0 - 2.0 * psi);
         let xs = a * (2.0 * psi - 1.0);
-        let k = 3.0 * cap * psi / (2.0 * a * a);
-        let stuck = k * (a * a * a / 6.0 - a * xs * xs / 2.0 + xs * xs * xs / 3.0);
-        let sliding = cap * 3.0 / (4.0 * a)
+        let ks = 3.0 * cap * psi / (2.0 * a * a);
+        stuck_moment = ks * (a * a * a / 6.0 - a * xs * xs / 2.0 + xs * xs * xs / 3.0);
+        slide_moment = cap * 3.0 / (4.0 * a)
             * (xs * xs / 2.0 - xs * xs * xs * xs / (4.0 * a * a) - a * a / 4.0);
-        moment = stuck + sliding;
     }
-    r.fx = force * dir.x;
-    r.fy = force * dir.y;
-    r.mz = moment * dir.y;
+    r.fx = stuck * adhesion.x + slide * sliding.x;
+    r.fy = stuck * adhesion.y + slide * sliding.y;
+    r.mz = stuck_moment * adhesion.y + slide_moment * sliding.y;
     return r;
 }
 

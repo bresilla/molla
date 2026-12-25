@@ -5,8 +5,8 @@ use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
 use molla_sensors::{
-    Lidar, LidarScan, ParticleCloud, ScanMetadata, ScanMotion, SensorScene, SensorSceneOptions,
-    TiledCamera, TiledCameraConfig,
+    CameraLight, CameraLights, Lidar, LidarScan, ParticleCloud, ScanMetadata, ScanMotion,
+    SensorScene, SensorSceneOptions, TiledCamera, TiledCameraConfig,
 };
 use molla_sim::{
     Contacts, Control, INVALID_VERT, Model, ModelBuilder, SoftSurfaceKind, State, TetMaterial,
@@ -137,6 +137,10 @@ struct Field {
     pixels: Returns,
     ground_error: f64,
     surface_error: f64,
+    /// Jelly and cloth returns outside every triangle prism, on a shared edge or corner, and
+    /// their largest distance from the surface.
+    edge_returns: [usize; 2],
+    edge_error: [f64; 2],
     grain_error: f64,
     cloth_penetration: f64,
     cloth_drift: f64,
@@ -308,7 +312,10 @@ fn sensors(engine: Engine) -> Result<Sensors> {
         fov_y_radians: 50f32.to_radians(),
         max_distance: 40.0,
         ambient: Vec3::new(0.35, 0.35, 0.4),
-        light_color: Vec3::new(1.0, 1.0, 0.95),
+        lights: CameraLights::one(
+            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::new(1.0, 1.0, 0.95))
+                .with_shadows(),
+        ),
         ..Default::default()
     };
     let camera = TiledCamera::new(&engine, config, 1)?;
@@ -361,6 +368,8 @@ fn build() -> Result<Box<dyn Scene>> {
         pixels: Returns::default(),
         ground_error: 0.0,
         surface_error: 0.0,
+        edge_returns: [0; 2],
+        edge_error: [0.0; 2],
         grain_error: 0.0,
         cloth_penetration: 0.0,
         cloth_drift: 0.0,
@@ -369,18 +378,22 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(field))
 }
 
-/// Distance from `p` to the plane of triangle `abc` when `p` projects inside it.
-fn off_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> Option<f64> {
+/// Distance from `p` to the closest point of triangle `abc`.
+fn off_triangle(p: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
+    molla_geometry::closest_point_on_triangle(p, a, b, c)
+        .0
+        .sqrt()
+}
+
+/// Whether `p` projects inside triangle `abc` along its normal.
+fn in_prism(p: Vec3, [a, b, c]: [Vec3; 3]) -> bool {
     let n = (b - a).cross(c - a);
     let area = n.length_squared();
-    if area == 0.0 {
-        return None;
-    }
     let q = p - n * ((p - a).dot(n) / area);
-    [(a, b), (b, c), (c, a)]
-        .iter()
-        .all(|&(u, v)| (v - u).cross(q - u).dot(n) >= -1e-9 * area)
-        .then(|| (p - q).length())
+    area > 0.0
+        && [(a, b), (b, c), (c, a)]
+            .iter()
+            .all(|&(u, v)| (v - u).cross(q - u).dot(n) >= -1e-9 * area)
 }
 
 /// Signed distance from `p` to the crate box.
@@ -503,11 +516,17 @@ impl Field {
                 } else {
                     self.frame.cloth += 1;
                 }
+                let corners = |t: &[usize; 3]| t.map(|v| particles[v]);
                 let off = tris
                     .iter()
-                    .filter_map(|t| off_triangle(hit.point, t.map(|v| particles[v])))
+                    .map(|t| off_triangle(hit.point, corners(t)))
                     .fold(f64::INFINITY, f64::min);
                 self.surface_error = self.surface_error.max(off);
+                if !tris.iter().any(|t| in_prism(hit.point, corners(t))) {
+                    let k = usize::from(id != i.jelly);
+                    self.edge_returns[k] += 1;
+                    self.edge_error[k] = self.edge_error[k].max(off);
+                }
             }
         }
         self.total.jelly += self.frame.jelly;
@@ -618,8 +637,8 @@ impl Scene for Field {
             f.jelly, f.cloth, f.sand, f.ground
         ));
         canvas.text(format!(
-            "lidar off surface: jelly/cloth {:.1e} m, sand grains {:.1e} m",
-            self.surface_error, self.grain_error
+            "lidar off surface: jelly/cloth {:.1e} m ({} jelly, {} cloth on edges), sand grains {:.1e} m",
+            self.surface_error, self.edge_returns[0], self.edge_returns[1], self.grain_error
         ));
     }
 
@@ -654,6 +673,24 @@ impl Scene for Field {
             Check::at_most(
                 "lidar jelly and cloth returns off their surface",
                 self.surface_error,
+                1e-4,
+                "m",
+            ),
+            Check::at_most(
+                format!(
+                    "lidar jelly returns on triangle edges ({}) off their surface",
+                    self.edge_returns[0]
+                ),
+                self.edge_error[0],
+                1e-4,
+                "m",
+            ),
+            Check::at_most(
+                format!(
+                    "lidar cloth returns on triangle edges ({}) off their surface",
+                    self.edge_returns[1]
+                ),
+                self.edge_error[1],
                 1e-4,
                 "m",
             ),

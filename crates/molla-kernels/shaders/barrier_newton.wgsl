@@ -1122,9 +1122,9 @@ fn ccd_alpha(@builtin(local_invocation_id) lid: vec3<u32>) {
         if (i >= u.vertex_count) { break; }
         let xi = x_iter[i].xyz;
         let pi = p_dir[i].xyz;
-        // Global travel cap (with a mesh): no vertex moves more than
-        // d̂ per accepted step — makes the 3·d̂ margin airtight.
-        if (u.tri_count > 0u) {
+        // Travel cap: with a mesh and a vertex outside some triangle, no vertex moves more
+        // than d̂ per accepted step, so pairs outside the 3·d̂ margin stay outside d̂.
+        if (u.tri_count > 0u && u.vertex_count > 3u) {
             let speed0 = length(pi);
             if (speed0 > 0.0) {
                 a_min = min(a_min, u.dhat / speed0);

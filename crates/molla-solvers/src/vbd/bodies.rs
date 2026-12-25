@@ -39,6 +39,24 @@ impl ContactLaw {
         self.stiffness * depth + extra_normal
     }
 
+    /// Normal force and its stiffness for a soft pair at penetration `depth` into `margin`: the
+    /// penalty down to half the margin, then a log barrier, then the barrier's second-order
+    /// expansion below `min(10 µm, margin / 4)`.
+    pub(crate) fn barrier(&self, depth: Real, margin: Real) -> (Real, Real) {
+        let (distance, half) = (margin - depth, 0.5 * margin);
+        if distance >= half {
+            return (self.stiffness * depth, self.stiffness);
+        }
+        let scale = self.stiffness * half * half;
+        let floor = (1.0e-5 as Real).min(0.5 * half);
+        if distance > floor {
+            (scale / distance, scale / (distance * distance))
+        } else {
+            let curvature = scale / (floor * floor);
+            (curvature * (2.0 * floor - distance), curvature)
+        }
+    }
+
     /// Force on the particle and its tangent for penetration `depth` along `normal`;
     /// `extra_normal` is an augmented-Lagrangian normal force added before friction, and
     /// `load` the lagged normal force bounding friction (the current one when `None`).
@@ -54,10 +72,33 @@ impl ContactLaw {
         dt: Real,
     ) -> (Vec3, Mat3) {
         let normal_force = self.normal_force(depth, extra_normal);
+        self.respond(
+            (normal_force, self.stiffness),
+            depth,
+            normal,
+            slip,
+            friction,
+            load,
+            dt,
+        )
+    }
+
+    /// [`Self::evaluate`] for a normal force and its stiffness `(normal_force, stiffness)`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn respond(
+        &self,
+        (normal_force, stiffness): (Real, Real),
+        depth: Real,
+        normal: Vec3,
+        slip: Vec3,
+        friction: Real,
+        load: Option<Real>,
+        dt: Real,
+    ) -> (Vec3, Mat3) {
         let load = load.unwrap_or(normal_force);
         let mut force = normal * normal_force;
         let nn = outer(normal, normal);
-        let mut hessian = nn * self.stiffness;
+        let mut hessian = nn * stiffness;
         let stroke = (-normal.dot(slip)).min(depth).max(0.0);
         if stroke > 0.0 && self.damping > 0.0 {
             force += normal * (self.damping / dt * stroke);

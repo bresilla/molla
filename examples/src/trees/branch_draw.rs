@@ -246,90 +246,7 @@ fn paint_scene(
     }
     draw::grid(&painter, camera, rect);
     let mut triangles = foliage;
-    let junctions = (!stand).then(|| junction_surface::JunctionSurface::new(model));
-    let mut damage_by_fiber = std::collections::BTreeMap::<u64, f64>::new();
-    for bond in model.bonds().iter().filter(|b| b.damage > 0.0) {
-        for id in bond.fibers {
-            let damage = damage_by_fiber.entry(id).or_default();
-            *damage = damage.max(bond.damage);
-        }
-    }
-    let barks = bark_frames(model);
-    for (fiber, bark) in model.fibers().iter().zip(&barks) {
-        let points: Vec<_> = fiber
-            .shape
-            .vertices()
-            .iter()
-            .map(|&v| fiber.motion.pose.transform_point(v))
-            .collect();
-        let damage = damage_by_fiber.get(&fiber.id).copied().unwrap_or(0.0);
-        for face in fiber.shape.faces() {
-            let shade = ((fiber.rest.position.z * 85.0).sin() * 15.0) as i16;
-            let color = match face.origin {
-                FaceOrigin::Cut { .. } => Color32::from_rgb(
-                    (240 + shade) as u8,
-                    (215 + shade) as u8,
-                    (150 + shade) as u8,
-                ),
-                FaceOrigin::Fracture { .. } | FaceOrigin::Interface(_) => Color32::from_rgb(
-                    (233 + shade) as u8,
-                    (184 + shade) as u8,
-                    (104 + shade) as u8,
-                ),
-                _ if damage > 0.01 => Color32::from_rgb(230, (155.0 * (1.0 - damage)) as u8, 50),
-                _ => {
-                    let s = shade / 3;
-                    Color32::from_rgb((130 + s) as u8, (127 + s) as u8, (122 + s) as u8)
-                }
-            };
-            let exposed = matches!(
-                face.origin,
-                FaceOrigin::Cut { .. } | FaceOrigin::Fracture { .. } | FaceOrigin::Interface(_)
-            );
-            let polygon = face.vertices.iter().map(|&i| points[i as usize]).collect();
-            let patches = if let Some(junctions) = &junctions {
-                junctions.patches(fiber.id, face.origin, polygon)
-            } else {
-                vec![polygon]
-            };
-            for patch in patches {
-                for j in 1..patch.len() - 1 {
-                    let p = [patch[0], patch[j], patch[j + 1]];
-                    triangles.push(Triangle {
-                        p,
-                        color,
-                        surface: (!exposed).then(|| bark_surface(fiber, bark, p)),
-                        material: if exposed {
-                            2.0
-                        } else {
-                            1.0 + 0.45 * bark.thinness as f32
-                        },
-                    });
-                }
-            }
-        }
-    }
-    let root = model
-        .fibers()
-        .iter()
-        .find(|f| f.pin.is_some())
-        .map(|f| f.center());
-    if let Some(root) = root.filter(|_| stand) {
-        draw::tube(
-            &mut triangles,
-            Vec3::new(-1.24, 0.0, root.z),
-            Vec3::new(-1.24, root.y, root.z),
-            0.055,
-            Color32::from_rgb(95, 110, 130),
-        );
-        draw::tube(
-            &mut triangles,
-            Vec3::new(-1.24, root.y, root.z),
-            root,
-            0.07,
-            Color32::from_rgb(95, 110, 130),
-        );
-    }
+    triangles.extend(wood(model, stand));
     crate::render::studio::paint_leaves(&painter, camera, rect, triangles, leaves);
     if show_bonds {
         for bond in model.bonds().iter().filter(|b| b.intact()) {
@@ -424,6 +341,96 @@ fn paint_scene(
         );
     }
     action
+}
+
+/// Bark, cut and fracture triangles of every wood cell, with the bench stand when `stand`.
+pub fn wood(model: &StrandModel, stand: bool) -> Vec<Triangle> {
+    let mut triangles = Vec::new();
+    let junctions = (!stand).then(|| junction_surface::JunctionSurface::new(model));
+    let mut damage_by_fiber = std::collections::BTreeMap::<u64, f64>::new();
+    for bond in model.bonds().iter().filter(|b| b.damage > 0.0) {
+        for id in bond.fibers {
+            let damage = damage_by_fiber.entry(id).or_default();
+            *damage = damage.max(bond.damage);
+        }
+    }
+    let barks = bark_frames(model);
+    for (fiber, bark) in model.fibers().iter().zip(&barks) {
+        let points: Vec<_> = fiber
+            .shape
+            .vertices()
+            .iter()
+            .map(|&v| fiber.motion.pose.transform_point(v))
+            .collect();
+        let damage = damage_by_fiber.get(&fiber.id).copied().unwrap_or(0.0);
+        for face in fiber.shape.faces() {
+            let shade = ((fiber.rest.position.z * 85.0).sin() * 15.0) as i16;
+            let color = match face.origin {
+                FaceOrigin::Cut { .. } => Color32::from_rgb(
+                    (240 + shade) as u8,
+                    (215 + shade) as u8,
+                    (150 + shade) as u8,
+                ),
+                FaceOrigin::Fracture { .. } | FaceOrigin::Interface(_) => Color32::from_rgb(
+                    (233 + shade) as u8,
+                    (184 + shade) as u8,
+                    (104 + shade) as u8,
+                ),
+                _ if damage > 0.01 => Color32::from_rgb(230, (155.0 * (1.0 - damage)) as u8, 50),
+                _ => {
+                    let s = shade / 3;
+                    Color32::from_rgb((130 + s) as u8, (127 + s) as u8, (122 + s) as u8)
+                }
+            };
+            let exposed = matches!(
+                face.origin,
+                FaceOrigin::Cut { .. } | FaceOrigin::Fracture { .. } | FaceOrigin::Interface(_)
+            );
+            let polygon = face.vertices.iter().map(|&i| points[i as usize]).collect();
+            let patches = if let Some(junctions) = &junctions {
+                junctions.patches(fiber.id, face.origin, polygon)
+            } else {
+                vec![polygon]
+            };
+            for patch in patches {
+                for j in 1..patch.len() - 1 {
+                    let p = [patch[0], patch[j], patch[j + 1]];
+                    triangles.push(Triangle {
+                        p,
+                        color,
+                        surface: (!exposed).then(|| bark_surface(fiber, bark, p)),
+                        material: if exposed {
+                            2.0
+                        } else {
+                            1.0 + 0.45 * bark.thinness as f32
+                        },
+                    });
+                }
+            }
+        }
+    }
+    let root = model
+        .fibers()
+        .iter()
+        .find(|f| f.pin.is_some())
+        .map(|f| f.center());
+    if let Some(root) = root.filter(|_| stand) {
+        draw::tube(
+            &mut triangles,
+            Vec3::new(-1.24, 0.0, root.z),
+            Vec3::new(-1.24, root.y, root.z),
+            0.055,
+            Color32::from_rgb(95, 110, 130),
+        );
+        draw::tube(
+            &mut triangles,
+            Vec3::new(-1.24, root.y, root.z),
+            root,
+            0.07,
+            Color32::from_rgb(95, 110, 130),
+        );
+    }
+    triangles
 }
 
 #[cfg(test)]

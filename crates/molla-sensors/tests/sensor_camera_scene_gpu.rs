@@ -7,7 +7,8 @@ use molla_sensors::readback::{
     ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp, ReadbackTicket,
 };
 use molla_sensors::{
-    CameraChannels as Ch, SensorScene, SensorSceneOptions, TiledCamera, TiledCameraConfig,
+    CameraChannels as Ch, CameraLights, SensorScene, SensorSceneOptions, TiledCamera,
+    TiledCameraConfig,
 };
 use molla_sim::{BodyParams, Heightfield, Model, ModelBuilder, State, TriMesh};
 use std::{sync::Mutex, time::Duration};
@@ -127,7 +128,7 @@ fn camera(engine: &Engine, width: u32, height: u32, count: usize) -> TiledCamera
             width,
             height,
             ambient: Vec3::ONE,
-            light_color: Vec3::ZERO,
+            lights: CameraLights::NONE,
             ..Default::default()
         },
         count,

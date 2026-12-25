@@ -1422,8 +1422,8 @@ test-examples:
 	@$(CARGO) test --release -p molla-examples $(A)
 
 # --- C1 deformables ---
-DEFORMABLE_CPU_TESTS := vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
-DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
 .PHONY: test-deformables test-deformables-gpu
 test-deformables:
 	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements
@@ -1502,7 +1502,7 @@ test-model-layer-gpu:
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar
 PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
-CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu camera_lights_gpu sensor_visibility_gpu camera_textures_gpu
 .PHONY: test-cameras-lidar test-cameras-lidar-gpu
 
 test-cameras-lidar:
@@ -1510,6 +1510,9 @@ test-cameras-lidar:
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_model'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_query'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_sensors'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_light'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib texture'
+	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --test camera_shaders'
 
 test-cameras-lidar-gpu:
 	@set -e; for t in $(CAMERAS_LIDAR_GPU_TESTS); do $(MAKE) test-gpu P=molla-sensors T=$$t A='--test-threads=1'; done
