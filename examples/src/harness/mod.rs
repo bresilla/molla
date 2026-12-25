@@ -136,8 +136,10 @@ mod tests {
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;
     const SMOKE_DT: f64 = 1.0 / 240.0;
-    /// Wall time all scenes together get before an unfinished one fails the test (s).
+    /// Wall time all CPU scenes, run in parallel, get before an unfinished one fails (s).
     const SMOKE_DEADLINE: f64 = 90.0;
+    /// Wall time all GPU scenes, run one at a time, get before an unfinished one fails (s).
+    const SMOKE_GPU_DEADLINE: f64 = 300.0;
 
     /// Build, sample, step, sample and draw one scene; the error names the failing stage.
     fn smoke(spec: &Spec) -> std::result::Result<(), String> {
@@ -208,49 +210,66 @@ mod tests {
         smoke_scenes(true);
     }
 
-    /// Smoke every scene whose `gpu` flag is `gpu`, in parallel, under one wall deadline.
+    /// Smoke every scene whose `gpu` flag is `gpu` under one wall deadline: CPU scenes in
+    /// parallel, GPU scenes one at a time so their device memory never adds up.
     fn smoke_scenes(gpu: bool) {
         use std::time::{Duration, Instant};
+        let (limit, seconds) = if gpu {
+            (1, SMOKE_GPU_DEADLINE)
+        } else {
+            (usize::MAX, SMOKE_DEADLINE)
+        };
         let start = Instant::now();
+        let deadline = start + Duration::from_secs_f64(seconds);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut pending = Vec::new();
+        let mut queue = Vec::new();
         for spec in crate::catalog::scenes().filter(|spec| spec.gpu == gpu) {
             assert!(
                 !spec.about.is_empty() && !spec.look_for.is_empty(),
                 "{}",
                 spec.name
             );
-            if let Some((_, reason)) = SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
-                eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name);
-                continue;
+            match SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
+                Some((_, reason)) => {
+                    eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name)
+                }
+                None => queue.push(spec),
             }
-            pending.push(spec.name);
-            let tx = tx.clone();
-            std::thread::spawn(move || {
-                let result = std::panic::catch_unwind(|| smoke(spec))
-                    .unwrap_or_else(|_| Err("panicked".into()));
-                let _ = tx.send((spec.name, result, start.elapsed()));
-            });
         }
-        drop(tx);
-        let deadline = start + Duration::from_secs_f64(SMOKE_DEADLINE);
+        queue.reverse();
+        let mut running = Vec::new();
         let mut failures = Vec::new();
-        while !pending.is_empty() {
+        loop {
+            while running.len() < limit
+                && let Some(spec) = queue.pop()
+            {
+                running.push(spec.name);
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    let result = std::panic::catch_unwind(|| smoke(spec))
+                        .unwrap_or_else(|_| Err("panicked".into()));
+                    let _ = tx.send((spec.name, result, start.elapsed()));
+                });
+            }
+            if running.is_empty() {
+                break;
+            }
             let Ok((name, result, at)) =
                 rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
             else {
                 break;
             };
-            pending.retain(|n| *n != name);
+            running.retain(|n| *n != name);
             match result {
                 Ok(()) => eprintln!("smoke {name:<18} done at {at:>8.2?}"),
                 Err(e) => failures.push(format!("{name}: {e}")),
             }
         }
         failures.extend(
-            pending
+            running
                 .iter()
-                .map(|n| format!("{n}: unfinished after {SMOKE_DEADLINE} s")),
+                .chain(queue.iter().map(|spec| &spec.name))
+                .map(|n| format!("{n}: unfinished after {seconds} s")),
         );
         assert!(
             failures.is_empty(),
