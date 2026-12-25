@@ -1,16 +1,17 @@
 use crate::harness::prelude::*;
+use molla_solvers::Integrator;
 use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "cartpole",
-    about: "Passive cart-pole: a cart on a frictionless prismatic rail carries a pole on a hinge.",
-    look_for: "the pole falls from near upright and swings while the cart shuttles against it; total horizontal momentum should stay zero. Known FAIL: momentum and energy drift for the same first-order semi-implicit Euler reason as double_pendulum (fix pending: Integrator::Rk4 on feat/one-rigid-engine).",
+    about: "Passive cart-pole: a cart on a frictionless prismatic rail carries a pole on a hinge, integrated with the CPU Featherstone solver's fourth-order Runge-Kutta (Integrator::Rk4).",
+    look_for: "the pole falls from near upright and swings while the cart shuttles against it; RK4 keeps the total horizontal momentum at zero and the energy constant, where the default semi-implicit Euler lets both drift.",
     view: View::Orbit {
         start: camera([0.0, 1.0, 0.0], 4.2, 0.18, 0.18),
         rate: 0.02,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -35,6 +36,7 @@ struct Cartpole {
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
+    world.solver.integrator = Integrator::Rk4;
     let cart = rigid::body(
         &mut world,
         Transform::from_translation(RAIL),

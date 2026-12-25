@@ -1,5 +1,6 @@
-//! VBD cloth: membranes with bending, friction and two-way rigid contact.
+//! VBD cloth: membranes with bending, friction, self-collision and two-way rigid contact.
 
+pub mod cloth_fold;
 pub mod cloth_snap;
 pub mod cloth_table;
 pub mod flags;
@@ -11,5 +12,6 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&hammock::SPEC),
     Entry::Scene(&cloth_table::SPEC),
     Entry::Scene(&cloth_snap::SPEC),
+    Entry::Scene(&cloth_fold::SPEC),
     Entry::Scene(&flags::SPEC),
 ];

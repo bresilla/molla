@@ -322,7 +322,7 @@ fn reconfiguration_preserves_queued_images_but_invalidates_old_receipts() {
         .try_capture(&[image.readback_source(Ch::DEPTH).unwrap()], stamp)
         .unwrap()
         .unwrap();
-    for channel in [Ch::NONE, Ch::ALL, Ch(64)] {
+    for channel in [Ch::NONE, Ch::ALL, Ch(Ch::ALL.0 + 1)] {
         assert!(image.readback_source(channel).is_err());
     }
     for time in [f64::NAN, f64::INFINITY, -0.1] {

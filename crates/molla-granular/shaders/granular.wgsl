@@ -27,6 +27,11 @@ struct Params {
     floor_friction: f32,
     bodies: u32,
     capacity: u32,
+    // bit 2 * axis + side marks a mirror face, side 0 at domain_min
+    mirror: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 }
 
 struct Material {
@@ -409,6 +414,22 @@ fn friction_project(v: vec3<f32>, n: vec3<f32>, mu: f32) -> vec3<f32> {
     return vt * (1.0 + mu * vn / lt);
 }
 
+fn face_mirror(a: u32, side: u32) -> bool {
+    return (P.mirror & (1u << (2u * a + side))) != 0u;
+}
+
+fn face_friction(a: u32, side: u32) -> f32 {
+    if face_mirror(a, side) { return 0.0; }
+    return select(P.wall_friction, P.floor_friction, a == 1u && side == 0u);
+}
+
+// Domain face `side` of axis `a` with inward normal `n`: a mirror zeroes the
+// normal velocity, a wall projects it with Coulomb friction.
+fn face_project(v: vec3<f32>, n: vec3<f32>, a: u32, side: u32) -> vec3<f32> {
+    if face_mirror(a, side) { return v - dot(v, n) * n; }
+    return friction_project(v, n, face_friction(a, side));
+}
+
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
@@ -561,8 +582,8 @@ fn grid_update(
     for (var a = 0; a < 3; a++) {
         var n = vec3<f32>(0.0);
         n[a] = 1.0;
-        if x[a] <= P.domain_min[a] + eps { v = friction_project(v, n, select(P.wall_friction, P.floor_friction, a == 1)); }
-        if x[a] >= P.domain_max[a] - eps { v = friction_project(v, -n, P.wall_friction); }
+        if x[a] <= P.domain_min[a] + eps { v = face_project(v, n, u32(a), 0u); }
+        if x[a] >= P.domain_max[a] - eps { v = face_project(v, -n, u32(a), 1u); }
     }
     for (var i = 0u; i < P.colliders; i++) {
         let col = colliders[i];
@@ -651,10 +672,10 @@ fn body_update(@builtin(global_invocation_id) gid: vec3<u32>) {
             let hi = x[a] + e.centre[a] + e.half[a] - P.domain_max[a];
             if lo < 0.0 {
                 x[a] -= lo;
-                v = mix(v, friction_project(v, n, select(P.wall_friction, P.floor_friction, a == 1)), free);
+                v = mix(v, friction_project(v, n, face_friction(u32(a), 0u)), free);
             } else if hi > 0.0 {
                 x[a] -= hi;
-                v = mix(v, friction_project(v, -n, P.wall_friction), free);
+                v = mix(v, friction_project(v, -n, face_friction(u32(a), 1u)), free);
             }
         }
     }

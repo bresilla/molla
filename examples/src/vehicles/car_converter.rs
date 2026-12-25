@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 2.2, 0.4)),
     seconds: 14.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -171,10 +171,10 @@ impl Scene for Converter {
                 let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
                 canvas.quad(
                     [
-                        Vec3::new(x, car::DECAL, z),
-                        Vec3::new(x + tile, car::DECAL, z),
-                        Vec3::new(x + tile, car::DECAL, z + tile),
-                        Vec3::new(x, car::DECAL, z + tile),
+                        Vec3::new(x, 0.0, z),
+                        Vec3::new(x + tile, 0.0, z),
+                        Vec3::new(x + tile, 0.0, z + tile),
+                        Vec3::new(x, 0.0, z + tile),
                     ],
                     Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
                     palette::mix(palette::GRAPHITE, palette::STEEL, shade),

@@ -28,7 +28,7 @@ pub(super) struct Stages<'a, 'm> {
 
 impl<'m> Stages<'_, 'm> {
     /// One Euler step of length `dt` from `input`.
-    fn evaluate(
+    pub(super) fn evaluate(
         &self,
         input: &State,
         output: &mut State,
@@ -55,7 +55,7 @@ impl<'m> Stages<'_, 'm> {
     }
 
     /// Coordinates reached from `q` moving at `rate` for `dt`.
-    fn positions(&self, q: &[Real], rate: &[Real], dt: Real) -> Result<Vec<Real>> {
+    pub(super) fn positions(&self, q: &[Real], rate: &[Real], dt: Real) -> Result<Vec<Real>> {
         let mut next = q.to_vec();
         let mut unused = rate.to_vec();
         integration::integrate(
@@ -75,7 +75,7 @@ impl<'m> Stages<'_, 'm> {
     }
 
     /// Joints the Euler step advances.
-    fn advancing(&self) -> Result<Vec<bool>> {
+    pub(super) fn advancing(&self) -> Result<Vec<bool>> {
         let model = self.model;
         let enabled = model.joint_enabled.host()?;
         let children = model.joint_child.host()?;
@@ -90,7 +90,7 @@ impl<'m> Stages<'_, 'm> {
     }
 
     /// Caps joint rates and projects scalar coordinates into their limits.
-    fn bound(&self, advancing: &[bool], q: &mut [Real], qd: &mut [Real]) -> Result<()> {
+    pub(super) fn bound(&self, advancing: &[bool], q: &mut [Real], qd: &mut [Real]) -> Result<()> {
         let model = self.model;
         let kinds = model.joint_type.host()?;
         let coords = model.joint_coord_offset.host()?;
@@ -208,7 +208,7 @@ fn accelerations(output: &[Real], input: &[Real], dt: Real) -> Vec<Real> {
 }
 
 /// Copies the Euler result into the joints RK4 does not advance.
-fn keep_euler(
+pub(super) fn keep_euler(
     model: &Model,
     advancing: &[bool],
     euler: &State,
