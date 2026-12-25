@@ -432,7 +432,7 @@ impl SoftVtContactKernel {
             }
         }
         if tri_count > 0 {
-            soft_bvh.lbvh().encode_refit(encoder, tri_count)?;
+            soft_bvh.lbvh().encode_refit_bounds(encoder, tri_count)?;
         }
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
             label: Some("molla::soft_vt_contact redetect"),
