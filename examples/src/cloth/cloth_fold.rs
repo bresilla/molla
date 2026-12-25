@@ -9,14 +9,17 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_fold",
-    about: "Two cloth ribbons, 2 m by 25 cm, lowered by their top edge onto the floor at 0.4 m/s at steps of 1/240 s. VBD pairs the left ribbon with itself, vertex-triangle and edge-edge, outside two edge rings with a 1 cm margin; the right ribbon has self-collision off.",
+    about: "Two cotton ribbons, 2 m by 25 cm on a 2.5 cm grid of 11 by 81 nodes, lowered by their top edge onto the floor at 0.4 m/s at steps of 1/240 s. Cotton at 150 g/m2 with ZOZO PPF's cotton ratios (Cusick drape and ASTM D1388 cantilever fits, Gan, Ly and Steven 1991): 825 N/m membrane, Poisson 0.35, bending 8.3e-6 N m, a strict 5% stretch cap held inside the solve and a 0.3 /s drag for air. VBD pairs the left ribbon with itself, vertex-triangle and edge-edge, wherever the two share no vertex, with a 1 cm margin; the right ribbon has self-collision off.",
     look_for: "both ribbons buckle where they reach the floor and fold over; from 2 s the camera closes in from the side on the left pile, whose layers stay about a margin apart and never pass through each other, then on the right one, whose layers pass through each other: triangles an edge crosses turn lime and the HUD counts the crossings, and its pile stays lower; the HUD shows when each ribbon first crosses itself and how high the bottom half of each piles up.",
     view: View::Orbit {
         start: camera([0.0, 0.25, 0.0], 2.6, 0.6, 0.45),
         rate: 0.05,
     },
     seconds: 12.0,
-    limits: Limits::DEFAULT,
+    limits: Limits {
+        budget: 1200.0,
+        ..Limits::DEFAULT
+    },
     gpu: false,
     build,
 };
@@ -28,7 +31,7 @@ const CLOSE: (f64, f64, f64) = (0.5, 0.3, 0.35);
 
 const WIDTH: f64 = 0.25;
 const LENGTH: f64 = 2.0;
-const NODES: (u32, u32) = (6, 41);
+const NODES: (u32, u32) = (11, 81);
 const BOTTOM: f64 = 0.03;
 const SPEED: f64 = 0.4;
 const STOP: f64 = 0.2;
@@ -37,6 +40,12 @@ const RADIUS: f64 = 0.004;
 const OFFSET: f64 = 0.45;
 const WAVE: (f64, f64) = (0.005, 0.3);
 const DT: f64 = 1.0 / 240.0;
+const AREAL_DENSITY: f64 = 0.15;
+const THICKNESS: f64 = 4.0e-4;
+const MEMBRANE: f64 = 825.0;
+const BENDING: f64 = 8.3e-6;
+const STRAIN_LIMIT: f64 = 0.05;
+const AIR: f64 = 0.3;
 
 /// One ribbon: its grid, its surface on its own with self-collision on, and what it did.
 struct Ribbon {
@@ -172,8 +181,11 @@ fn top(time: f64) -> (f64, f64) {
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.1);
-    let material = ClothMaterial::neo_hookean(5.0e4, 0.3, 5.0e-4, 0.25)?.with_bending(2.0e-4);
+    b.set_linear_damping(AIR);
+    let material =
+        ClothMaterial::neo_hookean(MEMBRANE / THICKNESS, 0.35, THICKNESS, AREAL_DENSITY)?
+            .with_bending(BENDING)
+            .with_max_stretch(STRAIN_LIMIT);
     let mut grids = Vec::new();
     for (x, self_collision) in [(-OFFSET, true), (OFFSET, false)] {
         let grid = b.add_cloth_sheet(
@@ -207,6 +219,7 @@ fn build() -> Result<Box<dyn Scene>> {
         contacts: Contacts::with_capacity(64),
         solver: VbdSolver::new_cpu()
             .with_iterations(10)
+            .with_stretch_limit_sweeps(0)
             .with_contact_stiffness(1.0e3)
             .with_vt_contact_margin(MARGIN),
         state,
