@@ -1841,4 +1841,71 @@ mod tests {
         assert!(work.persisted);
         assert!(work.sweeps < STALL_BUDGET / 2, "{work:?}");
     }
+
+    /// `blocks` approaching contacts on `dofs` unit-mass dofs with a random
+    /// contact Jacobian and free velocity drawn from `seed`.
+    fn random_contacts(
+        seed: u64,
+        blocks: usize,
+        dofs: usize,
+    ) -> (Vec<Real>, Vec<Real>, Vec<Domain>) {
+        let mut seed = seed;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as Real / (1u64 << 53) as Real * 2. - 1.
+        };
+        let n = 3 * blocks;
+        let jacobian: Vec<Real> = (0..n * dofs).map(|_| random()).collect();
+        let gram = (0..n * n)
+            .map(|at| {
+                let (i, j) = (at / n, at % n);
+                (0..dofs)
+                    .map(|k| jacobian[i * dofs + k] * jacobian[j * dofs + k])
+                    .sum()
+            })
+            .collect();
+        let mut free: Vec<Real> = (0..n).map(|_| random()).collect();
+        let mu = 0.3 + 0.7 * random().abs();
+        let domains = (0..blocks)
+            .map(|b| {
+                free[3 * b] = -0.1 - random().abs();
+                Domain::Contact(Contact {
+                    static_friction: mu,
+                    dynamic_friction: mu,
+                    moving: false,
+                    base_normal_impulse: 0.,
+                    restitution: 0.,
+                    incoming_normal_velocity: free[3 * b],
+                })
+            })
+            .collect();
+        (gram, free, domains)
+    }
+
+    #[test]
+    fn a_stall_above_the_bar_takes_the_sticking_set_at_once() {
+        let (gram, free, domains) = random_contacts(267, 4, 6);
+        let mut work = Work::default();
+        let solution = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::Midpoint,
+            Response::Assembled,
+            &mut work,
+        )
+        .unwrap();
+        let shifted: Vec<Real> = free
+            .iter()
+            .enumerate()
+            .map(|(i, v)| if i % 3 == 0 { *v } else { 2. * v })
+            .collect();
+        let sticking = sticking_active_set(&gram, &shifted, &domains, &[false; 4]).unwrap();
+        assert_eq!(solution.impulses, sticking);
+        assert!(!work.persisted);
+        assert_eq!(work.passes, 1);
+        assert!(work.sweeps < 2 * STALL_SWEEPS, "{work:?}");
+    }
 }
