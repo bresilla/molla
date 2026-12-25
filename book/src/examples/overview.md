@@ -43,7 +43,7 @@ There are two kinds of example:
 | `cloth` | hammock, cloth_table, cloth_snap, flags |
 | `soft` | jelly_cube, jelly_stairs |
 | `fluids` | dam_break_boxes |
-| `sand` | sand_pour, sand_pour_large, sand_collapse, sand_collapse_gate, sand_silo, sand_silo_deep, sand_impact, sand_impact_large, sand_wheel, sand_wheel_heavy, sand_footprint, sand_footprint_fine, sand_castle, sand_field |
+| `sand` | sand_pour, sand_pour_large, sand_collapse, sand_collapse_gate, sand_silo, sand_silo_deep, sand_impact, sand_impact_large, sand_wheel, sand_wheel_heavy, sand_footprint, sand_footprint_fine, sand_castle, sand_mound, sand_stamp, sand_field |
 | `sensors` | sensor_arm, sensor_rover, sensor_field, radar_traffic, ultrasonic_barn, sonar_survey |
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |

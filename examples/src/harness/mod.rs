@@ -55,12 +55,16 @@ pub struct Limits {
     pub budget: f64,
     /// Wall-time budget of the build (s).
     pub build_budget: f64,
+    /// Wall time a CPU-budgeted run may take, as a multiple of `budget`, before it halts with
+    /// CPU time to spare. GPU scenes ignore it.
+    pub backstop: f64,
 }
 
 impl Limits {
     pub const DEFAULT: Self = Self {
         budget: run::BUDGET,
         build_budget: run::BUILD_BUDGET,
+        backstop: run::BACKSTOP,
     };
 }
 

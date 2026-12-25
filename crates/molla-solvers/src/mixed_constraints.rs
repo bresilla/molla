@@ -153,6 +153,7 @@ pub(crate) fn apply(
             scene, input, output, dt, forces, selected, None, seed, implicit,
         );
     }
+    let stops = react_angular_stops(scene, input, output, dt, selected)?;
     let base = output.joint_qd.host()?.to_vec();
     let mut prediction = base.clone();
     let original_forces = forces.to_vec();
@@ -190,6 +191,7 @@ pub(crate) fn apply(
             }
         }
         if residual <= PREDICTION_TOLERANCE || pass + 1 == PREDICTION_PASSES {
+            readings.rows.absorb(stops);
             readings.rows.absorb(RowSolveStats {
                 solves: usize::from(pass > 0),
                 passes: pass,
@@ -201,6 +203,51 @@ pub(crate) fn apply(
         }
         pass += 1;
     }
+}
+
+/// Coupled angular stop reactions of the selected articulations, from
+/// `input`'s rates to those in `output`; articulations the stops leave
+/// unchanged keep their rates.
+pub(crate) fn react_angular_stops(
+    scene: &RigidScene,
+    input: &State,
+    output: &mut State,
+    dt: Real,
+    selected: Option<&[bool]>,
+) -> Result<RowSolveStats> {
+    let model = scene.model();
+    let starts = model.articulation_start.host()?;
+    let offsets = model.joint_dof_offset.host()?;
+    let start = input.joint_qd.host()?;
+    let rates = output.joint_qd.host_mut()?;
+    let mut acceleration: Vec<_> = rates.iter().zip(start).map(|(r, s)| (r - s) / dt).collect();
+    let mut mass = crate::joint_mass::JointMass::new(model, input);
+    let mut stats = RowSolveStats::default();
+    for art in 0..model.articulation_count {
+        let joints = starts[art] as usize..starts[art + 1] as usize;
+        if selected.is_some_and(|mask| !mask[art])
+            || !crate::joint_limits::has_mixed_stops(model, joints.clone(), false)?
+        {
+            continue;
+        }
+        let dofs = offsets[joints.start] as usize..offsets[joints.end] as usize;
+        let incoming = acceleration[dofs.clone()].to_vec();
+        stats.absorb(crate::joint_limits::react_scalar_stops(
+            model,
+            input,
+            art,
+            &mut acceleration,
+            dt,
+            false,
+            &mut mass,
+        )?);
+        if acceleration[dofs.clone()] != incoming[..] {
+            for k in dofs {
+                rates[k] = start[k] + dt * acceleration[k];
+            }
+        }
+    }
+    Ok(stats)
 }
 
 fn apply_iteration(

@@ -415,7 +415,7 @@ fn respond(
         };
         &feedback_gram
     } else { &gram };
-    let solution = impact_constraints::solve_midpoint(effective, &free, &domains)?;
+    let solution = impact_constraints::solve_midpoint_assembled(effective, &free, &domains)?;
     let mut delta = vec![0.; model.joint_dof_total];
     for (art, first, touching, projected) in projections {
         let rhs: Vec<_> = (0..projected[0].len())

@@ -661,33 +661,18 @@ impl RigidWorld {
             Some(&bounds),
             common,
             |solver, input, output, sub_dt, seed| {
-                let resting = impacts.borrow_mut().resting_selection(scene, None)?;
-                let mut next_readings = if common {
-                    solver.correct_mixed_cpu(
-                        scene,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                        Some(seed),
-                    )?
-                } else {
-                    crate::distance_constraints::apply_selected(
-                        scene,
-                        solver,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                    )?
-                };
-                let position_reference = solver.correct_impact_cpu(
+                let anchor = solver
+                    .anchors_momentum()
+                    .then(|| crate::rigid_momentum::anchor(scene.model(), output, None))
+                    .transpose()?;
+                let (mut next_readings, position_reference) = solver.correct_substep_cpu(
                     &mut impacts.borrow_mut(),
                     scene,
                     input,
                     output,
                     sub_dt,
-                    &mut next_readings,
+                    seed,
+                    common,
                     None,
                 )?;
                 if capture {
@@ -706,7 +691,7 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
-                if solver.momentum_transport {
+                if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
@@ -714,7 +699,10 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         None,
+                        solver.staged_trace(),
                     )?;
+                } else if let Some(anchor) = &anchor {
+                    anchor.restore(scene.model(), input, output)?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
                 readings.accumulate(next_readings, local_weight, dt);

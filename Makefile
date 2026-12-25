@@ -1537,3 +1537,5 @@ test-vehicles:
 test-vehicles-gpu:
 	@$(CARGO) test -p molla-solvers --features gpu --release --lib tire_gpu
 	@$(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --release --test tire_gpu -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --release --lib wheel_forces::device::tests -- --ignored --test-threads=1
+	@$(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --release --test wheel_forces_gpu -- --ignored --test-threads=1
