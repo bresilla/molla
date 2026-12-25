@@ -1,8 +1,11 @@
 //! `SphSimulation::step_coupled` asks its rigid solver for the bodies'
-//! twists in every density iteration and ends on the last answer; through
-//! `SphRigid` that solver is `RigidWorld`, whose contacts hold crates on the
-//! tank floor, its walls and each other at every substep, in an empty tank
-//! and under water, and whose friction stops a crate sliding on the floor. Run with `make test-sph-coupled-gpu`.
+//! twists in every density iteration, each question holding the impulse from
+//! before the density solve, and ends on the last answer, whose wrench is the
+//! samples' summed load. A body the solver keeps on its velocity loads like a
+//! kinematic one. Through `SphRigid` that solver is `RigidWorld`, whose
+//! contacts hold crates on the tank floor, its walls and each other at every
+//! substep, in an empty tank and under water, and whose friction stops a
+//! crate sliding on the floor. Run with `make test-sph-coupled-gpu`.
 #![cfg(feature = "gpu")]
 
 use molla_compute::Engine;
@@ -388,13 +391,39 @@ fn a_body_the_rigid_solver_keeps_on_its_velocity_moves_the_water_as_a_kinematic_
         sim.body_mut(0).angular_velocity = twist.angular;
     }
     let (mut gap, mut scale) = (0.0_f64, 0.0_f64);
-    for _ in 0..10 {
+    let mut asked = Vec::new();
+    for step in 0..10 {
+        asked.clear();
         let a = kinematic.step_fsi(&engine, DT as f32, 1).unwrap()[0];
         let b = coupled
-            .step_coupled(&engine, DT as f32, &mut |_| Ok(vec![twist]))
+            .step_coupled(&engine, DT as f32, &mut |j| {
+                asked.push(j[0]);
+                Ok(vec![twist])
+            })
             .unwrap()[0];
         gap = gap.max((a.force - b.force).length());
         scale = scale.max(a.force.length());
+        if step == 0 {
+            println!(
+                "held crate, cold start: held impulse {:.4e} N s, first density question {:.4e} N s, \
+                 {} questions",
+                asked[0].linear.length(),
+                asked[1].linear.length(),
+                asked.len()
+            );
+            assert!(
+                asked.len() > 2,
+                "the cold start never iterated the density solve"
+            );
+            assert!(
+                asked[0].linear.length() > 0.0,
+                "the moving crate holds no impulse"
+            );
+            assert_eq!(
+                asked[1], asked[0],
+                "with no pressure yet, the first density question is the held impulse"
+            );
+        }
     }
     println!(
         "held crate: largest force gap {gap:.3e} N between the coupled and the kinematic step, \
