@@ -59,6 +59,7 @@ fn driveline() -> Driveline {
             shift_time: 1.0,
         },
         diff: DiffNode::axle(Differential::Open, 0, 1),
+        pto: None,
     }
 }
 

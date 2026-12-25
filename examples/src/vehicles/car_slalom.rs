@@ -2,8 +2,8 @@ use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula, MfCoefficients,
-    TireModel, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
+    MfCoefficients, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
@@ -74,6 +74,7 @@ pub fn car_driveline() -> Driveline {
             shift_time: 0.4,
         },
         diff: DiffNode::axle(Differential::Open, 2, 3),
+        pto: None,
     }
 }
 

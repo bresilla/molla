@@ -21,7 +21,7 @@ pub mod track;
 
 pub use driveline::{
     Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox,
-    Output, TorqueConverter, TorqueCurve, WheelShaft, ackermann,
+    Output, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft, ackermann,
 };
 pub use soil_state::{
     SoilMaterialId, SoilParticleId, SoilRegionId, SoilRegionRequest, SoilResidencyLimits,
