@@ -130,6 +130,8 @@ impl Default for BarrierGpuParams {
 #[derive(Copy, Clone, Debug, Default)]
 pub struct BarrierGpuStats {
     pub newton_iters: usize,
+    /// Conjugate-gradient iterations dispatched over every Newton iteration.
+    pub cg_iters: usize,
     /// Smallest gap at any ACCEPTED iterate this step.
     pub min_gap: f32,
     pub energy: f32,
@@ -1226,6 +1228,7 @@ impl BarrierNewtonGpu {
                 }
                 self.run(&cg_plan);
                 done += iters;
+                stats.cg_iters += iters;
                 let sc = self.read_scalars()?;
                 materials::Materials::check(sc[13])?;
                 if !sc[4].is_finite() || !sc[5].is_finite() {

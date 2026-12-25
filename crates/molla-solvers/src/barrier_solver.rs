@@ -64,6 +64,8 @@ pub struct BarrierSolver {
     pub params: BarrierParams,
     /// Stats from the most recent step (viewer/diagnostics surface).
     pub last_newton_iters: usize,
+    /// Conjugate-gradient iterations of the most recent step.
+    pub last_cg_iters: usize,
     pub last_min_gap: Real,
     /// Obstacle provenance parallel to the shell's obstacle list.
     bindings: Vec<ObstacleBinding>,
@@ -99,6 +101,7 @@ impl BarrierSolver {
             gpu: None,
             params: BarrierParams::default(),
             last_newton_iters: 0,
+            last_cg_iters: 0,
             last_min_gap: Real::INFINITY,
             bindings: Vec::new(),
             springs_as_collision_edges: false,
@@ -124,6 +127,7 @@ impl BarrierSolver {
         self.built_particles = usize::MAX;
         self.built_bodies = usize::MAX;
         self.last_newton_iters = 0;
+        self.last_cg_iters = 0;
         self.last_min_gap = Real::INFINITY;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
@@ -569,6 +573,7 @@ impl BarrierSolver {
             gpu.continuation = Some(lifecycle::motion_key(state_out));
             self.built_key = Some(key.clone());
             self.last_newton_iters = stats.newton_iters;
+            self.last_cg_iters = stats.cg_iters;
             self.last_min_gap = Real::from(stats.min_gap);
             return Ok(());
         }
@@ -766,6 +771,7 @@ impl BarrierSolver {
         bq_out.copy_from_slice(&q);
         bqd_out.copy_from_slice(&qd);
         self.last_newton_iters = stats.newton_iters;
+        self.last_cg_iters = stats.cg_iters;
         self.last_min_gap = stats.min_gap;
         Ok(())
     }

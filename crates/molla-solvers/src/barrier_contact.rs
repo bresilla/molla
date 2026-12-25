@@ -22,6 +22,7 @@
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
 
+mod precondition;
 mod strain;
 mod validation;
 use molla_math::constitutive::MaterialResponse;
@@ -242,6 +243,8 @@ pub struct BarrierStepStats {
     /// True when the Newton loop hit `max_newton_iters` before the
     /// gradient tolerance.
     pub hit_iter_cap: bool,
+    /// Conjugate-gradient iterations over every Newton iteration.
+    pub cg_iters: usize,
 }
 
 /// CPU f64 barrier-Newton shell (phase-1 oracle).
@@ -1714,7 +1717,8 @@ impl BarrierShell {
             stats.newton_iters = it + 1;
 
             // PCG on H p = −g with block mass-diagonal preconditioner.
-            let p = self.pcg(&x, h, &pairs, &grad)?;
+            let (p, cg_iters) = self.pcg(&x, h, &pairs, &grad)?;
+            stats.cg_iters += cg_iters;
 
             // CCD-truncated Armijo backtracking.
             let alpha_max = self.ccd_alpha(&x, &p, &pairs);
@@ -1769,7 +1773,13 @@ impl BarrierShell {
     }
 
     /// Matrix-free PCG for `H p = −g` (H is PD: mass + PSD projections).
-    fn pcg(&self, x: &[Vec3], h: Real, pairs: &[SelfPair], grad: &[Vec3]) -> Result<Vec<Vec3>> {
+    fn pcg(
+        &self,
+        x: &[Vec3],
+        h: Real,
+        pairs: &[SelfPair],
+        grad: &[Vec3],
+    ) -> Result<(Vec<Vec3>, usize)> {
         let tangents: Vec<_> = self
             .elastic_elements
             .iter()
@@ -1779,10 +1789,11 @@ impl BarrierShell {
         let n = x.len();
         let mut p_out = vec![Vec3::ZERO; n];
         let mut r: Vec<Vec3> = grad.iter().map(|g| -*g).collect();
-        // Block mass-diagonal preconditioner.
+        // Block-Jacobi preconditioner.
+        let blocks = self.block_jacobi(x, h, pairs, &tangents);
         let precond = |r: &[Vec3], z: &mut Vec<Vec3>| {
             for i in 0..r.len() {
-                z[i] = r[i] / self.masses[i];
+                z[i] = blocks[i] * r[i];
             }
         };
         let mut z = vec![Vec3::ZERO; n];
@@ -1796,9 +1807,11 @@ impl BarrierShell {
         let r0: Real = dot(&r, &r);
         finite_scalars(&[rz, r0], "CG residual")?;
         if r0 <= 0.0 {
-            return Ok(p_out);
+            return Ok((p_out, 0));
         }
+        let mut iterations = 0;
         for _ in 0..self.params.max_cg_iters {
+            iterations += 1;
             self.hessian_mul_materials(x, h, pairs, &d, &mut hd, Some(&tangents));
             let dhd = dot(&d, &hd);
             finite_scalars(&[dhd], "CG curvature")?;
@@ -1826,7 +1839,7 @@ impl BarrierShell {
             }
         }
         finite_vectors(&p_out, "CG direction")?;
-        Ok(p_out)
+        Ok((p_out, iterations))
     }
 
     /// The ABD-coupled Newton step: ONE incremental potential over
@@ -1960,18 +1973,9 @@ impl BarrierShell {
                     .collect();
                 let mut r_b: Vec<(Vec3, Mat3)> =
                     gbody.iter().map(|(p, a)| (-*p, *a * -1.0)).collect();
+                let blocks = self.block_jacobi(&x, h, &pairs, &tangents);
                 let prec = |rv: &[Vec3], rb: &[(Vec3, Mat3)]| -> (Vec<Vec3>, Vec<(Vec3, Mat3)>) {
-                    let zv = rv
-                        .iter()
-                        .enumerate()
-                        .map(|(i, r)| {
-                            if self.proxy_of[i].is_none() {
-                                *r / self.masses[i]
-                            } else {
-                                Vec3::ZERO
-                            }
-                        })
-                        .collect();
+                    let zv = rv.iter().zip(&blocks).map(|(r, b)| *b * *r).collect();
                     let zb = rb
                         .iter()
                         .enumerate()
@@ -2000,6 +2004,7 @@ impl BarrierShell {
                 let mut hy = vec![Vec3::ZERO; n];
                 if r0 > 0.0 {
                     for _ in 0..self.params.max_cg_iters {
+                        stats.cg_iters += 1;
                         // H·d: expand, per-vertex Hessian, reduce, add
                         // body inertia + ortho blocks.
                         self.abd_expand(&d_v, &d_b, &mut full);
