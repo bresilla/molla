@@ -119,14 +119,21 @@ pub enum Integrator {
     /// [`FeatherstoneSolver::symplectic`]; counters are [`FeatherstoneSolver::symplectic_stats`].
     /// CPU only.
     SymplecticEuler,
-    /// [`Integrator::Euler`] with the velocity-product bias `v ×* (I·v)` of every body (its
-    /// Coriolis, centrifugal and gyroscopic terms) taken at the end-of-substep rates. Each
-    /// substep solves `M(q_n)·(q̇⁺ − q̇*) + h·Σᵢ Sᵢᵀ·(vᵢ⁺ ×* Iᵢ·vᵢ⁺) = 0` for every
-    /// articulation by Newton iteration, where `q̇*` is the Euler rate without that bias, `Sᵢ`
-    /// maps joint rates to the spatial velocity `vᵢ` of body `i` and `Iᵢ` is its spatial inertia
-    /// at `q_n`. A solve that does not converge retries as two half steps, up to three times,
-    /// then keeps `q̇*`. Everything else is as [`Integrator::Euler`]. Counters are
-    /// [`FeatherstoneSolver::implicit_stats`]. CPU only.
+    /// [`Integrator::Euler`] with the whole velocity-product bias `C(q, q̇)·q̇` (Coriolis,
+    /// centrifugal and gyroscopic terms) taken at the end-of-substep rates. Each substep solves
+    /// `M(q_n)·(q̇⁺ − q̇*) + h·Σᵢ Sᵢᵀ·(Iᵢ·aᵢ⁺ + vᵢ⁺ ×* Iᵢ·vᵢ⁺) = 0` for every articulation by
+    /// Newton iteration, where `q̇*` is the Euler rate without that bias, `Sᵢ` maps joint rates
+    /// to the spatial velocity `vᵢ` of body `i`, `Iᵢ` is its spatial inertia at `q_n` and `aᵢ`
+    /// is its acceleration at zero joint accelerations. A solve converges when the
+    /// kinetic-energy norm of its Newton correction is at most `1e-12` of that of the rates. A
+    /// solve that does not converge in 16 iterations retries as two half steps, up to three
+    /// deep; a piece that still fails keeps its starting rates, dropping the velocity-product
+    /// bias over that piece, and counts as a fallback, so a substep whose every piece fails
+    /// keeps `q̇*`. The step never returns an error for non-convergence. The
+    /// step cannot add kinetic energy where the joint velocity products do no work: a single
+    /// body on a fixed-base hinge, slider or ball joint, and a body on a free joint whose
+    /// centre of mass sits at the joint. Everything else is as [`Integrator::Euler`]. Counters
+    /// are [`FeatherstoneSolver::implicit_stats`]. CPU only.
     ImplicitGyroscopic,
 }
 
@@ -2002,6 +2009,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         let mut stats = crate::RowSolveStats::default();
         let mut implicit_stats = ImplicitStats::default();
         let mut implicit_inertia = Vec::new();
+        let mut implicit_translation: Vec<Option<(usize, [Vec3; 3])>> = Vec::new();
         let mut v_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut c_term = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut i_a = JointScratch::<_, LOCAL>::new(scratch_len, SpatialMatrix6::ZERO);
@@ -2034,6 +2042,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 if implicit_on { j_end - j_begin } else { 0 },
                 SpatialMatrix6::ZERO,
             );
+            implicit_translation.clear();
+            implicit_translation.resize(implicit_inertia.len(), None);
 
             v_body.reset(j_begin, j_end);
             c_term.reset(j_begin, j_end);
@@ -2124,6 +2134,16 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     let translation = motion_frame.rotation
                         * Vec3::new(qd_in[dof_idx], qd_in[dof_idx + 1], qd_in[dof_idx + 2]);
                     c_term[j].linear -= v_j.angular.cross(translation);
+                    if implicit_on {
+                        implicit_translation[j - j_begin] = Some((
+                            dof_idx,
+                            [Vec3::X, Vec3::Y, Vec3::Z].map(|axis| motion_frame.rotation * axis),
+                        ));
+                    }
+                }
+                if implicit_on && body_flags[child] & (BodyFlags::FIXED | BodyFlags::KINEMATIC) == 0
+                {
+                    c_term[j] = SpatialVector::ZERO;
                 }
 
                 // World-axis spatial inertia about the articulation origin.
@@ -2684,6 +2704,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                                 .filter(|&k| prescribed.is_none() && dof_active[j][k])
                                 .map(|k| (dof_idx + k - first, s_cols[j][k]))
                                 .collect(),
+                            translation: implicit_translation[j - j_begin]
+                                .map(|(dof, axes)| (dof - first, axes)),
                             inertia: implicit_inertia[j - j_begin],
                             prescribed,
                         }

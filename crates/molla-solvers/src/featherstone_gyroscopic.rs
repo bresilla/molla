@@ -1,7 +1,7 @@
-//! Implicit Euler step on the velocity-product bias `v ×* (I·v)` of every body of one
-//! articulation, for [`Integrator::ImplicitGyroscopic`](super::Integrator::ImplicitGyroscopic).
+//! Implicit Euler step on the velocity-product bias `C(q, q̇)·q̇` of one articulation, for
+//! [`Integrator::ImplicitGyroscopic`](super::Integrator::ImplicitGyroscopic).
 
-use crate::math::{Real, SpatialMatrix6, SpatialVector, Vec3, spatial_cross_dual};
+use crate::math::{Real, SpatialMatrix6, SpatialVector, Vec3, spatial_cross, spatial_cross_dual};
 
 const MAX_ITERATIONS: u32 = 16;
 const MAX_HALVINGS: u32 = 3;
@@ -24,7 +24,7 @@ pub struct ImplicitStats {
     pub factorizations: u64,
     /// Solves retried as two half steps.
     pub halvings: u64,
-    /// Articulation substeps that kept the rates without the bias after every retry failed.
+    /// Pieces of the deepest retry that failed and kept their starting rates without the bias.
     pub fallbacks: u64,
 }
 
@@ -41,13 +41,22 @@ impl ImplicitStats {
 }
 
 /// One joint of an articulation in parent-first order: its parent's index, its active rates
-/// with their world motion axes, its child's spatial inertia at `q_n`, and the child's
-/// velocity when that is prescribed.
+/// with their world motion axes, the first of its three translation rates with their world
+/// axes when it has them, its child's spatial inertia at `q_n`, and the child's velocity when
+/// that is prescribed.
 pub(crate) struct Joint {
     pub parent: Option<usize>,
     pub axes: Vec<(usize, SpatialVector)>,
+    pub translation: Option<(usize, [Vec3; 3])>,
     pub inertia: SpatialMatrix6,
     pub prescribed: Option<SpatialVector>,
+}
+
+/// Body velocities, joint velocities and accelerations at zero joint accelerations.
+struct Motion {
+    body: Vec<SpatialVector>,
+    joint: Vec<SpatialVector>,
+    acceleration: Vec<SpatialVector>,
 }
 
 type M6 = [[Real; 6]; 6];
@@ -65,6 +74,20 @@ fn split(v: SpatialVector) -> [Real; 6] {
 
 fn dot6(a: &[Real; 6], b: &[Real; 6]) -> Real {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
+}
+
+fn apply(m: &M6, v: SpatialVector) -> SpatialVector {
+    let s = split(v);
+    let r: [Real; 6] = std::array::from_fn(|row| dot6(&m[row], &s));
+    SpatialVector::new(Vec3::new(r[0], r[1], r[2]), Vec3::new(r[3], r[4], r[5]))
+}
+
+fn project(axis: SpatialVector, force: SpatialVector) -> Real {
+    axis.linear.dot(force.linear) + axis.angular.dot(force.angular)
+}
+
+fn translation_rate(axes: &[Vec3; 3], first: usize, x: &[Real]) -> Vec3 {
+    axes[0] * x[first] + axes[1] * x[first + 1] + axes[2] * x[first + 2]
 }
 
 fn add_skew(m: &mut M6, row: usize, col: usize, a: Vec3, sign: Real) {
@@ -102,21 +125,57 @@ struct Problem<'a> {
 type Factors = (Vec<Real>, Vec<usize>);
 
 impl Problem<'_> {
-    fn velocities(&self, x: &[Real]) -> Vec<SpatialVector> {
-        let mut v = vec![SpatialVector::ZERO; self.joints.len()];
+    /// Recursive Newton–Euler kinematics at rates `x` and zero joint accelerations; prescribed
+    /// bodies take zero acceleration.
+    fn motion(&self, x: &[Real]) -> Motion {
+        let count = self.joints.len();
+        let mut motion = Motion {
+            body: vec![SpatialVector::ZERO; count],
+            joint: vec![SpatialVector::ZERO; count],
+            acceleration: vec![SpatialVector::ZERO; count],
+        };
         for (k, joint) in self.joints.iter().enumerate() {
-            v[k] = match joint.prescribed {
-                Some(w) => w,
-                None => {
-                    let base = joint.parent.map_or(SpatialVector::ZERO, |p| v[p]);
-                    joint
-                        .axes
-                        .iter()
-                        .fold(base, |w, &(dof, axis)| w + axis.scale(x[dof]))
-                }
-            };
+            let rate = joint
+                .axes
+                .iter()
+                .fold(SpatialVector::ZERO, |w, &(dof, axis)| {
+                    w + axis.scale(x[dof])
+                });
+            motion.joint[k] = rate;
+            if let Some(w) = joint.prescribed {
+                motion.body[k] = w;
+                continue;
+            }
+            let (base, parent_acceleration) = joint
+                .parent
+                .map_or((SpatialVector::ZERO, SpatialVector::ZERO), |p| {
+                    (motion.body[p], motion.acceleration[p])
+                });
+            let v = base + rate;
+            let mut c = spatial_cross(v, rate);
+            if let Some((first, axes)) = &joint.translation {
+                c.linear -= rate.angular.cross(translation_rate(axes, *first, x));
+            }
+            motion.body[k] = v;
+            motion.acceleration[k] = parent_acceleration + c;
         }
-        v
+        motion
+    }
+
+    /// `Iᵢ·aᵢ + vᵢ ×* Iᵢ·vᵢ` of every free body; zero for prescribed bodies.
+    fn body_forces(&self, motion: &Motion) -> Vec<SpatialVector> {
+        self.joints
+            .iter()
+            .enumerate()
+            .map(|(k, joint)| match joint.prescribed {
+                Some(_) => SpatialVector::ZERO,
+                None => {
+                    let v = motion.body[k];
+                    joint.inertia.mul_sv(motion.acceleration[k])
+                        + spatial_cross_dual(v, joint.inertia.mul_sv(v))
+                }
+            })
+            .collect()
     }
 
     /// Adds every free body's entry into its parent's, leaves first; prescribed bodies keep theirs.
@@ -131,15 +190,7 @@ impl Problem<'_> {
     }
 
     fn residual(&self, x: &[Real], start: &[Real], h: Real) -> Vec<Real> {
-        let own = self
-            .joints
-            .iter()
-            .zip(self.velocities(x))
-            .map(|(joint, v)| match joint.prescribed {
-                Some(_) => SpatialVector::ZERO,
-                None => spatial_cross_dual(v, joint.inertia.mul_sv(v)),
-            })
-            .collect();
+        let own = self.body_forces(&self.motion(x));
         let forces = self.subtree_sums(own, |a, b| *a = *a + *b);
         let mut r = vec![0.0; self.n];
         for &a in &self.active {
@@ -157,25 +208,20 @@ impl Problem<'_> {
         r
     }
 
-    /// `M + h·∂(Σ Sᵀ·v ×* I·v)/∂q̇`: entry (a, b) adds `h·s_aᵀ·G·s_b`, with `G` the subtree
-    /// sum of the bias Jacobians below the deeper of the two joints.
+    /// `M + h·∂(Σ Sᵀ·(I·a + v ×* I·v))/∂q̇`, one column per active rate by forward-mode
+    /// differentiation of [`Self::motion`] and [`Self::body_forces`].
     fn jacobian(&self, x: &[Real], h: Real) -> Vec<Real> {
-        let own = self
+        let motion = self.motion(x);
+        let count = self.joints.len();
+        let bias: Vec<M6> = self
             .joints
             .iter()
-            .zip(self.velocities(x))
-            .map(|(joint, v)| match joint.prescribed {
+            .enumerate()
+            .map(|(k, joint)| match joint.prescribed {
                 Some(_) => [[0.0; 6]; 6],
-                None => bias_jacobian(v, &joint.inertia),
+                None => bias_jacobian(motion.body[k], &joint.inertia),
             })
             .collect();
-        let total = self.subtree_sums(own, |a: &mut M6, b: &M6| {
-            for (row, other) in a.iter_mut().zip(b) {
-                for (value, add) in row.iter_mut().zip(other) {
-                    *value += add;
-                }
-            }
-        });
         let n = self.n;
         let mut a = vec![0.0; n * n];
         for &r in &self.active {
@@ -183,33 +229,48 @@ impl Problem<'_> {
                 a[r * n + c] = self.mass[r * n + c];
             }
         }
-        for (deep, joint) in self.joints.iter().enumerate() {
-            let g = &total[deep];
-            let columns: Vec<(usize, [Real; 6], [Real; 6])> = joint
-                .axes
-                .iter()
-                .map(|&(dof, axis)| {
-                    let s = split(axis);
-                    let gs = std::array::from_fn(|r| dot6(&g[r], &s));
-                    let sg = std::array::from_fn(|c| (0..6).map(|k| s[k] * g[k][c]).sum());
-                    (dof, gs, sg)
-                })
-                .collect();
-            let mut upper = Some(deep);
-            while let Some(up) = upper {
-                for &(row, row_axis) in &self.joints[up].axes {
-                    let s = split(row_axis);
-                    for (col, gs, sg) in &columns {
-                        a[row * n + col] += h * dot6(&s, gs);
-                        if up != deep {
-                            a[col * n + row] += h * dot6(sg, &s);
+        let mut dv = vec![SpatialVector::ZERO; count];
+        let mut da = vec![SpatialVector::ZERO; count];
+        for (owner, column_joint) in self.joints.iter().enumerate() {
+            for &(dof, axis) in &column_joint.axes {
+                dv.fill(SpatialVector::ZERO);
+                da.fill(SpatialVector::ZERO);
+                let mut own = vec![SpatialVector::ZERO; count];
+                for k in owner..count {
+                    let joint = &self.joints[k];
+                    if joint.prescribed.is_some() {
+                        continue;
+                    }
+                    let (base, parent_acceleration) = joint
+                        .parent
+                        .map_or((SpatialVector::ZERO, SpatialVector::ZERO), |p| {
+                            (dv[p], da[p])
+                        });
+                    let d_rate = if k == owner {
+                        axis
+                    } else {
+                        SpatialVector::ZERO
+                    };
+                    let rate = motion.joint[k];
+                    dv[k] = base + d_rate;
+                    let mut dc = spatial_cross(dv[k], rate) + spatial_cross(motion.body[k], d_rate);
+                    if let Some((first, axes)) = &joint.translation {
+                        let mut d_translation = Vec3::ZERO;
+                        if k == owner && (*first..*first + 3).contains(&dof) {
+                            d_translation = axes[dof - first];
                         }
+                        dc.linear -= d_rate.angular.cross(translation_rate(axes, *first, x))
+                            + rate.angular.cross(d_translation);
+                    }
+                    da[k] = parent_acceleration + dc;
+                    own[k] = joint.inertia.mul_sv(da[k]) + apply(&bias[k], dv[k]);
+                }
+                let forces = self.subtree_sums(own, |p, q| *p = *p + *q);
+                for (joint, force) in self.joints.iter().zip(&forces) {
+                    for &(row, row_axis) in &joint.axes {
+                        a[row * n + dof] += h * project(row_axis, *force);
                     }
                 }
-                upper = match self.joints[up].prescribed {
-                    Some(_) => None,
-                    None => self.joints[up].parent,
-                };
             }
         }
         a
@@ -281,8 +342,9 @@ impl Problem<'_> {
     }
 
     /// Newton iterations from `start`, refactoring the Jacobian whenever a correction shrinks
-    /// by less than half. Accepts a converged solution whose kinetic-energy norm does not
-    /// exceed that of `start`.
+    /// by less than half. Accepts the first iterate whose correction is at most
+    /// [`TOLERANCE`] of its kinetic-energy norm; `None` after [`MAX_ITERATIONS`], on a
+    /// singular Newton matrix or on a non-finite correction.
     fn solve(&self, start: &[Real], h: Real, stats: &mut ImplicitStats) -> Option<Vec<Real>> {
         stats.solves += 1;
         let mut x = start.to_vec();
@@ -298,7 +360,7 @@ impl Problem<'_> {
             stats.max_iterations = stats.max_iterations.max(iteration);
             let size = self.norm(&dx);
             if size <= TOLERANCE * self.norm(&x) {
-                return (self.norm(&x) <= self.norm(start) * (1.0 + 1e-11)).then_some(x);
+                return Some(x);
             }
             if size > 0.5 * previous {
                 lu = self.factor(&self.jacobian(&x, h))?;
@@ -339,7 +401,7 @@ fn active_rates(joints: &[Joint]) -> Vec<usize> {
     active
 }
 
-/// True, counting a skip, when every free body's bias at `start` is at most
+/// True, counting a skip, when every free body's `I·a + v ×* I·v` at `start` is at most
 /// `1e-14·|v|·|I·v|`.
 pub(crate) fn negligible(joints: &[Joint], start: &[Real], stats: &mut ImplicitStats) -> bool {
     let problem = Problem {
@@ -348,16 +410,15 @@ pub(crate) fn negligible(joints: &[Joint], start: &[Real], stats: &mut ImplicitS
         n: start.len(),
         active: Vec::new(),
     };
+    let motion = problem.motion(start);
     let quiet = problem
-        .velocities(start)
+        .body_forces(&motion)
         .into_iter()
+        .zip(&motion.body)
         .zip(joints)
-        .all(|(v, joint)| {
-            joint.prescribed.is_some() || {
-                let momentum = joint.inertia.mul_sv(v);
-                let bias = spatial_cross_dual(v, momentum);
-                length6(bias) <= NEGLIGIBLE * length6(v) * length6(momentum)
-            }
+        .all(|((force, &v), joint)| {
+            joint.prescribed.is_some()
+                || length6(force) <= NEGLIGIBLE * length6(v) * length6(joint.inertia.mul_sv(v))
         });
     if quiet {
         stats.skips += 1;
@@ -366,7 +427,7 @@ pub(crate) fn negligible(joints: &[Joint], start: &[Real], stats: &mut ImplicitS
 }
 
 /// Rates after an implicit Euler step of length `h` from `start` on the velocity-product bias
-/// of every free body, with `mass` the row-major joint-space inertia at `q_n`.
+/// of the articulation, with `mass` the row-major joint-space inertia at `q_n`.
 pub(crate) fn implicit_rates(
     joints: &[Joint],
     mass: &[Real],
