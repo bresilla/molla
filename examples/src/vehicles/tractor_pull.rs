@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 18.0, 2.2, 0.42)),
     seconds: 12.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
