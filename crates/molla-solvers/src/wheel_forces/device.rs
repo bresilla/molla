@@ -710,3 +710,7 @@ fn read_sample(
         pressure: None,
     })
 }
+
+#[cfg(test)]
+#[path = "device_tests.rs"]
+mod tests;
