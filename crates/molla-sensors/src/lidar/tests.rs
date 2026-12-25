@@ -170,7 +170,17 @@ fn layout_moves_and_turns_each_pulse_by_its_firing_time() {
         let beam = a.origins[i] - s.origin;
         assert!((b.origins[i] - (s.origin + motion.linear * t + turn * beam)).length() < 1e-12);
         assert!((b.directions[i] - turn * a.directions[i]).length() < 1e-12);
+        let pose = motion.pose(Transform::from_translation(s.origin), t);
+        assert!((pose.transform_point(beam) - b.origins[i]).length() < 1e-12);
     }
+    assert!(motion.is_finite());
+    assert!(
+        !ScanMotion {
+            angular: Vec3::new(0.0, Real::INFINITY, 0.0),
+            ..motion
+        }
+        .is_finite()
+    );
 }
 
 #[test]
@@ -294,4 +304,39 @@ fn host_cast_clips_to_range_and_adds_seeded_noise() {
             .iter()
             .all(|h| !h.t.is_finite())
     );
+}
+
+#[test]
+fn dropout_detects_the_reference_target_out_to_its_range() {
+    let d = LidarDropout::detection(0.1, 90.0);
+    let a = 0.004;
+    let at = |t: Real| 0.1 * (-a * t).exp() / (t * t);
+    assert!((d.threshold(a) / at(90.0) - 1.0).abs() < 1e-12);
+    assert!(at(89.0) > d.threshold(a) && at(91.0) < d.threshold(a));
+    assert_eq!(LidarDropout::NONE.threshold(a), 0.0);
+    let p = LidarDropout::NONE.with_probability(0.1, 0.5, 3);
+    assert!((p.probability_at(50.0, 100.0) - 0.3).abs() < 1e-12);
+    assert_eq!(p.probability_at(500.0, 100.0), 0.5);
+    let draws: Vec<_> = (0..20_000).map(|i| p.sample(i)).collect();
+    assert!(draws.iter().all(|u| (0.0..1.0).contains(u)));
+    let mean = draws.iter().sum::<Real>() / 20_000.0;
+    assert!((mean - 0.5).abs() < 0.01, "{mean}");
+    assert_ne!(p.sample(5), LidarDropout { seed: 4, ..p }.sample(5));
+    for bad in [
+        LidarDropout::detection(-0.1, 10.0),
+        LidarDropout::detection(0.1, 0.0),
+        LidarDropout::detection(Real::NAN, 1.0),
+        p.with_probability(0.0, 1.1, 0),
+    ] {
+        assert!(bad.validate().is_err());
+    }
+    let scan = LidarScan::grid(0, ScanMetadata::new(Vec3::ZERO, 1, 1));
+    assert!(
+        scan.with_dropout(LidarDropout::detection(-1.0, 1.0))
+            .validate()
+            .is_err()
+    );
+    let flags = ReturnFlags::MISS | ReturnFlags::WEAK;
+    assert!(flags.contains(ReturnFlags::WEAK) && !flags.contains(ReturnFlags::NEAR));
+    assert!(flags.contains(ReturnFlags::NONE));
 }

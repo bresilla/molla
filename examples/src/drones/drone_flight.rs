@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust.",
     view: View::Fixed(camera([0.0, 2.3, 1.2], 4.6, 0.85, 0.30)),
     seconds: 30.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

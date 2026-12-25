@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "lever forward: the tractor pulls away and settles at the speed the pump flow less the leakage gives the motor, with no gear change; lever back through zero: the loop pressure swings negative to the relief valve and brakes the tractor on the oil alone at the relief deceleration, then backs it up at the same speed; lever at zero: it stops and stays stopped with no brakes.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 1.6, 0.5)),
     seconds: 14.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -210,10 +210,10 @@ impl Scene for Shuttle {
             let shade = if k % 2 == 0 { 0.35 } else { 0.5 };
             canvas.quad(
                 [
-                    Vec3::new(x0, car::DECAL, z - 0.5 * row),
-                    Vec3::new(x1, car::DECAL, z - 0.5 * row),
-                    Vec3::new(x1, car::DECAL, z + 0.5 * row),
-                    Vec3::new(x0, car::DECAL, z + 0.5 * row),
+                    Vec3::new(x0, 0.0, z - 0.5 * row),
+                    Vec3::new(x1, 0.0, z - 0.5 * row),
+                    Vec3::new(x1, 0.0, z + 0.5 * row),
+                    Vec3::new(x0, 0.0, z + 0.5 * row),
                 ],
                 Vec3::new(at.x, -1.0, z),
                 palette::mix(palette::LIME, palette::GRAPHITE, shade),

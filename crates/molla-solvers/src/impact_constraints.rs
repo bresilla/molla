@@ -7,7 +7,7 @@
 //! The midpoint variant pairs friction impulses with average contact velocity.
 
 use molla_core::{Error, Result};
-use molla_math::{Real, dense_solve::dense_eig_sym};
+use molla_math::Real;
 
 /// One contact occupies normal, tangent-1 and tangent-2 rows, in that order.
 #[derive(Clone, Copy, Debug)]
@@ -84,7 +84,61 @@ impl FrictionVelocity {
     }
 }
 
-fn validate(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<()> {
+/// How `validate` treats the sign of the response matrix.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Response {
+    /// Factor the matrix and reject it when indefinite.
+    Factor,
+    /// A sum of `B^T B` terms plus a nonnegative diagonal, not factored.
+    Assembled,
+}
+
+/// Iteration counts of one solve.
+#[derive(Clone, Copy, Default, Debug)]
+struct Work {
+    passes: usize,
+    sweeps: usize,
+    factored: bool,
+    /// A stall above `STALLED_ACCEPTED` kept sweeping.
+    persisted: bool,
+}
+
+/// Pivoted `L D L^T` of the unit-diagonal `scaled` matrix, pivoting on the
+/// largest remaining diagonal while it exceeds `1e-10 / n`. True when the
+/// Schur complement left over has Frobenius norm at most `1e-10`; every
+/// accepted matrix has lowest eigenvalue at least `-1e-10`.
+fn semidefinite(mut scaled: Vec<Real>, n: usize) -> bool {
+    let floor = 1e-10 / n.max(1) as Real;
+    let mut rest: Vec<usize> = (0..n).collect();
+    while let Some(k) = (0..rest.len())
+        .max_by(|&a, &b| scaled[rest[a] * (n + 1)].total_cmp(&scaled[rest[b] * (n + 1)]))
+    {
+        let p = rest[k];
+        let pivot = scaled[p * (n + 1)];
+        if !(pivot > floor) {
+            break;
+        }
+        rest.swap_remove(k);
+        let column: Vec<Real> = rest.iter().map(|&j| scaled[p * n + j]).collect();
+        for (&i, &left) in rest.iter().zip(&column) {
+            let factor = left / pivot;
+            if factor != 0. {
+                for (&j, &right) in rest.iter().zip(&column) {
+                    scaled[i * n + j] -= factor * right;
+                }
+            }
+        }
+    }
+    let remainder: Real = rest
+        .iter()
+        .flat_map(|&i| rest.iter().map(move |&j| i * n + j))
+        .map(|at| scaled[at] * scaled[at])
+        .sum();
+    remainder <= 1e-20
+}
+
+/// Checks the problem; true when it factored the response matrix.
+fn validate(gram: &[Real], free: &[Real], domains: &[Domain], response: Response) -> Result<bool> {
     let invalid = || Error::Solver("invalid impact constraint problem".into());
     let n = free.len();
     if domains.iter().map(|d| d.width()).sum::<usize>() != n
@@ -121,7 +175,8 @@ fn validate(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<()> {
             return Err(invalid());
         }
     }
-    let mut scaled = vec![0.; gram.len()];
+    let factored = response == Response::Factor;
+    let mut scaled = vec![0.; if factored { gram.len() } else { 0 }];
     for i in 0..n {
         if gram[i * n + i] < 0. {
             return Err(invalid());
@@ -134,27 +189,15 @@ fn validate(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<()> {
             {
                 return Err(invalid());
             }
-            if scale > 0. {
+            if factored && scale > 0. {
                 scaled[i * n + j] = gram[i * n + j] / scale;
             }
         }
     }
-    let (values, basis) = dense_eig_sym(&scaled, n)?;
-    if values.iter().any(|v| !v.is_finite() || *v < -1e-10) {
+    if factored && !semidefinite(scaled, n) {
         return Err(invalid());
     }
-    for i in 0..n {
-        for j in 0..n {
-            let residual = (0..n)
-                .map(|k| scaled[i * n + k] * basis[k * n + j])
-                .sum::<Real>()
-                - basis[i * n + j] * values[j];
-            if !residual.is_finite() || residual.abs() > 1e-10 * n as Real {
-                return Err(Error::Solver("impact response eigensolve failed".into()));
-            }
-        }
-    }
-    Ok(())
+    Ok(factored)
 }
 
 /// `-(A + shift I)^{-1} v` for the symmetric 2x2 `A = [a0 a1; a1 a2]`.
@@ -435,6 +478,12 @@ const CONVERGED: Real = 1e-10;
 const STALL_SWEEPS: usize = 256;
 /// Scaled residual a stalled iteration still answers with.
 const STALLED_ACCEPTED: Real = 1e-4;
+/// Sweeps of one pass after which an iteration stalled above
+/// `STALLED_ACCEPTED` fails.
+const STALL_BUDGET: usize = 4096;
+/// Growth of the largest impulse since the first stall above
+/// `STALLED_ACCEPTED` at which the iteration fails.
+const STALL_GROWTH: Real = 2.;
 
 /// Solve normal complementarity and maximum-dissipation tangent disks jointly.
 ///
@@ -442,9 +491,18 @@ const STALLED_ACCEPTED: Real = 1e-4;
 /// Normal residual is `v_n + e * min(v_incoming, 0)`. Each tangent disk has radius
 /// `mu * (base_normal_impulse + solved_normal_impulse)`. Normal complementarity
 /// does not include the derivative of that radius. An iteration that stalls
-/// above `STALLED_ACCEPTED` without a sticking fallback is an error.
+/// above `STALLED_ACCEPTED` without a sticking fallback keeps sweeping, and is
+/// an error when it is still above it after `STALL_BUDGET` sweeps or when its
+/// largest impulse grows by `STALL_GROWTH`.
 pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solution> {
-    solve_with_velocity(gram, free, domains, FrictionVelocity::PostImpact)
+    solve_with_velocity(
+        gram,
+        free,
+        domains,
+        FrictionVelocity::PostImpact,
+        Response::Factor,
+        &mut Work::default(),
+    )
 }
 
 /// Solve impact friction against the average pre/post impulse relative velocity.
@@ -455,16 +513,46 @@ pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solutio
 /// impact active set. Scalar boundary work is separate. This does not integrate
 /// compliant contact energy or track impact episodes.
 pub fn solve_midpoint(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solution> {
-    solve_with_velocity(gram, free, domains, FrictionVelocity::Midpoint)
+    solve_with_velocity(
+        gram,
+        free,
+        domains,
+        FrictionVelocity::Midpoint,
+        Response::Factor,
+        &mut Work::default(),
+    )
 }
 
+/// [`solve_midpoint`] for a `gram` that is positive semidefinite by construction.
+///
+/// Relies on `gram` being a sum of `B^T B` products of articulation mass
+/// factors plus a nonnegative diagonal. Runs every input check except the
+/// factorization that rejects indefinite matrices.
+pub(crate) fn solve_midpoint_assembled(
+    gram: &[Real],
+    free: &[Real],
+    domains: &[Domain],
+) -> Result<Solution> {
+    solve_with_velocity(
+        gram,
+        free,
+        domains,
+        FrictionVelocity::Midpoint,
+        Response::Assembled,
+        &mut Work::default(),
+    )
+}
+
+/// Records its iteration counts in `work`, also when it fails.
 fn solve_with_velocity(
     gram: &[Real],
     free: &[Real],
     domains: &[Domain],
     friction_velocity: FrictionVelocity,
+    response: Response,
+    work: &mut Work,
 ) -> Result<Solution> {
-    validate(gram, free, domains)?;
+    work.factored = validate(gram, free, domains, response)?;
     let n = free.len();
     let mut shifted = free.to_vec();
     let mut offsets = Vec::with_capacity(domains.len());
@@ -522,11 +610,15 @@ fn solve_with_velocity(
     let mut lambda = vec![0.; n];
     let mut sticking = vec![false; domains.len()];
     for _ in 0..=domains.len() {
-        lambda.fill(0.);
+        work.passes += 1;
         let (mut converged, mut stalled) = (false, false);
         // The best residual so far and the sweep that last halved it.
         let (mut best, mut best_sweep) = (Real::INFINITY, 0);
+        // The sticking fallback, once searched at a stall above the bar, and
+        // the impulse bound of the sweeps after it.
+        let (mut fallback, mut bound) = (None, Real::INFINITY);
         for sweep in 0..32768 {
+            work.sweeps += 1;
             for (b, &domain) in domains.iter().enumerate() {
                 let r = offsets[b];
                 if let Domain::Contact(c) = domain {
@@ -632,13 +724,26 @@ fn solve_with_velocity(
                 (best, best_sweep) = (residual, sweep);
             } else if sweep - best_sweep >= STALL_SWEEPS {
                 stalled = residual <= STALLED_ACCEPTED;
+                if !stalled && fallback.is_none() {
+                    fallback = Some(sticking_active_set(gram, &shifted, domains, &dynamic));
+                    bound = STALL_GROWTH * lambda.iter().fold(0., |m: Real, v| m.max(v.abs()));
+                }
+                if stalled || matches!(fallback, Some(Some(_))) || sweep + 1 >= STALL_BUDGET {
+                    break;
+                }
+                work.persisted = true;
+            }
+            if lambda.iter().any(|v| v.abs() > bound) {
+                stalled = false;
                 break;
             }
         }
         // The exact sticking set answers a small stalled problem; a larger one
         // keeps the stalled impulses when they are close enough.
         if !converged {
-            if let Some(candidate) = sticking_active_set(gram, &shifted, domains, &dynamic) {
+            let candidate =
+                fallback.unwrap_or_else(|| sticking_active_set(gram, &shifted, domains, &dynamic));
+            if let Some(candidate) = candidate {
                 lambda = candidate;
                 for (b, &domain) in domains.iter().enumerate() {
                     if matches!(domain, Domain::Contact(_)) {
@@ -654,24 +759,37 @@ fn solve_with_velocity(
                 ));
             }
         }
-        let mut promoted = false;
+        // Promoted contacts whose friction coefficient changes restart the
+        // iteration from the current impulses; otherwise the pass is final.
+        let mut changed = false;
         for (b, &domain) in domains.iter().enumerate() {
-            if matches!(domain, Domain::Contact(_)) && !dynamic[b] {
+            if let Domain::Contact(c) = domain
+                && !dynamic[b]
+            {
                 let t = offsets[b] + 1;
                 if gradient(t, &lambda).hypot(gradient(t + 1, &lambda)) * friction_velocity.factor()
                     > 1e-4
                 {
                     dynamic[b] = true;
-                    promoted = true;
+                    changed |= c.static_friction != c.dynamic_friction;
                 }
             }
         }
-        if !promoted {
-            return Ok(Solution {
+        if !changed {
+            tracing::debug!(
+                rows = n,
+                passes = work.passes,
+                sweeps = work.sweeps,
+                factored = work.factored,
+                persisted = work.persisted,
+                "impact solve"
+            );
+            let solution = Solution {
                 impulses: lambda,
                 dynamic,
                 sticking,
-            });
+            };
+            return Ok(solution);
         }
     }
     Err(Error::Solver(
@@ -1419,5 +1537,375 @@ mod tests {
             [0.]
         );
         assert!(solve(&[], &[], &[]).unwrap().impulses.is_empty());
+    }
+
+    /// Axis-aligned box: centre, mass and half extents.
+    type Body = ([Real; 3], Real, [Real; 3]);
+
+    /// `J M^-1 J^T` and `J v` for boxes touching at points with normal `+z`
+    /// and tangents `x`, `y`; each contact names its upper and lower box,
+    /// `None` for the ground.
+    fn stacked(
+        bodies: &[Body],
+        contacts: &[(Option<usize>, Option<usize>, [Real; 3])],
+        velocity: &[[Real; 6]],
+    ) -> (Vec<Real>, Vec<Real>) {
+        let mut rows = Vec::new();
+        for &(upper, lower, point) in contacts {
+            for axis in [2, 0, 1] {
+                let mut d = [0.; 3];
+                d[axis] = 1.;
+                let row: Vec<(usize, [Real; 6])> = [(upper, 1.), (lower, -1.)]
+                    .into_iter()
+                    .filter_map(|(body, sign)| {
+                        let (centre, _, _) = bodies[body?];
+                        let r = [0, 1, 2].map(|k| point[k] - centre[k]);
+                        let row = [
+                            d[0],
+                            d[1],
+                            d[2],
+                            r[1] * d[2] - r[2] * d[1],
+                            r[2] * d[0] - r[0] * d[2],
+                            r[0] * d[1] - r[1] * d[0],
+                        ];
+                        Some((body?, row.map(|v| sign * v)))
+                    })
+                    .collect();
+                rows.push(row);
+            }
+        }
+        let inverse: Vec<[Real; 6]> = bodies
+            .iter()
+            .map(|&(_, mass, h)| {
+                let [x, y, z] = h.map(|v| v * v);
+                let inertia = [y + z, x + z, x + y].map(|s| mass * s / 3.);
+                [mass, mass, mass, inertia[0], inertia[1], inertia[2]].map(|v| 1. / v)
+            })
+            .collect();
+        let n = rows.len();
+        let mut gram = vec![0.; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                for (a, x) in &rows[i] {
+                    for (b, y) in &rows[j] {
+                        if a == b {
+                            gram[i * n + j] +=
+                                (0..6).map(|k| x[k] * inverse[*a][k] * y[k]).sum::<Real>();
+                        }
+                    }
+                }
+            }
+        }
+        let free = rows
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|(b, x)| (0..6).map(|k| x[k] * velocity[*b][k]).sum::<Real>())
+                    .sum()
+            })
+            .collect();
+        (gram, free)
+    }
+
+    #[test]
+    fn redundant_contacts_give_a_rank_deficient_gram_that_is_accepted_and_solved() {
+        let (a, b, c) = (0.3, 0.2, 0.1);
+        let body = [([0., 0., c], 2., [a, b, c])];
+        let corners =
+            [[a, b], [a, -b], [-a, -b], [-a, b]].map(|[x, y]| (Some(0), None, [x, y, 0.]));
+        let normals = [0, 3, 6, 9];
+        for slide in [0., 2.] {
+            let (gram, free) = stacked(&body, &corners, &[[slide, 0., -1., 0., 0., 0.]]);
+            let domains = normals.map(|r| {
+                Domain::Contact(Contact {
+                    restitution: 0.5,
+                    moving: slide > 0.,
+                    incoming_normal_velocity: free[r],
+                    ..contact()
+                })
+            });
+            let result = solve_midpoint(&gram, &free, &domains).unwrap();
+            let after = outgoing(&gram, &free, &result);
+            for r in normals {
+                assert!(after[r] >= 0.5 - 1e-9, "{after:?}");
+                if slide == 0. {
+                    close(after[r], 0.5);
+                    assert!(after[r + 1].abs() < 1e-9 && after[r + 2].abs() < 1e-9);
+                }
+            }
+            assert!(work(&free, &after, &result) <= 1e-9);
+        }
+        let (mut gram, free) = stacked(&body, &corners, &[[0., 0., -1., 0., 0., 0.]]);
+        let domains = normals.map(|r| {
+            Domain::Contact(Contact {
+                incoming_normal_velocity: free[r],
+                ..contact()
+            })
+        });
+        let sign = [1., -1., 1., -1.];
+        let shift = 1e-8 * gram[0] / 4.;
+        for (p, &i) in normals.iter().enumerate() {
+            for (q, &j) in normals.iter().enumerate() {
+                gram[i * 12 + j] -= shift * sign[p] * sign[q];
+            }
+        }
+        assert!(matches!(
+            solve_midpoint(&gram, &free, &domains),
+            Err(Error::Solver(message)) if message.contains("invalid")
+        ));
+    }
+
+    #[test]
+    fn promotion_restarts_warm_only_when_the_friction_coefficient_changes() {
+        let mut gram = diagonal(6, 1.);
+        for (i, j, value) in [(0, 3, 0.25), (1, 4, 0.2), (0, 4, 0.1), (2, 5, -0.2)] {
+            gram[i * 6 + j] = value;
+            gram[j * 6 + i] = value;
+        }
+        let free = [-1., 3., -1., -0.5, -2., 1.];
+        for (static_friction, dynamic_friction, passes) in [(0.6, 0.4, 2), (0.5, 0.5, 1)] {
+            let domains = |moving: bool| {
+                [0, 3].map(|r| {
+                    Domain::Contact(Contact {
+                        static_friction,
+                        dynamic_friction,
+                        moving,
+                        incoming_normal_velocity: free[r],
+                        ..contact()
+                    })
+                })
+            };
+            let mut work = Work::default();
+            let promoted = solve_with_velocity(
+                &gram,
+                &free,
+                &domains(false),
+                FrictionVelocity::Midpoint,
+                Response::Factor,
+                &mut work,
+            )
+            .unwrap();
+            let reference = solve_midpoint(&gram, &free, &domains(true)).unwrap();
+            assert_eq!(work.passes, passes);
+            assert_eq!(promoted.dynamic, [true, true]);
+            for (actual, expected) in promoted.impulses.iter().zip(&reference.impulses) {
+                assert!((actual - expected).abs() <= 1e-9 * (1. + expected.abs()));
+            }
+            if passes == 1 {
+                assert_eq!(promoted.impulses, reference.impulses);
+            }
+        }
+    }
+
+    /// Running-bond wall of `columns` bricks a course, each brick falling onto
+    /// the course below and sliding, with contacts at the corners of every overlap.
+    fn falling_wall(
+        columns: usize,
+        courses: usize,
+        slide: Real,
+        grip: Real,
+    ) -> (Vec<Real>, Vec<Real>, Vec<Domain>) {
+        let half = [0.15, 0.075, 0.075];
+        let mut seed: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as Real / (1u64 << 53) as Real * 2. - 1.
+        };
+        let (mut bodies, mut velocity, mut contacts) = (Vec::new(), Vec::new(), Vec::new());
+        for course in 0..courses {
+            let shift = (course % 2) as Real * half[0];
+            let z = half[2] * (2 * course + 1) as Real;
+            for column in 0..columns {
+                let x = 2. * half[0] * column as Real + shift;
+                let index = bodies.len();
+                bodies.push(([x, 0., z], 4.05, half));
+                let fall = -0.2 * (course + 1) as Real - 0.05 * random().abs();
+                velocity.push([slide * random(), slide * random(), fall, 0., 0., 0.]);
+                let below: Vec<(Option<usize>, Real)> = if course == 0 {
+                    vec![(None, x)]
+                } else {
+                    (index - columns - column..index - column)
+                        .map(|b| (Some(b), bodies[b].0[0]))
+                        .collect()
+                };
+                for (lower, centre) in below {
+                    let (low, high) = (x.max(centre) - half[0], x.min(centre) + half[0]);
+                    if high - low > 1e-9 {
+                        for [px, py] in [
+                            [high, half[1]],
+                            [high, -half[1]],
+                            [low, -half[1]],
+                            [low, half[1]],
+                        ] {
+                            contacts.push((Some(index), lower, [px, py, z - half[2]]));
+                        }
+                    }
+                }
+            }
+        }
+        let (gram, free) = stacked(&bodies, &contacts, &velocity);
+        let domains = (0..contacts.len())
+            .map(|k| {
+                let r = 3 * k;
+                Domain::Contact(Contact {
+                    static_friction: grip,
+                    dynamic_friction: 0.7,
+                    moving: false,
+                    base_normal_impulse: 0.,
+                    restitution: 0.,
+                    incoming_normal_velocity: free[r],
+                })
+            })
+            .collect();
+        (gram, free, domains)
+    }
+
+    #[test]
+    fn falling_wall_impact_work_stays_bounded() {
+        for (columns, courses, slide, grip, passes, sweeps, persisted) in [
+            (10, 3, 1., 0.7, 1, 308, false),
+            (10, 3, 0.3, 0.9, 2, 1474, false),
+            (4, 7, 0., 0.7, 1, 972, false),
+            (4, 7, 0.6, 0.7, 1, 1007, true),
+        ] {
+            let (gram, free, domains) = falling_wall(columns, courses, slide, grip);
+            assert!(free.len() >= 500);
+            let mut work = Work::default();
+            solve_with_velocity(
+                &gram,
+                &free,
+                &domains,
+                FrictionVelocity::Midpoint,
+                Response::Assembled,
+                &mut work,
+            )
+            .unwrap();
+            assert_eq!(work.persisted, persisted);
+            assert!(!work.factored);
+            assert!(work.passes <= passes, "{work:?}");
+            assert!(4 * work.sweeps <= 5 * sweeps, "{work:?}");
+        }
+    }
+
+    #[test]
+    fn a_stall_above_the_bar_fails_after_the_sweep_budget() {
+        let mut gram = vec![0.; 16];
+        for i in 0..3 {
+            gram[i * 5] = 1.;
+        }
+        let free = [-2., 0.3, 0., 20.];
+        let domains = [
+            Domain::Contact(Contact {
+                incoming_normal_velocity: -2.,
+                ..contact()
+            }),
+            Domain::Bilateral,
+        ];
+        let mut work = Work::default();
+        let result = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::Midpoint,
+            Response::Factor,
+            &mut work,
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Solver(message)) if message.contains("did not converge")
+        ));
+        assert!(work.persisted);
+        assert_eq!((work.passes, work.sweeps), (1, STALL_BUDGET));
+    }
+
+    #[test]
+    fn a_diverging_stall_fails_when_its_impulses_grow() {
+        let gram = [1.; 4];
+        let free = [-0.02, 0.];
+        let domains = [Domain::Nonnegative, Domain::Bilateral];
+        let mut work = Work::default();
+        let result = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::PostImpact,
+            Response::Factor,
+            &mut work,
+        );
+        assert!(matches!(
+            result,
+            Err(Error::Solver(message)) if message.contains("did not converge")
+        ));
+        assert!(work.persisted);
+        assert!(work.sweeps < STALL_BUDGET / 2, "{work:?}");
+    }
+
+    /// `blocks` approaching contacts on `dofs` unit-mass dofs with a random
+    /// contact Jacobian and free velocity drawn from `seed`.
+    fn random_contacts(
+        seed: u64,
+        blocks: usize,
+        dofs: usize,
+    ) -> (Vec<Real>, Vec<Real>, Vec<Domain>) {
+        let mut seed = seed;
+        let mut random = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as Real / (1u64 << 53) as Real * 2. - 1.
+        };
+        let n = 3 * blocks;
+        let jacobian: Vec<Real> = (0..n * dofs).map(|_| random()).collect();
+        let gram = (0..n * n)
+            .map(|at| {
+                let (i, j) = (at / n, at % n);
+                (0..dofs)
+                    .map(|k| jacobian[i * dofs + k] * jacobian[j * dofs + k])
+                    .sum()
+            })
+            .collect();
+        let mut free: Vec<Real> = (0..n).map(|_| random()).collect();
+        let mu = 0.3 + 0.7 * random().abs();
+        let domains = (0..blocks)
+            .map(|b| {
+                free[3 * b] = -0.1 - random().abs();
+                Domain::Contact(Contact {
+                    static_friction: mu,
+                    dynamic_friction: mu,
+                    moving: false,
+                    base_normal_impulse: 0.,
+                    restitution: 0.,
+                    incoming_normal_velocity: free[3 * b],
+                })
+            })
+            .collect();
+        (gram, free, domains)
+    }
+
+    #[test]
+    fn a_stall_above_the_bar_takes_the_sticking_set_at_once() {
+        let (gram, free, domains) = random_contacts(267, 4, 6);
+        let mut work = Work::default();
+        let solution = solve_with_velocity(
+            &gram,
+            &free,
+            &domains,
+            FrictionVelocity::Midpoint,
+            Response::Assembled,
+            &mut work,
+        )
+        .unwrap();
+        let shifted: Vec<Real> = free
+            .iter()
+            .enumerate()
+            .map(|(i, v)| if i % 3 == 0 { *v } else { 2. * v })
+            .collect();
+        let sticking = sticking_active_set(&gram, &shifted, &domains, &[false; 4]).unwrap();
+        assert_eq!(solution.impulses, sticking);
+        assert!(!work.persisted);
+        assert_eq!(work.passes, 1);
+        assert!(work.sweeps < 2 * STALL_SWEEPS, "{work:?}");
     }
 }

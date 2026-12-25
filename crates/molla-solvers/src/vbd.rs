@@ -50,7 +50,7 @@ use std::collections::HashMap;
 use super::Solver;
 
 mod bending;
-mod bodies;
+pub(crate) mod bodies;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
@@ -182,14 +182,19 @@ pub struct VbdSolver {
     /// soft contacts" readout, which is exactly what the unified
     /// count means.
     pub last_vt_contact_count: usize,
+    /// Soft contact pairs of the last detection on the CPU backend.
+    last_soft_pair_count: usize,
     /// Stage 33 — cross-mesh BVH, lazily built on the first substep
     /// (`None` until then). Refit per substep; rebuilt only when
     /// the soft-surface tri count changes.
     pub(crate) soft_bvh: Option<crate::geometry::SoftBvh>,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
-    /// Normal forces of the soft contact pairs at the end of the last substep.
-    vt_loads: HashMap<super::vbd_soft_pairs::PairKey, Real>,
+    /// Tensions and penalties of the cable segment springs.
+    cable_stretch: super::vbd_cable_stretch::CableStretch,
+    /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
+    /// substep.
+    vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
     backend: VbdBackend,
@@ -208,7 +213,7 @@ impl Default for VbdSolver {
 
 impl VbdSolver {
     /// CPU backend (used by tests + as a fallback). molla is GPU-first
-    /// — prefer [`Self::new_gpu`] for any user-facing scene.
+    /// — prefer `Self::new_gpu` (`gpu` feature) for any user-facing scene.
     #[must_use]
     pub fn new_cpu() -> Self {
         Self {
@@ -223,8 +228,10 @@ impl VbdSolver {
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
+            last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
@@ -289,8 +296,10 @@ impl VbdSolver {
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
+            last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
@@ -414,6 +423,19 @@ impl VbdSolver {
     #[must_use]
     pub fn last_soft_contact_count(&self) -> usize {
         self.last_vt_contact_count
+    }
+
+    /// Soft contact pairs, in contact or not, of the last detection of the last step. The GPU
+    /// backend reads the count back from the device.
+    pub fn last_soft_pair_count(&self) -> Result<usize> {
+        match &self.backend {
+            VbdBackend::Cpu => Ok(self.last_soft_pair_count),
+            #[cfg(feature = "gpu")]
+            VbdBackend::Gpu(gpu) => match &gpu.soft_vt_kernel {
+                Some(kernel) => Ok(kernel.pair_count()? as usize),
+                None => Ok(0),
+            },
+        }
     }
 
     /// Refresh the per-spring stiffness table from `model`. Call
@@ -542,7 +564,7 @@ impl Solver for VbdSolver {
                     damping: self.contact_damping,
                     friction_epsilon: self.friction_epsilon,
                 };
-                let soft_contact = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
+                let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 for _ in 0..n_sub {
                     let bvh = self
@@ -568,6 +590,9 @@ impl Solver for VbdSolver {
                         Some(loads) if loads.len() == model.particle_count => loads,
                         slot => slot.insert(bodies::FrictionLoads::new(model.particle_count)),
                     };
+                    if !self.cable_stretch.fits(model.spring_count) {
+                        self.cable_stretch = super::vbd_cable_stretch::CableStretch::new(model)?;
+                    }
                     cpu_step(
                         model,
                         &p_in,
@@ -577,6 +602,7 @@ impl Solver for VbdSolver {
                         &mut vt,
                         &mut redetect,
                         &mut self.seed_accel,
+                        &mut self.cable_stretch,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -590,14 +616,9 @@ impl Solver for VbdSolver {
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
-                        self.vt_loads.clear();
-                        for pair in &vt.pairs {
-                            if let Some(gap) = vt.gap(pair, &p_out, &p_in) {
-                                self.vt_loads
-                                    .insert(pair.key, law.barrier(gap.depth, vt.margin).0);
-                            }
-                        }
+                        self.vt_loads = vt.memory(&p_out, &inv_mass, dt_sub, &law);
                         self.last_vt_contact_count = self.vt_loads.len();
+                        self.last_soft_pair_count = vt.pairs.len();
                         vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
                     }
                     // Plasticity return-mapping pass per tet (uses the
@@ -906,7 +927,7 @@ impl VbdSolver {
         );
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
-        let has_vt = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
+        let has_vt = model.has_soft_contact() && self.contact_stiffness > 0.0;
         if has_vt {
             if gpu.soft_bvh_gpu.is_none() {
                 gpu.soft_bvh_gpu = Some(crate::kernels::SoftBvhGpu::new(
@@ -1314,6 +1335,7 @@ pub(crate) fn cpu_step(
     soft: &mut super::vbd_soft_pairs::SoftPairs,
     redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
+    cables: &mut super::vbd_cable_stretch::CableStretch,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1426,6 +1448,7 @@ pub(crate) fn cpu_step(
             }
         })
         .collect();
+    cables.begin((spring_a, spring_b), inv_mass, &stiffness, dt);
 
     let dt2 = dt * dt;
 
@@ -1587,11 +1610,22 @@ pub(crate) fn cpu_step(
                         continue;
                     }
                     let kk = stiffness[s];
-                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let outer = mat3_outer(diff, diff);
                     let inv_l2 = 1.0 / (len * len);
                     let outer_scaled = mat3_scale(outer, inv_l2);
                     let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
+                    if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
+                        f += diff * (-tension / len);
+                        h = mat3_add(
+                            h,
+                            mat3_add(
+                                mat3_scale(outer_scaled, penalty),
+                                mat3_scale(bracket, (tension / len).max(0.0)),
+                            ),
+                        );
+                        continue;
+                    }
+                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let l0_l = (rest / len).min(1.0);
                     let h_self =
                         mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
@@ -1818,9 +1852,10 @@ pub(crate) fn cpu_step(
                 // Soft contact pairs, in any of their four roles.
                 for &(k, role) in soft.of(v) {
                     let pair = &soft.pairs[k as usize];
-                    if let Some(gap) = soft.gap(pair, &x, &x_prev) {
+                    if let Some(push) = soft.push(pair, &x, &x_prev, inv_mass, dt, &law) {
+                        let gap = push.gap;
                         let (fc, hc) = law.respond(
-                            law.barrier(gap.depth, soft.margin),
+                            (push.force, push.stiffness),
                             gap.depth,
                             gap.normal,
                             gap.slip,
@@ -1941,6 +1976,9 @@ pub(crate) fn cpu_step(
             }
             continue;
         }
+
+        soft.ramp(&x, inv_mass, dt, law.stiffness);
+        cables.update(&x, (spring_a, spring_b), spring_rest, &stiffness);
 
         // Hard-mode AVBD dual update — once per outer iteration,
         // bump `λ` by the residual penetration. Negative λ would

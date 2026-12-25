@@ -6,8 +6,8 @@ most) at 30 frames per second, checks its own physical invariants and can record
 
 ```text
 molla-examples list [--topic T] [--names]
-molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
-molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]
+molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
+molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
 molla-examples run NAME
 ```
 
@@ -23,6 +23,11 @@ make example NAME=pendulum              # live playback: Space pauses, R restart
 Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper cannot load
 the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
 
+`--zoom-out K` records from K times the scene's camera distance, for checking far-field
+rendering such as ground markings over the floor. The renderer draws the gallery floor with
+a depth bias, so it loses depth ties to anything drawn on it or just above it at every
+distance, and scenes draw ground markings at y = 0.
+
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
 
@@ -30,10 +35,18 @@ line says what to look for and lists every check with its value and PASS or FAIL
 
 Every scene runs the generic checks:
 
-- simulated time completed: the run reached the full 10 s. A step error or a spent wall
-  budget (the spec's `budget`, 300 s for most scenes, `--budget` overrides it) halts the
-  run, and the rest of the video repeats the last frame with a `HALTED:` line. `list` marks
-  scenes with a longer budget as long scenes;
+- simulated time completed: the run reached the full 10 s. A step error or a spent budget
+  (the spec's `limits.budget`, 300 s by default, `--budget` overrides it) halts the run, and
+  the rest of the video repeats the last frame with a `HALTED:` line. The budget counts the
+  process's CPU time, so a loaded machine gives the same result as a quiet one; GPU scenes
+  count wall time, which covers their GPU waits. A CPU-budgeted run blocked without
+  computing still halts after ten budgets of wall time. The summary line prints both CPU
+  and wall seconds. `list` marks scenes with a longer budget as long scenes;
+- build finished in budget: the budget clock starts when the scene's build returns, so a
+  cold GPU pipeline compile is not charged to the simulation. The build has its own
+  wall-time budget (the spec's `limits.build_budget`, 600 s by default); a build past it
+  fails the run before the first frame. Every run prints its build time on its own line,
+  and `list` marks scenes with a longer build budget as slow builds;
 - non-finite frames: no NaN or infinity in the state;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
@@ -57,6 +70,9 @@ Each scene adds its own invariants:
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
 | `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
 | `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
+| `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
+| `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
+| `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
 | `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
@@ -65,8 +81,9 @@ Each scene adds its own invariants:
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
    `use crate::harness::prelude::*;`, set `pub const SPEC: Spec` (name, `about`, `look_for`,
-   `view`, `seconds`, `budget`, `gpu`, `build`; `gpu: true` when the build creates a GPU
-   engine) and implement `Scene`:
+   `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
+   engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
+   change one limit, so limits added later need no edit to the scene) and implement `Scene`:
    - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;

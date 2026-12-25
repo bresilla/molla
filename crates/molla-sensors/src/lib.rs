@@ -97,8 +97,8 @@ pub use image_processing::{
 pub mod device_results;
 pub mod lidar;
 pub use lidar::{
-    AerialScanMetadata, Beam, Firing, HostScan, LidarPattern, LidarScan, PulseLayout, RangeNoise,
-    ScanMetadata, ScanMotion, cast_host,
+    AerialScanMetadata, Beam, Firing, HostScan, LidarDropout, LidarPattern, LidarScan, OusterModel,
+    PulseLayout, RangeNoise, ReturnFlags, ScanMetadata, ScanMotion, cast_host,
 };
 #[cfg(feature = "gpu")]
 pub mod lidar_storage;
@@ -139,8 +139,8 @@ pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
 pub mod scheduler;
 pub mod texture;
 pub use texture::{
-    ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler, TextureWrap, primitive_uv,
-    triangle_uv,
+    LidarReflectivity, ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler,
+    TextureWrap, luminance, primitive_uv, triangle_uv,
 };
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;
@@ -162,6 +162,14 @@ pub use device_results::{
     SensorCommandBatch, SensorCommandStats, SensorFrame, SensorFrameChannel, SensorFramePool,
     SensorFramePoolConfig, SensorFramePoolStats, SensorSubmission,
 };
+#[cfg(feature = "gpu")]
+pub mod camera_motion;
+#[cfg(feature = "gpu")]
+pub use camera_motion::{MotionVector, WORLD_BODY_ID};
+pub mod camera_noise;
+pub use camera_noise::CameraNoise;
+pub mod camera_shutter;
+pub use camera_shutter::CameraShutter;
 #[cfg(feature = "gpu")]
 pub mod camera_storage;
 #[cfg(feature = "gpu")]
@@ -220,6 +228,6 @@ pub use snapshot::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
-    TiledCameraConfig,
+    Box3D, CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics,
+    PixelBox, ShapeBoxes, TiledCamera, TiledCameraConfig,
 };

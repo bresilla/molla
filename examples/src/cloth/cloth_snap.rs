@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     look_for: "seen from under the sheet, each patch stops flat against it within one step; the video holds 1 s on that step, then pulls back to show in dashed violet the same step run with contact off, which the springs carry 2 to 3 m past the sheet; sheet cells glow amber to coral by how deep the cloth sits in the 10 mm contact margin, the pressed patch hottest; the crosswise strip stops under the pinned strip where only their edges meet, and a start threaded through the sheet is refused at build.",
     view: View::Fixed(camera([-1.05, SHEET_Y, 0.0], 1.2, 0.35, -0.85)),
     seconds: 12.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
