@@ -143,10 +143,12 @@ fn drives(scene: &RigidScene, arts: &[usize], span: Real) -> Result<Vec<ImpactDr
             if !impedance.is_finite() || impedance <= 0. {
                 continue;
             }
+            let cap = caps.get(dof).copied().unwrap_or(Real::INFINITY) * span;
             drives.push(ImpactDrive {
                 dof,
                 impedance,
-                cap: caps.get(dof).copied().unwrap_or(Real::INFINITY) * span,
+                bias: 0.,
+                bounds: [-cap, cap],
             });
         }
     }
@@ -463,6 +465,7 @@ impl ImpactCache {
         dt: Real,
         forces: &mut [ContactForce],
         readings: &mut ConstraintReadings,
+        efforts: &mut [crate::featherstone::JointEffort],
         selected: Option<&[bool]>,
     ) -> Result<bool> {
         for sample in &self.samples {
@@ -534,19 +537,48 @@ impl ImpactCache {
                 ImpactConstraint::Nonnegative(row)
             });
         }
-        let drives = drives(scene, &arts, dt)?;
-        let result = match apply_impact_with_drives(model, &mut state, &constraints, &drives) {
-            Ok(result) => result,
-            // An impact the solver cannot settle is left to the contact springs.
-            Err(Error::Solver(message)) if message.contains("did not converge") => {
-                return Ok(false);
-            }
-            Err(e) => {
-                return Err(Error::Solver(format!(
-                    "runtime impact velocity response: {e}"
-                )));
-            }
-        };
+        // The solved drives and brakes of the impacting articulations meet it with their laws.
+        let before = state.joint_qd.host()?.to_vec();
+        let offsets = model.joint_dof_offset.host()?;
+        let starts = model.articulation_start.host()?;
+        let couplings: Vec<_> = arts
+            .iter()
+            .flat_map(|&art| {
+                let dofs = offsets[starts[art] as usize] as usize
+                    ..offsets[starts[art + 1] as usize] as usize;
+                crate::joint_drives::couplings(
+                    efforts,
+                    dofs,
+                    &before,
+                    dt,
+                    &crate::joint_drives::Pins::new(),
+                )
+            })
+            .collect();
+        let drives: Vec<_> = couplings
+            .iter()
+            .map(|row| ImpactDrive {
+                dof: row.dof,
+                impedance: 1. / row.softness,
+                bias: -(row.offset + before[row.dof]),
+                bounds: row.bounds,
+            })
+            .collect();
+        let (result, impulses) =
+            match apply_impact_with_drives(model, &mut state, &constraints, &drives) {
+                Ok(result) => result,
+                // An impact the solver cannot settle is left to the contact springs.
+                Err(Error::Solver(message)) if message.contains("did not converge") => {
+                    return Ok(false);
+                }
+                Err(e) => {
+                    return Err(Error::Solver(format!(
+                        "runtime impact velocity response: {e}"
+                    )));
+                }
+            };
+        let coupled: Vec<_> = couplings.into_iter().zip(impulses).collect();
+        crate::joint_drives::absorb(efforts, &coupled, dt);
         for (block, &id) in ids.iter().enumerate() {
             let sample = &self.samples[id];
             let impulse = result.contact_impulses[block].unwrap();

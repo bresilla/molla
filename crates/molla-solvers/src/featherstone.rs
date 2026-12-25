@@ -1344,8 +1344,10 @@ impl FeatherstoneSolver {
             dt,
             &mut self.contact_forces,
             readings,
+            &mut self.substep_efforts,
             selected,
         )? {
+            self.joint_efforts.clone_from(&self.substep_efforts);
             let model = scene.model();
             let mut projected = input.clone_host()?;
             projected.joint_qd.host_mut()?.fill(0.);
