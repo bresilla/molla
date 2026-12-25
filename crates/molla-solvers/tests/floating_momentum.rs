@@ -12,11 +12,6 @@ use molla_solvers::rigid_world::RigidWorld;
 const DT: f64 = 0.01;
 const STEPS: usize = 300;
 const STOP: f64 = 0.4;
-const INTEGRATORS: [Integrator; 3] = [
-    Integrator::Euler,
-    Integrator::SymplecticEuler,
-    Integrator::Rk4,
-];
 
 /// The hinge turns freely, or stops at ±[`STOP`]; a massless collider on the
 /// root sends the stops through the deferred correction.
@@ -115,7 +110,7 @@ fn center(world: &RigidWorld, bodies: [BodyHandle; 2]) -> Vec3 {
 
 #[test]
 fn free_flight_keeps_world_momentum_under_every_integrator() {
-    for integrator in INTEGRATORS {
+    for integrator in Integrator::ALL {
         for substeps in [1, 4] {
             for spin in [Vec3::ZERO, Vec3::new(0.5, 0.3, 0.)] {
                 let (mut world, bodies) = floating(Vec3::ZERO, spin, 6., Hinge::Free);
@@ -173,7 +168,7 @@ fn rk4_without_transport_keeps_world_momentum_to_its_truncation() {
 #[test]
 fn gravity_changes_linear_momentum_by_its_impulse_under_every_integrator() {
     let gravity = Vec3::new(0., -9.81, 0.);
-    for integrator in INTEGRATORS {
+    for integrator in Integrator::ALL {
         for substeps in [1, 4] {
             let (mut world, bodies) = floating(gravity, Vec3::new(0.5, 0.3, 0.), 6., Hinge::Free);
             world.solver.integrator = integrator;
@@ -206,7 +201,7 @@ fn gravity_changes_linear_momentum_by_its_impulse_under_every_integrator() {
 
 #[test]
 fn stops_keep_world_momentum_under_every_integrator() {
-    for integrator in INTEGRATORS {
+    for integrator in Integrator::ALL {
         for substeps in [1, 4] {
             for spin in [Vec3::ZERO, Vec3::new(0.5, 0.3, 0.)] {
                 for collider in [false, true] {
