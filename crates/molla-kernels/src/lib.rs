@@ -162,8 +162,6 @@ pub use soil_gpu_identity::validate_soil_device;
 #[cfg(feature = "gpu")]
 mod contact_terrain;
 #[cfg(feature = "gpu")]
-mod tire_bekker;
-#[cfg(feature = "gpu")]
 mod vbd_cloth;
 #[cfg(feature = "gpu")]
 pub mod world_reset;
@@ -292,12 +290,6 @@ pub use tiled_camera::{
     CameraShadeLight, CameraShadeParams, CameraShadowBindings, CameraShadowKernel,
     CameraShadowParams, CameraTraceBindings, CameraTraceKernel, CameraTraceParams,
     MAX_SHADE_LIGHTS,
-};
-#[cfg(feature = "gpu")]
-pub use tire_bekker::{
-    TireBekkerContactCell, TireBekkerFemTerrainOwner, TireBekkerGpuInput, TireBekkerGpuKernel,
-    TireBekkerGpuOutput, TireBekkerGpuResidentTerrain, TireBekkerResidentOutput,
-    tire_bekker_reference_writeback,
 };
 #[cfg(feature = "gpu")]
 pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};

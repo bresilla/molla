@@ -1,0 +1,17 @@
+//! Joints and linkages: hinges, sliders, ball joints and closed loops.
+
+pub mod cartpole;
+pub mod chain_stairs;
+pub mod double_pendulum;
+pub mod four_bar;
+pub mod pendulum;
+
+use crate::catalog::Entry;
+
+pub const EXAMPLES: &[Entry] = &[
+    Entry::Scene(&pendulum::SPEC),
+    Entry::Scene(&double_pendulum::SPEC),
+    Entry::Scene(&cartpole::SPEC),
+    Entry::Scene(&four_bar::SPEC),
+    Entry::Scene(&chain_stairs::SPEC),
+];
