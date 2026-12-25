@@ -132,7 +132,10 @@ pub(crate) fn sample_cpu(
         time_offset: (substep + 1) as Real * dt,
         sample_dt: dt,
     };
-    for contact in contacts.iter().filter(|contact| contact.acted) {
+    for contact in contacts
+        .iter()
+        .filter(|contact| contact.acted && !contact.law_owned)
+    {
         for (body, sign) in contact.bodies.into_iter().zip([-1.0, 1.0]) {
             add_load(
                 scene,

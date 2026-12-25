@@ -716,7 +716,24 @@ impl RigidWorld {
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
                 let weight = (sub_dt * segment.completed as Real) / dt;
                 readings.accumulate(segment.readings, weight, dt);
-                contacts.extend(segment.contacts);
+                // Track-law contacts report the law force in place of the
+                // device rows, which leave them out of the solve.
+                let law = track_step.take_law_readings();
+                let pair = |r: &crate::penalty_contact::ContactForce| {
+                    let mut key = r.colliders.map(|c| c.map(|s| s.index()));
+                    key.sort();
+                    key
+                };
+                let owned: std::collections::BTreeSet<_> = law.iter().map(pair).collect();
+                contacts.extend(
+                    segment
+                        .contacts
+                        .into_iter()
+                        .filter(|r| !owned.contains(&pair(r))),
+                );
+                if segment.completed > 0 {
+                    contacts.extend(law);
+                }
                 if let Some(reactions) = segment.reactions {
                     for (owner, mean) in reactions.means {
                         let total = frame.means.entry(owner).or_default();

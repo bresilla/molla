@@ -290,6 +290,7 @@ impl ImpactCache {
                 return Err(Error::Solver("invalid impact collider index".into()));
             }
             if depth < 0.
+                || contacts.law_force.get(i).is_some_and(Option::is_some)
                 || shapes.iter().any(|&s| {
                     s == u32::MAX
                         || shape_flags[s as usize] & ShapeFlags::SENSOR != 0

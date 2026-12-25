@@ -34,6 +34,9 @@ pub struct ContactForce {
     /// Total normal and tangential force on the second collider in newtons.
     pub force_on_b: Vec3,
     pub acted: bool,
+    /// The force is the one a force law outside the contact solve applies
+    /// (track belts), and the contact solve skips this contact.
+    pub law_owned: bool,
 }
 
 /// Add spring, compression damping and regularized Coulomb friction to body wrenches.
@@ -189,9 +192,16 @@ fn eval_contacts(
         });
         let active =
             !inactive && bodies[0] != bodies[1] && depth[c] > 0.0 && dynamic.iter().any(|&d| d);
+        let law = contacts.law_force.get(c).copied().flatten();
         let mut normal_force = 0.0;
         let mut force = Vec3::ZERO;
-        if active {
+        if let Some(law) = law.filter(|_| active) {
+            normal_force = law.dot(normal);
+            force = law;
+            if !force.is_finite() {
+                return Err(Error::Solver("non-finite contact law force".into()));
+            }
+        } else if active && law.is_none() {
             let relative = speeds[1] - speeds[0];
             let vn = relative.dot(normal);
             let belt = belts[1] - belts[0];
@@ -225,12 +235,12 @@ fn eval_contacts(
             penetration: depth[c],
             friction: friction[c],
             static_friction: mu_static,
-            friction_regime: if active && regularized && friction[c] > 0.0 {
+            friction_regime: if active && regularized && law.is_none() && friction[c] > 0.0 {
                 FrictionRegime::Regularized
             } else {
                 FrictionRegime::Inactive
             },
-            applied_friction: if active && regularized {
+            applied_friction: if active && regularized && law.is_none() {
                 friction[c]
             } else {
                 0.0
@@ -240,7 +250,8 @@ fn eval_contacts(
             sample_dt: 0.0,
             normal_impulse: 0.0,
             force_on_b: force,
-            acted: active && force.length_squared() > 0.0,
+            acted: active && (law.is_some() || force.length_squared() > 0.0),
+            law_owned: law.is_some(),
         });
     }
     for reading in &readings {

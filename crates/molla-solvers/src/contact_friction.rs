@@ -135,7 +135,7 @@ pub(crate) fn prepare(
     let planes = planes(readings);
     let mut contacts = Vec::new();
     for (index, reading) in readings.iter().enumerate() {
-        if reading.normal_force <= 0.0 {
+        if reading.normal_force <= 0.0 || reading.law_owned {
             continue;
         }
         let point = match planes.get(&reading.colliders) {

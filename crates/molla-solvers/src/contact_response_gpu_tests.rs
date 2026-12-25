@@ -164,6 +164,7 @@ fn rows(model: &Model, state: &State, reverse: bool) -> (Vec<NormalContactRow>, 
             normal_impulse: 0.2,
             force_on_b: normal * 20.0,
             acted: true,
+            law_owned: false,
         });
     }
     (rows, readings)
