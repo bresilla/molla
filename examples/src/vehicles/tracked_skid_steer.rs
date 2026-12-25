@@ -1,4 +1,3 @@
-use crate::harness::car::DECAL;
 use crate::harness::prelude::*;
 use crate::harness::tracked::{self, CoulombTrack, Tracked, TrackedSpec};
 use molla_solvers::tracked::TrackedInput;
@@ -156,10 +155,10 @@ impl Scene for SkidSteer {
             let half = 0.12;
             canvas.quad(
                 [
-                    p + Vec3::new(-half, DECAL, -half),
-                    p + Vec3::new(half, DECAL, -half),
-                    p + Vec3::new(half, DECAL, half),
-                    p + Vec3::new(-half, DECAL, half),
+                    p + Vec3::new(-half, 0.0, -half),
+                    p + Vec3::new(half, 0.0, -half),
+                    p + Vec3::new(half, 0.0, half),
+                    p + Vec3::new(-half, 0.0, half),
                 ],
                 p - Vec3::Y,
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.25),
