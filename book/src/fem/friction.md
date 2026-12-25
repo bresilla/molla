@@ -247,6 +247,16 @@ contact. The disk caps are \\( \mu_s \lambda_n \\) (sticking) or
    impulses.
 3. Repeat step 2, up to `CAP_ROUNDS = 8` solves.
 
+Rounds after the first in step 2 keep the island's prepared rows and
+change only the disk radii. Each one starts its Newton solve from the
+joint rates the previous round ended at. The proximal passes still
+start from zero force. On the brick-wall debris islands this cuts the
+Newton iterations per round by about two thirds. The warm round's rates
+and normal impulses differ from a cold solve of the same round by no
+more than a cold solve differs from itself when the input rates are
+changed by \\( 10^{-15} \\) of their largest value. The tangent impulses
+of redundant contacts, whose split the rows do not pin, can differ more.
+
 A disk binds when its tangent impulse reaches its cap. The rounds stop
 when no binding cap moves by more than `CAP_TOLERANCE = 1e-7` times
 the island's largest binding cap.
