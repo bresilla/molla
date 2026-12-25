@@ -35,6 +35,8 @@ const ATTENUATION: f64 = 0.004;
 const PANEL: (usize, usize) = (360, 110);
 const ROSETTE_PANEL: usize = 150;
 const ROSETTE_FOV: f64 = 38.4;
+/// Angular rounding of a unit direction read back as f32, eight f32 epsilons (deg).
+const CONE_TOLERANCE: f64 = 8.0 * f32::EPSILON as f64 * (180.0 / std::f64::consts::PI);
 const ACCUMULATE: usize = 10;
 /// Cell of the rosette coverage grid (deg).
 const CELL: f64 = 0.25;
@@ -113,7 +115,7 @@ struct Stats {
     intensity_error: f64,
     misses: usize,
     layout_mismatches: usize,
-    cone_outside: usize,
+    cone_angle: f64,
     coverage: Option<f64>,
 }
 
@@ -357,7 +359,7 @@ impl Presets {
         for pulse in 0..n {
             let d = out.pulse_direction(pulse);
             let off = d.angle_between(Vec3::X).to_degrees();
-            self.stats.cone_outside += usize::from(off > 0.5 * ROSETTE_FOV + 1e-6);
+            self.stats.cone_angle = self.stats.cone_angle.max(off);
             let (az, el) = bearing(d);
             frame.push((az, el));
             dots.push((az, el, panel::turbo(f64::from(pulse) / f64::from(n))));
@@ -521,10 +523,10 @@ impl Scene for Presets {
                 "",
             ),
             Check::at_most(
-                "Mid-40 pulses outside the 38.4 degree cone",
-                s.cone_outside as f64,
-                0.0,
-                "",
+                "Mid-40 largest pulse angle off its axis",
+                s.cone_angle,
+                0.5 * ROSETTE_FOV + CONE_TOLERANCE,
+                "deg",
             ),
             Check::at_least(
                 "Mid-40 cells covered by 10 frames over one frame",
