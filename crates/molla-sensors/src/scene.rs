@@ -8,7 +8,7 @@ pub use crate::scene_identity::{
     SceneIdentitySnapshot, SensorBodyHandle, SensorSceneRemap, SensorShapeHandle,
 };
 use crate::scene_trace::SceneTrace;
-use crate::texture::{ShapeTexture, Texture};
+use crate::texture::{LidarReflectivity, ShapeTexture, Texture};
 use molla_compute::Engine;
 use molla_core::{BodyId, Error, Result};
 use molla_math::{Real, Transform, Vec3};
@@ -88,6 +88,7 @@ pub struct SensorScene {
     appearance: wgpu::Buffer,
     textures: Vec<Texture>,
     shape_textures: Vec<Option<ShapeTexture>>,
+    reflectivity: Vec<Option<LidarReflectivity>>,
     mesh_uvs: Vec<Vec<[f32; 2]>>,
     source_meshes: HashMap<u32, u32>,
     masks: Buffer<u32>,
@@ -100,6 +101,11 @@ pub struct SensorScene {
 }
 
 impl SensorScene {
+    /// `vec4` words of the appearance buffer per shape id, ahead of the texels.
+    pub const APPEARANCE_WORDS_PER_SHAPE: usize = 6;
+    /// Bytes of one appearance `vec4` word.
+    pub const APPEARANCE_WORD_BYTES: u64 = 16;
+
     pub fn from_model(
         engine: &Engine,
         source: &Model,
@@ -444,7 +450,9 @@ impl SensorScene {
             ))
             .collect();
         let shape_textures = vec![None; all_colors.len()];
-        let appearance = appearance_buffer(&device, &all_colors, &shape_textures, &[])?;
+        let reflectivity = vec![None; all_colors.len()];
+        let appearance =
+            appearance_buffer(&device, &all_colors, &shape_textures, &reflectivity, &[])?;
         Ok(Self {
             device,
             model,
@@ -455,6 +463,7 @@ impl SensorScene {
             appearance,
             textures: Vec::new(),
             shape_textures,
+            reflectivity,
             mesh_uvs,
             source_meshes,
             masks: uploaded(
@@ -608,8 +617,8 @@ impl SensorScene {
     }
 
     /// Store `texture` as texture `id`: an existing id is replaced, `texture_count()` appends.
-    /// Cameras sample it on shapes bound with [`Self::set_shape_texture`]; LiDAR intensity
-    /// keeps the plain shape color.
+    /// Cameras sample it on shapes bound with [`Self::set_shape_texture`], and LiDAR reads
+    /// its luminance there or through [`Self::set_shape_reflectivity`].
     pub fn set_texture(&mut self, engine: &Engine, id: u32, texture: Texture) -> Result<()> {
         self.check_engine(engine)?;
         let mut textures = self.textures.clone();
@@ -623,8 +632,13 @@ impl SensorScene {
                 )));
             }
         }
-        self.appearance =
-            appearance_buffer(&self.device, &self.colors, &self.shape_textures, &textures)?;
+        self.appearance = appearance_buffer(
+            &self.device,
+            &self.colors,
+            &self.shape_textures,
+            &self.reflectivity,
+            &textures,
+        )?;
         self.textures = textures;
         Ok(())
     }
@@ -669,6 +683,44 @@ impl SensorScene {
         self.shape_textures.get(shape as usize).copied().flatten()
     }
 
+    /// Set the LiDAR reflectivity of shape id `shape`, or return it to the luminance of its
+    /// camera albedo with `None`. Deformable and particle-cloud ids take a value only.
+    pub fn set_shape_reflectivity(
+        &mut self,
+        engine: &Engine,
+        shape: u32,
+        reflectivity: Option<LidarReflectivity>,
+    ) -> Result<()> {
+        self.check_engine(engine)?;
+        if shape as usize >= self.colors.len() {
+            return Err(Error::Build(format!("sensor scene: no shape id {shape}")));
+        }
+        if let Some(r) = &reflectivity {
+            r.validate()?;
+            match r.texture {
+                Some(_) if shape as usize >= self.model.shape_count => {
+                    return Err(Error::Build(format!(
+                        "sensor scene: shape {shape} has no UVs for a reflectivity texture"
+                    )));
+                }
+                Some(t) if t.texture as usize >= self.textures.len() => {
+                    return Err(Error::Build(format!(
+                        "sensor scene: no texture {}",
+                        t.texture
+                    )));
+                }
+                _ => {}
+            }
+        }
+        self.reflectivity[shape as usize] = reflectivity;
+        self.write_shape_appearance(engine.queue().expect("checked engine"));
+        Ok(())
+    }
+
+    pub fn shape_reflectivity(&self, shape: u32) -> Option<LidarReflectivity> {
+        self.reflectivity.get(shape as usize).copied().flatten()
+    }
+
     /// Replace the vertex UVs of model mesh `mesh`, one per vertex. Meshes start at zero UVs,
     /// heightfields at `(x / (nx - 1), z / (nz - 1))` of their grid.
     pub fn set_mesh_uvs(&mut self, engine: &Engine, mesh: u32, uvs: &[[f32; 2]]) -> Result<()> {
@@ -707,7 +759,12 @@ impl SensorScene {
     }
 
     fn write_shape_appearance(&self, queue: &wgpu::Queue) {
-        let entries = shape_entries(&self.colors, &self.shape_textures, &self.textures);
+        let entries = shape_entries(
+            &self.colors,
+            &self.shape_textures,
+            &self.reflectivity,
+            &self.textures,
+        );
         queue.write_buffer(&self.appearance, 0, bytemuck::cast_slice(&entries));
     }
 
@@ -793,34 +850,55 @@ impl SensorScene {
 /// Shape entries of the appearance buffer, in `vec4` words.
 ///
 /// - Entry `k < n` is `[r, g, b, record]` of shape id `k`; record 0 is untextured.
-/// - Records start at `n + 2k`: `[scale, offset]`, then `[first texel, width, height, sampler]`.
-/// - Texels follow at `3n`, texture after texture, one linear `[r, g, b, 0]` each.
+/// - Camera records start at `n + 2k`: `[scale, offset]`, then `[first texel, width, height,
+///   sampler]`.
+/// - Entry `3n + k` is `[reflectivity, record, 0, 0]`, a negative reflectivity reading the
+///   albedo luminance; its texture record starts at `4n + 2k`.
+/// - Texels follow at `APPEARANCE_WORDS_PER_SHAPE * n`, texture after texture, one linear
+///   `[r, g, b, 0]` each.
 fn shape_entries(
     colors: &[Vec3],
     bindings: &[Option<ShapeTexture>],
+    reflectivity: &[Option<LidarReflectivity>],
     textures: &[Texture],
 ) -> Vec<[u32; 4]> {
     let n = colors.len();
     let mut first = Vec::with_capacity(textures.len());
-    let mut next = 3 * n as u64;
+    let mut next = (SensorScene::APPEARANCE_WORDS_PER_SHAPE * n) as u64;
     for texture in textures {
         first.push(next as u32);
         next += u64::from(texture.width()) * u64::from(texture.height());
     }
-    let mut out = vec![[0u32; 4]; 3 * n];
-    for (k, (color, binding)) in colors.iter().zip(bindings).enumerate() {
-        let c = color.as_vec3();
-        let record = binding.map_or(0, |_| (n + 2 * k) as u32);
-        out[k] = [c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), record];
-        if let Some(b) = binding {
-            let t = &textures[b.texture as usize];
-            out[n + 2 * k] = [b.scale[0], b.scale[1], b.offset[0], b.offset[1]].map(f32::to_bits);
-            out[n + 2 * k + 1] = [
+    let record = |b: &ShapeTexture| {
+        let t = &textures[b.texture as usize];
+        [
+            [b.scale[0], b.scale[1], b.offset[0], b.offset[1]].map(f32::to_bits),
+            [
                 first[b.texture as usize],
                 t.width(),
                 t.height(),
                 t.sampler.bits(),
-            ];
+            ],
+        ]
+    };
+    let mut out = vec![[0u32; 4]; SensorScene::APPEARANCE_WORDS_PER_SHAPE * n];
+    for (k, color) in colors.iter().enumerate() {
+        let c = color.as_vec3();
+        let camera = bindings[k].map_or(0, |_| (n + 2 * k) as u32);
+        out[k] = [c.x.to_bits(), c.y.to_bits(), c.z.to_bits(), camera];
+        if let Some(b) = &bindings[k] {
+            out[n + 2 * k..n + 2 * k + 2].copy_from_slice(&record(b));
+        }
+        let lidar = reflectivity[k];
+        let texture = lidar.and_then(|r| r.texture);
+        out[3 * n + k] = [
+            lidar.map_or(-1.0f32, |r| r.value).to_bits(),
+            texture.map_or(0, |_| (4 * n + 2 * k) as u32),
+            0,
+            0,
+        ];
+        if let Some(b) = &texture {
+            out[4 * n + 2 * k..4 * n + 2 * k + 2].copy_from_slice(&record(b));
         }
     }
     out
@@ -830,9 +908,10 @@ fn appearance_buffer(
     device: &wgpu::Device,
     colors: &[Vec3],
     bindings: &[Option<ShapeTexture>],
+    reflectivity: &[Option<LidarReflectivity>],
     textures: &[Texture],
 ) -> Result<wgpu::Buffer> {
-    let mut words = shape_entries(colors, bindings, textures);
+    let mut words = shape_entries(colors, bindings, reflectivity, textures);
     for texture in textures {
         words.extend(
             texture
@@ -844,7 +923,7 @@ fn appearance_buffer(
     if words.is_empty() {
         words.push([0; 4]);
     }
-    let bytes = words.len() as u64 * 16;
+    let bytes = words.len() as u64 * SensorScene::APPEARANCE_WORD_BYTES;
     let limits = device.limits();
     if bytes > limits.max_storage_buffer_binding_size || bytes > limits.max_buffer_size {
         return Err(Error::Build(
