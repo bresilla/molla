@@ -19,7 +19,7 @@ fn stop_mass_response(
     inverse: ptr<function, StopBlocks>,
     force: ptr<function, StopScalars>,
 ) -> StopScalars {
-    if n==1u && root_response_paired {
+    if ISOLATED_ROOT_JOINTS && n==1u && root_response_paired {
         var result: StopScalars;
         fk_pair_rounding=true;
         for (var r=0u; r<(*counts)[0]; r++) {

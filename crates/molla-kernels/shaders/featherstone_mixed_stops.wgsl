@@ -1,5 +1,8 @@
 const MAX_MIXED_STOP_ROWS: u32 = 1u;
-const QUATERNION_JOINTS: bool = true;
+const FREE_JOINTS: bool = true;
+const MIXED_STOP_JOINTS: bool = true;
+const PARTIAL_LOCK_JOINTS: bool = true;
+const ISOLATED_ROOT_JOINTS: bool = true;
 struct MixedStopRow { joint: u32, gradient: array<f32, 6> }
 alias MixedStopRows = array<MixedStopRow, MAX_MIXED_STOP_ROWS>;
 alias MixedStopBounds = array<f32, MAX_MIXED_STOP_ROWS>;
@@ -250,7 +253,7 @@ fn mixed_append(k: u32, offset: u32, gradient: vec3<f32>, lower: f32, upper: f32
 }
 fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advance: f32,
     stops: ptr<function, MixedStopRows>, lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>, rows: ptr<function, u32>) -> bool {
-    if !QUATERNION_JOINTS { return false; }
+    if !MIXED_STOP_JOINTS { return false; }
     if mixed_angular_lock_count(j)==3u { return true; }
     let infinity=bitcast<f32>(0x7f800000u);
     let angular=mixed_angular_offset(j);
@@ -264,7 +267,7 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
     let matrix=mat3x3<f32>(quat_rotate(q,vec3<f32>(1.0,0.0,0.0)),
         quat_rotate(q,vec3<f32>(0.0,1.0,0.0)),quat_rotate(q,vec3<f32>(0.0,0.0,1.0)));
     let cy=length(vec2<f32>(matrix[0].x,matrix[1].x));
-    let pair=mixed_angular_lock_count(j)==2u;
+    let pair=PARTIAL_LOCK_JOINTS && mixed_angular_lock_count(j)==2u;
     var free_axis=0u;
     if pair {
         for (var axis=0u; axis<3u; axis++) { if !mixed_point_axis(j,axis) { free_axis=axis; } }
@@ -285,7 +288,7 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
         return mixed_append(k,angular,coordinate.xyz,lower_gap/advance,upper_gap/advance,stops,lo,hi,rows);
     }
     let y=atan2(matrix[2].x,cy);
-    let pitch_pole=mixed_point_axis(j,1u) && abs(cos(lower.y))<=1.9073486328125e-6;
+    let pitch_pole=PARTIAL_LOCK_JOINTS && mixed_point_axis(j,1u) && abs(cos(lower.y))<=1.9073486328125e-6;
     if pitch_pole && !pair {
         let geometry=mixed_pitch_alignment(j,rotation);
         if geometry.info.z!=0u { return false; }
@@ -298,7 +301,7 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
     let geometry=mixed_euler_geometry(j,rotation,lower,upper);
     if degenerate && !pitch_pole {
         for (var axis=0u; axis<3u; axis+=2u) {
-            if !pair && mixed_point_axis(j,axis) {
+            if PARTIAL_LOCK_JOINTS && !pair && mixed_point_axis(j,axis) {
                 let plane=mixed_point_plane(j,rotation,axis);
                 if !mixed_append(k,angular,plane.xyz,-plane.w/advance,-plane.w/advance,stops,lo,hi,rows) { return false; }
             }
@@ -449,7 +452,7 @@ fn react_mixed_stops(
     inverse: ptr<function, StopBlocks>,
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
-    if !QUATERNION_JOINTS { return false; }
+    if !MIXED_STOP_JOINTS { return false; }
     for (var iteration=0u; iteration<uniforms.stop_iterations; iteration++) {
         var converged=false;
         if !react_mixed_stops_iteration(begin,n,counts,sl,sa,ul,ua,inverse,acceleration,&converged) { return false; }

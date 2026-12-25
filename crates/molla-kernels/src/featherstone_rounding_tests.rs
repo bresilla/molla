@@ -1160,7 +1160,7 @@ fn articulation_comparison_with_program(
                     device,
                     articulation_scratch_capacity(&offsets),
                     mixed,
-                    true,
+                    super::JointShape::FULL,
                 )
             })
         });

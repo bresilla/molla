@@ -646,16 +646,18 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
     #[test]
     fn production_passes_validate_with_matching_scratch_layout() {
-        for (joints, rows, paired, quaternion_joints) in [
-            (1, 1, false, true),
-            (4, 1, false, true),
-            (4, 6, true, true),
-            (32, 1, false, true),
-            (32, 1, false, false),
-            (4, 1, true, false),
-        ] {
+        let shapes = (0..16).map(|bits| super::super::JointShape {
+            free: bits & 1 != 0,
+            mixed_stops: bits & 2 != 0,
+            partial_locks: bits & 4 != 0,
+            isolated_roots: bits & 8 != 0,
+        });
+        let cases = [(1, 1, false), (32, 1, false), (4, 6, true)]
+            .into_iter()
+            .flat_map(|(j, r, p)| shapes.clone().map(move |s| (j, r, p, s)));
+        for (joints, rows, paired, joint_shape) in cases {
             let source = super::super::rates::dispatch_source(
-                &super::super::program_source(joints, rows, paired, quaternion_joints),
+                &super::super::program_source(joints, rows, paired, joint_shape),
                 paired,
             );
             let split = super::split(&source, true);

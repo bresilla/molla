@@ -217,8 +217,8 @@ mod drift_backend;
 use drift_backend::DriftBackend;
 
 #[cfg(test)]
-#[path = "featherstone_quaternion_joint_tests.rs"]
-mod quaternion_joint_tests;
+#[path = "featherstone_joint_shape_tests.rs"]
+mod joint_shape_tests;
 
 #[cfg(test)]
 #[path = "featherstone_concurrent_tests.rs"]
@@ -296,7 +296,7 @@ mod joint_types;
 pub struct FeatherstoneKernel {
     drift_backend: DriftBackend,
     specialized_joint_types: Option<std::sync::Arc<[u32]>>,
-    quaternion_joints: bool,
+    joint_shape: JointShape,
     split_acceleration: bool,
     external_prediction_only: bool,
     pipeline: Vec<wgpu::ComputePipeline>,
@@ -355,7 +355,7 @@ pub struct FeatherstoneKernel {
 
 struct FeatherstoneProgram {
     specialized_joint_types: Option<std::sync::Arc<[u32]>>,
-    quaternion_joints: bool,
+    joint_shape: JointShape,
     split_acceleration: bool,
     external_prediction_only: bool,
     paired_rates: bool,
@@ -606,7 +606,7 @@ impl FeatherstoneProgram {
         device: &wgpu::Device,
         joint_capacity: u32,
         mixed_stop_rows: usize,
-        quaternion_joints: bool,
+        joint_shape: JointShape,
     ) -> Self {
         Self::with_options(
             device,
@@ -618,7 +618,7 @@ impl FeatherstoneProgram {
             false,
             None,
             None,
-            quaternion_joints,
+            joint_shape,
         )
     }
 
@@ -632,7 +632,7 @@ impl FeatherstoneProgram {
         unrestricted: bool,
         cache: Option<&wgpu::PipelineCache>,
         specialized_joint_types: Option<&[u32]>,
-        quaternion_joints: bool,
+        joint_shape: JointShape,
     ) -> Self {
         let shared = rounding == FeatherstoneRounding::ExperimentalShared;
         assert!(!unrestricted || paired_rates);
@@ -664,7 +664,7 @@ impl FeatherstoneProgram {
             paired_rates,
             cache,
             specialized_joint_types,
-            quaternion_joints,
+            joint_shape,
         )
     }
 
@@ -712,7 +712,7 @@ impl FeatherstoneProgram {
             paired_rates,
             None,
             None,
-            true,
+            JointShape::FULL,
         )
     }
 
@@ -727,7 +727,7 @@ impl FeatherstoneProgram {
         paired_rates: bool,
         cache: Option<&wgpu::PipelineCache>,
         specialized_joint_types: Option<&[u32]>,
-        quaternion_joints: bool,
+        joint_shape: JointShape,
     ) -> Self {
         let construction_trace =
             std::env::var_os("MOLLA_GPU_CONSTRUCTION_TRACE").map(|_| std::time::Instant::now());
@@ -827,7 +827,7 @@ impl FeatherstoneProgram {
             trace("wide program ready");
             return Self {
                 specialized_joint_types: None,
-                quaternion_joints: true,
+                joint_shape: JointShape::FULL,
                 split_acceleration: false,
                 external_prediction_only: false,
                 paired_rates: false,
@@ -856,12 +856,7 @@ impl FeatherstoneProgram {
             );
             assert!(bytes <= device.limits().max_compute_workgroup_storage_size);
         }
-        let source = program_source(
-            joint_capacity,
-            mixed_stop_rows,
-            paired_rates,
-            quaternion_joints,
-        );
+        let source = program_source(joint_capacity, mixed_stop_rows, paired_rates, joint_shape);
         #[cfg(test)]
         let source = if matches!(
             passes,
@@ -1171,7 +1166,7 @@ impl FeatherstoneProgram {
         trace("program ready");
         Self {
             specialized_joint_types: specialized_joint_types.map(std::sync::Arc::from),
-            quaternion_joints,
+            joint_shape,
             split_acceleration: passes == FeatherstonePasses::PairedUnrestricted,
             external_prediction_only: passes == FeatherstonePasses::PairedExternalPrediction,
             paired_rates,
@@ -1318,7 +1313,7 @@ fn program_source(
     joint_capacity: u32,
     mixed_stop_rows: usize,
     paired_rates: bool,
-    quaternion_joints: bool,
+    joint_shape: JointShape,
 ) -> String {
     let source = format!(
         "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
@@ -1343,8 +1338,29 @@ fn program_source(
         &format!("const MAX_MIXED_STOP_ROWS: u32 = {mixed_stop_rows}u;"),
     )
     .replace(
-        "const QUATERNION_JOINTS: bool = true;",
-        &format!("const QUATERNION_JOINTS: bool = {quaternion_joints};"),
+        "const FREE_JOINTS: bool = true;",
+        &format!("const FREE_JOINTS: bool = {};", joint_shape.free),
+    )
+    .replace(
+        "const MIXED_STOP_JOINTS: bool = true;",
+        &format!(
+            "const MIXED_STOP_JOINTS: bool = {};",
+            joint_shape.mixed_stops
+        ),
+    )
+    .replace(
+        "const PARTIAL_LOCK_JOINTS: bool = true;",
+        &format!(
+            "const PARTIAL_LOCK_JOINTS: bool = {};",
+            joint_shape.partial_locks
+        ),
+    )
+    .replace(
+        "const ISOLATED_ROOT_JOINTS: bool = true;",
+        &format!(
+            "const ISOLATED_ROOT_JOINTS: bool = {};",
+            joint_shape.isolated_roots
+        ),
     );
     if paired_rates {
         rates::shader_source(&source)
@@ -1538,35 +1554,125 @@ fn unrestricted_drift(model: &Model) -> Result<bool> {
             .all(|v| v.is_infinite()))
 }
 
-/// Whether any joint carries a quaternion (ball, D6, free, distance); without one the mixed stop
-/// solve and the isolated root inverse are compiled out.
-fn quaternion_joints(model: &Model) -> bool {
-    let Ok(kinds) = model.joint_type.host() else {
-        return true;
-    };
-    kinds.iter().any(|&kind| {
-        kind == molla_sim::JointType::Ball as u32
-            || kind == molla_sim::JointType::D6 as u32
-            || kind == molla_sim::JointType::Free as u32
-            || kind == molla_sim::JointType::Distance as u32
-    })
+/// Joint kinds a module is compiled for, derived from the model; code for absent kinds is
+/// compiled out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JointShape {
+    /// Any free joint.
+    free: bool,
+    /// Any ball, D6 or distance joint: the mixed stop solve.
+    mixed_stops: bool,
+    /// Any ball or D6 joint with one or two locked angular axes: drive locks and partial-lock stop rows.
+    partial_locks: bool,
+    /// Any one-joint articulation rooted on the world through a ball or six-dof joint: the isolated
+    /// root inverse.
+    isolated_roots: bool,
 }
 
-/// Module-shape part of a program cache key; the wide module ignores rows and the quaternion-joint flag.
+impl JointShape {
+    const FULL: Self = Self {
+        free: true,
+        mixed_stops: true,
+        partial_locks: true,
+        isolated_roots: true,
+    };
+
+    fn of(model: &Model) -> Self {
+        let host = (|| {
+            Some((
+                model.joint_type.host().ok()?,
+                model.joint_enabled.host().ok()?,
+                model.joint_dof_offset.host().ok()?,
+                model.joint_limit_lower.host().ok()?,
+                model.joint_limit_upper.host().ok()?,
+                model.joint_parent.host().ok()?,
+            ))
+        })();
+        let Some((kinds, enabled, offsets, lower, upper, parents)) = host else {
+            return Self::FULL;
+        };
+        let is = |kind: u32, joint: molla_sim::JointType| kind == joint as u32;
+        let locked = |dof: usize| {
+            let (lo, hi) = (lower.get(dof), upper.get(dof));
+            lo.zip(hi)
+                .is_some_and(|(lo, hi)| lo.is_finite() && hi.is_finite() && (hi - lo).abs() < 1e-12)
+        };
+        let mut shape = Self {
+            free: false,
+            mixed_stops: false,
+            partial_locks: false,
+            isolated_roots: false,
+        };
+        let starts = match model.articulation_count {
+            0 => vec![0, model.joint_count as u32],
+            _ => match model.articulation_start.host() {
+                Ok(starts) => starts.to_vec(),
+                Err(_) => return Self::FULL,
+            },
+        };
+        for range in starts.windows(2) {
+            let joint = range[0] as usize;
+            if range[1] as usize != joint + 1 || parents.get(joint).is_none_or(|&p| p >= 0) {
+                continue;
+            }
+            let dofs = offsets
+                .get(joint + 1)
+                .zip(offsets.get(joint))
+                .map_or(0, |(e, s)| e - s);
+            let ball = kinds
+                .get(joint)
+                .is_some_and(|&k| is(k, molla_sim::JointType::Ball));
+            shape.isolated_roots |= dofs == 6 || (ball && dofs == 3);
+        }
+        for (joint, &kind) in kinds.iter().enumerate() {
+            use molla_sim::JointType::{Ball, D6, Distance, Free};
+            shape.free |= is(kind, Free);
+            shape.mixed_stops |= is(kind, Ball) || is(kind, D6) || is(kind, Distance);
+            let angular = match kind {
+                k if is(k, Ball) => 0,
+                k if is(k, D6) => 3,
+                _ => continue,
+            };
+            let first = offsets.get(joint).map_or(0, |&o| o as usize) + angular;
+            let count = (first..first + 3).filter(|&dof| locked(dof)).count();
+            shape.partial_locks |=
+                enabled.get(joint).is_some_and(|&e| e != 0) && matches!(count, 1 | 2);
+        }
+        shape
+    }
+
+    /// Whether a module of this shape runs every joint of `other`.
+    fn covers(self, other: Self) -> bool {
+        (self.free || !other.free)
+            && (self.mixed_stops || !other.mixed_stops)
+            && (self.partial_locks || !other.partial_locks)
+            && (self.isolated_roots || !other.isolated_roots)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn key(self) -> String {
+        format!(
+            "free_joints={};mixed_stop_joints={};partial_lock_joints={};isolated_root_joints={}",
+            self.free, self.mixed_stops, self.partial_locks, self.isolated_roots
+        )
+    }
+}
+
+/// Module-shape part of a program cache key; the wide module ignores rows and the joint shape.
 #[cfg(not(target_arch = "wasm32"))]
 fn shape_key(
     joint_capacity: u32,
     mixed_rows: usize,
-    quaternion_joints: bool,
+    joint_shape: JointShape,
     execution: FeatherstoneExecution,
 ) -> String {
     let wide = execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32;
-    let (joints, rows, quaternion_joints) = match (wide, joint_capacity <= 32) {
-        (false, _) => (joint_capacity, mixed_rows, quaternion_joints),
-        (true, true) => (32, 0, true),
-        (true, false) => (128, 0, true),
+    let (joints, rows, shape) = match (wide, joint_capacity <= 32) {
+        (false, _) => (joint_capacity, mixed_rows, joint_shape),
+        (true, true) => (32, 0, JointShape::FULL),
+        (true, false) => (128, 0, JointShape::FULL),
     };
-    format!("joints={joints};mixed_rows={rows};quaternion_joints={quaternion_joints}")
+    format!("joints={joints};mixed_rows={rows};{}", shape.key())
 }
 
 fn kernel_configuration(model: &Model) -> (Vec<u32>, usize) {
@@ -1622,7 +1728,7 @@ impl FeatherstoneKernel {
             device,
             articulation_scratch_capacity(&art_offsets),
             mixed_rows,
-            quaternion_joints(model),
+            JointShape::of(model),
         );
         Self::from_program(device, queue, model, art_offsets, mixed_rows, &program)
     }
@@ -1677,7 +1783,7 @@ impl FeatherstoneKernel {
         DriftBackend::select(true, false, false, false).validate_features(device.features())?;
         let (offsets, rows) = kernel_configuration(model);
         let capacity = articulation_scratch_capacity(&offsets);
-        let quaternion_joints = quaternion_joints(model);
+        let joint_shape = JointShape::of(model);
         if offsets.len().saturating_sub(1)
             > device.limits().max_compute_workgroups_per_dimension as usize
         {
@@ -1697,14 +1803,19 @@ impl FeatherstoneKernel {
                 true,
                 cache,
                 None,
-                quaternion_joints,
+                joint_shape,
             ))
         };
         #[cfg(not(target_arch = "wasm32"))]
         let program = engine.cached_gpu_program(
             &format!(
-                "external-prediction;capacity={capacity};rows={rows};quaternion_joints={};drift={}",
-                quaternion_joints || capacity > 32,
+                "external-prediction;capacity={capacity};rows={rows};{};drift={}",
+                if capacity > 32 {
+                    JointShape::FULL
+                } else {
+                    joint_shape
+                }
+                .key(),
                 Self::paired_drift_build_variant()
             ),
             build,
@@ -1734,7 +1845,7 @@ impl FeatherstoneKernel {
             .validate_features(device.features())?;
         let (art_offsets, mixed_rows) = kernel_configuration(model);
         let joint_capacity = articulation_scratch_capacity(&art_offsets);
-        let quaternion_joints = quaternion_joints(model);
+        let joint_shape = JointShape::of(model);
         let specialized_joint_types = if execution == FeatherstoneExecution::ExperimentalJointTypes
         {
             let kinds = model.joint_type.host()?;
@@ -1768,7 +1879,7 @@ impl FeatherstoneKernel {
         #[cfg(not(target_arch = "wasm32"))]
         let variant = format!(
             "{};rounding={};execution={};paired_rates={paired_rates};unrestricted={unrestricted};joint_types={specialized_joint_types:?};paired_drift={}",
-            shape_key(joint_capacity, mixed_rows, quaternion_joints, execution),
+            shape_key(joint_capacity, mixed_rows, joint_shape, execution),
             rounding.label(),
             execution.label(),
             Self::paired_drift_build_variant()
@@ -1785,7 +1896,7 @@ impl FeatherstoneKernel {
                 unrestricted,
                 cache,
                 specialized_joint_types,
-                quaternion_joints,
+                joint_shape,
             ))
         })?;
         #[cfg(target_arch = "wasm32")]
@@ -1799,7 +1910,7 @@ impl FeatherstoneKernel {
             unrestricted,
             engine.pipeline_cache(),
             specialized_joint_types,
-            quaternion_joints,
+            joint_shape,
         );
         Ok(Self::from_program(
             device,
@@ -1920,7 +2031,7 @@ impl FeatherstoneKernel {
         Self {
             pipeline,
             specialized_joint_types: program.specialized_joint_types.clone(),
-            quaternion_joints: program.quaternion_joints,
+            joint_shape: program.joint_shape,
             split_acceleration: program.split_acceleration,
             external_prediction_only: program.external_prediction_only,
             execution: program.execution,
@@ -2515,9 +2626,9 @@ impl FeatherstoneKernel {
         if model.joint_count == 0 {
             return Ok(());
         }
-        if !self.quaternion_joints && quaternion_joints(model) {
+        if !self.joint_shape.covers(JointShape::of(model)) {
             return Err(Error::Gpu(
-                "ball, D6, free or distance joints need the quaternion-joint kernel; recreate the kernel"
+                "the model has joint kinds this kernel was compiled without; recreate the kernel"
                     .into(),
             ));
         }
