@@ -1,6 +1,6 @@
 // MLS-MPM granular solver on a block-sparse grid: block activation, P2G,
-// grid update with frictional colliders, G2P with Drucker-Prager return
-// mapping, and particle reordering. Grid nodes live in 4x4x4 blocks whose
+// grid update with frictional colliders, G2P with Mohr-Coulomb or Drucker-Prager
+// return mapping, and particle reordering. Grid nodes live in 4x4x4 blocks whose
 // slots come from an open-addressing hash of the block key, rebuilt every
 // substep from the particle stencils.
 // The prelude (prepended by the host) defines `GridAtom`, `grid_add`,
@@ -39,7 +39,7 @@ struct Material {
     elastic: vec4<f32>,
     // hardening h0, h1, h2, h3 in degrees; h0 < 0 disables hardening
     hardening: vec4<f32>,
-    // cohesion, tensile strength (Pa), unused, unused
+    // cohesion, tensile strength (Pa), 1 for the Drucker-Prager cone else Mohr-Coulomb, unused
     cohesion: vec4<f32>,
 }
 
@@ -762,13 +762,65 @@ struct Cone {
     alpha: f32,
     k: f32,
     tension: f32,
+    // 1 for the Drucker-Prager cone, 0 for the Mohr-Coulomb pyramid
+    cone: f32,
+    // sin(phi) of the pyramid
+    sin_phi: f32,
+    // 2 c cos(phi)
+    coulomb: f32,
 }
 
 fn cone_of(phi_deg: f32, cohesion: vec4<f32>) -> Cone {
     let alpha = dp_alpha(phi_deg);
     let k = dp_intercept(phi_deg, cohesion.x);
     let tension = select(cohesion.y, min(cohesion.y, k / (3.0 * alpha)), alpha > 0.0);
-    return Cone(alpha, k, tension);
+    let r = radians(phi_deg);
+    return Cone(alpha, k, tension, cohesion.z, sin(r), 2.0 * cohesion.x * cos(r));
+}
+
+// Isochoric return of log strains `e` onto the Mohr-Coulomb pyramid at their
+// trace: along (-1, 0, 1) in sorted principal strains onto the main face,
+// or along two such directions onto the edge it would cross, multipliers
+// clamped at zero. Returns the strains and the plastic step length in w.
+fn mohr_coulomb(e: vec3<f32>, mu: f32, lambda: f32, cone: Cone) -> vec4<f32> {
+    let s = cone.sin_phi;
+    let tr = e.x + e.y + e.z;
+    var i1 = 0u;
+    var i2 = 1u;
+    var i3 = 2u;
+    var v = e;
+    if v[i2] > v[i1] { let t = i1; i1 = i2; i2 = t; }
+    if v[i3] > v[i2] { let t = i2; i2 = i3; i3 = t; }
+    if v[i2] > v[i1] { let t = i1; i1 = i2; i2 = t; }
+    let e1 = v[i1];
+    let e2 = v[i2];
+    let e3 = v[i3];
+    let t1 = lambda * tr + 2.0 * mu * e1;
+    let t2 = lambda * tr + 2.0 * mu * e2;
+    let t3 = lambda * tr + 2.0 * mu * e3;
+    let fa = t1 - t3 + (t1 + t3) * s - cone.coulomb;
+    if fa <= 0.0 { return vec4<f32>(e, 0.0); }
+    let d = fa / (4.0 * mu);
+    var da = d;
+    var db = 0.0;
+    var extension = true;
+    if !(e1 - d >= e2 && e2 >= e3 + d) {
+        var fb = t2 - t3 + (t2 + t3) * s - cone.coulomb;
+        var m = 2.0 * mu * (1.0 - s);
+        if e1 - d >= e2 {
+            fb = t1 - t2 + (t1 + t2) * s - cone.coulomb;
+            m = 2.0 * mu * (1.0 + s);
+            extension = false;
+        }
+        let det = 16.0 * mu * mu - m * m;
+        da = max((4.0 * mu * fa - m * fb) / det, 0.0);
+        db = max((4.0 * mu * fb - m * fa) / det, 0.0);
+    }
+    let step = select(vec3<f32>(-(da + db), db, da), vec3<f32>(-da, -db, da + db), extension);
+    v[i1] = e1 + step.x;
+    v[i2] = e2 + step.y;
+    v[i3] = e3 + step.z;
+    return vec4<f32>(v, length(step));
 }
 
 struct Projection {
@@ -789,7 +841,8 @@ fn returned_gradient(f: mat3x3<f32>, svd: Svd, strain: vec3<f32>, eps: vec3<f32>
 }
 
 // Log strain plus stored separation, mean stress capped at the tension limit,
-// excess stored as separation; deviatoric part returned radially onto the shifted cone.
+// excess stored as separation; deviatoric part returned at that trace onto the
+// Mohr-Coulomb pyramid, or radially onto the shifted Drucker-Prager cone.
 fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Projection {
     let eps = strain + vec3<f32>(vc / 3.0);
     let tr = eps.x + eps.y + eps.z;
@@ -797,6 +850,11 @@ fn project(strain: vec3<f32>, vc: f32, mu: f32, lambda: f32, cone: Cone) -> Proj
     let tr_e = min(tr, cap);
     let excess = max(tr - cap, 0.0);
     let dev = eps - vec3<f32>(tr / 3.0);
+    if cone.cone < 0.5 {
+        let trial = select(dev + vec3<f32>(tr_e / 3.0), eps, excess == 0.0);
+        let r = mohr_coulomb(trial, mu, lambda, cone);
+        return Projection(r.xyz, excess, sqrt(r.w * r.w + excess * excess / 3.0));
+    }
     let norm = length(dev);
     let kappa = (3.0 * lambda + 2.0 * mu) / (2.0 * mu);
     let dgamma = max(norm + kappa * tr_e * cone.alpha - cone.k / (2.0 * mu), 0.0);

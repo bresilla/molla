@@ -13,7 +13,7 @@ use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
 use crate::grid::{BlockGrid, GridUsage, grown_capacity};
-use crate::material::GranularMaterial;
+use crate::material::{GranularMaterial, YieldSurface};
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{MAX_TAG, MaterialId, Particle};
 
@@ -79,7 +79,12 @@ impl GpuMaterial {
         Self {
             elastic: [mu, lambda, m.density, m.friction_angle],
             hardening,
-            cohesion: [m.cohesion, m.tensile_strength, 0.0, 0.0],
+            cohesion: [
+                m.cohesion,
+                m.tensile_strength,
+                f32::from(u8::from(m.yield_surface == YieldSurface::DruckerPrager)),
+                0.0,
+            ],
         }
     }
 }
