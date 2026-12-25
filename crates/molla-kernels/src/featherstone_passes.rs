@@ -78,6 +78,73 @@ fn identifiers(text: &str) -> BTreeSet<&str> {
     names
 }
 
+fn whole_word(text: &str, at: usize, len: usize) -> bool {
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    !text[..at].ends_with(|c: char| word(c) || c == '.') && !text[at + len..].starts_with(word)
+}
+
+fn bracket_end(text: &str) -> usize {
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => {}
+        }
+    }
+    panic!("unbalanced WGSL index");
+}
+
+/// Whether `text` only reads `name`: never assigns it, an element or member of it, or takes its address.
+fn read_only(text: &str, name: &str) -> bool {
+    const WRITES: [&str; 12] = [
+        "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>=", "++", "--",
+    ];
+    text.lines().all(|line| {
+        let code = line.split("//").next().unwrap_or("");
+        code.match_indices(name)
+            .filter(|(at, _)| whole_word(code, *at, name.len()))
+            .all(|(at, _)| {
+                let before = code[..at].trim_end();
+                if before.ends_with('&') && !before.ends_with("&&") {
+                    return false;
+                }
+                let mut rest = &code[at + name.len()..];
+                loop {
+                    let next = rest.trim_start();
+                    if next.starts_with('[') {
+                        rest = &next[bracket_end(next) + 1..];
+                    } else if let Some(member) = next.strip_prefix('.') {
+                        rest = &member[name_after(member).len()..];
+                    } else {
+                        rest = next;
+                        break;
+                    }
+                }
+                let assigns = rest.starts_with('=') && !rest.starts_with("==");
+                !assigns && !WRITES.iter().any(|op| rest.starts_with(op))
+            })
+    })
+}
+
+fn replace_word(text: &str, name: &str, with: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (at, _) in text.match_indices(name) {
+        if at >= last && whole_word(text, at, name.len()) {
+            out += &text[last..at];
+            out += with;
+            last = at + name.len();
+        }
+    }
+    out + &text[last..]
+}
+
 fn name_after(text: &str) -> &str {
     let end = text
         .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
@@ -465,6 +532,17 @@ pub(super) fn split(source: &str, dynamics: bool) -> PassModule {
         text += &format!("\n{workgroup}\nfn {entry}{parameters} {{\n");
         let earlier = union(0..p);
         let later = union(p + 1..passes.len());
+        let direct: BTreeSet<&str> = locals
+            .iter()
+            .filter(|(name, ty)| {
+                pass.touched.contains(name)
+                    && earlier.contains(name)
+                    && persisted.contains(name)
+                    && !found.has_bool(ty)
+                    && read_only(pass.text, name)
+            })
+            .map(|(name, _)| *name)
+            .collect();
         if p == 0 {
             text +=
                 "    if gid.x < uniforms.articulation_count { pass_scratch[gid.x].alive = 0u; }\n";
@@ -491,20 +569,26 @@ pub(super) fn split(source: &str, dynamics: bool) -> PassModule {
                 }
             }
             for (name, ty) in &locals {
-                if pass.touched.contains(name) {
+                if pass.touched.contains(name) && !direct.contains(name) {
                     text += &format!("    var {name}: {ty};\n");
                 }
             }
         }
         for name in pass.touched.intersection(&earlier) {
-            if persisted.contains(name) {
+            if persisted.contains(name) && !direct.contains(name) {
                 text += &copy(name, true);
             }
         }
-        text += &pass.text.replace("return;", ABORT);
+        let mut body = pass.text.replace("return;", ABORT);
+        for name in &direct {
+            body = replace_word(&body, name, &format!("pass_scratch[art].{name}"));
+        }
+        text += &body;
         text += "\n";
         for name in pass.touched.intersection(&later) {
-            text += &copy(name, false);
+            if !direct.contains(name) {
+                text += &copy(name, false);
+            }
         }
         text += "}\n";
         entries.push(entry);
@@ -624,13 +708,17 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         assert!(!fill.contains("Pass 2"));
         assert!(check.contains("pass_scratch[art].alive == 0u { return; }"));
         assert!(check.contains("let run_dynamics = pass_scratch[art].run_dynamics != 0u;"));
-        assert!(check.contains("{ speed[pass_k] = pass_scratch[art].speed[pass_k]; }"));
-        assert!(check.contains("if speed[0] > 5.0 { pass_scratch[art].alive = 0u; return; }"));
+        assert!(!check.contains("speed[pass_k]"));
+        assert!(!check.contains("var speed"));
+        assert!(check.contains(
+            "if pass_scratch[art].speed[0] > 5.0 { pass_scratch[art].alive = 0u; return; }"
+        ));
         assert!(!check.contains("carried"));
         assert!(!check.contains("flag"));
         assert!(integrate.contains("{ carried[pass_k] = pass_scratch[art].carried[pass_k]; }"));
         assert!(integrate.contains("    flag = pass_scratch[art].flag != 0u;"));
         assert!(!integrate.contains("pass_scratch[art].speed[pass_k] ="));
+        assert!(integrate.contains("output[j_begin + k] = pass_scratch[art].speed[k] + recall(k)"));
         assert!(!integrate.contains("run_dynamics"));
         let layout = entry(&split.source, "struct PassScratch");
         assert_eq!(
@@ -642,6 +730,78 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         assert_eq!(drift.entries, ["featherstone_pass0"]);
         assert!(!drift.source.contains("Pass 1"));
         assert!(!drift.source.contains("pass_scratch[art].speed"));
+    }
+
+    #[test]
+    fn read_only_sees_every_kind_of_write() {
+        for read in [
+            "let y = x[k][d] * 2.0;",
+            "if x[0] == y { }",
+            "f(x[k], y);",
+            "z = a && x[0] > 1.0;",
+            "y[x[0]] = 1.0;",
+            "let w = xs[0]; xs[0] = 1.0; x_y = 2.0;",
+            "// x[0] = 1.0;",
+            "s.x = 1.0;",
+        ] {
+            assert!(read_only(read, "x"), "{read}");
+        }
+        for write in [
+            "x = y;",
+            "x[k] = 1.0;",
+            "x[k][d] += 2.0;",
+            "x [k] [d] = 2.0;",
+            "x.field = 3.0;",
+            "x[k].field -= 1.0;",
+            "x[k]++;",
+            "g(&x);",
+            "g(&x[k]);",
+            "x[k] <<= 1u;",
+        ] {
+            assert!(!read_only(write, "x"), "{write}");
+        }
+    }
+
+    #[test]
+    fn read_only_carried_locals_load_from_scratch_at_each_use() {
+        let fixture = FIXTURE
+            .replace(
+                "        if speed[0] > 5.0 { return; }",
+                "        if speed[0] > 5.0 { return; }\n        scale[0] = speed[1];\n        nudge(&shift);",
+            )
+            .replace(
+                "    var spare: vec3<f32>;",
+                "    var spare: vec3<f32>;\n    var scale: array<f32, MAX_JOINTS_PER_ART>;\n    var shift: array<f32, MAX_JOINTS_PER_ART>;",
+            )
+            .replace(
+                "        for (var k = 0u; k < n; k++) { speed[k] = work(k); remember(k, 2.0); }",
+                "        for (var k = 0u; k < n; k++) { speed[k] = work(k); scale[k] = 1.0; shift[k] = 0.5; remember(k, 2.0); }",
+            )
+            .replace(
+                "speed[k] + recall(k)",
+                "speed[k] * scale[k] + shift[k] + recall(k)",
+            )
+            .replace(
+                "fn work(",
+                "fn nudge(values: ptr<function, array<f32, MAX_JOINTS_PER_ART>>) { (*values)[0] += 1.0; }\nfn work(",
+            );
+        let split = split(&fixture, true);
+        validate(&split.source);
+        let check = entry(&split.source, "featherstone_pass1");
+        let integrate = entry(&split.source, "featherstone_pass2");
+        assert!(check.contains("if pass_scratch[art].speed[0] > 5.0"));
+        assert!(check.contains("scale[0] = pass_scratch[art].speed[1];"));
+        assert!(check.contains("    var scale: array<f32, MAX_JOINTS_PER_ART>;"));
+        assert!(check.contains("{ scale[pass_k] = pass_scratch[art].scale[pass_k]; }"));
+        assert!(check.contains("{ pass_scratch[art].scale[pass_k] = scale[pass_k]; }"));
+        assert!(check.contains("{ shift[pass_k] = pass_scratch[art].shift[pass_k]; }"));
+        assert!(check.contains("nudge(&shift);"));
+        assert!(!check.contains("pass_scratch[art].speed[pass_k] ="));
+        assert!(integrate.contains(
+            "pass_scratch[art].speed[k] * pass_scratch[art].scale[k] + pass_scratch[art].shift[k] + recall(k)"
+        ));
+        assert!(!integrate.contains("var scale"));
+        assert!(!integrate.contains("scale[pass_k]"));
     }
 
     #[test]
