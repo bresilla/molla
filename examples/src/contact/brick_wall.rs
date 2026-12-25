@@ -16,6 +16,20 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
+pub const SPEC_GPU: Spec = Spec {
+    name: "brick_wall_gpu",
+    about: "The brick wall on the GPU rigid runtime, with backward-Euler contact normals.",
+    look_for: "the wall stands still under its own weight until the ball arrives, then bricks fly and tumble.",
+    view: View::Orbit {
+        start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
+        rate: 0.03,
+    },
+    seconds: 10.0,
+    budget: 3600.0,
+    gpu: true,
+    build: build_gpu,
+};
+
 const BRICK: Vec3 = Vec3::new(0.075, 0.075, 0.15);
 const COLUMNS: usize = 8;
 const LAYERS: usize = 7;
@@ -42,7 +56,26 @@ struct BrickWall {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let mut world = RigidWorld::new()?;
+    Ok(Box::new(wall(RigidWorld::new()?)?))
+}
+
+fn build_gpu() -> Result<Box<dyn Scene>> {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu()?);
+    let mut wall = wall(RigidWorld::new()?)?;
+    let capacity = molla_solvers::rigid_world::GpuContactCapacity {
+        pairs: 512,
+        contacts_per_island: 400,
+    };
+    let scene = std::mem::replace(
+        &mut wall.world.scene,
+        molla_sim::runtime::RigidScene::new()?,
+    );
+    wall.world = RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine, capacity)?;
+    wall.world.solver.substeps = SUBSTEPS;
+    Ok(Box::new(wall))
+}
+
+fn wall(mut world: RigidWorld) -> Result<BrickWall> {
     rigid::ground(&mut world, 0.7)?;
     let mass = BRICK_DENSITY * 8.0 * BRICK.x * BRICK.y * BRICK.z;
     let mut bricks = Vec::new();
@@ -101,7 +134,7 @@ fn build() -> Result<Box<dyn Scene>> {
             ..Default::default()
         },
     )?;
-    Ok(Box::new(BrickWall {
+    Ok(BrickWall {
         world,
         bricks,
         start,
@@ -113,7 +146,7 @@ fn build() -> Result<Box<dyn Scene>> {
         rest_drift: 0.0,
         speed_before: 0.0,
         speed_after: None,
-    }))
+    })
 }
 
 impl BrickWall {
