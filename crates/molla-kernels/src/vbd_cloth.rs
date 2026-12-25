@@ -233,6 +233,8 @@ pub struct VbdClothKernel {
     pipe_cable_update: wgpu::ComputePipeline,
     /// Cable segment multipliers and the key of the model they were made for.
     cables: Option<(Option<CableBuffers>, (usize, usize, usize))>,
+    /// Residual bits of the last substep's last iteration and since the last read.
+    solve_stats: wgpu::Buffer,
 
     layout_state: wgpu::BindGroupLayout,
     layout_topo: wgpu::BindGroupLayout,
@@ -404,8 +406,14 @@ impl VbdClothKernel {
             e
         }));
         // Binding 37: stretch caps of each particle; 38: their dual state (read-write);
-        // 39: cable segment slots; 40: their dual state (read-write).
-        for (binding, read_only) in [(37, true), (38, false), (39, true), (40, false)] {
+        // 39: cable segment slots; 40: their dual state (read-write); 41: solve residuals.
+        for (binding, read_only) in [
+            (37, true),
+            (38, false),
+            (39, true),
+            (40, false),
+            (41, false),
+        ] {
             tet_entries.extend(storage_entries(1, read_only).into_iter().map(|mut e| {
                 e.binding += binding;
                 e
@@ -460,6 +468,17 @@ impl VbdClothKernel {
         let pipe_cap_update = make_pipeline("stretch_cap_update");
         let pipe_cable_begin = make_pipeline("cable_stretch_begin");
         let pipe_cable_update = make_pipeline("cable_stretch_update");
+        let solve_stats = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth solve stats"),
+                size: 8,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
 
         let pn = particle_count.max(1) as usize;
         let sn = spring_count.max(1) as usize;
@@ -595,6 +614,7 @@ impl VbdClothKernel {
             pipe_cable_begin,
             pipe_cable_update,
             cables: None,
+            solve_stats,
             layout_state,
             layout_topo,
             layout_out,
@@ -727,6 +747,46 @@ impl VbdClothKernel {
             hard_mode,
             &mut |_| Ok(()),
         )
+    }
+
+    /// Residual (m/s²) of the last substep's last iteration and the largest since the last
+    /// read, which clears it.
+    pub fn read_solve_stats(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(f32, f32)> {
+        let staging = molla_core::gpu_create_buffer!(
+            device,
+            &wgpu::BufferDescriptor {
+                label: Some("molla::vbd_cloth solve stats staging"),
+                size: 8,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }
+        );
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::vbd_cloth solve stats readback"),
+        });
+        encoder.copy_buffer_to_buffer(&self.solve_stats, 0, &staging, 0, 8);
+        encoder.clear_buffer(&self.solve_stats, 4, Some(4));
+        queue.submit(std::iter::once(encoder.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::Gpu(format!("device poll: {e:?}")))?;
+        rx.recv()
+            .map_err(|e| Error::Gpu(format!("recv: {e}")))?
+            .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
+        let mapped = molla_core::gpu_readback!(slice);
+        let words = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
+        drop(mapped);
+        staging.unmap();
+        Ok((f32::from_bits(words[0]), f32::from_bits(words[1])))
     }
 
     /// [`Self::dispatch`] that encodes `between` after the start and after every outer
@@ -1777,12 +1837,16 @@ impl VbdClothKernel {
             Some(cables) => [&cables.map, &cables.state],
             None => [dummy_u32_buf, dummy_mat3_rw_buf],
         };
-        tet_group_entries.extend(caps.iter().chain(&cables).zip(37u32..).map(
-            |(buffer, binding)| wgpu::BindGroupEntry {
-                binding,
-                resource: buffer.as_entire_binding(),
-            },
-        ));
+        tet_group_entries.extend(
+            caps.iter()
+                .chain(&cables)
+                .chain(&[&self.solve_stats])
+                .zip(37u32..)
+                .map(|(buffer, binding)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: buffer.as_entire_binding(),
+                }),
+        );
         let bg_tets = self.bindings.storage_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -1946,6 +2010,9 @@ impl VbdClothKernel {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("molla::vbd_cloth encoder"),
         });
+        if !residual_only {
+            encoder.clear_buffer(&self.solve_stats, 0, Some(4));
+        }
         // Stage 20.3 — copy state_in's plasticity state into state_out
         // once at the top of the step. The plasticity kernel then
         // reads/writes from state_out's buffers so a substep ping-pong

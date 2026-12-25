@@ -131,15 +131,50 @@ pub enum VbdSdfBacking {
     ),
 }
 
+/// What the VBD block solves did: the last substep, and the substeps since the last read.
+///
+/// A residual is the largest unbalanced acceleration (m/s²) in an iteration: a vertex's net
+/// force over its mass, or a dynamic body's net force over its mass or its angular
+/// acceleration times its contact reach, each before its block solve. The GPU backend measures
+/// vertices only.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VbdStats {
+    /// Iterations of the last substep.
+    pub iterations: u32,
+    /// Residual of the last substep's final iteration (m/s²).
+    pub residual: Real,
+    /// Largest final residual of a substep since the last read (m/s²).
+    pub max_residual: Real,
+    /// Substeps since the last read.
+    pub substeps: u32,
+    /// Substeps since the last read that ran every iteration with the residual above a
+    /// nonzero tolerance.
+    pub unconverged: u32,
+}
+
+impl VbdStats {
+    fn record(&mut self, solve: &SubstepSolve, tolerance: Real) {
+        self.iterations = solve.iterations as u32;
+        self.residual = solve.residual;
+        self.max_residual = self.max_residual.max(solve.residual);
+        self.substeps += 1;
+        self.unconverged += u32::from(tolerance > 0.0 && solve.residual >= tolerance);
+    }
+}
+
 /// Vertex Block Descent cloth + soft-on-rigid solver. Use for
 /// high-stiffness cloth where XPBD compliance produces visible jelly
 /// behaviour, and for cloth that drapes over rigid kinematic bodies.
 pub struct VbdSolver {
-    /// Outer Newton iterations per substep. VBD's convergence is the
-    /// inner block-solve count: more iters → tighter satisfaction of
-    /// the implicit step. 4 is the bare minimum for a cloth grid;
-    /// 8–12 is comfortable; 20+ is overkill outside research.
+    /// Block-solve iterations per substep; with a [`Self::tolerance`], the most.
     pub iterations: usize,
+    /// Residual (m/s², see [`VbdStats`]) under which a substep ends its iterations early, once
+    /// the iteration after the first one under it stays under it too; 0, the default, runs
+    /// every iteration. A dual update measures at the vertices in the iteration after it, so
+    /// the stop misses a cap, cable, pair-ramp or contact dual that jumps in that confirming
+    /// iteration, which happens when a penalty ramps up faster than the solve converges. The
+    /// GPU backend refuses a nonzero tolerance.
+    pub tolerance: Real,
     /// Substeps per outer `step`. Like XPBD, more small steps beats
     /// a few big ones when stiffness is high.
     pub substeps: usize,
@@ -210,6 +245,8 @@ pub struct VbdSolver {
     ring_clearance: Option<(usize, Real)>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
+    /// Iterations and residuals of the substeps since the last read.
+    stats: VbdStats,
     backend: VbdBackend,
     /// Device-resident scratch state for GPU multi-substep ping-pong
     /// (same pattern as `XpbdSolver::gpu_scratch`). Built lazily on
@@ -231,6 +268,7 @@ impl VbdSolver {
     pub fn new_cpu() -> Self {
         Self {
             iterations: 8,
+            tolerance: 0.0,
             substeps: 1,
             stretch_limit_sweeps: 4,
             parallel: true,
@@ -251,6 +289,7 @@ impl VbdSolver {
             vt_loads: HashMap::new(),
             ring_clearance: None,
             seed_accel: Vec::new(),
+            stats: VbdStats::default(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
             gpu_scratch: None,
@@ -303,6 +342,7 @@ impl VbdSolver {
         );
         Ok(Self {
             iterations: 8,
+            tolerance: 0.0,
             substeps: 1,
             stretch_limit_sweeps: 4,
             parallel: true,
@@ -323,6 +363,7 @@ impl VbdSolver {
             vt_loads: HashMap::new(),
             ring_clearance: None,
             seed_accel: Vec::new(),
+            stats: VbdStats::default(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -364,11 +405,34 @@ impl VbdSolver {
         self
     }
 
-    /// Number of VBD outer iterations per substep. Higher = stiffer
-    /// material response, slower step. Defaults to 8.
+    /// VBD iterations per substep, with a tolerance the most. Defaults to 8.
     #[must_use]
     pub fn with_iterations(mut self, n: usize) -> Self {
         self.iterations = n.max(1);
+        self
+    }
+
+    /// Iterations and residuals of the block solves; clears the counts since the last read.
+    pub fn read_stats(&mut self) -> Result<VbdStats> {
+        #[cfg(feature = "gpu")]
+        if let VbdBackend::Gpu(gpu) = &self.backend {
+            let (residual, max_residual) = gpu.kernel.read_solve_stats(&gpu.device, &gpu.queue)?;
+            self.stats.residual = Real::from(residual);
+            self.stats.max_residual = Real::from(max_residual);
+        }
+        let last = self.stats;
+        self.stats = VbdStats {
+            iterations: last.iterations,
+            residual: last.residual,
+            ..VbdStats::default()
+        };
+        Ok(last)
+    }
+
+    /// Residual that ends a substep's iterations early; see [`Self::tolerance`].
+    #[must_use]
+    pub fn with_tolerance(mut self, tolerance: Real) -> Self {
+        self.tolerance = tolerance.max(0.0);
         self
     }
     /// Whether the self-contact rings of `model` apply: always when set by the builder, and by
@@ -575,6 +639,13 @@ impl Solver for VbdSolver {
                     "VBD GPU backend evaluates stable Neo-Hookean membranes only".into(),
                 ));
             }
+            if self.tolerance > 0.0 {
+                return Err(Error::Solver(
+                    "VBD GPU: a residual tolerance runs on the CPU backend only".into(),
+                ));
+            }
+            self.stats.iterations = self.iterations as u32;
+            self.stats.substeps += n_sub as u32;
             if n_sub == 1 {
                 // A single substep advances the full dt (VBD is an
                 // implicit-energy minimiser, stable at large dt given
@@ -658,7 +729,7 @@ impl Solver for VbdSolver {
                     if !self.stretch_cap.fits(model) {
                         self.stretch_cap = super::vbd_stretch_cap::StretchCap::new(model)?;
                     }
-                    cpu_step(
+                    let solve = cpu_step(
                         model,
                         &p_in,
                         &v_in,
@@ -673,6 +744,7 @@ impl Solver for VbdSolver {
                         &fp,
                         dt_sub,
                         self.iterations,
+                        self.tolerance,
                         law,
                         self.max_spring_stiffness,
                         self.vbd_mode,
@@ -681,6 +753,7 @@ impl Solver for VbdSolver {
                         &mut p_out,
                         &mut v_out,
                     )?;
+                    self.stats.record(&solve, self.tolerance);
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
@@ -1383,6 +1456,8 @@ const PARALLEL_CHUNK: usize = 64;
 /// What one vertex block solve changes, applied after the colour's solves.
 #[derive(Default)]
 struct VertexStep {
+    /// Unbalanced force over the mass before the step (m/s²).
+    residual: Real,
     to: Option<(Vec3, bool)>,
     touching: bool,
     seed: Option<(Vec3, Mat3)>,
@@ -1418,6 +1493,12 @@ impl VertexStep {
     }
 }
 
+/// Iterations one substep's block solves took and the residual of the last.
+pub(crate) struct SubstepSolve {
+    pub(crate) iterations: usize,
+    pub(crate) residual: Real,
+}
+
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
 /// outer-iters × (per-vertex Gauss-Seidel block solve + soft-contact
 /// pass) → velocity recovery.
@@ -1446,6 +1527,7 @@ pub(crate) fn cpu_step(
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
+    tolerance: Real,
     law: bodies::ContactLaw,
     max_spring_stiffness: f64,
     mode: VbdMode,
@@ -1453,7 +1535,7 @@ pub(crate) fn cpu_step(
     parallel: bool,
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
-) -> Result<()> {
+) -> Result<SubstepSolve> {
     use crate::math::Quat;
 
     let n = model.particle_count;
@@ -1642,9 +1724,15 @@ pub(crate) fn cpu_step(
 
     // Outer iterations × colours × per-vertex block solve.
     let passes = iterations.max(1) + usize::from(seed);
+    let mut solve = SubstepSolve {
+        iterations: 0,
+        residual: 0.0,
+    };
+    let mut converged = false;
     for pass in 0..passes {
         let seeding = seed && pass == 0;
-        let last = pass + 1 == passes;
+        let last = pass + 1 == passes || converged;
+        let mut residual: Real = 0.0;
         bending.refresh(&x);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
@@ -1990,6 +2078,7 @@ pub(crate) fn cpu_step(
             }
 
             // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
+            step.residual = f.length() * inv_m;
             step.to = solve_3x3(h, f).map(|dx| soft.truncate(v, x[v] + dx));
             Ok(step)
         };
@@ -2011,6 +2100,7 @@ pub(crate) fn cpu_step(
                     .collect::<Result<Vec<_>>>()?;
                 for (&v, step) in span.iter().zip(steps) {
                     if let Some(step) = step {
+                        residual = residual.max(step.residual);
                         capped |= step.apply(
                             v as usize,
                             &mut x,
@@ -2028,6 +2118,7 @@ pub(crate) fn cpu_step(
                     continue;
                 }
                 let step = block(v, &x, &bending, loads, &mut hinge_terms)?;
+                residual = residual.max(step.residual);
                 capped |= step.apply(v, &mut x, &mut bending, loads, &mut touching, &mut seeds);
             }
         }
@@ -2156,7 +2247,7 @@ pub(crate) fn cpu_step(
         }
 
         if contact_stiffness > 0.0
-            && shapes.solve_bodies(
+            && let Some(unbalanced) = shapes.solve_bodies(
                 rigid,
                 &shape_xforms,
                 law,
@@ -2168,11 +2259,24 @@ pub(crate) fn cpu_step(
                 dt,
             )
         {
+            residual = residual.max(unbalanced);
             shape_xforms = shapes.world_transforms(rigid);
         }
         if std::mem::take(&mut capped) && !last {
             *soft = redetect(&x);
         }
+        if seeding {
+            continue;
+        }
+        solve.iterations += 1;
+        solve.residual = residual;
+        if pass + 1 == passes || (last && residual < tolerance) {
+            break;
+        }
+        if last {
+            loads.restart();
+        }
+        converged = residual < tolerance;
     }
     loads.advance();
 
@@ -2199,7 +2303,7 @@ pub(crate) fn cpu_step(
     }
 
     let _ = (Quat::IDENTITY,);
-    Ok(())
+    Ok(solve)
 }
 
 /// Shortens every limited edge longer than `rest * (1 + max)` back to that length, batch by

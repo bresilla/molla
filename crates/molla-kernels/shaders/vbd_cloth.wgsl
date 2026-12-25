@@ -1377,6 +1377,9 @@ fn solve_vertex(v: u32, residual_only: bool, accurate_force: bool) {
         }
         return;
     }
+    if u.record_loads == 1u {
+        record_residual(length(f) * inv_m);
+    }
     if residual_only {
         var value = length(f * (u.dt * inv_m));
         if !all(abs(f) <= vec3<f32>(3.402823e38)) || !(value <= 3.402823e38) {
@@ -1570,6 +1573,12 @@ fn update_dual(@builtin(global_invocation_id) gid: vec3<u32>) {
     contact_lambda[i] = max(new_lam, 0.0);
 }
 
+// Raises both residual words to `value`; NaN for a non-finite one.
+fn record_residual(value: f32) {
+    let bits = select(0x7fc00000u, bitcast<u32>(value), value <= 3.402823e38);
+    atomicMax(&solve_stats[0], bits);
+    atomicMax(&solve_stats[1], bits);
+}
 
 
 
@@ -1861,6 +1870,8 @@ fn plasticity_return_map(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(5) @binding(39) var<storage, read> cable_map:                    array<u32>;
 /// Per cable segment: tension and penalty stiffness.
 @group(5) @binding(40) var<storage, read_write> cable_state:            array<vec2<f32>>;
+// Largest residual (m/s², f32 bits) of the substep's last iteration and since the last read.
+@group(5) @binding(41) var<storage, read_write> solve_stats:            array<atomic<u32>>;
 
 // ── Rigid contact friction: shape surface motion, body motion, lagged loads ──
 struct BodyVelocity {
