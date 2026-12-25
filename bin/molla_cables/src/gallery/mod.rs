@@ -114,6 +114,8 @@ scenes! {
     vehicle_terrain,
     car_slalom,
     car_abs,
+    car_converter,
+    brush_locked_skid,
     tractor_pull,
     diff_split_mu,
     tracked_skid_steer,
