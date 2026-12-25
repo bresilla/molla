@@ -5,7 +5,7 @@ use crate::{
     articulated_response::ArticulatedResponse,
     featherstone::JointEffort,
     penalty_contact::{ContactForce, FrictionRegime},
-    rigid_rows::{self, Domain, Projection, RowSolveStats, Solution},
+    rigid_rows::{self, Domain, Projection, Rounds, RowSolveStats, Solution},
 };
 use molla_core::{Error, Result, ShapeId};
 use molla_math::{Real, SpatialVector, Vec3};
@@ -220,7 +220,8 @@ pub(crate) fn prepare(
 
 /// Solves one island of `contacts`; with `normals`, the normal impulses of a
 /// frictionless solve, the disks join with caps scaled by them. Returns the
-/// solution, the first row of each contact and the projections.
+/// solution, the first row of each contact, the projections and the prepared
+/// [`Rounds`] that re-solve the island for new caps.
 #[allow(clippy::too_many_arguments)]
 fn solve_island(
     response: &mut ArticulatedResponse<'_>,
@@ -232,7 +233,7 @@ fn solve_island(
     rates: &[Real],
     start: &[Real],
     normals: Option<&[Real]>,
-) -> Result<(Solution, Vec<usize>, Vec<Projection>)> {
+) -> Result<(Solution, Vec<usize>, Vec<Projection>, Rounds)> {
     let normal = |c: usize| normals.map(|n| n[c]);
     let mut bases = Vec::with_capacity(contacts.len());
     let mut count = 0;
@@ -251,7 +252,6 @@ fn solve_island(
         .collect();
     let mut free = Vec::with_capacity(count);
     let mut softness = Vec::with_capacity(count);
-    let mut domains = Vec::new();
     for (c, contact) in contacts.iter().enumerate() {
         let width = contact.width(normal(c));
         for row in 0..width {
@@ -276,7 +276,6 @@ fn solve_island(
         free.extend_from_slice(&contact.free[..width]);
         softness.push(contact.softness);
         softness.extend(std::iter::repeat_n(0.0, width - 1));
-        contact.domains(&readings[contact.reading], normal(c), &mut domains);
     }
     for (r, row) in couplings.iter().enumerate() {
         let projection = projections
@@ -287,16 +286,83 @@ fn solve_island(
         projection.row_mut(count + r)[column] = 1.0;
         free.push(start[row.dof] + row.offset);
         softness.push(row.softness);
-        domains.push(Domain::Interval {
-            lower: row.bounds[0],
-            upper: row.bounds[1],
-        });
     }
     for projection in &projections {
         projection.add_velocity(rates, start, &mut free);
     }
-    let solution = rigid_rows::solve(response, &projections, &free, &domains, &softness)?;
-    Ok((solution, bases, projections))
+    let domains = island_domains(contacts, readings, couplings, normals);
+    let mut rounds = Rounds::new(response, &projections, &free, &domains, &softness)?;
+    let solution = rounds.solve(response, &projections, &domains)?;
+    Ok((solution, bases, projections, rounds))
+}
+
+/// Domains of an island's rows: each contact's normal and, given `normals`,
+/// its disk capped by them, then each coupled drive's interval.
+fn island_domains(
+    contacts: &[Contact],
+    readings: &[ContactForce],
+    couplings: &[crate::joint_drives::Coupling],
+    normals: Option<&[Real]>,
+) -> Vec<Domain> {
+    let mut domains = Vec::new();
+    for (c, contact) in contacts.iter().enumerate() {
+        contact.domains(
+            &readings[contact.reading],
+            normals.map(|n| n[c]),
+            &mut domains,
+        );
+    }
+    domains.extend(couplings.iter().map(|row| Domain::Interval {
+        lower: row.bounds[0],
+        upper: row.bounds[1],
+    }));
+    domains
+}
+
+/// Solves of an island with friction caps rescaled to its latest normal impulses.
+const CAP_ROUNDS: usize = 8;
+/// Relative gap between a disk's tangent impulse and its cap within which the cap binds.
+const BIND: Real = 1e-6;
+/// Change of a binding cap, relative to the island's largest binding cap, that
+/// calls for another solve.
+const CAP_TOLERANCE: Real = 1e-7;
+
+/// The normal impulses of `solution` when a disk at or beyond its cap would get
+/// a cap from them that differs from the one `normals` gave it by more than
+/// `CAP_TOLERANCE` times the largest binding cap.
+fn recapped(
+    contacts: &[Contact],
+    readings: &[ContactForce],
+    solution: &Solution,
+    bases: &[usize],
+    normals: &[Real],
+) -> Option<Vec<Real>> {
+    let next: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+    let mut domain = 0;
+    let mut moves: Vec<(Real, Real)> = Vec::new();
+    for (c, (contact, &base)) in contacts.iter().zip(bases).enumerate() {
+        let disk = domain + 1;
+        domain += 1 + usize::from(contact.friction);
+        if !contact.friction {
+            continue;
+        }
+        let reading = &readings[contact.reading];
+        let mu = if solution.dynamic[disk] {
+            reading.friction
+        } else {
+            reading.static_friction
+        };
+        let (used, cap) = (mu * normals[c], mu * next[c]);
+        let tangent = solution.impulses[base + 1].hypot(solution.impulses[base + 2]);
+        if tangent >= used * (1.0 - BIND) || tangent > cap {
+            moves.push(((cap - used).abs(), used.max(cap)));
+        }
+    }
+    let scale = moves.iter().fold(0.0, |m: Real, &(_, cap)| m.max(cap));
+    moves
+        .iter()
+        .any(|&(moved, _)| moved > CAP_TOLERANCE * scale)
+        .then_some(next)
 }
 
 pub(crate) fn apply(
@@ -352,7 +418,7 @@ pub(crate) fn apply(
                     crate::joint_drives::couplings(efforts, first..first + n, rates, dt, &pins)
                 })
                 .collect();
-            let (mut solution, mut bases, mut projections) = solve_island(
+            let (mut solution, mut bases, mut projections, _) = solve_island(
                 &mut response,
                 &contacts,
                 readings,
@@ -365,19 +431,35 @@ pub(crate) fn apply(
             )?;
             stats.absorb(solution.stats);
             if friction {
-                let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
-                (solution, bases, projections) = solve_island(
-                    &mut response,
-                    &contacts,
-                    readings,
-                    &body_art,
-                    &spans,
-                    &couplings,
-                    rates,
-                    start,
-                    Some(&normals),
-                )?;
-                stats.absorb(solution.stats);
+                let mut normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+                let mut prepared: Option<Rounds> = None;
+                for _ in 0..CAP_ROUNDS {
+                    solution = if let Some(rounds) = prepared.as_mut() {
+                        let domains =
+                            island_domains(&contacts, readings, &couplings, Some(&normals));
+                        rounds.solve(&mut response, &projections, &domains)?
+                    } else {
+                        let (first, island_bases, island_projections, rounds) = solve_island(
+                            &mut response,
+                            &contacts,
+                            readings,
+                            &body_art,
+                            &spans,
+                            &couplings,
+                            rates,
+                            start,
+                            Some(&normals),
+                        )?;
+                        (bases, projections, prepared) =
+                            (island_bases, island_projections, Some(rounds));
+                        first
+                    };
+                    stats.absorb(solution.stats);
+                    match recapped(&contacts, readings, &solution, &bases, &normals) {
+                        Some(next) => normals = next,
+                        None => break,
+                    }
+                }
             }
             let first = solution.impulses.len() - couplings.len();
             let coupled: Vec<_> = couplings

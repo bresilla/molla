@@ -27,7 +27,7 @@ const STICK_SPEED: Real = 1e-9;
 const INERT: Real = 1e-12;
 
 /// One Coulomb disk occupies two rows; each scalar domain occupies one.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Domain {
     Disk {
         static_cap: Real,
@@ -168,172 +168,248 @@ pub(crate) fn solve(
     domains: &[Domain],
     softness: &[Real],
 ) -> Result<Solution> {
-    let count = free.len();
-    if domains.iter().map(|d| d.width()).sum::<usize>() != count || softness.len() != count {
-        return Err(Error::Solver("invalid common constraint problem".into()));
-    }
-    if arts.iter().any(|art| {
-        art.rows
-            .iter()
-            .any(|(r, c)| *r >= count || c.len() != art.dofs)
-    }) {
-        return Err(Error::Solver(
-            "projected rows disagree with the row count".into(),
-        ));
-    }
-    let mut domain_of = Vec::with_capacity(count);
-    let mut offsets = Vec::with_capacity(domains.len());
-    for (b, domain) in domains.iter().enumerate() {
-        offsets.push(domain_of.len());
-        domain_of.extend(std::iter::repeat_n(b, domain.width()));
-    }
-    let mut root: Vec<usize> = (0..arts.len()).collect();
-    let find = |root: &mut [usize], mut a: usize| {
-        while root[a] != a {
-            root[a] = root[root[a]];
-            a = root[a];
+    Rounds::new(response, arts, free, domains, softness)?.solve(response, arts, domains)
+}
+
+/// The problem of [`solve`] kept for solves that change only disk caps: its
+/// islands, mass factors and rows are prepared once, and every solve after the
+/// first starts each island from the rates the previous solve ended at.
+pub(crate) struct Rounds {
+    free: Vec<Real>,
+    softness: Vec<Real>,
+    offsets: Vec<usize>,
+    owned: Vec<bool>,
+    /// Row index within its island of every row an island holds.
+    local: Vec<usize>,
+    islands: Vec<Island>,
+}
+
+/// Articulations joined by rows, with the problem of their rows.
+struct Island {
+    members: Vec<usize>,
+    bases: Vec<usize>,
+    rows: Vec<usize>,
+    blocks: Vec<usize>,
+    mass: TreeMass,
+    problem: Prepared,
+    /// Solved through the row-space matrix, with rates from the response.
+    gram: bool,
+}
+
+impl Rounds {
+    pub(crate) fn new(
+        response: &mut ArticulatedResponse<'_>,
+        arts: &[Projection],
+        free: &[Real],
+        domains: &[Domain],
+        softness: &[Real],
+    ) -> Result<Self> {
+        let count = free.len();
+        if domains.iter().map(|d| d.width()).sum::<usize>() != count || softness.len() != count {
+            return Err(Error::Solver("invalid common constraint problem".into()));
         }
-        a
-    };
-    let mut owner = vec![None; domains.len()];
-    for (p, art) in arts.iter().enumerate() {
-        for (r, _) in &art.rows {
-            let b = domain_of[*r];
-            match owner[b] {
-                None => owner[b] = Some(p),
-                Some(q) => {
-                    let (x, y) = (find(&mut root, p), find(&mut root, q));
-                    root[x] = y;
+        if arts.iter().any(|art| {
+            art.rows
+                .iter()
+                .any(|(r, c)| *r >= count || c.len() != art.dofs)
+        }) {
+            return Err(Error::Solver(
+                "projected rows disagree with the row count".into(),
+            ));
+        }
+        let mut domain_of = Vec::with_capacity(count);
+        let mut offsets = Vec::with_capacity(domains.len());
+        for (b, domain) in domains.iter().enumerate() {
+            offsets.push(domain_of.len());
+            domain_of.extend(std::iter::repeat_n(b, domain.width()));
+        }
+        let mut root: Vec<usize> = (0..arts.len()).collect();
+        let find = |root: &mut [usize], mut a: usize| {
+            while root[a] != a {
+                root[a] = root[root[a]];
+                a = root[a];
+            }
+            a
+        };
+        let mut owner = vec![None; domains.len()];
+        for (p, art) in arts.iter().enumerate() {
+            for (r, _) in &art.rows {
+                let b = domain_of[*r];
+                match owner[b] {
+                    None => owner[b] = Some(p),
+                    Some(q) => {
+                        let (x, y) = (find(&mut root, p), find(&mut root, q));
+                        root[x] = y;
+                    }
                 }
             }
         }
-    }
-    let mut island = vec![usize::MAX; arts.len()];
-    let mut islands: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
-    for p in 0..arts.len() {
-        let r = find(&mut root, p);
-        if island[r] == usize::MAX {
-            island[r] = islands.len();
-            islands.push((Vec::new(), Vec::new()));
+        let mut island = vec![usize::MAX; arts.len()];
+        let mut groups: Vec<(Vec<usize>, Vec<usize>)> = Vec::new();
+        for p in 0..arts.len() {
+            let r = find(&mut root, p);
+            if island[r] == usize::MAX {
+                island[r] = groups.len();
+                groups.push((Vec::new(), Vec::new()));
+            }
+            island[p] = island[r];
+            groups[island[p]].0.push(p);
         }
-        island[p] = island[r];
-        islands[island[p]].0.push(p);
-    }
-    for (b, &art) in owner.iter().enumerate() {
-        if let Some(p) = art {
-            islands[island[p]].1.push(b);
-        }
-    }
-    let mut solution = Solution {
-        impulses: vec![0.0; count],
-        dynamic: domains
-            .iter()
-            .map(|d| matches!(d, Domain::Disk { moving: true, .. }))
-            .collect(),
-        sticking: domains
-            .iter()
-            .zip(&offsets)
-            .map(|(d, &r)| {
-                matches!(d, Domain::Disk { .. }) && free[r].hypot(free[r + 1]) <= STICK_SPEED
-            })
-            .collect(),
-        rates: arts.iter().map(|art| vec![0.0; art.dofs]).collect(),
-        stats: RowSolveStats::default(),
-    };
-    for (b, &domain) in domains.iter().enumerate() {
-        if owner[b].is_none() && softness[offsets[b]] > 0.0 {
-            solution.impulses[offsets[b]] =
-                compliant(domain, free[offsets[b]], softness[offsets[b]]);
-        }
-    }
-    let mut local = vec![usize::MAX; count];
-    for (members, blocks) in islands {
-        if blocks.is_empty() {
-            continue;
-        }
-        let mut rows = Vec::new();
-        for &b in &blocks {
-            for r in offsets[b]..offsets[b] + domains[b].width() {
-                local[r] = rows.len();
-                rows.push(r);
+        for (b, &art) in owner.iter().enumerate() {
+            if let Some(p) = art {
+                groups[island[p]].1.push(b);
             }
         }
-        let mut parent = Vec::new();
-        let mut bases = Vec::with_capacity(members.len());
-        for &p in &members {
-            bases.push(parent.len());
-            for k in 0..arts[p].dofs {
-                parent.push(if k == 0 { -1 } else { parent.len() as i32 - 1 });
-            }
-        }
-        let mut mass = TreeMass::new(&parent)?;
-        let mut terms = vec![Vec::new(); rows.len()];
-        let mut full = true;
-        for (&p, &base) in members.iter().zip(&bases) {
-            let (art, n) = (&arts[p], arts[p].dofs);
-            if n == 0 {
+        let mut local = vec![usize::MAX; count];
+        let mut islands = Vec::new();
+        for (members, blocks) in groups {
+            if blocks.is_empty() {
                 continue;
             }
-            match response.matrix(art.art, n)? {
-                Some(m) => {
-                    for i in 0..n {
-                        for j in 0..=i {
-                            mass.add(base + i, base + j, 0.5 * (m[i * n + j] + m[j * n + i]));
+            let mut rows = Vec::new();
+            for &b in &blocks {
+                for r in offsets[b]..offsets[b] + domains[b].width() {
+                    local[r] = rows.len();
+                    rows.push(r);
+                }
+            }
+            let mut parent = Vec::new();
+            let mut bases = Vec::with_capacity(members.len());
+            for &p in &members {
+                bases.push(parent.len());
+                for k in 0..arts[p].dofs {
+                    parent.push(if k == 0 { -1 } else { parent.len() as i32 - 1 });
+                }
+            }
+            let mut mass = TreeMass::new(&parent)?;
+            let mut terms = vec![Vec::new(); rows.len()];
+            let mut full = true;
+            for (&p, &base) in members.iter().zip(&bases) {
+                let (art, n) = (&arts[p], arts[p].dofs);
+                if n == 0 {
+                    continue;
+                }
+                match response.matrix(art.art, n)? {
+                    Some(m) => {
+                        for i in 0..n {
+                            for j in 0..=i {
+                                mass.add(base + i, base + j, 0.5 * (m[i * n + j] + m[j * n + i]));
+                            }
                         }
                     }
+                    None => full = false,
                 }
-                None => full = false,
-            }
-            for (r, row) in &art.rows {
-                terms[local[*r]].extend(
-                    row.iter()
-                        .enumerate()
-                        .filter(|(_, v)| **v != 0.0)
-                        .map(|(k, &v)| (base + k, v)),
-                );
-            }
-        }
-        let pick = |values: &[Real]| rows.iter().map(|&r| values[r]).collect::<Vec<_>>();
-        let part: Vec<_> = blocks.iter().map(|&b| domains[b]).collect();
-        let solved = if full && mass.factor().is_ok() {
-            let solved = solve_rows(&mass, &terms, &pick(free), &part, &pick(softness))?;
-            for (&p, &base) in members.iter().zip(&bases) {
-                solution.rates[p].copy_from_slice(&solved.rates[0][base..base + arts[p].dofs]);
-            }
-            solved
-        } else {
-            let mut gram = vec![0.0; rows.len() * rows.len()];
-            for &p in &members {
-                let art = &arts[p];
-                let mut dense = vec![vec![0.0; art.dofs]; rows.len()];
                 for (r, row) in &art.rows {
-                    dense[local[*r]].copy_from_slice(row);
+                    terms[local[*r]].extend(
+                        row.iter()
+                            .enumerate()
+                            .filter(|(_, v)| **v != 0.0)
+                            .map(|(k, &v)| (base + k, v)),
+                    );
                 }
-                response.add_gram(art.art, art.dofs, &dense, &mut gram)?;
             }
-            let solved = solve_gram(&gram, &pick(free), &part, &pick(softness))?;
-            for &p in &members {
-                let art = &arts[p];
-                let mut load = vec![0.0; art.dofs];
-                for (r, row) in &art.rows {
-                    for (l, j) in load.iter_mut().zip(row) {
-                        *l += j * solved.impulses[local[*r]];
+            let pick = |values: &[Real]| rows.iter().map(|&r| values[r]).collect::<Vec<_>>();
+            let part: Vec<_> = blocks.iter().map(|&b| domains[b]).collect();
+            let gram = !(full && mass.factor().is_ok());
+            if gram {
+                let mut matrix = vec![0.0; rows.len() * rows.len()];
+                for &p in &members {
+                    let art = &arts[p];
+                    let mut dense = vec![vec![0.0; art.dofs]; rows.len()];
+                    for (r, row) in &art.rows {
+                        dense[local[*r]].copy_from_slice(row);
                     }
+                    response.add_gram(art.art, art.dofs, &dense, &mut matrix)?;
                 }
-                solution.rates[p] = response.solve(art.art, &load)?;
+                (mass, terms) = row_space(&matrix, rows.len())?;
             }
-            solved
-        };
-        for (&r, impulse) in rows.iter().zip(solved.impulses) {
-            solution.impulses[r] = impulse;
+            let problem = Prepared::new(&mass, &terms, &pick(free), &part, &pick(softness))?;
+            islands.push(Island {
+                members,
+                bases,
+                rows,
+                blocks,
+                mass,
+                problem,
+                gram,
+            });
         }
-        for (k, &b) in blocks.iter().enumerate() {
-            solution.dynamic[b] = solved.dynamic[k];
-            solution.sticking[b] = solved.sticking[k];
-        }
-        solution.stats.absorb(solved.stats);
+        Ok(Self {
+            free: free.to_vec(),
+            softness: softness.to_vec(),
+            offsets,
+            owned: owner.iter().map(Option::is_some).collect(),
+            local,
+            islands,
+        })
     }
-    Ok(solution)
+
+    /// Solves the prepared problem for `domains`, which may differ from the
+    /// prepared ones only in disk caps; `arts` are the prepared projections.
+    pub(crate) fn solve(
+        &mut self,
+        response: &mut ArticulatedResponse<'_>,
+        arts: &[Projection],
+        domains: &[Domain],
+    ) -> Result<Solution> {
+        let (free, softness, offsets) = (&self.free, &self.softness, &self.offsets);
+        if domains.len() != offsets.len()
+            || domains.iter().map(|d| d.width()).sum::<usize>() != free.len()
+        {
+            return Err(Error::Solver("invalid common constraint problem".into()));
+        }
+        let mut solution = Solution {
+            impulses: vec![0.0; free.len()],
+            dynamic: domains
+                .iter()
+                .map(|d| matches!(d, Domain::Disk { moving: true, .. }))
+                .collect(),
+            sticking: domains
+                .iter()
+                .zip(offsets)
+                .map(|(d, &r)| {
+                    matches!(d, Domain::Disk { .. }) && free[r].hypot(free[r + 1]) <= STICK_SPEED
+                })
+                .collect(),
+            rates: arts.iter().map(|art| vec![0.0; art.dofs]).collect(),
+            stats: RowSolveStats::default(),
+        };
+        for (b, &domain) in domains.iter().enumerate() {
+            if !self.owned[b] && softness[offsets[b]] > 0.0 {
+                solution.impulses[offsets[b]] =
+                    compliant(domain, free[offsets[b]], softness[offsets[b]]);
+            }
+        }
+        for island in &mut self.islands {
+            let part: Vec<_> = island.blocks.iter().map(|&b| domains[b]).collect();
+            let solved = island.problem.solve(&island.mass, &part)?;
+            if island.gram {
+                for &p in &island.members {
+                    let art = &arts[p];
+                    let mut load = vec![0.0; art.dofs];
+                    for (r, row) in &art.rows {
+                        for (l, j) in load.iter_mut().zip(row) {
+                            *l += j * solved.impulses[self.local[*r]];
+                        }
+                    }
+                    solution.rates[p] = response.solve(art.art, &load)?;
+                }
+            } else {
+                for (&p, &base) in island.members.iter().zip(&island.bases) {
+                    solution.rates[p].copy_from_slice(&solved.rates[0][base..base + arts[p].dofs]);
+                }
+            }
+            for (&r, impulse) in island.rows.iter().zip(solved.impulses) {
+                solution.impulses[r] = impulse;
+            }
+            for (k, &b) in island.blocks.iter().enumerate() {
+                solution.dynamic[b] = solved.dynamic[k];
+                solution.sticking[b] = solved.sticking[k];
+            }
+            solution.stats.absorb(solved.stats);
+        }
+        Ok(solution)
+    }
 }
 
 /// The same problem given by its row-space matrix `gram = J M^{-1} J'`.
@@ -343,7 +419,15 @@ pub(crate) fn solve_gram(
     domains: &[Domain],
     softness: &[Real],
 ) -> Result<Solution> {
-    let n = free.len();
+    let (mass, terms) = row_space(gram, free.len())?;
+    let mut solution =
+        Prepared::new(&mass, &terms, free, domains, softness)?.solve(&mass, domains)?;
+    solution.rates.clear();
+    Ok(solution)
+}
+
+/// Unit mass and rows `L` of the factor `gram = L L'` of an `n x n` row-space matrix.
+fn row_space(gram: &[Real], n: usize) -> Result<(TreeMass, Vec<Vec<(usize, Real)>>)> {
     if n.checked_mul(n) != Some(gram.len()) || gram.iter().any(|v| !v.is_finite()) {
         return Err(Error::Solver("invalid row-space matrix".into()));
     }
@@ -372,7 +456,7 @@ pub(crate) fn solve_gram(
         mass.add(k, k, 1.0);
     }
     mass.factor()?;
-    let terms: Vec<Vec<(usize, Real)>> = (0..n)
+    let terms = (0..n)
         .map(|i| {
             (0..=i)
                 .filter(|&k| l[i * n + k] != 0.0)
@@ -380,139 +464,320 @@ pub(crate) fn solve_gram(
                 .collect()
         })
         .collect();
-    let mut solution = solve_rows(&mass, &terms, free, domains, softness)?;
-    solution.rates.clear();
-    Ok(solution)
+    Ok((mass, terms))
 }
 
-fn solve_rows(
-    mass: &TreeMass,
-    terms: &[Vec<(usize, Real)>],
-    free: &[Real],
-    domains: &[Domain],
-    softness: &[Real],
-) -> Result<Solution> {
-    let invalid = || Error::Solver("invalid common constraint problem".into());
-    let count = free.len();
-    if domains.iter().map(|d| d.width()).sum::<usize>() != count
-        || softness.len() != count
-        || terms.len() != count
-        || free.iter().chain(softness).any(|v| !v.is_finite())
-    {
-        return Err(invalid());
+/// Rows of one problem prepared for solves that change only disk caps.
+enum Prepared {
+    /// Every domain is moved by some rate change.
+    Rows(Box<Rows>),
+    /// The domains no rate change can move are set aside, and the rest
+    /// prepared on their own.
+    Live {
+        domains: Vec<Domain>,
+        live: Vec<bool>,
+        kept: Vec<usize>,
+        free: Vec<Real>,
+        softness: Vec<Real>,
+        nv: usize,
+        rest: Option<Box<Prepared>>,
+    },
+}
+
+/// Prepared rows, their scale, and the rates the previous solve ended at.
+struct Rows {
+    rows: ConstraintRows,
+    domains: Vec<Domain>,
+    blocks: Vec<usize>,
+    offsets: Vec<usize>,
+    terms: Vec<Vec<(usize, Real)>>,
+    free: Vec<Real>,
+    unit: Real,
+    hard: Vec<bool>,
+    start: Option<Vec<Real>>,
+}
+
+/// Whether `domain` may replace the prepared `domain` of a block: the same
+/// scalar domain, or a disk in place of a disk.
+fn same_block(prepared: Domain, domain: Domain) -> bool {
+    match (prepared, domain) {
+        (Domain::Disk { .. }, Domain::Disk { .. }) => true,
+        (Domain::Disk { .. }, _) | (_, Domain::Disk { .. }) => false,
+        (a, b) => a == b,
     }
-    let mut work = TreeWork::default();
-    let quadratic: Vec<Real> = terms
-        .iter()
-        .map(|t| {
-            let (idx, val): (Vec<u32>, Vec<Real>) = t.iter().map(|&(k, v)| (k as u32, v)).unzip();
-            mass.inv_quadratic(&idx, &val, &mut work)
-        })
-        .collect();
-    let floor = INERT * quadratic.iter().fold(0.0, |m: Real, &q| m.max(q));
-    let mut first = 0;
-    let live: Vec<bool> = domains
-        .iter()
-        .map(|d| {
+}
+
+impl Prepared {
+    fn new(
+        mass: &TreeMass,
+        terms: &[Vec<(usize, Real)>],
+        free: &[Real],
+        domains: &[Domain],
+        softness: &[Real],
+    ) -> Result<Self> {
+        let invalid = || Error::Solver("invalid common constraint problem".into());
+        let count = free.len();
+        if domains.iter().map(|d| d.width()).sum::<usize>() != count
+            || softness.len() != count
+            || terms.len() != count
+            || free.iter().chain(softness).any(|v| !v.is_finite())
+        {
+            return Err(invalid());
+        }
+        let mut work = TreeWork::default();
+        let quadratic: Vec<Real> = terms
+            .iter()
+            .map(|t| {
+                let (idx, val): (Vec<u32>, Vec<Real>) =
+                    t.iter().map(|&(k, v)| (k as u32, v)).unzip();
+                mass.inv_quadratic(&idx, &val, &mut work)
+            })
+            .collect();
+        let floor = INERT * quadratic.iter().fold(0.0, |m: Real, &q| m.max(q));
+        let mut first = 0;
+        let live: Vec<bool> = domains
+            .iter()
+            .map(|d| {
+                let range = first..first + d.width();
+                first = range.end;
+                range.into_iter().any(|r| quadratic[r] > floor)
+            })
+            .collect();
+        if live.contains(&false) {
+            let mut kept = Vec::new();
+            let mut first = 0;
+            for (b, domain) in domains.iter().enumerate() {
+                if live[b] {
+                    kept.extend(first..first + domain.width());
+                }
+                first += domain.width();
+            }
+            let pick = |values: &[Real]| kept.iter().map(|&r| values[r]).collect::<Vec<_>>();
+            let part: Vec<_> = (0..domains.len())
+                .filter(|&b| live[b])
+                .map(|b| domains[b])
+                .collect();
+            let rest = if kept.is_empty() {
+                None
+            } else {
+                let part_terms: Vec<_> = kept.iter().map(|&r| terms[r].clone()).collect();
+                Some(Box::new(Self::new(
+                    mass,
+                    &part_terms,
+                    &pick(free),
+                    &part,
+                    &pick(softness),
+                )?))
+            };
+            return Ok(Self::Live {
+                domains: domains.to_vec(),
+                live,
+                kept,
+                free: free.to_vec(),
+                softness: softness.to_vec(),
+                nv: mass.nv(),
+                rest,
+            });
+        }
+        let nv = mass.nv();
+        let mut rows = ConstraintRows::new(nv, FrictionCone::Elliptic);
+        let mut blocks = Vec::with_capacity(domains.len());
+        let mut offsets = Vec::with_capacity(domains.len());
+        let (solref, solimp) = (SolRef::default(), SolImp::default());
+        let mut first = 0;
+        let unit = domains.iter().fold(0.0, |m: Real, d| {
             let range = first..first + d.width();
             first = range.end;
-            range.into_iter().any(|r| quadratic[r] > floor)
-        })
-        .collect();
-    if live.contains(&false) {
-        return solve_live(mass, terms, free, domains, softness, &live);
+            let slack = matches!(d, Domain::Nonnegative) && free[range.start] >= 0.0;
+            free[range]
+                .iter()
+                .filter(|_| !slack)
+                .fold(m, |m, v| m.max(v.abs()))
+        });
+        let unit = if unit > 0.0 { unit } else { 1.0 };
+        let mut row = 0;
+        for (b, &domain) in domains.iter().enumerate() {
+            let tag = b as u64;
+            offsets.push(row);
+            blocks.push(match domain {
+                Domain::Bilateral => {
+                    rows.add_equality(&[&terms[row]], &[0.0], &[0.0], solref, solimp, tag)?
+                }
+                Domain::Nonnegative => {
+                    rows.add_limit(&terms[row], 0.0, 0.0, 0.0, solref, solimp, tag)?
+                }
+                Domain::Interval { lower, upper } => {
+                    rows.add_interval(&terms[row], lower / unit, upper / unit, tag)?
+                }
+                Domain::Disk { .. } => rows.add_disk([&terms[row], &terms[row + 1]], 0.0, tag)?,
+            });
+            row += domain.width();
+        }
+        let aref: Vec<_> = free.iter().map(|v| -v / unit).collect();
+        let hard: Vec<_> = softness.iter().map(|&s| s <= 0.0).collect();
+        let mut hardness = Vec::with_capacity(count);
+        for domain in domains {
+            let h = if matches!(domain, Domain::Disk { .. }) {
+                DISK_HARDNESS
+            } else {
+                HARDNESS
+            };
+            hardness.extend(std::iter::repeat_n(h, domain.width()));
+        }
+        rows.prepare_direct(mass, &aref, softness, &hardness, &mut TreeWork::default())?;
+        Ok(Self::Rows(Box::new(Rows {
+            rows,
+            domains: domains.to_vec(),
+            blocks,
+            offsets,
+            terms: terms.to_vec(),
+            free: free.to_vec(),
+            unit,
+            hard,
+            start: None,
+        })))
     }
-    let nv = mass.nv();
-    let mut rows = ConstraintRows::new(nv, FrictionCone::Elliptic);
-    let mut blocks = Vec::with_capacity(domains.len());
-    let mut offsets = Vec::with_capacity(domains.len());
-    let mut dynamic = vec![false; domains.len()];
-    let (solref, solimp) = (SolRef::default(), SolImp::default());
-    let mut first = 0;
-    let unit = domains.iter().fold(0.0, |m: Real, d| {
-        let range = first..first + d.width();
-        first = range.end;
-        let slack = matches!(d, Domain::Nonnegative) && free[range.start] >= 0.0;
-        free[range]
-            .iter()
-            .filter(|_| !slack)
-            .fold(m, |m, v| m.max(v.abs()))
-    });
-    let unit = if unit > 0.0 { unit } else { 1.0 };
-    let mut row = 0;
-    for (b, &domain) in domains.iter().enumerate() {
-        let tag = b as u64;
-        offsets.push(row);
-        blocks.push(match domain {
-            Domain::Bilateral => {
-                rows.add_equality(&[&terms[row]], &[0.0], &[0.0], solref, solimp, tag)?
+
+    /// Solves the prepared rows for `domains`, which may differ from the
+    /// prepared ones only in disk caps.
+    fn solve(&mut self, mass: &TreeMass, domains: &[Domain]) -> Result<Solution> {
+        let invalid = || Error::Solver("invalid common constraint problem".into());
+        let prepared = match self {
+            Self::Rows(rows) => &rows.domains,
+            Self::Live { domains, .. } => domains,
+        };
+        if prepared.len() != domains.len()
+            || prepared
+                .iter()
+                .zip(domains)
+                .any(|(&p, &d)| !same_block(p, d))
+        {
+            return Err(invalid());
+        }
+        let (live, kept, free, softness, nv, rest) = match self {
+            Self::Rows(rows) => return rows.solve(mass, domains),
+            Self::Live {
+                live,
+                kept,
+                free,
+                softness,
+                nv,
+                rest,
+                ..
+            } => (live, kept, free, softness, *nv, rest),
+        };
+        let part: Vec<_> = (0..domains.len())
+            .filter(|&b| live[b])
+            .map(|b| domains[b])
+            .collect();
+        let solved = match rest {
+            None => Solution {
+                impulses: Vec::new(),
+                dynamic: Vec::new(),
+                sticking: Vec::new(),
+                rates: vec![vec![0.0; nv]],
+                stats: RowSolveStats::default(),
+            },
+            Some(rest) => rest.solve(mass, &part)?,
+        };
+        let mut impulses = vec![0.0; free.len()];
+        for (&r, impulse) in kept.iter().zip(&solved.impulses) {
+            impulses[r] = *impulse;
+        }
+        let mut first = 0;
+        for (b, domain) in domains.iter().enumerate() {
+            let r = first;
+            first += domain.width();
+            if live[b] || softness[r] <= 0.0 {
+                continue;
             }
-            Domain::Nonnegative => {
-                rows.add_limit(&terms[row], 0.0, 0.0, 0.0, solref, solimp, tag)?
+            impulses[r] = compliant(*domain, free[r], softness[r]);
+        }
+        let mut dynamic = Vec::with_capacity(domains.len());
+        let mut sticking = Vec::with_capacity(domains.len());
+        let (mut k, mut first) = (0, 0);
+        for (b, domain) in domains.iter().enumerate() {
+            if live[b] {
+                dynamic.push(solved.dynamic[k]);
+                sticking.push(solved.sticking[k]);
+                k += 1;
+            } else {
+                dynamic.push(matches!(domain, Domain::Disk { moving: true, .. }));
+                sticking.push(
+                    matches!(domain, Domain::Disk { .. })
+                        && free[first].hypot(free[first + 1]) <= STICK_SPEED,
+                );
             }
-            Domain::Interval { lower, upper } => {
-                rows.add_interval(&terms[row], lower / unit, upper / unit, tag)?
-            }
-            Domain::Disk {
+            first += domain.width();
+        }
+        Ok(Solution {
+            impulses,
+            dynamic,
+            sticking,
+            rates: solved.rates,
+            stats: solved.stats,
+        })
+    }
+}
+
+impl Rows {
+    /// Solves with the caps of `domains`, from the rates the previous solve
+    /// ended at or, on the first solve, from the rates with unbounded disks.
+    fn solve(&mut self, mass: &TreeMass, domains: &[Domain]) -> Result<Solution> {
+        let invalid = || Error::Solver("invalid common constraint problem".into());
+        let (rows, blocks, offsets, unit) =
+            (&mut self.rows, &self.blocks, &self.offsets, self.unit);
+        let (terms, free, hard) = (&self.terms, &self.free, &self.hard);
+        let count = free.len();
+        let mut dynamic = vec![false; domains.len()];
+        for (b, &domain) in domains.iter().enumerate() {
+            if let Domain::Disk {
                 static_cap,
                 dynamic_cap,
                 moving,
-            } => {
+            } = domain
+            {
                 if !(static_cap.is_finite() && dynamic_cap >= 0.0 && static_cap >= dynamic_cap) {
                     return Err(invalid());
                 }
                 dynamic[b] = moving;
-                let radius = if moving { dynamic_cap } else { static_cap };
-                rows.add_disk([&terms[row], &terms[row + 1]], radius / unit, tag)?
             }
-        });
-        row += domain.width();
-    }
-    let aref: Vec<_> = free.iter().map(|v| -v / unit).collect();
-    let hard: Vec<_> = softness.iter().map(|&s| s <= 0.0).collect();
-    let mut hardness = Vec::with_capacity(count);
-    for domain in domains {
-        let h = if matches!(domain, Domain::Disk { .. }) {
-            DISK_HARDNESS
-        } else {
-            HARDNESS
-        };
-        hardness.extend(std::iter::repeat_n(h, domain.width()));
-    }
-    rows.prepare_direct(mass, &aref, softness, &hardness, &mut TreeWork::default())?;
-    let config = ConvexSolverConfig {
-        solver: ConstraintSolverKind::Newton,
-        iterations: 64,
-        tolerance: NEWTON_TOLERANCE,
-        ls_tolerance: 1e-10,
-        ..ConvexSolverConfig::default()
-    };
-    let zero = vec![0.0; nv];
-    let mut out = ConstraintSolution::default();
-    let mut scratch = Scratch::default();
-    let mut stats = RowSolveStats::default();
-    let mut velocity = vec![0.0; count];
-    let slip = |velocity: &[Real], r: usize| velocity[r].hypot(velocity[r + 1]);
-    let disks: Vec<_> = (0..domains.len())
-        .filter(|&b| matches!(domains[b], Domain::Disk { .. }))
-        .collect();
-    let mut start = None;
-    if !disks.is_empty() {
-        for &b in &disks {
-            rows.set_disk_radius(blocks[b], Real::INFINITY);
         }
-        solve_with_scratch(
-            &config,
-            mass,
-            &rows,
-            &zero,
-            &zero,
-            None,
-            &mut out,
-            &mut scratch,
-        )?;
-        stats.newton_iterations += out.stats.iterations;
-        start = Some(out.qacc.clone());
+        let nv = mass.nv();
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            iterations: 64,
+            tolerance: NEWTON_TOLERANCE,
+            ls_tolerance: 1e-10,
+            ..ConvexSolverConfig::default()
+        };
+        let zero = vec![0.0; nv];
+        let mut out = ConstraintSolution::default();
+        let mut scratch = Scratch::default();
+        let mut stats = RowSolveStats::default();
+        let mut velocity = vec![0.0; count];
+        let slip = |velocity: &[Real], r: usize| velocity[r].hypot(velocity[r + 1]);
+        let disks: Vec<_> = (0..domains.len())
+            .filter(|&b| matches!(domains[b], Domain::Disk { .. }))
+            .collect();
+        let mut start = self.start.take();
+        if start.is_none() && !disks.is_empty() {
+            for &b in &disks {
+                rows.unbound_disk(blocks[b]);
+            }
+            solve_with_scratch(
+                &config,
+                mass,
+                rows,
+                &zero,
+                &zero,
+                None,
+                &mut out,
+                &mut scratch,
+            )?;
+            stats.newton_iterations += out.stats.iterations;
+            start = Some(out.qacc.clone());
+        }
         for &b in &disks {
             if let Domain::Disk {
                 static_cap,
@@ -521,67 +786,68 @@ fn solve_rows(
             } = domains[b]
             {
                 let cap = if dynamic[b] { dynamic_cap } else { static_cap };
-                rows.set_disk_radius(blocks[b], cap / unit);
+                rows.set_disk_radius(blocks[b], cap / unit)?;
             }
         }
-    }
-    for _ in 0..=domains.len() {
-        let exact = solve_exact(
-            &config,
-            mass,
-            &mut rows,
-            &hard,
-            &zero,
-            &zero,
-            start.as_deref(),
-            PASSES,
-            TOLERANCE,
-            &mut out,
-            &mut scratch,
-        )?;
-        stats.absorb(RowSolveStats {
-            solves: 1,
-            passes: exact.passes,
-            newton_iterations: exact.newton_iterations,
-            residual: exact.residual,
-            converged: exact.converged,
-            stalled: usize::from(exact.stalled),
-            ..RowSolveStats::default()
-        });
-        for (r, v) in velocity.iter_mut().enumerate() {
-            *v = free[r] + unit * terms[r].iter().map(|&(k, j)| j * out.qacc[k]).sum::<Real>();
-        }
-        let mut promoted = false;
-        for (b, &domain) in domains.iter().enumerate() {
-            if let Domain::Disk { dynamic_cap, .. } = domain
-                && !dynamic[b]
-                && slip(&velocity, offsets[b]) > CAPTURE_SPEED
-            {
-                dynamic[b] = true;
-                rows.set_disk_radius(blocks[b], dynamic_cap / unit);
-                promoted = true;
+        for _ in 0..=domains.len() {
+            let exact = solve_exact(
+                &config,
+                mass,
+                rows,
+                hard,
+                &zero,
+                &zero,
+                start.as_deref(),
+                PASSES,
+                TOLERANCE,
+                &mut out,
+                &mut scratch,
+            )?;
+            stats.absorb(RowSolveStats {
+                solves: 1,
+                passes: exact.passes,
+                newton_iterations: exact.newton_iterations,
+                residual: exact.residual,
+                converged: exact.converged,
+                stalled: usize::from(exact.stalled),
+                ..RowSolveStats::default()
+            });
+            for (r, v) in velocity.iter_mut().enumerate() {
+                *v = free[r] + unit * terms[r].iter().map(|&(k, j)| j * out.qacc[k]).sum::<Real>();
             }
+            let mut promoted = false;
+            for (b, &domain) in domains.iter().enumerate() {
+                if let Domain::Disk { dynamic_cap, .. } = domain
+                    && !dynamic[b]
+                    && slip(&velocity, offsets[b]) > CAPTURE_SPEED
+                {
+                    dynamic[b] = true;
+                    rows.set_disk_radius(blocks[b], dynamic_cap / unit)?;
+                    promoted = true;
+                }
+            }
+            if !promoted {
+                break;
+            }
+            start = Some(out.qacc.clone());
         }
-        if !promoted {
-            break;
+        if out.force.iter().chain(&out.qacc).any(|v| !v.is_finite()) {
+            return Err(Error::Solver("nonfinite common constraint impulse".into()));
         }
-        start = Some(out.qacc.clone());
+        self.start = Some(out.qacc.clone());
+        let sticking = domains
+            .iter()
+            .zip(offsets)
+            .map(|(d, &r)| matches!(d, Domain::Disk { .. }) && slip(&velocity, r) <= STICK_SPEED)
+            .collect();
+        Ok(Solution {
+            impulses: out.force.iter().map(|f| f * unit).collect(),
+            dynamic,
+            sticking,
+            rates: vec![out.qacc.iter().map(|v| v * unit).collect()],
+            stats,
+        })
     }
-    if out.force.iter().chain(&out.qacc).any(|v| !v.is_finite()) {
-        return Err(Error::Solver("nonfinite common constraint impulse".into()));
-    }
-    let sticking = domains
-        .iter()
-        .zip(&offsets)
-        .map(|(d, &r)| matches!(d, Domain::Disk { .. }) && slip(&velocity, r) <= STICK_SPEED)
-        .collect();
-    Ok(Solution {
-        impulses: out.force.iter().map(|f| f * unit).collect(),
-        dynamic,
-        sticking,
-        rates: vec![out.qacc.iter().map(|v| v * unit).collect()],
-        stats,
-    })
 }
 
 /// Impulse of a soft scalar row whose velocity no impulse changes.
@@ -593,81 +859,6 @@ fn compliant(domain: Domain, free: Real, softness: Real) -> Real {
         Domain::Interval { lower, upper } => impulse.clamp(lower, upper),
         Domain::Disk { .. } => 0.0,
     }
-}
-
-/// The problem without the domains no rate change can move: a soft scalar row
-/// among them takes the impulse its compliance gives at its free velocity, any
-/// other keeps a zero impulse, and the solve of the rest stands.
-fn solve_live(
-    mass: &TreeMass,
-    terms: &[Vec<(usize, Real)>],
-    free: &[Real],
-    domains: &[Domain],
-    softness: &[Real],
-    live: &[bool],
-) -> Result<Solution> {
-    let mut kept = Vec::new();
-    let mut first = 0;
-    for (b, domain) in domains.iter().enumerate() {
-        if live[b] {
-            kept.extend(first..first + domain.width());
-        }
-        first += domain.width();
-    }
-    let pick = |values: &[Real]| kept.iter().map(|&r| values[r]).collect::<Vec<_>>();
-    let part: Vec<_> = (0..domains.len())
-        .filter(|&b| live[b])
-        .map(|b| domains[b])
-        .collect();
-    let solved = if kept.is_empty() {
-        Solution {
-            impulses: Vec::new(),
-            dynamic: Vec::new(),
-            sticking: Vec::new(),
-            rates: vec![vec![0.0; mass.nv()]],
-            stats: RowSolveStats::default(),
-        }
-    } else {
-        let part_terms: Vec<_> = kept.iter().map(|&r| terms[r].clone()).collect();
-        solve_rows(mass, &part_terms, &pick(free), &part, &pick(softness))?
-    };
-    let mut impulses = vec![0.0; free.len()];
-    for (&r, impulse) in kept.iter().zip(&solved.impulses) {
-        impulses[r] = *impulse;
-    }
-    let mut first = 0;
-    for (b, domain) in domains.iter().enumerate() {
-        let r = first;
-        first += domain.width();
-        if live[b] || softness[r] <= 0.0 {
-            continue;
-        }
-        impulses[r] = compliant(*domain, free[r], softness[r]);
-    }
-    let mut dynamic = Vec::with_capacity(domains.len());
-    let mut sticking = Vec::with_capacity(domains.len());
-    let (mut k, mut first) = (0, 0);
-    for (b, domain) in domains.iter().enumerate() {
-        if live[b] {
-            dynamic.push(solved.dynamic[k]);
-            sticking.push(solved.sticking[k]);
-            k += 1;
-        } else {
-            dynamic.push(matches!(domain, Domain::Disk { moving: true, .. }));
-            sticking.push(
-                matches!(domain, Domain::Disk { .. })
-                    && free[first].hypot(free[first + 1]) <= STICK_SPEED,
-            );
-        }
-        first += domain.width();
-    }
-    Ok(Solution {
-        impulses,
-        dynamic,
-        sticking,
-        rates: solved.rates,
-        stats: solved.stats,
-    })
 }
 
 #[cfg(test)]
@@ -905,5 +1096,145 @@ mod tests {
         assert!(!solution.stats.converged);
         assert!(solution.stats.residual > TOLERANCE);
         assert_eq!(solution.stats.passes, PASSES);
+    }
+
+    /// A normal row and a Coulomb disk per contact, capped by `normals`.
+    fn capped(normals: &[Real], moving: bool) -> Vec<Domain> {
+        normals
+            .iter()
+            .flat_map(|&n| {
+                [
+                    Domain::Nonnegative,
+                    Domain::Disk {
+                        static_cap: 0.7 * n.max(0.0),
+                        dynamic_cap: 0.5 * n.max(0.0),
+                        moving,
+                    },
+                ]
+            })
+            .collect()
+    }
+
+    fn largest_gap(a: &[Real], b: &[Real]) -> Real {
+        a.iter()
+            .zip(b)
+            .fold(0.0, |m: Real, (x, y)| m.max((x - y).abs()))
+    }
+
+    #[test]
+    fn cap_rounds_from_the_last_rates_match_cold_solves_with_less_work() {
+        let contacts = 10;
+        let n = 3 * contacts;
+        let (mut warm_work, mut zero_work) = (0, 0);
+        for (seed, moving) in [(0, false), (1, false), (2, false), (3, false), (4, true)] {
+            let (gram, mut free) = problem(n, 18, seed);
+            for c in 0..contacts {
+                free[3 * c] -= 0.2;
+            }
+            let softness = vec![0.0; n];
+            let (mass, terms) = row_space(&gram, n).unwrap();
+            let mut normals = vec![1.0; contacts];
+            let first = capped(&normals, moving);
+            let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+            let mut zero = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+            let velocity = |f: &[Real]| -> Vec<Real> {
+                (0..n)
+                    .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * f[j]).sum::<Real>())
+                    .collect()
+            };
+            let load =
+                |s: &Solution| -> Vec<Real> { (0..contacts).map(|c| s.impulses[3 * c]).collect() };
+            let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+            for round in 0..8 {
+                let at = format!("seed {seed} round {round}");
+                let domains = capped(&normals, moving);
+                let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
+                let solved = warm.solve(&mass, &domains).unwrap();
+                let top = load(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
+                let loads = largest_gap(&load(&solved), &load(&cold));
+                let speeds = largest_gap(&velocity(&solved.impulses), &velocity(&cold.impulses));
+                assert!(loads <= 1e-8 * top, "{at} normal gap {loads:e}");
+                assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
+                assert_eq!(
+                    (&solved.dynamic, &solved.sticking),
+                    (&cold.dynamic, &cold.sticking),
+                    "{at}"
+                );
+                let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
+                let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
+                    panic!("{at} has inert rows");
+                };
+                assert_eq!(
+                    (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
+                    (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
+                    "{at}"
+                );
+                let Prepared::Rows(rows) = &mut zero else {
+                    panic!("{at} has inert rows");
+                };
+                rows.start = Some(vec![0.0; mass.nv()]);
+                let from_zero = zero.solve(&mass, &domains).unwrap();
+                if round > 0 {
+                    warm_work += solved.stats.newton_iterations;
+                    zero_work += from_zero.stats.newton_iterations;
+                }
+                normals = load(&cold);
+            }
+        }
+        assert!(
+            4 * warm_work <= 3 * zero_work,
+            "newton warm {warm_work} from zero {zero_work}"
+        );
+    }
+
+    #[test]
+    fn caps_beyond_the_row_scale_are_rejected() {
+        let (gram, free) = problem(3, 3, 5);
+        let tiny: Vec<Real> = free.iter().map(|v| v * 1e-310).collect();
+        let domains = capped(&[1.0], false);
+        assert!(solve_gram(&gram, &free, &domains, &[0.0; 3]).is_ok());
+        assert!(solve_gram(&gram, &tiny, &domains, &[0.0; 3]).is_err());
+    }
+
+    #[test]
+    fn prepared_rows_take_new_caps_but_no_other_domain() {
+        let (gram, free) = problem(4, 4, 3);
+        let (mass, terms) = row_space(&gram, 4).unwrap();
+        let domains = [
+            Domain::Interval {
+                lower: -0.1,
+                upper: 0.1,
+            },
+            sticking(0.2),
+            Domain::Bilateral,
+        ];
+        let mut prepared = Prepared::new(&mass, &terms, &free, &domains, &[0.0; 4]).unwrap();
+        let wider = [
+            Domain::Interval {
+                lower: -0.2,
+                upper: 0.1,
+            },
+            sticking(0.2),
+            Domain::Bilateral,
+        ];
+        let swapped = [domains[0], sticking(0.2), Domain::Nonnegative];
+        let scalar_disk = [domains[0], Domain::Nonnegative, Domain::Bilateral];
+        let disk_scalar = [sticking(0.2), sticking(0.2), Domain::Bilateral];
+        assert!(prepared.solve(&mass, &wider).is_err());
+        assert!(prepared.solve(&mass, &swapped).is_err());
+        assert!(prepared.solve(&mass, &scalar_disk).is_err());
+        assert!(prepared.solve(&mass, &disk_scalar).is_err());
+        assert!(prepared.solve(&mass, &domains[..2]).is_err());
+        let recapped = [domains[0], sticking(0.05), Domain::Bilateral];
+        let solved = prepared.solve(&mass, &recapped).unwrap();
+        let cold = solve_gram(&gram, &free, &recapped, &[0.0; 4]).unwrap();
+        for (a, b) in solved.impulses.iter().zip(&cold.impulses) {
+            assert!(
+                (a - b).abs() <= 1e-9,
+                "{:?} {:?}",
+                solved.impulses,
+                cold.impulses
+            );
+        }
     }
 }

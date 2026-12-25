@@ -165,7 +165,10 @@ fn fixture() -> (RigidScene, Vec<Case>) {
     (scene, cases)
 }
 
-fn advance(case: &mut Case, dt: f64) -> Step {
+/// One step of the oracle. `staged` integrates the explicit contact pressure
+/// after the loop row; otherwise one backward-Euler solve along `AXIS` takes
+/// the loop spring, both contact springs and the loads at the end rate.
+fn advance(case: &mut Case, dt: f64, staged: bool) -> Step {
     let total_mass: f64 = case.mass.iter().sum();
     let alpha = AXIS.dot(case.direction);
     let beta = AXIS.dot(case.effort_direction);
@@ -179,23 +182,56 @@ fn advance(case: &mut Case, dt: f64) -> Step {
     } else {
         0.0
     };
-    let feedback_impulse = if case.enabled {
-        let rhs = -alpha * case.velocity
-            - stiffness * (case.offset + alpha * case.position) / (damping + dt * stiffness)
-            - alpha * beta / total_mass * dt * effort;
-        rhs / (alpha * alpha / total_mass + 1.0 / (dt * (damping + dt * stiffness)))
-    } else {
-        0.0
-    };
-    let loop_force = case.direction * (feedback_impulse / dt) + case.effort_direction * effort;
     let depth = RADIUS - case.origin.y - AXIS.y * case.position;
     assert!(
         depth > 0.0 && depth < 0.002,
         "articulated contact depth={depth}"
     );
-    let pressure = case.materials.map(|material| {
-        material.stiffness * depth + material.damping * (-AXIS.y * case.velocity).max(0.0)
-    });
+    let stretch = case.offset + alpha * case.position;
+    let (feedback_impulse, pressure) = if staged {
+        let feedback = if case.enabled {
+            let rhs = -alpha * case.velocity
+                - stiffness * stretch / (damping + dt * stiffness)
+                - alpha * beta / total_mass * dt * effort;
+            rhs / (alpha * alpha / total_mass + 1.0 / (dt * (damping + dt * stiffness)))
+        } else {
+            0.0
+        };
+        let pressure = case.materials.map(|material| {
+            material.stiffness * depth + material.damping * (-AXIS.y * case.velocity).max(0.0)
+        });
+        (feedback, pressure)
+    } else {
+        let gains = case
+            .materials
+            .map(|material| material.stiffness * dt + material.damping);
+        let spring = if case.enabled {
+            damping + dt * stiffness
+        } else {
+            0.0
+        };
+        let pull = if case.enabled {
+            stiffness * stretch
+        } else {
+            0.0
+        };
+        let springs: f64 = case.materials.iter().map(|m| m.stiffness * depth).sum();
+        let end = (total_mass * case.velocity
+            + dt * (AXIS.y * (springs - 9.81 * total_mass)
+                + (0.3 * case.mass[0] - 0.1 * case.mass[1])
+                + beta * effort
+                - alpha * pull))
+            / (total_mass
+                + dt * (alpha * alpha * spring + AXIS.y * AXIS.y * (gains[0] + gains[1])));
+        let feedback = -dt * (pull + spring * alpha * end);
+        let pressure = [0, 1].map(|k| {
+            let pressure = case.materials[k].stiffness * depth - gains[k] * AXIS.y * end;
+            assert!(pressure > 0.0, "articulated contact pressure={pressure}");
+            pressure
+        });
+        (feedback, pressure)
+    };
+    let loop_force = case.direction * (feedback_impulse / dt) + case.effort_direction * effort;
     let force_a = Vec3::Y * (pressure[0] - 9.81 * case.mass[0]) + AXIS * (0.3 * case.mass[0]);
     let force_b =
         Vec3::Y * (pressure[1] - 9.81 * case.mass[1]) - AXIS * (0.1 * case.mass[1]) + loop_force;
@@ -301,7 +337,7 @@ fn near(actual: SpatialVector, expected: SpatialVector, tolerance: f64, mass: f6
     );
 }
 
-fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64) {
+fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64, staged: bool) {
     for hz in [60, 120, 240] {
         for substeps in [1, 4] {
             let (scene, mut cases) = fixture();
@@ -318,7 +354,7 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64)
                     .map(|_| {
                         cases
                             .iter_mut()
-                            .map(|case| advance(case, sub_dt))
+                            .map(|case| advance(case, sub_dt, staged))
                             .collect::<Vec<_>>()
                     })
                     .collect();
@@ -456,7 +492,7 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64)
 
 #[test]
 fn cpu_rotated_loops_and_articulated_contacts_match_motion_and_anchor_wrench_oracle() {
-    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -477,6 +513,7 @@ fn gpu_rotated_loops_and_articulated_contacts_match_motion_and_anchor_wrench_ora
             .unwrap()
         },
         2e-4,
+        true,
     );
 }
 
@@ -503,7 +540,11 @@ fn check_motion(world: &RigidWorld, cases: &[Case], tolerance: f64, stage: &str)
     assert!(world.quarantined_bodies().is_empty());
 }
 
-fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64) {
+fn certify_breaks(
+    mut make_world: impl FnMut(RigidScene) -> RigidWorld,
+    tolerance: f64,
+    staged: bool,
+) {
     for hz in [60, 240] {
         for capture in [false, true] {
             let (scene, mut cases) = fixture();
@@ -517,7 +558,7 @@ fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleranc
                 }
                 for _ in 0..4 {
                     for case in &mut cases {
-                        advance(case, dt / 4.0);
+                        advance(case, dt / 4.0, staged);
                     }
                 }
                 world.step(dt).unwrap();
@@ -532,7 +573,10 @@ fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleranc
             for case in &mut cases {
                 edit(&mut world.scene, case, 6);
             }
-            let expected: Vec<_> = cases.iter_mut().map(|case| advance(case, dt)).collect();
+            let expected: Vec<_> = cases
+                .iter_mut()
+                .map(|case| advance(case, dt, staged))
+                .collect();
             let triggers = [
                 JointBreakTrigger::Torque,
                 JointBreakTrigger::Force,
@@ -644,7 +688,7 @@ fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleranc
                 }
             }
             for case in &mut cases {
-                advance(case, dt);
+                advance(case, dt, staged);
             }
             world.step(dt).unwrap();
             check_motion(
@@ -657,7 +701,7 @@ fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleranc
             assert_eq!(world.drain_joint_break_events().len(), cases.len());
             assert!(world.joint_break_events().is_empty());
             for case in &mut cases {
-                advance(case, dt);
+                advance(case, dt, staged);
             }
             world.step(dt).unwrap();
             check_motion(
@@ -676,7 +720,7 @@ fn certify_breaks(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleranc
 
 #[test]
 fn cpu_articulated_contact_break_channels_preserve_boundary_state_and_explicit_repair() {
-    certify_breaks(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+    certify_breaks(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -697,5 +741,6 @@ fn gpu_articulated_contact_break_channels_preserve_boundary_state_and_explicit_r
             .unwrap()
         },
         2e-4,
+        true,
     );
 }

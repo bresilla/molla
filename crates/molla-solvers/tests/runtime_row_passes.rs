@@ -70,7 +70,7 @@ fn pyramid() -> RigidWorld {
 }
 
 #[test]
-fn resting_pyramid_rows_stop_on_stalled_residuals_within_six_passes() {
+fn resting_pyramid_rows_converge_by_residual_within_three_passes() {
     let mut world = pyramid();
     let (mut solves, mut passes, mut stalled, mut unconverged) = (0, 0, 0, 0);
     let mut newton = 0;
@@ -94,8 +94,8 @@ fn resting_pyramid_rows_stop_on_stalled_residuals_within_six_passes() {
         iterations <= NEWTON_PER_PASS,
         "newton iterations per pass {iterations}"
     );
-    assert!(solves > 0 && stalled > 0);
-    assert_eq!(unconverged, 0);
-    assert!(mean <= 6.0, "mean passes {mean}");
-    assert!(worst <= 1e-7, "residual {worst:e}");
+    assert!(solves > 0);
+    assert_eq!((stalled, unconverged), (0, 0));
+    assert!(mean <= 3.0, "mean passes {mean}");
+    assert!(worst <= 1e-10, "residual {worst:e}");
 }
