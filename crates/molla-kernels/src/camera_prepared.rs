@@ -263,7 +263,13 @@ impl CameraShadeKernel {
         let layout = slotted_layout(device, label, 13, |b| b < 6 || b == 12);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/camera_shade.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/camera_shade.wgsl"),
+                    include_str!("../shaders/texture_sample.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipeline = slotted_pipeline(device, label, &layout, &shader, "shade");
         Self { pipeline, layout }

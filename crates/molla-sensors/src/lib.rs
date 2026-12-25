@@ -97,8 +97,8 @@ pub use image_processing::{
 pub mod device_results;
 pub mod lidar;
 pub use lidar::{
-    AerialScanMetadata, Beam, Firing, HostScan, LidarPattern, LidarScan, PulseLayout, RangeNoise,
-    ScanMetadata, ScanMotion, cast_host,
+    AerialScanMetadata, Beam, Firing, HostScan, LidarDropout, LidarPattern, LidarScan, OusterModel,
+    PulseLayout, RangeNoise, ReturnFlags, ScanMetadata, ScanMotion, cast_host,
 };
 #[cfg(feature = "gpu")]
 pub mod lidar_storage;
@@ -139,8 +139,8 @@ pub use scene_rebuild::{SceneRebuildPolicy, SceneRebuildStorage};
 pub mod scheduler;
 pub mod texture;
 pub use texture::{
-    ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler, TextureWrap, primitive_uv,
-    triangle_uv,
+    LidarReflectivity, ShapeTexture, Texture, TextureFilter, TexturePixels, TextureSampler,
+    TextureWrap, luminance, primitive_uv, triangle_uv,
 };
 #[cfg(feature = "gpu")]
 pub mod sensor_storage;

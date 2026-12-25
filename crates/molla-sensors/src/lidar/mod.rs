@@ -11,6 +11,9 @@
 
 #[cfg(feature = "gpu")]
 pub mod device;
+mod presets;
+
+pub use presets::OusterModel;
 
 use crate::ray_query::{NearestHit, RayFilter, RayQuery};
 use molla_core::{BodyId, Error, Result};
@@ -537,6 +540,107 @@ fn halton(mut i: u32, base: u32) -> Real {
     r
 }
 
+/// Detection limit and random loss of returns, applied by GPU batches before echo selection
+/// and range noise.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct LidarDropout {
+    /// A return is lost when its intensity over range squared falls below that of a target of
+    /// this reflectivity facing the sensor at `reference_range`; zero detects every return.
+    pub reference_reflectivity: Real,
+    pub reference_range: Real,
+    /// Chance of losing a detected return at zero range and at the scan's maximum range,
+    /// linear in between.
+    pub probability: (Real, Real),
+    pub seed: u32,
+}
+
+impl LidarDropout {
+    pub const NONE: Self = Self {
+        reference_reflectivity: 0.0,
+        reference_range: 1.0,
+        probability: (0.0, 0.0),
+        seed: 0,
+    };
+
+    /// Datasheet range: a target of `reflectivity` facing the sensor returns out to `range` m.
+    pub fn detection(reflectivity: Real, range: Real) -> Self {
+        Self {
+            reference_reflectivity: reflectivity,
+            reference_range: range,
+            ..Self::NONE
+        }
+    }
+
+    #[must_use]
+    pub fn with_probability(mut self, near: Real, far: Real, seed: u32) -> Self {
+        self.probability = (near, far);
+        self.seed = seed;
+        self
+    }
+
+    /// Smallest detected intensity over range squared under `attenuation` (1/m).
+    pub fn threshold(&self, attenuation: Real) -> Real {
+        let r = self.reference_range;
+        self.reference_reflectivity * (-attenuation * r).exp() / (r * r)
+    }
+
+    /// Chance of losing a detected return at range `t` of a scan reaching `max_distance`.
+    pub fn probability_at(&self, t: Real, max_distance: Real) -> Real {
+        let (near, far) = self.probability;
+        near + (far - near) * (t / max_distance).clamp(0.0, 1.0)
+    }
+
+    /// Uniform draw in `[0, 1)` of `ray` in this stream; the GPU draws the same sequence.
+    pub fn sample(&self, ray: u32) -> Real {
+        Real::from(pcg(pcg(self.seed) ^ pcg(ray ^ 0x68e3_1da4)) >> 8) / 16_777_216.0
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        let (near, far) = self.probability;
+        let unit = |p: Real| (0.0..=1.0).contains(&p);
+        let reflectivity = self.reference_reflectivity;
+        let range = self.reference_range;
+        let valid = reflectivity.is_finite() && reflectivity >= 0.0 && range.is_finite();
+        if !valid || range <= 0.0 || !(unit(near) && unit(far)) {
+            return Err(Error::Solver(
+                "lidar dropout: reflectivity non-negative, range positive, probabilities in [0, 1]"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Why sub-rays of a pulse gave no return; a pulse without returns carries at least one bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub struct ReturnFlags(pub u32);
+
+impl ReturnFlags {
+    pub const NONE: Self = Self(0);
+    /// No surface within the maximum range.
+    pub const MISS: Self = Self(1);
+    /// The surface sat at or inside the minimum range.
+    pub const NEAR: Self = Self(2);
+    /// The return fell below the detection limit.
+    pub const WEAK: Self = Self(4);
+    /// The return was lost at random.
+    pub const DROPPED: Self = Self(8);
+    /// The scene pose was invalid; the pulse holds no data.
+    pub const INVALID: Self = Self(16);
+
+    pub fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+}
+
+impl std::ops::BitOr for ReturnFlags {
+    type Output = Self;
+
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum LidarPattern {
     Grid(ScanMetadata),
@@ -544,7 +648,7 @@ pub enum LidarPattern {
 }
 
 /// One scan of one sensor: its pattern, how the sensor moves meanwhile, intensity
-/// attenuation and range noise.
+/// attenuation, range noise and dropout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LidarScan {
     pub sensor_id: u64,
@@ -553,6 +657,7 @@ pub struct LidarScan {
     /// Atmospheric attenuation of return intensity (1/m).
     pub attenuation: Real,
     pub noise: RangeNoise,
+    pub dropout: LidarDropout,
     /// World the scan sees with shared shapes, -1 for every world; see [`crate::body_world`].
     pub world: i32,
     /// Body whose shapes the scan skips, such as the one carrying the sensor.
@@ -568,6 +673,7 @@ impl LidarScan {
             motion: ScanMotion::STILL,
             attenuation: 0.004,
             noise: RangeNoise::default(),
+            dropout: LidarDropout::NONE,
             world: -1,
             exclude: BodyId::NONE,
         }
@@ -590,6 +696,12 @@ impl LidarScan {
     #[must_use]
     pub fn with_noise(mut self, noise: RangeNoise) -> Self {
         self.noise = noise;
+        self
+    }
+
+    #[must_use]
+    pub fn with_dropout(mut self, dropout: LidarDropout) -> Self {
+        self.dropout = dropout;
         self
     }
 
@@ -622,6 +734,7 @@ impl LidarScan {
             return Err(Error::Solver("lidar scan: motion must be finite".into()));
         }
         crate::ray_query::check_ray_filters(&[self.filter()], 1)?;
+        self.dropout.validate()?;
         if !self.attenuation.is_finite() || self.attenuation < 0.0 {
             return Err(Error::Solver(
                 "lidar scan: attenuation must be non-negative".into(),
@@ -775,7 +888,8 @@ impl HostScan {
     }
 }
 
-/// Cast `scan` through a CPU ray query (for example [`crate::RigidRays`]).
+/// Cast `scan` through a CPU ray query (for example [`crate::RigidRays`]). Dropout needs
+/// return intensity and applies in GPU batches only.
 pub fn cast_host(scan: &LidarScan, rays: &mut dyn RayQuery) -> Result<HostScan> {
     let layout = scan.layout()?;
     let (min, max) = scan.range();
