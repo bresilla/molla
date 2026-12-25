@@ -41,10 +41,11 @@
 use crate::core::Error;
 use crate::core::Result;
 use crate::math::constitutive::{
-    ElasticMaterial, ElasticModel, PlasticStep, VonMises, shape_gradient,
+    ElasticMaterial, ElasticModel, HingeTerm, PlasticStep, VonMises, shape_gradient,
 };
-use crate::math::{Real, Vec3};
+use crate::math::{Mat3, Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 use super::Solver;
@@ -142,6 +143,9 @@ pub struct VbdSolver {
     pub substeps: usize,
     /// Gauss-Seidel sweeps of the edge stretch-limit projection per substep.
     pub stretch_limit_sweeps: usize,
+    /// Solves the vertices of one colour on the rayon pool on the CPU backend; the
+    /// positions match the serial sweep bit for bit.
+    pub parallel: bool,
     /// Soft contact stiffness against rigid SDFs (N/m). 0 disables
     /// rigid coupling entirely. Recommended ~1e5 for a 1cm-radius
     /// cloth particle dropping onto a kinematic sphere.
@@ -220,6 +224,7 @@ impl VbdSolver {
             iterations: 8,
             substeps: 1,
             stretch_limit_sweeps: 4,
+            parallel: true,
             contact_stiffness: 1.0e5,
             contact_damping: 0.0,
             friction_epsilon: 1.0e-2,
@@ -288,6 +293,7 @@ impl VbdSolver {
             iterations: 8,
             substeps: 1,
             stretch_limit_sweeps: 4,
+            parallel: true,
             contact_stiffness: 1.0e5,
             contact_damping: 0.0,
             friction_epsilon: 1.0e-2,
@@ -355,6 +361,12 @@ impl VbdSolver {
     #[must_use]
     pub fn with_substeps(mut self, n: usize) -> Self {
         self.substeps = n.max(1);
+        self
+    }
+    /// Colour-parallel CPU vertex solves. Defaults to on.
+    #[must_use]
+    pub fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
         self
     }
     /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
@@ -610,6 +622,7 @@ impl Solver for VbdSolver {
                         self.max_spring_stiffness,
                         self.vbd_mode,
                         self.stretch_limit_sweeps,
+                        self.parallel,
                         &mut p_out,
                         &mut v_out,
                     )?;
@@ -1313,6 +1326,47 @@ fn seed_step(step: Vec3, fall: Vec3) -> Vec3 {
     }
 }
 
+/// Smallest run of vertices one rayon task takes.
+const PARALLEL_CHUNK: usize = 64;
+
+/// What one vertex block solve changes, applied after the colour's solves.
+#[derive(Default)]
+struct VertexStep {
+    to: Option<(Vec3, bool)>,
+    touching: bool,
+    seed: Option<(Vec3, Mat3)>,
+    loads: Vec<(usize, Real)>,
+}
+
+impl VertexStep {
+    /// Writes the step of particle `v`; true when a soft-contact plane or bound cut it.
+    fn apply(
+        self,
+        v: usize,
+        x: &mut [Vec3],
+        bending: &mut bending::HingeBending,
+        loads: &mut bodies::FrictionLoads,
+        touching: &mut [bool],
+        seeds: &mut [Option<(Vec3, Mat3)>],
+    ) -> bool {
+        if self.touching {
+            touching[v] = true;
+        }
+        if self.seed.is_some() {
+            seeds[v] = self.seed;
+        }
+        for (s, force) in self.loads {
+            loads.record(v, s, force);
+        }
+        let Some((to, hit)) = self.to else {
+            return false;
+        };
+        x[v] = to;
+        bending.moved(x, v);
+        hit
+    }
+}
+
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
 /// outer-iters × (per-vertex Gauss-Seidel block solve + soft-contact
 /// pass) → velocity recovery.
@@ -1343,10 +1397,11 @@ pub(crate) fn cpu_step(
     max_spring_stiffness: f64,
     mode: VbdMode,
     stretch_limit_sweeps: usize,
+    parallel: bool,
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
 ) -> Result<()> {
-    use crate::math::{Mat3, Quat};
+    use crate::math::Quat;
 
     let n = model.particle_count;
     let inv_mass = model.particle_inv_mass.host()?;
@@ -1569,321 +1624,351 @@ pub(crate) fn cpu_step(
                 }
             }
         }
-        for k in 0..color_count {
-            let lo = pcol_off[k] as usize;
-            let hi = pcol_off[k + 1] as usize;
-            for slot in lo..hi {
-                let v = pcol_idx[slot] as usize;
-                if v >= n {
+        let tet_overlap =
+            tet_contact_stiffness > 0.0 && overlapping_pairs.iter().any(|p| !p.is_empty());
+        // Particles a soft pair or tet-tet contact joins to others of their colour.
+        let shared = |v: usize| {
+            !soft.of(v).is_empty()
+                || (tet_overlap && particle_mesh_id.get(v).is_some_and(|&m| m != -1))
+        };
+        let block = |v: usize,
+                     x: &[Vec3],
+                     bending: &bending::HingeBending,
+                     loads: &bodies::FrictionLoads,
+                     hinge_terms: &mut Vec<HingeTerm>|
+         -> Result<VertexStep> {
+            let mut step = VertexStep::default();
+            if v >= n || inv_mass[v] <= 0.0 {
+                return Ok(step);
+            }
+            let inv_m = inv_mass[v];
+            let mass = 1.0 / inv_m;
+            let m_over_dt2 = mass / dt2;
+
+            // Inertia term.
+            let mut f = if seeding {
+                Vec3::ZERO
+            } else {
+                (y[v] - x[v]) * m_over_dt2
+            };
+            let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
+
+            // Spring contributions over incident springs.
+            let off_lo = vadj_off[v] as usize;
+            let off_hi = vadj_off[v + 1] as usize;
+            for s_slot in off_lo..off_hi {
+                let s = vadj_idx[s_slot] as usize;
+                let a = spring_a[s] as usize;
+                let b = spring_b[s] as usize;
+                let other = if a == v { b } else { a };
+                if other >= n {
                     continue;
                 }
-                let inv_m = inv_mass[v];
-                if inv_m <= 0.0 {
-                    continue; // pinned
+                let diff = x[v] - x[other];
+                let len = diff.length().max(1.0e-8);
+                let rest = spring_rest[s];
+                if spring_tension_only[s] != 0 && len <= rest {
+                    continue;
                 }
-                let mass = 1.0 / inv_m;
-                let m_over_dt2 = mass / dt2;
-
-                // Inertia term.
-                let mut f = if seeding {
-                    Vec3::ZERO
-                } else {
-                    (y[v] - x[v]) * m_over_dt2
-                };
-                let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
-
-                // Spring contributions over incident springs.
-                let off_lo = vadj_off[v] as usize;
-                let off_hi = vadj_off[v + 1] as usize;
-                for s_slot in off_lo..off_hi {
-                    let s = vadj_idx[s_slot] as usize;
-                    let a = spring_a[s] as usize;
-                    let b = spring_b[s] as usize;
-                    let other = if a == v { b } else { a };
-                    if other >= n {
-                        continue;
-                    }
-                    let diff = x[v] - x[other];
-                    let len = diff.length().max(1.0e-8);
-                    let rest = spring_rest[s];
-                    if spring_tension_only[s] != 0 && len <= rest {
-                        continue;
-                    }
-                    let kk = stiffness[s];
-                    let outer = mat3_outer(diff, diff);
-                    let inv_l2 = 1.0 / (len * len);
-                    let outer_scaled = mat3_scale(outer, inv_l2);
-                    let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
-                    if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
-                        f += diff * (-tension / len);
-                        h = mat3_add(
-                            h,
-                            mat3_add(
-                                mat3_scale(outer_scaled, penalty),
-                                mat3_scale(bracket, (tension / len).max(0.0)),
-                            ),
-                        );
-                        continue;
-                    }
-                    let f_self = -kk * (1.0 - rest / len) * diff;
-                    let l0_l = (rest / len).min(1.0);
-                    let h_self =
-                        mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
-                    f += f_self;
-                    h = mat3_add(h, h_self);
+                let kk = stiffness[s];
+                let outer = mat3_outer(diff, diff);
+                let inv_l2 = 1.0 / (len * len);
+                let outer_scaled = mat3_scale(outer, inv_l2);
+                let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
+                if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
+                    f += diff * (-tension / len);
+                    h = mat3_add(
+                        h,
+                        mat3_add(
+                            mat3_scale(outer_scaled, penalty),
+                            mat3_scale(bracket, (tension / len).max(0.0)),
+                        ),
+                    );
+                    continue;
                 }
+                let f_self = -kk * (1.0 - rest / len) * diff;
+                let l0_l = (rest / len).min(1.0);
+                let h_self = mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
+                f += f_self;
+                h = mat3_add(h, h_self);
+            }
 
-                // Elastic tet energies on F_e = Ds Dm^-1 Fp^-1 over incident (tet, order) pairs.
-                let to_lo = vadj_tets_off[v] as usize;
-                let to_hi = vadj_tets_off[v + 1] as usize;
-                for slot in (to_lo..to_hi).step_by(2) {
-                    let tet = vadj_tets[slot] as usize;
-                    let order = vadj_tets[slot + 1] as usize;
-                    let ids = &tet_indices[tet * 4..tet * 4 + 4];
-                    let corner: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize]);
-                    let inverse_rest = tet_inverse_rest[tet];
-                    let elastic = Mat3::from_cols(
-                        corner[1] - corner[0],
-                        corner[2] - corner[0],
-                        corner[3] - corner[0],
-                    ) * inverse_rest;
-                    let block = tet_materials[tet].vertex_block(
-                        elastic,
-                        shape_gradient(inverse_rest, 3, order),
-                        tet_rest_volume[tet],
-                        3,
-                    )?;
-                    f += block.force;
-                    h = mat3_add(h, block.hessian);
-                    let visc = tet_viscosity[tet];
-                    if visc.shear > 0.0 || visc.bulk > 0.0 {
-                        let p: [Vec3; 4] = std::array::from_fn(|i| x_prev[ids[i] as usize]);
-                        let d: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize] - p[i]);
-                        let dm = tet_dm_inv[tet];
-                        let previous =
-                            crate::math::Mat3::from_cols(p[1] - p[0], p[2] - p[0], p[3] - p[0])
-                                * dm;
-                        let increment =
-                            crate::math::Mat3::from_cols(d[1] - d[0], d[2] - d[0], d[3] - d[0])
-                                * dm;
-                        let gradient = shape_gradient(dm, 3, order);
-                        let block = viscosity::increment_block(
-                            previous,
-                            increment,
-                            gradient,
-                            visc.shear,
-                            visc.bulk,
-                            dt,
-                            tet_rest_volume[tet],
-                        );
-                        if !block.force.is_finite() || !block.tangent.is_finite() {
-                            return Err(molla_core::Error::Build(
-                                "nonfinite VBD viscous tet block".into(),
-                            ));
-                        }
-                        f += block.force;
-                        h += block.tangent;
-                    }
-                }
-
-                // Membrane energies of incident cloth triangles.
-                for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
-                    let tri = mem_adj[slot] as usize;
-                    let ids = &membrane_indices[tri * 3..tri * 3 + 3];
-                    let inverse_rest = membrane_inverse_rest[tri];
-                    let origin = x[ids[0] as usize];
-                    let deformation = Mat3::from_cols(
-                        x[ids[1] as usize] - origin,
-                        x[ids[2] as usize] - origin,
-                        Vec3::ZERO,
-                    ) * inverse_rest;
-                    let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
-                    let block = membrane_materials[tri].vertex_block(
-                        deformation,
+            // Elastic tet energies on F_e = Ds Dm^-1 Fp^-1 over incident (tet, order) pairs.
+            let to_lo = vadj_tets_off[v] as usize;
+            let to_hi = vadj_tets_off[v + 1] as usize;
+            for slot in (to_lo..to_hi).step_by(2) {
+                let tet = vadj_tets[slot] as usize;
+                let order = vadj_tets[slot + 1] as usize;
+                let ids = &tet_indices[tet * 4..tet * 4 + 4];
+                let corner: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize]);
+                let inverse_rest = tet_inverse_rest[tet];
+                let elastic = Mat3::from_cols(
+                    corner[1] - corner[0],
+                    corner[2] - corner[0],
+                    corner[3] - corner[0],
+                ) * inverse_rest;
+                let block = tet_materials[tet].vertex_block(
+                    elastic,
+                    shape_gradient(inverse_rest, 3, order),
+                    tet_rest_volume[tet],
+                    3,
+                )?;
+                f += block.force;
+                h = mat3_add(h, block.hessian);
+                let visc = tet_viscosity[tet];
+                if visc.shear > 0.0 || visc.bulk > 0.0 {
+                    let p: [Vec3; 4] = std::array::from_fn(|i| x_prev[ids[i] as usize]);
+                    let d: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize] - p[i]);
+                    let dm = tet_dm_inv[tet];
+                    let previous =
+                        crate::math::Mat3::from_cols(p[1] - p[0], p[2] - p[0], p[3] - p[0]) * dm;
+                    let increment =
+                        crate::math::Mat3::from_cols(d[1] - d[0], d[2] - d[0], d[3] - d[0]) * dm;
+                    let gradient = shape_gradient(dm, 3, order);
+                    let block = viscosity::increment_block(
+                        previous,
+                        increment,
                         gradient,
-                        membrane_measure[tri],
-                        2,
-                    )?;
-                    f += block.force;
-                    h += block.hessian;
-                    if membrane_viscosity[tri] > 0.0 {
-                        let origin = x_prev[ids[0] as usize];
-                        let previous = Mat3::from_cols(
-                            x_prev[ids[1] as usize] - origin,
-                            x_prev[ids[2] as usize] - origin,
-                            Vec3::ZERO,
-                        ) * inverse_rest;
-                        let block = crate::math::constitutive::membrane_viscous_block(
-                            deformation,
-                            previous,
-                            gradient,
-                            membrane_viscosity[tri],
-                            dt,
-                        );
-                        f += block.force * membrane_measure[tri];
-                        h += block.hessian * membrane_measure[tri];
+                        visc.shear,
+                        visc.bulk,
+                        dt,
+                        tet_rest_volume[tet],
+                    );
+                    if !block.force.is_finite() || !block.tangent.is_finite() {
+                        return Err(molla_core::Error::Build(
+                            "nonfinite VBD viscous tet block".into(),
+                        ));
                     }
+                    f += block.force;
+                    h += block.tangent;
                 }
+            }
 
-                // Plate bending of incident hinges.
-                let block = bending.vertex_block(&x, v, &mut hinge_terms);
+            // Membrane energies of incident cloth triangles.
+            for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
+                let tri = mem_adj[slot] as usize;
+                let ids = &membrane_indices[tri * 3..tri * 3 + 3];
+                let inverse_rest = membrane_inverse_rest[tri];
+                let origin = x[ids[0] as usize];
+                let deformation = Mat3::from_cols(
+                    x[ids[1] as usize] - origin,
+                    x[ids[2] as usize] - origin,
+                    Vec3::ZERO,
+                ) * inverse_rest;
+                let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
+                let block = membrane_materials[tri].vertex_block(
+                    deformation,
+                    gradient,
+                    membrane_measure[tri],
+                    2,
+                )?;
                 f += block.force;
                 h += block.hessian;
-
-                // Cable bending contributions: for every cable that
-                // includes `v` as an *interior* particle (not an
-                // endpoint), the discrete hinge `(v_{i-1}, v_i,
-                // v_{i+1})` produces a force + Hessian on each of the
-                // three particles; here we only need the self-contribution.
-                if model.cable_count > 0 {
-                    for c in 0..model.cable_count {
-                        let lo = cable_off[c] as usize;
-                        let hi = cable_off[c + 1] as usize;
-                        let kb = cable_bending[c];
-                        if kb <= 0.0 || hi - lo < 3 {
-                            continue;
-                        }
-                        // Walk interior triples and check whether any
-                        // of `v_prev`, `v_mid`, `v_next` matches `v`.
-                        for i in (lo + 1)..(hi - 1) {
-                            let v_prev = cable_particles[i - 1] as usize;
-                            let v_mid = cable_particles[i] as usize;
-                            let v_next = cable_particles[i + 1] as usize;
-                            if v_mid == v || v_prev == v || v_next == v {
-                                let role = if v == v_prev {
-                                    0
-                                } else if v == v_mid {
-                                    1
-                                } else {
-                                    2
-                                };
-                                let (f_b, h_b) = cable_bending_vertex_block(
-                                    role, x[v_prev], x[v_mid], x[v_next], kb,
-                                );
-                                f += f_b;
-                                h = mat3_add(h, h_b);
-                            }
-                        }
-                    }
+                if membrane_viscosity[tri] > 0.0 {
+                    let origin = x_prev[ids[0] as usize];
+                    let previous = Mat3::from_cols(
+                        x_prev[ids[1] as usize] - origin,
+                        x_prev[ids[2] as usize] - origin,
+                        Vec3::ZERO,
+                    ) * inverse_rest;
+                    let block = crate::math::constitutive::membrane_viscous_block(
+                        deformation,
+                        previous,
+                        gradient,
+                        membrane_viscosity[tri],
+                        dt,
+                    );
+                    f += block.force * membrane_measure[tri];
+                    h += block.hessian * membrane_measure[tri];
                 }
+            }
 
-                // Stage 20.4 — tet-vs-tet collision (per-vertex penalty).
-                // For each tet in any *other* tet mesh whose AABB
-                // contains `x[v]`, compute the signed distance to the
-                // tet's nearest face and apply a quadratic penalty:
-                //   f_c = +k_c · pen · n_outward
-                //   H_c = +k_c · n n^T
-                // where pen = -signed (positive when penetrating).
-                if !tet_aabbs.is_empty() && tet_contact_stiffness > 0.0 {
-                    let owner = particle_mesh_id.get(v).copied().unwrap_or(-1);
-                    if owner >= 0 {
-                        let pr = radius[v];
-                        let pos = x[v];
-                        for &m_other in &overlapping_pairs[owner as usize] {
-                            let lo_t = tet_mesh_offsets[m_other as usize] as usize;
-                            let hi_t = tet_mesh_offsets[m_other as usize + 1] as usize;
-                            // Skip if the broad AABB of mesh m_other
-                            // doesn't contain `pos` (with the radius
-                            // margin pre-baked into tet_aabb_margin).
-                            // We test individual tet AABBs in the inner
-                            // loop; the pair-list cull above already
-                            // ensures the meshes' root AABBs overlap.
-                            for t in lo_t..hi_t {
-                                let aabb = &tet_aabbs[t];
-                                // Inflate the AABB by `pr` so a vertex
-                                // touching (not yet penetrating) the tet
-                                // still triggers the closest-face test.
-                                let inflated = aabb.inflated(pr);
-                                if !inflated.contains_point(pos) {
-                                    continue;
-                                }
-                                let i0 = tet_indices[t * 4] as usize;
-                                let i1 = tet_indices[t * 4 + 1] as usize;
-                                let i2 = tet_indices[t * 4 + 2] as usize;
-                                let i3 = tet_indices[t * 4 + 3] as usize;
-                                if let Some((signed, n_dir)) =
-                                    tet_closest_face(pos, x[i0], x[i1], x[i2], x[i3])
-                                {
-                                    let pen = -signed; // positive when inside
-                                    if pen > 0.0 {
-                                        let mag = tet_contact_stiffness * pen;
-                                        f += n_dir * mag;
-                                        let n_outer = mat3_outer(n_dir, n_dir);
-                                        h = mat3_add(h, mat3_scale(n_outer, tet_contact_stiffness));
-                                    }
-                                }
-                            }
-                        }
+            // Plate bending of incident hinges.
+            let block = bending.vertex_block(x, v, hinge_terms);
+            f += block.force;
+            h += block.hessian;
+
+            // Cable bending contributions: for every cable that
+            // includes `v` as an *interior* particle (not an
+            // endpoint), the discrete hinge `(v_{i-1}, v_i,
+            // v_{i+1})` produces a force + Hessian on each of the
+            // three particles; here we only need the self-contribution.
+            if model.cable_count > 0 {
+                for c in 0..model.cable_count {
+                    let lo = cable_off[c] as usize;
+                    let hi = cable_off[c + 1] as usize;
+                    let kb = cable_bending[c];
+                    if kb <= 0.0 || hi - lo < 3 {
+                        continue;
                     }
-                }
-
-                // Rigid shape contacts with damping and friction; hard mode adds the dual force.
-                if contact_stiffness > 0.0 && model.shape_count > 0 {
-                    let extra = if hard { lambda[v] } else { 0.0 };
-                    for s in 0..model.shape_count {
-                        if let Some(c) = shapes.contact(
-                            s,
-                            &shape_xforms[s],
-                            rigid,
-                            x[v],
-                            x_prev[v],
-                            radius[v],
-                            dt,
-                        ) {
-                            let (fc, hc) = law.evaluate(
-                                c.depth,
-                                c.normal,
-                                c.slip,
-                                shapes.friction[s],
-                                extra,
-                                loads.load(v, s),
-                                dt,
+                    // Walk interior triples and check whether any
+                    // of `v_prev`, `v_mid`, `v_next` matches `v`.
+                    for i in (lo + 1)..(hi - 1) {
+                        let v_prev = cable_particles[i - 1] as usize;
+                        let v_mid = cable_particles[i] as usize;
+                        let v_next = cable_particles[i + 1] as usize;
+                        if v_mid == v || v_prev == v || v_next == v {
+                            let role = if v == v_prev {
+                                0
+                            } else if v == v_mid {
+                                1
+                            } else {
+                                2
+                            };
+                            let (f_b, h_b) = cable_bending_vertex_block(
+                                role, x[v_prev], x[v_mid], x[v_next], kb,
                             );
-                            if last {
-                                loads.record(v, s, law.normal_force(c.depth, extra));
-                            }
-                            touching[v] |= seeding;
-                            f += fc;
-                            h += hc;
+                            f += f_b;
+                            h = mat3_add(h, h_b);
                         }
                     }
                 }
+            }
 
-                // Soft contact pairs, in any of their four roles.
-                for &(k, role) in soft.of(v) {
-                    let pair = &soft.pairs[k as usize];
-                    if let Some(push) = soft.push(pair, &x, &x_prev, inv_mass, dt, &law) {
-                        let gap = push.gap;
-                        let (fc, hc) = law.respond(
-                            (push.force, push.stiffness),
-                            gap.depth,
-                            gap.normal,
-                            gap.slip,
-                            pair.friction,
-                            pair.load,
+            // Stage 20.4 — tet-vs-tet collision (per-vertex penalty).
+            // For each tet in any *other* tet mesh whose AABB
+            // contains `x[v]`, compute the signed distance to the
+            // tet's nearest face and apply a quadratic penalty:
+            //   f_c = +k_c · pen · n_outward
+            //   H_c = +k_c · n n^T
+            // where pen = -signed (positive when penetrating).
+            if !tet_aabbs.is_empty() && tet_contact_stiffness > 0.0 {
+                let owner = particle_mesh_id.get(v).copied().unwrap_or(-1);
+                if owner >= 0 {
+                    let pr = radius[v];
+                    let pos = x[v];
+                    for &m_other in &overlapping_pairs[owner as usize] {
+                        let lo_t = tet_mesh_offsets[m_other as usize] as usize;
+                        let hi_t = tet_mesh_offsets[m_other as usize + 1] as usize;
+                        // Skip if the broad AABB of mesh m_other
+                        // doesn't contain `pos` (with the radius
+                        // margin pre-baked into tet_aabb_margin).
+                        // We test individual tet AABBs in the inner
+                        // loop; the pair-list cull above already
+                        // ensures the meshes' root AABBs overlap.
+                        for t in lo_t..hi_t {
+                            let aabb = &tet_aabbs[t];
+                            // Inflate the AABB by `pr` so a vertex
+                            // touching (not yet penetrating) the tet
+                            // still triggers the closest-face test.
+                            let inflated = aabb.inflated(pr);
+                            if !inflated.contains_point(pos) {
+                                continue;
+                            }
+                            let i0 = tet_indices[t * 4] as usize;
+                            let i1 = tet_indices[t * 4 + 1] as usize;
+                            let i2 = tet_indices[t * 4 + 2] as usize;
+                            let i3 = tet_indices[t * 4 + 3] as usize;
+                            if let Some((signed, n_dir)) =
+                                tet_closest_face(pos, x[i0], x[i1], x[i2], x[i3])
+                            {
+                                let pen = -signed; // positive when inside
+                                if pen > 0.0 {
+                                    let mag = tet_contact_stiffness * pen;
+                                    f += n_dir * mag;
+                                    let n_outer = mat3_outer(n_dir, n_dir);
+                                    h = mat3_add(h, mat3_scale(n_outer, tet_contact_stiffness));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rigid shape contacts with damping and friction; hard mode adds the dual force.
+            if contact_stiffness > 0.0 && model.shape_count > 0 {
+                let extra = if hard { lambda[v] } else { 0.0 };
+                for s in 0..model.shape_count {
+                    if let Some(c) =
+                        shapes.contact(s, &shape_xforms[s], rigid, x[v], x_prev[v], radius[v], dt)
+                    {
+                        let (fc, hc) = law.evaluate(
+                            c.depth,
+                            c.normal,
+                            c.slip,
+                            shapes.friction[s],
+                            extra,
+                            loads.load(v, s),
                             dt,
                         );
-                        let weight = gap.weights[role as usize];
-                        f += fc * weight;
-                        h += hc * (weight * weight);
-                        touching[v] |= seeding && weight != 0.0;
+                        if last {
+                            step.loads.push((s, law.normal_force(c.depth, extra)));
+                        }
+                        step.touching |= seeding;
+                        f += fc;
+                        h += hc;
                     }
                 }
+            }
 
-                if seeding {
-                    if fall[v] != Vec3::ZERO {
-                        seeds[v] = Some((fall[v] + f / m_over_dt2, h));
+            // Soft contact pairs, in any of their four roles.
+            for &(k, role) in soft.of(v) {
+                let pair = &soft.pairs[k as usize];
+                if let Some(push) = soft.push(pair, x, &x_prev, inv_mass, dt, &law) {
+                    let gap = push.gap;
+                    let (fc, hc) = law.respond(
+                        (push.force, push.stiffness),
+                        gap.depth,
+                        gap.normal,
+                        gap.slip,
+                        pair.friction,
+                        pair.load,
+                        dt,
+                    );
+                    let weight = gap.weights[role as usize];
+                    f += fc * weight;
+                    h += hc * (weight * weight);
+                    step.touching |= seeding && weight != 0.0;
+                }
+            }
+
+            if seeding {
+                if fall[v] != Vec3::ZERO {
+                    step.seed = Some((fall[v] + f / m_over_dt2, h));
+                }
+                return Ok(step);
+            }
+
+            // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
+            step.to = solve_3x3(h, f).map(|dx| soft.truncate(v, x[v] + dx));
+            Ok(step)
+        };
+        // Unshared particles of a colour in parallel, then the shared ones in colour order.
+        for k in 0..color_count {
+            let span = &pcol_idx[pcol_off[k] as usize..pcol_off[k + 1] as usize];
+            let split = parallel && span.len() > PARALLEL_CHUNK;
+            if split {
+                let steps = span
+                    .par_iter()
+                    .with_min_len(PARALLEL_CHUNK)
+                    .map_init(Vec::new, |terms, &v| {
+                        let v = v as usize;
+                        if shared(v) {
+                            return Ok(None);
+                        }
+                        block(v, &x, &bending, &*loads, terms).map(Some)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for (&v, step) in span.iter().zip(steps) {
+                    if let Some(step) = step {
+                        capped |= step.apply(
+                            v as usize,
+                            &mut x,
+                            &mut bending,
+                            loads,
+                            &mut touching,
+                            &mut seeds,
+                        );
                     }
+                }
+            }
+            for &v in span {
+                let v = v as usize;
+                if split && !shared(v) {
                     continue;
                 }
-
-                // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
-                if let Some(dx) = solve_3x3(h, f) {
-                    let (to, hit) = soft.truncate(v, x[v] + dx);
-                    x[v] = to;
-                    capped |= hit;
-                    bending.moved(&x, v);
-                }
+                let step = block(v, &x, &bending, loads, &mut hinge_terms)?;
+                capped |= step.apply(v, &mut x, &mut bending, loads, &mut touching, &mut seeds);
             }
         }
         if seeding {
