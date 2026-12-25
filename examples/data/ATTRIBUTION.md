@@ -24,8 +24,9 @@ SHA-256 of source JSON:
 SHA-256 of bundled geometry JSON:
 `60a265cd903b88b3e65c76dfc71b231abaa0655263e9621ce6f9c88f3623ea70`.
 
-Regenerate the subset using `make import-apple-tree`; `APPLE_TREE_INPUT`
-overrides the source. Update these hashes and attribution when changing it.
+The subset was cut once from that source file and is pinned by the hashes
+above; molla reads only the bundled copy. Update both hashes and this
+attribution when replacing it.
 The Appleskel source scan was ground-cropped, centered, skeletonized and
 refined by its reconstruction pipeline. Molla then changes axes from Z-up
 to Y-up, grounds the root, smooths and downsamples paths, retains a bounded

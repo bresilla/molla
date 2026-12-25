@@ -10,4 +10,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&quadrotor::SPEC),
     Entry::Scene(&drone_flight::SPEC),
     Entry::App(&drone_orchard::APP),
+    Entry::App(&drone_orchard::AG_SPRAY),
 ];

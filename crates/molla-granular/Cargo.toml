@@ -35,33 +35,6 @@ wgpu = { version = "30", optional = true, default-features = false, features = [
     "std",
 ] }
 
-[dev-dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
-
 [[example]]
 name = "sand_bench"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_pour"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_collapse"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_silo"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_impact"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_wheel"
-required-features = ["gpu"]
-
-[[example]]
-name = "sand_footprint"
 required-features = ["gpu"]
