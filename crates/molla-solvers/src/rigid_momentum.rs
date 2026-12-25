@@ -216,7 +216,7 @@ pub(crate) fn transport(
     dt: Real,
     position_reference: Option<&State>,
     selected: Option<&[bool]>,
-    trace: Option<&crate::featherstone::RungeKuttaTrace>,
+    trace: Option<&crate::featherstone::StagedTrace>,
 ) -> Result<()> {
     if !dt.is_finite() || dt <= 0.0 {
         return Err(Error::Solver(

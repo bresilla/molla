@@ -699,7 +699,7 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         None,
-                        solver.runge_kutta_trace(),
+                        solver.staged_trace(),
                     )?;
                 } else if let Some(anchor) = &anchor {
                     anchor.restore(scene.model(), input, output)?;

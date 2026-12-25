@@ -58,7 +58,7 @@ mod integration;
 
 #[path = "featherstone_rk4.rs"]
 mod rk4;
-pub(crate) use rk4::Trace as RungeKuttaTrace;
+pub(crate) use rk4::Trace as StagedTrace;
 
 #[path = "featherstone_gyroscopic.rs"]
 mod gyroscopic;
@@ -171,7 +171,7 @@ pub struct FeatherstoneSolver {
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
     /// Stages and end rates of the latest RK4 or implicit gyroscopic substep.
-    rk4_trace: RungeKuttaTrace,
+    rk4_trace: StagedTrace,
     row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
@@ -223,7 +223,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
-            rk4_trace: RungeKuttaTrace::default(),
+            rk4_trace: StagedTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -354,7 +354,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
-            rk4_trace: RungeKuttaTrace::default(),
+            rk4_trace: StagedTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -1108,7 +1108,7 @@ impl FeatherstoneSolver {
 
     /// Stages and end rates of the latest RK4 or implicit gyroscopic substep,
     /// when it recorded them.
-    pub(crate) fn runge_kutta_trace(&self) -> Option<&RungeKuttaTrace> {
+    pub(crate) fn staged_trace(&self) -> Option<&StagedTrace> {
         (matches!(
             self.integrator,
             Integrator::Rk4 | Integrator::ImplicitGyroscopic
@@ -1961,7 +1961,7 @@ fn cpu_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
-    recorded: Option<&mut RungeKuttaTrace>,
+    recorded: Option<&mut StagedTrace>,
 ) -> Result<()> {
     match integrator {
         Integrator::Euler | Integrator::ImplicitGyroscopic => cpu_euler_step(
@@ -2040,7 +2040,7 @@ fn cpu_euler_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
-    implicit: Option<(&mut ImplicitStats, Option<&mut RungeKuttaTrace>)>,
+    implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -2098,7 +2098,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
-    mut implicit: Option<(&mut ImplicitStats, Option<&mut RungeKuttaTrace>)>,
+    mut implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
     if let Some((_, Some(trace))) = implicit.as_mut() {
