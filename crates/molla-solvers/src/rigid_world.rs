@@ -661,6 +661,10 @@ impl RigidWorld {
             Some(&bounds),
             common,
             |solver, input, output, sub_dt, seed| {
+                let anchor = solver
+                    .anchors_momentum()
+                    .then(|| crate::rigid_momentum::anchor(scene.model(), output, None))
+                    .transpose()?;
                 let resting = impacts.borrow_mut().resting_selection(scene, None)?;
                 let mut next_readings = if common {
                     solver.correct_mixed_cpu(
@@ -706,7 +710,7 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
-                if solver.momentum_transport {
+                if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
@@ -714,7 +718,10 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         None,
+                        solver.runge_kutta_trace(),
                     )?;
+                } else if let Some(anchor) = &anchor {
+                    anchor.restore(scene.model(), input, output)?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
                 readings.accumulate(next_readings, local_weight, dt);
