@@ -303,12 +303,13 @@ fn solve_island(
 const CAP_ROUNDS: usize = 8;
 /// Relative gap between a disk's tangent impulse and its cap within which the cap binds.
 const BIND: Real = 1e-6;
-/// Relative change of a binding cap that calls for another solve.
-const CAP_TOLERANCE: Real = 1e-9;
+/// Change of a binding cap, relative to the island's largest binding cap, that
+/// calls for another solve.
+const CAP_TOLERANCE: Real = 1e-7;
 
 /// The normal impulses of `solution` when a disk at or beyond its cap would get
-/// a cap from them that differs by more than `CAP_TOLERANCE` from the one
-/// `normals` gave it.
+/// a cap from them that differs from the one `normals` gave it by more than
+/// `CAP_TOLERANCE` times the largest binding cap.
 fn recapped(
     contacts: &[Contact],
     readings: &[ContactForce],
@@ -318,7 +319,7 @@ fn recapped(
 ) -> Option<Vec<Real>> {
     let next: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
     let mut domain = 0;
-    let mut stale = false;
+    let mut moves: Vec<(Real, Real)> = Vec::new();
     for (c, (contact, &base)) in contacts.iter().zip(bases).enumerate() {
         let disk = domain + 1;
         domain += 1 + usize::from(contact.friction);
@@ -333,10 +334,15 @@ fn recapped(
         };
         let (used, cap) = (mu * normals[c], mu * next[c]);
         let tangent = solution.impulses[base + 1].hypot(solution.impulses[base + 2]);
-        let binds = tangent >= used * (1.0 - BIND) || tangent > cap;
-        stale |= binds && (cap - used).abs() > CAP_TOLERANCE * used.max(cap);
+        if tangent >= used * (1.0 - BIND) || tangent > cap {
+            moves.push(((cap - used).abs(), used.max(cap)));
+        }
     }
-    stale.then_some(next)
+    let scale = moves.iter().fold(0.0, |m: Real, &(_, cap)| m.max(cap));
+    moves
+        .iter()
+        .any(|&(moved, _)| moved > CAP_TOLERANCE * scale)
+        .then_some(next)
 }
 
 pub(crate) fn apply(
