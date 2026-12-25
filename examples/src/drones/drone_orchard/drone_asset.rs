@@ -1,20 +1,17 @@
-use super::{
-    draw::{Surface, Triangle},
-    studio::model_asset,
-};
+use super::draw::{Surface, Triangle};
 use eframe::egui::Color32;
-use molla_math::{Mat3, Quat, Vec3};
+use molla_math::{Quat, Transform, Vec3};
 use molla_solvers::airflow::Quadrotor;
-use std::sync::OnceLock;
+use std::f64::consts::{PI, TAU};
 
-struct Face {
-    p: [Vec3; 3],
-    normals: [Vec3; 3],
-    uv: [[f32; 2]; 3],
-    rotor: Option<usize>,
-    texture: usize,
-}
+const SHELL: Color32 = Color32::from_rgb(62, 68, 78);
+const CANOPY: Color32 = Color32::from_rgb(150, 160, 176);
+const MOTOR: Color32 = Color32::from_rgb(40, 44, 52);
+const BLADE: Color32 = Color32::from_rgb(28, 30, 36);
+const TIP: Color32 = Color32::from_rgb(255, 184, 91);
+const LENS: Color32 = Color32::from_rgb(20, 22, 28);
 
+/// Unit position of rotor `i` in the body frame (Z up): rotors sit at (+-1, +-1).
 fn hub(i: usize) -> Vec3 {
     Vec3::new(
         if i < 2 { -1.0 } else { 1.0 },
@@ -23,179 +20,229 @@ fn hub(i: usize) -> Vec3 {
     )
 }
 
-fn body_point(p: Vec3, pivots: [Vec3; 4]) -> Vec3 {
-    let [a, b, c, d] = pivots;
-    let mut u = (p.x - a.x) / (c.x - a.x);
-    let mut v = (p.y - a.y) / (b.y - a.y);
-    for _ in 0..6 {
-        let point = a.lerp(b, v).lerp(c.lerp(d, v), u);
-        let du = c.lerp(d, v) - a.lerp(b, v);
-        let dv = b.lerp(d, u) - a.lerp(c, u);
-        let delta = p - point;
-        let det = du.x * dv.y - du.y * dv.x;
-        u += (delta.x * dv.y - delta.y * dv.x) / det;
-        v += (du.x * delta.y - du.y * delta.x) / det;
-    }
-    let height = a.lerp(b, v).lerp(c.lerp(d, v), u).z;
-    let span = ((b - a).length() + (d - c).length()) * 0.25;
-    Vec3::new(2.0 * u - 1.0, 2.0 * v - 1.0, (p.z - height) / span)
+/// Triangles in a body frame, mapped to the world by `pose`.
+struct Body {
+    pose: Transform,
+    out: Vec<Triangle>,
 }
 
-fn faces() -> &'static [Face] {
-    static FACES: OnceLock<Vec<Face>> = OnceLock::new();
-    FACES.get_or_init(|| {
-        let model = model_asset::model();
-        let rotors: [(f64, Mat3); 4] = std::array::from_fn(|i| {
-            let mut gram = Mat3::ZERO;
-            let mut rhs = Vec3::ZERO;
-            let mut radius = 0.0_f64;
-            for part in &model.parts {
-                if part.rotor != Some(i) {
-                    continue;
-                }
-                for p in &part.positions {
-                    let p = *p - model.pivots[i];
-                    radius = radius.max(p.x.hypot(p.y));
-                    let row = Vec3::new(p.x, p.y, 1.0);
-                    gram += Mat3::from_cols(row * row.x, row * row.y, row * row.z);
-                    rhs += row * p.z;
-                }
-            }
-            let plane = gram.inverse() * rhs;
-            let flatten = Mat3::from_cols(
-                Vec3::new(1.0, 0.0, -plane.x),
-                Vec3::new(0.0, 1.0, -plane.y),
-                Vec3::Z,
-            );
-            (radius, flatten)
+impl Body {
+    /// One smooth triangle wound to face away from `inside`.
+    fn face(&mut self, mut p: [Vec3; 3], mut n: [Vec3; 3], inside: Vec3, color: Color32) {
+        if (p[1] - p[0]).cross(p[2] - p[0]).dot(p[0] - inside) < 0.0 {
+            p.swap(1, 2);
+            n.swap(1, 2);
+        }
+        self.out.push(Triangle {
+            p: p.map(|v| self.pose.transform_point(v)),
+            color,
+            material: 0.0,
+            surface: Some(Surface {
+                normals: n.map(|v| self.pose.rotation * v),
+                uv: [[0.0; 2]; 3],
+            }),
         });
-        let mut out = Vec::new();
-        for part in &model.parts {
-            let mut positions = Vec::new();
-            let mut normals = Vec::new();
-            for (&p, &n) in part.positions.iter().zip(&part.normals) {
-                let (position, normal) = if let Some(i) = part.rotor {
-                    let (radius, flatten) = rotors[i];
-                    (
-                        flatten * (p - model.pivots[i]) / radius,
-                        flatten.inverse().transpose() * n,
-                    )
-                } else {
-                    let mapped = body_point(p, model.pivots);
-                    let derivative =
-                        |axis: Vec3| (body_point(p + axis * 1e-4, model.pivots) - mapped) * 1e4;
-                    let jacobian = Mat3::from_cols(
-                        derivative(Vec3::X),
-                        derivative(Vec3::Y),
-                        derivative(Vec3::Z),
-                    );
-                    (mapped, jacobian.inverse().transpose() * n)
-                };
-                positions.push(position);
-                normals.push(normal.normalize());
-            }
-            for triangle in part.indices.chunks_exact(3) {
-                let ids = [triangle[0], triangle[1], triangle[2]];
-                out.push(Face {
-                    p: ids.map(|i| positions[i]),
-                    normals: ids.map(|i| normals[i]),
-                    uv: ids.map(|i| part.uv[i]),
-                    rotor: part.rotor,
-                    texture: part.texture,
-                });
+    }
+
+    fn ellipsoid(&mut self, centre: Vec3, radii: Vec3, color: Color32) {
+        let (rings, segments) = (10, 20);
+        let point = |r: usize, s: usize| {
+            let (lat, lon) = (
+                PI * r as f64 / rings as f64,
+                TAU * s as f64 / segments as f64,
+            );
+            let unit = Vec3::new(lat.sin() * lon.cos(), lat.sin() * lon.sin(), lat.cos());
+            (centre + unit * radii, (unit / radii).normalize())
+        };
+        for r in 0..rings {
+            for s in 0..segments {
+                let [a, b, c, d] = [
+                    point(r, s),
+                    point(r + 1, s),
+                    point(r + 1, s + 1),
+                    point(r, s + 1),
+                ];
+                self.face([a.0, b.0, c.0], [a.1, b.1, c.1], centre, color);
+                self.face([a.0, c.0, d.0], [a.1, c.1, d.1], centre, color);
             }
         }
-        out
-    })
+    }
+
+    fn cylinder(&mut self, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+        let axis = (b - a).normalize();
+        let helper = if axis.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let u = axis.cross(helper).normalize();
+        let v = axis.cross(u);
+        let centre = (a + b) * 0.5;
+        let segments = 14;
+        let ring = |j: usize| {
+            let t = TAU * j as f64 / segments as f64;
+            u * t.cos() + v * t.sin()
+        };
+        for j in 0..segments {
+            let (p, q) = (ring(j), ring(j + 1));
+            let (pa, pb, qa, qb) = (
+                a + p * radius,
+                b + p * radius,
+                a + q * radius,
+                b + q * radius,
+            );
+            self.face([pa, pb, qb], [p, p, q], centre, color);
+            self.face([pa, qb, qa], [p, q, q], centre, color);
+            self.face([a, pa, qa], [-axis; 3], centre, color);
+            self.face([b, pb, qb], [axis; 3], centre, color);
+        }
+    }
+
+    /// Flat two-sided blade from `root` to `tip` radius about `centre`, along `direction`.
+    fn blade(&mut self, centre: Vec3, direction: Vec3, (root, tip): (f64, f64), chord: f64) {
+        let side = Vec3::Z.cross(direction);
+        let steps = 6;
+        for k in 0..steps {
+            let [s0, s1] = [k, k + 1].map(|i| root + (tip - root) * i as f64 / steps as f64);
+            let width = |s: f64| chord * (1.0 - 0.45 * (s - root) / (tip - root));
+            let corner = |s: f64, w: f64| centre + direction * s + side * w;
+            let quad = [
+                corner(s0, -0.5 * width(s0)),
+                corner(s1, -0.5 * width(s1)),
+                corner(s1, 0.5 * width(s1)),
+                corner(s0, 0.5 * width(s0)),
+            ];
+            let color = if k == steps - 1 { TIP } else { BLADE };
+            for normal in [Vec3::Z, -Vec3::Z] {
+                let inside = centre - normal;
+                self.face([quad[0], quad[1], quad[2]], [normal; 3], inside, color);
+                self.face([quad[0], quad[2], quad[3]], [normal; 3], inside, color);
+            }
+        }
+    }
 }
 
+/// Procedural quadrotor at the drone's pose: shell, arms, motors, skids, camera and two-blade
+/// rotors turned to each propeller's phase.
 pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
     let pose = drone.pose().unwrap();
-    let phases: [Quat; 4] = std::array::from_fn(|i| {
-        Quat::from_rotation_z(
-            drone
-                .world
-                .devices
-                .propellers
-                .reading(drone.propellers[i])
-                .unwrap()
-                .phase,
-        )
-    });
-    let mut out = Vec::with_capacity(faces().len() * 2);
-    for face in faces() {
-        let rotation = pose.rotation * face.rotor.map_or(Quat::IDENTITY, |i| phases[i]);
-        let positions = face.p.map(|p| {
-            let local = face.rotor.map_or(p * drone.config.arm, |i| {
-                hub(i) * drone.config.arm + phases[i] * p * drone.config.rotor_radius
-            });
-            pose.transform_point(local)
-        });
-        let normals = face.normals.map(|n| rotation * n);
-        for ids in [[0, 1, 2], [2, 1, 0]] {
-            let sign = if ids[0] == 0 { 1.0 } else { -1.0 };
-            out.push(Triangle {
-                p: ids.map(|i| positions[i]),
-                color: Color32::WHITE,
-                material: 8.0 + face.texture as f32,
-                surface: Some(Surface {
-                    normals: ids.map(|i| normals[i] * sign),
-                    uv: ids.map(|i| face.uv[i]),
-                }),
-            });
+    let arm = drone.config.arm;
+    let rotor = drone.config.rotor_radius;
+    let mut body = Body {
+        pose,
+        out: Vec::new(),
+    };
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z) * arm;
+    body.ellipsoid(Vec3::ZERO, at(0.46, 0.27, 0.14), SHELL);
+    body.ellipsoid(at(-0.04, 0.0, 0.09), at(0.30, 0.18, 0.07), CANOPY);
+    body.ellipsoid(at(0.44, 0.0, -0.07), Vec3::splat(0.06 * arm), LENS);
+    for side in [-1.0, 1.0] {
+        body.cylinder(
+            at(-0.38, 0.2 * side, -0.26),
+            at(0.38, 0.2 * side, -0.26),
+            0.02 * arm,
+            MOTOR,
+        );
+        for x in [-0.22, 0.22] {
+            body.cylinder(
+                at(x, 0.12 * side, -0.08),
+                at(x, 0.2 * side, -0.26),
+                0.018 * arm,
+                MOTOR,
+            );
         }
     }
-    out
+    for i in 0..4 {
+        let centre = hub(i) * arm;
+        let root = Vec3::new(0.28 * hub(i).x, 0.14 * hub(i).y, 0.0) * arm;
+        body.cylinder(root, centre, 0.045 * arm, SHELL);
+        body.cylinder(
+            centre - at(0.0, 0.0, 0.07),
+            centre + at(0.0, 0.0, 0.06),
+            0.085 * arm,
+            MOTOR,
+        );
+        let phase = drone
+            .world
+            .devices
+            .propellers
+            .reading(drone.propellers[i])
+            .unwrap()
+            .phase;
+        let spin = Quat::from_rotation_z(phase);
+        let top = centre + at(0.0, 0.0, 0.075);
+        for blade in [Vec3::X, -Vec3::X] {
+            body.blade(top, spin * blade, (0.06 * rotor, rotor), 0.11 * rotor);
+        }
+    }
+    body.out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn mavic_asset_is_textured_finite_and_registered_to_the_physical_rotors() {
-        let model = model_asset::model();
-        assert_eq!(faces().len(), 12_701);
-        for i in 0..4 {
-            assert!(body_point(model.pivots[i], model.pivots).distance(hub(i)) < 1e-9);
-            let rotor: Vec<_> = faces().iter().filter(|f| f.rotor == Some(i)).collect();
-            assert!(!rotor.is_empty());
-            let radius = rotor
-                .iter()
-                .flat_map(|f| f.p)
-                .map(|p| p.x.hypot(p.y))
-                .fold(0.0_f64, f64::max);
-            assert!((radius - 1.0).abs() < 1e-9);
-        }
-        assert_eq!(model_asset::textures().len(), 2);
+    fn procedural_drone_is_finite_unit_normal_and_sized_by_its_config() {
         let drone = Quadrotor::new(Vec3::Y * 3.0, Default::default()).unwrap();
+        let pose = drone.pose().unwrap();
         let triangles = mesh(&drone, 0.0);
-        let mut keys = std::collections::BTreeSet::new();
-        for f in faces() {
-            let mut key = f.p.map(|p| p.to_array().map(|v| (v * 1e6).round() as i64));
-            key.sort();
-            assert!(keys.insert((f.rotor, key)));
+        assert!(triangles.len() > 1000);
+        let reach = drone.config.arm * std::f64::consts::SQRT_2 + drone.config.rotor_radius;
+        let local: Vec<_> = triangles
+            .iter()
+            .flat_map(|t| t.p)
+            .map(|p| pose.inverse_transform_point(p))
+            .collect();
+        assert!(local.iter().all(|p| p.is_finite()));
+        let radial = local.iter().map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+        assert!(radial <= reach * 1.001, "{radial} vs {reach}");
+        let (arm, rotor) = (drone.config.arm, drone.config.rotor_radius);
+        let tip = triangles
+            .iter()
+            .filter(|t| t.color == TIP)
+            .flat_map(|t| t.p)
+            .map(|p| {
+                let p = pose.inverse_transform_point(p);
+                (0..4)
+                    .map(|i| (p - hub(i) * arm).truncate().length())
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0, f64::max);
+        assert!(tip >= rotor && tip < 1.001 * rotor, "{tip} vs {rotor}");
+        assert!(local.iter().all(|p| p.z.abs() < 0.4 * drone.config.arm));
+        assert!(triangles.iter().all(|t| {
+            let n = t.surface.unwrap().normals;
+            n.iter()
+                .all(|n| n.is_finite() && (n.length() - 1.0).abs() < 1e-9)
+        }));
+        let normal = |t: &Triangle| (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]);
+        let outward = triangles
+            .iter()
+            .filter(|t| normal(t).length() > 1e-12)
+            .filter(|t| normal(t).dot(t.surface.unwrap().normals[0]) > 0.0)
+            .count();
+        assert!(outward * 10 > triangles.len() * 9);
+    }
+
+    #[test]
+    fn rotor_blades_follow_the_propeller_phase() {
+        let mut drone = Quadrotor::new(Vec3::Y * 3.0, Default::default()).unwrap();
+        let tips = |drone: &Quadrotor| -> Vec<Vec3> {
+            mesh(drone, 0.0)
+                .iter()
+                .filter(|t| t.color == TIP)
+                .flat_map(|t| t.p)
+                .collect()
+        };
+        let before = tips(&drone);
+        for _ in 0..30 {
+            drone.hold(Vec3::Y * 3.0, 1.0).unwrap();
+            drone.step(1.0 / 240.0, Vec3::ZERO).unwrap();
         }
-        assert_eq!(triangles.len(), 25_402);
+        let after = tips(&drone);
+        assert_eq!(before.len(), after.len());
         assert!(
-            triangles
+            before
                 .iter()
-                .flat_map(|f| f.p)
-                .all(|p| p.is_finite() && p.y > 2.3 && p.y < 3.3)
+                .zip(&after)
+                .any(|(a, b)| a.distance(*b) > 1e-3)
         );
-        assert!(triangles.iter().all(|f| {
-            f.surface
-                .unwrap()
-                .normals
-                .iter()
-                .all(|n| n.is_finite() && (n.length() - 1.0).abs() < 1e-8)
-        }));
-        assert!(triangles.iter().all(|f| {
-            f.surface
-                .unwrap()
-                .uv
-                .iter()
-                .flatten()
-                .all(|v| v.is_finite())
-        }));
     }
 }

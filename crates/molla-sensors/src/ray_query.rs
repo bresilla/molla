@@ -59,6 +59,37 @@ pub(crate) fn world_tag(world: i32) -> f32 {
     (world.max(-1) + 1) as f32
 }
 
+/// Largest body index GPU rays can exclude exactly.
+pub const MAX_RAY_EXCLUDE: u32 = (1 << 24) - 2;
+
+/// Excluded body as the GPU kernels read it from ray direction `w`: zero excludes none.
+#[cfg(any(feature = "gpu", test))]
+pub(crate) fn exclude_tag(body: BodyId) -> f32 {
+    if body == BodyId::NONE {
+        0.0
+    } else {
+        (body.0 + 1) as f32
+    }
+}
+
+/// Empty filters or one per ray, with worlds and excluded bodies the kernels carry exactly.
+pub(crate) fn check_ray_filters(filters: &[RayFilter], rays: usize) -> Result<()> {
+    if !filters.is_empty() && filters.len() != rays {
+        return Err(Error::Solver(
+            "ray filters: give none or one per ray".into(),
+        ));
+    }
+    for filter in filters {
+        check_ray_worlds(&[filter.world], 1)?;
+        if filter.exclude != BodyId::NONE && filter.exclude.0 > MAX_RAY_EXCLUDE {
+            return Err(Error::Solver(format!(
+                "ray filters: excluded body must lie in 0..={MAX_RAY_EXCLUDE}"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Shapes a cast skips: every shape of body `exclude`, and shapes outside `world`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RayFilter {
@@ -348,6 +379,21 @@ mod tests {
         let top = world_tag(MAX_RAY_WORLD);
         assert_eq!(top as i32 - 1, MAX_RAY_WORLD);
         assert_eq!(top, (MAX_RAY_WORLD + 1) as f32);
+    }
+
+    #[test]
+    fn ray_filters_tag_the_excluded_body_in_direction_w() {
+        let body = BodyId(MAX_RAY_EXCLUDE);
+        assert!(check_ray_filters(&[], 4).is_ok());
+        assert!(check_ray_filters(&[RayFilter::excluding(body), RayFilter::ALL], 2).is_ok());
+        assert!(check_ray_filters(&[RayFilter::ALL], 2).is_err());
+        assert!(
+            check_ray_filters(&[RayFilter::excluding(BodyId(MAX_RAY_EXCLUDE + 1))], 1).is_err()
+        );
+        assert!(check_ray_filters(&[RayFilter::world(-2)], 1).is_err());
+        assert_eq!(exclude_tag(BodyId::NONE), 0.0);
+        assert_eq!(exclude_tag(BodyId(0)), 1.0);
+        assert_eq!(exclude_tag(body) as u32 - 1, MAX_RAY_EXCLUDE);
     }
 
     struct Unfiltered;

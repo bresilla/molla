@@ -640,10 +640,7 @@ pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Er
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    let source = value("--skeleton")
-        .map(std::fs::read_to_string)
-        .transpose()?
-        .unwrap_or_else(|| apple_tree_model::SOURCE.into());
+    let source = String::from(apple_tree_model::SOURCE);
     let budget = value("--branches").map_or(Ok(apple_tree_model::DEFAULT_LIMBS), |s| s.parse())?;
     let grip_force = value("--grip-force").map_or(Ok(4.0), |s| s.parse::<f64>())?;
     if !grip_force.is_finite() || !(1.0..=20.0).contains(&grip_force) {

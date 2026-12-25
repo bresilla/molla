@@ -48,8 +48,8 @@ There are two kinds of example:
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
-| `drones` | quadrotor, app [drone_orchard](./drone_orchard.md) |
-| `trees` | apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
+| `drones` | quadrotor, [drone_flight](./drone_flight.md), app [drone_orchard](./drone_orchard.md) |
+| `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
 | `space` | apps space_docking and starship |
 
 Every new feature lands with an example here: a scene with verify checks and a video.
@@ -90,13 +90,3 @@ resting box: accelerometer z 9.8100 m/s^2 (g = 9.81), support force 19.620 N fro
 
 `crates/molla/tests/step_scene.rs` runs the same scene and asserts those
 numbers (`cargo test -p molla --test step_scene`).
-
-Other `molla` examples:
-
-| Example | What it runs |
-|---|---|
-| `arm_ik_gravcomp` | 7-DOF arm with armature, batched IK and RNEA gravity compensation under `FeatherstoneSolver` |
-| `arm_100_rl` | 100 arms in `VectorizedArmEnv` (GPU, CPU fallback) with a proportional policy |
-
-Run them with `cargo run --release -p molla --example NAME`.
-

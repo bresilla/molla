@@ -5,9 +5,9 @@ use molla_core::BodyId;
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::{
     AnnotationConfig, AnnotationProcessor, CameraBatch, CameraBatchLimits, CameraChannels as Ch,
-    CameraSpec, EncodedCameraBatch, ImageProcessor, ImageProcessorConfig, PhysicalOptics,
-    SensorCommandBatch, SensorFramePoolConfig, SensorScene, SensorSceneOptions, SensorSubmission,
-    ShapeLabel, TiledCamera, TiledCameraConfig,
+    CameraLights, CameraSpec, EncodedCameraBatch, ImageProcessor, ImageProcessorConfig,
+    PhysicalOptics, SensorCommandBatch, SensorFramePoolConfig, SensorScene, SensorSceneOptions,
+    SensorSubmission, ShapeLabel, TiledCamera, TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackSource},
 };
 use molla_sim::{BodyParams, Model, ModelBuilder, State};
@@ -65,7 +65,7 @@ fn specs() -> Vec<CameraSpec> {
         height: 3,
         channels: Ch::ALL,
         ambient: Vec3::ONE,
-        light_color: Vec3::ZERO,
+        lights: CameraLights::NONE,
         ..Default::default()
     };
     let b = TiledCameraConfig {

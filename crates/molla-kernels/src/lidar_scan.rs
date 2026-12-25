@@ -27,7 +27,8 @@ pub struct LidarScanDescriptor {
     pub angular: [f32; 4],
     /// Beam table offset and length, beam origin radius and height (f32 bits).
     pub beams: [u32; 4],
-    /// Ray world plus one (zero sees every world), then padding.
+    /// Ray world plus one (zero sees every world), excluded body plus one (zero excludes
+    /// none), then padding.
     pub world: [u32; 4],
 }
 

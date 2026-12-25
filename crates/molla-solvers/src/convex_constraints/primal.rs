@@ -134,6 +134,59 @@ pub(crate) fn elliptic(
     (RowState::Cone, 0.5 * dm * nmt * nmt)
 }
 
+/// Disk zone, cost, force and 2x2 Hessian for residuals `jar`, isotropic
+/// regularizer `r` and `radius`.
+pub(crate) fn disk(
+    jar: [Real; 2],
+    r: Real,
+    radius: Real,
+    force: &mut [Real],
+    hess: &mut [Real],
+) -> (RowState, Real) {
+    let n = jar[0].hypot(jar[1]);
+    if radius <= 0.0 {
+        force[..2].fill(0.0);
+        hess[..4].fill(0.0);
+        return (RowState::Satisfied, 0.0);
+    }
+    if n <= r * radius {
+        force[0] = -jar[0] / r;
+        force[1] = -jar[1] / r;
+        hess[..4].copy_from_slice(&[1.0 / r, 0.0, 0.0, 1.0 / r]);
+        return (RowState::Quadratic, 0.5 * n * n / r);
+    }
+    let u = [jar[0] / n, jar[1] / n];
+    force[0] = -radius * u[0];
+    force[1] = -radius * u[1];
+    let c = radius / n;
+    hess[..4].copy_from_slice(&[
+        c * (1.0 - u[0] * u[0]),
+        -c * u[0] * u[1],
+        -c * u[0] * u[1],
+        c * (1.0 - u[1] * u[1]),
+    ]);
+    (RowState::Cone, radius * n - 0.5 * r * radius * radius)
+}
+
+/// Interval zone, force and cost of one row with residual `jar`.
+pub(crate) fn interval(jar: Real, r: Real, [lower, upper]: [Real; 2]) -> (RowState, Real, Real) {
+    if jar < -r * upper {
+        (
+            RowState::LinearNeg,
+            upper,
+            -upper * jar - 0.5 * r * upper * upper,
+        )
+    } else if jar > -r * lower {
+        (
+            RowState::LinearPos,
+            lower,
+            -lower * jar - 0.5 * r * lower * lower,
+        )
+    } else {
+        (RowState::Quadratic, -jar / r, 0.5 * jar * jar / r)
+    }
+}
+
 /// Row forces and states for residuals `jar`; returns the constraint cost.
 pub(crate) fn update_constraints(
     rows: &ConstraintRows,
@@ -194,6 +247,29 @@ pub(crate) fn update_constraints(
                     &mut force[range.clone()],
                     hess,
                 );
+                state[range].fill(s);
+                cost += c;
+            }
+            ConstraintKind::Interval => {
+                let i = blk.row;
+                let (s, f, c) = interval(jar[i], rows.r[i], rows.bounds[i]);
+                state[i] = s;
+                force[i] = f;
+                cost += c;
+            }
+            ConstraintKind::Disk => {
+                let i = blk.row;
+                let mut h = [0.0; 4];
+                let (s, c) = disk(
+                    [jar[i], jar[i + 1]],
+                    rows.r[i],
+                    rows.bounds[i][1],
+                    &mut force[range.clone()],
+                    &mut h,
+                );
+                if let Some(cone) = cone_h.as_deref_mut() {
+                    cone[b][..4].copy_from_slice(&h);
+                }
                 state[range].fill(s);
                 cost += c;
             }
@@ -345,6 +421,28 @@ impl Problem<'_> {
                             d2 += jd[r] * h[r * dim + c] * jd[c];
                         }
                     }
+                }
+                ConstraintKind::Interval => {
+                    let i = blk.row;
+                    let jar = s.jar[i] + alpha * s.jd[i];
+                    let (state, f, _) = interval(jar, rows.r[i], rows.bounds[i]);
+                    d1 -= f * s.jd[i];
+                    if state == RowState::Quadratic {
+                        d2 += rows.d[i] * s.jd[i] * s.jd[i];
+                    }
+                }
+                ConstraintKind::Disk => {
+                    let i = blk.row;
+                    let jar = [
+                        s.jar[i] + alpha * s.jd[i],
+                        s.jar[i + 1] + alpha * s.jd[i + 1],
+                    ];
+                    let (mut f, mut h) = ([0.0; 2], [0.0; 4]);
+                    disk(jar, rows.r[i], rows.bounds[i][1], &mut f, &mut h);
+                    let jd = [s.jd[i], s.jd[i + 1]];
+                    d1 -= f[0] * jd[0] + f[1] * jd[1];
+                    d2 += jd[0] * (h[0] * jd[0] + h[1] * jd[1])
+                        + jd[1] * (h[2] * jd[0] + h[3] * jd[1]);
                 }
             }
         }

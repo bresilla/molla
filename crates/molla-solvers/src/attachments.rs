@@ -92,7 +92,14 @@ fn invalid() -> Error {
 
 fn validate(a: Attachment, p: Particle, anchor: Anchor, c: Config) -> Result<()> {
     let positive = [a.mass, a.stiffness, a.strength, c.dt, c.strength_scale];
-    let nonnegative = [a.damping, a.drag, a.radius, p.age, p.peak_force, p.wind_speed];
+    let nonnegative = [
+        a.damping,
+        a.drag,
+        a.radius,
+        p.age,
+        p.peak_force,
+        p.wind_speed,
+    ];
     if positive.iter().any(|x| !x.is_finite() || *x <= 0.0)
         || nonnegative.iter().any(|x| !x.is_finite() || *x < 0.0)
         || !c.ground.is_finite()
@@ -144,7 +151,10 @@ pub fn step_cpu_blade(
         return step_cpu(a, p, anchor, c);
     };
     let Some(petiole) = a.petiole else {
-        p.leaf = Some(LeafBody { frame: rest, ..leaf });
+        p.leaf = Some(LeafBody {
+            frame: rest,
+            ..leaf
+        });
         return step_cpu(a, p, anchor, c);
     };
     let mut next = *p;
@@ -160,7 +170,11 @@ pub fn step_cpu_blade(
     let load = held.joint.length();
     next.peak_force = next.peak_force.max(load);
     next.attached = load <= a.strength * c.strength_scale;
-    next.force = if next.attached { held.joint } else { Vec3::ZERO };
+    next.force = if next.attached {
+        held.joint
+    } else {
+        Vec3::ZERO
+    };
     if !next.attached {
         next.age += c.dt;
     }

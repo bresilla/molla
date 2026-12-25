@@ -232,7 +232,10 @@ impl Motors {
             };
             let axis = axis_of(scene, joint)?;
             let model = scene.model();
-            let stops = [model.joint_limit_lower.host()?[dof], model.joint_limit_upper.host()?[dof]];
+            let stops = [
+                model.joint_limit_lower.host()?[dof],
+                model.joint_limit_upper.host()?[dof],
+            ];
             let drive = match motor.controller.velocity_within(q, dt, stops) {
                 Some(velocity) => JointMotor {
                     mode: JointTargetMode::Velocity,

@@ -9,8 +9,9 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::vehicle::{SteerJoint, SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::{FrictionGrid, WheelDesc};
 use molla_vehicle::{
-    Abs, BrushTire, Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, MagicFormula,
-    MfCoefficients, Output, TireModel, TireSlip, TorqueCurve,
+    Abs, BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox,
+    Hydrostatic, MagicFormula, MfCoefficients, Output, Pto, TireModel, TireSlip, TorqueConverter,
+    TorqueCurve,
 };
 
 const G: Real = 9.81;
@@ -248,11 +249,11 @@ fn engine(peak: Real, idle: Real, redline: Real) -> Engine {
 fn car_driveline(rear: Differential) -> Driveline {
     Driveline {
         engine: engine(300.0, 90.0, 650.0),
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 60.0,
             capacity: 600.0,
             engage: [100.0, 180.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![3.6, 2.2, 1.5, 1.1, 0.9],
             reverse: 3.3,
@@ -263,6 +264,7 @@ fn car_driveline(rear: Differential) -> Driveline {
             shift_time: 0.4,
         },
         diff: DiffNode::axle(rear, 2, 3),
+        pto: None,
     }
 }
 
@@ -689,11 +691,11 @@ fn tractor_driveline(four_wheel: bool) -> Driveline {
     };
     Driveline {
         engine: engine(700.0, 80.0, 250.0),
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1400.0,
             engage: [85.0, 120.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![4.0, 2.5, 1.5],
             reverse: 4.0,
@@ -704,6 +706,7 @@ fn tractor_driveline(four_wheel: bool) -> Driveline {
             shift_time: 1.0,
         },
         diff,
+        pto: None,
     }
 }
 
@@ -831,11 +834,11 @@ fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
         redline: 240.0,
         drag: 0.4,
     };
-    driveline.clutch = Clutch {
+    driveline.coupling = Coupling::Clutch(Clutch {
         stiffness: 400.0,
         capacity: 1600.0,
         engage: [90.0, 130.0],
-    };
+    });
     driveline.gearbox.forward = vec![4.5, 2.8, 1.8];
     let mut car = build(spec.clone());
     car.vehicle = car
@@ -955,5 +958,260 @@ fn clutch_torque_holds_steady_pulling_a_braked_trailer() {
     assert!(
         (slip - locked).abs() < 0.5,
         "clutch slips {slip} rad/s; a locked clutch carrying {mean} N m slips {locked} rad/s"
+    );
+}
+
+#[test]
+fn braked_converter_car_stalls_where_the_engine_meets_the_impeller() {
+    let c0 = 4.2e-3;
+    let converter = TorqueConverter {
+        impeller: TorqueCurve::new(vec![[0.0, c0], [0.6, 4.0e-3], [1.0, 0.0]]).unwrap(),
+        torque_ratio: TorqueCurve::new(vec![[0.0, 2.1], [0.85, 1.0]]).unwrap(),
+        lockup: None,
+    };
+    let line = Driveline {
+        coupling: Coupling::Converter(converter),
+        ..car_driveline(Differential::Open)
+    };
+    let engine = line.engine.clone();
+    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let mut spec = car_spec();
+    spec.brake_torque = 8000.0;
+    let mut car = build(spec);
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Forward(1), false)
+        .unwrap();
+    car.settle(0.5);
+    let input = VehicleInput {
+        throttle: 1.0,
+        brake: 1.0,
+        ..Default::default()
+    };
+    for _ in 0..(3.0 / DT) as usize {
+        car.step(input);
+    }
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if engine.torque(mid, 1.0) > c0 * mid * mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let stall = 0.5 * (lo + hi);
+    let speed = car.vehicle.powertrain.as_ref().unwrap().state.engine_speed;
+    let r = car.vehicle.readout();
+    let drive = r[2].drive_torque + r[3].drive_torque;
+    let want = ratio * 2.1 * c0 * stall * stall;
+    eprintln!("braked stall: engine {speed} vs {stall}, drive {drive} vs {want}");
+    assert!(
+        (speed / stall - 1.0).abs() < 1e-3,
+        "engine {speed} vs stall {stall}"
+    );
+    assert!((drive / want - 1.0).abs() < 2e-3, "drive {drive} vs {want}");
+    assert!(
+        car.velocity().length() < 1e-2,
+        "held car moves at {}",
+        car.velocity()
+    );
+}
+
+#[test]
+fn parked_tractor_pto_droops_the_engine_to_its_implement_load() {
+    let pto = Pto {
+        ratio: 3.7,
+        efficiency: 0.95,
+        stiffness: 200.0,
+        capacity: 900.0,
+    };
+    let line = Driveline {
+        pto: Some(pto),
+        ..tractor_driveline(false)
+    };
+    let engine = line.engine.clone();
+    let mut car = build(tractor_spec());
+    let at = car.world.scene.body_pose(car.chassis).unwrap().position - Vec3::X * 1.6;
+    let (jh, jf) = (40.0, 8.0);
+    let housing = body(
+        &mut car.world,
+        at,
+        90.0,
+        Mat3::from_diagonal(Vec3::new(jh, 20.0, 20.0)),
+    );
+    car.world
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(car.chassis),
+            child: housing,
+            kind: JointType::Revolute,
+            frame_parent: Transform::from_translation(Vec3::X * -1.6),
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::X,
+        })
+        .unwrap();
+    let flywheel = body(
+        &mut car.world,
+        at,
+        60.0,
+        Mat3::from_diagonal(Vec3::new(jf, 4.0, 4.0)),
+    );
+    let joint = car
+        .world
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(housing),
+            child: flywheel,
+            kind: JointType::Revolute,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::X,
+        })
+        .unwrap();
+    let plain = car.vehicle.clone();
+    assert!(plain.clone().with_pto(joint).is_err());
+    let plain = plain.with_driveline(tractor_driveline(false), Gear::Neutral, false);
+    assert!(plain.unwrap().with_pto(joint).is_err());
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Neutral, false)
+        .unwrap()
+        .with_pto(joint)
+        .unwrap();
+    car.settle(0.5);
+    let c = 40.0;
+    let index = |b| car.world.scene.body_index(b).unwrap().index();
+    let (fly, frame) = (index(flywheel), index(housing));
+    let mut momentum = 0.0;
+    let (mut spin, mut idle) = (0.0, 0.0f64);
+    for i in 0..(10.5 / DT) as usize {
+        let t = i as Real * DT;
+        let input = VehicleInput {
+            throttle: 1.0,
+            pto: ((t - 0.5) / 2.0).clamp(0.0, 1.0),
+            ..Default::default()
+        };
+        car.vehicle.apply(&mut car.world, input, DT).unwrap();
+        let vehicle = &mut car.vehicle;
+        car.world
+            .step_with_forces(
+                DT,
+                |_, _| false,
+                |_, state, h, wrenches| {
+                    let poses = state.body_q.host()?;
+                    let twists = state.body_qd.host()?;
+                    let axle = poses[fly].rotation * Vec3::X;
+                    spin = (twists[fly].angular - twists[frame].angular).dot(axle);
+                    wrenches[fly].angular -= axle * (c * spin);
+                    wrenches[frame].angular += axle * (c * spin);
+                    momentum = (twists[fly].angular * jf + twists[frame].angular * jh).dot(axle);
+                    vehicle.drive(state, h, wrenches)
+                },
+            )
+            .unwrap();
+        if t < 0.5 {
+            idle = idle.max(spin.abs() + car.vehicle.pto_torque().abs());
+        }
+    }
+    assert!(idle < 1e-6, "disengaged PTO turns its shaft: {idle}");
+    let gain = 1.0 / (1.0 / pto.stiffness + pto.ratio * pto.ratio * pto.efficiency / c);
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if engine.torque(mid, 1.0) > gain * mid {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let want = 0.5 * (lo + hi);
+    let power = car.vehicle.powertrain.as_ref().unwrap();
+    let speed = power.state.engine_speed;
+    let torque = car.vehicle.pto_torque();
+    let shaft = pto.ratio * pto.efficiency * gain * want;
+    eprintln!(
+        "parked pto: engine {speed} vs {want}, shaft torque {torque} vs {shaft}, flywheel {spin} vs {}",
+        shaft / c
+    );
+    assert!(
+        (speed / want - 1.0).abs() < 1e-6,
+        "engine {speed} vs {want}"
+    );
+    assert!(
+        (torque / shaft - 1.0).abs() < 1e-6,
+        "torque {torque} vs {shaft}"
+    );
+    assert!((spin / (shaft / c) - 1.0).abs() < 1e-6, "flywheel {spin}");
+    assert!(
+        momentum.abs() < 1e-6 * jf * spin,
+        "housing and flywheel gain momentum {momentum}"
+    );
+    assert!(
+        car.velocity().length() < 1e-2,
+        "parked tractor moves at {}",
+        car.velocity()
+    );
+}
+
+#[test]
+fn braked_hydrostatic_tractor_holds_its_relief_torque() {
+    let hst = Hydrostatic {
+        pump: 45e-6 / std::f64::consts::TAU,
+        motor: 45e-6 / std::f64::consts::TAU,
+        leakage: 4e-12,
+        compliance: 5e-13,
+        relief: 4e7,
+    };
+    let line = Driveline {
+        coupling: Coupling::Hydrostatic(hst),
+        ..tractor_driveline(false)
+    };
+    let engine = line.engine.clone();
+    let ratio = line.gearbox.ratio(Gear::Forward(1)) * line.gearbox.efficiency;
+    let mut spec = tractor_spec();
+    spec.brake_torque = 2e4;
+    let mut car = build(spec);
+    car.vehicle = car
+        .vehicle
+        .clone()
+        .with_driveline(line, Gear::Forward(1), false)
+        .unwrap();
+    car.settle(0.5);
+    for i in 0..(4.0 / DT) as usize {
+        car.step(VehicleInput {
+            throttle: 1.0,
+            brake: 1.0,
+            stroke: (i as Real * DT).min(1.0),
+            ..Default::default()
+        });
+    }
+    let (mut lo, mut hi) = (engine.idle, engine.redline);
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if engine.torque(mid, 1.0) > hst.pump * hst.relief {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let stall = 0.5 * (lo + hi);
+    let state = car.vehicle.powertrain.as_ref().unwrap().state;
+    let r = car.vehicle.readout();
+    let drive = r[2].drive_torque + r[3].drive_torque;
+    let want = ratio * hst.motor * hst.relief;
+    eprintln!(
+        "hydrostatic stall: engine {} vs {stall}, drive {drive} vs {want}, pressure {}",
+        state.engine_speed, state.pressure
+    );
+    assert_eq!(state.pressure, hst.relief);
+    assert!((state.engine_speed / stall - 1.0).abs() < 1e-6);
+    assert!((drive / want - 1.0).abs() < 1e-9);
+    assert!(
+        car.velocity().length() < 1e-2,
+        "held tractor moves at {}",
+        car.velocity()
     );
 }

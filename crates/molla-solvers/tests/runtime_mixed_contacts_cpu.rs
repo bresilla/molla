@@ -325,7 +325,7 @@ fn unrelated_sleeping_island_does_not_change_mixed_cpu_response() {
 }
 
 #[test]
-fn incompatible_immovable_mixed_row_rolls_back_and_recovers() {
+fn immovable_mixed_row_with_unmeetable_limits_is_ignored() {
     let mut scene = scene();
     let center = Vec3::Z * 0.49998;
     let b = body(&mut scene, center);
@@ -335,10 +335,15 @@ fn incompatible_immovable_mixed_row_rolls_back_and_recovers() {
     let joint = distance(&mut scene, None, b, center, 1.);
     let mut world = RigidWorld::from_scene(scene).unwrap();
     let pose = world.scene.body_pose(b).unwrap();
-    assert!(world.step(0.01).is_err());
-    assert_eq!(world.completed_steps(), 0);
+    world.step(0.01).unwrap();
+    assert_eq!(world.completed_steps(), 1);
     assert_eq!(world.scene.body_pose(b).unwrap(), pose);
-    assert!(world.distance_reading(joint).is_none());
+    let reading = world.distance_reading(joint).unwrap();
+    assert!(
+        reading.separation.abs() < 1e-12 && reading.violation == 1.0,
+        "{reading:?}"
+    );
+    assert_eq!(reading.force, Vec3::ZERO);
     world
         .scene
         .set_distance_limits(
@@ -350,6 +355,6 @@ fn incompatible_immovable_mixed_row_rolls_back_and_recovers() {
         )
         .unwrap();
     world.step(0.01).unwrap();
-    assert_eq!(world.completed_steps(), 1);
+    assert_eq!(world.completed_steps(), 2);
     assert_eq!(world.distance_reading(joint).unwrap().force, Vec3::ZERO);
 }

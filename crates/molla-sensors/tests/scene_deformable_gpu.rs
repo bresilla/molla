@@ -297,7 +297,7 @@ fn camera_depth_and_segmentation_cover_every_deformable() {
     for y in 0..height {
         for x in 0..width {
             let i = camera.pixel_index(0, x, y);
-            let d = pose.rotation * projection.pixel_direction(x, y);
+            let d = pose.rotation * projection.pixel_ray(x, y).1;
             match trace(pose.position, d, &ids) {
                 Some((id, t)) if shape[i] == id => {
                     assert!(
