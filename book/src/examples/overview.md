@@ -90,13 +90,3 @@ resting box: accelerometer z 9.8100 m/s^2 (g = 9.81), support force 19.620 N fro
 
 `crates/molla/tests/step_scene.rs` runs the same scene and asserts those
 numbers (`cargo test -p molla --test step_scene`).
-
-Other `molla` examples:
-
-| Example | What it runs |
-|---|---|
-| `arm_ik_gravcomp` | 7-DOF arm with armature, batched IK and RNEA gravity compensation under `FeatherstoneSolver` |
-| `arm_100_rl` | 100 arms in `VectorizedArmEnv` (GPU, CPU fallback) with a proportional policy |
-
-Run them with `cargo run --release -p molla --example NAME`.
-
