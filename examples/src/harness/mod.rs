@@ -38,12 +38,29 @@ pub struct Spec {
     pub look_for: &'static str,
     pub view: View,
     pub seconds: f64,
-    /// Budget of one run (s), process CPU time or wall time for GPU scenes; [`run::BUDGET`]
-    /// unless the scene is long.
-    pub budget: f64,
+    /// Run limits: [`Limits::DEFAULT`] unless the scene is long or slow to build.
+    pub limits: Limits,
     /// Building the scene creates a GPU engine; its smoke test is then the ignored GPU one.
     pub gpu: bool,
     pub build: fn() -> Result<Box<dyn Scene>>,
+}
+
+/// Numeric run limits of a scene. A scene takes `Limits::DEFAULT`, or overrides single fields
+/// with `Limits { budget: 900.0, ..Limits::DEFAULT }`.
+#[derive(Clone, Copy)]
+pub struct Limits {
+    /// Budget of stepping one run (s), process CPU time or wall time for GPU scenes, counted
+    /// after the build returns.
+    pub budget: f64,
+    /// Wall-time budget of the build (s).
+    pub build_budget: f64,
+}
+
+impl Limits {
+    pub const DEFAULT: Self = Self {
+        budget: run::BUDGET,
+        build_budget: run::BUILD_BUDGET,
+    };
 }
 
 /// Camera path of a scene: fixed, or a constant-rate orbit around the target.
@@ -93,8 +110,7 @@ pub mod prelude {
     pub use super::look::{Canvas, palette};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
-    pub use super::run::BUDGET;
-    pub use super::{Result, Scene, Spec, View, camera};
+    pub use super::{Limits, Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
     pub use molla_sim::JointType;

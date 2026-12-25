@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     look_for: "every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.0, 0.55)),
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

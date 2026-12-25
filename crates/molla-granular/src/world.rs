@@ -58,6 +58,8 @@ struct Params {
     floor_friction: f32,
     bodies: u32,
     capacity: u32,
+    mirror: u32,
+    pad: [u32; 3],
 }
 
 #[repr(C)]
@@ -1395,6 +1397,8 @@ impl GranularWorld {
             floor_friction: c.floor_friction,
             bodies: self.bodies.len() as u32,
             capacity: self.grid.capacity,
+            mirror: c.mirror_mask(),
+            pad: [0; 3],
         }
     }
 

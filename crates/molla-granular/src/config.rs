@@ -10,10 +10,10 @@ pub const MAX_BLOCKS: u64 = 1 << 26;
 
 /// Simulation domain and solver settings.
 ///
-/// The domain is an axis-aligned box whose six faces are frictional walls; the
-/// floor is `domain_min.y`. The background grid covers the box plus
-/// [`GRID_MARGIN`] cells on each side and stores only the 4x4x4 node blocks
-/// under particle stencils.
+/// The domain is an axis-aligned box whose six faces are frictional walls or
+/// mirror planes; the floor is `domain_min.y`. The background grid covers the
+/// box plus [`GRID_MARGIN`] cells on each side and stores only the 4x4x4 node
+/// blocks under particle stencils.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GranularConfig {
     pub domain_min: [f32; 3],
@@ -28,6 +28,12 @@ pub struct GranularConfig {
     pub wall_friction: f32,
     /// Coulomb friction coefficient of the floor, the `domain_min` y face.
     pub floor_friction: f32,
+    /// Faces that are mirror planes, indexed `[axis][side]` with side 0 the
+    /// `domain_min` face and side 1 the `domain_max` face. Grid nodes on a
+    /// mirror face keep zero normal velocity in both directions and a free
+    /// tangential velocity, which models one half of a domain symmetric about
+    /// that plane; the face friction coefficients do not apply there.
+    pub mirror: [[bool; 2]; 3],
     /// Courant number on the dilatational wave speed.
     pub cfl: f32,
     /// Upper bound on one substep, s.
@@ -51,6 +57,7 @@ impl GranularConfig {
             max_particles: 1 << 20,
             wall_friction: 0.5,
             floor_friction: 0.5,
+            mirror: [[false; 2]; 3],
             cfl: 0.45,
             max_substep: 2.0e-3,
             block_capacity: 1024,
@@ -62,6 +69,30 @@ impl GranularConfig {
     pub fn with_grain_size(mut self, diameter: f32) -> Self {
         self.cell_size = diameter * self.particles_per_axis as f32;
         self
+    }
+
+    /// Marks the `side` face (0 for `domain_min`, 1 for `domain_max`) of `axis` as a mirror plane.
+    pub fn with_mirror(mut self, axis: usize, side: usize) -> Self {
+        self.mirror[axis][side] = true;
+        self
+    }
+
+    /// Mirror faces as a bit mask, bit `2 * axis + side`.
+    pub(crate) fn mirror_mask(&self) -> u32 {
+        (0..6)
+            .filter(|&b| self.mirror[b / 2][b % 2])
+            .fold(0, |m, b| m | 1 << b)
+    }
+
+    /// Coulomb coefficient of the `side` face of `axis`; zero on a mirror face.
+    pub fn face_friction(&self, axis: usize, side: usize) -> f32 {
+        if self.mirror[axis][side] {
+            0.0
+        } else if axis == 1 && side == 0 {
+            self.floor_friction
+        } else {
+            self.wall_friction
+        }
     }
 
     /// Seeded particle spacing, m.
@@ -153,6 +184,23 @@ mod tests {
         assert!(top >= c.domain_max[1] + 0.029);
         assert!((c.particle_volume() - 1.25e-7).abs() < 1e-12);
         assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn mirror_faces_pack_by_axis_and_side() {
+        let c = GranularConfig::new([0.0; 3], [1.0; 3]);
+        assert_eq!(c.mirror_mask(), 0);
+        assert_eq!(c.face_friction(1, 0), c.floor_friction);
+        let mut c = c.with_mirror(0, 0).with_mirror(2, 1);
+        c.wall_friction = 0.7;
+        c.floor_friction = 0.3;
+        assert_eq!(c.mirror_mask(), 0b10_0001);
+        assert_eq!(c.face_friction(0, 0), 0.0);
+        assert_eq!(c.face_friction(0, 1), 0.7);
+        assert_eq!(c.face_friction(1, 0), 0.3);
+        assert_eq!(c.face_friction(1, 1), 0.7);
+        assert_eq!(c.face_friction(2, 1), 0.0);
+        assert_eq!(c.with_mirror(1, 0).face_friction(1, 0), 0.0);
     }
 
     #[test]
