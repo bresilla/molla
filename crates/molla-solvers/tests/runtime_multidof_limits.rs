@@ -337,7 +337,11 @@ fn contact_batch_fixture() -> (RigidScene, Vec<BoundCase>, Vec<BoundCase>) {
         let (body, parent) =
             append_fixture_at(&mut scene, axis, Vec3::new(0.4, -0.3, 0.2), position);
         let pose = scene.body_pose(body).unwrap();
-        let offset = Vec3::new(0.3, -0.5, -0.2);
+        let offset = if axis == 1 {
+            Vec3::new(-0.3, -0.5, 0.2)
+        } else {
+            Vec3::new(0.3, -0.5, -0.2)
+        };
         let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.2 });
         ball.parent = Some(body);
         ball.mass = ColliderMass::Mass(0.);

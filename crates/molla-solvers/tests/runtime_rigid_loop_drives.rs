@@ -538,9 +538,14 @@ fn contacts_model(
                 .set_joint_brake(*joint, JointAxis::LinX, brake)
                 .unwrap();
             assert_eq!(world.scene.body_pose(*body).unwrap(), pose);
-            let normal = (1e4 * *mass * (0.5 - position.y).max(0.)
-                + 100. * *mass * (-velocity.y).max(0.))
-                * h;
+            let (depth, gain) = (0.5 - position.y, (1e4 * h + 100.) * *mass);
+            let normal = if depth > 0. {
+                (h * (1e4 * *mass * depth - gain * (velocity.y - 10. * h))
+                    / (1. + h * gain / *mass))
+                    .max(0.)
+            } else {
+                0.
+            };
             let fixed = if motor.mode == JointTargetMode::Effort {
                 h * motor
                     .target_position

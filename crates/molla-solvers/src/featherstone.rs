@@ -1250,6 +1250,9 @@ impl FeatherstoneSolver {
                 crate::joint_mass::MassSeed::new(model)
             };
             constraints(self, &scratch, state_out, sub_dt, &response)?;
+            for reading in &mut self.contact_forces {
+                reading.normal_impulse = reading.normal_force * sub_dt;
+            }
             state_out.body_f.host_mut()?.copy_from_slice(&persistent);
             samples.append(&mut self.contact_forces);
             self.accumulate_efforts(&mut efforts, 1.0 / n as Real);
@@ -1835,8 +1838,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     crate::body_wrenches::add_control(control, &mut body_f_in)?;
     crate::body_wrenches::add_global_damping(model, state_out, dt, &mut body_f_in)?;
     crate::joint_compliance::apply(model, state_out, &motor_inertias, dt, &mut body_f_in)?;
-    *contact_forces =
-        crate::penalty_contact::eval_normal_contacts(model, state_out, contacts, &mut body_f_in)?;
+    *contact_forces = crate::penalty_contact::eval_normal_contacts(model, state_out, contacts)?;
     if let Some(active) = activation {
         active.filter_readings(model, contact_forces)?;
         if !active.joints.iter().any(|&selected| selected) {

@@ -1,11 +1,12 @@
-//! Substep Coulomb impulses using articulated tangential effective mass.
+//! Substep contact impulses: a backward-Euler spring-damper row along each
+//! normal and a Coulomb disk across it, using articulated effective mass.
 
 use crate::{
     articulated_response::ArticulatedResponse,
     penalty_contact::{ContactForce, FrictionRegime},
-    rigid_rows::{self, Domain, Projection, RowSolveStats},
+    rigid_rows::{self, Domain, Projection, RowSolveStats, Solution},
 };
-use molla_core::Result;
+use molla_core::{Result, ShapeId};
 use molla_math::{Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, Model, State};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,9 +14,88 @@ use std::collections::{BTreeMap, BTreeSet};
 pub(crate) struct Contact {
     pub reading: usize,
     pub directions: [Vec3; 2],
-    pub ends: [Vec<(usize, SpatialVector)>; 2],
-    pub rates: [Real; 2],
+    /// Ends of the normal row, then of the two tangent rows.
+    pub ends: [Vec<(usize, SpatialVector)>; 3],
+    /// Velocity of each row less its target.
+    pub free: [Real; 3],
+    /// Compliance of the normal row.
+    pub softness: Real,
+    pub friction: bool,
     pub moving: bool,
+}
+
+impl Contact {
+    /// Rows of the contact: the normal row, then the tangent pair when it has
+    /// friction and `normal` gives the impulse its caps scale with.
+    pub(crate) fn width(&self, normal: Option<Real>) -> usize {
+        if self.friction && normal.is_some() {
+            3
+        } else {
+            1
+        }
+    }
+
+    pub(crate) fn domains(
+        &self,
+        reading: &ContactForce,
+        normal: Option<Real>,
+        out: &mut Vec<Domain>,
+    ) {
+        out.push(Domain::Nonnegative);
+        if let Some(impulse) = normal.filter(|_| self.friction) {
+            out.push(Domain::Disk {
+                static_cap: impulse * reading.static_friction,
+                dynamic_cap: impulse * reading.friction,
+                moving: self.moving,
+            });
+        }
+    }
+
+    /// Writes the normal impulse and, with `disk`, the tangent impulses and
+    /// the disk's mode into `reading`.
+    pub(crate) fn record(
+        &self,
+        reading: &mut ContactForce,
+        impulses: &[Real],
+        disk: Option<(bool, bool)>,
+        dt: Real,
+    ) {
+        reading.normal_force = impulses[0] / dt;
+        reading.force_on_b = reading.normal * reading.normal_force;
+        if let Some((dynamic, sticking)) = disk {
+            reading.tangent_impulse =
+                self.directions[0] * impulses[1] + self.directions[1] * impulses[2];
+            reading.force_on_b += reading.tangent_impulse / dt;
+            reading.friction_regime = if !dynamic || sticking {
+                FrictionRegime::Sticking
+            } else {
+                FrictionRegime::Sliding
+            };
+            reading.applied_friction = if dynamic {
+                reading.friction
+            } else {
+                reading.static_friction
+            };
+        }
+        reading.acted = reading.force_on_b.length_squared() > 0.0;
+    }
+}
+
+/// Mean offset along the normal of each collider pair's acting points, or
+/// `None` when the pair's normals differ.
+fn planes(readings: &[ContactForce]) -> BTreeMap<[Option<ShapeId>; 2], Option<Real>> {
+    let mut sums: BTreeMap<_, Option<(Vec3, Real, usize)>> = BTreeMap::new();
+    for reading in readings.iter().filter(|r| r.normal_force > 0.0) {
+        let entry = sums
+            .entry(reading.colliders)
+            .or_insert(Some((reading.normal, 0.0, 0)));
+        *entry = entry
+            .filter(|(normal, _, _)| normal.dot(reading.normal) >= 1.0 - 1e-12)
+            .map(|(normal, sum, count)| (normal, sum + reading.point.dot(normal), count + 1));
+    }
+    sums.into_iter()
+        .map(|(key, sum)| (key, sum.map(|(_, sum, count)| sum / count as Real)))
+        .collect()
 }
 
 fn root(parents: &[usize], mut i: usize) -> usize {
@@ -51,9 +131,24 @@ pub(crate) fn prepare(
     let poses = input.body_q.host()?;
     let velocities = input.body_qd.host()?;
     let centers = model.body_com.host()?;
+    let planes = planes(readings);
     let mut contacts = Vec::new();
     for (index, reading) in readings.iter().enumerate() {
-        if reading.normal_force <= 0.0 || reading.static_friction == 0.0 {
+        if reading.normal_force <= 0.0 {
+            continue;
+        }
+        let point = match planes.get(&reading.colliders) {
+            Some(&Some(offset)) => {
+                reading.point + reading.normal * (offset - reading.point.dot(reading.normal))
+            }
+            _ => reading.point,
+        };
+        let material = crate::penalty_contact::pair_material(
+            model,
+            reading.colliders.map(|s| s.map(|s| s.index())),
+        );
+        let gain = material.stiffness * dt + material.damping;
+        if gain <= 0.0 {
             continue;
         }
         let normal = reading.normal;
@@ -64,11 +159,14 @@ pub(crate) fn prepare(
         };
         let tangent = normal.cross(basis).normalize();
         let directions = [tangent, normal.cross(tangent)];
+        let axes = [normal, directions[0], directions[1]];
         let mut contact = Contact {
             reading: index,
             directions,
-            ends: [Vec::new(), Vec::new()],
-            rates: [0.0; 2],
+            ends: [Vec::new(), Vec::new(), Vec::new()],
+            free: [0.0; 3],
+            softness: 1.0 / (dt * gain),
+            friction: reading.static_friction > 0.0,
             moving: false,
         };
         let mut arts = Vec::new();
@@ -80,15 +178,11 @@ pub(crate) fn prepare(
                 .unwrap_or(Vec3::ZERO);
             if let Some(body) = body {
                 belt = poses[body].rotation * belt;
-                let arm =
-                    reading.point - (poses[body].position + poses[body].rotation * centers[body]);
-                for row in 0..2 {
-                    let wrench = SpatialVector::new(
-                        directions[row] * sign,
-                        arm.cross(directions[row] * sign),
-                    );
+                let arm = point - (poses[body].position + poses[body].rotation * centers[body]);
+                for (row, axis) in axes.iter().enumerate() {
+                    let wrench = SpatialVector::new(*axis * sign, arm.cross(*axis * sign));
                     if flags[body] & BodyFlags::FIXED == 0 {
-                        contact.rates[row] += wrench.linear.dot(velocities[body].linear)
+                        contact.free[row] += wrench.linear.dot(velocities[body].linear)
                             + wrench.angular.dot(velocities[body].angular);
                     }
                     contact.ends[row].push((body, wrench));
@@ -97,15 +191,16 @@ pub(crate) fn prepare(
                     arts.push(art);
                 }
             }
-            for row in 0..2 {
-                contact.rates[row] += sign * directions[row].dot(belt);
+            for row in 1..3 {
+                contact.free[row] += sign * axes[row].dot(belt);
             }
         }
-        contact.moving = contact.rates[0].hypot(contact.rates[1]) > rigid_rows::CAPTURE_SPEED;
-        for row in 0..2 {
-            contact.rates[row] +=
+        contact.moving = contact.free[1].hypot(contact.free[2]) > rigid_rows::CAPTURE_SPEED;
+        for row in 0..3 {
+            contact.free[row] +=
                 crate::kinematic_motion::project(&boundary_delta, &contact.ends[row]);
         }
+        contact.free[0] -= material.stiffness * reading.penetration / gain;
         if let Some(&first) = arts.first() {
             for &art in &arts[1..] {
                 let a = root(&parents, first);
@@ -122,6 +217,72 @@ pub(crate) fn prepare(
     Ok((body_art, groups))
 }
 
+/// Solves one island of `contacts`; with `normals`, the normal impulses of a
+/// frictionless solve, the disks join with caps scaled by them. Returns the
+/// solution, the first row of each contact and the projections.
+#[allow(clippy::too_many_arguments)]
+fn solve_island(
+    response: &mut ArticulatedResponse<'_>,
+    contacts: &[Contact],
+    readings: &[ContactForce],
+    body_art: &[Option<usize>],
+    spans: &[(usize, usize, usize)],
+    rates: &[Real],
+    start: &[Real],
+    normals: Option<&[Real]>,
+) -> Result<(Solution, Vec<usize>, Vec<Projection>)> {
+    let normal = |c: usize| normals.map(|n| n[c]);
+    let mut bases = Vec::with_capacity(contacts.len());
+    let mut count = 0;
+    for (c, contact) in contacts.iter().enumerate() {
+        bases.push(count);
+        count += contact.width(normal(c));
+    }
+    let slot: BTreeMap<_, _> = spans
+        .iter()
+        .enumerate()
+        .map(|(p, &(art, _, _))| (art, p))
+        .collect();
+    let mut projections: Vec<_> = spans
+        .iter()
+        .map(|&(art, first, n)| Projection::new(art, first, n))
+        .collect();
+    let mut free = Vec::with_capacity(count);
+    let mut softness = Vec::with_capacity(count);
+    let mut domains = Vec::new();
+    for (c, contact) in contacts.iter().enumerate() {
+        let width = contact.width(normal(c));
+        for row in 0..width {
+            for &(body, wrench) in &contact.ends[row] {
+                let Some(&p) = body_art[body].and_then(|art| slot.get(&art)) else {
+                    continue;
+                };
+                let projection = &mut projections[p];
+                let (art, n) = (projection.art, projection.dofs);
+                let j = response.jacobian(art, body)?;
+                let coef = projection.row_mut(bases[c] + row);
+                for k in 0..n {
+                    coef[k] += wrench.linear.x * j[k]
+                        + wrench.linear.y * j[n + k]
+                        + wrench.linear.z * j[2 * n + k]
+                        + wrench.angular.x * j[3 * n + k]
+                        + wrench.angular.y * j[4 * n + k]
+                        + wrench.angular.z * j[5 * n + k];
+                }
+            }
+        }
+        free.extend_from_slice(&contact.free[..width]);
+        softness.push(contact.softness);
+        softness.extend(std::iter::repeat_n(0.0, width - 1));
+        contact.domains(&readings[contact.reading], normal(c), &mut domains);
+    }
+    for projection in &projections {
+        projection.add_velocity(rates, start, &mut free);
+    }
+    let solution = rigid_rows::solve(response, &projections, &free, &domains, &softness)?;
+    Ok((solution, bases, projections))
+}
+
 pub(crate) fn apply(
     model: &Model,
     input: &State,
@@ -129,10 +290,7 @@ pub(crate) fn apply(
     dt: Real,
     readings: &mut [ContactForce],
 ) -> Result<Option<RowSolveStats>> {
-    if !readings
-        .iter()
-        .any(|r| r.normal_force > 0.0 && r.static_friction > 0.0)
-    {
+    if !readings.iter().any(|r| r.normal_force > 0.0) {
         return Ok(None);
     }
     let (body_art, groups) = prepare(model, input, readings, dt)?;
@@ -145,92 +303,69 @@ pub(crate) fn apply(
     } else {
         model.articulation_start.host()?.to_vec()
     };
+    let start = input.joint_qd.host()?;
     let mut stats = RowSolveStats::default();
     let mut response = ArticulatedResponse::new(model, input);
     for contacts in groups.into_values() {
-        let count = 2 * contacts.len();
-        let mut free: Vec<_> = contacts.iter().flat_map(|c| c.rates).collect();
         let arts: BTreeSet<_> = contacts
             .iter()
             .flat_map(|c| &c.ends[0])
             .filter_map(|(body, _)| body_art[*body])
             .collect();
-        let mut slot = BTreeMap::new();
-        let mut projections = Vec::new();
-        for art in arts {
-            let first = offsets[starts[art] as usize] as usize;
-            let n = offsets[starts[art + 1] as usize] as usize - first;
-            if n > 0 {
-                slot.insert(art, projections.len());
-                projections.push(Projection::new(art, first, n));
-            }
-        }
-        for (c, contact) in contacts.iter().enumerate() {
-            for row in 0..2 {
-                for &(body, wrench) in &contact.ends[row] {
-                    let Some(&p) = body_art[body].and_then(|art| slot.get(&art)) else {
-                        continue;
-                    };
-                    let projection = &mut projections[p];
-                    let (art, n) = (projection.art, projection.dofs);
-                    let j = response.jacobian(art, body)?;
-                    let coef = projection.row_mut(2 * c + row);
-                    for k in 0..n {
-                        coef[k] += wrench.linear.x * j[k]
-                            + wrench.linear.y * j[n + k]
-                            + wrench.linear.z * j[2 * n + k]
-                            + wrench.angular.x * j[3 * n + k]
-                            + wrench.angular.y * j[4 * n + k]
-                            + wrench.angular.z * j[5 * n + k];
-                    }
-                }
-            }
-        }
-        let start = input.joint_qd.host()?;
-        for projection in &projections {
-            projection.add_velocity(rates, start, &mut free);
-        }
-        let domains: Vec<_> = contacts
-            .iter()
-            .map(|c| {
-                let r = &readings[c.reading];
-                Domain::Disk {
-                    static_cap: r.normal_force * dt * r.static_friction,
-                    dynamic_cap: r.normal_force * dt * r.friction,
-                    moving: c.moving,
-                }
+        let spans: Vec<_> = arts
+            .into_iter()
+            .map(|art| {
+                let first = offsets[starts[art] as usize] as usize;
+                (
+                    art,
+                    first,
+                    offsets[starts[art + 1] as usize] as usize - first,
+                )
             })
+            .filter(|&(_, _, n)| n > 0)
             .collect();
-        let solution = rigid_rows::solve(
+        let (mut solution, mut bases, mut projections) = solve_island(
             &mut response,
-            &projections,
-            &free,
-            &domains,
-            &vec![0.0; count],
+            &contacts,
+            readings,
+            &body_art,
+            &spans,
+            rates,
+            start,
+            None,
         )?;
         stats.absorb(solution.stats);
-        let impulses = solution.impulses;
+        let friction = contacts.iter().any(|c| c.friction);
+        if friction {
+            let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+            (solution, bases, projections) = solve_island(
+                &mut response,
+                &contacts,
+                readings,
+                &body_art,
+                &spans,
+                rates,
+                start,
+                Some(&normals),
+            )?;
+            stats.absorb(solution.stats);
+        }
         for (projection, delta) in projections.iter().zip(&solution.rates) {
             for (k, value) in delta.iter().enumerate() {
                 rates[projection.first + k] += value;
             }
         }
-        for (c, contact) in contacts.iter().enumerate() {
-            let reading = &mut readings[contact.reading];
-            reading.tangent_impulse = contact.directions[0] * impulses[2 * c]
-                + contact.directions[1] * impulses[2 * c + 1];
-            reading.force_on_b += reading.tangent_impulse / dt;
-            reading.friction_regime = if !solution.dynamic[c] || solution.sticking[c] {
-                FrictionRegime::Sticking
-            } else {
-                FrictionRegime::Sliding
-            };
-            reading.applied_friction = if solution.dynamic[c] {
-                reading.friction
-            } else {
-                reading.static_friction
-            };
-            reading.acted = reading.force_on_b.length_squared() > 0.0;
+        let mut domain = 0;
+        for (contact, &base) in contacts.iter().zip(&bases) {
+            let disk = (friction && contact.friction)
+                .then(|| (solution.dynamic[domain + 1], solution.sticking[domain + 1]));
+            domain += 1 + usize::from(disk.is_some());
+            contact.record(
+                &mut readings[contact.reading],
+                &solution.impulses[base..],
+                disk,
+                dt,
+            );
         }
     }
     Ok(Some(stats))

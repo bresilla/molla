@@ -147,9 +147,18 @@ fn advance(case: &mut Case, h: f64) -> [f64; 3] {
         depth > 0.0 && depth < 0.002,
         "fixture contact depth={depth}"
     );
-    let pressure =
-        case.material.stiffness * depth + case.material.damping * (-case.normal_rate).max(0.0);
-    case.normal_rate += normal_impulse / case.mass + h * (pressure / case.mass - 9.81);
+    let (k, gain) = (
+        case.material.stiffness,
+        case.material.stiffness * h + case.material.damping,
+    );
+    let free = case.mass * case.normal_rate + normal_impulse - h * case.mass * 9.81;
+    let mut rate = (free + h * k * depth) / (case.mass + h * gain);
+    let mut pressure = k * depth - gain * rate;
+    if pressure < 0.0 {
+        pressure = 0.0;
+        rate = free / case.mass;
+    }
+    case.normal_rate = rate;
     case.height += case.normal_rate * h;
     [impulse / h, normal_impulse / h, pressure]
 }

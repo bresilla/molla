@@ -46,13 +46,26 @@ pub fn eval_penalty_contacts(
     eval_contacts(model, state, contacts, forces, true)
 }
 
+/// Readings of the contacts with their explicit spring-damper estimate; the
+/// normal force itself is left to the backward-Euler normal rows.
 pub(crate) fn eval_normal_contacts(
     model: &Model,
     state: &State,
     contacts: &Contacts,
-    forces: &mut [SpatialVector],
 ) -> Result<Vec<ContactForce>> {
-    eval_contacts(model, state, contacts, forces, false)
+    let mut forces = vec![SpatialVector::ZERO; model.body_count];
+    eval_contacts(model, state, contacts, &mut forces, false)
+}
+
+/// Material of the contact between `shapes`.
+pub(crate) fn pair_material(model: &Model, shapes: [Option<usize>; 2]) -> ContactMaterial {
+    match shapes {
+        [Some(a), Some(b)] => {
+            model.shape_contact_material[a].averaged(model.shape_contact_material[b])
+        }
+        [Some(s), None] | [None, Some(s)] => model.shape_contact_material[s],
+        [None, None] => ContactMaterial::default(),
+    }
 }
 
 fn eval_contacts(
@@ -148,13 +161,7 @@ fn eval_contacts(
                 "non-finite or invalid penalty contact geometry/material".into(),
             ));
         }
-        let material = match shapes {
-            [Some(a), Some(b)] => {
-                model.shape_contact_material[a].averaged(model.shape_contact_material[b])
-            }
-            [Some(s), None] | [None, Some(s)] => model.shape_contact_material[s],
-            [None, None] => ContactMaterial::default(),
-        };
+        let material = pair_material(model, shapes);
         material.validate()?;
         let normal = normal[c]
             .try_normalize()

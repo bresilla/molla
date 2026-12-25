@@ -146,10 +146,10 @@ impl Projection {
 }
 
 /// Rows projected on articulation rates; `free` is each row's velocity minus
-/// its target and `softness` its feedback diagonal (0 for exact rows).
+/// its target and `softness` its compliance (0 for exact rows).
 ///
 /// Articulations joined by rows form islands, each solved as its own problem;
-/// rows touching no articulation keep a zero impulse. An island whose mass
+/// rows touching no articulation keep a zero impulse unless soft. An island whose mass
 /// matrix is singular is solved through the response's row-space matrix.
 pub(crate) fn solve(
     response: &mut ArticulatedResponse<'_>,
@@ -230,6 +230,12 @@ pub(crate) fn solve(
         rates: arts.iter().map(|art| vec![0.0; art.dofs]).collect(),
         stats: RowSolveStats::default(),
     };
+    for (b, &domain) in domains.iter().enumerate() {
+        if owner[b].is_none() && softness[offsets[b]] > 0.0 {
+            solution.impulses[offsets[b]] =
+                compliant(domain, free[offsets[b]], softness[offsets[b]]);
+        }
+    }
     let mut local = vec![usize::MAX; count];
     for (members, blocks) in islands {
         if blocks.is_empty() {
@@ -567,8 +573,20 @@ fn solve_rows(
     })
 }
 
-/// The problem without the domains no rate change can move: they keep a zero
-/// impulse and the solve of the rest stands.
+/// Impulse of a soft scalar row whose velocity no impulse changes.
+fn compliant(domain: Domain, free: Real, softness: Real) -> Real {
+    let impulse = -free / softness;
+    match domain {
+        Domain::Bilateral => impulse,
+        Domain::Nonnegative => impulse.max(0.0),
+        Domain::Interval { lower, upper } => impulse.clamp(lower, upper),
+        Domain::Disk { .. } => 0.0,
+    }
+}
+
+/// The problem without the domains no rate change can move: a soft scalar row
+/// among them takes the impulse its compliance gives at its free velocity, any
+/// other keeps a zero impulse, and the solve of the rest stands.
 fn solve_live(
     mass: &TreeMass,
     terms: &[Vec<(usize, Real)>],
@@ -605,6 +623,15 @@ fn solve_live(
     let mut impulses = vec![0.0; free.len()];
     for (&r, impulse) in kept.iter().zip(&solved.impulses) {
         impulses[r] = *impulse;
+    }
+    let mut first = 0;
+    for (b, domain) in domains.iter().enumerate() {
+        let r = first;
+        first += domain.width();
+        if live[b] || softness[r] <= 0.0 {
+            continue;
+        }
+        impulses[r] = compliant(*domain, free[r], softness[r]);
     }
     let mut dynamic = Vec::with_capacity(domains.len());
     let mut sticking = Vec::with_capacity(domains.len());
