@@ -138,6 +138,12 @@ pub(super) fn model(model: &Model, gpu: bool, rod_edges: bool) -> Result<()> {
         {
             return Err(invalid("spring"));
         }
+        let stiffness = 1.0 / compliance[i];
+        if !stiffness.is_finite() || (gpu && !(stiffness as f32).is_finite()) {
+            return Err(Error::Solver(
+                "barrier solver: springs need a compliance above zero".into(),
+            ));
+        }
     }
     for t in &model.soft_surface_tris {
         if t.iter()

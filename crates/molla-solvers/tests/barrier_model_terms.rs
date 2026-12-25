@@ -73,3 +73,38 @@ fn terms_without_a_barrier_energy_are_rejected_by_name() {
     let message = rejection(damped);
     assert!(message.contains("linear_damping"), "{message}");
 }
+
+/// A bob hung from a pinned particle by a spring of compliance `compliance`.
+fn hung_bob(mass: Real, compliance: Real) -> (Model, usize) {
+    let mut b = ModelBuilder::new();
+    let top = b.add_particle(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.001, WorldId(0));
+    b.pin_particle(top);
+    let bob = b.add_particle(Vec3::new(0.0, 0.9, 0.0), mass, 0.001, WorldId(0));
+    b.add_distance_constraint(top, bob, 0.1, compliance, 2.0);
+    (b.build().unwrap(), bob as usize)
+}
+
+#[test]
+fn stiff_springs_keep_their_compliance() {
+    let (mass, stiffness, h) = (0.01, 1.0e8, 1.0 / 240.0);
+    let (model, bob) = hung_bob(mass, 1.0 / stiffness);
+    let (input, mut output) = (model.state().unwrap(), model.state().unwrap());
+    BarrierSolver::new()
+        .step(
+            &model,
+            &input,
+            &model.control(),
+            &Contacts::with_capacity(0),
+            h,
+            &mut output,
+        )
+        .unwrap();
+    let drop = 0.9 - output.particle_q.host().unwrap()[bob].y;
+    let exact = mass * 9.81 * h * h / (mass + stiffness * h * h);
+    assert!(
+        (drop / exact - 1.0).abs() < 1.0e-3,
+        "drop {drop:e} m against {exact:e} m"
+    );
+    let message = step(&hung_bob(mass, 0.0).0).unwrap_err().to_string();
+    assert!(message.contains("compliance above zero"), "{message}");
+}

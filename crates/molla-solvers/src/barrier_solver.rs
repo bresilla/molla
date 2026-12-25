@@ -228,11 +228,7 @@ impl BarrierSolver {
         let spring_comp = model.spring_compliance.host()?;
         let mut springs = Vec::with_capacity(model.spring_count);
         for i in 0..model.spring_count {
-            let k = if spring_comp[i] > 1.0e-12 {
-                (1.0 / spring_comp[i]).min(1.0e5)
-            } else {
-                1.0e5
-            };
+            let k = 1.0 / spring_comp[i];
             springs.push(BarrierGpuSpring {
                 a: spring_a[i],
                 b: spring_b[i],
@@ -315,20 +311,14 @@ impl BarrierSolver {
         let masses = model.particle_mass.host()?.to_vec();
         let inv_mass = model.particle_inv_mass.host()?;
 
-        // XPBD compliance → stiffness, VBD's convention (capped so
-        // rigid-limit springs stay finite).
+        // XPBD compliance → stiffness.
         let spring_a = model.spring_a.host()?;
         let spring_b = model.spring_b.host()?;
         let spring_rest = model.spring_rest_length.host()?;
         let spring_comp = model.spring_compliance.host()?;
-        const MAX_K: Real = 1.0e5;
         let mut springs = Vec::with_capacity(model.spring_count);
         for i in 0..model.spring_count {
-            let k = if spring_comp[i] > 1.0e-12 {
-                (1.0 / spring_comp[i]).min(MAX_K)
-            } else {
-                MAX_K
-            };
+            let k = 1.0 / spring_comp[i];
             springs.push(BarrierSpring {
                 a: spring_a[i],
                 b: spring_b[i],
