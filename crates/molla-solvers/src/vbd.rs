@@ -190,6 +190,8 @@ pub struct VbdSolver {
     pub(crate) soft_bvh: Option<crate::geometry::SoftBvh>,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
+    /// Tensions and penalties of the cable segment springs.
+    cable_stretch: super::vbd_cable_stretch::CableStretch,
     /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
     /// substep.
     vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
@@ -229,6 +231,7 @@ impl VbdSolver {
             last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
@@ -296,6 +299,7 @@ impl VbdSolver {
             last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
@@ -586,6 +590,9 @@ impl Solver for VbdSolver {
                         Some(loads) if loads.len() == model.particle_count => loads,
                         slot => slot.insert(bodies::FrictionLoads::new(model.particle_count)),
                     };
+                    if !self.cable_stretch.fits(model.spring_count) {
+                        self.cable_stretch = super::vbd_cable_stretch::CableStretch::new(model)?;
+                    }
                     cpu_step(
                         model,
                         &p_in,
@@ -595,6 +602,7 @@ impl Solver for VbdSolver {
                         &mut vt,
                         &mut redetect,
                         &mut self.seed_accel,
+                        &mut self.cable_stretch,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -1327,6 +1335,7 @@ pub(crate) fn cpu_step(
     soft: &mut super::vbd_soft_pairs::SoftPairs,
     redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
+    cables: &mut super::vbd_cable_stretch::CableStretch,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1439,6 +1448,7 @@ pub(crate) fn cpu_step(
             }
         })
         .collect();
+    cables.begin((spring_a, spring_b), inv_mass, &stiffness, dt);
 
     let dt2 = dt * dt;
 
@@ -1600,11 +1610,22 @@ pub(crate) fn cpu_step(
                         continue;
                     }
                     let kk = stiffness[s];
-                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let outer = mat3_outer(diff, diff);
                     let inv_l2 = 1.0 / (len * len);
                     let outer_scaled = mat3_scale(outer, inv_l2);
                     let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
+                    if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
+                        f += diff * (-tension / len);
+                        h = mat3_add(
+                            h,
+                            mat3_add(
+                                mat3_scale(outer_scaled, penalty),
+                                mat3_scale(bracket, (tension / len).max(0.0)),
+                            ),
+                        );
+                        continue;
+                    }
+                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let l0_l = (rest / len).min(1.0);
                     let h_self =
                         mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
@@ -1957,6 +1978,7 @@ pub(crate) fn cpu_step(
         }
 
         soft.ramp(&x, inv_mass, dt, law.stiffness);
+        cables.update(&x, (spring_a, spring_b), spring_rest, &stiffness);
 
         // Hard-mode AVBD dual update — once per outer iteration,
         // bump `λ` by the residual penetration. Negative λ would

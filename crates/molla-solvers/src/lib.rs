@@ -111,6 +111,7 @@ pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;
+mod vbd_cable_stretch;
 pub mod vbd_soft_contact;
 mod vbd_soft_pairs;
 pub mod vehicle;
