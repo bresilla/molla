@@ -40,6 +40,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 include_str!("../../molla-kernels/shaders/euler_bound_precision.wgsl"),
                 include_str!("../../molla-kernels/shaders/featherstone_mixed_stops.wgsl"),
                 include_str!("../../molla-kernels/shaders/cone_geometry.wgsl"),
+                include_str!("../../molla-kernels/shaders/featherstone_rates.wgsl"),
+                include_str!("../../molla-kernels/shaders/featherstone_body_rates.wgsl"),
             ),
         ),
         (
