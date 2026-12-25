@@ -333,6 +333,11 @@ fn react_mixed_stops(
         set(acceleration, nearest.as_deref().unwrap_or(&last.rates));
         last = pass(acceleration, false, Reaction::Measure)?;
     }
+    if !last.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limit reaction".into(),
+        ));
+    }
     stats.solves = stats.passes;
     stats.residual = last.residual;
     stats.converged = last.residual <= MIXED_TOLERANCE;
