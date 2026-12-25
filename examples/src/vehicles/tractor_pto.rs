@@ -10,8 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 1.6, 0.6)),
     seconds: 14.0,
-    budget: BUDGET,
-    build_budget: BUILD_BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

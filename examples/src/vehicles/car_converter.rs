@@ -13,8 +13,7 @@ pub const SPEC: Spec = Spec {
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 2.2, 0.4)),
     seconds: 14.0,
-    budget: BUDGET,
-    build_budget: BUILD_BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

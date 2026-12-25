@@ -108,7 +108,7 @@ impl Options {
 
     /// Budget of one run: `--budget`, else the scene's own.
     fn budget(&self, spec: &Spec) -> f64 {
-        self.budget.unwrap_or(spec.budget)
+        self.budget.unwrap_or(spec.limits.budget)
     }
 }
 
@@ -127,11 +127,14 @@ fn list(options: &Options) -> Result<()> {
                 if spec.gpu {
                     notes.push_str(" [gpu]");
                 }
-                if spec.budget > harness::run::BUDGET {
-                    notes.push_str(&format!(" [long scene: budget {:.0} s]", spec.budget));
+                if spec.limits.budget > harness::run::BUDGET {
+                    notes.push_str(&format!(
+                        " [long scene: budget {:.0} s]",
+                        spec.limits.budget
+                    ));
                 }
-                if spec.build_budget > harness::run::BUILD_BUDGET {
-                    let budget = spec.build_budget;
+                if spec.limits.build_budget > harness::run::BUILD_BUDGET {
+                    let budget = spec.limits.build_budget;
                     notes.push_str(&format!(" [slow build: budget {budget:.0} s]"));
                 }
             }
@@ -289,11 +292,14 @@ mod tests {
     fn runs_take_the_scene_budget_unless_overridden() {
         let pour = catalog::find("sand_pour").unwrap().1.scene().unwrap();
         let long = Spec {
-            budget: 4.0 * harness::run::BUDGET,
+            limits: harness::Limits {
+                budget: 4.0 * harness::run::BUDGET,
+                ..harness::Limits::DEFAULT
+            },
             ..*pour
         };
         assert_eq!(options(&[]).budget(pour), harness::run::BUDGET);
-        assert_eq!(options(&[]).budget(&long), long.budget);
+        assert_eq!(options(&[]).budget(&long), long.limits.budget);
         assert_eq!(options(&["--budget", "12"]).budget(&long), 12.0);
     }
 }

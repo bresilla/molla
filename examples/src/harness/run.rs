@@ -149,7 +149,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
 /// CPU time, so box load does not change the result; GPU scenes count wall time, which also
 /// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
 /// These clocks start when the scene's build returns; the build has its own wall-time budget,
-/// `spec.build_budget`, and a build past it fails the run before the first frame.
+/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
 fn drive(
     spec: &'static Spec,
     seconds: f64,
@@ -185,13 +185,13 @@ fn drive(
         let (over, left) = match stepping {
             None => {
                 let wall = since(launched).1;
-                let over = (wall >= spec.build_budget).then(|| {
+                let over = (wall >= spec.limits.build_budget).then(|| {
                     format!(
                         "build budget {:.0} s wall spent before the first frame",
-                        spec.build_budget
+                        spec.limits.build_budget
                     )
                 });
-                (over, spec.build_budget - wall)
+                (over, spec.limits.build_budget - wall)
             }
             Some(from) => {
                 let (cpu, wall) = since(from);
@@ -461,7 +461,10 @@ mod tests {
 
     const OVERDUE_BUILD: Spec = Spec {
         name: "overdue build",
-        build_budget: 0.2,
+        limits: Limits {
+            build_budget: 0.2,
+            ..Limits::DEFAULT
+        },
         ..GPU_SLOW_BUILD
     };
 
@@ -542,8 +545,7 @@ mod tests {
         look_for: "",
         view: View::Fixed(camera([0.0; 3], 1.0, 0.0, 0.0)),
         seconds: 1.0,
-        budget: BUDGET,
-        build_budget: BUILD_BUDGET,
+        limits: Limits::DEFAULT,
         gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };

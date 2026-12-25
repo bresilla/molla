@@ -36,7 +36,7 @@ line says what to look for and lists every check with its value and PASS or FAIL
 Every scene runs the generic checks:
 
 - simulated time completed: the run reached the full 10 s. A step error or a spent budget
-  (the spec's `budget`, 300 s for most scenes, `--budget` overrides it) halts the run, and
+  (the spec's `limits.budget`, 300 s by default, `--budget` overrides it) halts the run, and
   the rest of the video repeats the last frame with a `HALTED:` line. The budget counts the
   process's CPU time, so a loaded machine gives the same result as a quiet one; GPU scenes
   count wall time, which covers their GPU waits. A CPU-budgeted run blocked without
@@ -44,9 +44,9 @@ Every scene runs the generic checks:
   and wall seconds. `list` marks scenes with a longer budget as long scenes;
 - build finished in budget: the budget clock starts when the scene's build returns, so a
   cold GPU pipeline compile is not charged to the simulation. The build has its own
-  wall-time budget (the spec's `build_budget`, 600 s by default); a build past it fails the
-  run before the first frame. Every run prints its build time on its own line, and `list`
-  marks scenes with a longer build budget as slow builds;
+  wall-time budget (the spec's `limits.build_budget`, 600 s by default); a build past it
+  fails the run before the first frame. Every run prints its build time on its own line,
+  and `list` marks scenes with a longer build budget as slow builds;
 - non-finite frames: no NaN or infinity in the state;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
@@ -78,8 +78,9 @@ Each scene adds its own invariants:
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
    `use crate::harness::prelude::*;`, set `pub const SPEC: Spec` (name, `about`, `look_for`,
-   `view`, `seconds`, `budget`, `gpu`, `build`; `gpu: true` when the build creates a GPU
-   engine) and implement `Scene`:
+   `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
+   engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
+   change one limit, so limits added later need no edit to the scene) and implement `Scene`:
    - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
