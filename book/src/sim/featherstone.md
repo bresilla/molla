@@ -162,6 +162,18 @@ first-order schemes leave their regime:
   against 8.7e-5 % for RK4.
 - Euler goes to NaN within 5 s.
 
+SymplecticEuler pays for this regime twice:
+
+- **The per-substep solve needs halvings.** Over the first 1 s the 1920
+  substeps took 4904 solves and 1492 halvings. Over 5 s, 26047 halvings
+  and 414 substeps that fell back to Euler.
+- **Cost.** It costs 1512 µs per step (p90 4376 µs), against 24.7 µs for
+  Euler and 110.6 µs for RK4.
+- **Energy is no longer bounded.** Its energy error reaches 107 % at 5 s,
+  against 3.7e-4 (0.037 %) for RK4.
+
+Use RK4 for fast, large-amplitude chains like this one.
+
 ### Which to pick
 
 - **Euler** is the default and the fastest. Use it for control loops and
