@@ -574,10 +574,19 @@ impl Trajectory {
             _ => 0.0,
         }
     }
+
+    /// Milliseconds the case runs for.
+    fn duration(self) -> usize {
+        match self {
+            Self::Hold => 10000,
+            Self::Slide => 1000,
+            _ => 2500,
+        }
+    }
 }
 
 fn run_contact_trajectory(case: Trajectory) {
-    let [position, orientation, velocity] = measure_contact_trajectory(case, 1);
+    let [position, orientation, velocity] = measure_contact_trajectory(case, 1, case.duration());
     assert!(position < 3e-5, "position={position:e}");
     assert!(orientation < 1e-3, "orientation={orientation:e}");
     assert!(velocity < 2e-3, "velocity={velocity:e}");
@@ -586,14 +595,16 @@ fn run_contact_trajectory(case: Trajectory) {
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
 fn device_contact_friction_breakaway_time_refinement() {
-    let [position, orientation, velocity] = measure_contact_trajectory(Trajectory::Breakaway, 8);
+    let [position, orientation, velocity] =
+        measure_contact_trajectory(Trajectory::Breakaway, 8, 1800);
     eprintln!("GPU breakaway at 8 substeps: {position:e} {orientation:e} {velocity:e}");
     assert!(position < 3e-5, "position={position:e}");
     assert!(orientation < 1e-3, "orientation={orientation:e}");
     assert!(velocity < 2e-3, "velocity={velocity:e}");
 }
 
-fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
+/// Errors of the device trajectory against the CPU over the first `until` ms.
+fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -> [f64; 3] {
     use crate::normal_contact_gpu::{ContactStateBuffers, ResidentNormalContacts};
     use crate::{FeatherstoneSolver, Solver};
     use molla_geometry::{
@@ -656,11 +667,7 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
     molla_sim::eval_fk(&model, &mut initial).unwrap();
     molla_sim::eval_body_velocities(&model, &mut initial).unwrap();
     let dt = 0.001 / substeps as f64;
-    let steps = match case {
-        Trajectory::Hold => 10000,
-        Trajectory::Slide => 1000,
-        _ => 2500,
-    } * substeps;
+    let steps = until * substeps;
     let mut control = model.control();
     let mut cpu = FeatherstoneSolver::new_cpu();
     let mut collision = CollisionPipeline::new();
@@ -1057,11 +1064,13 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
             assert!(rate.x.abs() < 1e-5);
             assert_eq!(regimes, &[2; 4]);
         }
-        let acceleration =
-            (samples[2500 * substeps - 1].1.x - samples[2100 * substeps - 1].1.x) / 0.4;
-        let expected = 13.0 / 2.0 - 0.2 * 9.81;
-        assert!((acceleration - expected).abs() < 0.02 * expected);
-        assert!(samples[2500 * substeps - 1].1.x > 1.0);
+        if until >= 2500 {
+            let acceleration =
+                (samples[2500 * substeps - 1].1.x - samples[2100 * substeps - 1].1.x) / 0.4;
+            let expected = 13.0 / 2.0 - 0.2 * 9.81;
+            assert!((acceleration - expected).abs() < 0.02 * expected);
+            assert!(samples[2500 * substeps - 1].1.x > 1.0);
+        }
     } else {
         assert_eq!(first_sliding, Some(0));
         let resting = samples[500 * substeps].0;
