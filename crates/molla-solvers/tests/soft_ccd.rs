@@ -1,8 +1,5 @@
-//! Stage 33.4 — VT-CCD root finding + pre-substep CCD pass tests.
-//!
-//! CPU-only — proves both the math (vertex-triangle TOI on toy
-//! geometry) and the integration with VBD (fast-impact tunnelling
-//! gated by the velocity threshold).
+//! Vertex-triangle time of impact on toy geometry, and a fast soft impact the VBD soft pairs
+//! stop without a CCD pass.
 
 use molla_core::WorldId;
 use molla_geometry::vt_ccd;
@@ -115,9 +112,9 @@ fn vt_ccd_returns_none_when_separating_from_triangle_plane() {
     );
 }
 
-/// A small soft tet cube launched downward at 5 m/s onto a pinned cloth stops on it with
-/// CCD on or off, at 8 and 32 iterations: no cube vertex drops below the lowest cloth
-/// vertex, and the cloth springs it back no faster than it arrived.
+/// A small soft tet cube launched downward at 5 m/s onto a pinned cloth stops on it at 8 and 32
+/// iterations: no cube vertex drops below the lowest cloth vertex, and the cloth springs it back
+/// no faster than it arrived.
 #[test]
 fn fast_soft_impact_no_tunnel() {
     /// Build the model. Returns (model, cloth_first, cube_first,
@@ -212,7 +209,6 @@ fn fast_soft_impact_no_tunnel() {
     /// Lowest cube-minus-cloth height and fastest upward mean cube speed over 0.5 s.
     fn run(
         model: &molla_sim::Model,
-        ccd: bool,
         iterations: usize,
         cube_first: u32,
         cube_total: u32,
@@ -222,9 +218,7 @@ fn fast_soft_impact_no_tunnel() {
         let mut solver = VbdSolver::new_cpu()
             .with_iterations(iterations)
             .with_contact_stiffness(1.0e5)
-            .with_vt_contact_margin(0.02)
-            .with_ccd(ccd)
-            .with_ccd_velocity_threshold(0.5);
+            .with_vt_contact_margin(0.02);
         let mut s_a = model.state().unwrap();
         let mut s_b = model.state().unwrap();
         let control = model.control();
@@ -262,156 +256,23 @@ fn fast_soft_impact_no_tunnel() {
     }
 
     let (model, cloth_first, cube_first, cube_total, cloth_count, _) = build_model();
-    for ccd in [false, true] {
-        for iterations in [8, 32] {
-            let (gap, rebound) = run(
-                &model,
-                ccd,
-                iterations,
-                cube_first,
-                cube_total,
-                cloth_first,
-                cloth_count,
-            );
-            println!(
-                "ccd {ccd} iterations {iterations}: lowest gap {gap:.4} m, rebound {rebound:.3} m/s"
-            );
-            assert!(
-                gap > -1.0e-3,
-                "cube passed {gap} m below the cloth (ccd {ccd}, {iterations} iterations)"
-            );
-            assert!(
-                rebound < 5.0,
-                "cube rebounds at {rebound} m/s (ccd {ccd}, {iterations} iterations)"
-            );
-        }
+    for iterations in [8, 32] {
+        let (gap, rebound) = run(
+            &model,
+            iterations,
+            cube_first,
+            cube_total,
+            cloth_first,
+            cloth_count,
+        );
+        println!("iterations {iterations}: lowest gap {gap:.4} m, rebound {rebound:.3} m/s");
+        assert!(
+            gap > -1.0e-3,
+            "cube passed {gap} m below the cloth at {iterations} iterations"
+        );
+        assert!(
+            rebound < 5.0,
+            "cube rebounds at {rebound} m/s at {iterations} iterations"
+        );
     }
-}
-
-/// CCD velocity threshold gate test. A slow-moving vertex (well below
-/// the threshold) should NOT trigger any `vt_ccd` invocations — the
-/// per-vertex BVH query is skipped entirely.
-#[test]
-fn ccd_velocity_threshold_skips_slow() {
-    // Build a minimal scene: 4×4 cloth + 2×2×2 jelly cube at near-zero
-    // velocity. With a 1.0 m/s threshold, the slow cube should never
-    // engage CCD even though both surfaces are registered.
-    let mut b = ModelBuilder::new();
-    b.set_linear_damping(0.05);
-    let cloth_n = 4u32;
-    let cloth_w: Real = 0.4;
-    let cloth_y: Real = 0.5;
-    let (cloth_first, _, _) = b.add_cloth_grid(
-        Vec3::new(-cloth_w * 0.5, cloth_y, -cloth_w * 0.5),
-        Vec3::new(cloth_w, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, cloth_w),
-        cloth_n,
-        cloth_n,
-        0.05,
-        0.02,
-        1.0e-5,
-        0.05,
-        WorldId(0),
-    );
-    for ix in 0..cloth_n {
-        b.pin_particle(cloth_first + ix);
-        b.pin_particle(cloth_first + (cloth_n - 1) * cloth_n + ix);
-    }
-    let nx = 2u32;
-    let dx: Real = 0.05;
-    // Cube sits JUST above the cloth so a single-substep CCD query
-    // immediately sees the swept tri AABBs. The threshold gate is
-    // what we're testing — placement is irrelevant otherwise.
-    let cube_origin = Vec3::new(
-        -dx * (nx as Real - 1.0) * 0.5,
-        cloth_y + 0.02,
-        -dx * (nx as Real - 1.0) * 0.5,
-    );
-    for kk in 0..nx {
-        for jj in 0..nx {
-            for ii in 0..nx {
-                let p = cube_origin + Vec3::new(ii as Real * dx, jj as Real * dx, kk as Real * dx);
-                b.add_particle(p, 0.05, dx * 0.4, WorldId(0));
-            }
-        }
-    }
-    let cloth_count = cloth_n * cloth_n;
-    let v_at =
-        |i: u32, j: u32, k: u32| -> u32 { cloth_first + cloth_count + (k * nx + j) * nx + i };
-    let mut tets = Vec::new();
-    let c = [
-        v_at(0, 0, 0),
-        v_at(1, 0, 0),
-        v_at(0, 1, 0),
-        v_at(1, 1, 0),
-        v_at(0, 0, 1),
-        v_at(1, 0, 1),
-        v_at(0, 1, 1),
-        v_at(1, 1, 1),
-    ];
-    let cell_tets = cube_to_six_tets(c);
-    tets.extend_from_slice(&cell_tets);
-    let materials = vec![TetMaterial::neo_hookean(2.0e5, 0.3).unwrap()];
-    let mat_idx: Vec<u32> = vec![0; tets.len()];
-    let _ = b
-        .add_tet_mesh_per_material(&tets, &materials, &mat_idx, None)
-        .expect("tet mesh");
-    let model = b.build().unwrap();
-
-    // Solver with CCD on, threshold 1.0 m/s.
-    let mut solver = VbdSolver::new_cpu()
-        .with_iterations(8)
-        .with_contact_stiffness(1.0e5)
-        .with_vt_contact_margin(0.02)
-        .with_ccd(true)
-        .with_ccd_velocity_threshold(1.0);
-    let mut s_a = model.state().unwrap();
-    let mut s_b = model.state().unwrap();
-    let control = model.control();
-    let contacts = Contacts::with_capacity(8);
-
-    // Set the cube to a SLOW velocity (0.1 m/s downward) — well below
-    // the 1.0 m/s threshold.
-    let cube_first = cloth_first + cloth_count;
-    let cube_total = nx * nx * nx;
-    {
-        let qd = s_a.particle_qd.host_mut().unwrap();
-        for i in cube_first..cube_first + cube_total {
-            qd[i as usize] = Vec3::new(0.0, -0.1, 0.0);
-        }
-    }
-
-    let dt: Real = 1.0 / 240.0;
-    // Run a single substep — CCD invocations counter should remain 0.
-    Solver::step(&mut solver, &model, &s_a, &control, &contacts, dt, &mut s_b).unwrap();
-    let inv = solver.last_ccd_invocations();
-    let snaps = solver.last_ccd_snaps();
-    println!(
-        "[CCD-THRESHOLD] slow cube (0.1 m/s @ threshold 1.0): \
-         invocations={inv} snaps={snaps}"
-    );
-    assert_eq!(
-        inv, 0,
-        "slow cube must skip CCD, got {inv} vt_ccd invocations"
-    );
-    assert_eq!(snaps, 0, "slow cube must not be snapped, got {snaps}");
-
-    // Now bump the cube to a fast velocity (5 m/s) — this MUST trigger
-    // CCD invocations (proves the threshold gate is the only thing
-    // suppressing them above).
-    let mut s_c = model.state().unwrap();
-    let mut s_d = model.state().unwrap();
-    {
-        let qd = s_c.particle_qd.host_mut().unwrap();
-        for i in cube_first..cube_first + cube_total {
-            qd[i as usize] = Vec3::new(0.0, -5.0, 0.0);
-        }
-    }
-    Solver::step(&mut solver, &model, &s_c, &control, &contacts, dt, &mut s_d).unwrap();
-    let inv_fast = solver.last_ccd_invocations();
-    println!("[CCD-THRESHOLD] fast cube (5 m/s): invocations={inv_fast}");
-    assert!(
-        inv_fast > 0,
-        "fast cube must engage CCD, got {inv_fast} invocations"
-    );
 }

@@ -186,14 +186,6 @@ pub struct VbdSolver {
     /// (`None` until then). Refit per substep; rebuilt only when
     /// the soft-surface tri count changes.
     pub(crate) soft_bvh: Option<crate::geometry::SoftBvh>,
-    /// Stage 33.4 — enable the pre-substep CCD pass.
-    pub ccd_enabled: bool,
-    /// Stage 33.4 — velocity gate (m/s) below which CCD is skipped.
-    pub ccd_velocity_threshold: Real,
-    /// Stage 33.4 — diagnostic counter: `vt_ccd` invocations.
-    pub last_ccd_invocations: usize,
-    /// Stage 33.4 — diagnostic counter: vertices snapped by CCD.
-    pub last_ccd_snaps: usize,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
     /// Normal forces of the soft contact pairs at the end of the last substep.
@@ -232,10 +224,6 @@ impl VbdSolver {
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
             soft_bvh: None,
-            ccd_enabled: false,
-            ccd_velocity_threshold: 1.0,
-            last_ccd_invocations: 0,
-            last_ccd_snaps: 0,
             friction_loads: None,
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
@@ -302,10 +290,6 @@ impl VbdSolver {
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
             soft_bvh: None,
-            ccd_enabled: false,
-            ccd_velocity_threshold: 1.0,
-            last_ccd_invocations: 0,
-            last_ccd_snaps: 0,
             friction_loads: None,
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
@@ -424,40 +408,6 @@ impl VbdSolver {
         self.last_vt_contact_count
     }
 
-    /// Stage 33.4 — toggle the pre-substep CCD pass on / off.
-    ///
-    /// CPU-only (INSPECTION.md F14): CCD has no GPU kernel, so a GPU
-    /// backend with CCD enabled and ≥ 2 soft surfaces refuses to step
-    /// (loud error) instead of silently tunneling. Use
-    /// [`VbdSolver::new_cpu`] for CCD scenes.
-    #[must_use]
-    pub fn with_ccd(mut self, enabled: bool) -> Self {
-        self.ccd_enabled = enabled;
-        self
-    }
-
-    /// Stage 33.4 — set the per-vertex velocity gate (m/s) below which
-    /// the CCD pass skips the per-vertex BVH query.
-    #[must_use]
-    pub fn with_ccd_velocity_threshold(mut self, v: Real) -> Self {
-        self.ccd_velocity_threshold = v.max(0.0);
-        self
-    }
-
-    /// Stage 33.4 — number of `vt_ccd` invocations during the last
-    /// `step`. Read by tests to verify the velocity threshold gate.
-    #[must_use]
-    pub fn last_ccd_invocations(&self) -> usize {
-        self.last_ccd_invocations
-    }
-
-    /// Stage 33.4 — number of vertices snapped back by the CCD pass
-    /// (TOI strictly less than 1) during the last `step`.
-    #[must_use]
-    pub fn last_ccd_snaps(&self) -> usize {
-        self.last_ccd_snaps
-    }
-
     /// Stage 33.1 — same value as [`Self::last_vt_contact_count`],
     /// renamed for clarity now that the count includes EE contacts
     /// too. New callers should prefer this accessor.
@@ -532,19 +482,6 @@ impl Solver for VbdSolver {
         // driver can re-borrow `self` (scratch state + substep helper).
         #[cfg(feature = "gpu")]
         if matches!(self.backend, VbdBackend::Gpu(_)) {
-            // Stage 33.4.1 (INSPECTION.md F14) — CCD is a CPU-only
-            // stage (BVH build + TOI root-finds; no GPU kernel yet).
-            // Refuse loudly rather than silently tunnel: a caller who
-            // opted into `with_ccd(true)` is depending on it for
-            // correctness at high impact speeds.
-            if self.ccd_enabled && model.soft_surfaces.len() >= 2 {
-                return Err(Error::Solver(
-                    "VBD CCD (`with_ccd(true)`) is CPU-only — it has no GPU kernel and \
-                     would silently tunnel on the GPU backend. Use `Vbd::cpu()` for \
-                     CCD scenes, or disable CCD for this solver."
-                        .into(),
-                ));
-            }
             if tet_materials(model)?
                 .iter()
                 .any(|m| m.model != ElasticModel::StableNeoHookean)
@@ -596,11 +533,6 @@ impl Solver for VbdSolver {
                 } else {
                     Vec::new()
                 };
-                // Stage 33.4 — diagnostic counters reset per `step`.
-                // CCD invocations / snaps accumulate across substeps so
-                // the final value reflects the whole step.
-                self.last_ccd_invocations = 0;
-                self.last_ccd_snaps = 0;
                 let mut body_q = state_in.body_q.host()?.to_vec();
                 let mut body_qd = state_in.body_qd.host()?.to_vec();
                 let body_f = state_in.body_f.host()?.to_vec();
@@ -613,33 +545,6 @@ impl Solver for VbdSolver {
                 let soft_contact = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 for _ in 0..n_sub {
-                    // Stage 33.4 — pre-substep CCD pass. Runs only when
-                    // ≥ 2 soft surfaces are registered (no cross-mesh
-                    // contact otherwise) and the user has explicitly
-                    // opted in via `with_ccd(true)`. Mutates `p_in`
-                    // (snap to TOI - eps) + `v_in` (kill normal-side
-                    // dive component) IN PLACE so the subsequent
-                    // `cpu_step` predictor sees the corrected state.
-                    if self.ccd_enabled
-                        && model.soft_surfaces.len() >= 2
-                        && self.contact_stiffness > 0.0
-                    {
-                        if self.soft_bvh.is_none() {
-                            self.soft_bvh = Some(crate::geometry::SoftBvh::build(model, state_in));
-                        }
-                        let bvh = self.soft_bvh.as_mut().unwrap();
-                        let (inv, snaps) = super::vbd_soft_contact::ccd_pass(
-                            model,
-                            bvh,
-                            &mut p_in,
-                            &mut v_in,
-                            self.vt_contact_margin,
-                            self.ccd_velocity_threshold,
-                            dt_sub,
-                        );
-                        self.last_ccd_invocations += inv;
-                        self.last_ccd_snaps += snaps;
-                    }
                     let bvh = self
                         .soft_bvh
                         .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
@@ -982,16 +887,6 @@ impl VbdSolver {
         let queue = gpu.queue.clone();
         let contact_k = self.contact_stiffness as f32;
         let hard = matches!(self.vbd_mode, VbdMode::Hard);
-        // Stage 33.4 — GPU CCD path is deferred. The kernel
-        // reads `state_in` from device memory and `state_in` is
-        // an immutable borrow at this layer (mutating it would
-        // require download → host CCD → upload, which can't
-        // happen through `&State`). For v1 the GPU backend
-        // surfaces zero CCD activity. The CPU backend ships
-        // the working CCD pass; viewer scenes that need CCD
-        // (Scene::FastSoftImpact) drive the CPU path.
-        self.last_ccd_invocations = 0;
-        self.last_ccd_snaps = 0;
         // The GPU backend runs a SINGLE VBD substep per step,
         // advancing the full `dt` (VBD is an implicit-energy
         // minimiser, stable at large dt given enough inner
