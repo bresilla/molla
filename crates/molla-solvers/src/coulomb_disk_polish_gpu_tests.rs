@@ -47,6 +47,7 @@ fn solve(
     gram: &[f32],
     free: &[f32],
     caps: &[f32],
+    dynamic: &[f32],
 ) -> (u32, Vec<CoulombDiskSolution>, FrictionPolishCounts) {
     let n = free.len();
     let stride = 2 * width;
@@ -57,9 +58,9 @@ fn solve(
     }
     velocity[..n].copy_from_slice(free);
     let mut data = vec![CoulombDiskInput::default(); width];
-    for (c, &cap) in caps.iter().enumerate() {
+    for (c, (&cap, &sliding)) in caps.iter().zip(dynamic).enumerate() {
         data[c].static_cap = cap;
-        data[c].dynamic_cap = cap;
+        data[c].dynamic_cap = sliding;
     }
     let config = CoulombDiskConfig {
         island_capacity: 1,
@@ -100,7 +101,7 @@ fn twin(
     free: &[f32],
     caps: &[f32],
 ) -> [(u32, Vec<CoulombDiskSolution>, FrictionPolishCounts); 2] {
-    [caps.len(), PADDED].map(|width| solve(device, queue, width, gram, free, caps))
+    [caps.len(), PADDED].map(|width| solve(device, queue, width, gram, free, caps, caps))
 }
 
 fn bits(rows: &[CoulombDiskSolution], disks: usize) -> Vec<[u32; 2]> {
@@ -176,6 +177,45 @@ fn polish_rejected_outside_the_cone_keeps_the_iterate_bit_for_bit() {
         "rejected polish: pgs impulse {} slip {:e}, exact {exact}, cap {cap}",
         first.impulse[0], first.slip[0]
     );
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn creep_under_the_tolerance_keeps_a_pad_sticking() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    // The coupled pads of the rejection case with room in the first cone: the PGS stops
+    // with the first pad creeping between the capture speed and the tolerance.
+    let (c, a, b) = (-0.9_f32, 0.1_f32, 1.0_f32);
+    let gram = [
+        1.0, 0.0, c, 0.0, 0.0, 1.0, 0.0, 0.0, c, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ];
+    let free = [-a, 0.0, -b, 0.0];
+    let (cap, sliding) = (5.3_f32, 2.0_f32);
+    let (status, rows, polish) = solve(
+        device,
+        queue,
+        2,
+        &gram,
+        &free,
+        &[cap, 100.0],
+        &[sliding, 100.0],
+    );
+    assert_eq!(status, 0);
+    assert_eq!(polish, counts(1, 0, 0, 0));
+    let (c, a, b) = (f64::from(c), f64::from(a), f64::from(b));
+    let exact = [(a - c * b) / (1.0 - c * c), (b - c * a) / (1.0 - c * c)];
+    let impulse = [rows[0].impulse[0], rows[1].impulse[0]].map(f64::from);
+    // Half-ulp model: four rounded products of the 2x2 solve, relative to the impulse.
+    let bound = 4.0 * 0.5 * EPSILON * exact[1] / (1.0 - c * c);
+    let error = (impulse[0] - exact[0])
+        .abs()
+        .max((impulse[1] - exact[1]).abs());
+    eprintln!(
+        "captured pad: impulse {impulse:?}, exact {exact:?}, error {error:e} (bound {bound:e})"
+    );
+    assert!(error <= bound, "{error:e} > {bound:e}");
+    assert!(rows[0].slip[0].abs() <= TOLERANCE * 1e-3);
 }
 
 /// Gram and free velocity of four pads at (±0.4, -0.4, ±0.4) under a 2 kg body of

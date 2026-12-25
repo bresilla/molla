@@ -1172,7 +1172,7 @@ fn solve_disks(
         var changed = false;
         for (var c = 0u; c < count; c += 1u) {
             let slip = vec2<f32>(sread(gradient + 2u * c), sread(gradient + 2u * c + 1u));
-            if (block_kind(island*u.contacts+c) == 0u && sread(modes + c) == 0.0 && norm2(slip) > CAPTURE) { swrite(modes + c, 1.0); changed = true; }
+            if (block_kind(island*u.contacts+c) == 0u && sread(modes + c) == 0.0 && norm2(slip) > max(CAPTURE, u.tolerance)) { swrite(modes + c, 1.0); changed = true; }
         }
         if (changed) { continue; }
         for (var c=0u;c<count;c++) {
