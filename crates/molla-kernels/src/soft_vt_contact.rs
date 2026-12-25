@@ -17,8 +17,10 @@ use molla_sim::{Model, State};
 use super::SoftBvhGpu;
 
 const WORKGROUP_SIZE: u32 = 64;
-/// Pair entries each particle holds; further pairs of the particle are dropped.
+/// Pair entries each particle holds at first; [`SoftVtContactKernel::finish`] raises it.
 const SLOTS: u32 = 32;
+/// Lagged loads each load owner keeps; further loads of the owner are dropped.
+const LOAD_SLOTS: u32 = 32;
 /// Bytes of one pair record.
 const PAIR_BYTES: u64 = 80;
 const NONE: u32 = u32::MAX;
@@ -38,6 +40,8 @@ struct Uniforms {
     margin: f32,
     stiffness: f32,
     damping: f32,
+    load_slots: u32,
+    pad: [u32; 3],
 }
 
 const PLAN: &str = "
@@ -113,6 +117,7 @@ pub struct SoftVtContactKernel {
     placeholders: [wgpu::Buffer; 2],
     particle_count: u32,
     edge_count: u32,
+    slot_capacity: u32,
     pair_capacity: u32,
     margin: f32,
 }
@@ -241,7 +246,7 @@ impl SoftVtContactKernel {
             )
         };
         let work = [
-            (particle_count + 1).div_ceil(WORKGROUP_SIZE),
+            (particle_count + 2).div_ceil(WORKGROUP_SIZE),
             edge_count.div_ceil(WORKGROUP_SIZE),
             0,
             0,
@@ -293,16 +298,16 @@ impl SoftVtContactKernel {
             slots: scratch("molla::soft_vt_contact slots", n * u64::from(SLOTS) * 4),
             slot_count: upload(
                 "molla::soft_vt_contact slot count",
-                &vec![0u8; ((n + 1) * 4).max(16) as usize],
+                &vec![0u8; ((n + 2) * 4).max(16) as usize],
                 storage | wgpu::BufferUsages::COPY_SRC,
             ),
             load_keys: scratch(
                 "molla::soft_vt_contact load keys",
-                owners * u64::from(SLOTS) * 4,
+                owners * u64::from(LOAD_SLOTS) * 4,
             ),
             load_values: scratch(
                 "molla::soft_vt_contact load values",
-                owners * u64::from(SLOTS) * 4,
+                owners * u64::from(LOAD_SLOTS) * 4,
             ),
             load_count: upload(
                 "molla::soft_vt_contact load count",
@@ -334,6 +339,7 @@ impl SoftVtContactKernel {
             queue,
             particle_count,
             edge_count,
+            slot_capacity: SLOTS,
             pair_capacity,
             margin: 0.0,
         })
@@ -347,7 +353,7 @@ impl SoftVtContactKernel {
             entry_count: self.slot_count.clone(),
             frames: self.frames.clone(),
             capped: self.capped.clone(),
-            slots: SLOTS,
+            slots: self.slot_capacity,
             margin: self.margin,
         }
     }
@@ -381,7 +387,7 @@ impl SoftVtContactKernel {
         self.encode(
             &groups,
             &[
-                (&self.pipe_clear_pairs, self.particle_count + 1),
+                (&self.pipe_clear_pairs, self.particle_count + 2),
                 (&self.pipe_gather, self.particle_count),
                 (&self.pipe_gather_edges, self.edge_count),
                 (&self.pipe_frames, self.particle_count),
@@ -470,7 +476,9 @@ impl SoftVtContactKernel {
     }
 
     /// Records the loads of pairs in contact at `state_out`, restitutes its velocities and
-    /// returns the number of pairs in contact.
+    /// returns the number of pairs in contact. When the last detection filled more than three
+    /// quarters of the pair capacity or of a particle's entries, both grow to twice the demand
+    /// for the next step.
     pub fn finish(
         &mut self,
         model: &Model,
@@ -493,12 +501,49 @@ impl SoftVtContactKernel {
             ],
         );
         self.encode(&groups, &[(&self.pipe_restitute, 1)]);
-        self.read_word(&self.load_count, self.particle_count + self.edge_count)
+        let words = self.read_words(&[
+            (&self.load_count, self.particle_count + self.edge_count),
+            (&self.slot_count, self.particle_count),
+            (&self.slot_count, self.particle_count + 1),
+        ])?;
+        self.grow(words[1], words[2]);
+        Ok(words[0])
+    }
+
+    /// Reallocates the pair records for twice `pairs` and the per-particle entries for twice
+    /// `entries` when either exceeds three quarters of its capacity.
+    fn grow(&mut self, pairs: u32, entries: u32) {
+        let full = |demand: u32, capacity: u32| u64::from(demand) * 4 > u64::from(capacity) * 3;
+        let scratch = |label: &str, size: u64| {
+            molla_core::gpu_create_buffer!(
+                self.device,
+                &wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size: size.max(16),
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            )
+        };
+        if full(pairs, self.pair_capacity) {
+            self.pair_capacity = pairs.saturating_mul(2);
+            self.pairs = scratch(
+                "molla::soft_vt_contact pairs",
+                u64::from(self.pair_capacity) * PAIR_BYTES,
+            );
+        }
+        if full(entries, self.slot_capacity) {
+            self.slot_capacity = entries.saturating_mul(2).next_power_of_two();
+            self.slots = scratch(
+                "molla::soft_vt_contact slots",
+                u64::from(self.particle_count) * u64::from(self.slot_capacity) * 4,
+            );
+        }
     }
 
     /// Pairs of the last gather or re-detection, before the capacity cut.
     pub fn pair_count(&self) -> Result<u32> {
-        self.read_word(&self.slot_count, self.particle_count)
+        Ok(self.read_words(&[(&self.slot_count, self.particle_count)])?[0])
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -516,7 +561,7 @@ impl SoftVtContactKernel {
             particle_count: self.particle_count,
             tri_count: model.soft_surface_tris.len() as u32,
             surface_count: model.soft_surfaces.len() as u32,
-            slots: SLOTS,
+            slots: self.slot_capacity,
             pair_capacity: self.pair_capacity,
             primitive_count: soft_bvh.tri_count() as u32,
             edge_count: self.edge_count,
@@ -525,6 +570,8 @@ impl SoftVtContactKernel {
             margin: self.margin,
             stiffness,
             damping,
+            load_slots: LOAD_SLOTS,
+            pad: [0; 3],
         };
         molla_core::gpu_write_buffer!(self.queue, target, 0, bytemuck::bytes_of(&u));
     }
@@ -631,12 +678,13 @@ impl SoftVtContactKernel {
         self.queue.submit(std::iter::once(encoder.finish()));
     }
 
-    fn read_word(&self, buffer: &wgpu::Buffer, index: u32) -> Result<u32> {
+    /// Reads word `index` of each buffer in `words` in one readback.
+    fn read_words(&self, words: &[(&wgpu::Buffer, u32)]) -> Result<Vec<u32>> {
         let staging = molla_core::gpu_create_buffer!(
             self.device,
             &wgpu::BufferDescriptor {
                 label: Some("molla::soft_vt_contact count staging"),
-                size: 4,
+                size: 4 * words.len() as u64,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }
@@ -646,7 +694,9 @@ impl SoftVtContactKernel {
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("molla::soft_vt_contact count readback"),
             });
-        encoder.copy_buffer_to_buffer(buffer, u64::from(index) * 4, &staging, 0, 4);
+        for (k, (buffer, index)) in words.iter().enumerate() {
+            encoder.copy_buffer_to_buffer(buffer, u64::from(*index) * 4, &staging, 4 * k as u64, 4);
+        }
         self.queue.submit(std::iter::once(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -660,10 +710,10 @@ impl SoftVtContactKernel {
             .map_err(|e| Error::Gpu(format!("recv: {e}")))?
             .map_err(|e| Error::Gpu(format!("map: {e:?}")))?;
         let mapped = molla_core::gpu_readback!(slice);
-        let count = bytemuck::cast_slice::<u8, u32>(&mapped)[0];
+        let values = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
         drop(mapped);
         staging.unmap();
-        Ok(count)
+        Ok(values)
     }
 }
 

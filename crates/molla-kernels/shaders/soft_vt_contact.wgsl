@@ -34,6 +34,10 @@ struct Uniforms {
     margin: f32,
     stiffness: f32,
     damping: f32,
+    load_slots: u32,
+    pad0: u32,
+    pad1: u32,
+    pad2: u32,
 };
 
 const NONE: u32 = 0xffffffffu;
@@ -74,7 +78,8 @@ const UNBOUNDED: f32 = 3.0e38;
 @group(3) @binding(0) var<storage, read_write> pairs: array<SoftPair>;
 /// `slots` entries per particle of pair index * 4 + role.
 @group(3) @binding(1) var<storage, read_write> slots: array<u32>;
-/// Entries per particle, then the pair count.
+/// Entries per particle, then the pair count and the most entries any particle asked for beyond
+/// `slots`.
 @group(3) @binding(2) var<storage, read_write> slot_count: array<atomic<u32>>;
 /// Per load owner (vertices, then edges), keys of last step's pairs in contact and their loads.
 @group(3) @binding(3) var<storage, read_write> load_keys: array<u32>;
@@ -136,10 +141,10 @@ fn padded_tri_aabbs(@builtin(global_invocation_id) gid: vec3<u32>) {
 @compute @workgroup_size(64)
 fn clear_pairs(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
-    if i > u.particle_count { return; }
+    if i > u.particle_count + 1u { return; }
     atomicStore(&slot_count[i], 0u);
-    if i == u.particle_count {
-        atomicStore(&capped[0], 0u);
+    if i >= u.particle_count {
+        if i == u.particle_count { atomicStore(&capped[0], 0u); }
         return;
     }
     let open = select(UNBOUNDED, QUERY_CLEARANCE * u.margin, vertex_surface(i) != NONE);
@@ -152,16 +157,20 @@ fn clear_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 fn lagged_load(owner: u32, key: u32) -> f32 {
-    let count = min(atomicLoad(&load_count[owner]), u.slots);
+    let count = min(atomicLoad(&load_count[owner]), u.load_slots);
     for (var k = 0u; k < count; k++) {
-        if load_keys[owner * u.slots + k] == key { return load_values[owner * u.slots + k]; }
+        if load_keys[owner * u.load_slots + k] == key { return load_values[owner * u.load_slots + k]; }
     }
     return -1.0;
 }
 
 fn add_slot(p: u32, entry: u32) {
     let s = atomicAdd(&slot_count[p], 1u);
-    if s < u.slots { slots[p * u.slots + s] = entry; }
+    if s < u.slots {
+        slots[p * u.slots + s] = entry;
+    } else {
+        atomicMax(&slot_count[u.particle_count + 1u], s + 1u);
+    }
 }
 
 // Pairs `ids` of kind `kind` when their clearance `gap` is under two margins, else bounds the
@@ -351,9 +360,9 @@ fn record_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pair = pairs[k];
     let owner = pair.key.y;
     let s = atomicAdd(&load_count[owner], 1u);
-    if s < u.slots {
-        load_keys[owner * u.slots + s] = pair.key.z;
-        load_values[owner * u.slots + s] = pair_barrier(depth, u.margin, u.stiffness).x;
+    if s < u.load_slots {
+        load_keys[owner * u.load_slots + s] = pair.key.z;
+        load_values[owner * u.load_slots + s] = pair_barrier(depth, u.margin, u.stiffness).x;
     }
     atomicAdd(&load_count[u.particle_count + u.edge_count], 1u);
 }
