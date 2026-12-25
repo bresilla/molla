@@ -245,7 +245,7 @@ test-ppf-geometry:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_geometry_gpu GPU_FEATURES=resource-counters A='--nocapture --test-threads=1'
 
 test-ppf:
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms --test barrier_flat_sheet --test barrier_precondition'
 
 test-ppf-inputs:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features resource-counters --lib barrier_newton::validation::tests'
