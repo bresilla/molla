@@ -345,6 +345,19 @@ fn segment_triangle(p0: Vec3, q0: Vec3, a: Vec3, b0: Vec3, c0: Vec3, shared: [bo
         let t = d0 / (d0 - d1);
         return !t.is_finite() || (retained(t) && inside(project(p + (q - p) * t)));
     }
+    if shared[0] != shared[1] {
+        // One end at a corner: the segment enters the triangle only inside that corner's angle.
+        let (apex, far) = if shared[0] { (p0, q) } else { (q0, p) };
+        let Some(k) = [a, b0, c0].iter().position(|&corner| corner == apex) else {
+            return true;
+        };
+        let w = project(far) - corners[k];
+        let u = corners[(k + 1) % 3] - corners[k];
+        let v = corners[(k + 2) % 3] - corners[k];
+        let tol = eps * w.length();
+        return orientation * cross(u, w) >= -tol * u.length()
+            && orientation * cross(w, v) >= -tol * v.length();
+    }
     let p = project(p);
     let q = project(q);
     if (!shared[0] && inside(p)) || (!shared[1] && inside(q)) {
