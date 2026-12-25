@@ -219,7 +219,11 @@ fn creep_under_the_tolerance_keeps_a_pad_sticking() {
         "captured pad: impulse {impulse:?}, exact {exact:?}, error {error:e} (bound {bound:e})"
     );
     assert!(error <= bound, "{error:e} > {bound:e}");
-    assert!(rows[0].slip[0].abs() <= TOLERANCE * 1e-3);
+    // The slip carries the impulse error through its Gram row, plus half an ulp per term.
+    let terms = a + impulse[0] + c.abs() * impulse[1];
+    let creep = (1.0 + c.abs()) * bound + 3.0 * 0.5 * EPSILON * terms;
+    let slip = f64::from(rows[0].slip[0]).abs();
+    assert!(slip <= creep, "slip {slip:e} > {creep:e}");
 }
 
 #[test]
