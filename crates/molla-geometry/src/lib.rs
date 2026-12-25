@@ -98,7 +98,7 @@ pub use hydroelastic::{
 pub use lbvh::{LbvhBroadPhase, LbvhDiagnostics, LbvhPairs, collect_shape_aabbs};
 pub use manifold::{
     ContactPoint, Convex, Polytope, closest_contact, convex_manifold, plane_manifold,
-    triangle_manifold,
+    triangle_manifold, witness_manifold,
 };
 pub use marching_cubes::marching_cubes;
 #[cfg(feature = "gpu")]

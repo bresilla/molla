@@ -259,6 +259,39 @@ fn assert_resident_matches_cpu(
     expected: &[Vec<molla_geometry::ContactManifold>],
     tolerances: &[f64],
 ) {
+    let expected: Vec<Vec<_>> = expected
+        .iter()
+        .map(|pair| pair.iter().map(|c| (c.point, c.normal, c.depth)).collect())
+        .collect();
+    assert_device_manifolds(model, pairs, None, labels, &expected, tolerances);
+}
+
+/// Contact points as the device manifold reports them for pairs without
+/// margin or gap: midpoint, normal and depth.
+fn reported(points: &[molla_geometry::ContactPoint]) -> Vec<(Vec3, Vec3, f64)> {
+    points
+        .iter()
+        .map(|c| (c.midpoint(), c.normal, -c.separation))
+        .collect()
+}
+
+/// `v` rounded to the `f32` the device reads.
+fn on_device(v: Vec3) -> Vec3 {
+    Vec3::new(v.x as f32 as f64, v.y as f32 as f64, v.z as f32 as f64)
+}
+
+/// [`assert_resident_matches_cpu`] against `(midpoint, normal, depth)`
+/// points. With `injected`, each pair's EPA contact is written in place of
+/// GJK/EPA output and only the manifold stage runs, for pairs without
+/// margin or gap.
+fn assert_device_manifolds(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    injected: Option<&[molla_geometry::ContactPoint]>,
+    labels: &[String],
+    expected: &[Vec<(Vec3, Vec3, f64)>],
+    tolerances: &[f64],
+) {
     use molla_math::GpuTransform;
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
@@ -291,7 +324,30 @@ fn assert_resident_matches_cpu(
     let row_bytes = 4 + MANIFOLD_BYTES;
     let output = staging(device, 4 + row_bytes * pairs.len() as u64);
     let mut encoder = device.create_command_encoder(&Default::default());
-    narrow.encode(&mut encoder, 0).unwrap();
+    if let Some(contacts) = injected {
+        let words: Vec<u32> = contacts
+            .iter()
+            .flat_map(|c| {
+                let [n, a, b] = [c.normal, c.point_a, c.point_b]
+                    .map(|v| [v.x, v.y, v.z].map(|x| (x as f32).to_bits()));
+                let depth = (-c.separation as f32).to_bits();
+                let status = molla_geometry::EPA_STATUS_OK;
+                [
+                    n[0], n[1], n[2], depth, a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, status, 0,
+                    0, 0,
+                ]
+            })
+            .collect();
+        queue.write_buffer(
+            narrow.overlap_buffer(),
+            0,
+            bytemuck::cast_slice(&vec![1u32; pairs.len()]),
+        );
+        queue.write_buffer(narrow.contact_buffer(), 0, bytemuck::cast_slice(&words));
+        narrow.encode_manifolds(device, &mut encoder, 0).unwrap();
+    } else {
+        narrow.encode(&mut encoder, 0).unwrap();
+    }
     encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 4);
     for slot in 0..pairs.len() as u64 {
         let offset = 4 + slot * row_bytes;
@@ -331,9 +387,9 @@ fn assert_resident_matches_cpu(
             let midpoint = (pa + pb) * 0.5;
             let found = reference.iter().enumerate().position(|(j, contact)| {
                 !matched[j]
-                    && (contact.point - midpoint).length() < tolerance
-                    && (contact.normal - normal).length() < 1e-5
-                    && (contact.depth - depth).abs() < tolerance
+                    && (contact.0 - midpoint).length() < tolerance
+                    && (contact.1 - normal).length() < 1e-5
+                    && (contact.2 - depth).abs() < tolerance
             });
             let found = found.unwrap_or_else(|| {
                 panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
@@ -397,6 +453,143 @@ fn box_manifolds_on_a_huge_incline_ground_match_cpu() {
         assert!((deepest + 6.3e-5).abs() < 1e-9, "{label}: {contacts:?}");
     }
     assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
+/// EPA normals and points captured on the loaded-incline box, each its own
+/// face normal about 2.4e-5 rad off the ground's.
+const CAPTURED: [([f64; 3], [f64; 3]); 2] = [
+    ([-0.295544, 0.955329, 0.0], [-0.477296, -0.148982, -0.5]),
+    ([-0.295543, 0.955329, 0.0], [-0.477308, -0.148941, 0.5]),
+];
+
+/// A box shape with its half extents and its pose as the device reads it.
+type Placed = (molla_core::ShapeId, Vec3, Transform);
+
+/// Adds a body at `pose` carrying a box of `half` extents.
+fn placed_box(builder: &mut ModelBuilder, half: Vec3, pose: Transform) -> Placed {
+    use molla_math::GpuTransform;
+    let body = builder.add_body(BodyParams::new().with_pose(pose));
+    let shape = builder
+        .add_shape_box(body, half, Transform::IDENTITY)
+        .unwrap();
+    (shape, half, Transform::from(GpuTransform::from(pose)))
+}
+
+/// Box pairs in both shape orders with the EPA contact to inject for each
+/// and the CPU manifold built from that same contact.
+#[derive(Default)]
+struct Injected {
+    pairs: Vec<molla_geometry::ShapePair>,
+    labels: Vec<String>,
+    contacts: Vec<molla_geometry::ContactPoint>,
+    expected: Vec<Vec<(Vec3, Vec3, f64)>>,
+}
+
+impl Injected {
+    /// Adds `a` and `b` touching along `normal` from A toward B at `point`
+    /// on A, the depth the overlap of their supports, and returns the CPU
+    /// manifolds of both orders.
+    fn push(
+        &mut self,
+        label: &str,
+        a: Placed,
+        b: Placed,
+        normal: Vec3,
+        point: Vec3,
+    ) -> [Vec<molla_geometry::ContactPoint>; 2] {
+        use molla_geometry::{ContactPoint, Convex, ShapePair, witness_manifold};
+        use molla_sim::ShapeGeometry;
+        let shape = |placed: Placed| {
+            Convex::new(
+                ShapeGeometry::Box {
+                    half_extents: placed.1,
+                },
+                placed.2,
+                &[],
+                None,
+            )
+        };
+        let (normal, point) = (on_device(normal), on_device(point));
+        let depth =
+            (shape(a).surface_support(normal) - shape(b).surface_support(-normal)).dot(normal);
+        let witness = ContactPoint {
+            point_a: point,
+            point_b: on_device(point - normal * depth),
+            normal,
+            separation: -depth,
+        };
+        [(a, b, witness), (b, a, witness.flipped())].map(|(x, y, contact)| {
+            let mut out = Vec::new();
+            witness_manifold(&shape(x), &shape(y), contact, 0.0, &mut out);
+            self.pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            self.labels
+                .push(format!("{label} pair={},{}", x.0.0, y.0.0));
+            self.contacts.push(contact);
+            self.expected.push(reported(&out));
+            out
+        })
+    }
+
+    /// Asserts the device manifold stage on the injected contacts matches
+    /// the CPU within `tolerance`.
+    fn assert_device_matches(&self, builder: ModelBuilder, tolerance: f64) {
+        let mut model = builder.build().unwrap();
+        assert_device_manifolds(
+            &mut model,
+            &self.pairs,
+            Some(&self.contacts),
+            &self.labels,
+            &self.expected,
+            &vec![tolerance; self.pairs.len()],
+        );
+    }
+}
+
+/// The ground box of the loaded-incline test, 200 m wide and sloped 0.3 rad,
+/// with the unit box turned onto `normal`, its deepest corner 6.3e-5 into
+/// the ground, and the ground's up axis.
+fn loaded_incline(builder: &mut ModelBuilder, normal: Vec3) -> (Placed, Placed, Vec3) {
+    use molla_math::Quat;
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, normal) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let ground = placed_box(
+        builder,
+        Vec3::new(100.0, 0.1, 100.0),
+        Transform::new(-up * 0.1, frame),
+    );
+    let cube = placed_box(
+        builder,
+        Vec3::splat(0.5),
+        Transform::new(up * (-6.3e-5 - low), tilt),
+    );
+    (ground, cube, up)
+}
+
+/// With the captured tilted EPA contacts injected on the 200 m incline
+/// ground, the device manifold stage keeps the four exact corners and
+/// leaves out the witness 2.5e-3 deep, matching the CPU on the same state.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_tilted_epa_contacts_on_a_huge_incline_match_cpu() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    for (index, (normal, point)) in CAPTURED.into_iter().enumerate() {
+        let normal = Vec3::from_array(normal).normalize();
+        let (ground, cube, _) = loaded_incline(&mut builder, normal);
+        let point = Vec3::from_array(point);
+        for out in injected.push(&format!("capture {index}"), ground, cube, normal, point) {
+            assert_eq!(out.len(), 4, "{index}: {out:?}");
+            let deepest = out.iter().map(|c| c.separation).fold(1.0, f64::min);
+            assert!((deepest + 6.3e-5).abs() < 5e-7, "{index}: {out:?}");
+        }
+        assert!(injected.contacts.last().unwrap().separation < -2e-3);
+    }
+    injected.assert_device_matches(builder, 4e-5);
 }
 
 #[test]

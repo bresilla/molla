@@ -542,11 +542,23 @@ fn refine<A: SupportMap, B: SupportMap>(
 /// Contacts between `a` and `b` within `max_dist`, reduced to at most
 /// [`MAX_MANIFOLD_POINTS`], appended to `out`.
 pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<ContactPoint>) {
-    let start = out.len();
     if let Some(witness) = closest_contact(a, b, max_dist) {
-        feature_points(a, b, witness, max_dist, out);
-        reduce_points(out, start);
+        witness_manifold(a, b, witness, max_dist, out);
     }
+}
+
+/// Reduced manifold of a convex pair already known to touch at `witness`,
+/// as [`convex_manifold`] builds it from the GJK/EPA contact.
+pub fn witness_manifold(
+    a: &Convex,
+    b: &Convex,
+    witness: ContactPoint,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let start = out.len();
+    feature_points(a, b, witness, max_dist, out);
+    reduce_points(out, start);
 }
 
 /// The clipped feature contacts of a pair already known to touch at

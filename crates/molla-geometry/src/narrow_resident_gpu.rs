@@ -24,6 +24,7 @@ pub struct ResidentCollisionOptions<'a> {
 pub struct ResidentNarrowPhase {
     gjk: wgpu::ComputePipeline,
     epa: wgpu::ComputePipeline,
+    epa_source: (wgpu::ShaderModule, wgpu::PipelineLayout),
     shapes: Vec<wgpu::BindGroup>,
     pairs: [wgpu::BindGroup; 2],
     outputs: [wgpu::BindGroup; 2],
@@ -148,7 +149,7 @@ impl ResidentNarrowPhase {
                 layout_entry(4, wgpu::BufferBindingType::Storage { read_only: true }),
             ],
         });
-        let gjk = pipeline(
+        let (_, gjk) = pipeline(
             device,
             "resident_gjk",
             &[&shape_layout, &gjk_pairs, &gjk_outputs, &control_layout],
@@ -159,7 +160,7 @@ impl ResidentNarrowPhase {
                 include_str!("../shaders/narrow_gjk.wgsl")
             ),
         );
-        let epa = pipeline(
+        let (epa_source, epa) = pipeline(
             device,
             "resident_epa",
             &[&shape_layout, &epa_pairs, &epa_outputs, &control_layout],
@@ -265,6 +266,7 @@ impl ResidentNarrowPhase {
         Ok(Self {
             gjk,
             epa,
+            epa_source,
             shapes,
             pairs,
             outputs,
@@ -301,6 +303,42 @@ impl ResidentNarrowPhase {
             pass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
             molla_core::gpu_metrics::record_dispatch();
         }
+        Ok(())
+    }
+
+    /// Append only the manifold half of the EPA pass: each pair whose overlap slot is 1
+    /// clips its manifold from the EPA result already in [`Self::contact_buffer`], as
+    /// EPA writes it. Builds its pipeline on every call.
+    pub fn encode_manifolds(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        pose: usize,
+    ) -> Result<()> {
+        let shapes = self
+            .shapes
+            .get(pose)
+            .ok_or_else(|| Error::Gpu("invalid narrow-phase pose binding".into()))?;
+        let (module, layout) = &self.epa_source;
+        let manifold = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("resident_manifold"),
+            layout: Some(layout),
+            module,
+            entry_point: Some("resident_manifold"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("resident manifolds"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&manifold);
+        pass.set_bind_group(0, shapes, &[]);
+        pass.set_bind_group(1, &self.pairs[1], &[]);
+        pass.set_bind_group(2, &self.outputs[1], &[]);
+        pass.set_bind_group(3, &self.control, &[]);
+        pass.dispatch_workgroups(self.capacity.div_ceil(64), 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
         Ok(())
     }
 
@@ -479,7 +517,10 @@ fn pipeline(
     entry: &str,
     layouts: &[&wgpu::BindGroupLayout],
     source: &str,
-) -> wgpu::ComputePipeline {
+) -> (
+    (wgpu::ShaderModule, wgpu::PipelineLayout),
+    wgpu::ComputePipeline,
+) {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry),
         source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -489,12 +530,13 @@ fn pipeline(
         bind_group_layouts: &layouts.iter().copied().map(Some).collect::<Vec<_>>(),
         immediate_size: 0,
     });
-    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(entry),
         layout: Some(&layout),
         module: &module,
         entry_point: Some(entry),
         compilation_options: Default::default(),
         cache: None,
-    })
+    });
+    ((module, layout), pipeline)
 }
