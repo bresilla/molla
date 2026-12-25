@@ -410,6 +410,7 @@ mod tests {
             marks: Vec::new(),
             events: Vec::new(),
             initial_mass,
+            stride: 1,
         };
         bend(&mut movie, &engine, 55, Vec3::new(0.0, -0.3, 1.0), 4.0).unwrap();
         assert_eq!(movie.world.tree.stress_breaks, 0);

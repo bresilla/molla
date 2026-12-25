@@ -282,6 +282,8 @@ mod tests {
         look_for: "",
         view: View::Fixed(camera([0.0; 3], 1.0, 0.0, 0.0)),
         seconds: 1.0,
+        budget: BUDGET,
+        gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };
 
