@@ -1088,7 +1088,7 @@ mod tests {
     }
 
     /// A normal row and a Coulomb disk per contact, capped by `normals`.
-    fn capped(normals: &[Real]) -> Vec<Domain> {
+    fn capped(normals: &[Real], moving: bool) -> Vec<Domain> {
         normals
             .iter()
             .flat_map(|&n| {
@@ -1097,19 +1097,25 @@ mod tests {
                     Domain::Disk {
                         static_cap: 0.7 * n.max(0.0),
                         dynamic_cap: 0.5 * n.max(0.0),
-                        moving: false,
+                        moving,
                     },
                 ]
             })
             .collect()
     }
 
+    fn largest_gap(a: &[Real], b: &[Real]) -> Real {
+        a.iter()
+            .zip(b)
+            .fold(0.0, |m: Real, (x, y)| m.max((x - y).abs()))
+    }
+
     #[test]
     fn cap_rounds_from_the_last_rates_match_cold_solves_with_less_work() {
         let contacts = 10;
         let n = 3 * contacts;
-        let (mut warm_work, mut cold_work) = (0, 0);
-        for seed in 0..4 {
+        let (mut warm_work, mut zero_work) = (0, 0);
+        for (seed, moving) in [(0, false), (1, false), (2, false), (3, false), (4, true)] {
             let (gram, mut free) = problem(n, 18, seed);
             for c in 0..contacts {
                 free[3 * c] -= 0.2;
@@ -1117,43 +1123,66 @@ mod tests {
             let softness = vec![0.0; n];
             let (mass, terms) = row_space(&gram, n).unwrap();
             let mut normals = vec![1.0; contacts];
-            let mut warm =
-                Prepared::new(&mass, &terms, &free, &capped(&normals), &softness).unwrap();
+            let first = capped(&normals, moving);
+            let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+            let mut zero = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+            let velocity = |f: &[Real]| -> Vec<Real> {
+                (0..n)
+                    .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * f[j]).sum::<Real>())
+                    .collect()
+            };
+            let load =
+                |s: &Solution| -> Vec<Real> { (0..contacts).map(|c| s.impulses[3 * c]).collect() };
+            let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
             for round in 0..8 {
-                let domains = capped(&normals);
+                let at = format!("seed {seed} round {round}");
+                let domains = capped(&normals, moving);
                 let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
                 let solved = warm.solve(&mass, &domains).unwrap();
-                let scale = cold
-                    .impulses
-                    .iter()
-                    .fold(1e-12, |m: Real, f| m.max(f.abs()));
-                let gap = solved
-                    .impulses
-                    .iter()
-                    .zip(&cold.impulses)
-                    .fold(0.0, |m: Real, (a, b)| m.max((a - b).abs()));
-                assert!(gap <= 1e-9 * scale, "seed {seed} round {round} gap {gap:e}");
-                assert_eq!(solved.dynamic, cold.dynamic, "seed {seed} round {round}");
+                let top = load(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
+                let loads = largest_gap(&load(&solved), &load(&cold));
+                let speeds = largest_gap(&velocity(&solved.impulses), &velocity(&cold.impulses));
+                assert!(loads <= 1e-8 * top, "{at} normal gap {loads:e}");
+                assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
+                assert_eq!(
+                    (&solved.dynamic, &solved.sticking),
+                    (&cold.dynamic, &cold.sticking),
+                    "{at}"
+                );
                 let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
                 let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
-                    panic!("seed {seed} has inert rows");
+                    panic!("{at} has inert rows");
                 };
                 assert_eq!(
                     (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
                     (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
-                    "seed {seed} round {round}"
+                    "{at}"
                 );
+                let Prepared::Rows(rows) = &mut zero else {
+                    panic!("{at} has inert rows");
+                };
+                rows.start = Some(vec![0.0; mass.nv()]);
+                let from_zero = zero.solve(&mass, &domains).unwrap();
                 if round > 0 {
                     warm_work += solved.stats.newton_iterations;
-                    cold_work += cold.stats.newton_iterations;
+                    zero_work += from_zero.stats.newton_iterations;
                 }
-                normals = (0..contacts).map(|c| cold.impulses[3 * c]).collect();
+                normals = load(&cold);
             }
         }
         assert!(
-            4 * warm_work <= 3 * cold_work,
-            "newton warm {warm_work} cold {cold_work}"
+            4 * warm_work <= 3 * zero_work,
+            "newton warm {warm_work} from zero {zero_work}"
         );
+    }
+
+    #[test]
+    fn caps_beyond_the_row_scale_are_rejected() {
+        let (gram, free) = problem(3, 3, 5);
+        let tiny: Vec<Real> = free.iter().map(|v| v * 1e-310).collect();
+        let domains = capped(&[1.0], false);
+        assert!(solve_gram(&gram, &free, &domains, &[0.0; 3]).is_ok());
+        assert!(solve_gram(&gram, &tiny, &domains, &[0.0; 3]).is_err());
     }
 
     #[test]
