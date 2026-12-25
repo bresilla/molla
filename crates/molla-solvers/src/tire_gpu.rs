@@ -254,9 +254,9 @@ impl GpuTireEval {
 
 /// Tyre models resident on the device; wheels refer to them by index.
 pub struct TireTable {
-    models: wgpu::Buffer,
-    brushes: wgpu::Buffer,
-    mfs: wgpu::Buffer,
+    pub(crate) models: wgpu::Buffer,
+    pub(crate) brushes: wgpu::Buffer,
+    pub(crate) mfs: wgpu::Buffer,
     len: usize,
 }
 
@@ -314,7 +314,13 @@ impl TireForceKernel {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::tire_forces"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/tire_forces.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/tire_models.wgsl"),
+                    include_str!("../shaders/tire_forces.wgsl")
+                )
+                .into(),
+            ),
         });
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -522,7 +528,7 @@ mod tests {
 
     #[test]
     fn shader_magic_formula_struct_matches_the_packed_layout() {
-        let source = include_str!("../shaders/tire_forces.wgsl");
+        let source = include_str!("../shaders/tire_models.wgsl");
         let body = source
             .split("struct Mf {")
             .nth(1)
