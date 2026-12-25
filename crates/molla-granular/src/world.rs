@@ -12,6 +12,7 @@ use crate::body::{Body, BodyId, GpuBody};
 use crate::collider::{Collider, ColliderShape, GpuCollider, Wrench};
 use crate::config::GranularConfig;
 use crate::emitter::{Emitter, EmitterState, box_lattice, nozzle_layer};
+use crate::grid::{BlockGrid, GridUsage, grown_capacity};
 use crate::material::GranularMaterial;
 use crate::sdf::{GpuSdfHead, SdfGrid, SdfId};
 use crate::{MAX_TAG, MaterialId, Particle};
@@ -22,6 +23,7 @@ const MAX_COLLIDERS: usize = 64;
 const PARAM_STRIDE: u64 = 256;
 const SORT_BUCKET: u32 = 1 << 15;
 const SUBMIT_CHUNK: u32 = 16;
+const PARTICLE_BYTES: u64 = 16 + 16 + 48 + 48 + 32 + 4;
 
 /// Handle to an emitter of a [`GranularWorld`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,10 +54,10 @@ struct Params {
     time: f32,
     colliders: u32,
     sort_len: u32,
-    stamp: u32,
+    table_mask: u32,
     floor_friction: f32,
     bodies: u32,
-    _pad: u32,
+    capacity: u32,
 }
 
 #[repr(C)]
@@ -105,6 +107,19 @@ impl ParticleSet {
     fn buffers(&self) -> [&wgpu::Buffer; 6] {
         [&self.x, &self.v, &self.c, &self.f, &self.s, &self.id]
     }
+}
+
+/// Host state at the start of a step, restored when the step outgrows the grid.
+struct Checkpoint {
+    count: u32,
+    next_id: u32,
+    current: usize,
+    substeps: u64,
+    time: f64,
+    colliders: Vec<Collider>,
+    bodies: Vec<Body>,
+    body_loads: Vec<Wrench>,
+    emitters: Vec<(Emitter, EmitterState)>,
 }
 
 fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
@@ -214,6 +229,10 @@ fn shader_prelude(native: bool) -> &'static str {
 }
 
 struct Pipelines {
+    mark: wgpu::ComputePipeline,
+    assign: wgpu::ComputePipeline,
+    args: wgpu::ComputePipeline,
+    link: wgpu::ComputePipeline,
     p2g: wgpu::ComputePipeline,
     grid: wgpu::ComputePipeline,
     g2p: wgpu::ComputePipeline,
@@ -243,7 +262,10 @@ pub struct GranularWorld {
     params: wgpu::Buffer,
     sets: [ParticleSet; 2],
     current: usize,
-    grid_velocity: wgpu::Buffer,
+    grid: BlockGrid,
+    layout_grid: wgpu::BindGroupLayout,
+    peak_blocks: u32,
+    blocks_stale: bool,
     wrench: wgpu::Buffer,
     layout_params: wgpu::BindGroupLayout,
     bg_params: wgpu::BindGroup,
@@ -264,6 +286,8 @@ pub struct GranularWorld {
     time: f64,
     substeps: u64,
     wrench_time: f32,
+    backup: Option<(ParticleSet, u64)>,
+    redone_steps: u32,
 }
 
 impl GranularWorld {
@@ -288,10 +312,7 @@ impl GranularWorld {
             .contains(wgpu::Features::SHADER_FLOAT32_ATOMIC);
         let limits = device.limits();
         let capacity = u64::from(config.max_particles);
-        let nodes = config.node_count();
-        if capacity * 48 > limits.max_storage_buffer_binding_size
-            || nodes * 16 > limits.max_storage_buffer_binding_size
-        {
+        if capacity * 48 > limits.max_storage_buffer_binding_size {
             return Err(Error::Gpu(format!(
                 "granular buffers exceed the device binding limit of {} bytes",
                 limits.max_storage_buffer_binding_size
@@ -336,7 +357,7 @@ impl GranularWorld {
         });
         let layout_grid = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular grid"),
-            entries: &(0..4).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
+            entries: &(0..8).map(|b| layout_entry(b, false)).collect::<Vec<_>>(),
         });
         let layout_sort = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("granular sort"),
@@ -363,6 +384,10 @@ impl GranularWorld {
             })
         };
         let pipelines = Pipelines {
+            mark: pipeline("mark_blocks"),
+            assign: pipeline("assign_slots"),
+            args: pipeline("grid_args"),
+            link: pipeline("link_blocks"),
             p2g: pipeline("p2g"),
             grid: pipeline("grid_update"),
             g2p: pipeline("g2p"),
@@ -394,10 +419,7 @@ impl GranularWorld {
             ParticleSet::new(&device, capacity),
             ParticleSet::new(&device, capacity),
         ];
-        let grid = storage(&device, "granular grid", nodes * 16);
-        let block_count = u64::from(config.block_count());
-        let blocks = storage(&device, "granular active blocks", block_count * 4);
-        let grid_velocity = storage(&device, "granular grid velocity", nodes * 16);
+        let grid = BlockGrid::new(&device, config.block_capacity);
         let wrench = storage(&device, "granular wrench", (MAX_COLLIDERS * 32) as u64);
         let sort_keys = storage(&device, "granular sort keys", capacity * 4);
         let sort_ids = storage(&device, "granular sort ids", capacity * 4);
@@ -423,11 +445,7 @@ impl GranularWorld {
         );
         let bg_particles =
             [0, 1].map(|i| bind_group(&device, &layout_particles, &sets[i].buffers()));
-        let bg_grid = bind_group(
-            &device,
-            &layout_grid,
-            &[&grid, &grid_velocity, &wrench, &blocks],
-        );
+        let bg_grid = grid.bind_group(&device, &layout_grid, &wrench);
         let bg_sort = [0, 1].map(|i| {
             let dst = sets[1 - i].buffers();
             bind_group(
@@ -452,7 +470,10 @@ impl GranularWorld {
             params,
             sets,
             current: 0,
-            grid_velocity,
+            grid,
+            layout_grid,
+            peak_blocks: 0,
+            blocks_stale: true,
             wrench,
             layout_params,
             bg_params,
@@ -478,6 +499,8 @@ impl GranularWorld {
             time: 0.0,
             substeps: 0,
             wrench_time: 0.0,
+            backup: None,
+            redone_steps: 0,
         };
         world.add_material(material)?;
         Ok(world)
@@ -531,9 +554,20 @@ impl GranularWorld {
         &self.sets[self.current].id
     }
 
-    /// Grid node `vec4<f32>` (velocity, mass) after the last grid update, x fastest.
-    pub fn grid_velocity_buffer(&self) -> &wgpu::Buffer {
-        &self.grid_velocity
+    /// Sparse grid occupancy of the last step and the memory held by grid and particles.
+    pub fn grid_usage(&self) -> GridUsage {
+        let particles = u64::from(self.config.max_particles);
+        GridUsage {
+            peak_blocks: self.peak_blocks,
+            capacity_blocks: self.grid.capacity,
+            grid_bytes: self.grid.bytes(),
+            particle_bytes: particles * (2 * PARTICLE_BYTES + 8)
+                + self
+                    .backup
+                    .as_ref()
+                    .map_or(0, |(_, len)| len * PARTICLE_BYTES),
+            redone_steps: self.redone_steps,
+        }
     }
 
     pub fn materials(&self) -> &[GranularMaterial] {
@@ -668,6 +702,7 @@ impl GranularWorld {
         molla_core::gpu_write_buffer!(q, &set.id, base * 4, bytemuck::cast_slice(&ids));
         self.next_id = self.next_id.wrapping_add(n as u32);
         self.count += n as u32;
+        self.blocks_stale = true;
         Ok(n as u32)
     }
 
@@ -885,7 +920,7 @@ impl GranularWorld {
         if n > 128 {
             return Err(Error::Solver("profile at most 128 substeps".into()));
         }
-        let capacity = 8 * n;
+        let capacity = 10 * n;
         let set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
             label: Some("granular profile"),
             ty: wgpu::QueryType::Timestamp,
@@ -927,6 +962,7 @@ impl GranularWorld {
                     profile.sort_ms += ms;
                     profile.sorts += 1;
                 }
+                Stage::Blocks => profile.blocks_ms += ms,
                 Stage::P2g => profile.p2g_ms += ms,
                 Stage::Grid => profile.grid_ms += ms,
                 Stage::G2p => profile.g2p_ms += ms,
@@ -934,12 +970,15 @@ impl GranularWorld {
         }
         let n = f64::from(n);
         profile.sort_ms /= n;
+        profile.blocks_ms /= n;
         profile.p2g_ms /= n;
         profile.grid_ms /= n;
         profile.g2p_ms /= n;
         Ok(profile)
     }
 
+    /// Run `n` substeps; a run that outgrows the grid is rolled back to its
+    /// checkpoint and repeated on the grown grid.
     fn run_substeps(
         &mut self,
         substep: f32,
@@ -951,13 +990,114 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
+        loop {
+            if self.blocks_stale {
+                self.measure_blocks()?;
+            }
+            let saved = self.checkpoint();
+            if let Some(s) = stamps.as_deref_mut() {
+                s.next = 0;
+                s.spans.clear();
+            }
+            if self.try_substeps(substep, n, &saved, stamps.as_deref_mut())? {
+                return Ok(());
+            }
+            self.restore(saved);
+        }
+    }
+
+    /// Host state a step changes, and room on the GPU for the particles it starts from.
+    fn checkpoint(&mut self) -> Checkpoint {
+        let need = u64::from(self.count);
+        if self.backup.as_ref().is_none_or(|(_, len)| *len < need) {
+            let len = need
+                .next_power_of_two()
+                .min(u64::from(self.config.max_particles));
+            self.backup = Some((ParticleSet::new(&self.device, len), len));
+        }
+        Checkpoint {
+            count: self.count,
+            next_id: self.next_id,
+            current: self.current,
+            substeps: self.substeps,
+            time: self.time,
+            colliders: self.colliders.clone(),
+            bodies: self.bodies.clone(),
+            body_loads: self.body_loads.clone(),
+            emitters: self.emitters.clone(),
+        }
+    }
+
+    /// Copy the first `count` particles between two sets.
+    fn encode_particle_copy(
+        encoder: &mut wgpu::CommandEncoder,
+        from: &ParticleSet,
+        to: &ParticleSet,
+        count: u32,
+    ) {
+        let n = u64::from(count);
+        if n == 0 {
+            return;
+        }
+        let strides = [16, 16, 48, 48, 32, 4];
+        for ((a, b), stride) in from.buffers().into_iter().zip(to.buffers()).zip(strides) {
+            encoder.copy_buffer_to_buffer(a, 0, b, 0, n * stride);
+        }
+    }
+
+    /// Return the particles and the host state to `saved`.
+    fn restore(&mut self, saved: Checkpoint) {
+        if let Some((backup, _)) = &self.backup {
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("granular restore"),
+                });
+            Self::encode_particle_copy(
+                &mut encoder,
+                backup,
+                &self.sets[saved.current],
+                saved.count,
+            );
+            self.queue.submit(Some(encoder.finish()));
+        }
+        self.count = saved.count;
+        self.next_id = saved.next_id;
+        self.current = saved.current;
+        self.substeps = saved.substeps;
+        self.time = saved.time;
+        self.colliders = saved.colliders;
+        self.bodies = saved.bodies;
+        self.body_loads = saved.body_loads;
+        self.emitters = saved.emitters;
+        self.blocks_stale = true;
+    }
+
+    /// One attempt at `n` substeps from `saved`; false when the grid was
+    /// outgrown, after growing it.
+    fn try_substeps(
+        &mut self,
+        substep: f32,
+        n: u32,
+        saved: &Checkpoint,
+        mut stamps: Option<&mut Stamps>,
+    ) -> Result<bool> {
         let total = n as f32 * substep;
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("granular step"),
             });
+        if let Some((backup, _)) = &self.backup {
+            Self::encode_particle_copy(
+                &mut encoder,
+                &self.sets[saved.current],
+                backup,
+                saved.count,
+            );
+        }
         encoder.clear_buffer(&self.wrench, 0, None);
+        encoder.clear_buffer(&self.grid.counters, 4, Some(8));
         if !self.bodies.is_empty() {
             let first = (self.colliders.len() * std::mem::size_of::<GpuCollider>()) as u64;
             let poses: Vec<GpuCollider> = self
@@ -1011,8 +1151,7 @@ impl GranularWorld {
             let params: Vec<u8> = (0..chunk)
                 .flat_map(|k| {
                     let mut bytes = vec![0u8; PARAM_STRIDE as usize];
-                    let stamp = (self.substeps + u64::from(k) + 1) as u32;
-                    let p = self.params_at(substep, k as f32 * substep, sort_len, stamp);
+                    let p = self.params_at(substep, k as f32 * substep, sort_len);
                     bytes[..std::mem::size_of::<Params>()].copy_from_slice(bytemuck::bytes_of(&p));
                     bytes
                 })
@@ -1028,18 +1167,14 @@ impl GranularWorld {
                 {
                     self.encode_sort(&mut encoder, offset, sort_len, stamps.as_deref_mut())?;
                 }
-                let stages = [
-                    (Stage::P2g, &self.pipelines.p2g, self.count.div_ceil(WG)),
-                    (Stage::Grid, &self.pipelines.grid, self.config.block_count()),
-                    (Stage::G2p, &self.pipelines.g2p, self.count.div_ceil(WG)),
-                ];
+                self.encode_blocks(&mut encoder, offset, stamps.as_deref_mut());
+                let stages = [Stage::P2g, Stage::Grid, Stage::G2p];
                 match stamps.as_deref_mut() {
                     None => {
                         let mut pass = begin_pass(&mut encoder, "granular substep", None);
                         self.bind(&mut pass, offset);
-                        for (_, pipeline, groups) in stages {
-                            pass.set_pipeline(pipeline);
-                            dispatch_groups(&mut pass, groups);
+                        for stage in stages {
+                            self.dispatch_stage(&mut pass, stage);
                         }
                         if bodies > 0 {
                             pass.set_pipeline(&self.pipelines.body);
@@ -1047,7 +1182,7 @@ impl GranularWorld {
                         }
                     }
                     Some(s) => {
-                        for (stage, pipeline, groups) in stages {
+                        for stage in stages {
                             let (begin, end) = s.span(stage);
                             let mut pass = begin_pass(
                                 &mut encoder,
@@ -1055,8 +1190,7 @@ impl GranularWorld {
                                 Some((&s.set, begin, end)),
                             );
                             self.bind(&mut pass, offset);
-                            pass.set_pipeline(pipeline);
-                            dispatch_groups(&mut pass, groups);
+                            self.dispatch_stage(&mut pass, stage);
                         }
                         if bodies > 0 {
                             let mut pass = begin_pass(&mut encoder, "granular bodies", None);
@@ -1071,12 +1205,141 @@ impl GranularWorld {
             done += chunk;
             self.advance_colliders(chunk as f32 * substep);
         }
+        encoder.copy_buffer_to_buffer(&self.grid.counters, 0, &self.grid.readback, 0, 16);
         self.queue.submit(Some(encoder.finish()));
         self.time += f64::from(total);
         self.wrench_time = total;
         if !self.bodies.is_empty() {
             self.read_bodies(total)?;
         }
+        let [_, peak, overflow, _] = self.read_counters()?;
+        self.peak_blocks = peak;
+        let capacity = self.grid.capacity;
+        let lost = overflow != 0 || peak > capacity;
+        if lost || peak > capacity / 2 {
+            self.grow_grid(grown_capacity(peak.max(capacity)))?;
+        }
+        if lost {
+            self.redone_steps += 1;
+        }
+        Ok(!lost)
+    }
+
+    /// Clear the block table and activate the blocks under every particle stencil.
+    fn encode_blocks(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        offset: u32,
+        stamps: Option<&mut Stamps>,
+    ) {
+        encoder.clear_buffer(&self.grid.table, 0, None);
+        encoder.clear_buffer(&self.grid.counters, 0, Some(4));
+        {
+            let span = stamps.map(|s| {
+                let (begin, end) = s.span(Stage::Blocks);
+                (&s.set, begin, end)
+            });
+            let mut pass = begin_pass(encoder, "granular blocks", span);
+            self.bind(&mut pass, offset);
+            pass.set_pipeline(&self.pipelines.mark);
+            dispatch_groups(&mut pass, self.count.div_ceil(WG));
+            pass.set_pipeline(&self.pipelines.assign);
+            dispatch_groups(&mut pass, self.grid.table_len.div_ceil(WG));
+            pass.set_pipeline(&self.pipelines.args);
+            pass.dispatch_workgroups(1, 1, 1);
+            pass.set_pipeline(&self.pipelines.link);
+            dispatch_groups(&mut pass, (8 * self.grid.capacity).div_ceil(WG));
+        }
+        encoder.copy_buffer_to_buffer(&self.grid.args, 0, &self.grid.indirect, 0, 12);
+    }
+
+    fn dispatch_stage(&self, pass: &mut wgpu::ComputePass<'_>, stage: Stage) {
+        match stage {
+            Stage::P2g => {
+                pass.set_pipeline(&self.pipelines.p2g);
+                dispatch_groups(pass, self.count.div_ceil(WG));
+            }
+            Stage::Grid => {
+                pass.set_pipeline(&self.pipelines.grid);
+                pass.dispatch_workgroups_indirect(&self.grid.indirect, 0);
+                molla_core::gpu_metrics::record_dispatch();
+            }
+            Stage::G2p => {
+                pass.set_pipeline(&self.pipelines.g2p);
+                dispatch_groups(pass, self.count.div_ceil(WG));
+            }
+            Stage::Sort | Stage::Blocks => {}
+        }
+    }
+
+    /// Active blocks, peak blocks, overflow flag and padding from the last submitted step.
+    fn read_counters(&self) -> Result<[u32; 4]> {
+        let slice = self.grid.readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        self.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
+        rx.recv()
+            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?
+            .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
+        let counters = {
+            let mapped = slice
+                .get_mapped_range()
+                .map_err(|e| Error::Gpu(format!("granular block readback: {e}")))?;
+            let words: &[u32] = bytemuck::cast_slice(&mapped);
+            [words[0], words[1], words[2], words[3]]
+        };
+        self.grid.readback.unmap();
+        Ok(counters)
+    }
+
+    /// Count the blocks under the current particles and grow the grid until
+    /// they fill at most half of it; a full table counts only its own length.
+    fn measure_blocks(&mut self) -> Result<()> {
+        self.blocks_stale = false;
+        if self.count == 0 {
+            return Ok(());
+        }
+        let sort_len = self.count.div_ceil(SORT_BUCKET).max(1) * SORT_BUCKET;
+        loop {
+            let p = self.params_at(
+                self.config.max_substep,
+                0.0,
+                sort_len.min(self.config.max_particles),
+            );
+            molla_core::gpu_write_buffer!(self.queue, &self.params, 0, bytemuck::bytes_of(&p));
+            let mut encoder = self
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("granular block count"),
+                });
+            encoder.clear_buffer(&self.grid.counters, 0, None);
+            self.encode_blocks(&mut encoder, 0, None);
+            encoder.copy_buffer_to_buffer(&self.grid.counters, 0, &self.grid.readback, 0, 16);
+            self.queue.submit(Some(encoder.finish()));
+            let [active, _, overflow, _] = self.read_counters()?;
+            if overflow == 0 && active <= self.grid.capacity / 2 {
+                return Ok(());
+            }
+            self.grow_grid(grown_capacity(active.max(self.grid.capacity)))?;
+        }
+    }
+
+    /// Replace the grid storage with `capacity` empty block slots.
+    fn grow_grid(&mut self, capacity: u32) -> Result<()> {
+        let limit = self.device.limits().max_storage_buffer_binding_size;
+        if u64::from(capacity) * crate::grid::BLOCK_NODES * 16 > limit {
+            return Err(Error::Gpu(format!(
+                "a granular grid of {capacity} blocks exceeds the device binding limit of {limit} bytes"
+            )));
+        }
+        self.grid = BlockGrid::new(&self.device, capacity);
+        self.bg_grid = self
+            .grid
+            .bind_group(&self.device, &self.layout_grid, &self.wrench);
         Ok(())
     }
 
@@ -1111,7 +1374,7 @@ impl GranularWorld {
         Ok(())
     }
 
-    fn params_at(&self, dt: f32, time: f32, sort_len: u32, stamp: u32) -> Params {
+    fn params_at(&self, dt: f32, time: f32, sort_len: u32) -> Params {
         let c = &self.config;
         Params {
             origin: c.grid_origin(),
@@ -1128,10 +1391,10 @@ impl GranularWorld {
             time,
             colliders: (self.colliders.len() + self.bodies.len()) as u32,
             sort_len,
-            stamp,
+            table_mask: self.grid.table_len - 1,
             floor_friction: c.floor_friction,
             bodies: self.bodies.len() as u32,
-            _pad: 0,
+            capacity: self.grid.capacity,
         }
     }
 
@@ -1364,6 +1627,7 @@ fn begin_pass<'e>(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
     Sort,
+    Blocks,
     P2g,
     Grid,
     G2p,
@@ -1391,6 +1655,8 @@ pub struct StepProfile {
     /// Reorderings performed (key build, radix sort and permutation).
     pub sorts: u32,
     pub sort_ms: f64,
+    /// Block activation: table clear, stencil marking and slot assignment.
+    pub blocks_ms: f64,
     pub p2g_ms: f64,
     pub grid_ms: f64,
     pub g2p_ms: f64,
@@ -1398,6 +1664,6 @@ pub struct StepProfile {
 
 impl StepProfile {
     pub fn total_ms(&self) -> f64 {
-        self.sort_ms + self.p2g_ms + self.grid_ms + self.g2p_ms
+        self.sort_ms + self.blocks_ms + self.p2g_ms + self.grid_ms + self.g2p_ms
     }
 }

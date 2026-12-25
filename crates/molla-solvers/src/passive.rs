@@ -1,6 +1,6 @@
 //! Passive forces of the modelling layer: per-body gravity compensation,
 //! fluid forces (MuJoCo inertia-box and ellipsoid models) and joint springs.
-//! Tendon springs and dampers live in [`crate::tendon_forces`].
+//! Tendon springs and dampers live in [`mod@crate::tendon_forces`].
 
 use molla_core::{BodyId, Result};
 use molla_math::dense3::eig3_sym;

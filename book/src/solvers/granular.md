@@ -2,7 +2,7 @@
 
 `molla-granular` (re-exported as `molla::granular`) simulates sand, soil,
 gravel and grain on the GPU. The medium is a set of material points advanced
-with MLS-MPM and affine (APIC) transfers on a dense background grid.
+with MLS-MPM and affine (APIC) transfers on a block-sparse background grid.
 
 | Piece | What it does |
 |---|---|
@@ -45,6 +45,19 @@ let grains = sand.read_particles()?;
 substep count. Colliders and bodies act on grid nodes; `body_load(id)` is the
 mean wrench the medium exerted on a body over the last step, with torque
 about the collider centre.
+
+## Sparse grid
+
+The grid stores only the 4x4x4 node blocks that particle stencils touch, so
+memory follows the grains rather than the domain box: a heap in a 60 m box
+takes the same storage as in a 0.8 m one. Each substep hashes the blocks
+under the particles into slots, then runs the grid update over the active
+slots only. The slot count starts at `block_capacity` and doubles whenever a
+step fills more than half of it. Each step first copies the particles to a
+checkpoint; a step that outgrows the grid is rolled back to it, the grid
+grows, and the step runs again, so only running out of device memory is an
+error. `grid_usage()` reports the peak block count, the steps run again and
+the bytes held by the grid, the particles and the checkpoint.
 
 ## Coupling with `RigidWorld`
 
