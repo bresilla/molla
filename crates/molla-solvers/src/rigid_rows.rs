@@ -15,6 +15,13 @@ const HARDNESS: Real = 1e-6;
 const DISK_HARDNESS: Real = 1e-6;
 const PASSES: usize = 32;
 const TOLERANCE: Real = 1e-10;
+/// Cost-relative half Newton decrement at which an inner solve stops. A pass
+/// moves a hard row's target by `R df`, which adds `R df^2 / 2` to the
+/// decrement; reaching `TOLERANCE` on a row carrying a fraction `1e-3` of the
+/// largest of about `1e3` rows' forces, with `R = HARDNESS` times its mass
+/// response, takes a decrement of `TOLERANCE^2 1e-6 / (HARDNESS 1e3)`, which
+/// is `1e-23`; one decade below it.
+const NEWTON_TOLERANCE: Real = 1e-24;
 pub(crate) const CAPTURE_SPEED: Real = 1e-4;
 const STICK_SPEED: Real = 1e-9;
 const INERT: Real = 1e-12;
@@ -53,7 +60,10 @@ pub struct RowSolveStats {
     pub newton_iterations: usize,
     /// Largest target violation of an exact row over that row's own scale.
     pub residual: Real,
+    /// Every solve met the tolerance or stalled within the accepted residual.
     pub converged: bool,
+    /// Solves whose passes stopped on a stalled residual.
+    pub stalled: usize,
 }
 
 impl Default for RowSolveStats {
@@ -64,6 +74,7 @@ impl Default for RowSolveStats {
             newton_iterations: 0,
             residual: 0.0,
             converged: true,
+            stalled: 0,
         }
     }
 }
@@ -75,6 +86,7 @@ impl RowSolveStats {
         self.newton_iterations += other.newton_iterations;
         self.residual = self.residual.max(other.residual);
         self.converged &= other.converged;
+        self.stalled += other.stalled;
     }
 }
 
@@ -455,7 +467,7 @@ fn solve_rows(
     let config = ConvexSolverConfig {
         solver: ConstraintSolverKind::Newton,
         iterations: 64,
-        tolerance: 1e-14,
+        tolerance: NEWTON_TOLERANCE,
         ls_tolerance: 1e-10,
         ..ConvexSolverConfig::default()
     };
@@ -517,6 +529,7 @@ fn solve_rows(
             newton_iterations: exact.newton_iterations,
             residual: exact.residual,
             converged: exact.converged,
+            stalled: usize::from(exact.stalled),
         });
         for (r, v) in velocity.iter_mut().enumerate() {
             *v = free[r] + unit * terms[r].iter().map(|&(k, j)| j * out.qacc[k]).sum::<Real>();

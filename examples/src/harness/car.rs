@@ -15,6 +15,9 @@ use std::sync::Arc;
 
 pub const G: f64 = 9.81;
 
+/// Height of tyre and track marks over the ground markings they cross (m).
+pub const MARK: f64 = 0.005;
+
 /// Tyre for a wheel of `radius` under a static `load`.
 pub type Tyre = fn(f64, f64) -> Arc<dyn TireModel>;
 
@@ -338,7 +341,7 @@ impl SkidMarks {
             let s = slip(o.slip_ratio, o.slip_angle);
             if o.in_contact && sample.dt > 0.0 && s > threshold {
                 let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
-                self.marks.push((o.contact_point.with_y(0.004), along, s));
+                self.marks.push((o.contact_point.with_y(MARK), along, s));
             }
         }
     }

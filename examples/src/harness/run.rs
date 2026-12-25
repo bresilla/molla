@@ -11,13 +11,33 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-/// Default wall-clock budget for one scene run (s).
+/// Default budget for one scene run (s): process CPU time, or wall time for GPU scenes.
 pub const BUDGET: f64 = 300.0;
+
+/// Wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts even
+/// though its CPU time is under budget (a run blocked without computing).
+pub const BACKSTOP: f64 = 10.0;
+
+/// Longest single wait for the stepping thread before the budget is looked at again (s).
+const POLL: f64 = 0.05;
+
+/// CPU time of this process over all its threads (s).
+pub fn cpu_seconds() -> f64 {
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime only writes the timespec behind this valid pointer.
+    unsafe { libc::clock_gettime(libc::CLOCK_PROCESS_CPUTIME_ID, &mut t) };
+    t.tv_sec as f64 + 1e-9 * t.tv_nsec as f64
+}
 
 /// Result of one full run of a scene.
 pub struct Outcome {
     pub frames: usize,
     pub seconds: f64,
+    /// Process CPU time spent by the run (s).
+    pub cpu: f64,
     pub wall: f64,
     pub halted: Option<String>,
     pub checks: Vec<Check>,
@@ -30,10 +50,11 @@ impl Outcome {
 
     pub fn print(&self, name: &str) {
         println!(
-            "{name:<18} {}  ({:.2} s simulated, {} frames, {:.1} s wall)",
+            "{name:<18} {}  ({:.2} s simulated, {} frames, {:.1} s CPU, {:.1} s wall)",
             if self.pass() { "PASS" } else { "FAIL" },
             self.seconds,
             self.frames,
+            self.cpu,
             self.wall
         );
         if let Some(reason) = &self.halted {
@@ -108,8 +129,10 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
 
 /// Step `spec` for `seconds`, calling `frame` with each frame's canvas and time.
 ///
-/// A step error or a spent wall budget halts the simulation: the remaining frames repeat the
-/// last state and the run fails the "simulated time completed" check.
+/// A step error or a spent budget halts the simulation: the remaining frames repeat the last
+/// state and the run fails the "simulated time completed" check. The budget counts process
+/// CPU time, so box load does not change the result; GPU scenes count wall time, which also
+/// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
 fn drive(
     spec: &'static Spec,
     seconds: f64,
@@ -118,7 +141,19 @@ fn drive(
     draw: bool,
 ) -> Result<Outcome> {
     let start = Instant::now();
-    let deadline = start + Duration::from_secs_f64(budget.max(0.0));
+    let cpu0 = cpu_seconds();
+    let (clock, backstop) = if spec.gpu {
+        ("wall", budget)
+    } else {
+        ("CPU", BACKSTOP * budget)
+    };
+    let spent = || {
+        if spec.gpu {
+            start.elapsed().as_secs_f64()
+        } else {
+            cpu_seconds() - cpu0
+        }
+    };
     let dt = 1.0 / f64::from(FPS);
     let frames = (seconds * f64::from(FPS)).round() as usize;
     let stop = Arc::new(AtomicBool::new(false));
@@ -134,7 +169,21 @@ fn drive(
     let mut last: Option<Canvas> = None;
     let mut scene_checks = None;
     loop {
-        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        let (used, wall) = (spent(), start.elapsed().as_secs_f64());
+        let over = if used >= budget {
+            Some(format!("{clock} budget {budget:.0} s"))
+        } else if wall >= backstop {
+            Some(format!("wall backstop {backstop:.0} s"))
+        } else {
+            None
+        };
+        if let Some(limit) = over {
+            stop.store(true, Ordering::Relaxed);
+            halted = Some(format!("{limit} spent at t = {simulated:.3} s"));
+            break;
+        }
+        let wait = (budget - used).min(backstop - wall).clamp(0.0, POLL);
+        match rx.recv_timeout(Duration::from_secs_f64(wait)) {
             Ok(Event::Frame {
                 canvas,
                 sample,
@@ -155,13 +204,7 @@ fn drive(
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
-            Err(RecvTimeoutError::Timeout) => {
-                stop.store(true, Ordering::Relaxed);
-                halted = Some(format!(
-                    "wall budget {budget:.0} s spent at t = {simulated:.3} s"
-                ));
-                break;
-            }
+            Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 halted.get_or_insert_with(|| "stepping thread stopped without results".into());
                 break;
@@ -190,6 +233,7 @@ fn drive(
     Ok(Outcome {
         frames,
         seconds: simulated,
+        cpu: cpu_seconds() - cpu0,
         wall: start.elapsed().as_secs_f64(),
         halted,
         checks,
@@ -200,15 +244,23 @@ pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome>
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
-/// Record `spec` to `path` and write `path.txt` with the description and verify numbers.
-pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Result<Outcome> {
+/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, and
+/// write `path.txt` with the description and verify numbers.
+pub fn record(
+    spec: &'static Spec,
+    path: &Path,
+    seconds: f64,
+    budget: f64,
+    zoom_out: f64,
+) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
     let outcome = drive(
         spec,
         seconds,
         budget,
         |canvas, time| {
-            let mut camera = spec.view.at(time);
+            let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
+            camera.distance *= zoom_out;
             if let Some(focus) = canvas.focus {
                 camera.target = focus;
             }
@@ -276,6 +328,93 @@ mod tests {
         }
     }
 
+    /// Spends 20 ms per step asleep, or 20 ms of CPU time when `busy`.
+    struct Load {
+        busy: bool,
+    }
+
+    impl Scene for Load {
+        fn step(&mut self, _dt: f64) -> Result<()> {
+            if self.busy {
+                let until = cpu_seconds() + 0.02;
+                while cpu_seconds() < until {
+                    std::hint::spin_loop();
+                }
+            } else {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(())
+        }
+        fn draw(&self, _canvas: &mut Canvas) {}
+        fn sample(&self) -> Result<Sample> {
+            Ok(Sample {
+                finite: true,
+                energy: None,
+                clearance: None,
+            })
+        }
+        fn checks(&self) -> Vec<Check> {
+            Vec::new()
+        }
+    }
+
+    const SLEEPER: Spec = Spec {
+        name: "sleeper",
+        build: || Ok(Box::new(Load { busy: false })),
+        ..FAULTY
+    };
+
+    const SPINNER: Spec = Spec {
+        name: "spinner",
+        build: || Ok(Box::new(Load { busy: true })),
+        ..FAULTY
+    };
+
+    const GPU_SLEEPER: Spec = Spec {
+        name: "gpu sleeper",
+        gpu: true,
+        ..SLEEPER
+    };
+
+    /// Runs in a child process, so no other test's CPU time lands in the budget.
+    #[test]
+    fn budgets_count_cpu_time_and_gpu_scenes_wall_time() {
+        const CHILD: &str = "MOLLA_EXAMPLES_BUDGET_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "harness::run::tests::budgets_count_cpu_time_and_gpu_scenes_wall_time",
+                    "--exact",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "budget child failed:\n{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            return;
+        }
+        let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
+        let asleep = verify(&SLEEPER, 1.0, 0.3).unwrap();
+        assert!(asleep.pass(), "{}", halted(&asleep));
+        assert!(
+            asleep.wall > 0.3 && asleep.cpu < 0.3,
+            "{} {}",
+            asleep.wall,
+            asleep.cpu
+        );
+        let busy = verify(&SPINNER, 1.0, 0.3).unwrap();
+        assert!(!busy.pass() && halted(&busy).contains("CPU budget"));
+        let gpu = verify(&GPU_SLEEPER, 1.0, 0.3).unwrap();
+        assert!(!gpu.pass() && halted(&gpu).contains("wall budget"));
+        let blocked = verify(&SLEEPER, 1.0, 0.3 / BACKSTOP).unwrap();
+        assert!(!blocked.pass() && halted(&blocked).contains("wall backstop"));
+    }
+
     const FAULTY: Spec = Spec {
         name: "faulty",
         about: "",
@@ -301,7 +440,7 @@ mod tests {
         assert!((failed.seconds - 2.0 / 30.0).abs() < 1e-12);
         let starved = verify(crate::catalog::scenes().next().unwrap(), 1.0, 0.0).unwrap();
         assert!(!starved.pass());
-        assert!(starved.halted.as_deref().unwrap().contains("wall budget"));
+        assert!(starved.halted.as_deref().unwrap().contains("CPU budget"));
         let full = verify(crate::catalog::scenes().next().unwrap(), 0.5, BUDGET).unwrap();
         assert!(
             full.halted.is_none() && full.checks[0].pass(),

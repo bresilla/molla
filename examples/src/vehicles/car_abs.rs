@@ -165,10 +165,10 @@ impl Scene for Braking {
                 let z = b.z;
                 canvas.quad(
                     [
-                        Vec3::new(b.x - 0.1, 0.006, z - 1.2),
-                        Vec3::new(b.x + 0.1, 0.006, z - 1.2),
-                        Vec3::new(b.x + 0.1, 0.006, z + 1.2),
-                        Vec3::new(b.x - 0.1, 0.006, z + 1.2),
+                        Vec3::new(b.x - 0.1, car::MARK, z - 1.2),
+                        Vec3::new(b.x + 0.1, car::MARK, z - 1.2),
+                        Vec3::new(b.x + 0.1, car::MARK, z + 1.2),
+                        Vec3::new(b.x - 0.1, car::MARK, z + 1.2),
                     ],
                     Vec3::new(b.x, -1.0, z),
                     palette::IVORY,

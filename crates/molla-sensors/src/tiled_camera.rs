@@ -19,6 +19,10 @@
 
 use crate::camera_light::{CameraLight, CameraLights, LightKind, SHADOW_BIAS};
 use crate::camera_model::{CameraModel, Intrinsics, Lens};
+use crate::camera_motion::{MotionOutputs, MotionPass, MotionVector};
+use crate::camera_noise::CameraNoise;
+use crate::camera_shutter::CameraShutter;
+use crate::lidar::ScanMotion;
 use crate::{
     CameraStorageUsage, TiledCameraLimits,
     device_results::{
@@ -33,8 +37,9 @@ use crate::{
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_kernels::{
-    CameraAccumulateBindings, CameraAccumulateKernel, CameraRaysBindings, CameraRaysKernel,
-    CameraRaysParams, CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
+    CameraAccumulateBindings, CameraAccumulateKernel, CameraMotionParams, CameraNoiseBindings,
+    CameraNoiseKernel, CameraNoiseParams, CameraRaysBindings, CameraRaysKernel, CameraRaysParams,
+    CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
     CameraShadowBindings, CameraShadowKernel, CameraShadowParams, MAX_SHADE_LIGHTS,
 };
 use molla_math::{Quat, Real, Transform, Vec3};
@@ -57,10 +62,13 @@ pub struct CameraDispatchStats {
     pub trace_preparations: u64,
     pub accumulator_preparations: u64,
     pub accumulator_buffer_allocations: u64,
+    pub motion_passes: u64,
+    pub motion_preparations: u64,
+    pub noise_passes: u64,
 }
 
-/// Channels: depth, color, normal, albedo, shape ID, HDR color; disabled channels have
-/// empty ranges.
+/// Channels: depth, color, normal, albedo, shape ID, HDR color, motion, body ID; disabled
+/// channels have empty ranges.
 pub struct EncodedCamera {
     pub frame: EncodedSensorFrame,
     pub width: u32,
@@ -71,6 +79,10 @@ pub struct EncodedCamera {
 }
 
 const MAX_APERTURE_SAMPLES: u32 = 1024;
+
+#[path = "camera_boxes.rs"]
+mod boxes;
+pub use boxes::{Box3D, PixelBox, ShapeBoxes};
 
 /// Bitmask of which output channels [`TiledCamera::dispatch`] should
 /// write each frame. Channels not in the mask are left untouched in
@@ -91,8 +103,12 @@ impl CameraChannels {
     pub const SHAPE_INDEX: Self = Self(1 << 4);
     /// Linear, unclamped radiance; COLOR is this clamped to `[0, 1]` and packed to RGBA8.
     pub const HDR_COLOR: Self = Self(1 << 5);
+    /// Image motion since the camera's previous frame; see [`MotionVector`].
+    pub const MOTION: Self = Self(1 << 6);
+    /// Body index of the hit shape, [`crate::WORLD_BODY_ID`] for surfaces without a body.
+    pub const BODY_INDEX: Self = Self(1 << 7);
 
-    /// All six channels enabled. Convenient default for the viewer
+    /// All eight channels enabled. Convenient default for the viewer
     /// demo that wants to show every thumbnail.
     pub const ALL: Self = Self(
         Self::COLOR.0
@@ -100,7 +116,9 @@ impl CameraChannels {
             | Self::NORMAL.0
             | Self::ALBEDO.0
             | Self::SHAPE_INDEX.0
-            | Self::HDR_COLOR.0,
+            | Self::HDR_COLOR.0
+            | Self::MOTION.0
+            | Self::BODY_INDEX.0,
     );
 
     /// Empty mask — useful as the initial value before bitwise-OR'ing
@@ -176,6 +194,10 @@ pub struct TiledCameraConfig {
     /// Sensor mask bits a shape must share to appear in the image or cast a shadow in it;
     /// see [`crate::SensorScene::set_shape_sensor_masks`].
     pub view_mask: u32,
+    /// Sensor noise on the colour, HDR colour and depth images; see [`CameraNoise`].
+    pub noise: CameraNoise,
+    /// Rolling shutter and exposure of moving cameras; see [`TiledCamera::set_camera_motion`].
+    pub shutter: CameraShutter,
 }
 
 impl TiledCameraConfig {
@@ -212,7 +234,30 @@ impl TiledCameraConfig {
             lens_radius: 0.0,
             focal_distance: self.optics.focal_distance_m,
             aperture_offset: [0.0, 0.0],
+            line_time: self.shutter.line_time,
+            time: 0.0,
+            moving: false,
         }
+    }
+
+    /// Samples a dispatch averages into the colour channels: aperture samples with depth of
+    /// field, exposure samples with motion blur, the larger count with both, and one sample
+    /// without the colour channel.
+    pub fn samples(&self) -> u32 {
+        if !self.channels.contains(CameraChannels::COLOR) {
+            return 1;
+        }
+        let aperture = if self.optics.lens_diameter_m > 0.0 {
+            self.optics.aperture_samples
+        } else {
+            1
+        };
+        let exposure = if self.shutter.blurs() {
+            self.shutter.samples
+        } else {
+            1
+        };
+        aperture.max(exposure).max(1)
     }
 }
 
@@ -281,6 +326,8 @@ impl Default for TiledCameraConfig {
             intrinsics: None,
             lens: Lens::Pinhole,
             view_mask: u32::MAX,
+            noise: CameraNoise::NONE,
+            shutter: CameraShutter::GLOBAL,
         }
     }
 }
@@ -303,11 +350,15 @@ pub struct TiledCamera {
     shade_kernel: CameraShadeKernel,
     raycaster: Raycaster,
     shadow: Option<ShadowPass>,
+    motion: Option<MotionPass>,
+    noise_kernel: Option<CameraNoiseKernel>,
+    noise_bindings: BindingsCache<CameraNoiseBindings>,
+    noise_frame: u32,
     rays_bindings: Option<CameraRaysBindings>,
     shade_bindings: BindingsCache<CameraShadeBindings>,
     direct_shade: BindingsCache<CameraShadeBindings>,
     direct_accumulation: BindingsCache<CameraAccumulateBindings>,
-    channel_stamps: [Option<SceneStamp>; 6],
+    channel_stamps: [Option<SceneStamp>; 8],
     accumulator: Option<CameraAccumulateKernel>,
     dispatch_stats: CameraDispatchStats,
 
@@ -315,6 +366,10 @@ pub struct TiledCamera {
     /// dispatch; the pose array is small (`num_cameras` entries).
     poses: Buffer<Transform>,
     pose_upload: Vec<<Transform as BufferElement>::Gpu>,
+    /// Linear then angular velocity of each camera, world axes; see [`Self::set_camera_motion`].
+    motions: Buffer<Vec3>,
+    motion_upload: Vec<<Vec3 as BufferElement>::Gpu>,
+    motions_dirty: bool,
     /// Per-camera ray world, -1 for every world.
     worlds: Vec<i32>,
     empty_color: Buffer<Vec3>,
@@ -495,7 +550,44 @@ fn shade_params(
         hdr_weight: 1.0 / samples as f32,
         accumulate_hdr: sample != 0,
         planar_depth: config.depth == CameraDepth::Planar,
+        line_time: config.shutter.line_time,
+        time: config.shutter.sample_time(sample, samples),
+        moving: config.shutter.is_moving(),
     }
+}
+
+/// Ray parameters of aperture and exposure `sample` out of `samples`.
+fn sample_rays(
+    config: &TiledCameraConfig,
+    cameras: u32,
+    sample: u32,
+    samples: u32,
+) -> CameraRaysParams {
+    CameraRaysParams {
+        lens_radius: config.optics.lens_diameter_m * 0.5,
+        aperture_offset: if sample == 0 {
+            [0.0, 0.0]
+        } else {
+            concentric_disc_sample(sample, samples)
+        },
+        time: config.shutter.sample_time(sample, samples),
+        moving: config.shutter.is_moving(),
+        ..config.rays_params(cameras)
+    }
+}
+
+/// Upload camera velocities set since the last upload.
+fn upload_motions(
+    motions: &mut Buffer<Vec3>,
+    scratch: &mut Vec<<Vec3 as BufferElement>::Gpu>,
+    dirty: &mut bool,
+    queue: &wgpu::Queue,
+) -> Result<()> {
+    if *dirty {
+        motions.upload_with_scratch(queue, scratch)?;
+        *dirty = false;
+    }
+    Ok(())
 }
 
 impl TiledCamera {
@@ -558,13 +650,17 @@ impl TiledCamera {
         let storage_usage =
             limits.check(config.width, config.height, num_cameras, &device.limits())?;
         if config.lights.casts_shadows() {
-            limits.check_shadows(&storage_usage)?;
+            limits.check_lazy(&storage_usage, true, false)?;
         }
         let n_pixels = storage_usage.pixels as usize;
         let mut raycaster = Raycaster::new_with_limits(engine, n_pixels as u32, limits.ray_limits)?;
         raycaster.set_view_mask(config.view_mask)?;
         let mut poses = Buffer::from_vec(
             crate::host_arrays::filled(num_cameras, Transform::IDENTITY)?,
+            BufferUsage::Storage,
+        );
+        let mut motions = Buffer::from_vec(
+            crate::host_arrays::filled(2 * num_cameras, Vec3::ZERO)?,
             BufferUsage::Storage,
         );
         let mut empty_color = Buffer::from_vec(
@@ -600,6 +696,7 @@ impl TiledCamera {
             Buffer::from_vec(crate::host_arrays::filled(1, 0_u32)?, BufferUsage::Storage);
 
         poses.ensure_device(&device)?;
+        motions.ensure_device(&device)?;
         empty_color.ensure_device(&device)?;
         depth.ensure_device(&device)?;
         color.ensure_device(&device)?;
@@ -611,6 +708,8 @@ impl TiledCamera {
 
         let mut pose_upload = crate::host_arrays::reserved(num_cameras)?;
         poses.upload_with_scratch(&queue, &mut pose_upload)?;
+        let mut motion_upload = crate::host_arrays::reserved(2 * num_cameras)?;
+        motions.upload_with_scratch(&queue, &mut motion_upload)?;
         empty_color.upload(&queue)?;
         depth.upload(&queue)?;
         color.upload(&queue)?;
@@ -627,7 +726,7 @@ impl TiledCamera {
             shade_bindings: BindingsCache::new(),
             direct_shade: BindingsCache::with_capacity(128),
             direct_accumulation: BindingsCache::with_capacity(128),
-            channel_stamps: [None; 6],
+            channel_stamps: [None; 8],
             accumulator: None,
             dispatch_stats: CameraDispatchStats::default(),
             config,
@@ -638,11 +737,18 @@ impl TiledCamera {
             shade_kernel: CameraShadeKernel::new(&device),
             poses,
             pose_upload,
+            motions,
+            motion_upload,
+            motions_dirty: false,
             worlds: crate::host_arrays::filled(num_cameras, -1)?,
             empty_color,
             empty_mask,
             raycaster,
             shadow: None,
+            motion: None,
+            noise_kernel: None,
+            noise_bindings: BindingsCache::new(),
+            noise_frame: 0,
             depth,
             color,
             normal,
@@ -661,7 +767,7 @@ impl TiledCamera {
         self.storage_usage
     }
 
-    pub(crate) fn output_specs(&self) -> [SensorChannelSpec; 6] {
+    pub(crate) fn output_specs(&self) -> [SensorChannelSpec; 8] {
         let pixels = (self.config.width as usize)
             .checked_mul(self.config.height as usize)
             .and_then(|pixels| pixels.checked_mul(self.num_cameras as usize))
@@ -673,6 +779,8 @@ impl TiledCamera {
             SensorChannelSpec::of::<u32>(pixels),
             SensorChannelSpec::of::<u32>(pixels),
             SensorChannelSpec::of::<Vec3>(pixels),
+            SensorChannelSpec::of::<MotionVector>(pixels),
+            SensorChannelSpec::of::<u32>(pixels),
         ]
     }
 
@@ -685,7 +793,8 @@ impl TiledCamera {
     fn prepare_shadows(&mut self, engine: &Engine, pixels: usize) -> Result<bool> {
         let shadows = self.config.lights.casts_shadows();
         if shadows && self.shadow.is_none() {
-            self.limits.check_shadows(&self.storage_usage)?;
+            self.limits
+                .check_lazy(&self.storage_usage, true, self.owns_motion())?;
             self.shadow = Some(ShadowPass::new(
                 engine,
                 pixels,
@@ -694,6 +803,106 @@ impl TiledCamera {
             )?);
         }
         Ok(shadows)
+    }
+
+    /// Whether the active channels need the motion kernel.
+    fn tracks_motion(&self) -> bool {
+        let bits = CameraChannels::MOTION.0 | CameraChannels::BODY_INDEX.0;
+        self.config.channels.bits() & bits != 0
+    }
+
+    fn owns_motion(&self) -> bool {
+        self.motion
+            .as_ref()
+            .is_some_and(|pass| pass.outputs.is_some())
+    }
+
+    /// Allocate the motion pass, and with `owned` the raw dispatch outputs, once motion or body
+    /// ids are requested; returns whether to run it. A frame without either restarts motion.
+    fn prepare_motion(&mut self, queue: &wgpu::Queue, owned: bool, pixels: usize) -> Result<bool> {
+        if !self.tracks_motion() {
+            if let Some(pass) = &mut self.motion {
+                pass.reset();
+            }
+            return Ok(false);
+        }
+        if owned && !self.owns_motion() {
+            self.limits
+                .check_lazy(&self.storage_usage, self.shadow.is_some(), true)?;
+        }
+        let cameras = self.num_cameras;
+        let device = &self.device;
+        let pass = self
+            .motion
+            .get_or_insert_with(|| MotionPass::new(device, cameras));
+        if owned && pass.outputs.is_none() {
+            pass.outputs = Some(MotionOutputs::new(device, queue, pixels)?);
+        }
+        Ok(true)
+    }
+
+    /// Noise parameters of the next frame, or `None` when it draws no noise.
+    fn noise_params(&self) -> Option<CameraNoiseParams> {
+        let noisy = CameraChannels::COLOR.0 | CameraChannels::DEPTH.0 | CameraChannels::HDR_COLOR.0;
+        let channels = self.config.channels.bits() & noisy;
+        let noise = self.config.noise;
+        (!noise.is_none() && channels != 0).then_some(CameraNoiseParams {
+            width: self.config.width,
+            height: self.config.height,
+            camera_count: self.num_cameras,
+            channels,
+            seed: noise.seed,
+            frame: self.noise_frame,
+            photons: noise.photons,
+            read: noise.read,
+            depth: noise.depth,
+        })
+    }
+
+    /// Add the configured noise to the `[color, hdr, depth]` outputs of a frame and advance
+    /// the noise frame; returns the passes encoded.
+    fn encode_noise(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        buffers: [&wgpu::Buffer; 3],
+    ) -> Result<u64> {
+        let Some(params) = self.noise_params() else {
+            return Ok(0);
+        };
+        let kernel = self
+            .noise_kernel
+            .get_or_insert_with(|| CameraNoiseKernel::new(device));
+        let (bindings, _) = self.noise_bindings.try_get_or_prepare(
+            |bindings| bindings.matches(buffers),
+            || kernel.prepare(device, buffers),
+        )?;
+        kernel.encode_prepared(queue, encoder, bindings, params)?;
+        self.noise_frame = self.noise_frame.wrapping_add(1);
+        self.dispatch_stats.noise_passes += 1;
+        Ok(1)
+    }
+
+    /// Noise frame index the next noisy frame draws with; see [`CameraNoise`].
+    pub fn noise_frame(&self) -> u32 {
+        self.noise_frame
+    }
+
+    pub fn set_noise_frame(&mut self, frame: u32) {
+        self.noise_frame = frame;
+    }
+
+    fn motion_params(&self, model: &Model, state: &State) -> Result<CameraMotionParams> {
+        let count = |n: usize| {
+            u32::try_from(n).map_err(|_| Error::Solver("camera motion: too many bodies".into()))
+        };
+        Ok(CameraMotionParams {
+            rays: self.config.rays_params(self.num_cameras),
+            shape_count: count(model.shape_count)?,
+            body_count: count(state.body_q.len())?,
+            channels: self.config.channels.bits(),
+        })
     }
 
     pub fn output_pool(
@@ -790,6 +999,11 @@ impl TiledCamera {
         batch.check_engine(engine)?;
         let (pixels, shape_count) = self.preflight_scene(engine, scene, state, stamp)?;
         let shadows = self.shades() && self.prepare_shadows(engine, pixels)?;
+        let queue = engine
+            .queue()
+            .ok_or_else(|| Error::Gpu("camera: no GPU queue".into()))?;
+        let motion = self.prepare_motion(queue, false, pixels)?;
+        let motion_params = self.motion_params(&scene.model, state)?;
         let specs = self.output_specs();
         let ranges = [
             CameraChannels::DEPTH,
@@ -798,6 +1012,8 @@ impl TiledCamera {
             CameraChannels::ALBEDO,
             CameraChannels::SHAPE_INDEX,
             CameraChannels::HDR_COLOR,
+            CameraChannels::MOTION,
+            CameraChannels::BODY_INDEX,
         ]
         .map(|channel| {
             0..if self.config.channels.contains(channel) {
@@ -816,6 +1032,12 @@ impl TiledCamera {
                     return Ok(0);
                 }
                 upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
+                upload_motions(
+                    &mut self.motions,
+                    &mut self.motion_upload,
+                    &mut self.motions_dirty,
+                    queue,
+                )?;
                 let hits = self.raycaster.device_hits(pixels);
                 let buffers = [
                     hits.distance.device_buffer()?,
@@ -838,6 +1060,7 @@ impl TiledCamera {
                     &outputs[4],
                     &outputs[5],
                     self.poses.device_buffer_current()?,
+                    self.motions.device_buffer_current()?,
                 ];
                 let (shade_bindings, prepared) = self.direct_shade.try_get_or_prepare(
                     |bindings| bindings.matches(buffers),
@@ -851,21 +1074,15 @@ impl TiledCamera {
                             self.poses.device_buffer_current()?,
                             hits.origins.device_buffer()?,
                             hits.directions.device_buffer()?,
+                            self.motions.device_buffer_current()?,
                         ],
                         MAX_APERTURE_SAMPLES,
                     )?);
                     self.dispatch_stats.rays_preparations += 1;
                 }
                 let rays_bindings = self.rays_bindings.as_ref().expect("prepared camera rays");
-                let lens_radius = self.config.optics.lens_diameter_m * 0.5;
-                let use_accumulation = lens_radius > 0.0
-                    && self.config.optics.aperture_samples > 1
-                    && self.config.channels.contains(CameraChannels::COLOR);
-                let samples = if use_accumulation {
-                    self.config.optics.aperture_samples
-                } else {
-                    1
-                };
+                let samples = self.config.samples();
+                let use_accumulation = samples > 1;
                 let accumulation = if use_accumulation {
                     if self.accumulator.is_none() {
                         self.accumulator = Some(CameraAccumulateKernel::new(
@@ -893,15 +1110,7 @@ impl TiledCamera {
                         encoder,
                         rays_bindings,
                         sample,
-                        CameraRaysParams {
-                            lens_radius,
-                            aperture_offset: if sample == 0 {
-                                [0.0, 0.0]
-                            } else {
-                                concentric_disc_sample(sample, samples)
-                            },
-                            ..self.config.rays_params(self.num_cameras)
-                        },
+                        sample_rays(&self.config, self.num_cameras, sample, samples),
                     )?;
                     dispatches += self.raycaster.encode_camera_sample(
                         engine,
@@ -944,6 +1153,23 @@ impl TiledCamera {
                         ),
                     )?;
                     dispatches += 2;
+                    if sample == 0 && motion {
+                        let hits = self.raycaster.device_hits(pixels);
+                        let pass = self.motion.as_mut().expect("prepared motion pass");
+                        self.dispatch_stats.motion_preparations += pass.encode(
+                            device,
+                            queue,
+                            encoder,
+                            &scene.model,
+                            state,
+                            [hits.shape.device_buffer()?, hits.point.device_buffer()?],
+                            self.poses.device_buffer_current()?,
+                            Some([&outputs[6], &outputs[7]]),
+                            motion_params,
+                        )?;
+                        self.dispatch_stats.motion_passes += 1;
+                        dispatches += 1;
+                    }
                     if let Some((kernel, bindings)) = accumulation {
                         kernel.encode_accumulate_prepared(encoder, bindings);
                         dispatches += 1;
@@ -955,6 +1181,12 @@ impl TiledCamera {
                     self.dispatch_stats.accumulation_passes += samples as u64;
                     self.dispatch_stats.resolve_passes += 1;
                 }
+                dispatches += self.encode_noise(
+                    device,
+                    queue,
+                    encoder,
+                    [&outputs[1], &outputs[5], &outputs[0]],
+                )?;
                 self.dispatch_stats.ray_passes += samples as u64;
                 self.dispatch_stats.trace_passes += samples as u64;
                 Ok(dispatches)
@@ -998,7 +1230,8 @@ impl TiledCamera {
             ));
         }
         if config.lights.casts_shadows() && self.shadow.is_none() {
-            self.limits.check_shadows(&self.storage_usage)?;
+            self.limits
+                .check_lazy(&self.storage_usage, true, self.owns_motion())?;
         }
         self.raycaster.set_view_mask(config.view_mask)?;
         if let Some(shadow) = &mut self.shadow {
@@ -1023,6 +1256,36 @@ impl TiledCamera {
         let host = self.poses.host_mut()?;
         host[idx] = pose;
         Ok(())
+    }
+
+    /// Set the velocity of camera `idx` over a frame, in world axes about the camera origin.
+    /// With a moving [`CameraShutter`] each row and exposure sample sees the camera at
+    /// [`ScanMotion::pose`] of its pose and the row's time; motion vectors keep the pose
+    /// as set.
+    pub fn set_camera_motion(&mut self, idx: usize, motion: ScanMotion) -> Result<()> {
+        if !motion.is_finite() {
+            return Err(Error::Solver("camera: motion must be finite".into()));
+        }
+        if idx >= self.num_cameras as usize {
+            return Err(Error::Solver(format!(
+                "TiledCamera::set_camera_motion: idx {idx} out of range (n={})",
+                self.num_cameras
+            )));
+        }
+        let host = self.motions.host_mut()?;
+        host[2 * idx] = motion.linear;
+        host[2 * idx + 1] = motion.angular;
+        self.motions_dirty = true;
+        Ok(())
+    }
+
+    /// Velocity of camera `idx`; see [`Self::set_camera_motion`].
+    pub fn camera_motion(&self, idx: usize) -> Option<ScanMotion> {
+        let host = self.motions.host().ok()?;
+        Some(ScanMotion {
+            linear: *host.get(2 * idx)?,
+            angular: *host.get(2 * idx + 1)?,
+        })
     }
 
     /// Put camera `idx` in `world`: it sees that world and shared shapes; -1 sees every
@@ -1188,7 +1451,15 @@ impl TiledCamera {
             model.shape_transform.device_buffer_current()?;
         }
         let shadows = self.shades() && self.prepare_shadows(engine, pixels)?;
+        let motion = self.prepare_motion(queue, true, pixels)?;
+        let motion_params = self.motion_params(model, state)?;
         upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, queue)?;
+        upload_motions(
+            &mut self.motions,
+            &mut self.motion_upload,
+            &mut self.motions_dirty,
+            queue,
+        )?;
         let poses = self.poses.device_buffer_current()?.clone();
         let hits = self.raycaster.device_hits(pixels);
         let buffers = [
@@ -1212,6 +1483,7 @@ impl TiledCamera {
             self.shape_index.device_buffer_current()?,
             self.hdr_color.device_buffer_current()?,
             &poses,
+            self.motions.device_buffer_current()?,
         ];
         if self.config.channels == CameraChannels::NONE {
             return Ok(());
@@ -1231,21 +1503,15 @@ impl TiledCamera {
                     self.poses.device_buffer_current()?,
                     hits.origins.device_buffer()?,
                     hits.directions.device_buffer()?,
+                    self.motions.device_buffer_current()?,
                 ],
                 MAX_APERTURE_SAMPLES,
             )?);
             self.dispatch_stats.rays_preparations += 1;
         }
         let rays_bindings = self.rays_bindings.as_ref().expect("prepared ray bindings");
-        let lens_radius = self.config.optics.lens_diameter_m * 0.5;
-        let use_accumulation = lens_radius > 0.0
-            && self.config.optics.aperture_samples > 1
-            && self.config.channels.contains(CameraChannels::COLOR);
-        let samples = if use_accumulation {
-            self.config.optics.aperture_samples
-        } else {
-            1
-        };
+        let samples = self.config.samples();
+        let use_accumulation = samples > 1;
         if use_accumulation
             && self
                 .accumulator
@@ -1279,15 +1545,7 @@ impl TiledCamera {
                 &mut encoder,
                 rays_bindings,
                 sample,
-                CameraRaysParams {
-                    lens_radius,
-                    aperture_offset: if sample == 0 {
-                        [0.0, 0.0]
-                    } else {
-                        concentric_disc_sample(sample, samples)
-                    },
-                    ..self.config.rays_params(self.num_cameras)
-                },
+                sample_rays(&self.config, self.num_cameras, sample, samples),
             )?;
             self.raycaster.encode_camera_sample(
                 engine,
@@ -1328,6 +1586,22 @@ impl TiledCamera {
                     shadows,
                 ),
             )?;
+            if sample == 0 && motion {
+                let hits = self.raycaster.device_hits(pixels);
+                let pass = self.motion.as_mut().expect("prepared motion pass");
+                self.dispatch_stats.motion_preparations += pass.encode(
+                    device,
+                    queue,
+                    &mut encoder,
+                    model,
+                    state,
+                    [hits.shape.device_buffer()?, hits.point.device_buffer()?],
+                    &poses,
+                    None,
+                    motion_params,
+                )?;
+                self.dispatch_stats.motion_passes += 1;
+            }
             if use_accumulation {
                 self.accumulator
                     .as_ref()
@@ -1341,6 +1615,12 @@ impl TiledCamera {
                 .expect("aperture accumulator")
                 .encode_resolve(&mut encoder);
         }
+        let outputs = [
+            self.color.device_buffer_current()?.clone(),
+            self.hdr_color.device_buffer_current()?.clone(),
+            self.depth.device_buffer_current()?.clone(),
+        ];
+        self.encode_noise(device, queue, &mut encoder, outputs.each_ref())?;
         queue.submit([encoder.finish()]);
         self.dispatch_stats.submissions += 1;
         self.dispatch_stats.ray_passes += samples as u64;
@@ -1372,6 +1652,14 @@ impl TiledCamera {
         if self.config.channels.contains(CameraChannels::HDR_COLOR) {
             self.hdr_color.mark_device_dirty();
         }
+        if let Some(outputs) = self.motion.as_mut().and_then(|pass| pass.outputs.as_mut()) {
+            if self.config.channels.contains(CameraChannels::MOTION) {
+                outputs.motion.mark_device_dirty();
+            }
+            if self.config.channels.contains(CameraChannels::BODY_INDEX) {
+                outputs.body.mark_device_dirty();
+            }
+        }
         Ok(())
     }
 
@@ -1397,6 +1685,12 @@ impl TiledCamera {
             }
             CameraChannels::HDR_COLOR => {
                 ReadbackSource::from_owned(&self.device, &self.hdr_color, range)
+            }
+            CameraChannels::MOTION => {
+                ReadbackSource::from_owned(&self.device, &self.motion_outputs()?.motion, range)
+            }
+            CameraChannels::BODY_INDEX => {
+                ReadbackSource::from_owned(&self.device, &self.motion_outputs()?.body, range)
             }
             _ => Err(Error::Solver(
                 "camera readback: select exactly one channel".into(),
@@ -1491,6 +1785,58 @@ impl TiledCamera {
             .clone();
         self.hdr_color.download(&device, &queue)?;
         self.hdr_color.host()
+    }
+
+    /// Image motion per pixel since the previous dispatch; see [`MotionVector`].
+    pub fn download_motion(&mut self, engine: &Engine) -> Result<&[MotionVector]> {
+        let (device, queue) = self.download_handles(engine)?;
+        let outputs = self.motion_outputs_mut()?;
+        outputs.motion.download(&device, &queue)?;
+        outputs.motion.host()
+    }
+
+    /// Body index of the hit shape per pixel; see [`CameraChannels::BODY_INDEX`].
+    pub fn download_body_index(&mut self, engine: &Engine) -> Result<&[u32]> {
+        let (device, queue) = self.download_handles(engine)?;
+        let outputs = self.motion_outputs_mut()?;
+        outputs.body.download(&device, &queue)?;
+        outputs.body.host()
+    }
+
+    /// Restart motion: the next frame reports zero motion, as needed after a teleport or a
+    /// scene change that keeps the body count.
+    pub fn reset_motion(&mut self) {
+        if let Some(pass) = &mut self.motion {
+            pass.reset();
+        }
+    }
+
+    fn motion_outputs(&self) -> Result<&MotionOutputs> {
+        self.motion
+            .as_ref()
+            .and_then(|pass| pass.outputs.as_ref())
+            .ok_or_else(|| Error::Solver("camera: motion was never dispatched".into()))
+    }
+
+    fn motion_outputs_mut(&mut self) -> Result<&mut MotionOutputs> {
+        self.motion
+            .as_mut()
+            .and_then(|pass| pass.outputs.as_mut())
+            .ok_or_else(|| Error::Solver("camera: motion was never dispatched".into()))
+    }
+
+    fn download_handles(
+        &self,
+        engine: &Engine,
+    ) -> Result<(std::sync::Arc<wgpu::Device>, std::sync::Arc<wgpu::Queue>)> {
+        self.check_engine(engine)?;
+        let device = engine
+            .device()
+            .ok_or_else(|| Error::Gpu("no device".into()))?;
+        let queue = engine
+            .queue()
+            .ok_or_else(|| Error::Gpu("no queue".into()))?;
+        Ok((device.clone(), queue.clone()))
     }
 
     /// Linear pixel index for `(cam, x, y)`. Useful for indexing the
@@ -1664,6 +2010,8 @@ pub(crate) fn validate_config(config: &TiledCameraConfig) -> Result<()> {
     }
     config.camera_model().validate()?;
     config.lights.validate()?;
+    config.noise.validate()?;
+    config.shutter.validate()?;
     Ok(())
 }
 
@@ -1736,6 +2084,7 @@ mod capacity_tests {
         let rays = crate::RayStorageUsage::for_capacity(usage.pixels).unwrap();
         let buffers = [
             camera.poses.device_buffer().unwrap(),
+            camera.motions.device_buffer().unwrap(),
             camera.empty_color.device_buffer().unwrap(),
             camera.empty_mask.device_buffer().unwrap(),
             camera.depth.device_buffer().unwrap(),
@@ -1751,6 +2100,7 @@ mod capacity_tests {
             usage.device_bytes
         );
         let host = size_of_val(camera.poses.host().unwrap())
+            + size_of_val(camera.motions.host().unwrap())
             + size_of_val(camera.empty_color.host().unwrap())
             + size_of_val(camera.empty_mask.host().unwrap())
             + size_of_val(camera.depth.host().unwrap())
@@ -1760,6 +2110,7 @@ mod capacity_tests {
             + size_of_val(camera.shape_index.host().unwrap())
             + size_of_val(camera.hdr_color.host().unwrap())
             + camera.pose_upload.capacity() * size_of::<<Transform as BufferElement>::Gpu>()
+            + camera.motion_upload.capacity() * size_of::<<Vec3 as BufferElement>::Gpu>()
             + size_of_val(camera.worlds.as_slice());
         assert_eq!(host as u64 + rays.host_bytes, usage.host_bytes);
         let aperture = CameraAccumulateKernel::new(
@@ -1826,7 +2177,7 @@ mod capacity_tests {
         }
         assert!(
             validate_config(&TiledCameraConfig {
-                channels: CameraChannels(64),
+                channels: CameraChannels(CameraChannels::ALL.0 + 1),
                 ..config
             })
             .is_err()

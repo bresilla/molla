@@ -11,11 +11,12 @@ struct Scan {
     angular: vec4<f32>,
     beams: vec4<u32>,
     world: vec4<u32>,
+    dropout: vec4<f32>,
 }
 @group(0) @binding(0) var<storage, read> scans: array<Scan>;
 @group(0) @binding(1) var<uniform> sizes: vec4<u32>;
 @group(0) @binding(2) var<storage, read> beams: array<vec2<f32>>;
-@group(0) @binding(3) var<storage, read> colors: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> shape_color: array<vec4<f32>>;
 @group(1) @binding(0) var<storage, read_write> origins: array<vec4<f32>>;
 @group(1) @binding(1) var<storage, read_write> directions: array<vec4<f32>>;
 @group(2) @binding(0) var<storage, read_write> distance: array<f32>;
@@ -28,6 +29,13 @@ struct Scan {
 @group(3) @binding(2) var<storage, read_write> hit_count: array<u32>;
 @group(3) @binding(3) var<storage, read_write> pulse_time: array<f32>;
 @group(3) @binding(4) var<storage, read_write> strongest: array<i32>;
+@group(3) @binding(5) var<storage, read_write> flags: array<u32>;
+
+const MISS: u32 = 1u;
+const NEAR: u32 = 2u;
+const WEAK: u32 = 4u;
+const DROPPED: u32 = 8u;
+const INVALID: u32 = 16u;
 
 fn descriptor(index: u32, pulse: bool) -> u32 {
     var low = 0u;
@@ -145,14 +153,62 @@ fn gaussian(seed: u32, ray: u32) -> f32 {
     return sqrt(-2.0 * log(u1)) * cos(6.283185307179586 * u2);
 }
 
+const APPEARANCE: u32 = 0x80000000u;
+
+fn luminance(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+}
+
+// Reflectivity of the hit of ray i: the scene's LiDAR entry with its texture, else the
+// luminance of the albedo with the camera texture; plain shape colors carry no textures.
+fn reflectivity(i: u32) -> f32 {
+    let id = u32(shape[i]);
+    let count = sizes.w & ~APPEARANCE;
+    if (id >= count) { return 1.0; }
+    let entry = shape_color[id];
+    if ((sizes.w & APPEARANCE) == 0u) { return luminance(entry.xyz); }
+    let uv = vec2<f32>(point[i].w, normal[i].w);
+    let lidar = bitcast<vec4<u32>>(shape_color[3u * count + id]);
+    let value = bitcast<f32>(lidar.x);
+    if (value >= 0.0) {
+        if (lidar.y == 0u) { return value; }
+        return value * luminance(sample_texture(lidar.y, uv));
+    }
+    var albedo = entry.xyz;
+    let record = bitcast<u32>(entry.w);
+    if (record != 0u) { albedo *= sample_texture(record, uv); }
+    return luminance(albedo);
+}
+
 // Return strength: reflectivity times incidence cosine, attenuated along the path.
 fn strength(s: Scan, i: u32, t: f32) -> f32 {
-    let id = u32(shape[i]);
-    var albedo = vec3<f32>(1.0);
-    if (id < sizes.w) { albedo = colors[id].xyz; }
-    let reflectivity = dot(albedo, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let albedo = reflectivity(i);
     let incidence = abs(dot(normal[i].xyz, directions[i].xyz));
-    return reflectivity * incidence * exp(-s.right.w * t);
+    return albedo * incidence * exp(-s.right.w * t);
+}
+
+// Uniform draw in [0, 1) of `ray`, matching `LidarDropout::sample`.
+fn uniform01(seed: u32, ray: u32) -> f32 {
+    return f32(pcg(pcg(seed) ^ pcg(ray ^ 0x68e31da4u)) >> 8u) / 16777216.0;
+}
+
+// A sub-ray without a return reads as a miss.
+fn clear(i: u32) {
+    distance[i] = -1.0;
+    shape[i] = -1;
+    point[i] = vec4<f32>(0.0);
+    normal[i] = vec4<f32>(0.0, 1.0, 0.0, 0.0);
+    intensity[i] = 0.0;
+}
+
+// Reason a hit of sub-ray i at range t is lost: detection limit, then random dropout.
+fn lost(s: Scan, i: u32, t: f32, power: f32) -> u32 {
+    if (power < s.dropout.x * t * t) { return WEAK; }
+    let chance = mix(s.dropout.y, s.dropout.z, clamp(t / s.origin.w, 0.0, 1.0));
+    if (chance > 0.0 && uniform01(bitcast<u32>(s.dropout.w), i - s.counts.x) < chance) {
+        return DROPPED;
+    }
+    return 0u;
 }
 
 @compute @workgroup_size(64)
@@ -168,6 +224,7 @@ fn reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
     var maximum = 0.0;
     var peak = -1.0;
     var count = 0u;
+    var reasons = 0u;
     var invalid = false;
     for (var k = 0u; k < s.counts.w; k += 1u) {
         let i = begin + k;
@@ -175,28 +232,39 @@ fn reduce(@builtin(global_invocation_id) gid: vec3<u32>) {
         if (shape[i] == -2) {
             invalid = true;
             intensity[i] = 0.0;
-        } else if (shape[i] >= 0 && t > s.extent.w && t < s.origin.w) {
-            count += 1u;
-            let power = strength(s, i, t);
-            intensity[i] = power;
-            if (t < minimum) { minimum = t; nearest = i32(i); }
-            if (t >= maximum) { maximum = t; farthest = i32(i); }
-            if (power > peak) { peak = power; brightest = i32(i); }
-            if (s.angular.w > 0.0) {
-                let noisy = t + s.angular.w * gaussian(bitcast<u32>(s.extent.z), i - s.counts.x);
-                distance[i] = noisy;
-                point[i] = vec4<f32>(origins[i].xyz + directions[i].xyz * noisy, 0.0);
-            }
-        } else {
-            distance[i] = -1.0;
-            shape[i] = -1;
-            point[i] = vec4<f32>(0.0);
-            normal[i] = vec4<f32>(0.0, 1.0, 0.0, 0.0);
-            intensity[i] = 0.0;
+            continue;
+        }
+        if (shape[i] < 0 || t >= s.origin.w) {
+            reasons |= MISS;
+            clear(i);
+            continue;
+        }
+        if (t <= s.extent.w) {
+            reasons |= NEAR;
+            clear(i);
+            continue;
+        }
+        let power = strength(s, i, t);
+        let reason = lost(s, i, t, power);
+        if (reason != 0u) {
+            reasons |= reason;
+            clear(i);
+            continue;
+        }
+        count += 1u;
+        intensity[i] = power;
+        if (t < minimum) { minimum = t; nearest = i32(i); }
+        if (t >= maximum) { maximum = t; farthest = i32(i); }
+        if (power > peak) { peak = power; brightest = i32(i); }
+        if (s.angular.w > 0.0) {
+            let noisy = t + s.angular.w * gaussian(bitcast<u32>(s.extent.z), i - s.counts.x);
+            distance[i] = noisy;
+            point[i] = vec4<f32>(origins[i].xyz + directions[i].xyz * noisy, 0.0);
         }
     }
     first[pulse] = select(nearest, -2, invalid);
     last[pulse] = select(farthest, -2, invalid);
     strongest[pulse] = select(brightest, -2, invalid);
     hit_count[pulse] = select(count, 0u, invalid);
+    flags[pulse] = select(reasons, INVALID, invalid);
 }

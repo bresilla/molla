@@ -521,21 +521,10 @@ pub struct Model {
     /// without re-deriving them per substep.
     pub soft_surface_edges: Vec<[u32; 2]>,
 
-    /// Stage 33.3 — per-vertex incident-tri set, CSR-encoded.
-    /// `soft_vertex_incident_tris[soft_vertex_incident_tris_offsets[v]..v+1]`
-    /// gives the **global** triangle indices (into
-    /// `soft_surface_tris`) that touch particle `v`. The VT contact
-    /// gather uses this for self-collision adjacency filtering: when
-    /// the vertex's surface has `self_collision = true`, candidate
-    /// tris on the same surface that are in this set are skipped
-    /// (they would always be in contact since the vertex is one of
-    /// the triangle's corners). Length =
-    /// `particle_count + 1`.
-    pub soft_vertex_incident_tris_offsets: Vec<u32>,
-    /// Stage 33.3 — flat global tri-id payload for the per-vertex
-    /// incident-tri CSR. See
-    /// [`Self::soft_vertex_incident_tris_offsets`].
-    pub soft_vertex_incident_tris: Vec<u32>,
+    /// Per-particle CSR offsets into [`Self::soft_vertex_ring`], `particle_count + 1` long.
+    pub soft_vertex_ring_offsets: Vec<u32>,
+    /// Sorted particles within the self-contact rings of each particle, excluding itself.
+    pub soft_vertex_ring: Vec<u32>,
     /// Stage 33.2 — GPU mirror of [`Self::soft_surface_tris`]. Each
     /// triangle is stored as a `vec4<u32>` (`x=v0, y=v1, z=v2,
     /// w=tri_surface_owner`) — the surface owner is folded in so the
@@ -1199,11 +1188,8 @@ impl Model {
             tet_mesh_offsets: Buffer::from_vec(vec![0u32], s),
             soft_surfaces: Vec::new(),
             soft_surface_tris: Vec::new(),
-            // Stage 33.3 — empty CSR (single sentinel offset). When no
-            // soft surfaces exist, the per-vertex incident set is
-            // empty for every particle.
-            soft_vertex_incident_tris_offsets: vec![0u32],
-            soft_vertex_incident_tris: Vec::new(),
+            soft_vertex_ring_offsets: vec![0u32],
+            soft_vertex_ring: Vec::new(),
             // Stage 33.1 — empty edge list when no soft surfaces.
             soft_surface_edges: Vec::new(),
             #[cfg(feature = "gpu")]
@@ -1371,6 +1357,27 @@ impl Model {
     pub fn set_soft_surface_self_collision(&mut self, surface_id: usize, enable: bool) {
         if let Some(s) = self.soft_surfaces.get_mut(surface_id) {
             s.self_collision = enable;
+        }
+    }
+
+    /// Whether soft surfaces can touch: two of them, or one that collides with itself.
+    #[must_use]
+    pub fn has_soft_contact(&self) -> bool {
+        self.soft_surfaces.len() >= 2 || self.soft_surfaces.iter().any(|s| s.self_collision)
+    }
+
+    /// Whether particle `u` lies within the self-contact rings of `v`, `v` itself excluded.
+    #[must_use]
+    pub fn soft_ring_contains(&self, v: u32, u: u32) -> bool {
+        let (lo, hi) = (
+            self.soft_vertex_ring_offsets.get(v as usize),
+            self.soft_vertex_ring_offsets.get(v as usize + 1),
+        );
+        match (lo, hi) {
+            (Some(&lo), Some(&hi)) => self.soft_vertex_ring[lo as usize..hi as usize]
+                .binary_search(&u)
+                .is_ok(),
+            _ => false,
         }
     }
 

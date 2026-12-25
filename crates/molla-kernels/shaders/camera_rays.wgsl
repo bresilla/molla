@@ -10,6 +10,10 @@
 //
 // Camera-local frame: +X right, +Y up, looking down -Z; image rows run downwards.
 // Camera pose position w carries the camera world plus one into every ray origin w.
+//
+// Moving cameras: row `y` of a sample exposes at `time + y * line_time` (s), when the camera
+// sits at its pose moved by its linear velocity and turned by its world angular velocity
+// about the camera origin; velocities are two vec4 entries per camera in `camera_motion`.
 
 struct Transform {
     position: vec4<f32>,
@@ -29,21 +33,32 @@ struct Uniforms {
     near:            f32,
     lens_radius:     f32,
     focal_distance:  f32,
-    _pad0:           f32,
+    line_time:       f32,
 
     aperture_offset: vec2<f32>,
-    _pad1:           vec2<f32>,
+    time:            f32,
+    moving:          u32,
 };
 
 @group(0) @binding(0) var<storage, read>       camera_pose:   array<Transform>;
 @group(0) @binding(1) var<storage, read_write> ray_origin:    array<vec4<f32>>;
 @group(0) @binding(2) var<storage, read_write> ray_direction: array<vec4<f32>>;
 @group(0) @binding(3) var<uniform>             uniforms:      Uniforms;
+@group(0) @binding(4) var<storage, read>       camera_motion: array<vec4<f32>>;
 
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let qv = q.xyz;
     let t = 2.0 * cross(qv, v);
     return v + q.w * t + cross(qv, t);
+}
+
+// Rotation of `v` by the rotation vector `w` (Rodrigues).
+fn turn(w: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let angle = length(w);
+    if (angle == 0.0) { return v; }
+    let k = w / angle;
+    let c = cos(angle);
+    return v * c + cross(k, v) * sin(angle) + k * dot(k, v) * (1.0 - c);
 }
 
 // Unit camera-local direction seen at image point `pixel`.
@@ -92,6 +107,13 @@ fn generate_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let pose = camera_pose[cam];
+    var position = pose.position.xyz;
+    var spin = vec3<f32>(0.0);
+    if (uniforms.moving != 0u) {
+        let t = uniforms.time + f32(py) * uniforms.line_time;
+        position += camera_motion[2u * cam].xyz * t;
+        spin = camera_motion[2u * cam + 1u].xyz * t;
+    }
     let pixels_per_cam = uniforms.width * uniforms.height;
     let idx = cam * pixels_per_cam + py * uniforms.width + px;
     let pixel = vec2<f32>(f32(px) + 0.5, f32(py) + 0.5);
@@ -100,9 +122,9 @@ fn generate_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
         // Orthographic: parallel rays from the image plane through the camera origin.
         let k = uniforms.intrinsics;
         let d = (pixel - k.zw) / k.xy;
-        let offset = quat_rotate(pose.rotation, vec3<f32>(d.x, -d.y, 0.0));
-        ray_origin[idx]    = vec4<f32>(pose.position.xyz + offset, pose.position.w);
-        ray_direction[idx] = vec4<f32>(quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0)), 0.0);
+        let offset = turn(spin, quat_rotate(pose.rotation, vec3<f32>(d.x, -d.y, 0.0)));
+        ray_origin[idx]    = vec4<f32>(position + offset, pose.position.w);
+        ray_direction[idx] = vec4<f32>(turn(spin, quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0))), 0.0);
         return;
     }
 
@@ -117,12 +139,12 @@ fn generate_rays(@builtin(global_invocation_id) gid: vec3<u32>) {
             0.0,
         );
         let jittered_dir_local = normalize(focal_point_local - lens_offset_local);
-        let jittered_dir_world = quat_rotate(pose.rotation, jittered_dir_local);
-        let lens_offset_world = quat_rotate(pose.rotation, lens_offset_local);
-        ray_origin[idx]    = vec4<f32>(pose.position.xyz + lens_offset_world, pose.position.w);
+        let jittered_dir_world = turn(spin, quat_rotate(pose.rotation, jittered_dir_local));
+        let lens_offset_world = turn(spin, quat_rotate(pose.rotation, lens_offset_local));
+        ray_origin[idx]    = vec4<f32>(position + lens_offset_world, pose.position.w);
         ray_direction[idx] = vec4<f32>(jittered_dir_world, 0.0);
     } else {
-        ray_origin[idx]    = vec4<f32>(pose.position.xyz, pose.position.w);
-        ray_direction[idx] = vec4<f32>(quat_rotate(pose.rotation, dir_local), 0.0);
+        ray_origin[idx]    = vec4<f32>(position, pose.position.w);
+        ray_direction[idx] = vec4<f32>(turn(spin, quat_rotate(pose.rotation, dir_local)), 0.0);
     }
 }

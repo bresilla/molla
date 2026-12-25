@@ -219,10 +219,10 @@ impl Scene for Mower {
         if mown > cut {
             canvas.quad(
                 [
-                    Vec3::new(cut, 0.005, -1.0),
-                    Vec3::new(mown, 0.005, -1.0),
-                    Vec3::new(mown, 0.005, 1.0),
-                    Vec3::new(cut, 0.005, 1.0),
+                    Vec3::new(cut, car::MARK, -1.0),
+                    Vec3::new(mown, car::MARK, -1.0),
+                    Vec3::new(mown, car::MARK, 1.0),
+                    Vec3::new(cut, car::MARK, 1.0),
                 ],
                 Vec3::new(cut, -1.0, 0.0),
                 palette::mix(palette::SAND, palette::LIME, 0.4),
