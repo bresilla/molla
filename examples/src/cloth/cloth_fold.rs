@@ -300,7 +300,7 @@ impl Scene for ClothFold {
                     .filter(|(_, t)| **t == tint)
                     .map(|(t, _)| *t)
                     .collect();
-                canvas.surface(&q, &part, shade);
+                canvas.fabric(&q, &part, shade);
             }
             let ends = [0, ribbon.grid.nx - 1]
                 .map(|ix| q[ribbon.grid.particle(ix, ribbon.grid.ny - 1) as usize]);

@@ -193,7 +193,7 @@ impl Scene for Hammock {
 
     fn draw(&self, canvas: &mut Canvas) {
         let points = self.points();
-        canvas.surface(
+        canvas.fabric(
             &points,
             &self.triangles,
             palette::mix(palette::TEAL, palette::LIME, 0.3),
