@@ -1,22 +1,34 @@
 //! World momentum of a free-floating two-body articulation under each integrator.
 
 use molla_math::{Mat3, Transform, Vec3};
-use molla_sim::runtime::{BodyDesc, BodyHandle, JointDesc, RigidScene};
-use molla_sim::{BodyParams, JointType, MassProperties};
+use molla_sim::joint_control::JointAxis;
+use molla_sim::runtime::{
+    BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc, RigidScene,
+};
+use molla_sim::{BodyParams, ColliderMass, JointType, MassProperties};
 use molla_solvers::Integrator;
 use molla_solvers::rigid_world::RigidWorld;
 
 const DT: f64 = 0.01;
 const STEPS: usize = 300;
+const STOP: f64 = 0.4;
 const INTEGRATORS: [Integrator; 3] = [
     Integrator::Euler,
     Integrator::SymplecticEuler,
     Integrator::Rk4,
 ];
 
+/// The hinge turns freely, or stops at ±[`STOP`]; a massless collider on the
+/// root sends the stops through the deferred correction.
+#[derive(Clone, Copy, Debug)]
+enum Hinge {
+    Free,
+    Limited { collider: bool },
+}
+
 /// A free root and a link on a Z hinge whose COM sits off the hinge, spinning
 /// at `spin` with the hinge turning at `rate`, under `gravity`.
-fn floating(gravity: Vec3, spin: Vec3, rate: f64) -> (RigidWorld, [BodyHandle; 2]) {
+fn floating(gravity: Vec3, spin: Vec3, rate: f64, hinge: Hinge) -> (RigidWorld, [BodyHandle; 2]) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(gravity).unwrap();
     let root = scene
@@ -41,7 +53,7 @@ fn floating(gravity: Vec3, spin: Vec3, rate: f64) -> (RigidWorld, [BodyHandle; 2
             ..Default::default()
         })
         .unwrap();
-    scene
+    let joint = scene
         .insert_joint(JointDesc {
             parent: Some(root),
             child: link,
@@ -51,6 +63,17 @@ fn floating(gravity: Vec3, spin: Vec3, rate: f64) -> (RigidWorld, [BodyHandle; 2
             axis: Vec3::Z,
         })
         .unwrap();
+    if let Hinge::Limited { collider } = hinge {
+        scene
+            .set_joint_limits(joint, JointAxis::AngX, Some([-STOP, STOP]))
+            .unwrap();
+        if collider {
+            let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.05 });
+            ball.parent = Some(root);
+            ball.mass = ColliderMass::Mass(0.);
+            scene.insert_collider(ball).unwrap();
+        }
+    }
     let mut rates = vec![0.; 7];
     rates[3..6].copy_from_slice(&spin.to_array());
     rates[6] = rate;
@@ -95,7 +118,7 @@ fn free_flight_keeps_world_momentum_under_every_integrator() {
     for integrator in INTEGRATORS {
         for substeps in [1, 4] {
             for spin in [Vec3::ZERO, Vec3::new(0.5, 0.3, 0.)] {
-                let (mut world, bodies) = floating(Vec3::ZERO, spin, 6.);
+                let (mut world, bodies) = floating(Vec3::ZERO, spin, 6., Hinge::Free);
                 world.solver.integrator = integrator;
                 world.solver.substeps = substeps;
                 let (p0, l0, e0) = momentum(&world, bodies);
@@ -125,7 +148,7 @@ fn free_flight_keeps_world_momentum_under_every_integrator() {
 fn rk4_without_transport_keeps_world_momentum_to_its_truncation() {
     // Momentum and energy stay within 1e-4 of their start over 300 steps of 0.01 s at 6 rad/s.
     for substeps in [1, 4] {
-        let (mut world, bodies) = floating(Vec3::ZERO, Vec3::new(0.5, 0.3, 0.), 6.);
+        let (mut world, bodies) = floating(Vec3::ZERO, Vec3::new(0.5, 0.3, 0.), 6., Hinge::Free);
         world.solver.integrator = Integrator::Rk4;
         world.solver.substeps = substeps;
         world.solver.momentum_transport = false;
@@ -152,7 +175,7 @@ fn gravity_changes_linear_momentum_by_its_impulse_under_every_integrator() {
     let gravity = Vec3::new(0., -9.81, 0.);
     for integrator in INTEGRATORS {
         for substeps in [1, 4] {
-            let (mut world, bodies) = floating(gravity, Vec3::new(0.5, 0.3, 0.), 6.);
+            let (mut world, bodies) = floating(gravity, Vec3::new(0.5, 0.3, 0.), 6., Hinge::Free);
             world.solver.integrator = integrator;
             world.solver.substeps = substeps;
             let (p0, _, _) = momentum(&world, bodies);
@@ -174,6 +197,46 @@ fn gravity_changes_linear_momentum_by_its_impulse_under_every_integrator() {
                     assert!(
                         (c - parabola).length() <= 1e-9,
                         "{case}: {c:?} vs {parabola:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn stops_keep_world_momentum_under_every_integrator() {
+    for integrator in INTEGRATORS {
+        for substeps in [1, 4] {
+            for spin in [Vec3::ZERO, Vec3::new(0.5, 0.3, 0.)] {
+                for collider in [false, true] {
+                    let hinge = Hinge::Limited { collider };
+                    let (mut world, bodies) = floating(Vec3::ZERO, spin, 6., hinge);
+                    world.solver.integrator = integrator;
+                    world.solver.substeps = substeps;
+                    let (p0, l0, _) = momentum(&world, bodies);
+                    let mut reached: f64 = 0.;
+                    for step in 0..STEPS {
+                        world.step(DT).unwrap();
+                        let (p, l, _) = momentum(&world, bodies);
+                        let angle = world.scene.state().joint_q.host().unwrap()[7];
+                        let case = format!(
+                            "{integrator:?}/{substeps} spin={spin:?} {hinge:?} step={step}"
+                        );
+                        assert!(
+                            (p - p0).length() <= 1e-12 * p0.length(),
+                            "{case}: {p:?} vs {p0:?}"
+                        );
+                        assert!(
+                            (l - l0).length() <= 1e-12 * l0.length(),
+                            "{case}: {l:?} vs {l0:?}"
+                        );
+                        assert!(angle.abs() <= STOP + 1e-12, "{case}: angle {angle}");
+                        reached = reached.max(angle.abs());
+                    }
+                    assert!(
+                        reached >= STOP - 1e-3,
+                        "{integrator:?}/{substeps} spin={spin:?} {hinge:?}: peak angle {reached}"
                     );
                 }
             }

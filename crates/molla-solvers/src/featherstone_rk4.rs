@@ -129,10 +129,19 @@ pub(crate) struct Stage {
     pub(crate) drift: Real,
 }
 
+/// The stages of an RK4 step and the rates the step ends at.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trace {
+    /// The four stages in tableau order.
+    pub(crate) stages: Vec<Stage>,
+    /// Rates of the step's output, after its bounds and equalities.
+    pub(crate) rates: Vec<Real>,
+}
+
 /// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
 /// rate change of an Euler step of length `dt` from the stage state; the
 /// coordinates of every stage and of the result advance from the start.
-/// `recorded`, when given, receives the four stages.
+/// `recorded`, when given, receives the four stages and the rates the step ends at.
 pub(super) fn step<'m>(
     stages: &Stages<'_, 'm>,
     state_in: &State,
@@ -140,12 +149,13 @@ pub(super) fn step<'m>(
     contact_forces: &mut Vec<ContactForce>,
     efforts: &mut Vec<JointEffort>,
     mass_seed: &mut MassSeed<'m>,
-    mut recorded: Option<&mut Vec<Stage>>,
+    mut recorded: Option<&mut Trace>,
 ) -> Result<()> {
     let model = stages.model;
     let dt = stages.dt;
     if let Some(recorded) = recorded.as_deref_mut() {
-        recorded.clear();
+        recorded.stages.clear();
+        recorded.rates.clear();
     }
     stages.evaluate(state_in, state_out, contact_forces, efforts, mass_seed)?;
     if model.joint_count == 0 {
@@ -158,7 +168,7 @@ pub(super) fn step<'m>(
 
     let mut slope = accelerations(state_out.joint_qd.host()?, &v0, dt);
     if let Some(recorded) = recorded.as_deref_mut() {
-        recorded.push(Stage {
+        recorded.stages.push(Stage {
             q: q0.clone(),
             qd: v0.clone(),
             acceleration: slope.clone(),
@@ -192,12 +202,12 @@ pub(super) fn step<'m>(
         )?;
         slope = accelerations(output.joint_qd.host()?, &rate, dt);
         if let Some(recorded) = recorded.as_deref_mut() {
-            recorded.push(Stage {
+            recorded.stages.push(Stage {
                 q: q.clone(),
                 qd: rate.clone(),
                 acceleration: slope.clone(),
                 weight,
-                drift: drift(recorded.len()),
+                drift: drift(recorded.stages.len()),
             });
         }
         for (sum, a) in acceleration_sum.iter_mut().zip(&slope) {
@@ -232,6 +242,9 @@ pub(super) fn step<'m>(
     }
     if let Some(active) = stages.activation {
         active.restore(model, state_in, state_out)?;
+    }
+    if let Some(recorded) = recorded {
+        recorded.rates = state_out.joint_qd.host()?.to_vec();
     }
     readings.finish(total, contact_forces, efforts);
     Ok(())
