@@ -24,7 +24,9 @@ Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper can
 the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
 
 `--zoom-out K` records from K times the scene's camera distance, for checking far-field
-rendering such as ground markings over the floor.
+rendering such as ground markings over the floor. The renderer draws the gallery floor with
+a depth bias, so it loses depth ties to anything drawn on it or just above it at every
+distance, and scenes draw ground markings at y = 0.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.

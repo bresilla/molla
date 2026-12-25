@@ -91,8 +91,17 @@ impl MeshUpload {
     }
 }
 
+/// Depth bias of the floor pass: the floor loses depth ties to anything drawn on or just above
+/// it, by a margin that grows with depth as the depth buffer's resolution does.
+const FLOOR_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
+    constant: 64,
+    slope_scale: 4.0,
+    clamp: 0.0,
+};
+
 struct Renderer {
     pipeline: wgpu::RenderPipeline,
+    floor_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow: wgpu::TextureView,
     mesh: MeshUpload,
@@ -205,9 +214,68 @@ fn material_texture(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::Texture
     })
 }
 
+/// Group 0 of the shaded surface pipelines: camera, shadow map, materials and foliage.
+fn surface_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+        ty,
+        count: None,
+    };
+    let array = |binding| {
+        entry(
+            binding,
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+        )
+    };
+    let filter = |binding| {
+        entry(
+            binding,
+            wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        )
+    };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("studio lighting and surfaces"),
+        entries: &[
+            entry(
+                0,
+                wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+            ),
+            entry(
+                1,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
+            entry(
+                2,
+                wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+            ),
+            array(3),
+            filter(4),
+            array(5),
+            array(6),
+            array(7),
+            array(8),
+            filter(9),
+            filter(10),
+        ],
+    })
+}
+
 fn bindings(
     device: &wgpu::Device,
-    pipeline: &wgpu::RenderPipeline,
+    layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     shadow: &wgpu::TextureView,
     shadow_sampler: &wgpu::Sampler,
@@ -226,7 +294,7 @@ fn bindings(
     let t = &nature.textures;
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("studio lighting and surfaces"),
-        layout: &pipeline.get_bind_group_layout(0),
+        layout,
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -302,43 +370,53 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         min_filter: wgpu::FilterMode::Linear,
         ..Default::default()
     });
-    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+    let surfaces = surface_layout(device);
+    let shaded_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("studio shaded surfaces"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("vertex"),
-            compilation_options: Default::default(),
-            buffers: &vertices,
-        },
-        primitive: wgpu::PrimitiveState {
-            cull_mode: Some(wgpu::Face::Back),
-            ..Default::default()
-        },
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth24Plus,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: wgpu::MultisampleState {
-            count: 4,
-            ..Default::default()
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &shader,
-            entry_point: Some("fragment"),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format: state.target_format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        multiview_mask: None,
-        cache: None,
+        bind_group_layouts: &[Some(&surfaces)],
+        immediate_size: 0,
     });
+    let shaded = |label, bias| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&shaded_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &vertices,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode: Some(wgpu::Face::Back),
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth24Plus,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias,
+            }),
+            multisample: wgpu::MultisampleState {
+                count: 4,
+                ..Default::default()
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: state.target_format,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let pipeline = shaded("studio shaded surfaces", wgpu::DepthBiasState::default());
+    let floor_pipeline = shaded("studio floor", FLOOR_BIAS);
     let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("studio shadow depth"),
         layout: None,
@@ -380,7 +458,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let nature = Nature::new(device, &state.queue);
     let bindings = bindings(
         device,
-        &pipeline,
+        &surfaces,
         &uniform,
         &shadow,
         &sampler,
@@ -400,7 +478,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let leaf_bindings = self::bindings(
         device,
-        &leaf_pipeline,
+        &leaf_pipeline.get_bind_group_layout(0),
         &uniform,
         &shadow,
         &sampler,
@@ -455,7 +533,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     });
     let secondary_bindings = self::bindings(
         device,
-        &pipeline,
+        &surfaces,
         &secondary_uniform,
         &secondary_shadow,
         &sampler,
@@ -465,6 +543,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     );
     state.renderer.write().callback_resources.insert(Renderer {
         pipeline,
+        floor_pipeline,
         shadow_pipeline,
         shadow,
         mesh,
@@ -751,17 +830,18 @@ impl egui_wgpu::CallbackTrait for Frame {
         resources: &egui_wgpu::CallbackResources,
     ) {
         let renderer = resources.get::<Renderer>().unwrap();
+        let (bindings, vertices) = if self.slot == 1 {
+            (&renderer.secondary_bindings, &renderer.secondary_vertices)
+        } else {
+            (&renderer.bindings, &renderer.mesh.vertices)
+        };
+        pass.set_bind_group(0, bindings, &[]);
+        pass.set_vertex_buffer(0, vertices.slice(..));
         pass.set_pipeline(&renderer.pipeline);
-        if self.slot == 1 {
-            pass.set_bind_group(0, &renderer.secondary_bindings, &[]);
-            pass.set_vertex_buffer(0, renderer.secondary_vertices.slice(..));
-            pass.draw(0..self.vertices.len() as u32, 0..1);
-            return;
-        }
-        pass.set_bind_group(0, &renderer.bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.mesh.vertices.slice(..));
-        pass.draw(0..self.vertices.len() as u32, 0..1);
-        if !self.leaves.is_empty() {
+        pass.draw(0..self.shadow_vertices, 0..1);
+        pass.set_pipeline(&renderer.floor_pipeline);
+        pass.draw(self.shadow_vertices..self.vertices.len() as u32, 0..1);
+        if self.slot == 0 && !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
             pass.set_bind_group(0, &renderer.leaf_bindings, &[]);
             pass.set_vertex_buffer(0, renderer.leaf_mesh.slice(..));
@@ -807,6 +887,73 @@ mod tests {
                 rest[..end].parse::<usize>().unwrap()
             })
             .sum()
+    }
+
+    /// Pixels of a frame where the floor shows and where a red decal shows, for 2 m decal tiles
+    /// at y = 0 covering the floor, seen from a low camera `distance` away.
+    fn floor_through_decals(distance: f64) -> (usize, usize) {
+        use crate::render::video_capture::Capture;
+        use molla_math::Vec3;
+        let dir = std::env::temp_dir().join(format!("molla-decal-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = dir.join("decal.png");
+        let mut capture = Capture::new(&dir.join("decal.mp4")).unwrap();
+        let tiles = || {
+            let mut out = Vec::new();
+            for i in -50..50 {
+                for k in -50..50 {
+                    let at = |x: i32, z: i32| Vec3::new(2.0 * x as f64, 0.0, 2.0 * z as f64);
+                    let q = [at(i, k), at(i, k + 1), at(i + 1, k + 1), at(i + 1, k)];
+                    for ids in [[0, 1, 2], [0, 2, 3]] {
+                        out.push(Triangle {
+                            p: ids.map(|j| q[j]),
+                            color: egui::Color32::from_rgb(220, 40, 30),
+                            material: 0.0,
+                            surface: None,
+                        });
+                    }
+                }
+            }
+            out
+        };
+        let camera = Camera {
+            yaw: 0.3,
+            pitch: 0.06,
+            distance,
+            target: Vec3::ZERO,
+        };
+        for _ in 0..2 {
+            capture
+                .frame(
+                    |ui| paint(ui.painter(), &camera, ui.max_rect(), tiles()),
+                    Some(&still),
+                )
+                .unwrap();
+        }
+        capture.finish().unwrap();
+        let image = image::open(&still).unwrap().to_rgba8();
+        std::fs::remove_dir_all(&dir).unwrap();
+        image.pixels().fold((0, 0), |(floor, decal), p| {
+            let [r, g, b, _] = p.0.map(i32::from);
+            (
+                floor + usize::from(b > r && b > 16),
+                decal + usize::from(r > g + b),
+            )
+        })
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan and ffmpeg; far ground decal frame"]
+    fn ground_decals_win_the_depth_test_over_the_floor_from_far_away() {
+        for distance in [8.0, 40.0, 80.0] {
+            let (floor, decal) = floor_through_decals(distance);
+            println!("camera {distance} m: floor {floor} px, decal {decal} px");
+            assert!(decal > 100_000, "decal {decal} px at {distance} m");
+            assert!(
+                floor * 10_000 < decal,
+                "floor {floor} px through {decal} px at {distance} m"
+            );
+        }
     }
 
     #[test]
