@@ -184,8 +184,7 @@ pub fn soft_vertex_rings(
 }
 
 /// First soft edge and soft triangle, by edge then triangle index, that cross at positions
-/// `q`. Only pairs that can come into contact count: an edge and a triangle of different
-/// surfaces, or of one self-colliding surface when they share no vertex.
+/// `q`, as in [`soft_crossings`].
 #[must_use]
 pub fn first_soft_crossing(
     q: &[molla_math::Vec3],
@@ -193,6 +192,30 @@ pub fn first_soft_crossing(
     tris: &[[u32; 3]],
     edges: &[[u32; 2]],
 ) -> Option<(usize, usize)> {
+    crossings(q, surfaces, tris, edges, true).first().copied()
+}
+
+/// Soft edges and soft triangles, by edge then triangle index, that cross at positions `q`.
+/// Only pairs that can come into contact count: an edge and a triangle of different surfaces,
+/// or of one self-colliding surface when they share no vertex.
+#[must_use]
+pub fn soft_crossings(
+    q: &[molla_math::Vec3],
+    surfaces: &[SoftSurface],
+    tris: &[[u32; 3]],
+    edges: &[[u32; 2]],
+) -> Vec<(usize, usize)> {
+    crossings(q, surfaces, tris, edges, false)
+}
+
+/// Crossing edge-triangle pairs in order, those of the first crossing edge only when `first`.
+fn crossings(
+    q: &[molla_math::Vec3],
+    surfaces: &[SoftSurface],
+    tris: &[[u32; 3]],
+    edges: &[[u32; 2]],
+    first: bool,
+) -> Vec<(usize, usize)> {
     use molla_math::Vec3;
     let owner = |count: fn(&SoftSurface) -> (u32, u32), len: usize| {
         let mut of = vec![0usize; len];
@@ -229,14 +252,15 @@ pub fn first_soft_crossing(
         let t = e2.dot(k) / det;
         (0.0..=1.0).contains(&u) && v >= 0.0 && u + v <= 1.0 && (0.0..=1.0).contains(&t)
     };
-    let mut first: Option<(usize, usize)> = None;
+    let mut found = Vec::new();
     for (e, edge) in edges.iter().enumerate() {
         let (p0, p1) = (at(edge[0]), at(edge[1]));
         let (lo, hi) = (p0.x.min(p1.x), p0.x.max(p1.x));
         let begin = order.partition_point(|o| o.0 < lo - widest);
         let end = order.partition_point(|o| o.0 <= hi);
+        let mut hits = Vec::new();
         for &(min_x, max_x, t) in &order[begin..end] {
-            if max_x < lo || first.is_some_and(|f| f <= (e, t)) {
+            if max_x < lo {
                 continue;
             }
             let (se, st) = (edge_surface[e], tri_surface[t]);
@@ -248,12 +272,60 @@ pub fn first_soft_crossing(
                 continue;
             }
             if crosses(p0, p1, tri.map(at)) {
-                first = Some((e, t));
+                hits.push(t);
             }
         }
-        if first.is_some_and(|f| f.0 == e) {
+        hits.sort_unstable();
+        found.extend(hits.into_iter().map(|t| (e, t)));
+        if first && !found.is_empty() {
             break;
         }
     }
-    first
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_math::Vec3;
+
+    /// A triangle in z = 0 pierced by one in x = 0.25: the second's edge `3 4` passes through
+    /// the first at (0.25, 0.25, 0), and the first's edge `1 2` through the second at
+    /// (0.25, 0.75, 0); the other edges miss.
+    #[test]
+    fn every_crossing_is_listed_and_the_first_one_leads() {
+        let q = [
+            Vec3::ZERO,
+            Vec3::X,
+            Vec3::Y,
+            Vec3::new(0.25, 0.25, -1.0),
+            Vec3::new(0.25, 0.25, 1.0),
+            Vec3::new(0.25, 2.0, 0.0),
+        ];
+        let tris = [[0, 1, 2], [3, 4, 5]];
+        let edges = [[0, 1], [1, 2], [2, 0], [3, 4], [4, 5], [5, 3]];
+        let surface = |k: u32| SoftSurface {
+            kind: SoftSurfaceKind::Cloth,
+            vertex_offset: 3 * k,
+            vertex_count: 3,
+            tri_offset: k,
+            tri_count: 1,
+            edge_offset: 3 * k,
+            edge_count: 3,
+            tet_mesh_id: None,
+            cloth_mesh_id: None,
+            self_collision: false,
+            friction: 0.0,
+            restitution: 0.0,
+        };
+        let surfaces = [surface(0), surface(1)];
+        assert_eq!(
+            soft_crossings(&q, &surfaces, &tris, &edges),
+            vec![(1, 1), (3, 0)]
+        );
+        assert_eq!(
+            first_soft_crossing(&q, &surfaces, &tris, &edges),
+            Some((1, 1))
+        );
+    }
 }

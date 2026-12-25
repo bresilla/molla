@@ -81,9 +81,10 @@ const UNBOUNDED: f32 = 3.0e38;
 /// Entries per particle, then the pair count and the most entries any particle asked for beyond
 /// `slots`.
 @group(3) @binding(2) var<storage, read_write> slot_count: array<atomic<u32>>;
-/// Per load owner (vertices, then edges), keys of last step's pairs in contact and their loads.
+/// Per load owner (vertices, then edges), keys of last step's pairs in contact and their normal
+/// force and stiffness.
 @group(3) @binding(3) var<storage, read_write> load_keys: array<u32>;
-@group(3) @binding(4) var<storage, read_write> load_values: array<f32>;
+@group(3) @binding(4) var<storage, read_write> load_values: array<vec2<f32>>;
 /// Loads per owner, then the count of pairs in contact.
 @group(3) @binding(5) var<storage, read_write> load_count: array<atomic<u32>>;
 @group(3) @binding(6) var<uniform> u: Uniforms;
@@ -156,12 +157,12 @@ fn clear_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     if gid.x <= u.particle_count + u.edge_count { atomicStore(&load_count[gid.x], 0u); }
 }
 
-fn lagged_load(owner: u32, key: u32) -> f32 {
+fn lagged_load(owner: u32, key: u32) -> vec2<f32> {
     let count = min(atomicLoad(&load_count[owner]), u.load_slots);
     for (var k = 0u; k < count; k++) {
         if load_keys[owner * u.load_slots + k] == key { return load_values[owner * u.load_slots + k]; }
     }
-    return -1.0;
+    return vec2<f32>(-1.0, 0.0);
 }
 
 fn add_slot(p: u32, entry: u32) {
@@ -213,12 +214,13 @@ fn emit(kind: u32, ids: vec4<u32>, owner: u32, key: u32, mine: u32, theirs: u32,
     let restitution = clamp(min(a.y, b.y), 0.0, 1.0);
     let k = atomicAdd(&slot_count[u.particle_count], 1u);
     if k >= u.pair_capacity { return; }
+    let lagged = lagged_load(owner, key);
     pairs[k] = SoftPair(
         ids,
         vec4<u32>(kind, owner, key, 0u),
-        vec4<f32>(normal, lagged_load(owner, key)),
+        vec4<f32>(normal, lagged.x),
         room,
-        vec4<f32>(friction, restitution, 0.0, 0.0),
+        vec4<f32>(friction, restitution, PAIR_CARRY * lagged.y, 0.0),
     );
     for (var r = 0u; r < 4u; r++) {
         add_slot(ids[r], 4u * k + r);
@@ -356,13 +358,19 @@ fn record_loads(@builtin(global_invocation_id) gid: vec3<u32>) {
     var normal: vec3<f32>;
     var w: vec4<f32>;
     let depth = final_gap(k, &normal, &w);
-    if depth <= 0.0 { return; }
     let pair = pairs[k];
+    var inv_weight = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        inv_weight += inv_mass[pair.ids[i]] * w[i] * w[i];
+    }
+    let stiffness = pair_stiffness(pair.material.z, inv_weight, u.dt, u.stiffness);
+    let load = pair_force(depth, u.margin, stiffness, u.stiffness).x;
+    if load <= 0.0 { return; }
     let owner = pair.key.y;
     let s = atomicAdd(&load_count[owner], 1u);
     if s < u.load_slots {
         load_keys[owner * u.load_slots + s] = pair.key.z;
-        load_values[owner * u.load_slots + s] = pair_barrier(depth, u.margin, u.stiffness).x;
+        load_values[owner * u.load_slots + s] = vec2<f32>(load, pair.material.z);
     }
     atomicAdd(&load_count[u.particle_count + u.edge_count], 1u);
 }

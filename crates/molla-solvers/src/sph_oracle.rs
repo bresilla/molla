@@ -363,7 +363,7 @@ impl SphOracle {
 }
 
 /// A kinematic rigid body made of boundary samples, mirroring
-/// [`crate::sph::SphRigidBody`].
+/// [`crate::sph_scene::SphRigidBody`].
 #[derive(Clone, Debug)]
 pub struct SphOracleBody {
     /// Sample positions in the body frame.
