@@ -49,7 +49,7 @@ There are two kinds of example:
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
 | `drones` | quadrotor, app [drone_orchard](./drone_orchard.md) |
-| `trees` | apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
+| `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
 | `space` | apps space_docking and starship |
 
 Every new feature lands with an example here: a scene with verify checks and a video.
