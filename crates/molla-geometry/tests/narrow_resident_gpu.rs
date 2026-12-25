@@ -592,6 +592,181 @@ fn injected_tilted_epa_contacts_on_a_huge_incline_match_cpu() {
     injected.assert_device_matches(builder, 4e-5);
 }
 
+/// The unit box of the loaded-incline test turned onto its captured EPA
+/// normal, 2.5e-5 rad off a ground box of half width `half` sloped 0.3 rad,
+/// its deepest corner 6.3e-5 into the ground, where only the 100 m ground's
+/// face beats the cube's by more than FACE_TIE; and the crate pair tilted
+/// `tilt` rad around the tie of its two faces.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_face_manifolds_match_cpu_on_a_huge_ground_and_tilted_crates() {
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    let mut tolerances = Vec::new();
+    let mut faces = Vec::new();
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, Vec3::new(-0.295544, 0.955329, 0.0).normalize()) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    for (half, tolerance, under) in [(100.0, 4e-5, -up), (10.0, 1e-5, tilt * -Vec3::Y)] {
+        let floor = builder.add_body(BodyParams::new().with_pose(Transform::new(-up * 0.1, frame)));
+        let ground = builder
+            .add_shape_box(floor, Vec3::new(half, 0.1, half), Transform::IDENTITY)
+            .unwrap();
+        let body = builder
+            .add_body(BodyParams::new().with_pose(Transform::new(up * (-6.3e-5 - low), tilt)));
+        let cube = builder
+            .add_shape_box(body, Vec3::splat(0.5), Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [(ground.0, cube.0, up), (cube.0, ground.0, under)] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("incline ground {half} pair={a},{b}"));
+            tolerances.push(tolerance);
+            faces.push(face);
+        }
+    }
+    let half = Vec3::new(0.06, 0.03, 0.06);
+    for k in -5..=5 {
+        let tilt = k as f64 * 2e-5;
+        let rotation = Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt);
+        let lower = builder.add_body(BodyParams::new());
+        let lower = builder
+            .add_shape_box(lower, half, Transform::IDENTITY)
+            .unwrap();
+        let upper = builder.add_body(BodyParams::new().with_pose(Transform::new(
+            Vec3::new(0.004, 0.06 - 1e-4, -0.008),
+            rotation,
+        )));
+        let upper = builder
+            .add_shape_box(upper, half, Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [
+            (lower.0, upper.0, Vec3::Y),
+            (upper.0, lower.0, rotation * -Vec3::Y),
+        ] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("crates tilt {tilt} pair={a},{b}"));
+            tolerances.push(1e-5);
+            faces.push(face);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for ((contacts, face), label) in expected.iter().zip(&faces).zip(&labels) {
+        assert!(!contacts.is_empty(), "{label}");
+        assert!(
+            contacts.iter().all(|c| (c.normal - *face).length() < 1e-12),
+            "{label}: {contacts:?}"
+        );
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
+/// Injected EPA contacts where the face choice decides the normal: the
+/// crate pair tilted `tilt` rad around the tie of its two faces, with EPA
+/// on B's face, and crossed unit boxes with EPA on their edge normal.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_near_tie_and_edge_contacts_take_the_cpu_normal() {
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let half = Vec3::new(0.06, 0.03, 0.06);
+    for k in -5..=5 {
+        let tilt = k as f64 * 2e-5;
+        let rotation = Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt);
+        let lower = placed_box(&mut builder, half, Transform::IDENTITY);
+        let pose = Transform::new(Vec3::new(0.004, 0.06 - 1e-4, -0.008), rotation);
+        let upper = placed_box(&mut builder, half, pose);
+        let point = Vec3::new(0.004, 0.03, -0.008);
+        let faces = [Vec3::Y, (upper.2.rotation * -Vec3::Y).normalize()];
+        let label = format!("crates tilt {tilt}");
+        let manifolds = injected.push(&label, lower, upper, -faces[1], point);
+        for (out, face) in manifolds.iter().zip(faces) {
+            assert!(!out.is_empty(), "{label}");
+            assert!(
+                out.iter().all(|c| (c.normal - face).length() < 1e-9),
+                "{label}: {out:?}"
+            );
+        }
+    }
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let lower = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::from_rotation(Quat::from_rotation_x(quarter)),
+    );
+    let upper = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::new(
+            Vec3::new(0.0, 2f64.sqrt() - 1e-3, 0.0),
+            Quat::from_rotation_y(0.5) * Quat::from_rotation_z(quarter),
+        ),
+    );
+    let ridge = Vec3::new(0.0, 0.5 * 2f64.sqrt(), 0.0);
+    for out in injected.push("crossed edges", lower, upper, Vec3::Y, ridge) {
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!((out[0].normal.y.abs() - 1.0).abs() < 1e-12, "{out:?}");
+        assert!((out[0].separation + 1e-3).abs() < 1e-6, "{out:?}");
+    }
+    injected.assert_device_matches(builder, 1e-5);
+}
+
+/// A unit box crossing the ridge of a 200 m box turned 45 deg, 1e-3 deep,
+/// with EPA's normal 2.4e-5 rad off the edge normal along the ridge: no face
+/// separates the pair as well, and the device leaves out the witness 3.4e-3
+/// deep from the clipped faces, as the CPU does.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_tilted_edge_contact_on_a_long_ridge_leaves_out_the_witness() {
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let ridge = placed_box(
+        &mut builder,
+        Vec3::new(100.0, 0.5, 0.5),
+        Transform::from_rotation(Quat::from_rotation_x(quarter)),
+    );
+    let cube = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::new(
+            Vec3::new(0.0, 2f64.sqrt() - 1e-3, 0.0),
+            Quat::from_rotation_y(0.5) * Quat::from_rotation_z(quarter),
+        ),
+    );
+    let normal = Vec3::new(-(2.4e-5f64).sin(), (2.4e-5f64).cos(), 0.0);
+    let top = Vec3::new(0.0, 0.5 * 2f64.sqrt(), 0.0);
+    let manifolds = injected.push("long ridge", ridge, cube, normal, top);
+    assert!(
+        injected.contacts[0].separation < -3e-3,
+        "{:?}",
+        injected.contacts
+    );
+    for out in manifolds {
+        assert!(!out.is_empty());
+        let deepest = out.iter().map(|c| c.separation).fold(1.0, f64::min);
+        assert!((deepest + 1e-3).abs() < 1e-5, "{out:?}");
+    }
+    injected.assert_device_matches(builder, 4e-5);
+}
+
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
 fn capsule_manifolds_retain_support_span_under_scale_transform_and_exchange() {
