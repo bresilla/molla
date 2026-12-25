@@ -118,9 +118,8 @@ const CTRL_WORDS: usize = 20;
 const CTRL_DONE: usize = 10;
 const CTRL_DENSITY: usize = 11;
 const CTRL_DIVERGENCE: usize = 14;
-/// Byte offsets of the indirect arguments over the body samples and the bodies.
+/// Byte offset of the indirect arguments over the body samples.
 const ARGS_SAMPLES: u64 = 12;
-const ARGS_BODIES: u64 = 24;
 
 /// Pressure solver of an [`SphSimulation`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -828,11 +827,13 @@ impl SphSimulation {
             pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
             run(pass, &p.begin, 1);
             pass.set_bind_group(3, &sim.bg_dfsph, &[]);
-            sim.encode_pressure(pass);
+            sim.encode_pressure(pass, g);
         });
+        let mut last = None;
         for _ in 0..=s.max_iterations {
             let (forces, done) = self.read_loads(&device, &queue)?;
             if done {
+                last = Some(forces);
                 break;
             }
             let twists = self.ask(rigid, &impulse(&held, &forces))?;
@@ -850,22 +851,21 @@ impl SphSimulation {
                 pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
                 run(pass, &p.check_density, 1);
                 pass.set_bind_group(3, &sim.bg_dfsph, &[]);
-                sim.encode_pressure(pass);
+                sim.encode_pressure(pass, g);
             });
         }
+        let forces = match last {
+            Some(forces) => forces,
+            None => self.read_loads(&device, &queue)?.0,
+        };
 
-        // The final pressure's impulse, and the fluid's position update.
-        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+        // The final pressure's impulse, read with the converged flag, and the fluid's position update.
         self.submit(&device, &queue, |sim, pass| {
             let p = &sim.dfsph;
-            run(pass, &p.accel_density, g.fluid);
             run(pass, &p.reaction_density, g.boundary);
-            run(pass, &p.body_probe_density, g.samples);
-            run(pass, &p.body_sum, g.bodies);
             run(pass, &sim.pipe_integrate, g.particles);
             run(pass, &p.store, g.fluid);
         });
-        let (forces, _) = self.read_loads(&device, &queue)?;
         let total = impulse(&held, &forces);
         let end = self.ask(rigid, &total)?;
         for (body, t) in self.bodies.iter_mut().zip(&end) {
@@ -984,13 +984,14 @@ impl SphSimulation {
         encoder.copy_buffer_to_buffer(&self.b_body, 0, &self.stage_body, 0, bytes);
         encoder.copy_buffer_to_buffer(&self.d_ctrl, 0, &self.stage_ctrl, 0, words);
         queue.submit(std::iter::once(encoder.finish()));
-        let data = map_blocking(device, &self.stage_ctrl, words)?;
-        let done = bytemuck::cast_slice::<u8, u32>(&data)[CTRL_DONE] != 0;
-        drop(data);
+        let [ctrl, body] = map_all(
+            device,
+            [(&self.stage_ctrl, words), (&self.stage_body, bytes)],
+        )?;
+        let done = bytemuck::cast_slice::<u8, u32>(&ctrl)[CTRL_DONE] != 0;
+        let gpu: Vec<GpuBody> = bytemuck::cast_slice(&body).to_vec();
+        drop((ctrl, body));
         self.stage_ctrl.unmap();
-        let data = map_blocking(device, &self.stage_body, bytes)?;
-        let gpu: Vec<GpuBody> = bytemuck::cast_slice(&data).to_vec();
-        drop(data);
         self.stage_body.unmap();
         let v = |a: [f32; 4]| Vec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
         let loads = gpu
@@ -1263,16 +1264,14 @@ impl SphSimulation {
         pass.set_bind_group(3, &self.bg_dfsph, &[]);
     }
 
-    /// While the density solve runs: the pressure acceleration over the
-    /// fluid and the pressure force each body's samples hold, summed.
-    fn encode_pressure(&self, pass: &mut wgpu::ComputePass<'_>) {
+    /// After each density iteration, converged or not: the pressure
+    /// acceleration over the fluid and the pressure force each body's
+    /// samples hold, summed.
+    fn encode_pressure(&self, pass: &mut wgpu::ComputePass<'_>, g: Groups) {
         let p = &self.dfsph;
-        pass.set_pipeline(&p.accel_density);
-        pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
-        pass.set_pipeline(&p.body_probe_density);
-        pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_SAMPLES);
-        pass.set_pipeline(&p.body_sum);
-        pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_BODIES);
+        run(pass, &p.accel_density, g.fluid);
+        run(pass, &p.body_probe_density, g.samples);
+        run(pass, &p.body_sum, g.bodies);
     }
 
     /// Read fluid particle positions back to the host (blocking).
@@ -1382,20 +1381,34 @@ fn map_blocking(
     stage: &wgpu::Buffer,
     bytes: u64,
 ) -> Result<wgpu::BufferView> {
-    let slice = stage.slice(0..bytes);
+    let [view] = map_all(device, [(stage, bytes)])?;
+    Ok(view)
+}
+
+/// Map the first `bytes` of every staging buffer for reading, with one wait on the device.
+fn map_all<const N: usize>(
+    device: &wgpu::Device,
+    stages: [(&wgpu::Buffer, u64); N],
+) -> Result<[wgpu::BufferView; N]> {
+    let slices = stages.map(|(stage, bytes)| stage.slice(0..bytes));
     let (sender, receiver) = std::sync::mpsc::channel::<Result<()>>();
-    slice.map_async(wgpu::MapMode::Read, move |r| {
-        sender
-            .send(r.map_err(|e| Error::Gpu(format!("sph readback: {e:?}"))))
-            .ok();
-    });
+    for slice in &slices {
+        let sender = sender.clone();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            sender
+                .send(r.map_err(|e| Error::Gpu(format!("sph readback: {e:?}"))))
+                .ok();
+        });
+    }
     device
         .poll(wgpu::PollType::wait_indefinitely())
         .map_err(|e| Error::Gpu(format!("sph readback poll: {e:?}")))?;
-    receiver
-        .recv()
-        .map_err(|e| Error::Gpu(format!("sph readback recv: {e:?}")))??;
-    Ok(molla_core::gpu_readback!(slice))
+    for _ in 0..N {
+        receiver
+            .recv()
+            .map_err(|e| Error::Gpu(format!("sph readback recv: {e:?}")))??;
+    }
+    Ok(slices.map(|slice| molla_core::gpu_readback!(slice)))
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {
