@@ -327,6 +327,8 @@ fn apply_iteration(
         };
         let friction = contact_ids.iter().any(|&id| contacts[id].friction);
         let mut normals: Option<Vec<Real>> = None;
+        let mut pins = crate::joint_drives::Pins::new();
+        let mut passes = 0;
         loop {
             let normal = |c: usize| normals.as_ref().map(|n| n[c]);
             let mut bases = Vec::with_capacity(contact_ids.len());
@@ -370,7 +372,7 @@ fn apply_iteration(
                     .flat_map(|&art| {
                         let first = offsets[starts[art] as usize] as usize;
                         let last = offsets[starts[art + 1] as usize] as usize;
-                        crate::joint_drives::couplings(efforts, first..last, &predicted, dt)
+                        crate::joint_drives::couplings(efforts, first..last, &predicted, dt, &pins)
                     })
                     .collect()
             };
@@ -435,12 +437,27 @@ fn apply_iteration(
                 normals = Some(bases.iter().map(|&b| solution.impulses[b]).collect());
                 continue;
             }
-            readings.couplings.extend(
-                couplings
-                    .iter()
-                    .copied()
-                    .zip(solution.impulses[count..].iter().copied()),
-            );
+            let coupled: Vec<_> = couplings
+                .iter()
+                .copied()
+                .zip(solution.impulses[count..].iter().copied())
+                .collect();
+            // A pair whose drive crosses an end of its box solves again.
+            let after = |dof: usize| {
+                rates[dof]
+                    + projections
+                        .iter()
+                        .zip(&solution.rates)
+                        .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
+                        .map_or(0.0, |(p, delta)| delta[dof - p.first])
+            };
+            if passes < crate::joint_drives::PAIR_PASSES
+                && crate::joint_drives::settle(&coupled, after, &mut pins)
+            {
+                passes += 1;
+                continue;
+            }
+            readings.couplings.extend(coupled);
             for (projection, delta) in projections.iter().zip(&solution.rates) {
                 for (c, value) in delta.iter().enumerate() {
                     rates[projection.first + c] += value;

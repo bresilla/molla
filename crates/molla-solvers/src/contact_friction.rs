@@ -341,28 +341,18 @@ pub(crate) fn apply(
             })
             .filter(|&(_, _, n)| n > 0)
             .collect();
-        let couplings: Vec<_> = spans
-            .iter()
-            .flat_map(|&(_, first, n)| {
-                crate::joint_drives::couplings(efforts, first..first + n, rates, dt)
-            })
-            .collect();
-        let (mut solution, mut bases, mut projections) = solve_island(
-            &mut response,
-            &contacts,
-            readings,
-            &body_art,
-            &spans,
-            &couplings,
-            rates,
-            start,
-            None,
-        )?;
-        stats.absorb(solution.stats);
         let friction = contacts.iter().any(|c| c.friction);
-        if friction {
-            let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
-            (solution, bases, projections) = solve_island(
+        let mut pins = crate::joint_drives::Pins::new();
+        let mut passes = 0;
+        // A pair whose drive crosses an end of its box solves again.
+        let (coupled, solution, bases, projections) = loop {
+            let couplings: Vec<_> = spans
+                .iter()
+                .flat_map(|&(_, first, n)| {
+                    crate::joint_drives::couplings(efforts, first..first + n, rates, dt, &pins)
+                })
+                .collect();
+            let (mut solution, mut bases, mut projections) = solve_island(
                 &mut response,
                 &contacts,
                 readings,
@@ -371,10 +361,44 @@ pub(crate) fn apply(
                 &couplings,
                 rates,
                 start,
-                Some(&normals),
+                None,
             )?;
             stats.absorb(solution.stats);
-        }
+            if friction {
+                let normals: Vec<_> = bases.iter().map(|&b| solution.impulses[b]).collect();
+                (solution, bases, projections) = solve_island(
+                    &mut response,
+                    &contacts,
+                    readings,
+                    &body_art,
+                    &spans,
+                    &couplings,
+                    rates,
+                    start,
+                    Some(&normals),
+                )?;
+                stats.absorb(solution.stats);
+            }
+            let first = solution.impulses.len() - couplings.len();
+            let coupled: Vec<_> = couplings
+                .into_iter()
+                .zip(solution.impulses[first..].iter().copied())
+                .collect();
+            let after = |dof: usize| {
+                rates[dof]
+                    + projections
+                        .iter()
+                        .zip(&solution.rates)
+                        .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
+                        .map_or(0.0, |(p, delta)| delta[dof - p.first])
+            };
+            if passes == crate::joint_drives::PAIR_PASSES
+                || !crate::joint_drives::settle(&coupled, after, &mut pins)
+            {
+                break (coupled, solution, bases, projections);
+            }
+            passes += 1;
+        };
         for (projection, delta) in projections.iter().zip(&solution.rates) {
             for (k, value) in delta.iter().enumerate() {
                 rates[projection.first + k] += value;
@@ -392,11 +416,6 @@ pub(crate) fn apply(
                 dt,
             );
         }
-        let first = solution.impulses.len() - couplings.len();
-        let coupled: Vec<_> = couplings
-            .into_iter()
-            .zip(solution.impulses[first..].iter().copied())
-            .collect();
         crate::joint_drives::absorb(efforts, &coupled, dt);
     }
     Ok(Some(stats))
