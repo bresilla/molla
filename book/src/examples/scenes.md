@@ -6,8 +6,8 @@ most) at 30 frames per second, checks its own physical invariants and can record
 
 ```text
 molla-examples list [--topic T] [--names]
-molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
-molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S] [--zoom-out K]
+molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
+molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
 molla-examples run NAME
 ```
 
@@ -35,10 +35,13 @@ line says what to look for and lists every check with its value and PASS or FAIL
 
 Every scene runs the generic checks:
 
-- simulated time completed: the run reached the full 10 s. A step error or a spent wall
-  budget (the spec's `budget`, 300 s for most scenes, `--budget` overrides it) halts the
-  run, and the rest of the video repeats the last frame with a `HALTED:` line. `list` marks
-  scenes with a longer budget as long scenes;
+- simulated time completed: the run reached the full 10 s. A step error or a spent budget
+  (the spec's `budget`, 300 s for most scenes, `--budget` overrides it) halts the run, and
+  the rest of the video repeats the last frame with a `HALTED:` line. The budget counts the
+  process's CPU time, so a loaded machine gives the same result as a quiet one; GPU scenes
+  count wall time, which covers their GPU waits. A CPU-budgeted run blocked without
+  computing still halts after ten budgets of wall time. The summary line prints both CPU
+  and wall seconds. `list` marks scenes with a longer budget as long scenes;
 - non-finite frames: no NaN or infinity in the state;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
