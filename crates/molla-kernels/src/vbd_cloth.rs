@@ -40,7 +40,7 @@ struct Uniforms {
     record_loads: u32,
     vt_slots: u32,
     vt_margin: f32,
-    _pad: u32,
+    vt_stiffness: f32,
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -1060,6 +1060,7 @@ impl VbdClothKernel {
         let particle_count_u = model.particle_count as u32;
         let spring_count_u = model.spring_count as u32;
         let shape_count_u = model.shape_count as u32;
+        let soft_stiffness = contact_stiffness;
         let contact_stiffness = if shape_count_u == 0 {
             0.0
         } else {
@@ -1671,7 +1672,7 @@ impl VbdClothKernel {
             record_loads: 0,
             vt_slots,
             vt_margin,
-            _pad: 0,
+            vt_stiffness: soft_stiffness,
         };
 
         // Predict, the seed force pass, and the seed start, flagged when the seed ran.

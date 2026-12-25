@@ -62,7 +62,8 @@ struct Uniforms {
     vt_slots:          u32,
     /// Soft pair contact margin.
     vt_margin:         f32,
-    _pad2:             u32,
+    /// Soft pair penalty stiffness, kept without rigid shapes.
+    vt_stiffness:      f32,
 };
 
 const MAX_STRETCH_DISABLED: f32 = 1.0;
@@ -1400,7 +1401,7 @@ fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hes
         slip += particle_delta[ids[r]].xyz * w[r];
     }
     let nn = outer3(n, n);
-    let barrier = pair_barrier(depth, u.vt_margin, u.contact_stiffness);
+    let barrier = pair_barrier(depth, u.vt_margin, u.vt_stiffness);
     let normal_force = barrier.x;
     var force = n * normal_force;
     var hess = nn * barrier.y;
