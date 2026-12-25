@@ -1467,13 +1467,6 @@ impl FeatherstoneSolver {
         readings: &mut crate::distance_constraints::ConstraintReadings,
         selected: Option<&[bool]>,
     ) -> Result<Option<State>> {
-        let mask: Vec<_> = (0..scene.model().articulation_count)
-            .map(|art| {
-                cache.selection().get(art).copied().unwrap_or(false)
-                    && selected.is_none_or(|mask| mask[art])
-            })
-            .collect();
-        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         if cache.apply(
             scene,
             input,
@@ -1545,15 +1538,8 @@ impl FeatherstoneSolver {
             readings
                 .rows
                 .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
-            if let Some(integrated) = &integrated {
-                integrated.restore(model, output)?;
-            }
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
             return Ok(Some(projected));
-        }
-        if let Some(integrated) = &integrated {
-            output.joint_qd.host_mut()?.copy_from_slice(&integrated.qd);
-            eval_body_velocities(scene.model(), output)?;
         }
         Ok(None)
     }
