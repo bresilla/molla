@@ -211,7 +211,7 @@ impl Drift {
     }
 }
 
-/// Relative energy drift over `seconds` at the scene substep, with the fixed-point iteration
+/// Relative energy drift over `seconds` at the scene substep, with the quasi-Newton iteration
 /// count of every substep.
 fn energy_drift(model: &Model, start: &State, scale: Real, seconds: Real) -> (Drift, Vec<u32>) {
     let e0 = energy(model, start);
@@ -553,4 +553,93 @@ fn unconverged_substeps_fall_back_to_euler() {
         assert!(a.iter().all(|v| v.is_finite()), "{name} not finite");
         assert_eq!(a, b, "{name} differs from the Euler step");
     }
+}
+
+/// Hanging chain of 32 links 0.1 m long, hinge axes alternating z and x, every hinge at 0.2 rad.
+fn long_chain() -> (Model, State) {
+    let (links, length) = (32, 0.1);
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::new(0.0, -G, 0.0));
+    let top = Vec3::new(0.0, links as Real * length + 1.0, 0.0);
+    let mut parent = BodyId::NONE;
+    for i in 0..links {
+        let body = b.add_body(
+            BodyParams::new()
+                .with_pose(Transform::from_translation(
+                    top - Vec3::new(0.0, (i as Real + 0.5) * length, 0.0),
+                ))
+                .with_mass(0.5)
+                .with_inertia(box_inertia(0.5, Vec3::new(0.02, 0.5 * length, 0.02))),
+        );
+        let x_p = if i == 0 {
+            Transform::from_translation(top)
+        } else {
+            Transform::from_translation(Vec3::new(0.0, -0.5 * length, 0.0))
+        };
+        let axis = if i % 2 == 0 { Vec3::Z } else { Vec3::X };
+        b.add_joint_revolute(
+            parent,
+            body,
+            x_p,
+            Transform::from_translation(Vec3::new(0.0, 0.5 * length, 0.0)),
+            axis,
+        )
+        .unwrap();
+        parent = body;
+    }
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    state.joint_q.host_mut().unwrap().fill(0.2);
+    let state = settled(&model, state);
+    (model, state)
+}
+
+#[test]
+fn long_chain_converges_with_under_one_retry_per_step() {
+    let (model, state) = long_chain();
+    let scale = 0.5 * G * 32.0 * 0.1;
+    let e0 = energy(&model, &state);
+    let mut solver = symplectic();
+    let mut worst: Real = 0.0;
+    simulate(&model, &state, &mut solver, H, 0.5, |_, state, _| {
+        worst = worst.max((energy(&model, state) - e0).abs() / scale);
+    });
+    let stats = solver.symplectic_stats();
+    eprintln!("long chain: energy {worst:.3e}, {stats:?}");
+    assert_eq!(stats.fallbacks, 0);
+    assert!(worst < 2e-2, "relative energy error {worst}");
+    assert!(
+        stats.solves < 2 * 960,
+        "{} solves for 960 substeps",
+        stats.solves
+    );
+    assert!(
+        stats.rejections > 0,
+        "near-root check never rejected a solve"
+    );
+}
+
+#[test]
+fn non_finite_rates_take_the_euler_step() {
+    let (model, mut state) = cartpole();
+    state.joint_qd.host_mut().unwrap()[1] = Real::NAN;
+    let mut solver = symplectic();
+    let end = simulate(&model, &state, &mut solver, H, H, |_, _, _| {});
+    let euler = simulate(
+        &model,
+        &state,
+        &mut FeatherstoneSolver::new_cpu(),
+        H,
+        H,
+        |_, _, _| {},
+    );
+    let stats = solver.symplectic_stats();
+    assert_eq!(stats.fallbacks, 1);
+    assert!(stats.last_residual.is_nan());
+    let bits = |s: &State| -> Vec<u64> {
+        let q = s.joint_q.host().unwrap();
+        let qd = s.joint_qd.host().unwrap();
+        q.iter().chain(qd.iter()).map(|v| v.to_bits()).collect()
+    };
+    assert_eq!(bits(&end), bits(&euler));
 }
