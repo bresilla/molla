@@ -289,7 +289,7 @@ impl Scene for Split {
             .fold(Vec3::ZERO, |a, b| a + b)
             / self.runs.len() as f64;
         canvas.focus = Some(Vec3::new(centre.x + 4.0, 0.5, 0.0));
-        let (x0, x1) = (-20.0, 80.0);
+        let lift = car::DECAL;
         for k in 0..10 {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             let z1 = z0 + 0.5 * LANE;
@@ -298,16 +298,20 @@ impl Scene for Split {
             } else {
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.35)
             };
-            canvas.quad(
-                [
-                    Vec3::new(x0, 0.0, z0),
-                    Vec3::new(x1, 0.0, z0),
-                    Vec3::new(x1, 0.0, z1),
-                    Vec3::new(x0, 0.0, z1),
-                ],
-                Vec3::new(0.5 * (x0 + x1), -1.0, 0.5 * (z0 + z1)),
-                colour,
-            );
+            for tile in 0..20 {
+                let x0 = -20.0 + 5.0 * tile as f64;
+                let x1 = x0 + 5.0;
+                canvas.quad(
+                    [
+                        Vec3::new(x0, lift, z0),
+                        Vec3::new(x1, lift, z0),
+                        Vec3::new(x1, lift, z1),
+                        Vec3::new(x0, lift, z1),
+                    ],
+                    Vec3::new(0.5 * (x0 + x1), -1.0, 0.5 * (z0 + z1)),
+                    colour,
+                );
+            }
         }
         self.marks.draw(canvas, 0.18);
         for run in &self.runs {
