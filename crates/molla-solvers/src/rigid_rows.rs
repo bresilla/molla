@@ -64,6 +64,9 @@ pub struct RowSolveStats {
     pub converged: bool,
     /// Solves whose passes stopped on a stalled residual.
     pub stalled: usize,
+    /// Steps of angularly limited Ball and D6 joints whose end rate turns
+    /// more than half a turn over the step.
+    pub aliased: usize,
 }
 
 impl Default for RowSolveStats {
@@ -75,6 +78,7 @@ impl Default for RowSolveStats {
             residual: 0.0,
             converged: true,
             stalled: 0,
+            aliased: 0,
         }
     }
 }
@@ -87,6 +91,7 @@ impl RowSolveStats {
         self.residual = self.residual.max(other.residual);
         self.converged &= other.converged;
         self.stalled += other.stalled;
+        self.aliased += other.aliased;
     }
 }
 
@@ -530,6 +535,7 @@ fn solve_rows(
             residual: exact.residual,
             converged: exact.converged,
             stalled: usize::from(exact.stalled),
+            ..RowSolveStats::default()
         });
         for (r, v) in velocity.iter_mut().enumerate() {
             *v = free[r] + unit * terms[r].iter().map(|&(k, j)| j * out.qacc[k]).sum::<Real>();

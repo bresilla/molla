@@ -1382,6 +1382,24 @@ impl FeatherstoneSolver {
                 .copy_from_slice(input.body_qd.host()?);
             eval_fk(model, &mut projected)?;
             eval_body_velocities(model, &mut projected)?;
+            // Coupled angular stops react to the impact rates from the projected rotations.
+            let mut reacted = projected.clone_host()?;
+            reacted
+                .joint_qd
+                .host_mut()?
+                .copy_from_slice(output.joint_qd.host()?);
+            let impacting: Vec<_> = (0..model.articulation_count)
+                .map(|art| cache.selection()[art] && selected.is_none_or(|mask| mask[art]))
+                .collect();
+            readings
+                .rows
+                .absorb(crate::mixed_constraints::react_angular_stops(
+                    scene,
+                    &reacted,
+                    output,
+                    dt,
+                    Some(&impacting),
+                )?);
             readings
                 .rows
                 .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
