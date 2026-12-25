@@ -343,7 +343,7 @@ impl Problem<'_> {
 
     /// Newton iterations from `start`, refactoring the Jacobian whenever a correction shrinks
     /// by less than half. Accepts the first iterate whose correction is at most
-    /// [`TOLERANCE`] of its kinetic-energy norm; `None` after [`MAX_ITERATIONS`], on a
+    /// [`TOLERANCE`] of its finite kinetic-energy norm; `None` after [`MAX_ITERATIONS`], on a
     /// singular Newton matrix or on a non-finite correction.
     fn solve(&self, start: &[Real], h: Real, stats: &mut ImplicitStats) -> Option<Vec<Real>> {
         stats.solves += 1;
@@ -359,7 +359,8 @@ impl Problem<'_> {
             stats.iterations += 1;
             stats.max_iterations = stats.max_iterations.max(iteration);
             let size = self.norm(&dx);
-            if size <= TOLERANCE * self.norm(&x) {
+            let scale = self.norm(&x);
+            if scale.is_finite() && size <= TOLERANCE * scale {
                 return Some(x);
             }
             if size > 0.5 * previous {
