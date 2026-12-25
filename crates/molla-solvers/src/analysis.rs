@@ -14,6 +14,7 @@ mod jacobians;
 mod view;
 
 pub use coords::{differentiate_coords, integrate_coords};
+pub(crate) use dynamics::articulations;
 pub use dynamics::{InverseDynamics, bias_forces, full_mass_matrix, inverse};
 pub use jacobians::{
     Jacobian, body_com_jacobian, body_jacobian, point_jacobian, point_jacobian_dot, site_jacobian,

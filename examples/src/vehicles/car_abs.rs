@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the car without ABS locks its wheels, lays solid skid marks and barely answers the steering; the ABS car leaves only short marks at brake onset, stops shorter and turns well away while braking.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 24.0, 2.6, 0.55)),
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -150,10 +150,10 @@ impl Scene for Braking {
                 let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
                 canvas.quad(
                     [
-                        Vec3::new(x, car::DECAL, z),
-                        Vec3::new(x + tile, car::DECAL, z),
-                        Vec3::new(x + tile, car::DECAL, z + tile),
-                        Vec3::new(x, car::DECAL, z + tile),
+                        Vec3::new(x, 0.0, z),
+                        Vec3::new(x + tile, 0.0, z),
+                        Vec3::new(x + tile, 0.0, z + tile),
+                        Vec3::new(x, 0.0, z + tile),
                     ],
                     Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
                     palette::mix(palette::GRAPHITE, palette::STEEL, shade),
@@ -165,10 +165,10 @@ impl Scene for Braking {
                 let z = b.z;
                 canvas.quad(
                     [
-                        Vec3::new(b.x - 0.1, 0.006, z - 1.2),
-                        Vec3::new(b.x + 0.1, 0.006, z - 1.2),
-                        Vec3::new(b.x + 0.1, 0.006, z + 1.2),
-                        Vec3::new(b.x - 0.1, 0.006, z + 1.2),
+                        Vec3::new(b.x - 0.1, car::MARK, z - 1.2),
+                        Vec3::new(b.x + 0.1, car::MARK, z - 1.2),
+                        Vec3::new(b.x + 0.1, car::MARK, z + 1.2),
+                        Vec3::new(b.x - 0.1, car::MARK, z + 1.2),
                     ],
                     Vec3::new(b.x, -1.0, z),
                     palette::IVORY,

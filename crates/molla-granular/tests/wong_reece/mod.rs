@@ -1,6 +1,7 @@
-//! Wong-Reece rigid-wheel terramechanics: Bekker pressure-sinkage for the
-//! normal stress, Janosi-Hanamoto shear and the two-zone stress distribution
-//! around the contact arc, integrated into load, drawbar pull and torque.
+//! Wong-Reece rigid-wheel reference for the wheel lane, kept as a test
+//! oracle: Bekker pressure-sinkage for the normal stress, Janosi-Hanamoto
+//! shear and the two-zone stress distribution around the contact arc,
+//! integrated into load, drawbar pull and torque.
 //!
 //! Angles are measured from the bottom of the wheel, positive towards the
 //! direction of travel. The wheel enters the soil at `theta_f`, peaks at
@@ -11,7 +12,7 @@ use std::f64::consts::FRAC_PI_2;
 
 /// Bekker-Wong soil parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BekkerSoil {
+pub struct WongReeceSoil {
     /// Bulk density, kg/m^3.
     pub density: f64,
     /// Sinkage exponent `n`.
@@ -32,7 +33,7 @@ pub struct BekkerSoil {
     pub exit_angle: [f64; 2],
 }
 
-impl BekkerSoil {
+impl WongReeceSoil {
     /// Dry sand as tuned against drawbar-pull tests in arXiv:2606.06790, table 2.
     pub fn dry_sand() -> Self {
         Self {
@@ -57,7 +58,7 @@ impl BekkerSoil {
 
 /// Rigid cylindrical wheel.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct RigidWheel {
+pub struct WongReeceWheel {
     pub radius: f64,
     pub width: f64,
 }
@@ -79,19 +80,19 @@ pub struct WheelForces {
 
 const PANELS: usize = 400;
 
-impl RigidWheel {
+impl WongReeceWheel {
     pub fn new(radius: f64, width: f64) -> Self {
         Self { radius, width }
     }
 
-    fn angles(soil: &BekkerSoil, entry: f64, slip: f64) -> (f64, f64) {
+    fn angles(soil: &WongReeceSoil, entry: f64, slip: f64) -> (f64, f64) {
         let peak = (soil.peak_angle[0] + soil.peak_angle[1] * slip) * entry;
         let exit = (soil.exit_angle[0] + soil.exit_angle[1] * slip) * entry;
         (peak.clamp(exit, entry), exit.min(peak))
     }
 
     /// Normal stress at `theta` on the contact arc, Pa.
-    pub fn normal_stress(&self, soil: &BekkerSoil, entry: f64, slip: f64, theta: f64) -> f64 {
+    pub fn normal_stress(&self, soil: &WongReeceSoil, entry: f64, slip: f64, theta: f64) -> f64 {
         let (peak, exit) = Self::angles(soil, entry, slip);
         if theta > entry || theta < exit {
             return 0.0;
@@ -108,7 +109,7 @@ impl RigidWheel {
     }
 
     /// Shear stress at `theta`, Pa, positive when it drives the wheel forward.
-    pub fn shear_stress(&self, soil: &BekkerSoil, entry: f64, slip: f64, theta: f64) -> f64 {
+    pub fn shear_stress(&self, soil: &WongReeceSoil, entry: f64, slip: f64, theta: f64) -> f64 {
         let sigma = self.normal_stress(soil, entry, slip, theta);
         if sigma <= 0.0 && soil.cohesion <= 0.0 {
             return 0.0;
@@ -119,7 +120,7 @@ impl RigidWheel {
     }
 
     /// Load, drawbar pull and torque for entry angle `entry` and `slip`.
-    pub fn forces(&self, soil: &BekkerSoil, entry: f64, slip: f64) -> WheelForces {
+    pub fn forces(&self, soil: &WongReeceSoil, entry: f64, slip: f64) -> WheelForces {
         let (peak, exit) = Self::angles(soil, entry, slip);
         let (r, b) = (self.radius, self.width);
         let mut sums = [0.0; 3];
@@ -156,7 +157,7 @@ impl RigidWheel {
 
     /// Steady state under a vertical `load` at `slip`: the entry angle is
     /// bisected until the soil carries the load. `None` past a quarter turn.
-    pub fn settle(&self, soil: &BekkerSoil, load: f64, slip: f64) -> Option<WheelForces> {
+    pub fn settle(&self, soil: &WongReeceSoil, load: f64, slip: f64) -> Option<WheelForces> {
         let (mut lo, mut hi) = (1e-6, FRAC_PI_2);
         if self.forces(soil, hi, slip).normal_load < load {
             return None;
@@ -177,21 +178,21 @@ impl RigidWheel {
 mod tests {
     use super::*;
 
-    fn frictionless(n: f64) -> BekkerSoil {
-        BekkerSoil {
+    fn frictionless(n: f64) -> WongReeceSoil {
+        WongReeceSoil {
             exponent: n,
             cohesion: 0.0,
             friction_angle: 0.0,
             peak_angle: [0.0, 0.0],
             exit_angle: [0.0, 0.0],
-            ..BekkerSoil::dry_sand()
+            ..WongReeceSoil::dry_sand()
         }
     }
 
     #[test]
     fn shallow_load_matches_the_bekker_closed_form() {
         let soil = frictionless(2.0);
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let f = wheel.forces(&soil, 0.05, 0.0);
         let closed = soil.pressure(wheel.width, f.sinkage)
             * wheel.width
@@ -208,13 +209,13 @@ mod tests {
 
     #[test]
     fn uniform_shear_integrates_in_closed_form() {
-        let soil = BekkerSoil {
+        let soil = WongReeceSoil {
             cohesive_modulus: 0.0,
             frictional_modulus: 0.0,
             shear_modulus: 1e-9,
-            ..BekkerSoil::dry_sand()
+            ..WongReeceSoil::dry_sand()
         };
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let (entry, slip) = (0.6, 0.3);
         let exit = soil.exit_angle[0] * entry;
         let f = wheel.forces(&soil, entry, slip);
@@ -236,8 +237,8 @@ mod tests {
 
     #[test]
     fn normal_stress_peaks_at_theta_m_and_vanishes_at_the_exit() {
-        let soil = BekkerSoil::dry_sand();
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let soil = WongReeceSoil::dry_sand();
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let (entry, slip) = (0.5, 0.3);
         let peak = (soil.peak_angle[0] + soil.peak_angle[1] * slip) * entry;
         let exit = soil.exit_angle[0] * entry;
@@ -254,8 +255,8 @@ mod tests {
 
     #[test]
     fn settle_carries_the_load() {
-        let soil = BekkerSoil::dry_sand();
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let soil = WongReeceSoil::dry_sand();
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         for slip in [0.0, 0.2, 0.5] {
             let f = wheel.settle(&soil, 20.0, slip).unwrap();
             assert!((f.normal_load / 20.0 - 1.0).abs() < 1e-6, "{f:?}");
@@ -266,8 +267,8 @@ mod tests {
 
     #[test]
     fn traction_rises_with_slip() {
-        let soil = BekkerSoil::dry_sand();
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let soil = WongReeceSoil::dry_sand();
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let runs: Vec<WheelForces> = [0.0, 0.1, 0.2, 0.3, 0.4]
             .iter()
             .map(|&s| wheel.settle(&soil, 20.0, s).unwrap())
@@ -288,8 +289,8 @@ mod tests {
 
     #[test]
     fn braking_reverses_the_shear() {
-        let soil = BekkerSoil::dry_sand();
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let soil = WongReeceSoil::dry_sand();
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let free = wheel.settle(&soil, 20.0, 0.0).unwrap();
         let braked = wheel.settle(&soil, 20.0, -0.3).unwrap();
         assert!(braked.driving_torque < 0.0, "{braked:?}");
@@ -301,8 +302,8 @@ mod tests {
 
     #[test]
     fn sinkage_grows_with_load() {
-        let soil = BekkerSoil::dry_sand();
-        let wheel = RigidWheel::new(0.1, 0.05);
+        let soil = WongReeceSoil::dry_sand();
+        let wheel = WongReeceWheel::new(0.1, 0.05);
         let z: Vec<f64> = [5.0, 10.0, 20.0, 40.0]
             .iter()
             .map(|&w| wheel.settle(&soil, w, 0.2).unwrap().sinkage)

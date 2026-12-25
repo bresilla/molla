@@ -6,7 +6,10 @@ use crate::{
 };
 use molla_compute::Engine;
 use molla_core::Result;
-use molla_kernels::{SceneRebuildKernel, SceneTraceBindings, SceneTraceKernel};
+use molla_kernels::{
+    SceneFootprintBindings, SceneFootprintKernel, SceneRebuildKernel, SceneTraceBindings,
+    SceneTraceKernel,
+};
 use molla_sim::State;
 
 pub(crate) struct SceneTrace {
@@ -17,6 +20,7 @@ pub(crate) struct SceneTrace {
     rebuild: Option<SceneRebuildKernel>,
     interval: u32,
     deformable: Option<DeformableTrace>,
+    footprint: Option<(SceneFootprintKernel, BindingsCache<SceneFootprintBindings>)>,
 }
 
 impl SceneTrace {
@@ -57,6 +61,7 @@ impl SceneTrace {
             rebuild,
             interval: policy.interval,
             deformable,
+            footprint: None,
         })
     }
 
@@ -163,5 +168,73 @@ impl SceneTrace {
             rebuilt,
             quality_checked,
         ))
+    }
+}
+
+impl SceneTrace {
+    /// Grow the pixel boxes of labelled shapes from rays and nearest hits a camera traced
+    /// earlier in `encoder` through this scene; `rays` are origins, directions and hit shapes,
+    /// `boxes` the label map and box words, `frame` width, height, label count and map length.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_footprint(
+        &mut self,
+        engine: &Engine,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &SensorScene,
+        state: &State,
+        rays: [&wgpu::Buffer; 3],
+        boxes: [&wgpu::Buffer; 2],
+        count: u32,
+        max_distance: f32,
+        view_mask: u32,
+        frame: [u32; 4],
+    ) -> Result<u64> {
+        let device = engine.device().expect("checked engine");
+        if self.footprint.is_none() {
+            self.footprint = Some((SceneFootprintKernel::new(device)?, BindingsCache::new()));
+        }
+        let (kernel, cache) = self.footprint.as_mut().expect("footprint kernel");
+        let [topology, lower, upper, poses] = self.acceleration.trace_buffers(state)?;
+        let geometry = &scene.geometry;
+        let buffers = [
+            &geometry.shapes,
+            &geometry.meshes,
+            topology,
+            lower,
+            upper,
+            poses,
+            rays[0],
+            rays[1],
+            rays[2],
+            scene.masks().device_buffer_current()?,
+            boxes[0],
+            boxes[1],
+        ];
+        let root = self
+            .acceleration
+            .storage()
+            .nodes
+            .checked_sub(1)
+            .unwrap_or(u32::MAX);
+        let parameters = [
+            count,
+            max_distance.to_bits(),
+            root,
+            geometry.plane_offset,
+            geometry.plane_count,
+            view_mask,
+            0,
+            0,
+            frame[0],
+            frame[1],
+            frame[2],
+            frame[3],
+        ];
+        let (bindings, prepared) = cache.get_or_prepare(
+            |b| b.matches(buffers, parameters),
+            || kernel.prepare(device, buffers, parameters),
+        );
+        kernel.encode(encoder, bindings);
+        Ok(u64::from(prepared))
     }
 }

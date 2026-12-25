@@ -370,6 +370,11 @@ fn unsupported_features_are_errors() {
         .forward(&model, &state, &control, &none, 0.01, &mut out)
         .unwrap_err();
     assert!(error.to_string().contains("RK4"), "{error}");
+    let mut symplectic = FeatherstoneSolver::new_cpu().with_integrator(Integrator::SymplecticEuler);
+    let error = symplectic
+        .forward(&model, &state, &control, &none, 0.01, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("symplectic Euler"), "{error}");
     let mut damped = cartpole();
     damped.angular_damping = 0.1;
     let error = solver

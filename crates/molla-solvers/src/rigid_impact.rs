@@ -90,6 +90,7 @@ pub(crate) struct ImpactCache {
     active: BTreeSet<usize>,
     selection: Vec<bool>,
     published: PublishedImpactState,
+    stalled: bool,
 }
 
 fn normal_speed(scene: &RigidScene, state: &State, contact: &ImpactContact) -> Result<Real> {
@@ -177,6 +178,11 @@ impl ImpactCache {
 
     pub(crate) fn selection(&self) -> &[bool] {
         &self.selection
+    }
+    /// Whether the last [`Self::apply`] left its impact unsolved because the
+    /// response did not converge.
+    pub(crate) fn stalled(&self) -> bool {
+        self.stalled
     }
     pub(crate) fn position_rows(
         &self,
@@ -465,6 +471,7 @@ impl ImpactCache {
         readings: &mut ConstraintReadings,
         selected: Option<&[bool]>,
     ) -> Result<bool> {
+        self.stalled = false;
         for sample in &self.samples {
             if let Some(force) = forces.get_mut(sample.row) {
                 force.penetration = sample.depth;
@@ -537,8 +544,9 @@ impl ImpactCache {
         let drives = drives(scene, &arts, dt)?;
         let result = match apply_impact_with_drives(model, &mut state, &constraints, &drives) {
             Ok(result) => result,
-            // An impact the solver cannot settle is left to the contact springs.
+            // An impact the solver cannot settle is left to the resting rows.
             Err(Error::Solver(message)) if message.contains("did not converge") => {
+                self.stalled = true;
                 return Ok(false);
             }
             Err(e) => {

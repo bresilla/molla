@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and pulls hardest while its driver counter-steers against the yaw and it crabs toward the asphalt; without a driver the open car still runs straight, but the locked car yaws toward the ice side.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.5)),
     seconds: 5.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -289,7 +289,6 @@ impl Scene for Split {
             .fold(Vec3::ZERO, |a, b| a + b)
             / self.runs.len() as f64;
         canvas.focus = Some(Vec3::new(centre.x + 4.0, 0.5, 0.0));
-        let lift = car::DECAL;
         for k in 0..10 {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             let z1 = z0 + 0.5 * LANE;
@@ -303,10 +302,10 @@ impl Scene for Split {
                 let x1 = x0 + 5.0;
                 canvas.quad(
                     [
-                        Vec3::new(x0, lift, z0),
-                        Vec3::new(x1, lift, z0),
-                        Vec3::new(x1, lift, z1),
-                        Vec3::new(x0, lift, z1),
+                        Vec3::new(x0, 0.0, z0),
+                        Vec3::new(x1, 0.0, z0),
+                        Vec3::new(x1, 0.0, z1),
+                        Vec3::new(x0, 0.0, z1),
                     ],
                     Vec3::new(0.5 * (x0 + x1), -1.0, 0.5 * (z0 + z1)),
                     colour,

@@ -208,6 +208,53 @@ impl ShapeTexture {
     }
 }
 
+/// LiDAR reflectivity of a shape: `value` times the luminance of an optional texture sampled
+/// at the hit. Shapes without one reflect the luminance of their camera albedo.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LidarReflectivity {
+    pub value: f32,
+    pub texture: Option<ShapeTexture>,
+}
+
+impl LidarReflectivity {
+    pub fn new(value: f32) -> Self {
+        Self {
+            value,
+            texture: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_texture(mut self, texture: ShapeTexture) -> Self {
+        self.texture = Some(texture);
+        self
+    }
+
+    /// Reflectivity at `uv`, with `texture` the texture its binding names.
+    pub fn at(&self, texture: Option<&Texture>, uv: [f32; 2]) -> f32 {
+        match (self.texture, texture) {
+            (Some(binding), Some(texture)) => {
+                self.value * luminance(texture.sample(binding.apply(uv)))
+            }
+            _ => self.value,
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        if !self.value.is_finite() || self.value < 0.0 {
+            return Err(Error::Build(
+                "lidar reflectivity must be finite and non-negative".into(),
+            ));
+        }
+        self.texture.as_ref().map_or(Ok(()), ShapeTexture::validate)
+    }
+}
+
+/// Rec. 709 luminance of a linear color, as LiDAR intensity weighs albedo.
+pub fn luminance(c: [f32; 3]) -> f32 {
+    c[0] * 0.2126 + c[1] * 0.7152 + c[2] * 0.0722
+}
+
 const INV_TAU: f32 = 0.5 * std::f32::consts::FRAC_1_PI;
 const INV_PI: f32 = std::f32::consts::FRAC_1_PI;
 

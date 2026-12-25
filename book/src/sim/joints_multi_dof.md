@@ -48,6 +48,19 @@ mean **per-axis angle limits** in the joint-local frame, applied as
 projective clamps after the integration step. Set them via
 `set_joint_limits(joint, [lo_x, lo_y, lo_z], [hi_x, hi_y, hi_z])`.
 
+**Fast spins**: a step turns the joint by the Cayley rotation of its
+end rate, `2·atan(|ω|·dt/2)`, which stays under half a turn however
+fast the joint spins. A spin whose rate covers more than half a turn
+per step, `|ω|·dt > π`, is beyond what one step resolves. When such a
+step ends on a rotation the limits also allow through another Euler
+chart, the stop does not fire and the joint passes its limit. With
+`x` and `y` free and `z` limited to `±0.3`, for example, a rotation of
+`π − 0.3` about `z` also reads as `(π, π, −0.3)`, so at `dt = 0.01` a
+spin about `z` above `1323` rad/s passes the limit. Every such step at
+a joint with angular limits is counted in `RowSolveStats::aliased`
+(`RigidWorld::row_stats()`). Keep `|ω|·dt` under `π`, with smaller
+steps or more substeps, wherever the limits must hold.
+
 **Use case**: humanoid shoulders, hips, wrists; closed-chain robotic
 fingers. The Stage-17 humanoid demo uses Ball joints throughout the
 spine and limbs and a single `Free` joint at the pelvis.
