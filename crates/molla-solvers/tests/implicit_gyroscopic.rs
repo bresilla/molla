@@ -1,6 +1,7 @@
 //! Implicit gyroscopic Euler of the articulated solver: bounded kinetic energy of a struck,
-//! limited ball joint, agreement with a body-frame implicit Euler solve, heavy-top precession
-//! and Dzhanibekov flips against their closed forms.
+//! limited ball joint, agreement with a body-frame implicit Euler solve, constant linear
+//! momentum of a free body, the implicit step equation on a floating chain, heavy-top
+//! precession and Dzhanibekov flips against their closed forms.
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};
@@ -82,8 +83,9 @@ fn free_body(inertia: Mat3, omega: Vec3) -> (Model, State) {
 }
 
 /// A link on a world ball joint with rotation about y and z limited to ±0.5 rad, struck by a
-/// 100 kg ball at 50 m/s, in zero gravity. Returns the world, the link and the ball.
-fn struck_link(integrator: Integrator) -> (RigidWorld, BodyHandle, BodyHandle) {
+/// 100 kg ball at 50 m/s, in zero gravity, with `transport` as the momentum transport.
+/// Returns the world, the link and the ball.
+fn struck_link(integrator: Integrator, transport: bool) -> (RigidWorld, BodyHandle, BodyHandle) {
     let diagonal = Vec3::new(1.0, 0.0, 1.0).normalize();
     let bob = Vec3::new(0.0, -1.0, 0.0);
     let mut scene = RigidScene::new().unwrap();
@@ -140,6 +142,7 @@ fn struck_link(integrator: Integrator) -> (RigidWorld, BodyHandle, BodyHandle) {
     let mut world = RigidWorld::from_scene(scene).unwrap();
     world.solver.substeps = 4;
     world.solver.integrator = integrator;
+    world.solver.momentum_transport = transport;
     (world, link, shot)
 }
 
@@ -153,23 +156,25 @@ fn kinetic(world: &RigidWorld, body: BodyHandle) -> Real {
 
 #[test]
 fn struck_limited_ball_joint_never_gains_kinetic_energy() {
-    let (mut world, link, shot) = struck_link(Integrator::ImplicitGyroscopic);
-    let start = kinetic(&world, link) + kinetic(&world, shot);
-    for step in 1..=1000 {
-        if let Err(error) = world.step(0.01) {
-            panic!("step {step}: {error}");
+    for transport in [false, true] {
+        let (mut world, link, shot) = struck_link(Integrator::ImplicitGyroscopic, transport);
+        let start = kinetic(&world, link) + kinetic(&world, shot);
+        for step in 1..=1000 {
+            if let Err(error) = world.step(0.01) {
+                panic!("transport {transport}, step {step}: {error}");
+            }
+            let now = kinetic(&world, link) + kinetic(&world, shot);
+            assert!(
+                now <= start * (1.0 + 1e-9),
+                "transport {transport}, step {step}: kinetic energy {now} above the starting {start}"
+            );
         }
-        let now = kinetic(&world, link) + kinetic(&world, shot);
+        let stats = world.solver.implicit_stats();
         assert!(
-            now <= start * (1.0 + 1e-9),
-            "step {step}: kinetic energy {now} above the starting {start}"
+            stats.solves > 0 && stats.halvings == 0 && stats.fallbacks == 0,
+            "transport {transport}: {stats:?}"
         );
     }
-    let stats = world.solver.implicit_stats();
-    assert!(
-        stats.solves > 0 && stats.halvings == 0 && stats.fallbacks == 0,
-        "{stats:?}"
-    );
 }
 
 /// Body-frame implicit Euler step `I·(w⁺ − w) + h·w⁺ × I·w⁺ = 0` by Newton iteration.
@@ -220,9 +225,247 @@ fn free_body_step_matches_the_body_frame_implicit_euler_step() {
     assert!(!rotation(&state).abs_diff_eq(Mat3::IDENTITY, 0.1));
     let stats = solver.implicit_stats();
     assert!(
+        stats.solves == 60
+            && stats.max_iterations <= 7
+            && stats.halvings == 0
+            && stats.fallbacks == 0,
+        "{stats:?}"
+    );
+}
+
+/// A 1 kg free body in a runtime world with zero gravity, centre of mass at its origin,
+/// central moments (0.01, 0.02, 0.025), moving at (0.3, 0, -0.2) m/s and tumbling at 72 rad/s,
+/// stepped in 4 substeps of 1/240 s.
+fn runtime_free_body(transport: bool) -> (RigidWorld, BodyHandle) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_position(Vec3::new(0.0, 1.0, 0.0)),
+            velocity: SpatialVector::new(
+                Vec3::new(0.3, 0.0, -0.2),
+                Vec3::new(3.0, 5.0, 8.0).normalize() * 72.0,
+            ),
+            additional_mass: Some(MassProperties {
+                mass: 1.0,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(Vec3::new(0.01, 0.02, 0.025)),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut ball = ColliderDesc::new(ColliderGeometry::Ball { radius: 0.1 });
+    ball.parent = Some(body);
+    ball.mass = ColliderMass::Mass(0.0);
+    scene.insert_collider(ball).unwrap();
+    let mut world = RigidWorld::from_scene(scene).unwrap();
+    world.solver.substeps = 4;
+    world.solver.integrator = Integrator::ImplicitGyroscopic;
+    world.solver.momentum_transport = transport;
+    (world, body)
+}
+
+#[test]
+fn free_body_keeps_its_linear_momentum_with_and_without_transport() {
+    for transport in [false, true] {
+        let (mut world, body) = runtime_free_body(transport);
+        let start = world.scene.body_pose(body).unwrap().position;
+        let velocity = world.scene.body_velocity(body).unwrap().linear;
+        let mut energy = kinetic(&world, body);
+        for step in 1..=600 {
+            world.step(1.0 / 60.0).unwrap();
+            let now = world.scene.body_velocity(body).unwrap().linear;
+            assert!(
+                (now - velocity).length() <= 1e-14 * velocity.length(),
+                "transport {transport}, step {step}: velocity {now:?} against {velocity:?}"
+            );
+            let place = world.scene.body_pose(body).unwrap().position;
+            let expected = start + velocity * (step as Real / 60.0);
+            assert!(
+                (place - expected).length() <= 1e-12,
+                "transport {transport}, step {step}: position {place:?} against {expected:?}"
+            );
+            if !transport {
+                let next = kinetic(&world, body);
+                assert!(
+                    next <= energy * (1.0 + 1e-12),
+                    "step {step}: kinetic energy rose from {energy} to {next}"
+                );
+                energy = next;
+            }
+        }
+        let stats = world.solver.implicit_stats();
+        assert!(
+            stats.solves + stats.skips == 2400
+                && stats.max_iterations <= 8
+                && stats.halvings == 0
+                && stats.fallbacks == 0,
+            "transport {transport}: {stats:?}"
+        );
+    }
+}
+
+/// A floating base on a free joint with its centre of mass off the joint, a hinge link and a
+/// ball link, under gravity, with every rate set.
+fn floating_chain() -> (Model, State) {
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::new(0.0, -G, 0.0));
+    let base = b.add_body(
+        BodyParams::new()
+            .with_mass(2.0)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(0.02, 0.03, 0.04)))
+            .with_com(Vec3::new(0.1, 0.05, 0.0)),
+    );
+    let arm = b.add_body(
+        BodyParams::new()
+            .with_mass(0.5)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(0.004, 0.001, 0.004)))
+            .with_com(Vec3::new(0.0, -0.2, 0.0)),
+    );
+    let hand = b.add_body(
+        BodyParams::new()
+            .with_mass(0.3)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(0.001, 0.002, 0.003)))
+            .with_com(Vec3::new(0.05, -0.1, 0.02)),
+    );
+    b.add_joint_free(BodyId::NONE, base, Transform::IDENTITY, Transform::IDENTITY)
+        .unwrap();
+    b.add_joint_revolute(
+        base,
+        arm,
+        Transform::from_translation(Vec3::new(0.2, 0.0, 0.0)),
+        Transform::IDENTITY,
+        Vec3::Z,
+    )
+    .unwrap();
+    b.add_joint_ball(
+        arm,
+        hand,
+        Transform::from_translation(Vec3::new(0.0, -0.4, 0.0)),
+        Transform::IDENTITY,
+    )
+    .unwrap();
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    state
+        .joint_qd
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&[0.4, -0.3, 0.2, 7.0, -11.0, 5.0, 9.0, -6.0, 13.0, 4.0]);
+    let state = settled(&model, state);
+    (model, state)
+}
+
+#[test]
+fn floating_chain_rates_solve_the_implicit_step_on_the_rnea_bias() {
+    let (model, mut state) = floating_chain();
+    let h = 1.0 / 240.0;
+    let mut solver = FeatherstoneSolver::new_cpu().with_integrator(Integrator::ImplicitGyroscopic);
+    let control = model.control();
+    let contacts = Contacts::with_capacity(0);
+    let mut next = state.clone_host().unwrap();
+    for step in 1..=60 {
+        solver
+            .step(&model, &state, &control, &contacts, h, &mut next)
+            .unwrap();
+        let mass = molla_solvers::mass_matrix(&model, &state, 0).unwrap();
+        let before = state.joint_qd.host().unwrap().to_vec();
+        let after = next.joint_qd.host().unwrap().to_vec();
+        let mut probe = state.clone_host().unwrap();
+        probe.joint_qd.host_mut().unwrap().copy_from_slice(&after);
+        let bias = molla_solvers::bias_torques(&model, &probe, 0).unwrap();
+        let n = after.len();
+        let (mut worst, mut scale) = (0.0_f64, 0.0_f64);
+        for row in 0..n {
+            let inertial: Real = (0..n)
+                .map(|col| mass[row * n + col] * (after[col] - before[col]))
+                .sum();
+            worst = worst.max((inertial + h * bias[row]).abs());
+            scale = scale.max(inertial.abs()).max((h * bias[row]).abs());
+        }
+        assert!(
+            worst <= 1e-10 * scale,
+            "step {step}: implicit residual {worst:e} against {scale:e}"
+        );
+        std::mem::swap(&mut state, &mut next);
+    }
+    let stats = solver.implicit_stats();
+    assert!(
         stats.solves == 60 && stats.halvings == 0 && stats.fallbacks == 0,
         "{stats:?}"
     );
+}
+
+/// A 1 kg body with central moments (1, 1.3, 0.7) on a world ball joint at its centre of mass,
+/// in zero gravity, spinning at `speed` rad/s about (1, 1, 1).
+fn fast_spin(speed: Real) -> (Model, State) {
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::ZERO);
+    let inertia = Mat3::from_diagonal(Vec3::new(1.0, 1.3, 0.7));
+    let body = b.add_body(BodyParams::new().with_mass(1.0).with_inertia(inertia));
+    b.add_joint_ball(BodyId::NONE, body, Transform::IDENTITY, Transform::IDENTITY)
+        .unwrap();
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    let w = Vec3::ONE.normalize() * speed;
+    state
+        .joint_qd
+        .host_mut()
+        .unwrap()
+        .copy_from_slice(&[w.x, w.y, w.z]);
+    let state = settled(&model, state);
+    (model, state)
+}
+
+#[test]
+fn very_fast_spins_halve_the_step_then_keep_the_rates_without_the_bias() {
+    let inertia = Mat3::from_diagonal(Vec3::new(1.0, 1.3, 0.7));
+    let energy = |state: &State| {
+        let (r, w) = (rotation(state), omega(state));
+        w.dot(r * inertia * r.transpose() * w)
+    };
+    let (model, start) = fast_spin(1e3);
+    let mut end = None;
+    let stats = simulate(
+        &model,
+        &start,
+        Integrator::ImplicitGyroscopic,
+        0.01,
+        0.01,
+        |_, s| {
+            end = Some((omega(s), energy(s)));
+        },
+    );
+    let (w, e) = end.unwrap();
+    assert!(
+        w.is_finite() && e <= energy(&start),
+        "{w:?}, {e} against {}",
+        energy(&start)
+    );
+    assert!(
+        stats.halvings == 3 && stats.fallbacks == 0 && stats.solves == 7,
+        "{stats:?}"
+    );
+
+    let (model, start) = fast_spin(1e5);
+    let mut end = None;
+    let stats = simulate(
+        &model,
+        &start,
+        Integrator::ImplicitGyroscopic,
+        0.01,
+        0.01,
+        |_, s| {
+            end = Some(omega(s));
+        },
+    );
+    let w = end.unwrap();
+    assert!(
+        (w - omega(&start)).length() <= 1e-12 * omega(&start).length(),
+        "{w:?} against {:?}",
+        omega(&start)
+    );
+    assert!(stats.halvings == 7 && stats.fallbacks == 8, "{stats:?}");
 }
 
 /// Heavy symmetric top on a fixed ball pivot: mass 1 kg, centre of mass 0.05 m up the axis,
