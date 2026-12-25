@@ -96,7 +96,7 @@ pub fn speckle_phase(seed: u64, ray: u32, path: u32) -> Real {
 const SUB_PHASE: Real = 0.05;
 const MAX_SUBCELLS: usize = 24;
 
-/// Sub-cells per side that keep the quadratic phase of `[b1, b2, c]` under [`SUB_PHASE`].
+/// Sub-cells per side that keep the quadratic phase of `[b1, b2, c]` under `SUB_PHASE`.
 pub fn subcells(b: [Real; 2], c: Real) -> [usize; 2] {
     b.map(|b| {
         (((b.abs() + 0.5 * c.abs()) / SUB_PHASE).sqrt().ceil() as usize).clamp(1, MAX_SUBCELLS)

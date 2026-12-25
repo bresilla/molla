@@ -117,6 +117,7 @@ scenes! {
     tractor_pull,
     diff_split_mu,
     tracked_skid_steer,
+    soft_field_ruts,
     ik_arm,
     vbd_cable,
     jelly_cube,
@@ -131,6 +132,9 @@ scenes! {
     camera_textures,
     collision_pour,
     hammock,
+    cloth_table,
+    flags,
+    jelly_stairs,
     sand_pour,
     sand_collapse,
     sand_silo,
@@ -182,6 +186,12 @@ mod tests {
         &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
     const STACK_HANG: &str =
         "its first RigidWorld step does not finish under the old friction-disk solver";
+    /// Cheaper builds of scenes whose full build runs a long optimisation.
+    type Build = fn() -> Result<Box<dyn Scene>>;
+    const SMOKE_BUILDS: &[(&str, Build)] = &[
+        ("ilqr_cartpole", scenes::ilqr_cartpole::smoke),
+        ("ilqr_arm", scenes::ilqr_arm::smoke),
+    ];
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;
     const SMOKE_DT: f64 = 1.0 / 240.0;
@@ -190,7 +200,11 @@ mod tests {
 
     /// Build, sample, step, sample and draw one scene; the error names the failing stage.
     fn smoke(spec: &Spec) -> std::result::Result<(), String> {
-        let mut scene = (spec.build)().map_err(|e| format!("build: {e}"))?;
+        let build = SMOKE_BUILDS
+            .iter()
+            .find(|(name, _)| *name == spec.name)
+            .map_or(spec.build, |&(_, build)| build);
+        let mut scene = build().map_err(|e| format!("build: {e}"))?;
         let finite = |scene: &dyn Scene| scene.sample().map(|s| s.finite);
         if !finite(scene.as_ref()).map_err(|e| format!("sample: {e}"))? {
             return Err("non-finite state after build".into());

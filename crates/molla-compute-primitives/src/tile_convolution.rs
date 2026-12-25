@@ -5,7 +5,7 @@
 //! - [`convolve_separable_cpu`] — CPU oracle. Two passes: row-convolve
 //!   into a temporary, then column-convolve into the output. Boundary
 //!   mode is clamp-to-edge.
-//! - [`TileConvolutionKernel`] (gpu only) — pipeline pair (`conv_horiz`,
+//! - `TileConvolutionKernel` (gpu only) — pipeline pair (`conv_horiz`,
 //!   `conv_vert`); the host wrapper allocates one scratch buffer and
 //!   chains the two passes.
 

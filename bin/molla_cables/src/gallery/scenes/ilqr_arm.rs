@@ -88,6 +88,17 @@ fn position(x: &[f64], body: usize) -> Vec3 {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
+    search(&ITERATIONS)
+}
+
+/// The scene with only its first two plans, for the gallery smoke test.
+#[cfg(test)]
+pub fn smoke() -> Result<Box<dyn Scene>> {
+    search(&ITERATIONS[..2])
+}
+
+/// The scene whose plans end at each total iteration count in `iterations`.
+fn search(iterations: &[usize]) -> Result<Box<dyn Scene>> {
     let model = model()?;
     let mut state = model.state()?;
     state.joint_q.host_mut()?.copy_from_slice(&Q0);
@@ -126,7 +137,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut done = 0;
     let mut converged = false;
     let mut solver = FeatherstoneSolver::new_cpu();
-    for target in ITERATIONS {
+    for &target in iterations {
         let config = IlqrConfig {
             max_iters: target - done,
             ..IlqrConfig::default()
