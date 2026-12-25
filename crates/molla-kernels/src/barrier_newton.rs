@@ -855,7 +855,12 @@ impl BarrierNewtonGpu {
             grid_slots,
             pair_capacity,
             pair_count_buf,
-            mass_max: masses.iter().cloned().fold(0.0, f32::max),
+            mass_max: masses
+                .iter()
+                .zip(&pinned_mask)
+                .filter(|&(_, &pinned)| pinned == 0)
+                .map(|(&m, _)| m)
+                .fold(0.0, f32::max),
             warmed: false,
             lbvh,
             cand_meta,

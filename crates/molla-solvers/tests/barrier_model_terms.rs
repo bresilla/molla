@@ -108,3 +108,42 @@ fn stiff_springs_keep_their_compliance() {
     let message = step(&hung_bob(mass, 0.0).0).unwrap_err().to_string();
     assert!(message.contains("compliance above zero"), "{message}");
 }
+
+/// Bob path of a pendulum released level, its spring stiffness proportional to the bob's mass.
+fn pendulum(mass: Real) -> Vec<Vec3> {
+    let mut b = ModelBuilder::new();
+    let top = b.add_particle(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.001, WorldId(0));
+    b.pin_particle(top);
+    let bob = b.add_particle(Vec3::new(0.1, 1.0, 0.0), mass, 0.001, WorldId(0));
+    b.add_distance_constraint(top, bob, 0.1, 1.0 / (mass * 1.0e4), 2.0);
+    let model = b.build().unwrap();
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let mut solver = BarrierSolver::new();
+    let mut path = Vec::new();
+    for _ in 0..120 {
+        solver
+            .step(
+                &model,
+                &a,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                1.0 / 240.0,
+                &mut s,
+            )
+            .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        path.push(a.particle_q.host().unwrap()[bob as usize]);
+    }
+    path
+}
+
+#[test]
+fn pinned_particles_leave_the_newton_tolerance_alone() {
+    let (light, heavy) = (pendulum(1.0e-4), pendulum(1.0e-2));
+    let apart = light
+        .iter()
+        .zip(&heavy)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, Real::max);
+    assert!(apart < 1.0e-9, "paths {apart:e} m apart");
+}

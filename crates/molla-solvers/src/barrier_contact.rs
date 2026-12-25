@@ -1684,7 +1684,13 @@ impl BarrierShell {
 
         // Characteristic gradient scale for the stopping test: the
         // inertia term of moving one dhat.
-        let m_max = self.masses.iter().cloned().fold(0.0, Real::max);
+        let m_max = self
+            .masses
+            .iter()
+            .zip(&self.pinned)
+            .filter(|&(_, &pinned)| !pinned)
+            .map(|(&m, _)| m)
+            .fold(0.0, Real::max);
         let tol = self.params.newton_tol * (m_max * self.params.dhat).max(1.0e-30);
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
@@ -1863,7 +1869,13 @@ impl BarrierShell {
             min_gap: self.min_gap(),
             ..Default::default()
         };
-        let m_max = self.masses.iter().cloned().fold(0.0, Real::max);
+        let m_max = self
+            .masses
+            .iter()
+            .zip(&self.pinned)
+            .filter(|&(_, &pinned)| !pinned)
+            .map(|(&m, _)| m)
+            .fold(0.0, Real::max);
         let tol = self.params.newton_tol * (m_max * self.params.dhat).max(1.0e-30);
         let nb = self.affine_bodies.len();
         finite_vectors(&x_tilde, "predicted positions")?;

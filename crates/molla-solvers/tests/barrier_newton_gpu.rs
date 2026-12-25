@@ -1370,3 +1370,51 @@ fn gpu_pair_friction_holds_layer_on_layer() {
         "frictionless layers must slide on GPU: {d_slide:.5}"
     );
 }
+
+/// Bob path on the GPU of a pendulum released level, its spring stiffness proportional to the
+/// bob's mass.
+fn gpu_pendulum(engine: &Engine, mass: f64) -> Vec<Vec3> {
+    use molla_core::WorldId;
+    use molla_sim::{Contacts, ModelBuilder};
+    use molla_solvers::{BarrierSolver, Solver};
+
+    let mut b = ModelBuilder::new();
+    let top = b.add_particle(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.001, WorldId(0));
+    b.pin_particle(top);
+    let bob = b.add_particle(Vec3::new(0.1, 1.0, 0.0), mass, 0.001, WorldId(0));
+    b.add_distance_constraint(top, bob, 0.1, 1.0 / (mass * 1.0e4), 2.0);
+    let model = b.build().unwrap();
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let mut solver = BarrierSolver::new_gpu(engine).unwrap();
+    let mut path = Vec::new();
+    for _ in 0..120 {
+        solver
+            .step(
+                &model,
+                &a,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                1.0 / 240.0,
+                &mut s,
+            )
+            .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        path.push(a.particle_q.host().unwrap()[bob as usize]);
+    }
+    path
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_pinned_particles_leave_the_newton_tolerance_alone() {
+    let engine = Engine::new_gpu().unwrap();
+    let (light, heavy) = (gpu_pendulum(&engine, 1.0e-4), gpu_pendulum(&engine, 1.0e-2));
+    let apart = light
+        .iter()
+        .zip(&heavy)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f64::max);
+    let swing = heavy[0].distance(*heavy.last().unwrap());
+    assert!(swing > 0.05, "pendulum swung {swing} m");
+    assert!(apart < 1.0e-4, "paths {apart:e} m apart");
+}
