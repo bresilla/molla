@@ -86,6 +86,7 @@ fn numeric_brush(t: &BrushTire, s: &TireSlip) -> TireForces {
     let mu = t.mu_at(fz, s.friction);
     let rolling = 1.0 + s.kappa;
     let (sx, sy) = (s.kappa / rolling, -s.alpha.tan() / rolling);
+    let along = sx.hypot(sy);
     let n = 40_000;
     let dx = 2.0 * a / n as f64;
     let (mut fx, mut fy, mut mz) = (0.0, 0.0, 0.0);
@@ -97,7 +98,7 @@ fn numeric_brush(t: &BrushTire, s: &TireSlip) -> TireForces {
         let size = stuck[0].hypot(stuck[1]);
         sliding |= size > mu * q;
         let f = if sliding && size > 0.0 {
-            [stuck[0] * mu * q / size, stuck[1] * mu * q / size]
+            [sx * mu * q / along, sy * mu * q / along]
         } else {
             stuck
         };
@@ -171,7 +172,15 @@ fn brush_has_textbook_small_slip_and_sliding_limits() {
         ..TireSlip::rolling(4000.0, 10.0)
     });
     assert!((sliding.fx.hypot(sliding.fy) - 0.9 * 4000.0).abs() < 1.0e-6);
+    assert!((sliding.fy / sliding.fx + 0.6f64.tan() / 0.9).abs() < 1.0e-12);
     assert_eq!(sliding.mz, 0.0);
+    let locked = tyre.forces(&TireSlip {
+        kappa: -1.0,
+        alpha: 0.1,
+        ..TireSlip::rolling(4000.0, 10.0)
+    });
+    assert!((locked.fx.hypot(locked.fy) - 0.9 * 4000.0).abs() < 1.0e-6);
+    assert!((locked.fy / locked.fx - 0.1f64.tan()).abs() < 1.0e-12);
 }
 
 #[test]
@@ -195,6 +204,38 @@ fn relaxed_slip_reaches_the_steady_value_over_one_relaxation_length() {
     }
     assert!((parked.kappa + 0.01 / sigma).abs() < 1.0e-12);
     assert!((parked.tan_alpha + 0.02 / 0.5).abs() < 1.0e-12);
+}
+
+#[test]
+fn a_wheel_past_the_slip_limit_slides_along_its_slip_velocity() {
+    let tyre = BrushTire::from_slip_stiffness(0.3, 3000.0, 0.03, 10.0, 8.0, 1.0);
+    let ground = FlatTerrain::new(0.0, 1.0);
+    let hub = Vec3::new(0.0, 0.3 - 3000.0 / 2.0e5, 0.0);
+    let rolling = 0.3 - 3000.0 / 2.0e5 / 3.0;
+    let vx = 2.0;
+    for (kappa, tan_alpha, held) in [(6.0, 0.3, [2.0, 0.1]), (0.5, 6.0, [0.25, 3.0])] {
+        let mut state = TireTransient::default();
+        let mut out = TireOutput::default();
+        for _ in 0..4000 {
+            let wheel = contact(
+                hub,
+                Vec3::new(vx, 0.0, tan_alpha * vx),
+                (1.0 + kappa) * vx / rolling,
+            );
+            out = wheel_ground_wrench(&wheel, &ground, &tyre, Some((&mut state, 1.0e-3)));
+        }
+        let force = out.force.z.abs().atan2(out.force.x).to_degrees();
+        let slide = tan_alpha.atan2(kappa).to_degrees();
+        assert!(
+            (force - slide).abs() < 0.5,
+            "slip ({kappa}, {tan_alpha}): force at {force} deg, slip velocity at {slide} deg"
+        );
+        let state = [state.kappa, state.tan_alpha.abs()];
+        assert!(
+            (state[0] - held[0]).abs() < 1.0e-9 && (state[1] - held[1]).abs() < 1.0e-9,
+            "slip ({kappa}, {tan_alpha}) held at {state:?}"
+        );
+    }
 }
 
 fn contact(hub: Vec3, velocity: Vec3, spin: f64) -> WheelContact {
