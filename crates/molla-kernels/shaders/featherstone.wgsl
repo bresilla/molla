@@ -152,15 +152,16 @@ fn drive_torque(mode: u32, q: f32, qd: f32, kp: f32, kd: f32, pos_t: f32, vel_t:
 @group(5) @binding(4) var<storage, read> joint_muscle_torque: array<f32>;
 @group(5) @binding(5) var<storage, read> joint_armature: array<f32>;
 
-fn coordinate_round(coord: u32, value: f32) -> f32 {
-    return value;
+// Returns `value` through an XOR with a mask that is zero at runtime (the host rejects u32::MAX joints)
+// but unknown to the compiler, so no contraction or simplification crosses it.
+fn rounding_barrier(value: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value) ^ select(0u, 1u, uniforms.joint_count == 0xffffffffu));
 }
-fn coordinate_fence(coord: u32, value: f32) -> f32 {
-    atomicStore(&coordinate_error[coord], bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&coordinate_error[coord]));
+fn coordinate_round(coord: u32, value: f32) -> f32 {
+    return rounding_barrier(value);
 }
 fn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> {
-    let sum = coordinate_fence(coord, a + b);
+    let sum = coordinate_round(coord, a + b);
     let virtual_b = coordinate_round(coord, sum - a);
     let virtual_a = coordinate_round(coord, sum - virtual_b);
     return vec2<f32>(sum, coordinate_round(coord, (a - virtual_a) + (b - virtual_b)));
@@ -181,10 +182,6 @@ fn coordinate_reset(coord: u32) {
 fn rounded(slot: u32, value: f32) -> f32 {
     if fk_pair_rounding { return position_round(slot,value); }
     return coordinate_round(slot,value);
-}
-fn rounded_fence(slot: u32, value: f32) -> f32 {
-    if fk_pair_rounding { return position_fence(slot,value); }
-    return coordinate_fence(slot,value);
 }
 fn two_sum(slot: u32, a: f32, b: f32) -> vec2<f32> {
     if fk_pair_rounding { return position_sum(slot,a,b); }
@@ -239,7 +236,7 @@ fn coordinate_quaternion_advance(coord: u32, omega: vec3<f32>) -> vec4<f32> {
     var step = QuaternionPair(vec4<f32>(0.0),vec4<f32>(0.0));
     for (var lane = 0u; lane < 3u; lane++) {
         let half = 0.5*omega[lane];
-        step.high[lane] = coordinate_fence(coord,half*uniforms.dt);
+        step.high[lane] = coordinate_round(coord,half*uniforms.dt);
         step.low[lane] = fma(half,uniforms.dt,-step.high[lane]);
     }
     let increment = multiply(coord,step,old);
@@ -360,22 +357,13 @@ fn transform_inverse(t: Transform) -> Transform {
 }
 
 struct PositionPair { high: vec3<f32>, low: vec3<f32> }
-override local_position_rounding: bool = false;
 var<workgroup> position_rounding_scratch: array<atomic<u32>,64>;
 var<private> position_rounding_lane: u32;
 fn position_round(child: u32, value: f32) -> f32 {
-    return value;
-}
-fn position_fence(child: u32, value: f32) -> f32 {
-    if local_position_rounding {
-        atomicStore(&position_rounding_scratch[position_rounding_lane], bitcast<u32>(value));
-        return bitcast<f32>(atomicAdd(&position_rounding_scratch[position_rounding_lane], 0u));
-    }
-    atomicStore(&position_error[4u * child + 3u], bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&position_error[4u * child + 3u]));
+    return rounding_barrier(value);
 }
 fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> {
-    let sum = position_fence(child, a + b);
+    let sum = position_round(child, a + b);
     let vb = position_round(child, sum - a);
     let va = position_round(child, sum - vb);
     let error = position_round(child, (a - va) + (b - vb));
@@ -440,7 +428,7 @@ fn compensated_body_position(j: u32, parent: Transform) -> PositionPair {
         let value=joint_q[coord];
         let low=bitcast<f32>(atomicLoad(&coordinate_error[coord]));
         for (var axis=0u;axis<3u;axis++) {
-            let high=rounded_fence(child,joint_axis[j][axis]*value);
+            let high=rounded(child,joint_axis[j][axis]*value);
             let tail=fma(joint_axis[j][axis],value,-high)+joint_axis[j][axis]*low+reference.axis[axis]*value;
             let normalized=position_sum(child,high,tail);
             translation.high[axis]=normalized.x;translation.low[axis]=normalized.y;

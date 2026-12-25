@@ -326,7 +326,7 @@ fn native_sum_preserves_two_sum_residue() {
 
 #[test]
 #[ignore = "requires GPU"]
-fn shared_coordinate_rounding_preserves_two_sum_and_writeback() {
+fn shared_coordinate_rounding_preserves_two_sum() {
     sum_component(false, true);
 }
 
@@ -368,17 +368,14 @@ fn sum_component(native: bool, coordinates: bool) {
         cases.len() as u64 * 8,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
-    let scratch = buffer(
-        cases.len() as u64 * 16,
-        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-    );
+    let joint_count = no_contraction_tests::joint_count_uniform(device);
     let output = buffer(
         cases.len() as u64 * 8,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
     let helpers = include_str!("../shaders/featherstone.wgsl")
-        .split("override local_position_rounding")
+        .split("var<workgroup> position_rounding_scratch")
         .nth(1)
         .unwrap()
         .split("fn position_add")
@@ -395,10 +392,10 @@ fn sum_component(native: bool, coordinates: bool) {
         helpers.to_owned()
     };
     let source = format!(
-        "override local_position_rounding{helpers}\n{}",
+        "{}\nvar<workgroup> position_rounding_scratch{helpers}\n{}",
+        no_contraction_tests::barrier_prelude(1),
         r#"
 @group(0) @binding(0) var<storage,read> inputs: array<vec2<f32>>;
-@group(0) @binding(1) var<storage,read_write> position_error: array<atomic<u32>>;
 @group(0) @binding(2) var<storage,read_write> outputs: array<vec2<f32>>;
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -417,43 +414,49 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             .next()
             .unwrap();
         format!(
-            "fn coordinate_round{}\n{}\n{}\n{}",
-            coordinate_helpers.replace("fn coordinate_fence(", "fn storage_coordinate_fence("),
-            source
-                .replace("position_error", "coordinate_error")
-                .replace(
-                    "outputs[gid.x]=position_sum",
-                    "outputs[gid.x]=coordinate_sum"
-                ),
+            "fn storage_coordinate_round{coordinate_helpers}\n{}\n{}\n{}",
+            source.replace(
+                "outputs[gid.x]=position_sum",
+                "outputs[gid.x]=coordinate_sum"
+            ),
             include_str!("../shaders/featherstone_shared_coordinate.wgsl")
-                .replace("fn coordinate_fence(", "fn shared_coordinate_fence("),
-            "override local_coordinate_rounding: bool = false;\nfn coordinate_fence(coord: u32, value: f32) -> f32 { if local_coordinate_rounding { return shared_coordinate_fence(coord,value); } return storage_coordinate_fence(coord,value); }"
+                .replace("fn coordinate_round(", "fn shared_coordinate_round("),
+            "override local_coordinate_rounding: bool = false;\nfn coordinate_round(coord: u32, value: f32) -> f32 { if local_coordinate_rounding { return shared_coordinate_round(coord,value); } return storage_coordinate_round(coord,value); }"
         )
     } else {
         source
     };
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("rounding component"),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
+    let module = |text: String| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("rounding component"),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        })
+    };
+    let toggle = if native {
+        Some("native_sum")
+    } else if coordinates {
+        Some("local_coordinate_rounding")
+    } else {
+        None
+    };
+    let storage = module(source.clone());
+    let shared = toggle
+        .is_none()
+        .then(|| module(shared_position_source(&source)));
     let mut results = Vec::new();
     for local in [false, true] {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("rounding component"),
             layout: None,
-            module: &shader,
+            module: match (local, &shared) {
+                (true, Some(shared)) => shared,
+                _ => &storage,
+            },
             entry_point: Some("evaluate"),
             compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[(
-                    if native {
-                        "native_sum"
-                    } else if coordinates {
-                        "local_coordinate_rounding"
-                    } else {
-                        "local_position_rounding"
-                    },
-                    if local { 1.0 } else { 0.0 },
-                )],
+                constants: toggle
+                    .map(|name| (name, if local { 1.0 } else { 0.0 }))
+                    .as_slice(),
                 ..Default::default()
             },
             cache: None,
@@ -468,7 +471,7 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: scratch.as_entire_binding(),
+                    resource: joint_count.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -497,15 +500,6 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
                 &[high.to_bits(), low.to_bits()],
                 "local={local}, case={i}"
             );
-        }
-        if coordinates {
-            let stored = words(device, queue, &scratch);
-            for (i, pair) in result.chunks_exact(2).enumerate() {
-                assert_eq!(
-                    stored[i], pair[1],
-                    "coordinate residue writeback, local={local}, case={i}"
-                );
-            }
         }
         results.push(result);
     }
@@ -1132,7 +1126,7 @@ fn articulation_comparison_with_program(
     }
     model.upload_to_device(device, queue).unwrap();
     control.upload_to_device(device, queue).unwrap();
-    let (offsets, mixed) = kernel_configuration(&model);
+    let (offsets, mixed) = kernel_configuration(&model).unwrap();
     let shared_program = (dynamics_specialization || shared_scratch)
         .then(|| {
             FeatherstoneProgram::with_precision(

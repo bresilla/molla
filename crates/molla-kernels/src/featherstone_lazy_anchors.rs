@@ -254,7 +254,7 @@ fn paired_tractor_drift_cost(mode: u32) {
     model.upload_to_device(device, queue).unwrap();
     let mut control = Control::for_model(&model);
     control.upload_to_device(device, queue).unwrap();
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     let mut runs = Vec::new();
     for candidate in [false, true] {
         if acceleration {

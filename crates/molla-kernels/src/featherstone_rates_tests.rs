@@ -167,7 +167,7 @@ fn paired_single_lane_dispatch_covers_all_articulations() {
     let mut output = input.clone_host().unwrap();
     input.upload_to_device(device, queue).unwrap();
     output.upload_to_device(device, queue).unwrap();
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     let program = FeatherstoneProgram::with_rate_precision(
         device,
         1,
@@ -374,7 +374,7 @@ fn exercise_rate_program_profile(
     for state in &mut states {
         state.upload_to_device(device, queue).unwrap();
     }
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     if pass == Some(FeatherstonePasses::PairedUnrestricted) {
         assert!(rates::unrestricted_model(&model).unwrap());
     }

@@ -18,18 +18,34 @@ fn buffer_entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_>
     }
 }
 
-pub(super) fn control_source(source: &str) -> String {
-    let mut source = source.to_owned();
-    let shared_branch = "    if local_position_rounding {\n        atomicStore(&position_rounding_scratch[position_rounding_lane], bitcast<u32>(value));\n        return bitcast<f32>(atomicAdd(&position_rounding_scratch[position_rounding_lane], 0u));\n    }\n";
-    assert_eq!(source.matches(shared_branch).count(), 1);
-    source = source.replace(shared_branch, "").replace(
-        "var<workgroup> position_rounding_scratch: array<atomic<u32>,64>;",
-        "",
-    );
-    source.replace(
-        "override local_position_rounding: bool = false;",
-        "const local_position_rounding: bool = false;",
+/// Uniform block and `rounding_barrier` for shaders built from the Featherstone rounding helpers.
+pub(super) fn barrier_prelude(binding: u32) -> String {
+    let barrier = include_str!("../shaders/featherstone.wgsl")
+        .split("fn rounding_barrier")
+        .nth(1)
+        .unwrap()
+        .split("fn coordinate_round")
+        .next()
+        .unwrap();
+    format!(
+        "struct Uniforms {{ joint_count: u32 }}\n@group(0) @binding({binding}) var<uniform> uniforms: Uniforms;\nfn rounding_barrier{barrier}"
     )
+}
+
+/// Zeroed uniform buffer for [`barrier_prelude`].
+pub(super) fn joint_count_uniform(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rounding barrier joint count"),
+        size: 16,
+        usage: wgpu::BufferUsages::UNIFORM,
+        mapped_at_creation: false,
+    })
+}
+
+pub(super) fn control_source(source: &str) -> String {
+    let scratch = "var<workgroup> position_rounding_scratch: array<atomic<u32>,64>;";
+    assert_eq!(source.matches(scratch).count(), 1);
+    source.replace(scratch, "")
 }
 
 pub(super) fn candidate_source(source: &str) -> String {
@@ -93,29 +109,264 @@ fn named_functions(words: &[u32], names: &[&str]) -> BTreeMap<u32, String> {
     helpers
 }
 
-pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
-    let helpers = named_functions(words, &["coordinate_fence", "position_fence"]);
-    if helpers.len() != 2 {
-        return Err("missing rounding helpers");
-    }
-    let mut function = None;
-    let mut counts = BTreeMap::<u32, [u32; 2]>::new();
-    for (_, instruction) in instructions(words) {
-        let op = instruction[0] & 0xffff;
-        if op == 54 {
-            function = Some(instruction[2]);
+fn literal(words: &[u32]) -> String {
+    let bytes: Vec<u8> = words
+        .iter()
+        .flat_map(|w| w.to_le_bytes())
+        .take_while(|b| *b != 0)
+        .collect();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Names, definitions and function bodies of a SPIR-V module.
+struct Spirv<'a> {
+    names: BTreeMap<u32, String>,
+    members: BTreeMap<(u32, u32), String>,
+    definitions: BTreeMap<u32, &'a [u32]>,
+    functions: BTreeMap<u32, Vec<&'a [u32]>>,
+}
+
+impl<'a> Spirv<'a> {
+    fn new(words: &'a [u32]) -> Self {
+        let mut module = Self {
+            names: BTreeMap::new(),
+            members: BTreeMap::new(),
+            definitions: BTreeMap::new(),
+            functions: BTreeMap::new(),
+        };
+        let mut function = None;
+        for (_, instruction) in instructions(words) {
+            let op = instruction[0] & 0xffff;
+            match op {
+                5 => {
+                    module
+                        .names
+                        .insert(instruction[1], literal(&instruction[2..]));
+                }
+                6 => {
+                    module
+                        .members
+                        .insert((instruction[1], instruction[2]), literal(&instruction[3..]));
+                }
+                19..=39 => {
+                    module.definitions.insert(instruction[1], instruction);
+                }
+                41..=44
+                | 54
+                | 55
+                | 57
+                | 59
+                | 61
+                | 65
+                | 66
+                | 124
+                | 129
+                | 131
+                | 133
+                | 169
+                | 170
+                | 198 => {
+                    module.definitions.insert(instruction[2], instruction);
+                }
+                _ => {}
+            }
+            if op == 54 {
+                function = Some(instruction[2]);
+            }
+            if let Some(id) = function {
+                module.functions.entry(id).or_default().push(instruction);
+            }
+            if op == 56 {
+                function = None;
+            }
         }
-        if let Some(id) = function.filter(|id| helpers.contains_key(id))
-            && matches!(op, 227 | 228)
+        module
+    }
+
+    fn function(&self, name: &str) -> Option<u32> {
+        self.functions
+            .keys()
+            .copied()
+            .find(|id| self.names.get(id).is_some_and(|n| n == name))
+    }
+
+    fn body(&self, function: u32) -> &[&'a [u32]] {
+        &self.functions[&function]
+    }
+
+    fn parameters(&self, function: u32) -> Vec<u32> {
+        self.body(function)
+            .iter()
+            .filter(|i| i[0] & 0xffff == 55)
+            .map(|i| i[2])
+            .collect()
+    }
+
+    fn returns(&self, function: u32) -> Vec<u32> {
+        self.body(function)
+            .iter()
+            .filter(|i| i[0] & 0xffff == 254)
+            .map(|i| i[1])
+            .collect()
+    }
+
+    fn definition(&self, id: u32, op: u32) -> Option<&'a [u32]> {
+        self.definitions
+            .get(&id)
+            .copied()
+            .filter(|i| i[0] & 0xffff == op)
+    }
+
+    fn constant(&self, id: u32) -> Option<u32> {
+        self.definition(id, 43).map(|i| i[3])
+    }
+
+    fn is_uniform_joint_count(&self, pointer: u32) -> bool {
+        let mut base = pointer;
+        let mut indices = Vec::new();
+        while let Some(chain) = self
+            .definitions
+            .get(&base)
+            .filter(|i| matches!(i[0] & 0xffff, 65 | 66))
         {
-            counts.entry(id).or_default()[(op - 227) as usize] += 1;
+            indices.splice(0..0, chain[4..].iter().copied());
+            base = chain[3];
         }
-        if op == 56 {
-            function = None;
+        let Some(variable) = self.definition(base, 59) else {
+            return false;
+        };
+        if variable[3] != 2 || self.names.get(&variable[2]).map(String::as_str) != Some("uniforms")
+        {
+            return false;
+        }
+        let Some(mut ty) = self.definition(variable[1], 32).map(|p| p[3]) else {
+            return false;
+        };
+        let mut member = None;
+        for index in indices {
+            let (Some(index), Some(structure)) = (self.constant(index), self.definition(ty, 30))
+            else {
+                return false;
+            };
+            let Some(&next) = structure.get(2 + index as usize) else {
+                return false;
+            };
+            member = Some((ty, index));
+            ty = next;
+        }
+        member
+            .and_then(|key| self.members.get(&key))
+            .is_some_and(|name| name == "joint_count")
+    }
+
+    fn is_runtime_mask(&self, mask: u32) -> bool {
+        let Some(select) = self.definition(mask, 169) else {
+            return false;
+        };
+        if self.constant(select[4]) != Some(1) || self.constant(select[5]) != Some(0) {
+            return false;
+        }
+        let Some(equal) = self.definition(select[3], 170) else {
+            return false;
+        };
+        let (load, max) = if self.constant(equal[4]).is_some() {
+            (equal[3], equal[4])
+        } else {
+            (equal[4], equal[3])
+        };
+        self.constant(max) == Some(u32::MAX)
+            && self
+                .definition(load, 61)
+                .is_some_and(|load| self.is_uniform_joint_count(load[3]))
+    }
+
+    fn barrier(&self) -> std::result::Result<u32, &'static str> {
+        let id = self
+            .function("rounding_barrier")
+            .ok_or("missing rounding barrier")?;
+        let parameters = self.parameters(id);
+        let returns = self.returns(id);
+        let (&[value], &[result]) = (parameters.as_slice(), returns.as_slice()) else {
+            return Err("rounding barrier lost its xor mask");
+        };
+        let xor = self
+            .definition(result, 124)
+            .and_then(|back| self.definition(back[3], 198))
+            .ok_or("rounding barrier lost its xor mask")?;
+        let bits = |id| self.definition(id, 124).is_some_and(|b| b[3] == value);
+        let mask = match (bits(xor[3]), bits(xor[4])) {
+            (true, _) => xor[4],
+            (_, true) => xor[3],
+            _ => return Err("rounding barrier lost its xor mask"),
+        };
+        if !self.is_runtime_mask(mask) {
+            return Err("rounding barrier mask is not the runtime joint count");
+        }
+        Ok(id)
+    }
+}
+
+/// Checks that `rounding_barrier` XORs the bits of its argument with the runtime
+/// `uniforms.joint_count == u32::MAX` mask, and that both rounding helpers return it.
+pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
+    let module = Spirv::new(words);
+    let barrier = module.barrier()?;
+    for name in ["coordinate_round", "position_round"] {
+        let id = module.function(name).ok_or("missing rounding helpers")?;
+        let value = *module.parameters(id).last().unwrap();
+        let returns = module.returns(id);
+        let guarded = |result: &u32| {
+            module
+                .definition(*result, 57)
+                .is_some_and(|call| call[3] == barrier && call[4..] == [value])
+        };
+        if returns.is_empty() || !returns.iter().all(guarded) {
+            return Err("rounding helper bypasses the barrier");
         }
     }
-    if helpers.keys().any(|id| counts.get(id) != Some(&[1, 1])) {
-        return Err("rounding helper lost atomic load/store");
+    Ok(())
+}
+
+/// Checks that each compensated sum rounds the sum and both virtual operands, and its error.
+pub(super) fn check_sum_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
+    let module = Spirv::new(words);
+    for (sum, round) in [
+        ("coordinate_sum", "coordinate_round"),
+        ("position_sum", "position_round"),
+    ] {
+        let sum = module.function(sum).ok_or("missing sum helpers")?;
+        let round = module.function(round).ok_or("missing rounding helpers")?;
+        let body = module.body(sum);
+        let operations: Vec<_> = body
+            .iter()
+            .filter(|i| matches!(i[0] & 0xffff, 129 | 131))
+            .collect();
+        if operations.len() != 6 {
+            return Err("unexpected sum arithmetic");
+        }
+        let rounded: BTreeSet<u32> = body
+            .iter()
+            .filter(|i| i[0] & 0xffff == 57 && i[3] == round)
+            .map(|i| *i.last().unwrap())
+            .collect();
+        let index: BTreeMap<u32, usize> = operations
+            .iter()
+            .enumerate()
+            .map(|(k, i)| (i[2], k))
+            .collect();
+        for (k, operation) in operations.iter().enumerate() {
+            if matches!(k, 0 | 1 | 2 | 5) && !rounded.contains(&operation[2]) {
+                return Err("sum operation skips the rounding barrier");
+            }
+            for operand in &operation[3..5] {
+                if index
+                    .get(operand)
+                    .is_some_and(|&source| !(k == 5 && matches!(source, 3 | 4)))
+                {
+                    return Err("sum operation reads an unrounded result");
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -277,7 +528,7 @@ fn load_shader(
     } else {
         (compiled, 0)
     };
-    check_rounding_barriers(&words).expect("retained atomic rounding barriers");
+    check_rounding_barriers(&words).expect("retained rounding barriers");
     let directory = std::path::PathBuf::from(
         std::env::var_os("SOIL_NO_CONTRACTION_OUTPUT").expect("explicit artifact directory"),
     );
@@ -318,18 +569,17 @@ fn component_source() -> String {
         .next()
         .unwrap();
     let position = source
-        .split("override local_position_rounding")
+        .split("var<workgroup> position_rounding_scratch")
         .nth(1)
         .unwrap()
         .split("fn position_add")
         .next()
         .unwrap();
     format!(
-        "fn coordinate_round{coordinate}\noverride local_position_rounding{position}\n{}",
+        "{}\nfn coordinate_round{coordinate}\nvar<workgroup> position_rounding_scratch{position}\n{}",
+        barrier_prelude(1),
         r#"
 @group(0) @binding(0) var<storage,read> inputs:array<vec2<f32>>;
-@group(0) @binding(1) var<storage,read_write> coordinate_error:array<atomic<u32>>;
-@group(0) @binding(2) var<storage,read_write> position_error:array<atomic<u32>>;
 @group(0) @binding(3) var<storage,read_write> outputs:array<vec4<f32>>;
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) id:vec3<u32>) {
@@ -397,21 +647,266 @@ fn passthrough_control_keeps_sum_bodies_and_has_no_decorations() {
 }
 
 #[test]
-fn selective_barrier_guard_rejects_conditional_nonatomic_lowering() {
-    let source = candidate_source(&component_source());
-    let atomic = compile(&source, "evaluate");
-    assert_eq!(check_rounding_barriers(&atomic), Ok(()));
-    let conditional = compile_with_bounds(
-        &source,
-        "evaluate",
-        naga::proc::BoundsCheckPolicy::ReadZeroSkipWrite,
-    );
+fn rounding_barriers_hold_in_helpers_and_production_programs() {
+    let words = compile(&control_source(&component_source()), "evaluate");
+    assert_eq!(check_rounding_barriers(&words), Ok(()));
+    assert_eq!(check_sum_barriers(&words), Ok(()));
+    for paired in [false, true] {
+        let source = program_source(32, 1, paired, JointShape::FULL);
+        let words = compile(&control_source(&source), "featherstone_step");
+        assert_eq!(check_rounding_barriers(&words), Ok(()), "paired={paired}");
+        assert_eq!(check_sum_barriers(&words), Ok(()), "paired={paired}");
+    }
+}
+
+#[test]
+fn shared_position_rounding_swaps_only_the_position_helper() {
+    let source = program_source(32, 1, false, JointShape::FULL);
+    let shared = shared_position_source(&source);
+    let restored = shared
+        .replace(
+            include_str!("../shaders/featherstone_shared_position.wgsl"),
+            "",
+        )
+        .replace("fn storage_position_round(", "fn position_round(");
+    assert_eq!(restored, format!("{source}\n"));
+    let words = compile(&shared, "featherstone_step");
     assert_eq!(
-        check_rounding_barriers(&conditional),
-        Err("rounding helper lost atomic load/store")
+        check_rounding_barriers(&words),
+        Err("rounding helper bypasses the barrier")
     );
-    let (decorated, _) = decorate(&conditional);
-    assert!(check_rounding_barriers(&decorated).is_err());
+    assert_eq!(check_sum_barriers(&words), Ok(()));
+}
+
+#[test]
+fn rounding_barrier_guard_rejects_each_removed_barrier() {
+    let source = control_source(&component_source());
+    let mutants = [
+        (
+            "coordinate_round(coord, a + b)",
+            "a + b",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "coordinate_round(coord, sum - a)",
+            "sum - a",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "coordinate_round(coord, sum - virtual_b)",
+            "sum - virtual_b",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "coordinate_round(coord, (a - virtual_a) + (b - virtual_b))",
+            "(a - virtual_a) + (b - virtual_b)",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "position_round(child, a + b)",
+            "a + b",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "position_round(child, sum - a)",
+            "sum - a",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "position_round(child, sum - vb)",
+            "sum - vb",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "position_round(child, (a - va) + (b - vb))",
+            "(a - va) + (b - vb)",
+            "sum operation skips the rounding barrier",
+        ),
+        (
+            "return bitcast<f32>(bitcast<u32>(value) ^ select(0u, 1u, uniforms.joint_count == 0xffffffffu));",
+            "return value;",
+            "rounding barrier lost its xor mask",
+        ),
+        (
+            "bitcast<u32>(value) ^ select(0u, 1u, uniforms.joint_count == 0xffffffffu)",
+            "bitcast<u32>(value)",
+            "rounding barrier lost its xor mask",
+        ),
+        (
+            "uniforms.joint_count == 0xffffffffu",
+            "false",
+            "rounding barrier mask is not the runtime joint count",
+        ),
+        (
+            "uniforms.joint_count == 0xffffffffu",
+            "uniforms.joint_count == 0xfffffffeu",
+            "rounding barrier mask is not the runtime joint count",
+        ),
+        (
+            "fn coordinate_round(coord: u32, value: f32) -> f32 {\n    return rounding_barrier(value);",
+            "fn coordinate_round(coord: u32, value: f32) -> f32 {\n    return value;",
+            "rounding helper bypasses the barrier",
+        ),
+        (
+            "    return rounding_barrier(value);\n}\nfn position_sum",
+            "    return value;\n}\nfn position_sum",
+            "rounding helper bypasses the barrier",
+        ),
+    ];
+    let raw_reads = [
+        (
+            "let virtual_b = coordinate_round(coord, sum - a);\n    let virtual_a = coordinate_round(coord, sum - virtual_b);",
+            "let d = sum - a;\n    let virtual_b = coordinate_round(coord, d);\n    let virtual_a = coordinate_round(coord, sum - d);",
+            "sum operation reads an unrounded result",
+        ),
+        (
+            "let vb = position_round(child, sum - a);\n    let va = position_round(child, sum - vb);",
+            "let d = sum - a;\n    let vb = position_round(child, d);\n    let va = position_round(child, sum - d);",
+            "sum operation reads an unrounded result",
+        ),
+        (
+            "uniforms.joint_count == 0xffffffffu",
+            "position_rounding_lane == 0xffffffffu",
+            "rounding barrier mask is not the runtime joint count",
+        ),
+        (
+            "bitcast<u32>(value) ^",
+            "bitcast<u32>(-value) ^",
+            "rounding barrier lost its xor mask",
+        ),
+        (
+            "select(0u, 1u, uniforms",
+            "select(1u, 0u, uniforms",
+            "rounding barrier mask is not the runtime joint count",
+        ),
+        (
+            "fn coordinate_round(coord: u32, value: f32) -> f32 {\n    return rounding_barrier(value);",
+            "fn coordinate_round(coord: u32, value: f32) -> f32 {\n    return rounding_barrier(-value);",
+            "rounding helper bypasses the barrier",
+        ),
+    ];
+    let check = |source: &str| {
+        let words = compile(source, "evaluate");
+        check_rounding_barriers(&words).and_then(|()| check_sum_barriers(&words))
+    };
+    for (from, to, error) in mutants.into_iter().chain(raw_reads) {
+        assert_eq!(source.matches(from).count(), 1, "{from}");
+        assert_eq!(
+            check(&source.replace(from, to)),
+            Err(error),
+            "{from} -> {to}"
+        );
+    }
+    let other_member = source
+        .replace(
+            "struct Uniforms { joint_count: u32 }",
+            "struct Uniforms { joint_count: u32, dt: u32 }",
+        )
+        .replace("uniforms.joint_count ==", "uniforms.dt ==");
+    assert_eq!(
+        check(&other_member),
+        Err("rounding barrier mask is not the runtime joint count")
+    );
+}
+
+#[test]
+#[ignore = "requires GPU"]
+fn rounding_barrier_keeps_products_out_of_compensated_sums() {
+    let engine = Engine::new_gpu().unwrap();
+    let device = engine.device().unwrap();
+    let queue = engine.queue().unwrap();
+    let cases: Vec<[f32; 2]> = (0..4105u32)
+        .map(|i| {
+            let x = f32::from_bits(0x3f800001 + 7919 * i);
+            let product = x * x;
+            let b = match i % 3 {
+                0 => -product,
+                1 => product * 2.0f32.powi(-30),
+                _ => -product * (1.0 + 2.0f32.powi(-22)),
+            };
+            [x, b]
+        })
+        .collect();
+    let inexact = cases
+        .iter()
+        .filter(|[x, _]| f64::from(*x) * f64::from(*x) != f64::from(x * x))
+        .count();
+    assert!(inexact > cases.len() / 2);
+    let source = control_source(&component_source());
+    let anchor = "let input=inputs[id.x];";
+    assert_eq!(source.matches(anchor).count(), 1);
+    let source = source.replace(
+        anchor,
+        "let x=inputs[id.x].x;\n    let input=vec2<f32>(position_round(id.x,x*x),inputs[id.x].y);",
+    );
+    let buffer = |size, usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let input = buffer(
+        cases.len() as u64 * 8,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+    );
+    let output = buffer(
+        cases.len() as u64 * 16,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let joint_count = joint_count_uniform(device);
+    queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: None,
+        layout: None,
+        module: &module,
+        entry_point: Some("evaluate"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            buffer_entry(0, &input),
+            buffer_entry(1, &joint_count),
+            buffer_entry(3, &output),
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bindings, &[]);
+        pass.dispatch_workgroups((cases.len() as u32).div_ceil(64), 1, 1);
+    }
+    queue.submit([encoder.finish()]);
+    let result = rounding_tests::words(device, queue, &output);
+    let mut residues = 0;
+    for (i, ([x, b], pair)) in cases.iter().zip(result.chunks_exact(4)).enumerate() {
+        let (a, b) = (f64::from(x * x), f64::from(*b));
+        let sum = a + b;
+        let vb = sum - a;
+        let tail = (a - (sum - vb)) + (b - vb);
+        let high = sum as f32;
+        let low = ((sum - f64::from(high)) + tail) as f32;
+        residues += usize::from(low != 0.0);
+        assert_eq!(
+            pair,
+            &[high.to_bits(), low.to_bits(), high.to_bits(), low.to_bits()],
+            "case={i} x={x:e} b={b:e}"
+        );
+    }
+    assert!(residues > cases.len() / 4);
+    eprintln!(
+        "rounded products: {} cases, {inexact} inexact products, {residues} nonzero residues, all exact",
+        cases.len()
+    );
 }
 
 #[test]
@@ -499,16 +994,23 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
         })
     };
     let input = buffer(cases.len() as u64 * 8);
-    let coordinate = buffer(cases.len() as u64 * 4);
-    let position = buffer(cases.len() as u64 * 16);
+    let joint_count = joint_count_uniform(device);
     let output = buffer(cases.len() as u64 * 16);
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
     let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
         label: None,
         entries: &[
             storage_entries(1, true)[0],
-            storage_entries(2, false)[1],
-            storage_entries(3, false)[2],
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
             storage_entries(4, false)[3],
         ],
     });
@@ -522,8 +1024,7 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
         layout: &layout,
         entries: &[
             buffer_entry(0, &input),
-            buffer_entry(1, &coordinate),
-            buffer_entry(2, &position),
+            buffer_entry(1, &joint_count),
             buffer_entry(3, &output),
         ],
     });
@@ -561,8 +1062,6 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
             cache: None,
         });
         let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.clear_buffer(&coordinate, 0, None);
-        encoder.clear_buffer(&position, 0, None);
         {
             let mut pass = encoder.begin_compute_pass(&Default::default());
             pass.set_pipeline(&pipeline);
@@ -571,8 +1070,6 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
         }
         queue.submit([encoder.finish()]);
         let result = rounding_tests::words(device, queue, &output);
-        let coordinate = rounding_tests::words(device, queue, &coordinate);
-        let position = rounding_tests::words(device, queue, &position);
         for (i, ([a, b], pair)) in cases.iter().zip(result.chunks_exact(4)).enumerate() {
             let (a, b) = (f64::from(*a), f64::from(*b));
             let sum = a + b;
@@ -587,9 +1084,6 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
                     "candidate={candidate_run} case={i}"
                 );
             }
-            assert_eq!(coordinate[i], pair[3]);
-            assert_eq!(position[4 * i + 3], pair[1]);
-            assert_eq!(&position[4 * i..4 * i + 3], &[0, 0, 0]);
         }
         results.push(result);
     }
@@ -610,7 +1104,7 @@ fn component_comparison(product: bool, protection: Option<Protection>) {
         "product={product}: reference/candidate words"
     );
     eprintln!(
-        "selective sum product={product} protection={protection:?}: {} cases, both helpers and scratch writebacks exact",
+        "selective sum product={product} protection={protection:?}: {} cases, both helpers exact",
         cases.len()
     );
 }

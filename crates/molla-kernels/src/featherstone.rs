@@ -898,12 +898,17 @@ impl FeatherstoneProgram {
             source
         };
         let source = if local_coordinates {
-            assert_eq!(source.matches("fn coordinate_fence(").count(), 1);
+            assert_eq!(source.matches("fn coordinate_round(").count(), 1);
             format!(
                 "{}\n{}",
-                source.replace("fn coordinate_fence(", "fn storage_coordinate_fence("),
+                source.replace("fn coordinate_round(", "fn storage_coordinate_round("),
                 include_str!("../shaders/featherstone_shared_coordinate.wgsl")
             )
+        } else {
+            source
+        };
+        let source = if local {
+            shared_position_source(&source)
         } else {
             source
         };
@@ -1062,33 +1067,14 @@ impl FeatherstoneProgram {
                 eprintln!("selective pipeline: generic construction begin");
                 std::time::Instant::now()
             });
-        let constants = [("local_position_rounding", f64::from(local))];
-        let constants: &[(&str, f64)] = &constants;
-        #[cfg(test)]
-        let generic_constants = if matches!(passes, FeatherstonePasses::LoopHintOnly(_)) {
-            &[][..]
-        } else {
-            constants
-        };
-        #[cfg(not(test))]
-        let generic_constants = constants;
-        let build = |label: &str, source: PassSource, constants: &[(&str, f64)]| {
-            pass_pipelines(
-                device,
-                &pipeline_layout,
-                cache,
-                label,
-                source,
-                constants,
-                &trace,
-            )
+        let build = |label: &str, source: PassSource| {
+            pass_pipelines(device, &pipeline_layout, cache, label, source, &trace)
         };
         let (pipeline, generic_stride) = build(
             "molla::featherstone",
             generic_module
                 .as_ref()
                 .map_or(PassSource::Text(&generic_source, true), PassSource::Module),
-            generic_constants,
         );
         #[cfg(test)]
         if let Some(start) = construction {
@@ -1131,7 +1117,6 @@ impl FeatherstoneProgram {
             build(
                 "molla::featherstone unrestricted drift",
                 PassSource::Text(&drift_source, false),
-                constants,
             )
         } else {
             (pipeline.clone(), 0)
@@ -1142,18 +1127,11 @@ impl FeatherstoneProgram {
                 eprintln!("selective pipeline: candidate construction begin");
                 std::time::Instant::now()
             });
-            #[cfg(test)]
-            let constants = if passes.uses_passthrough() {
-                &[][..]
-            } else {
-                constants
-            };
             let built = build(
                 "molla::featherstone dynamics",
                 dynamics_module
                     .as_ref()
                     .map_or(PassSource::Text(candidate, true), PassSource::Module),
-                constants,
             );
             #[cfg(test)]
             if let Some(start) = dynamics_construction {
@@ -1217,7 +1195,6 @@ fn pass_pipelines(
     cache: Option<&wgpu::PipelineCache>,
     label: &str,
     source: PassSource,
-    constants: &[(&str, f64)],
     trace: &(dyn Fn(&str) + Sync),
 ) -> (Vec<wgpu::ComputePipeline>, u64) {
     let (module, entries, stride) = match source {
@@ -1238,10 +1215,7 @@ fn pass_pipelines(
             layout: Some(layout),
             module: &module,
             entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
+            compilation_options: Default::default(),
             cache,
         });
         trace(&format!("pipeline {label} {entry} ready"));
@@ -1311,6 +1285,16 @@ fn without_device_error<T>(device: &wgpu::Device, create: impl FnOnce() -> T) ->
         )
     });
     clean.iter().all(|&ok| ok).then_some(value)
+}
+
+/// Swaps `position_round` for the workgroup-scratch version of `featherstone_shared_position.wgsl`.
+fn shared_position_source(source: &str) -> String {
+    assert_eq!(source.matches("fn position_round(").count(), 1);
+    format!(
+        "{}\n{}",
+        source.replace("fn position_round(", "fn storage_position_round("),
+        include_str!("../shaders/featherstone_shared_position.wgsl")
+    )
 }
 
 fn program_source(
@@ -1474,13 +1458,13 @@ fn native_sum_test_source(source: &str, paired_rates: bool, passes: Featherstone
             .replace("fn position_sum(", "fn storage_position_sum(")
             .replace("fn coordinate_sum(", "fn storage_coordinate_sum("),
         include_str!("../shaders/featherstone_native_sum.wgsl"),
-        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_fence(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
+        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_round(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
     );
     if paired_rates {
         let original =
-            "let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high);";
+            "let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high);";
         assert_eq!(source.matches(original).count(), 1);
-        let source = source.replace(original,"let high=position_fence(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
+        let source = source.replace(original,"let high=position_round(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
         if matches!(
             passes,
             FeatherstonePasses::UnrestrictedDriftNativePosition
@@ -1679,8 +1663,22 @@ fn shape_key(
     format!("joints={joints};mixed_rows={rows};{}", shape.key())
 }
 
-fn kernel_configuration(model: &Model) -> (Vec<u32>, usize) {
-    let joint_count = model.joint_count as u32;
+/// Converts the joint count for the kernel uniform, rejecting counts that do not fit in a `u32` and
+/// `u32::MAX`, the value the shader's `rounding_barrier` masks on.
+fn uniform_joint_count(joint_count: usize) -> Result<u32> {
+    u32::try_from(joint_count)
+        .ok()
+        .filter(|&count| count != u32::MAX)
+        .ok_or_else(|| {
+            Error::Gpu(format!(
+                "GPU Featherstone supports at most {} joints, got {joint_count}",
+                u32::MAX - 1
+            ))
+        })
+}
+
+fn kernel_configuration(model: &Model) -> Result<(Vec<u32>, usize)> {
+    let joint_count = uniform_joint_count(model.joint_count)?;
     let art_offsets = if model.articulation_count == 0 {
         vec![0, joint_count]
     } else {
@@ -1695,7 +1693,7 @@ fn kernel_configuration(model: &Model) -> (Vec<u32>, usize) {
         .unwrap_or(13 * joint_capacity as usize)
         .min(13 * joint_capacity as usize)
         .max(1);
-    (art_offsets, mixed_rows)
+    Ok((art_offsets, mixed_rows))
 }
 
 impl FeatherstoneKernel {
@@ -1727,7 +1725,8 @@ impl FeatherstoneKernel {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Self {
-        let (art_offsets, mixed_rows) = kernel_configuration(model);
+        let (art_offsets, mixed_rows) =
+            kernel_configuration(model).unwrap_or_else(|error| panic!("{error}"));
         let program = FeatherstoneProgram::new(
             device,
             articulation_scratch_capacity(&art_offsets),
@@ -1785,7 +1784,7 @@ impl FeatherstoneKernel {
             ));
         }
         DriftBackend::select(true, false, false, false).validate_features(device.features())?;
-        let (offsets, rows) = kernel_configuration(model);
+        let (offsets, rows) = kernel_configuration(model)?;
         let capacity = articulation_scratch_capacity(&offsets);
         let joint_shape = JointShape::of(model);
         if offsets.len().saturating_sub(1)
@@ -1847,7 +1846,7 @@ impl FeatherstoneKernel {
         let shared = rounding == FeatherstoneRounding::ExperimentalShared;
         DriftBackend::select(paired_rates, shared, false, shared)
             .validate_features(device.features())?;
-        let (art_offsets, mixed_rows) = kernel_configuration(model);
+        let (art_offsets, mixed_rows) = kernel_configuration(model)?;
         let joint_capacity = articulation_scratch_capacity(&art_offsets);
         let joint_shape = JointShape::of(model);
         let specialized_joint_types = if execution == FeatherstoneExecution::ExperimentalJointTypes
@@ -3018,7 +3017,7 @@ fn copy_buffer<T: BufferElement>(
 
 #[cfg(test)]
 mod scratch_tests {
-    use super::{articulation_scratch_capacity, kernel_configuration};
+    use super::{articulation_scratch_capacity, kernel_configuration, uniform_joint_count};
 
     #[test]
     fn scratch_capacity_tracks_largest_articulation_not_total_scene() {
@@ -3047,13 +3046,29 @@ mod scratch_tests {
             .add_joint_ball(BodyId::NONE, body, Transform::IDENTITY, Transform::IDENTITY)
             .unwrap();
         let mut model = builder.build().unwrap();
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 1));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 1));
         model.joint_limit_lower.host_mut().unwrap()[..2].fill(-0.25);
         model.joint_limit_upper.host_mut().unwrap()[..2].fill(0.25);
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 4));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 4));
         model.joint_velocity_limit.host_mut().unwrap()[..2].fill(0.5);
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 6));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 6));
         model.joint_enabled.host_mut().unwrap()[0] = 0;
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 1));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 1));
+    }
+
+    #[test]
+    fn kernel_configuration_rejects_the_rounding_barrier_joint_count() {
+        let max = u32::MAX as usize;
+        assert_eq!(uniform_joint_count(0).unwrap(), 0);
+        assert_eq!(uniform_joint_count(max - 1).unwrap(), u32::MAX - 1);
+        for count in [max, max + 1, max + 2] {
+            let error = uniform_joint_count(count).unwrap_err().to_string();
+            assert!(error.contains(&format!("got {count}")), "{error}");
+        }
+        let mut model = molla_sim::ModelBuilder::new().build().unwrap();
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 0], 1));
+        model.joint_count = max;
+        let error = kernel_configuration(&model).unwrap_err().to_string();
+        assert!(error.contains("at most 4294967294 joints"), "{error}");
     }
 }

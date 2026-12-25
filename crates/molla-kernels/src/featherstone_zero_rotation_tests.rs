@@ -72,7 +72,7 @@ fn paired_rotation(xyz: bool) {
     let queue = engine.queue().unwrap();
     let source = include_str!("../shaders/featherstone.wgsl");
     let rounding = source
-        .split_once("override local_position_rounding")
+        .split_once("var<workgroup> position_rounding_scratch")
         .unwrap()
         .1
         .split_once("fn position_add")
@@ -104,18 +104,17 @@ fn paired_rotation(xyz: bool) {
     } else {
         rotation
     };
+    let prelude = super::no_contraction_tests::barrier_prelude(1);
     let shader_source = format!(
-        "override local_position_rounding{rounding}\n\
+        "{prelude}\nvar<workgroup> position_rounding_scratch{rounding}\n\
         struct PositionPair {{ high:vec3<f32>, low:vec3<f32> }}\n\
         fn rounded(slot:u32,value:f32)->f32 {{return position_round(slot,value);}}\n\
-        fn rounded_fence(slot:u32,value:f32)->f32 {{return position_fence(slot,value);}}\n\
         fn two_sum(slot:u32,a:f32,b:f32)->vec2<f32> {{return position_sum(slot,a,b);}}\n\
         {}\n{rotation}\n{reference}\n{}",
         include_str!("../shaders/quaternion_precision.wgsl"),
         r#"
 struct Case { q:QuaternionPair, high:vec4<f32>, low:vec4<f32> }
 @group(0) @binding(0) var<storage,read> cases:array<Case>;
-@group(0) @binding(1) var<storage,read_write> position_error:array<atomic<u32>>;
 @group(0) @binding(2) var<storage,read_write> outputs:array<u32>;
 @compute @workgroup_size(64)
 fn evaluate(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocation_index) lane:u32) {
@@ -201,32 +200,33 @@ fn evaluate(@builtin(global_invocation_id) id:vec3<u32>, @builtin(local_invocati
         cases.len() as u64 * 64,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
     );
-    let scratch = allocate(cases.len() as u64 * 16, wgpu::BufferUsages::STORAGE);
+    let joint_count = super::no_contraction_tests::joint_count_uniform(device);
     let output = allocate(
         cases.len() as u64 * 13 * 4,
         wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
     );
     queue.write_buffer(&input, 0, bytemuck::cast_slice(&cases));
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("exact zero paired position rotation"),
-        source: wgpu::ShaderSource::Wgsl(shader_source.into()),
-    });
+    let module = |text: String| {
+        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("exact zero paired position rotation"),
+            source: wgpu::ShaderSource::Wgsl(text.into()),
+        })
+    };
+    let shared = module(super::shared_position_source(&shader_source));
+    let storage = module(shader_source);
     for local in [false, true] {
         let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
-            module: &module,
+            module: if local { &shared } else { &storage },
             entry_point: Some("evaluate"),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants: &[("local_position_rounding", f64::from(local))],
-                ..Default::default()
-            },
+            compilation_options: Default::default(),
             cache: None,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &pipeline.get_bind_group_layout(0),
-            entries: &[&input, &scratch, &output]
+            entries: &[&input, &joint_count, &output]
                 .iter()
                 .enumerate()
                 .map(|(i, b)| wgpu::BindGroupEntry {

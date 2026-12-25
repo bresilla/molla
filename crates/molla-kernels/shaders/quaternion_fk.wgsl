@@ -17,7 +17,6 @@ fn rounded(slot: u32, value: f32) -> f32 {
     atomicStore(&wg_rounding[slot],bitcast<u32>(value));
     return bitcast<f32>(atomicLoad(&wg_rounding[slot]));
 }
-fn rounded_fence(slot: u32, value: f32) -> f32 { return rounded(slot,value); }
 fn two_sum(slot: u32, a: f32, b: f32) -> vec2<f32> {
     let sum = rounded(slot,a+b);
     let virtual_b = rounded(slot,sum-a);

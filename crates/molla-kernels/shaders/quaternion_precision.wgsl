@@ -2,7 +2,7 @@ struct QuaternionPair { high: vec4<f32>, low: vec4<f32> }
 fn product_sum(slot: u32, a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
     var total = vec2<f32>(0.0);
     for (var axis = 0u; axis < 4u; axis++) {
-        let product = rounded_fence(slot,a[axis]*b[axis]);
+        let product = rounded(slot,a[axis]*b[axis]);
         let tail = fma(a[axis],b[axis],-product);
         let sum = two_sum(slot,total.x,product);
         total = two_sum(slot,sum.x,sum.y+total.y+tail);
@@ -25,7 +25,7 @@ fn length_pair(slot: u32, high: vec4<f32>, low: vec4<f32>) -> vec2<f32> {
     let square=product_sum(slot,normalized_high,normalized_high);
     let square_low=square.y+2.0*dot(normalized_high,normalized_low)+dot(normalized_low,normalized_low);
     let root=rounded(slot,sqrt(square.x));
-    let root_square=rounded_fence(slot,root*root);
+    let root_square=rounded(slot,root*root);
     let high_residual=rounded(slot,square.x-root_square);
     let low_residual=rounded(slot,square_low-fma(root,root,-root_square));
     let root_low=rounded(slot,rounded(slot,high_residual+low_residual)/(2.0*root));
@@ -59,8 +59,8 @@ fn normalize_pair(slot: u32, value: QuaternionPair) -> QuaternionPair {
     let square = product_sum(slot,value.high,value.high);
     let square_low = square.y + 2.0*dot(value.high,value.low);
     let inverse = rounded(slot,inverseSqrt(square.x));
-    let inverse_square = rounded_fence(slot,inverse*inverse);
-    let product = rounded_fence(slot,square.x*inverse_square);
+    let inverse_square = rounded(slot,inverse*inverse);
+    let product = rounded(slot,square.x*inverse_square);
     let tail = fma(square.x,inverse_square,-product)
         + square.x*fma(inverse,inverse,-inverse_square) + square_low*inverse_square;
     let high_residual = rounded(slot,1.0-product);
@@ -68,7 +68,7 @@ fn normalize_pair(slot: u32, value: QuaternionPair) -> QuaternionPair {
     let correction = 0.5*inverse*residual;
     var result: QuaternionPair;
     for (var axis = 0u; axis < 4u; axis++) {
-        let high = rounded_fence(slot,value.high[axis]*inverse);
+        let high = rounded(slot,value.high[axis]*inverse);
         let low = fma(value.high[axis],inverse,-high)
             + value.high[axis]*correction + value.low[axis]*inverse;
         let normalized = two_sum(slot,high,low);
@@ -103,7 +103,7 @@ fn quaternion_scalar_add(slot: u32, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return two_sum(slot,high.x,high.y+a.y+b.y);
 }
 fn quaternion_scalar_product(slot: u32, a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
-    let high=rounded_fence(slot,a.x*b.x);
+    let high=rounded(slot,a.x*b.x);
     let low=fma(a.x,b.x,-high)+a.x*b.y+a.y*b.x+a.y*b.y;
     return two_sum(slot,high,low);
 }
@@ -137,7 +137,7 @@ fn axis_angle_pair(slot: u32, axis: vec3<f32>, axis_low: vec3<f32>, angle: f32, 
     let cosine=reference[1];
     var result = QuaternionPair(vec4<f32>(0.0),vec4<f32>(0.0));
     for (var lane = 0u; lane < 3u; lane++) {
-        let high = rounded_fence(slot,axis[lane]*sine.x);
+        let high = rounded(slot,axis[lane]*sine.x);
         let low = fma(axis[lane],sine.x,-high) + axis[lane]*sine.y + axis_low[lane]*sine.x;
         let sum = two_sum(slot,high,low);
         result.high[lane] = sum.x;

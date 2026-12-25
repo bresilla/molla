@@ -112,14 +112,6 @@ pub(super) fn shader_source(source: &str) -> String {
     let mut result = source.to_owned();
     for (from, to) in [
         (
-            "return bitcast<f32>(atomicLoad(&position_error[4u * child + 3u]));",
-            "return bitcast<f32>(atomicAdd(&position_error[4u * child + 3u],0u));",
-        ),
-        (
-            "return bitcast<f32>(atomicLoad(&coordinate_error[coord]));",
-            "return bitcast<f32>(atomicAdd(&coordinate_error[coord],0u));",
-        ),
-        (
             "let error = position_round(child, (a - va) + (b - vb));",
             "let error = position_round(child, position_round(child,a-va) + position_round(child,b-vb));",
         ),
