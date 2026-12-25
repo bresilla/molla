@@ -474,3 +474,89 @@ fn drive_into_limits(
         }
     }
 }
+
+/// A pendulum on a ball joint with its bob at `bob` under gravity, swinging
+/// at `rates`; with `limits`, inside them and with a massless collider.
+fn pendulum(
+    limits: Option<([f64; 3], [f64; 3])>,
+    bob: Vec3,
+    rates: Vec3,
+) -> (RigidWorld, BodyHandle) {
+    let inertia = Vec3::new(0.01, 0.013, 0.007);
+    let (mut scene, link) = match limits {
+        Some((lower, upper)) => limited_scene(lower, upper, inertia, bob),
+        None => {
+            let mut scene = RigidScene::new().unwrap();
+            let link = scene
+                .insert_body(BodyDesc {
+                    params: BodyParams::new(),
+                    additional_mass: Some(MassProperties {
+                        mass: 1.,
+                        local_com: bob,
+                        inertia: Mat3::from_diagonal(inertia),
+                    }),
+                    ..Default::default()
+                })
+                .unwrap();
+            scene
+                .insert_joint(JointDesc {
+                    parent: None,
+                    child: link,
+                    kind: JointType::Ball,
+                    axis: Vec3::X,
+                    frame_parent: Transform::IDENTITY,
+                    frame_child: Transform::IDENTITY,
+                })
+                .unwrap();
+            (scene, link)
+        }
+    };
+    scene.set_gravity(Vec3::new(0., -9.81, 0.)).unwrap();
+    scene
+        .set_generalized_velocities_with_wake(&rates.to_array(), true)
+        .unwrap();
+    (RigidWorld::from_scene(scene).unwrap(), link)
+}
+
+/// Swings that stay inside their limits keep the unlimited integrator run.
+#[test]
+fn swings_inside_limits_follow_the_unlimited_run() {
+    let bob = Vec3::new(0., -1., 0.);
+    let rates = Vec3::new(0.8, 0., 0.8);
+    let (lower, upper, _) = LIMITS[0];
+    for integrator in Integrator::ALL {
+        for substeps in [1, 4] {
+            let case = format!("{integrator:?}/{substeps}");
+            let (mut limited, link) = pendulum(Some((lower, upper)), bob, rates);
+            let (mut free, _) = pendulum(None, bob, rates);
+            for world in [&mut limited, &mut free] {
+                world.solver.integrator = integrator;
+                world.solver.substeps = substeps;
+            }
+            let mut reached: f64 = 0.;
+            for step in 0..300 {
+                limited.step(DT).unwrap();
+                free.step(DT).unwrap();
+                let state = (limited.scene.state(), free.scene.state());
+                let q = (
+                    state.0.joint_q.host().unwrap(),
+                    state.1.joint_q.host().unwrap(),
+                );
+                let qd = (
+                    state.0.joint_qd.host().unwrap(),
+                    state.1.joint_qd.host().unwrap(),
+                );
+                let gap = q.0.iter().zip(q.1).chain(qd.0.iter().zip(qd.1));
+                let gap = gap.map(|(a, b)| (a - b).abs()).fold(0., f64::max);
+                assert!(
+                    gap <= 1e-12,
+                    "{case} step={step}: limited run leaves the free one by {gap:e}"
+                );
+                let rotation = limited.scene.body_pose(link).unwrap().rotation;
+                let (x, y, z) = rotation.to_euler(glam::EulerRot::XYZ);
+                reached = reached.max(x.abs()).max(y.abs()).max(z.abs());
+            }
+            assert!((0.2..0.45).contains(&reached), "{case}: swing {reached}");
+        }
+    }
+}
