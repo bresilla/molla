@@ -163,6 +163,10 @@ pub use device_results::{
     SensorFramePoolConfig, SensorFramePoolStats, SensorSubmission,
 };
 #[cfg(feature = "gpu")]
+pub mod camera_motion;
+#[cfg(feature = "gpu")]
+pub use camera_motion::{MotionVector, WORLD_BODY_ID};
+#[cfg(feature = "gpu")]
 pub mod camera_storage;
 #[cfg(feature = "gpu")]
 pub mod tiled_camera;
@@ -220,6 +224,6 @@ pub use snapshot::{
 };
 #[cfg(feature = "gpu")]
 pub use tiled_camera::{
-    CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics, TiledCamera,
-    TiledCameraConfig,
+    Box3D, CameraChannels, CameraDepth, CameraDispatchStats, EncodedCamera, PhysicalOptics,
+    PixelBox, ShapeBoxes, TiledCamera, TiledCameraConfig,
 };

@@ -473,6 +473,21 @@ fn finite_geometry(g: ShapeGeometry, model: &molla_sim::Model) -> bool {
     }
 }
 
+/// Shape-frame bounds of a finite shape of `model`; `None` for planes and empty meshes.
+pub(crate) fn shape_bounds(model: &molla_sim::Model, shape: usize) -> Option<(Vec3, Vec3)> {
+    let geometry = *model.shape_geometry.get(shape)?;
+    if !finite_geometry(geometry, model) {
+        return None;
+    }
+    Some(match geometry {
+        ShapeGeometry::TriMesh { mesh_id } => model.meshes[mesh_id as usize].vertices.iter().fold(
+            (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY)),
+            |(lo, hi), &p| (lo.min(p), hi.max(p)),
+        ),
+        geometry => local_bounds(geometry, &[]),
+    })
+}
+
 fn local_bounds(g: ShapeGeometry, meshes: &[(Vec3, Vec3)]) -> (Vec3, Vec3) {
     let extent = match g {
         ShapeGeometry::Sphere { radius } => Vec3::splat(radius),

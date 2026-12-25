@@ -22,8 +22,9 @@ impl Default for TiledCameraLimits {
 }
 
 /// Fixed host/device arrays, with lazy aperture sums and their uniform reserved in the estimate.
-/// Shadow rays are counted apart: they are allocated, and checked against the budget together
-/// with `total_bytes`, only once a light casts shadows.
+/// Shadow rays and owned motion outputs are counted apart: they are allocated, and checked
+/// against the budget together with `total_bytes`, only once a light casts shadows or a raw
+/// dispatch renders motion or body ids.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CameraStorageUsage {
     pub pixels: u32,
@@ -35,10 +36,13 @@ pub struct CameraStorageUsage {
     /// Second ray set and hidden-light mask of the shadow pass.
     pub shadow_host_bytes: u64,
     pub shadow_device_bytes: u64,
+    /// Motion vectors and body ids written by the raw dispatch path.
+    pub motion_host_bytes: u64,
+    pub motion_device_bytes: u64,
 }
 
 impl CameraStorageUsage {
-    /// Estimate all six channels, independent of the active channel mask or aperture settings.
+    /// Estimate the six fixed channels, independent of the active channel mask or aperture settings.
     pub fn for_dimensions(width: u32, height: u32, cameras: usize) -> Result<Self> {
         let cameras = u32::try_from(cameras)
             .map_err(|_| Error::Solver("camera: camera count exceeds u32".into()))?;
@@ -64,6 +68,7 @@ impl CameraStorageUsage {
             + (vec3_gpu + size_of::<u32>()) as u64
             + aperture_device_bytes;
         let mask = u64::from(pixels) * size_of::<u32>() as u64;
+        let motion = crate::camera_motion::MotionOutputs::bytes(u64::from(pixels));
         Ok(Self {
             pixels,
             cameras,
@@ -73,12 +78,21 @@ impl CameraStorageUsage {
             total_bytes: host_bytes + device_bytes,
             shadow_host_bytes: rays.host_bytes + mask,
             shadow_device_bytes: rays.device_bytes + mask,
+            motion_host_bytes: motion.0,
+            motion_device_bytes: motion.1,
         })
     }
 
     /// Everything a camera holds once its shadow pass exists.
     pub fn with_shadows_bytes(&self) -> u64 {
-        self.total_bytes + self.shadow_host_bytes + self.shadow_device_bytes
+        self.lazy_total_bytes(true, false)
+    }
+
+    /// Everything a camera holds with or without its shadow pass and owned motion outputs.
+    pub fn lazy_total_bytes(&self, shadows: bool, motion: bool) -> u64 {
+        let shadow = self.shadow_host_bytes + self.shadow_device_bytes;
+        let owned = self.motion_host_bytes + self.motion_device_bytes;
+        self.total_bytes + u64::from(shadows) * shadow + u64::from(motion) * owned
     }
 }
 
@@ -102,12 +116,18 @@ impl TiledCameraLimits {
         Ok(usage)
     }
 
-    /// Reject a shadow pass that would take the camera over its storage budget.
-    pub(crate) fn check_shadows(self, usage: &CameraStorageUsage) -> Result<()> {
-        if usage.with_shadows_bytes() > self.max_storage_bytes {
+    /// Reject a shadow pass or owned motion outputs that would take the camera over its
+    /// storage budget.
+    pub(crate) fn check_lazy(
+        self,
+        usage: &CameraStorageUsage,
+        shadows: bool,
+        motion: bool,
+    ) -> Result<()> {
+        let bytes = usage.lazy_total_bytes(shadows, motion);
+        if bytes > self.max_storage_bytes {
             return Err(Error::Solver(format!(
-                "camera: shadow rays need {} bytes in all, budget is {}",
-                usage.with_shadows_bytes(),
+                "camera: shadow rays and motion outputs need {bytes} bytes in all, budget is {}",
                 self.max_storage_bytes
             )));
         }

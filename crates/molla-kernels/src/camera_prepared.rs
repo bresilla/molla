@@ -648,3 +648,123 @@ impl CameraTraceKernel {
         Ok(())
     }
 }
+
+/// Motion vector and body id parameters of one camera frame.
+#[derive(Clone, Copy, Debug)]
+pub struct CameraMotionParams {
+    /// Image size, camera count and lens of the frame's rays.
+    pub rays: CameraRaysParams,
+    pub shape_count: u32,
+    pub body_count: u32,
+    /// Bit 64 writes motion vectors, bit 128 body ids.
+    pub channels: u32,
+}
+
+#[repr(C)]
+#[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
+struct MotionUniforms {
+    width: u32,
+    height: u32,
+    camera_count: u32,
+    lens: u32,
+    intrinsics: [f32; 4],
+    coefficients: [f32; 8],
+    shape_count: u32,
+    body_count: u32,
+    channels: u32,
+    undefined: f32,
+}
+
+/// Per-pixel motion vectors and body ids of the primary hits.
+pub struct CameraMotionKernel {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+pub struct CameraMotionBindings {
+    buffers: [wgpu::Buffer; 9],
+    group: wgpu::BindGroup,
+    uniforms: UniformSlots,
+}
+
+impl CameraMotionBindings {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 9]) -> bool {
+        self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
+    }
+}
+
+impl CameraMotionKernel {
+    pub fn new(device: &wgpu::Device) -> Self {
+        let label = "molla::camera motion";
+        let layout = slotted_layout(device, label, 9, |b| b < 7);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/camera_motion.wgsl").into()),
+        });
+        let pipeline = slotted_pipeline(device, label, &layout, &shader, "motion");
+        Self { pipeline, layout }
+    }
+
+    /// Buffers: hit shape/point, shape bodies, current and previous body poses, current and
+    /// previous camera poses, output motion vectors and body ids.
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        buffers: [&wgpu::Buffer; 9],
+    ) -> Result<CameraMotionBindings> {
+        let uniforms = UniformSlots::new(device, size_of::<MotionUniforms>() as u64, 1)?;
+        let group = slotted_group(
+            device,
+            "molla::camera motion",
+            &self.layout,
+            buffers,
+            &uniforms,
+        );
+        Ok(CameraMotionBindings {
+            buffers: buffers.map(Clone::clone),
+            group,
+            uniforms,
+        })
+    }
+
+    /// Encode one frame. Submit before changing parameters already used by pending commands.
+    pub fn encode_prepared(
+        &self,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        bindings: &CameraMotionBindings,
+        params: CameraMotionParams,
+    ) -> Result<()> {
+        let rays = params.rays;
+        if rays.width == 0 || rays.height == 0 || rays.camera_count == 0 {
+            return Ok(());
+        }
+        let uniforms = MotionUniforms {
+            width: rays.width,
+            height: rays.height,
+            camera_count: rays.camera_count,
+            lens: rays.lens,
+            intrinsics: rays.intrinsics,
+            coefficients: rays.coefficients,
+            shape_count: params.shape_count,
+            body_count: params.body_count,
+            channels: params.channels,
+            undefined: f32::NAN,
+        };
+        let offset = bindings
+            .uniforms
+            .write(queue, 0, bytemuck::bytes_of(&uniforms))?;
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("molla::camera motion"),
+            timestamp_writes: None,
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bindings.group, &[offset]);
+        pass.dispatch_workgroups(
+            rays.width.div_ceil(8),
+            rays.height.div_ceil(8),
+            rays.camera_count,
+        );
+        Ok(())
+    }
+}

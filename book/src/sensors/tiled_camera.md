@@ -278,7 +278,9 @@ impl CameraChannels {
     pub const ALBEDO: Self       = Self(1 << 3);
     pub const SHAPE_INDEX: Self  = Self(1 << 4);
     pub const HDR_COLOR: Self    = Self(1 << 5);
-    pub const ALL: Self          = ...; // all six OR'd together
+    pub const MOTION: Self       = Self(1 << 6);
+    pub const BODY_INDEX: Self   = Self(1 << 7);
+    pub const ALL: Self          = ...; // all eight OR'd together
     pub const NONE: Self         = Self(0);
 }
 ```
@@ -304,6 +306,18 @@ The semantics:
 - **HDR_COLOR** — the same shading as COLOR as linear, unclamped RGB `Vec3`
   (`download_hdr_color`, frame channel 5); COLOR is it clamped to `[0, 1]`
   and packed. Zero on miss.
+- **MOTION** — `MotionVector` per pixel (`download_motion`, frame channel 6): where the
+  surface point seen in the pixel was in the image of the camera's previous frame, minus
+  where it is now, in pixels with columns to the right and rows downward. A surface moving
+  left or up in the image reads positive, as in Isaac Sim's `motion_vectors` annotator.
+  Points on a body move with it; world-fixed shapes, deformables and particle clouds count
+  as still, so only camera motion moves them. The first frame, and the first after
+  `reset_motion` or after a frame without MOTION or BODY_INDEX, has zero motion. NaN marks
+  misses and points that cannot be imaged by the earlier camera.
+- **BODY_INDEX** — body index of the hit shape (`download_body_index`, frame channel 7),
+  `WORLD_BODY_ID` for surfaces without a body, and the shape-index sentinels for misses
+  and invalid frames. Raw dispatches allocate the motion and body outputs the first time
+  either channel is requested.
 
 Bits are combined with `|`:
 
@@ -315,8 +329,25 @@ let cfg = TiledCameraConfig {
 ```
 
 Channels not in the mask are skipped at write time inside the kernel
-(the backing buffers are always allocated, so the mask can be
+(the six fixed backing buffers are always allocated, so the mask can be
 flipped per-frame without reallocation).
+
+## Boxes and occlusion
+
+`annotate_boxes(engine, scene, state, labels)` traces the pinhole sample of every camera
+once more and returns one `ShapeBoxes` per camera and `ShapeLabel`:
+
+- `tight`: the pixel box and count of the pixels whose nearest surface is the shape, as
+  Isaac `bounding_box_2d_tight`.
+- `loose`: the pixel box and count of the pixels whose ray meets the shape at all, hidden
+  or not, as Isaac `bounding_box_2d_loose`. Only model shapes have one.
+- `occlusion_ratio()`: `1 - tight / loose` pixels, 0 fully visible and 1 fully hidden. Pixels
+  outside the image never count, so the image border does not occlude.
+- `box3d`: the shape-frame bounds of a finite shape and the shape frame's world pose from
+  the device body poses, as Isaac `bounding_box_3d` extents and transform. Planes, deformables
+  and particle clouds have none.
+
+The call blocks until the boxes are read back.
 
 ## API
 

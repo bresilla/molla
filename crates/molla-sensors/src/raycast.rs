@@ -889,6 +889,46 @@ impl Raycaster {
         )
     }
 
+    /// Grow labelled shape pixel boxes from the `n` rays and nearest hits of a camera sample
+    /// this raycaster traced through `scene` earlier in `encoder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn encode_footprints(
+        &mut self,
+        engine: &Engine,
+        encoder: &mut wgpu::CommandEncoder,
+        scene: &SensorScene,
+        state: &State,
+        n: usize,
+        max_distance: Real,
+        boxes: [&wgpu::Buffer; 2],
+        frame: [u32; 4],
+    ) -> Result<u64> {
+        let trace = self
+            .scene_trace
+            .as_ref()
+            .filter(|_| self.active_scene == Some(scene.stamp()))
+            .ok_or_else(|| Error::Solver("raycaster: trace the scene before footprints".into()))?;
+        let rays = [
+            self.ray_origin.device_buffer()?,
+            self.ray_direction.device_buffer()?,
+            self.hit_shape.device_buffer()?,
+        ];
+        let prepared = lock_trace(trace)?.encode_footprint(
+            engine,
+            encoder,
+            scene,
+            state,
+            rays,
+            boxes,
+            n as u32,
+            max_distance as f32,
+            self.view_mask,
+            frame,
+        )?;
+        self.query_stats.scene_preparations += prepared;
+        Ok(1)
+    }
+
     /// Trace rays another kernel wrote on device, after a query of the same scene and
     /// rebuild policy refreshed the shared hierarchy earlier in `encoder`.
     #[allow(clippy::too_many_arguments)]

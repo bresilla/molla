@@ -442,7 +442,8 @@ fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntr
 #[path = "camera_prepared.rs"]
 mod prepared;
 pub use prepared::{
-    CameraRaysBindings, CameraRaysParams, CameraShadeBindings, CameraShadeKernel, CameraShadeLight,
-    CameraShadeParams, CameraShadowBindings, CameraShadowKernel, CameraShadowParams,
-    CameraTraceBindings, CameraTraceParams, MAX_SHADE_LIGHTS,
+    CameraMotionBindings, CameraMotionKernel, CameraMotionParams, CameraRaysBindings,
+    CameraRaysParams, CameraShadeBindings, CameraShadeKernel, CameraShadeLight, CameraShadeParams,
+    CameraShadowBindings, CameraShadowKernel, CameraShadowParams, CameraTraceBindings,
+    CameraTraceParams, MAX_SHADE_LIGHTS,
 };
