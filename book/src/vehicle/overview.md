@@ -9,7 +9,7 @@ on `molla-math` and is re-exported through the facade as `molla::vehicle`.
 
 | Module | What it provides |
 |--------|------------------|
-| `tire` | The `TireModel` interface with Magic Formula 6.1 (`MagicFormula`, `MfCoefficients`) and the analytic brush model (`BrushTire`: adhesion along the stiffness-weighted slip, sliding friction along the slip velocity), relaxation-length transient slip (`TireTransient`), rolling resistance, and the wheel-ground force element `wheel_ground_wrench` |
+| `tire` | The `TireModel` interface with Magic Formula 6.1 (`MagicFormula`, `MfCoefficients`) and the analytic brush model (`BrushTire`: adhesion along the stiffness-weighted slip, sliding friction along the slip velocity), relaxation-length transient slip (`TireTransient`), rolling resistance, and the wheel-ground force element `wheel_ground_wrench`, whose forces below the low-speed threshold blend toward the mean of both slip directions so that they are continuous at rest |
 | `real_tire` | The patch brush: inflation pressure and carcass stiffness set the contact patch, and each tread cell is a bristle with static and sliding friction |
 | `driveline` | Engine torque curve with a governor droop, a `Coupling` that is either an automatic clutch or a torque converter with lock-up, gearbox, open, locked and limited-slip differentials (`DiffNode`), ABS and Ackermann geometry |
 | `track` | `TrackMaterial` (anisotropic Coulomb friction and the load-based normal support law `support`) and `TrackMotor` (torque and power caps) |
@@ -60,16 +60,20 @@ drawbar pull over slip against Janosi-Hanamoto.
 
 ## Known gaps
 
-- **Parked creep at standstill.** A car held on a 10 degree slope by
-  stiff position motors (1e7 N m/rad) creeps downhill at about 1.5 um/s on the
-  GPU rigid runtime, and settles 1.26 mm further downhill than on the CPU. On the
-  CPU it moves 0.06 um between 1.2 and 2.5 s after launch.
-  - Cause: a sign relay in the wheel law at standstill. The longitudinal
-    velocity changes sign every substep, the slip handed to the tyre model
-    flips with it, and the brush force differs by about 20.8 N between braking
-    and driving slip of the same size. The chassis is pushed back across v = 0
-    each substep, a limit cycle at the substep rate.
-  - The standstill slip transport rectifies that cycle into a slow creep; the
-    GPU runtime's larger jitter makes it larger there.
+- **Held car rings on the GPU runtime.** A car held on a 10 degree slope by
+  stiff position motors (1e7 N m/rad) at 4 substeps of 1/60 s settles on the
+  CPU to 1.9e-10 m/s within 3 s, 2.25 mm downhill of launch. On the GPU rigid
+  runtime the same car oscillates downhill and back and decays slowly: chassis
+  speed 2.1e-2 m/s at 0.5 s, 2.1e-4 m/s at 2.5 s and 1.0e-4 m/s at 3 s, about
+  5.27 mm downhill of launch.
+  - Mechanism: the held wheels' response to the hold motor on the GPU
+    Featherstone runtime. In the first frame they turn at 4.9e-2 rad/s against
+    2.2e-4 rad/s on the CPU under a smaller tyre force (98 N against 145 N).
+  - Not the wheel law: the device pass and the host law on the GPU runtime give
+    the same trajectory within 1e-7 m.
+  - Not f32 position quantization: the car at the origin and at y = 6.5,
+    z = -27 m gives the same speeds and displacement.
+  - Not rigid-contact friction: the car touches the ground through the wheel
+    law only, with no rigid contact pairs.
   - `make test-vehicles-gpu` checks the device pass against the host law on the
-    same runtime, not against a creep bound.
+    same runtime, not against a settling bound.
