@@ -7,7 +7,7 @@ most) at 30 frames per second, checks its own physical invariants and can record
 ```text
 molla-examples list [--topic T] [--names]
 molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
-molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]
+molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S] [--zoom-out K]
 molla-examples run NAME
 ```
 
@@ -22,6 +22,9 @@ make example NAME=pendulum              # live playback: Space pauses, R restart
 
 Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper cannot load
 the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
+
+`--zoom-out K` records from K times the scene's camera distance, for checking far-field
+rendering such as ground markings over the floor.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.

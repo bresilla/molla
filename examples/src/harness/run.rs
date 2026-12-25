@@ -200,8 +200,15 @@ pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome>
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
-/// Record `spec` to `path` and write `path.txt` with the description and verify numbers.
-pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Result<Outcome> {
+/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, and
+/// write `path.txt` with the description and verify numbers.
+pub fn record(
+    spec: &'static Spec,
+    path: &Path,
+    seconds: f64,
+    budget: f64,
+    zoom_out: f64,
+) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
     let outcome = drive(
         spec,
@@ -209,6 +216,7 @@ pub fn record(spec: &'static Spec, path: &Path, seconds: f64, budget: f64) -> Re
         budget,
         |canvas, time| {
             let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
+            camera.distance *= zoom_out;
             if let Some(focus) = canvas.focus {
                 camera.target = focus;
             }
