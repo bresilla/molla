@@ -28,6 +28,20 @@ fn scene_trace_shaders_parse_and_validate() {
 
 #[test]
 fn camera_shaders_parse_and_validate() {
-    validate(include_str!("../shaders/camera_shade.wgsl"));
+    validate(concat!(
+        include_str!("../shaders/camera_shade.wgsl"),
+        include_str!("../shaders/texture_sample.wgsl")
+    ));
     validate(include_str!("../shaders/camera_shadow.wgsl"));
+    validate(include_str!("../shaders/camera_motion.wgsl"));
+    validate(include_str!("../shaders/camera_noise.wgsl"));
+    validate(include_str!("../shaders/camera_rays.wgsl"));
+}
+
+#[test]
+fn lidar_shader_parses_and_validates() {
+    validate(concat!(
+        include_str!("../shaders/lidar_scan.wgsl"),
+        include_str!("../shaders/texture_sample.wgsl")
+    ));
 }

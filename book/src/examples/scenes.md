@@ -65,6 +65,9 @@ Each scene adds its own invariants:
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
 | `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
 | `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
+| `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
+| `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
+| `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
 | `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |

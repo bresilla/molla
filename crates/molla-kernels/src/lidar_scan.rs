@@ -30,6 +30,9 @@ pub struct LidarScanDescriptor {
     /// Ray world plus one (zero sees every world), excluded body plus one (zero excludes
     /// none), then padding.
     pub world: [u32; 4],
+    /// Detection limit on intensity over range squared, dropout chance at zero and at
+    /// maximum range, dropout seed (u32 bits).
+    pub dropout: [f32; 4],
 }
 
 pub struct LidarScanKernel {
@@ -40,8 +43,8 @@ pub struct LidarScanKernel {
 }
 
 /// Buffers in binding order: descriptors, beams, colors; ray origin, direction; hit distance,
-/// shape, point, normal, intensity; pulse first, last, count, time, strongest.
-pub const LIDAR_SCAN_BUFFERS: usize = 15;
+/// shape, point, normal, intensity; pulse first, last, count, time, strongest, flags.
+pub const LIDAR_SCAN_BUFFERS: usize = 16;
 
 pub struct LidarScanBindings {
     groups: [wgpu::BindGroup; 4],
@@ -54,7 +57,7 @@ impl LidarScanBindings {
     }
 }
 
-const GROUP_SIZES: [usize; 4] = [4, 2, 5, 5];
+const GROUP_SIZES: [usize; 4] = [4, 2, 5, 6];
 
 impl LidarScanKernel {
     pub fn new(device: &wgpu::Device) -> Self {
@@ -102,7 +105,13 @@ impl LidarScanKernel {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("molla::lidar scan"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/lidar_scan.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../shaders/lidar_scan.wgsl"),
+                    include_str!("../shaders/texture_sample.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipeline = |name| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -130,7 +139,7 @@ impl LidarScanKernel {
     ) -> LidarScanBindings {
         let inputs = [buffers[0], &self.uniform, buffers[1], buffers[2]];
         let slices: [&[&wgpu::Buffer]; 4] =
-            [&inputs, &buffers[3..5], &buffers[5..10], &buffers[10..15]];
+            [&inputs, &buffers[3..5], &buffers[5..10], &buffers[10..16]];
         let groups = std::array::from_fn(|i| {
             let entries: Vec<_> = slices[i]
                 .iter()
@@ -152,7 +161,8 @@ impl LidarScanKernel {
         }
     }
 
-    /// Encode pulse generation; `colors` is the bound color count. Submit before the next write.
+    /// Encode pulse generation; `colors` is the bound color count, bit 31 set when the buffer
+    /// holds scene appearance entries. Submit before the next write.
     #[allow(clippy::too_many_arguments)]
     pub fn encode_generate(
         &self,
