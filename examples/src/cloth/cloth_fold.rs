@@ -57,7 +57,7 @@ impl Ribbon {
         let tris = model.soft_surface_tris[tri_span].to_vec();
         let edges = model.soft_surface_edges[edge_span].to_vec();
         let triangles = tris.iter().map(|t| t.map(|i| i as usize)).collect();
-        let mut surface = surface.clone();
+        let mut surface = *surface;
         surface.tri_offset = 0;
         surface.edge_offset = 0;
         surface.self_collision = true;
