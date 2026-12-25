@@ -1,16 +1,17 @@
-use crate::render::draw::{Surface, Triangle};
 use crate::harness::prelude::*;
+use crate::render::draw::{Surface, Triangle};
 use molla_compute::Engine;
 use molla_geometry::{SdfGrid, marching_cubes};
 use molla_sim::MassProperties;
 use molla_sim::runtime::{BodyDesc, ColliderDesc};
 use molla_solvers::coupling::SphRigid;
+use molla_solvers::sph::{DfsphSettings, PressureSolver};
 use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
 
 pub const SPEC: Spec = Spec {
     name: "dam_break_boxes",
-    about: "A 0.5 m water column collapses onto a shallow pool holding four floating crates (GPU WCSPH with Akinci boundaries, two-way coupled to RigidWorld).",
-    look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright.",
+    about: "A 0.5 m water column collapses onto a shallow pool holding four light crates (200 kg/m^3), in GPU DFSPH with Akinci boundaries; every density iteration RigidWorld solves the crates' step, their contacts with the tank and each other included, under the water's impulse so far.",
+    look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
         start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),
         rate: 0.02,
@@ -27,8 +28,11 @@ const COLUMN: [f32; 2] = [0.45, 0.5];
 const POOL: f32 = 0.1;
 const SOUND: f32 = 35.0;
 const CRATE_HALF: Vec3 = Vec3::new(0.07, 0.05, 0.07);
-const CRATE_DENSITY: f64 = 450.0;
-const COUPLED_SUBSTEPS: u32 = 2;
+const CRATE_DENSITY: f64 = 200.0;
+/// DFSPH substeps per 1/30 s frame, each one coupled RigidWorld step.
+const SUBSTEPS: u32 = 32;
+/// Crate penetration into a wall or another crate allowed at any substep.
+const SLOP: f64 = 0.1 * S as f64;
 const WATER: Color32 = Color32::from_rgb(38, 112, 150);
 const FOAM: Color32 = Color32::from_rgb(226, 238, 242);
 const WATER_MATERIAL: f32 = 17.0;
@@ -49,6 +53,22 @@ struct DamBreak {
     front: Vec<(f64, f64)>,
     bore_speed: f64,
     bore_depth: f64,
+    /// Largest mean compression after the last density solve of a frame, and the most
+    /// iterations any density solve took.
+    compression: f64,
+    iterations: u32,
+    /// Deepest crate corner in a tank wall, and deepest crate-crate overlap, at any substep.
+    wall_depth: f64,
+    overlap: f64,
+}
+
+fn solver() -> DfsphSettings {
+    DfsphSettings {
+        max_density_error: 5e-4,
+        max_iterations: 100,
+        max_divergence_iterations: 20,
+        ..DfsphSettings::default()
+    }
 }
 
 fn config() -> SphConfig {
@@ -93,7 +113,7 @@ fn water(crates: &[Transform]) -> Vec<[f32; 3]> {
 
 /// Fixed slabs on the tank floor and side walls for the rigid crates.
 fn tank_colliders(world: &mut RigidWorld) -> Result<()> {
-    rigid::ground(world, 0.0)?;
+    rigid::ground(world, 0.5)?;
     let [x, y, z] = TANK.map(f64::from);
     let slabs = [
         (
@@ -141,7 +161,6 @@ fn crate_body(world: &mut RigidWorld, pose: Transform) -> Result<BodyHandle> {
         half_extents: CRATE_HALF,
     });
     desc.parent = Some(body);
-    desc.friction = 0.0;
     world.scene.insert_collider(desc)?;
     Ok(body)
 }
@@ -202,14 +221,15 @@ fn build() -> Result<Box<dyn Scene>> {
     let (coupled, bodies) = SphRigid::sample(&world, crates.clone(), S as f64)?;
     let cfg = config();
     let mut sim = SphSimulation::new(&engine, cfg)?;
+    sim.set_pressure_solver(PressureSolver::Dfsph(solver()))?;
     let fluid = water(&poses);
     let mut walls = box_tank_walls([0.0; 3], TANK, S);
     walls.extend(tank_lid());
     let queue = engine.queue().ok_or("no GPU queue")?.clone();
     sim.set_fsi_scene(&queue, &fluid, &walls, bodies)?;
     let (bore_speed, bore_depth) = stoker_bore(COLUMN[1] as f64, POOL as f64, 9.81);
-    let dt = cfg.stable_dt();
-    let substeps = COUPLED_SUBSTEPS;
+    let substeps = SUBSTEPS;
+    let dt = (1.0 / (30.0 * substeps as f64)) as f32;
     let velocities = vec![[0.0; 3]; fluid.len()];
     Ok(Box::new(DamBreak {
         engine,
@@ -227,7 +247,50 @@ fn build() -> Result<Box<dyn Scene>> {
         front: Vec::new(),
         bore_speed,
         bore_depth,
+        compression: 0.0,
+        iterations: 0,
+        wall_depth: 0.0,
+        overlap: f64::NEG_INFINITY,
     }))
+}
+
+fn corners(pose: Transform) -> impl Iterator<Item = Vec3> {
+    let h = CRATE_HALF;
+    (0..8).map(move |k| {
+        let sign = |bit: usize| if k & bit == 0 { -1.0 } else { 1.0 };
+        pose.transform_point(Vec3::new(sign(1) * h.x, sign(2) * h.y, sign(4) * h.z))
+    })
+}
+
+/// Deepest corner of a crate at `pose` below the floor or behind a side wall.
+fn wall_depth(pose: Transform) -> f64 {
+    let [x, _, z] = TANK.map(f64::from);
+    corners(pose)
+        .map(|c| (-c.y).max(-c.x).max(c.x - x).max(-c.z).max(c.z - z))
+        .fold(0.0, f64::max)
+}
+
+/// Overlap of two crates along their least-overlapping separating axis;
+/// negative when they are apart.
+fn overlap(a: Transform, b: Transform) -> f64 {
+    let axes = |p: Transform| [Vec3::X, Vec3::Y, Vec3::Z].map(|v| p.rotation * v);
+    let (ua, ub) = (axes(a), axes(b));
+    let mut normals: Vec<Vec3> = ua.iter().chain(&ub).copied().collect();
+    for p in ua {
+        for q in ub {
+            let c = p.cross(q);
+            if c.length() > 1e-6 {
+                normals.push(c.normalize());
+            }
+        }
+    }
+    let half = CRATE_HALF.to_array();
+    let reach = |u: &[Vec3; 3], n: Vec3| (0..3).map(|k| half[k] * u[k].dot(n).abs()).sum::<f64>();
+    let d = b.position - a.position;
+    normals
+        .into_iter()
+        .map(|n| reach(&ua, n) + reach(&ub, n) - d.dot(n).abs())
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, with mean speed.
@@ -450,25 +513,36 @@ impl Scene for DamBreak {
     fn step(&mut self, dt: f64) -> Result<()> {
         let frame = self.dt as f64 * self.substeps as f64;
         for _ in 0..(dt / frame).round().max(1.0) as usize {
-            self.coupled.step(
-                &mut self.world,
-                &mut self.sim,
-                &self.engine,
-                self.dt,
-                self.substeps,
-            )?;
+            for _ in 0..self.substeps {
+                self.coupled
+                    .step(&mut self.world, &mut self.sim, &self.engine, self.dt, 1)?;
+                let mut poses = Vec::with_capacity(self.crates.len());
+                for &body in &self.crates {
+                    poses.push(self.world.scene.body_pose(body)?);
+                }
+                for (k, &a) in poses.iter().enumerate() {
+                    self.wall_depth = self.wall_depth.max(wall_depth(a));
+                    for &b in &poses[k + 1..] {
+                        self.overlap = self.overlap.max(overlap(a, b));
+                    }
+                }
+            }
             self.time += frame;
         }
         let device = self.engine.device().ok_or("no GPU device")?.clone();
         let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
         self.positions = self.sim.read_positions_with(&device, &queue)?;
         self.velocities = self.sim.read_velocities_with(&device, &queue)?;
+        let stats = self.sim.read_dfsph_stats(&self.engine)?;
+        self.compression = self.compression.max(stats.density_error as f64);
+        self.iterations = self.iterations.max(stats.max_density_iterations);
         let s = S;
-        self.leaked = self
-            .positions
-            .iter()
-            .filter(|p| (0..3).any(|k| p[k] < -s || p[k] > TANK[k] + s))
-            .count();
+        self.leaked = self.leaked.max(
+            self.positions
+                .iter()
+                .filter(|p| (0..3).any(|k| p[k] < -s || p[k] > TANK[k] + s))
+                .count(),
+        );
         let front = self.front_x();
         self.front.push((self.time, front));
         Ok(())
@@ -489,6 +563,10 @@ impl Scene for DamBreak {
         if let Some(speed) = self.measured_bore_speed() {
             canvas.text(format!("measured bore    {speed:6.2} m/s"));
         }
+        canvas.text(format!(
+            "compression      {:6.3} %",
+            self.compression * 100.0
+        ));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -521,6 +599,30 @@ impl Scene for DamBreak {
                 "%",
             ),
             Check::at_most("particles outside the tank", self.leaked as f64, 0.0, ""),
+            Check::at_most(
+                "deepest crate corner in a wall",
+                self.wall_depth * 1e3,
+                SLOP * 1e3,
+                "mm",
+            ),
+            Check::at_most(
+                "deepest crate-crate overlap",
+                self.overlap.max(0.0) * 1e3,
+                SLOP * 1e3,
+                "mm",
+            ),
+            Check::at_most(
+                "largest mean compression",
+                self.compression * 100.0,
+                solver().max_density_error as f64 * 100.0,
+                "%",
+            ),
+            Check::at_most(
+                "most density iterations",
+                self.iterations as f64,
+                solver().max_iterations as f64 - 1.0,
+                "",
+            ),
             Check::at_least(
                 "crates afloat at the end",
                 afloat as f64,

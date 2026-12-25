@@ -111,6 +111,7 @@ pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;
+mod vbd_cable_stretch;
 pub mod vbd_soft_contact;
 mod vbd_soft_pairs;
 pub mod vehicle;
@@ -128,7 +129,9 @@ pub use arm_control::{
 pub use barrier_solver::BarrierSolver;
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
-pub use featherstone::{FeatherstoneSolver, Integrator, JointEffort};
+pub use featherstone::{
+    FeatherstoneSolver, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
+};
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,

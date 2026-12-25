@@ -57,3 +57,19 @@ make test-vehicles-gpu   # tire_gpu against the CPU models
 The soil tests check static plate and rigid-wheel sinkage against Bekker's
 closed forms, the towed wheel's drag against compaction resistance, and belt
 drawbar pull over slip against Janosi-Hanamoto.
+
+## Known gaps
+
+- **Parked creep at standstill.** A car held on a 10 degree slope by
+  stiff position motors (1e7 N m/rad) creeps downhill at about 1.5 um/s on the
+  GPU rigid runtime, and settles 1.26 mm further downhill than on the CPU. On the
+  CPU it moves 0.06 um between 1.2 and 2.5 s after launch.
+  - Cause: a sign relay in the wheel law at standstill. The longitudinal
+    velocity changes sign every substep, the slip handed to the tyre model
+    flips with it, and the brush force differs by about 20.8 N between braking
+    and driving slip of the same size. The chassis is pushed back across v = 0
+    each substep, a limit cycle at the substep rate.
+  - The standstill slip transport rectifies that cycle into a slow creep; the
+    GPU runtime's larger jitter makes it larger there.
+  - `make test-vehicles-gpu` checks the device pass against the host law on the
+    same runtime, not against a creep bound.

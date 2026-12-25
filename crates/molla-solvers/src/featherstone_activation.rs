@@ -296,6 +296,8 @@ impl FeatherstoneSolver {
             self.contact_forces.clear();
             cpu_step(
                 self.integrator,
+                &self.symplectic,
+                &mut self.symplectic_stats,
                 model,
                 &scratch,
                 control,
@@ -362,6 +364,8 @@ impl FeatherstoneSolver {
             self.contact_forces.clear();
             cpu_step(
                 self.integrator,
+                &self.symplectic,
+                &mut self.symplectic_stats,
                 model,
                 &scratch,
                 control,

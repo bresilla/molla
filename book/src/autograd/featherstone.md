@@ -46,7 +46,7 @@ wrenches.
 
 `forward` returns an error for:
 
-- contacts, the GPU backend, RK4 integration and stable motor feedback;
+- contacts, the GPU backend, RK4 and symplectic Euler integration, and stable motor feedback;
 - multi-DoF and cable joints, reversed and disabled joints, finite joint limits;
 - equality constraints (connect, weld, joint), muscles, joint compliance;
 - kinematic or fixed bodies, and bodies without a joint;

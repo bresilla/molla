@@ -50,7 +50,7 @@ use std::collections::HashMap;
 use super::Solver;
 
 mod bending;
-mod bodies;
+pub(crate) mod bodies;
 mod viscosity;
 
 /// Backend selector for [`VbdSolver`]. Mirrors `XpbdBackend` —
@@ -190,8 +190,11 @@ pub struct VbdSolver {
     pub(crate) soft_bvh: Option<crate::geometry::SoftBvh>,
     /// Normal forces of particle-shape contacts at the end of the last substep.
     friction_loads: Option<bodies::FrictionLoads>,
-    /// Normal forces of the soft contact pairs at the end of the last substep.
-    vt_loads: HashMap<super::vbd_soft_pairs::PairKey, Real>,
+    /// Tensions and penalties of the cable segment springs.
+    cable_stretch: super::vbd_cable_stretch::CableStretch,
+    /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
+    /// substep.
+    vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
     backend: VbdBackend,
@@ -228,6 +231,7 @@ impl VbdSolver {
             last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Cpu,
@@ -295,6 +299,7 @@ impl VbdSolver {
             last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
+            cable_stretch: Default::default(),
             vt_loads: HashMap::new(),
             seed_accel: Vec::new(),
             backend: VbdBackend::Gpu(GpuBackend {
@@ -585,6 +590,9 @@ impl Solver for VbdSolver {
                         Some(loads) if loads.len() == model.particle_count => loads,
                         slot => slot.insert(bodies::FrictionLoads::new(model.particle_count)),
                     };
+                    if !self.cable_stretch.fits(model.spring_count) {
+                        self.cable_stretch = super::vbd_cable_stretch::CableStretch::new(model)?;
+                    }
                     cpu_step(
                         model,
                         &p_in,
@@ -594,6 +602,7 @@ impl Solver for VbdSolver {
                         &mut vt,
                         &mut redetect,
                         &mut self.seed_accel,
+                        &mut self.cable_stretch,
                         &fp,
                         dt_sub,
                         self.iterations,
@@ -607,13 +616,7 @@ impl Solver for VbdSolver {
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
-                        self.vt_loads.clear();
-                        for pair in &vt.pairs {
-                            if let Some(gap) = vt.gap(pair, &p_out, &p_in) {
-                                self.vt_loads
-                                    .insert(pair.key, law.barrier(gap.depth, vt.margin).0);
-                            }
-                        }
+                        self.vt_loads = vt.memory(&p_out, &inv_mass, dt_sub, &law);
                         self.last_vt_contact_count = self.vt_loads.len();
                         self.last_soft_pair_count = vt.pairs.len();
                         vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
@@ -1332,6 +1335,7 @@ pub(crate) fn cpu_step(
     soft: &mut super::vbd_soft_pairs::SoftPairs,
     redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
+    cables: &mut super::vbd_cable_stretch::CableStretch,
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
@@ -1444,6 +1448,7 @@ pub(crate) fn cpu_step(
             }
         })
         .collect();
+    cables.begin((spring_a, spring_b), inv_mass, &stiffness, dt);
 
     let dt2 = dt * dt;
 
@@ -1605,11 +1610,22 @@ pub(crate) fn cpu_step(
                         continue;
                     }
                     let kk = stiffness[s];
-                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let outer = mat3_outer(diff, diff);
                     let inv_l2 = 1.0 / (len * len);
                     let outer_scaled = mat3_scale(outer, inv_l2);
                     let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
+                    if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
+                        f += diff * (-tension / len);
+                        h = mat3_add(
+                            h,
+                            mat3_add(
+                                mat3_scale(outer_scaled, penalty),
+                                mat3_scale(bracket, (tension / len).max(0.0)),
+                            ),
+                        );
+                        continue;
+                    }
+                    let f_self = -kk * (1.0 - rest / len) * diff;
                     let l0_l = (rest / len).min(1.0);
                     let h_self =
                         mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
@@ -1836,9 +1852,10 @@ pub(crate) fn cpu_step(
                 // Soft contact pairs, in any of their four roles.
                 for &(k, role) in soft.of(v) {
                     let pair = &soft.pairs[k as usize];
-                    if let Some(gap) = soft.gap(pair, &x, &x_prev) {
+                    if let Some(push) = soft.push(pair, &x, &x_prev, inv_mass, dt, &law) {
+                        let gap = push.gap;
                         let (fc, hc) = law.respond(
-                            law.barrier(gap.depth, soft.margin),
+                            (push.force, push.stiffness),
                             gap.depth,
                             gap.normal,
                             gap.slip,
@@ -1959,6 +1976,9 @@ pub(crate) fn cpu_step(
             }
             continue;
         }
+
+        soft.ramp(&x, inv_mass, dt, law.stiffness);
+        cables.update(&x, (spring_a, spring_b), spring_rest, &stiffness);
 
         // Hard-mode AVBD dual update — once per outer iteration,
         // bump `λ` by the residual penetration. Negative λ would

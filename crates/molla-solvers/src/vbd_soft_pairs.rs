@@ -1,9 +1,11 @@
 //! In-solve soft contact pairs: vertex-triangle and edge-edge pairs of four particles, their
-//! division-plane rooms and the per-particle travel bound between detections.
+//! division-plane rooms, the per-particle travel bound between detections and the ramped
+//! stiffness of each pair.
 
 use crate::geometry::SoftBvh;
 use crate::math::{Real, Vec3};
 use crate::sim::Model;
+use crate::vbd::bodies::ContactLaw;
 use crate::vbd_soft_contact::closest_point_on_triangle_bary;
 use std::collections::HashMap;
 
@@ -15,6 +17,60 @@ const SLACK: Real = 0.25;
 const PAIR_CLEARANCE: Real = 2.0;
 /// Clearance, in margins, up to which unpaired primitives bound the travel of their particles.
 const QUERY_CLEARANCE: Real = 4.0;
+/// Stiffness a penetrating pair gains per iteration per metre of penetration (N/m²).
+const RAMP: Real = 1.0e4;
+/// Share of a pair's stiffness carried to the next substep.
+const CARRY: Real = 0.99;
+
+/// Normal force and stiffness of a pair in contact at the end of a substep.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct PairMemory {
+    pub load: Real,
+    pub stiffness: Real,
+}
+
+/// Stiffness of a pair with stored stiffness `stored` and inverse effective mass `inv_weight`,
+/// the sum over its particles of inverse mass times weight squared: at least that mass over
+/// dt², at most `cap`.
+pub(crate) fn pair_stiffness(stored: Real, inv_weight: Real, dt: Real, cap: Real) -> Real {
+    let floor = if inv_weight > 0.0 {
+        1.0 / (inv_weight * dt * dt)
+    } else {
+        cap
+    };
+    stored.max(floor).min(cap)
+}
+
+/// Normal force and its derivative of a pair at penetration `depth` into `margin` with
+/// stiffness `stiffness`: the stiffness times the depth, and past half the margin the excess of
+/// `law`'s barrier over its linear part.
+pub(crate) fn pair_force(
+    law: &ContactLaw,
+    depth: Real,
+    margin: Real,
+    stiffness: Real,
+) -> (Real, Real) {
+    if depth <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let (mut force, mut slope) = (stiffness * depth, stiffness);
+    if depth > 0.5 * margin {
+        let (barrier, curvature) = law.barrier(depth, margin);
+        force += barrier - law.stiffness * depth;
+        slope += curvature - law.stiffness;
+    }
+    (force, slope)
+}
+
+/// Stiffness of a pair after an iteration at penetration `depth`: raised by [`RAMP`] times a
+/// positive depth.
+pub(crate) fn pair_ramp(depth: Real, stiffness: Real) -> Real {
+    if depth > 0.0 {
+        stiffness + RAMP * depth
+    } else {
+        stiffness
+    }
+}
 
 /// Identity of a pair across substeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -23,8 +79,8 @@ pub(crate) enum PairKey {
     Ee { a: u32, b: u32 },
 }
 
-/// Soft contact pair. It adds the penalty energy `½ k (margin - distance)²` and IPC friction
-/// on the four particles, weighted by the closest points.
+/// Soft contact pair. It pushes its four particles apart, weighted by the closest points, with
+/// the force of [`pair_force`] at its ramped stiffness, and adds IPC friction.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SoftPair {
     pub key: PairKey,
@@ -39,6 +95,9 @@ pub(crate) struct SoftPair {
     pub restitution: Real,
     /// Normal force of the pair at the end of the previous substep.
     pub load: Option<Real>,
+    /// Stiffness (N/m), raised to the pair's mass over dt² where used and by [`pair_ramp`]
+    /// after each iteration.
+    pub stiffness: Real,
 }
 
 impl SoftPair {
@@ -75,6 +134,14 @@ pub(crate) struct PairGap {
     pub normal: Vec3,
     pub slip: Vec3,
     pub weights: [Real; 4],
+}
+
+/// A pushing [`SoftPair`]: its gap and its normal force and stiffness.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PairPush {
+    pub gap: PairGap,
+    pub force: Real,
+    pub stiffness: Real,
 }
 
 /// Pairs of one detection. `entries[offsets[p]..offsets[p + 1]]` lists the pairs particle `p`
@@ -117,6 +184,104 @@ impl SoftPairs {
             slip,
             weights,
         })
+    }
+
+    /// Penetration of `pair` into the margin at `x`, negative outside it, with the unit offset
+    /// and the weights of its closest points; `None` when they meet.
+    fn depth(&self, pair: &SoftPair, x: &[Vec3]) -> Option<(Real, Vec3, [Real; 4])> {
+        let (diff, weights) = pair.closest(x);
+        let dist = diff.length();
+        (dist > 1.0e-12).then(|| (self.margin - dist, diff / dist, weights))
+    }
+
+    /// Stiffness of `pair` with closest-point weights `weights`.
+    fn stiffness(
+        pair: &SoftPair,
+        weights: [Real; 4],
+        inv_mass: &[Real],
+        dt: Real,
+        cap: Real,
+    ) -> Real {
+        let inv_weight = pair
+            .ids
+            .iter()
+            .zip(weights)
+            .map(|(&i, w)| inv_mass[i as usize] * w * w)
+            .sum();
+        pair_stiffness(pair.stiffness, inv_weight, dt, cap)
+    }
+
+    /// Force of `pair` at `x` with `x0` the step start, while it penetrates the margin.
+    pub(crate) fn push(
+        &self,
+        pair: &SoftPair,
+        x: &[Vec3],
+        x0: &[Vec3],
+        inv_mass: &[Real],
+        dt: Real,
+        law: &ContactLaw,
+    ) -> Option<PairPush> {
+        let (depth, normal, weights) = self.depth(pair, x)?;
+        if depth <= 0.0 {
+            return None;
+        }
+        let k = Self::stiffness(pair, weights, inv_mass, dt, law.stiffness);
+        let (force, stiffness) = pair_force(law, depth, self.margin, k);
+        let slip = pair
+            .ids
+            .iter()
+            .zip(weights)
+            .map(|(&i, w)| (x[i as usize] - x0[i as usize]) * w)
+            .sum();
+        Some(PairPush {
+            gap: PairGap {
+                depth,
+                normal,
+                slip,
+                weights,
+            },
+            force,
+            stiffness,
+        })
+    }
+
+    /// Ramps the stiffness of every pair at `x` with [`pair_ramp`], from its stiffness between
+    /// its mass over dt² and `cap`.
+    pub(crate) fn ramp(&mut self, x: &[Vec3], inv_mass: &[Real], dt: Real, cap: Real) {
+        for k in 0..self.pairs.len() {
+            let pair = self.pairs[k];
+            let Some((depth, _, weights)) = self.depth(&pair, x) else {
+                continue;
+            };
+            let stiffness = Self::stiffness(&pair, weights, inv_mass, dt, cap);
+            self.pairs[k].stiffness = pair_ramp(depth, stiffness);
+        }
+    }
+
+    /// Normal force at its capped stiffness, and ramped stiffness, of every pair penetrating the
+    /// margin at `x`.
+    pub(crate) fn memory(
+        &self,
+        x: &[Vec3],
+        inv_mass: &[Real],
+        dt: Real,
+        law: &ContactLaw,
+    ) -> HashMap<PairKey, PairMemory> {
+        self.pairs
+            .iter()
+            .filter_map(|pair| {
+                let (depth, _, weights) = self.depth(pair, x)?;
+                let stiffness = Self::stiffness(pair, weights, inv_mass, dt, law.stiffness);
+                let load = pair_force(law, depth, self.margin, stiffness).0;
+                (load > 0.0).then_some((
+                    pair.key,
+                    PairMemory {
+                        load,
+                        stiffness: pair.stiffness,
+                    },
+                ))
+            })
+            .collect()
     }
 
     /// Largest fraction of the displacement `step` of particle `p` from its reference that
@@ -230,8 +395,8 @@ fn segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Real, Real) {
 /// edges, of the other surfaces (and of its own with self-collision on, adjacent primitives
 /// excluded) whose clearance at `start`, the distance less the reach of both sides from
 /// `start` to `predicted`, is under two margins. Primitives with a clearance under four
-/// margins bound the travel of their particles; `loads` holds the normal forces of the
-/// previous substep's pairs.
+/// margins bound the travel of their particles; `memory` holds the loads and stiffnesses of the
+/// previous substep's pairs in contact, the stiffnesses carried at [`CARRY`].
 pub(crate) fn gather_pairs(
     model: &Model,
     bvh: &mut SoftBvh,
@@ -239,7 +404,7 @@ pub(crate) fn gather_pairs(
     predicted: &[Vec3],
     inv_mass: &[Real],
     margin: Real,
-    loads: &HashMap<PairKey, Real>,
+    memory: &HashMap<PairKey, PairMemory>,
 ) -> SoftPairs {
     let n = start.len();
     let tris: &[[u32; 3]] = &model.soft_surface_tris;
@@ -268,7 +433,8 @@ pub(crate) fn gather_pairs(
                 room: [0.0; 4],
                 friction: (sa.friction.max(0.0) * sb.friction.max(0.0)).sqrt(),
                 restitution: sa.restitution.min(sb.restitution).clamp(0.0, 1.0),
-                load: loads.get(&key).copied(),
+                load: memory.get(&key).map(|m| m.load),
+                stiffness: memory.get(&key).map_or(0.0, |m| CARRY * m.stiffness),
             };
             let (diff, w) = pair.closest(start);
             let normal = if dist > 1.0e-12 {
