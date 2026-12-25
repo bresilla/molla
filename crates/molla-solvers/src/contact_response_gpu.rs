@@ -597,7 +597,7 @@ impl ResponseCore {
             || inertias.len() != model.body_count
             || model.body_count > u32::MAX as usize
             || model.joint_dof_total > u32::MAX as usize
-            || limits.max_storage_buffers_per_shader_stage < 32
+            || limits.max_storage_buffers_per_shader_stage < 33
         {
             return Err(invalid());
         }
@@ -778,6 +778,9 @@ impl ResponseCore {
         }
         let alloc = |label, size: u64| storage(device, label, size.max(4));
         let empty = alloc("contact response empty", 32);
+        for (body, &f) in bodies.iter_mut().zip(flags) {
+            body.com[3] = if f & BodyFlags::FIXED == 0 { 1.0 } else { 0.0 };
+        }
         let body_data = alloc("contact response bodies", bodies.len() as u64 * 32);
         molla_core::gpu_write_buffer!(queue, &body_data, 0, bytemuck::cast_slice(&bodies));
         let art_data = alloc("contact response articulations", arts.len() as u64 * 16);
@@ -920,7 +923,7 @@ impl ResponseCore {
         params.unmap();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("contact response layout"),
-            entries: &(0..33)
+            entries: &(0..34)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -934,7 +937,8 @@ impl ResponseCore {
                                     || binding == 19
                                     || (24..28).contains(&binding)
                                     || binding == 30
-                                    || binding == 31,
+                                    || binding == 31
+                                    || binding == 33,
                             }
                         },
                         has_dynamic_offset: false,
@@ -978,7 +982,9 @@ impl ResponseCore {
         for state in states {
             let poses = state.input.body_q.device_buffer().unwrap_or(&empty);
             let rates = state.input.joint_qd.device_buffer().unwrap_or(&empty);
+            let velocities = state.input.body_qd.device_buffer().unwrap_or(&empty);
             check(poses, model.body_count as u64 * 32)?;
+            check(velocities, model.body_count as u64 * 32)?;
             check(rates, model.joint_dof_total as u64 * 4)?;
             check(
                 state.predicted_rates,
@@ -1025,6 +1031,7 @@ impl ResponseCore {
                     .device_buffer()
                     .unwrap_or(&empty),
                 &predicted_contacts,
+                velocities,
             ];
             groups.push(
                 device.create_bind_group(&wgpu::BindGroupDescriptor {

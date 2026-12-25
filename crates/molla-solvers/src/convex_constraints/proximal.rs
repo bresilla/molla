@@ -13,6 +13,12 @@ const FLOOR: Real = 1e-8;
 const STALL: Real = 1e-7;
 /// Fraction of the residual two passes back that a pass must stay under.
 const PROGRESS: Real = 0.9;
+/// Fraction of the last pass's residual above which a pass is slow.
+const SLOW: Real = 0.1;
+/// Factor a slow pass scales the hard disk rows' regularization by.
+const SHRINK: Real = 0.01;
+/// Smallest fraction of its prepared value a hard disk row's regularization reaches.
+const SHARPEST: Real = 1e-4;
 
 /// Diagnostics of an exact row solve; a solve never fails on its residual.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -47,7 +53,10 @@ fn verdict(residual: Real, before: Real, settled: Real, tolerance: Real) -> (boo
 /// marked `hard` meet their targets: every pass shifts the hard targets by
 /// `R f` of the previous pass, a proximal-point iteration on the dual that
 /// starts from `f = 0` and so leaves redundant rows with the least
-/// `R`-weighted force. `start` seeds the first pass's iterate.
+/// `R`-weighted force. A pass whose residual stays above `SLOW` of the last
+/// one scales every hard disk row's `R` by `SHRINK`, down to `SHARPEST` of
+/// its prepared value; the prepared `R` is restored on return. `start` seeds
+/// the first pass's iterate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_exact(
     config: &ConvexSolverConfig,
@@ -69,6 +78,17 @@ pub(crate) fn solve_exact(
     let mut stats = ExactSolveStats::default();
     let mut history = [Real::INFINITY; 2];
     let mut first = Vec::new();
+    let prepared = (rows.r.clone(), rows.d.clone());
+    let mut disk = vec![false; n];
+    for blk in rows
+        .blocks
+        .iter()
+        .filter(|b| b.kind == super::ConstraintKind::Disk)
+    {
+        disk[blk.row] = hard[blk.row];
+        disk[blk.row + 1] = hard[blk.row + 1];
+    }
+    let mut sharpness: Real = 1.0;
     for pass in 0..passes.max(1) {
         for i in 0..n {
             rows.aref[i] = target[i]
@@ -111,14 +131,24 @@ pub(crate) fn solve_exact(
         let (stop, stalled, converged) = verdict(stats.residual, history[0], settled, tolerance);
         stats.stalled = stalled;
         stats.converged = converged;
+        let slow = pass > 0 && stats.residual > SLOW * history[1];
         history = [history[1], stats.residual];
         previous.copy_from_slice(&out.force);
         if stop {
             break;
         }
+        if slow && sharpness > SHARPEST {
+            sharpness = (sharpness * SHRINK).max(SHARPEST);
+            for i in (0..n).filter(|&i| disk[i]) {
+                rows.r[i] = sharpness * prepared.0[i];
+                rows.d[i] = 1.0 / rows.r[i];
+            }
+        }
         warm = Some(out.qacc.clone());
     }
     rows.aref.copy_from_slice(&target);
+    rows.r.copy_from_slice(&prepared.0);
+    rows.d.copy_from_slice(&prepared.1);
     Ok(stats)
 }
 
@@ -142,5 +172,65 @@ mod tests {
         assert_eq!(verdict(2e-7, 2.1e-7, 2e-7, 1e-10), (false, false, false));
         assert_eq!(verdict(1e-3, 1e-3, 1e-3, 1e-10), (false, false, false));
         assert_eq!(verdict(5e-8, 5.2e-8, 1e-6, 1e-10), (false, false, false));
+    }
+    #[test]
+    fn nearly_redundant_disks_converge_in_few_passes_and_keep_their_regularization() {
+        use super::super::{ConstraintSolverKind, FrictionCone, TreeWork};
+        let mut mass = TreeMass::new(&[-1, -1, -1, -1]).unwrap();
+        for k in 0..4 {
+            mass.add(k, k, 1.0);
+        }
+        mass.factor().unwrap();
+        let coupling = 5e-7_f64.sqrt();
+        let mut rows = ConstraintRows::new(4, FrictionCone::Elliptic);
+        rows.add_disk([&[(0, 1.0)], &[(1, 1.0)]], 1e3, 0).unwrap();
+        rows.add_disk(
+            [&[(0, 1.0), (2, coupling)], &[(1, 1.0), (3, coupling)]],
+            1e3,
+            1,
+        )
+        .unwrap();
+        let target = [1.0, 0.5, 1.0, 0.5];
+        rows.prepare_direct(
+            &mass,
+            &target,
+            &[0.0; 4],
+            &[1e-6; 4],
+            &mut TreeWork::default(),
+        )
+        .unwrap();
+        let prepared = (rows.r.clone(), rows.d.clone());
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            iterations: 64,
+            tolerance: 1e-24,
+            ls_tolerance: 1e-10,
+            ..ConvexSolverConfig::default()
+        };
+        let mut out = ConstraintSolution::default();
+        let stats = solve_exact(
+            &config,
+            &mass,
+            &mut rows,
+            &[true; 4],
+            &[0.0; 4],
+            &[0.0; 4],
+            None,
+            32,
+            1e-10,
+            &mut out,
+            &mut Scratch::default(),
+        )
+        .unwrap();
+        assert!(stats.converged && stats.passes <= 6, "{stats:?}");
+        assert_eq!((rows.r.clone(), rows.d.clone()), prepared);
+        let a = &out.qacc;
+        let slip = [
+            a[0] - target[0],
+            a[1] - target[1],
+            a[0] + coupling * a[2] - target[2],
+            a[1] + coupling * a[3] - target[3],
+        ];
+        assert!(slip.iter().all(|s| s.abs() < 1e-10), "{slip:?}");
     }
 }

@@ -13,7 +13,7 @@ struct Transform {
 struct Parameters {
     width: u32, height: u32, camera_count: u32, shape_count: u32,
     max_distance: f32, channels: u32, light_count: u32, flags: u32,
-    hdr_weight: f32, _pad0: u32, _pad1: u32, _pad2: u32,
+    hdr_weight: f32, line_time: f32, time: f32, moving: u32,
     ambient: vec4<f32>,
     lights: array<Light, 8>,
 };
@@ -31,7 +31,8 @@ struct Parameters {
 @group(0) @binding(10) var<storage, read_write> out_shape: array<u32>;
 @group(0) @binding(11) var<storage, read_write> out_hdr: array<vec4<f32>>;
 @group(0) @binding(12) var<storage, read> camera_pose: array<Transform>;
-@group(0) @binding(13) var<uniform> params: Parameters;
+@group(0) @binding(13) var<storage, read> camera_motion: array<vec4<f32>>;
+@group(0) @binding(14) var<uniform> params: Parameters;
 
 const CH_HDR: u32 = 32u;
 const FLAG_ACCUMULATE: u32 = 1u;
@@ -50,35 +51,13 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
-// Texel (x, y) of the texture at `first`, wrapped or clamped like texture::Texture::texel.
-fn texel(first: u32, size: vec2<i32>, clamped: bool, x: i32, y: i32) -> vec3<f32> {
-    var at = vec2<i32>((x + size.x) % size.x, (y + size.y) % size.y);
-    if clamped { at = clamp(vec2<i32>(x, y), vec2<i32>(0), size - 1); }
-    return shape_color[first + u32(at.y * size.x + at.x)].xyz;
-}
-
-// Texture sample of shape record `record` at hit UV `uv`; see texture::Texture::sample.
-fn sample_texture(record: u32, uv: vec2<f32>) -> vec3<f32> {
-    let transform = shape_color[record];
-    let info = bitcast<vec4<u32>>(shape_color[record + 1u]);
-    let st_raw = uv * transform.xy + transform.zw;
-    let size = vec2<i32>(i32(info.y), i32(info.z));
-    let sizef = vec2<f32>(size);
-    let clamped = (info.w & 2u) != 0u;
-    var st = st_raw - floor(st_raw);
-    if clamped { st = clamp(st_raw, vec2<f32>(0.0), vec2<f32>(1.0)); }
-    if (info.w & 1u) == 0u {
-        let cell = min(floor(st * sizef), sizef - 1.0);
-        return texel(info.x, size, clamped, i32(cell.x), i32(cell.y));
-    }
-    let f = st * sizef - 0.5;
-    let f0 = floor(f);
-    let a = f - f0;
-    let x = i32(f0.x);
-    let y = i32(f0.y);
-    let top = texel(info.x, size, clamped, x, y) * (1.0 - a.x) + texel(info.x, size, clamped, x + 1, y) * a.x;
-    let bottom = texel(info.x, size, clamped, x, y + 1) * (1.0 - a.x) + texel(info.x, size, clamped, x + 1, y + 1) * a.x;
-    return top * (1.0 - a.y) + bottom * a.y;
+// Rotation of `v` by the rotation vector `w` (Rodrigues), as in camera_rays.wgsl.
+fn turn(w: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let angle = length(w);
+    if (angle == 0.0) { return v; }
+    let k = w / angle;
+    let c = cos(angle);
+    return v * c + cross(k, v) * sin(angle) + k * dot(k, v) * (1.0 - c);
 }
 
 // Unoccluded irradiance of one light at p with unit normal n.
@@ -128,8 +107,14 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         var depth = t;
         if (params.flags & FLAG_PLANAR) != 0u {
             let pose = camera_pose[gid.z];
-            let forward = quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0));
-            depth = dot(p - pose.position.xyz, forward);
+            var origin = pose.position.xyz;
+            var forward = quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0));
+            if params.moving != 0u {
+                let at = params.time + f32(gid.y) * params.line_time;
+                origin += camera_motion[2u * gid.z].xyz * at;
+                forward = turn(camera_motion[2u * gid.z + 1u].xyz * at, forward);
+            }
+            depth = dot(p - origin, forward);
         }
         out_depth[i] = depth;
     }

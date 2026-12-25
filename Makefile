@@ -1141,7 +1141,7 @@ clean:
 GRANULAR_ICD ?= /run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json
 GRANULAR_RUN ?= $(if $(wildcard $(GRANULAR_ICD)),env VK_ICD_FILENAMES=$(GRANULAR_ICD) LD_LIBRARY_PATH=$$LD_LIBRARY_PATH:/run/opengl-driver/lib,$(RUN_WITH))
 GRANULAR_VIDEO_DIR ?= target/granular
-.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-mound capture-sand-stamp capture-sand-field verify-granular-video
+.PHONY: test-granular test-granular-gpu test-granular-repose test-granular-collapse test-granular-silo test-granular-bodies test-granular-wheel test-granular-footprint test-granular-cohesion test-granular-rest test-granular-sparse test-granular-field test-granular-coupling bench-granular capture-sand-mound capture-sand-stamp verify-granular-video
 test-granular:
 	@$(CARGO) test -p molla-granular $(A)
 
@@ -1189,9 +1189,6 @@ capture-sand-mound:
 
 capture-sand-stamp:
 	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_stamp -- $(GRANULAR_VIDEO_DIR)/sand_stamp.mp4
-
-capture-sand-field:
-	@$(GRANULAR_RUN) $(CARGO) run --release -p molla-granular --example sand_field -- $(GRANULAR_VIDEO_DIR)/sand_field.mp4 $(A)
 
 verify-granular-video:
 	@test -n "$(V)" || { echo "usage: make verify-granular-video V=path.mp4"; exit 2; }
@@ -1306,7 +1303,6 @@ help:
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
 	@echo "  capture-sand-mound Render a steel ball driven through dry and damp mounds, in section (GRANULAR_VIDEO_DIR=)"
 	@echo "  capture-sand-stamp Render a waffle stamp pressed into dry and damp beds (GRANULAR_VIDEO_DIR=)"
-	@echo "  capture-sand-field Render a cart rutting a 24 m x 3.5 m bed on the sparse grid (A=length width cell load)"
 	@echo "  verify-granular-video Probe a video and extract five check frames (V=)"
 	@echo "  bench-sensors Run GPU sensor benchmarks (SENSOR_BENCH=bench_scene_queries A=)"
 	@echo "  bench-sensors-latency Record per-frame latency matrix with build/device metadata"
@@ -1478,7 +1474,7 @@ test-model-layer-gpu:
 # --- D2 cameras lidar ---
 PRIMITIVE_CPU_LANES += test-cameras-lidar
 PRIMITIVE_GPU_LANES += test-cameras-lidar-gpu
-CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu camera_lights_gpu sensor_visibility_gpu camera_textures_gpu
+CAMERAS_LIDAR_GPU_TESTS := lidar_truth_gpu camera_truth_gpu scene_deformable_gpu scene_particle_cloud_gpu sensor_world_filter_gpu sensor_generic_world_gpu camera_lights_gpu sensor_visibility_gpu camera_textures_gpu camera_motion_gpu camera_boxes_gpu camera_noise_gpu camera_shutter_gpu
 .PHONY: test-cameras-lidar test-cameras-lidar-gpu
 
 test-cameras-lidar:
@@ -1488,6 +1484,8 @@ test-cameras-lidar:
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib ray_sensors'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_light'
 	@$(MAKE) test APP_TARGET='-p molla-sensors --lib texture'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_noise'
+	@$(MAKE) test APP_TARGET='-p molla-sensors --lib camera_shutter'
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features gpu --test camera_shaders'
 
 test-cameras-lidar-gpu:

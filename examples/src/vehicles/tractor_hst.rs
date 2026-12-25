@@ -210,10 +210,10 @@ impl Scene for Shuttle {
             let shade = if k % 2 == 0 { 0.35 } else { 0.5 };
             canvas.quad(
                 [
-                    Vec3::new(x0, car::DECAL, z - 0.5 * row),
-                    Vec3::new(x1, car::DECAL, z - 0.5 * row),
-                    Vec3::new(x1, car::DECAL, z + 0.5 * row),
-                    Vec3::new(x0, car::DECAL, z + 0.5 * row),
+                    Vec3::new(x0, 0.0, z - 0.5 * row),
+                    Vec3::new(x1, 0.0, z - 0.5 * row),
+                    Vec3::new(x1, 0.0, z + 0.5 * row),
+                    Vec3::new(x0, 0.0, z + 0.5 * row),
                 ],
                 Vec3::new(at.x, -1.0, z),
                 palette::mix(palette::LIME, palette::GRAPHITE, shade),
