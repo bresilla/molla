@@ -1,4 +1,4 @@
-struct Params { islands: u32, contacts: u32, iterations: u32, tolerance: f32, scratch_stride: u32, kinds: u32, pad1: u32, pad2: u32 }
+struct Params { islands: u32, contacts: u32, iterations: u32, tolerance: f32, scratch_stride: u32, kinds: u32, gated: u32, pad2: u32 }
 struct Solution { impulse: vec2<f32>, slip: vec2<f32>, cap: f32, regime: u32, iterations: u32, residual: f32 }
 @group(0) @binding(0) var<storage, read> grams: array<f32>;
 @group(0) @binding(1) var<storage, read> free_velocity: array<f32>;
@@ -11,6 +11,7 @@ struct Solution { impulse: vec2<f32>, slip: vec2<f32>, cap: f32, regime: u32, it
 @group(0) @binding(8) var<uniform> u: Params;
 @group(0) @binding(9) var<storage, read_write> diagnostics: array<vec4<u32>>;
 @group(0) @binding(10) var<storage, read> block_kinds: array<u32>;
+@group(0) @binding(11) var<storage, read> skipped: array<u32>;
 var<workgroup> wg_round: array<atomic<u32>, 64>;
 var<private> wg_lane: u32 = 0u;
 
@@ -124,9 +125,12 @@ fn solve_entry(island: u32, stride: u32, row: u32, col: u32) -> f32 {
     return value;
 }
 
+// Kinds 2 (joint) and 4 (soft contact normal) keep nonnegative impulses.
+fn unilateral(kind: u32) -> bool { return kind == 2u || kind == 4u; }
+
 fn scalar_project(slot: u32, value: f32, scale: f32) -> f32 {
     let kind = block_kind(slot);
-    if kind == 2u { return max(value, 0.0); }
+    if unilateral(kind) { return max(value, 0.0); }
     if kind == 3u { return clamp(value, contact_data[slot].x/scale, contact_data[slot].y/scale); }
     return value;
 }
@@ -138,7 +142,7 @@ fn reference_impulse(slot: u32) -> f32 {
 
 fn scalar_pinned(slot: u32, gradient: f32) -> bool {
     let kind = block_kind(slot);
-    if kind == 2u { return gradient > u.tolerance; }
+    if unilateral(kind) { return gradient > u.tolerance; }
     if kind == 3u { return contact_data[slot].x == contact_data[slot].y || abs(gradient) > u.tolerance; }
     return false;
 }
@@ -374,9 +378,9 @@ fn physical_kkt(island: u32, count: u32, physical: u32, caps: u32, gradient: u32
         if (kind != 0u) {
             let impulse = sread(physical + c * 2u);
             let low = sread(physical + c * 2u + 1u);
-            if (kind == 2u && (impulse < 0.0 || (impulse == 0.0 && low < 0.0))) { return 3.4028234e38; }
+            if (unilateral(kind) && (impulse < 0.0 || (impulse == 0.0 && low < 0.0))) { return 3.4028234e38; }
             var error = abs(vx.x + vx.y);
-            if (kind == 2u && impulse == 0.0 && low == 0.0) { error = max(-(vx.x + vx.y), 0.0); }
+            if (unilateral(kind) && impulse == 0.0 && low == 0.0) { error = max(-(vx.x + vx.y), 0.0); }
             if kind == 3u {
                 let bounds = contact_data[island*u.contacts+c].xy;
                 if impulse < bounds.x || impulse > bounds.y
@@ -495,7 +499,7 @@ fn refine_physical_impulses(island: u32, count: u32, physical: u32, caps: u32, g
             var low=(high-virtual_high)+(increment-virtual_increment);
             let projected=scalar_project(island*u.contacts+c,value,1.0);
             if value!=projected { value=projected; low=0.0; }
-            if kind==2u && value==0.0 && low<0.0 { low=0.0; }
+            if unilateral(kind) && value==0.0 && low<0.0 { low=0.0; }
             if kind==3u {
                 let bounds=contact_data[island*u.contacts+c].xy;
                 if (value==bounds.x && low<0.0) || (value==bounds.y && low>0.0) { low=0.0; }
@@ -578,8 +582,9 @@ fn canonicalize(island: u32, count: u32, matrix: u32, basis: u32, vector: u32,
     var dimension = count;
     var scale = 0.0;
     for (var c = 0u; c < count; c += 1u) {
-        has_scalar = has_scalar || block_kind(island*u.contacts+c) != 0u;
-        if (block_kind(island*u.contacts+c) == 0u) { dimension += 1u; }
+        let kind = block_kind(island*u.contacts+c);
+        has_scalar = has_scalar || (kind != 0u && kind != 4u);
+        if (kind == 0u) { dimension += 1u; }
         scale = max(scale, max(abs(sread(value+2u*c)), abs(sread(value+2u*c+1u))));
     }
     if (!has_scalar || scale == 0.0 || count > 16u) { return true; }
@@ -717,6 +722,8 @@ fn solve_disks(
     wg_lane = lid;
     let island = gid.x;
     if (island >= u.islands) { return; }
+    // A skipped island keeps its previous solution and diagnostics.
+    if (u.gated != 0u && skipped[island] != 0u) { return; }
     var empty: Solution;
     for (var c = 0u; c < u.contacts; c += 1u) {
         store_solution(island*u.contacts+c,empty,vec2<f32>(0.0));
@@ -757,7 +764,7 @@ fn solve_disks(
     for (var c = 0u; c < count; c += 1u) {
         let data = contact_data[island * u.contacts + c];
         let kind = block_kind(island * u.contacts + c);
-        if (kind > 3u) { fault(island, INPUT); return; }
+        if (kind > 4u) { fault(island, INPUT); return; }
         if kind == 3u {
             if (bitcast<u32>(data.x)&0x7fffffffu) > 0x7f800000u
                 || (bitcast<u32>(data.y)&0x7fffffffu) > 0x7f800000u
@@ -934,7 +941,7 @@ fn solve_disks(
                         if !finite(selected) { fault(island,CONVERGENCE); return; }
                         candidate.x = scalar_project(island*u.contacts+c,selected,1.0)/impulse_scale;
                     } else if (kind != 0u) {
-                        let error = select(abs(free.x), max(-free.x, 0.0), kind == 2u);
+                        let error = select(abs(free.x), max(-free.x, 0.0), unilateral(kind));
                         if (error > 0.999999 * u.tolerance) { fault(island, CONVERGENCE); return; }
                     } else if (norm2(free) > 0.0) {
                         candidate = -unit2(free) * (sread(caps + c) / impulse_scale); boundary = 1.0;
