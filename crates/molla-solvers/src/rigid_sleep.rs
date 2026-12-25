@@ -531,7 +531,7 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
-                if solver.momentum_transport {
+                if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
@@ -539,6 +539,7 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         Some(selected),
+                        solver.runge_kutta_stages(),
                     )?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;

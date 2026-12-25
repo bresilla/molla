@@ -114,9 +114,25 @@ impl<'m> Stages<'_, 'm> {
     }
 }
 
+/// One stage of an RK4 step: its coordinates, rates, acceleration and weight.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Stage {
+    /// Coordinates the stage is evaluated at.
+    pub(crate) q: Vec<Real>,
+    /// Rates the stage is evaluated at.
+    pub(crate) qd: Vec<Real>,
+    /// Rate change per unit time of the stage's Euler step.
+    pub(crate) acceleration: Vec<Real>,
+    /// Weight of the stage in the classic tableau.
+    pub(crate) weight: Real,
+    /// Share of the stage's acceleration in the step's mean rate, per unit step.
+    pub(crate) drift: Real,
+}
+
 /// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
 /// rate change of an Euler step of length `dt` from the stage state; the
 /// coordinates of every stage and of the result advance from the start.
+/// `recorded`, when given, receives the four stages.
 pub(super) fn step<'m>(
     stages: &Stages<'_, 'm>,
     state_in: &State,
@@ -124,9 +140,13 @@ pub(super) fn step<'m>(
     contact_forces: &mut Vec<ContactForce>,
     efforts: &mut Vec<JointEffort>,
     mass_seed: &mut MassSeed<'m>,
+    mut recorded: Option<&mut Vec<Stage>>,
 ) -> Result<()> {
     let model = stages.model;
     let dt = stages.dt;
+    if let Some(recorded) = recorded.as_deref_mut() {
+        recorded.clear();
+    }
     stages.evaluate(state_in, state_out, contact_forces, efforts, mass_seed)?;
     if model.joint_count == 0 {
         return Ok(());
@@ -137,6 +157,15 @@ pub(super) fn step<'m>(
     apply_joint_equalities(model, &mut q0, &mut v0, active_joints)?;
 
     let mut slope = accelerations(state_out.joint_qd.host()?, &v0, dt);
+    if let Some(recorded) = recorded.as_deref_mut() {
+        recorded.push(Stage {
+            q: q0.clone(),
+            qd: v0.clone(),
+            acceleration: slope.clone(),
+            weight: WEIGHTS[0],
+            drift: drift(0),
+        });
+    }
     let mut acceleration_sum: Vec<Real> = slope.iter().map(|a| WEIGHTS[0] * a).collect();
     let mut rate_sum: Vec<Real> = v0.iter().map(|v| WEIGHTS[0] * v).collect();
     let mut readings = Readings::start(contact_forces, efforts);
@@ -162,6 +191,15 @@ pub(super) fn step<'m>(
             &mut MassSeed::new(model),
         )?;
         slope = accelerations(output.joint_qd.host()?, &rate, dt);
+        if let Some(recorded) = recorded.as_deref_mut() {
+            recorded.push(Stage {
+                q: q.clone(),
+                qd: rate.clone(),
+                acceleration: slope.clone(),
+                weight,
+                drift: drift(recorded.len()),
+            });
+        }
         for (sum, a) in acceleration_sum.iter_mut().zip(&slope) {
             *sum += weight * a;
         }
@@ -205,6 +243,15 @@ fn accelerations(output: &[Real], input: &[Real], dt: Real) -> Vec<Real> {
         .zip(input)
         .map(|(o, i)| (o - i) / dt)
         .collect()
+}
+
+/// Share of stage `stage`'s acceleration in the step's mean rate: the next
+/// stage's rate carries it at the next node, weighted by the next stage.
+fn drift(stage: usize) -> Real {
+    let total: Real = WEIGHTS.iter().sum();
+    NODES
+        .get(stage)
+        .map_or(0.0, |node| WEIGHTS[stage + 1] * node / total)
 }
 
 /// Copies the Euler result into the joints RK4 does not advance.

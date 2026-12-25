@@ -2,7 +2,7 @@
 
 use molla_core::{Error, Result};
 use molla_math::{Mat3, Real, SpatialVector, Vec3};
-use molla_sim::{BodyFlags, JointType, Model, State, eval_body_velocities};
+use molla_sim::{BodyFlags, JointType, Model, State, eval_body_velocities, eval_fk};
 
 struct Totals {
     mass: Real,
@@ -56,6 +56,10 @@ fn totals(model: &Model, state: &State, children: &[i32], origin: Vec3) -> Resul
     })
 }
 
+/// Moves each unrestricted floating articulation of `output` to the world
+/// momentum of `input` plus the impulses of the substep. The impulses come
+/// from the rate change at `input`; with RK4 `stages`, from the stage-weighted
+/// wrenches of the stages plus the rate change the corrections added at `input`.
 pub(crate) fn transport(
     model: &Model,
     input: &State,
@@ -63,6 +67,7 @@ pub(crate) fn transport(
     dt: Real,
     position_reference: Option<&State>,
     selected: Option<&[bool]>,
+    stages: Option<&[crate::featherstone::RungeKuttaStage]>,
 ) -> Result<()> {
     let count = model
         .articulation_count
@@ -97,6 +102,33 @@ pub(crate) fn transport(
     } else {
         None
     };
+    // Each RK4 stage evaluated at its own pose, and the rates the stages reach.
+    let staged = match stages {
+        Some(stages) if !stages.is_empty() => {
+            let total: Real = stages.iter().map(|stage| stage.weight).sum();
+            let mut states = Vec::with_capacity(stages.len());
+            for stage in stages {
+                let mut state = input.clone_host()?;
+                state.joint_q.host_mut()?.copy_from_slice(&stage.q);
+                state.joint_qd.host_mut()?.copy_from_slice(&stage.qd);
+                eval_fk(model, &mut state)?;
+                eval_body_velocities(model, &mut state)?;
+                states.push(state);
+            }
+            let reached: Vec<Real> = (0..stages[0].qd.len())
+                .map(|i| {
+                    stages[0].qd[i]
+                        + dt * stages
+                            .iter()
+                            .map(|stage| stage.weight * stage.acceleration[i])
+                            .sum::<Real>()
+                            / total
+                })
+                .collect();
+            Some((stages, states, reached, total))
+        }
+        _ => None,
+    };
     let mut changed = vec![false; model.body_count];
     for art in 0..count {
         if selected.is_some_and(|mask| !mask[art]) {
@@ -129,34 +161,56 @@ pub(crate) fn transport(
         let origin = input.body_q.host()?[body].position;
         let before = totals(model, input, &children[range.clone()], origin)?;
         let mut after = totals(model, output, &children[range.clone()], origin)?;
+        let dofs = first..offsets[range.end] as usize;
         let input_rates = input.joint_qd.host()?;
-        let output_rates = output.joint_qd.host()?;
-        let acceleration: Vec<_> = (first..offsets[range.end] as usize)
-            .map(|i| (output_rates[i] - input_rates[i]) / dt)
-            .collect();
-        let efforts = crate::rnea::inverse_dynamics_response(model, input, art, &acceleration)?;
-        let (frame, direction) =
-            model.joint_motion_frame(input.body_q.host()?, input.joint_q.host()?, root)?;
-        let force = frame.rotation * Vec3::new(efforts[0], efforts[1], efforts[2]) * direction;
-        let torque = frame.rotation * Vec3::new(efforts[3], efforts[4], efforts[5]) * direction
-            + (frame.position - origin).cross(force);
-        let mut derivative = SpatialVector::new(force, torque);
-        for &child in &children[range.clone()] {
-            let i = child as usize;
-            let force = gravity[worlds[i].max(0) as usize] * masses[i];
-            let pose = input.body_q.host()?[i];
-            let com = pose.position - origin + pose.rotation * coms[i];
-            derivative = derivative + SpatialVector::new(force, com.cross(force));
+        let change = |rates: &[Real]| -> Vec<Real> {
+            dofs.clone()
+                .map(|i| (rates[i] - input_rates[i]) / dt)
+                .collect()
+        };
+        // Root joint effort of an acceleration at a state, plus gravity, about `origin`.
+        let wrench = |state: &State, acceleration: &[Real]| -> Result<SpatialVector> {
+            let efforts = crate::rnea::inverse_dynamics_response(model, state, art, acceleration)?;
+            let (frame, direction) =
+                model.joint_motion_frame(state.body_q.host()?, state.joint_q.host()?, root)?;
+            let force = frame.rotation * Vec3::new(efforts[0], efforts[1], efforts[2]) * direction;
+            let torque = frame.rotation * Vec3::new(efforts[3], efforts[4], efforts[5]) * direction
+                + (frame.position - origin).cross(force);
+            let mut wrench = SpatialVector::new(force, torque);
+            for &child in &children[range.clone()] {
+                let i = child as usize;
+                let force = gravity[worlds[i].max(0) as usize] * masses[i];
+                let pose = state.body_q.host()?[i];
+                let com = pose.position - origin + pose.rotation * coms[i];
+                wrench = wrench + SpatialVector::new(force, com.cross(force));
+            }
+            Ok(wrench)
+        };
+        let mut derivative = wrench(input, &change(output.joint_qd.host()?))?;
+        let mut advance = None;
+        if let Some((stages, states, reached, total)) = &staged {
+            let corrected = derivative - wrench(input, &change(reached))?;
+            derivative = corrected;
+            let mut linear = before.momentum.linear + corrected.linear * dt;
+            for (stage, state) in stages.iter().zip(states) {
+                let force = wrench(state, &stage.acceleration[dofs.clone()])?;
+                derivative = derivative + force.scale(stage.weight / total);
+                linear += force.linear * (dt * stage.drift);
+            }
+            advance = Some(linear);
         }
         let mut target = before.momentum + derivative.scale(dt);
         let mut drift_center = before.center;
+        let mut jump = Vec3::ZERO;
         if let Some((original, projected)) = &configurations {
             let original = totals(model, original, &children[range.clone()], origin)?;
             let projected = totals(model, projected, &children[range.clone()], origin)?;
             target = target + (projected.momentum - original.momentum);
+            jump = projected.momentum.linear - original.momentum.linear;
             drift_center = projected.center;
         }
-        let shift = drift_center + target.linear * (dt / after.mass) - after.center;
+        let advance = advance.map_or(target.linear, |linear| linear + jump);
+        let shift = drift_center + advance * (dt / after.mass) - after.center;
         let (frame, direction) =
             model.joint_motion_frame(output.body_q.host()?, output.joint_q.host()?, root)?;
         let coordinate_shift = frame.rotation.conjugate() * shift * direction;
