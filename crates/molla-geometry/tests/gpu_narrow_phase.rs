@@ -255,19 +255,28 @@ fn gpu_epa_axis_aligned_boxes_keep_the_face_normal() {
     }
 }
 
-#[test]
-#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
-fn gpu_epa_from_a_planar_gjk_triangle_keeps_the_face_normal() {
+struct Seed {
+    label: &'static str,
+    lower: V3,
+    upper: V3,
+    support: Vec<(V3, V3)>,
+    depth: Real,
+}
+
+fn seeded_epa(seeds: &[Seed]) -> Vec<molla_geometry::EpaPairResult> {
     let mut b = ModelBuilder::new();
-    let lower =
-        b.add_body(BodyParams::new().with_position(V3::new(0.11, 0.0, 0.09999337162162163)));
-    let upper = b.add_body(BodyParams::new().with_position(V3::new(0.0, 0.0, 0.29975475000000007)));
-    let sa = b
-        .add_shape_box(lower, V3::splat(0.1), Transform::IDENTITY)
-        .unwrap();
-    let sb = b
-        .add_shape_box(upper, V3::splat(0.1), Transform::IDENTITY)
-        .unwrap();
+    let mut pairs = Vec::new();
+    for seed in seeds {
+        let lower = b.add_body(BodyParams::new().with_position(seed.lower));
+        let upper = b.add_body(BodyParams::new().with_position(seed.upper));
+        let sa = b
+            .add_shape_box(lower, V3::ONE, Transform::IDENTITY)
+            .unwrap();
+        let sb = b
+            .add_shape_box(upper, V3::ONE, Transform::IDENTITY)
+            .unwrap();
+        pairs.push((sa.index() as u32, sb.index() as u32));
+    }
     let mut model = b.build().unwrap();
     let engine = Engine::new_gpu().expect("gpu");
     let device = engine.device().unwrap().clone();
@@ -275,29 +284,26 @@ fn gpu_epa_from_a_planar_gjk_triangle_keeps_the_face_normal() {
     model.upload_to_device(&device, &queue).unwrap();
     let state = model.state().unwrap();
     let body_q_buf = upload_body_q(&state, &device, &queue);
-    let geom = ShapeGeometry::Box {
-        half_extents: V3::splat(0.1),
-    };
-    let xf_a = shape_world_transform(&model, &state, sa.index());
-    let xf_b = shape_world_transform(&model, &state, sb.index());
-    let GjkResult::Overlap(simplex) = cpu_gjk(geom, &xf_a, geom, &xf_b) else {
-        panic!("CPU GJK disjoint");
-    };
-    assert_eq!(simplex.points.len(), 3);
-    assert!(simplex.points.iter().all(|p| p.w.y == 0.0));
-    let mut lanes = [[0.0_f32; 4]; GJK_SIMPLEX_STRIDE];
-    for (k, p) in simplex.points.iter().enumerate() {
-        for (lane, v) in [p.w, p.a, p.b].into_iter().enumerate() {
-            lanes[3 * k + lane] = [v.x as f32, v.y as f32, v.z as f32, 0.0];
+    let count = seeds.len();
+    let mut lanes = vec![[0.0_f32; 4]; count * GJK_SIMPLEX_STRIDE];
+    for (i, seed) in seeds.iter().enumerate() {
+        let base = i * GJK_SIMPLEX_STRIDE;
+        for (k, &(a, b)) in seed.support.iter().enumerate() {
+            for (lane, v) in [a - b, a, b].into_iter().enumerate() {
+                lanes[base + 3 * k + lane] = [v.x as f32, v.y as f32, v.z as f32, 0.0];
+            }
         }
+        lanes[base + 2][3] = seed.support.len() as f32;
     }
-    lanes[2][3] = simplex.points.len() as f32;
-    let (mut pair_a, mut pair_b, mut overlap) = GjkKernel::alloc_io(&device, &queue, 1).unwrap();
-    let simplex_buf = GjkKernel::alloc_simplex(&device, &queue, 1).unwrap();
-    let mut epa_out = EpaKernel::alloc_out(&device, &queue, 1).unwrap();
-    pair_a.host_mut().unwrap()[0] = sa.index() as u32;
-    pair_b.host_mut().unwrap()[0] = sb.index() as u32;
-    overlap.host_mut().unwrap()[0] = 1;
+    let (mut pair_a, mut pair_b, mut overlap) =
+        GjkKernel::alloc_io(&device, &queue, count).unwrap();
+    let simplex_buf = GjkKernel::alloc_simplex(&device, &queue, count).unwrap();
+    let mut epa_out = EpaKernel::alloc_out(&device, &queue, count).unwrap();
+    for (i, &(sa, sb)) in pairs.iter().enumerate() {
+        pair_a.host_mut().unwrap()[i] = sa;
+        pair_b.host_mut().unwrap()[i] = sb;
+        overlap.host_mut().unwrap()[i] = 1;
+    }
     pair_a.upload(&queue).unwrap();
     pair_b.upload(&queue).unwrap();
     overlap.upload(&queue).unwrap();
@@ -317,15 +323,56 @@ fn gpu_epa_from_a_planar_gjk_triangle_keeps_the_face_normal() {
             &overlap,
             &simplex_buf,
             &mut epa_out,
-            1,
+            count as u32,
         )
         .unwrap();
     epa_out.download(&device, &queue).unwrap();
-    let gpu = decode_epa_out(epa_out.host().unwrap(), 1)[0];
-    let depth = 0.2 - (0.29975475000000007 - 0.09999337162162163);
-    assert_eq!(gpu.status, EPA_STATUS_OK);
-    assert!((gpu.normal - V3::Z).length() < 1e-5, "{:?}", gpu.normal);
-    assert!((gpu.depth as Real - depth).abs() < 1e-6, "{}", gpu.depth);
+    decode_epa_out(epa_out.host().unwrap(), count)
+}
+
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn gpu_epa_from_crafted_seeds_finds_the_face_normal() {
+    let tiny = (2.0 as Real).powi(-22);
+    let planar = |lift: V3| {
+        vec![
+            (V3::new(0.125, 1.0, 1.0), V3::new(1.0, 1.0, 0.9375) + lift),
+            (V3::new(2.125, 1.0, -1.0), V3::new(-1.0, 1.0, 2.9375) + lift),
+            (V3::new(2.125, 1.0, 1.0), V3::new(-1.0, 1.0, 0.9375) + lift),
+            (V3::new(1.125, -1.0, 0.0), V3::new(0.0, 1.0, 1.9375) + lift),
+        ]
+    };
+    let seeds = [
+        Seed {
+            label: "coplanar supports",
+            lower: V3::new(1.125, 0.0, 0.0),
+            upper: V3::new(0.0, 0.0, 1.9375),
+            support: planar(V3::ZERO),
+            depth: 0.0625,
+        },
+        Seed {
+            label: "origin just outside a touching seed",
+            lower: V3::new(1.125, 0.0, 0.0),
+            upper: V3::new(0.0, tiny, 2.0),
+            support: planar(V3::new(0.0, tiny, 0.0625)),
+            depth: 0.0,
+        },
+    ];
+    for (seed, gpu) in seeds.iter().zip(seeded_epa(&seeds)) {
+        assert_eq!(gpu.status, EPA_STATUS_OK, "{}", seed.label);
+        assert!(
+            (gpu.normal - V3::Z).length() < 1e-5,
+            "{}: {:?}",
+            seed.label,
+            gpu.normal
+        );
+        assert!(
+            (gpu.depth as Real - seed.depth).abs() < 1e-6,
+            "{}: {}",
+            seed.label,
+            gpu.depth
+        );
+    }
 }
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]

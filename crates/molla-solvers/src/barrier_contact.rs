@@ -22,8 +22,8 @@
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
 
-mod validation;
 mod strain;
+mod validation;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use validation::{finite_scalars, finite_vectors};
@@ -907,8 +907,10 @@ impl BarrierShell {
             e += h2 * energy;
             if let Some(limit) = element.strain_limit() {
                 let barrier = element.deformation(x).and_then(|f| limit.energy(f));
-                let Ok(barrier) = barrier else { return Real::INFINITY; };
-                e += h2*self.strain_weights.get(index).copied().unwrap_or(0.0)*barrier;
+                let Ok(barrier) = barrier else {
+                    return Real::INFINITY;
+                };
+                e += h2 * self.strain_weights.get(index).copied().unwrap_or(0.0) * barrier;
             }
         }
         for (i, xi) in x.iter().enumerate() {
@@ -1726,7 +1728,8 @@ impl BarrierShell {
         let tangents: Vec<_> = self
             .elastic_elements
             .iter()
-            .enumerate().map(|(i,_)| self.material_response(i, x, true))
+            .enumerate()
+            .map(|(i, _)| self.material_response(i, x, true))
             .collect::<Result<_>>()?;
         let n = x.len();
         let mut p_out = vec![Vec3::ZERO; n];
@@ -1886,7 +1889,8 @@ impl BarrierShell {
             let tangents: Vec<_> = self
                 .elastic_elements
                 .iter()
-                .enumerate().map(|(i,_)| self.material_response(i, &x, true))
+                .enumerate()
+                .map(|(i, _)| self.material_response(i, &x, true))
                 .collect::<Result<_>>()?;
             // ── composite PCG on H·d = −g.
             let mut dv = vec![Vec3::ZERO; n];

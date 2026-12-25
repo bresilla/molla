@@ -292,8 +292,7 @@ impl RocketStructure {
             let f_tvc_2 = f_tvc_b.dot(e2);
             let f_axial_thrust = f_tvc_b.dot(ax).max(0.0);
 
-            let (f_aero_w, f_surf_w, surf_y_avg) =
-                rocket_aero.body_excitation_forces(fb.spec.body);
+            let (f_aero_w, f_surf_w, surf_y_avg) = rocket_aero.body_excitation_forces(fb.spec.body);
             let f_aero_b = bp.rotation.conjugate() * f_aero_w;
             let f_surf_b = bp.rotation.conjugate() * f_surf_w;
 
