@@ -41,28 +41,48 @@ symmetric problem with the tangent free velocity doubled.
 - A static contact whose friction-law slip exceeds `1e-4` is promoted to
   dynamic. When a promoted contact changes its friction coefficient the
   iteration resumes from the current impulses; otherwise the pass is final.
-- A solve that stalls above `1e-4` returns "coupled impact response did not
-  converge", and `ImpactCache::apply` leaves that impact to the contact
-  springs.
+- A pass that stalls above `1e-4` keeps sweeping. It is kept as soon as it
+  stalls at or below `1e-4`. It fails after 4096 sweeps in the pass, or
+  earlier when its largest impulse reaches twice its value at that first
+  stall. A failed solve returns "coupled impact response did not converge",
+  and `ImpactCache::apply` leaves that impact to the contact springs.
+- A pass that uses the whole budget costs 4096 sweeps. On the largest
+  `brick_wall` problem (`n = 804`, 268 contacts) that is 1.0 to 1.2 s on one
+  core, 0.25 to 0.29 ms a sweep.
 
-## Known gap: dropped debris impacts
+## Stalls above `1e-4` on tall stacks
 
-Block Gauss-Seidel stalls on tall, sliding stacks. In the `brick_wall`
-scene (59 pieces in a running-bond wall, hit by a 60 kg ball at 2.0 s), 7 of
-the 197 velocity impacts solved between 2.0 and 2.5 s stall above `1e-4`.
-Those 7 are left to the contact springs:
+Block Gauss-Seidel stalls on tall, sliding stacks. The `brick_wall` scene has
+59 pieces in a running-bond wall, hit by a 60 kg ball at 2.0 s. Between 2.0
+and 2.5 s it solves 102 velocity impacts. With a 256-sweep stall window and
+no budget, 7 of them stalled above `1e-4` and were left to the contact
+springs:
 
-| Frame ending (s) | Rows `n` | Contacts | Stalled residual |
-|---|---|---|---|
-| 2.033 | 501 | 167 | 2.7e-4 |
-| 2.067 | 126 | 42 | 5.1e-4 |
-| 2.067 | 255 | 85 | 1.0e-3 |
-| 2.133 | 315 | 105 | 1.0e-3 |
-| 2.133 | 333 | 111 | 9.3e-4 |
-| 2.133 | 363 | 121 | 5.3e-4 |
-| 2.167 | 471 | 157 | 5.9e-4 |
+| Frame ending (s) | Rows `n` | Contacts | Residual at 256 sweeps | Residual kept | Sweeps |
+|---|---|---|---|---|---|
+| 2.033 | 501 | 167 | 2.7e-4 | 4.3e-6 | 1384 |
+| 2.067 | 126 | 42 | 5.1e-4 | 6.7e-6 | 994 |
+| 2.067 | 255 | 85 | 1.0e-3 | 7.9e-7 | 782 |
+| 2.133 | 315 | 105 | 1.0e-3 | 3.1e-6 | 935 |
+| 2.133 | 333 | 111 | 9.3e-4 | 2.0e-5 | 1063 |
+| 2.133 | 363 | 121 | 5.3e-4 | 6.7e-5 | 1753 |
+| 2.167 | 471 | 157 | 5.9e-4 | 1.0e-5 | 1417 |
 
 All 7 carry restitution 0 and friction 0.7 or 0.55, and every contact is
-approaching. 51 more of the 197 stall below `1e-4` and are kept. The unit
-test helper `falling_wall` builds the same kind of problem; 4 columns by 7
-courses with sliding bricks (`n = 552`) stalls at `4.8e-4`.
+approaching. On each one the residual rises for a few hundred sweeps, then
+falls. Their largest impulse grows to at most 1.34 times its value at the
+first stall, below the doubling that fails a pass. With the budget all 7 are
+kept, and a full `brick_wall` run drops no impact.
+
+What is left:
+
+- Stalled solves are kept at residuals up to `1e-4`, not `1e-10`. 51 of the
+  102 stall below `1e-4` within 256 sweeps.
+- Two other solvers were tried on the 7 and did not reach `1e-10` either:
+  - The associated (convex) cone relaxation also stalls under block
+    Gauss-Seidel, and it lifts sliding contacts off by `μ |v_t|`.
+  - The Acary-Cadoux fixed point on the normal shift ends at `1.6e-7` to
+    `1.7e-6`, at 40 to 130 times the cost.
+- Some generated walls still fail. One example is `falling_wall` with 4
+  columns by 7 courses and sliding speed 1 (`n = 552`).
+- With friction mode promotions, each pass can use the whole budget.
