@@ -108,13 +108,14 @@ renderers) see consistent body world transforms.
 
 `FeatherstoneSolver::with_integrator` selects how the CPU substep is
 integrated. The GPU backend and the differentiable step run Euler only;
-they return an error for the other two.
+they return an error for the others.
 
 | `Integrator` | Per substep | Order |
 |---|---|---|
 | `Euler` (default) | one forward-dynamics evaluation | 1 |
 | `Rk4` | four forward-dynamics evaluations | 4 |
 | `SymplecticEuler` | one Euler evaluation plus a quasi-Newton momentum solve | 1 |
+| `ImplicitGyroscopic` | one forward-dynamics evaluation plus a Newton solve on the velocity products | 1 |
 
 ### Cost
 
@@ -147,6 +148,20 @@ at every step:
 - cyclic momenta, such as the cartpole's horizontal momentum and the
   vertical angular momentum of a chain on ball joints;
 - a free body's world angular momentum.
+
+These figures come from `FeatherstoneSolver::step` on a `Model`, which
+never applies momentum transport. In a `RigidWorld`, `momentum_transport`
+(on by default) moves each unrestricted floating articulation to the
+momentum that an Euler step implies, so the claim holds on fixed bases,
+and on floating bases only with `momentum_transport` off:
+
+- A free-floating two-body articulation in zero gravity, with transport
+  on, loses 0.55 of its linear momentum of 3 under SymplecticEuler, with
+  2.7 % more kinetic energy, and 0.18 under RK4. With transport off the
+  losses are 7e-15 and 6e-5.
+- A free body tumbling at `|ω|·h = 0.05` in a `RigidWorld` keeps its world
+  angular momentum to 9e-15 under SymplecticEuler with transport off,
+  and to 3.8e-2 with it on.
 
 On a free body spinning near its intermediate axis (100 s at `1/240` s),
 the relative error of the world angular momentum is:
@@ -196,6 +211,16 @@ Use RK4 for fast, large-amplitude chains like this one.
   2 times RK4 on a calm 32-link chain. Use it for very long rollouts,
   where energy must stay bounded rather than merely small, and for
   systems whose cyclic or angular momenta must not drift.
+- **ImplicitGyroscopic** costs about 2 times Euler on small systems and
+  about as much as RK4 on the 32-link chain. Use it for fast multi-axis
+  spins of a single body, on a fixed-base joint or a free joint, when
+  losing spin and precession energy is acceptable. There Euler gains
+  energy and RK4 fails above `|ω|·h` near 2.8.
+  - It dissipates: a tumbling body loses about a fifth of its energy in
+    10 s at `|ω|·h = 0.05`, and a heavy top falls. Use RK4 or
+    SymplecticEuler when precession or tumbling must be accurate.
+  - It buys nothing over RK4 on chains. It keeps the whipping chain from
+    diverging only by damping it, at RK4's cost. Use RK4 for chains.
 
 An explicit momentum-form step was also tried: carry `p = M(q)·q̇` and
 take the rates from `M(q_n)⁻¹·p_{n+1}` without solving the implicit
@@ -250,6 +275,188 @@ the Euler result, which was already computed for `f_n`.
   an error for non-convergence.
 - Non-finite rates or an indefinite mass matrix take the same Euler
   fallback.
+
+### Fast spins: the ImplicitGyroscopic step
+
+The velocity-product bias `C(q, q̇)·q̇` collects the Coriolis, centrifugal
+and gyroscopic terms. Each body contributes `I·a + v ×* (I·v)`, where `a`
+is its acceleration from the joint velocities alone. Euler takes it at
+the start-of-substep rates. For a body spinning off a principal axis, that
+multiplies the spin's kinetic energy by about `1 + (Ω·h)²` per substep,
+where `Ω` is the rate at which the bias turns the rate vector.
+
+The struck-link scene in `tests/implicit_gyroscopic.rs` shows the effect.
+A 1 kg link sits on a world ball joint, with rotation about two axes
+limited to ±0.5 rad, and a 100 kg ball strikes it at 50 m/s in zero
+gravity, with 4 substeps of 2.5 ms:
+
+- Under Euler, kinetic energy rises above its start from step 45, and
+  the step fails at step 95 with the energy 2.5e92 times its start.
+- With the limits removed, it fails at step 307.
+- Under `ImplicitGyroscopic`, it never exceeds 0.989 of the start over
+  1000 steps.
+
+**The step.** `Integrator::ImplicitGyroscopic` runs Euler with that bias
+taken at the end-of-substep rates. Each substep solves, per articulation,
+
+`M(q_n)·(q̇⁺ − q̇*) + h·Σᵢ Sᵢᵀ·(Iᵢ·aᵢ⁺ + vᵢ⁺ ×* Iᵢ·vᵢ⁺) = 0`
+
+- `q̇*` is the Euler rate without the bias.
+- `Sᵢ` maps joint rates to body `i`'s spatial velocity.
+- `Iᵢ` is body `i`'s spatial inertia at `q_n`.
+- `aᵢ⁺` is body `i`'s acceleration at the rates `q̇⁺` with zero joint
+  accelerations. It sums the joint velocity products `vᵢ × v_J` down the
+  tree, plus `−ω × ṫ` on free, D6 and distance joints, where `ṫ` is the
+  joint's translation rate.
+
+Newton iteration solves it with the exact Jacobian, built one column per
+rate by forward differentiation of the recursive Newton–Euler pass.
+
+- **Energy.** From the step equation,
+  `|q̇⁺|²_M = |q̇*|²_M − |q̇⁺ − q̇*|²_M − 2h·q̇⁺ᵀ·C(q̇⁺)·q̇⁺`. Since
+  `vᵀ·(v ×* I·v) = 0`, only the joint velocity products can do work.
+  - They do none on a single body on a fixed-base hinge, slider or ball
+    joint, or on a body on a free joint whose centre of mass sits at the
+    joint. There the step cannot add kinetic energy.
+  - On chains, and on free bodies whose centre of mass is off the joint,
+    there is no such bound. The energy error per step is `O(h²)`, as with
+    Euler.
+- **Momentum.** A free body's centre of mass keeps its velocity to
+  rounding, with `momentum_transport` off or on: the linear parts of
+  `I·a` and `v ×* I·v` cancel at the same rates.
+- **Convergence.** A solve converges when the kinetic-energy norm of its
+  Newton correction is at most 1e-12 of that of the rates.
+- **Retries and fallback.**
+  - A solve that does not converge in 16 iterations, or meets a singular
+    Newton matrix or a non-finite correction, retries as two half steps,
+    up to three deep.
+  - A piece of the deepest retry that still fails keeps its starting
+    rates, dropping the velocity-product bias over that piece, and counts
+    as a fallback. A substep whose every piece fails keeps `q̇*`.
+  - The step never returns an error for non-convergence.
+  - A body of central moments (1, 1.3, 0.7) spinning about (1, 1, 1) for
+    one step of 0.01 s halves 3 times at 1e3 rad/s. At 1e5 rad/s, all 8
+    pieces fall back and the rate is kept.
+- **Skips.** Articulations whose bias is negligible at the start skip the
+  solve. Examples are a wheel spinning on its axis and a sphere spinning
+  as it flies.
+- **Transport.** In a `RigidWorld`, `momentum_transport` runs after the
+  step and counts the implicit correction as an external impulse. A free
+  body tumbling at `|ω|·h = 0.05` for 10 s keeps its world angular
+  momentum to 3.4e-2 with transport on and 7.5e-2 with it off.
+- **Counters.** `implicit_stats()` reports solves, skips, iterations,
+  factorizations, halvings and fallbacks.
+- **Where it runs.** The GPU backend and the differentiable step reject
+  it.
+
+**Cost.** These use the same scenes and method as the cost table above,
+over 4000 steps, from a separate run with the load average near 100.
+None of them halved or fell back.
+
+| Scene | Euler | ImplicitGyroscopic | Newton iterations per solve | RK4 |
+|---|---|---|---|---|
+| double pendulum | 3.3 µs | 6.8 µs | 2.98 | 14.9 µs |
+| cartpole | 3.2 µs | 6.6 µs | 2.78 | 14.8 µs |
+| 32-link chain, 0.02 rad swing | 27.4 µs | 114.8 µs | 3.00 | 118.0 µs |
+| 32-link chain, 0.2 rad swing, first 0.5 s | 28.6 µs | 126.0 µs | 3.62 | 127.6 µs |
+| struck link, per substep | fails at step 95 | 30.2 µs | 4.72 | 44.0 µs |
+
+In the struck link the ball's bias is exactly zero, so about half the
+articulation substeps skip the solve.
+
+**Two shortcuts that fail.**
+
+- **One Newton step is not enough.** Catto (GDC 2015), Box3D and Bullet
+  take one Newton step on each body's couple `ω × I·ω`. A standalone
+  sweep of that update over 200 random inertias and spin directions,
+  20000 steps each at fixed `|ω|·h`, shows that it gains energy:
+  - at `|ω|·h = 0.3`, up to +25 % (33 steps gained), and +629 % on
+    another seed;
+  - at `|ω|·h = 1`, 272 steps gained, up to +2e4 %.
+
+  The converged solution never gained energy at `|ω|·h ≤ 1`, and it
+  took at most 6 iterations at 0.3.
+- **The couple alone is not enough in reduced coordinates.**
+  - The struck link's inertia about its centre of mass,
+    (0.01, 0.013, 0.007), is nearly isotropic. Its inertia about the
+    pivot, (1.01, 0.013, 1.007), is not.
+  - Taking only `ω × I_c·ω` implicitly still fails at step 99.
+  - The whole bias at the joint holds the scene.
+
+**What it costs in energy.** Implicit Euler removes energy from spin and
+precession at about the rate explicit Euler adds it. At `h = 1/240` s
+unless stated:
+
+| Scene | Euler | ImplicitGyroscopic | RK4 | SymplecticEuler |
+|---|---|---|---|---|
+| wheel spinning on its axis, 10 s | 0 | 0 (skipped) | 0 | 0 |
+| near-axisymmetric wheel, 0.5 rad/s wobble on 10 rad/s, 10 s | +7.3 % | −0.12 % | 7e-7 | 2e-9 |
+| asymmetric body tumbling at `\|ω\|·h = 0.05`, 10 s | +100 % | −18.8 % | 6e-5 | 1e-5 |
+| free body near its intermediate axis, `\|ω\|·h = 0.0125`, 100 s | +15.8 % | −12.8 % | 5e-6 | 4e-6 |
+| thin rod on a pivot, `\|ω\|·h = 0.42`, 5 s | diverges | −27.8 % | 2.4 % | 1e-13 |
+
+**Heavy symmetric top.** The top sits on a fixed ball pivot:
+
+- mass 1 kg, centre of mass 0.05 m up the axis;
+- central moments (5e-4, 5e-4, 1e-3) kg·m²;
+- tilted 30°, spinning at 100 rad/s, started on the slow steady
+  precession of 5.769964 rad/s.
+
+At `h = 1/2000` s (`|ω|·h = 0.05`), over 10 s:
+
+| | Euler | ImplicitGyroscopic | RK4 | SymplecticEuler |
+|---|---|---|---|---|
+| precession rate error | ×204, energy ×2e5 | −15.7 % | +3.2e-5 | +1.3e-5 |
+| mean tilt | 64.5° | 94.6° (falls) | 30.0° | 30.0° |
+
+The implicit step damps precession as pivot friction would, and the top
+falls.
+
+**Dzhanibekov T-handle.** Principal moments (1, 2, 3)e-3 kg·m², spun at
+(0.5, 10, 0.5) rad/s for 60 s at `h = 1/240` s. The closed-form interval
+between flips (Landau and Lifshitz, *Mechanics*, §37) is 1.3953 s.
+
+| | flips | mean interval error | energy at 60 s |
+|---|---|---|---|
+| Euler | 42 | −9.9 % | ×1.9e7 |
+| ImplicitGyroscopic | 37 | +0.96 % | 24 % of start |
+| RK4 | 43 | −0.87 % | +1.8e-4 |
+| SymplecticEuler | 43 | +2.4e-5 | −5e-9 |
+
+**Limits of every scheme at very fast spins.** These are one step of
+`h = 0.01` s on inertia diag(1, 1.3, 0.7), spinning about (1, 1, 1):
+
+| start | Euler | ImplicitGyroscopic | RK4 | SymplecticEuler |
+|---|---|---|---|---|
+| 1e2 rad/s | 102 | 96.8 | 98.9 | 98.9 |
+| 1e3 rad/s | 2721 | 656 | 6074 | 2721 |
+| 1e4 rad/s (`\|ω\|·h = 100`) | 2.57e5 | 6256 | 3.75e19 | 2.57e5 |
+
+- RK4 is accurate while `|ω|·h` stays well below its stability limit
+  near 2.8. It gains 6 times the rate at 1e3 rad/s and blows up at
+  1e4 rad/s.
+- SymplecticEuler's momentum solve does not converge at these rates, so
+  it falls back to the Euler update.
+
+**On chains it buys nothing over RK4.** These run at `h = 1/1920` s under
+gravity, with no damping. The ball chain's energy change is relative to
+its starting kinetic energy, the 32-link chains' to `0.5·g·n·l`
+(15.7 J):
+
+| Scene | | Euler | ImplicitGyroscopic | RK4 |
+|---|---|---|---|---|
+| ball chain, 100 s | largest rise | +8.1 % | +0.072 % | 5.9e-7 |
+| | at the end | +8.1 % | −6.8 % | −1.1e-7 |
+| 32-link chain, 0.02 rad swing, 20 s | largest rise | +0.065 % | +0.018 % | 7e-15 |
+| | at the end | +0.058 % | −0.056 % | −1.6e-11 |
+| 32-link chain, 0.2 rad swing, 5 s | largest rise | diverges at 0.88 s | none | +0.037 % |
+| | at the end | | −649 % | +0.013 % |
+
+- On the whipping chain the step never halves and the energy never rises
+  above its start. It loses 102 J, 44 % of the 232 J the chain holds
+  above hanging at rest, in 5 s.
+- It costs about as much as RK4 on the 32-link chain, and RK4 stays
+  accurate. Use RK4 for chains.
 
 ## Multi-DoF joint support (Stage 17)
 
