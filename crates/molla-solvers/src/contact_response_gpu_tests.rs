@@ -583,12 +583,8 @@ fn run_contact_trajectory(case: Trajectory) {
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
 fn device_contact_friction_breakaway_time_refinement() {
-    let mut errors = Vec::new();
-    for substeps in [1, 2, 4, 8] {
-        errors.push(measure_contact_trajectory(Trajectory::Breakaway, substeps));
-    }
-    eprintln!("GPU breakaway refinement [position, orientation, velocity]: {errors:?}");
-    let [position, orientation, velocity] = errors[3];
+    let [position, orientation, velocity] = measure_contact_trajectory(Trajectory::Breakaway, 8);
+    eprintln!("GPU breakaway at 8 substeps: {position:e} {orientation:e} {velocity:e}");
     assert!(position < 3e-5, "position={position:e}");
     assert!(orientation < 1e-3, "orientation={orientation:e}");
     assert!(velocity < 2e-3, "velocity={velocity:e}");
