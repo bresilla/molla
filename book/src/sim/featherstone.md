@@ -279,7 +279,8 @@ limited to ±0.5 rad, and a 100 kg ball strikes it at 50 m/s in zero
 gravity, with 4 substeps of 2.5 ms:
 
 - Under Euler, kinetic energy rises above its start from step 42 and
-  peaks at 6.6e101 times its start at step 78.
+  peaks at 6.6e101 times its start at step 78. Step 79 fails with
+  non-finite mixed joint limits at the incoming rates.
 - With the limits removed, it reaches 1.2e52 times its start at step 307
   and fails at step 308.
 - Under `ImplicitGyroscopic`, it never exceeds 0.989 of the start over
