@@ -403,3 +403,80 @@ fn rk4_holds_contacts_and_limits() {
         "{velocity:?}"
     );
 }
+
+/// Linear and angular speed of a block resting on a fixed box in a
+/// `RigidWorld` after 480 steps, with a limited arm elsewhere in the scene
+/// when `arm` is set, and with momentum transport when `transport` is set.
+fn resting_block(integrator: Integrator, arm: bool, transport: bool) -> (Real, Real) {
+    let mut world = RigidWorld::new().unwrap();
+    world.solver.integrator = integrator;
+    world.solver.momentum_transport = transport;
+    let half = 0.1;
+    let block = world
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_position(Vec3::new(0.0, half, 0.0)),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut shape = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::splat(half),
+    });
+    shape.parent = Some(block);
+    world.scene.insert_collider(shape).unwrap();
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(5.0, 0.5, 5.0),
+    });
+    ground.pose.position.y = -0.5;
+    world.scene.insert_collider(ground).unwrap();
+    if arm {
+        let link = world
+            .scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_position(Vec3::new(3.0, 1.0, 0.0)),
+                additional_mass: Some(MassProperties {
+                    mass: 1.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(Vec3::splat(0.01)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let hinge = world
+            .scene
+            .insert_joint(JointDesc {
+                parent: None,
+                child: link,
+                kind: JointType::Revolute,
+                frame_parent: Transform::from_translation(Vec3::new(2.0, 1.0, 0.0)),
+                frame_child: Transform::from_translation(Vec3::new(-1.0, 0.0, 0.0)),
+                axis: Vec3::Z,
+            })
+            .unwrap();
+        world
+            .scene
+            .set_joint_limits(hinge, JointAxis::AngX, Some([-0.5, 0.5]))
+            .unwrap();
+    }
+    for _ in 0..480 {
+        world.step(DT).unwrap();
+    }
+    let velocity = world.scene.body_velocity(block).unwrap();
+    (velocity.linear.length(), velocity.angular.length())
+}
+
+#[test]
+fn resting_block_stays_at_rest_under_every_integrator() {
+    for integrator in Integrator::ALL {
+        // The limited arm sends the contacts through the deferred rows.
+        for arm in [false, true] {
+            for transport in [true, false] {
+                let (linear, angular) = resting_block(integrator, arm, transport);
+                assert!(
+                    linear < 1e-6 && angular < 1e-6,
+                    "{integrator:?} arm {arm} transport {transport}: |v| {linear:e}, |w| {angular:e}"
+                );
+            }
+        }
+    }
+}
