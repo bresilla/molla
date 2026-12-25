@@ -475,6 +475,61 @@ fn ball_chain_energy_is_bounded_and_vertical_momentum_exact() {
     );
 }
 
+/// Pendulum swinging about world Z on a hinge, or on a ball joint with its X and Y axes locked.
+fn z_pendulum(locked_ball: bool) -> (Model, State) {
+    let mut b = ModelBuilder::new();
+    b.set_world_gravity(WorldId(0), Vec3::new(0.0, -G, 0.0));
+    let bob = b.add_body(
+        BodyParams::new()
+            .with_pose(Transform::from_translation(Vec3::new(0.0, -0.8, 0.0)))
+            .with_mass(1.3)
+            .with_inertia(Mat3::from_diagonal(Vec3::new(0.02, 0.03, 0.04))),
+    );
+    let pivot = Transform::IDENTITY;
+    let arm = Transform::from_translation(Vec3::new(0.0, 0.8, 0.0));
+    let rates: &[Real] = if locked_ball {
+        let joint = b.add_joint_ball(BodyId::NONE, bob, pivot, arm).unwrap();
+        b.set_joint_limits(
+            joint,
+            &[0.0, 0.0, Real::NEG_INFINITY],
+            &[0.0, 0.0, Real::INFINITY],
+        )
+        .unwrap();
+        &[0.0, 0.0, 5.0]
+    } else {
+        b.add_joint_revolute(BodyId::NONE, bob, pivot, arm, Vec3::Z)
+            .unwrap();
+        &[5.0]
+    };
+    let model = b.build().unwrap();
+    let mut state = model.state().unwrap();
+    state.joint_qd.host_mut().unwrap().copy_from_slice(rates);
+    let state = settled(&model, state);
+    (model, state)
+}
+
+#[test]
+fn locked_ball_axes_follow_the_hinge() {
+    let (hinge_model, hinge_state) = z_pendulum(false);
+    let (ball_model, ball_state) = z_pendulum(true);
+    let hinge = simulate(
+        &hinge_model,
+        &hinge_state,
+        &mut symplectic(),
+        H,
+        5.0,
+        |_, _, _| {},
+    );
+    let mut solver = symplectic();
+    let ball = simulate(&ball_model, &ball_state, &mut solver, H, 5.0, |_, _, _| {});
+    let position = |s: &State| s.body_q.host().unwrap()[0].position;
+    let gap = (position(&ball) - position(&hinge)).length();
+    let stats = solver.symplectic_stats();
+    eprintln!("locked ball: gap {gap:.3e}, {stats:?}");
+    assert_eq!(stats.fallbacks, 0);
+    assert!(gap < 1e-9, "bob position gap {gap}");
+}
+
 /// Joint coordinates of the double pendulum after `seconds` at step `h`.
 fn pendulum_coordinates(solver: &mut FeatherstoneSolver, h: Real, seconds: Real) -> Vec<Real> {
     let (model, state, _) = double_pendulum();
