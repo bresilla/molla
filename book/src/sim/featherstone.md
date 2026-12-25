@@ -149,20 +149,6 @@ at every step:
   vertical angular momentum of a chain on ball joints;
 - a free body's world angular momentum.
 
-These figures come from `FeatherstoneSolver::step` on a `Model`, which
-never applies momentum transport. In a `RigidWorld`, `momentum_transport`
-(on by default) moves each unrestricted floating articulation to the
-momentum that an Euler step implies, so the claim holds on fixed bases,
-and on floating bases only with `momentum_transport` off:
-
-- A free-floating two-body articulation in zero gravity, with transport
-  on, loses 0.55 of its linear momentum of 3 under SymplecticEuler, with
-  2.7 % more kinetic energy, and 0.18 under RK4. With transport off the
-  losses are 7e-15 and 6e-5.
-- A free body tumbling at `|ω|·h = 0.05` in a `RigidWorld` keeps its world
-  angular momentum to 9e-15 under SymplecticEuler with transport off,
-  and to 3.8e-2 with it on.
-
 On a free body spinning near its intermediate axis (100 s at `1/240` s),
 the relative error of the world angular momentum is:
 
@@ -217,8 +203,10 @@ Use RK4 for fast, large-amplitude chains like this one.
   losing spin and precession energy is acceptable. There Euler gains
   energy and RK4 fails above `|ω|·h` near 2.8.
   - It dissipates: a tumbling body loses about a fifth of its energy in
-    10 s at `|ω|·h = 0.05`, and a heavy top falls. Use RK4 or
-    SymplecticEuler when precession or tumbling must be accurate.
+    10 s at `|ω|·h = 0.05` on a `Model`, and a heavy top falls. In a
+    `RigidWorld` it keeps a free body's angular momentum exactly and
+    relaxes it toward its major axis instead. Use RK4 or SymplecticEuler
+    when precession or tumbling must be accurate.
   - It buys nothing over RK4 on chains. It keeps the whipping chain from
     diverging only by damping it, at RK4's cost. Use RK4 for chains.
 
@@ -321,9 +309,63 @@ rate by forward differentiation of the recursive Newton–Euler pass.
   - On chains, and on free bodies whose centre of mass is off the joint,
     there is no such bound. The energy error per step is `O(h²)`, as with
     Euler.
-- **Momentum.** A free body's centre of mass keeps its velocity to
-  rounding, with `momentum_transport` off or on: the linear parts of
-  `I·a` and `v ×* I·v` cancel at the same rates.
+  - These hold for `FeatherstoneSolver::step` on a `Model`. Momentum
+    transport in a `RigidWorld` changes them for floating bases, below.
+- **Momentum on a `Model`.** `FeatherstoneSolver::step` never applies
+  momentum transport, and neither does a `RigidWorld` with
+  `momentum_transport` off.
+  - A body on a free joint whose centre of mass sits at the joint keeps
+    its linear momentum to rounding: the linear parts of `I·a` and
+    `v ×* I·v` cancel at the same rates. Its angular momentum shrinks
+    and turns with its energy.
+  - On floating chains the step changes world momentum by `O(h²)` per
+    step, as Euler does. The free-floating two-body articulation of
+    `tests/floating_momentum.rs` (root spin (0.5, 0.3, 0) rad/s, hinge at
+    6 rad/s, 300 steps of 0.01 s) drifts by 6.4e-2 of its linear momentum
+    and 1.0e-1 of its angular momentum with one substep, and by 1.6e-2
+    and 2.6e-2 with four.
+- **Momentum in a `RigidWorld`.** With `momentum_transport` on, the
+  default, each unrestricted floating articulation moves to its start
+  momentum plus the substep's external impulses.
+  - The step records its rates without the bias, `q̇*`, and the rates its
+    solve ends at. The external wrench is the root row of
+    `M(q_n)·(q̇* − q̇_n)/h`, evaluated at zero velocity. Every rate change
+    after the solve, from stops, contacts or runtime corrections, counts
+    as an impulse.
+  - Halvings and fallbacks change only the rates the solve ends at, so
+    this holds through them.
+  - The two-body articulation keeps both momenta to 2.2e-14 with one or
+    four substeps, through its joint stops too.
+- **A free asymmetric body in a `RigidWorld`** keeps its world angular
+  momentum exactly but loses energy and relaxes toward its major axis,
+  like a body with internal damping. This is numerical dissipation, not
+  torque-free physics, which keeps the energy too.
+  - Central moments (0.01, 0.02, 0.025), tumbling about (3, 5, 8), 10 s
+    at `h = 1/240` s, with world angular momentum kept to 2.5e-13:
+
+    | `\|ω\|·h` | kinetic energy after 10 s |
+    |---|---|
+    | 0.0125 | −1.2 % |
+    | 0.05 | −6.7 % |
+    | 0.3 | −7.0 % |
+
+    At 0.05 and 0.3 the body ends on its major axis, where the energy is
+    `|L|²/(2·I_max)`, 0.930 of the start.
+  - The T-handle below, in a `RigidWorld` for 60 s at `1/240` s, keeps
+    its angular momentum to 2.2e-14 and ends on its major axis at 0.667
+    of its start energy.
+  - No step raised the kinetic energy through `|ω|·h = 0.3`. The largest
+    single-step rise over the three 10 s tumbles above was 3.3e-15 of the
+    start energy. The T-handle over 60 s, and the same body tumbling at
+    30 rad/s for 300 steps of 0.01 s (`|ω|·h = 0.3`), rose at no step.
+  - Above about 1 rad per step (`|ω|·h > 1`) the step does not resolve
+    the rotation. Lower the step size where that motion matters.
+  - The energy is bounded by `|L|²/(2·I_min)`, not by its start. One step
+    of 0.01 s of the body of central moments (1, 1.3, 0.7) about
+    (1, 1, 1) gains 18 % at 1e3 rad/s (3 halvings), 1.1 % at 1e4 rad/s
+    and 26 % at 1e5 rad/s (8 fallbacks), against a bound of 51 %. On a
+    `Model` the same steps lose 50 % and 61 %, and keep the energy at
+    1e5 rad/s, where every piece falls back.
 - **Convergence.** A solve converges when the kinetic-energy norm of its
   Newton correction is at most 1e-12 of that of the rates.
 - **Retries and fallback.**
@@ -340,10 +382,6 @@ rate by forward differentiation of the recursive Newton–Euler pass.
 - **Skips.** Articulations whose bias is negligible at the start skip the
   solve. Examples are a wheel spinning on its axis and a sphere spinning
   as it flies.
-- **Transport.** In a `RigidWorld`, `momentum_transport` runs after the
-  step and counts the implicit correction as an external impulse. A free
-  body tumbling at `|ω|·h = 0.05` for 10 s keeps its world angular
-  momentum to 3.4e-2 with transport on and 7.5e-2 with it off.
 - **Counters.** `implicit_stats()` reports solves, skips, iterations,
   factorizations, halvings and fallbacks.
 - **Where it runs.** The GPU backend and the differentiable step reject
@@ -384,8 +422,8 @@ articulation substeps skip the solve.
   - The whole bias at the joint holds the scene.
 
 **What it costs in energy.** Implicit Euler removes energy from spin and
-precession at about the rate explicit Euler adds it. At `h = 1/240` s
-unless stated:
+precession at about the rate explicit Euler adds it. On a `Model`, at
+`h = 1/240` s unless stated:
 
 | Scene | Euler | ImplicitGyroscopic | RK4 | SymplecticEuler |
 |---|---|---|---|---|
@@ -413,8 +451,9 @@ The implicit step damps precession as pivot friction would, and the top
 falls.
 
 **Dzhanibekov T-handle.** Principal moments (1, 2, 3)e-3 kg·m², spun at
-(0.5, 10, 0.5) rad/s for 60 s at `h = 1/240` s. The closed-form interval
-between flips (Landau and Lifshitz, *Mechanics*, §37) is 1.3953 s.
+(0.5, 10, 0.5) rad/s for 60 s at `h = 1/240` s on a `Model`. The
+closed-form interval between flips (Landau and Lifshitz, *Mechanics*,
+§37) is 1.3953 s.
 
 | | flips | mean interval error | energy at 60 s |
 |---|---|---|---|
