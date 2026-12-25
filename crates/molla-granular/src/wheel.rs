@@ -3,7 +3,7 @@
 //!
 //! The axle lies along world +z and the wheel travels along +x, so a forward
 //! roll spins about -z. Slip is `1 - v / (r w)` when driving and
-//! `r w / v - 1` when braking, matching [`crate::terramechanics`].
+//! `r w / v - 1` when braking, the Wong-Reece convention.
 
 use crate::body::Body;
 use crate::collider::{Collider, ColliderShape, Wrench};
