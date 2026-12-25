@@ -24,6 +24,9 @@ const REFINE_ITERS: usize = 48;
 const FEATURE_SPLIT: Real = std::f64::consts::FRAC_1_SQRT_2 as Real;
 const ACTIVE_EDGE_COS: Real = 0.996_194_698_091_745_5;
 const SDF_ITERS: usize = 40;
+/// Separation margin, as a fraction of the smaller shape's size, by which
+/// B's face must beat A's to give the manifold normal: 1 mm on a 1 m box.
+const FACE_TIE: Real = 1e-3;
 
 /// One contact between two shapes: a point on each surface, the unit
 /// normal from A toward B, and the signed separation along it (negative
@@ -542,10 +545,57 @@ fn refine<A: SupportMap, B: SupportMap>(
 /// Contacts between `a` and `b` within `max_dist`, reduced to at most
 /// [`MAX_MANIFOLD_POINTS`], appended to `out`.
 pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<ContactPoint>) {
-    let start = out.len();
     if let Some(witness) = closest_contact(a, b, max_dist) {
+        contact_manifold(a, b, witness, max_dist, out);
+    }
+}
+
+/// Reduced manifold of a convex pair touching at `witness`, taken along
+/// the face that [`separating_face`] picks when there is one.
+fn contact_manifold(
+    a: &Convex,
+    b: &Convex,
+    witness: ContactPoint,
+    max_dist: Real,
+    out: &mut Vec<ContactPoint>,
+) {
+    let start = out.len();
+    let witness = separating_face(a, b, witness);
+    if witness.separation <= max_dist {
         feature_points(a, b, witness, max_dist, out);
         reduce_points(out, start);
+    }
+}
+
+/// Of the supporting faces of A along the witness normal and of B against
+/// it, the one that separates a polytope pair best, A's unless B's is better
+/// by more than [`FACE_TIE`] of the smaller shape. When that face separates
+/// the pair as well as the witness normal within the same margin, returns
+/// the witness moved onto the face normal, otherwise the witness unchanged.
+fn separating_face(a: &Convex, b: &Convex, witness: ContactPoint) -> ContactPoint {
+    let n = witness.normal;
+    let (fa, fb) = (a.feature(n), b.feature(-n));
+    if a.curved() || b.curved() || fa.len() < 3 || fb.len() < 3 {
+        return witness;
+    }
+    let rounding = a.radius + b.radius;
+    let separation = |m: Vec3| -(a.core.support(m) - b.core.support(-m)).dot(m) - rounding;
+    let (face_a, face_b) = (polygon_normal(&fa, n), -polygon_normal(&fb, -n));
+    let (sep_a, sep_b) = (separation(face_a), separation(face_b));
+    let tolerance = FACE_TIE * a.scale().min(b.scale());
+    let (normal, separation) = if sep_b > sep_a + tolerance {
+        (face_b, sep_b)
+    } else {
+        (face_a, sep_a)
+    };
+    if separation < witness.separation - tolerance {
+        return witness;
+    }
+    ContactPoint {
+        point_a: witness.point_a,
+        point_b: witness.point_a + normal * separation,
+        normal,
+        separation,
     }
 }
 
@@ -1661,5 +1711,121 @@ mod tests {
         assert_eq!(out.len(), 1, "{out:?}");
         assert_eq!(out[0].point_a, witness.point_a);
         assert_eq!(out[0].separation, witness.separation);
+    }
+
+    #[test]
+    fn a_tilted_epa_normal_on_a_huge_ground_turns_onto_the_ground_face() {
+        let tolerance = 1e3 * Real::EPSILON * 200.0;
+        for ((normal, point), flip) in CAPTURED.into_iter().flat_map(|c| [(c, false), (c, true)]) {
+            let (ground, cube, up, corners) = loaded_incline(normal);
+            let witness = epa_witness(&ground, &cube, normal.normalize(), point);
+            let (a, b, w, toward) = if flip {
+                (&cube, &ground, witness.flipped(), -up)
+            } else {
+                (&ground, &cube, witness, up)
+            };
+            let mut out = Vec::new();
+            contact_manifold(a, b, w, 0.0, &mut out);
+            assert!(
+                out.iter().all(|c| (c.normal - toward).length() < 1e-15),
+                "{flip}: {out:?}"
+            );
+            assert_corners(&out, &corners, up, tolerance);
+            assert!(
+                (out.iter().map(|c| c.separation).fold(1.0, Real::min) + 6.3e-5).abs() < tolerance
+            );
+        }
+    }
+
+    fn crates(lower: Transform, upper: Transform) -> (Convex<'static>, Convex<'static>) {
+        let half = Vec3::new(0.06, 0.03, 0.06);
+        let geom = ShapeGeometry::Box { half_extents: half };
+        (convex(geom, lower), convex(geom, upper))
+    }
+
+    #[test]
+    fn stacked_crates_keep_one_face_across_tiny_tilts() {
+        for k in -20..=20 {
+            let tilt = k as Real * 1e-5;
+            let upper = Transform::new(
+                Vec3::new(0.004, 0.06 - 1e-4, -0.008),
+                Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt),
+            );
+            let (lower, upper_box) = crates(Transform::IDENTITY, upper);
+            for (a, b, face) in [
+                (&lower, &upper_box, Vec3::Y),
+                (&upper_box, &lower, upper.rotation * -Vec3::Y),
+            ] {
+                let mut out = Vec::new();
+                convex_manifold(a, b, 0.0, &mut out);
+                assert!(!out.is_empty(), "{tilt}");
+                assert!(
+                    out.iter().all(|c| (c.normal - face).length() < 1e-15),
+                    "{tilt}: {face:?} {out:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_clearly_better_face_of_b_is_the_reference() {
+        let slab = convex(
+            ShapeGeometry::Box {
+                half_extents: Vec3::new(1.0, 0.05, 1.0),
+            },
+            Transform::IDENTITY,
+        );
+        let rotation = Quat::from_rotation_z(0.4) * Quat::from_rotation_x(0.3);
+        let half = Vec3::splat(0.1);
+        let low = (0..8)
+            .map(|i| {
+                let s = Vec3::new(
+                    if i & 1 == 0 { -1.0 } else { 1.0 },
+                    if i & 2 == 0 { -1.0 } else { 1.0 },
+                    if i & 4 == 0 { -1.0 } else { 1.0 },
+                );
+                (rotation * (half * s)).y
+            })
+            .fold(Real::INFINITY, Real::min);
+        let cube = convex(
+            ShapeGeometry::Box { half_extents: half },
+            Transform::new(Vec3::new(0.0, 0.05 - 1e-3 - low, 0.0), rotation),
+        );
+        for (a, b, toward) in [(&cube, &slab, -Vec3::Y), (&slab, &cube, Vec3::Y)] {
+            let mut out = Vec::new();
+            convex_manifold(a, b, 0.0, &mut out);
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert!((out[0].normal - toward).length() < 1e-15, "{out:?}");
+            assert!((out[0].separation + 1e-3).abs() < 1e-12, "{out:?}");
+        }
+    }
+
+    #[test]
+    fn crossed_box_edges_keep_the_edge_normal() {
+        let depth = 1e-3;
+        let cube = ShapeGeometry::Box {
+            half_extents: Vec3::splat(0.5),
+        };
+        let quarter = std::f64::consts::FRAC_PI_4;
+        let lower = convex(
+            cube,
+            Transform::from_rotation(Quat::from_rotation_x(quarter)),
+        );
+        let upper = convex(
+            cube,
+            Transform::new(
+                Vec3::new(0.0, 2f64.sqrt() - depth, 0.0),
+                Quat::from_rotation_y(0.5) * Quat::from_rotation_z(quarter),
+            ),
+        );
+        for (a, b, toward) in [(&lower, &upper, Vec3::Y), (&upper, &lower, -Vec3::Y)] {
+            let mut out = Vec::new();
+            convex_manifold(a, b, 0.0, &mut out);
+            assert_eq!(out.len(), 1, "{out:?}");
+            assert!((out[0].normal - toward).length() < 1e-9, "{out:?}");
+            assert!((out[0].separation + depth).abs() < 1e-12, "{out:?}");
+            let crossing = Vec3::new(0.0, 0.5 * 2f64.sqrt() - 0.5 * depth, 0.0);
+            assert!((out[0].midpoint() - crossing).length() < 1e-9, "{out:?}");
+        }
     }
 }

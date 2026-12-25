@@ -399,6 +399,89 @@ fn box_manifolds_on_a_huge_incline_ground_match_cpu() {
     assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
 }
 
+/// The unit box of the loaded-incline test turned onto its captured EPA
+/// normal, 2.5e-5 rad off a ground box of half width `half` sloped 0.3 rad,
+/// its deepest corner 6.3e-5 into the ground; and the crate pair tilted
+/// `tilt` rad around the tie of its two faces.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_face_manifolds_match_cpu_on_a_huge_ground_and_tilted_crates() {
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    let mut tolerances = Vec::new();
+    let mut faces = Vec::new();
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, Vec3::new(-0.295544, 0.955329, 0.0).normalize()) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    for (half, tolerance) in [(100.0, 4e-5), (10.0, 1e-5)] {
+        let floor = builder.add_body(BodyParams::new().with_pose(Transform::new(-up * 0.1, frame)));
+        let ground = builder
+            .add_shape_box(floor, Vec3::new(half, 0.1, half), Transform::IDENTITY)
+            .unwrap();
+        let body = builder
+            .add_body(BodyParams::new().with_pose(Transform::new(up * (-6.3e-5 - low), tilt)));
+        let cube = builder
+            .add_shape_box(body, Vec3::splat(0.5), Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [(ground.0, cube.0, up), (cube.0, ground.0, -up)] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("incline ground {half} pair={a},{b}"));
+            tolerances.push(tolerance);
+            faces.push(face);
+        }
+    }
+    let half = Vec3::new(0.06, 0.03, 0.06);
+    for k in -5..=5 {
+        let tilt = k as f64 * 2e-5;
+        let rotation = Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt);
+        let lower = builder.add_body(BodyParams::new());
+        let lower = builder
+            .add_shape_box(lower, half, Transform::IDENTITY)
+            .unwrap();
+        let upper = builder.add_body(BodyParams::new().with_pose(Transform::new(
+            Vec3::new(0.004, 0.06 - 1e-4, -0.008),
+            rotation,
+        )));
+        let upper = builder
+            .add_shape_box(upper, half, Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [
+            (lower.0, upper.0, Vec3::Y),
+            (upper.0, lower.0, rotation * -Vec3::Y),
+        ] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("crates tilt {tilt} pair={a},{b}"));
+            tolerances.push(1e-5);
+            faces.push(face);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for ((contacts, face), label) in expected.iter().zip(&faces).zip(&labels) {
+        assert!(!contacts.is_empty(), "{label}");
+        assert!(
+            contacts.iter().all(|c| (c.normal - *face).length() < 1e-12),
+            "{label}: {contacts:?}"
+        );
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
 #[test]
 #[ignore = "requires GPU; run via make test-gpu"]
 fn capsule_manifolds_retain_support_span_under_scale_transform_and_exchange() {
