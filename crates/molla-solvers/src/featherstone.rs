@@ -1471,6 +1471,7 @@ impl FeatherstoneSolver {
                     self.integrator,
                     &self.symplectic,
                     &mut self.symplectic_stats,
+                    &mut self.implicit_stats,
                     model,
                     state_in,
                     control,
@@ -1684,6 +1685,7 @@ fn cpu_step<'m>(
     integrator: Integrator,
     symplectic: &SymplecticSettings,
     symplectic_stats: &mut SymplecticStats,
+    implicit_stats: &mut ImplicitStats,
     model: &'m Model,
     state_in: &State,
     control: &Control,
@@ -1715,6 +1717,7 @@ fn cpu_step<'m>(
             mass_seed,
             defer_constraints,
             row_stats,
+            (integrator == Integrator::ImplicitGyroscopic).then_some(implicit_stats),
         ),
         Integrator::Rk4 => rk4::step(
             &rk4::Stages {
@@ -1772,6 +1775,7 @@ fn cpu_euler_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
+    implicit: Option<&mut ImplicitStats>,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -1791,6 +1795,7 @@ fn cpu_euler_step<'m>(
             mass_seed,
             defer_constraints,
             row_stats,
+            implicit,
         )
     } else {
         cpu_step_inner::<true>(
@@ -1808,6 +1813,7 @@ fn cpu_euler_step<'m>(
             mass_seed,
             defer_constraints,
             row_stats,
+            implicit,
         )
     }
 }
@@ -1827,6 +1833,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
+    implicit: Option<&mut ImplicitStats>,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
     if model.joint_count == 0 {
@@ -1983,6 +1990,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     } else {
         model.joint_count
     };
+    let implicit_on = implicit.is_some();
     // ── Per-articulation outer loop ─────────────────────────────────
     let step_articulations = |articulations: std::ops::Range<usize>,
                               q_dd: &mut [Real],
@@ -1990,8 +1998,10 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                               qd_new: &mut [Real],
                               efforts: &mut [JointEffort],
                               joint_mass: &mut crate::joint_mass::JointMass<'_>|
-     -> Result<crate::RowSolveStats> {
+     -> Result<(crate::RowSolveStats, ImplicitStats)> {
         let mut stats = crate::RowSolveStats::default();
+        let mut implicit_stats = ImplicitStats::default();
+        let mut implicit_inertia = Vec::new();
         let mut v_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut c_term = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut i_a = JointScratch::<_, LOCAL>::new(scratch_len, SpatialMatrix6::ZERO);
@@ -2019,6 +2029,11 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 continue;
             }
             let spatial_origin = body_q[joint_child[j_begin] as usize].position;
+            implicit_inertia.clear();
+            implicit_inertia.resize(
+                if implicit_on { j_end - j_begin } else { 0 },
+                SpatialMatrix6::ZERO,
+            );
 
             v_body.reset(j_begin, j_end);
             c_term.reset(j_begin, j_end);
@@ -2133,7 +2148,16 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 let f_ext_lin = ext_com.linear;
                 let f_ext_ang = ext_com.angular + com_world.cross(ext_com.linear);
                 let f_ext = SpatialVector::new(f_ext_lin, f_ext_ang);
-                let bias = spatial_cross_dual(v_i, i_s.mul_sv(v_i));
+                let bias = if implicit_on
+                    && body_flags[child] & (BodyFlags::FIXED | BodyFlags::KINEMATIC) == 0
+                {
+                    SpatialVector::ZERO
+                } else {
+                    spatial_cross_dual(v_i, i_s.mul_sv(v_i))
+                };
+                if implicit_on {
+                    implicit_inertia[j - j_begin] = i_s;
+                }
                 let p_init = bias - f_grav - f_ext;
                 i_a[j] = i_s;
                 p_a[j] = p_init;
@@ -2634,6 +2658,55 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 }
             }
 
+            if implicit_on {
+                let first = joint_dof_offset[j_begin] as usize;
+                let last = joint_dof_offset[j_end] as usize;
+                let joints: Vec<gyroscopic::Joint> = (j_begin..j_end)
+                    .map(|j| {
+                        let child = joint_child[j] as usize;
+                        let parent = joint_parent[j];
+                        let prescribed = if body_flags[child] & BodyFlags::FIXED != 0 {
+                            Some(SpatialVector::ZERO)
+                        } else if body_flags[child] & BodyFlags::KINEMATIC != 0 {
+                            Some(v_body[j])
+                        } else {
+                            None
+                        };
+                        let dof_idx = joint_dof_offset[j] as usize;
+                        gyroscopic::Joint {
+                            parent: (j_begin..j)
+                                .rev()
+                                .find(|&k| {
+                                    parent >= 0 && joint_child[k] as usize == parent as usize
+                                })
+                                .map(|k| k - j_begin),
+                            axes: (0..dof_count[j])
+                                .filter(|&k| prescribed.is_none() && dof_active[j][k])
+                                .map(|k| (dof_idx + k - first, s_cols[j][k]))
+                                .collect(),
+                            inertia: implicit_inertia[j - j_begin],
+                            prescribed,
+                        }
+                    })
+                    .collect();
+                let start: Vec<Real> = (first..last).map(|i| qd_in[i] + dt * q_dd[i]).collect();
+                if !gyroscopic::negligible(&joints, &start, &mut implicit_stats) {
+                    let mass = joint_mass.matrix(art)?;
+                    if mass.len() == start.len() * start.len() {
+                        let rates = gyroscopic::implicit_rates(
+                            &joints,
+                            mass,
+                            &start,
+                            dt,
+                            &mut implicit_stats,
+                        );
+                        for (i, rate) in rates.into_iter().enumerate() {
+                            q_dd[first + i] = (rate - qd_in[first + i]) / dt;
+                        }
+                    }
+                }
+            }
+
             drop(acceleration_span);
             let limits_span = tracing::debug_span!("aba_constraints").entered();
             if j_end == j_begin + 1
@@ -2691,21 +2764,24 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             )?;
             drop(integration_span);
         } // end per-articulation outer loop
-        Ok(stats)
+        Ok((stats, implicit_stats))
     };
     let mut q_new: Vec<Real> = q_in.clone();
     let mut qd_new: Vec<Real> = qd_in.clone();
     let mut q_dd = vec![0.0_f64; model.joint_dof_total];
     drop(setup_span);
+    let mut implicit_total = ImplicitStats::default();
     if parts.is_empty() {
-        row_stats.absorb(step_articulations(
+        let (rows, implicit_part) = step_articulations(
             0..art_count,
             &mut q_dd,
             &mut q_new,
             &mut qd_new,
             efforts,
             &mut joint_mass,
-        )?);
+        )?;
+        row_stats.absorb(rows);
+        implicit_total.absorb(implicit_part);
     } else {
         let stepped = molla_geometry::parallel::map_parts(
             parts.iter().cloned().zip(masses.drain(..)).collect(),
@@ -2729,8 +2805,10 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             },
         );
         for (part, (mass, stepped)) in parts.iter().zip(stepped) {
-            let (part_q_dd, part_q_new, part_qd_new, part_efforts, stats) = stepped?;
-            row_stats.absorb(stats);
+            let (part_q_dd, part_q_new, part_qd_new, part_efforts, (rows, implicit_part)) =
+                stepped?;
+            row_stats.absorb(rows);
+            implicit_total.absorb(implicit_part);
             let (dofs, coords) = part_spans(model, part)?;
             q_dd[dofs.clone()].copy_from_slice(&part_q_dd[dofs.clone()]);
             qd_new[dofs.clone()].copy_from_slice(&part_qd_new[dofs.clone()]);
@@ -2738,6 +2816,9 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             q_new[coords.clone()].copy_from_slice(&part_q_new[coords]);
             joint_mass.absorb(mass);
         }
+    }
+    if let Some(stats) = implicit {
+        stats.absorb(implicit_total);
     }
     joint_mass.export(mass_seed)?;
 
