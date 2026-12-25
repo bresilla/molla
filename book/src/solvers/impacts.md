@@ -42,15 +42,25 @@ symmetric problem with the tangent free velocity doubled.
   dynamic. When a promoted contact changes its friction coefficient the
   iteration resumes from the current impulses; otherwise the pass is final.
 - A solve that stalls above `1e-4` returns "coupled impact response did not
-  converge", and `ImpactCache::apply` leaves that impact to the contact
-  springs.
+  converge"; the impact is then not applied (see below).
+
+## Stalled impacts
+
+When the velocity response or the position projection of an impact does not
+converge, the substep keeps neither. The impacting articulations restart that
+substep from the integrator's end state and are corrected by the resting rows
+(joints, limits, distance ties and contact friction), together with every
+other articulation. The impact's restitution is lost, and the contact gets no
+normal response on that substep: contact normals are springs, outside the
+resting rows. Each such substep is counted in
+`RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`).
 
 ## Known gap: dropped debris impacts
 
 Block Gauss-Seidel stalls on tall, sliding stacks. In the `brick_wall`
 scene (59 pieces in a running-bond wall, hit by a 60 kg ball at 2.0 s), 7 of
 the 197 velocity impacts solved between 2.0 and 2.5 s stall above `1e-4`.
-Those 7 are left to the contact springs:
+Those 7 fall back to the resting rows:
 
 | Frame ending (s) | Rows `n` | Contacts | Stalled residual |
 |---|---|---|---|

@@ -331,19 +331,9 @@ substepping when:
 
 ## Contact impacts
 
-On the CPU, `RigidWorld` answers each new contact with an impact: a
-velocity response with the contact's restitution, solved together with
-the joint, limit and distance rows of the articulations it reaches, and
-then a position correction that moves them out of the contact. Once the
-contact is no longer new, its springs carry it.
-
-An impact whose velocity or position response does not converge is not
-applied. Its articulations restart that substep from the integrator's
-end state and are corrected by the resting rows (joints, limits,
-distance ties and contact friction), together with every other
-articulation. The impact's restitution is lost, and the contact gets no
-normal response on that substep. Each such substep is counted in
-`RowSolveStats::stalled_impacts` (`RigidWorld::row_stats()`).
+On the CPU, `RigidWorld` answers each new contact with an impact, and an
+impact that does not converge falls back to the resting rows; see
+[Rigid impacts](../solvers/impacts.md).
 
 ## GPU port
 
