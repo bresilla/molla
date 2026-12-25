@@ -67,8 +67,8 @@ pub use decimate::{decimate, decimate_lod_chain};
 pub use epa::{EpaContact, epa};
 #[cfg(feature = "gpu")]
 pub use epa_gpu::{
-    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_NONE, EPA_STATUS_OK, EpaKernel, EpaPairResult,
-    decode_epa_out,
+    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_NONE, EPA_STATUS_OK, EPA_STATUS_UNCONVERGED,
+    EpaKernel, EpaPairResult, decode_epa_out,
 };
 pub use gaussian_splat::{
     GaussianSplat3d, GaussianSplatSh3d, GaussianSplatShBand3d, GaussianSplatShDiffuseView3d,

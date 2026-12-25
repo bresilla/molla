@@ -281,13 +281,13 @@ fn on_device(v: Vec3) -> Vec3 {
 }
 
 /// [`assert_resident_matches_cpu`] against `(midpoint, normal, depth)`
-/// points. With `injected`, each pair's EPA contact is written in place of
-/// GJK/EPA output and only the manifold stage runs, for pairs without
-/// margin or gap.
+/// points. With `injected`, each pair's EPA contact and status are written
+/// in place of GJK/EPA output and only the manifold stage runs, for pairs
+/// without margin or gap.
 fn assert_device_manifolds(
     model: &mut Model,
     pairs: &[molla_geometry::ShapePair],
-    injected: Option<&[molla_geometry::ContactPoint]>,
+    injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
     labels: &[String],
     expected: &[Vec<(Vec3, Vec3, f64)>],
     tolerances: &[f64],
@@ -327,11 +327,10 @@ fn assert_device_manifolds(
     if let Some(contacts) = injected {
         let words: Vec<u32> = contacts
             .iter()
-            .flat_map(|c| {
+            .flat_map(|&(c, status)| {
                 let [n, a, b] = [c.normal, c.point_a, c.point_b]
                     .map(|v| [v.x, v.y, v.z].map(|x| (x as f32).to_bits()));
                 let depth = (-c.separation as f32).to_bits();
-                let status = molla_geometry::EPA_STATUS_OK;
                 [
                     n[0], n[1], n[2], depth, a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, status, 0,
                     0, 0,
@@ -465,6 +464,18 @@ const CAPTURED: [([f64; 3], [f64; 3]); 2] = [
 /// A box shape with its half extents and its pose as the device reads it.
 type Placed = (molla_core::ShapeId, Vec3, Transform);
 
+/// The CPU convex of a placed box.
+fn placed_convex(placed: Placed) -> molla_geometry::Convex<'static> {
+    molla_geometry::Convex::new(
+        molla_sim::ShapeGeometry::Box {
+            half_extents: placed.1,
+        },
+        placed.2,
+        &[],
+        None,
+    )
+}
+
 /// Adds a body at `pose` carrying a box of `half` extents.
 fn placed_box(builder: &mut ModelBuilder, half: Vec3, pose: Transform) -> Placed {
     use molla_math::GpuTransform;
@@ -481,7 +492,7 @@ fn placed_box(builder: &mut ModelBuilder, half: Vec3, pose: Transform) -> Placed
 struct Injected {
     pairs: Vec<molla_geometry::ShapePair>,
     labels: Vec<String>,
-    contacts: Vec<molla_geometry::ContactPoint>,
+    contacts: Vec<(molla_geometry::ContactPoint, u32)>,
     expected: Vec<Vec<(Vec3, Vec3, f64)>>,
 }
 
@@ -497,18 +508,8 @@ impl Injected {
         normal: Vec3,
         point: Vec3,
     ) -> [Vec<molla_geometry::ContactPoint>; 2] {
-        use molla_geometry::{ContactPoint, Convex, ShapePair, witness_manifold};
-        use molla_sim::ShapeGeometry;
-        let shape = |placed: Placed| {
-            Convex::new(
-                ShapeGeometry::Box {
-                    half_extents: placed.1,
-                },
-                placed.2,
-                &[],
-                None,
-            )
-        };
+        use molla_geometry::{ContactPoint, ShapePair, witness_manifold};
+        let shape = placed_convex;
         let (normal, point) = (on_device(normal), on_device(point));
         let depth =
             (shape(a).surface_support(normal) - shape(b).surface_support(-normal)).dot(normal);
@@ -524,7 +525,35 @@ impl Injected {
             self.pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
             self.labels
                 .push(format!("{label} pair={},{}", x.0.0, y.0.0));
-            self.contacts.push(contact);
+            self.contacts.push((contact, molla_geometry::EPA_STATUS_OK));
+            self.expected.push(reported(&out));
+            out
+        })
+    }
+
+    /// Adds `a` and `b` in both orders with their EPA result left
+    /// unconverged, and returns the CPU manifolds of both orders.
+    fn push_unconverged(
+        &mut self,
+        label: &str,
+        a: Placed,
+        b: Placed,
+    ) -> [Vec<molla_geometry::ContactPoint>; 2] {
+        use molla_geometry::{ContactPoint, ShapePair, convex_manifold};
+        let unset = ContactPoint {
+            point_a: Vec3::ZERO,
+            point_b: Vec3::ZERO,
+            normal: Vec3::ZERO,
+            separation: 0.0,
+        };
+        [(a, b), (b, a)].map(|(x, y)| {
+            let mut out = Vec::new();
+            convex_manifold(&placed_convex(x), &placed_convex(y), 0.0, &mut out);
+            self.pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            self.labels
+                .push(format!("{label} pair={},{}", x.0.0, y.0.0));
+            self.contacts
+                .push((unset, molla_geometry::EPA_STATUS_UNCONVERGED));
             self.expected.push(reported(&out));
             out
         })
@@ -587,7 +616,7 @@ fn injected_tilted_epa_contacts_on_a_huge_incline_match_cpu() {
             let deepest = out.iter().map(|c| c.separation).fold(1.0, f64::min);
             assert!((deepest + 6.3e-5).abs() < 5e-7, "{index}: {out:?}");
         }
-        assert!(injected.contacts.last().unwrap().separation < -2e-3);
+        assert!(injected.contacts.last().unwrap().0.separation < -2e-3);
     }
     injected.assert_device_matches(builder, 4e-5);
 }
@@ -755,7 +784,7 @@ fn injected_tilted_edge_contact_on_a_long_ridge_leaves_out_the_witness() {
     let top = Vec3::new(0.0, 0.5 * 2f64.sqrt(), 0.0);
     let manifolds = injected.push("long ridge", ridge, cube, normal, top);
     assert!(
-        injected.contacts[0].separation < -3e-3,
+        injected.contacts[0].0.separation < -3e-3,
         "{:?}",
         injected.contacts
     );
@@ -765,6 +794,92 @@ fn injected_tilted_edge_contact_on_a_long_ridge_leaves_out_the_witness() {
         assert!((deepest + 1e-3).abs() < 1e-5, "{out:?}");
     }
     injected.assert_device_matches(builder, 4e-5);
+}
+
+/// The captured running-bond bricks of brick_wall: aligned to 1e-12 rad,
+/// their x sides coplanar, the upper one 5.76e-5 into the lower.
+fn running_bond_bricks(builder: &mut ModelBuilder) -> (Placed, Placed) {
+    use molla_math::Quat;
+    let half = Vec3::new(0.075, 0.075, 0.15);
+    let lower = Transform::new(
+        Vec3::new(
+            0.07500000000003135,
+            0.22476183298349633,
+            -0.9119999999999999,
+        ),
+        Quat::from_xyzw(
+            1.3051054451335665e-17,
+            -6.95803197090839e-19,
+            -7.405418377942286e-13,
+            1.0,
+        ),
+    );
+    let upper = Transform::new(
+        Vec3::new(0.07499999999998126, 0.37470423114780455, -0.76),
+        Quat::from_xyzw(
+            2.65962412567396e-17,
+            4.659300738079981e-19,
+            1.0746916389927715e-12,
+            1.0,
+        ),
+    );
+    (
+        placed_box(builder, half, lower),
+        placed_box(builder, half, upper),
+    )
+}
+
+/// The running-bond bricks with their device EPA result left unconverged:
+/// the manifold stage starts from the centre direction, 45 degrees off the
+/// shared face, and its face pass finds that face, matching the CPU.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_unconverged_epa_on_running_bond_bricks_takes_the_shared_face() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let (lower, upper) = running_bond_bricks(&mut builder);
+    let manifolds = injected.push_unconverged("bricks", lower, upper);
+    for (out, up) in manifolds.iter().zip([Vec3::Y, -Vec3::Y]) {
+        assert_eq!(out.len(), 4, "{out:?}");
+        assert!(
+            out.iter().all(|c| (c.normal - up).length() < 1e-9),
+            "{out:?}"
+        );
+    }
+    injected.assert_device_matches(builder, 1e-5);
+}
+
+/// The running-bond bricks through device GJK and EPA give the CPU's four
+/// corners on their shared face.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn running_bond_bricks_match_cpu_through_device_epa() {
+    use molla_geometry::{ShapePair, pair_contact};
+    let mut builder = ModelBuilder::new();
+    let (lower, upper) = running_bond_bricks(&mut builder);
+    let pairs = [(lower, upper), (upper, lower)].map(|(a, b)| ShapePair { a: a.0.0, b: b.0.0 });
+    let labels: Vec<_> = pairs
+        .iter()
+        .map(|p| format!("bricks pair={},{}", p.a, p.b))
+        .collect();
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for (contacts, up) in expected.iter().zip([Vec3::Y, -Vec3::Y]) {
+        assert_eq!(contacts.len(), 4, "{contacts:?}");
+        assert!(
+            contacts.iter().all(|c| (c.normal - up).length() < 1e-9),
+            "{contacts:?}"
+        );
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &[1e-5; 2]);
 }
 
 #[test]

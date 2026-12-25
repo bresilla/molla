@@ -364,4 +364,11 @@ fn epa_manifold(i: u32) {
         write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
         convex_manifold(i, normal, point_a, skin);
     }
+    if (bitcast<u32>(epa_out[base + 12u]) == STATUS_UNCONVERGED) {
+        let centre_a = world_xf_of(pair_a[i]).position.xyz;
+        let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - centre_a);
+        let start = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
+        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
+        convex_manifold(i, start, centre_a, pair_skin(i));
+    }
 }
