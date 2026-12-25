@@ -1896,13 +1896,18 @@ impl BarrierShell {
                     .collect();
                 let mut r_b: Vec<(Vec3, Mat3)> =
                     gbody.iter().map(|(p, a)| (-*p, *a * -1.0)).collect();
-                let blocks = self.block_jacobi(&x, h, &pairs, &tangents);
+                let raw = self.vertex_blocks(&x, h, &pairs, &tangents);
+                let blocks = self.invert_blocks(&raw);
+                let factors = self.body_blocks(&raw, &poses, h);
                 let prec = |rv: &[Vec3], rb: &[(Vec3, Mat3)]| -> (Vec<Vec3>, Vec<(Vec3, Mat3)>) {
                     let zv = rv.iter().zip(&blocks).map(|(r, b)| *b * *r).collect();
                     let zb = rb
                         .iter()
                         .enumerate()
-                        .map(|(bi, (rp, ra))| (*rp / self.affine_bodies[bi].mass, *ra * j_inv[bi]))
+                        .map(|(bi, (rp, ra))| match &factors[bi] {
+                            Some(factor) => factor.solve(*rp, *ra),
+                            None => (*rp / self.affine_bodies[bi].mass, *ra * j_inv[bi]),
+                        })
                         .collect();
                     (zv, zb)
                 };
