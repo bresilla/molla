@@ -19,8 +19,8 @@ buffer storage, the GPU runtime, kernels, the simulation data model, geometry
 and collision, solvers, FEM, sensors, actuators, autograd, optimizers and the
 vehicle/tyre crate. `molla` re-exports each member under a short name
 (`molla::sim`, `molla::solvers`, `molla::sensors`, ...) and offers
-`molla::prelude`. `bin/molla_cables` is a separate showcase package with
-offscreen video capture; nothing in the library depends on it.
+`molla::prelude`. `examples/` is a separate package, one runner for every example,
+with offscreen video capture; nothing in the library depends on it.
 
 ## Two ways to build and step a scene
 
@@ -81,6 +81,5 @@ reaction and the support force under the box next to their analytic values.
 - **Finite-Element Method**: the `molla-fem` stack.
 - **Sensors**, **Actuators & Control**, **Vehicle**, **Differentiable
   Physics**.
-- **Examples**: `step_scene`, the `bin/molla_cables` showcases and the
-  gallery.
+- **Examples**: `step_scene` and the `examples/` runner with every scene and app.
 - **Testing & Performance** and **Roadmap**.

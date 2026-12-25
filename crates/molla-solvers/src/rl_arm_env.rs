@@ -33,7 +33,7 @@ pub enum ArmActionMode {
     /// Per-env 7-D delta joint targets clamped to joint limits.
     JointPosition { max_delta: Real },
     /// Per-env 3-D (position) or 6-D (position + axis-angle) delta EE pose
-    /// solved across all worlds in one [`BatchIkSolver`] call.
+    /// solved across all worlds in one [`BatchIkSolver`](crate::BatchIkSolver) call.
     CartesianDeltaPose {
         max_pos_delta: Real,
         max_rot_delta: Real,

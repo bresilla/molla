@@ -8,7 +8,8 @@ mod plasticity;
 mod strain_limit;
 mod vertex;
 pub use bending::{
-    HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, hinge_vertex_block,
+    HingeTerm, PlateBending, dihedral_angle, dihedral_angle_gradient, dihedral_corner_gradient,
+    hinge_vertex_block,
 };
 pub use plasticity::{PlasticStep, VonMises};
 pub use strain_limit::MembraneStrainLimit;

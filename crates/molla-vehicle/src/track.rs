@@ -4,7 +4,10 @@
 pub struct TrackMaterial {
     pub longitudinal_friction: f64,
     pub lateral_friction: f64,
-    pub slip_damping: f64,
+    /// Static sinkage of the track contacts under the weight of the machine, m.
+    pub sinkage: f64,
+    /// Damping ratio of the track contacts under that weight.
+    pub damping_ratio: f64,
 }
 
 impl Default for TrackMaterial {
@@ -12,7 +15,8 @@ impl Default for TrackMaterial {
         Self {
             longitudinal_friction: 0.85,
             lateral_friction: 0.65,
-            slip_damping: 8000.0,
+            sinkage: 0.003,
+            damping_ratio: 0.7,
         }
     }
 }
@@ -22,10 +26,25 @@ impl TrackMaterial {
         [
             self.longitudinal_friction,
             self.lateral_friction,
-            self.slip_damping,
+            self.damping_ratio,
         ]
         .iter()
         .all(|x| x.is_finite() && *x >= 0.0)
+            && self.sinkage.is_finite()
+            && self.sinkage > 0.0
+    }
+
+    /// Normal stiffness and damping of contacts that carry `load` under
+    /// gravity `gravity`: `load` sinks them by `sinkage`, and the mass
+    /// `load / gravity` on them has the damping ratio `damping_ratio`.
+    pub fn support(self, load: f64, gravity: f64) -> [f64; 2] {
+        if !(self.is_valid() && load > 0.0 && load.is_finite() && gravity > 0.0) {
+            return [0.0; 2];
+        }
+        [
+            load / self.sinkage,
+            2.0 * self.damping_ratio * load / (gravity * self.sinkage).sqrt(),
+        ]
     }
 
     /// Tangential contact force from the sticking force `desired` and the belt
@@ -91,14 +110,14 @@ impl TrackMotor {
             .all(|x| x.is_finite() && *x >= 0.0)
     }
 
-    pub fn torque(self, target_omega: f64, omega: f64) -> f64 {
-        if !self.is_valid() || !target_omega.is_finite() || !omega.is_finite() {
+    /// Largest servo torque at relative sprocket speed `omega`: the torque
+    /// limit, or the power limit once it is lower.
+    pub fn cap(self, omega: f64) -> f64 {
+        if !self.is_valid() || !omega.is_finite() {
             return 0.0;
         }
-        let cap = self
-            .max_torque
-            .min(self.max_power / omega.abs().max(1.0e-12));
-        ((target_omega - omega) * self.speed_gain).clamp(-cap, cap)
+        self.max_torque
+            .min(self.max_power / omega.abs().max(1.0e-12))
     }
 }
 
@@ -140,15 +159,38 @@ mod tests {
     }
 
     #[test]
-    fn drive_and_brake_respect_torque_and_power() {
+    fn support_sinks_the_design_load_with_the_damping_ratio() {
+        let material = TrackMaterial::default();
+        let (load, g) = (12_000.0, 9.81);
+        let [k, c] = material.support(load, g);
+        let mass = load / g;
+        assert!((load / k - material.sinkage).abs() < 1e-15);
+        assert!((c / (2.0 * (k * mass).sqrt()) - material.damping_ratio).abs() < 1e-12);
+        assert_eq!(material.support(0.0, g), [0.0; 2]);
+        assert_eq!(material.support(load, 0.0), [0.0; 2]);
+        let soft = TrackMaterial {
+            sinkage: 0.0,
+            ..material
+        };
+        assert!(!soft.is_valid());
+        assert_eq!(soft.support(load, g), [0.0; 2]);
+    }
+
+    #[test]
+    fn cap_is_the_torque_limit_until_the_power_limit_is_lower() {
         let motor = TrackMotor::default();
         for omega in [-100.0, -2.0, 0.0, 2.0, 100.0] {
-            for target in [-1000.0, 0.0, 1000.0] {
-                let torque = motor.torque(target, omega);
-                assert!(torque.abs() <= motor.max_torque);
-                assert!((torque * omega).abs() <= motor.max_power + 1e-9);
-                assert!(torque * (target - omega) >= 0.0);
-            }
+            let cap = motor.cap(omega);
+            assert_eq!(
+                cap,
+                motor
+                    .max_torque
+                    .min(motor.max_power / omega.abs().max(1e-12))
+            );
+            assert!(cap <= motor.max_torque && cap * omega.abs() <= motor.max_power + 1e-9);
         }
+        assert_eq!(motor.cap(100.0), 50.0);
+        assert_eq!(motor.cap(2.0), 300.0);
+        assert_eq!(motor.cap(f64::NAN), 0.0);
     }
 }

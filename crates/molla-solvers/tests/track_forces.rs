@@ -6,6 +6,16 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 
 fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle; 2]) {
+    fixture_with(ground, friction, TrackMaterial::default(), 0.2)
+}
+
+/// Two box belts on one chassis, at `height` the belts rest on the ground without load.
+fn fixture_with(
+    ground: bool,
+    friction: f64,
+    material: TrackMaterial,
+    height: f64,
+) -> (RigidWorld, BodyHandle, [BodyHandle; 2]) {
     let mut w = RigidWorld::new().unwrap();
     w.scene
         .set_gravity(if ground { -Vec3::Y * 9.81 } else { Vec3::ZERO })
@@ -21,7 +31,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
     let chassis = w
         .scene
         .insert_body(BodyDesc {
-            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * 0.2)),
+            params: BodyParams::new().with_pose(Transform::from_translation(Vec3::Y * height)),
             additional_mass: Some(MassProperties {
                 mass: 734.0,
                 local_com: Vec3::ZERO,
@@ -43,7 +53,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
             .scene
             .insert_body(BodyDesc {
                 params: BodyParams::new()
-                    .with_pose(Transform::from_translation(Vec3::Y * 0.2 + offset)),
+                    .with_pose(Transform::from_translation(Vec3::Y * height + offset)),
                 additional_mass: Some(MassProperties {
                     mass: 8.0,
                     local_com: Vec3::ZERO,
@@ -74,7 +84,7 @@ fn fixture(ground: bool, friction: f64) -> (RigidWorld, BodyHandle, [BodyHandle;
                     local_axle: Vec3::X,
                     local_forward: Vec3::Z,
                     pitch_radius: 0.111,
-                    material: TrackMaterial::default(),
+                    material,
                     motor: TrackMotor::default(),
                 },
             )
@@ -358,4 +368,308 @@ fn inactive_drive_is_pruned_and_sleep_cannot_skip_motor_commands() {
     run(&mut w, 1);
     assert!(w.tracks.sample(&w.scene, rotors[0]).is_none());
     assert!(w.tracks.set_speed(rotors[0], 0.4).is_err());
+}
+
+/// Replaces the fixture motors with ones strong enough to slide the belts.
+fn strong_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2]) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor = TrackMotor {
+            max_torque: 3000.0,
+            max_power: 1e5,
+            speed_gain: 2000.0,
+        };
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+fn weight(w: &RigidWorld) -> f64 {
+    w.scene
+        .bodies()
+        .map(|(id, _)| w.scene.body_mass_properties(id).unwrap().mass)
+        .sum::<f64>()
+        * 9.81
+}
+
+#[test]
+fn slow_full_slip_pulls_mu_w_without_chatter() {
+    for belt in [0.1, 0.3, 0.6] {
+        let (mut w, chassis, rotors) = fixture(true, 1.0);
+        strong_motors(&mut w, rotors);
+        run(&mut w, 120);
+        let index = w.scene.body_index(chassis).unwrap().index();
+        let anchor = w.scene.body_pose(chassis).unwrap().position.z;
+        for r in rotors {
+            w.tracks.set_speed(r, belt).unwrap();
+        }
+        let mut pulls = Vec::new();
+        for _ in 0..480 {
+            let mut pull = 0.0;
+            w.step_with_forces(
+                1.0 / 120.0,
+                |_, _| false,
+                |_, state, _, forces| {
+                    let pose = state.body_q.host()?[index];
+                    let twist = state.body_qd.host()?[index];
+                    let force = -4e5 * (pose.position.z - anchor) - 2e4 * twist.linear.z;
+                    pull = -force;
+                    forces[index].linear += Vec3::Z * force;
+                    Ok(())
+                },
+            )
+            .unwrap();
+            pulls.push(pull);
+        }
+        let late = &pulls[360..];
+        let mean = late.iter().sum::<f64>() / late.len() as f64;
+        let jump = late
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0.0, f64::max);
+        let want = 0.85 * weight(&w);
+        eprintln!("belt {belt} m/s: pull {mean} N, mu W {want} N, jump {jump} N");
+        assert!(
+            (mean / want - 1.0).abs() < 0.02,
+            "belt {belt} m/s: pull {mean} N vs mu W {want} N"
+        );
+        assert!(jump < 1e-3 * want, "belt {belt} m/s: pull jumps {jump} N");
+        for r in rotors {
+            let s = w.tracks.sample(&w.scene, r).unwrap();
+            let servo = 2000.0 * (belt / 0.111 - s.angular_velocity);
+            assert!(
+                (s.motor_torque / servo - 1.0).abs() < 0.01,
+                "belt {belt} m/s: servo torque {} vs gain times error {servo}",
+                s.motor_torque
+            );
+        }
+    }
+}
+
+#[test]
+fn held_tracks_stand_on_slopes_below_the_friction_angle() {
+    for (name, slope, axis, mu) in [
+        ("uphill", 25f64.to_radians(), Vec3::Z, 0.85),
+        ("sideways", 20f64.to_radians(), Vec3::X, 0.65),
+    ] {
+        assert!(slope.tan() < mu);
+        let (mut w, chassis, rotors) = fixture(true, 1.0);
+        strong_motors(&mut w, rotors);
+        lock_motors(&mut w, rotors);
+        w.scene
+            .set_gravity((-Vec3::Y * slope.cos() - axis * slope.sin()) * 9.81)
+            .unwrap();
+        for r in rotors {
+            w.tracks.set_speed(r, 0.0).unwrap();
+        }
+        run(&mut w, 240);
+        let start = w.scene.body_pose(chassis).unwrap().position;
+        run(&mut w, 1200);
+        let creep = w.scene.body_pose(chassis).unwrap().position - start;
+        eprintln!("{name}: creep {} m over 10 s", creep.length());
+        assert!(
+            creep.length() < 5e-4,
+            "{name}: held tracks creep {creep:?} m over 10 s"
+        );
+    }
+}
+
+/// Makes the sprocket servos stiff enough to stand for a locked sprocket.
+fn lock_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2]) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor.speed_gain = 1e7;
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+/// Gives both sprockets of the fixture the servo `motor`.
+fn set_motors(w: &mut RigidWorld, rotors: [BodyHandle; 2], motor: TrackMotor) {
+    for r in rotors {
+        let mut desc = w.tracks.descriptor(r).unwrap().clone();
+        desc.motor = motor;
+        w.tracks.insert(&w.scene, desc).unwrap();
+    }
+}
+
+#[test]
+fn servo_caps_set_the_stall_pull_and_the_power_limited_speed() {
+    let radius = 0.111;
+    let (mut w, chassis, rotors) = fixture(true, 1.0);
+    let cap = 150.0;
+    set_motors(
+        &mut w,
+        rotors,
+        TrackMotor {
+            max_torque: cap,
+            max_power: 1e6,
+            speed_gain: 2000.0,
+        },
+    );
+    run(&mut w, 120);
+    let index = w.scene.body_index(chassis).unwrap().index();
+    let anchor = w.scene.body_pose(chassis).unwrap().position.z;
+    for r in rotors {
+        w.tracks.set_speed(r, 0.5).unwrap();
+    }
+    let mut pull = 0.0;
+    for _ in 0..480 {
+        w.step_with_forces(
+            1.0 / 120.0,
+            |_, _| false,
+            |_, state, _, forces| {
+                let pose = state.body_q.host()?[index];
+                let twist = state.body_qd.host()?[index];
+                let force = -4e5 * (pose.position.z - anchor) - 2e4 * twist.linear.z;
+                pull = -force;
+                forces[index].linear += Vec3::Z * force;
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    let stall = 2.0 * cap / radius;
+    eprintln!("stall pull {pull} N vs 2 cap / r {stall} N");
+    assert!(
+        (pull / stall - 1.0).abs() < 1e-3,
+        "stall pull {pull} N vs {stall} N"
+    );
+    for r in rotors {
+        let torque = w.tracks.sample(&w.scene, r).unwrap().motor_torque;
+        assert!((torque - cap).abs() < 1e-9, "stalled servo torque {torque}");
+    }
+
+    let (mut w, chassis, rotors) = fixture(true, 1.0);
+    let (power, drag) = (500.0, 2000.0);
+    set_motors(
+        &mut w,
+        rotors,
+        TrackMotor {
+            max_torque: 1e4,
+            max_power: power,
+            speed_gain: 1e5,
+        },
+    );
+    run(&mut w, 120);
+    let index = w.scene.body_index(chassis).unwrap().index();
+    for r in rotors {
+        w.tracks.set_speed(r, 2.0).unwrap();
+    }
+    for _ in 0..720 {
+        w.step_with_forces(
+            1.0 / 120.0,
+            |_, _| false,
+            |_, state, _, forces| {
+                let twist = state.body_qd.host()?[index];
+                forces[index].linear.z -= drag * twist.linear.z;
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    let speed = w.scene.body_velocity(chassis).unwrap().linear.z;
+    let want = (2.0 * power / drag).sqrt();
+    eprintln!("power-limited speed {speed} m/s vs sqrt(2 P / c) {want} m/s");
+    assert!(
+        (speed / want - 1.0).abs() < 0.01,
+        "power-limited speed {speed} m/s vs {want} m/s"
+    );
+    for r in rotors {
+        let s = w.tracks.sample(&w.scene, r).unwrap();
+        let limit = power / s.angular_velocity.abs();
+        assert!(
+            (s.motor_torque / limit - 1.0).abs() < 0.01,
+            "servo torque {} vs P / omega {limit}",
+            s.motor_torque
+        );
+    }
+}
+
+#[test]
+fn tracks_sink_by_the_material_sinkage_with_its_damping_ratio() {
+    for (sinkage, ratio) in [(0.003, 0.7), (0.008, 0.3)] {
+        let material = TrackMaterial {
+            sinkage,
+            damping_ratio: ratio,
+            ..Default::default()
+        };
+        let (mut w, chassis, rotors) = fixture_with(true, 0.85, material, 0.14);
+        let mut peak: f64 = 0.0;
+        for _ in 0..480 {
+            w.step(1.0 / 120.0).unwrap();
+            peak = peak.max(0.14 - w.scene.body_pose(chassis).unwrap().position.y);
+        }
+        let rest = 0.14 - w.scene.body_pose(chassis).unwrap().position.y;
+        let overshoot = (-std::f64::consts::PI * ratio / (1.0 - ratio * ratio).sqrt()).exp();
+        let sample = w.tracks.sample(&w.scene, rotors[0]).unwrap();
+        eprintln!(
+            "sinkage {rest} of {sinkage}, peak {peak} vs {}, {} contacts carry {} N of {} N",
+            sinkage * (1.0 + overshoot),
+            sample.contacts,
+            sample.normal_load,
+            weight(&w) / 2.0
+        );
+        assert!(
+            (rest / sinkage - 1.0).abs() < 1e-3,
+            "static sinkage {rest} m vs {sinkage} m"
+        );
+        assert!(
+            (peak / (sinkage * (1.0 + overshoot)) - 1.0).abs() < 0.01,
+            "first peak {peak} m vs step response {} m",
+            sinkage * (1.0 + overshoot)
+        );
+        assert!(sample.contacts > 1);
+        assert!((sample.normal_load / (weight(&w) / 2.0) - 1.0).abs() < 1e-3);
+    }
+}
+
+/// Height of a dynamic slab resting on the static ground after `seconds`,
+/// with the track fixture on it or with its mass added to the slab.
+fn slab_height(machine: bool, seconds: f64) -> f64 {
+    let (mut w, carried) = if machine {
+        (
+            fixture_with(false, 0.85, TrackMaterial::default(), 0.14).0,
+            0.0,
+        )
+    } else {
+        (RigidWorld::new().unwrap(), 734.0 + 2.0 * 8.0)
+    };
+    w.scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.1, 20.0),
+    });
+    ground.pose = Transform::from_translation(-Vec3::Y * 0.3);
+    w.scene.insert_collider(ground).unwrap();
+    let slab = w
+        .scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_pose(Transform::from_translation(-Vec3::Y * 0.1)),
+            additional_mass: Some(MassProperties {
+                mass: 200.0 + carried,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(Vec3::splat(600.0)),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut top = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(3.0, 0.1, 3.0),
+    });
+    top.parent = Some(slab);
+    top.friction = 0.85;
+    w.scene.insert_collider(top).unwrap();
+    run(&mut w, (seconds * 120.0) as usize);
+    w.scene.body_pose(slab).unwrap().position.y
+}
+
+#[test]
+fn track_contacts_press_a_dynamic_ground_with_the_machine_weight() {
+    let carried = slab_height(true, 6.0);
+    let loaded = slab_height(false, 6.0);
+    let sinkage = -0.1 - loaded;
+    eprintln!("slab under the tracks {carried}, under its own added mass {loaded}");
+    assert!(sinkage > 1e-3);
+    assert!(
+        (carried - loaded).abs() < 1e-3 * sinkage,
+        "slab at {carried} m under the tracks vs {loaded} m under the same weight"
+    );
 }

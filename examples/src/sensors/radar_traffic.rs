@@ -1,0 +1,340 @@
+use crate::harness::prelude::*;
+use molla_core::BodyId;
+use molla_sensors::echo::{EchoSurfaces, MaterialClass, Wave};
+use molla_sensors::radar::{Radar, RadarFrame, RadarSpec};
+use molla_sensors::{CpuRaycaster, RigidRays};
+use molla_sim::runtime::{BodyDesc, BodyKind, ColliderDesc};
+use std::f64::consts::PI;
+
+pub const SPEC: Spec = Spec {
+    name: "radar_traffic",
+    about: "77 GHz FMCW MIMO front radar on a parked car: physical-optics ray-tube echoes, range-Doppler cube over 8 virtual channels, CA-CFAR and RELAX angle estimation.",
+    look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static white; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
+    view: View::Orbit {
+        start: camera([14.0, 0.5, 0.0], 30.0, -0.9, 0.5),
+        rate: 0.03,
+    },
+    seconds: 12.0,
+    build,
+};
+
+const RADAR_AT: Vec3 = Vec3::new(2.35, 0.6, 0.0);
+const CAR_HALF: Vec3 = Vec3::new(2.2, 0.7, 0.9);
+const LEAD_SPEED: f64 = 1.5;
+const ONCOMING_SPEED: f64 = 6.0;
+const WALKER_SPEED: f64 = 1.1;
+const SPEED_SPAN: f64 = 8.0;
+
+struct RadarTraffic {
+    world: RigidWorld,
+    radar: Radar,
+    caster: CpuRaycaster,
+    surfaces: EchoSurfaces,
+    frame: Option<RadarFrame>,
+    lead: BodyHandle,
+    oncoming: BodyHandle,
+    walker: BodyHandle,
+    colours: Vec<(BodyHandle, Color32)>,
+    frames: usize,
+    lead_seen: usize,
+    lead_range_error: f64,
+    lead_speed_error: f64,
+    oncoming_seen: usize,
+    oncoming_speed_error: f64,
+}
+
+/// Body moving at a constant `velocity`, unaffected by gravity or contacts.
+fn mover(world: &mut RigidWorld, pose: Transform, velocity: Vec3) -> Result<BodyHandle> {
+    let body = world.scene.insert_body(BodyDesc {
+        kind: BodyKind::Kinematic,
+        params: molla_sim::BodyParams::new().with_pose(pose),
+        ..Default::default()
+    })?;
+    world
+        .scene
+        .set_body_velocity(body, SpatialVector::new(velocity, Vec3::ZERO))?;
+    Ok(body)
+}
+
+/// Collider on `body`; returns its shape index for the echo surface table.
+fn shape(world: &mut RigidWorld, body: BodyHandle, geometry: ColliderGeometry) -> Result<u32> {
+    let mut desc = ColliderDesc::new(geometry);
+    desc.parent = Some(body);
+    let handle = world.scene.insert_collider(desc)?;
+    Ok(world
+        .scene
+        .collider_index(handle)
+        .ok_or("missing collider")?
+        .0)
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut world = RigidWorld::new()?;
+    rigid::ground(&mut world, 0.0)?;
+    let radio = |class: MaterialClass| class.material(Wave::Radio, 77e9);
+    let mut surfaces = EchoSurfaces::of_class(MaterialClass::Concrete, Wave::Radio, 77e9);
+    let car = ColliderGeometry::Cuboid {
+        half_extents: CAR_HALF,
+    };
+    let at = |x: f64, z: f64| Transform::from_translation(Vec3::new(x, CAR_HALF.y + 0.05, z));
+    let ego = rigid::fixed(&mut world, at(0.0, 0.0))?;
+    let lead = mover(&mut world, at(14.0, 0.0), Vec3::X * LEAD_SPEED)?;
+    let oncoming = mover(&mut world, at(46.0, -3.6), -Vec3::X * ONCOMING_SPEED)?;
+    let parked = rigid::fixed(&mut world, at(10.0, 3.4))?;
+    for body in [ego, lead, oncoming, parked] {
+        let id = shape(&mut world, body, car.clone())?;
+        surfaces.set(id, radio(MaterialClass::Metal));
+    }
+    let walker = mover(
+        &mut world,
+        Transform::from_translation(Vec3::new(24.0, 0.9, 5.0)),
+        -Vec3::Z * WALKER_SPEED,
+    )?;
+    let id = shape(
+        &mut world,
+        walker,
+        ColliderGeometry::Cylinder {
+            half_height: 0.85,
+            radius: 0.25,
+        },
+    )?;
+    surfaces.set(id, radio(MaterialClass::Flesh));
+    let mut colours = vec![
+        (ego, palette::GRAPHITE),
+        (lead, palette::CORAL),
+        (oncoming, palette::SKY),
+        (parked, palette::STEEL),
+        (walker, palette::AMBER),
+    ];
+    for i in 0..10 {
+        let post = rigid::fixed(
+            &mut world,
+            Transform::from_translation(Vec3::new(4.0 + 4.0 * i as f64, 0.5, 5.6)),
+        )?;
+        let id = shape(
+            &mut world,
+            post,
+            ColliderGeometry::Cylinder {
+                half_height: 0.5,
+                radius: 0.06,
+            },
+        )?;
+        surfaces.set(id, radio(MaterialClass::Metal));
+        colours.push((post, palette::IVORY));
+    }
+    let radar = Radar::new(RadarSpec::default(), 11)?;
+    Ok(Box::new(RadarTraffic {
+        world,
+        radar,
+        caster: CpuRaycaster::default(),
+        surfaces,
+        frame: None,
+        lead,
+        oncoming,
+        walker,
+        colours,
+        frames: 0,
+        lead_seen: 0,
+        lead_range_error: 0.0,
+        lead_speed_error: 0.0,
+        oncoming_seen: 0,
+        oncoming_speed_error: 0.0,
+    }))
+}
+
+/// Radar pose: boresight +X, sensor left along world -Z, sensor up along world +Y.
+fn radar_pose() -> Transform {
+    Transform::new(RADAR_AT, Quat::from_rotation_x(-0.5 * PI))
+}
+
+/// Blue approaching, white still, red receding.
+fn speed_colour(v: f64) -> Color32 {
+    let t = (v / SPEED_SPAN).clamp(-1.0, 1.0);
+    if t < 0.0 {
+        palette::mix(palette::IVORY, palette::SKY, -t * 1.6)
+    } else {
+        palette::mix(palette::IVORY, palette::CORAL, t * 1.6)
+    }
+}
+
+impl RadarTraffic {
+    /// Sensor-frame range and azimuth of the face of `body` nearest the radar.
+    fn truth(&self, body: BodyHandle, toward: f64) -> Option<(f64, f64)> {
+        let pose = self.world.scene.body_pose(body).ok()?;
+        let face = pose.position - Vec3::X * (toward * CAR_HALF.x);
+        let rel = radar_pose().inverse().transform_point(face);
+        Some((rel.length(), rel.y.atan2(rel.x)))
+    }
+
+    fn score(&mut self) {
+        let Some(frame) = &self.frame else { return };
+        let strongest = |range: f64, azimuth: f64| {
+            frame
+                .detections
+                .iter()
+                .filter(|d| (d.azimuth - azimuth).abs() < 0.12 && (d.range - range).abs() < 1.0)
+                .max_by(|a, b| a.snr_db.total_cmp(&b.snr_db))
+                .copied()
+        };
+        if let Some((range, azimuth)) = self.truth(self.lead, 1.0)
+            && range < 0.9 * self.radar.spec().max_range()
+            && let Some(d) = strongest(range, azimuth)
+        {
+            self.lead_seen += 1;
+            self.lead_range_error = self.lead_range_error.max((d.range - range).abs());
+            let speed = LEAD_SPEED * d.azimuth.cos();
+            self.lead_speed_error = self.lead_speed_error.max((d.radial_velocity - speed).abs());
+        }
+        if let Some((range, azimuth)) = self.truth(self.oncoming, 1.0)
+            && range < 0.9 * self.radar.spec().max_range()
+            && azimuth.abs() < 0.6
+            && range > 8.0
+            && let Some(d) = strongest(range, azimuth)
+        {
+            self.oncoming_seen += 1;
+            let speed = -ONCOMING_SPEED * d.azimuth.cos();
+            self.oncoming_speed_error = self
+                .oncoming_speed_error
+                .max((d.radial_velocity - speed).abs());
+        }
+    }
+}
+
+impl Scene for RadarTraffic {
+    fn step(&mut self, dt: f64) -> Result<()> {
+        self.world.step(dt)?;
+        for body in [self.lead, self.oncoming, self.walker] {
+            rigid::glide(&mut self.world, body, dt)?;
+        }
+        let mut query = RigidRays {
+            scene: &self.world.scene,
+            caster: &mut self.caster,
+        };
+        let frame = self
+            .radar
+            .scan(&mut query, radar_pose(), BodyId::NONE, &self.surfaces)?;
+        self.frame = Some(frame);
+        self.frames += 1;
+        self.score();
+        Ok(())
+    }
+
+    fn draw(&self, canvas: &mut Canvas) {
+        canvas.cuboid(
+            Transform::from_translation(Vec3::new(20.0, 0.005, -1.8)),
+            Vec3::new(26.0, 0.005, 3.7),
+            palette::GRAPHITE,
+        );
+        for i in 0..13 {
+            let x = -4.0 + 4.0 * i as f64;
+            canvas.cuboid(
+                Transform::from_translation(Vec3::new(x, 0.012, -1.8)),
+                Vec3::new(1.0, 0.004, 0.06),
+                palette::IVORY,
+            );
+        }
+        let colours = &self.colours;
+        rigid::draw_colliders(&self.world, canvas, |body| {
+            colours.iter().find(|c| c.0 == body).map(|c| c.1)
+        });
+        let pose = radar_pose();
+        let spec = self.radar.spec();
+        let reach = spec.max_range();
+        for side in [-0.5, 0.5] {
+            let edge = pose.transform_point(
+                molla_sensors::echo::beam::direction(side * spec.fov[0], 0.0) * reach,
+            );
+            canvas.polyline(
+                &[pose.position, Vec3::new(edge.x, 0.03, edge.z)],
+                0.03,
+                palette::TEAL,
+            );
+        }
+        canvas.ball(pose.position, 0.12, palette::TEAL);
+        let Some(frame) = &self.frame else { return };
+        for d in &frame.detections {
+            canvas.ball(
+                pose.transform_point(d.position),
+                0.16,
+                speed_colour(d.radial_velocity),
+            );
+        }
+        let map = &frame.map;
+        let floor = frame.noise_power * spec.channels() as f64;
+        let values: Vec<f64> = map
+            .power
+            .iter()
+            .map(|p| 10.0 * (p / floor).max(1e-12).log10())
+            .collect();
+        canvas.panel(Panel::scalar(
+            "range-Doppler, dB over noise (range right, closing down)",
+            map.range_bins,
+            map.doppler_bins,
+            &values,
+            (0.0, 45.0),
+            panel::turbo,
+        ));
+        let dots: Vec<(f64, f64, Color32)> = frame
+            .detections
+            .iter()
+            .map(|d| (-d.position.y, d.position.x, speed_colour(d.radial_velocity)))
+            .collect();
+        canvas.panel(Panel::scatter(
+            "detections from above, coloured by radial speed",
+            256,
+            256,
+            &dots,
+            (-20.0, 20.0),
+            (0.0, 40.0),
+            2,
+        ));
+        canvas.text(format!(
+            "77 GHz FMCW  dR {:.2} m  dv {:.2} m/s  {} channels",
+            spec.range_resolution(),
+            spec.velocity_resolution(),
+            spec.channels()
+        ));
+        canvas.text(format!(
+            "detections {:4}  echo tubes {:6}",
+            frame.detections.len(),
+            frame.echoes.len()
+        ));
+        canvas.text(format!(
+            "lead car  seen {}/{}  |range err| {:.2} m  |speed err| {:.2} m/s",
+            self.lead_seen, self.frames, self.lead_range_error, self.lead_speed_error
+        ));
+    }
+
+    fn sample(&self) -> Result<Sample> {
+        Ok(Sample {
+            finite: rigid::finite(&self.world),
+            energy: None,
+            clearance: None,
+        })
+    }
+
+    fn checks(&self) -> Vec<Check> {
+        vec![
+            Check::at_least(
+                "lead car detected",
+                100.0 * self.lead_seen as f64 / self.frames.max(1) as f64,
+                90.0,
+                "% frames",
+            ),
+            Check::at_most("lead car range error", self.lead_range_error, 0.3, "m"),
+            Check::at_most("lead car speed error", self.lead_speed_error, 0.25, "m/s"),
+            Check::at_least(
+                "oncoming car detected",
+                self.oncoming_seen as f64,
+                30.0,
+                "frames",
+            ),
+            Check::at_most(
+                "oncoming speed error",
+                self.oncoming_speed_error,
+                0.25,
+                "m/s",
+            ),
+        ]
+    }
+}
