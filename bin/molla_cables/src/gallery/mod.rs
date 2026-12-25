@@ -132,6 +132,7 @@ scenes! {
     camera_textures,
     camera_annotations,
     lidar_presets,
+    camera_exposure,
     collision_pour,
     hammock,
     cloth_table,
@@ -184,6 +185,7 @@ mod tests {
         "camera_textures",
         "camera_annotations",
         "lidar_presets",
+        "camera_exposure",
     ];
     /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
     const SMOKE_EXEMPT: &[(&str, &str)] =
