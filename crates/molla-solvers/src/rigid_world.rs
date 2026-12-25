@@ -35,6 +35,10 @@ use breakage::BreakableForceStep;
 mod model_solver;
 pub use breakage::JointBreakEvent;
 
+#[path = "rigid_coupled.rs"]
+mod coupled;
+pub use coupled::CoupledStep;
+
 #[cfg(feature = "gpu")]
 #[path = "rigid_world_gpu.rs"]
 mod gpu;
@@ -89,6 +93,15 @@ pub struct RigidWorld {
     model_import: Option<molla_sim::runtime::ModelImport>,
     #[cfg(feature = "gpu")]
     gpu: Option<gpu::RuntimeGpu>,
+}
+
+/// What a step computed, held until the world publishes it.
+struct StepRun {
+    next: molla_sim::State,
+    impacts: crate::rigid_impact::ImpactCache,
+    readings: ConstraintReadings,
+    reaction_frame: Option<ReactionFrame>,
+    local: Option<BreakableForceStep>,
 }
 
 /// Islands built from one step's contacts, for the scene and wheels they saw.
@@ -502,12 +515,24 @@ impl RigidWorld {
     fn step_with_forces_core(
         &mut self,
         dt: Real,
-        mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
-        mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
+        excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
         custom_forces: bool,
         shared: Option<&mut BreakableForceStep>,
     ) -> Result<()> {
         let _span = tracing::debug_span!("rigid_step").entered();
+        let run = self.run_step(dt, excluded, forces, shared)?;
+        self.publish_step(run, custom_forces)
+    }
+
+    /// The state and readings a step reaches, before the world takes them.
+    fn run_step(
+        &mut self,
+        dt: Real,
+        mut excluded: impl FnMut(Option<BodyHandle>, Option<BodyHandle>) -> bool,
+        mut forces: impl FnMut(&RigidScene, &molla_sim::State, Real, &mut [SpatialVector]) -> Result<()>,
+        shared: Option<&mut BreakableForceStep>,
+    ) -> Result<StepRun> {
         let is_shared = shared.is_some();
         self.contact_revision = None;
         if !is_shared {
@@ -687,13 +712,31 @@ impl RigidWorld {
                 Ok(())
             },
         )?;
+        Ok(StepRun {
+            next,
+            impacts: impacts.into_inner(),
+            readings,
+            reaction_frame: capture.then_some(reaction_frame),
+            local,
+        })
+    }
+
+    /// Take a run's state and readings as the world's.
+    fn publish_step(&mut self, run: StepRun, custom_forces: bool) -> Result<()> {
+        let StepRun {
+            next,
+            impacts,
+            readings,
+            reaction_frame,
+            local,
+        } = run;
         self.scene.commit_step(next)?;
-        self.impacts = impacts.into_inner();
+        self.impacts = impacts;
         self.impacts.record_published(&self.scene);
         self.distance_readings = readings.distance;
         self.cone_readings = readings.cones;
         self.distance_stamp = Some(self.scene.dynamics_stamp());
-        if capture {
+        if let Some(reaction_frame) = reaction_frame {
             self.reaction_frame = reaction_frame;
             self.reaction_stamp = Some(self.scene.dynamics_stamp());
         }
@@ -786,6 +829,11 @@ impl RigidWorld {
         if self.contact_revision != Some(self.scene.stamp()) {
             return Vec::new();
         }
+        self.solver_contact_pairs()
+    }
+
+    /// The solver's latest substep samples grouped by stable collider pair.
+    fn solver_contact_pairs(&self) -> Vec<ContactPair> {
         let mut pairs = BTreeMap::new();
         for reading in self.solver.contact_forces() {
             let [Some(a), Some(b)] = reading
