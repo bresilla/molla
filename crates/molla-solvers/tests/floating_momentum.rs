@@ -1,6 +1,7 @@
-//! World momentum of a free-floating two-body articulation under each integrator.
+//! World momentum of a free-floating two-body articulation and of an off-axis tumbling free
+//! body under each integrator.
 
-use molla_math::{Mat3, Transform, Vec3};
+use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{
     BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc, RigidScene,
@@ -78,8 +79,39 @@ fn floating(gravity: Vec3, spin: Vec3, rate: f64, hinge: Hinge) -> (RigidWorld, 
     (RigidWorld::from_scene(scene).unwrap(), [root, link])
 }
 
+/// A free body with central moments (0.01, 0.02, 0.025) at (0, 1, 0), moving at
+/// (0.3, 0, -0.2) and spinning at `speed` about (3, 5, 8), off its principal axes.
+fn tumble(speed: f64) -> (RigidWorld, [BodyHandle; 1]) {
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(Vec3::ZERO).unwrap();
+    let body = scene
+        .insert_body(BodyDesc {
+            params: BodyParams::new().with_position(Vec3::new(0., 1., 0.)),
+            velocity: SpatialVector::new(
+                Vec3::new(0.3, 0., -0.2),
+                Vec3::new(3., 5., 8.).normalize() * speed,
+            ),
+            additional_mass: Some(MassProperties {
+                mass: 1.,
+                local_com: Vec3::ZERO,
+                inertia: Mat3::from_diagonal(Vec3::new(0.01, 0.02, 0.025)),
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+    (RigidWorld::from_scene(scene).unwrap(), [body])
+}
+
+/// Asserts that the implicit solve ran in `world`, not only skipped.
+fn assert_solved(world: &RigidWorld, integrator: Integrator, case: &str) {
+    let stats = world.solver.implicit_stats();
+    if integrator == Integrator::ImplicitGyroscopic {
+        assert!(stats.solves > 0, "{case}: {stats:?}");
+    }
+}
+
 /// World linear momentum, angular momentum about the origin, and kinetic energy.
-fn momentum(world: &RigidWorld, bodies: [BodyHandle; 2]) -> (Vec3, Vec3, f64) {
+fn momentum<const N: usize>(world: &RigidWorld, bodies: [BodyHandle; N]) -> (Vec3, Vec3, f64) {
     let (mut linear, mut angular, mut energy) = (Vec3::ZERO, Vec3::ZERO, 0.);
     for body in bodies {
         let mass = world.scene.body_mass_properties(body).unwrap();
@@ -134,7 +166,40 @@ fn free_flight_keeps_world_momentum_under_every_integrator() {
                         assert!((e - e0).abs() <= 1e-4 * e0, "{case}: {e} vs {e0}");
                     }
                 }
+                assert_solved(&world, integrator, &format!("{substeps} spin={spin:?}"));
             }
+        }
+    }
+}
+
+#[test]
+fn off_axis_tumble_keeps_world_momentum_under_every_integrator() {
+    for integrator in Integrator::ALL {
+        for substeps in [1, 4] {
+            let (mut world, body) = tumble(30.);
+            world.solver.integrator = integrator;
+            world.solver.substeps = substeps;
+            let (p0, l0, e0) = momentum(&world, body);
+            let mut energy = e0;
+            for step in 0..STEPS {
+                world.step(DT).unwrap();
+                let (p, l, e) = momentum(&world, body);
+                let case = format!("{integrator:?}/{substeps} step={step}");
+                assert!(
+                    (p - p0).length() <= 1e-12 * p0.length(),
+                    "{case}: {p:?} vs {p0:?}"
+                );
+                assert!(
+                    (l - l0).length() <= 1e-12 * l0.length(),
+                    "{case}: {l:?} vs {l0:?}"
+                );
+                // The implicit step never raises the kinetic energy of the tumble.
+                if integrator == Integrator::ImplicitGyroscopic {
+                    assert!(e <= energy * (1. + 1e-12), "{case}: {e} after {energy}");
+                    energy = e;
+                }
+            }
+            assert_solved(&world, integrator, &format!("tumble {substeps}"));
         }
     }
 }
@@ -195,6 +260,7 @@ fn gravity_changes_linear_momentum_by_its_impulse_under_every_integrator() {
                     );
                 }
             }
+            assert_solved(&world, integrator, &format!("gravity {substeps}"));
         }
     }
 }
@@ -233,6 +299,7 @@ fn stops_keep_world_momentum_under_every_integrator() {
                         reached >= STOP - 1e-3,
                         "{integrator:?}/{substeps} spin={spin:?} {hinge:?}: peak angle {reached}"
                     );
+                    assert_solved(&world, integrator, &format!("{substeps} {hinge:?}"));
                 }
             }
         }

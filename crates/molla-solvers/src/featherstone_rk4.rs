@@ -51,6 +51,7 @@ impl<'m> Stages<'_, 'm> {
             seed,
             self.defer_constraints,
             &mut crate::rigid_rows::RowSolveStats::default(),
+            None,
         )
     }
 
@@ -129,12 +130,14 @@ pub(crate) struct Stage {
     pub(crate) drift: Real,
 }
 
-/// The stages of an RK4 step and the rates the step ends at.
+/// The stages of a step and the rates they lead to: the four stages of an RK4
+/// step, or the one bias-free stage at zero rates of an implicit gyroscopic step.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Trace {
-    /// The four stages in tableau order.
+    /// The four RK4 stages in tableau order, or the implicit step's one stage.
     pub(crate) stages: Vec<Stage>,
-    /// Rates of the step's output, after its bounds and equalities.
+    /// Rates of the RK4 output after its bounds and equalities, or of the
+    /// implicit solve before the step's stops and contacts.
     pub(crate) rates: Vec<Real>,
 }
 

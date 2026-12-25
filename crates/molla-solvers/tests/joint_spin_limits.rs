@@ -1,5 +1,5 @@
-//! Ball and D6 angular limits under spins up to a half turn of the Cayley step,
-//! and under contacts that drive a link into its limits.
+//! Ball and D6 angular limits under spins up to a half turn of the Cayley step, under Euler
+//! and implicit gyroscopic Euler, and under contacts that drive a link into its limits.
 
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
@@ -11,7 +11,7 @@ use molla_sim::{
     BodyParams, ColliderMass, Contacts, JointType, MassProperties, Model, ModelBuilder, State,
 };
 use molla_solvers::rigid_world::RigidWorld;
-use molla_solvers::{FeatherstoneSolver, Integrator, Solver};
+use molla_solvers::{FeatherstoneSolver, ImplicitStats, Integrator, Solver};
 
 const DT: f64 = 0.01;
 const INF: f64 = f64::INFINITY;
@@ -130,9 +130,15 @@ fn model(d6: bool, lower: [f64; 3], upper: [f64; 3]) -> Model {
     builder.build().unwrap()
 }
 
-fn step(model: &Model, initial: &State) -> molla_core::Result<State> {
+/// One Featherstone step under `integrator`, with the solver's implicit counters.
+fn step(
+    model: &Model,
+    initial: &State,
+    integrator: Integrator,
+) -> molla_core::Result<(State, ImplicitStats)> {
     let mut next = model.state().unwrap();
-    FeatherstoneSolver::new_cpu().step(
+    let mut solver = FeatherstoneSolver::new_cpu().with_integrator(integrator);
+    solver.step(
         model,
         initial,
         &model.control(),
@@ -140,7 +146,7 @@ fn step(model: &Model, initial: &State) -> molla_core::Result<State> {
         DT,
         &mut next,
     )?;
-    Ok(next)
+    Ok((next, solver.implicit_stats()))
 }
 
 /// Largest scale in `[0, 1]` of `rates` whose Cayley step from the identity
@@ -180,8 +186,11 @@ fn energy(model: &Model, initial: &State, angular: usize, rates: &[f64]) -> f64 
     0.5 * local.dot(INERTIA * local)
 }
 
-#[test]
-fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+/// One Featherstone step of every limit set, axis and speed under `integrator`,
+/// asserting finite results, held limits and no energy over the unlimited step;
+/// returns the implicit counters.
+fn featherstone_sweep(integrator: Integrator) -> ImplicitStats {
+    let mut total = ImplicitStats::default();
     for d6 in [false, true] {
         let angular = if d6 { 3 } else { 0 };
         let free = model(d6, [-INF; 3], [INF; 3]);
@@ -193,9 +202,15 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
                     initial.joint_qd.host_mut().unwrap()[angular..angular + 3]
                         .copy_from_slice(&(axis * speed).to_array());
                     molla_sim::eval_fk(&model, &mut initial).unwrap();
-                    let case = format!("d6={d6} lower={lower:?} axis={axis:?} speed={speed:e}");
-                    let next =
-                        step(&model, &initial).unwrap_or_else(|error| panic!("{case}: {error}"));
+                    let case = format!(
+                        "{integrator:?} d6={d6} lower={lower:?} axis={axis:?} speed={speed:e}"
+                    );
+                    let (next, stats) = step(&model, &initial, integrator)
+                        .unwrap_or_else(|error| panic!("{case}: {error}"));
+                    total.solves += stats.solves;
+                    total.skips += stats.skips;
+                    total.halvings += stats.halvings;
+                    total.fallbacks += stats.fallbacks;
                     let q = next.joint_q.host().unwrap();
                     let qd = next.joint_qd.host().unwrap();
                     assert!(q.iter().chain(qd).all(|v| v.is_finite()), "{case}");
@@ -207,7 +222,7 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
                     }
                     // A stop never adds kinetic energy to the unlimited step.
                     if starts_inside(lower, upper) {
-                        let unlimited = step(&free, &initial).unwrap();
+                        let (unlimited, _) = step(&free, &initial, integrator).unwrap();
                         let reference = &unlimited.joint_qd.host().unwrap()[angular..angular + 3];
                         let before = energy(&model, &initial, angular, reference);
                         let after = energy(&model, &initial, angular, rates);
@@ -240,6 +255,18 @@ fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
             }
         }
     }
+    total
+}
+
+#[test]
+fn featherstone_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+    featherstone_sweep(Integrator::Euler);
+}
+
+#[test]
+fn implicit_gyroscopic_spins_up_to_a_half_turn_per_step_keep_angular_limits() {
+    let stats = featherstone_sweep(Integrator::ImplicitGyroscopic);
+    assert!(stats.solves > 0, "{stats:?}");
 }
 
 /// A unit-mass body on a world ball joint with `lower..upper` angular limits.
