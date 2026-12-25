@@ -216,6 +216,140 @@ fn plate_slid_onto_fresh_soil_carries_bekker_without_impact_damping() {
 }
 
 #[test]
+fn plate_pushed_sideways_below_its_strength_holds_at_the_janosi_displacement() {
+    let soil = BekkerSoil::loam();
+    let (mut w, mut ground, plate, _) = plate(Some(WIDTH));
+    settle(&mut w, &mut ground, plate, 3.0, 1.0);
+    let index = w.scene.body_index(plate).unwrap().index();
+    let start = w.scene.body_pose(plate).unwrap().position.x;
+    let strength = LENGTH * WIDTH * soil.cohesion + MASS * G * soil.friction_angle.tan();
+    let push = 0.5 * strength;
+    let mut time = 0.0;
+    for _ in 0..(6.0 / DT) as usize {
+        w.step_with_forces(
+            DT,
+            |_, _| false,
+            |scene, state, h, f| {
+                ground.apply(scene, state, h, f)?;
+                time += h;
+                let u = (time / 4.0).min(1.0);
+                f[index].linear += Vec3::X * (push * u * u * u * (10.0 - 15.0 * u + 6.0 * u * u));
+                f[index].angular = state.body_qd.host()?[index].angular * (-0.5 * MASS / h);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    let shift = w.scene.body_pose(plate).unwrap().position.x - start;
+    let speed = w.scene.body_velocity(plate).unwrap().linear.x;
+    let want = -soil.shear_modulus * (1.0 - push / strength).ln();
+    eprintln!("held at half strength: shift {shift} vs Janosi {want}, speed {speed}");
+    assert!(
+        (shift / want - 1.0).abs() < 0.01,
+        "plate shifted {shift} m vs Janosi-Hanamoto displacement {want} m"
+    );
+    assert!(speed.abs() < 1e-3, "plate still slides at {speed} m/s");
+}
+
+#[test]
+fn shear_on_a_tilted_belt_stays_in_the_contact_plane_and_alone_drives_the_belt() {
+    const TILT: Real = 0.1;
+    const SPIN: Real = 1.0;
+    let soil = BekkerSoil::dry_sand();
+    let mut w = world();
+    let half = Vec3::new(0.5 / TILT.cos(), 0.001, 0.25);
+    let rotation = Quat::from_rotation_z(TILT);
+    let local_forward = rotation.inverse() * Vec3::X;
+    let plate = body(&mut w, MASS, SPIN, rotation * (Vec3::Y * half.y), rotation);
+    let pad = collider(
+        &mut w,
+        plate,
+        ColliderGeometry::Cuboid { half_extents: half },
+    );
+    let mut ground = field(soil, [1.0, 0.5], SPACING);
+    let belt = SoilBelt {
+        carrier: plate,
+        sprocket: plate,
+        local_axle: Vec3::Z,
+        local_forward,
+        pitch_radius: 0.3,
+    };
+    ground
+        .insert(
+            &w.scene,
+            SoilFootprint {
+                collider: pad,
+                width: Some(2.0 * half.z),
+                belt: Some(belt),
+            },
+        )
+        .unwrap();
+    let index = w.scene.body_index(plate).unwrap().index();
+    let (mut time, mut worst, mut rest, mut dragged) = (0.0, [0.0 as Real; 2], [0.0; 2], 0.0);
+    for _ in 0..(0.5 / DT) as usize {
+        w.step_with_forces(
+            DT,
+            |_, _| false,
+            |scene, state, h, f| {
+                ground.apply(scene, state, h, f)?;
+                let pose = state.body_q.host()?[index];
+                let s = ground.sample(pad).unwrap();
+                let (up, forward) = (pose.rotation * Vec3::Y, pose.rotation * local_forward);
+                if time == 0.0 {
+                    rest = [s.traction, s.force.dot(forward) / s.force.length()];
+                } else {
+                    let scale = s.shear.length();
+                    worst[0] = Real::max(worst[0], s.shear.dot(up).abs() / scale);
+                    worst[1] =
+                        Real::max(worst[1], (s.traction - s.shear.dot(forward)).abs() / scale);
+                }
+                time += h;
+                let velocity = if time <= 0.3 {
+                    Vec3::X * 0.05
+                } else {
+                    Vec3::ZERO
+                };
+                let spin = if time > 0.3 {
+                    Vec3::Z * 0.25
+                } else {
+                    Vec3::ZERO
+                };
+                if (time - 0.3).abs() < 0.5 * h {
+                    dragged = s.shear.length() / s.force.length();
+                }
+                let twist = state.body_qd.host()?[index];
+                f[index].linear = (velocity - twist.linear) * (MASS / h) + Vec3::Y * (MASS * G);
+                f[index].angular = (spin - twist.angular) * (MASS * SPIN / h);
+                Ok(())
+            },
+        )
+        .unwrap();
+    }
+    eprintln!(
+        "tilted belt: at rest traction {} with force along the belt {}; dragged shear/force {dragged}; worst out of plane {} traction error {}",
+        rest[0], rest[1], worst[0], worst[1]
+    );
+    assert!(
+        rest[0] == 0.0 && rest[1].abs() > 0.05,
+        "rest traction {rest:?}"
+    );
+    assert!(
+        dragged > 0.1,
+        "dragging mobilised shear {dragged} of the force"
+    );
+    assert!(
+        worst[0] < 1e-9,
+        "shear left the contact plane by {}",
+        worst[0]
+    );
+    assert!(
+        worst[1] < 1e-9,
+        "belt traction off the shear by {}",
+        worst[1]
+    );
+}
+
+#[test]
 fn overlapping_footprints_load_each_column_once_from_the_deepest() {
     const OFFSET: Real = 5e-5;
     let soil = BekkerSoil::loam();
@@ -444,6 +578,80 @@ fn rigid_wheel_settles_at_bekker_sinkage() {
         (sample.max_sinkage / bekker - 1.0).abs() < 0.03,
         "wheel sinkage {} vs Bekker closed form {bekker} m",
         sample.max_sinkage
+    );
+}
+
+#[test]
+fn belt_on_end_arcs_settles_at_the_bekker_balance() {
+    let soil = BekkerSoil::dry_sand();
+    let (length, width, radius, mass) = (2.4, 0.45, 0.3, 6000.0);
+    let mut w = world();
+    let belt = body(&mut w, mass, 1.0, Vec3::Y * 0.1, Quat::IDENTITY);
+    let mut shape = |geometry, pose| {
+        let mut desc = ColliderDesc::new(geometry);
+        desc.parent = Some(belt);
+        desc.pose = pose;
+        desc.memberships = 0;
+        desc.filter = 0;
+        w.scene.insert_collider(desc).unwrap()
+    };
+    let run = ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(0.5 * length, 0.1, 0.5 * width),
+    };
+    let arc = ColliderGeometry::Cylinder {
+        half_height: 0.5 * width,
+        radius,
+    };
+    let mut shapes = vec![shape(run, Transform::IDENTITY)];
+    for end in [1.0, -1.0] {
+        let at = Vec3::new(end * 0.5 * length, radius - 0.1, 0.0);
+        let turn = Quat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+        shapes.push(shape(arc.clone(), Transform::new(at, turn)));
+    }
+    let mut ground = SoilForces::flat(soil, [-3.025, -0.6], SPACING, [121, 25], 0.0).unwrap();
+    for &collider in &shapes {
+        let footprint = SoilFootprint {
+            collider,
+            width: Some(width),
+            belt: None,
+        };
+        ground.insert(&w.scene, footprint).unwrap();
+    }
+    settle(&mut w, &mut ground, belt, 3.0, 1.0);
+    let load = mass * G;
+    let carried = |z: Real| {
+        width * length * soil.pressure(z, width) + arc_load(&soil, radius, width, z, -1.0)
+    };
+    let (mut lo, mut hi) = (1e-6, radius);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        (lo, hi) = if carried(mid) < load {
+            (mid, hi)
+        } else {
+            (lo, mid)
+        };
+    }
+    let want = 0.5 * (lo + hi);
+    let samples: Vec<_> = shapes.iter().map(|&c| ground.sample(c).unwrap()).collect();
+    let force: Real = samples.iter().map(|s| s.force.y).sum();
+    for s in &samples {
+        eprintln!(
+            "belt footprint: {} columns, mean {} max {}, force {}",
+            s.columns, s.mean_sinkage, s.max_sinkage, s.force.y
+        );
+    }
+    eprintln!(
+        "belt run sinkage {} vs {want}, soil force {force} of {load}",
+        samples[0].mean_sinkage
+    );
+    assert!(
+        (force / load - 1.0).abs() < 1e-3,
+        "soil carries {force} of {load} N"
+    );
+    assert!(
+        (samples[0].mean_sinkage / want - 1.0).abs() < 0.005,
+        "belt run sinkage {} vs Bekker over the run and both arcs {want} m",
+        samples[0].mean_sinkage
     );
 }
 

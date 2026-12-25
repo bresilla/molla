@@ -1,0 +1,11 @@
+//! Drones: rotor thrust and drag, flight control and the orchard downwash.
+
+pub mod drone_orchard;
+pub mod quadrotor;
+
+use crate::catalog::Entry;
+
+pub const EXAMPLES: &[Entry] = &[
+    Entry::Scene(&quadrotor::SPEC),
+    Entry::App(&drone_orchard::APP),
+];

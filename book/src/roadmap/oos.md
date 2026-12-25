@@ -23,8 +23,8 @@ plain row-major weight slabs and run through native actuator kernels.
 
 ## Renderers and recording/replay
 
-molla has no renderer and no record/replay system. `bin/molla_cables` draws
-its showcases with its own small `wgpu` renderer, but it is a separate
+molla has no renderer and no record/replay system. The `examples/` package draws
+its examples with its own small `wgpu` renderer, but it is a separate
 package that nothing in the library depends on.
 
 ## Non-portable GPU features
