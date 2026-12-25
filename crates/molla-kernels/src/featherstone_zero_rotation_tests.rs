@@ -108,6 +108,7 @@ fn paired_rotation(xyz: bool) {
         "override local_position_rounding{rounding}\n\
         struct PositionPair {{ high:vec3<f32>, low:vec3<f32> }}\n\
         fn rounded(slot:u32,value:f32)->f32 {{return position_round(slot,value);}}\n\
+        fn rounded_fence(slot:u32,value:f32)->f32 {{return position_fence(slot,value);}}\n\
         fn two_sum(slot:u32,a:f32,b:f32)->vec2<f32> {{return position_sum(slot,a,b);}}\n\
         {}\n{rotation}\n{reference}\n{}",
         include_str!("../shaders/quaternion_precision.wgsl"),

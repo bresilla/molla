@@ -887,10 +887,10 @@ impl FeatherstoneProgram {
             source
         };
         let source = if local_coordinates {
-            assert_eq!(source.matches("fn coordinate_round(").count(), 1);
+            assert_eq!(source.matches("fn coordinate_fence(").count(), 1);
             format!(
                 "{}\n{}",
-                source.replace("fn coordinate_round(", "fn storage_coordinate_round("),
+                source.replace("fn coordinate_fence(", "fn storage_coordinate_fence("),
                 include_str!("../shaders/featherstone_shared_coordinate.wgsl")
             )
         } else {
@@ -1372,13 +1372,13 @@ fn native_sum_test_source(source: &str, paired_rates: bool, passes: Featherstone
             .replace("fn position_sum(", "fn storage_position_sum(")
             .replace("fn coordinate_sum(", "fn storage_coordinate_sum("),
         include_str!("../shaders/featherstone_native_sum.wgsl"),
-        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_round(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
+        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_fence(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
     );
     if paired_rates {
         let original =
-            "let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high);";
+            "let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high);";
         assert_eq!(source.matches(original).count(), 1);
-        let source = source.replace(original,"let high=position_round(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
+        let source = source.replace(original,"let high=position_fence(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
         if matches!(
             passes,
             FeatherstonePasses::UnrestrictedDriftNativePosition

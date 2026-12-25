@@ -24,7 +24,7 @@ fn mixed_dot_pair(begin: u32, row: MixedStopRow, values: ptr<function, StopScala
     let saved=atomicLoad(&coordinate_error[slot]);
     var value=vec2<f32>(0.0);
     for (var d=0u; d<6u; d++) {
-        let product=rounded(slot,row.gradient[d]*(*values)[row.joint][d]);
+        let product=rounded_fence(slot,row.gradient[d]*(*values)[row.joint][d]);
         let tail=fma(row.gradient[d],(*values)[row.joint][d],-product);
         let sum=two_sum(slot,value.x,product);
         value=two_sum(slot,sum.x,sum.y+value.y+tail);
@@ -408,7 +408,7 @@ fn mixed_projected_impulses(begin: u32, rows: u32,
             var sum=vec2<f32>((*velocity)[r],0.0);
             for (var c=0u;c<rows;c++) {
                 if c==r { continue; }
-                let product=rounded(slot,(*gram)[r][c]*(*impulses)[c]);
+                let product=rounded_fence(slot,(*gram)[r][c]*(*impulses)[c]);
                 let tail=fma((*gram)[r][c],(*impulses)[c],-product);
                 let high=two_sum(slot,sum.x,product);
                 sum=two_sum(slot,high.x,high.y+sum.y+tail);
@@ -422,7 +422,7 @@ fn mixed_projected_impulses(begin: u32, rows: u32,
         for (var r=0u;r<rows;r++) {
             var sum=vec2<f32>((*velocity)[r],0.0);
             for (var c=0u;c<rows;c++) {
-                let product=rounded(slot,(*gram)[r][c]*(*impulses)[c]);
+                let product=rounded_fence(slot,(*gram)[r][c]*(*impulses)[c]);
                 let tail=fma((*gram)[r][c],(*impulses)[c],-product);
                 let high=two_sum(slot,sum.x,product);
                 sum=two_sum(slot,high.x,high.y+sum.y+tail);

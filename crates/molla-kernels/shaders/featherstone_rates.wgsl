@@ -5,7 +5,7 @@ fn rate_add(a: vec2<f32>, b: vec2<f32>) -> vec2<f32> {
     return position_sum(rate_rounding_child,high.x,high.y+a.y+b.y);
 }
 fn rate_product(a: vec2<f32>, b: f32) -> vec2<f32> {
-    let high=position_round(rate_rounding_child,a.x*b);
+    let high=position_fence(rate_rounding_child,a.x*b);
     return position_sum(rate_rounding_child,high,fma(a.x,b,-high)+a.y*b);
 }
 fn rate_integrate(j: u32, k: u32, d: u32, acceleration: f32) -> f32 {

@@ -88,10 +88,10 @@ fn native_geometry_source(source: &str) -> String {
             .replace("fn position_sum(", "fn storage_position_sum(")
             .replace("fn coordinate_sum(", "fn storage_coordinate_sum("),
         include_str!("../shaders/featherstone_native_sum.wgsl"),
-        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_round(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
+        "fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high); }\nfn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> { let high=coordinate_fence(coord,a+b); let result=native_two_sum_with_high(a,b,high); atomicStore(&coordinate_error[coord],bitcast<u32>(result.y)); return result; }"
     );
-    let source=source.replace("let high=position_round(child,a+b); return native_two_sum_with_high(a,b,high);",
-        "let high=position_round(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
+    let source=source.replace("let high=position_fence(child,a+b); return native_two_sum_with_high(a,b,high);",
+        "let high=position_fence(child,a+b); let result=native_two_sum_with_high(a,b,high); return vec2<f32>(high,position_round(child,result.y));");
     source.replace("fn coordinate_sum(","fn native_coordinate_sum(")
         .replace("fn storage_coordinate_sum(","fn coordinate_sum(")
         .replace("fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> { let high=",

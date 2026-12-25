@@ -417,7 +417,8 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
             .next()
             .unwrap();
         format!(
-            "fn storage_coordinate_round{coordinate_helpers}\n{}\n{}\n{}",
+            "fn coordinate_round{}\n{}\n{}\n{}",
+            coordinate_helpers.replace("fn coordinate_fence(", "fn storage_coordinate_fence("),
             source
                 .replace("position_error", "coordinate_error")
                 .replace(
@@ -425,8 +426,8 @@ fn evaluate(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invoca
                     "outputs[gid.x]=coordinate_sum"
                 ),
             include_str!("../shaders/featherstone_shared_coordinate.wgsl")
-                .replace("fn coordinate_round(", "fn shared_coordinate_round("),
-            "override local_coordinate_rounding: bool = false;\nfn coordinate_round(coord: u32, value: f32) -> f32 { if local_coordinate_rounding { return shared_coordinate_round(coord,value); } return storage_coordinate_round(coord,value); }"
+                .replace("fn coordinate_fence(", "fn shared_coordinate_fence("),
+            "override local_coordinate_rounding: bool = false;\nfn coordinate_fence(coord: u32, value: f32) -> f32 { if local_coordinate_rounding { return shared_coordinate_fence(coord,value); } return storage_coordinate_fence(coord,value); }"
         )
     } else {
         source

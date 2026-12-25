@@ -94,7 +94,7 @@ fn named_functions(words: &[u32], names: &[&str]) -> BTreeMap<u32, String> {
 }
 
 pub(super) fn check_rounding_barriers(words: &[u32]) -> std::result::Result<(), &'static str> {
-    let helpers = named_functions(words, &["coordinate_round", "position_round"]);
+    let helpers = named_functions(words, &["coordinate_fence", "position_fence"]);
     if helpers.len() != 2 {
         return Err("missing rounding helpers");
     }

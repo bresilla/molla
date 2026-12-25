@@ -96,6 +96,7 @@ fn radial_difference(slot: u32, a: f32, b: f32) -> vec2<f32> {
     return vec2<f32>(value,(a-virtual_a)+(virtual_b-b));
 }
 fn rounded(slot: u32, value: f32) -> f32 { return radial_round(slot,value); }
+fn rounded_fence(slot: u32, value: f32) -> f32 { return radial_round(slot,value); }
 fn two_sum(slot: u32, a: f32, b: f32) -> vec2<f32> { return radial_difference(slot,a,-b); }
 fn weld_rotation(slot: u32, e: Endpoint, high: vec4<f32>, low: vec4<f32>) -> QuaternionPair {
     let local = QuaternionPair(high,low);

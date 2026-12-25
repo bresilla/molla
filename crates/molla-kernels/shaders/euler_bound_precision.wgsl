@@ -13,11 +13,11 @@ fn euler_pitch_cosine(slot: u32, high: vec2<f32>, low: vec2<f32>) -> vec2<f32> {
     let square=product_sum(slot,projection,projection);
     let square_low=square.y+2.0*dot(scaled_high,scaled_low)+dot(scaled_low,scaled_low);
     let root=rounded(slot,sqrt(square.x));
-    let root_square=rounded(slot,root*root);
+    let root_square=rounded_fence(slot,root*root);
     let high_residual=rounded(slot,square.x-root_square);
     let low_residual=rounded(slot,square_low-fma(root,root,-root_square));
     let root_low=rounded(slot,rounded(slot,high_residual+low_residual)/(2.0*root));
-    let value=rounded(slot,root*scale);
+    let value=rounded_fence(slot,root*scale);
     return two_sum(slot,value,fma(root,scale,-value)+root_low*scale);
 }
 fn euler_bounds_pair(slot: u32, initial: QuaternionPair, bounds: vec4<f32>, pitch_bounds: vec2<f32>, pitch_point: bool) -> EulerBounds {
