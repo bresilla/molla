@@ -621,25 +621,28 @@ fn long_chain_converges_with_under_one_retry_per_step() {
 
 #[test]
 fn non_finite_rates_take_the_euler_step() {
-    let (model, mut state) = cartpole();
-    state.joint_qd.host_mut().unwrap()[1] = Real::NAN;
-    let mut solver = symplectic();
-    let end = simulate(&model, &state, &mut solver, H, H, |_, _, _| {});
-    let euler = simulate(
-        &model,
-        &state,
-        &mut FeatherstoneSolver::new_cpu(),
-        H,
-        H,
-        |_, _, _| {},
-    );
-    let stats = solver.symplectic_stats();
-    assert_eq!(stats.fallbacks, 1);
-    assert!(stats.last_residual.is_nan());
-    let bits = |s: &State| -> Vec<u64> {
-        let q = s.joint_q.host().unwrap();
-        let qd = s.joint_qd.host().unwrap();
-        q.iter().chain(qd.iter()).map(|v| v.to_bits()).collect()
-    };
-    assert_eq!(bits(&end), bits(&euler));
+    for rate in [Real::NAN, 1e100, 1e155, 1e200] {
+        let (model, mut state) = cartpole();
+        state.joint_qd.host_mut().unwrap()[1] = rate;
+        let mut solver = symplectic();
+        let end = simulate(&model, &state, &mut solver, H, H, |_, _, _| {});
+        let euler = simulate(
+            &model,
+            &state,
+            &mut FeatherstoneSolver::new_cpu(),
+            H,
+            H,
+            |_, _, _| {},
+        );
+        let stats = solver.symplectic_stats();
+        eprintln!("hinge rate {rate:e}: {stats:?}");
+        assert_eq!(stats.fallbacks, 1, "hinge rate {rate:e}");
+        assert!(stats.last_residual.is_nan(), "hinge rate {rate:e}");
+        let bits = |s: &State| -> Vec<u64> {
+            let q = s.joint_q.host().unwrap();
+            let qd = s.joint_qd.host().unwrap();
+            q.iter().chain(qd.iter()).map(|v| v.to_bits()).collect()
+        };
+        assert_eq!(bits(&end), bits(&euler), "hinge rate {rate:e}");
+    }
 }
