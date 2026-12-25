@@ -498,7 +498,8 @@ impl ReactionWheels {
             wrenches[i].angular += total_torque;
             // Optional static & dynamic rotor imbalance jitter (`F = U_s Ω²`, `τ = U_d Ω²`).
             let omega_avg = 0.5 * (wheel.speed + step.omega_next);
-            wheel.rotor_phase = (wheel.rotor_phase + omega_avg * sub_dt).rem_euclid(std::f64::consts::TAU);
+            wheel.rotor_phase =
+                (wheel.rotor_phase + omega_avg * sub_dt).rem_euclid(std::f64::consts::TAU);
             let mut j_force = Vec3::ZERO;
             let mut j_torque = Vec3::ZERO;
             if wheel.imbalance.static_unbalance > 0.0 || wheel.imbalance.dynamic_unbalance > 0.0 {

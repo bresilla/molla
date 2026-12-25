@@ -4,13 +4,11 @@ The aircraft is one six-degree-of-freedom rigid body. Four motor-driven rotors
 apply thrust, lever-arm moments and opposite shaft torques. Its mesh follows
 the integrated body pose; neither position nor bank angle is animated.
 
-The current visual mesh is a textured **DJI Mavic 3** model by llirikslon,
-reduced/converted by Lexik and Krutnet under CC BY 4.0. Source credits, license,
-checksum and modifications are in [MAVIC_ATTRIBUTION.md](data/drone/MAVIC_ATTRIBUTION.md).
-It replaces the rejected procedural model. It is fitted to the existing simulated
-rotor positions/radii; it does not change the 5.6 kg orchard flight model into a
-calibrated or true-scale Mavic. Smooth normals and filtered texture mipmaps are
-rendered by wgpu; the source remains 12,701 triangles with separate propellers.
+The visual mesh is procedural geometry built in
+`examples/src/drones/drone_orchard/drone_asset.rs`: a shell, four arms, motors,
+landing skids, a camera and two-blade rotors. Hub spacing and blade radius come
+from the simulated quadrotor configuration, and each rotor turns with its
+propeller phase. The example reads no mesh files.
 
 ## Flight references
 
@@ -60,7 +58,7 @@ limits; an infeasible reference saturates rather than teleporting the vehicle.
 at the real rotor frames. Deposit those into `AirForces`, and sample the evolving
 air at the drone for hull drag. Acceleration toward +X pushes air toward -X;
 braking reverses that horizontal component. The orchard already performs this
-coupling. The isolated flight laboratory records the wrench but does not run a
+coupling. The `drone_flight` scene records the wrench but does not run a
 fluid grid. Propeller graphics use integrated shaft phase and opposite handedness.
 
 ## Run and verify
@@ -69,15 +67,15 @@ fluid grid. Propeller graphics use integrated shaft phase and opposite handednes
 make test-rotorcraft
 make test-rotorcraft-gpu
 make test-examples
-make example NAME=drone_orchard ARGS='--flight-lab --video artifacts/drone-flight/flight.mp4 --seconds 30'
-jq -e -f examples/scripts/verify_drone_flight.jq artifacts/drone-flight/flight.json
+make verify-example NAME=drone_flight
+make record-example NAME=drone_flight
 make example NAME=drone_orchard
 ```
 
-The 30-second laboratory shows lateral motion, forward motion, a diagonal return
-with yaw, ascent and gust rejection. Its sidecar JSON records position, velocity,
-orientation, rotor speeds, air reaction and tracking/settling acceptance. The
-orchard keeps its 78-second, 16-tree route and the existing leaf/wood parameters.
+The 30-second `drone_flight` scene shows lateral motion, forward motion, a diagonal return
+with yaw, ascent and gust rejection. Its checks cover the tracking error, the final
+hold, the thrust lean at the start and stop of each leg and the air reaction. The
+orchard keeps its 78-second, 16-tree route; `record` shows its first 24 s.
 
 ## Scope
 

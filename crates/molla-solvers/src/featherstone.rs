@@ -111,6 +111,7 @@ pub struct FeatherstoneSolver {
     joint_efforts: Vec<JointEffort>,
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
+    row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
     pub substeps: usize,
@@ -151,6 +152,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
 
@@ -277,6 +279,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
 
@@ -1001,6 +1004,11 @@ impl FeatherstoneSolver {
 }
 
 impl FeatherstoneSolver {
+    /// Friction row solves since the last call.
+    pub(crate) fn take_row_stats(&mut self) -> crate::rigid_rows::RowSolveStats {
+        std::mem::take(&mut self.row_stats)
+    }
+
     /// Contact samples from every substep of the latest step; impulses sum over time.
     pub fn contact_forces(&self) -> &[crate::penalty_contact::ContactForce] {
         &self.contact_forces
@@ -1411,6 +1419,7 @@ impl FeatherstoneSolver {
                     None,
                     mass_seed,
                     defer_constraints,
+                    &mut self.row_stats,
                 )?;
                 for reading in &mut self.contact_forces {
                     reading.sample_dt = dt;
@@ -1621,6 +1630,7 @@ fn cpu_step<'m>(
     activation: Option<&activation::ActiveSet>,
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
 ) -> Result<()> {
     match integrator {
         Integrator::Euler => cpu_euler_step(
@@ -1637,6 +1647,7 @@ fn cpu_step<'m>(
             activation,
             mass_seed,
             defer_constraints,
+            row_stats,
         ),
         Integrator::Rk4 => rk4::step(
             &rk4::Stages {
@@ -1674,6 +1685,7 @@ fn cpu_euler_step<'m>(
     activation: Option<&activation::ActiveSet>,
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -1692,6 +1704,7 @@ fn cpu_euler_step<'m>(
             activation,
             mass_seed,
             defer_constraints,
+            row_stats,
         )
     } else {
         cpu_step_inner::<true>(
@@ -1708,6 +1721,7 @@ fn cpu_euler_step<'m>(
             activation,
             mass_seed,
             defer_constraints,
+            row_stats,
         )
     }
 }
@@ -1726,6 +1740,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     activation: Option<&activation::ActiveSet>,
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
+    row_stats: &mut crate::rigid_rows::RowSolveStats,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
     if model.joint_count == 0 {
@@ -2113,8 +2128,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                         };
                         // The generalised force the rest of the subtree, gravity
                         // and contacts put on this DOF.
-                        let load = -sv_dot(s_k, p_a[j])
-                            + control_force.get(dof_g).copied().unwrap_or(0.0);
+                        let load =
+                            -sv_dot(s_k, p_a[j]) + control_force.get(dof_g).copied().unwrap_or(0.0);
                         // Backward Euler over drive and brake together under that
                         // load; the brake takes −c·q̇⁺ of the predicted rate, the
                         // drive the rest.
@@ -2295,10 +2310,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                                 let kj = active_idx[aj];
                                 let mut d_ij = sv_dot(s_ki, u_per_dof[j][kj]);
                                 if ai == aj {
-                                    d_ij += joint_armature
-                                        .get(dof_idx + ki)
-                                        .copied()
-                                        .unwrap_or(0.0);
+                                    d_ij +=
+                                        joint_armature.get(dof_idx + ki).copied().unwrap_or(0.0);
                                 }
                                 d_mat[ai * n_act + aj] = d_ij;
                             }
@@ -2638,8 +2651,10 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     joint_mass.export(mass_seed)?;
 
     if !defer_constraints
-        && crate::contact_friction::apply(model, state_out, &mut qd_new, dt, contact_forces)?
+        && let Some(stats) =
+            crate::contact_friction::apply(model, state_out, &mut qd_new, dt, contact_forces)?
     {
+        row_stats.absorb(stats);
         let corrected = qd_new.clone();
         let mut post_acceleration = vec![0.0; corrected.len()];
         if crate::joint_limits::has_mixed_stops(model, 0..model.joint_count, rigorous_distance)? {
@@ -2704,6 +2719,30 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         .host_mut()?
         .copy_from_slice(state_in.body_f.host()?);
     Ok(())
+}
+
+/// `state` with its joint coordinates advanced `dt` at its own rates and its
+/// body poses evaluated there.
+pub(crate) fn coast(model: &Model, state: &State, dt: Real) -> Result<State> {
+    let mut out = state.clone_host()?;
+    let mut q = state.joint_q.host()?.to_vec();
+    let mut rates = state.joint_qd.host()?.to_vec();
+    integration::integrate(
+        model,
+        0..model.joint_count,
+        state.joint_q.host()?,
+        state.joint_qd.host()?,
+        &vec![0.; model.joint_dof_total],
+        dt,
+        false,
+        true,
+        false,
+        &mut q,
+        &mut rates,
+    )?;
+    out.joint_q.host_mut()?.copy_from_slice(&q);
+    eval_fk(model, &mut out)?;
+    Ok(out)
 }
 
 /// Driver-authoritative joint coupling (the driver gets no reaction force):

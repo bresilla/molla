@@ -119,6 +119,7 @@ mod tests {
 
     /// Scenes that need a GPU adapter to build.
     const GPU_SCENES: &[&str] = &[
+        "apple_branch_break",
         "dam_break_boxes",
         "sensor_field",
         "camera_lights",

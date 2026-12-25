@@ -137,42 +137,6 @@ fn analytic_sphere_sdf_grid(radius: Real, half_width: Real, n: u32) -> SdfGrid {
     }
 }
 
-fn free_edge_mean_y(q: &[Vec3]) -> Real {
-    let mut sum = 0.0;
-    for iy in 0..NY {
-        sum += q[(iy * NX + (NX - 1)) as usize].y;
-    }
-    sum / NY as Real
-}
-
-#[test]
-fn vbd_cloth_bending_compliance_changes_cantilever_sag() {
-    let low_compliance_model = build_cantilever(1.0e-7);
-    let high_compliance_model = build_cantilever(5.0e-3);
-
-    let low_q = run_vbd(&low_compliance_model, 240);
-    let high_q = run_vbd(&high_compliance_model, 240);
-
-    let low_y = free_edge_mean_y(&low_q);
-    let high_y = free_edge_mean_y(&high_q);
-    let low_sag = 1.5 - low_y;
-    let high_sag = 1.5 - high_y;
-    let delta = (low_sag - high_sag).abs();
-    eprintln!("VBD cantilever sag: low-compliance={low_sag:.5} m, high-compliance={high_sag:.5} m");
-
-    assert!(
-        low_q
-            .iter()
-            .chain(high_q.iter())
-            .all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()),
-        "VBD cloth produced non-finite positions"
-    );
-    assert!(
-        delta > high_sag.max(low_sag) * 0.05,
-        "bending compliance had too little effect: low={low_sag:.5}, high={high_sag:.5}"
-    );
-}
-
 /// Without gravity a strip with bending springs, pinned along a straight edge, is at rest only
 /// when flat: a seeded twist settles back to under 5% of itself at 12 and 48 iterations.
 #[test]

@@ -538,7 +538,7 @@ impl Fixture {
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-coupled-response-gpu"]
 fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_response() {
-    use crate::coupled_constraints::{Domain, solve};
+    use crate::rigid_rows::{Domain, solve_gram};
     let engine = std::sync::Arc::new(Engine::new_gpu().unwrap());
     for scale in [0.01_f32, 1., 100.] {
         for cross in [false, true] {
@@ -570,7 +570,7 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                         let mut augmented = physical;
                         augmented[8] += rows[0].velocity[1] as f64;
                         let radius = if contact { 0.002 * scale as f64 } else { 0. };
-                        let expected = solve(
+                        let expected = solve_gram(
                             &augmented,
                             &[0.01, 0., free as f64],
                             &[
@@ -584,6 +584,7 @@ fn bounded_feedback_response_preserves_contact_capacity_and_physical_mass_respon
                                     upper: rows[0].velocity[3] as f64,
                                 },
                             ],
+                            &[0.0; 3],
                         )
                         .unwrap()
                         .impulses;

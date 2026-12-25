@@ -405,9 +405,9 @@ fn director_camera_pose(sim: &SpaceDockingSim) -> (Vec3, f64, f64, f64) {
         MissionPhase::Detumble | MissionPhase::FlyAround => (sp.lerp(cp, 0.45), 10.2, 0.40, 0.22),
         MissionPhase::ApproachAndExtend => (sp.lerp(cp, 0.32), 6.0, 0.32, 0.18),
         MissionPhase::FinalClosure => (sp.lerp(cp, 0.22), 3.6, 0.24, 0.15),
-        MissionPhase::SoftCaptureDamp
-        | MissionPhase::RingRetract
-        | MissionPhase::HardClamping => (sp + Vec3::new(0.22, 0.0, 0.0), 2.75, 0.18, 0.16),
+        MissionPhase::SoftCaptureDamp | MissionPhase::RingRetract | MissionPhase::HardClamping => {
+            (sp + Vec3::new(0.22, 0.0, 0.0), 2.75, 0.18, 0.16)
+        }
         MissionPhase::VestibulePressurize => (sp + Vec3::new(0.18, 0.0, 0.0), 3.1, 0.26, 0.20),
         MissionPhase::DepressurizeVent => (sp + Vec3::new(0.15, 0.0, 0.0), 4.6, 0.46, 0.28),
         MissionPhase::EmergencyBlowoff => (sp.lerp(cp, 0.40), 6.2, 0.36, 0.22),
@@ -630,7 +630,8 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             sim.step(SIM_DT)?;
             let t = sim.telemetry()?;
             if t.seal_verified && t.hooks_engaged == 12 && t.vestibule_pressure_kpa > 95.0 {
-                eq_err_kn = eq_err_kn.min((t.clamp_force_kn - (t.seal_force_kn + t.air_sep_force_kn)).abs());
+                eq_err_kn = eq_err_kn
+                    .min((t.clamp_force_kn - (t.seal_force_kn + t.air_sep_force_kn)).abs());
             }
             if t.venting_air {
                 balanced_vent_torque = balanced_vent_torque.max(t.vent_net_torque_nm);
@@ -674,7 +675,12 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                 let v = s.world.scene.body_velocity(b)?.linear;
                 p += v * m;
             }
-            if let Some(ps) = s.world.devices.space_env.slosh_momentum_world(s.chaser_slosh) {
+            if let Some(ps) = s
+                .world
+                .devices
+                .space_env
+                .slosh_momentum_world(s.chaser_slosh)
+            {
                 p += ps;
             }
             Ok(p)
@@ -694,7 +700,10 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                 sim_blow.trigger_emergency_blowoff()?;
                 triggered = true;
             }
-            if triggered && sim_blow.time_s - sim_blow.phase_start_s >= 0.45 && blowoff_rel_speed == 0.0 {
+            if triggered
+                && sim_blow.time_s - sim_blow.phase_start_s >= 0.45
+                && blowoff_rel_speed == 0.0
+            {
                 let vs = sim_blow.world.scene.body_velocity(sim_blow.station)?.linear;
                 let vc = sim_blow.world.scene.body_velocity(sim_blow.chaser)?.linear;
                 p_after = total_momentum(&sim_blow)?;
@@ -744,7 +753,11 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         for _ in 0..(62.0 / SIM_DT).ceil() as usize {
             sim_chaos.step(SIM_DT)?;
             let sp = sim_chaos.world.scene.body_pose(sim_chaos.station)?;
-            let port_flip_deg = (sp.rotation * Vec3::X).x.clamp(-1.0, 1.0).acos().to_degrees();
+            let port_flip_deg = (sp.rotation * Vec3::X)
+                .x
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees();
             max_port_flip_deg = max_port_flip_deg.max(port_flip_deg);
             if sim_chaos.phase == MissionPhase::FlyAround {
                 saw_flyaround = true;
@@ -813,28 +826,6 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         return Ok(());
     }
 
-    if let Some(path) = value("--verify") {
-        let mut sim = SpaceDockingSim::new(iss_leo)?;
-        let start = Instant::now();
-        let steps = (seconds / SIM_DT).ceil() as usize;
-        for _ in 0..steps {
-            sim.step(SIM_DT)?;
-        }
-        let report = build_report(&sim, start.elapsed().as_secs_f64())?;
-        if let Some(parent) = Path::new(path)
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, serde_json::to_string_pretty(&report)?)?;
-        println!("{report}");
-        if !sim.ever_soft_captured || !sim.ever_hard_clamped || !sim.ever_pressurized {
-            return Err("spacecraft failed to complete full mechanical docking & pressurization".into());
-        }
-        return Ok(());
-    }
-
     if let Some(path) = value("--video") {
         let mut sim = SpaceDockingSim::new(iss_leo)?;
         let mut capture = video_capture::Capture::new_with_title(
@@ -842,12 +833,16 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             "Molla | ISS IDSS Mechanical Docking",
         )?;
         let mut camera = default_camera();
-        let frames = (seconds * video_capture::FPS as f64).ceil() as usize;
-        let substeps_per_frame = ((1.0 / video_capture::FPS as f64) / SIM_DT).round() as usize;
-        let approach_still = Path::new(path).with_extension("approach.png");
-        let final_still = Path::new(path).with_extension("png");
+        let speed: f64 = value("--speed").unwrap_or("1").parse()?;
+        if !speed.is_finite() || speed <= 0.0 {
+            return Err("speed must be finite and positive".into());
+        }
+        let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
+        let substeps_per_frame = ((speed / video_capture::FPS as f64) / SIM_DT)
+            .round()
+            .max(1.0) as usize;
         let start = Instant::now();
-        for frame in 0..frames {
+        for _ in 0..frames {
             for _ in 0..substeps_per_frame {
                 sim.step(SIM_DT)?;
             }
@@ -857,13 +852,6 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             camera.yaw += (yaw - camera.yaw) * 0.06;
             camera.pitch += (pitch - camera.pitch) * 0.06;
 
-            let still = if frame == frames / 2 {
-                Some(approach_still.as_path())
-            } else if frame + 1 == frames {
-                Some(final_still.as_path())
-            } else {
-                None
-            };
             let mut vid_mode = CameraMode::AutoDirector;
             capture.frame(
                 |ui| {
@@ -875,15 +863,12 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                         });
                     paint_hud(&ctx, &sim, CameraMode::AutoDirector, false);
                 },
-                still,
+                None,
             )?;
         }
         let wall_s = start.elapsed().as_secs_f64();
         let report = build_report(&sim, wall_s)?;
-        std::fs::write(
-            Path::new(path).with_extension("json"),
-            serde_json::to_string_pretty(&report)?,
-        )?;
+        println!("{report}");
         capture.finish()?;
         println!(
             "VIDEO {path}: {frames} frames, {:.3} seconds, {}x{} at {} fps",
@@ -935,6 +920,6 @@ pub const APP: crate::catalog::App = crate::catalog::App {
     about: "Zero-g docking on RigidWorld: soft-capture ring, hard-capture hooks and vestibule pressurisation.",
     main,
     scene: None,
-    verify: Some(|| APP.run(&["--verify", "target/examples/space_docking.json"])),
-    record: Some(|path| APP.run(&["--video", &path.to_string_lossy()])),
+    verify: Some(|| APP.run(&["--validate-physics"])),
+    record: Some(|path| APP.run(&["--video", &path.to_string_lossy(), "--speed", "1.5"])),
 };

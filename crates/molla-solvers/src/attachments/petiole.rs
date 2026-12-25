@@ -43,8 +43,8 @@ impl Petiole {
         twist_to_bend: f64,
         damping_ratio: f64,
     ) -> Self {
-        let bending = joint_inertia(mass, leaf, length + 0.5 * leaf.length)[1]
-            * (TAU * bending_hz).powi(2);
+        let bending =
+            joint_inertia(mass, leaf, length + 0.5 * leaf.length)[1] * (TAU * bending_hz).powi(2);
         Self {
             length,
             bending,
@@ -205,7 +205,8 @@ pub(super) fn advance(
         let twist = axis * theta.dot(axis);
         let relative = omega - rest.angular_velocity;
         let relative_twist = axis * relative.dot(axis);
-        torque += (-d * arm).cross(held) - preload
+        torque += (-d * arm).cross(held)
+            - preload
             - (theta - twist) * petiole.bending
             - twist * petiole.torsion
             - (relative - relative_twist) * damping_bend

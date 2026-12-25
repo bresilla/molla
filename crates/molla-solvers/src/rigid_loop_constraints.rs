@@ -131,14 +131,17 @@ pub(crate) fn bounds(
     })
 }
 
+/// `state` gives the rows; `predicted`, the state the input rates reach, gives
+/// the curvature of each locked axis over the step.
 pub(crate) fn rows(
     scene: &RigidScene,
     state: &State,
+    predicted: Option<&State>,
     id: JointHandle,
     joint: &JointDesc,
     dt: f64,
 ) -> Result<Vec<Row>> {
-    axis_rows(scene, state, id, joint, dt, false)
+    axis_rows(scene, state, predicted, id, joint, dt, false)
 }
 
 pub(crate) fn velocity_rows(
@@ -148,25 +151,17 @@ pub(crate) fn velocity_rows(
     joint: &JointDesc,
     dt: f64,
 ) -> Result<Vec<Row>> {
-    axis_rows(scene, state, id, joint, dt, true)
+    axis_rows(scene, state, None, id, joint, dt, true)
 }
 
-fn axis_rows(
-    scene: &RigidScene,
-    state: &State,
-    id: JointHandle,
-    joint: &JointDesc,
-    dt: f64,
-    velocity_only: bool,
-) -> Result<Vec<Row>> {
-    let poses = state.body_q.host()?;
-    let velocities = state.body_qd.host()?;
-    let centers = scene.model().body_com.host()?;
-    let child = scene.body_index(joint.child).unwrap().index();
-    let parent = joint
-        .parent
-        .map(|body| scene.body_index(body).unwrap().index());
-    let frames = frames(joint);
+/// Parent joint frame, child joint frame, child translation in the parent
+/// frame and the rotation vector from parent to child frame.
+fn frame_error(
+    poses: &[Transform],
+    frames: [Transform; 2],
+    parent: Option<usize>,
+    child: usize,
+) -> (Transform, Transform, Vec3, Vec3) {
     let a = parent.map_or(frames[0], |body| poses[body].compose(&frames[0]));
     let b = poses[child].compose(&frames[1]);
     let translation = a.rotation.conjugate() * (b.position - a.position);
@@ -190,6 +185,33 @@ fn axis_rows(
     } else {
         vector * (2.0 * sine.atan2(relative.w) / sine)
     };
+    (a, b, translation, rotation)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn axis_rows(
+    scene: &RigidScene,
+    state: &State,
+    predicted: Option<&State>,
+    id: JointHandle,
+    joint: &JointDesc,
+    dt: f64,
+    velocity_only: bool,
+) -> Result<Vec<Row>> {
+    let poses = state.body_q.host()?;
+    let velocities = state.body_qd.host()?;
+    let centers = scene.model().body_com.host()?;
+    let child = scene.body_index(joint.child).unwrap().index();
+    let parent = joint
+        .parent
+        .map(|body| scene.body_index(body).unwrap().index());
+    let frames = frames(joint);
+    let (a, b, translation, rotation) = frame_error(poses, frames, parent, child);
+    let ahead = match predicted {
+        Some(state) => Some(frame_error(state.body_q.host()?, frames, parent, child)),
+        None => None,
+    };
+    let locked = scene.joint_locked_axes(id)?;
     let angle = rotation.length();
     let coefficient = if angle <= 0.25 {
         let square = angle * angle;
@@ -276,6 +298,7 @@ fn axis_rows(
                     rate: rate * sign,
                     feedback: None,
                     velocity_only: true,
+                    curvature: 0.0,
                 });
             }
         }
@@ -300,6 +323,16 @@ fn axis_rows(
                 rate: rate * sign,
                 feedback: None,
                 velocity_only: false,
+                curvature: ahead
+                    .filter(|_| locked.contains(axis))
+                    .map_or(0.0, |(_, _, t, r)| {
+                        let (change, scale) = if angular {
+                            (r[i % 3] - position, 1.0 + angle)
+                        } else {
+                            (t[i] - position, a.position.length() + b.position.length())
+                        };
+                        sign * crate::distance_constraints::equality_gap(change - dt * rate, scale)
+                    }),
             });
         }
         for (stiffness, damping, target, impulses, effort, acceleration) in motor
@@ -378,6 +411,7 @@ fn axis_rows(
                 target,
                 rate,
                 velocity_only: false,
+                curvature: 0.0,
                 feedback: Some(Feedback {
                     impulses,
                     diagonal,

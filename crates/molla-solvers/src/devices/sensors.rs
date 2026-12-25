@@ -83,9 +83,10 @@ impl WorldReadout {
                 1.0
             };
             let key: [Option<ShapeId>; 2] = sample.colliders;
-            let same = self.contacts.iter().position(|c| {
-                c.shapes == key && (c.point - sample.point).length() < MERGE_RADIUS
-            });
+            let same = self
+                .contacts
+                .iter()
+                .position(|c| c.shapes == key && (c.point - sample.point).length() < MERGE_RADIUS);
             let force = sample.force_on_b * weight;
             match same {
                 Some(i) => {

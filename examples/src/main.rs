@@ -190,7 +190,19 @@ fn record(options: &Options) -> Result<()> {
     let record = app
         .record
         .ok_or_else(|| format!("{} has no headless recording", app.name))?;
-    record(Path::new(video))
+    record(Path::new(video))?;
+    let log = Path::new(video).with_extension("ffmpeg.log");
+    if log.exists() {
+        std::fs::remove_file(log)?;
+    }
+    std::fs::write(
+        Path::new(video).with_extension("txt"),
+        format!(
+            "{}\nHeadless recording of the app; `molla-examples verify {}` runs its checks.\n",
+            app.about, app.name
+        ),
+    )?;
+    Ok(())
 }
 
 fn run(args: &[String]) -> Result<()> {

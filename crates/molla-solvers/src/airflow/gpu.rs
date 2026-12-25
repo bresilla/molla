@@ -286,7 +286,9 @@ impl GpuAir {
     /// the whole air mass by the change in background wind.
     pub fn set_background(&mut self, ambient: Vec3, gust_strength: f64) -> Result<()> {
         if !ambient.is_finite() || !gust_strength.is_finite() || gust_strength < 0.0 {
-            return Err(invalid("background wind must be finite with non-negative gusts"));
+            return Err(invalid(
+                "background wind must be finite with non-negative gusts",
+            ));
         }
         self.drive += ambient - self.config.ambient;
         self.config.ambient = ambient;
@@ -341,8 +343,7 @@ impl GpuAir {
         let lanes: Vec<i32> = bytemuck::cast_slice(&molla_core::gpu_readback!(slice)).to_vec();
         self.boundary_staging.unmap();
         let vector = |k: usize| {
-            Vec3::new(lanes[k] as f64, lanes[k + 1] as f64, lanes[k + 2] as f64)
-                * REACTION_QUANTUM
+            Vec3::new(lanes[k] as f64, lanes[k + 1] as f64, lanes[k + 2] as f64) * REACTION_QUANTUM
         };
         Ok((vector(0), vector(4)))
     }
@@ -412,7 +413,13 @@ impl GpuAir {
         }
         let packed: Vec<Vec<[f32; 4]>> = spans
             .iter()
-            .map(|span| forces.values[span.clone()].iter().copied().map(pack).collect())
+            .map(|span| {
+                forces.values[span.clone()]
+                    .iter()
+                    .copied()
+                    .map(pack)
+                    .collect()
+            })
             .collect();
         for values in &packed {
             finite(bytemuck::cast_slice(values))?;

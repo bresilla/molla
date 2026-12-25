@@ -215,6 +215,8 @@ fn membranes_bending_and_viscosity_match_the_cpu() {
     assert!(gap < TOLERANCE, "CPU-GPU gap {gap}");
 }
 
+/// Two springs at half their rest length between pinned ends, stiffer (k = 1e5) than the
+/// inertia of the middle particle (m / h² = 5760), so only the PSD clamp keeps the block convex.
 fn compressed_pair() -> Scene {
     let mut b = ModelBuilder::new();
     b.set_world_gravity(WorldId(0), Vec3::ZERO);
@@ -224,8 +226,8 @@ fn compressed_pair() -> Scene {
     let c = b.add_particle(Vec3::new(0.5, 1.0, 0.0), 0.1, 0.01, WorldId(0));
     b.pin_particle(a);
     b.pin_particle(c);
-    b.add_distance_constraint(a, p, 1.0, 1.0e-3, 10.0);
-    b.add_distance_constraint(p, c, 1.0, 1.0e-3, 10.0);
+    b.add_distance_constraint(a, p, 1.0, 1.0e-5, 10.0);
+    b.add_distance_constraint(p, c, 1.0, 1.0e-5, 10.0);
     Scene {
         model: b.build().unwrap(),
         body_velocity: None,
