@@ -3,6 +3,7 @@
 pub mod sand_castle;
 pub mod sand_collapse;
 pub mod sand_collapse_gate;
+pub mod sand_field;
 pub mod sand_footprint;
 pub mod sand_footprint_fine;
 pub mod sand_impact;
@@ -30,4 +31,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sand_footprint::SPEC),
     Entry::Scene(&sand_footprint_fine::SPEC),
     Entry::Scene(&sand_castle::SPEC),
+    Entry::Scene(&sand_field::SPEC),
 ];

@@ -1,6 +1,7 @@
 struct Transform { position: vec4<f32>, rotation: vec4<f32> }
 struct Body { com: vec4<f32>, response: vec4<u32> }
 struct Acceleration { linear: vec4<f32>, angular: vec4<f32> }
+struct Velocity { linear: vec4<f32>, angular: vec4<f32> }
 struct Art { first: u32, width: u32, mass: u32, projected: u32 }
 struct Row { point: vec4<f32>, normal: vec4<f32>, coefficients: vec4<f32>, endpoints: vec4<u32>,
     relative: vec4<f32>, surface: vec4<f32>, force: vec4<f32>, penalty: vec4<f32> }
@@ -41,6 +42,7 @@ struct Params { arts: u32, bodies: u32, contacts: u32, islands: u32, rows: u32, 
 @group(0) @binding(30) var<storage, read> predictor_delta: array<f32>;
 @group(0) @binding(31) var<storage, read> boundary_acceleration: array<Acceleration>;
 @group(0) @binding(32) var<storage, read_write> predicted_contacts: array<vec2<u32>>;
+@group(0) @binding(33) var<storage, read> velocities: array<Velocity>;
 var<workgroup> wg_round: array<atomic<u32>, 64>;
 var<private> wg_lane: u32 = 0u;
 const NONE: u32 = 0xffffffffu;
@@ -115,6 +117,26 @@ fn boundary_change(body: u32, point: vec3<f32>) -> vec3<f32> {
     let center = poses[boundary].position.xyz + rotate(poses[boundary].rotation, bodies[boundary].com.xyz);
     let acceleration = boundary_acceleration[boundary];
     return (acceleration.linear.xyz + cross(acceleration.angular.xyz, point - center)) * step_size[0];
+}
+// Offset along the row normal that moves the point onto the mean plane of
+// its collider pair's loaded rows in the island, zero when their normals differ.
+fn plane_shift(island: u32, row: Row) -> f32 {
+    var reference = vec3<f32>(0.0); var sum = 0.0; var count = 0u;
+    for (var c = 0u; c < counts[island]; c += 1u) {
+        let index = indices[island * u.contacts + c];
+        if (index >= u.rows) { continue; }
+        let peer = rows[index];
+        if (peer.normal.w <= 0.0 || any(peer.endpoints.xy != row.endpoints.xy)) { continue; }
+        if (count == 0u) { reference = peer.normal.xyz; }
+        if (dot(peer.normal.xyz, reference) < 1.0 - 1e-6) { return 0.0; }
+        sum += dot(peer.point.xyz, reference); count += 1u;
+    }
+    if (count == 0u) { return 0.0; }
+    return sum / f32(count) - dot(row.point.xyz, row.normal.xyz);
+}
+// Contact point of a slot, moved onto its pair plane.
+fn slot_point(slot: u32, row: Row) -> vec3<f32> {
+    return row.point.xyz + row.normal.xyz * directions[width() * slot].w;
 }
 fn column(body: u32, art: u32, point: vec3<f32>, direction: vec3<f32>, k: u32) -> f32 {
     if (body == NONE) { return 0.0; }
@@ -243,12 +265,25 @@ fn geometry(@builtin(global_invocation_id) id: vec3<u32>) {
         free[3u*slot+2u] = dot(second,slip);
         return;
     }
-    directions[2u * slot] = vec4<f32>(first, 0.0); directions[2u * slot + 1u] = vec4<f32>(second, 0.0);
+    let shift = select(0.0, plane_shift(island, row), row.normal.w > 0.0);
+    var spin = vec3<f32>(0.0);
+    for (var side = 0u; side < 2u; side += 1u) {
+        let body = row.endpoints[side + 2u];
+        if (body == NONE) { continue; }
+        if (body >= u.bodies) { atomicOr(&status, INPUT); return; }
+        if (bodies[body].com.w == 0.0) { continue; }
+        let angular = velocities[body].angular.xyz;
+        if (!finite3(angular)) { atomicOr(&status, NONFINITE); return; }
+        spin += select(-angular, angular, side == 1u);
+    }
+    let moved = slip + cross(spin, normal * shift);
+    if (!finite(shift) || !finite3(moved)) { atomicOr(&status, NONFINITE); return; }
+    directions[2u * slot] = vec4<f32>(first, shift); directions[2u * slot + 1u] = vec4<f32>(second, 0.0);
     let cap = row.coefficients.xy * (row.normal.w * dt);
     if (!finite(cap.x) || !finite(cap.y) || (row.coefficients.x > 0.0 && cap.x < 1.17549435e-38)
         || (row.coefficients.y > 0.0 && cap.y < 1.17549435e-38)) { atomicOr(&status, NONFINITE); return; }
     set_data(slot,0u,cap.x); set_data(slot,1u,cap.y);
-    set_data(slot,2u,dot(first,slip)); set_data(slot,3u,dot(second,slip));
+    set_data(slot,2u,dot(first,moved)); set_data(slot,3u,dot(second,moved));
 }
 
 @compute @workgroup_size(64)
@@ -296,9 +331,9 @@ fn project(@builtin(global_invocation_id) id: vec3<u32>) {
             if (index >= u.rows) {
                 if (r%width() == 0u) { projected = scalar_jacobians[(index-u.rows)*u.dofs+art.first+k]; }
             } else {
-                let row = rows[index];
-                projected = column(row.endpoints.w, art_index, row.point.xyz, direction, k)
-                    - column(row.endpoints.z, art_index, row.point.xyz, direction, k);
+                let row = rows[index]; let point = slot_point(slot, row);
+                projected = column(row.endpoints.w, art_index, point, direction, k)
+                    - column(row.endpoints.z, art_index, point, direction, k);
             }
             if (!finite(projected)) { atomicOr(&status, NONFINITE); return; }
             scratch[p+r*n+k] = projected;
@@ -325,9 +360,9 @@ fn assemble(@builtin(global_invocation_id) id: vec3<u32>) {
         var velocity = free[island*stride+r];
         if u.impact == 0u && block_kinds[slot] == 0u { velocity = data(slot,2u+r%2u); }
         if block_kinds[slot] == 0u {
-            let row = rows[indices[slot]];
+            let row = rows[indices[slot]]; let point = slot_point(slot, row);
             velocity += dot(directions[width()*slot + r%width()].xyz,
-                boundary_change(row.endpoints.w, row.point.xyz) - boundary_change(row.endpoints.z, row.point.xyz));
+                boundary_change(row.endpoints.w, point) - boundary_change(row.endpoints.z, point));
         }
         if u.impact != 3u {
         for (var member = begin; member < end; member += 1u) {

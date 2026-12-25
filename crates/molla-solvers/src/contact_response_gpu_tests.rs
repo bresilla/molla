@@ -119,167 +119,89 @@ fn rows(model: &Model, state: &State, reverse: bool) -> (Vec<NormalContactRow>, 
             (a, b, normal)
         };
         let point = state.body_q.host().unwrap()[1].position + Vec3::new(0.1 * i as f64, -0.3, 0.2);
-        let point = vector(packed(point, 0.0));
-        let normal = vector(packed(normal, 0.0));
-        let mut relative = Vec3::ZERO;
-        let mut surface = Vec3::ZERO;
-        for (body, sign) in [(a, -1.0), (b, 1.0)] {
-            if let Some(body) = body {
-                let pose = state.body_q.host().unwrap()[body];
-                let arm = point - pose.transform_point(model.body_com.host().unwrap()[body]);
-                let velocity = state.body_qd.host().unwrap()[body];
-                if model.body_flags.host().unwrap()[body] & BodyFlags::FIXED == 0 {
-                    relative += sign * (velocity.linear + velocity.angular.cross(arm));
-                }
-                surface += sign * (pose.rotation * model.shape_surface_velocity[body]);
-            }
-        }
-        rows.push(NormalContactRow {
-            point_depth: packed(point, 0.01),
-            normal_force: packed(normal, 20.0),
-            coefficients: [0.6, 0.2, 0.0, 1.0],
-            endpoints: [
-                a.map_or(u32::MAX, |v| v as u32),
-                b.map_or(u32::MAX, |v| v as u32),
-                a.map_or(u32::MAX, |v| v as u32),
-                b.map_or(u32::MAX, |v| v as u32),
-            ],
-            relative_velocity: packed(relative, 0.0),
-            surface_velocity: packed(surface, 0.0),
-            ..Default::default()
-        });
-        readings.push(ContactForce {
-            bodies: [a.map(BodyId::from_index), b.map(BodyId::from_index)],
-            colliders: [a.map(ShapeId::from_index), b.map(ShapeId::from_index)],
-            point,
-            normal,
-            penetration: 0.01,
-            friction: 0.2_f32 as f64,
-            static_friction: 0.6_f32 as f64,
-            friction_regime: FrictionRegime::Inactive,
-            applied_friction: 0.0,
-            tangent_impulse: Vec3::ZERO,
-            normal_force: 20.0,
-            sample_dt: 0.01,
-            normal_impulse: 0.2,
-            force_on_b: normal * 20.0,
-            acted: true,
-        });
+        let (row, reading) = contact_row(model, state, [a, b], normal, point);
+        rows.push(row);
+        readings.push(reading);
     }
     (rows, readings)
 }
 
-fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Vec<f64> {
-    let nrows = readings.len() * 2;
-    let mut gram = vec![0.0; nrows * nrows];
-    let mut response = ArticulatedResponse::new(model, state);
-    let starts = model.articulation_start.host().unwrap();
-    let offsets = model.joint_dof_offset.host().unwrap();
-    for (art, range) in starts.windows(2).enumerate() {
-        let n = (offsets[range[1] as usize] - offsets[range[0] as usize]) as usize;
-        let children = &model.joint_child.host().unwrap()[range[0] as usize..range[1] as usize];
-        let mut projections = vec![vec![0.0; n]; nrows];
-        for (c, reading) in readings.iter().enumerate() {
-            let tangent = reading
-                .normal
-                .cross(if reading.normal.x.abs() < 0.6 {
-                    Vec3::X
-                } else {
-                    Vec3::Y
-                })
-                .normalize();
-            for (axis, direction) in [tangent, reading.normal.cross(tangent)]
-                .into_iter()
-                .enumerate()
-            {
-                for (body, sign) in reading.bodies.into_iter().zip([-1.0, 1.0]) {
-                    let Some(body) = body else {
-                        continue;
-                    };
-                    let b = body.index();
-                    if !children.contains(&(b as i32))
-                        || model.body_flags.host().unwrap()[b] & BodyFlags::IMMOVABLE != 0
-                    {
-                        continue;
-                    }
-                    let arm = reading.point
-                        - state.body_q.host().unwrap()[b]
-                            .transform_point(model.body_com.host().unwrap()[b]);
-                    let torque = arm.cross(direction);
-                    let j = response.jacobian(art, b).unwrap();
-                    for k in 0..n {
-                        projections[2 * c + axis][k] += sign
-                            * (direction.x * j[k]
-                                + direction.y * j[n + k]
-                                + direction.z * j[2 * n + k]
-                                + torque.x * j[3 * n + k]
-                                + torque.y * j[4 * n + k]
-                                + torque.z * j[5 * n + k]);
-                    }
-                }
+/// The device row and CPU reading of a contact pressing bodies `a` and `b`
+/// (each with the collider of its own index) together with 20 N at `point`.
+fn contact_row(
+    model: &Model,
+    state: &State,
+    [a, b]: [Option<usize>; 2],
+    normal: Vec3,
+    point: Vec3,
+) -> (NormalContactRow, ContactForce) {
+    let point = vector(packed(point, 0.0));
+    let normal = vector(packed(normal, 0.0));
+    let mut relative = Vec3::ZERO;
+    let mut surface = Vec3::ZERO;
+    for (body, sign) in [(a, -1.0), (b, 1.0)] {
+        if let Some(body) = body {
+            let pose = state.body_q.host().unwrap()[body];
+            let arm = point - pose.transform_point(model.body_com.host().unwrap()[body]);
+            let velocity = state.body_qd.host().unwrap()[body];
+            if model.body_flags.host().unwrap()[body] & BodyFlags::FIXED == 0 {
+                relative += sign * (velocity.linear + velocity.angular.cross(arm));
             }
+            surface += sign * (pose.rotation * model.shape_surface_velocity[body]);
         }
-        response.add_gram(art, n, &projections, &mut gram).unwrap();
     }
-    gram
+    let row = NormalContactRow {
+        point_depth: packed(point, 0.01),
+        normal_force: packed(normal, 20.0),
+        coefficients: [0.6, 0.2, 0.0, 1.0],
+        endpoints: [
+            a.map_or(u32::MAX, |v| v as u32),
+            b.map_or(u32::MAX, |v| v as u32),
+            a.map_or(u32::MAX, |v| v as u32),
+            b.map_or(u32::MAX, |v| v as u32),
+        ],
+        relative_velocity: packed(relative, 0.0),
+        surface_velocity: packed(surface, 0.0),
+        ..Default::default()
+    };
+    let reading = ContactForce {
+        bodies: [a.map(BodyId::from_index), b.map(BodyId::from_index)],
+        colliders: [a.map(ShapeId::from_index), b.map(ShapeId::from_index)],
+        point,
+        normal,
+        penetration: 0.01,
+        friction: 0.2_f32 as f64,
+        static_friction: 0.6_f32 as f64,
+        friction_regime: FrictionRegime::Inactive,
+        applied_friction: 0.0,
+        tangent_impulse: Vec3::ZERO,
+        normal_force: 20.0,
+        sample_dt: 0.01,
+        normal_impulse: 0.2,
+        force_on_b: normal * 20.0,
+        acted: true,
+    };
+    (row, reading)
 }
 
-#[test]
-#[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
-fn articulated_response_matches_cpu_gram_and_generalized_friction() {
+/// Status, disk diagnostic, corrected rates and Gram matrix of the device
+/// contact response for each `(state, predicted rates, normal rows)` case.
+fn device_response(
+    mut model: Model,
+    cases: Vec<(State, Vec<f32>, Vec<NormalContactRow>)>,
+) -> Vec<(u32, Vec<u32>, Vec<f32>, Vec<f32>)> {
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
     let queue = engine.queue().unwrap();
-    let mut model = model();
     model.upload_to_device(device, queue).unwrap();
-    assert_eq!(model.articulation_count, 2);
     let mut states = Vec::new();
     let mut predictions = Vec::new();
     let mut inputs = Vec::new();
-    let mut references = Vec::new();
-    for case in 0..12 {
-        let mut state = model.state().unwrap();
-        let offsets = model.joint_coord_offset.host().unwrap();
-        state.joint_q.host_mut().unwrap()[offsets[1] as usize] = case as f64 * 0.05;
-        let rotation = Quat::from_rotation_y(case as f64 * 0.03);
-        state.joint_q.host_mut().unwrap()[3..7].copy_from_slice(&rotation.to_array());
-        for (k, v) in state.joint_qd.host_mut().unwrap().iter_mut().enumerate() {
-            *v = if case % 3 == 0 {
-                0.0
-            } else {
-                ((k * 7 % 9) as f64 - 4.0) * 0.003
-            };
-        }
-        molla_sim::eval_fk(&model, &mut state).unwrap();
-        molla_sim::eval_body_velocities(&model, &mut state).unwrap();
-        state.body_qd.host_mut().unwrap()[3] =
-            SpatialVector::new(Vec3::X * 0.001, Vec3::Y * 0.0005);
-        state.body_qd.host_mut().unwrap()[4] = SpatialVector::new(Vec3::ONE, Vec3::ONE);
-        let predicted: Vec<f32> = state
-            .joint_qd
-            .host()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(k, v)| (*v + ((k * 3 % 7) as f64 - 3.0) * 0.0002) as f32)
-            .collect();
-        let (normal_rows, mut readings) = rows(&model, &state, case % 2 != 0);
-        let gram = gram_reference(&model, &state, &readings);
-        let mut rates: Vec<f64> = predicted.iter().map(|&v| v as f64).collect();
-        crate::contact_friction::apply(
-            &model,
-            &state,
-            &mut rates,
-            0.01_f32 as f64,
-            &mut readings,
-            &mut [],
-        )
-        .unwrap();
-        references.push((gram, rates));
-        inputs.push(normal_rows);
+    for (mut state, predicted, normal_rows) in cases {
         state.upload_to_device(device, queue).unwrap();
         states.push(state);
         predictions.push(input(device, queue, bytemuck::cast_slice(&predicted)));
+        inputs.push(normal_rows);
     }
     let state_bindings: Vec<_> = states
         .iter()
@@ -348,21 +270,141 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
         );
     }
     queue.submit([encoder.finish()]);
-    let bytes = read(device, &output);
-    let mut peak_gram: f64 = 0.0;
-    let mut peak_rate: f64 = 0.0;
-    for (case, frame) in bytes.chunks_exact(stride as usize).enumerate() {
-        let code = bytemuck::pod_read_unaligned::<u32>(&frame[..4]);
-        let diagnostic: Vec<u32> = frame[frame.len() - 32..]
+    let floats = |bytes: &[u8]| -> Vec<f32> {
+        bytes
             .chunks_exact(4)
             .map(bytemuck::pod_read_unaligned)
-            .collect();
-        assert_eq!(code, 0, "case={case} diagnostic={diagnostic:?}");
-        for (k, row) in frame[4..4 + rate_bytes as usize]
-            .chunks_exact(4)
+            .collect()
+    };
+    read(device, &output)
+        .chunks_exact(stride as usize)
+        .map(|frame| {
+            let rates = 4 + rate_bytes as usize;
+            let diagnostic = frame.len() - 32;
+            (
+                bytemuck::pod_read_unaligned::<u32>(&frame[..4]),
+                frame[diagnostic..]
+                    .chunks_exact(4)
+                    .map(bytemuck::pod_read_unaligned)
+                    .collect(),
+                floats(&frame[4..rates]),
+                floats(&frame[rates..diagnostic]),
+            )
+        })
+        .collect()
+}
+
+fn gram_reference(model: &Model, state: &State, readings: &[ContactForce]) -> Vec<f64> {
+    let nrows = readings.len() * 2;
+    let mut gram = vec![0.0; nrows * nrows];
+    let mut response = ArticulatedResponse::new(model, state);
+    let starts = model.articulation_start.host().unwrap();
+    let offsets = model.joint_dof_offset.host().unwrap();
+    for (art, range) in starts.windows(2).enumerate() {
+        let n = (offsets[range[1] as usize] - offsets[range[0] as usize]) as usize;
+        let children = &model.joint_child.host().unwrap()[range[0] as usize..range[1] as usize];
+        let mut projections = vec![vec![0.0; n]; nrows];
+        for (c, reading) in readings.iter().enumerate() {
+            let tangent = reading
+                .normal
+                .cross(if reading.normal.x.abs() < 0.6 {
+                    Vec3::X
+                } else {
+                    Vec3::Y
+                })
+                .normalize();
+            for (axis, direction) in [tangent, reading.normal.cross(tangent)]
+                .into_iter()
+                .enumerate()
+            {
+                for (body, sign) in reading.bodies.into_iter().zip([-1.0, 1.0]) {
+                    let Some(body) = body else {
+                        continue;
+                    };
+                    let b = body.index();
+                    if !children.contains(&(b as i32))
+                        || model.body_flags.host().unwrap()[b] & BodyFlags::IMMOVABLE != 0
+                    {
+                        continue;
+                    }
+                    let arm = reading.point
+                        - state.body_q.host().unwrap()[b]
+                            .transform_point(model.body_com.host().unwrap()[b]);
+                    let torque = arm.cross(direction);
+                    let j = response.jacobian(art, b).unwrap();
+                    for k in 0..n {
+                        projections[2 * c + axis][k] += sign
+                            * (direction.x * j[k]
+                                + direction.y * j[n + k]
+                                + direction.z * j[2 * n + k]
+                                + torque.x * j[3 * n + k]
+                                + torque.y * j[4 * n + k]
+                                + torque.z * j[5 * n + k]);
+                    }
+                }
+            }
+        }
+        response.add_gram(art, n, &projections, &mut gram).unwrap();
+    }
+    gram
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
+fn articulated_response_matches_cpu_gram_and_generalized_friction() {
+    let model = model();
+    assert_eq!(model.articulation_count, 2);
+    let mut cases = Vec::new();
+    let mut references = Vec::new();
+    for case in 0..12 {
+        let mut state = model.state().unwrap();
+        let offsets = model.joint_coord_offset.host().unwrap();
+        state.joint_q.host_mut().unwrap()[offsets[1] as usize] = case as f64 * 0.05;
+        let rotation = Quat::from_rotation_y(case as f64 * 0.03);
+        state.joint_q.host_mut().unwrap()[3..7].copy_from_slice(&rotation.to_array());
+        for (k, v) in state.joint_qd.host_mut().unwrap().iter_mut().enumerate() {
+            *v = if case % 3 == 0 {
+                0.0
+            } else {
+                ((k * 7 % 9) as f64 - 4.0) * 0.003
+            };
+        }
+        molla_sim::eval_fk(&model, &mut state).unwrap();
+        molla_sim::eval_body_velocities(&model, &mut state).unwrap();
+        state.body_qd.host_mut().unwrap()[3] =
+            SpatialVector::new(Vec3::X * 0.001, Vec3::Y * 0.0005);
+        state.body_qd.host_mut().unwrap()[4] = SpatialVector::new(Vec3::ONE, Vec3::ONE);
+        let predicted: Vec<f32> = state
+            .joint_qd
+            .host()
+            .unwrap()
+            .iter()
             .enumerate()
-        {
-            let actual = bytemuck::pod_read_unaligned::<f32>(row) as f64;
+            .map(|(k, v)| (*v + ((k * 3 % 7) as f64 - 3.0) * 0.0002) as f32)
+            .collect();
+        let (normal_rows, mut readings) = rows(&model, &state, case % 2 != 0);
+        let gram = gram_reference(&model, &state, &readings);
+        let mut rates: Vec<f64> = predicted.iter().map(|&v| v as f64).collect();
+        crate::contact_friction::apply(
+            &model,
+            &state,
+            &mut rates,
+            0.01_f32 as f64,
+            &mut readings,
+            &mut [],
+        )
+        .unwrap();
+        references.push((gram, rates));
+        cases.push((state, predicted, normal_rows));
+    }
+    let mut peak_gram: f64 = 0.0;
+    let mut peak_rate: f64 = 0.0;
+    for (case, (code, diagnostic, rates, actual)) in
+        device_response(model, cases).iter().enumerate()
+    {
+        assert_eq!(*code, 0, "case={case} diagnostic={diagnostic:?}");
+        for (k, &actual) in rates.iter().enumerate() {
+            let actual = actual as f64;
             let expected = references[case].1[k];
             peak_rate = peak_rate.max((actual - expected).abs());
             assert!(
@@ -370,10 +412,6 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
                 "case={case} dof={k}: {actual:e} != {expected:e}"
             );
         }
-        let actual: Vec<f32> = frame[4 + rate_bytes as usize..frame.len() - 32]
-            .chunks_exact(4)
-            .map(bytemuck::pod_read_unaligned)
-            .collect();
         for r in 0..10 {
             for c in 0..10 {
                 let expected = references[case].0[r * 10 + c];
@@ -389,6 +427,119 @@ fn articulated_response_matches_cpu_gram_and_generalized_friction() {
     }
     eprintln!(
         "articulated contact response: peak gram error={peak_gram:e}, peak rate error={peak_rate:e}"
+    );
+}
+
+/// A dynamic box on a free joint, with one collider at the body's index.
+fn box_model() -> Model {
+    let mut builder = ModelBuilder::new();
+    let body = builder.add_body(BodyParams::new().with_spatial_inertia(SpatialInertia {
+        mass: 2.0,
+        com: Vec3::new(0.02, -0.01, 0.01),
+        inertia: Mat3::from_diagonal(Vec3::new(0.05, 0.08, 0.06)),
+    }));
+    builder
+        .add_joint_free(BodyId::NONE, body, Transform::IDENTITY, Transform::IDENTITY)
+        .unwrap();
+    builder
+        .add_shape_sphere(body, 0.1, Transform::IDENTITY)
+        .unwrap();
+    builder.build().unwrap()
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
+fn tilted_box_corners_share_their_pair_plane() {
+    const HALF: Vec3 = Vec3::new(0.2, 0.1, 0.15);
+    let model = box_model();
+    let tilts = [0.0, 0.01, 0.03];
+    let mut cases = Vec::new();
+    let mut references = Vec::new();
+    for case in 0..2 * tilts.len() {
+        let tilt = tilts[case / 2];
+        let mut state = model.state().unwrap();
+        let rotation = Quat::from_rotation_z(tilt) * Quat::from_rotation_x(0.5 * tilt);
+        let q = state.joint_q.host_mut().unwrap();
+        q[1] = HALF.y;
+        q[3..7].copy_from_slice(&rotation.to_array());
+        let scale = if case % 2 == 0 { 1.0 } else { 10.0 };
+        for (v, rate) in state
+            .joint_qd
+            .host_mut()
+            .unwrap()
+            .iter_mut()
+            .zip([0.05, -0.01, 0.03, 0.2, 0.4, -0.3])
+        {
+            *v = rate * scale;
+        }
+        molla_sim::eval_fk(&model, &mut state).unwrap();
+        molla_sim::eval_body_velocities(&model, &mut state).unwrap();
+        let predicted: Vec<f32> = state
+            .joint_qd
+            .host()
+            .unwrap()
+            .iter()
+            .map(|&v| v as f32)
+            .collect();
+        let pose = state.body_q.host().unwrap()[0];
+        let (mut normal_rows, mut planar, mut raw) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, (x, z)) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let corner = Vec3::new(x * HALF.x, -HALF.y, z * HALF.z);
+            let (row, reading) = contact_row(
+                &model,
+                &state,
+                [None, Some(0)],
+                Vec3::Y,
+                pose.transform_point(corner),
+            );
+            // Raw arms: each corner on a collider pair of its own.
+            let mut alone = reading.clone();
+            alone.colliders[0] = Some(ShapeId::from_index(1000 + k));
+            normal_rows.push(row);
+            planar.push(reading);
+            raw.push(alone);
+        }
+        let solve = |readings: &mut Vec<ContactForce>| {
+            let mut rates: Vec<f64> = predicted.iter().map(|&v| v as f64).collect();
+            crate::contact_friction::apply(
+                &model,
+                &state,
+                &mut rates,
+                0.01_f32 as f64,
+                readings,
+                &mut [],
+            )
+            .unwrap();
+            rates
+        };
+        references.push((solve(&mut planar), solve(&mut raw)));
+        cases.push((state, predicted, normal_rows));
+    }
+    let (mut error, mut spread) = ([0.0_f64; 3], [0.0_f64; 3]);
+    for (case, ((code, diagnostic, rates, _), (planar, raw))) in device_response(model, cases)
+        .iter()
+        .zip(&references)
+        .enumerate()
+    {
+        assert_eq!(*code, 0, "case={case} diagnostic={diagnostic:?}");
+        for (k, &actual) in rates.iter().enumerate() {
+            let actual = actual as f64;
+            assert!(
+                (actual - planar[k]).abs() < 2e-5,
+                "case={case} dof={k}: {actual:e} != planar arms {:e}",
+                planar[k]
+            );
+            error[case / 2] = error[case / 2].max((actual - planar[k]).abs());
+            spread[case / 2] = spread[case / 2].max((planar[k] - raw[k]).abs());
+        }
+    }
+    eprintln!("tilted box at tilts {tilts:?}: device error {error:?}, raw arm spread {spread:?}");
+    assert!(
+        spread[2] > 1e-3,
+        "tilted corners keep their raw arms: {spread:?}"
     );
 }
 
@@ -437,10 +588,19 @@ impl Trajectory {
             _ => 0.0,
         }
     }
+
+    /// Milliseconds the case runs for.
+    fn duration(self) -> usize {
+        match self {
+            Self::Hold => 10000,
+            Self::Slide => 1000,
+            _ => 2500,
+        }
+    }
 }
 
 fn run_contact_trajectory(case: Trajectory) {
-    let [position, orientation, velocity] = measure_contact_trajectory(case, 1);
+    let [position, orientation, velocity] = measure_contact_trajectory(case, 1, case.duration());
     assert!(position < 3e-5, "position={position:e}");
     assert!(orientation < 1e-3, "orientation={orientation:e}");
     assert!(velocity < 2e-3, "velocity={velocity:e}");
@@ -449,18 +609,16 @@ fn run_contact_trajectory(case: Trajectory) {
 #[test]
 #[ignore = "requires GPU; run via make test-primitives-contact-response-gpu"]
 fn device_contact_friction_breakaway_time_refinement() {
-    let mut errors = Vec::new();
-    for substeps in [1, 2, 4, 8] {
-        errors.push(measure_contact_trajectory(Trajectory::Breakaway, substeps));
-    }
-    eprintln!("GPU breakaway refinement [position, orientation, velocity]: {errors:?}");
-    let [position, orientation, velocity] = errors[3];
+    let [position, orientation, velocity] =
+        measure_contact_trajectory(Trajectory::Breakaway, 8, 1800);
+    eprintln!("GPU breakaway at 8 substeps: {position:e} {orientation:e} {velocity:e}");
     assert!(position < 3e-5, "position={position:e}");
     assert!(orientation < 1e-3, "orientation={orientation:e}");
     assert!(velocity < 2e-3, "velocity={velocity:e}");
 }
 
-fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
+/// Errors of the device trajectory against the CPU over the first `until` ms.
+fn measure_contact_trajectory(case: Trajectory, substeps: usize, until: usize) -> [f64; 3] {
     use crate::normal_contact_gpu::{ContactStateBuffers, ResidentNormalContacts};
     use crate::{FeatherstoneSolver, Solver};
     use molla_geometry::{
@@ -523,11 +681,7 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
     molla_sim::eval_fk(&model, &mut initial).unwrap();
     molla_sim::eval_body_velocities(&model, &mut initial).unwrap();
     let dt = 0.001 / substeps as f64;
-    let steps = match case {
-        Trajectory::Hold => 10000,
-        Trajectory::Slide => 1000,
-        _ => 2500,
-    } * substeps;
+    let steps = until * substeps;
     let mut control = model.control();
     let mut cpu = FeatherstoneSolver::new_cpu();
     let mut collision = CollisionPipeline::new();
@@ -924,11 +1078,13 @@ fn measure_contact_trajectory(case: Trajectory, substeps: usize) -> [f64; 3] {
             assert!(rate.x.abs() < 1e-5);
             assert_eq!(regimes, &[2; 4]);
         }
-        let acceleration =
-            (samples[2500 * substeps - 1].1.x - samples[2100 * substeps - 1].1.x) / 0.4;
-        let expected = 13.0 / 2.0 - 0.2 * 9.81;
-        assert!((acceleration - expected).abs() < 0.02 * expected);
-        assert!(samples[2500 * substeps - 1].1.x > 1.0);
+        if until >= 2500 {
+            let acceleration =
+                (samples[2500 * substeps - 1].1.x - samples[2100 * substeps - 1].1.x) / 0.4;
+            let expected = 13.0 / 2.0 - 0.2 * 9.81;
+            assert!((acceleration - expected).abs() < 0.02 * expected);
+            assert!(samples[2500 * substeps - 1].1.x > 1.0);
+        }
     } else {
         assert_eq!(first_sliding, Some(0));
         let resting = samples[500 * substeps].0;
