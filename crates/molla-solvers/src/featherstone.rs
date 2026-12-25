@@ -58,6 +58,7 @@ mod integration;
 
 #[path = "featherstone_rk4.rs"]
 mod rk4;
+pub(crate) use rk4::Trace as RungeKuttaTrace;
 
 #[path = "featherstone_symplectic.rs"]
 mod symplectic;
@@ -117,6 +118,20 @@ pub enum Integrator {
     SymplecticEuler,
 }
 
+impl Integrator {
+    /// Every integrator.
+    pub const ALL: [Self; 3] = [Self::Euler, Self::Rk4, Self::SymplecticEuler];
+
+    /// Whether the integrator's own update conserves the momentum of a free
+    /// articulation, so runtime corrections keep it rather than rebuild it.
+    pub(crate) fn conserves_momentum(self) -> bool {
+        match self {
+            Self::Euler | Self::Rk4 => false,
+            Self::SymplecticEuler => true,
+        }
+    }
+}
+
 /// Forward-dynamics solver for articulated rigid bodies.
 /// State and control body wrenches add once per substep, in world axes at COM.
 /// Control wrenches are not accumulated into the output state's force buffer.
@@ -126,6 +141,8 @@ pub struct FeatherstoneSolver {
     joint_efforts: Vec<JointEffort>,
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
+    /// Stages and end rates of the latest RK4 substep.
+    rk4_trace: RungeKuttaTrace,
     row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
@@ -136,7 +153,10 @@ pub struct FeatherstoneSolver {
     /// Enabled by default; false selects the standalone position-clamp path.
     pub rigorous_distance: bool,
     /// Move each unrestricted floating articulation to the world momentum its
-    /// substep impulses imply after the runtime corrections. Default `true`.
+    /// substep impulses imply after the runtime corrections; under an
+    /// integrator whose own update conserves momentum, such as
+    /// [`Integrator::SymplecticEuler`], keep the momentum of that update plus
+    /// the corrections' impulses. Default `true`.
     pub momentum_transport: bool,
     /// Arrest each new contact with a velocity impact and a position projection
     /// after the substep, beside its penalty force. Default `true`.
@@ -172,6 +192,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: RungeKuttaTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -301,6 +322,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: RungeKuttaTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -1034,6 +1056,22 @@ impl FeatherstoneSolver {
         self.symplectic_stats
     }
 
+    /// Whether runtime corrections transport floating momentum after a substep.
+    pub(crate) fn transports_momentum(&self) -> bool {
+        self.momentum_transport && !self.integrator.conserves_momentum()
+    }
+
+    /// Whether runtime corrections keep the integrator's floating momentum.
+    pub(crate) fn anchors_momentum(&self) -> bool {
+        self.momentum_transport && self.integrator.conserves_momentum()
+    }
+
+    /// Stages and end rates of the latest RK4 substep, when it recorded them.
+    pub(crate) fn runge_kutta_trace(&self) -> Option<&RungeKuttaTrace> {
+        (self.integrator == Integrator::Rk4 && !self.rk4_trace.stages.is_empty())
+            .then_some(&self.rk4_trace)
+    }
+
     /// Friction row solves since the last call.
     pub(crate) fn take_row_stats(&mut self) -> crate::rigid_rows::RowSolveStats {
         std::mem::take(&mut self.row_stats)
@@ -1234,7 +1272,7 @@ impl FeatherstoneSolver {
         for substep in 0..n {
             // Momentum transport shifts poses off their coordinates; the step reads
             // them from the coordinates, so the mass the forces seed matches it.
-            if substep > 0 && self.momentum_transport {
+            if substep > 0 && self.transports_momentum() {
                 eval_fk(model, &mut scratch)?;
             }
             tracing::debug_span!("collision").in_scope(|| {
@@ -1301,6 +1339,10 @@ impl FeatherstoneSolver {
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        let mask: Vec<_> = (0..scene.model().articulation_count)
+            .map(|art| selected.is_none_or(|mask| mask[art]))
+            .collect();
+        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         let mut readings = crate::mixed_constraints::apply(
             scene,
             input,
@@ -1318,11 +1360,173 @@ impl FeatherstoneSolver {
             selected,
             true,
         )?);
+        if let Some(integrated) = &integrated {
+            integrated.restore(scene.model(), output)?;
+        }
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
     }
 
-    pub(crate) fn correct_impact_cpu(
+    /// For integrators other than Euler, the poses and rates `output` holds
+    /// for the articulations in `mask`, after scaling each one's rates in
+    /// `output` so their kinetic energy at `input`'s pose equals that at the
+    /// pose from which the Euler map of the rates over `dt` reaches `output`'s
+    /// pose; `None` for Euler or an empty mask. A floating articulation scales
+    /// only the part of its rates that carries no momentum at `input`'s pose.
+    fn integrated(
+        &self,
+        model: &Model,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        mask: &[bool],
+    ) -> Result<Option<Integrated>> {
+        if self.integrator == Integrator::Euler || !mask.contains(&true) {
+            return Ok(None);
+        }
+        let q = output.joint_q.host()?.to_vec();
+        let qd = output.joint_qd.host()?.to_vec();
+        let back: Vec<Real> = qd.iter().map(|rate| -rate).collect();
+        let zeros = vec![0.0; qd.len()];
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let mut origin = input.clone_host()?;
+        {
+            let mut base = origin.joint_q.host()?.to_vec();
+            let mut unused = back.clone();
+            for art in (0..mask.len()).filter(|&art| mask[art]) {
+                integration::integrate(
+                    model,
+                    starts[art] as usize..starts[art + 1] as usize,
+                    &q,
+                    &back,
+                    &zeros,
+                    dt,
+                    self.rigorous_distance,
+                    true,
+                    false,
+                    &mut base,
+                    &mut unused,
+                )?;
+            }
+            origin.joint_q.host_mut()?.copy_from_slice(&base);
+        }
+        eval_fk(model, &mut origin)?;
+        let mut start = crate::joint_mass::JointMass::new(model, input);
+        let mut reached = crate::joint_mass::JointMass::new(model, &origin);
+        let energy = |matrix: &[Real], rates: &[Real]| {
+            let n = rates.len();
+            (0..n)
+                .map(|i| rates[i] * (0..n).map(|j| matrix[i * n + j] * rates[j]).sum::<Real>())
+                .sum::<Real>()
+        };
+        let floating = crate::rigid_momentum::floating_articulations(model)?;
+        let mut scaled = qd.clone();
+        for art in (0..mask.len()).filter(|&art| mask[art]) {
+            let span = dofs[starts[art] as usize] as usize..dofs[starts[art + 1] as usize] as usize;
+            let rates = &qd[span.clone()];
+            let matrix = start.matrix(art)?;
+            let n = rates.len();
+            // Root rates that carry the articulation's momentum rigidly at the start pose.
+            let mut locked = vec![0.0; n];
+            if floating.get(art).copied().unwrap_or(false) && n >= 6 {
+                let root: Vec<Real> = (0..36).map(|k| matrix[(k / 6) * n + k % 6]).collect();
+                let momentum: Vec<Real> = (0..6)
+                    .map(|i| (0..n).map(|j| matrix[i * n + j] * rates[j]).sum())
+                    .collect();
+                locked[..6]
+                    .copy_from_slice(&crate::rigid_impulse::solve_mass(&root, &momentum, 6)?);
+            }
+            let moving: Vec<Real> = rates.iter().zip(&locked).map(|(v, l)| v - l).collect();
+            let at_start = energy(matrix, &moving);
+            let at_origin = energy(reached.matrix(art)?, rates) - energy(matrix, &locked);
+            if at_start > 1e-12 * energy(matrix, rates) && at_origin.is_finite() {
+                let scale = (at_origin.max(0.) / at_start).sqrt();
+                for ((rate, lock), motion) in scaled[span].iter_mut().zip(&locked).zip(&moving) {
+                    *rate = lock + scale * motion;
+                }
+            }
+        }
+        output.joint_qd.host_mut()?.copy_from_slice(&scaled);
+        eval_body_velocities(model, output)?;
+        Ok(Some(Integrated {
+            mask: mask.to_vec(),
+            q,
+            qd,
+            scaled,
+        }))
+    }
+
+    /// Corrects one substep of the articulations in `selected`: the resting
+    /// rows, then the impacts of new contacts. An impact whose response does
+    /// not converge leaves its articulations to the resting rows, solved again
+    /// from the integrator's end state together with the others. Returns the
+    /// readings and the impact's position reference.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn correct_substep_cpu(
+        &mut self,
+        cache: &mut crate::rigid_impact::ImpactCache,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+        selected: Option<&[bool]>,
+    ) -> Result<(
+        crate::distance_constraints::ConstraintReadings,
+        Option<State>,
+    )> {
+        let resting = cache.resting_selection(scene, selected)?;
+        let saved = if cache.selection().contains(&true) {
+            Some((
+                output.clone_host()?,
+                self.contact_forces.clone(),
+                cache.clone(),
+            ))
+        } else {
+            None
+        };
+        let mut readings =
+            self.correct_resting_cpu(scene, input, output, dt, Some(&resting), seed, common)?;
+        match self.correct_impact_cpu(cache, scene, input, output, dt, &mut readings, selected)? {
+            Impact::Applied(reference) => return Ok((readings, Some(*reference))),
+            Impact::Absent => return Ok((readings, None)),
+            Impact::Stalled => {}
+        }
+        let (state, forces, before) = saved.ok_or_else(|| {
+            Error::Solver("stalled impact without impacting articulations".into())
+        })?;
+        *cache = before;
+        output.copy_host_from(&state)?;
+        self.contact_forces = forces;
+        let mut readings =
+            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common)?;
+        readings.rows.stalled_impacts += 1;
+        Ok((readings, None))
+    }
+
+    /// The deferred rows of the articulations in `selected`: the common solve,
+    /// or the distance rows alone.
+    #[allow(clippy::too_many_arguments)]
+    fn correct_resting_cpu(
+        &mut self,
+        scene: &molla_sim::runtime::RigidScene,
+        input: &State,
+        output: &mut State,
+        dt: Real,
+        selected: Option<&[bool]>,
+        seed: &crate::joint_mass::MassSeed<'_>,
+        common: bool,
+    ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        if common {
+            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed))
+        } else {
+            crate::distance_constraints::apply_selected(scene, self, input, output, dt, selected)
+        }
+    }
+
+    fn correct_impact_cpu(
         &mut self,
         cache: &mut crate::rigid_impact::ImpactCache,
         scene: &molla_sim::runtime::RigidScene,
@@ -1331,7 +1535,7 @@ impl FeatherstoneSolver {
         dt: Real,
         readings: &mut crate::distance_constraints::ConstraintReadings,
         selected: Option<&[bool]>,
-    ) -> Result<Option<State>> {
+    ) -> Result<Impact> {
         if cache.apply(
             scene,
             input,
@@ -1347,8 +1551,22 @@ impl FeatherstoneSolver {
             projected.body_qd.host_mut()?.fill(SpatialVector::ZERO);
             let rows = cache.position_rows(scene, &projected, selected)?;
             let drives = cache.position_drives(scene, selected)?;
-            crate::rigid_impulse::apply_impact_with_drives(model, &mut projected, &rows, &drives)
-                .map_err(|e| Error::Solver(format!("runtime impact position correction: {e}")))?;
+            match crate::rigid_impulse::apply_impact_with_drives(
+                model,
+                &mut projected,
+                &rows,
+                &drives,
+            ) {
+                Ok(_) => {}
+                Err(Error::Solver(message)) if message.contains("did not converge") => {
+                    return Ok(Impact::Stalled);
+                }
+                Err(e) => {
+                    return Err(Error::Solver(format!(
+                        "runtime impact position correction: {e}"
+                    )));
+                }
+            }
             let mut q = input.joint_q.host()?.to_vec();
             let mut rates = projected.joint_qd.host()?.to_vec();
             let acceleration = vec![0.; model.joint_dof_total];
@@ -1382,13 +1600,35 @@ impl FeatherstoneSolver {
                 .copy_from_slice(input.body_qd.host()?);
             eval_fk(model, &mut projected)?;
             eval_body_velocities(model, &mut projected)?;
+            // Coupled angular stops react to the impact rates from the projected rotations.
+            let mut reacted = projected.clone_host()?;
+            reacted
+                .joint_qd
+                .host_mut()?
+                .copy_from_slice(output.joint_qd.host()?);
+            let impacting: Vec<_> = (0..model.articulation_count)
+                .map(|art| cache.selection()[art] && selected.is_none_or(|mask| mask[art]))
+                .collect();
+            readings
+                .rows
+                .absorb(crate::mixed_constraints::react_angular_stops(
+                    scene,
+                    &reacted,
+                    output,
+                    dt,
+                    Some(&impacting),
+                )?);
             readings
                 .rows
                 .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
-            return Ok(Some(projected));
+            return Ok(Impact::Applied(Box::new(projected)));
         }
-        Ok(None)
+        Ok(if cache.stalled() {
+            Impact::Stalled
+        } else {
+            Impact::Absent
+        })
     }
 
     fn step_inner(
@@ -1461,6 +1701,7 @@ impl FeatherstoneSolver {
                     mass_seed,
                     defer_constraints,
                     &mut self.row_stats,
+                    self.momentum_transport.then_some(&mut self.rk4_trace),
                 )?;
                 for reading in &mut self.contact_forces {
                     reading.sample_dt = dt;
@@ -1674,6 +1915,7 @@ fn cpu_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
+    recorded: Option<&mut RungeKuttaTrace>,
 ) -> Result<()> {
     match integrator {
         Integrator::Euler => cpu_euler_step(
@@ -1708,6 +1950,7 @@ fn cpu_step<'m>(
             contact_forces,
             efforts,
             mass_seed,
+            recorded,
         ),
         Integrator::SymplecticEuler => symplectic::step(
             &rk4::Stages {
@@ -2969,6 +3212,111 @@ fn project_angular_limits(
         rotation
     };
     (rotation, velocity)
+}
+
+/// What one substep's impact correction did.
+enum Impact {
+    /// No new contact asked for an impact.
+    Absent,
+    /// The impact applied; holds the poses its position correction reached.
+    Applied(Box<State>),
+    /// The velocity or the position response did not converge.
+    Stalled,
+}
+
+/// The poses and rates an integrator other than Euler reached for the
+/// articulations in `mask`, and the rates deferred corrections start from.
+struct Integrated {
+    mask: Vec<bool>,
+    q: Vec<Real>,
+    qd: Vec<Real>,
+    scaled: Vec<Real>,
+}
+
+impl Integrated {
+    /// Puts back the reached poses and rates of the articulations whose
+    /// corrected rates in `output` still equal the scaled ones and whose
+    /// reached poses keep their joint limits.
+    fn restore(&self, model: &Model, output: &mut State) -> Result<()> {
+        let starts = model.articulation_start.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let mut limited = self.q.clone();
+        let mut restored = false;
+        {
+            let rates = output.joint_qd.host()?.to_vec();
+            let (mut poses, mut speeds) = (output.joint_q.host()?.to_vec(), rates.clone());
+            for art in (0..self.mask.len()).filter(|&art| self.mask[art]) {
+                let (first, last) = (starts[art] as usize, starts[art + 1] as usize);
+                let span = dofs[first] as usize..dofs[last] as usize;
+                let place = coords[first] as usize..coords[last] as usize;
+                if rates[span.clone()] != self.scaled[span.clone()] {
+                    continue;
+                }
+                project_into_limits(model, first..last, &mut limited)?;
+                if limited[place.clone()] == self.q[place.clone()] {
+                    poses[place.clone()].copy_from_slice(&self.q[place]);
+                    speeds[span.clone()].copy_from_slice(&self.qd[span]);
+                    restored = true;
+                }
+            }
+            if restored {
+                output.joint_q.host_mut()?.copy_from_slice(&poses);
+                output.joint_qd.host_mut()?.copy_from_slice(&speeds);
+            }
+        }
+        if restored {
+            eval_fk(model, output)?;
+            eval_body_velocities(model, output)?;
+        }
+        Ok(())
+    }
+}
+
+/// Moves the limited coordinates of `joints` in `q` into their limits.
+fn project_into_limits(
+    model: &Model,
+    joints: std::ops::Range<usize>,
+    q: &mut [Real],
+) -> Result<()> {
+    let kinds = model.joint_type.host()?;
+    let enabled = model.joint_enabled.host()?;
+    let coords = model.joint_coord_offset.host()?;
+    let dofs = model.joint_dof_offset.host()?;
+    let lower = model.joint_limit_lower.host()?;
+    let upper = model.joint_limit_upper.host()?;
+    let clamp = |value: Real, dof: usize| value.max(lower[dof]).min(upper[dof]);
+    let rotate = |q: &mut [Real], dof: usize| {
+        if (dof..dof + 3).any(|k| lower[k].is_finite() || upper[k].is_finite()) {
+            let rotation = Quat::from_xyzw(q[0], q[1], q[2], q[3]);
+            let (rotation, _) =
+                project_angular_limits(rotation, Vec3::ZERO, dof, lower, upper, None);
+            q.copy_from_slice(&rotation.to_array());
+        }
+    };
+    for joint in joints.filter(|&joint| enabled[joint] != 0) {
+        let (c, d) = (coords[joint] as usize, dofs[joint] as usize);
+        match joint_type_from_u32(kinds[joint]) {
+            JointType::Revolute | JointType::Prismatic => q[c] = clamp(q[c], d),
+            JointType::Ball => rotate(&mut q[c..c + 4], d),
+            JointType::D6 => {
+                for k in 0..3 {
+                    q[c + k] = clamp(q[c + k], d + k);
+                }
+                rotate(&mut q[c + 3..c + 7], d + 3);
+            }
+            JointType::Distance => {
+                let position = Vec3::from_slice(&q[c..c + 3]);
+                let length = position.length();
+                let bounded = if upper[d] == 0. { 0. } else { clamp(length, d) };
+                if bounded != length && length > 1e-12 {
+                    q[c..c + 3].copy_from_slice(&(position * (bounded / length)).to_array());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Fewest squared articulation DOFs worth splitting a step across the pool.
