@@ -14,7 +14,6 @@
 //! come from [`box_tank_walls`]; moving bodies are [`SphRigidBody`] sample
 //! sets whose pose the caller sets before each [`SphSimulation::step_fsi`],
 //! which returns the mean fluid wrench on every body.
-//! `crate::coupling::SphRigid` drives those bodies with `RigidWorld`.
 //!
 //! The pressure comes from one of two solvers ([`PressureSolver`]): the
 //! Tait equation of state (WCSPH, explicit, `dt <= SphConfig::stable_dt`),
@@ -22,11 +21,12 @@
 //! density and its rate at rest, with steps set by the CFL condition on the
 //! flow speed instead of the sound speed. Its Jacobi iterations run on the
 //! GPU with indirect dispatches that a check pass zeroes once the mean
-//! residual is under the tolerance. Bodies given [`SphBodyDynamics`] are
-//! moved by the fluid inside those iterations (strong two-way coupling):
-//! each sweep turns the current pressure into a velocity change of every
-//! body, which the next residual sees, and the bodies are integrated on the
-//! GPU between the substeps of one [`SphSimulation::step_fsi`].
+//! residual is under the tolerance. [`SphSimulation::step_coupled`] moves
+//! the bodies with the fluid inside the density iterations (strong two-way
+//! coupling): every iteration it hands the fluid's impulse on each body to
+//! a rigid solver the caller gives, and each body's twist that solver
+//! returns moves the body's samples for the next residual.
+//! `crate::coupling::SphRigid` uses `RigidWorld` as that solver.
 //!
 //! ```rust,ignore
 //! use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
@@ -40,10 +40,10 @@
 
 use crate::compute::Engine;
 use crate::core::{Error, Result};
-use crate::math::Vec3;
+use crate::math::{SpatialVector, Vec3};
 pub use crate::sph_scene::{
-    BOUNDARY_INSET, SphBodyDynamics, SphConfig, SphRigidBody, SphWrench, box_tank_walls,
-    surface_box, surface_capsule, surface_cylinder, surface_sphere,
+    BOUNDARY_INSET, SphConfig, SphRigidBody, SphWrench, box_tank_walls, surface_box,
+    surface_capsule, surface_cylinder, surface_sphere,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -103,7 +103,6 @@ struct GpuBody {
     rot: [f32; 4],
     vel: [f32; 4],
     omega: [f32; 4],
-    inv_inertia: [[f32; 4]; 3],
     force: [f32; 4],
     torque: [f32; 4],
     dv: [f32; 4],
@@ -116,6 +115,7 @@ const MAX_BODIES: usize = 256;
 
 /// Words of the DFSPH control buffer: dispatch arguments, solve state, stats.
 const CTRL_WORDS: usize = 20;
+const CTRL_DONE: usize = 10;
 const CTRL_DENSITY: usize = 11;
 const CTRL_DIVERGENCE: usize = 14;
 /// Byte offsets of the indirect arguments over the body samples and the bodies.
@@ -147,9 +147,6 @@ pub struct DfsphSettings {
     pub max_divergence_iterations: u32,
     /// Run the divergence-free solve before the non-pressure forces.
     pub divergence_solve: bool,
-    /// Move bodies that have [`SphRigidBody::dynamics`] with the fluid inside
-    /// every pressure iteration; otherwise they keep their velocity over a step.
-    pub rigid_coupling: bool,
 }
 
 impl Default for DfsphSettings {
@@ -161,7 +158,6 @@ impl Default for DfsphSettings {
             max_iterations: 100,
             max_divergence_iterations: 100,
             divergence_solve: true,
-            rigid_coupling: true,
         }
     }
 }
@@ -195,14 +191,11 @@ struct DfsphPipelines {
     reaction_divergence: wgpu::ComputePipeline,
     kick: wgpu::ComputePipeline,
     store: wgpu::ComputePipeline,
-    body_predict: wgpu::ComputePipeline,
-    body_apply_pressure: wgpu::ComputePipeline,
-    body_apply_forces: wgpu::ComputePipeline,
+    body_sum: wgpu::ComputePipeline,
     body_probe_density: wgpu::ComputePipeline,
     body_probe_divergence: wgpu::ComputePipeline,
     body_sample_change: wgpu::ComputePipeline,
     body_place: wgpu::ComputePipeline,
-    body_integrate: wgpu::ComputePipeline,
 }
 
 /// Workgroup counts of one step.
@@ -214,7 +207,6 @@ struct Groups {
     boundary: u32,
     samples: u32,
     bodies: u32,
-    body_threads: u32,
 }
 
 /// Owns the particle and grid GPU buffers and the WCSPH compute pipelines.
@@ -359,14 +351,11 @@ impl SphSimulation {
             reaction_divergence: mk("dfsph_reaction_divergence"),
             kick: mk("dfsph_kick"),
             store: mk("dfsph_store"),
-            body_predict: mk("body_predict"),
-            body_apply_pressure: mk("body_apply_pressure"),
-            body_apply_forces: mk("body_apply_forces"),
+            body_sum: mk("body_sum"),
             body_probe_density: mk("body_probe_density"),
             body_probe_divergence: mk("body_probe_divergence"),
             body_sample_change: mk("body_sample_change"),
             body_place: mk("body_place"),
-            body_integrate: mk("body_integrate"),
         };
         let pipe_reset = mk("reset_grid");
         let pipe_build = mk("build_grid");
@@ -724,12 +713,200 @@ impl SphSimulation {
     }
 
     /// Place every body's samples from its state, run `substeps` substeps
-    /// of `dt`, and return the mean fluid wrench on each body over them.
+    /// of `dt` with the bodies held on their velocities, and return the
+    /// mean fluid wrench on each body over them.
     pub fn step_fsi(&mut self, engine: &Engine, dt: f32, substeps: u32) -> Result<Vec<SphWrench>> {
         let (device, queue) = self.engine_handles(engine)?;
         if substeps == 0 {
             return Ok(vec![SphWrench::default(); self.bodies.len()]);
         }
+        let anchors = self.place_samples(&queue);
+        self.clear_boundary_forces(&queue);
+        self.step_encoded(&device, &queue, dt, substeps)?;
+        let forces = self.read_boundary_forces_with(&device, &queue)?;
+        let scale = 1.0 / substeps as f64;
+        let wrenches = self
+            .bodies
+            .iter()
+            .zip(&self.body_starts)
+            .zip(&anchors)
+            .map(|((body, &start), anchor)| {
+                let base = (start - self.n_fluid) as usize;
+                let mut wrench = SphWrench::default();
+                for (k, x) in anchor.iter().enumerate() {
+                    let f = forces[base + k] * scale;
+                    wrench.force += f;
+                    wrench.torque += (*x - body.com).cross(f);
+                }
+                wrench
+            })
+            .collect();
+        Ok(wrenches)
+    }
+
+    /// One DFSPH substep of `dt` with every body moved by `rigid`. Given the
+    /// fluid's impulse on each body over the step (world axes, at its centre
+    /// of mass), `rigid` returns each body's twist at the end of the step
+    /// (world axes, linear at the centre of mass). The density solve asks it
+    /// once per iteration, then once more for the final pressure, whose
+    /// answer the step ends on. Returns the fluid's mean wrench on each body
+    /// over the step from that last call, and keeps the last twists as the
+    /// bodies' velocities.
+    pub fn step_coupled(
+        &mut self,
+        engine: &Engine,
+        dt: f32,
+        rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
+    ) -> Result<Vec<SphWrench>> {
+        let (device, queue) = self.engine_handles(engine)?;
+        let PressureSolver::Dfsph(s) = self.solver else {
+            return Err(Error::Solver("step_coupled needs the DFSPH solver".into()));
+        };
+        if !(dt.is_finite() && dt > 0.0) {
+            return Err(Error::Solver(format!("step_coupled: invalid dt {dt}")));
+        }
+        if self.particle_count == 0 || self.bodies.is_empty() {
+            self.step_encoded(&device, &queue, dt, 1)?;
+            return Ok(Vec::new());
+        }
+        self.place_samples(&queue);
+        self.clear_boundary_forces(&queue);
+        self.write_local(&queue);
+        let g = self.write_uniforms(&queue, dt, true);
+        let mut gpu = self.gpu_bodies();
+        let dt64 = f64::from(dt);
+        let impulse = |held: &[SpatialVector], forces: &[SpatialVector]| -> Vec<SpatialVector> {
+            held.iter()
+                .zip(forces)
+                .map(|(&h, &f)| h + f * dt64)
+                .collect()
+        };
+
+        // Divergence solve with the bodies on their velocities, then the
+        // non-pressure forces: the impulse the bodies hold before the density solve.
+        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+        self.submit(&device, &queue, |sim, pass| {
+            let p = &sim.dfsph;
+            sim.encode_density(pass, g);
+            run(pass, &p.factor, g.fluid);
+            run(pass, &p.body_sample_change, g.samples);
+            if s.divergence_solve {
+                run(pass, &p.divergence_init, g.fluid);
+                sim.encode_solve(
+                    pass,
+                    [
+                        &p.accel_divergence,
+                        &p.divergence_update,
+                        &p.check_divergence,
+                    ],
+                    s.max_divergence_iterations.max(1),
+                );
+                run(pass, &p.accel_divergence, g.fluid);
+                run(pass, &p.reaction_divergence, g.boundary);
+                run(pass, &p.body_probe_divergence, g.samples);
+                run(pass, &p.body_sum, g.bodies);
+                run(pass, &p.kick, g.fluid);
+            }
+            run(pass, &sim.pipe_forces, g.particles);
+            run(pass, &p.body_sum, g.bodies);
+            run(pass, &p.kick, g.fluid);
+        });
+        let (forces, _) = self.read_loads(&device, &queue)?;
+        let held = impulse(&vec![SpatialVector::ZERO; forces.len()], &forces);
+        let base = self.ask(rigid, &held)?;
+        for (b, t) in gpu.iter_mut().zip(&base) {
+            b.vel = vec4(t.linear);
+            b.omega = vec4(t.angular);
+        }
+
+        // Density solve, asking `rigid` for the bodies' response every iteration.
+        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+        self.submit(&device, &queue, |sim, pass| {
+            let p = &sim.dfsph;
+            run(pass, &p.body_place, g.samples);
+            run(pass, &p.density_init, g.fluid);
+            pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+            run(pass, &p.begin, 1);
+            pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+            sim.encode_pressure(pass);
+        });
+        for _ in 0..=s.max_iterations {
+            let (forces, done) = self.read_loads(&device, &queue)?;
+            if done {
+                break;
+            }
+            let twists = self.ask(rigid, &impulse(&held, &forces))?;
+            for ((b, t), o) in gpu.iter_mut().zip(&twists).zip(&base) {
+                b.dv = vec4(t.linear - o.linear);
+                b.dw = vec4(t.angular - o.angular);
+            }
+            molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+            self.submit(&device, &queue, |sim, pass| {
+                let p = &sim.dfsph;
+                pass.set_pipeline(&p.body_sample_change);
+                pass.dispatch_workgroups_indirect(&sim.d_ctrl, ARGS_SAMPLES);
+                pass.set_pipeline(&p.density_update);
+                pass.dispatch_workgroups_indirect(&sim.d_ctrl, 0);
+                pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+                run(pass, &p.check_density, 1);
+                pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+                sim.encode_pressure(pass);
+            });
+        }
+
+        // The final pressure's impulse, and the fluid's position update.
+        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+        self.submit(&device, &queue, |sim, pass| {
+            let p = &sim.dfsph;
+            run(pass, &p.accel_density, g.fluid);
+            run(pass, &p.reaction_density, g.boundary);
+            run(pass, &p.body_probe_density, g.samples);
+            run(pass, &p.body_sum, g.bodies);
+            run(pass, &sim.pipe_integrate, g.particles);
+            run(pass, &p.store, g.fluid);
+        });
+        let (forces, _) = self.read_loads(&device, &queue)?;
+        let total = impulse(&held, &forces);
+        let end = self.ask(rigid, &total)?;
+        for (body, t) in self.bodies.iter_mut().zip(&end) {
+            body.linear_velocity = t.linear;
+            body.angular_velocity = t.angular;
+        }
+        Ok(total
+            .iter()
+            .map(|j| SphWrench {
+                force: j.linear * (1.0 / dt64),
+                torque: j.angular * (1.0 / dt64),
+            })
+            .collect())
+    }
+
+    /// `rigid`'s twists for `impulses`, one finite twist per body.
+    fn ask(
+        &self,
+        rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
+        impulses: &[SpatialVector],
+    ) -> Result<Vec<SpatialVector>> {
+        let twists = rigid(impulses)?;
+        if twists.len() != self.bodies.len() {
+            return Err(Error::Solver(format!(
+                "step_coupled: {} twists for {} bodies",
+                twists.len(),
+                self.bodies.len()
+            )));
+        }
+        if twists
+            .iter()
+            .any(|t| !t.linear.is_finite() || !t.angular.is_finite())
+        {
+            return Err(Error::Solver("step_coupled: non-finite twist".into()));
+        }
+        Ok(twists)
+    }
+
+    /// Write every body's sample positions and velocities from its state;
+    /// returns the positions.
+    fn place_samples(&self, queue: &wgpu::Queue) -> Vec<Vec<Vec3>> {
         let mut anchors = Vec::with_capacity(self.bodies.len());
         for (body, &start) in self.bodies.iter().zip(&self.body_starts) {
             let (pos, vel): (Vec<_>, Vec<_>) = body.world_samples().unzip();
@@ -749,66 +926,32 @@ impl SphSimulation {
             );
             anchors.push(pos);
         }
-        let coupled = matches!(self.solver, PressureSolver::Dfsph(s) if s.rigid_coupling)
-            && self.bodies.iter().any(|b| b.dynamics.is_some());
-        if coupled {
-            self.write_bodies(&queue);
-        }
-        self.clear_boundary_forces(&queue);
-        self.step_encoded(&device, &queue, dt, substeps, coupled)?;
-        let forces = self.read_boundary_forces_with(&device, &queue)?;
-        let scale = 1.0 / substeps as f64;
-        let wrenches = self
-            .bodies
-            .iter()
-            .zip(&self.body_starts)
-            .zip(&anchors)
-            .map(|((body, &start), anchor)| {
-                let base = (start - self.n_fluid) as usize;
-                let mut wrench = SphWrench::default();
-                for (k, x) in anchor.iter().enumerate() {
-                    let f = forces[base + k] * scale;
-                    wrench.force += f;
-                    wrench.torque += (*x - body.com).cross(f);
-                }
-                wrench
-            })
-            .collect();
-        if coupled {
-            self.read_bodies(&device, &queue)?;
-        }
-        Ok(wrenches)
+        anchors
     }
 
-    /// Upload every body's state and its samples' offsets from the centre of mass.
-    fn write_bodies(&self, queue: &wgpu::Queue) {
-        let mut gpu = Vec::with_capacity(self.bodies.len());
+    /// Every body's state for the GPU, with no force or velocity change.
+    fn gpu_bodies(&self) -> Vec<GpuBody> {
+        self.bodies
+            .iter()
+            .zip(&self.body_starts)
+            .map(|(body, &start)| {
+                let q = body.pose.rotation;
+                GpuBody {
+                    com: vec4(body.com),
+                    rot: [q.x as f32, q.y as f32, q.z as f32, q.w as f32],
+                    vel: vec4(body.linear_velocity),
+                    omega: vec4(body.angular_velocity),
+                    range: [start, body.samples.len() as u32, 0, 0],
+                    ..GpuBody::default()
+                }
+            })
+            .collect()
+    }
+
+    /// Upload every body sample's offset from its body's centre of mass.
+    fn write_local(&self, queue: &wgpu::Queue) {
         for (k, (body, &start)) in self.bodies.iter().zip(&self.body_starts).enumerate() {
-            let q = body.pose.rotation;
-            let local_com = q.inverse() * (body.com - body.pose.position);
-            let d = body.dynamics.unwrap_or(SphBodyDynamics {
-                inverse_mass: 0.0,
-                inverse_inertia: crate::math::Mat3::ZERO,
-                force: Vec3::ZERO,
-                torque: Vec3::ZERO,
-            });
-            let row = |i: usize| vec4(d.inverse_inertia.row(i));
-            gpu.push(GpuBody {
-                com: [
-                    body.com.x as f32,
-                    body.com.y as f32,
-                    body.com.z as f32,
-                    d.inverse_mass as f32,
-                ],
-                rot: [q.x as f32, q.y as f32, q.z as f32, q.w as f32],
-                vel: vec4(body.linear_velocity),
-                omega: vec4(body.angular_velocity),
-                inv_inertia: [row(0), row(1), row(2)],
-                force: vec4(d.force),
-                torque: vec4(d.torque),
-                range: [start, body.samples.len() as u32, 0, 0],
-                ..GpuBody::default()
-            });
+            let local_com = body.pose.rotation.inverse() * (body.com - body.pose.position);
             let local: Vec<[f32; 4]> = body
                 .samples
                 .iter()
@@ -824,38 +967,37 @@ impl SphSimulation {
                 bytemuck::cast_slice(&local)
             );
         }
-        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
     }
 
-    /// Read the GPU-integrated pose and velocity of every body back into [`Self::body`].
-    fn read_bodies(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()> {
+    /// Every body's summed fluid force and torque, and whether the running
+    /// solve has stopped.
+    fn read_loads(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+    ) -> Result<(Vec<SpatialVector>, bool)> {
         let bytes = (self.bodies.len() * std::mem::size_of::<GpuBody>()) as u64;
+        let words = (CTRL_WORDS * 4) as u64;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("molla::sph read_bodies"),
+            label: Some("molla::sph read_loads"),
         });
         encoder.copy_buffer_to_buffer(&self.b_body, 0, &self.stage_body, 0, bytes);
+        encoder.copy_buffer_to_buffer(&self.d_ctrl, 0, &self.stage_ctrl, 0, words);
         queue.submit(std::iter::once(encoder.finish()));
+        let data = map_blocking(device, &self.stage_ctrl, words)?;
+        let done = bytemuck::cast_slice::<u8, u32>(&data)[CTRL_DONE] != 0;
+        drop(data);
+        self.stage_ctrl.unmap();
         let data = map_blocking(device, &self.stage_body, bytes)?;
         let gpu: Vec<GpuBody> = bytemuck::cast_slice(&data).to_vec();
         drop(data);
         self.stage_body.unmap();
-        let v = |a: [f32; 4]| Vec3::new(a[0] as f64, a[1] as f64, a[2] as f64);
-        for (body, g) in self.bodies.iter_mut().zip(&gpu) {
-            let local_com = body.pose.rotation.inverse() * (body.com - body.pose.position);
-            let q = crate::math::Quat::from_xyzw(
-                g.rot[0] as f64,
-                g.rot[1] as f64,
-                g.rot[2] as f64,
-                g.rot[3] as f64,
-            )
-            .normalize();
-            body.com = v(g.com);
-            body.pose.rotation = q;
-            body.pose.position = body.com - q * local_com;
-            body.linear_velocity = v(g.vel);
-            body.angular_velocity = v(g.omega);
-        }
-        Ok(())
+        let v = |a: [f32; 4]| Vec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
+        let loads = gpu
+            .iter()
+            .map(|b| SpatialVector::new(v(b.force), v(b.torque)))
+            .collect();
+        Ok((loads, done))
     }
 
     /// Zero the per-sample force sums.
@@ -930,21 +1072,40 @@ impl SphSimulation {
         dt: f32,
         substeps: u32,
     ) -> Result<()> {
-        self.step_encoded(device, queue, dt, substeps, false)
+        self.step_encoded(device, queue, dt, substeps)
     }
 
-    /// Advance `substeps` substeps, with the bodies moved on the GPU when `coupled`.
+    /// Advance `substeps` substeps of `dt` in one submission.
     fn step_encoded(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         dt: f32,
         substeps: u32,
-        coupled: bool,
     ) -> Result<()> {
         if self.particle_count == 0 || substeps == 0 {
             return Ok(());
         }
+        let groups = self.write_uniforms(queue, dt, false);
+        let dfsph = match self.solver {
+            PressureSolver::Dfsph(s) => Some(s),
+            PressureSolver::Wcsph => None,
+        };
+        self.submit(device, queue, |sim, pass| {
+            for _ in 0..substeps {
+                match dfsph {
+                    None => sim.encode_wcsph(pass, groups),
+                    Some(s) => sim.encode_dfsph(pass, groups, &s),
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// Upload the uniforms of a substep of `dt`, with the body samples
+    /// following their bodies' velocity changes when `coupled`; returns the
+    /// workgroup counts.
+    fn write_uniforms(&self, queue: &wgpu::Queue, dt: f32, coupled: bool) -> Groups {
         let grid_total = (self.grid_res as u64).pow(3) as u32;
         let body_first = self
             .body_starts
@@ -962,13 +1123,11 @@ impl SphSimulation {
                 .div_ceil(WORKGROUP_SIZE)
                 .max(1),
             bodies: self.bodies.len() as u32,
-            body_threads: (self.bodies.len() as u32).div_ceil(WORKGROUP_SIZE).max(1),
         };
-        let dfsph = match self.solver {
-            PressureSolver::Dfsph(s) => Some(s),
-            PressureSolver::Wcsph => None,
+        let settings = match self.solver {
+            PressureSolver::Dfsph(s) => s,
+            PressureSolver::Wcsph => DfsphSettings::default(),
         };
-        let settings = dfsph.unwrap_or_default();
         let uniforms = Uniforms {
             particle_count: self.particle_count,
             grid_res: self.grid_res,
@@ -991,7 +1150,7 @@ impl SphSimulation {
             gravity: self.cfg.gravity,
             friction: self.cfg.friction,
             boundary_viscosity: self.cfg.boundary_viscosity,
-            solver: u32::from(dfsph.is_some()),
+            solver: u32::from(matches!(self.solver, PressureSolver::Dfsph(_))),
             fluid_groups: groups.fluid,
             min_iterations: settings.min_iterations,
             max_error: settings.max_density_error,
@@ -1004,7 +1163,16 @@ impl SphSimulation {
             coupled: u32::from(coupled),
         };
         molla_core::gpu_write_buffer!(queue, &self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
+        groups
+    }
 
+    /// Encode one compute pass with every bind group set, and submit it.
+    fn submit(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encode: impl FnOnce(&Self, &mut wgpu::ComputePass<'_>),
+    ) {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("molla::sph encoder"),
         });
@@ -1017,15 +1185,9 @@ impl SphSimulation {
             pass.set_bind_group(1, &self.bg_particles, &[]);
             pass.set_bind_group(2, &self.bg_grid, &[]);
             pass.set_bind_group(3, &self.bg_dfsph, &[]);
-            for _ in 0..substeps {
-                match dfsph {
-                    None => self.encode_wcsph(&mut pass, groups),
-                    Some(s) => self.encode_dfsph(&mut pass, groups, &s, coupled),
-                }
-            }
+            encode(self, &mut pass);
         }
         queue.submit(std::iter::once(encoder.finish()));
-        Ok(())
     }
 
     /// Grid, boundary psi and fluid density, shared by both solvers.
@@ -1045,14 +1207,8 @@ impl SphSimulation {
 
     /// One DFSPH step: divergence solve, non-pressure forces, density
     /// solve, then the pressure reaction on every boundary sample and the
-    /// position update. With `coupled`, each phase also moves the bodies.
-    fn encode_dfsph(
-        &self,
-        pass: &mut wgpu::ComputePass<'_>,
-        g: Groups,
-        s: &DfsphSettings,
-        coupled: bool,
-    ) {
+    /// position update.
+    fn encode_dfsph(&self, pass: &mut wgpu::ComputePass<'_>, g: Groups, s: &DfsphSettings) {
         let p = &self.dfsph;
         self.encode_density(pass, g);
         run(pass, &p.factor, g.fluid);
@@ -1062,63 +1218,36 @@ impl SphSimulation {
                 pass,
                 [
                     &p.accel_divergence,
-                    &p.body_probe_divergence,
                     &p.divergence_update,
                     &p.check_divergence,
                 ],
                 s.max_divergence_iterations.max(1),
-                coupled,
             );
             run(pass, &p.accel_divergence, g.fluid);
             run(pass, &p.reaction_divergence, g.boundary);
-            if coupled {
-                run(pass, &p.body_probe_divergence, g.samples);
-                run(pass, &p.body_apply_pressure, g.bodies);
-                run(pass, &p.body_place, g.samples);
-            }
             run(pass, &p.kick, g.fluid);
         }
         run(pass, &self.pipe_forces, g.particles);
-        if coupled {
-            run(pass, &p.body_apply_forces, g.bodies);
-            run(pass, &p.body_place, g.samples);
-        }
         run(pass, &p.kick, g.fluid);
         run(pass, &p.density_init, g.fluid);
         self.encode_solve(
             pass,
-            [
-                &p.accel_density,
-                &p.body_probe_density,
-                &p.density_update,
-                &p.check_density,
-            ],
+            [&p.accel_density, &p.density_update, &p.check_density],
             s.max_iterations,
-            coupled,
         );
         run(pass, &p.accel_density, g.fluid);
         run(pass, &p.reaction_density, g.boundary);
-        if coupled {
-            run(pass, &p.body_probe_density, g.samples);
-            run(pass, &p.body_apply_pressure, g.bodies);
-        }
         run(pass, &self.pipe_integrate, g.particles);
-        if coupled {
-            run(pass, &p.body_integrate, g.body_threads);
-            run(pass, &p.body_place, g.samples);
-        }
         run(pass, &p.store, g.fluid);
     }
 
     /// Up to `iterations` Jacobi sweeps, each a pressure acceleration over
-    /// the fluid, with `coupled` the bodies' velocity change under that
-    /// pressure, then the pressure update and the convergence check.
+    /// the fluid, the pressure update and the convergence check.
     fn encode_solve(
         &self,
         pass: &mut wgpu::ComputePass<'_>,
-        [accel, probe, update, check]: [&wgpu::ComputePipeline; 4],
+        [accel, update, check]: [&wgpu::ComputePipeline; 3],
         iterations: u32,
-        coupled: bool,
     ) {
         pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);
         run(pass, &self.dfsph.begin, 1);
@@ -1126,20 +1255,24 @@ impl SphSimulation {
             pass.set_bind_group(3, &self.bg_dfsph, &[]);
             pass.set_pipeline(accel);
             pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
-            if coupled {
-                pass.set_pipeline(probe);
-                pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_SAMPLES);
-                pass.set_pipeline(&self.dfsph.body_predict);
-                pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_BODIES);
-                pass.set_pipeline(&self.dfsph.body_sample_change);
-                pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_SAMPLES);
-            }
             pass.set_pipeline(update);
             pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
             pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);
             run(pass, check, 1);
         }
         pass.set_bind_group(3, &self.bg_dfsph, &[]);
+    }
+
+    /// While the density solve runs: the pressure acceleration over the
+    /// fluid and the pressure force each body's samples hold, summed.
+    fn encode_pressure(&self, pass: &mut wgpu::ComputePass<'_>) {
+        let p = &self.dfsph;
+        pass.set_pipeline(&p.accel_density);
+        pass.dispatch_workgroups_indirect(&self.d_ctrl, 0);
+        pass.set_pipeline(&p.body_probe_density);
+        pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_SAMPLES);
+        pass.set_pipeline(&p.body_sum);
+        pass.dispatch_workgroups_indirect(&self.d_ctrl, ARGS_BODIES);
     }
 
     /// Read fluid particle positions back to the host (blocking).

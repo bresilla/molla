@@ -58,6 +58,7 @@ mod integration;
 
 #[path = "featherstone_rk4.rs"]
 mod rk4;
+pub(crate) use rk4::Trace as RungeKuttaTrace;
 
 #[path = "featherstone_symplectic.rs"]
 mod symplectic;
@@ -126,6 +127,8 @@ pub struct FeatherstoneSolver {
     joint_efforts: Vec<JointEffort>,
     /// Per-DOF efforts of the latest substep.
     substep_efforts: Vec<JointEffort>,
+    /// Stages and end rates of the latest RK4 substep.
+    rk4_trace: RungeKuttaTrace,
     row_stats: crate::rigid_rows::RowSolveStats,
     /// Number of substeps per outer `step` call. Each substep advances
     /// `dt/substeps`. Default 1.
@@ -136,7 +139,10 @@ pub struct FeatherstoneSolver {
     /// Enabled by default; false selects the standalone position-clamp path.
     pub rigorous_distance: bool,
     /// Move each unrestricted floating articulation to the world momentum its
-    /// substep impulses imply after the runtime corrections. Default `true`.
+    /// substep impulses imply after the runtime corrections, under
+    /// [`Integrator::Euler`] and [`Integrator::Rk4`]; under
+    /// [`Integrator::SymplecticEuler`], keep the momentum of its own update plus
+    /// the corrections' impulses. Default `true`.
     pub momentum_transport: bool,
     /// Arrest each new contact with a velocity impact and a position projection
     /// after the substep, beside its penalty force. Default `true`.
@@ -172,6 +178,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: RungeKuttaTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -301,6 +308,7 @@ impl FeatherstoneSolver {
             contact_forces: Vec::new(),
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
+            rk4_trace: RungeKuttaTrace::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -1034,6 +1042,22 @@ impl FeatherstoneSolver {
         self.symplectic_stats
     }
 
+    /// Whether runtime corrections transport floating momentum after a substep.
+    pub(crate) fn transports_momentum(&self) -> bool {
+        self.momentum_transport && self.integrator != Integrator::SymplecticEuler
+    }
+
+    /// Whether runtime corrections keep the integrator's floating momentum.
+    pub(crate) fn anchors_momentum(&self) -> bool {
+        self.momentum_transport && self.integrator == Integrator::SymplecticEuler
+    }
+
+    /// Stages and end rates of the latest RK4 substep, when it recorded them.
+    pub(crate) fn runge_kutta_trace(&self) -> Option<&RungeKuttaTrace> {
+        (self.integrator == Integrator::Rk4 && !self.rk4_trace.stages.is_empty())
+            .then_some(&self.rk4_trace)
+    }
+
     /// Friction row solves since the last call.
     pub(crate) fn take_row_stats(&mut self) -> crate::rigid_rows::RowSolveStats {
         std::mem::take(&mut self.row_stats)
@@ -1234,7 +1258,7 @@ impl FeatherstoneSolver {
         for substep in 0..n {
             // Momentum transport shifts poses off their coordinates; the step reads
             // them from the coordinates, so the mass the forces seed matches it.
-            if substep > 0 && self.momentum_transport {
+            if substep > 0 && self.transports_momentum() {
                 eval_fk(model, &mut scratch)?;
             }
             tracing::debug_span!("collision").in_scope(|| {
@@ -1575,6 +1599,7 @@ impl FeatherstoneSolver {
                     mass_seed,
                     defer_constraints,
                     &mut self.row_stats,
+                    self.momentum_transport.then_some(&mut self.rk4_trace),
                 )?;
                 for reading in &mut self.contact_forces {
                     reading.sample_dt = dt;
@@ -1788,6 +1813,7 @@ fn cpu_step<'m>(
     mass_seed: &mut crate::joint_mass::MassSeed<'m>,
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
+    recorded: Option<&mut RungeKuttaTrace>,
 ) -> Result<()> {
     match integrator {
         Integrator::Euler => cpu_euler_step(
@@ -1822,6 +1848,7 @@ fn cpu_step<'m>(
             contact_forces,
             efforts,
             mass_seed,
+            recorded,
         ),
         Integrator::SymplecticEuler => symplectic::step(
             &rk4::Stages {

@@ -19,6 +19,8 @@ mod readout;
 pub use readout::{WheelSampleIter, WheelSamples};
 mod sleeping;
 pub(crate) use sleeping::SleepWheelGeometry;
+#[cfg(feature = "gpu")]
+mod device;
 #[cfg(test)]
 mod parallel_tests;
 use sleeping::{GroundHit, query_ground};
@@ -125,6 +127,8 @@ pub struct WheelForces {
     exclusions: Vec<(ShapeId, ShapeId)>,
     activation_revision: u64,
     activation_identity: Arc<()>,
+    #[cfg(feature = "gpu")]
+    device: device::DeviceWheels,
 }
 
 fn invalid(message: &str) -> Error {

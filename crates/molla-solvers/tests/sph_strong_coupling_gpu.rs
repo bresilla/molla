@@ -1,5 +1,6 @@
 //! Strong two-way coupling of DFSPH water with a light `RigidWorld` crate
-//! (200 kg/m^3), exchanging the fluid wrench once per 1/30 s frame.
+//! (200 kg/m^3): the world solves the crate's step in every density
+//! iteration of each DFSPH substep.
 //! Run with `make test-sph-strong-gpu`.
 #![cfg(feature = "gpu")]
 
@@ -17,7 +18,7 @@ const TANK: [f32; 3] = [0.6, 0.45, 0.6];
 const DEPTH: f32 = 0.25;
 const HALF: Vec3 = Vec3::new(0.12, 0.06, 0.12);
 const DENSITY: f64 = 200.0;
-/// One fluid-rigid exchange per frame, and the DFSPH substeps inside it.
+/// One frame, and the DFSPH substeps inside it.
 const FRAME: f64 = 1.0 / 30.0;
 const SUBSTEPS: u32 = 16;
 /// Start-up of the still pool, left out of the peak speed.
@@ -186,7 +187,7 @@ fn tilt(rotation: Quat) -> f64 {
 
 #[test]
 #[ignore = "needs a wgpu adapter; run with `make test-sph-strong-gpu`"]
-fn light_crate_floats_at_its_draft_with_one_exchange_per_frame() {
+fn light_crate_floats_at_its_draft() {
     let engine = engine();
     let draft = archimedes_draft();
     let centre = Vec3::new(0.3, DEPTH as f64 - draft + HALF.y, 0.3);
@@ -217,7 +218,7 @@ fn light_crate_floats_at_its_draft_with_one_exchange_per_frame() {
         run.max_iterations
     );
     assert!(
-        run.peak_speed < 0.05,
+        run.peak_speed < 0.01,
         "the crate oscillates at {} m/s",
         run.peak_speed
     );
@@ -226,7 +227,7 @@ fn light_crate_floats_at_its_draft_with_one_exchange_per_frame() {
         "the fluid's crate ends the frame {} m/s off the world's",
         run.mismatch
     );
-    assert!(speed < 0.02, "the crate never settles ({speed} m/s)");
+    assert!(speed < 0.005, "the crate never settles ({speed} m/s)");
     assert!(
         (head / draft - 1.0).abs() < 0.10,
         "draft {head:.4} m vs Archimedes {draft:.4} m"
@@ -237,6 +238,38 @@ fn light_crate_floats_at_its_draft_with_one_exchange_per_frame() {
     );
     assert!(tilt(state.pose.rotation) < 2.0, "the crate tipped");
     assert!(drift < 0.02, "the crate drifted {drift} m");
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-strong-gpu`"]
+fn tilted_light_crate_rights_itself() {
+    let engine = engine();
+    let draft = archimedes_draft();
+    let start_tilt = 10.0_f64.to_radians();
+    let pose = Transform::new(
+        Vec3::new(0.3, DEPTH as f64 - draft + HALF.y, 0.3),
+        Quat::from_rotation_z(start_tilt),
+    );
+    let mut run = start(&engine, pose, settings());
+    let mut least = start_tilt.to_degrees();
+    for _ in 0..20 {
+        run.advance(&engine, 0.1);
+        least = least.min(tilt(run.state().pose.rotation));
+    }
+    let end = tilt(run.state().pose.rotation);
+    println!(
+        "tilted crate: from {:.1} deg, least tilt {least:.2} deg, after 2 s {end:.2} deg, \
+         peak speed {:.3} m/s, GPU-world gap {:.2e} m/s",
+        start_tilt.to_degrees(),
+        run.peak_speed,
+        run.mismatch
+    );
+    assert!(
+        least < 1.0,
+        "the crate never came upright (least tilt {least} deg)"
+    );
+    assert!(end < 2.0, "the crate ends tilted {end} deg");
+    assert!(run.mismatch < 1e-4, "GPU-world gap {} m/s", run.mismatch);
 }
 
 #[test]

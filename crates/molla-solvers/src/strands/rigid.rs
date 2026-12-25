@@ -423,35 +423,46 @@ fn collider_bounds(collider: &ProxyCollider, pose: Transform) -> (Vec3, Vec3) {
     }
 }
 
+/// Validate the margin, proxies and pins of `coupling`; returns each pin's fiber index.
+pub(super) fn checked_pins(model: &StrandModel, coupling: &RigidCoupling) -> Result<Vec<usize>> {
+    if !coupling.contact_margin.is_finite() || coupling.contact_margin < 0.0 {
+        return Err(invalid("invalid rigid contact margin"));
+    }
+    for body in &coupling.bodies {
+        body.validate()?;
+    }
+    let mut pin_fibers = Vec::with_capacity(coupling.pins.len());
+    for pin in &coupling.pins {
+        let index = *model
+            .indices
+            .get(&pin.fiber)
+            .ok_or_else(|| invalid("pin on unknown fiber"))?;
+        if pin.body >= coupling.bodies.len()
+            || !pin.fiber_anchor.is_finite()
+            || !pin.body_anchor.is_finite()
+            || !pin.rest_rotation.is_finite()
+            || (pin.rest_rotation.length_squared() - 1.0).abs() > 1e-8
+            || !pin.translation_compliance.is_finite()
+            || pin.translation_compliance <= 0.0
+            || pin
+                .rotation_compliance
+                .is_some_and(|c| !c.is_finite() || c.min_element() <= 0.0)
+        {
+            return Err(invalid("invalid body pin"));
+        }
+        pin_fibers.push(index);
+    }
+    Ok(pin_fibers)
+}
+
+/// Spheres along a capsule of `half_height` and `radius` for fiber contact.
+pub(super) fn sphere_count(half_height: Real, radius: Real) -> usize {
+    ((2.0 * half_height / radius).ceil() as usize + 1).clamp(2, 9)
+}
+
 impl Coupled {
     fn new(model: &StrandModel, coupling: &RigidCoupling) -> Result<Self> {
-        if !coupling.contact_margin.is_finite() || coupling.contact_margin < 0.0 {
-            return Err(invalid("invalid rigid contact margin"));
-        }
-        for body in &coupling.bodies {
-            body.validate()?;
-        }
-        let mut pin_fibers = Vec::with_capacity(coupling.pins.len());
-        for pin in &coupling.pins {
-            let index = *model
-                .indices
-                .get(&pin.fiber)
-                .ok_or_else(|| invalid("pin on unknown fiber"))?;
-            if pin.body >= coupling.bodies.len()
-                || !pin.fiber_anchor.is_finite()
-                || !pin.body_anchor.is_finite()
-                || !pin.rest_rotation.is_finite()
-                || (pin.rest_rotation.length_squared() - 1.0).abs() > 1e-8
-                || !pin.translation_compliance.is_finite()
-                || pin.translation_compliance <= 0.0
-                || pin
-                    .rotation_compliance
-                    .is_some_and(|c| !c.is_finite() || c.min_element() <= 0.0)
-            {
-                return Err(invalid("invalid body pin"));
-            }
-            pin_fibers.push(index);
-        }
+        let pin_fibers = checked_pins(model, coupling)?;
         Ok(Self {
             bodies: coupling.bodies.clone(),
             pins: coupling.pins.clone(),
@@ -522,8 +533,7 @@ impl Coupled {
                             half_height,
                             radius,
                         } => {
-                            let count =
-                                ((2.0 * half_height / radius).ceil() as usize + 1).clamp(2, 9);
+                            let count = sphere_count(*half_height, *radius);
                             for k in 0..count {
                                 let t = k as Real / (count - 1) as Real * 2.0 - 1.0;
                                 let center = world.transform_point(Vec3::Y * (t * half_height));

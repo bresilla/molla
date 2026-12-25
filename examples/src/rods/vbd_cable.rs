@@ -6,7 +6,7 @@ use molla_solvers::{Solver, VbdSolver};
 pub const SPEC: Spec = Spec {
     name: "vbd_cable",
     about: "VBD cable of 48 particles pinned at one end, released horizontal: it swings down and drapes on the floor.",
-    look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves and the cable never stretches.",
+    look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves. The peak segment strain stays under that of a string struck sideways as fast as the cable strikes the floor, about 0.57% at 6.6 m/s, so the 1% cap never has to hold the cable; the HUD shows both.",
     view: View::Orbit {
         start: camera([0.6, 1.0, 0.0], 5.0, 0.35, 0.18),
         rate: 0.03,
@@ -23,7 +23,11 @@ const PIN: Vec3 = Vec3::new(-0.6, 2.1, 0.0);
 const RADIUS: f64 = 0.025;
 const MASS: f64 = 0.03;
 const MAX_STRETCH: f64 = 0.01;
+const STIFFNESS: f64 = 5.0e5;
+
 const DT: f64 = 1.0 / 240.0;
+/// Height above the floor at which a particle counts as striking it (m).
+const STRIKE: f64 = 0.002;
 
 struct VbdCable {
     model: Model,
@@ -34,6 +38,11 @@ struct VbdCable {
     solver: VbdSolver,
     rest: Vec<f64>,
     max_stretch: f64,
+    peak_time: f64,
+    time: f64,
+    falling: Vec<f64>,
+    struck: Vec<bool>,
+    strike: f64,
     pin_drift: f64,
     lowest: f64,
 }
@@ -47,7 +56,7 @@ fn build() -> Result<Box<dyn Scene>> {
         let at = PIN + Vec3::new(LENGTH * t, 0.0, -0.4 * t * t);
         ids.push(b.add_particle(at, MASS, RADIUS, WorldId(0)));
     }
-    let cable = b.add_cable(&ids, 5.0e5, MAX_STRETCH);
+    let cable = b.add_cable(&ids, STIFFNESS, MAX_STRETCH);
     b.set_cable_bending_stiffness(cable, 1.0e2);
     b.pin_particle(ids[0]);
     b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)?;
@@ -68,6 +77,11 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_contact_stiffness(2.0e5),
         rest,
         max_stretch: 0.0,
+        peak_time: 0.0,
+        time: 0.0,
+        falling: vec![0.0; COUNT],
+        struck: vec![false; COUNT],
+        strike: 0.0,
         pin_drift: 0.0,
         lowest: f64::INFINITY,
     }))
@@ -80,6 +94,25 @@ impl VbdCable {
             .host()
             .map(<[Vec3]>::to_vec)
             .unwrap_or_default()
+    }
+
+    /// Strain of a string struck sideways at the strike speed, from Smith, McCrackin and
+    /// Schiefer (1958): `v² = c² (2 e sqrt(e (1 + e)) - e²)` with the axial wave speed
+    /// `c = l sqrt(k / m)` of segments of mean rest length `l`, stiffness `k` and mass `m`.
+    fn impact_strain(&self) -> f64 {
+        let length = self.rest.iter().sum::<f64>() / self.rest.len() as f64;
+        let c = length * (STIFFNESS / MASS).sqrt();
+        let speed = |e: f64| c * (2.0 * e * (e * (1.0 + e)).sqrt() - e * e).sqrt();
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (lo + hi);
+            if speed(mid) < self.strike {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        0.5 * (lo + hi)
     }
 
     fn stretch(points: &[Vec3], rest: &[f64]) -> f64 {
@@ -104,9 +137,23 @@ impl Scene for VbdCable {
                 &mut self.next,
             )?;
             std::mem::swap(&mut self.state, &mut self.next);
+            self.time += DT;
+            let q = self.state.particle_q.host()?;
+            let stretch = Self::stretch(q, &self.rest);
+            if stretch > self.max_stretch {
+                self.max_stretch = stretch;
+                self.peak_time = self.time;
+            }
+            let qd = self.state.particle_qd.host()?;
+            for i in 1..COUNT {
+                if !self.struck[i] && q[i].y - RADIUS <= STRIKE {
+                    self.struck[i] = true;
+                    self.strike = self.strike.max(self.falling[i]);
+                }
+                self.falling[i] = -qd[i].y;
+            }
         }
         let points = self.points();
-        self.max_stretch = self.max_stretch.max(Self::stretch(&points, &self.rest));
         self.pin_drift = self.pin_drift.max((points[0] - PIN).length());
         self.lowest = points
             .iter()
@@ -130,8 +177,15 @@ impl Scene for VbdCable {
             canvas.capsule(pair[0], pair[1], RADIUS, colour);
         }
         canvas.text(format!(
-            "max segment stretch {:7.3} %",
-            100.0 * Self::stretch(&points, &self.rest)
+            "max segment stretch {:7.3} %, peak {:6.3} % at {:5.3} s",
+            100.0 * Self::stretch(&points, &self.rest),
+            100.0 * self.max_stretch,
+            self.peak_time
+        ));
+        canvas.text(format!(
+            "fastest floor strike {:5.2} m/s, strain of a string struck so {:6.3} %",
+            self.strike,
+            100.0 * self.impact_strain()
         ));
         canvas.text(format!(
             "pinned end drift    {:9.2e} m",
@@ -164,9 +218,15 @@ impl Scene for VbdCable {
         });
         vec![
             Check::at_most(
-                "max segment stretch vs hard cap",
+                "max segment stretch over every substep past the cap",
+                1e6 * (self.max_stretch - MAX_STRETCH),
+                1e-6,
+                "ppm",
+            ),
+            Check::at_most(
+                "peak strain vs a string struck as fast as the floor strike",
                 100.0 * self.max_stretch,
-                100.0 * MAX_STRETCH,
+                100.0 * self.impact_strain(),
                 "%",
             ),
             Check::at_most("pinned end drift", self.pin_drift * 1e3, 1e-3, "mm"),
