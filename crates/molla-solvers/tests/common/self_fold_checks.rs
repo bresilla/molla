@@ -11,10 +11,10 @@ use crate::self_fold::{self, CREASE_MARGIN, HALF_ROWS, STRIP_COLUMNS, STRIP_EDGE
 /// `q0 q1`, `c0 q0`, `c0 q1` and `c1 q1`, `c0 p0` faces `q0 q1`, `c0 p1` faces `q0 q1` and
 /// `c1 q1`, `c1 p1` faces `q0 q1` and `c0 q1`, 9 edge-edge pairs. With 2 rings every q-triangle
 /// has `c0`, next to `p0` and `p1`, and every q-edge but `q0 q1` touches `c0` or `c1`, next to
-/// the ends of every p-edge but `p0 p1`: one pair. With 3 rings `q0` and `q1` lie two edges from
-/// `p0` and `p1`: none.
+/// the ends of every p-edge but `p0 p1`: one pair, as with the default. With 3 rings `q0` and `q1`
+/// lie two edges from `p0` and `p1`: none.
 pub fn crease_pairs(gpu: bool) {
-    for (rings, expected) in [(1, 15), (2, 1), (3, 0)] {
+    for (rings, expected) in [(Some(1), 15), (None, 1), (Some(2), 1), (Some(3), 0)] {
         let model = self_fold::crease(rings);
         let start = model.initial_particle_q.host().unwrap().to_vec();
         let (mut pairs, mut moved) = (usize::MAX, Real::INFINITY);
@@ -38,9 +38,9 @@ pub fn crease_pairs(gpu: bool) {
                     .fold(0.0, Real::max);
             },
         );
-        eprintln!("rings {rings}: {pairs} pairs, moved {moved:.2e} m");
-        assert_eq!(pairs, expected, "crease pairs at {rings} rings");
-        assert!(moved < 1.0e-6, "crease moved {moved} m at {rings} rings");
+        eprintln!("rings {rings:?}: {pairs} pairs, moved {moved:.2e} m");
+        assert_eq!(pairs, expected, "crease pairs at {rings:?} rings");
+        assert!(moved < 1.0e-6, "crease moved {moved} m at {rings:?} rings");
     }
 }
 
@@ -122,9 +122,16 @@ fn upper_heights(q: &[Vec3], from: u32) -> Vec<Real> {
 pub fn stacked(gpu: bool, tolerance: Real) {
     let (margin, stiffness): (Real, Real) = (0.01, 1.0e3);
     let weight = GRAVITY * 0.2 * STRIP_EDGE * STRIP_EDGE;
-    let land = |one_mesh: bool| {
+    let land = |one_mesh: bool, stiffness: Real| {
         let (model, upper) = self_fold::stacked_sheets(one_mesh);
-        let (mut end, mut speed) = (Vec::new(), 0.0 as Real);
+        let mass: Vec<Real> = model
+            .particle_inv_mass
+            .host()
+            .unwrap()
+            .iter()
+            .map(|w| if *w > 0.0 { 1.0 / *w } else { 0.0 })
+            .collect();
+        let (mut end, mut speed, mut momentum) = (Vec::new(), 0.0 as Real, 0.0 as Real);
         self_fold::run(
             model,
             |_| {},
@@ -139,12 +146,15 @@ pub fn stacked(gpu: bool, tolerance: Real) {
             |_, q, qd| {
                 end = q[upper as usize..].to_vec();
                 speed = qd.iter().map(|v| v.length()).fold(0.0, Real::max);
+                let total: Vec3 = qd.iter().zip(&mass).map(|(v, m)| *v * *m).sum();
+                momentum = total.length();
             },
         );
-        (end, speed)
+        (end, speed, momentum)
     };
-    let (one, speed) = land(true);
-    let (two, _) = land(false);
+    let (one, speed, momentum) = land(true, stiffness);
+    let (two, _, _) = land(false, stiffness);
+    let (_, stiff_speed, stiff_momentum) = land(true, 1.0e5);
     let apart = one
         .iter()
         .zip(&two)
@@ -157,7 +167,8 @@ pub fn stacked(gpu: bool, tolerance: Real) {
         });
     eprintln!(
         "stacked: one mesh off two by {apart:.2e} m, rest {low:.7}..{high:.7} m, \
-         w / k {:.2e} m, fastest {speed:.2e} m/s",
+         w / k {:.2e} m, fastest {speed:.2e} m/s, momentum {momentum:.2e} kg m/s; \
+         at k 1e5 fastest {stiff_speed:.2e} m/s, momentum {stiff_momentum:.2e} kg m/s",
         weight / stiffness
     );
     assert!(apart <= tolerance, "one mesh lands {apart} m from two");
@@ -175,11 +186,12 @@ pub fn stacked(gpu: bool, tolerance: Real) {
 
 /// The upper half of the folded strip falls 13 cm onto its pinned lower half: no edge ever
 /// crosses a triangle and no upper row 4 or more past the hinge gets below the lower half.
-/// Without self-collision the same upper half falls through the lower half.
+/// Without self-collision, beside a second surface so that soft contact runs, the same upper
+/// half falls through the lower half.
 pub fn landing(gpu: bool) {
     let fall = |self_collision: bool| {
-        let model = self_fold::landing_strip(self_collision);
-        let probe = self_fold::landing_strip(self_collision);
+        let model = self_fold::landing_strip(self_collision, !self_collision);
+        let probe = self_fold::landing_strip(self_collision, !self_collision);
         let (mut crossed, mut lowest) = (None, Real::INFINITY);
         self_fold::run(
             model,

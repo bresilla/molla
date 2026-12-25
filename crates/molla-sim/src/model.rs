@@ -1366,12 +1366,9 @@ impl Model {
         self.soft_surfaces.len() >= 2 || self.soft_surfaces.iter().any(|s| s.self_collision)
     }
 
-    /// Whether particle `u` is `v` or lies within the self-contact rings of `v`.
+    /// Whether particle `u` lies within the self-contact rings of `v`, `v` itself excluded.
     #[must_use]
     pub fn soft_ring_contains(&self, v: u32, u: u32) -> bool {
-        if u == v {
-            return true;
-        }
         let (lo, hi) = (
             self.soft_vertex_ring_offsets.get(v as usize),
             self.soft_vertex_ring_offsets.get(v as usize + 1),

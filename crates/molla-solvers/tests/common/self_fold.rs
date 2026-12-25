@@ -16,7 +16,7 @@ pub const CREASE_MARGIN: Real = 0.02;
 /// A sheet folded along the edge `c0 c1` into two one-cell flaps 3 cm apart at their free rows,
 /// at rest in that shape with no gravity. Particles are `c0 c1 p0 p1 q0 q1`; flap `p` has
 /// triangles `c0 c1 p1` and `c0 p1 p0`, flap `q` their mirror images.
-pub fn crease(rings: u32) -> Model {
+pub fn crease(rings: Option<u32>) -> Model {
     let (h, half) = (CREASE_EDGE, (0.03 / (2.0 * CREASE_EDGE)).asin());
     let (up, down) = (
         Vec3::new(0.0, half.cos(), half.sin()) * h,
@@ -32,7 +32,9 @@ pub fn crease(rings: u32) -> Model {
         .add_cloth_mesh(&vertices, &triangles, material, 0.0, WorldId(0))
         .unwrap();
     b.set_cloth_mesh_self_collision(mesh.index(), true);
-    b.set_soft_self_contact_rings(rings);
+    if let Some(rings) = rings {
+        b.set_soft_self_contact_rings(rings);
+    }
     b.build().unwrap()
 }
 
@@ -128,8 +130,9 @@ pub fn strip_rows() -> u32 {
 }
 
 /// The folded strip at rest flat: its lower half pinned at y = 0 and its upper half laid over it
-/// at `strip_gap()`, falling under gravity onto it.
-pub fn landing_strip(self_collision: bool) -> Model {
+/// at `strip_gap()`, falling under gravity onto it. With `bystander` a pinned cloth square lies
+/// 5 m away, so the model has two soft surfaces.
+pub fn landing_strip(self_collision: bool, bystander: bool) -> Model {
     let rows = strip_rows();
     let flat: Vec<Vec3> = (0..rows)
         .flat_map(|r| {
@@ -147,11 +150,23 @@ pub fn landing_strip(self_collision: bool) -> Model {
         b.pin_particle(i);
     }
     b.set_cloth_mesh_self_collision(mesh.index(), self_collision);
+    if bystander {
+        let corners = [0.0, 1.0].map(|z| [0.0, 1.0].map(|x| Vec3::new(5.0 + x, 0.0, z)));
+        b.add_cloth_mesh(
+            &corners.concat(),
+            &[[0, 2, 1], [1, 2, 3]],
+            material,
+            0.0,
+            WorldId(0),
+        )
+        .unwrap();
+        let first = rows * STRIP_COLUMNS;
+        for i in first..first + 4 {
+            b.pin_particle(i);
+        }
+    }
     let mut model = b.build().unwrap();
-    model
-        .initial_particle_q
-        .host_mut()
-        .unwrap()
+    model.initial_particle_q.host_mut().unwrap()[..(rows * STRIP_COLUMNS) as usize]
         .copy_from_slice(&folded_strip_positions());
     model
 }
