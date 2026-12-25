@@ -2,6 +2,7 @@
 //!
 //! Every `    // ── ` marker inside the entry starts a pass. State that one pass
 //! leaves for a later one moves through a per-articulation storage struct.
+//! Module privates named `transient_*` hold per-call scratch and are never carried.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -21,6 +22,7 @@ const VALUES: [(&str, &str); 8] = [
     ("run_dynamics", "bool"),
 ];
 const DERIVED: [&str; 4] = ["art", "j_begin", "j_end", "n"];
+const TRANSIENT: &str = "transient_";
 
 /// Pass entry points of one module and the bytes of scratch each articulation needs.
 pub(super) struct PassModule {
@@ -107,7 +109,7 @@ fn declarations(module: &str) -> Declarations<'_> {
         {
             let (name, ty) = rest.split_once(':').expect("typed module variable");
             let ty = ty.trim().trim_end_matches(';').trim();
-            if !ty.contains("atomic") {
+            if !ty.contains("atomic") && !name.trim().starts_with(TRANSIENT) {
                 found.variables.push((name.trim(), ty));
             }
         } else if let Some(rest) = line.strip_prefix("struct ") {
@@ -525,9 +527,11 @@ struct Uniforms { articulation_count: u32 }
 @group(3) @binding(1) var<storage, read_write> output: array<f32>;
 var<private> carried: array<f32, MAX_JOINTS_PER_ART>;
 var<private> untouched: u32;
+var<private> transient_work: array<f32, MAX_JOINTS_PER_ART>;
 var<private> position_rounding_lane: u32;
 fn remember(k: u32, x: f32) { carried[k] = x; }
 fn recall(k: u32) -> f32 { return carried[k]; }
+fn work(k: u32) -> f32 { transient_work[k] = f32(k); return transient_work[k]; }
 
 @compute @workgroup_size(64)
 fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -544,7 +548,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
     // ── Pass 1 — fill
     if run_dynamics {
-        for (var k = 0u; k < n; k++) { speed[k] = f32(k); remember(k, 2.0); }
+        for (var k = 0u; k < n; k++) { speed[k] = work(k); remember(k, 2.0); }
         flag = true;
     }
 
@@ -554,7 +558,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     }
 
     // ── Integrate
-    for (var k = 0u; k < n; k++) { output[j_begin + k] = speed[k] + recall(k) + select(0.0, 1.0, flag); }
+    for (var k = 0u; k < n; k++) { output[j_begin + k] = speed[k] + recall(k) + work(k) + select(0.0, 1.0, flag); }
 }
 ";
 
@@ -648,7 +652,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 paired,
             );
             let split = super::split(&source, true);
-            assert_eq!(split.entries.len(), 7);
+            assert_eq!(split.entries.len(), 8);
             let module = validate(&split.source);
             assert_eq!(stride(&module), split.scratch_stride);
             let drift = super::super::drift_backend::DriftBackend::Eager.source(&source, paired);

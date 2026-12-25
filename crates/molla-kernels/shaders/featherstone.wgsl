@@ -1243,76 +1243,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
             let isolated_free = !has_armature && n == 1u && parent < 0 && n_dof == 6u;
             let isolated_ball = !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
-            if isolated_ball {
-                let child=u32(joint_child[j]);
-                fk_pair_rounding=true;
-                let rotation=root_motion_rotation(j);
-                let angular=root_pivot_inverse(j,rotation,root_motion_arm(j,rotation));
-                root_response_paired=true; root_response_slot=child;
-                for (var c=0u; c<3u; c++) {
-                    for (var r=0u; r<3u; r++) {
-                        if !(abs(angular.high[c][r])<=3.402823e38) { atomicOr(&stop_status,32u); return; }
-                        let enabled_axis=dof_active_arr[k][r]!=0u && dof_active_arr[k][c]!=0u;
-                        d_dense_inv[k][r*6u+c]=select(0.0,angular.high[c][r],enabled_axis);
-                        root_inverse_low[r*6u+c]=select(0.0,angular.low[c][r],enabled_axis);
-                    }
-                }
-                fk_pair_rounding=false;
-            } else if isolated_free {
-                let child = u32(joint_child[j]);
-                fk_pair_rounding=true;
-                let rotation=root_motion_rotation(j);
-                let inverse_motion=root_motion_inverse(j,rotation);
-                let arm=root_motion_arm(j,rotation);
-                root_response_paired=true; root_response_slot=child;
-                for (var c = 0u; c < 6u; c += 1u) {
-                    var axis=vec3<f32>(0.0); axis[c%3u]=1.0;
-                    var force=vec3<f32>(0.0); var torque=PositionPair(axis,vec3<f32>(0.0));
-                    if c<3u {
-                        force=axis;
-                        let moment=paired_cross(child,arm,PositionPair(force,vec3<f32>(0.0)));
-                        torque=PositionPair(-moment.high,-moment.low);
-                    }
-                    let angular=paired_matrix_pair_vector(child,inverse_motion,torque);
-                    let moment=paired_cross(child,angular,arm);
-                    let linear=position_add(child,PositionPair(force/body_mass[child],vec3<f32>(0.0)),PositionPair(-moment.high,-moment.low));
-                    for (var r = 0u; r < 3u; r += 1u) {
-                        d_dense_inv[k][r*6u+c] = linear.high[r];
-                        root_inverse_low[r*6u+c] = linear.low[r];
-                        d_dense_inv[k][(r+3u)*6u+c] = angular.high[r];
-                        root_inverse_low[(r+3u)*6u+c] = angular.low[r];
-                    }
-                }
-                fk_pair_rounding=false;
-                var any_locked = false;
-                for (var d = 0u; d < 6u; d++) { any_locked = any_locked || dof_active_arr[k][d] == 0u; }
-                if any_locked {
-                root_response_paired=false;
-                var locked: array<f32,36>;
-                let unrestricted = d_dense_inv[k];
-                for (var r = 0u; r < 6u; r++) {
-                    for (var c = 0u; c < 6u; c++) {
-                        if dof_active_arr[k][r] == 0u && dof_active_arr[k][c] == 0u { locked[r*6u+c] = unrestricted[r*6u+c]; }
-                    }
-                }
-                let inverse = joint_psd_inverse(locked,6u);
-                if !inverse.valid { atomicOr(&stop_status,32u); return; }
-                for (var r = 0u; r < 6u; r++) {
-                    for (var c = 0u; c < 6u; c++) {
-                        var correction = 0.0;
-                        for (var a = 0u; a < 6u; a++) {
-                            var column = 0.0;
-                            for (var b = 0u; b < 6u; b++) { column = fma(inverse.matrix[a*6u+b],unrestricted[b*6u+c],column); }
-                            correction = fma(unrestricted[r*6u+a],column,correction);
-                        }
-                        var value = unrestricted[r*6u+c]-correction;
-                        if dof_active_arr[k][r] == 0u || dof_active_arr[k][c] == 0u { value = 0.0; }
-                        if !(abs(value) <= 3.402823e38) { atomicOr(&stop_status,32u); return; }
-                        d_dense_inv[k][r*6u+c] = value;
-                    }
-                }
-                }
-            } else {
+            if !isolated_ball && !isolated_free {
             var factor: array<f32, 36>;
             var positive = true;
             for (var r = 0u; r < n_dof; r += 1u) {
@@ -1411,6 +1342,93 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
         }
     }
+    }
+
+    // ── Pass 2b — isolated root inverse ──────────────────────────
+    if run_dynamics && n == 1u {
+        let k = 0u;
+        let j = j_begin;
+        let parent = joint_parent[j];
+        let n_dof = n_dof_arr[k];
+        let dof = joint_dof_offset[j];
+        if joint_type[j] != JOINT_FIXED && n_dof > 1u {
+            var has_armature = false;
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                has_armature = has_armature || (joint_armature[dof + d] > 0.0);
+            }
+            let isolated_free = !has_armature && parent < 0 && n_dof == 6u;
+            let isolated_ball = !has_armature && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
+            if isolated_ball {
+                let child=u32(joint_child[j]);
+                fk_pair_rounding=true;
+                let rotation=root_motion_rotation(j);
+                let angular=root_pivot_inverse(j,rotation,root_motion_arm(j,rotation));
+                root_response_paired=true; root_response_slot=child;
+                for (var c=0u; c<3u; c++) {
+                    for (var r=0u; r<3u; r++) {
+                        if !(abs(angular.high[c][r])<=3.402823e38) { atomicOr(&stop_status,32u); return; }
+                        let enabled_axis=dof_active_arr[k][r]!=0u && dof_active_arr[k][c]!=0u;
+                        d_dense_inv[k][r*6u+c]=select(0.0,angular.high[c][r],enabled_axis);
+                        root_inverse_low[r*6u+c]=select(0.0,angular.low[c][r],enabled_axis);
+                    }
+                }
+                fk_pair_rounding=false;
+            } else if isolated_free {
+                let child = u32(joint_child[j]);
+                fk_pair_rounding=true;
+                let rotation=root_motion_rotation(j);
+                let inverse_motion=root_motion_inverse(j,rotation);
+                let arm=root_motion_arm(j,rotation);
+                root_response_paired=true; root_response_slot=child;
+                for (var c = 0u; c < 6u; c += 1u) {
+                    var axis=vec3<f32>(0.0); axis[c%3u]=1.0;
+                    var force=vec3<f32>(0.0); var torque=PositionPair(axis,vec3<f32>(0.0));
+                    if c<3u {
+                        force=axis;
+                        let moment=paired_cross(child,arm,PositionPair(force,vec3<f32>(0.0)));
+                        torque=PositionPair(-moment.high,-moment.low);
+                    }
+                    let angular=paired_matrix_pair_vector(child,inverse_motion,torque);
+                    let moment=paired_cross(child,angular,arm);
+                    let linear=position_add(child,PositionPair(force/body_mass[child],vec3<f32>(0.0)),PositionPair(-moment.high,-moment.low));
+                    for (var r = 0u; r < 3u; r += 1u) {
+                        d_dense_inv[k][r*6u+c] = linear.high[r];
+                        root_inverse_low[r*6u+c] = linear.low[r];
+                        d_dense_inv[k][(r+3u)*6u+c] = angular.high[r];
+                        root_inverse_low[(r+3u)*6u+c] = angular.low[r];
+                    }
+                }
+                fk_pair_rounding=false;
+                var any_locked = false;
+                for (var d = 0u; d < 6u; d++) { any_locked = any_locked || dof_active_arr[k][d] == 0u; }
+                if any_locked {
+                root_response_paired=false;
+                var locked: array<f32,36>;
+                let unrestricted = d_dense_inv[k];
+                for (var r = 0u; r < 6u; r++) {
+                    for (var c = 0u; c < 6u; c++) {
+                        if dof_active_arr[k][r] == 0u && dof_active_arr[k][c] == 0u { locked[r*6u+c] = unrestricted[r*6u+c]; }
+                    }
+                }
+                let inverse = joint_psd_inverse(locked,6u);
+                if !inverse.valid { atomicOr(&stop_status,32u); return; }
+                for (var r = 0u; r < 6u; r++) {
+                    for (var c = 0u; c < 6u; c++) {
+                        var correction = 0.0;
+                        for (var a = 0u; a < 6u; a++) {
+                            var column = 0.0;
+                            for (var b = 0u; b < 6u; b++) { column = fma(inverse.matrix[a*6u+b],unrestricted[b*6u+c],column); }
+                            correction = fma(unrestricted[r*6u+a],column,correction);
+                        }
+                        var value = unrestricted[r*6u+c]-correction;
+                        if dof_active_arr[k][r] == 0u || dof_active_arr[k][c] == 0u { value = 0.0; }
+                        if !(abs(value) <= 3.402823e38) { atomicOr(&stop_status,32u); return; }
+                        d_dense_inv[k][r*6u+c] = value;
+                    }
+                }
+                }
+            }
+        }
     }
 
     // ── Pass 3 — forward acceleration solve + integrate ─────────
