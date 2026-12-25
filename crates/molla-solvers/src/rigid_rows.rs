@@ -70,6 +70,10 @@ pub struct RowSolveStats {
     /// Substeps whose impact response did not converge and whose impacting
     /// articulations were corrected by the resting rows instead.
     pub stalled_impacts: usize,
+    /// Mixed stop solves whose rates gave way to a feasible scaling.
+    pub scaled_stops: usize,
+    /// Those scalings that kept less than a thousandth of the scaled rates.
+    pub drastic_stop_scalings: usize,
 }
 
 impl Default for RowSolveStats {
@@ -83,6 +87,8 @@ impl Default for RowSolveStats {
             stalled: 0,
             aliased: 0,
             stalled_impacts: 0,
+            scaled_stops: 0,
+            drastic_stop_scalings: 0,
         }
     }
 }
@@ -97,6 +103,8 @@ impl RowSolveStats {
         self.stalled += other.stalled;
         self.aliased += other.aliased;
         self.stalled_impacts += other.stalled_impacts;
+        self.scaled_stops += other.scaled_stops;
+        self.drastic_stop_scalings += other.drastic_stop_scalings;
     }
 }
 

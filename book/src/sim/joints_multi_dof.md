@@ -61,6 +61,15 @@ a joint with angular limits is counted in `RowSolveStats::aliased`
 (`RigidWorld::row_stats()`). Keep `|ω|·dt` under `π`, with smaller
 steps or more substeps, wherever the limits must hold.
 
+**Scaled stops**: a stop solve that still misses the limits, or ends
+with more kinetic energy than the rates it started from, gives way to
+a feasible scaling of those rates. Each such step is counted in
+`RowSolveStats::scaled_stops`, and in `drastic_stop_scalings` when the
+scaling keeps less than a thousandth of the rates. Rates that would
+turn a limited joint more than `2/ε` in one step, where the Cayley
+rotation lies within one ulp of a half turn, are an error instead: a
+diverging integrator reaches them, and no scaling of them is a step.
+
 **Use case**: humanoid shoulders, hips, wrists; closed-chain robotic
 fingers. The Stage-17 humanoid demo uses Ball joints throughout the
 spine and limbs and a single `Free` joint at the pelvis.
