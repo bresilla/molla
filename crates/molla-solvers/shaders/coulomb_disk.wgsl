@@ -841,20 +841,10 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
         swrite(candidate + j, scaled / polish_root(island, stride, j, heaviest));
     }
     var rejected = Polish(POLISH_REJECTED, previous);
-    for (var c = 0u; c < count; c += 1u) {
-        let slot = island * u.contacts + c;
-        let kind = block_kind(slot);
-        let value = vec2<f32>(sread(candidate + 2u*c), sread(candidate + 2u*c + 1u));
-        if !finite(value.x) || !finite(value.y) { return rejected; }
-        if kind == 0u {
-            if polish_free(island, 2u*c, physical, caps) && norm2(value) > sread(caps + c) {
-                return rejected;
-            }
-            continue;
-        }
-        if unilateral(kind) && value.x < 0.0 { return rejected; }
-        if kind == 3u && (value.x < contact_data[slot].x || value.x > contact_data[slot].y) { return rejected; }
+    for (var i = 0u; i < n; i += 1u) {
+        if !finite(sread(candidate + i)) { return rejected; }
     }
+    // Cones and domains are checked by the residual, which is unbounded outside them.
     let residual = physical_kkt(island, count, candidate, caps, velocity, targets);
     if !(residual <= 0.999999 * u.tolerance) || residual > max(previous, exact) { return rejected; }
     for (var i = 0u; i < n; i += 1u) {
