@@ -1,0 +1,316 @@
+//! Helpers for scenes built on `RigidWorld` (Y-up, gravity -Y).
+
+use super::Result;
+use super::look::Canvas;
+use eframe::egui::Color32;
+use molla_math::{Mat3, Transform, Vec3};
+use molla_sim::runtime::{
+    BodyDesc, BodyHandle, BodyKind, ColliderDesc, ColliderGeometry, JointDesc, JointHandle,
+};
+use molla_sim::{JointType, MassProperties};
+use molla_solvers::rigid_world::RigidWorld;
+
+/// Static ground slab whose top face is the plane y = 0.
+pub fn ground(world: &mut RigidWorld, friction: f64) -> Result<()> {
+    let body = world.scene.insert_body(BodyDesc {
+        kind: BodyKind::Fixed,
+        params: molla_sim::BodyParams::new()
+            .with_pose(Transform::from_translation(Vec3::new(0.0, -0.5, 0.0))),
+        ..Default::default()
+    })?;
+    let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(60.0, 0.5, 60.0),
+    });
+    desc.parent = Some(body);
+    desc.friction = friction;
+    world.scene.insert_collider(desc)?;
+    Ok(())
+}
+
+/// Dynamic body with explicit mass and principal inertia about its origin.
+pub fn body(
+    world: &mut RigidWorld,
+    pose: Transform,
+    mass: f64,
+    inertia: Vec3,
+) -> Result<BodyHandle> {
+    Ok(world.scene.insert_body(BodyDesc {
+        params: molla_sim::BodyParams::new().with_pose(pose),
+        additional_mass: Some(MassProperties {
+            mass,
+            local_com: Vec3::ZERO,
+            inertia: Mat3::from_diagonal(inertia),
+        }),
+        ..Default::default()
+    })?)
+}
+
+/// Fixed body at `pose`.
+pub fn fixed(world: &mut RigidWorld, pose: Transform) -> Result<BodyHandle> {
+    Ok(world.scene.insert_body(BodyDesc {
+        kind: BodyKind::Fixed,
+        params: molla_sim::BodyParams::new().with_pose(pose),
+        ..Default::default()
+    })?)
+}
+
+/// Collider on `body` at its origin.
+pub fn collider(
+    world: &mut RigidWorld,
+    body: BodyHandle,
+    geometry: ColliderGeometry,
+    friction: f64,
+    restitution: f64,
+) -> Result<()> {
+    let mut desc = ColliderDesc::new(geometry);
+    desc.parent = Some(body);
+    desc.friction = friction;
+    desc.restitution = restitution;
+    world.scene.insert_collider(desc)?;
+    Ok(())
+}
+
+/// Joint description at the world point `anchor` with world-aligned frames; `axis` is in
+/// world coordinates.
+pub fn joint_desc(
+    world: &RigidWorld,
+    parent: Option<BodyHandle>,
+    child: BodyHandle,
+    kind: JointType,
+    anchor: Vec3,
+    axis: Vec3,
+) -> Result<JointDesc> {
+    let anchor = Transform::from_translation(anchor);
+    let frame = |body: Option<BodyHandle>| -> Result<Transform> {
+        Ok(match body {
+            Some(b) => world.scene.body_pose(b)?.inverse().compose(&anchor),
+            None => anchor,
+        })
+    };
+    Ok(JointDesc {
+        parent,
+        child,
+        kind,
+        frame_parent: frame(parent)?,
+        frame_child: frame(Some(child))?,
+        axis,
+    })
+}
+
+/// Tree joint at a world anchor (see [`joint_desc`]).
+pub fn joint(
+    world: &mut RigidWorld,
+    parent: Option<BodyHandle>,
+    child: BodyHandle,
+    kind: JointType,
+    anchor: Vec3,
+    axis: Vec3,
+) -> Result<JointHandle> {
+    let desc = joint_desc(world, parent, child, kind, anchor, axis)?;
+    Ok(world.scene.insert_joint(desc)?)
+}
+
+/// World positions of a joint's parent and child frames; they coincide when the joint holds.
+pub fn joint_anchors(world: &RigidWorld, joint: JointHandle) -> Result<(Vec3, Vec3)> {
+    let desc = world.scene.joint(joint).ok_or("missing joint")?;
+    let parent = match desc.parent {
+        Some(b) => world.scene.body_pose(b)?.compose(&desc.frame_parent),
+        None => desc.frame_parent,
+    };
+    let child = world
+        .scene
+        .body_pose(desc.child)?
+        .compose(&desc.frame_child);
+    Ok((parent.position, child.position))
+}
+
+/// Signed distance from `point` to a box of half extents `half` at `pose`; negative inside.
+pub fn box_distance(point: Vec3, pose: Transform, half: Vec3) -> f64 {
+    let local = pose.inverse_transform_point(point).abs() - half;
+    local.max(Vec3::ZERO).length() + local.max_element().min(0.0)
+}
+
+pub fn box_inertia(mass: f64, half: Vec3) -> Vec3 {
+    let s = half * 2.0;
+    Vec3::new(
+        s.y * s.y + s.z * s.z,
+        s.x * s.x + s.z * s.z,
+        s.x * s.x + s.y * s.y,
+    ) * (mass / 12.0)
+}
+
+pub fn ball_inertia(mass: f64, radius: f64) -> Vec3 {
+    Vec3::splat(0.4 * mass * radius * radius)
+}
+
+/// Kinetic plus gravitational energy of `bodies` (J).
+pub fn energy(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<f64> {
+    let gravity = world.scene.gravity();
+    let mut total = 0.0;
+    for &b in bodies {
+        let mass = world.scene.body_mass_properties(b)?;
+        let pose = world.scene.body_pose(b)?;
+        let velocity = world.scene.body_velocity(b)?;
+        let rotation = Mat3::from_quat(pose.rotation);
+        let inertia = rotation * mass.inertia * rotation.transpose();
+        total += 0.5 * mass.mass * velocity.linear.length_squared()
+            + 0.5 * velocity.angular.dot(inertia * velocity.angular)
+            - mass.mass * gravity.dot(world.scene.body_world_com(b)?);
+    }
+    Ok(total)
+}
+
+/// Lowest world height of a collider shape at `pose`, if the shape is a primitive.
+pub fn lowest(geometry: &ColliderGeometry, pose: Transform) -> Option<f64> {
+    let axis = |v: Vec3| pose.rotation * v;
+    Some(match geometry {
+        ColliderGeometry::Ball { radius } => pose.position.y - radius,
+        ColliderGeometry::Cuboid { half_extents: h } => {
+            pose.position.y
+                - axis(Vec3::X).y.abs() * h.x
+                - axis(Vec3::Y).y.abs() * h.y
+                - axis(Vec3::Z).y.abs() * h.z
+        }
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        } => pose.position.y - axis(Vec3::Y).y.abs() * half_height - radius,
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        } => {
+            let up = axis(Vec3::Y).y.abs();
+            pose.position.y - up * half_height - radius * (1.0 - up * up).max(0.0).sqrt()
+        }
+        ColliderGeometry::ConvexHull(points) => points
+            .iter()
+            .map(|p| pose.transform_point(*p).y)
+            .fold(f64::INFINITY, f64::min),
+        _ => return None,
+    })
+}
+
+/// Lowest point of every collider on a dynamic body above the plane y = 0 (m).
+pub fn clearance(world: &RigidWorld) -> Result<f64> {
+    let mut low = f64::INFINITY;
+    for (handle, desc) in world.scene.colliders() {
+        let Some(body) = desc.parent else { continue };
+        if world
+            .scene
+            .body(body)
+            .is_none_or(|b| b.kind != BodyKind::Dynamic)
+        {
+            continue;
+        }
+        if let Some(y) = lowest(&desc.geometry, world.scene.collider_world_pose(handle)?) {
+            low = low.min(y);
+        }
+    }
+    Ok(low)
+}
+
+/// True when every body pose and velocity is finite.
+pub fn finite(world: &RigidWorld) -> bool {
+    world.scene.bodies().all(|(b, _)| {
+        let pose = world.scene.body_pose(b);
+        let velocity = world.scene.body_velocity(b);
+        matches!((pose, velocity), (Ok(p), Ok(v))
+            if p.position.is_finite() && p.rotation.is_finite()
+                && v.linear.is_finite() && v.angular.is_finite())
+    })
+}
+
+/// Draw every collider of the world in `colour(body)`, skipping the ground slab.
+pub fn draw_colliders(
+    world: &RigidWorld,
+    canvas: &mut Canvas,
+    colour: impl Fn(BodyHandle) -> Option<Color32>,
+) {
+    for (handle, desc) in world.scene.colliders() {
+        let Some(body) = desc.parent else { continue };
+        let Some(color) = colour(body) else { continue };
+        let Ok(pose) = world.scene.collider_world_pose(handle) else {
+            continue;
+        };
+        match &desc.geometry {
+            ColliderGeometry::Ball { radius } => canvas.ball(pose.position, *radius, color),
+            ColliderGeometry::Cuboid { half_extents } => canvas.cuboid(pose, *half_extents, color),
+            ColliderGeometry::Capsule {
+                half_height,
+                radius,
+            } => canvas.capsule_frame(pose, *half_height, *radius, color),
+            ColliderGeometry::Cylinder {
+                half_height,
+                radius,
+            } => {
+                let axis = pose.rotation * Vec3::Y * *half_height;
+                canvas.cylinder(pose.position - axis, pose.position + axis, *radius, color);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Move kinematic `body` along its velocity for `dt`.
+pub fn glide(world: &mut RigidWorld, body: BodyHandle, dt: f64) -> Result<()> {
+    let pose = world.scene.body_pose(body)?;
+    let velocity = world.scene.body_velocity(body)?;
+    let position = pose.position + velocity.linear * dt;
+    world
+        .scene
+        .set_body_pose(body, Transform::new(position, pose.rotation))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use molla_math::{Quat, SpatialVector};
+
+    #[test]
+    fn glide_moves_a_kinematic_body_by_its_velocity() {
+        let mut world = RigidWorld::new().unwrap();
+        let start = Transform::new(Vec3::new(1.0, 2.0, 3.0), Quat::from_rotation_y(0.4));
+        let body = world
+            .scene
+            .insert_body(BodyDesc {
+                kind: BodyKind::Kinematic,
+                params: molla_sim::BodyParams::new().with_pose(start),
+                ..Default::default()
+            })
+            .unwrap();
+        let velocity = SpatialVector::new(Vec3::new(0.7, -0.2, 0.3), Vec3::ZERO);
+        world.scene.set_body_velocity(body, velocity).unwrap();
+        for _ in 0..4 {
+            world.step(0.25).unwrap();
+            glide(&mut world, body, 0.25).unwrap();
+        }
+        let pose = world.scene.body_pose(body).unwrap();
+        assert!((pose.position - Vec3::new(1.7, 1.8, 3.3)).length() < 1e-12);
+        assert!(pose.rotation.angle_between(start.rotation) < 1e-12);
+        let after = world.scene.body_velocity(body).unwrap();
+        assert!((after.linear - velocity.linear).length() < 1e-12);
+    }
+
+    #[test]
+    fn lowest_point_of_rotated_primitives() {
+        let tilted = Transform::new(Vec3::new(0.0, 1.0, 0.0), Quat::from_rotation_z(0.5));
+        let half = Vec3::new(0.3, 0.2, 0.1);
+        let corners = (0..8).map(|i| {
+            tilted.transform_point(Vec3::new(
+                if i & 1 == 0 { -half.x } else { half.x },
+                if i & 2 == 0 { -half.y } else { half.y },
+                if i & 4 == 0 { -half.z } else { half.z },
+            ))
+        });
+        let expected = corners.map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let got = lowest(&ColliderGeometry::Cuboid { half_extents: half }, tilted).unwrap();
+        assert!((got - expected).abs() < 1e-12);
+        let capsule = ColliderGeometry::Capsule {
+            half_height: 0.5,
+            radius: 0.1,
+        };
+        let flat = Transform::new(Vec3::Y, Quat::from_rotation_z(std::f64::consts::FRAC_PI_2));
+        assert!((lowest(&capsule, flat).unwrap() - 0.9).abs() < 1e-12);
+    }
+}

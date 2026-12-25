@@ -1,0 +1,79 @@
+# Scenes and checks
+
+Every scene under `examples/src/<topic>/` builds a world, steps it for its length (10 s for
+most) at 30 frames per second, checks its own physical invariants and can record a
+1920x1080 H.264 video of the run. The same frames play live in a window.
+
+```text
+molla-examples list [--topic T] [--names]
+molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
+molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]
+molla-examples run NAME
+```
+
+```sh
+make verify-examples                    # every example, exit 1 if any check fails
+make verify-examples TOPIC=vehicles     # one topic
+make verify-example NAME=pendulum
+make record-example NAME=pendulum       # writes $(EXAMPLES_OUT)/pendulum.mp4 and .txt
+make record-examples EXAMPLES_OUT=target/examples
+make example NAME=pendulum              # live playback: Space pauses, R restarts
+```
+
+Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper cannot load
+the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
+
+Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
+line says what to look for and lists every check with its value and PASS or FAIL.
+
+## Checks
+
+Every scene runs the generic checks:
+
+- simulated time completed: the run reached the full 10 s. A step error or a spent wall
+  budget (default 300 s, `--budget`) halts the run, and the rest of the video repeats the
+  last frame with a `HALTED:` line;
+- non-finite frames: no NaN or infinity in the state;
+- energy gain: passive scenes never gain more than 1 % of their energy scale;
+- lowest point above ground: no moving body sinks more than 1 cm into the floor.
+
+Each scene adds its own invariants:
+
+| scene | solver | scene invariants |
+|---|---|---|
+| `pendulum` | RigidWorld | period within 1 % of 4 sqrt(L_eq/g) K(sin(theta0/2)); energy drift <= 0.5 % of peak kinetic energy |
+| `double_pendulum` | RigidWorld | energy drift <= 0.5 % of the available energy |
+| `cartpole` | RigidWorld | horizontal momentum <= 0.1 % of (m_c + m_p) sqrt(g L); cart travel >= 0.2 m; energy drift <= 0.5 % of m g L |
+| `four_bar` | RigidWorld | ball loop-closure gap <= 1 mm; crank turns within 5 % of the command; rocker swing within 1 deg of the law-of-cosines value; a revolute loop closure steps without error |
+| `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
+| `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
+| `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
+| `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
+| `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
+| `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
+| `jelly_cube` | VbdSolver (Neo-Hookean tets) | settled volume change <= twice the hydrostatic estimate rho g h / (2 K); rebound >= 20 mm; rests on the floor within 5 mm |
+| `rope_bridge` | strands | sag within 2 % of the catenary and 0.5 % of the hinged-chain equilibrium; no broken bonds; decks fixed; deck settles |
+| `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
+| `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
+| `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
+| `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
+| `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
+| `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
+| `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
+| `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
+| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
+
+## Adding a scene
+
+1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
+   `use crate::harness::prelude::*;`, set `pub const SPEC: Spec` (name, `about`, `look_for`,
+   `view`, `seconds`, `build`) and implement `Scene`:
+   - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
+   - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
+     lines;
+   - `sample()` returns finiteness, the energy of passive scenes and the lowest clearance;
+   - `checks()` returns `Check::at_most` / `Check::at_least` invariants.
+2. Declare `pub mod <name>;` in `examples/src/<topic>/mod.rs` and add
+   `Entry::Scene(&<name>::SPEC)` to that topic's `EXAMPLES`.
+3. Run `make verify-example NAME=<name>` and `make record-example NAME=<name>`. The registry
+   test (`make test-examples`) builds and draws every registered scene.

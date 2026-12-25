@@ -35,8 +35,7 @@ molla/
 │       ├── examples/       step_scene, arm_ik_gravcomp, arm_100_rl
 │       ├── tests/          prelude-level scenes, Newton oracles, step_scene checks
 │       └── benches/        step_cpu, step_gpu, sensor latency
-└── bin/
-    └── molla_cables/       eframe showcase binaries and the headless gallery
+└── examples/             molla-examples: one runner for every example, by topic
 ```
 
 ## The umbrella crate
@@ -59,11 +58,12 @@ Anything outside the prelude is reached through the crate modules, for
 example `molla::solvers::devices::ImuSpec` or `molla::geometry::Aabb`.
 [Crate boundaries](./crates.md) lists what each crate holds.
 
-## `bin/molla_cables`
+## `examples/`
 
-An eframe/egui package with its own `wgpu` renderer and offscreen video
-capture. It depends on the member crates, not on `molla`. Its binaries and
-the gallery are listed in [Examples and gallery](../examples/overview.md).
+The `molla-examples` package: one runner binary over every example, with its own
+eframe/egui window, `wgpu` renderer and offscreen video capture. It depends on the
+member crates, not on `molla`. The examples are listed in
+[Examples](../examples/overview.md).
 
 ## Modularization rule
 
