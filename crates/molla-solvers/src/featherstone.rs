@@ -305,14 +305,15 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Integrate input coordinates using output velocities without evaluating dynamics.
+    /// Integrate input coordinates using output velocities without evaluating
+    /// dynamics; returns the residuals of the joint stop reactions.
     pub fn drift_cpu(
         &self,
         model: &Model,
         state_in: &State,
         dt: Real,
         state_out: &mut State,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
         self.drift_cpu_selected(model, state_in, dt, state_out, None)
     }
 
@@ -323,7 +324,7 @@ impl FeatherstoneSolver {
         dt: Real,
         state_out: &mut State,
         selected: Option<&[bool]>,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
         self.drift_cpu_mode(model, state_in, dt, state_out, selected, false)
     }
 
@@ -335,7 +336,8 @@ impl FeatherstoneSolver {
         state_out: &mut State,
         selected: Option<&[bool]>,
         external_scalar_bounds: bool,
-    ) -> Result<()> {
+    ) -> Result<crate::RowSolveStats> {
+        let mut stats = crate::RowSolveStats::default();
         if !dt.is_finite() || dt <= 0.0 {
             return Err(Error::Solver("invalid articulated drift timestep".into()));
         }
@@ -364,7 +366,7 @@ impl FeatherstoneSolver {
                 if selected.is_some_and(|mask| !mask[art]) {
                     continue;
                 }
-                crate::joint_limits::react_scalar_stops(
+                stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
@@ -372,7 +374,7 @@ impl FeatherstoneSolver {
                     dt,
                     self.rigorous_distance,
                     &mut mass,
-                )?;
+                )?);
             }
         }
         let starts = model.articulation_start.host()?;
@@ -436,7 +438,7 @@ impl FeatherstoneSolver {
                 }
             }
         }
-        Ok(())
+        Ok(stats)
     }
 
     #[cfg(feature = "gpu")]
@@ -1308,7 +1310,14 @@ impl FeatherstoneSolver {
             selected,
             seed,
         )?;
-        self.drift_cpu_mode(scene.model(), input, dt, output, selected, true)?;
+        readings.rows.absorb(self.drift_cpu_mode(
+            scene.model(),
+            input,
+            dt,
+            output,
+            selected,
+            true,
+        )?);
         crate::distance_constraints::refresh_readings(scene, output, &mut readings)?;
         Ok(readings)
     }
@@ -1373,7 +1382,9 @@ impl FeatherstoneSolver {
                 .copy_from_slice(input.body_qd.host()?);
             eval_fk(model, &mut projected)?;
             eval_body_velocities(model, &mut projected)?;
-            self.drift_cpu_mode(model, &projected, dt, output, selected, true)?;
+            readings
+                .rows
+                .absorb(self.drift_cpu_mode(model, &projected, dt, output, selected, true)?);
             crate::distance_constraints::refresh_readings(scene, output, readings)?;
             return Ok(Some(projected));
         }
@@ -1955,7 +1966,8 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                               qd_new: &mut [Real],
                               efforts: &mut [JointEffort],
                               joint_mass: &mut crate::joint_mass::JointMass<'_>|
-     -> Result<()> {
+     -> Result<crate::RowSolveStats> {
+        let mut stats = crate::RowSolveStats::default();
         let mut v_body = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut c_term = JointScratch::<_, LOCAL>::new(scratch_len, SpatialVector::ZERO);
         let mut i_a = JointScratch::<_, LOCAL>::new(scratch_len, SpatialMatrix6::ZERO);
@@ -2621,7 +2633,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 )?;
             }
             if !defer_constraints {
-                crate::joint_limits::react_scalar_stops(
+                stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
@@ -2629,7 +2641,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     dt,
                     rigorous_distance,
                     joint_mass,
-                )?;
+                )?);
             }
 
             // ── Integrate q, q̇ for joints in this articulation ──────────────
@@ -2655,21 +2667,21 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             )?;
             drop(integration_span);
         } // end per-articulation outer loop
-        Ok(())
+        Ok(stats)
     };
     let mut q_new: Vec<Real> = q_in.clone();
     let mut qd_new: Vec<Real> = qd_in.clone();
     let mut q_dd = vec![0.0_f64; model.joint_dof_total];
     drop(setup_span);
     if parts.is_empty() {
-        step_articulations(
+        row_stats.absorb(step_articulations(
             0..art_count,
             &mut q_dd,
             &mut q_new,
             &mut qd_new,
             efforts,
             &mut joint_mass,
-        )?;
+        )?);
     } else {
         let stepped = molla_geometry::parallel::map_parts(
             parts.iter().cloned().zip(masses.drain(..)).collect(),
@@ -2686,11 +2698,15 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     &mut efforts,
                     &mut mass,
                 );
-                (mass, stepped.map(|()| (q_dd, q_new, qd_new, efforts)))
+                (
+                    mass,
+                    stepped.map(|stats| (q_dd, q_new, qd_new, efforts, stats)),
+                )
             },
         );
         for (part, (mass, stepped)) in parts.iter().zip(stepped) {
-            let (part_q_dd, part_q_new, part_qd_new, part_efforts) = stepped?;
+            let (part_q_dd, part_q_new, part_qd_new, part_efforts, stats) = stepped?;
+            row_stats.absorb(stats);
             let (dofs, coords) = part_spans(model, part)?;
             q_dd[dofs.clone()].copy_from_slice(&part_q_dd[dofs.clone()]);
             qd_new[dofs.clone()].copy_from_slice(&part_qd_new[dofs.clone()]);
@@ -2712,7 +2728,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             state_out.joint_qd.host_mut()?.copy_from_slice(&corrected);
             let mut mass = crate::joint_mass::JointMass::new(model, state_out);
             for art in 0..model.articulation_count.max(1) {
-                crate::joint_limits::react_scalar_stops(
+                row_stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
                     state_out,
                     art,
@@ -2720,7 +2736,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                     dt,
                     rigorous_distance,
                     &mut mass,
-                )?;
+                )?);
             }
         }
         for art in 0..model.articulation_count.max(1) {

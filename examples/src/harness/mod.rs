@@ -38,7 +38,8 @@ pub struct Spec {
     pub look_for: &'static str,
     pub view: View,
     pub seconds: f64,
-    /// Wall-clock budget of one run (s); [`run::BUDGET`] unless the scene is long.
+    /// Budget of one run (s), process CPU time or wall time for GPU scenes; [`run::BUDGET`]
+    /// unless the scene is long.
     pub budget: f64,
     /// Building the scene creates a GPU engine; its smoke test is then the ignored GPU one.
     pub gpu: bool,

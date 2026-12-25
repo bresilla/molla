@@ -2,8 +2,8 @@
 //!
 //! ```text
 //! molla-examples list [--topic T] [--names]
-//! molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]
-//! molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]
+//! molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
+//! molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
 //! molla-examples run NAME [ARGS...]
 //! ```
 
@@ -32,8 +32,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage: molla-examples list [--topic T] [--names]\n       \
-     molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget WALL_S]\n       \
-     molla-examples record NAME --video PATH [--seconds S] [--budget WALL_S]\n       \
+     molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]\n       \
+     molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]\n       \
      molla-examples run NAME [ARGS...]";
 
 /// Command-line options after the command word.
@@ -43,6 +43,8 @@ struct Options {
     seconds: Option<f64>,
     budget: Option<f64>,
     video: Option<String>,
+    /// Camera distance factor of a recording.
+    zoom_out: Option<f64>,
     names_only: bool,
 }
 
@@ -54,6 +56,7 @@ impl Options {
             seconds: None,
             budget: None,
             video: None,
+            zoom_out: None,
             names_only: false,
         };
         let mut args = args.iter();
@@ -68,6 +71,7 @@ impl Options {
                 "--seconds" => options.seconds = Some(value()?.parse()?),
                 "--budget" => options.budget = Some(value()?.parse()?),
                 "--video" => options.video = Some(value()?),
+                "--zoom-out" => options.zoom_out = Some(value()?.parse()?),
                 "--names" => options.names_only = true,
                 flag if flag.starts_with("--") => {
                     return Err(format!("unknown option {flag}").into());
@@ -102,7 +106,7 @@ impl Options {
         self.seconds.unwrap_or(spec.seconds)
     }
 
-    /// Wall budget of one run: `--budget`, else the scene's own.
+    /// Budget of one run: `--budget`, else the scene's own.
     fn budget(&self, spec: &Spec) -> f64 {
         self.budget.unwrap_or(spec.budget)
     }
@@ -124,7 +128,7 @@ fn list(options: &Options) -> Result<()> {
                     notes.push_str(" [gpu]");
                 }
                 if spec.budget > harness::run::BUDGET {
-                    notes.push_str(&format!(" [long scene: wall budget {:.0} s]", spec.budget));
+                    notes.push_str(&format!(" [long scene: budget {:.0} s]", spec.budget));
                 }
             }
             println!(
@@ -198,6 +202,7 @@ fn record(options: &Options) -> Result<()> {
             Path::new(video),
             options.length(spec),
             options.budget(spec),
+            options.zoom_out.unwrap_or(1.0),
         )?;
         outcome.print(entry.name());
         return Ok(());
@@ -266,6 +271,14 @@ mod tests {
     fn options(args: &[&str]) -> Options {
         let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
         Options::parse(&args).unwrap()
+    }
+
+    #[test]
+    fn recordings_zoom_out_only_when_asked() {
+        assert_eq!(options(&[]).zoom_out, None);
+        assert_eq!(options(&["--zoom-out", "4"]).zoom_out, Some(4.0));
+        let args = ["--zoom-out".to_string(), "far".to_string()];
+        assert!(Options::parse(&args).is_err());
     }
 
     #[test]
