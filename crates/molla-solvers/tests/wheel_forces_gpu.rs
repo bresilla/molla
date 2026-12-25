@@ -31,6 +31,8 @@ const SLOPE: Real = 10.0;
 const SLOPE_TOP: Real = 6.0;
 const SETTLE: Real = 0.5;
 const RUN: Real = 2.5;
+/// Contact half length of the brush tyre at `LOAD` (m).
+const HALF_LENGTH: Real = 0.07;
 /// Forward force on each rear wheel body of the pushed car (N).
 const PUSH: Real = 500.0;
 
@@ -75,7 +77,12 @@ struct Car {
 fn tyre(kind: Tyre) -> Arc<dyn TireModel> {
     match kind {
         Tyre::Brush => Arc::new(BrushTire::from_slip_stiffness(
-            RADIUS, LOAD, 0.07, 10.0, 8.0, 1.0,
+            RADIUS,
+            LOAD,
+            HALF_LENGTH,
+            10.0,
+            8.0,
+            1.0,
         )),
         Tyre::Mf => Arc::new(MagicFormula::new(
             MfCoefficients::car_205_60r15().scaled(RADIUS, LOAD),
@@ -219,7 +226,7 @@ fn specs() -> Vec<CarSpec> {
     ]
 }
 
-fn world(specs: &[CarSpec], gpu: Option<Arc<Engine>>) -> (RigidWorld, Vec<Car>) {
+fn world(specs: &[CarSpec], gpu: Option<Arc<Engine>>, substeps: usize) -> (RigidWorld, Vec<Car>) {
     let mut scene = RigidScene::new().unwrap();
     let flat = cuboid(
         &mut scene,
@@ -249,7 +256,7 @@ fn world(specs: &[CarSpec], gpu: Option<Arc<Engine>>) -> (RigidWorld, Vec<Car>) 
         Some(engine) => RigidWorld::from_scene_gpu(scene, engine).unwrap(),
         None => RigidWorld::from_scene(scene).unwrap(),
     };
-    world.solver.substeps = SUBSTEPS;
+    world.solver.substeps = substeps;
     world
         .wheels
         .register_ground(&world.scene, flat, Some(grid()))
@@ -404,6 +411,52 @@ impl Trace {
     }
 }
 
+/// Mean contact displacement `a |kappa|` of a car's held tyres and their mean
+/// load.
+fn held_slip(world: &RigidWorld, car: &Car) -> (Real, Real) {
+    let samples = world.wheels.samples(&world.scene);
+    let mine: Vec<_> = samples
+        .iter()
+        .filter(|s| car.wheels.iter().any(|w| w.0 == s.wheel))
+        .collect();
+    let n = mine.len() as Real;
+    let kappa = mine.iter().map(|s| s.output.slip_ratio.abs()).sum::<Real>() / n;
+    let fz = mine.iter().map(|s| s.output.fz).sum::<Real>() / n;
+    (HALF_LENGTH * (fz / LOAD).sqrt() * kappa, fz)
+}
+
+/// Bound on the parked car's position gap between the device pass and the
+/// f64 host law: the contact displacement times the relative f32 load error,
+/// four round-offs of the hub coordinates through the normal stiffness, plus
+/// one f32 step of each coordinate of the chassis position.
+fn parity_bound(world: &RigidWorld, car: &Car) -> Real {
+    let u = f32::EPSILON as Real / 2.0;
+    let step = |x: Real| {
+        if x == 0.0 {
+            0.0
+        } else {
+            2.0_f64.powi(x.abs().log2().floor() as i32) * 2.0 * u
+        }
+    };
+    let (shift, fz) = held_slip(world, car);
+    let reach = car
+        .wheels
+        .iter()
+        .map(|w| {
+            world
+                .scene
+                .body_pose(w.0)
+                .unwrap()
+                .position
+                .abs()
+                .max_element()
+        })
+        .fold(0.0, Real::max);
+    let law = shift * 4.0 * u * reach * STIFFNESS / fz;
+    let p = world.scene.body_pose(car.chassis).unwrap().position;
+    law + Vec3::new(step(p.x), step(p.y), step(p.z)).length()
+}
+
 fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
     let start = Instant::now();
     let out = f();
@@ -415,7 +468,7 @@ fn timed<T>(label: &str, f: impl FnOnce() -> T) -> T {
 #[ignore = "requires GPU adapter"]
 fn device_wheels_match_closed_forms_and_the_cpu_deterministically() {
     let specs = specs();
-    let (mut cpu, cars) = world(&specs, None);
+    let (mut cpu, cars) = world(&specs, None, SUBSTEPS);
     let host = timed("cpu run", || drive(&mut cpu, &cars));
     for (car, at) in [(0, 0.0), (3, 0.0), (1, 0.0), (5, 0.5)] {
         let mark = MARKS.iter().position(|&m| m == at).unwrap_or(0);
@@ -436,9 +489,11 @@ fn device_wheels_match_closed_forms_and_the_cpu_deterministically() {
     let engine = timed("engine", || {
         Arc::new(Engine::new_gpu().expect("GPU adapter"))
     });
-    let (mut gpu, _) = timed("device world", || world(&specs, Some(engine.clone())));
+    let (mut gpu, _) = timed("device world", || {
+        world(&specs, Some(engine.clone()), SUBSTEPS)
+    });
     let (mut again, _) = timed("second device world", || {
-        world(&specs, Some(engine.clone()))
+        world(&specs, Some(engine.clone()), SUBSTEPS)
     });
     let device = timed("device run", || drive(&mut gpu, &cars));
     let repeat = timed("second device run", || drive(&mut again, &cars));
@@ -496,7 +551,12 @@ fn device_wheels_match_closed_forms_and_the_cpu_deterministically() {
         rolled[0] / expected,
         rolled[1] / expected
     );
-    assert!(drift[1] < 1e-5, "device parked drift {}", drift[1]);
+    let shift = held_slip(&cpu, &cars[4]).0;
+    assert!(
+        drift[0] < shift,
+        "cpu parked car slides {} over {shift}",
+        drift[0]
+    );
     assert!(
         (rolled[1] / expected - 1.0).abs() < 0.01,
         "device rolling {rolled:?}"
@@ -505,6 +565,28 @@ fn device_wheels_match_closed_forms_and_the_cpu_deterministically() {
         (rolled[1] / rolled[0] - 1.0).abs() < 0.002,
         "device vs cpu {rolled:?}"
     );
+
+    // Parked car against the f64 host law on the same GPU runtime, both
+    // evaluating every substep of 1/240 s.
+    let parked = [specs[4]];
+    let [(mut on, cars), (mut off, _)] = [true, false].map(|device| {
+        let (mut w, cars) = world(&parked, Some(engine.clone()), 4);
+        w.wheels.set_device(device);
+        (w, cars)
+    });
+    let held = [drive(&mut on, &cars), drive(&mut off, &cars)];
+    let bound = parity_bound(&off, &cars[0]);
+    let gap = (2..MARKS.len())
+        .map(|m| (held[0].position(m, 0) - held[1].position(m, 0)).length())
+        .fold(0.0, Real::max);
+    let creep = held
+        .each_ref()
+        .map(|t| (t.position(4, 0) - t.position(3, 0)).length());
+    println!(
+        "parked on the GPU runtime: device vs host law gap {gap:.2e} m (bound {bound:.2e}), creep 1.2-2.5 s device {:.2e} host law {:.2e} m",
+        creep[0], creep[1]
+    );
+    assert!(gap <= bound, "parked device vs host law {gap} over {bound}");
 
     // Pushed car: the applied wheel forces survive the device pass.
     let pushed = [&host, &device].map(|t| -t.decel(6, 2, 4) * 9.81);

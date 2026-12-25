@@ -57,3 +57,18 @@ make test-vehicles-gpu   # tire_gpu against the CPU models
 The soil tests check static plate and rigid-wheel sinkage against Bekker's
 closed forms, the towed wheel's drag against compaction resistance, and belt
 drawbar pull over slip against Janosi-Hanamoto.
+
+## Known gaps
+
+- **Parked creep on the GPU runtime.** A car held on a 10 degree slope by
+  stiff position motors (1e7 N m/rad) creeps downhill at about 1.5 um/s on the
+  GPU rigid runtime, and settles 1.26 mm further downhill than on the CPU. On the
+  CPU it moves 0.06 um between 1.2 and 2.5 s after launch.
+  - The device wheel pass and the f64 host wheel law give the same creep on
+    the GPU runtime (1.71 and 2.05 um over that window), so the wheel law is
+    ruled out.
+  - The rate fits a spin or velocity jitter of about 1e-4 at the hold,
+    carried into the relaxed slip at standstill.
+  - Owner: GPU rigid runtime (G2).
+  - `make test-vehicles-gpu` checks the device pass against the host law on the
+    same runtime, not against a creep bound.
