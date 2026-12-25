@@ -58,7 +58,7 @@ limits; an infeasible reference saturates rather than teleporting the vehicle.
 at the real rotor frames. Deposit those into `AirForces`, and sample the evolving
 air at the drone for hull drag. Acceleration toward +X pushes air toward -X;
 braking reverses that horizontal component. The orchard already performs this
-coupling. The isolated flight laboratory records the wrench but does not run a
+coupling. The `drone_flight` scene records the wrench but does not run a
 fluid grid. Propeller graphics use integrated shaft phase and opposite handedness.
 
 ## Run and verify
@@ -67,15 +67,15 @@ fluid grid. Propeller graphics use integrated shaft phase and opposite handednes
 make test-rotorcraft
 make test-rotorcraft-gpu
 make test-examples
-make example NAME=drone_orchard ARGS='--flight-lab --video artifacts/drone-flight/flight.mp4 --seconds 30'
-jq -e -f examples/scripts/verify_drone_flight.jq artifacts/drone-flight/flight.json
+make verify-example NAME=drone_flight
+make record-example NAME=drone_flight
 make example NAME=drone_orchard
 ```
 
-The 30-second laboratory shows lateral motion, forward motion, a diagonal return
-with yaw, ascent and gust rejection. Its sidecar JSON records position, velocity,
-orientation, rotor speeds, air reaction and tracking/settling acceptance. The
-orchard keeps its 78-second, 16-tree route and the existing leaf/wood parameters.
+The 30-second `drone_flight` scene shows lateral motion, forward motion, a diagonal return
+with yaw, ascent and gust rejection. Its checks cover the tracking error, the final
+hold, the thrust lean at the start and stop of each leg and the air reaction. The
+orchard keeps its 78-second, 16-tree route; `record` shows its first 24 s.
 
 ## Scope
 
