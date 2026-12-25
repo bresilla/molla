@@ -303,7 +303,12 @@ pub(crate) fn gather_pairs(
                     if corners.contains(&(v as u32)) {
                         continue;
                     }
-                    if other == s_idx && !s.self_collision {
+                    if other == s_idx
+                        && (!s.self_collision
+                            || corners
+                                .iter()
+                                .any(|&c| model.soft_ring_contains(v as u32, c)))
+                    {
                         continue;
                     }
                     if inv_mass[v] <= 0.0 && pinned(&corners) {
@@ -367,7 +372,11 @@ pub(crate) fn gather_pairs(
                             continue;
                         }
                         let s_b = edge_surface[eb as usize];
-                        if s_a == s_b && !surf.self_collision {
+                        if s_a == s_b
+                            && (!surf.self_collision
+                                || e.iter()
+                                    .any(|&a| f.iter().any(|&b| model.soft_ring_contains(a, b))))
+                        {
                             continue;
                         }
                         let ids = [e[0], e[1], f[0], f[1]];

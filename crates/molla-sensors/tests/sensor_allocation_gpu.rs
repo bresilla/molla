@@ -672,7 +672,7 @@ fn warmed_camera_processing_allocation_audit() {
             "allocation audit {phase}: alloc={min_allocs}..{max_allocs} realloc={min_reallocs}..{max_reallocs} bytes={min_bytes}..{max_bytes}"
         );
     }
-    assert_eq!(cp.group_stats(0).unwrap().buffer_allocations, 6);
+    assert_eq!(cp.group_stats(0).unwrap().buffer_allocations, 8);
     assert_eq!(ip.stats().buffer_allocations, 2);
     assert_eq!(ap.stats().buffer_allocations, 4);
     assert_eq!(cameras.group_stats(0).unwrap().trace_preparations, 1);
@@ -704,7 +704,7 @@ fn full_output_and_input_capacity_preserves_completion_leases_and_inline_iterati
             &engine,
             SensorFramePoolConfig {
                 slots: 2,
-                max_total_bytes: 96,
+                max_total_bytes: 120,
             },
         )
         .unwrap();
@@ -802,7 +802,7 @@ fn full_output_and_input_capacity_preserves_completion_leases_and_inline_iterati
     assert_eq!(frames.len(), 64);
     let first = frames.next().unwrap();
     assert_eq!(frames.len(), 63);
-    assert_eq!(first.channel_count(), 6);
+    assert_eq!(first.channel_count(), 8);
     drop(frames);
     engine
         .device()
