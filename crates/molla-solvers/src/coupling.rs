@@ -396,6 +396,33 @@ impl StrandRigid {
         world.step(config.dt)?;
         let mut coupling = self.coupling(world)?;
         let report = crate::strands::step_coupled(model, config, &mut coupling)?;
+        self.apply(world, &report, &coupling)?;
+        Ok(report)
+    }
+
+    /// [`StrandRigid::step`] with the strands resident on the GPU.
+    #[cfg(feature = "gpu")]
+    pub fn step_gpu(
+        &self,
+        world: &mut RigidWorld,
+        strands: &mut crate::strands::GpuStrands,
+        engine: &molla_compute::Engine,
+        config: StepConfig,
+    ) -> Result<CoupledReport> {
+        world.step(config.dt)?;
+        let mut coupling = self.coupling(world)?;
+        let report = strands.step_coupled(engine, config, &mut coupling)?;
+        self.apply(world, &report, &coupling)?;
+        Ok(report)
+    }
+
+    /// Move every dynamic body to its corrected proxy pose and apply the strands' impulse.
+    fn apply(
+        &self,
+        world: &mut RigidWorld,
+        report: &CoupledReport,
+        coupling: &RigidCoupling,
+    ) -> Result<()> {
         for ((&body, feedback), proxy) in
             self.bodies.iter().zip(&report.bodies).zip(&coupling.bodies)
         {
@@ -408,7 +435,7 @@ impl StrandRigid {
             } = *feedback;
             apply_impulse(world, body, linear_impulse, angular_impulse)?;
         }
-        Ok(report)
+        Ok(())
     }
 }
 
