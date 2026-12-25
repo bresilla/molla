@@ -42,6 +42,11 @@ Every scene runs the generic checks:
   count wall time, which covers their GPU waits. A CPU-budgeted run blocked without
   computing still halts after ten budgets of wall time. The summary line prints both CPU
   and wall seconds. `list` marks scenes with a longer budget as long scenes;
+- build finished in budget: the budget clock starts when the scene's build returns, so a
+  cold GPU pipeline compile is not charged to the simulation. The build has its own
+  wall-time budget (the spec's `build_budget`, 600 s by default); a build past it fails the
+  run before the first frame. Every run prints its build time on its own line, and `list`
+  marks scenes with a longer build budget as slow builds;
 - non-finite frames: no NaN or infinity in the state;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.

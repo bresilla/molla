@@ -38,9 +38,11 @@ pub struct Spec {
     pub look_for: &'static str,
     pub view: View,
     pub seconds: f64,
-    /// Budget of one run (s), process CPU time or wall time for GPU scenes; [`run::BUDGET`]
-    /// unless the scene is long.
+    /// Budget of stepping one run (s), process CPU time or wall time for GPU scenes, counted
+    /// after the build returns; [`run::BUDGET`] unless the scene is long.
     pub budget: f64,
+    /// Wall-time budget of the build (s); [`run::BUILD_BUDGET`] unless the build is slow.
+    pub build_budget: f64,
     /// Building the scene creates a GPU engine; its smoke test is then the ignored GPU one.
     pub gpu: bool,
     pub build: fn() -> Result<Box<dyn Scene>>,
@@ -93,7 +95,7 @@ pub mod prelude {
     pub use super::look::{Canvas, palette};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
-    pub use super::run::BUDGET;
+    pub use super::run::{BUDGET, BUILD_BUDGET};
     pub use super::{Result, Scene, Spec, View, camera};
     pub use eframe::egui::Color32;
     pub use molla_math::{Mat3, Quat, Real, SpatialVector, Transform, Vec3};

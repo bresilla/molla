@@ -11,6 +11,7 @@ pub const SPEC: Spec = Spec {
     view: View::Fixed(camera([0.0, 2.3, 1.2], 4.6, 0.85, 0.30)),
     seconds: 30.0,
     budget: BUDGET,
+    build_budget: BUILD_BUDGET,
     gpu: false,
     build,
 };

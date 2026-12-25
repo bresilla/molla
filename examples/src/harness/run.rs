@@ -11,8 +11,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
-/// Default budget for one scene run (s): process CPU time, or wall time for GPU scenes.
+/// Default budget for stepping one scene run (s): process CPU time, or wall time for GPU
+/// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
+
+/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+pub const BUILD_BUDGET: f64 = 600.0;
 
 /// Wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts even
 /// though its CPU time is under budget (a run blocked without computing).
@@ -36,7 +40,10 @@ pub fn cpu_seconds() -> f64 {
 pub struct Outcome {
     pub frames: usize,
     pub seconds: f64,
-    /// Process CPU time spent by the run (s).
+    /// Process CPU time spent building the scene (s).
+    pub build_cpu: f64,
+    pub build_wall: f64,
+    /// Process CPU time spent stepping the scene, after its build (s).
     pub cpu: f64,
     pub wall: f64,
     pub halted: Option<String>,
@@ -57,6 +64,10 @@ impl Outcome {
             self.cpu,
             self.wall
         );
+        println!(
+            "    build {:.1} s CPU, {:.1} s wall",
+            self.build_cpu, self.build_wall
+        );
         if let Some(reason) = &self.halted {
             println!("    halted: {reason}");
         }
@@ -68,6 +79,7 @@ impl Outcome {
 
 /// What the stepping thread reports to the run.
 enum Event {
+    Built,
     Frame {
         canvas: Option<Canvas>,
         sample: Sample,
@@ -88,6 +100,9 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             return;
         }
     };
+    if stop.load(Ordering::Relaxed) || tx.send(Event::Built).is_err() {
+        return;
+    }
     let mut simulated = 0.0;
     for i in 0..frames {
         if i > 0 {
@@ -133,6 +148,8 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
 /// state and the run fails the "simulated time completed" check. The budget counts process
 /// CPU time, so box load does not change the result; GPU scenes count wall time, which also
 /// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
+/// These clocks start when the scene's build returns; the build has its own wall-time budget,
+/// `spec.build_budget`, and a build past it fails the run before the first frame.
 fn drive(
     spec: &'static Spec,
     seconds: f64,
@@ -140,20 +157,16 @@ fn drive(
     mut frame: impl FnMut(Canvas, f64) -> Result<()>,
     draw: bool,
 ) -> Result<Outcome> {
-    let start = Instant::now();
-    let cpu0 = cpu_seconds();
+    let launched = (Instant::now(), cpu_seconds());
     let (clock, backstop) = if spec.gpu {
         ("wall", budget)
     } else {
         ("CPU", BACKSTOP * budget)
     };
-    let spent = || {
-        if spec.gpu {
-            start.elapsed().as_secs_f64()
-        } else {
-            cpu_seconds() - cpu0
-        }
-    };
+    let since =
+        |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
+    let mut build: Option<(f64, f64)> = None;
+    let mut stepping: Option<(Instant, f64)> = None;
     let dt = 1.0 / f64::from(FPS);
     let frames = (seconds * f64::from(FPS)).round() as usize;
     let stop = Arc::new(AtomicBool::new(false));
@@ -169,21 +182,41 @@ fn drive(
     let mut last: Option<Canvas> = None;
     let mut scene_checks = None;
     loop {
-        let (used, wall) = (spent(), start.elapsed().as_secs_f64());
-        let over = if used >= budget {
-            Some(format!("{clock} budget {budget:.0} s"))
-        } else if wall >= backstop {
-            Some(format!("wall backstop {backstop:.0} s"))
-        } else {
-            None
+        let (over, left) = match stepping {
+            None => {
+                let wall = since(launched).1;
+                let over = (wall >= spec.build_budget).then(|| {
+                    format!(
+                        "build budget {:.0} s wall spent before the first frame",
+                        spec.build_budget
+                    )
+                });
+                (over, spec.build_budget - wall)
+            }
+            Some(from) => {
+                let (cpu, wall) = since(from);
+                let used = if spec.gpu { wall } else { cpu };
+                let limit = if used >= budget {
+                    Some(format!("{clock} budget {budget:.0} s"))
+                } else if wall >= backstop {
+                    Some(format!("wall backstop {backstop:.0} s"))
+                } else {
+                    None
+                };
+                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
+                (over, (budget - used).min(backstop - wall))
+            }
         };
-        if let Some(limit) = over {
+        if over.is_some() {
             stop.store(true, Ordering::Relaxed);
-            halted = Some(format!("{limit} spent at t = {simulated:.3} s"));
+            halted = over;
             break;
         }
-        let wait = (budget - used).min(backstop - wall).clamp(0.0, POLL);
-        match rx.recv_timeout(Duration::from_secs_f64(wait)) {
+        match rx.recv_timeout(Duration::from_secs_f64(left.clamp(0.0, POLL))) {
+            Ok(Event::Built) => {
+                build = Some(since(launched));
+                stepping = Some((Instant::now(), cpu_seconds()));
+            }
             Ok(Event::Frame {
                 canvas,
                 sample,
@@ -226,15 +259,22 @@ fn drive(
         "s",
     )];
     checks.extend(monitor.checks());
+    if build.is_none() {
+        checks.push(Check::at_least("build finished in budget", 0.0, 1.0, ""));
+    }
     match scene_checks {
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
+    let (build_cpu, build_wall) = build.unwrap_or_else(|| since(launched));
+    let (cpu, wall) = stepping.map_or((0.0, 0.0), since);
     Ok(Outcome {
         frames,
         seconds: simulated,
-        cpu: cpu_seconds() - cpu0,
-        wall: start.elapsed().as_secs_f64(),
+        build_cpu,
+        build_wall,
+        cpu,
+        wall,
         halted,
         checks,
     })
@@ -328,20 +368,26 @@ mod tests {
         }
     }
 
-    /// Spends 20 ms per step asleep, or 20 ms of CPU time when `busy`.
+    /// Spends `seconds` of process CPU time.
+    fn spin(seconds: f64) {
+        let until = cpu_seconds() + seconds;
+        while cpu_seconds() < until {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// Spends `pause` per step asleep, or as CPU time when `busy`.
     struct Load {
         busy: bool,
+        pause: f64,
     }
 
     impl Scene for Load {
         fn step(&mut self, _dt: f64) -> Result<()> {
             if self.busy {
-                let until = cpu_seconds() + 0.02;
-                while cpu_seconds() < until {
-                    std::hint::spin_loop();
-                }
+                spin(self.pause);
             } else {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_secs_f64(self.pause));
             }
             Ok(())
         }
@@ -360,13 +406,23 @@ mod tests {
 
     const SLEEPER: Spec = Spec {
         name: "sleeper",
-        build: || Ok(Box::new(Load { busy: false })),
+        build: || {
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.02,
+            }))
+        },
         ..FAULTY
     };
 
     const SPINNER: Spec = Spec {
         name: "spinner",
-        build: || Ok(Box::new(Load { busy: true })),
+        build: || {
+            Ok(Box::new(Load {
+                busy: true,
+                pause: 0.02,
+            }))
+        },
         ..FAULTY
     };
 
@@ -376,26 +432,91 @@ mod tests {
         ..SLEEPER
     };
 
-    /// Runs in a child process, so no other test's CPU time lands in the budget.
+    /// Builds in 0.4 s of CPU time, then steps instantly.
+    const SLOW_BUILD: Spec = Spec {
+        name: "slow build",
+        build: || {
+            spin(0.4);
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.0,
+            }))
+        },
+        ..FAULTY
+    };
+
+    /// Builds in 0.4 s asleep, as a GPU scene waiting on a pipeline compile.
+    const GPU_SLOW_BUILD: Spec = Spec {
+        name: "gpu slow build",
+        gpu: true,
+        build: || {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.0,
+            }))
+        },
+        ..FAULTY
+    };
+
+    const OVERDUE_BUILD: Spec = Spec {
+        name: "overdue build",
+        build_budget: 0.2,
+        ..GPU_SLOW_BUILD
+    };
+
+    /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
+    /// budget; outside it, runs that child, asserts it passed and returns false.
+    fn in_child(test: &str) -> bool {
+        const CHILD: &str = "MOLLA_EXAMPLES_BUDGET_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("harness::run::tests::{test}"),
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{test} child failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    #[test]
+    fn builds_have_their_own_wall_budget() {
+        if !in_child("builds_have_their_own_wall_budget") {
+            return;
+        }
+        let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
+        let slow = verify(&SLOW_BUILD, 1.0, 0.3).unwrap();
+        assert!(slow.pass(), "{}", halted(&slow));
+        assert!(
+            slow.build_cpu >= 0.4 && slow.cpu < 0.3,
+            "{} {}",
+            slow.build_cpu,
+            slow.cpu
+        );
+        let gpu = verify(&GPU_SLOW_BUILD, 1.0, 0.3).unwrap();
+        assert!(gpu.pass(), "{}", halted(&gpu));
+        assert!(gpu.build_wall >= 0.4 && gpu.wall < 0.3);
+        let overdue = verify(&OVERDUE_BUILD, 1.0, 0.3).unwrap();
+        assert!(!overdue.pass() && halted(&overdue).contains("build budget"));
+        assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
+        let named = |c: &&Check| c.line().contains("build finished in budget");
+        assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
     #[test]
     fn budgets_count_cpu_time_and_gpu_scenes_wall_time() {
-        const CHILD: &str = "MOLLA_EXAMPLES_BUDGET_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "harness::run::tests::budgets_count_cpu_time_and_gpu_scenes_wall_time",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "budget child failed:\n{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if !in_child("budgets_count_cpu_time_and_gpu_scenes_wall_time") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
@@ -422,6 +543,7 @@ mod tests {
         view: View::Fixed(camera([0.0; 3], 1.0, 0.0, 0.0)),
         seconds: 1.0,
         budget: BUDGET,
+        build_budget: BUILD_BUDGET,
         gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };

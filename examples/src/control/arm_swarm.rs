@@ -469,6 +469,7 @@ const HEADLESS: Spec = Spec {
     view: View::Fixed(harness::camera([0.0, 0.6, 0.0], 19.5, 0.62, 0.48)),
     seconds: 12.0,
     budget: harness::run::BUDGET,
+    build_budget: harness::run::BUILD_BUDGET,
     gpu: false,
     build: || {
         Ok(Box::new(Headless {

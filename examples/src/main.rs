@@ -130,6 +130,10 @@ fn list(options: &Options) -> Result<()> {
                 if spec.budget > harness::run::BUDGET {
                     notes.push_str(&format!(" [long scene: budget {:.0} s]", spec.budget));
                 }
+                if spec.build_budget > harness::run::BUILD_BUDGET {
+                    let budget = spec.build_budget;
+                    notes.push_str(&format!(" [slow build: budget {budget:.0} s]"));
+                }
             }
             println!(
                 "{topic:<10} {:<5} {:<20} {}{notes}",
