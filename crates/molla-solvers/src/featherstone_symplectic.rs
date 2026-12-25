@@ -9,6 +9,7 @@ use crate::math::{Mat3, Quat, Real, SpatialVector, Vec3, spatial_cross};
 use crate::penalty_contact::ContactForce;
 use crate::rigid_impulse::MassFactor;
 use crate::sim::{BodyFlags, JointType, Model, State, eval_body_velocities, eval_fk};
+use molla_math::dense_solve::{back_sub_in_place, dense_chol, forward_sub_in_place};
 
 /// Quasi-Newton controls of [`Integrator::SymplecticEuler`](super::Integrator::SymplecticEuler).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,13 +176,63 @@ fn mass_matrices(model: &Model, state: &State, spans: &Spans) -> Result<Vec<Vec<
         .collect()
 }
 
-/// Mass matrix factor of each articulation, `None` when one is singular.
-fn mass_factors(matrices: &[Vec<Real>], spans: &Spans) -> Option<Vec<MassFactor>> {
+/// Mass matrix factor of each articulation, `None` when one cannot be factored.
+fn mass_factors(matrices: &[Vec<Real>], spans: &Spans) -> Option<Vec<MassSolve>> {
     matrices
         .iter()
         .zip(spans)
-        .map(|(matrix, (_, [d0, d1]))| MassFactor::new(matrix, d1 - d0).ok())
+        .map(|(matrix, (_, [d0, d1]))| MassSolve::new(matrix, d1 - d0))
         .collect()
+}
+
+/// Factor of one articulation's mass matrix: Cholesky when it is positive definite, otherwise
+/// the spectral pseudo-inverse of [`MassFactor`].
+enum MassSolve {
+    Cholesky {
+        matrix: Vec<Real>,
+        lower: Vec<Real>,
+        n: usize,
+    },
+    Spectral(MassFactor),
+}
+
+impl MassSolve {
+    fn new(matrix: &[Real], n: usize) -> Option<Self> {
+        let mut lower = matrix.to_vec();
+        if dense_chol(&mut lower, n).is_ok() && lower.iter().all(|v| v.is_finite()) {
+            return Some(Self::Cholesky {
+                matrix: matrix.to_vec(),
+                lower,
+                n,
+            });
+        }
+        MassFactor::new(matrix, n).ok().map(Self::Spectral)
+    }
+
+    /// `M⁻¹·rhs`; the Cholesky solve takes one step of iterative refinement.
+    fn solve(&self, rhs: &[Real]) -> Result<Vec<Real>> {
+        match self {
+            Self::Cholesky { matrix, lower, n } => {
+                let substitute = |b: &[Real]| -> Result<Vec<Real>> {
+                    let mut x = b.to_vec();
+                    forward_sub_in_place(lower, &mut x, *n)?;
+                    back_sub_in_place(lower, &mut x, *n)?;
+                    Ok(x)
+                };
+                let mut x = substitute(rhs)?;
+                let left: Vec<Real> = rhs
+                    .iter()
+                    .zip(product(matrix, &x))
+                    .map(|(b, mx)| b - mx)
+                    .collect();
+                for (value, correction) in x.iter_mut().zip(substitute(&left)?) {
+                    *value += correction;
+                }
+                Ok(x)
+            }
+            Self::Spectral(factor) => factor.solve(rhs),
+        }
+    }
 }
 
 type Spans = Vec<([usize; 2], [usize; 2])>;
@@ -316,7 +367,7 @@ impl Equation<'_> {
         &self,
         at: &mut State,
         mut xi: Vec<Real>,
-        start: &[MassFactor],
+        start: &[MassSolve],
         settings: &SymplecticSettings,
         stats: &mut SymplecticStats,
     ) -> Result<(Vec<Real>, Vec<Real>, u32, Real)> {
@@ -524,7 +575,7 @@ fn product(matrix: &[Real], v: &[Real]) -> Vec<Real> {
 }
 
 /// `M⁻¹·momentum` per articulation, all NaN when `momentum` is not finite.
-fn solve_rates(factors: &[MassFactor], spans: &Spans, momentum: &[Real]) -> Result<Vec<Real>> {
+fn solve_rates(factors: &[MassSolve], spans: &Spans, momentum: &[Real]) -> Result<Vec<Real>> {
     if momentum.iter().any(|value| !value.is_finite()) {
         return Ok(vec![Real::NAN; momentum.len()]);
     }
