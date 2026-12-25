@@ -38,3 +38,11 @@ fn gpu_folded_strip_lands_on_itself_and_falls_through_without_self_collision() {
 fn gpu_free_fold_halves_meet_without_crossing_or_gaining_energy() {
     checks::free_fold(true);
 }
+
+/// The pile asks for more pairs than the initial capacity, and more entries per particle.
+#[test]
+#[ignore = "needs a real wgpu adapter"]
+fn gpu_ribbon_piles_up_without_crossing() {
+    checks::ribbon_pile(true, 2);
+    checks::ribbon_pile(true, 1);
+}

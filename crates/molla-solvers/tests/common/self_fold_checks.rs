@@ -308,3 +308,49 @@ pub fn free_fold(gpu: bool) {
         "kinetic energy rose to {energy} J from {start} J"
     );
 }
+
+/// A ribbon standing on its end collapses onto the floor and piles up in folds, 2 s at 240
+/// steps/s, self-colliding outside `rings` edge rings: no edge ever crosses a triangle that has
+/// no vertex within those rings of its ends, and the top row ends below 20 cm. With one ring
+/// and a margin of a fifth of an edge, no edge crosses any triangle it does not touch.
+pub fn ribbon_pile(gpu: bool, rings: u32) {
+    let (model, ripple) = self_fold::ribbon(rings);
+    let (probe, _) = self_fold::ribbon(rings);
+    let top = (self_fold::RIBBON_ROWS - 1) * self_fold::RIBBON_COLUMNS;
+    let (mut crossed, mut step, mut pairs, mut end) = (None, 0usize, 0usize, Vec::new());
+    self_fold::run(
+        model,
+        ripple,
+        gpu,
+        |s| {
+            s.with_iterations(10)
+                .with_contact_stiffness(1.0e3)
+                .with_vt_contact_margin(0.01)
+        },
+        1.0 / 240.0,
+        480,
+        |s, q, _| {
+            step += 1;
+            crossed =
+                crossed.or(self_fold::crossing_outside_rings(&probe, q, rings).map(|c| (step, c)));
+            if step == 480 {
+                pairs = s.last_soft_pair_count().unwrap();
+                end = q.to_vec();
+            }
+        },
+    );
+    let highest = end[top as usize..]
+        .iter()
+        .map(|p| p.y)
+        .fold(Real::NEG_INFINITY, Real::max);
+    let pile = end[..(top / 2) as usize]
+        .iter()
+        .map(|p| p.y)
+        .fold(Real::NEG_INFINITY, Real::max);
+    eprintln!(
+        "ribbon, {rings} rings: {pairs} pairs at the end, top row at {highest:.3} m, bottom half \
+         piles {pile:.4} m, crossing {crossed:?}"
+    );
+    assert_eq!(crossed, None, "the ribbon passed through itself");
+    assert!(highest < 0.2, "the ribbon still stands {highest} m high");
+}

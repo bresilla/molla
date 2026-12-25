@@ -3,10 +3,46 @@
 
 use std::f64::consts::PI;
 
-use molla_core::WorldId;
-use molla_math::{Real, Vec3};
+use molla_core::{BodyId, WorldId};
+use molla_math::{Real, Transform, Vec3};
 use molla_sim::{ClothMaterial, Contacts, Model, ModelBuilder, State, first_soft_crossing};
 use molla_solvers::{Solver, VbdSolver};
+
+/// Columns and rows of the ribbon, 5 cm apart.
+pub const RIBBON_COLUMNS: u32 = 6;
+pub const RIBBON_ROWS: u32 = 41;
+
+/// A ribbon 2 m long and 25 cm wide, self-colliding outside `rings` edge rings, standing on its
+/// end 1 cm above a floor plane with a 5 mm ripple of 30 cm wavelength across it, so that it
+/// buckles and piles up in folds.
+pub fn ribbon(rings: u32) -> (Model, impl FnOnce(&mut State)) {
+    let mut b = ModelBuilder::new();
+    let material = ClothMaterial::neo_hookean(5.0e4, 0.3, 5.0e-4, 0.25)
+        .unwrap()
+        .with_bending(2.0e-4);
+    let grid = b
+        .add_cloth_sheet(
+            Vec3::new(-0.125, 0.01, 0.0),
+            Vec3::X * 0.25,
+            Vec3::Y * 2.0,
+            RIBBON_COLUMNS,
+            RIBBON_ROWS,
+            material,
+            0.004,
+            WorldId(0),
+        )
+        .unwrap();
+    b.set_cloth_mesh_self_collision(grid.mesh.index(), true);
+    b.set_soft_self_contact_rings(rings);
+    b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+        .unwrap();
+    let ripple = |s: &mut State| {
+        for p in s.particle_q.host_mut().unwrap() {
+            p.z += 0.005 * (2.0 * PI * p.y / 0.3).sin();
+        }
+    };
+    (b.build().unwrap(), ripple)
+}
 
 /// Edge of the crease cells (m).
 pub const CREASE_EDGE: Real = 0.1;
@@ -284,6 +320,39 @@ pub fn rings_of(model: &Model, rings: u32) -> Vec<Vec<u32>> {
             seen
         })
         .collect()
+}
+
+/// First edge and triangle of `model`, by edge then triangle index, that cross at `q` and have
+/// no two vertices fewer than `rings` edges apart.
+pub fn crossing_outside_rings(model: &Model, q: &[Vec3], rings: u32) -> Option<(usize, usize)> {
+    let ring = rings_of(model, rings);
+    for (e, &[a, b]) in model.soft_surface_edges.iter().enumerate() {
+        let (p0, p1) = (q[a as usize], q[b as usize]);
+        for (t, tri) in model.soft_surface_tris.iter().enumerate() {
+            let [c0, c1, c2] = tri.map(|c| q[c as usize]);
+            let (d, e1, e2) = (p1 - p0, c1 - c0, c2 - c0);
+            let h = d.cross(e2);
+            let det = e1.dot(h);
+            if det.abs() <= 1.0e-12 * d.length() * e1.length() * e2.length() {
+                continue;
+            }
+            let s = p0 - c0;
+            let (u, k) = (s.dot(h) / det, s.cross(e1));
+            let (v, along) = (d.dot(k) / det, e2.dot(k) / det);
+            let hit = (0.0..=1.0).contains(&u)
+                && v >= 0.0
+                && u + v <= 1.0
+                && (0.0..=1.0).contains(&along);
+            if hit
+                && !tri
+                    .iter()
+                    .any(|&c| ring[a as usize].contains(&c) || ring[b as usize].contains(&c))
+            {
+                return Some((e, t));
+            }
+        }
+    }
+    None
 }
 
 /// Smallest distance between a vertex and a triangle, or between two edges, of `model` at `q`
