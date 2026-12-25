@@ -39,6 +39,7 @@ const FRAME_DT: f64 = 1.0 / 60.0;
 const HOLD: f64 = 1.0;
 const SHEET_NODES: (u32, u32) = (13, 6);
 const SHEET_TONE: Color32 = Color32::from_rgb(92, 150, 158);
+const FREE_TONE: Color32 = Color32::from_rgb(131, 219, 119);
 const GHOST: Color32 = Color32::from_rgb(150, 124, 222);
 const SPRING_TONE: Color32 = Color32::from_rgb(70, 78, 92);
 
@@ -464,11 +465,7 @@ impl Scene for ClothSnap {
             let column: Vec<Vec3> = (0..nz).map(|j| q[j * nx + i]).collect();
             canvas.polyline(&column, 0.0025 * scale, SHEET_TONE);
         }
-        canvas.surface(
-            &q,
-            &self.patches,
-            palette::mix(palette::LIME, palette::TEAL, 0.2),
-        );
+        canvas.surface(&q, &self.patches, FREE_TONE);
         let crossing = self.tethers[STRIP].top;
         let fixed = if crossing <= SHEET_Y && crossing > SHEET_Y - MARGIN {
             heat(1.0 - (SHEET_Y - crossing) / MARGIN)
@@ -477,7 +474,7 @@ impl Scene for ClothSnap {
         };
         let half = self.strips.len() / 2;
         canvas.surface(&q, &self.strips[..half], fixed);
-        canvas.surface(&q, &self.strips[half..], palette::cycle(1));
+        canvas.surface(&q, &self.strips[half..], FREE_TONE);
         let (pinned, free) = (
             self.fixed_strip as usize,
             self.tethers[STRIP].first as usize,
@@ -485,8 +482,8 @@ impl Scene for ClothSnap {
         for (a, b, color) in [
             (pinned, pinned + 1, fixed),
             (pinned + 2, pinned + 3, fixed),
-            (free, free + 2, palette::cycle(1)),
-            (free + 1, free + 3, palette::cycle(1)),
+            (free, free + 2, FREE_TONE),
+            (free + 1, free + 3, FREE_TONE),
         ] {
             canvas.cylinder(q[a], q[b], 0.006, color);
         }
