@@ -8,7 +8,8 @@ use eframe::egui;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// Default budget for stepping one scene run (s): process CPU time, or wall time for GPU
@@ -24,6 +25,10 @@ pub const BACKSTOP: f64 = 10.0;
 
 /// Longest single wait for the stepping thread before the budget is looked at again (s).
 const POLL: f64 = 0.05;
+
+/// Longest wait, once a run ends, for the stepping thread to finish its frame and drop the
+/// scene (s).
+const STOP_GRACE: f64 = 60.0;
 
 /// CPU time of this process over all its threads (s).
 pub fn cpu_seconds() -> f64 {
@@ -142,6 +147,47 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
     let _ = tx.send(Event::Checks(scene.checks()));
 }
 
+/// The stepping thread of one run and the channel it reports on.
+struct Stepper {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Stepper {
+    /// Stop the thread after its current frame, discard what it still sends, and join it once
+    /// it has dropped the scene. False when it is still running after `grace` seconds.
+    fn finish(&mut self, grace: f64) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let until = Instant::now() + Duration::from_secs_f64(grace);
+        loop {
+            match self
+                .rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = thread.join();
+                    return true;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.thread = Some(thread);
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Stepper {
+    fn drop(&mut self) {
+        self.finish(STOP_GRACE);
+    }
+}
+
 /// Step `spec` for `seconds`, calling `frame` with each frame's canvas and time.
 ///
 /// A step error or a spent budget halts the simulation: the remaining frames repeat the last
@@ -150,6 +196,8 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
 /// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
 /// These clocks start when the scene's build returns; the build has its own wall-time budget,
 /// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// However the run ends, it returns once the stepping thread has finished its frame and
+/// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
     spec: &'static Spec,
     seconds: f64,
@@ -172,9 +220,14 @@ fn drive(
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(4);
     let flag = stop.clone();
-    let worker_thread = std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(format!("example {}", spec.name))
         .spawn(move || worker(spec, frames, draw, flag, tx))?;
+    let mut stepper = Stepper {
+        stop,
+        rx,
+        thread: Some(thread),
+    };
     let mut monitor = Monitor::default();
     let mut halted: Option<String> = None;
     let mut simulated = 0.0;
@@ -208,11 +261,13 @@ fn drive(
             }
         };
         if over.is_some() {
-            stop.store(true, Ordering::Relaxed);
             halted = over;
             break;
         }
-        match rx.recv_timeout(Duration::from_secs_f64(left.clamp(0.0, POLL))) {
+        match stepper
+            .rx
+            .recv_timeout(Duration::from_secs_f64(left.clamp(0.0, POLL)))
+        {
             Ok(Event::Built) => {
                 build = Some(since(launched));
                 stepping = Some((Instant::now(), cpu_seconds()));
@@ -233,7 +288,6 @@ fn drive(
             Ok(Event::Halted(reason)) => halted = Some(reason),
             Ok(Event::Checks(checks)) => {
                 scene_checks = Some(checks);
-                let _ = worker_thread.join();
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -243,6 +297,15 @@ fn drive(
                 break;
             }
         }
+    }
+    let (build_cpu, build_wall) = build.unwrap_or_else(|| since(launched));
+    let (cpu, wall) = stepping.map_or((0.0, 0.0), since);
+    if !stepper.finish(STOP_GRACE) {
+        let note = format!("stepping thread still running {STOP_GRACE:.0} s after the run ended");
+        halted = Some(match halted {
+            Some(reason) => format!("{reason}; {note}"),
+            None => note,
+        });
     }
     if let (Some(reason), Some(last)) = (&halted, &last) {
         for i in shown..frames {
@@ -266,8 +329,6 @@ fn drive(
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
     }
-    let (build_cpu, build_wall) = build.unwrap_or_else(|| since(launched));
-    let (cpu, wall) = stepping.map_or((0.0, 0.0), since);
     Ok(Outcome {
         frames,
         seconds: simulated,
@@ -537,6 +598,55 @@ mod tests {
         assert!(!gpu.pass() && halted(&gpu).contains("wall budget"));
         let blocked = verify(&SLEEPER, 1.0, 0.3 / BACKSTOP).unwrap();
         assert!(!blocked.pass() && halted(&blocked).contains("wall backstop"));
+    }
+
+    /// Set when a `Lingering` scene is dropped.
+    static LINGERING_DROPPED: AtomicBool = AtomicBool::new(false);
+
+    /// Spends 0.5 s asleep per step, as a GPU scene waiting on its device, and records its drop.
+    struct Lingering;
+
+    impl Scene for Lingering {
+        fn step(&mut self, _dt: f64) -> Result<()> {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        }
+        fn draw(&self, _canvas: &mut Canvas) {}
+        fn sample(&self) -> Result<Sample> {
+            Ok(Sample {
+                finite: true,
+                energy: None,
+                clearance: None,
+            })
+        }
+        fn checks(&self) -> Vec<Check> {
+            Vec::new()
+        }
+    }
+
+    impl Drop for Lingering {
+        fn drop(&mut self) {
+            LINGERING_DROPPED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    const LINGERING: Spec = Spec {
+        name: "lingering",
+        gpu: true,
+        build: || Ok(Box::new(Lingering)),
+        ..FAULTY
+    };
+
+    #[test]
+    fn a_halted_run_returns_after_its_scene_is_dropped() {
+        let halted = verify(&LINGERING, 1.0, 0.3).unwrap();
+        let reason = halted.halted.clone().unwrap_or_default();
+        assert!(!halted.pass() && reason.contains("wall budget"), "{reason}");
+        assert!(
+            LINGERING_DROPPED.load(Ordering::SeqCst),
+            "the run returned with its scene still stepping"
+        );
+        assert!(halted.wall < 0.45, "{} s of wall", halted.wall);
     }
 
     const FAULTY: Spec = Spec {
