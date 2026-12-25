@@ -78,7 +78,7 @@ impl eframe::App for Player {
         } else if self.paused {
             canvas.text("paused [Space], reset [R]");
         }
-        let mut camera = self.spec.view.at(self.time);
+        let mut camera = canvas.camera.unwrap_or_else(|| self.spec.view.at(self.time));
         if let Some(focus) = canvas.focus {
             camera.target = focus;
         }
