@@ -6,6 +6,8 @@ pub const FRICTION_FAULT_INPUT: u32 = 1 << 16;
 pub const FRICTION_FAULT_NONFINITE: u32 = 1 << 17;
 pub const FRICTION_FAULT_PSD: u32 = 1 << 18;
 pub const FRICTION_FAULT_CONVERGENCE: u32 = 1 << 19;
+/// Largest island, in slots, whose interactive solve gets the exact active-set polish.
+pub const POLISH_SLOTS: u32 = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CoulombDiskConfig {
@@ -24,6 +26,30 @@ pub struct CoulombDiskInput {
     pub static_cap: f32,
     pub dynamic_cap: f32,
     pub initial_velocity: [f32; 2],
+}
+
+/// Island solves counted by the outcome of their exact active-set polish.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrictionPolishCounts {
+    /// The polished impulses replaced the iterate.
+    pub accepted: u32,
+    /// The exact solve left a cone or domain, or missed the tolerance; the iterate stands.
+    pub rejected: u32,
+    /// The iterate already met the solve to f32 rounding, or had no free coordinate.
+    pub exact: u32,
+    /// The island held more than [`POLISH_SLOTS`] slots.
+    pub oversized: u32,
+}
+
+impl From<[u32; 4]> for FrictionPolishCounts {
+    fn from([accepted, rejected, exact, oversized]: [u32; 4]) -> Self {
+        Self {
+            accepted,
+            rejected,
+            exact,
+            oversized,
+        }
+    }
 }
 
 #[repr(C)]
@@ -51,6 +77,7 @@ pub struct ResidentCoulombDisks {
     group: wgpu::BindGroup,
     solution: wgpu::Buffer,
     diagnostics: wgpu::Buffer,
+    polish: wgpu::Buffer,
     config: CoulombDiskConfig,
 }
 
@@ -111,7 +138,7 @@ impl ResidentCoulombDisks {
             || !config.velocity_tolerance.is_normal()
             || config.velocity_tolerance <= 0.0
             || config.island_capacity.div_ceil(64) > limits.max_compute_workgroups_per_dimension
-            || limits.max_storage_buffers_per_shader_stage < 10
+            || limits.max_storage_buffers_per_shader_stage < 12
             || scratch_words > u32::MAX as u64
             || scratch_words * 4 > limits.max_storage_buffer_binding_size
         {
@@ -143,6 +170,7 @@ impl ResidentCoulombDisks {
         }
         let solution = storage(device, "Coulomb disk solutions", islands * rows * 20);
         let diagnostics = storage(device, "Coulomb disk diagnostics", islands * 16);
+        let polish = storage(device, "Coulomb disk polish counts", 16);
         let scratch = storage(device, "Coulomb disk scratch", scratch_words * 4);
         let uniform = molla_core::gpu_create_buffer!(
             device,
@@ -166,7 +194,7 @@ impl ResidentCoulombDisks {
         uniform.unmap();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Coulomb disk layout"),
-            entries: &(0..12)
+            entries: &(0..13)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -176,7 +204,7 @@ impl ResidentCoulombDisks {
                             wgpu::BufferBindingType::Uniform
                         } else {
                             wgpu::BufferBindingType::Storage {
-                                read_only: !(5..10).contains(&binding),
+                                read_only: !(5..10).contains(&binding) && binding != 12,
                             }
                         },
                         has_dynamic_offset: false,
@@ -215,6 +243,7 @@ impl ResidentCoulombDisks {
             &diagnostics,
             block_kinds.unwrap_or(contact_counts),
             skipped.unwrap_or(contact_counts),
+            &polish,
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Coulomb disk bindings"),
@@ -233,6 +262,7 @@ impl ResidentCoulombDisks {
             group,
             solution,
             diagnostics,
+            polish,
             config,
         })
     }
@@ -264,8 +294,13 @@ impl ResidentCoulombDisks {
     pub fn diagnostic_buffer(&self) -> &wgpu::Buffer {
         &self.diagnostics
     }
+    /// Cumulative solves whose exact active-set polish was accepted, rejected, skipped as
+    /// already exact, or skipped for islands over [`POLISH_SLOTS`] slots, as four `u32`s.
+    pub fn polish_count_buffer(&self) -> &wgpu::Buffer {
+        &self.polish
+    }
     pub fn resource_counts(&self) -> [usize; 3] {
-        [4, 1, 1]
+        [5, 1, 1]
     }
 }
 
@@ -286,3 +321,7 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 #[cfg(test)]
 #[path = "coulomb_disk_gpu_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coulomb_disk_polish_gpu_tests.rs"]
+mod polish_tests;
