@@ -8,7 +8,10 @@ pub const SPEC: Spec = Spec {
     look_for: "two ruts pressed through the light top layer into the dark sand below; the grid only holds blocks around the grains.",
     view: View::Fixed(camera([2.0, 0.1, 1.75], 6.0, 0.62, 0.42)),
     seconds: 21.2,
-    budget: 2000.0,
+    limits: Limits {
+        budget: 2000.0,
+        ..Limits::DEFAULT
+    },
     gpu: true,
     build,
 };

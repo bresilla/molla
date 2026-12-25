@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the car without ABS locks its wheels, lays solid skid marks and barely answers the steering; the ABS car leaves only short marks at brake onset, stops shorter and turns well away while braking.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 24.0, 2.6, 0.55)),
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
