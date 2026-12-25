@@ -194,6 +194,7 @@ impl TrackedVehicle {
                 &mut power.state,
                 self.input.throttle,
                 &shafts,
+                None,
                 dt,
                 &mut torques,
             );

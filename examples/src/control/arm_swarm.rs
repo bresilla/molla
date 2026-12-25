@@ -468,6 +468,8 @@ const HEADLESS: Spec = Spec {
     look_for: "arms reaching their goal orbs, the orbs turning green and new goals appearing in waves.",
     view: View::Fixed(harness::camera([0.0, 0.6, 0.0], 19.5, 0.62, 0.48)),
     seconds: 12.0,
+    budget: harness::run::BUDGET,
+    gpu: false,
     build: || {
         Ok(Box::new(Headless {
             app: SwarmApp::new(false),

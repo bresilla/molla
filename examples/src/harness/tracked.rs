@@ -13,7 +13,7 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_solvers::tracked::{SteeringDrive, TrackedVehicle};
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 use molla_vehicle::{
-    Clutch, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
 };
 
 pub const G: f64 = 9.81;
@@ -81,11 +81,11 @@ pub fn dozer_driveline() -> Driveline {
             redline: 240.0,
             drag: 0.4,
         },
-        clutch: Clutch {
+        coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,
             engage: [90.0, 130.0],
-        },
+        }),
         gearbox: Gearbox {
             forward: vec![4.5, 2.8, 1.8],
             reverse: 4.5,
@@ -96,6 +96,7 @@ pub fn dozer_driveline() -> Driveline {
             shift_time: 1.0,
         },
         diff: DiffNode::axle(Differential::Open, 0, 1),
+        pto: None,
     }
 }
 

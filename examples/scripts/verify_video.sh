@@ -14,8 +14,8 @@ jq -e '
     .floor_clearance_m >= -0.01 and
     ([.events[] | select(.kind == "rough_break")] | length) == 4 and
     ([.events[] | select(.kind == "trunk_cut")] | length) == 2 and
-    ([.events[] | select(.kind == "rough_break")][0].video_seconds -
-     [.events[] | select(.kind == "grab_released")][0].video_seconds) >= 0.99 and
+    ([.events[] | select(.kind == "rough_break")][0].simulation_seconds -
+     [.events[] | select(.kind == "grab_released")][0].simulation_seconds) >= 0.495 and
     ([.events[] | select(.kind == "rough_break")][-1].frame <
      [.events[] | select(.kind == "whole_branch_cut")][0].frame) and
     ([.events[] | select(.kind == "whole_branch_cut")][-1].frame <

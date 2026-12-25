@@ -9,6 +9,8 @@ pub const SPEC: Spec = Spec {
     look_for: "each patch stops flat under the sheet, the pressed one microns under it, the crosswise strip stops under the pinned strip where only their edges meet; nothing passes through, and a start threaded through the sheet is refused at build.",
     view: View::Fixed(camera([0.9, 0.75, 0.0], 4.6, 0.45, -0.12)),
     seconds: 7.0,
+    budget: BUDGET,
+    gpu: false,
     build,
 };
 

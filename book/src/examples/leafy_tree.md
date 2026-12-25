@@ -124,8 +124,12 @@ make test-attachments test-attachments-gpu
 make example NAME=leafy_tree ARGS='--capture-smoke target/examples/smoke.mp4'
 make example NAME=leafy_tree ARGS='--verify-intro target/leafy-intro.json'
 make record-example NAME=leafy_tree
+make example NAME=leafy_tree ARGS='--showcase-video target/leafy-full.mp4'
 bash examples/scripts/verify_video.sh target/examples/leafy_tree.mp4
 ```
+`record-example` writes every fifth showcase frame, so the 148-second pruning
+sequence plays in about 30 seconds at 2.5x real time; `--showcase-video` without
+`--stride` keeps every frame.
 On the current workstation use the Nix/NVIDIA prefix in [the apple tree page](apple_tree.md).
 Grab/bend [G], Shake selected branch [S], Cut [C], Break [B], Reset [R].
 Right-drag orbits; the wheel zooms. Each leaf's load view is normalized by
