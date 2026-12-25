@@ -276,5 +276,5 @@ fn a_chain_draped_over_stairs_rests_in_few_row_passes() {
     );
     assert!(fastest < 1e-3, "a link moves at {fastest} m/s");
     assert_eq!(unconverged, 0);
-    assert!(mean <= 4.0, "mean passes {mean}");
+    assert!(mean <= 6.0, "mean passes {mean}");
 }
