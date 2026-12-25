@@ -1402,8 +1402,8 @@ test-examples:
 	@flock '$(GPU_LOCK)' $(RUN_WITH) $(CARGO) test --release -p molla-examples gpu_scenes_build -- --ignored
 
 # --- C1 deformables ---
-DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
-DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_cable_stretch vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision soft_pair_ramp soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu soft_self_collision_gpu soft_pair_ramp_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
 .PHONY: test-deformables test-deformables-gpu
 test-deformables:
 	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements

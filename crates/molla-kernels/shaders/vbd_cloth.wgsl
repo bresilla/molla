@@ -1386,7 +1386,16 @@ fn vt_truncate(p: u32, delta: vec3<f32>) -> vec3<f32> {
     return frame.xyz + step * t;
 }
 
-// Penalty, damping and lagged friction of soft pair `k` on its particle `role`.
+// Stiffness of soft pair `pair` with weights `w`.
+fn vt_pair_stiffness(pair: SoftPair, w: vec4<f32>) -> f32 {
+    var inv_weight = 0.0;
+    for (var r = 0u; r < 4u; r++) {
+        inv_weight += particle_inv_mass[pair.ids[r]] * w[r] * w[r];
+    }
+    return pair_stiffness(pair.material.z, inv_weight, u.dt, u.vt_stiffness);
+}
+
+// Ramped normal force, damping and lagged friction of soft pair `k` on its particle `role`.
 fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hess: ptr<function, mat3x3<f32>>) -> bool {
     let pair = vt_pairs[k];
     let ids = pair.ids;
@@ -1395,16 +1404,16 @@ fn vt_pair_block(k: u32, role: u32, out_force: ptr<function, vec3<f32>>, out_hes
     let dist = length(diff);
     if dist <= 1.0e-12 || dist >= u.vt_margin { return false; }
     let depth = u.vt_margin - dist;
+    let normal = pair_force(depth, u.vt_margin, vt_pair_stiffness(pair, w), u.vt_stiffness);
     let n = diff / dist;
     var slip = vec3<f32>(0.0);
     for (var r = 0u; r < 4u; r++) {
         slip += particle_delta[ids[r]].xyz * w[r];
     }
     let nn = outer3(n, n);
-    let barrier = pair_barrier(depth, u.vt_margin, u.vt_stiffness);
-    let normal_force = barrier.x;
+    let normal_force = normal.x;
     var force = n * normal_force;
-    var hess = nn * barrier.y;
+    var hess = nn * normal.y;
     let stroke = max(min(-dot(n, slip), depth), 0.0);
     if stroke > 0.0 && u.contact_damping > 0.0 {
         force += n * (u.contact_damping / u.dt * stroke);
@@ -1498,6 +1507,22 @@ fn update_dual(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     let new_lam = contact_lambda[i] + u.contact_stiffness * max_pen;
     contact_lambda[i] = max(new_lam, 0.0);
+}
+
+// Ramps the stiffness of every soft pair after an outer iteration. One thread per pair, up to
+// `work_count`.
+@compute @workgroup_size(64)
+fn soft_pair_ramp(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let k = gid.x;
+    if k >= min(vt_entry_count[u.particle_count], u.work_count) { return; }
+    let pair = vt_pairs[k];
+    let ids = pair.ids;
+    var w: vec4<f32>;
+    let diff = pair_offset(pair.key.x, cloth_point(ids.x), cloth_point(ids.y), cloth_point(ids.z), cloth_point(ids.w), &w);
+    let dist = length(diff);
+    if dist <= 1.0e-12 { return; }
+    let stiffness = pair_ramp(u.vt_margin - dist, vt_pair_stiffness(pair, w));
+    vt_pairs[k].material = vec4<f32>(pair.material.xy, stiffness, 0.0);
 }
 
 // ─────────────────────────────────────────────────────────────────
