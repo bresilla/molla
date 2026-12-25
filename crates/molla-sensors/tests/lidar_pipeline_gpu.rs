@@ -66,7 +66,7 @@ fn million_ray_dispatch_covers_boundary_indices_and_final_pulse() {
         assert_eq!(frame.channel::<i32>(probe * 4 + 3).unwrap(), [*i as i32]);
     }
     assert_eq!(frame.byte_len(), 128);
-    assert_eq!(batch.stats().descriptor_upload_bytes, 192);
+    assert_eq!(batch.stats().descriptor_upload_bytes, 208);
     assert_eq!(batch.stats().submissions, 1);
     assert_eq!(batch.query_stats().encoded_queries, 1);
     assert_eq!(batch.query_stats().submissions, 0);
@@ -293,7 +293,7 @@ fn batched_layouts_and_subray_selection_match_host_layouts_and_single_scans() {
             assert_eq!(count[index], valid.len() as u32);
         }
     }
-    assert_eq!(batch.stats().descriptor_upload_bytes, 4 * 192);
+    assert_eq!(batch.stats().descriptor_upload_bytes, 4 * 208);
     assert_eq!(batch.readback_stats().copied_bytes, 0);
     assert_eq!(batch.readback_stats().blocking_waits, 0);
     let final_pulse = p - 1;

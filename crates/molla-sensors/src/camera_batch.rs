@@ -977,7 +977,7 @@ mod tests {
             assert!(plan(&[other], limits, &device).is_err());
         }
         other = spec(1);
-        other.config.channels = CameraChannels(64);
+        other.config.channels = CameraChannels(CameraChannels::ALL.0 + 1);
         assert!(plan(&[other], limits, &device).is_err());
         other.config = spec(1).config;
         other.config.ambient.x = f64::NAN;
