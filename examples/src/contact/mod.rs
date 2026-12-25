@@ -2,6 +2,7 @@
 
 pub mod box_pyramid;
 pub mod brick_wall;
+pub mod incline_rest;
 #[allow(dead_code)]
 pub mod collision_pour;
 
@@ -11,4 +12,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&box_pyramid::SPEC),
     Entry::Scene(&brick_wall::SPEC),
     Entry::Scene(&collision_pour::SPEC),
+    Entry::Scene(&incline_rest::SPEC),
 ];

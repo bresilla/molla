@@ -297,7 +297,7 @@ fn capsule_capsule_manifold(i: u32) {
     raw_count = 0u;
     if (witness_sep <= max_dist) {
         feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), n, ra, rb, max_dist,
-            closest.a + n * ra, witness_sep);
+            closest.a + n * ra, witness_sep, false);
         reduce_contacts();
     }
     emit_contacts(i, false, skin.x, ca.high, ca.low, scale);
