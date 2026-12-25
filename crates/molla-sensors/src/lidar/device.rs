@@ -1,7 +1,7 @@
 //! GPU LiDAR: a fixed-capacity batch of scans generated, cast and reduced on the device, and
 //! the one-scan [`Lidar`] that reads a batch back.
 
-use super::{LidarPattern, LidarScan};
+use super::{LidarPattern, LidarScan, ReturnFlags};
 use crate::{LidarBatchLimits, LidarBatchStorage};
 use crate::{
     RayDeviceHits, RayHit, Raycaster, RaycasterLimits,
@@ -22,11 +22,14 @@ use molla_storage::BufferUsage;
 use std::{sync::Arc, time::Duration};
 
 /// Output channels of a batch, in channel order.
-pub const LIDAR_CHANNELS: usize = 12;
+pub const LIDAR_CHANNELS: usize = 13;
 
 /// Output channel bound to each kernel output slot (origin, direction, distance, shape, point,
-/// normal, intensity, first, last, count, time, strongest).
-const KERNEL_CHANNELS: [usize; LIDAR_CHANNELS] = [0, 1, 2, 3, 4, 5, 10, 6, 7, 8, 9, 11];
+/// normal, intensity, first, last, count, time, strongest, flags).
+const KERNEL_CHANNELS: [usize; LIDAR_CHANNELS] = [0, 1, 2, 3, 4, 5, 10, 6, 7, 8, 9, 11, 12];
+
+/// Color count flag: the bound buffer holds scene appearance entries.
+const APPEARANCE: u32 = 1 << 31;
 
 /// Contiguous flattened scan ranges, in caller order; sub-rays are pulse-major.
 #[derive(Debug, Clone)]
@@ -52,6 +55,8 @@ pub struct LidarDeviceBatch<'a> {
     pub hit_count: &'a DeviceBuffer<u32>,
     pub time: &'a DeviceBuffer<Real>,
     pub strongest_ray: &'a DeviceBuffer<i32>,
+    /// [`ReturnFlags`] bits of every pulse.
+    pub flags: &'a DeviceBuffer<u32>,
     pub scans: &'a [LidarScanRange],
 }
 
@@ -65,7 +70,7 @@ pub struct LidarBatchStats {
 }
 
 /// Channels: origin, direction, distance, shape, point, normal (rays); first, last, hit count,
-/// firing time (pulses); intensity (rays); strongest (pulses).
+/// firing time (pulses); intensity (rays); strongest, [`ReturnFlags`] bits (pulses).
 pub struct EncodedLidarBatch {
     pub frame: EncodedSensorFrame,
     pub ray_count: usize,
@@ -93,6 +98,7 @@ pub struct LidarBatch {
     count: DeviceBuffer<u32>,
     time: DeviceBuffer<Real>,
     strongest: DeviceBuffer<i32>,
+    flags: DeviceBuffer<u32>,
     max_scans: usize,
     max_rays: u32,
     max_beams: u32,
@@ -183,6 +189,11 @@ impl LidarBatch {
             )?,
             time: real()?,
             strongest: filled(-1)?,
+            flags: DeviceBuffer::from_host(
+                engine,
+                crate::host_arrays::filled(n, 0u32)?,
+                BufferUsage::StorageReadWrite,
+            )?,
             device,
             max_scans,
             max_rays,
@@ -216,6 +227,7 @@ impl LidarBatch {
             SensorChannelSpec::of::<Real>(n),
             SensorChannelSpec::of::<Real>(n),
             SensorChannelSpec::of::<i32>(n),
+            SensorChannelSpec::of::<u32>(n),
         ]
     }
 
@@ -454,6 +466,7 @@ impl LidarBatch {
                 self.count.device_buffer()?,
                 self.time.device_buffer()?,
                 self.strongest.device_buffer()?,
+                self.flags.device_buffer()?,
             ];
             let (bindings, prepared) = self.bindings.get_or_prepare(
                 |b| b.matches(buffers),
@@ -489,6 +502,7 @@ impl LidarBatch {
             self.first.mark_device_dirty();
             self.last.mark_device_dirty();
             self.strongest.mark_device_dirty();
+            self.flags.mark_device_dirty();
             self.count.mark_device_dirty();
             self.stats.batches += 1;
             self.stats.descriptor_upload_bytes += self.upload_bytes();
@@ -504,6 +518,7 @@ impl LidarBatch {
             hit_count: &self.count,
             time: &self.time,
             strongest_ray: &self.strongest,
+            flags: &self.flags,
             scans: &self.ranges,
         })
     }
@@ -585,10 +600,10 @@ fn colors<'m>(fallback: &'m wgpu::Buffer, model: &'m Model) -> (&'m wgpu::Buffer
     }
 }
 
-/// Albedo per scene shape id, including deformable ids.
+/// Appearance entries per scene shape id, including deformable ids, flagged for the shader.
 fn scene_colors<'s>(fallback: &'s wgpu::Buffer, scene: &'s SensorScene) -> (&'s wgpu::Buffer, u32) {
     match scene.colors() {
-        (count, buffer) if count != 0 => (buffer, count),
+        (count, buffer) if count != 0 => (buffer, count | APPEARANCE),
         _ => (fallback, 0),
     }
 }
@@ -707,6 +722,18 @@ fn prepare(
     ];
     descriptor.linear = vector(scan.motion.linear, scan_time)?;
     descriptor.angular = vector(scan.motion.angular, scan.noise.std())?;
+    let dropout = scan.dropout;
+    descriptor.dropout = [
+        dropout.threshold(scan.attenuation) as f32,
+        dropout.probability.0 as f32,
+        dropout.probability.1 as f32,
+        f32::from_bits(dropout.seed),
+    ];
+    if !descriptor.dropout[0].is_finite() {
+        return Err(Error::Solver(
+            "lidar batch: detection limit exceeds finite f32".into(),
+        ));
+    }
     let (rays, pulses, subrays) = (scan.ray_count()?, scan.pulse_count()?, scan.subray_count());
     if descriptor.origin[3] <= 0.0 || subrays > 1024 {
         return Err(Error::Solver(
@@ -741,6 +768,7 @@ pub struct Scan {
     pub last: Vec<Option<u32>>,
     pub strongest: Vec<Option<u32>>,
     pub echoes: Vec<u32>,
+    pub flags: Vec<ReturnFlags>,
 }
 
 impl Scan {
@@ -910,6 +938,7 @@ impl Lidar {
             batch.count.readback_source(0..pulses)?,
             batch.time.readback_source(0..pulses)?,
             batch.strongest.readback_source(0..pulses)?,
+            batch.flags.readback_source(0..pulses)?,
         ];
         let ring = self.ring.as_mut().expect("initialized readback");
         let ticket = ring
@@ -975,6 +1004,7 @@ impl Lidar {
             echoes: frame.channel(9)?,
             times: frame.channel(10)?,
             strongest: selection(11)?,
+            flags: frame.channel_iter::<u32>(12)?.map(ReturnFlags).collect(),
         })
     }
 }
@@ -997,6 +1027,7 @@ mod tests {
             crate::sensor_storage::tests::buffer_bytes(&sensor.count.buffer),
             crate::sensor_storage::tests::buffer_bytes(&sensor.time.buffer),
             crate::sensor_storage::tests::buffer_bytes(&sensor.strongest.buffer),
+            crate::sensor_storage::tests::buffer_bytes(&sensor.flags.buffer),
         ];
         let host = payload.iter().map(|b| b.0).sum::<u64>()
             + (sensor.host_descriptors.capacity() * size_of::<LidarScanDescriptor>()) as u64

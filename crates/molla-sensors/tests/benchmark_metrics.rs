@@ -20,9 +20,9 @@ fn nearest_rank_quantiles_and_bootstrap_are_deterministic() {
 fn benchmark_allocator_counts_and_recovers_from_unwind() {
     let (_, counts) = metrics::measure(|| unsafe {
         let layout = std::alloc::Layout::from_size_align(128, 8).unwrap();
-        let pointer = std::alloc::alloc_zeroed(layout);
+        let pointer = std::hint::black_box(std::alloc::alloc_zeroed(layout));
         assert!(!pointer.is_null());
-        let pointer = std::alloc::realloc(pointer, layout, 256);
+        let pointer = std::hint::black_box(std::alloc::realloc(pointer, layout, 256));
         assert!(!pointer.is_null());
         std::alloc::dealloc(
             pointer,

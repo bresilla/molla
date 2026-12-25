@@ -182,6 +182,8 @@ pub struct VbdSolver {
     /// soft contacts" readout, which is exactly what the unified
     /// count means.
     pub last_vt_contact_count: usize,
+    /// Soft contact pairs of the last detection on the CPU backend.
+    last_soft_pair_count: usize,
     /// Stage 33 — cross-mesh BVH, lazily built on the first substep
     /// (`None` until then). Refit per substep; rebuilt only when
     /// the soft-surface tri count changes.
@@ -223,6 +225,7 @@ impl VbdSolver {
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
+            last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
             vt_loads: HashMap::new(),
@@ -289,6 +292,7 @@ impl VbdSolver {
             sdf_backings: Vec::new(),
             vt_contact_margin: 0.01,
             last_vt_contact_count: 0,
+            last_soft_pair_count: 0,
             soft_bvh: None,
             friction_loads: None,
             vt_loads: HashMap::new(),
@@ -414,6 +418,19 @@ impl VbdSolver {
     #[must_use]
     pub fn last_soft_contact_count(&self) -> usize {
         self.last_vt_contact_count
+    }
+
+    /// Soft contact pairs, in contact or not, of the last detection of the last step. The GPU
+    /// backend reads the count back from the device.
+    pub fn last_soft_pair_count(&self) -> Result<usize> {
+        match &self.backend {
+            VbdBackend::Cpu => Ok(self.last_soft_pair_count),
+            #[cfg(feature = "gpu")]
+            VbdBackend::Gpu(gpu) => match &gpu.soft_vt_kernel {
+                Some(kernel) => Ok(kernel.pair_count()? as usize),
+                None => Ok(0),
+            },
+        }
     }
 
     /// Refresh the per-spring stiffness table from `model`. Call
@@ -542,7 +559,7 @@ impl Solver for VbdSolver {
                     damping: self.contact_damping,
                     friction_epsilon: self.friction_epsilon,
                 };
-                let soft_contact = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
+                let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
                 for _ in 0..n_sub {
                     let bvh = self
@@ -598,6 +615,7 @@ impl Solver for VbdSolver {
                             }
                         }
                         self.last_vt_contact_count = self.vt_loads.len();
+                        self.last_soft_pair_count = vt.pairs.len();
                         vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
                     }
                     // Plasticity return-mapping pass per tet (uses the
@@ -906,7 +924,7 @@ impl VbdSolver {
         );
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
-        let has_vt = model.soft_surfaces.len() >= 2 && self.contact_stiffness > 0.0;
+        let has_vt = model.has_soft_contact() && self.contact_stiffness > 0.0;
         if has_vt {
             if gpu.soft_bvh_gpu.is_none() {
                 gpu.soft_bvh_gpu = Some(crate::kernels::SoftBvhGpu::new(
