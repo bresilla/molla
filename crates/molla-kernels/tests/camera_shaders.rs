@@ -35,6 +35,7 @@ fn camera_shaders_parse_and_validate() {
     validate(include_str!("../shaders/camera_shadow.wgsl"));
     validate(include_str!("../shaders/camera_motion.wgsl"));
     validate(include_str!("../shaders/camera_noise.wgsl"));
+    validate(include_str!("../shaders/camera_rays.wgsl"));
 }
 
 #[test]

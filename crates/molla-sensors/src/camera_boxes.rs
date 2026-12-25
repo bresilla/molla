@@ -1,11 +1,13 @@
 //! Tight and loose 2D boxes, occlusion ratios and 3D bounds of labelled shapes.
 
-use super::{MAX_APERTURE_SAMPLES, TiledCamera, checked_pixel_count, upload_poses};
+use super::{
+    MAX_APERTURE_SAMPLES, TiledCamera, checked_pixel_count, sample_rays, upload_motions,
+    upload_poses,
+};
 use crate::ShapeLabel;
 use crate::scene::SensorScene;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
-use molla_kernels::CameraRaysParams;
 use molla_math::{Real, Transform, Vec3};
 use molla_sim::State;
 use molla_storage::{Buffer, BufferUsage};
@@ -143,6 +145,12 @@ impl TiledCamera {
             state.body_q.device_buffer_for(&device)?;
         }
         upload_poses(&mut self.poses, &mut self.pose_upload, &self.worlds, &queue)?;
+        upload_motions(
+            &mut self.motions,
+            &mut self.motion_upload,
+            &mut self.motions_dirty,
+            &queue,
+        )?;
         if self.rays_bindings.is_none() {
             let hits = self.raycaster.device_hits(pixels);
             self.rays_bindings = Some(self.rays_kernel.prepare(
@@ -151,6 +159,7 @@ impl TiledCamera {
                     self.poses.device_buffer_current()?,
                     hits.origins.device_buffer()?,
                     hits.directions.device_buffer()?,
+                    self.motions.device_buffer_current()?,
                 ],
                 MAX_APERTURE_SAMPLES,
             )?);
@@ -164,11 +173,7 @@ impl TiledCamera {
             &mut encoder,
             self.rays_bindings.as_ref().expect("prepared camera rays"),
             0,
-            CameraRaysParams {
-                lens_radius: self.config.optics.lens_diameter_m * 0.5,
-                aperture_offset: [0.0, 0.0],
-                ..self.config.rays_params(self.num_cameras)
-            },
+            sample_rays(&self.config, self.num_cameras, 0, self.config.samples()),
         )?;
         let max_distance = self.config.max_distance as Real;
         self.raycaster.encode_camera_sample(

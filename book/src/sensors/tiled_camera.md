@@ -371,6 +371,37 @@ of two frames against the host model. It also checks that the residuals over a f
 wall have the configured deviations, and that pooled frames draw the same noise as raw
 dispatches.
 
+## Rolling shutter and motion blur
+
+`TiledCameraConfig::shutter` takes a `CameraShutter { line_time, exposure, samples }`, and
+`set_camera_motion(idx, ScanMotion)` gives each camera a linear and an angular velocity in
+world axes about the camera origin. This is the motion model the LiDAR scans use. Row `y`
+of exposure sample `s` out of `S` sees the camera at
+`ScanMotion::pose(pose, y * line_time + sample_time(s, S))`:
+
+- `line_time > 0` is a rolling shutter. Rows are read out one after another, so a camera
+  sliding past an edge sees it slanted.
+- `exposure > 0` spreads each row over `[0, exposure]`. With `samples > 1` and the colour
+  channel on, the colour and HDR colour images average `S` exposure samples, so moving
+  edges blur. Sample `s` sits in the middle of stratum `(s + S / 2) % S`, which puts
+  sample 0 in the middle of the exposure.
+- Depth, normals, albedo, shape and body ids come from sample 0. Planar depth is measured
+  along the optical axis of the moved camera.
+- With depth of field on as well, a frame takes the larger of the aperture and exposure
+  sample counts, and every sample has both an aperture offset and a time.
+  `TiledCameraConfig::samples()` returns that count.
+- Motion vectors keep the pose as set for the frame. Box annotations use the rays of
+  sample 0.
+- The scene stays at the state given for the frame. Only the camera moves between rows and
+  samples, so moving bodies neither slant nor blur on their own.
+
+`CameraShutter::GLOBAL`, the default, exposes every row at the pose. A still camera renders
+the same bits under any shutter, and a camera with a velocity renders the same bits under
+the global shutter. `camera_shutter_gpu` checks a sliding camera and a turning camera
+against the per-row closed form, in ray and planar depth, including the slant of a wall
+edge. It checks blurred colour and HDR colour against the share of exposure samples that
+hit the wall, on the raw and scene paths, and it checks the bit identities above.
+
 ## API
 
 ### Direct leased outputs

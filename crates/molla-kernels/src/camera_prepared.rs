@@ -54,7 +54,7 @@ impl UniformSlots {
     }
 }
 
-/// Camera ray-generation parameters for one aperture sample.
+/// Camera ray-generation parameters for one aperture and time sample.
 #[derive(Clone, Copy, Debug)]
 pub struct CameraRaysParams {
     pub width: u32,
@@ -70,6 +70,12 @@ pub struct CameraRaysParams {
     pub lens_radius: f32,
     pub focal_distance: f32,
     pub aperture_offset: [f32; 2],
+    /// Seconds between the exposures of successive image rows.
+    pub line_time: f32,
+    /// Exposure time of the sample in row 0 (s).
+    pub time: f32,
+    /// Cameras move with the velocities bound beside their poses.
+    pub moving: bool,
 }
 
 /// Camera trace/shading parameters for one channel selection.
@@ -88,13 +94,13 @@ pub struct CameraTraceParams {
 
 /// Retained pose/ray bindings with independently writable aperture parameter slots.
 pub struct CameraRaysBindings {
-    buffers: [wgpu::Buffer; 3],
+    buffers: [wgpu::Buffer; 4],
     group: wgpu::BindGroup,
     uniforms: UniformSlots,
 }
 
 impl CameraRaysBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 3]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 4]) -> bool {
         self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
@@ -148,6 +154,10 @@ pub struct CameraShadeParams {
     pub accumulate_hdr: bool,
     /// Depth along the camera axis instead of along the ray.
     pub planar_depth: bool,
+    /// Row exposure times of the sample and camera motion, as in [`CameraRaysParams`].
+    pub line_time: f32,
+    pub time: f32,
+    pub moving: bool,
 }
 
 #[repr(C)]
@@ -162,7 +172,9 @@ struct ShadeUniforms {
     light_count: u32,
     flags: u32,
     hdr_weight: f32,
-    _pad: [u32; 3],
+    line_time: f32,
+    time: f32,
+    moving: u32,
     ambient: [f32; 4],
     lights: [CameraShadeLight; MAX_SHADE_LIGHTS],
 }
@@ -174,13 +186,13 @@ pub struct CameraShadeKernel {
 }
 
 pub struct CameraShadeBindings {
-    buffers: [wgpu::Buffer; 13],
+    buffers: [wgpu::Buffer; 14],
     group: wgpu::BindGroup,
     uniforms: UniformSlots,
 }
 
 impl CameraShadeBindings {
-    pub fn matches(&self, buffers: [&wgpu::Buffer; 13]) -> bool {
+    pub fn matches(&self, buffers: [&wgpu::Buffer; 14]) -> bool {
         self.buffers.iter().zip(buffers).all(|(a, b)| a == b)
     }
 }
@@ -260,7 +272,7 @@ fn slotted_group<const N: usize>(
 impl CameraShadeKernel {
     pub fn new(device: &wgpu::Device) -> Self {
         let label = "molla::camera shade";
-        let layout = slotted_layout(device, label, 13, |b| b < 6 || b == 12);
+        let layout = slotted_layout(device, label, 14, |b| !(6..12).contains(&b));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(
@@ -276,11 +288,12 @@ impl CameraShadeKernel {
     }
 
     /// Buffers: query distance/shape/normal/point, shape colors, shadow mask, output
-    /// depth/color/normal/albedo/ID/HDR color, camera poses.
+    /// depth/color/normal/albedo/ID/HDR color, camera poses, and camera velocities as in
+    /// [`CameraRaysKernel::prepare`].
     pub fn prepare(
         &self,
         device: &wgpu::Device,
-        buffers: [&wgpu::Buffer; 13],
+        buffers: [&wgpu::Buffer; 14],
     ) -> Result<CameraShadeBindings> {
         let uniforms = UniformSlots::new(device, size_of::<ShadeUniforms>() as u64, 2)?;
         let group = slotted_group(
@@ -326,7 +339,9 @@ impl CameraShadeKernel {
                 | u32::from(params.shadows) << 1
                 | u32::from(params.planar_depth) << 2,
             hdr_weight: params.hdr_weight,
-            _pad: [0; 3],
+            line_time: params.line_time,
+            time: params.time,
+            moving: u32::from(params.moving),
             ambient: [a.x as f32, a.y as f32, a.z as f32, 0.0],
             lights: params.lights,
         };
@@ -493,11 +508,12 @@ impl CameraShadowKernel {
 }
 
 impl CameraRaysKernel {
-    /// Buffers: poses, ray origins, ray directions, all on `device`.
+    /// Buffers: poses, ray origins, ray directions, and the linear and angular velocity of
+    /// each camera as two vec4 entries, all on `device`.
     pub fn prepare(
         &self,
         device: &wgpu::Device,
-        buffers: [&wgpu::Buffer; 3],
+        buffers: [&wgpu::Buffer; 4],
         slots: u32,
     ) -> Result<CameraRaysBindings> {
         let uniforms = UniformSlots::new(device, size_of::<RaysUniforms>() as u64, slots)?;
@@ -516,6 +532,10 @@ impl CameraRaysKernel {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: buffers[2].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: buffers[3].as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 3,

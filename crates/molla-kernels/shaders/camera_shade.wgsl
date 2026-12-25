@@ -13,7 +13,7 @@ struct Transform {
 struct Parameters {
     width: u32, height: u32, camera_count: u32, shape_count: u32,
     max_distance: f32, channels: u32, light_count: u32, flags: u32,
-    hdr_weight: f32, _pad0: u32, _pad1: u32, _pad2: u32,
+    hdr_weight: f32, line_time: f32, time: f32, moving: u32,
     ambient: vec4<f32>,
     lights: array<Light, 8>,
 };
@@ -31,7 +31,8 @@ struct Parameters {
 @group(0) @binding(10) var<storage, read_write> out_shape: array<u32>;
 @group(0) @binding(11) var<storage, read_write> out_hdr: array<vec4<f32>>;
 @group(0) @binding(12) var<storage, read> camera_pose: array<Transform>;
-@group(0) @binding(13) var<uniform> params: Parameters;
+@group(0) @binding(13) var<storage, read> camera_motion: array<vec4<f32>>;
+@group(0) @binding(14) var<uniform> params: Parameters;
 
 const CH_HDR: u32 = 32u;
 const FLAG_ACCUMULATE: u32 = 1u;
@@ -48,6 +49,15 @@ fn pack_rgba8(c: vec3<f32>) -> u32 {
 fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     let t = 2.0 * cross(q.xyz, v);
     return v + q.w * t + cross(q.xyz, t);
+}
+
+// Rotation of `v` by the rotation vector `w` (Rodrigues), as in camera_rays.wgsl.
+fn turn(w: vec3<f32>, v: vec3<f32>) -> vec3<f32> {
+    let angle = length(w);
+    if (angle == 0.0) { return v; }
+    let k = w / angle;
+    let c = cos(angle);
+    return v * c + cross(k, v) * sin(angle) + k * dot(k, v) * (1.0 - c);
 }
 
 // Unoccluded irradiance of one light at p with unit normal n.
@@ -97,8 +107,14 @@ fn shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         var depth = t;
         if (params.flags & FLAG_PLANAR) != 0u {
             let pose = camera_pose[gid.z];
-            let forward = quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0));
-            depth = dot(p - pose.position.xyz, forward);
+            var origin = pose.position.xyz;
+            var forward = quat_rotate(pose.rotation, vec3<f32>(0.0, 0.0, -1.0));
+            if params.moving != 0u {
+                let at = params.time + f32(gid.y) * params.line_time;
+                origin += camera_motion[2u * gid.z].xyz * at;
+                forward = turn(camera_motion[2u * gid.z + 1u].xyz * at, forward);
+            }
+            depth = dot(p - origin, forward);
         }
         out_depth[i] = depth;
     }

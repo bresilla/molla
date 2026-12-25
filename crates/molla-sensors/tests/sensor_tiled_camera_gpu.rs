@@ -44,6 +44,7 @@ fn tiny_config() -> TiledCameraConfig {
         lens: Default::default(),
         view_mask: u32::MAX,
         noise: Default::default(),
+        shutter: Default::default(),
     }
 }
 

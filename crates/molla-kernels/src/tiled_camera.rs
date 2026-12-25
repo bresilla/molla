@@ -33,9 +33,10 @@ pub(crate) struct RaysUniforms {
     near: f32,
     lens_radius: f32,
     focal_distance: f32,
-    _pad0: f32,
+    line_time: f32,
     aperture_offset: [f32; 2],
-    _pad1: [f32; 2],
+    time: f32,
+    moving: u32,
 }
 
 impl From<crate::CameraRaysParams> for RaysUniforms {
@@ -50,9 +51,10 @@ impl From<crate::CameraRaysParams> for RaysUniforms {
             near: p.near,
             lens_radius: p.lens_radius,
             focal_distance: p.focal_distance,
-            _pad0: 0.0,
+            line_time: p.line_time,
             aperture_offset: p.aperture_offset,
-            _pad1: [0.0; 2],
+            time: p.time,
+            moving: u32::from(p.moving),
         }
     }
 }
@@ -77,6 +79,7 @@ impl CameraRaysKernel {
                 storage_entry(0, true),
                 storage_entry(1, false),
                 storage_entry(2, false),
+                storage_entry(4, true),
                 wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -111,7 +114,7 @@ impl CameraRaysKernel {
     /// Generate `(camera_count × height × width)` rays, written into
     /// `ray_origin` / `ray_direction` row-major (camera-major outer).
     /// Pinhole optics when `lens_radius == 0`; otherwise thin-lens depth of field with the
-    /// aperture sample `aperture_offset` in `[-1, 1]^2` on the disc.
+    /// aperture sample `aperture_offset` in `[-1, 1]^2` on the disc. Cameras do not move.
     pub fn dispatch(
         &self,
         device: &wgpu::Device,
@@ -125,7 +128,10 @@ impl CameraRaysKernel {
         if camera_count == 0 || width == 0 || height == 0 {
             return Ok(());
         }
-        let uniforms = RaysUniforms::from(params);
+        let uniforms = RaysUniforms {
+            moving: 0,
+            ..RaysUniforms::from(params)
+        };
         let uniform_buf = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -144,6 +150,7 @@ impl CameraRaysKernel {
                 buffer_entry(0, camera_pose.device_buffer(), "camera_pose")?,
                 buffer_entry(1, ray_origin.device_buffer(), "ray_origin")?,
                 buffer_entry(2, ray_direction.device_buffer(), "ray_direction")?,
+                buffer_entry(4, camera_pose.device_buffer(), "camera_motion")?,
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: uniform_buf.as_entire_binding(),

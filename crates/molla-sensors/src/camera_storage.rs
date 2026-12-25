@@ -61,10 +61,11 @@ impl CameraStorageUsage {
         let host_bytes = rays.host_bytes
             + u64::from(pixels) * host_stride as u64
             + u64::from(cameras) * (size_of::<Transform>() + pose_gpu + size_of::<i32>()) as u64
+            + u64::from(cameras) * 2 * (size_of::<Vec3>() + vec3_gpu) as u64
             + (size_of::<Vec3>() + size_of::<u32>()) as u64;
         let device_bytes = rays.device_bytes
             + u64::from(pixels) * device_stride as u64
-            + u64::from(cameras) * pose_gpu as u64
+            + u64::from(cameras) * (pose_gpu + 2 * vec3_gpu) as u64
             + (vec3_gpu + size_of::<u32>()) as u64
             + aperture_device_bytes;
         let mask = u64::from(pixels) * size_of::<u32>() as u64;
@@ -140,7 +141,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn camera_storage_counts_pixels_poses_rays_and_reserved_optics() {
+    fn camera_storage_counts_pixels_poses_velocities_rays_and_reserved_optics() {
         for (w, h, c) in [(1, 1, 1), (640, 480, 4), (4096, 4096, 1)] {
             let usage = CameraStorageUsage::for_dimensions(w, h, c).unwrap();
             let p = u64::from(w) * u64::from(h) * c as u64;
@@ -150,11 +151,12 @@ mod tests {
                 ray.host_bytes
                     + p * (size_of::<Real>() + 2 * size_of::<Vec3>() + 12) as u64
                     + c as u64 * (size_of::<Transform>() + 32 + 4) as u64
+                    + c as u64 * 2 * (size_of::<Vec3>() + 16) as u64
                     + (size_of::<Vec3>() + 4) as u64
             );
             assert_eq!(
                 usage.device_bytes,
-                ray.device_bytes + 64 * p + 32 * c as u64 + 36
+                ray.device_bytes + 64 * p + 64 * c as u64 + 36
             );
             assert_eq!(usage.total_bytes, usage.host_bytes + usage.device_bytes);
             assert_eq!(usage.aperture_device_bytes, 16 * p + 16);

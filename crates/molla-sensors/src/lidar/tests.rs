@@ -170,7 +170,17 @@ fn layout_moves_and_turns_each_pulse_by_its_firing_time() {
         let beam = a.origins[i] - s.origin;
         assert!((b.origins[i] - (s.origin + motion.linear * t + turn * beam)).length() < 1e-12);
         assert!((b.directions[i] - turn * a.directions[i]).length() < 1e-12);
+        let pose = motion.pose(Transform::from_translation(s.origin), t);
+        assert!((pose.transform_point(beam) - b.origins[i]).length() < 1e-12);
     }
+    assert!(motion.is_finite());
+    assert!(
+        !ScanMotion {
+            angular: Vec3::new(0.0, Real::INFINITY, 0.0),
+            ..motion
+        }
+        .is_finite()
+    );
 }
 
 #[test]

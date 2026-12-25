@@ -168,6 +168,8 @@ pub mod camera_motion;
 pub use camera_motion::{MotionVector, WORLD_BODY_ID};
 pub mod camera_noise;
 pub use camera_noise::CameraNoise;
+pub mod camera_shutter;
+pub use camera_shutter::CameraShutter;
 #[cfg(feature = "gpu")]
 pub mod camera_storage;
 #[cfg(feature = "gpu")]

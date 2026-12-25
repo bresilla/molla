@@ -17,7 +17,7 @@ pub use presets::OusterModel;
 
 use crate::ray_query::{NearestHit, RayFilter, RayQuery};
 use molla_core::{BodyId, Error, Result};
-use molla_math::{Quat, Real, Vec3};
+use molla_math::{Quat, Real, Transform, Vec3};
 use std::sync::Arc;
 
 /// Order in which the pulses of a grid scan fire over the scan time.
@@ -55,6 +55,19 @@ impl ScanMotion {
     /// Rotation of the sensor `t` seconds into the scan.
     pub fn rotation(&self, t: Real) -> Quat {
         Quat::from_scaled_axis(self.angular * t)
+    }
+
+    /// Sensor pose `t` seconds after `pose`: moved by `linear` and turned by `angular` about
+    /// its own origin.
+    pub fn pose(&self, pose: Transform, t: Real) -> Transform {
+        Transform::new(
+            pose.position + self.linear * t,
+            self.rotation(t) * pose.rotation,
+        )
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.linear.is_finite() && self.angular.is_finite()
     }
 }
 
