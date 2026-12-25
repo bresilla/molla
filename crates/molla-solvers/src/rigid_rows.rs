@@ -1169,8 +1169,12 @@ mod tests {
             Domain::Bilateral,
         ];
         let swapped = [domains[0], sticking(0.2), Domain::Nonnegative];
+        let scalar_disk = [domains[0], Domain::Nonnegative, Domain::Bilateral];
+        let disk_scalar = [sticking(0.2), sticking(0.2), Domain::Bilateral];
         assert!(prepared.solve(&mass, &wider).is_err());
         assert!(prepared.solve(&mass, &swapped).is_err());
+        assert!(prepared.solve(&mass, &scalar_disk).is_err());
+        assert!(prepared.solve(&mass, &disk_scalar).is_err());
         assert!(prepared.solve(&mass, &domains[..2]).is_err());
         let recapped = [domains[0], sticking(0.05), Domain::Bilateral];
         let solved = prepared.solve(&mass, &recapped).unwrap();
