@@ -128,7 +128,7 @@ articulated scenes.
 
 molla is physics only: no renderer, no importer or exporter, no model file
 readers and no language bindings. Applications build scenes through the API;
-`bin/molla_cables` is a separate showcase package.
+`examples/` is a separate example package.
 
 ## CPU and GPU paths
 

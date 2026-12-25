@@ -113,7 +113,7 @@ pub struct AdapterInfo {
 }
 ```
 
-`engine.adapter_info()` returns it; the `bin/molla_cables` showcases print
+`engine.adapter_info()` returns it; the GPU examples in `examples/` print
 it at startup. Software adapters (llvmpipe, SwiftShader) are
 allowed — they run but at a fraction of native speed; they exist
 mainly so the GPU paths can be exercised on CI without real
