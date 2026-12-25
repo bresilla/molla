@@ -216,6 +216,9 @@ mod lazy_anchors;
 mod drift_backend;
 use drift_backend::DriftBackend;
 
+#[path = "featherstone_status.rs"]
+mod status;
+
 #[cfg(test)]
 #[path = "featherstone_joint_shape_tests.rs"]
 mod joint_shape_tests;
@@ -319,6 +322,7 @@ pub struct FeatherstoneKernel {
     /// kernel construction. Length = `articulation_count + 1`.
     art_offsets: wgpu::Buffer,
     stop_status: wgpu::Buffer,
+    status_watch: status::StatusWatch,
     active_articulations: wgpu::Buffer,
     velocity_delta: wgpu::Buffer,
     active_upload: Vec<u32>,
@@ -2050,6 +2054,7 @@ impl FeatherstoneKernel {
             layout_cable_muscle,
             art_offsets,
             stop_status,
+            status_watch: status::StatusWatch::new(device),
             active_articulations,
             velocity_delta,
             active_upload,
@@ -2143,6 +2148,11 @@ impl FeatherstoneKernel {
     /// Sticky failures: scalar solve bit 5 and nonfinite position displacement bit 31.
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.stop_status
+    }
+
+    /// Clears the status word and any failure [`Self::dispatch`] has reported.
+    pub fn reset_status(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()> {
+        self.status_watch.reset(device, queue, &self.stop_status)
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -2327,6 +2337,7 @@ impl FeatherstoneKernel {
             return Err(Error::Solver("invalid Featherstone status buffer".into()));
         }
         self.stop_status = buffer.clone();
+        self.status_watch.disable();
         Ok(())
     }
 
@@ -2345,6 +2356,9 @@ impl FeatherstoneKernel {
 
     /// Run one Featherstone step on the GPU. Caller must have
     /// uploaded the model + state + control beforehand.
+    ///
+    /// With the kernel's own status buffer, a failed step is reported as an error by the first
+    /// dispatch after it finishes on the GPU, and every dispatch fails until [`Self::reset_status`].
     ///
     /// `muscle_torque` (optional) is a per-DOF buffer of `f32` of
     /// length `dof_total` containing the pre-computed Hill-type muscle
@@ -2369,9 +2383,14 @@ impl FeatherstoneKernel {
                 "GPU Featherstone contact response is not implemented".into(),
             ));
         }
-        self.dispatch_internal(
+        self.status_watch.check(device)?;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::featherstone encoder"),
+        });
+        self.encode_internal(
             device,
             queue,
+            &mut encoder,
             model,
             state_in,
             control,
@@ -2382,7 +2401,13 @@ impl FeatherstoneKernel {
             false,
             None,
             false,
-        )
+        )?;
+        let copied = self.status_watch.encode(&mut encoder, &self.stop_status);
+        queue.submit(std::iter::once(encoder.finish()));
+        if copied {
+            self.status_watch.arm();
+        }
+        Ok(())
     }
 
     /// Per-DOF predictor velocity changes retained across drift-only dispatches.
