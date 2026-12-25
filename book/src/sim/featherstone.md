@@ -169,8 +169,19 @@ SymplecticEuler pays for this regime twice:
   and 414 substeps that fell back to Euler.
 - **Cost.** It costs 1512 µs per step (p90 4376 µs), against 24.7 µs for
   Euler and 110.6 µs for RK4.
-- **Energy is no longer bounded.** Its energy error reaches 107 % at 5 s,
-  against 3.7e-4 (0.037 %) for RK4.
+- **Energy is no longer bounded.** Its energy error peaks at −106.6 % at
+  t = 2.82 s, during a run of substeps that fell back to Euler, and is
+  −68.2 % at 5 s. RK4's largest error over the same 5 s is 0.037 %.
+
+The halvings make the step variable, and the energy bound of a
+symplectic scheme holds only at a fixed step:
+
+- **On this chain.** The halvings start at t = 0.27 s, when the fastest
+  joint turns at 3.8 rad/s and the solver's near-root check starts
+  rejecting solutions. Euler fallbacks follow from t = 2.5 s, at
+  59 rad/s.
+- **At a fixed step.** The calm 32-link chain never halves, and its
+  energy error stays at 1.8e-4 over 20 s.
 
 Use RK4 for fast, large-amplitude chains like this one.
 
