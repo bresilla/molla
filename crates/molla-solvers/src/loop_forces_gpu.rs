@@ -681,7 +681,11 @@ impl LoopGpu {
         queue.submit([encoder.finish()]);
     }
 
-    pub fn encode_restore(&self, encoder: &mut wgpu::CommandEncoder, states: [&State; 2]) -> Result<()> {
+    pub fn encode_restore(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        states: [&State; 2],
+    ) -> Result<()> {
         for state in states {
             encoder.copy_buffer_to_buffer(
                 &self.persistent,

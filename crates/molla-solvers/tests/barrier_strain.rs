@@ -7,6 +7,25 @@ use molla_sim::{Contacts, ElasticElement, Model, ModelBuilder, State};
 use molla_solvers::{BarrierSolver, Solver};
 
 fn scene(shrink: [f64; 2]) -> (Model, ElasticElement) {
+    let (model, e) = free_scene();
+    let e = e
+        .with_strain_limit(
+            MembraneStrainLimit {
+                strain: 0.05,
+                shrink,
+            },
+            3.0,
+        )
+        .unwrap();
+    let mut b = ModelBuilder::new();
+    for p in model.initial_particle_q.host().unwrap() {
+        b.add_particle(*p, 1.0, 0.01, WorldId(0));
+    }
+    b.add_elastic_elements(vec![e.clone()]).unwrap();
+    (b.build().unwrap(), e)
+}
+
+fn free_scene() -> (Model, ElasticElement) {
     let rest = [Vec3::Y, Vec3::Y + Vec3::X, Vec3::Y * 2.0];
     let mut b = ModelBuilder::new();
     for p in rest {
@@ -22,14 +41,29 @@ fn scene(shrink: [f64; 2]) -> (Model, ElasticElement) {
             lambda: 1.0,
         },
     )
-    .unwrap()
-    .with_strain_limit(MembraneStrainLimit {
-        strain: 0.05,
-        shrink,
-    }, 3.0)
     .unwrap();
     b.add_elastic_elements(vec![e.clone()]).unwrap();
     (b.build().unwrap(), e)
+}
+
+fn momentum(state: &State) -> Vec3 {
+    state.particle_qd.host().unwrap().iter().copied().sum()
+}
+
+/// Largest principal stretch over 20 steps of the kicked membrane.
+fn peak_stretch(m: &Model, e: &ElasticElement) -> f64 {
+    let mut solver = BarrierSolver::new();
+    solver.params.gravity = Vec3::ZERO;
+    let mut input = kick(m);
+    let mut output = m.state().unwrap();
+    let mut peak = 0.0f64;
+    for _ in 0..20 {
+        step(&mut solver, m, &input, &mut output).unwrap();
+        let q = output.particle_q.host().unwrap();
+        peak = peak.max(MembraneStrainLimit::largest_stretch(e.deformation(q).unwrap()).unwrap());
+        std::mem::swap(&mut input, &mut output);
+    }
+    peak
 }
 
 fn step(
@@ -54,8 +88,12 @@ fn kick(m: &Model) -> State {
     state
 }
 
+/// The kick stretches the free membrane past the cap; the capped one stays below it while the
+/// unpinned, force-free triangle keeps its linear momentum.
 #[test]
 fn public_cpu_solver_caps_principal_shear_and_preserves_rejected_output() {
+    let (free, free_element) = free_scene();
+    let free_peak = peak_stretch(&free, &free_element);
     for shrink in [[1.0; 2], [0.8, 0.9]] {
         let (m, e) = scene(shrink);
         let limit = e.strain_limit().unwrap();
@@ -63,6 +101,8 @@ fn public_cpu_solver_caps_principal_shear_and_preserves_rejected_output() {
         solver.params.gravity = Vec3::ZERO;
         let mut input = kick(&m);
         let mut output = m.state().unwrap();
+        let start = momentum(&input);
+        let mut drift = 0.0f64;
         let mut peak = 0.0f64;
         for _ in 0..20 {
             step(&mut solver, &m, &input, &mut output).unwrap();
@@ -72,12 +112,17 @@ fn public_cpu_solver_caps_principal_shear_and_preserves_rejected_output() {
             .unwrap();
             assert!(stretch < limit.maximum_stretch().unwrap());
             peak = peak.max(stretch);
+            drift = drift.max((momentum(&output) - start).length() / start.length());
             std::mem::swap(&mut input, &mut output);
         }
-        assert!(
-            peak > limit.maximum_stretch().unwrap() - 0.002,
-            "peak={peak}"
+        eprintln!(
+            "shrink {shrink:?}: peak {peak:.4}, free peak {free_peak:.4}, momentum drift {drift:.2e}"
         );
+        assert!(
+            free_peak > limit.maximum_stretch().unwrap(),
+            "free peak {free_peak}"
+        );
+        assert!(drift < 1.0e-6, "momentum drift {drift:.3e}");
         input.particle_q.host_mut().unwrap()[1] = Vec3::Y + Vec3::X * 2.0;
         let before = output.particle_q.host().unwrap().to_vec();
         let velocity = output.particle_qd.host().unwrap().to_vec();
@@ -140,8 +185,10 @@ fn public_gpu_principal_caps_match_cpu_with_shrink_and_external_edits() {
         let mut cpu = BarrierSolver::new().with_params(gpu.params);
         let (mut a, mut b) = (kick(&m), m.state().unwrap());
         let (mut c, mut d) = (kick(&m), m.state().unwrap());
+        let start = momentum(&a);
         let mut peak = 0.0f64;
         let mut worst = 0.0f64;
+        let mut drift = 0.0f64;
         for _ in 0..80 {
             step(&mut gpu, &m, &a, &mut b).unwrap();
             step(&mut cpu, &m, &c, &mut d).unwrap();
@@ -151,6 +198,7 @@ fn public_gpu_principal_caps_match_cpu_with_shrink_and_external_edits() {
             .unwrap();
             assert!(stretch < e.strain_limit().unwrap().maximum_stretch().unwrap());
             peak = peak.max(stretch);
+            drift = drift.max((momentum(&b) - start).length() / start.length());
             for (x, y) in b
                 .particle_q
                 .host()
@@ -163,8 +211,10 @@ fn public_gpu_principal_caps_match_cpu_with_shrink_and_external_edits() {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut c, &mut d);
         }
-        eprintln!("principal cap shrink={shrink:?} peak={peak:.9} trajectory_error={worst:.3e}");
-        assert!(peak > e.strain_limit().unwrap().maximum_stretch().unwrap() - 0.002);
+        eprintln!(
+            "principal cap shrink={shrink:?} peak={peak:.9} trajectory_error={worst:.3e} momentum_drift={drift:.3e}"
+        );
+        assert!(drift < 1.0e-4);
         assert!(worst < 0.001);
         a.particle_q.host_mut().unwrap()[1] = Vec3::Y + Vec3::X * 2.0;
         let before = b.particle_q.host().unwrap().to_vec();

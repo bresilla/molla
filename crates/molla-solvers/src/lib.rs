@@ -15,34 +15,32 @@ pub use molla_math as math;
 pub use molla_sim as sim;
 pub use molla_storage as storage;
 
-mod articulated_response;
 pub mod airflow;
 pub mod analysis;
 pub mod arm_control;
+mod articulated_response;
 pub mod attachments;
 pub mod barrier_contact;
 pub mod barrier_solver;
 mod body_wrenches;
 mod cone_constraints;
-mod constraint_allocation;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
 mod contact_friction;
-pub mod coupling;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
-pub mod convex_constraints;
-#[cfg(feature = "gpu")]
-pub mod convex_island_gpu;
 #[cfg(feature = "gpu")]
 pub mod contact_publication_gpu;
 #[cfg(feature = "gpu")]
 mod contact_reaction_gpu;
 #[cfg(feature = "gpu")]
 pub mod contact_response_gpu;
+pub mod convex_constraints;
+#[cfg(feature = "gpu")]
+pub mod convex_island_gpu;
 #[cfg(feature = "gpu")]
 pub mod coulomb_disk_gpu;
-pub mod coupled_constraints;
+pub mod coupling;
 pub mod crba;
 pub mod devices;
 mod distance_constraints;
@@ -93,18 +91,19 @@ pub mod rigid_impulse;
 pub mod rigid_islands;
 mod rigid_loop_constraints;
 mod rigid_momentum;
+mod rigid_rows;
 pub mod rigid_world;
 pub mod rl_arm_env;
 pub mod rnea;
 pub mod semi_implicit;
 pub mod soft_rigid_contact;
 pub mod soil;
-pub mod strands;
 #[cfg(feature = "gpu")]
 pub mod sph;
 pub mod sph_diff;
 pub mod sph_oracle;
 pub mod sph_scene;
+pub mod strands;
 #[cfg(feature = "gpu")]
 pub mod tire_gpu;
 pub mod track_forces;
@@ -113,6 +112,7 @@ pub mod tracked;
 mod tractor_fixture;
 mod vbd;
 pub mod vbd_soft_contact;
+mod vbd_soft_pairs;
 pub mod vehicle;
 pub mod wheel_forces;
 pub mod world_reset;
@@ -134,9 +134,9 @@ pub use ik::{
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,
 };
 pub use jacobian::jacobian;
-pub use world_reset::{WorldResetter, reset_worlds_cpu};
 pub use loop_forces::LoopReaction;
 pub use math::robust_loss::RobustLoss;
+pub use rigid_rows::RowSolveStats;
 pub use rl_arm_env::{ArmActionMode, ArmEnvConfig, ArmStepOutput, VectorizedArmEnv};
 pub use rnea::{bias_torques, gravity_torques, inverse_dynamics};
 pub use semi_implicit::SemiImplicitSolver;
@@ -148,6 +148,7 @@ pub use vbd_soft_contact::{
     EeContact, SoftContact, VtContact, gather_ee_contacts, gather_soft_contacts,
     gather_vt_contacts, project_soft_contacts,
 };
+pub use world_reset::{WorldResetter, reset_worlds_cpu};
 pub use xpbd::XpbdSolver;
 
 pub mod actuator_constants;

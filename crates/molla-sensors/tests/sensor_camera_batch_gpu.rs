@@ -4,9 +4,9 @@ use molla_compute::Engine;
 use molla_core::BodyId;
 use molla_math::{Quat, Real, Transform, Vec3};
 use molla_sensors::{
-    CameraBatch, CameraBatchLimits, CameraChannels as Ch, CameraImage, CameraSpec,
-    DeviceSnapshotConfig, DeviceSnapshotPool, PhysicalOptics, SensorScene, SensorSceneOptions,
-    TiledCamera, TiledCameraConfig,
+    CameraBatch, CameraBatchLimits, CameraChannels as Ch, CameraImage, CameraLight, CameraLights,
+    CameraSpec, DeviceSnapshotConfig, DeviceSnapshotPool, PhysicalOptics, SensorScene,
+    SensorSceneOptions, TiledCamera, TiledCameraConfig,
     readback::{ReadbackConfig, ReadbackFrame, ReadbackRing, ReadbackStamp, ReadbackTicket},
 };
 use molla_sim::{BodyParams, Model, ModelBuilder, State, TriMesh};
@@ -61,7 +61,7 @@ fn specs() -> Vec<CameraSpec> {
         width: 13,
         height: 9,
         ambient: Vec3::ONE,
-        light_color: Vec3::ZERO,
+        lights: CameraLights::NONE,
         ..Default::default()
     };
     let b = TiledCameraConfig {
@@ -70,8 +70,7 @@ fn specs() -> Vec<CameraSpec> {
         fov_y_radians: 0.55,
         near: 9.0,
         ambient: Vec3::splat(0.15),
-        light_color: Vec3::new(0.4, 0.7, 1.0),
-        light_dir: -Vec3::Z,
+        lights: CameraLights::one(CameraLight::directional(-Vec3::Z, Vec3::new(0.4, 0.7, 1.0))),
         optics: PhysicalOptics {
             lens_diameter_m: 0.3,
             focal_distance_m: 1.5,
@@ -323,7 +322,7 @@ fn reconfiguration_preserves_queued_images_but_invalidates_old_receipts() {
         .try_capture(&[image.readback_source(Ch::DEPTH).unwrap()], stamp)
         .unwrap()
         .unwrap();
-    for channel in [Ch::NONE, Ch::ALL, Ch(32)] {
+    for channel in [Ch::NONE, Ch::ALL, Ch(64)] {
         assert!(image.readback_source(channel).is_err());
     }
     for time in [f64::NAN, f64::INFINITY, -0.1] {

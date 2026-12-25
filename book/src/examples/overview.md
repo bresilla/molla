@@ -17,7 +17,7 @@ make verify-example NAME=pendulum        # headless checks, exit 1 on any failur
 make verify-examples [TOPIC=vehicles]    # every example, one process each
 make record-example NAME=pendulum [SECONDS=10]   # 1920x1080 H.264 into EXAMPLES_OUT
 make record-examples
-make test-examples                       # registry, harness and helper unit tests
+make test-examples                       # unit tests, CPU scene smoke, then GPU scene smoke under GPU_LOCK
 ```
 
 The binary takes the same commands: `molla-examples list | verify | record | run`.
@@ -40,16 +40,16 @@ There are two kinds of example:
 | `contact` | box_pyramid, brick_wall, collision_pour |
 | `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts |
 | `rods` | vbd_cable, rope_bridge, cargo_bridge, app [cable_lab](./cable_lab.md) |
-| `cloth` | hammock, cloth_table, flags |
+| `cloth` | hammock, cloth_table, cloth_snap, flags |
 | `soft` | jelly_cube, jelly_stairs |
 | `fluids` | dam_break_boxes |
-| `sand` | sand_pour, sand_collapse, sand_silo, sand_impact, sand_wheel, sand_footprint |
+| `sand` | sand_pour, sand_pour_large, sand_collapse, sand_collapse_gate, sand_silo, sand_silo_deep, sand_impact, sand_impact_large, sand_wheel, sand_wheel_heavy, sand_footprint, sand_footprint_fine, sand_castle |
 | `sensors` | sensor_arm, sensor_rover, sensor_field, radar_traffic, ultrasonic_barn, sonar_survey |
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
-| `drones` | quadrotor, app [drone_orchard](./drone_orchard.md) |
-| `trees` | apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
+| `drones` | quadrotor, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
+| `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
 | `space` | apps space_docking and starship |
 
 Every new feature lands with an example here: a scene with verify checks and a video.
@@ -90,13 +90,3 @@ resting box: accelerometer z 9.8100 m/s^2 (g = 9.81), support force 19.620 N fro
 
 `crates/molla/tests/step_scene.rs` runs the same scene and asserts those
 numbers (`cargo test -p molla --test step_scene`).
-
-Other `molla` examples:
-
-| Example | What it runs |
-|---|---|
-| `arm_ik_gravcomp` | 7-DOF arm with armature, batched IK and RNEA gravity compensation under `FeatherstoneSolver` |
-| `arm_100_rl` | 100 arms in `VectorizedArmEnv` (GPU, CPU fallback) with a proportional policy |
-
-Run them with `cargo run --release -p molla --example NAME`.
-

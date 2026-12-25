@@ -2912,6 +2912,19 @@ impl ModelBuilder {
             });
         }
 
+        if let Some((e, t)) = crate::first_soft_crossing(
+            &self.particle_q0,
+            &soft_surfaces,
+            &soft_surface_tris,
+            &soft_surface_edges,
+        ) {
+            let ([a, b], [c0, c1, c2]) = (soft_surface_edges[e], soft_surface_tris[t]);
+            return Err(Error::Build(format!(
+                "soft edge {e} (particles {a}, {b}) crosses soft triangle {t} \
+                 (particles {c0}, {c1}, {c2}) at the start"
+            )));
+        }
+
         // Stage 33.3 — build the per-vertex incident-tri CSR over the
         // flat `soft_surface_tris` array. One pass: count incidence
         // per vertex, prefix-sum into offsets, then fill the payload.

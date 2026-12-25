@@ -235,7 +235,7 @@ fn empty_scene_reaction_capture_can_be_toggled() {
         );
         assert_eq!(
             world.gpu_diagnostics().unwrap().last_state_readback_bytes,
-            4
+            0
         );
     }
     world.solver.substeps = usize::MAX;

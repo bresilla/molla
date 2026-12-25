@@ -442,14 +442,6 @@ fn add_mass_response(
     crate::rigid_impulse::MassFactor::new(mass, n)?.add_gram(projected, response)
 }
 
-pub(crate) fn bounded_solve(
-    matrix: &[Real],
-    rhs: &[Real],
-    bounds: &[[Real; 2]],
-) -> Result<Vec<Real>> {
-    bounded_solve_inner::<false, false>(matrix, rhs, bounds)
-}
-
 pub(crate) fn bounded_feedback_solve(
     matrix: &[Real],
     rhs: &[Real],
@@ -807,7 +799,9 @@ mod tests {
     #[test]
     fn fixed_nonzero_impulses_contribute_to_other_rows() {
         let response = [2.0, 1.0, 1.0, 3.0];
-        let result = bounded_solve(&response, &[0.0, 2.0], &[[0.5; 2], [-10.0, 10.0]]).unwrap();
+        let result =
+            bounded_solve_inner::<false, false>(&response, &[0.0, 2.0], &[[0.5; 2], [-10.0, 10.0]])
+                .unwrap();
         assert_eq!(result[0], 0.5);
         assert!((result[1] - 0.5).abs() < 1e-12);
     }
@@ -817,7 +811,7 @@ mod tests {
         let a = [2.0, 1.2, -0.3, 1.2, 3.0, 0.8, -0.3, 0.8, 2.0];
         let bounds = [[0.0, 0.5], [-0.2, 0.2], [Real::NEG_INFINITY, 0.0]];
         for b in [[2.0, -1.0, 3.0], [-3.0, 2.0, -4.0], [0.1, -0.1, -0.1]] {
-            let x = bounded_solve(&a, &b, &bounds).unwrap();
+            let x = bounded_solve_inner::<false, false>(&a, &b, &bounds).unwrap();
             for i in 0..3 {
                 let g = (0..3).map(|j| a[3 * i + j] * x[j]).sum::<Real>() - b[i];
                 assert!(x[i] >= bounds[i][0] && x[i] <= bounds[i][1]);

@@ -1,9 +1,11 @@
 # Stop-and-spray orchard
 
 ```sh
-make example NAME=drone_orchard ARGS=--ag-spray
+make example NAME=ag_spray
+make verify-example NAME=ag_spray
+make record-example NAME=ag_spray
 make test-examples
-make example NAME=drone_orchard ARGS='--ag-spray --video artifacts/ag-spray/full-1080p.mp4 --seconds 140 --state artifacts/ag-spray/full-state.json --keyframes artifacts/ag-spray/frames'
+make example NAME=ag_spray ARGS='--video artifacts/ag-spray/full-1080p.mp4 --seconds 140 --state artifacts/ag-spray/full-state.json --keyframes artifacts/ag-spray/frames'
 jq -e -f examples/scripts/verify_ag_spray.jq artifacts/ag-spray/full-1080p.json
 jq -n -e --argjson target 0.30 --argjson tolerance 0.03 --slurpfile baseline artifacts/ag-spray/settling/ag-orchard-full-1080p.json --slurpfile current artifacts/ag-spray/full-1080p.json -f examples/scripts/verify_ag_retention.jq
 ```
@@ -11,7 +13,7 @@ jq -n -e --argjson target 0.30 --argjson tolerance 0.03 --slurpfile baseline art
 The original compact AG quadrotor has a tank, four articulated-looking arms,
 motor-driven propellers, landing skids, plumbing and four downward nozzles. Its
 rotors follow the integrated motor phases. This is a separate `--ag-spray` mode;
-the old orchard, flight lab and Mavic asset remain available.
+the orchard mode (`drone_orchard`) remains available.
 
 The mission travels in a serpentine route over all 16 trees, returns to the first
 tree and holds. Every travel leg uses the bounded-jerk reference and existing

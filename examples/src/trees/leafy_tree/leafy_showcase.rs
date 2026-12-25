@@ -126,9 +126,16 @@ struct Movie {
     marks: Vec<Mark>,
     events: Vec<serde_json::Value>,
     initial_mass: f64,
+    /// Only every `stride`-th frame is written to the video.
+    stride: u64,
 }
 
 impl Movie {
+    /// Frames written to the video so far (all frames when `stride` is 1).
+    fn video_frames(&self) -> u64 {
+        self.frame.div_ceil(self.stride)
+    }
+
     fn event(&mut self, kind: &str, data: serde_json::Value) {
         eprintln!(
             "SHOWCASE {kind} at frame {} / t={:.6}: {data}",
@@ -136,7 +143,7 @@ impl Movie {
         );
         self.events
             .push(serde_json::json!({"kind":kind, "frame":self.frame,
-            "video_seconds":self.frame as f64 / 30.0,"simulation_seconds":self.world.tree.time,
+            "video_seconds":self.video_frames() as f64 / 30.0,"simulation_seconds":self.world.tree.time,
             "attached_leaves":self.world.attached(),"data":data}));
     }
 
@@ -149,7 +156,10 @@ impl Movie {
         if steps > 0 {
             self.world.advance(engine, steps)?;
         }
-        if let Some(capture) = &mut self.capture {
+        let keep = self.frame.is_multiple_of(self.stride);
+        if let Some(capture) = &mut self.capture
+            && keep
+        {
             let still = still.map(|name| self.path.with_file_name(format!("{name}.png")));
             capture.frame(
                 |ui| paint(ui, &self.world, &mut self.camera, &self.marks),
@@ -331,17 +341,19 @@ fn collar_z(original: &Fiber, trunk: &[&Fiber]) -> f64 {
     (high + 0.001).max(lo + 0.008).min(hi - 0.03)
 }
 
+/// Runs the showcase; when recording, every `stride`-th frame (and every still) goes to video.
 pub fn run(
     engine: &Engine,
     path: &Path,
     record: bool,
     intro_only: bool,
+    stride: u64,
 ) -> video_capture::Result<()> {
-    run_variant(engine, path, record, intro_only, false)
+    run_variant(engine, path, record, intro_only, false, stride)
 }
 
 pub fn run_detail(engine: &Engine, path: &Path, record: bool) -> video_capture::Result<()> {
-    run_variant(engine, path, record, false, true)
+    run_variant(engine, path, record, false, true, 1)
 }
 
 pub fn fracture_preview(engine: &Engine, path: &Path) -> video_capture::Result<()> {
@@ -375,6 +387,7 @@ fn run_variant(
     record: bool,
     intro_only: bool,
     detailed: bool,
+    stride: u64,
 ) -> video_capture::Result<()> {
     let source = leafy_model::build()?.tree;
     let trunk_ids = source.trunk_cells;
@@ -404,6 +417,7 @@ fn run_variant(
         marks: Vec::new(),
         events: Vec::new(),
         initial_mass,
+        stride: stride.max(1),
     };
     movie.camera.distance = 4.7;
     for frame in 0..60 {
@@ -718,8 +732,8 @@ fn run_variant(
     if movie.world.tree.breaks != 4 || trunk_components(&movie.world.tree.model, &trunk_rest) != 3 {
         return Err("incomplete final trunk sequence".into());
     }
-    let report = serde_json::json!({"width":1920,"height":1080,"fps":30,"frames":movie.frame,
-        "duration_seconds":movie.frame as f64/30.0,"simulation_seconds":movie.world.tree.time,
+    let report = serde_json::json!({"width":1920,"height":1080,"fps":30,"frames":movie.video_frames(),"stride":movie.stride,
+        "duration_seconds":movie.video_frames() as f64/30.0,"simulation_seconds":movie.world.tree.time,
         "rough_breaks":movie.world.tree.breaks,"clean_cuts":movie.world.tree.cuts,"stress_breaks":movie.world.tree.stress_breaks,
         "standing_branches_removed":true,"trunk_components":3,"mass_before":movie.initial_mass,
         "mass_after":movie.world.tree.model.fibers().iter().map(|f|f.mass.mass).sum::<f64>(),

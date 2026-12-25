@@ -5,7 +5,7 @@ use wgpu::util::DeviceExt;
 
 /// Primitives per chunk and chunks per group of the overlay bounds.
 pub const DEFORMABLE_FAN: u32 = 32;
-const BINDINGS: usize = 11;
+const BINDINGS: usize = 12;
 
 /// Bounds array length for `tri_count` triangles and `sphere_count` spheres.
 pub fn deformable_bounds_len(tri_count: u32, sphere_count: u32) -> u32 {
@@ -23,10 +23,12 @@ pub struct DeformableCounts {
     /// Shape id, radius and world shared by spheres `0..spheres`, read as particles
     /// `0..spheres` instead of entries of the sphere buffer.
     pub cloud: Option<(u32, f32, i32)>,
+    /// Sensor mask bits a primitive's shape must share to be seen.
+    pub view_mask: u32,
 }
 
 impl DeformableCounts {
-    fn parameters(&self) -> [u32; 12] {
+    fn parameters(&self) -> [u32; 16] {
         let [tc, sc] = [self.tris, self.spheres].map(|n| n.div_ceil(DEFORMABLE_FAN));
         let (shape, radius, world) = self.cloud.unwrap_or((0, 0.0, -1));
         [
@@ -42,6 +44,10 @@ impl DeformableCounts {
             shape,
             radius.to_bits(),
             world as u32,
+            self.view_mask,
+            0,
+            0,
+            0,
         ]
     }
 }
@@ -57,7 +63,7 @@ pub struct SceneDeformableKernel {
 pub struct SceneDeformableBindings {
     buffers: [wgpu::Buffer; BINDINGS],
     groups: [wgpu::BindGroup; 2],
-    parameters: [u32; 12],
+    parameters: [u32; 16],
 }
 
 impl SceneDeformableBindings {
@@ -72,14 +78,16 @@ impl SceneDeformableKernel {
     pub fn new(device: &wgpu::Device) -> Result<Self> {
         if device.limits().max_storage_buffers_per_shader_stage < BINDINGS as u32 {
             return Err(Error::Gpu(
-                "deformable overlay requires eleven storage bindings".into(),
+                "deformable overlay requires twelve storage bindings".into(),
             ));
         }
         let entries = std::array::from_fn::<_, BINDINGS, _>(|i| wgpu::BindGroupLayoutEntry {
             binding: i as u32,
             visibility: wgpu::ShaderStages::COMPUTE,
             ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: i < 6 },
+                ty: wgpu::BufferBindingType::Storage {
+                    read_only: i < 6 || i == 11,
+                },
                 has_dynamic_offset: false,
                 min_binding_size: None,
             },
@@ -139,7 +147,8 @@ impl SceneDeformableKernel {
 
     /// Buffers: particle positions, triangles `[a, b, c, shape]`, spheres
     /// `[particle, shape, radius bits, 0]`, primitive worlds (triangles then spheres), ray
-    /// origins, ray directions, bounds scratch, then hit distance, shape, point and normal.
+    /// origins, ray directions, bounds scratch, hit distance, shape, point and normal, then
+    /// per-shape sensor masks.
     pub fn prepare(
         &self,
         device: &wgpu::Device,

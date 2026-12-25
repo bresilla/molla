@@ -74,9 +74,7 @@ pub use spacecraft::{
     SpacecraftCommand, SpacecraftControllers, SpacecraftId, SpacecraftLimits, SpacecraftReading,
     SpacecraftSpec,
 };
-pub use thrusters::{
-    ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters,
-};
+pub use thrusters::{ThrusterId, ThrusterModulation, ThrusterReading, ThrusterSpec, Thrusters};
 
 use std::collections::BTreeMap;
 
@@ -219,8 +217,16 @@ impl MotorController {
     pub fn velocity_within(&mut self, position: Real, dt: Real, stops: [Real; 2]) -> Option<Real> {
         let command = self.command;
         if let MotorCommand::Position(target) = command {
-            let below = if stops[0].is_nan() { target } else { target.max(stops[0]) };
-            self.command = MotorCommand::Position(if stops[1].is_nan() { below } else { below.min(stops[1]) });
+            let below = if stops[0].is_nan() {
+                target
+            } else {
+                target.max(stops[0])
+            };
+            self.command = MotorCommand::Position(if stops[1].is_nan() {
+                below
+            } else {
+                below.min(stops[1])
+            });
         }
         let velocity = self.velocity(position, dt);
         self.command = command;
@@ -301,12 +307,8 @@ impl Devices {
         self.belts.before_step(scene, dt)?;
         self.copters.before_step(scene, &mut self.propellers, dt)?;
         self.propellers.before_step(dt);
-        self.spacecraft.before_step(
-            scene,
-            &mut self.thrusters,
-            &mut self.reaction_wheels,
-            dt,
-        )?;
+        self.spacecraft
+            .before_step(scene, &mut self.thrusters, &mut self.reaction_wheels, dt)?;
         self.thrusters.before_step(scene, dt)?;
         self.reaction_wheels.before_step();
         self.orbital.before_step();
@@ -449,7 +451,10 @@ mod tests {
         c.set_command(MotorCommand::Velocity(-3.0));
         assert_eq!(c.velocity_within(0.0, 0.01, [0.0, 1.0]), Some(0.0));
         assert_eq!(c.velocity_within(0.5, 0.01, [0.0, 1.0]), Some(-3.0));
-        assert_eq!(c.velocity_within(0.5, 0.01, [f64::NAN, f64::NAN]), Some(-3.0));
+        assert_eq!(
+            c.velocity_within(0.5, 0.01, [f64::NAN, f64::NAN]),
+            Some(-3.0)
+        );
         assert_eq!(c.command, MotorCommand::Velocity(-3.0));
     }
 

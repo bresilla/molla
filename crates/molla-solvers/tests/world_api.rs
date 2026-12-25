@@ -396,8 +396,6 @@ fn multi_world_scene() {
 }
 
 #[test]
-#[ignore = "single-world box drops already fail: friction disk KKT residual up to 5.2e-7 > 1e-7 \
-            on sliding four-point manifolds (contact_friction.rs)"]
 fn multi_world_box_scene() {
     multi_world_drop(ColliderGeometry::Cuboid {
         half_extents: Vec3::splat(0.1),

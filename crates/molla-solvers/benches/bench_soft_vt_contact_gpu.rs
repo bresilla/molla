@@ -123,8 +123,7 @@ fn bench_soft_vt_gpu(c: &mut Criterion) {
             let mut solver = VbdSolver::new_gpu(&engine, &model)
                 .expect("VbdSolver::new_gpu")
                 .with_iterations(4)
-                .with_vt_contact_margin(MARGIN)
-                .with_vt_contact_sweeps(2);
+                .with_vt_contact_margin(MARGIN);
             let label = format!("cloth={cloth_n}_tet={tet_n}");
             group.bench_with_input(
                 BenchmarkId::from_parameter(label),

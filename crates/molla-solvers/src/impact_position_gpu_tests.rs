@@ -1053,7 +1053,8 @@ fn generated_distance_cone_and_axis_position_rows_match_cpu_geometry() {
             .host_mut()
             .unwrap()
             .fill(SpatialVector::ZERO);
-        let (groups, _) = distance_constraints::prepare(&scene, &reference, 1., None).unwrap();
+        let (groups, _) =
+            distance_constraints::prepare(&scene, &reference, None, 1., None).unwrap();
         let mut cpu_rows: Vec<_> = groups.into_values().flatten().collect();
         distance_constraints::scalar_rows(
             scene.model(),

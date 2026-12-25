@@ -365,3 +365,75 @@ fn membrane_viscosity_absorbs_the_hammock_rebound() {
         "membrane viscosity must absorb the rebound: {viscous} vs {elastic}"
     );
 }
+
+/// Spring cloth laid 0.2 m off-centre over a static crate; returns the centre particle's
+/// position at 2 s and at 6 s.
+fn off_centre_crate_drape(friction: Real) -> (Vec3, Vec3) {
+    let (crate_at, half) = (Vec3::new(0.0, 0.25, 0.0), Vec3::new(0.3, 0.25, 0.25));
+    let (nodes, size) = (14u32, 1.2);
+    let mut b = ModelBuilder::new();
+    b.set_linear_damping(0.45);
+    b.set_default_friction(friction).unwrap();
+    let corner = Vec3::new(0.2 - size / 2.0, crate_at.y + half.y + 0.05, -size / 2.0);
+    let (first, _, _) = b.add_cloth_grid(
+        corner,
+        Vec3::X * size,
+        Vec3::Z * size,
+        nodes,
+        nodes,
+        0.05,
+        0.02,
+        5.0e-6,
+        0.1,
+        WorldId(0),
+    );
+    b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+        .unwrap();
+    b.add_shape_box(BodyId::NONE, half, Transform::from_translation(crate_at))
+        .unwrap();
+    let model = b.build().unwrap();
+    let mut a = model.state().unwrap();
+    let mut s = model.state().unwrap();
+    let mut solver = VbdSolver::new_cpu()
+        .with_iterations(12)
+        .with_contact_stiffness(6.0e4);
+    let (control, contacts) = (model.control(), Contacts::with_capacity(0));
+    let centre = (first + 7 * nodes + 7) as usize;
+    let mut early = Vec3::ZERO;
+    for step in 1..=240 * 6 {
+        Solver::step(
+            &mut solver,
+            &model,
+            &a,
+            &control,
+            &contacts,
+            1.0 / 240.0,
+            &mut s,
+        )
+        .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        if step == 480 {
+            early = a.particle_q.host().unwrap()[centre];
+        }
+    }
+    (early, a.particle_q.host().unwrap()[centre])
+}
+
+#[test]
+fn spring_cloth_off_a_static_crate_is_held_by_friction() {
+    let (held_early, held) = off_centre_crate_drape(0.5);
+    let (_, slid) = off_centre_crate_drape(0.0);
+    eprintln!("crate drape centre: friction 0.5 {held_early:?} -> {held:?}, friction 0 {slid:?}");
+    assert!(
+        slid.x > 0.3 && slid.y < 0.1,
+        "without friction the heavier side pulls the cloth off the crate: {slid:?}"
+    );
+    assert!(
+        held.y > 0.45 && held.x < 0.3,
+        "friction keeps the cloth on the crate: {held:?}"
+    );
+    assert!(
+        (held - held_early).length() < 0.005,
+        "the held cloth must not creep: {held_early:?} -> {held:?}"
+    );
+}

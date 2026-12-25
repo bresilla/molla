@@ -328,24 +328,27 @@ fn respond(
     for art in 0..starts.len() - 1 {
         let first = dofs[starts[art] as usize] as usize;
         let n = dofs[starts[art + 1] as usize] as usize - first;
-        if n == 0
-            || !rows.iter().any(|row| {
-                row.ends
+        let touching: Vec<_> = (0..count)
+            .filter(|&r| {
+                rows[r]
+                    .ends
                     .iter()
                     .any(|(body, _)| owners[body.index()] == Some(art))
-                    || row
+                    || rows[r]
                         .direct
                         .is_some_and(|(dof, _)| (first..first + n).contains(&dof))
             })
-        {
+            .collect();
+        if n == 0 || touching.is_empty() {
             continue;
         }
-        let mut projected = vec![vec![0.; n]; count];
-        for (r, row) in rows.iter().enumerate() {
+        let mut projected = vec![vec![0.; n]; touching.len()];
+        for (p, &r) in touching.iter().enumerate() {
+            let row = &rows[r];
             if let Some((dof, sign)) = row.direct
                 && (first..first + n).contains(&dof)
             {
-                projected[r][dof - first] += sign;
+                projected[p][dof - first] += sign;
             }
             for &(body, wrench) in &row.ends {
                 if owners[body.index()] != Some(art) {
@@ -353,7 +356,7 @@ fn respond(
                 }
                 let j = response.jacobian(art, body.index())?;
                 for k in 0..n {
-                    projected[r][k] += wrench.linear.x * j[k]
+                    projected[p][k] += wrench.linear.x * j[k]
                         + wrench.linear.y * j[n + k]
                         + wrench.linear.z * j[2 * n + k]
                         + wrench.angular.x * j[3 * n + k]
@@ -362,7 +365,14 @@ fn respond(
                 }
             }
         }
-        response.add_gram(art, n, &projected, &mut gram)?;
+        let size = touching.len();
+        let mut local = vec![0.; size * size];
+        response.add_gram(art, n, &projected, &mut local)?;
+        for (a, &row) in touching.iter().enumerate() {
+            for (b, &col) in touching.iter().enumerate() {
+                gram[row * count + col] += local[a * size + b];
+            }
+        }
         let mut momentum = vec![0.; n];
         for (body, &owner) in owners.iter().enumerate() {
             if owner != Some(art) {
@@ -384,12 +394,12 @@ fn respond(
             }
         }
         let energetic_rate = response.solve(art, &momentum)?;
-        for r in 0..count {
+        for (p, &r) in touching.iter().enumerate() {
             dynamic_velocity[r] += (0..n)
-                .map(|k| projected[r][k] * energetic_rate[k])
+                .map(|k| projected[p][k] * energetic_rate[k])
                 .sum::<Real>();
         }
-        projections.push((art, first, projected));
+        projections.push((art, first, touching, projected));
     }
     let feedback_gram;
     let effective = if constraints.iter().any(|c| matches!(c, ImpactConstraint::Bounded { response_diagonal, .. } if *response_diagonal > 0.0)) {
@@ -407,11 +417,13 @@ fn respond(
     } else { &gram };
     let solution = impact_constraints::solve_midpoint(effective, &free, &domains)?;
     let mut delta = vec![0.; model.joint_dof_total];
-    for (art, first, projected) in projections {
+    for (art, first, touching, projected) in projections {
         let rhs: Vec<_> = (0..projected[0].len())
             .map(|k| {
-                (0..count)
-                    .map(|r| projected[r][k] * solution.impulses[r])
+                touching
+                    .iter()
+                    .zip(&projected)
+                    .map(|(&r, row)| row[k] * solution.impulses[r])
                     .sum()
             })
             .collect();

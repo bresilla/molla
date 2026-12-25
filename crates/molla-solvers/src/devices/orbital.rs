@@ -275,7 +275,9 @@ impl EccentricOrbit {
     /// Instantaneous inertial chief speed `v = sqrt(μ (2/r - 1/a))` (m/s).
     pub fn speed_at_nu(&self, nu: Real) -> Real {
         let r = self.radius_at_nu(nu);
-        (self.mu * (2.0 / r - 1.0 / self.semi_major_axis)).max(0.0).sqrt()
+        (self.mu * (2.0 / r - 1.0 / self.semi_major_axis))
+            .max(0.0)
+            .sqrt()
     }
 
     /// Convert true anomaly `ν` (rad) to eccentric anomaly `E` (rad), preserving
@@ -360,7 +362,12 @@ impl YamanakaAnkersen {
         let inv_rho = 1.0 / rho;
         [
             [0.0, s, c, 2.0 - 3.0 * e * s * j_val],
-            [1.0, c * (1.0 + inv_rho), -s * (1.0 + inv_rho), -3.0 * rho * rho * j_val],
+            [
+                1.0,
+                c * (1.0 + inv_rho),
+                -s * (1.0 + inv_rho),
+                -3.0 * rho * rho * j_val,
+            ],
             [0.0, s_p, c_p, -3.0 * e * (s_p * j_val + sn * inv_rho)],
             [0.0, -2.0 * s, -2.0 * c + e, 6.0 * e * s * j_val - 3.0],
         ]
@@ -535,12 +542,7 @@ impl YamanakaAnkersen {
         let nu = orbit.true_anomaly_after(nu0, dt_s);
         let phi = Self::stm(orbit, nu0, nu)?;
         let s0 = [
-            rel_pos0.x,
-            rel_pos0.y,
-            rel_pos0.z,
-            rel_vel0.x,
-            rel_vel0.y,
-            rel_vel0.z,
+            rel_pos0.x, rel_pos0.y, rel_pos0.z, rel_vel0.x, rel_vel0.y, rel_vel0.z,
         ];
         let mut s1 = [0.0; 6];
         for i in 0..6 {
@@ -550,7 +552,10 @@ impl YamanakaAnkersen {
             }
             s1[i] = sum;
         }
-        Ok((Vec3::new(s1[0], s1[1], s1[2]), Vec3::new(s1[3], s1[4], s1[5])))
+        Ok((
+            Vec3::new(s1[0], s1[1], s1[2]),
+            Vec3::new(s1[3], s1[4], s1[5]),
+        ))
     }
 
     /// Closed-form two-impulse eccentric rendezvous targeting solver: returns
@@ -946,7 +951,9 @@ impl Orbital {
     /// Current chief true anomaly `ν(t)` (rad) when [`OrbitalField::EccentricRelative`] is active.
     pub fn chief_true_anomaly(&self) -> Option<Real> {
         match self.field {
-            OrbitalField::EccentricRelative { orbit, .. } => Some(orbit.true_anomaly_at(self.elapsed_s)),
+            OrbitalField::EccentricRelative { orbit, .. } => {
+                Some(orbit.true_anomaly_at(self.elapsed_s))
+            }
             _ => None,
         }
     }
@@ -1020,10 +1027,7 @@ impl Orbital {
         let centers = model.body_com.host()?;
 
         for (id, desc) in scene.bodies() {
-            if !desc.enabled
-                || desc.kind != BodyKind::Dynamic
-                || self.excluded.contains(&id)
-            {
+            if !desc.enabled || desc.kind != BodyKind::Dynamic || self.excluded.contains(&id) {
                 continue;
             }
             let Some(body) = scene.body_index(id) else {
@@ -1156,8 +1160,8 @@ impl Orbital {
                         Vec3::Y
                     };
                     let inv_r3 = 1.0 / (r * r * r);
-                    let accel =
-                        -mu * inv_r3 * r_vec + zonal.perturbation_acceleration(mu, r_vec, min_radius);
+                    let accel = -mu * inv_r3 * r_vec
+                        + zonal.perturbation_acceleration(mu, r_vec, min_radius);
                     let tau = if gravity_gradient {
                         let rot = Mat3::from_quat(poses[i].rotation);
                         let i_world = rot * inertias[i] * rot.transpose();

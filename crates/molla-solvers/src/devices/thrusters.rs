@@ -10,8 +10,8 @@ use std::collections::BTreeMap;
 
 use molla_core::{Error, Result};
 use molla_math::{GRAVITY, Real, SpatialVector, Transform, Vec3};
-use molla_sim::{MassProperties, State};
 use molla_sim::runtime::{BodyHandle, BodyKind, RigidScene};
+use molla_sim::{MassProperties, State};
 
 /// Floor on body mass (kg) during propellant depletion so the body never hits
 /// zero or negative mass.
@@ -30,10 +30,7 @@ pub enum ThrusterModulation {
     /// Fixed-period Pulse-Width Modulation (PWM): latches duty `u` each cycle of
     /// length `period` (s) and opens the valve fully for `u * period`, suppressing
     /// pulses shorter than `min_pulse_width` (s).
-    Pwm {
-        period: Real,
-        min_pulse_width: Real,
-    },
+    Pwm { period: Real, min_pulse_width: Real },
     /// Classic aerospace Pulse-Width Pulse-Frequency (PWPF) modulator:
     /// first-order lag `τ_m ḟ + f = K_m (u - u_fb)` driving a Schmitt trigger
     /// with hysteresis thresholds `0 <= u_off < u_on`.
@@ -239,7 +236,9 @@ impl Thrusters {
             || !spec.frame.rotation.is_finite()
             || (spec.frame.rotation.length_squared() - 1.0).abs() > 1e-4
         {
-            return Err(Error::Build("thruster frame must be valid and finite".into()));
+            return Err(Error::Build(
+                "thruster frame must be valid and finite".into(),
+            ));
         }
         if !spec.max_thrust.is_finite() || spec.max_thrust < 0.0 {
             return Err(Error::Build(
@@ -324,8 +323,7 @@ impl Thrusters {
             && thruster.spec.min_impulse_bit > 0.0
             && thruster.spec.max_thrust > 0.0
         {
-            let min_duration =
-                thruster.spec.min_impulse_bit / (thruster.spec.max_thrust * clamped);
+            let min_duration = thruster.spec.min_impulse_bit / (thruster.spec.max_thrust * clamped);
             thruster.pulse = Some((clamped, min_duration));
         } else if clamped > 0.0 && matches!(thruster.modulation, ThrusterModulation::Continuous) {
             thruster.pulse = None;
@@ -417,7 +415,9 @@ impl Thrusters {
 
     /// Yields `(body, body_frame_nozzle, applied_thrust_n)` for every actively
     /// firing thruster in the current step (used by plume impingement models).
-    pub(crate) fn active_nozzles(&self) -> impl Iterator<Item = (BodyHandle, Transform, Real)> + '_ {
+    pub(crate) fn active_nozzles(
+        &self,
+    ) -> impl Iterator<Item = (BodyHandle, Transform, Real)> + '_ {
         self.thrusters.values().filter_map(|t| {
             (t.step_thrust > 0.0).then_some((t.spec.body, t.spec.frame, t.step_thrust))
         })
@@ -481,8 +481,7 @@ impl Thrusters {
                     for _ in 0..sub_n {
                         let u_fb = if thruster.valve_open { 1.0 } else { 0.0 };
                         let target_f = gain_km * (thruster.throttle - u_fb);
-                        thruster.pwpf_filter =
-                            target_f + (thruster.pwpf_filter - target_f) * alpha;
+                        thruster.pwpf_filter = target_f + (thruster.pwpf_filter - target_f) * alpha;
                         let next_open = if thruster.pwpf_filter >= u_on {
                             true
                         } else if thruster.pwpf_filter <= u_off {
@@ -548,11 +547,7 @@ impl Thrusters {
                         (0.0, 0.0, eff_throttle > 0.0 || raw_thrust > 0.0)
                     } else if wanted_dm > thruster.propellant_remaining {
                         let dm = thruster.propellant_remaining;
-                        let frac = if wanted_dm > 0.0 {
-                            dm / wanted_dm
-                        } else {
-                            0.0
-                        };
+                        let frac = if wanted_dm > 0.0 { dm / wanted_dm } else { 0.0 };
                         thruster.propellant_remaining = 0.0;
                         thruster.chamber_thrust = 0.0;
                         if thruster.spec.deplete_body_mass && dm > 0.0 {

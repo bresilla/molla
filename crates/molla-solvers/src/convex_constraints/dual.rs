@@ -273,6 +273,19 @@ pub(crate) fn pgs(
                     qcqp(&aff[..m * m], &bf[..m], &blk.mu[..m], fn_new, &mut x);
                     f[r0 + 1..r0 + n].copy_from_slice(&x[..m]);
                 }
+                ConstraintKind::Interval => {
+                    let [lower, upper] = rows.bounds[r0];
+                    f[r0] = (f[r0] - res[0] / ar[0].max(MINVAL)).clamp(lower, upper);
+                }
+                ConstraintKind::Disk => {
+                    let mut b = [0.0; 2];
+                    for r in 0..2 {
+                        b[r] = res[r] - ar[r * 2] * f[r0] - ar[r * 2 + 1] * f[r0 + 1];
+                    }
+                    let mut x = [0.0; 2];
+                    qcqp(&ar[..4], &b, &[1.0, 1.0], rows.bounds[r0][1], &mut x);
+                    f[r0..r0 + 2].copy_from_slice(&x);
+                }
             }
             let mut quad = 0.0;
             let mut lin = 0.0;
