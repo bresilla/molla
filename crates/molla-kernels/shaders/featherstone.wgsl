@@ -1531,7 +1531,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         }
     }
 
-    // ── Pass 4 — joint drives, feedback, compliance and stops ─────
+    // ── Pass 4 — joint drives, feedback and compliance ──────────
     if run_dynamics {
         if uniforms.drift_only==0u && !prepare_drive_locks(j_begin,n,&n_dof_arr,&s_lin,&s_ang,&u_lin,&u_ang,&d_dense_inv) {
             atomicOr(&stop_status,32u);
@@ -1557,6 +1557,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 for (var d = 0u; d < n_dof_arr[k]; d += 1u) { q_dd_arr[k][d] = 0.0; }
             }
         }
+    }
+
+    // ── Pass 5 — joint stops ─────────────────────────────────────
+    if run_dynamics {
         if mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only
             && !react_mixed_stops(j_begin,n,&n_dof_arr,&s_lin,&s_ang,&u_lin,&u_ang,&d_dense_inv,&q_dd_arr) {
             atomicOr(&stop_status,32u); return;

@@ -51,7 +51,7 @@ fn dispatch_counts_follow_substeps_and_batched_reaction_stages_not_body_count() 
                     assert_eq!(
                         counts.encoded_dispatches,
                         1 + substeps as u64
-                            * (if reactions { 5 } else { 1 } + 6 * u64::from(kind != JointType::Fixed)),
+                            * (if reactions { 5 } else { 1 } + 7 * u64::from(kind != JointType::Fixed)),
                         "kind={kind:?} bodies={bodies} substeps={substeps} reactions={reactions}"
                     );
                     assert_eq!(

@@ -292,35 +292,33 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
             if !mixed_append(k,angular,geometry.rows[row].xyz,bound,bound,stops,lo,hi,rows) { return false; }
         }
     }
-    if cy<=1.9073486328125e-6 || pitch_pole {
-        let geometry=mixed_euler_geometry(j,rotation,lower,upper);
-        if !pitch_pole {
-            for (var axis=0u; axis<3u; axis+=2u) {
-                if !pair && mixed_point_axis(j,axis) {
-                    let plane=mixed_point_plane(j,rotation,axis);
-                    if !mixed_append(k,angular,plane.xyz,-plane.w/advance,-plane.w/advance,stops,lo,hi,rows) { return false; }
-                }
+    let degenerate=cy<=1.9073486328125e-6 || pitch_pole;
+    let geometry=mixed_euler_geometry(j,rotation,lower,upper);
+    if degenerate && !pitch_pole {
+        for (var axis=0u; axis<3u; axis+=2u) {
+            if !pair && mixed_point_axis(j,axis) {
+                let plane=mixed_point_plane(j,rotation,axis);
+                if !mixed_append(k,angular,plane.xyz,-plane.w/advance,-plane.w/advance,stops,lo,hi,rows) { return false; }
             }
-            var lower_gap=-infinity; var upper_gap=infinity;
-            if xyz_chart_finite(lower.y) { lower_gap=mixed_euler_gap(j,1u,geometry,false); }
-            if xyz_chart_finite(upper.y) { upper_gap=mixed_euler_gap(j,1u,geometry,true); }
-            if !mixed_append(k,angular,geometry.gradients[1],lower_gap/advance,upper_gap/advance,stops,lo,hi,rows) { return false; }
         }
+    }
+    let first=select(0u,1u,degenerate);
+    let last=select(3u,select(2u,1u,pitch_pole),degenerate);
+    for (var axis=first; axis<last; axis++) {
+        var lower_gap=-infinity; var upper_gap=infinity;
+        if xyz_chart_finite(lower[axis]) { lower_gap=mixed_euler_gap(j,axis,geometry,false); }
+        if xyz_chart_finite(upper[axis]) { upper_gap=mixed_euler_gap(j,axis,geometry,true); }
+        let scale=select(geometry.scales[axis],1.0,degenerate);
+        if !mixed_append(k,angular,geometry.gradients[axis],lower_gap*scale/advance,
+            upper_gap*scale/advance,stops,lo,hi,rows) { return false; }
+    }
+    if degenerate {
         let lower_phase=mixed_phase_reference(j,geometry.phase.w>0.0,false);
         let upper_phase=mixed_phase_reference(j,geometry.phase.w>0.0,true);
         if mixed_phase_active(j,lower_phase,upper_phase) {
             if !mixed_append(k,angular,vec3<f32>(1.0,0.0,0.0),mixed_phase_gap(j,geometry,lower_phase)/advance,
                 mixed_phase_gap(j,geometry,upper_phase)/advance,stops,lo,hi,rows) { return false; }
         }
-        return true;
-    }
-    let geometry=mixed_euler_geometry(j,rotation,lower,upper);
-    for (var axis=0u; axis<3u; axis++) {
-        var lower_gap=-infinity; var upper_gap=infinity;
-        if xyz_chart_finite(lower[axis]) { lower_gap=mixed_euler_gap(j,axis,geometry,false); }
-        if xyz_chart_finite(upper[axis]) { upper_gap=mixed_euler_gap(j,axis,geometry,true); }
-        if !mixed_append(k,angular,geometry.gradients[axis],lower_gap*geometry.scales[axis]/advance,
-            upper_gap*geometry.scales[axis]/advance,stops,lo,hi,rows) { return false; }
     }
     return true;
 }

@@ -648,7 +648,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 paired,
             );
             let split = super::split(&source, true);
-            assert_eq!(split.entries.len(), 6);
+            assert_eq!(split.entries.len(), 7);
             let module = validate(&split.source);
             assert_eq!(stride(&module), split.scratch_stride);
             let drift = super::super::drift_backend::DriftBackend::Eager.source(&source, paired);
