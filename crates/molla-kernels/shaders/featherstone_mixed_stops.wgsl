@@ -1,4 +1,5 @@
 const MAX_MIXED_STOP_ROWS: u32 = 1u;
+const QUATERNION_JOINTS: bool = true;
 struct MixedStopRow { joint: u32, gradient: array<f32, 6> }
 alias MixedStopRows = array<MixedStopRow, MAX_MIXED_STOP_ROWS>;
 alias MixedStopBounds = array<f32, MAX_MIXED_STOP_ROWS>;
@@ -249,6 +250,7 @@ fn mixed_append(k: u32, offset: u32, gradient: vec3<f32>, lower: f32, upper: f32
 }
 fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advance: f32,
     stops: ptr<function, MixedStopRows>, lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>, rows: ptr<function, u32>) -> bool {
+    if !QUATERNION_JOINTS { return false; }
     if mixed_angular_lock_count(j)==3u { return true; }
     let infinity=bitcast<f32>(0x7f800000u);
     let angular=mixed_angular_offset(j);
@@ -447,6 +449,7 @@ fn react_mixed_stops(
     inverse: ptr<function, StopBlocks>,
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
+    if !QUATERNION_JOINTS { return false; }
     for (var iteration=0u; iteration<uniforms.stop_iterations; iteration++) {
         var converged=false;
         if !react_mixed_stops_iteration(begin,n,counts,sl,sa,ul,ua,inverse,acceleration,&converged) { return false; }

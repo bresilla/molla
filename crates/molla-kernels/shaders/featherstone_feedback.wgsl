@@ -43,6 +43,7 @@ fn prepare_drive_locks(begin: u32, n: u32, counts: ptr<function, StopCounts>,
     articulation_drive_locks.count=0u;
     articulation_drive_locks.rank=0u;
     root_drive_locks.enabled=false;
+    if !QUATERNION_JOINTS { return true; }
     let root=root_drive_lock_joint(begin,n);
     if !drive_feedback_requested(begin,n,counts) { return true; }
     var parents: StopParents;
@@ -361,7 +362,7 @@ fn apply_joint_compliance(
             let dof = joint_dof_offset[j]+d;
             let c = joint_compliance[dof];
             if c.enabled == 0u { continue; }
-            if c.enabled != 1u || joint_type[j] != JOINT_D6 || (*counts)[k] != 6u
+            if c.enabled != 1u || !QUATERNION_JOINTS || joint_type[j] != JOINT_D6 || (*counts)[k] != 6u
                 || !(c.lower <= c.upper) || !(c.lower <= 3.402823e38) || !(c.upper >= -3.402823e38)
                 || !(c.natural_frequency >= 0.0 && c.natural_frequency <= 3.402823e38)
                 || !(c.damping_ratio >= 0.0 && c.damping_ratio <= 3.402823e38) { return false; }

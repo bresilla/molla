@@ -801,6 +801,7 @@ fn motor_coordinate(joint: u32, axis: u32) -> f32 {
     if kind == JOINT_PRISMATIC || kind == JOINT_REVOLUTE || kind == JOINT_CABLE {
         return joint_q[coord + axis];
     }
+    if !QUATERNION_JOINTS { return 0.0; }
     var offset = coord;
     var angular_axis = axis;
     if kind == JOINT_FREE || kind == JOINT_DISTANCE || kind == JOINT_D6 {
@@ -872,7 +873,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     var has_stops = false;
     var mixed_stops = false;
     for (var j = j_begin; j < j_end; j += 1u) {
-        if joint_type[j]==JOINT_BALL && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
+        if QUATERNION_JOINTS && joint_type[j]==JOINT_BALL && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let dof=joint_dof_offset[j];
             let fixed=motion_axis_point(j,0u) && motion_axis_point(j,1u) && motion_axis_point(j,2u);
             for (var axis=0u; axis<3u; axis++) {
@@ -880,13 +881,13 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                     || xyz_chart_finite(joint_limit_upper[dof+axis]) || xyz_chart_finite(joint_velocity_limit[dof+axis])));
             }
         }
-        if joint_type[j]==JOINT_DISTANCE && uniforms.rigorous_distance==1u
+        if QUATERNION_JOINTS && joint_type[j]==JOINT_DISTANCE && uniforms.rigorous_distance==1u
             && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let dof=joint_dof_offset[j];
             mixed_stops=mixed_stops || xyz_chart_finite(joint_limit_lower[dof]) || xyz_chart_finite(joint_limit_upper[dof]);
             for (var axis=0u; axis<6u; axis++) { mixed_stops=mixed_stops || xyz_chart_finite(joint_velocity_limit[dof+axis]); }
         }
-        if joint_type[j]==JOINT_D6 && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
+        if QUATERNION_JOINTS && joint_type[j]==JOINT_D6 && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let count=d6_angular_lock_count(j);
             let dof=joint_dof_offset[j];
             for (var axis=0u; axis<6u; axis++) {
@@ -1005,7 +1006,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 dof_active_arr[k][0u] = 1u;
             }
             n_dof = 1u;
-        } else if (jt == JOINT_BALL) {
+        } else if (QUATERNION_JOINTS && jt == JOINT_BALL) {
             let fixed=motion_axis_point(j,0u) && motion_axis_point(j,1u) && motion_axis_point(j,2u);
             if !fixed {
             s_lin[k][0u] = cross(ex, -p_jw); s_ang[k][0u] = ex; dof_active_arr[k][0u] = 1u;
@@ -1013,7 +1014,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             s_lin[k][2u] = cross(ez, -p_jw); s_ang[k][2u] = ez; dof_active_arr[k][2u] = 1u;
             }
             n_dof = 3u;
-        } else if (jt == JOINT_FREE || jt == JOINT_DISTANCE) {
+        } else if (QUATERNION_JOINTS && (jt == JOINT_FREE || jt == JOINT_DISTANCE)) {
             s_lin[k][0u] = ex; dof_active_arr[k][0u] = 1u;
             s_lin[k][1u] = ey; dof_active_arr[k][1u] = 1u;
             s_lin[k][2u] = ez; dof_active_arr[k][2u] = 1u;
@@ -1021,7 +1022,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             s_lin[k][4u] = cross(ey, -p_jw); s_ang[k][4u] = ey; dof_active_arr[k][4u] = 1u;
             s_lin[k][5u] = cross(ez, -p_jw); s_ang[k][5u] = ez; dof_active_arr[k][5u] = 1u;
             n_dof = 6u;
-        } else if (jt == JOINT_D6) {
+        } else if (QUATERNION_JOINTS && jt == JOINT_D6) {
             let angular_locks=d6_angular_lock_count(j);
             for (var d = 0u; d < 6u; d = d + 1u) {
                 let lo = joint_limit_lower[dof + d];
@@ -1106,7 +1107,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
         c_lin[k] = spatial_cross_lin(vi_l, vi_a, v_j_l, v_j_a);
         c_ang[k] = spatial_cross_ang(vi_l, vi_a, v_j_l, v_j_a);
-        if joint_enabled[j]!=0u && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
+        if QUATERNION_JOINTS && joint_enabled[j]!=0u && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
             let translation = ex * joint_qd[dof] + ey * joint_qd[dof+1u] + ez * joint_qd[dof+2u];
             c_lin[k] -= cross(v_j_a, translation);
         }
@@ -1242,7 +1243,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 has_armature = has_armature || (joint_armature[dof + d] > 0.0);
             }
             let isolated_free = !has_armature && n == 1u && parent < 0 && n_dof == 6u;
-            let isolated_ball = !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
+            let isolated_ball = QUATERNION_JOINTS && !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
             if !isolated_ball && !isolated_free {
             var factor: array<f32, 36>;
             var positive = true;
@@ -1345,7 +1346,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     }
 
     // ── Pass 2b — isolated root inverse ──────────────────────────
-    if run_dynamics && n == 1u {
+    if QUATERNION_JOINTS && run_dynamics && n == 1u {
         let k = 0u;
         let j = j_begin;
         let parent = joint_parent[j];
@@ -1491,7 +1492,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         }
     }
 
-        if uniforms.drift_only == 0u && n == 1u
+        if QUATERNION_JOINTS && uniforms.drift_only == 0u && n == 1u
             && joint_parent[j_begin] < 0 && (n_dof_arr[0] == 6u || (joint_type[j_begin]==JOINT_BALL && n_dof_arr[0]==3u)) {
             let ball=joint_type[j_begin]==JOINT_BALL;
             var unrestricted = true;
@@ -1674,7 +1675,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 joint_q[coord + dd] = q_clamped;
                 if (!position_only && (q_pred <= lo || q_pred >= hi)) { coordinate_reset(coord + dd); }
             }
-        } else if (jt == JOINT_BALL) {
+        } else if (QUATERNION_JOINTS && jt == JOINT_BALL) {
             var omega = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
             for (var d=0u; d<3u; d++) { omega[d]=rate_integrate(j,k,d,q_dd_arr[k][d]); }
             for (var d = 0u; d < 3u; d += 1u) { predicted_rate[d] = omega[d]; }
@@ -1697,7 +1698,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 coordinate_rotation_point_set(j,0u);
                 for (var d=0u; d<3u; d++) { joint_qd[dof+d]=0.0; }
             }
-        } else if (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
+        } else if (QUATERNION_JOINTS && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6)) {
             var v = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
             var omega = vec3<f32>(joint_qd[dof+3u], joint_qd[dof+4u], joint_qd[dof+5u]);
             for (var d=0u; d<3u; d++) {

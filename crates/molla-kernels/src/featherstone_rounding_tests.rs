@@ -1156,7 +1156,12 @@ fn articulation_comparison_with_program(
         .or_else(|| {
             (drift_specialization && !shared_coordinates).then(|| {
                 eprintln!("compiling shared generic and unrestricted drift programs");
-                FeatherstoneProgram::new(device, articulation_scratch_capacity(&offsets), mixed)
+                FeatherstoneProgram::new(
+                    device,
+                    articulation_scratch_capacity(&offsets),
+                    mixed,
+                    true,
+                )
             })
         });
     let control_program = partial_reference.then(|| {
