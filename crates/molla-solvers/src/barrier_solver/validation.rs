@@ -78,7 +78,31 @@ pub(super) fn preflight(model: &Model, input: &State, output: &State) -> Result<
     Ok(())
 }
 
+/// Model terms the barrier solve has no energy for.
+fn unsupported(model: &Model) -> Result<()> {
+    let max_stretch = model.spring_max_stretch.host()?;
+    let terms = [
+        (model.membrane_count > 0, "cloth membranes"),
+        (model.hinge_count > 0, "bending hinges"),
+        (
+            model.stretch_limit_count > 0 || max_stretch.iter().any(|&s| s < 1.0),
+            "stretch limits",
+        ),
+        (model.linear_damping != 0.0, "linear_damping"),
+        (model.angular_damping != 0.0, "angular_damping"),
+    ];
+    let named: Vec<&str> = terms.iter().filter(|t| t.0).map(|t| t.1).collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Solver(format!(
+        "barrier solver: unsupported model terms: {}",
+        named.join(", ")
+    )))
+}
+
 pub(super) fn model(model: &Model, gpu: bool, rod_edges: bool) -> Result<()> {
+    unsupported(model)?;
     let np = model.particle_count;
     let mass = model.particle_mass.host()?;
     let inv_mass = model.particle_inv_mass.host()?;
