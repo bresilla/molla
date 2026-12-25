@@ -306,6 +306,37 @@ fn module_text_carries_each_joint_shape_const_once() {
 }
 
 #[test]
+fn every_shape_module_differs_from_full_only_in_its_const_lines() {
+    for (joints, paired) in [(1, false), (4, true), (32, false)] {
+        let full = program_source(joints, 3, paired, JointShape::FULL);
+        for shape in every_shape() {
+            let source = program_source(joints, 3, paired, shape);
+            assert_eq!(source.lines().count(), full.lines().count(), "{shape:?}");
+            let changed: Vec<&str> = source
+                .lines()
+                .zip(full.lines())
+                .filter(|(a, b)| a != b)
+                .map(|(a, _)| a)
+                .collect();
+            let expected: Vec<String> = [
+                ("FREE_JOINTS", shape.free),
+                ("MIXED_STOP_JOINTS", shape.mixed_stops),
+                ("PARTIAL_LOCK_JOINTS", shape.partial_locks),
+                ("ISOLATED_ROOT_JOINTS", shape.isolated_roots),
+            ]
+            .into_iter()
+            .filter(|&(_, on)| !on)
+            .map(|(name, _)| format!("const {name}: bool = false;"))
+            .collect();
+            assert_eq!(
+                changed, expected,
+                "{shape:?} joints={joints} paired={paired}"
+            );
+        }
+    }
+}
+
+#[test]
 fn program_cache_key_separates_every_joint_shape() {
     for execution in [
         FeatherstoneExecution::Generic,
@@ -356,4 +387,311 @@ fn a_kernel_shape_covers_exactly_the_shapes_within_it() {
     }
     assert!(every_shape().all(|model| JointShape::FULL.covers(model)));
     assert!(!shape(true, true, true, false).covers(shape(false, false, false, true)));
+}
+
+/// A model and its first state, control and step size for the shape parity steps.
+struct Scene {
+    label: &'static str,
+    model: Model,
+    state: molla_sim::State,
+    control: molla_sim::Control,
+    dt: f64,
+    stable_feedback: bool,
+}
+
+/// A free root over one prismatic or revolute child, as the stop and drive GPU tests build it.
+fn floating_pair(rotational: bool, limits: Option<(Real, Real)>) -> (Model, molla_sim::State) {
+    use molla_math::Mat3;
+    let mut builder = ModelBuilder::new();
+    builder.set_world_gravity(molla_core::WorldId(0), Vec3::ZERO);
+    builder.begin_articulation();
+    let root = builder.add_body(
+        BodyParams::new()
+            .with_mass(2.0)
+            .with_inertia(Mat3::IDENTITY * 4.0),
+    );
+    let child = builder.add_body(
+        BodyParams::new()
+            .with_mass(3.0)
+            .with_inertia(Mat3::IDENTITY * 7.0),
+    );
+    add_joint(&mut builder, JointType::Free, BodyId::NONE, root);
+    let (xp, xc) = (Transform::IDENTITY, Transform::IDENTITY);
+    let joint = if rotational {
+        builder.add_joint_revolute(root, child, xp, xc, Vec3::X)
+    } else {
+        builder.add_joint_prismatic(root, child, xp, xc, Vec3::X)
+    }
+    .unwrap();
+    if let Some((lower, upper)) = limits {
+        builder.set_joint_limits(joint, &[lower], &[upper]).unwrap();
+    }
+    let model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    (model, state)
+}
+
+/// A four-link chain with `kind` at link `at`, limited and moving as the joint-shape lane sets it.
+fn lane_chain(
+    kind: JointType,
+    at: Option<usize>,
+    locked: bool,
+    links: usize,
+) -> (Model, molla_sim::State) {
+    let mut builder = ModelBuilder::new();
+    let mut parent = BodyId::NONE;
+    let mut joints = Vec::new();
+    for link in 0..links {
+        let body = builder.add_body(BodyParams::new().with_mass(1.0));
+        let kind = if at.is_none_or(|at| at == link) {
+            kind
+        } else {
+            JointType::Revolute
+        };
+        let joint = add_joint(&mut builder, kind, parent, body);
+        let (lower, upper) = match kind {
+            JointType::Ball if locked => (vec![0.0, 0.0, -0.25], vec![0.0, 0.0, 0.25]),
+            JointType::Ball => (vec![-0.2, -0.15, -0.25], vec![0.2, 0.15, 0.25]),
+            JointType::Free => (vec![Real::NAN; 6], vec![Real::NAN; 6]),
+            JointType::Distance => {
+                let mut upper = vec![Real::NAN; 6];
+                upper[0] = 0.08;
+                (vec![Real::NAN; 6], upper)
+            }
+            _ => (vec![-0.4], vec![0.4]),
+        };
+        builder.set_joint_limits(joint, &lower, &upper).unwrap();
+        joints.push((joint, kind));
+        parent = body;
+    }
+    let model = builder.build().unwrap();
+    let mut state = model.state().unwrap();
+    let dofs = model.joint_dof_offset.host().unwrap().to_vec();
+    let coords = model.joint_coord_offset.host().unwrap().to_vec();
+    for (link, &(_, kind)) in joints.iter().enumerate() {
+        let (coord, dof) = (coords[link] as usize, dofs[link] as usize);
+        let qd = state.joint_qd.host_mut().unwrap();
+        match kind {
+            JointType::Ball => qd[dof..dof + 3].copy_from_slice(&[6.0, -5.0, 9.0]),
+            JointType::Free => qd[dof..dof + 6].copy_from_slice(&[0.4, 1.0, -0.3, 2.0, -1.5, 0.8]),
+            JointType::Distance => {
+                qd[dof] = 1.0;
+                state.joint_q.host_mut().unwrap()[coord] = 0.06;
+            }
+            _ => {
+                qd[dof] = 2.0;
+                state.joint_q.host_mut().unwrap()[coord] = 0.3;
+            }
+        }
+    }
+    (model, state)
+}
+
+fn scenes() -> Vec<Scene> {
+    let mut scenes = Vec::new();
+    for (label, rotational) in [
+        ("free root, prismatic stop", false),
+        ("free root, revolute stop", true),
+    ] {
+        let (model, mut state) = floating_pair(rotational, Some((-1.0, 0.0)));
+        state.joint_q.host_mut().unwrap()[7] = -0.1;
+        state.joint_qd.host_mut().unwrap()[6] = 8.0;
+        let mut control = model.control();
+        control.joint_force.host_mut().unwrap()[6] = 8.0;
+        scenes.push(Scene {
+            label,
+            model,
+            state,
+            control,
+            dt: 0.03,
+            stable_feedback: false,
+        });
+    }
+    for (label, rotational) in [
+        ("free root, prismatic drive", false),
+        ("free root, revolute drive", true),
+    ] {
+        let (model, mut state) = floating_pair(rotational, None);
+        state.joint_qd.host_mut().unwrap()[6] = 0.4;
+        state.joint_qd.host_mut().unwrap()[if rotational { 3 } else { 0 }] = -0.24;
+        let mut control = model.control();
+        control.joint_target_mode.host_mut().unwrap()[6] =
+            molla_sim::JointTargetMode::Position as u32;
+        control.joint_target_pos.host_mut().unwrap()[6] = 0.2;
+        control.joint_target_kp.host_mut().unwrap()[6] = 572957.795;
+        control.joint_target_kd.host_mut().unwrap()[6] = 8594.367;
+        control.joint_motor_max_force.host_mut().unwrap()[6] = 20000.0;
+        scenes.push(Scene {
+            label,
+            model,
+            state,
+            control,
+            dt: 0.003,
+            stable_feedback: true,
+        });
+    }
+    for (label, kind, at, locked, links) in [
+        ("revolute chain", JointType::Revolute, Some(2), false, 4),
+        ("ball among revolutes", JointType::Ball, Some(2), false, 4),
+        (
+            "ball with two locked axes",
+            JointType::Ball,
+            Some(2),
+            true,
+            4,
+        ),
+        (
+            "free root over revolutes",
+            JointType::Free,
+            Some(0),
+            false,
+            4,
+        ),
+        (
+            "distance among revolutes",
+            JointType::Distance,
+            Some(2),
+            false,
+            4,
+        ),
+        (
+            "8 links, free root over revolutes",
+            JointType::Free,
+            Some(0),
+            false,
+            8,
+        ),
+        (
+            "32 links, free root over revolutes",
+            JointType::Free,
+            Some(0),
+            false,
+            32,
+        ),
+        (
+            "32 links, revolute chain",
+            JointType::Revolute,
+            None,
+            false,
+            32,
+        ),
+        ("ball chain", JointType::Ball, None, false, 4),
+    ] {
+        let (model, state) = lane_chain(kind, at, locked, links);
+        let control = model.control();
+        scenes.push(Scene {
+            label,
+            model,
+            state,
+            control,
+            dt: 1.0 / 240.0,
+            stable_feedback: false,
+        });
+    }
+    let model = articulations(&[
+        (
+            &[JointType::Revolute, JointType::Revolute],
+            &[(0, &[-0.4], &[0.4])],
+        ),
+        (&[JointType::Ball], &[]),
+        (&[JointType::Free], &[]),
+    ]);
+    let mut state = model.state().unwrap();
+    let qd = state.joint_qd.host_mut().unwrap();
+    qd[0] = 2.0;
+    qd[2..5].copy_from_slice(&[6.0, -5.0, 9.0]);
+    qd[5..11].copy_from_slice(&[0.4, 1.0, -0.3, 2.0, -1.5, 0.8]);
+    let control = model.control();
+    scenes.push(Scene {
+        label: "lone ball and free roots beside a chain",
+        model,
+        state,
+        control,
+        dt: 1.0 / 240.0,
+        stable_feedback: false,
+    });
+    scenes
+}
+
+/// Bits of joint q and qd and the status word after four steps of a module compiled for `shape`.
+fn step_bits(engine: &molla_compute::Engine, scene: Scene, shape: JointShape) -> Vec<u64> {
+    use super::{
+        FeatherstoneKernel, FeatherstoneProgram, FeatherstoneRounding,
+        articulation_scratch_capacity, kernel_configuration,
+    };
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let Scene {
+        mut model,
+        mut state,
+        mut control,
+        dt,
+        stable_feedback,
+        ..
+    } = scene;
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
+    let program = FeatherstoneProgram::with_options(
+        device,
+        articulation_scratch_capacity(&offsets),
+        rows,
+        FeatherstoneRounding::Storage,
+        FeatherstoneExecution::Generic,
+        false,
+        false,
+        None,
+        None,
+        shape,
+    );
+    let mut kernel =
+        FeatherstoneKernel::from_program(device, queue, &model, offsets, rows, &program);
+    kernel.set_stable_motor_feedback(stable_feedback);
+    molla_sim::eval_fk(&model, &mut state).unwrap();
+    molla_sim::eval_body_velocities(&model, &mut state).unwrap();
+    let mut next = state.clone_host().unwrap();
+    model.upload_to_device(device, queue).unwrap();
+    state.upload_to_device(device, queue).unwrap();
+    next.upload_to_device(device, queue).unwrap();
+    control.upload_to_device(device, queue).unwrap();
+    let contacts = molla_sim::Contacts::with_capacity(0);
+    for _ in 0..4 {
+        kernel
+            .dispatch(
+                device, queue, &model, &state, &control, &contacts, dt, false, &mut next, None,
+            )
+            .unwrap();
+        std::mem::swap(&mut state, &mut next);
+    }
+    state.joint_q.download(device, queue).unwrap();
+    state.joint_qd.download(device, queue).unwrap();
+    let status = super::rounding_tests::words(device, queue, kernel.status_buffer());
+    let q = state.joint_q.host().unwrap().iter();
+    let qd = state.joint_qd.host().unwrap().iter();
+    q.chain(qd)
+        .map(|v| v.to_bits())
+        .chain(status.into_iter().take(1).map(u64::from))
+        .collect()
+}
+
+#[test]
+#[ignore = "requires a GPU through make test-featherstone-shapes-gpu"]
+fn compiled_out_joint_shapes_step_bit_identical_to_the_full_module() {
+    let engine = molla_compute::Engine::new(molla_compute::Backend::AutoGpu).unwrap();
+    let mut failed = Vec::new();
+    for (scene, twin) in scenes().into_iter().zip(scenes()) {
+        let (label, shape) = (scene.label, JointShape::of(&scene.model));
+        assert_ne!(shape, JointShape::FULL, "{label}");
+        let derived = step_bits(&engine, scene, shape);
+        let full = step_bits(&engine, twin, JointShape::FULL);
+        assert_eq!(derived.last(), Some(&0), "{label}: status");
+        eprintln!("{label}: {shape:?} identical={}", derived == full);
+        if derived != full {
+            failed.push(label);
+        }
+    }
+    let adapter = engine
+        .adapter_info()
+        .map(|info| format!("{} {} {}", info.name, info.driver, info.driver_info));
+    assert!(
+        failed.is_empty(),
+        "compiled-out shapes changed {failed:?} on {adapter:?}; see the driver notes in book/src/compute/kernels.md (NVIDIA 595.112.07)"
+    );
 }

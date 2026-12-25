@@ -268,6 +268,10 @@ test-primitives:
 test-primitives-gpu:
 	@set -e; for lane in $(PRIMITIVE_GPU_LANES); do $(MAKE) -j1 $$lane; done
 
+.PHONY: test-featherstone-shapes-gpu
+test-featherstone-shapes-gpu:
+	@$(RUN_WITH) $(CARGO) test --release -p molla-kernels --features gpu --lib featherstone::joint_shape_tests -- --ignored --nocapture --test-threads=1
+
 .PHONY: test-primitives-program-cache-cpu test-primitives-program-cache-gpu
 test-primitives-program-cache-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-compute --features gpu --lib'
