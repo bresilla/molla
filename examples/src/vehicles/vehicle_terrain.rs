@@ -329,8 +329,7 @@ fn draw_body(canvas: &mut Canvas, pose: Transform) {
             Vec3::new(0.05, 0.24, 0.17),
             palette::STEEL,
         );
-        outdoor::glow(
-            canvas,
+        canvas.ball(
             pose.transform_point(Vec3::new(1.03, 0.06, 1.25 * z)),
             0.06,
             palette::IVORY,
@@ -338,7 +337,7 @@ fn draw_body(canvas: &mut Canvas, pose: Transform) {
     }
     let mut tube = |a: [f64; 3], b: [f64; 3]| {
         let [a, b] = [a, b].map(|p| pose.transform_point(Vec3::from_array(p)));
-        canvas.capsule(a, b, 0.026, palette::IVORY);
+        canvas.capsule(a, b, 0.026, palette::GRAPHITE);
     };
     for z in [-0.44, 0.44] {
         tube([0.36, 0.2, z], [0.06, 0.78, 0.9 * z]);
@@ -349,6 +348,30 @@ fn draw_body(canvas: &mut Canvas, pose: Transform) {
     for (x, y) in [(0.06, 0.78), (-0.46, 0.8)] {
         tube([x, y, -0.4], [x, y, 0.4]);
     }
+}
+
+/// Tiled banks from the edges of the terrain down to the floor.
+fn draw_banks(canvas: &mut Canvas) {
+    let half = 0.5 * TERRAIN_SIZE;
+    let step = TERRAIN_SIZE / (TERRAIN_SAMPLES - 1) as f64;
+    let top = |x: f64, z: f64| Vec3::new(x, terrain(x, z), z);
+    outdoor::tiled(canvas, |canvas| {
+        for k in 0..TERRAIN_SAMPLES - 1 {
+            let (s, t) = (-half + k as f64 * step, -half + (k + 1) as f64 * step);
+            for (p, q) in [
+                (top(s, -half), top(t, -half)),
+                (top(s, half), top(t, half)),
+                (top(-half, s), top(-half, t)),
+                (top(half, s), top(half, t)),
+            ] {
+                canvas.quad(
+                    [p, q, q.with_y(0.0), p.with_y(0.0)],
+                    Vec3::Y * 0.3,
+                    outdoor::TILE,
+                );
+            }
+        }
+    });
 }
 
 impl Scene for Vehicle {
@@ -376,20 +399,19 @@ impl Scene for Vehicle {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let field = &self.field;
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
         for j in 0..field.nz - 1 {
             for i in 0..field.nx - 1 {
                 let Some(cells) = field.cell_triangles(i, j) else {
                     continue;
                 };
                 for t in cells {
-                    let h = (t[0].y + t[1].y + t[2].y) / 3.0;
-                    let shade = palette::mix(outdoor::GRASS, outdoor::EARTH, (h - 0.05) / 0.5);
-                    outdoor::soil(canvas, t, shade);
+                    outdoor::slab(canvas, t, outdoor::TILE);
                 }
             }
         }
+        draw_banks(canvas);
         let chassis = self.pose(self.chassis);
         draw_body(canvas, chassis);
         for wheel in &self.wheels {
@@ -418,14 +440,11 @@ impl Scene for Vehicle {
             gaps[3] * 1e3
         ));
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                target: chassis.position.with_y(0.45),
-                yaw: view.yaw + 0.05 * self.travelled,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            target: chassis.position.with_y(0.45),
+            yaw: view.yaw + 0.05 * self.travelled,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

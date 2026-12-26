@@ -192,6 +192,7 @@ impl Scene for Hammock {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::TABLE_TOP);
         let points = self.points();
         canvas.fabric(
             &points,
@@ -212,7 +213,7 @@ impl Scene for Hammock {
                     Vec3::new(x, 0.0, z),
                     Vec3::new(x, HEIGHT, z),
                     0.015,
-                    palette::STEEL,
+                    palette::AMBER,
                 );
             }
         }

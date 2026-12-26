@@ -1,3 +1,4 @@
+use super::props::{sand_bed, survey_vehicle, wreck};
 use crate::harness::prelude::*;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Medium};
 use molla_sensors::sonar::{ImagingSonar, ImagingSonarSpec, SideScan, SonarImage};
@@ -8,10 +9,10 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "sonar_survey",
     about: "An underwater robot maps a seabed with rocks, a pipe and a wreck, using sound.",
-    look_for: "in the fan, bright returns on the faces turned to the sonar with dark acoustic shadows behind them, from the rocks, the pipe and at the end the wreck; the fan is dark nearer than the seabed, where only the water column lies; the side-scan waterfall scrolls the seabed past with the rocks bright on their near side and shadowed behind, and the pipe crossing at the end; its black middle band is the water column under the ROV.",
+    look_for: "in the upper picture, bright echoes from the faces turned to the sonar with black shadows behind them, from the rocks, the pipe and at the end the wreck; close to the vehicle it is dark, because there is only water; the lower picture scrolls the seabed past, with the rocks bright on their near side and black behind, and the pipe crossing at the end; its black middle band is the water below the vehicle.",
     view: View::Orbit {
-        start: camera([10.0, 1.0, 0.0], 22.0, -0.7, 0.6),
-        rate: 0.03,
+        start: camera([9.0, 0.5, 0.0], 30.0, -0.75, 0.6),
+        rate: 0.01,
     },
     seconds: 16.0,
     limits: Limits::DEFAULT,
@@ -96,7 +97,7 @@ fn build() -> Result<Box<dyn Scene>> {
             MaterialClass::Rock,
             frequency,
         )?;
-        colours.push((rock, palette::STEEL));
+        colours.push((rock, palette::VIOLET));
     }
     let pipe = fixed_shape(
         &mut world,
@@ -113,17 +114,18 @@ fn build() -> Result<Box<dyn Scene>> {
         frequency,
     )?;
     colours.push((pipe, palette::AMBER));
-    let wreck = fixed_shape(
-        &mut world,
-        &mut surfaces,
-        Transform::new(Vec3::new(26.0, 0.9, -4.0), Quat::from_rotation_y(0.6)),
-        ColliderGeometry::Cuboid {
-            half_extents: Vec3::new(3.0, 0.9, 1.0),
-        },
-        MaterialClass::Metal,
-        frequency,
-    )?;
-    colours.push((wreck, palette::CORAL));
+    let ship = Transform::new(Vec3::new(26.0, 0.0, -4.0), Quat::from_rotation_y(0.6));
+    for (half_extents, pose) in wreck(ship) {
+        let part = fixed_shape(
+            &mut world,
+            &mut surfaces,
+            pose,
+            ColliderGeometry::Cuboid { half_extents },
+            MaterialClass::Metal,
+            frequency,
+        )?;
+        colours.push((part, palette::CORAL));
+    }
     let rov = world.scene.insert_body(BodyDesc {
         kind: BodyKind::Kinematic,
         params: molla_sim::BodyParams::new()
@@ -135,7 +137,6 @@ fn build() -> Result<Box<dyn Scene>> {
     });
     desc.parent = Some(rov);
     world.scene.insert_collider(desc)?;
-    colours.push((rov, palette::TEAL));
     world
         .scene
         .set_body_velocity(rov, SpatialVector::new(Vec3::X * SPEED, Vec3::ZERO))?;
@@ -214,7 +215,7 @@ fn fan(image: &SonarImage, lo: f64, hi: f64) -> Panel {
         }
     }
     Panel::scalar(
-        "forward-looking sonar, 900 kHz, 20 m",
+        "sonar looking ahead, 20 m: echoes bright, shadows black",
         FAN_W,
         FAN_H,
         &values,
@@ -258,15 +259,12 @@ impl Scene for SonarSurvey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(14.0, 0.0, 0.0)),
-            Vec3::new(20.0, 0.01, 10.0),
-            palette::SAND,
-        );
+        sand_bed(canvas, Vec3::X * 14.0, (20.0, 12.6), palette::SAND);
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
+        survey_vehicle(canvas, self.rov_pose());
         let pose = self.fls_pose();
         let spec = self.fls.spec();
         let edges: Vec<Vec3> = (0..=16)
@@ -292,7 +290,7 @@ impl Scene for SonarSurvey {
                 }
             }
             canvas.panel(Panel::scalar(
-                "side-scan waterfall, port left, starboard right, newest top",
+                "sonar looking left and right, newest line on top",
                 2 * bins,
                 WATERFALL,
                 &values,
@@ -300,14 +298,14 @@ impl Scene for SonarSurvey {
                 copper,
             ));
         }
+        canvas.text(format!("height over the seabed  {HEIGHT:.1} m"));
         canvas.text(format!(
-            "sea {:.0} m/s (Mackenzie), absorption {:.0} dB/km at 900 kHz",
-            Medium::SEA.speed(),
-            1e3 * Medium::SEA.absorption(spec.frequency)
+            "sound travels at        {:.0} m/s",
+            Medium::SEA.speed()
         ));
         canvas.text(format!(
-            "water column {:.0} dB, seabed {:.0} dB",
-            self.water_column, self.seabed
+            "echo of the seabed      {:.0} x that of the water",
+            10f64.powf(0.1 * (self.seabed - self.water_column))
         ));
     }
 

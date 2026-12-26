@@ -1,5 +1,5 @@
 use super::drone_orchard::drone_asset;
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::joints::pendulum::elliptic_k;
 use molla_sim::joint_control::DistanceLimits;
@@ -132,7 +132,6 @@ struct Delivery {
     amplitude: f64,
     peak_swing: f64,
     trail: Vec<Vec3>,
-    chase: Chase,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -207,7 +206,6 @@ fn build() -> Result<Box<dyn Scene>> {
         amplitude: 0.0,
         peak_swing: 0.0,
         trail: Vec::new(),
-        chase: Chase::new(Vec3::new(0.0, 2.2, 0.0), 1.6),
         drone,
         load,
     }))
@@ -300,21 +298,13 @@ impl Scene for Delivery {
             self.measure()?;
         }
         self.trail.push(self.load_at());
-        let at = self.drone.pose()?.position;
-        self.chase
-            .follow(Vec3::new(0.62 * at.x, at.y - 0.75, 0.55 * at.z), dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
-        for angle in GATES.iter().map(|a| course(*a)) {
-            canvas.cylinder(
-                angle.with_y(-0.01),
-                angle.with_y(0.03),
-                0.5,
-                outdoor::CONCRETE,
-            );
+        canvas.tile = Some(tile::ROBOT);
+        for (at, colour) in GATES.iter().map(|a| course(*a)).zip(palette::CYCLE) {
+            canvas.cylinder(at.with_y(-0.01), at.with_y(0.03), 0.5, colour);
         }
         for (gate, colour) in gates().iter().zip(palette::CYCLE) {
             let side = gate.through.cross(Vec3::Y);
@@ -333,13 +323,13 @@ impl Scene for Delivery {
         let path: Vec<Vec3> = (0..=POINTS)
             .map(|k| course(TAU * k as f64 / POINTS as f64))
             .collect();
-        canvas.polyline(&path, 0.008, palette::IVORY);
+        canvas.polyline(&path, 0.008, palette::STEEL);
         for pair in self.trail.windows(2) {
             canvas.cylinder(pair[0], pair[1], 0.014, palette::AMBER);
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, self.time));
+            .extend(drone_asset::mesh(&self.drone, palette::SKY));
         let (hook, load) = (self.hook(), self.load_at());
         canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
         canvas.ball(load, LOAD_RADIUS, palette::CORAL);
@@ -365,11 +355,14 @@ impl Scene for Delivery {
                 self.pendulum_period()
             ));
         }
+        if let Ok(pose) = self.drone.pose() {
+            let at = pose.position;
+            canvas.focus = Some(Vec3::new(0.217 * at.x, at.y - 1.45, 0.1925 * at.z));
+        }
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at * Vec3::new(0.35, 1.0, 0.35) - Vec3::Y * 0.7,
                 yaw: view.yaw - 0.03 * self.time,
                 ..view
             },

@@ -62,6 +62,14 @@ impl BodyMotion {
         }
     }
 
+    /// World pose of `body`; the identity for static geometry.
+    pub fn body_pose(&self, body: BodyId) -> Transform {
+        match self.pose.get(body.index()) {
+            Some(pose) if body != BodyId::NONE => *pose,
+            _ => Transform::IDENTITY,
+        }
+    }
+
     /// World velocity of the material point of `body` at world `at`; zero for static geometry.
     pub fn point_velocity(&self, body: BodyId, at: Vec3) -> Vec3 {
         let i = body.index();

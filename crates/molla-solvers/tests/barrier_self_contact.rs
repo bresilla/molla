@@ -266,8 +266,9 @@ fn crossed_ribbons_meet_edge_on_without_passing() {
 /// A lone vertex starts 50 d̂ above a pinned triangle, beyond the 3 d̂ candidate margin, and
 /// moves 200 d̂ toward it in one step. Each paired vertex moves at most d̂ per accepted
 /// line-search step, so a pair's gap closes by at most 2 d̂ between candidate rebuilds and
-/// no pair outside 3 d̂ reaches d̂ unseen. The vertex must reach the barrier band without
-/// passing the triangle at 8 and 40 Newton iterations.
+/// no pair outside 3 d̂ reaches d̂ unseen. The vertex must reach the barrier band, at an
+/// accepted iterate of a step or of a part of a split step, without passing the triangle at 8
+/// and 40 Newton iterations.
 #[test]
 fn fast_vertex_from_outside_the_margin_stops_at_the_triangle() {
     for iterations in [8, 40] {
@@ -293,7 +294,7 @@ fn fast_vertex_from_outside_the_margin_stops_at_the_triangle() {
         for step in 0..60 {
             let stats = shell.step(h).expect("step");
             let y = shell.positions[3].y;
-            lowest = lowest.min(y);
+            lowest = lowest.min(stats.min_gap);
             assert!(
                 y > 0.0 && stats.min_gap > 0.0,
                 "{iterations} iterations, step {step}: vertex at y {y:.3e}, gap {:.3e}",

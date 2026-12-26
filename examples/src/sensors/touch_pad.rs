@@ -192,6 +192,8 @@ struct TouchPad {
     history: Vec<(f64, f64, f64)>,
     quiet: (f64, f64),
     centre: (Vec3, Vec3),
+    /// Farthest a loaded tile's own centre of pressure has been past its edge (m).
+    stray: f64,
     peak: f64,
 }
 
@@ -232,6 +234,7 @@ fn build() -> Result<Box<dyn Scene>> {
         history: Vec::new(),
         quiet: (0.0, 0.0),
         centre: (Vec3::ZERO, Vec3::ZERO),
+        stray: f64::NEG_INFINITY,
         peak: 0.0,
     }))
 }
@@ -362,7 +365,11 @@ impl TouchPad {
                     let text = format!("{:.0}", self.press[n]);
                     let inset = if text.len() > 2 { 5 } else { 11 };
                     let bright = self.glow[n] > 0.0 && force_colour(self.glow[n]).g() > 150;
-                    let digits = if bright { Color32::BLACK } else { Color32::WHITE };
+                    let digits = if bright {
+                        Color32::BLACK
+                    } else {
+                        Color32::WHITE
+                    };
                     sheet.text(x + inset, y + 10, text, digits);
                 }
             }
@@ -428,6 +435,10 @@ impl Scene for TouchPad {
                 let press = -r[1];
                 total += press;
                 moment += Vec3::new(r[6], 0.0, r[8]) * press;
+                if n < TILES * TILES && press > 1.0 {
+                    let off = Vec3::new(r[6], TOP, r[8]) - tile_centre(n % TILES, n / TILES);
+                    self.stray = self.stray.max(off.x.abs().max(off.z.abs()) - 0.5 * TILE);
+                }
                 if let Some(p) = self.press.get_mut(n) {
                     *p += press / SUBSTEPS as f64;
                 }
@@ -527,6 +538,12 @@ impl Scene for TouchPad {
                 "centre of pressure off the centre of mass",
                 1000.0 * Vec3::new(gap.x, 0.0, gap.z).length(),
                 5.0,
+                "mm",
+            ),
+            Check::at_most(
+                "load centre past the edge of the tile that reports it",
+                1000.0 * self.stray,
+                1.0,
                 "mm",
             ),
             Check::at_least(

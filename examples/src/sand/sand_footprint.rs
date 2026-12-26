@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A shoe sole presses into layered sand and lifts away, cut open to show the layers.",
     look_for: "both pads leave an imprint near the press depth, the sand between them heaves and a rim rises around the outline.",
     view: View::Orbit {
-        start: camera([0.0, 0.05, 0.02], 0.5, 3.6, 0.35),
+        start: camera([0.0, 0.063, 0.02], 0.5, 3.6, 0.35),
         rate: 0.06,
     },
     seconds: 5.0,
@@ -168,6 +168,15 @@ impl Scene for Footprint {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(HALF_LENGTH), f64::from(DEPTH));
+        draw_tray(
+            canvas,
+            (-x, x),
+            (0.0, z),
+            f64::from(BED),
+            true,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         let y = f64::from(self.stamp().position[1]);
         let t = f64::from(HALF_THICK);

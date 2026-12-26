@@ -11,7 +11,8 @@ mod imaging;
 
 pub use imaging::{ImagingSonar, ImagingSonarSpec, SideScan, SideScanLines, SonarImage};
 
-use crate::echo::scatter::{check_mounts, pcg_hash};
+use crate::echo::patch::pcg_hash;
+use crate::echo::scatter::check_mounts;
 use crate::echo::{
     Beam, BeamGrid, Complex64, Echo, EchoSetup, EchoSurfaces, Medium, PISTON_FIRST_NULL,
     SurfaceQuery, db_to_linear, ray_grid, trace, trace_many,
@@ -311,7 +312,6 @@ pub struct SingleBeam {
     spec: SingleBeamSpec,
     grid: BeamGrid,
     rng: SensorRng,
-    frame: u64,
     seed: u64,
 }
 
@@ -327,7 +327,6 @@ impl SingleBeam {
             grid,
             spec,
             rng: SensorRng::new(seed),
-            frame: 0,
             seed,
         })
     }
@@ -357,7 +356,7 @@ impl SingleBeam {
                 + self.spec.resolution(),
             surfaces,
             multipath: self.spec.multipath,
-            seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            seed: self.seed,
             filter,
             cell_spread: Some(self.spec.resolution() / (16.0 * self.spec.range_scale())),
         }
@@ -409,7 +408,6 @@ impl SingleBeam {
 
     /// Envelope and returns of `echoes` traced with [`Self::setup`].
     pub fn process(&mut self, echoes: Vec<Echo>) -> Ping {
-        self.frame += 1;
         let spec = &self.spec;
         let scale = spec.range_scale();
         let resolution = spec.resolution();

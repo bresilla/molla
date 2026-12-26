@@ -1,93 +1,56 @@
-//! Open-air scenery and machine parts for scenes drawn under the sky.
+//! Tiled ground beyond the level studio floor and machine parts.
+//!
+//! The studio lays pale tiles at y = 0, four by four in groups with a thicker line around each.
+//! `canvas.tile = Some(tile::VEHICLE)` sets the group size, [`slab`] and [`patch`] lay the tiles
+//! over terrain and paint them, and `tiled(canvas, |canvas| canvas.cuboid(..))` puts them on
+//! steps, ramps and banks. `canvas.relief = true` leaves out the level floor.
 
 use super::look::{Canvas, palette};
-use crate::render::draw::{Camera, Surface, Triangle};
-use crate::render::studio::SOIL;
+use crate::render::draw::{Camera, Triangle};
+use crate::render::studio::{TILED, TILES};
 use eframe::egui::Color32;
 use molla_math::{Transform, Vec3};
 use std::f64::consts::TAU;
 
-pub const GRASS: Color32 = Color32::from_rgb(98, 124, 62);
-pub const EARTH: Color32 = Color32::from_rgb(134, 104, 74);
-pub const ASPHALT: Color32 = Color32::from_rgb(92, 96, 102);
-pub const CONCRETE: Color32 = Color32::from_rgb(158, 158, 152);
+/// Plain tiles, without paint.
+pub const TILE: Color32 = Color32::WHITE;
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);
 pub const GLASS: Color32 = Color32::from_rgb(70, 104, 128);
 
-/// Camera target that follows a moving point smoothly, without trailing one at steady speed.
-pub struct Chase {
-    pub at: Vec3,
-    pub lag: f64,
-    last: Option<Vec3>,
-    velocity: Vec3,
-}
-
-impl Chase {
-    pub fn new(at: Vec3, lag: f64) -> Self {
-        Self {
-            at,
-            lag,
-            last: None,
-            velocity: Vec3::ZERO,
-        }
-    }
-
-    pub fn follow(&mut self, target: Vec3, dt: f64) {
-        let gain = 1.0 - (-dt / self.lag).exp();
-        let moved = (target - self.last.unwrap_or(target)) / dt;
-        self.last = Some(target);
-        self.velocity += (moved - self.velocity) * gain;
-        let ahead = target + self.velocity * dt * (1.0 / gain - 1.0);
-        self.at += (ahead - self.at) * gain;
-    }
-}
-
-/// Draw the frame under the open sky from `camera`, moved so the camera target lies above the
-/// renderer's origin, where its shadow map is centred.
+/// Draw the frame from `camera`.
 pub fn frame(canvas: &mut Canvas, camera: Camera) {
-    let shift = camera.target.with_y(0.0);
-    for t in &mut canvas.triangles {
-        t.p = t.p.map(|p| p - shift);
-    }
-    canvas.outdoor = true;
-    canvas.camera = Some(Camera {
-        target: camera.target - shift,
-        ..camera
-    });
+    canvas.camera = Some(camera);
 }
 
-/// Mottled ground triangle seen from above; its pattern is fixed to the world.
-pub fn soil(canvas: &mut Canvas, mut p: [Vec3; 3], color: Color32) {
-    let mut normal = (p[1] - p[0]).cross(p[2] - p[0]).normalize_or(Vec3::Y);
-    if normal.y < 0.0 {
+/// Ground triangle of tiles painted `color`, seen from above. It receives shadows, casts none.
+pub fn slab(canvas: &mut Canvas, mut p: [Vec3; 3], color: Color32) {
+    if (p[1] - p[0]).cross(p[2] - p[0]).y < 0.0 {
         p.swap(1, 2);
-        normal = -normal;
     }
     canvas.triangles.push(Triangle {
         p,
         color,
-        material: SOIL,
-        surface: Some(Surface {
-            normals: [normal; 3],
-            uv: p.map(|q| [q.x as f32, q.z as f32]),
-        }),
+        material: TILES,
+        surface: None,
     });
 }
 
-/// Mottled horizontal rectangle between two corners, at the height of `a`.
+/// Everything `draw` adds carries the tiles, painted its own colour, and casts shadows.
+pub fn tiled(canvas: &mut Canvas, draw: impl FnOnce(&mut Canvas)) {
+    let first = canvas.triangles.len();
+    draw(canvas);
+    for t in &mut canvas.triangles[first..] {
+        t.material = TILED;
+    }
+}
+
+/// Horizontal rectangle of tiles painted `color` between two corners, at the height of `a`.
 pub fn patch(canvas: &mut Canvas, a: Vec3, b: Vec3, color: Color32) {
     let (c, d) = (Vec3::new(b.x, a.y, a.z), Vec3::new(a.x, a.y, b.z));
     let b = b.with_y(a.y);
-    soil(canvas, [a, c, b], color);
-    soil(canvas, [a, b, d], color);
-}
-
-/// Level ground reaching `reach` metres around `at`, just below y = 0.
-pub fn ground(canvas: &mut Canvas, at: Vec3, reach: f64, color: Color32) {
-    let corner = Vec3::new(reach, 0.0, reach);
-    let centre = at.with_y(-0.006);
-    patch(canvas, centre - corner, centre + corner, color);
+    slab(canvas, [a, c, b], color);
+    slab(canvas, [a, b, d], color);
 }
 
 /// Convex side profile in the local XY plane of `pose`, extruded over +-`half_width` along Z.
@@ -164,15 +127,6 @@ pub fn lugs(canvas: &mut Canvas, pose: Transform, radius: f64, width: f64, count
             Vec3::new(0.03 * radius, 0.045 * radius, 0.5 * width),
             RUBBER,
         );
-    }
-}
-
-/// Self-lit ball.
-pub fn glow(canvas: &mut Canvas, at: Vec3, radius: f64, color: Color32) {
-    let first = canvas.triangles.len();
-    canvas.ball(at, radius, color);
-    for t in &mut canvas.triangles[first..] {
-        t.material = 14.0;
     }
 }
 
@@ -306,18 +260,16 @@ mod tests {
     }
 
     #[test]
-    fn framing_moves_the_camera_target_over_the_origin() {
+    fn slabs_face_up_and_only_tiled_blocks_cast_shadows() {
         let mut canvas = Canvas::default();
-        ground(&mut canvas, Vec3::new(40.0, 0.0, -7.0), 5.0, GRASS);
-        let camera = Camera {
-            target: Vec3::new(40.0, 1.5, -7.0),
-            ..Default::default()
-        };
-        frame(&mut canvas, camera);
-        assert_eq!(canvas.camera.unwrap().target, Vec3::new(0.0, 1.5, 0.0));
-        let reach = canvas.triangles.iter().flat_map(|t| t.p);
-        assert!(reach.clone().all(|p| p.x.abs() <= 5.0 && p.z.abs() <= 5.0));
-        let uv = canvas.triangles[0].surface.unwrap().uv;
-        assert!(uv.iter().all(|c| c[0] >= 35.0 && c[1] <= -2.0));
+        slab(&mut canvas, [Vec3::ZERO, Vec3::X, Vec3::Z], TILE);
+        let [a, b, c] = canvas.triangles[0].p;
+        assert!((b - a).cross(c - a).y > 0.0);
+        tiled(&mut canvas, |canvas| {
+            canvas.cuboid(Transform::IDENTITY, Vec3::ONE, palette::CORAL);
+        });
+        let materials: Vec<f32> = canvas.triangles.iter().map(|t| t.material).collect();
+        assert_eq!(materials[0], TILES);
+        assert!(materials.len() > 1 && materials[1..].iter().all(|m| *m == TILED));
     }
 }

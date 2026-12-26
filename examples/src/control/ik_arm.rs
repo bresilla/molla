@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A seven-joint arm moves its gripper to four targets in turn and holds still on each.",
     look_for: "the gripper moves to each glowing target and holds still on it; the HUD shows the remaining error in millimetres.",
     view: View::Orbit {
-        start: camera([0.4, 0.72, 0.0], 2.4, 0.75, 0.28),
+        start: camera([0.38, 0.62, 0.0], 2.1, 0.75, 0.28),
         rate: 0.03,
     },
     seconds: 10.0,
@@ -225,11 +225,13 @@ impl Scene for IkArm {
         }
         canvas.text(format!("target {} of {}", active + 1, TARGETS.len()));
         canvas.text(format!("wrist error  {:8.3} mm", self.error() * 1e3));
-        let done: Vec<String> = (0..TARGETS.len())
+        let settled = (0..TARGETS.len())
             .filter(|&i| self.samples[i] > 0)
-            .map(|i| format!("{:.3}", self.errors[i] * 1e3))
-            .collect();
-        canvas.text(format!("settled max  [{}] mm", done.join(", ")));
+            .map(|i| self.errors[i] * 1e3)
+            .reduce(f64::max);
+        if let Some(error) = settled {
+            canvas.text(format!("largest error at rest {error:.3} mm"));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {

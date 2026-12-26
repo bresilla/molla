@@ -166,7 +166,6 @@ fn retained_fk_pairs_match_all_joint_kinds_and_prescribed_boundaries() {
     let poses_buffer = storage(bytemuck::cast_slice(&poses), 32);
     let bytes = model.body_count as u64 * 32;
     let rotations = storage(&[], bytes);
-    let rounding = storage(&[], model.body_count as u64 * 4);
     let status = storage(&[0; 4], 4);
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("quaternion FK readback"),
@@ -180,7 +179,6 @@ fn retained_fk_pairs_match_all_joint_kinds_and_prescribed_boundaries() {
         coordinate_residues,
         poses: &poses_buffer,
         rotations: &rotations,
-        rounding: &rounding,
         status: &status,
     };
     assert!(kernel.prepare(device, bindings(None, Some(&low))).is_err());
@@ -207,7 +205,11 @@ fn retained_fk_pairs_match_all_joint_kinds_and_prescribed_boundaries() {
             });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        let output = staging.slice(..).get_mapped_range().expect("mapped GPU buffer range").to_vec();
+        let output = staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range")
+            .to_vec();
         staging.unmap();
         output
     };
@@ -333,7 +335,6 @@ fn unjointed_and_fixed_only_models_use_current_pose_without_coordinate_storage()
         };
         let poses = buffer(32);
         let rotations = buffer(32);
-        let rounding = buffer(4);
         let status = buffer(4);
         let pose = GpuTransform::from(Transform::new(Vec3::ZERO, Quat::from_rotation_z(0.4)));
         queue.write_buffer(&poses, 0, bytemuck::bytes_of(&pose));
@@ -346,7 +347,6 @@ fn unjointed_and_fixed_only_models_use_current_pose_without_coordinate_storage()
                     coordinate_residues: None,
                     poses: &poses,
                     rotations: &rotations,
-                    rounding: &rounding,
                     status: &status,
                 },
             )
@@ -370,7 +370,10 @@ fn unjointed_and_fixed_only_models_use_current_pose_without_coordinate_storage()
             });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         rx.recv().unwrap().unwrap();
-        let mapped = staging.slice(..).get_mapped_range().expect("mapped GPU buffer range");
+        let mapped = staging
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range");
         assert_eq!(&mapped[32..], &[0; 4]);
         let pair = bytemuck::pod_read_unaligned::<GpuQuaternionPair>(&mapped[..32]);
         let actual = Quat::from_array(std::array::from_fn(|lane| {

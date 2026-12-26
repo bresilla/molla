@@ -450,7 +450,7 @@ impl Scene for ClothSnap {
                 distance / 1.2
             }
             None => {
-                canvas.focus = Some(Vec3::new(self.watch(), SHEET_Y, 0.0));
+                canvas.camera = Some(camera([self.watch(), SHEET_Y, 0.0], 1.2, 0.35, -0.85));
                 1.0
             }
         };

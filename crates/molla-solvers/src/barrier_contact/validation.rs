@@ -30,6 +30,7 @@ impl BarrierShell {
             || self.vertex_ksum.len() != n
             || self.tets.len() != self.tet_v0.len()
             || self.edge_run.len() != self.collision_edges.len()
+            || self.edge_rest.len() != self.collision_edges.len()
         {
             return Err(invalid("state or topology lengths"));
         }

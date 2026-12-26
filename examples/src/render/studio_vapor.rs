@@ -2,6 +2,8 @@ use crate::render::draw::Camera;
 use eframe::{egui, egui_wgpu, wgpu};
 use molla_math::Vec3;
 
+pub(super) const SHADER: &str = include_str!("studio_vapor.wgsl");
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
@@ -22,7 +24,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let device = &state.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("orchard vapor"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("studio_vapor.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let attributes = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32];
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

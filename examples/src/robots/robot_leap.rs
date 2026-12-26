@@ -656,11 +656,8 @@ impl Scene for Leaper {
                 );
             }
         }
-        canvas.focus = Some(Vec3::new(
-            self.robot.view.x + 0.10,
-            self.robot.view.y - 0.07,
-            0.0,
-        ));
+        let at = self.robot.trunk_pose().position;
+        canvas.focus = Some(Vec3::new(at.x + 0.10, at.y - 0.07, 0.0));
         let i = self.next.min(self.leaps.len() - 1);
         let b = self.blocks;
         canvas.text(format!(
@@ -669,7 +666,7 @@ impl Scene for Leaper {
             b[i + 1].0 - b[i].1,
             100.0 * (b[i + 1].2 - b[i].2)
         ));
-        match self.flights.last() {
+        match self.flights.get(i) {
             Some(f) => {
                 canvas.text(format!(
                     "time in the air   {:4.2} s   off a thrown ball's path {:4.1} mm",
@@ -687,11 +684,15 @@ impl Scene for Leaper {
             None => canvas.text("time in the air   run-up"),
         }
         let toll = self.tolls[i];
+        let [push, air, land] = [toll.push, toll.air, toll.land].map(|part| {
+            if part > 0.0 {
+                format!("{:2.0} %", 100.0 * part)
+            } else {
+                "  - ".into()
+            }
+        });
         canvas.text(format!(
-            "motor torque      push {:2.0} %   air {:2.0} %   landing {:2.0} %   of the limit",
-            100.0 * toll.push,
-            100.0 * toll.air,
-            100.0 * toll.land
+            "motor torque      push {push}   air {air}   landing {land}   of the limit"
         ));
     }
 

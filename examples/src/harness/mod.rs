@@ -16,6 +16,7 @@
 pub mod car;
 pub mod checks;
 pub mod cloud;
+pub mod follow;
 pub mod framing;
 pub mod gpu;
 pub mod look;
@@ -118,7 +119,7 @@ pub trait Scene {
 #[allow(unused_imports)]
 pub mod prelude {
     pub use super::checks::{Check, Energy, Sample};
-    pub use super::look::{Canvas, palette};
+    pub use super::look::{Canvas, palette, tile};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
     pub use super::{Limits, Result, Scene, Spec, View, camera};

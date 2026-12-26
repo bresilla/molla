@@ -95,13 +95,13 @@ fn fbm(p: vec2<f32>) -> f32 {
     //   kind >= 1.5: Full-Flow Methalox Raptor exhaust (violet-blue CH* core + incandescent Mach shock diamonds!)
     let core = exp(-7.0 * r2) * (1.0 - smoothstep(0.0, 0.38, age));
     let rcs_col = mix(
-        vec3<f32>(0.58, 0.78, 0.98),
-        vec3<f32>(0.96, 0.99, 1.00),
+        vec3<f32>(0.30, 0.50, 0.80),
+        vec3<f32>(0.52, 0.72, 0.96),
         clamp(core * 1.6 + (1.0 - age) * 0.45, 0.0, 1.0),
     );
     let air_col = mix(
-        vec3<f32>(0.70, 0.82, 0.92),
-        vec3<f32>(0.95, 0.98, 1.00),
+        vec3<f32>(0.38, 0.52, 0.68),
+        vec3<f32>(0.58, 0.74, 0.90),
         clamp(core * 1.2 + fine * 0.35, 0.0, 1.0),
     );
     let is_raptor = step(1.5, kind);

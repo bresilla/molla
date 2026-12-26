@@ -31,6 +31,12 @@ pub(crate) use leaves::LeafInstance;
 #[path = "studio_occlusion.rs"]
 mod occlusion;
 
+#[cfg(test)]
+#[path = "studio_shaders.rs"]
+mod shaders;
+
+const SHADER: &str = include_str!("studio.wgsl");
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
@@ -410,7 +416,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let device = &state.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Cable Lab studio"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("studio.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let attributes =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
@@ -565,8 +571,8 @@ fn leaf_instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
     })
 }
 
-/// Triangles lying within this height of y = 0 are ground marks: drawn and shadowed, but kept
-/// out of the shadow map so they do not shadow themselves (m).
+/// Triangles lying within this height of the floor are ground marks: drawn and shadowed, but
+/// kept out of the shadow map so they do not shadow themselves (m).
 const GROUND_LAYER: f64 = 0.01;
 
 /// Surfaces that emit light: they cast no shadow and do not darken what is around them.
@@ -574,15 +580,15 @@ fn emissive(material: f32) -> bool {
     (13.8..14.5).contains(&material)
 }
 
-/// Order triangles as shadow casters, ground marks, then emissive surfaces, each kind in its
-/// own order; returns the number of casters and of casters and marks together.
-fn casters_first(triangles: &mut Vec<Triangle>) -> [usize; 2] {
+/// Order triangles as shadow casters, marks on the floor at `height`, then emissive surfaces, each
+/// kind in its own order; returns the number of casters and of casters and marks together.
+fn casters_first(triangles: &mut Vec<Triangle>, height: f64) -> [usize; 2] {
     let (solid, glowing): (Vec<_>, Vec<_>) = std::mem::take(triangles)
         .into_iter()
         .partition(|t| !emissive(t.material));
-    let (casters, marks): (Vec<_>, Vec<_>) = solid
-        .into_iter()
-        .partition(|t| t.material != SOIL && t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
+    let (casters, marks): (Vec<_>, Vec<_>) = solid.into_iter().partition(|t| {
+        t.material != TILES && t.p.iter().any(|p| (p.y - height).abs() > GROUND_LAYER)
+    });
     let counts = [casters.len(), casters.len() + marks.len()];
     *triangles = casters;
     triangles.extend(marks);
@@ -590,7 +596,7 @@ fn casters_first(triangles: &mut Vec<Triangle>) -> [usize; 2] {
     counts
 }
 
-/// Direction towards the key light of the open air and of space.
+/// Direction towards the key light of [`paint`].
 const SUN: Vec3 = Vec3::new(-0.4304, 0.7652, 0.4783);
 
 /// Direction towards a studio key light set up for `camera`: high, to the left of the lens.
@@ -660,47 +666,59 @@ impl ShadowFit {
     }
 }
 
-/// Uniform block of `studio.wgsl`; the first five rows are the camera of every studio shader.
+/// Uniform block of `studio.wgsl`, `Camera` there; the shaders beside it read its first rows.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct View {
-    camera: [[f32; 4]; 5],
+    eye: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    forward: [f32; 4],
+    projection: [f32; 4],
     light: [f32; 4],
-    stage: [f32; 4],
+    /// Ambient occlusion on (1) or off (0).
+    occluded: f32,
+    /// Half depth of the shadow map (m).
+    shadow_depth: f32,
+    /// Camera distance (m).
+    distance: f32,
+    unused: f32,
     sun: [f32; 4],
     viewport: [f32; 4],
+    tiles: [f32; 4],
 }
 
-/// Surroundings of a view: light, background and ground.
-#[derive(Clone, Copy, PartialEq)]
-enum Stage {
-    /// Pale sweep with a metre grid floor.
-    Studio,
-    /// Black vacuum under a hard sun, without ground.
-    Space,
-    /// Daylight under an open sky, over soil and grass.
-    Orchard,
-    /// Daylight under an open sky; the scene draws its own ground.
-    Outdoor,
+/// Tiled ground of a studio view.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Floor {
+    /// Width of a group of four by four tiles (m).
+    pub tile: f64,
+    /// Where the world origin lies in drawn coordinates: the tiles are fixed to it.
+    pub origin: Vec3,
+    /// Lay the level floor at the height of `origin`.
+    pub level: bool,
 }
 
-impl Stage {
-    fn code(self) -> f32 {
-        match self {
-            Self::Studio => 0.0,
-            Self::Space => 1.0,
-            Self::Orchard | Self::Outdoor => 2.0,
+impl Floor {
+    /// Level floor at y = 0, its tile groups sized to the distance of `camera`.
+    pub fn for_view(camera: &Camera) -> Self {
+        Self {
+            tile: match camera.distance {
+                d if d < 1.2 => tile::TABLE_TOP,
+                d if d < 9.0 => tile::ROBOT,
+                _ => tile::VEHICLE,
+            },
+            origin: Vec3::ZERO,
+            level: true,
         }
     }
+}
 
-    /// Material of the ground plane at y = 0, if the stage has one.
-    fn ground(self) -> Option<f32> {
-        match self {
-            Self::Studio => Some(16.0),
-            Self::Orchard => Some(3.0),
-            Self::Space | Self::Outdoor => None,
-        }
-    }
+/// Widths of a tile group (m) by the scale of a scene.
+pub mod tile {
+    pub const TABLE_TOP: f64 = 0.1;
+    pub const ROBOT: f64 = 1.0;
+    pub const VEHICLE: f64 = 4.0;
 }
 
 struct Frame {
@@ -713,112 +731,57 @@ struct Frame {
     /// First vertex of the floor, drawn with the floor depth bias.
     floor_start: u32,
     rect: egui::Rect,
-    stage: Stage,
     view: View,
     leaves: Vec<LeafInstance>,
 }
 
-/// Paint triangles in the studio, on its metre grid floor.
+/// Paint triangles in the studio, on its tiled floor.
 pub fn paint(painter: &egui::Painter, camera: &Camera, rect: egui::Rect, triangles: Vec<Triangle>) {
-    paint_lit(painter, camera, rect, triangles, SUN);
+    let floor = Some(Floor::for_view(camera));
+    paint_lit(painter, camera, rect, triangles, SUN, floor, 0);
 }
 
-/// [`paint`] with the key light in the direction `sun`.
+/// [`paint`] with the key light in the direction `sun`, on the ground `floor` or on none, in
+/// the viewport `slot` (0 or 1).
 pub fn paint_lit(
     painter: &egui::Painter,
     camera: &Camera,
     rect: egui::Rect,
     triangles: Vec<Triangle>,
     sun: Vec3,
-) {
-    paint_stage(
-        painter,
-        camera,
-        rect,
-        triangles,
-        Vec::new(),
-        Stage::Studio,
-        sun,
-        0,
-    );
-}
-
-/// Paint triangles in vacuum/space mode (no ground plane, crisp orbital sun +
-/// Earthshine lighting, and optional emissive thruster plume material >= 14).
-#[allow(dead_code)]
-pub fn paint_space(
-    painter: &egui::Painter,
-    camera: &Camera,
-    rect: egui::Rect,
-    triangles: Vec<Triangle>,
-) {
-    paint_space_slot(painter, camera, rect, triangles, 0);
-}
-
-/// Paint triangles in vacuum/space mode into a specific viewport slot (`0` or `1`)
-/// so two simultaneous split-screen 3D viewports render cleanly in the same frame!
-#[allow(dead_code)]
-pub fn paint_space_slot(
-    painter: &egui::Painter,
-    camera: &Camera,
-    rect: egui::Rect,
-    triangles: Vec<Triangle>,
+    floor: Option<Floor>,
     slot: usize,
 ) {
-    let slot = slot.min(1);
     paint_stage(
         painter,
         camera,
         rect,
         triangles,
         Vec::new(),
-        Stage::Space,
-        SUN,
-        slot,
+        sun,
+        floor,
+        slot.min(1),
     );
 }
 
-/// Paint triangles and instanced leaves over orchard ground in one shaded and shadowed pass.
+/// [`paint_lit`] with instanced leaves in one shaded and shadowed pass.
 pub fn paint_leaves(
     painter: &egui::Painter,
     camera: &Camera,
     rect: egui::Rect,
     triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
+    sun: Vec3,
+    floor: Option<Floor>,
 ) {
-    paint_stage(
-        painter,
-        camera,
-        rect,
-        triangles,
-        leaves,
-        Stage::Orchard,
-        SUN,
-        0,
-    );
+    paint_stage(painter, camera, rect, triangles, leaves, sun, floor, 0);
 }
 
-/// Material of natural ground, mottled by its texture coordinates in metres.
-pub const SOIL: f32 = 18.0;
+/// Material of tiled ground, which receives shadows and casts none.
+pub const TILES: f32 = 18.0;
 
-/// Paint triangles under the open sky; the scene draws its own ground.
-pub fn paint_outdoor(
-    painter: &egui::Painter,
-    camera: &Camera,
-    rect: egui::Rect,
-    triangles: Vec<Triangle>,
-) {
-    paint_stage(
-        painter,
-        camera,
-        rect,
-        triangles,
-        Vec::new(),
-        Stage::Outdoor,
-        SUN,
-        0,
-    );
-}
+/// Material of tiled blocks, which cast shadows.
+pub const TILED: f32 = 18.25;
 
 #[allow(clippy::too_many_arguments)]
 fn paint_stage(
@@ -827,11 +790,12 @@ fn paint_stage(
     rect: egui::Rect,
     mut triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
-    stage: Stage,
     sun: Vec3,
+    floor: Option<Floor>,
     slot: usize,
 ) {
-    let [casters, solid] = casters_first(&mut triangles);
+    let height = floor.map_or(0.0, |floor| floor.origin.y);
+    let [casters, solid] = casters_first(&mut triangles, height);
     let margin = if leaves.is_empty() { 0.0 } else { 0.5 };
     let shadow = ShadowFit::new(
         &triangles[..casters],
@@ -841,18 +805,20 @@ fn paint_stage(
         margin,
     );
     let floor_start = (triangles.len() * 3) as u32;
-    if let Some(material) = stage.ground() {
+    if let Some(floor) = floor.filter(|floor| floor.level) {
+        let centre = camera.target.with_y(floor.origin.y - 0.001);
+        let corner = |x: f64, z: f64| centre + Vec3::new(100.0 * x, 0.0, 100.0 * z);
         let ground = [
-            Vec3::new(-100.0, -0.001, -100.0),
-            Vec3::new(-100.0, -0.001, 100.0),
-            Vec3::new(100.0, -0.001, 100.0),
-            Vec3::new(100.0, -0.001, -100.0),
+            corner(-1.0, -1.0),
+            corner(-1.0, 1.0),
+            corner(1.0, 1.0),
+            corner(1.0, -1.0),
         ];
         for ids in [[0, 1, 2], [0, 2, 3]] {
             triangles.push(Triangle {
                 p: ids.map(|i| ground[i]),
-                color: egui::Color32::GRAY,
-                material,
+                color: egui::Color32::WHITE,
+                material: TILES,
                 surface: None,
             });
         }
@@ -887,8 +853,11 @@ fn paint_stage(
     let up = forward.cross(right);
     let vector = |v: Vec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
     let aspect = 2.5 * rect.height() / rect.width();
-    let occluded = f32::from(u8::from(slot == 0 && stage != Stage::Space));
+    let occluded = f32::from(u8::from(slot == 0));
     let distance = camera.distance as f32;
+    let tiles = floor.map_or([1.0, 0.0, 0.0, 0.0], |floor| {
+        [floor.tile, floor.origin.x, floor.origin.y, floor.origin.z].map(|v| v as f32)
+    });
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
         Frame {
@@ -898,20 +867,21 @@ fn paint_stage(
             solid_vertices: (solid * 3) as u32,
             floor_start,
             rect,
-            stage,
             leaves,
             view: View {
-                camera: [
-                    vector(eye, 0.0),
-                    vector(right, 0.0),
-                    vector(up, 0.0),
-                    vector(forward, 0.0),
-                    [aspect, 0.0, 0.0, 0.0],
-                ],
+                eye: vector(eye, 0.0),
+                right: vector(right, 0.0),
+                up: vector(up, 0.0),
+                forward: vector(forward, 0.0),
+                projection: [aspect, 0.0, 0.0, 0.0],
                 light: vector(shadow.centre, shadow.extent),
-                stage: [stage.code(), shadow.depth as f32, distance, occluded],
+                occluded,
+                shadow_depth: shadow.depth as f32,
+                distance,
+                unused: 0.0,
                 sun: vector(sun, 0.0),
                 viewport: [0.0; 4],
+                tiles,
             },
         },
     ));
@@ -968,7 +938,7 @@ impl egui_wgpu::CallbackTrait for Frame {
                 pass.draw(0..renderer.leaf_mesh_vertices, 0..self.leaves.len() as u32);
             }
         }
-        if view.stage[3] > 0.5 {
+        if view.occluded > 0.5 {
             let fine = if scale >= 2.0 { 0.5 * scale } else { scale };
             let size = [area.width(), area.height()].map(|v| (v * fine).ceil() as u32);
             if renderer.occlusion.resize(device, &slot.uniform, size) {
@@ -1010,10 +980,8 @@ impl egui_wgpu::CallbackTrait for Frame {
         pass.draw(0..self.floor_start, 0..1);
         pass.set_pipeline(&renderer.floor_pipeline);
         pass.draw(self.floor_start..self.vertices.len() as u32, 0..1);
-        if self.stage != Stage::Space {
-            pass.set_pipeline(&renderer.backdrop_pipeline);
-            pass.draw(0..3, 0..1);
-        }
+        pass.set_pipeline(&renderer.backdrop_pipeline);
+        pass.draw(0..3, 0..1);
         if !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
             pass.set_bind_group(0, &slot.leaf_bindings, &[]);
@@ -1081,7 +1049,7 @@ mod tests {
                 ..at(0.7, 6)
             },
         ];
-        assert_eq!(casters_first(&mut triangles), [2, 5]);
+        assert_eq!(casters_first(&mut triangles, 0.0), [2, 5]);
         let tags: Vec<u8> = triangles.iter().map(|t| t.color.r()).collect();
         assert_eq!(tags, [2, 4, 1, 3, 5, 6]);
     }

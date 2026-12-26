@@ -246,7 +246,7 @@ test-ppf-geometry:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_geometry_gpu GPU_FEATURES=resource-counters A='--nocapture --test-threads=1'
 
 test-ppf:
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms --test barrier_flat_sheet --test barrier_precondition --test barrier_shells --test barrier_model_friction --test barrier_travel'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms --test barrier_flat_sheet --test barrier_precondition --test barrier_shells --test barrier_model_friction --test barrier_travel --test barrier_converge'
 
 test-ppf-inputs:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features resource-counters --lib barrier_newton::validation::tests'
@@ -948,6 +948,7 @@ test-primitives-all-axis-sustained-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test runtime_d6_axis_certification -- --ignored --nocapture --test-threads=1
 test-primitives-frame-reference-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib paired_fk_chains_retain_frames_after_model_upload_edits -- --ignored --nocapture --test-threads=1
+	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib distance_rows_read_retained_rotations_and_gaps -- --ignored --nocapture --test-threads=1
 test-primitives-frame-reference-cpu:
 	@$(CARGO) test -p molla-sim --features gpu --lib joint_frame_reference -- --nocapture
 

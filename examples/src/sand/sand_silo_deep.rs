@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "A silo filled with bands of sand drains through a slot in its floor, shown at half speed.",
     look_for: "funnel flow above the slot in 2x slow motion, a heap growing on the floor and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
-        start: camera([0.0, 0.3, 0.03], 1.05, 0.2, 0.12),
+        start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
     seconds: 11.5,
@@ -162,7 +162,7 @@ impl Scene for SiloDeep {
                 canvas.cuboid(
                     Transform::from_translation(Vec3::new(p[0], p[1], d)),
                     Vec3::new(f64::from(h[0]), f64::from(h[1]), d),
-                    palette::STEEL,
+                    palette::AMBER,
                 );
             }
         }
@@ -171,13 +171,13 @@ impl Scene for SiloDeep {
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(x * (f64::from(HALF_WIDTH) + 0.006), h, d)),
                 Vec3::new(0.006, h, d + 0.006),
-                palette::GRAPHITE,
+                palette::VIOLET,
             );
         }
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, h, -0.006)),
             Vec3::new(f64::from(HALF_WIDTH) + 0.012, h, 0.006),
-            palette::GRAPHITE,
+            palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {

@@ -8,25 +8,13 @@ fn outer(a: Vec3, b: Vec3) -> Mat3 {
 impl BarrierShell {
     /// Inverse 3x3 diagonal blocks of the projected Hessian [`Self::hessian_mul_materials`]
     /// applies at `x`, one per vertex; zero for affine-body proxies.
-    pub(super) fn block_jacobi(
-        &self,
-        x: &[Vec3],
-        h: Real,
-        pairs: &[SelfPair],
-        tangents: &[MaterialResponse],
-    ) -> Vec<Mat3> {
-        self.invert_blocks(&self.vertex_blocks(x, h, pairs, tangents))
+    pub(super) fn block_jacobi(&self, x: &[Vec3], h: Real, lin: &Linearization) -> Vec<Mat3> {
+        self.invert_blocks(&self.vertex_blocks(x, h, lin))
     }
 
     /// 3x3 diagonal blocks of the projected Hessian at `x` without the masses of affine-body
     /// proxies, one per vertex.
-    pub(super) fn vertex_blocks(
-        &self,
-        x: &[Vec3],
-        h: Real,
-        pairs: &[SelfPair],
-        tangents: &[MaterialResponse],
-    ) -> Vec<Mat3> {
+    pub(super) fn vertex_blocks(&self, x: &[Vec3], h: Real, lin: &Linearization) -> Vec<Mat3> {
         let h2 = h * h;
         let mut d: Vec<Mat3> = (0..x.len())
             .map(|i| match self.proxy_of[i] {
@@ -38,7 +26,11 @@ impl BarrierShell {
             let span = x[s.b as usize] - x[s.a as usize];
             let len = span.length().max(1.0e-12);
             let along = outer(span / len, span / len);
-            let t = (1.0 - s.rest / len).max(0.0);
+            let t = if lin.projected {
+                (1.0 - s.rest / len).max(0.0)
+            } else {
+                1.0 - s.rest / len
+            };
             let mut block = (Mat3::IDENTITY - along) * (h2 * s.k * t) + along * (h2 * s.k);
             if self.params.strain_limit.is_some() {
                 let (_, _, ddb) = self.strain_barrier_terms(s, len / s.rest);
@@ -62,7 +54,7 @@ impl BarrierShell {
                     continue;
                 }
                 let w = weights[i];
-                let column = |e: Vec3| tangents[index].hessian_mul(outer(e, w)) * w * h2;
+                let column = |e: Vec3| lin.tangents[index].hessian_mul(outer(e, w)) * w * h2;
                 d[id as usize] +=
                     Mat3::from_cols(column(Vec3::X), column(Vec3::Y), column(Vec3::Z));
             }
@@ -81,14 +73,9 @@ impl BarrierShell {
                 }
             }
         }
-        for pair in pairs {
-            let (diff, stencil) = self.pair_geometry(pair, x);
-            let n = diff / diff.length().max(1.0e-12);
-            let (_, _, ddb) = self.barrier(diff.length().max(1.0e-12), self.pair_kappa(pair, h));
-            if ddb > 0.0 {
-                for (idx, w) in stencil {
-                    d[idx as usize] += outer(n, n) * (h2 * ddb * w * w);
-                }
+        for block in &lin.pairs {
+            for (k, &id) in block.ids.iter().enumerate() {
+                d[id as usize] += block.diagonal(k);
             }
         }
         let ew = self.params.friction_epsv * h;
