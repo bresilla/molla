@@ -186,7 +186,104 @@ impl BarrierShell {
                 out[a][b] = (ddb - db / d) * grad[a] * grad[b] + db / d * half[a][b];
             }
         }
+        if let SelfPair::EdgeEdge(ea, eb, _, _) = *pair
+            && let Some((m, dm, ddm)) = self.edge_mollifier(ea, eb, x)
+        {
+            let (b, _, _) = self.barrier(d, kappa);
+            for a in 0..12 {
+                for c in 0..12 {
+                    out[a][c] =
+                        m * out[a][c] + db * (dm[a] * grad[c] + grad[a] * dm[c]) + b * ddm[a][c];
+                }
+            }
+        }
         Some((st.ids, out))
+    }
+
+    /// Mollifier of `pair`'s barrier: [`Self::edge_mollifier`] for edge-edge pairs, 1 otherwise.
+    pub(super) fn pair_mollifier(&self, pair: &SelfPair, x: &[Vec3]) -> Real {
+        match *pair {
+            SelfPair::EdgeEdge(ea, eb, _, _) => {
+                let (c, eps) = self.edge_cross(ea, eb, x);
+                if c < eps {
+                    (2.0 - c / eps) * c / eps
+                } else {
+                    1.0
+                }
+            }
+            SelfPair::VertTri(..) => 1.0,
+        }
+    }
+
+    /// `c = |e₁ × e₂|²` of two collision edges at `x`, and the `ε = 1e-3·|ē₁|²|ē₂|²` of their
+    /// rest lengths below which the edge-edge barrier is mollified.
+    fn edge_cross(&self, ea: u32, eb: u32, x: &[Vec3]) -> (Real, Real) {
+        let (e1, e2) = self.edge_vectors(ea, eb, x);
+        let eps = EDGE_MOLLIFIER * self.edge_rest[ea as usize] * self.edge_rest[eb as usize];
+        (e1.cross(e2).length_squared(), eps)
+    }
+
+    fn edge_vectors(&self, ea: u32, eb: u32, x: &[Vec3]) -> (Vec3, Vec3) {
+        let (a, b) = (
+            self.collision_edges[ea as usize],
+            self.collision_edges[eb as usize],
+        );
+        (
+            x[a[1] as usize] - x[a[0] as usize],
+            x[b[1] as usize] - x[b[0] as usize],
+        )
+    }
+
+    /// IPC's edge-edge mollifier `m = (2 − c/ε)·c/ε` below `ε` (see [`Self::edge_cross`]), with
+    /// its gradient and Hessian over the four vertices `[a₀, a₁, b₀, b₁]`; `None` where `m = 1`.
+    pub(super) fn edge_mollifier(
+        &self,
+        ea: u32,
+        eb: u32,
+        x: &[Vec3],
+    ) -> Option<(Real, [Real; 12], [[Real; 12]; 12])> {
+        let (c, eps) = self.edge_cross(ea, eb, x);
+        if c >= eps {
+            return None;
+        }
+        let (e1, e2) = self.edge_vectors(ea, eb, x);
+        let (l1, l2, dot) = (e1.length_squared(), e2.length_squared(), e1.dot(e2));
+        let q = c / eps;
+        let (m, dm, ddm) = ((2.0 - q) * q, 2.0 * (1.0 - q) / eps, -2.0 / (eps * eps));
+        let outer = |a: Vec3, b: Vec3| Mat3::from_cols(a * b.x, a * b.y, a * b.z);
+        let gc = [
+            e1 * (2.0 * l2) - e2 * (2.0 * dot),
+            e2 * (2.0 * l1) - e1 * (2.0 * dot),
+        ];
+        let h12 =
+            outer(e1, e2) * 4.0 - outer(e2, e1) * 2.0 - Mat3::from_diagonal(Vec3::splat(2.0 * dot));
+        let hc = [
+            [
+                Mat3::from_diagonal(Vec3::splat(2.0 * l2)) - outer(e2, e2) * 2.0,
+                h12,
+            ],
+            [
+                h12.transpose(),
+                Mat3::from_diagonal(Vec3::splat(2.0 * l1)) - outer(e1, e1) * 2.0,
+            ],
+        ];
+        let (sign, edge) = ([-1.0, 1.0, -1.0, 1.0], [0, 0, 1, 1]);
+        let mut grad_c = [0.0; 12];
+        for k in 0..4 {
+            let g = gc[edge[k]] * sign[k];
+            grad_c[3 * k..3 * k + 3].copy_from_slice(&[g.x, g.y, g.z]);
+        }
+        let mut gradient = [0.0; 12];
+        let mut hessian = [[0.0; 12]; 12];
+        for a in 0..12 {
+            gradient[a] = dm * grad_c[a];
+            for b in 0..12 {
+                let (k, l) = (a / 3, b / 3);
+                let block = hc[edge[k]][edge[l]] * (sign[k] * sign[l]);
+                hessian[a][b] = ddm * grad_c[a] * grad_c[b] + dm * block.col(b % 3)[a % 3];
+            }
+        }
+        Some((m, gradient, hessian))
     }
 
     /// Distance between the primitives of `pair` at `x`, closest point taken anew.

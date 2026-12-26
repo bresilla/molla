@@ -52,6 +52,10 @@ type AbdDirection = Result<(Vec<Vec3>, Vec<(Vec3, Mat3)>, usize, bool)>;
 /// Projected Newton iterations forced after the unprojected Hessian shows negative curvature.
 const PROJECTED_AFTER_INDEFINITE: usize = 3;
 
+/// Share of the product of two edges' squared rest lengths below which their crossed squared
+/// length mollifies the edge-edge barrier (IPC's ε×).
+const EDGE_MOLLIFIER: Real = 1.0e-3;
+
 /// Armijo decrease the line search asks of a trial.
 const ARMIJO: Real = 1.0e-4;
 
@@ -311,6 +315,8 @@ pub struct BarrierShell {
     /// Chain-run provenance per collision edge: `Some((run, index))`
     /// for explicit rod edges, `None` for triangle-derived ones.
     edge_run: Vec<Option<(u32, u32)>>,
+    /// Squared length of each collision edge where it was added.
+    edge_rest: Vec<Real>,
     /// Volumetric tets (volume-preservation energy). SET VIA
     /// [`Self::with_tets`] — assigning directly desyncs the derived
     /// rest volumes `tet_v0`.
@@ -453,6 +459,7 @@ impl BarrierShell {
             triangles: Vec::new(),
             collision_edges: Vec::new(),
             edge_run: Vec::new(),
+            edge_rest: Vec::new(),
             tets: Vec::new(),
             tet_v0: Vec::new(),
             elastic_elements: Vec::new(),
@@ -606,7 +613,20 @@ impl BarrierShell {
         self.edge_run.extend(std::iter::repeat_n(None, added.len()));
         self.collision_edges.extend(added);
         self.triangles.extend(triangles);
+        self.measure_edge_rest();
         self
+    }
+
+    /// Squared rest lengths of the collision edges added since the last call.
+    fn measure_edge_rest(&mut self) {
+        let start = self.edge_rest.len();
+        let lengths: Vec<Real> = self.collision_edges[start..]
+            .iter()
+            .map(|e| {
+                (self.positions[e[1] as usize] - self.positions[e[0] as usize]).length_squared()
+            })
+            .collect();
+        self.edge_rest.extend(lengths);
     }
 
     /// Register EXPLICIT collision edges (rod/chain segments without
@@ -648,6 +668,7 @@ impl BarrierShell {
             let _ = base;
         }
         self.collision_edges.extend(edges);
+        self.measure_edge_rest();
         self
     }
 
@@ -668,6 +689,8 @@ impl BarrierShell {
         }
         self.collision_edges = edges.into_iter().map(|(a, b)| [a, b]).collect();
         self.edge_run = vec![None; self.collision_edges.len()];
+        self.edge_rest.clear();
+        self.measure_edge_rest();
         self.triangles = triangles;
         self
     }
@@ -1031,7 +1054,9 @@ impl BarrierShell {
         }
         for pair in pairs {
             let (b, _, _) = self.barrier(self.closest_gap(pair, x), self.pair_kappa(pair, h));
-            e += h2 * b;
+            if b != 0.0 {
+                e += h2 * b * self.pair_mollifier(pair, x);
+            }
         }
         let ew = self.params.friction_epsv * h;
         for fc in &self.lagged_friction {
@@ -1114,10 +1139,25 @@ impl BarrierShell {
             let (diff, stencil) = self.pair_geometry(pair, x);
             let dist = diff.length().max(1.0e-12);
             let n = diff / dist;
-            let (_, db, _) = self.barrier(dist, self.pair_kappa(pair, h));
+            let (b, db, _) = self.barrier(dist, self.pair_kappa(pair, h));
             if db != 0.0 {
+                let mollifier = match *pair {
+                    SelfPair::EdgeEdge(ea, eb, _, _) => self.edge_mollifier(ea, eb, x),
+                    SelfPair::VertTri(..) => None,
+                };
+                let m = mollifier.as_ref().map_or(1.0, |(m, _, _)| *m);
                 for (idx, w) in stencil {
-                    out[idx as usize] += n * (h2 * db * w);
+                    out[idx as usize] += n * (h2 * db * w * m);
+                }
+                if let (Some((_, dm, _)), SelfPair::EdgeEdge(ea, eb, _, _)) = (&mollifier, *pair) {
+                    let (e1, e2) = (
+                        self.collision_edges[ea as usize],
+                        self.collision_edges[eb as usize],
+                    );
+                    for (k, idx) in [e1[0], e1[1], e2[0], e2[1]].into_iter().enumerate() {
+                        out[idx as usize] +=
+                            Vec3::new(dm[3 * k], dm[3 * k + 1], dm[3 * k + 2]) * (h2 * b);
+                    }
                 }
             }
         }
@@ -1472,8 +1512,9 @@ impl BarrierShell {
                 }
                 let s = self.params.dhat - dist;
                 // λ = h²·(−b′) with the SAME pair κ the barrier uses.
-                let lambda = mu * h * h * self.pair_kappa(&pair, h) * s * s
-                    / (self.params.dhat * self.params.dhat);
+                let lambda =
+                    mu * h * h * self.pair_kappa(&pair, h) * self.pair_mollifier(&pair, &x) * s * s
+                        / (self.params.dhat * self.params.dhat);
                 let mut anchors = [Vec3::ZERO; 4];
                 for (k, (idx, _)) in stencil.iter().enumerate() {
                     anchors[k] = x[*idx as usize];

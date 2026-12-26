@@ -340,3 +340,79 @@ fn a_frictionless_landing_does_not_gain_energy() {
         "energy rose by {rise:e} J in a step"
     );
 }
+
+/// The free 4 x 4 patch 0.5 mm above a pinned 6 x 6 patch on the same grid, turned by `angle`
+/// about the vertical, so that edges of the two patches run nearly parallel.
+fn turned_layers(angle: Real) -> BarrierShell {
+    let (mut pos, mut springs, mut tris) = patch(4, 0.5e-3, 0.03, -0.045);
+    let top = pos.len();
+    let (c, s) = (angle.cos(), angle.sin());
+    for p in &mut pos {
+        *p = Vec3::new(c * p.x - s * p.z, p.y, s * p.x + c * p.z);
+    }
+    let (lower, lower_springs, lower_tris) = patch(6, 0.0, 0.03, -0.075);
+    let base = top as u32;
+    pos.extend(lower);
+    springs.extend(lower_springs.iter().map(|s| BarrierSpring {
+        a: s.a + base,
+        b: s.b + base,
+        ..*s
+    }));
+    tris.extend(lower_tris.iter().map(|t| t.map(|i| i + base)));
+    let total = pos.len();
+    let mut shell = BarrierShell::new(
+        pos,
+        vec![0.02; total],
+        springs,
+        Vec::new(),
+        BarrierParams::default(),
+    )
+    .unwrap()
+    .with_triangles(tris);
+    shell.pin_vertices(&(top..total).collect::<Vec<_>>());
+    shell
+}
+
+/// Edge-edge barriers of nearly parallel edges are mollified smoothly: the gradient matches
+/// central differences of the energy, and the unprojected Hessian central differences of the
+/// gradient.
+#[test]
+fn nearly_parallel_edges_are_mollified_smoothly() {
+    let shell = turned_layers(0.01);
+    let x = shell.positions.clone();
+    let h = 1.0 / 240.0;
+    let v = direction(&shell);
+    let moved =
+        |step: Real| -> Vec<Vec3> { x.iter().zip(&v).map(|(p, d)| *p + *d * step).collect() };
+    let mut gradient = vec![Vec3::ZERO; x.len()];
+    shell.fd_probe_gradient(&x, &x, h, &mut gradient);
+    let slope: Real = gradient.iter().zip(&v).map(|(g, d)| g.dot(*d)).sum();
+    let step = 1.0e-7;
+    let differences = (shell.fd_probe_energy_from(&x, &moved(step), &x, h)
+        - shell.fd_probe_energy_from(&x, &moved(-step), &x, h))
+        / (2.0 * step);
+    let mut product = vec![Vec3::ZERO; x.len()];
+    shell
+        .fd_probe_hessian_mul_unprojected(&x, h, &v, &mut product)
+        .unwrap();
+    let gradient_at = |step: Real| {
+        let mut g = vec![Vec3::ZERO; x.len()];
+        shell.fd_probe_gradient(&moved(step), &x, h, &mut g);
+        g
+    };
+    let (up, down) = (gradient_at(step), gradient_at(-step));
+    let scale = product.iter().map(|p| p.length()).fold(0.0, Real::max);
+    let worst = (0..x.len())
+        .filter(|&i| !shell.pinned[i])
+        .map(|i| ((up[i] - down[i]) / (2.0 * step) - product[i]).length())
+        .fold(0.0, Real::max);
+    eprintln!(
+        "parallel edges: slope {slope:.9e} against {differences:.9e}; Hessian off by {worst:.3e} of {scale:.3e}"
+    );
+    assert!(slope.abs() > 1.0e-3, "no contact force: {slope:e}");
+    assert!(
+        (slope - differences).abs() < 1.0e-6 * slope.abs(),
+        "slope {slope:e} against {differences:e}"
+    );
+    assert!(worst < 1.0e-5 * scale, "off by {worst:e} of {scale:e}");
+}
