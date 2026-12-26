@@ -1,11 +1,11 @@
 use crate::harness::prelude::*;
 use molla_core::{BodyId, WorldId};
-use molla_sim::{Contacts, Control, TetMaterial, Model, ModelBuilder, State};
+use molla_sim::{Contacts, Control, Model, ModelBuilder, State, TetMaterial};
 use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "jelly_cube",
-    about: "Neo-Hookean jelly cube (VBD, 6x6x6 nodes, 750 tets) dropped from 1.2 m onto the floor.",
+    about: "A soft jelly cube is dropped from 1.2 m, squashes on the floor, bounces and wobbles to rest.",
     look_for: "the cube squashes on impact, bounces, wobbles and settles; it keeps its volume and never sinks into the floor.",
     view: View::Orbit {
         start: camera([0.0, 0.7, 0.0], 3.2, 0.6, 0.22),
@@ -227,11 +227,14 @@ impl Scene for JellyCube {
             palette::mix(palette::LIME, palette::TEAL, 0.35),
         );
         let volume = self.volume(&points);
-        canvas.text(format!("volume / rest   {:8.4}", volume / self.rest_volume));
+        canvas.text(format!(
+            "volume of rest  {:8.2} %",
+            100.0 * volume / self.rest_volume
+        ));
         canvas.text(format!("centre height   {:8.3} m", Self::centre(&points).y));
         canvas.text(format!("lowest node     {:8.2} mm", self.lowest * 1e3));
         canvas.text(format!(
-            "max |dV/V|      {:8.2} %",
+            "largest change  {:8.2} %",
             100.0 * self.volume_error
         ));
     }

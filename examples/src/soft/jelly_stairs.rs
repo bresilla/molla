@@ -1,3 +1,4 @@
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_core::{BodyId, WorldId};
 use molla_geometry::CollisionPipeline;
@@ -245,11 +246,9 @@ impl Scene for JellyStairs {
     fn draw(&self, canvas: &mut Canvas) {
         for i in 0..STEPS {
             let (c, half) = step_box(i);
-            canvas.cuboid(
-                Transform::from_translation(c),
-                half,
-                palette::mix(palette::STEEL, palette::SAND, 0.3 * i as f64 / STEPS as f64),
-            );
+            outdoor::tiled(canvas, |canvas| {
+                canvas.cuboid(Transform::from_translation(c), half, outdoor::TILE);
+            });
         }
         canvas.surface(
             &self.points(),
@@ -268,7 +267,6 @@ impl Scene for JellyStairs {
         ));
         canvas.text(format!("box speed       {:8.3} m/s", v.length()));
         canvas.text(format!("box height      {:8.3} m", self.pose().position.y));
-        canvas.text(format!("pipeline pairs  {:8}", self.contacts.count));
     }
 
     fn sample(&self) -> Result<Sample> {
