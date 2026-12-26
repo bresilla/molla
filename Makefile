@@ -472,6 +472,33 @@ test-soil-native-prediction-drift:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu,resource-counters,native-geometry-drift --release --lib native_prediction_drift_gpu_contract --no-run'
 	@$(MAKE) test CARGO='timeout --kill-after=5s 90s $(RUN_WITH) cargo' APP_TARGET='-p molla-solvers --features gpu,resource-counters,native-geometry-drift --release --lib native_prediction_drift_gpu_contract -- --ignored --nocapture --test-threads=1'
 
+SOLVERS_LIB_GPU_CHUNKS := airflow:: contact_publication_gpu:: \
+	contact_response_gpu::coupled_tests contact_response_gpu::impact_tests \
+	contact_response_gpu::partition_tests contact_response_gpu::position_tests \
+	contact_response_gpu::tests coulomb_disk_gpu:: impact_constraints_gpu:: \
+	impact_episodes_gpu:: loop_forces::tests rigid_contact_activation_gpu:: rigid_impulse:: \
+	rigid_world::gpu::momentum rigid_world::gpu::paired_runtime_tests \
+	rigid_world::gpu::scale_tests rigid_world::gpu::tests vbd::viscosity::gpu \
+	wheel_forces::device
+
+.PHONY: test-solvers-lib-gpu
+test-solvers-lib-gpu:
+	@$(CARGO) test --release -p molla-solvers --features gpu --lib --no-run
+	@for chunk in $(or $(CHUNK),$(SOLVERS_LIB_GPU_CHUNKS)); do \
+		echo "== $$chunk"; \
+		$(RUN_WITH) $(CARGO) test --release -p molla-solvers --features gpu --lib $$chunk -- --ignored --test-threads=1 || exit 1; \
+	done
+
+SOLVERS_METRICS_GPU_TESTS := \
+	rigid_world::gpu::momentum::paired_tests::paired_momentum_preserves_sub_ulp_changes_and_failure_atomicity \
+	rigid_world::gpu::precision::rates::tests::paired_runtime_rates_retain_edit_remap_and_rollback_on_device \
+	generalized_prediction_gpu::tests::generalized_prediction_gpu_physical_contract
+
+.PHONY: test-solvers-metrics-gpu
+test-solvers-metrics-gpu:
+	@$(RUN_WITH) $(CARGO) test --release -p molla-solvers --features gpu,resource-counters --lib -- --ignored --exact --test-threads=1 $(SOLVERS_METRICS_GPU_TESTS)
+	@$(RUN_WITH) $(CARGO) test --release -p molla-solvers --features gpu,resource-counters,native-geometry-drift --lib -- --ignored --exact --test-threads=1 native_prediction_gpu::tests::native_prediction_drift_gpu_contract
+
 comma := ,
 ifeq ($(CASE)/$(MODE),smoke/baseline)
 else
