@@ -42,6 +42,9 @@ pub mod palette {
     }
 }
 
+/// Studio material of light-emitting surfaces.
+const GLOW: f32 = 14.0;
+
 /// Map a Z-up point into the studio's Y-up frame.
 pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
@@ -112,6 +115,13 @@ impl Canvas {
     pub fn quad(&mut self, q: [Vec3; 4], inside: Vec3, color: Color32) {
         self.facet([q[0], q[1], q[2]], None, inside, color);
         self.facet([q[0], q[2], q[3]], None, inside, color);
+    }
+
+    /// Smooth-shaded triangle facing along its vertex normals.
+    pub fn smooth(&mut self, p: [Vec3; 3], normals: [Vec3; 3], color: Color32) {
+        let centre = (p[0] + p[1] + p[2]) / 3.0;
+        let out = normals[0] + normals[1] + normals[2];
+        self.facet(p, Some(normals), centre - out, color);
     }
 
     /// Two-sided flat triangle.
@@ -211,11 +221,38 @@ impl Canvas {
 
     /// Capped cylinder between two points.
     pub fn cylinder(&mut self, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+        self.rod(a, b, radius, 28, color);
+    }
+
+    /// Ball with `segments` sides, for scenes with thousands of them.
+    pub fn bead(&mut self, centre: Vec3, radius: f64, segments: usize, color: Color32) {
+        let rings = (segments / 2).max(2);
+        let point = |i: usize, j: usize| {
+            let (s, c) = (PI * i as f64 / rings as f64).sin_cos();
+            let (v, u) = (TAU * j as f64 / segments as f64).sin_cos();
+            Vec3::new(s * u, c, s * v)
+        };
+        for i in 0..rings {
+            for j in 0..segments {
+                let q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| point(i, j));
+                if i + 1 < rings {
+                    let n = [q[0], q[1], q[2]];
+                    self.facet(n.map(|n| centre + n * radius), Some(n), centre, color);
+                }
+                if i > 0 {
+                    let n = [q[0], q[2], q[3]];
+                    self.facet(n.map(|n| centre + n * radius), Some(n), centre, color);
+                }
+            }
+        }
+    }
+
+    /// Capped cylinder with `segments` sides.
+    pub fn rod(&mut self, a: Vec3, b: Vec3, radius: f64, segments: usize, color: Color32) {
         let axis = (b - a).normalize_or(Vec3::Y);
         let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
         let u = axis.cross(helper).normalize();
         let v = axis.cross(u);
-        let segments = 28;
         let centre = (a + b) * 0.5;
         let ring = |j: usize| {
             let t = TAU * j as f64 / segments as f64;
@@ -251,6 +288,41 @@ impl Canvas {
             let centre = (p[0] + p[1] + p[2]) / 3.0;
             self.facet(p, Some(n), centre - face, color);
             self.facet(p, Some(n.map(|v| -v)), centre + face, color);
+        }
+    }
+
+    /// Glowing octahedron marking a point; it casts no shadow.
+    pub fn spark(&mut self, centre: Vec3, radius: f64, color: Color32) {
+        for i in 0..8 {
+            let sign = |bit: usize| if i & bit == 0 { radius } else { -radius };
+            let p = [Vec3::X * sign(1), Vec3::Y * sign(2), Vec3::Z * sign(4)];
+            self.facet(p.map(|v| centre + v), None, centre, color);
+        }
+        self.glow(8);
+    }
+
+    /// Glowing three-sided ray between two points; it casts no shadow.
+    pub fn beam(&mut self, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+        let axis = (b - a).normalize_or(Vec3::Y);
+        let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let u = axis.cross(helper).normalize();
+        let v = axis.cross(u);
+        let ring = |j: usize| {
+            let t = TAU * j as f64 / 3.0;
+            (u * t.cos() + v * t.sin()) * radius
+        };
+        for j in 0..3 {
+            let (p, q) = (ring(j), ring(j + 1));
+            self.quad([a + p, b + p, b + q, a + q], (a + b) * 0.5, color);
+        }
+        self.glow(6);
+    }
+
+    /// Make the last `count` triangles emissive.
+    pub fn glow(&mut self, count: usize) {
+        let first = self.triangles.len().saturating_sub(count);
+        for t in &mut self.triangles[first..] {
+            t.material = GLOW;
         }
     }
 

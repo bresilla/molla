@@ -4,11 +4,13 @@ pub mod camera_annotations;
 pub mod camera_exposure;
 pub mod camera_lights;
 pub mod camera_textures;
+pub mod lidar_mapping;
 pub mod lidar_presets;
 pub mod radar_traffic;
 pub mod sensor_arm;
 pub mod sensor_field;
 pub mod sensor_rover;
+pub mod solids;
 pub mod sonar_survey;
 pub mod ultrasonic_barn;
 
@@ -26,4 +28,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&radar_traffic::SPEC),
     Entry::Scene(&ultrasonic_barn::SPEC),
     Entry::Scene(&sonar_survey::SPEC),
+    Entry::Scene(&lidar_mapping::SPEC),
 ];

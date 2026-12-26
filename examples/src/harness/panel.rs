@@ -6,6 +6,15 @@ use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
 /// Fill of pixels that hold no value (misses, NaN, out of plot).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
 
+/// Text drawn over a panel, its top-left corner in image pixels.
+#[derive(Clone)]
+pub struct Label {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub colour: Color32,
+}
+
 /// One titled RGBA image, row-major, row 0 at the top.
 #[derive(Clone)]
 pub struct Panel {
@@ -13,16 +22,23 @@ pub struct Panel {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Color32>,
+    pub labels: Vec<Label>,
 }
 
 impl Panel {
-    pub fn new(title: impl Into<String>, width: usize, height: usize, pixels: Vec<Color32>) -> Self {
+    pub fn new(
+        title: impl Into<String>,
+        width: usize,
+        height: usize,
+        pixels: Vec<Color32>,
+    ) -> Self {
         assert_eq!(pixels.len(), width * height, "panel pixel count");
         Self {
             title: title.into(),
             width,
             height,
             pixels,
+            labels: Vec::new(),
         }
     }
 
@@ -119,9 +135,30 @@ pub fn turbo(t: f64) -> Color32 {
         (v.clamp(0.0, 1.0) * 255.0).round() as u8
     };
     Color32::from_rgb(
-        poly([0.13572138, 4.61539260, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
-        poly([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
-        poly([0.10667330, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973]),
+        poly([
+            0.13572138,
+            4.61539260,
+            -42.66032258,
+            132.13108234,
+            -152.94239396,
+            59.28637943,
+        ]),
+        poly([
+            0.09140261,
+            2.19418839,
+            4.84296658,
+            -14.18503333,
+            4.27729857,
+            2.82956604,
+        ]),
+        poly([
+            0.10667330,
+            12.64194608,
+            -60.58204836,
+            110.36276771,
+            -89.90310912,
+            27.34824973,
+        ]),
     )
 }
 
@@ -141,7 +178,8 @@ pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
     let cell = egui::vec2(area.width() / columns as f32, area.height() / rows as f32);
     (0..count)
         .map(|i| {
-            let min = area.min + egui::vec2((i % columns) as f32 * cell.x, (i / columns) as f32 * cell.y);
+            let min =
+                area.min + egui::vec2((i % columns) as f32 * cell.x, (i / columns) as f32 * cell.y);
             Rect::from_min_size(min, cell)
         })
         .collect()
@@ -177,6 +215,15 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
             FontId::monospace(17.0),
             Color32::from_rgb(196, 206, 222),
         );
+        for label in &panel.labels {
+            painter.text(
+                top + egui::vec2(label.x, label.y) * scale,
+                Align2::LEFT_TOP,
+                &label.text,
+                FontId::monospace(16.0),
+                label.colour,
+            );
+        }
     }
 }
 

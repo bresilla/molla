@@ -15,12 +15,14 @@
 
 pub mod car;
 pub mod checks;
+pub mod cloud;
 pub mod look;
 pub mod panel;
 pub mod play;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod sheet;
 pub mod tracked;
 
 use crate::render::draw::Camera;
