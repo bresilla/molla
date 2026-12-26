@@ -2,66 +2,83 @@
 
 use super::look::Canvas;
 use crate::render::draw::Camera;
-use crate::render::studio::TILES;
+use crate::render::studio::{TILED, TILES, emissive};
 use crate::render::video_capture::{HEIGHT, WIDTH};
 use eframe::egui::{Rect, pos2, vec2};
+use molla_math::Vec3;
 
 /// Cells of the coverage raster across and down the picture.
 const CELLS: [usize; 2] = [96, 54];
-/// Largest median share of the subject that may lie behind the text boxes.
+/// The raster spans this many pictures each way, with the picture in the middle.
+const SPAN: usize = 3;
+/// Largest share of the subject that may lie behind the text boxes.
 const HIDDEN: f64 = 0.05;
+/// Frames in which more than that may be hidden: half a second.
+const GLIMPSE: usize = 15;
+/// Subject beyond the edge that crops it, as a share of the picture area.
+const LOST: f64 = 0.01;
+/// The same for a small subject: a share of the subject, and the least share of the picture.
+const LOST_SMALL: [f64; 2] = [0.05, 0.004];
 /// Least median height a subject should fill (share of the picture).
 const TALL: f64 = 0.5;
 /// Triangles lying within this height of y = 0 are ground marks, not subject (m).
 const GROUND: f64 = 0.01;
 
-/// Shares of the picture taken by everything drawn above the ground.
+/// Shares of the picture taken by everything drawn above the ground, except lines and glowing marks.
+/// Areas count each spot once and by its size, so a thin arrow weighs little however long it is.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Framing {
     pub width: f64,
     pub height: f64,
     /// Share of the picture area covered by geometry.
     pub covered: f64,
-    /// Share of the geometry lying outside the picture.
+    /// Share of the geometry beyond the edge of the picture.
     pub outside: f64,
-    /// Share of the geometry crossing the edge of the picture.
-    pub cut: f64,
+    /// Area of the geometry beyond the edge as a share of the picture area.
+    pub beyond: f64,
     /// Share of the covered picture area that lies behind text boxes.
     pub hidden: f64,
 }
 
-/// Everything one frame draws above the ground, on a coarse raster of the picture.
+/// Everything one frame draws above the ground, on a coarse raster of the picture and what
+/// lies around it.
 pub struct Subject {
     view: Rect,
-    cells: Vec<bool>,
-    /// Triangles drawn, outside the picture and crossing its edge.
-    seen: usize,
-    outside: usize,
-    cut: usize,
+    /// Covered fraction of each cell.
+    cells: Vec<f32>,
+    /// Cells the geometry beyond the raster and behind the camera would cover.
+    far: f64,
 }
 
 impl Subject {
     /// Subject of `canvas` seen from `camera`.
     pub fn of(camera: &Camera, canvas: &Canvas) -> Self {
-        let [columns, rows] = CELLS;
         let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
         let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(WIDTH as f32 * share, HEIGHT as f32));
-        let mut cells = vec![false; columns * rows];
-        let (mut seen, mut outside, mut cut) = (0_usize, 0_usize, 0_usize);
-        for t in &canvas.triangles {
-            if t.material == TILES || t.p.iter().all(|p| p.y.abs() <= GROUND) {
+        let [columns, rows] = CELLS.map(|n| n * SPAN);
+        let mut cells = vec![0.0; columns * rows];
+        let mut far = 0.0;
+        let mut notes = canvas.notes.iter().peekable();
+        for (i, t) in canvas.triangles.iter().enumerate() {
+            while notes.next_if(|n| n.end <= i).is_some() {}
+            if notes.peek().is_some_and(|n| n.contains(&i)) || emissive(t.material) {
+                continue;
+            }
+            let floor = t.material == TILES || t.material == TILED;
+            if floor || t.p.iter().all(|p| p.y.abs() <= GROUND) {
                 continue;
             }
             let projected = t.p.map(|p| camera.project(p, view));
-            seen += 1;
+            let mut stray = || far += far_cells(camera, view, t.p);
             if projected.iter().any(|(_, depth)| *depth < 0.05) {
-                outside += 1;
+                stray();
                 continue;
             }
+            let margin = CELLS.map(|n| (n * (SPAN / 2)) as f64);
             let at = projected.map(|(p, _)| {
                 [
-                    f64::from(p.x / view.width()) * columns as f64,
-                    f64::from(p.y / view.height()) * rows as f64,
+                    f64::from(p.x / view.width()) * CELLS[0] as f64 + margin[0],
+                    f64::from(p.y / view.height()) * CELLS[1] as f64 + margin[1],
                 ]
             });
             let span = |axis: usize, count: usize| {
@@ -72,45 +89,60 @@ impl Subject {
                     .then(|| (low.max(0.0) as usize)..=(high.min(count as f64 - 1.0) as usize))
             };
             let (Some(across), Some(down)) = (span(0, columns), span(1, rows)) else {
-                outside += 1;
+                stray();
                 continue;
             };
-            let off = |p: &[f64; 2]| {
-                p[0] < 0.0 || p[1] < 0.0 || p[0] > columns as f64 || p[1] > rows as f64
+            let middles = || {
+                let across = across.clone();
+                down.clone()
+                    .flat_map(move |row| across.clone().map(move |column| (column, row)))
+                    .filter(|&(c, r)| inside(at, [c as f64 + 0.5, r as f64 + 0.5]))
             };
-            cut += usize::from(at.iter().any(off));
-            for row in down {
-                for column in across.clone() {
-                    let centre = [column as f64 + 0.5, row as f64 + 0.5];
-                    let small = across.clone().count() < 3;
-                    if small || inside(at, centre) {
-                        cells[row * columns + column] = true;
-                    }
+            let count = middles().count();
+            if count > 0 && thickness(at) >= 1.0 {
+                for (column, row) in middles() {
+                    cells[row * columns + column] = 1.0;
+                }
+                continue;
+            }
+            // Thin or small: spread the area, half of it for each side of the body
+            let mut add = |cell: usize, count: usize| {
+                cells[cell] = (cells[cell] + (0.5 * area(at) / count as f64) as f32).min(1.0);
+            };
+            if count > 0 {
+                middles().for_each(|(column, row)| add(row * columns + column, count));
+            } else {
+                let count = across.clone().count() * down.clone().count();
+                for row in down.clone() {
+                    across
+                        .clone()
+                        .for_each(|column| add(row * columns + column, count));
                 }
             }
         }
-        Self {
-            view,
-            cells,
-            seen,
-            outside,
-            cut,
-        }
+        Self { view, cells, far }
     }
 
     /// Framing of the subject with text `boxes` drawn over the picture.
     pub fn framing(&self, boxes: &[Rect]) -> Framing {
         let [columns, rows] = CELLS;
-        let cells = &self.cells;
-        let covered = cells.iter().filter(|c| **c).count();
+        let first = CELLS.map(|n| n * (SPAN / 2));
+        let cell = |column: usize, row: usize| {
+            f64::from(self.cells[(row + first[1]) * columns * SPAN + column + first[0]])
+        };
         let size = self.view.size() / vec2(columns as f32, rows as f32);
-        let hidden = (0..cells.len()).filter(|&i| {
-            let cell = vec2((i % columns) as f32 + 0.5, (i / columns) as f32 + 0.5);
-            cells[i]
-                && boxes
-                    .iter()
-                    .any(|b| b.contains(self.view.min + cell * size))
-        });
+        let (mut within, mut hidden) = (0.0, 0.0);
+        for row in 0..rows {
+            for column in 0..columns {
+                let middle = vec2(column as f32 + 0.5, row as f32 + 0.5) * size;
+                let covered = cell(column, row);
+                within += covered;
+                if boxes.iter().any(|b| b.contains(self.view.min + middle)) {
+                    hidden += covered;
+                }
+            }
+        }
+        let all = self.far + self.cells.iter().map(|c| f64::from(*c)).sum::<f64>();
         let filled = |n: usize, test: &dyn Fn(usize) -> bool| {
             let hits: Vec<usize> = (0..n).filter(|&i| test(i)).collect();
             match (hits.first(), hits.last()) {
@@ -118,29 +150,59 @@ impl Subject {
                 _ => 0.0,
             }
         };
+        let picture = (columns * rows) as f64;
+        let share = |part: f64, whole: f64| if whole > 0.0 { part / whole } else { 0.0 };
         Framing {
-            width: filled(columns, &|c| (0..rows).any(|r| cells[r * columns + c])),
-            height: filled(rows, &|r| (0..columns).any(|c| cells[r * columns + c])),
-            covered: covered as f64 / cells.len() as f64,
-            outside: self.outside as f64 / self.seen.max(1) as f64,
-            cut: self.cut as f64 / self.seen.max(1) as f64,
-            hidden: hidden.count() as f64 / covered.max(1) as f64,
+            width: filled(columns, &|c| (0..rows).any(|r| cell(c, r) > 0.0)),
+            height: filled(rows, &|r| (0..columns).any(|c| cell(c, r) > 0.0)),
+            covered: within / picture,
+            outside: share(all - within, all),
+            beyond: (all - within) / picture,
+            hidden: share(hidden, within),
         }
     }
 }
 
 impl Framing {
+    /// True when a visible part of the subject lies beyond the edge of the picture.
+    pub fn cropped(&self) -> bool {
+        let [share, least] = LOST_SMALL;
+        self.beyond >= LOST || (self.outside >= share && self.beyond >= least)
+    }
+
     pub fn line(&self) -> String {
         format!(
-            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.0}% of it is out of view, {:.0}% crosses the edge, {:.0}% lies behind text",
+            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.1}% of it is out of view, {:.1}% lies behind text",
             100.0 * self.height,
             100.0 * self.width,
             100.0 * self.covered,
             100.0 * self.outside,
-            100.0 * self.cut,
             100.0 * self.hidden
         )
     }
+}
+
+/// Cells that a triangle out of sight would cover at its distance, a quarter of its area seen.
+fn far_cells(camera: &Camera, view: Rect, [a, b, c]: [Vec3; 3]) -> f64 {
+    let (eye, _) = camera.ray(view.center(), view);
+    let distance = ((a + b + c) * (1.0 / 3.0) - eye).length().max(0.2);
+    let scale = f64::from(view.height()) * 1.25 / distance;
+    let pixels = 0.125 * (b - a).cross(c - a).length() * scale * scale;
+    let cells = (CELLS[0] * CELLS[1]) as f64;
+    (pixels / f64::from(view.area())).min(1.0) * cells
+}
+
+/// Area of a triangle.
+fn area(t: [[f64; 2]; 3]) -> f64 {
+    let [a, b, c] = t;
+    0.5 * ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+}
+
+/// Height of a triangle over its longest side.
+fn thickness(t: [[f64; 2]; 3]) -> f64 {
+    let side = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+    let longest = side(t[0], t[1]).max(side(t[1], t[2])).max(side(t[2], t[0]));
+    2.0 * area(t) / longest.max(1e-12)
 }
 
 /// True when `p` lies in the triangle.
@@ -173,26 +235,19 @@ impl Tally {
             height: median(|f| f.height),
             covered: median(|f| f.covered),
             outside: median(|f| f.outside),
-            cut: median(|f| f.cut),
+            beyond: median(|f| f.beyond),
             hidden: median(|f| f.hidden),
         };
         let mut text = format!("framing (median): {}", middle.line());
         let cropped: Vec<f64> = self
             .0
             .iter()
-            .filter(|(_, f)| f.cut > 0.0 || f.outside > 0.0)
+            .filter(|(_, f)| f.cropped())
             .map(|(t, _)| *t)
             .collect();
-        let starts_inside = self
-            .0
-            .first()
-            .is_some_and(|(_, f)| f.cut == 0.0 && f.outside == 0.0);
+        let starts_inside = self.0.first().is_some_and(|(_, f)| !f.cropped());
         if let (Some(first), Some(last)) = (cropped.first(), cropped.last()) {
-            let worst = self
-                .0
-                .iter()
-                .map(|(_, f)| f.cut + f.outside)
-                .fold(0.0, f64::max);
+            let worst = self.0.iter().map(|(_, f)| f.outside).fold(0.0, f64::max);
             text += &format!(
                 "\n    edge: the subject crosses the edge or leaves the picture in {} of {} frames, from {first:.2} s to {last:.2} s, at worst {:.0}% of it",
                 cropped.len(),
@@ -201,6 +256,8 @@ impl Tally {
             );
             if starts_inside {
                 text += "\n    CROPPED SUBJECT: it leaves the picture during the take; widen or aim the view";
+            } else if 2 * cropped.len() > self.0.len() {
+                text += "\n    CROPPED SUBJECT: move the camera back or aim it at the middle";
             }
         }
         if middle.height < TALL && middle.width < 0.8 {
@@ -223,11 +280,12 @@ impl Tally {
                 100.0 * worst
             );
         }
-        if middle.hidden > HIDDEN {
-            text += "\n    HIDDEN SUBJECT: move the camera so that the subject clears the text";
-        }
-        if middle.outside > 0.25 {
-            text += "\n    CROPPED SUBJECT: move the camera back or aim it at the middle";
+        let behind = self.0.iter().filter(|(_, f)| f.hidden > HIDDEN).count();
+        if middle.hidden > HIDDEN || behind >= GLIMPSE {
+            text += &format!(
+                "\n    HIDDEN SUBJECT: more than {:.0}% lies behind the text in {behind} frames; move the camera so that the subject clears it",
+                100.0 * HIDDEN
+            );
         }
         text
     }
@@ -320,8 +378,9 @@ mod tests {
             );
             Subject::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0), &canvas).framing(&[])
         };
-        assert!(at(3.2).cut > 0.0 && at(3.2).outside == 0.0, "{:?}", at(3.2));
-        assert_eq!((at(1.0).cut, cube(0.5, 10.0).cut), (0.0, 0.0));
+        assert!(at(3.2).cropped() && at(3.2).outside < 0.7, "{:?}", at(3.2));
+        assert!(at(60.0).cropped() && at(60.0).outside > 0.99);
+        assert!(!at(1.0).cropped() && !cube(0.5, 10.0).cropped());
         let mut late = Tally::default();
         let mut early = Tally::default();
         for (time, x) in [(0.0, 0.0), (5.0, 1.0), (9.0, 3.2)] {
@@ -334,5 +393,83 @@ mod tests {
         let report = early.report();
         assert!(report.contains("in 1 of 3 frames, from 0.00 s"), "{report}");
         assert!(!report.contains("CROPPED SUBJECT"), "{report}");
+    }
+
+    /// A bed of small grains under `more`, seen from the side.
+    fn bed(more: impl Fn(&mut Canvas)) -> (Framing, usize) {
+        let mut canvas = Canvas::default();
+        for i in 0..80 {
+            for j in 0..12 {
+                for k in 0..4 {
+                    let at = Vec3::new(f64::from(i), f64::from(j), f64::from(k)) * 0.025;
+                    canvas.cuboid(
+                        Transform::from_translation(at + Vec3::new(-1.0, 4.4, 0.0)),
+                        Vec3::splat(0.0125),
+                        palette::SAND,
+                    );
+                }
+            }
+        }
+        let grains = canvas.triangles.len();
+        more(&mut canvas);
+        let drawn = canvas.triangles.len() - grains;
+        let subject = Subject::of(&camera([0.0, 5.0, 0.0], 2.0, 0.0, 0.0), &canvas);
+        (subject.framing(&[]), drawn)
+    }
+
+    /// The picture is 1.6 m high there: a wheel of 0.8 m loses a fifth of itself at its top edge.
+    #[test]
+    fn a_drawn_wheel_cut_by_the_edge_counts_against_many_grains() {
+        let wheel = |canvas: &mut Canvas| {
+            let hub = Vec3::new(0.0, 5.56, 0.0);
+            canvas.rod(hub, hub + Vec3::Z * 0.1, 0.4, 48, palette::SKY);
+        };
+        let (cut, triangles) = bed(wheel);
+        assert!(triangles < 500, "{triangles}");
+        assert!(cut.cropped() && cut.outside > 0.02, "{cut:?}");
+        let mut tally = Tally::default();
+        tally.add(0.0, cut);
+        assert!(
+            tally.report().contains("CROPPED SUBJECT"),
+            "{}",
+            tally.report()
+        );
+        assert!(!bed(|_| {}).0.cropped());
+    }
+
+    #[test]
+    fn long_arrows_and_theory_lines_do_not_crop() {
+        let thin = |canvas: &mut Canvas| {
+            let hub = Vec3::new(0.0, 5.0, 0.0);
+            canvas.cylinder(hub, hub + Vec3::new(0.9, 1.6, 0.0), 0.006, palette::LIME);
+            canvas.ball(hub + Vec3::new(0.9, 1.6, 0.0), 0.012, palette::LIME);
+            let curve: Vec<Vec3> = (-30..=30)
+                .map(|i| Vec3::new(0.1 * f64::from(i), 5.0 + (0.1 * f64::from(i)).sin(), 0.1))
+                .collect();
+            canvas.polyline(&curve, 0.004, palette::ROSE);
+        };
+        let (framing, _) = bed(thin);
+        assert!(framing.beyond > 0.0 && !framing.cropped(), "{framing:?}");
+    }
+
+    #[test]
+    fn half_a_second_behind_the_text_is_reported() {
+        let clear = cube(0.5, 2.5);
+        let behind = Framing {
+            hidden: 0.09,
+            ..clear
+        };
+        let report = |frames: usize| {
+            let mut tally = Tally::default();
+            for i in 0..100 {
+                tally.add(
+                    f64::from(i) / 30.0,
+                    if (i as usize) < frames { behind } else { clear },
+                );
+            }
+            tally.report()
+        };
+        assert!(report(GLIMPSE).contains("HIDDEN SUBJECT"));
+        assert!(!report(GLIMPSE - 1).contains("HIDDEN SUBJECT"));
     }
 }

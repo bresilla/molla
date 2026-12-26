@@ -8,6 +8,7 @@ use crate::render::studio::{self, Floor};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 pub mod palette {
@@ -168,6 +169,8 @@ pub struct Canvas {
     pub tile: Option<f64>,
     /// The scene draws all of its ground itself: leave out the level floor.
     pub relief: bool,
+    /// Ranges of `triangles` drawn as lines: trails, paths and theory, not the subject.
+    pub notes: Vec<Range<usize>>,
 }
 
 impl Canvas {
@@ -200,6 +203,7 @@ impl Canvas {
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
+            notes: self.notes.clone(),
         }
     }
 
@@ -428,13 +432,15 @@ impl Canvas {
         self.surface(&points, &triangles, color);
     }
 
-    /// Thin tube through a polyline.
+    /// Thin tube through a polyline: a line that does not count as part of the subject.
     pub fn polyline(&mut self, points: &[Vec3], radius: f64, color: Color32) {
+        let first = self.triangles.len();
         for pair in points.windows(2) {
             if (pair[1] - pair[0]).length() > 1e-9 {
                 self.cylinder(pair[0], pair[1], radius, color);
             }
         }
+        self.notes.push(first..self.triangles.len());
     }
 }
 
