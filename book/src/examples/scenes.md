@@ -73,6 +73,16 @@ Each scene adds its own invariants:
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
+| `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run |
+| `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
+| `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
+| `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
+| `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm |
+| `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
+| `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
+| `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
+| `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
@@ -143,6 +153,37 @@ damping is the same in every row:
 
 At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
 scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
+
+## Where a slow marble leaves the loop
+
+`marble_run` compares the drop-off angle with the motion below. It uses only the marble's mass
+`m` and radius `r`, the friction `mu = 0.7`, the groove and the loop; `m` and `r` cancel.
+
+- The marble's centre moves on a circle of radius `R = 0.36 m`; `a` is the angle from the
+  bottom and `v` the speed. The track pushes with `N = m (v^2 / R + g cos a)`, and the marble
+  leaves where `N = 0`.
+- The groove walls have normals `(+-0.6, 0.8)`, so together they press with `N / 0.8` and
+  friction along the track is at most `mu N / 0.8`.
+- The marble turns about the line through its two contacts, `0.8 r` from its centre. With
+  `u = 0.8 r w` for spin `w`, inertia `2/5 m r^2` and forward friction `f`:
+  `m v' = f - m g sin a` and `m q u' = -f`, where `q = 0.4 / 0.64 = 0.625`.
+- Rolling means `u = v`, which needs `f = q / (1 + q) m g sin a`. A marble released from rest
+  at height `h` then has `v^2 = 2 g (h - R + R cos a) / (1 + q)`.
+- `N` falls to zero before the marble leaves, so the friction needed exceeds its limit first.
+  From there the marble slips with `f = mu N / 0.8`. With `c = 2 mu / 0.8` and
+  `y = v^2 / (g R)` this is `dy/da = c (y + cos a) - 2 sin a`, solved by
+  `y = ((2 - c^2) cos a + 3 c sin a) / (1 + c^2) + K e^(c a)`, with `K` set where slip starts.
+
+| release height | leaves at | with unlimited friction | simulated, step 0.35 ms | simulated, step 0.69 ms |
+|---|---|---|---|---|
+| 2.45 R | 141.3 deg | 143.1 deg | 140.1 deg | 136.8 deg |
+| 2.15 R | 127.6 deg | 129.4 deg | 127.2 deg | 125.1 deg |
+| 1.85 R | 116.3 deg | 118.0 deg | 114.6 deg | 116.4 deg |
+
+The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice that step it is
+4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
+the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
+unlimited friction the scene would miss by 3.4 deg and fail the limit.
 
 ## Adding a scene
 
