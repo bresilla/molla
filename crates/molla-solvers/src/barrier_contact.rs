@@ -28,6 +28,7 @@ mod precondition;
 mod strain;
 mod validation;
 pub use bending::BarrierHinges;
+use bending::HingeFrame;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use validation::{finite_scalars, finite_vectors};
@@ -277,6 +278,8 @@ pub struct BarrierShell {
     pub elastic_elements: Vec<ElasticElement>,
     /// Dihedral bending hinges, set with [`Self::with_hinges`].
     hinges: BarrierHinges,
+    /// Hinge angle states at the last Newton iterate.
+    hinge_frame: HingeFrame,
     strain_faces: Vec<usize>,
     strain_neighbors: Vec<Vec<u32>>,
     strain_weights: Vec<Real>,
@@ -403,6 +406,7 @@ impl BarrierShell {
             tet_v0: Vec::new(),
             elastic_elements: Vec::new(),
             hinges: BarrierHinges::default(),
+            hinge_frame: HingeFrame::default(),
             strain_faces: Vec::new(),
             strain_neighbors: Vec::new(),
             strain_weights: Vec::new(),
@@ -1635,6 +1639,7 @@ impl BarrierShell {
             // safe).
             let pairs = self.self_candidates(&x);
             self.prepare_strain(&x)?;
+            self.prepare_hinges(&x);
             self.gradient(&x, &x_tilde, h, &pairs, &mut grad);
             finite_vectors(&grad, "Newton gradient")?;
             let g_inf = grad
@@ -1846,6 +1851,7 @@ impl BarrierShell {
             }
             let pairs = self.self_candidates(&x);
             self.prepare_strain(&x)?;
+            self.prepare_hinges(&x);
             self.gradient(&x, &x_tilde, h, &pairs, &mut grad);
             // Body gradients: reduced proxy forces + inertia + ortho.
             let mut gbody = self.abd_reduce(&grad);

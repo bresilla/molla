@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::*;
 use molla_math::constitutive::dihedral_angle_gradient;
 
@@ -69,12 +71,39 @@ impl BarrierHinges {
 /// Angle offset and angle gradient of one hinge; zero for a degenerate hinge.
 type HingeState = (Real, [Vec3; 4]);
 
+/// Hinge states and the positions they were taken at.
+#[derive(Clone, Debug, Default)]
+pub(super) struct HingeFrame {
+    at: Vec<Vec3>,
+    states: Vec<HingeState>,
+}
+
 impl BarrierShell {
     /// Attach dihedral bending hinges.
     pub fn with_hinges(mut self, hinges: BarrierHinges) -> Result<Self> {
         hinges.validate(self.positions.len())?;
         self.hinges = hinges;
         Ok(self)
+    }
+
+    /// Takes the hinge states at the Newton iterate `x`.
+    pub(super) fn prepare_hinges(&mut self, x: &[Vec3]) {
+        if self.hinges.indices.is_empty() {
+            return;
+        }
+        self.hinge_frame = HingeFrame {
+            at: x.to_vec(),
+            states: self.hinge_states(x),
+        };
+    }
+
+    /// Hinge states at `x`, from the prepared frame when it was taken there.
+    fn hinge_states_at(&self, x: &[Vec3]) -> Cow<'_, [HingeState]> {
+        if self.hinge_frame.at.as_slice() == x {
+            Cow::Borrowed(&self.hinge_frame.states)
+        } else {
+            Cow::Owned(self.hinge_states(x))
+        }
     }
 
     fn hinge_states(&self, x: &[Vec3]) -> Vec<HingeState> {
@@ -95,7 +124,7 @@ impl BarrierShell {
         if self.hinges.indices.is_empty() {
             return 0.0;
         }
-        let offsets: Vec<Real> = self.hinge_states(x).iter().map(|s| s.0).collect();
+        let offsets: Vec<Real> = self.hinge_states_at(x).iter().map(|s| s.0).collect();
         let moments = self.hinges.moments(&offsets);
         0.5 * offsets
             .iter()
@@ -109,10 +138,12 @@ impl BarrierShell {
         if self.hinges.indices.is_empty() {
             return;
         }
-        let states = self.hinge_states(x);
+        let states = self.hinge_states_at(x);
         let offsets: Vec<Real> = states.iter().map(|s| s.0).collect();
         let moments = self.hinges.moments(&offsets);
-        for ((ids, (_, gradient)), moment) in self.hinges.indices.iter().zip(&states).zip(moments) {
+        for ((ids, (_, gradient)), moment) in
+            self.hinges.indices.iter().zip(states.iter()).zip(moments)
+        {
             for (&id, g) in ids.iter().zip(gradient) {
                 out[id as usize] += *g * (moment * scale);
             }
@@ -125,12 +156,12 @@ impl BarrierShell {
         if self.hinges.indices.is_empty() {
             return;
         }
-        let states = self.hinge_states(x);
+        let states = self.hinge_states_at(x);
         let rates: Vec<Real> = self
             .hinges
             .indices
             .iter()
-            .zip(&states)
+            .zip(states.iter())
             .map(|(ids, (_, gradient))| {
                 ids.iter()
                     .zip(gradient)
@@ -140,7 +171,9 @@ impl BarrierShell {
             })
             .collect();
         let moments = self.hinges.moments(&rates);
-        for ((ids, (_, gradient)), moment) in self.hinges.indices.iter().zip(&states).zip(moments) {
+        for ((ids, (_, gradient)), moment) in
+            self.hinges.indices.iter().zip(states.iter()).zip(moments)
+        {
             for (&id, g) in ids.iter().zip(gradient) {
                 y[id as usize] += *g * (moment * scale);
             }
@@ -153,7 +186,7 @@ impl BarrierShell {
             return;
         }
         let hinges = &self.hinges;
-        let states = self.hinge_states(x);
+        let states = self.hinge_states_at(x);
         let corner = |h: usize, vertex: u32| hinges.indices[h].iter().position(|&i| i == vertex);
         for (h, ids) in hinges.indices.iter().enumerate() {
             let (lo, hi) = (
