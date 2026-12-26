@@ -5,7 +5,7 @@ use molla_geometry::CollisionPipeline;
 use molla_sim::{
     ActuatorDynamics, ActuatorState, AdhesionActuator, BodyParams, ContactMaterial, Contacts,
     Control, FixedTendon, GeneralActuator, GeneralActuatorBank, Keyframe, Model, ModelBuilder,
-    SpatialTendon, State, TendonState, TendonWaypoint, Transmission, tendon_kinematics,
+    SpatialTendon, State, TendonWaypoint, Transmission, tendon_kinematics,
 };
 use molla_solvers::{FeatherstoneSolver, apply_passive_forces_cpu, apply_tendon_forces_cpu};
 
@@ -16,8 +16,8 @@ pub const SPEC: Spec = Spec {
                curls when its flexor tendon pulls; the pad turns green, lifts each box and sets it \
                on its marker.",
     view: View::Orbit {
-        start: camera([0.1, 0.55, 0.0], 3.6, 0.42, 0.22),
-        rate: 0.018,
+        start: camera([0.2, 0.70, 0.0], 3.35, 0.24, 0.2),
+        rate: 0.01,
     },
     seconds: 16.0,
     limits: Limits::DEFAULT,
@@ -62,11 +62,8 @@ struct Rig {
     pulley: SiteId,
     knuckle: SiteId,
     time: f64,
-    fixed: Vec<TendonState>,
     forces: Vec<ActuatorState>,
-    spatial: Vec<TendonState>,
     grip: f64,
-    held: usize,
     wraps: usize,
     tip_range: [f64; 2],
     curl: f64,
@@ -336,11 +333,8 @@ impl Rig {
             pulley: h.pulley,
             knuckle: h.knuckle,
             time: 0.0,
-            fixed: Vec::new(),
             forces: Vec::new(),
-            spatial: Vec::new(),
             grip: 0.0,
-            held: 0,
             wraps: 0,
             tip_range: [f64::INFINITY, f64::NEG_INFINITY],
             curl: 0.0,
@@ -409,8 +403,7 @@ impl Rig {
         let pull = 19.0 + 9.0 * (std::f64::consts::TAU * self.time / 4.0).sin();
         let curl = 1.0 - 1.0 * (std::f64::consts::TAU * self.time / 3.0).cos();
         self.control.joint_force.host_mut()?.fill(0.0);
-        let (fixed, spatial) =
-            apply_tendon_forces_cpu(&self.model, &mut self.state, &[], &[], &mut self.control)?;
+        apply_tendon_forces_cpu(&self.model, &mut self.state, &[], &[], &mut self.control)?;
         apply_passive_forces_cpu(&self.model, &self.state, &mut self.control)?;
         let ctrl = [pull, curl, rail, lift];
         let (model, state) = (&self.model, &self.state);
@@ -420,8 +413,7 @@ impl Rig {
         self.pipeline
             .collide(&self.model, &self.state, &mut self.contacts)?;
         self.state.body_f.host_mut()?.fill(SpatialVector::ZERO);
-        self.held = self
-            .suction
+        self.suction
             .apply(&self.model, &self.contacts, suction, &mut self.state)?;
         let (model, state, control) = (&self.model, &self.state, &self.control);
         let scratch = &mut self.stepped;
@@ -436,9 +428,20 @@ impl Rig {
             |_, _| false,
         )?;
         std::mem::swap(&mut self.state, &mut self.next);
-        (self.fixed, self.spatial, self.grip) = (fixed, spatial, suction);
+        self.grip = suction;
         self.time += DT;
         Ok(())
+    }
+
+    /// Boxes standing on their markers.
+    fn placed(&self) -> usize {
+        self.boxes
+            .iter()
+            .zip(PLACE)
+            .filter(|(b, x)| {
+                (self.pose(**b).position - Vec3::new(RAIL.x + x, 0.0, BOX)).length() < 0.05
+            })
+            .count()
     }
 
     fn arm_tip(&self) -> Vec3 {
@@ -466,11 +469,6 @@ impl Scene for Rig {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(z_up(Vec3::new(0.1, 0.0, -0.02))),
-            Vec3::new(1.9, 0.02, 0.6),
-            palette::GRAPHITE,
-        );
         let site = |s: SiteId| {
             self.model
                 .site_world_pose(s, &self.state)
@@ -482,7 +480,7 @@ impl Scene for Rig {
             z_up(Vec3::new(BASE.x, back.y, 0.0)),
             z_up(mast),
             0.025,
-            palette::STEEL,
+            palette::TEAL,
         );
         for joint in [BASE, BASE + MAST] {
             canvas.cylinder(
@@ -497,7 +495,7 @@ impl Scene for Rig {
             z_up(Vec3::new(anchor.x, 0.0, 0.0)),
             z_up(anchor),
             0.015,
-            palette::STEEL,
+            palette::TEAL,
         );
         canvas.cuboid(
             Transform::from_translation(z_up(anchor)),
@@ -538,19 +536,34 @@ impl Scene for Rig {
                 z_up(p.position),
                 z_up(p.transform_point(Vec3::Z * FINGER[i])),
                 0.03 - 0.004 * i as f64,
-                palette::AMBER,
+                palette::VIOLET,
             );
         }
         canvas.cuboid(
             Transform::from_translation(z_up(FINGER_BASE - Vec3::Z * 0.12)),
             Vec3::new(0.06, 0.12, 0.06),
-            palette::GRAPHITE,
+            palette::TEAL,
         );
         canvas.cuboid(
             Transform::from_translation(z_up(RAIL + Vec3::new(0.65, 0.0, 0.08))),
             Vec3::new(0.85, 0.03, 0.03),
-            palette::STEEL,
+            palette::SKY,
         );
+        for x in [-0.18, 1.48] {
+            let foot = Vec3::new(RAIL.x + x, 0.0, 0.0);
+            canvas.cylinder(
+                z_up(foot),
+                z_up(foot + Vec3::Z * (RAIL.z + 0.05)),
+                0.025,
+                palette::TEAL,
+            );
+            canvas.cylinder(
+                z_up(foot),
+                z_up(foot + Vec3::Z * 0.02),
+                0.09,
+                palette::GRAPHITE,
+            );
+        }
         let pad = self.pose(self.pad);
         canvas.cylinder(
             z_up(pad.position),
@@ -568,57 +581,34 @@ impl Scene for Rig {
             Vec3::new(PAD.x, PAD.z, PAD.y),
             cup,
         );
-        for x in PLACE {
+        let colours = [palette::AMBER, palette::ROSE];
+        for (x, colour) in PLACE.into_iter().zip(colours) {
             canvas.cuboid(
                 Transform::from_translation(z_up(Vec3::new(RAIL.x + x, 0.0, 0.002))),
                 Vec3::new(BOX + 0.02, 0.002, BOX + 0.02),
-                palette::mix(palette::TEAL, palette::GRAPHITE, 0.5),
+                palette::mix(colour, palette::IVORY, 0.45),
             );
         }
-        for b in self.boxes {
+        for (b, colour) in self.boxes.into_iter().zip(colours) {
             let p = self.pose(b);
             let pose = Transform::new(
                 z_up(p.position),
                 Quat::from_rotation_x(-std::f64::consts::FRAC_PI_2) * p.rotation,
             );
-            canvas.cuboid(pose, Vec3::splat(BOX), palette::BRICK);
+            canvas.cuboid(pose, Vec3::splat(BOX), colour);
         }
-        let force = |i: usize| self.forces.get(i).map_or(0.0, |s| s.force);
-        if let Some(s) = self.spatial.first() {
-            canvas.text(format!(
-                "cable length {:6.3} m  motor pull {:6.1} N  damping {:6.2} N",
-                s.length,
-                force(0),
-                s.force
-            ));
-        }
-        if let Some(f) = self.fixed.first() {
-            canvas.text(format!(
-                "flexor tendon {:6.3} rad  motor {:5.2} N m  spring {:6.2} N m",
-                f.length,
-                force(1),
-                f.force
-            ));
-        }
+        let pull = self.forces.first().map_or(0.0, |s| s.force);
+        let bend: f64 = self
+            .state
+            .joint_q
+            .host()
+            .map_or(0.0, |q| q[2] + q[3] + q[4]);
+        canvas.text(format!("pull on the arm's cable  {:4.0} N", pull.abs()));
         canvas.text(format!(
-            "gantry servos  rail {:7.1} N  lift {:7.1} N",
-            force(2),
-            force(3)
+            "bend of the finger       {:4.0} deg",
+            bend.to_degrees()
         ));
-        canvas.text(format!(
-            "suction {:>3}  contacts held {}",
-            if self.grip > 0.5 { "on" } else { "off" },
-            self.held
-        ));
-        let [a, b] = self.boxes.map(|b| self.pose(b).position);
-        canvas.text(format!(
-            "boxes at x {:5.2} {:5.2} m, height {:5.3} {:5.3} m",
-            a.x,
-            b.x,
-            a.z - BOX,
-            b.z - BOX
-        ));
-        canvas.text(format!("peak box lift {:6.3} m", self.lift));
+        canvas.text(format!("boxes on their marks     {:4} of 2", self.placed()));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -642,14 +632,6 @@ impl Scene for Rig {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let placed = self
-            .boxes
-            .iter()
-            .zip(PLACE)
-            .filter(|(b, x)| {
-                (self.pose(**b).position - Vec3::new(RAIL.x + x, 0.0, BOX)).length() < 0.05
-            })
-            .count();
         vec![
             Check::at_least("cable wraps engaged at once", self.wraps as f64, 2.0, ""),
             Check::at_least(
@@ -660,7 +642,7 @@ impl Scene for Rig {
             ),
             Check::at_least("finger curl (sum of joints)", self.curl, 0.6, "rad"),
             Check::at_least("peak box lift", self.lift, 0.2, "m"),
-            Check::at_least("boxes set on their markers", placed as f64, 2.0, ""),
+            Check::at_least("boxes set on their markers", self.placed() as f64, 2.0, ""),
         ]
     }
 }
