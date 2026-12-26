@@ -1,6 +1,6 @@
 use crate::harness::prelude::*;
 use molla_core::BodyId;
-use molla_sensors::{Mount, Noise, Sensor, SensorId, SensorKind, SensorRig, Zone};
+use molla_sensors::{Mount, Sensor, SensorId, SensorKind, SensorRig, Zone};
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::ColliderDesc;
@@ -8,8 +8,8 @@ use molla_solvers::devices::WorldReadout;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_arm",
-    about: "An arm carries a box while sensors read its motion, the forces at its wrist and its touch pads.",
-    look_for: "the HUD channels follow the motion: touch under the floor box stays at 9.81 N, the tray touch reads the carried box (4.9 N) and swings with the arm, wrist force tracks tray plus box weight.",
+    about: "An arm carries a box while sensors read the force at its wrist and on its touch pads.",
+    look_for: "the box on the floor always reads its weight, 9.8 N; the reading of the tray stays near the 4.9 N of the carried box and moves a little as the arm speeds up and slows down; the wrist feels tray and box together, and the pink bar follows its force.",
     view: View::Orbit {
         start: camera([0.38, 0.58, 0.0], 2.15, 0.9, 0.28),
         rate: 0.05,
@@ -32,15 +32,9 @@ const FLOOR_BOX: Vec3 = Vec3::new(-0.55, 0.1, 0.55);
 const SETTLE: f64 = 1.5;
 
 struct Channels {
-    accel: SensorId,
-    gyro: SensorId,
     force: SensorId,
-    torque: SensorId,
     tray_touch: SensorId,
     floor_touch: SensorId,
-    joints: [SensorId; 4],
-    drive: SensorId,
-    kinetic: SensorId,
 }
 
 struct SensorArm {
@@ -179,15 +173,9 @@ fn build() -> Result<Box<dyn Scene>> {
     let model = world.scene.model();
     let mut rig = SensorRig::new(model, 7)?;
     let wrist_mount = Mount::at(id(tray)?, -Vec3::X * TRAY_HALF.x);
-    let imu_noise = |std: f64| Noise::white(std);
     let mut add = |s: Sensor| rig.add(model, s);
     let channels = Channels {
-        accel: add(
-            Sensor::from(SensorKind::Accelerometer(wrist_mount)).with_noise(imu_noise(0.02))
-        )?,
-        gyro: add(Sensor::from(SensorKind::Gyro(wrist_mount)).with_noise(imu_noise(0.002)))?,
         force: add(SensorKind::Force(wrist_mount).into())?,
-        torque: add(SensorKind::Torque(wrist_mount).into())?,
         tray_touch: add(SensorKind::Touch {
             body: id(tray)?,
             zone: Some(Zone::Box {
@@ -204,18 +192,6 @@ fn build() -> Result<Box<dyn Scene>> {
             }),
         }
         .into())?,
-        joints: [
-            add(SensorKind::JointPos(world.scene.joint_index(joints[0]).ok_or("joint")?).into())?,
-            add(SensorKind::JointPos(world.scene.joint_index(joints[1]).ok_or("joint")?).into())?,
-            add(SensorKind::JointPos(world.scene.joint_index(joints[2]).ok_or("joint")?).into())?,
-            add(SensorKind::JointPos(world.scene.joint_index(joints[3]).ok_or("joint")?).into())?,
-        ],
-        drive: add(SensorKind::ActuatorFrc(molla_sensors::Actuator {
-            joint: world.scene.joint_index(joints[1]).ok_or("joint")?,
-            axis: 0,
-        })
-        .into())?,
-        kinetic: add(SensorKind::EKinetic.into())?,
     };
     Ok(Box::new(SensorArm {
         world,
@@ -326,7 +302,7 @@ impl Scene for SensorArm {
         for joint in [shoulder, elbow, wrist] {
             canvas.ball(joint, 0.055, palette::GRAPHITE);
         }
-        canvas.cuboid(self.pose(self.links[3]), TRAY_HALF, palette::IVORY);
+        canvas.cuboid(self.pose(self.links[3]), TRAY_HALF, palette::TEAL);
         canvas.cuboid(
             self.pose(self.cargo),
             Vec3::splat(CARGO_HALF),
@@ -340,11 +316,7 @@ impl Scene for SensorArm {
         let force = self.v3(self.channels.force);
         let tray = self.pose(self.links[3]);
         let world_force = tray.rotation * force;
-        canvas.polyline(
-            &[wrist, wrist + world_force * 0.03],
-            0.012,
-            palette::cycle(1),
-        );
+        canvas.polyline(&[wrist, wrist + world_force * 0.03], 0.012, palette::ROSE);
         let touch = self.s(self.channels.floor_touch);
         let foot = FLOOR_BOX - Vec3::Y * 0.1;
         canvas.polyline(
@@ -352,51 +324,10 @@ impl Scene for SensorArm {
             0.012,
             palette::cycle(3),
         );
-        let a = self.v3(self.channels.accel);
-        let g = self.v3(self.channels.gyro);
-        let t = self.v3(self.channels.torque);
-        let q: Vec<f64> = self.channels.joints.iter().map(|&j| self.s(j)).collect();
-        canvas.text(format!(
-            "t {:5.2} s   sensor rig on the physics state, 16 substeps per frame",
-            self.time
-        ));
-        canvas.text(format!(
-            "wrist IMU accel  [{:6.2} {:6.2} {:6.2}] m/s2",
-            a.x, a.y, a.z
-        ));
-        canvas.text(format!(
-            "wrist IMU gyro   [{:6.2} {:6.2} {:6.2}] rad/s",
-            g.x, g.y, g.z
-        ));
-        canvas.text(format!(
-            "wrist force      [{:6.2} {:6.2} {:6.2}] N  |F| {:5.2}",
-            force.x,
-            force.y,
-            force.z,
-            force.length()
-        ));
-        canvas.text(format!(
-            "wrist torque     [{:6.2} {:6.2} {:6.2}] N m",
-            t.x, t.y, t.z
-        ));
-        canvas.text(format!(
-            "touch tray pad   {:6.2} N   (carried box {:.2} N)",
-            self.s(self.channels.tray_touch),
-            CARGO_MASS * 9.81
-        ));
-        canvas.text(format!(
-            "touch floor box  {:6.2} N   (1 kg box 9.81 N)",
-            touch
-        ));
-        canvas.text(format!(
-            "joints q [{:6.2} {:6.2} {:6.2} {:6.2}] rad",
-            q[0], q[1], q[2], q[3]
-        ));
-        canvas.text(format!(
-            "shoulder drive   {:6.2} N m   kinetic {:6.3} J",
-            self.s(self.channels.drive),
-            self.s(self.channels.kinetic)
-        ));
+        let tray_touch = self.s(self.channels.tray_touch);
+        canvas.text(format!("force at the wrist  {:4.1} N", force.length()));
+        canvas.text(format!("box on the tray     {tray_touch:4.1} N"));
+        canvas.text(format!("box on the floor    {touch:4.1} N"));
     }
 
     fn sample(&self) -> Result<Sample> {

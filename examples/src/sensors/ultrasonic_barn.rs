@@ -9,7 +9,7 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "ultrasonic_barn",
     about: "A farm robot drives down a barn aisle by ultrasound and stops 1 m from the gate.",
-    look_for: "each cone ends at its first echo above the threshold, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo dips under the threshold as posts pass; the waterfalls show each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
+    look_for: "each cone ends at its first clear echo, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo is too weak as posts pass; the pictures on the right show each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
     view: View::Orbit {
         start: camera([5.6, 0.6, 0.0], 17.0, -0.6, 0.85),
         rate: 0.01,
@@ -259,7 +259,7 @@ impl Scene for UltrasonicBarn {
                 values[r * BINS..(r + 1) * BINS].copy_from_slice(row);
             }
             canvas.panel(Panel::scalar(
-                format!("{} envelope, 0-4 m right, newest top", SENSOR_NAMES[i]),
+                format!("{}: echoes, 0 to 4 m, newest on top", SENSOR_NAMES[i]),
                 BINS,
                 HISTORY,
                 &values,
@@ -281,13 +281,12 @@ impl Scene for UltrasonicBarn {
             read(3)
         ));
         canvas.text(format!(
-            "40 kHz piston, -3 dB width {:.0} deg, air {:.1} m/s",
+            "each sensor hears a cone {:.0} degrees wide",
             self.sensors[0].spec().beam.width[0].to_degrees(),
-            Medium::AIR.speed()
         ));
         match self.stopped_gap {
-            Some(g) => canvas.text(format!("halted {g:.2} m from the gate")),
-            None => canvas.text("cruising"),
+            Some(g) => canvas.text(format!("stopped {g:.2} m from the gate")),
+            None => canvas.text("driving"),
         }
     }
 
