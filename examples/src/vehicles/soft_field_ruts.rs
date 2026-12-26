@@ -347,6 +347,7 @@ impl Scene for Ruts {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let pose = self.tractor.pose(&self.world);
         canvas.focus = Some(pose.position.with_y(0.3 + BED));
         self.draw_field(canvas);

@@ -192,6 +192,7 @@ impl Scene for Mower {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.8) - Vec3::X * 1.5);
         let cut = self.start.x - 1.6;

@@ -651,6 +651,7 @@ impl Scene for Rig {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         self.draw_yard(canvas);
         for (k, colour) in [(0, palette::CORAL), (1, palette::SKY)] {
             for pair in self.trail.windows(2) {

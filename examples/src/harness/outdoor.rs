@@ -15,7 +15,6 @@ use std::f64::consts::TAU;
 /// Plain tiles, without paint.
 pub const TILE: Color32 = Color32::WHITE;
 pub const GRASS: Color32 = TILE;
-pub const EARTH: Color32 = TILE;
 pub const CONCRETE: Color32 = TILE;
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);
@@ -74,10 +73,6 @@ pub fn tiled(canvas: &mut Canvas, draw: impl FnOnce(&mut Canvas)) {
     for t in &mut canvas.triangles[first..] {
         t.material = TILED;
     }
-}
-
-pub fn soil(canvas: &mut Canvas, p: [Vec3; 3], color: Color32) {
-    slab(canvas, p, color);
 }
 
 /// Horizontal rectangle of tiles painted `color` between two corners, at the height of `a`.

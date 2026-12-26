@@ -185,6 +185,7 @@ impl Scene for Slalom {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.car.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.6));
         self.marks.draw(canvas, 0.2);

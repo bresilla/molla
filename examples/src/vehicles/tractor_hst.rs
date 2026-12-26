@@ -209,6 +209,7 @@ impl Scene for Shuttle {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.8));
         for x in [self.start.x, self.start.x + self.furthest] {

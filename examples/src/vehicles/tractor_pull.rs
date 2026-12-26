@@ -225,6 +225,7 @@ impl Scene for Pull {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.1) - Vec3::X * 2.6);
         self.marks.draw(canvas, 0.3);

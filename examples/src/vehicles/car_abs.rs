@@ -136,6 +136,7 @@ impl Scene for Braking {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let mid = self
             .runs
             .iter()

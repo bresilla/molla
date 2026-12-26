@@ -282,6 +282,7 @@ impl Scene for Split {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let centre = self
             .runs
             .iter()
