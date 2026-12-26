@@ -407,42 +407,69 @@ pub fn slip(ratio: f64, angle: f64) -> f64 {
     ratio.hypot(angle.tan())
 }
 
-/// Tyre marks: contact points of sliding tyres, drawn as dark patches on the ground.
+/// Tyre marks: the paths of sliding tyres, drawn as dark strips on the ground.
 #[derive(Default)]
 pub struct SkidMarks {
+    /// Start, end and combined slip of each piece.
     marks: Vec<(Vec3, Vec3, f64)>,
+    /// Wheels that slid at the last record, with their contact points.
+    last: Vec<(u64, Vec3)>,
 }
+
+/// Length of a lone mark, and the longest step joined to the mark before it (m).
+const PATCH: f64 = 0.24;
+const JOIN: f64 = 3.0;
 
 impl SkidMarks {
     /// Records the contacts of `world` whose combined slip exceeds `threshold`.
     pub fn record(&mut self, world: &RigidWorld, threshold: f64) {
-        for sample in world.wheels.samples(&world.scene) {
+        let sliding = world.wheels.samples(&world.scene).filter_map(|sample| {
             let o = &sample.output;
             let s = slip(o.slip_ratio, o.slip_angle);
-            if o.in_contact && sample.dt > 0.0 && s > threshold {
-                let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
-                self.marks.push((o.contact_point.with_y(MARK), along, s));
-            }
+            let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
+            (o.in_contact && sample.dt > 0.0 && s > threshold).then_some((
+                sample.wheel.to_bits(),
+                o.contact_point,
+                along,
+                s,
+            ))
+        });
+        self.lay(sliding);
+    }
+
+    /// Adds the sliding contacts of one record: a wheel that also slid at the record before
+    /// continues its strip, any other gets a patch along its rolling direction.
+    fn lay(&mut self, sliding: impl Iterator<Item = (u64, Vec3, Vec3, f64)>) {
+        let mut seen: Vec<(u64, Vec3)> = Vec::new();
+        for (wheel, point, along, s) in sliding {
+            let p = point.with_y(MARK);
+            let before = seen.iter().rev().chain(self.last.iter().rev());
+            let step = before
+                .find(|(w, _)| *w == wheel)
+                .map(|&(_, q)| q)
+                .filter(|q| (PATCH..JOIN).contains(&(p - *q).length()));
+            let half = along * (0.5 * PATCH);
+            self.marks.push(match step {
+                Some(q) => (q, p, s),
+                None => (p - half, p + half, s),
+            });
+            seen.push((wheel, p));
         }
+        self.last = seen;
     }
 
     pub fn draw(&self, canvas: &mut Canvas, width: f64) {
-        for &(p, along, s) in &self.marks {
+        for &(a, b, s) in &self.marks {
+            let along = (b - a).normalize_or(Vec3::X);
             let side = Vec3::Y.cross(along).normalize_or(Vec3::Z) * (0.5 * width);
-            let length = along * 0.12;
             let shade = palette::mix(
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.1),
                 Color32::from_rgb(24, 26, 30),
                 (s / 0.5).clamp(0.3, 1.0),
             );
             canvas.quad(
-                [
-                    p - side - length,
-                    p + side - length,
-                    p + side + length,
-                    p - side + length,
-                ],
-                p - Vec3::Y,
+                [a - side, a + side, b + side, b - side],
+                0.5 * (a + b) - Vec3::Y,
                 shade,
             );
         }
@@ -506,5 +533,49 @@ mod tests {
         paint_line(&mut canvas, &points, 0.2, palette::SKY);
         let (area, up) = painted(&canvas);
         assert!((area - 5.0 * 0.2).abs() < 1e-12 && up, "{area} {up}");
+    }
+
+    #[test]
+    fn marks_follow_a_sliding_wheel_and_break_when_it_grips() {
+        let mut marks = SkidMarks::default();
+        let at = |x: f64, z: f64| Vec3::new(x, 0.3, z);
+        let slide = |wheel: u64, p: Vec3| (wheel, p, Vec3::Z, 0.5);
+        marks.lay([slide(1, at(0.0, 0.0)), slide(2, at(0.0, 2.0))].into_iter());
+        marks.lay([slide(1, at(0.5, 0.0))].into_iter());
+        marks.lay([slide(1, at(0.6, 0.0)), slide(2, at(1.0, 2.0))].into_iter());
+        marks.lay([slide(1, at(9.0, 0.0))].into_iter());
+        let pieces: Vec<[f64; 4]> = marks
+            .marks
+            .iter()
+            .map(|(a, b, _)| [a.x, a.z, b.x, b.z])
+            .collect();
+        let patch = |x: f64, z: f64| [x, z - 0.12, x, z + 0.12];
+        let expected = [
+            patch(0.0, 0.0),
+            patch(0.0, 2.0),
+            [0.0, 0.0, 0.5, 0.0],
+            patch(0.6, 0.0),
+            patch(1.0, 2.0),
+            patch(9.0, 0.0),
+        ];
+        assert_eq!(pieces.len(), expected.len(), "{pieces:?}");
+        for (piece, want) in pieces.iter().zip(expected) {
+            let gap = piece.iter().zip(want).map(|(p, w)| (p - w).abs());
+            assert!(gap.fold(0.0, f64::max) < 1e-12, "{pieces:?}");
+        }
+        assert!(
+            marks
+                .marks
+                .iter()
+                .all(|(a, b, _)| a.y == MARK && b.y == MARK)
+        );
+        let mut canvas = Canvas::default();
+        marks.draw(&mut canvas, 0.2);
+        let area: f64 = canvas
+            .triangles
+            .iter()
+            .map(|t| 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).length())
+            .sum();
+        assert!((area - 0.2 * (5.0 * 0.24 + 0.5)).abs() < 1e-12, "{area}");
     }
 }

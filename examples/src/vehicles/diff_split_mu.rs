@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     name: "diff_split_mu",
     about: "Five cars launch with their left wheels on ice; only the differentials and drivers differ.",
     look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and pulls hardest while its driver counter-steers against the yaw and it crabs toward the grippy tiles; without a driver the open car still runs straight, but the locked car yaws toward the ice side.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 28.0, 2.3, 0.42)),
     seconds: 5.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -308,11 +308,12 @@ impl Scene for Split {
             "t {:4.2} s   blue strips: ice, mu {ICE}   bare tiles: mu {ASPHALT}",
             self.time
         ));
-        for run in &self.runs {
+        let hues = ["pink", "teal", "blue", "amber", "red"];
+        for (run, hue) in self.runs.iter().zip(hues) {
             let v = run.car.velocity(&self.world).linear.x;
             let r = run.car.vehicle.readout();
             canvas.text(format!(
-                "{:18}  speed {:5.2} m/s  heading {:+6.1} deg  slip L {:4.2} R {:4.2}  engine {:4.2} of redline",
+                "{hue:5}  {:18}  speed {:5.2} m/s  heading {:+6.1} deg  slip L {:4.2} R {:4.2}  engine {:4.2} of redline",
                 run.name,
                 v,
                 run.heading(&self.world).to_degrees(),
