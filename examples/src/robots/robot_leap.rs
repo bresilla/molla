@@ -656,11 +656,8 @@ impl Scene for Leaper {
                 );
             }
         }
-        canvas.focus = Some(Vec3::new(
-            self.robot.view.x + 0.10,
-            self.robot.view.y - 0.07,
-            0.0,
-        ));
+        let at = self.robot.trunk_pose().position;
+        canvas.focus = Some(Vec3::new(at.x + 0.10, at.y - 0.07, 0.0));
         let i = self.next.min(self.leaps.len() - 1);
         let b = self.blocks;
         canvas.text(format!(

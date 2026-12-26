@@ -1,14 +1,14 @@
 use super::draw::{Surface, Triangle};
+use crate::harness::look::palette;
 use eframe::egui::Color32;
 use molla_math::{Quat, Transform, Vec3};
 use molla_solvers::airflow::Quadrotor;
 use std::f64::consts::{PI, TAU};
 
-const SHELL: Color32 = Color32::from_rgb(62, 68, 78);
-const CANOPY: Color32 = Color32::from_rgb(150, 160, 176);
-const MOTOR: Color32 = Color32::from_rgb(40, 44, 52);
-const BLADE: Color32 = Color32::from_rgb(28, 30, 36);
-const TIP: Color32 = Color32::from_rgb(255, 184, 91);
+const CANOPY: Color32 = palette::IVORY;
+const MOTOR: Color32 = palette::GRAPHITE;
+const BLADE: Color32 = Color32::from_rgb(84, 92, 106);
+const TIP: Color32 = palette::AMBER;
 const LENS: Color32 = Color32::from_rgb(20, 22, 28);
 
 /// Unit position of rotor `i` in the body frame (Z up): rotors sit at (+-1, +-1).
@@ -118,9 +118,9 @@ impl Body {
     }
 }
 
-/// Procedural quadrotor at the drone's pose: shell, arms, motors, skids, camera and two-blade
-/// rotors turned to each propeller's phase.
-pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
+/// Procedural quadrotor at the drone's pose: shell and front arms in `shell`, light rear arms and
+/// canopy, motors, skids, camera and two-blade rotors turned to each propeller's phase.
+pub fn mesh(drone: &Quadrotor, shell: Color32) -> Vec<Triangle> {
     let phases = drone
         .propellers
         .map(|id| drone.world.devices.propellers.reading(id).unwrap().phase);
@@ -129,17 +129,24 @@ pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
         drone.config.arm,
         drone.config.rotor_radius,
         phases,
+        shell,
     )
 }
 
 /// The same quadrotor at any pose and size, its rotors turned to `phases`.
-pub fn airframe(pose: Transform, arm: f64, rotor: f64, phases: [f64; 4]) -> Vec<Triangle> {
+pub fn airframe(
+    pose: Transform,
+    arm: f64,
+    rotor: f64,
+    phases: [f64; 4],
+    shell: Color32,
+) -> Vec<Triangle> {
     let mut body = Body {
         pose,
         out: Vec::new(),
     };
     let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z) * arm;
-    body.ellipsoid(Vec3::ZERO, at(0.46, 0.27, 0.14), SHELL);
+    body.ellipsoid(Vec3::ZERO, at(0.46, 0.27, 0.14), shell);
     body.ellipsoid(at(-0.04, 0.0, 0.09), at(0.30, 0.18, 0.07), CANOPY);
     body.ellipsoid(at(0.44, 0.0, -0.07), Vec3::splat(0.06 * arm), LENS);
     for side in [-1.0, 1.0] {
@@ -161,7 +168,8 @@ pub fn airframe(pose: Transform, arm: f64, rotor: f64, phases: [f64; 4]) -> Vec<
     for (i, phase) in phases.into_iter().enumerate() {
         let centre = hub(i) * arm;
         let root = Vec3::new(0.28 * hub(i).x, 0.14 * hub(i).y, 0.0) * arm;
-        body.cylinder(root, centre, 0.045 * arm, SHELL);
+        let paint = if hub(i).x > 0.0 { shell } else { CANOPY };
+        body.cylinder(root, centre, 0.045 * arm, paint);
         body.cylinder(
             centre - at(0.0, 0.0, 0.07),
             centre + at(0.0, 0.0, 0.06),
@@ -185,7 +193,7 @@ mod tests {
     fn procedural_drone_is_finite_unit_normal_and_sized_by_its_config() {
         let drone = Quadrotor::new(Vec3::Y * 3.0, Default::default()).unwrap();
         let pose = drone.pose().unwrap();
-        let triangles = mesh(&drone, 0.0);
+        let triangles = mesh(&drone, palette::CORAL);
         assert!(triangles.len() > 1000);
         let reach = drone.config.arm * std::f64::consts::SQRT_2 + drone.config.rotor_radius;
         let local: Vec<_> = triangles
@@ -228,7 +236,7 @@ mod tests {
     fn rotor_blades_follow_the_propeller_phase() {
         let mut drone = Quadrotor::new(Vec3::Y * 3.0, Default::default()).unwrap();
         let tips = |drone: &Quadrotor| -> Vec<Vec3> {
-            mesh(drone, 0.0)
+            mesh(drone, palette::CORAL)
                 .iter()
                 .filter(|t| t.color == TIP)
                 .flat_map(|t| t.p)
