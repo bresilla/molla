@@ -350,6 +350,7 @@ impl Scene for Excavator {
                 eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0]],
+                solid: &[],
                 mirror: false,
             },
         );

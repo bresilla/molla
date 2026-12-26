@@ -317,6 +317,7 @@ impl Scene for Drum {
                 eye: SPEC.view.eye(self.clock),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[2, 0]],
+                solid: &[],
                 mirror: false,
             },
         );
