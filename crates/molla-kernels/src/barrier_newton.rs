@@ -77,6 +77,9 @@ pub struct BarrierGpuParams {
     pub newton_tol: f32,
     pub max_newton_iters: usize,
     pub cg_iters: usize,
+    /// Change of the energy, relative to the energy, below which an accepted step ends the
+    /// Newton solve; 0 turns this off.
+    pub settle_energy: f32,
     pub gravity: [f32; 3],
     /// μ_s = scale·μ_k, scale ≥ 1, μ_k from the [`BarrierGpuFriction`] table.
     pub friction_mu_s_scale: f32,
@@ -113,6 +116,7 @@ impl Default for BarrierGpuParams {
             newton_tol: 1.0e-2,
             max_newton_iters: 12,
             cg_iters: 60,
+            settle_energy: 1.0e-5,
             gravity: [0.0, -9.81, 0.0],
             friction_mu_s_scale: 1.0,
             friction_epsv: 1.0e-3,
@@ -135,8 +139,12 @@ pub struct BarrierGpuStats {
     /// Smallest gap at any ACCEPTED iterate this step.
     pub min_gap: f32,
     pub energy: f32,
+    /// The solve reached `max_newton_iters` above `newton_tol`.
     pub hit_iter_cap: bool,
-    /// ‖∇E‖∞ over the Newton scale `mass_max·d̂` at the last evaluated iterate.
+    /// The solve ended above `newton_tol` because no trial of the line search lowered the
+    /// energy, or an accepted step changed it by less than `settle_energy` of itself.
+    pub stalled: bool,
+    /// ‖∇E‖∞ over the Newton scale `mass_max·d̂` at the final iterate.
     pub residual: f32,
 }
 
@@ -1189,6 +1197,7 @@ impl BarrierNewtonGpu {
         let scale = (self.mass_max * self.params.dhat).max(1.0e-20);
         let tol = self.params.newton_tol * scale;
 
+        let mut settled = false;
         for it in 0..=newton_budget {
             // Rebuild the self-pair active set ON DEVICE, then
             // gradient + baseline energy/gap/grad_inf (α = 0 trial).
@@ -1242,6 +1251,10 @@ impl BarrierNewtonGpu {
                 stats.newton_iters = it;
                 stats.energy = e0;
                 return self.finish_step(h, stats);
+            }
+            if settled {
+                stats.stalled = true;
+                break;
             }
             if it == newton_budget {
                 stats.hit_iter_cap = true;
@@ -1327,17 +1340,12 @@ impl BarrierNewtonGpu {
                 alpha *= 0.5;
             }
             if !accepted {
-                stats.hit_iter_cap = true;
+                stats.stalled = true;
                 break;
             }
-            // f32 noise-floor exit: when an accepted step no longer
-            // buys meaningful energy decrease, further Newton
-            // iterations only pump line-search noise into velocities
-            // (measured: raising the iteration budget made settling
-            // WORSE, 0.114 → 0.187 m/s jitter). Stop at the floor.
-            if (e0 - e_new).abs() <= 1.0e-5 * e0.abs().max(1.0e-12) {
-                break;
-            }
+            // A step that barely changes the energy ends the solve once the residual at the
+            // new iterate is taken.
+            settled = (e0 - e_new).abs() <= self.params.settle_energy * e0.abs().max(1.0e-12);
         }
         self.finish_step(h, stats)
     }

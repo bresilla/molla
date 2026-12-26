@@ -284,7 +284,8 @@ fn a_plane_still_stops_a_falling_box() {
 
 /// A 9 by 9 spring cloth pinned at two corners starts to swing down: under a one-iteration
 /// Newton budget every step stops short of the tolerance and is counted with its residual
-/// above `newton_tol`, while the default budget converges every step at or below it.
+/// above `newton_tol`, while the default budget converges every step at or below it. Under
+/// either budget a step is counted exactly when its residual ends above the tolerance.
 #[test]
 fn unconverged_steps_are_counted_with_their_residual() {
     let mut b = ModelBuilder::new();
@@ -303,41 +304,42 @@ fn unconverged_steps_are_counted_with_their_residual() {
     b.pin_particle(first);
     b.pin_particle(first + 8);
     let model = b.build().unwrap();
-    let mut capped = BarrierSolver::new().with_params(BarrierParams {
-        max_newton_iters: 1,
-        ..BarrierParams::default()
+    let (control, contacts) = (model.control(), Contacts::with_capacity(1));
+    let mut solvers = [1, BarrierParams::default().max_newton_iters].map(|max_newton_iters| {
+        BarrierSolver::new().with_params(BarrierParams {
+            max_newton_iters,
+            ..BarrierParams::default()
+        })
     });
-    run(
-        &model,
-        &mut capped,
-        model.state().unwrap(),
-        8,
-        1.0 / 60.0,
-        |_| {},
-    );
-    let mut full = BarrierSolver::new();
-    run(
-        &model,
-        &mut full,
-        model.state().unwrap(),
-        8,
-        1.0 / 60.0,
-        |_| {},
-    );
+    for solver in &mut solvers {
+        let (mut state, mut next) = (model.state().unwrap(), model.state().unwrap());
+        for step in 0..8 {
+            let before = solver.unconverged_steps;
+            Solver::step(
+                solver,
+                &model,
+                &state,
+                &control,
+                &contacts,
+                1.0 / 60.0,
+                &mut next,
+            )
+            .unwrap();
+            std::mem::swap(&mut state, &mut next);
+            let above = solver.last_residual > solver.params.newton_tol;
+            assert_eq!(
+                solver.unconverged_steps > before,
+                above,
+                "step {step}: residual {:.3e}",
+                solver.last_residual
+            );
+        }
+    }
+    let [capped, full] = solvers;
     eprintln!(
         "one iteration: {} unconverged, residual {:.3e}; default: {} unconverged, residual {:.3e}",
         capped.unconverged_steps, capped.last_residual, full.unconverged_steps, full.last_residual
     );
     assert_eq!(capped.unconverged_steps, 8);
-    assert!(
-        capped.last_residual > capped.params.newton_tol,
-        "residual {}",
-        capped.last_residual
-    );
     assert_eq!(full.unconverged_steps, 0);
-    assert!(
-        full.last_residual <= full.params.newton_tol,
-        "residual {}",
-        full.last_residual
-    );
 }

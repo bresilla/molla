@@ -47,10 +47,28 @@ volumes, positive-slope friction.
   step. The GPU still caps every vertex at `α·|p| ≤ d̂` per iterate,
   which with its 12-iteration budget limits a step's travel to 12·d̂:
   0.72 m/s at 60 steps a second. Open.
-- **Convergence report**: a step that ends at `max_newton_iters` or in
-  a stalled line search is counted in
-  `BarrierSolver::unconverged_steps`, with the final ‖∇E‖∞ over the
-  Newton scale in `last_residual` on both backends.
+- **Convergence report**: every step that ends with its residual above
+  the tolerance is counted in `BarrierSolver::unconverged_steps`,
+  whether it reached the iteration cap or its line search stalled, and
+  `stalled_steps` counts the stalls apart. `last_residual` holds the
+  final ‖∇E‖∞ over the Newton scale on both backends. The GPU also ends
+  a solve when an accepted step changes the energy by less than
+  `GpuNewton::settle_energy` (1e-5) of itself, after taking the residual
+  at the new iterate; above the tolerance that is a stall.
+
+  **The GPU barrier is not converged at its defaults.** On a limp
+  0.2 m sheet clamped along one edge (8 by 8 nodes, 1 MPa, 0.5 mm,
+  120 steps a second), 953 of 960 steps end above `GpuNewton::tol`
+  (1e-2). 927 stall at the energy exit, with a median residual of
+  2.7e-2, one in ten above 9.9e-2 and the worst at 0.40; 26 reach the
+  12-iteration cap. The sheet comes to rest where the CPU's does (a
+  drop of 0.1713 m against 0.1711 m over the last 2 s of 8 s), but it
+  swings ahead of it: 0.5 s in, its free edge has dropped 0.148 m
+  against the CPU's 0.113 m. Given 60 iterations to 1e-3 with the
+  energy exit off, it drops 0.1127 m at 0.5 s and 0.1419 m at 0.25 s,
+  against 0.113 m and 0.142 m, at about 11 times the default's 5.5
+  iterations a step; even then every step ends between 5e-3 and 6e-2.
+  Near the solution an f32 line search cannot see the energy fall.
 - **Volumetric tets**: `½k_v(V−V₀)²` with exact volume gradients.
 - **Cloth shells**: the model's cloth membranes run as constitutive
   elements, and its dihedral hinges as `½ Σ K_ij (θ_i − θ̄_i)(θ_j − θ̄_j)`

@@ -240,6 +240,9 @@ pub struct BarrierStepStats {
     /// True when the Newton loop hit `max_newton_iters` before the
     /// gradient tolerance.
     pub hit_iter_cap: bool,
+    /// True when the Newton loop ended above the tolerance because no trial of the line
+    /// search lowered the energy.
+    pub stalled: bool,
     /// Conjugate-gradient iterations over every Newton iteration.
     pub cg_iters: usize,
     /// Final ‖∇E‖∞ over the Newton scale `m_max·d̂`; a converged step ends at or below
@@ -1726,10 +1729,7 @@ impl BarrierShell {
                 alpha *= 0.5;
             }
             if !accepted {
-                // Gradient is descent-aligned by construction (PD
-                // operator); a full backtracking failure means we're
-                // at numerical stagnation — stop with what we have.
-                stats.hit_iter_cap = true;
+                stats.stalled = true;
                 break;
             }
             // Invariant bookkeeping at the ACCEPTED iterate.
@@ -2107,7 +2107,7 @@ impl BarrierShell {
                 alpha *= 0.5;
             }
             if !accepted {
-                stats.hit_iter_cap = true;
+                stats.stalled = true;
                 break;
             }
             let gap_now = {
