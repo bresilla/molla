@@ -213,7 +213,7 @@ impl Scene for Hammock {
                     Vec3::new(x, 0.0, z),
                     Vec3::new(x, HEIGHT, z),
                     0.015,
-                    palette::AMBER,
+                    palette::VIOLET,
                 );
             }
         }
