@@ -372,11 +372,42 @@ impl Engine {
     }
 }
 
-fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine> {
+/// The process-wide wgpu instance for `backends`, created on first use.
+fn shared_instance(backends: wgpu::Backends) -> wgpu::Instance {
+    static INSTANCES: Mutex<Vec<(wgpu::Backends, wgpu::Instance)>> = Mutex::new(Vec::new());
+    let mut instances = INSTANCES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, instance)) = instances.iter().find(|(b, _)| *b == backends) {
+        return instance.clone();
+    }
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
+    instances.push((backends, instance.clone()));
+    instance
+}
+
+/// Refuses a software `chosen` adapter while `hardware` names a hardware one.
+fn admit_adapter(chosen: &AdapterInfo, hardware: Option<&str>) -> Result<()> {
+    match hardware {
+        Some(name) if chosen.is_software => Err(Error::Gpu(format!(
+            "software adapter {} chosen while hardware adapter {name} is available",
+            chosen.name
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// Prints the software adapter's name the first time the process uses one.
+fn note_software_adapter(name: &str) {
+    static NOTED: AtomicBool = AtomicBool::new(false);
+    if !NOTED.swap(true, Ordering::Relaxed) {
+        eprintln!("molla: running on software adapter {name}");
+    }
+}
+
+fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine> {
+    let instance = shared_instance(backends);
 
     let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         apply_limit_buckets: false,
@@ -387,6 +418,15 @@ fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine
     .map_err(|e| Error::Gpu(format!("no compatible wgpu adapter: {e}")))?;
 
     let adapter_info = AdapterInfo::from_wgpu(adapter.get_info());
+    if adapter_info.is_software {
+        let hardware = pollster::block_on(instance.enumerate_adapters(backends))
+            .into_iter()
+            .map(|a| a.get_info())
+            .find(|info| info.device_type != wgpu::DeviceType::Cpu)
+            .map(|info| info.name);
+        admit_adapter(&adapter_info, hardware.as_deref())?;
+        note_software_adapter(&adapter_info.name);
+    }
 
     // Request whatever this adapter natively supports — `downlevel_defaults`
     // caps storage buffers at 4 per stage, which we exceed in the rigid-body
@@ -458,6 +498,105 @@ mod loss_tests {
                 .to_string()
                 .contains("first loss")
         );
+    }
+
+    fn adapter(name: &str, is_software: bool) -> AdapterInfo {
+        AdapterInfo {
+            vendor: 0,
+            name: name.into(),
+            backend: "Vulkan".into(),
+            is_software,
+            driver: String::new(),
+            driver_info: String::new(),
+        }
+    }
+
+    #[test]
+    fn software_adapter_is_refused_while_a_hardware_one_is_listed() {
+        let error = admit_adapter(&adapter("llvmpipe", true), Some("RTX"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("llvmpipe") && error.contains("RTX"),
+            "{error}"
+        );
+    }
+
+    /// Admits a software adapter when enumerate_adapters lists no hardware one, which also
+    /// holds once an exhausted NVIDIA ICD has stopped listing its adapter, so the refusal
+    /// covers only a software pick while hardware is still listed.
+    #[test]
+    fn software_adapter_is_admitted_when_no_hardware_is_listed() {
+        assert!(admit_adapter(&adapter("llvmpipe", true), None).is_ok());
+        assert!(admit_adapter(&adapter("RTX", false), Some("RTX")).is_ok());
+        assert!(admit_adapter(&adapter("RTX", false), None).is_ok());
+    }
+
+    /// Device memory this process holds, in MiB, when `nvidia-smi` lists it.
+    fn process_memory_mib() -> Option<u64> {
+        let output = std::process::Command::new("nvidia-smi")
+            .args([
+                "--query-compute-apps=pid,used_memory",
+                "--format=csv,noheader,nounits",
+            ])
+            .output()
+            .ok()?;
+        let pid = std::process::id().to_string();
+        String::from_utf8(output.stdout)
+            .ok()?
+            .lines()
+            .filter_map(|line| line.split_once(','))
+            .find(|(p, _)| p.trim() == pid)?
+            .1
+            .trim()
+            .parse()
+            .ok()
+    }
+
+    /// Creates and drops 48 engines one after another with none kept alive, past the
+    /// roughly 22 releases of the last wgpu Instance after which the NVIDIA ICD stops
+    /// listing its adapter. Every engine must match the first one's adapter kind, and this
+    /// process's device memory with one engine alive must return to its first value.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires GPU; run via make test-engine-adapter-gpu"]
+    fn gpu_engines_keep_their_adapter_and_release_memory_when_dropped() {
+        let open = |round: usize, software: Option<bool>| {
+            let engine = Engine::new_gpu().unwrap();
+            drop(
+                engine
+                    .device()
+                    .unwrap()
+                    .create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("engine churn"),
+                        size: 16 << 20,
+                        usage: wgpu::BufferUsages::STORAGE,
+                        mapped_at_creation: false,
+                    }),
+            );
+            let info = engine.adapter_info().unwrap();
+            if let Some(software) = software {
+                assert_eq!(info.is_software, software, "round {round}: {}", info.name);
+            }
+            engine
+        };
+        let first = open(0, None);
+        let software = first.adapter_info().unwrap().is_software;
+        let baseline = process_memory_mib();
+        drop(first);
+        for round in 1..48 {
+            drop(open(round, Some(software)));
+        }
+        let last = open(48, Some(software));
+        let after = process_memory_mib();
+        eprintln!("process device memory {baseline:?} MiB before, {after:?} MiB after");
+        if let (Some(before), Some(after)) = (baseline, after) {
+            assert!(
+                after <= before + 64,
+                "{before} MiB before, {after} MiB after"
+            );
+        }
+        assert!(last.check_device().is_ok());
     }
 }
 

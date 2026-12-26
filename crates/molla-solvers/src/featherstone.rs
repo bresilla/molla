@@ -102,6 +102,9 @@ pub struct JointEffort {
     /// Gains of the implicit drive and brake rows that ended inside their bounds.
     pub(crate) drive_gain: Real,
     pub(crate) brake_gain: Real,
+    /// Laws of the implicit drive and brake rows, for row solves that follow.
+    pub(crate) drive_law: Option<crate::joint_drives::DriveLaw>,
+    pub(crate) brake_law: Option<crate::joint_drives::DriveLaw>,
 }
 
 /// Time integration of the articulated CPU substep.
@@ -1378,6 +1381,9 @@ impl FeatherstoneSolver {
                 crate::joint_mass::MassSeed::new(model)
             };
             constraints(self, &scratch, state_out, sub_dt, &response)?;
+            for reading in &mut self.contact_forces {
+                reading.normal_impulse = reading.normal_force * sub_dt;
+            }
             state_out.body_f.host_mut()?.copy_from_slice(&persistent);
             samples.append(&mut self.contact_forces);
             self.accumulate_efforts(&mut efforts, 1.0 / n as Real);
@@ -1398,7 +1404,12 @@ impl FeatherstoneSolver {
         dt: Real,
         selected: Option<&[bool]>,
         seed: Option<&crate::joint_mass::MassSeed<'_>>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
+        let mask: Vec<_> = (0..scene.model().articulation_count)
+            .map(|art| selected.is_none_or(|mask| mask[art]))
+            .collect();
+        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         // Held implicit rows resist the correction as `dt·gain` on their rate.
         let implicit: Option<Vec<Real>> = (self.substep_efforts.len()
             == scene.model().joint_dof_total
@@ -1412,10 +1423,6 @@ impl FeatherstoneSolver {
                 .map(|e| dt * (e.drive_gain + e.brake_gain))
                 .collect()
         });
-        let mask: Vec<_> = (0..scene.model().articulation_count)
-            .map(|art| selected.is_none_or(|mask| mask[art]))
-            .collect();
-        let integrated = self.integrated(scene.model(), input, output, dt, &mask)?;
         let before = output.joint_qd.host()?.to_vec();
         let mut readings = crate::mixed_constraints::apply(
             scene,
@@ -1426,15 +1433,23 @@ impl FeatherstoneSolver {
             selected,
             seed,
             implicit.as_deref(),
+            &self.substep_efforts,
+            loops,
         )?;
-        if implicit.is_some() {
-            // Their torques follow the corrected rates.
+        if implicit.is_some() || !readings.couplings.is_empty() {
+            // Their torques follow the corrected rates, or the coupled rows' impulses.
+            let coupled: std::collections::BTreeSet<usize> =
+                readings.couplings.iter().map(|(row, _)| row.dof).collect();
             let after = output.joint_qd.host()?;
             for (dof, effort) in self.substep_efforts.iter_mut().enumerate() {
+                if implicit.is_none() || coupled.contains(&dof) {
+                    continue;
+                }
                 let change = after[dof] - before[dof];
                 effort.drive -= effort.drive_gain * change;
                 effort.brake -= effort.brake_gain * change;
             }
+            crate::joint_drives::absorb(&mut self.substep_efforts, &readings.couplings, dt);
             self.joint_efforts.clone_from(&self.substep_efforts);
         }
         readings.rows.absorb(self.drift_cpu_mode(
@@ -1558,6 +1573,7 @@ impl FeatherstoneSolver {
         seed: &crate::joint_mass::MassSeed<'_>,
         common: bool,
         selected: Option<&[bool]>,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<(
         crate::distance_constraints::ConstraintReadings,
         Option<State>,
@@ -1568,25 +1584,36 @@ impl FeatherstoneSolver {
                 output.clone_host()?,
                 self.contact_forces.clone(),
                 cache.clone(),
+                (self.substep_efforts.clone(), self.joint_efforts.clone()),
             ))
         } else {
             None
         };
-        let mut readings =
-            self.correct_resting_cpu(scene, input, output, dt, Some(&resting), seed, common)?;
+        let mut readings = self.correct_resting_cpu(
+            scene,
+            input,
+            output,
+            dt,
+            Some(&resting),
+            seed,
+            common,
+            loops,
+        )?;
         match self.correct_impact_cpu(cache, scene, input, output, dt, &mut readings, selected)? {
             Impact::Applied(reference) => return Ok((readings, Some(*reference))),
             Impact::Absent => return Ok((readings, None)),
             Impact::Stalled => {}
         }
-        let (state, forces, before) = saved.ok_or_else(|| {
+        let (state, forces, before, (substep, efforts)) = saved.ok_or_else(|| {
             Error::Solver("stalled impact without impacting articulations".into())
         })?;
         *cache = before;
         output.copy_host_from(&state)?;
         self.contact_forces = forces;
+        self.substep_efforts = substep;
+        self.joint_efforts = efforts;
         let mut readings =
-            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common)?;
+            self.correct_resting_cpu(scene, input, output, dt, selected, seed, common, loops)?;
         readings.rows.stalled_impacts += 1;
         Ok((readings, None))
     }
@@ -1603,9 +1630,10 @@ impl FeatherstoneSolver {
         selected: Option<&[bool]>,
         seed: &crate::joint_mass::MassSeed<'_>,
         common: bool,
+        loops: &[crate::loop_forces::LoopRow],
     ) -> Result<crate::distance_constraints::ConstraintReadings> {
         if common {
-            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed))
+            self.correct_mixed_cpu(scene, input, output, dt, selected, Some(seed), loops)
         } else {
             crate::distance_constraints::apply_selected(scene, self, input, output, dt, selected)
         }
@@ -1628,8 +1656,10 @@ impl FeatherstoneSolver {
             dt,
             &mut self.contact_forces,
             readings,
+            &mut self.substep_efforts,
             selected,
         )? {
+            self.joint_efforts.clone_from(&self.substep_efforts);
             let model = scene.model();
             let mut projected = input.clone_host()?;
             projected.joint_qd.host_mut()?.fill(0.);
@@ -2238,8 +2268,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     crate::body_wrenches::add_control(control, &mut body_f_in)?;
     crate::body_wrenches::add_global_damping(model, state_out, dt, &mut body_f_in)?;
     crate::joint_compliance::apply(model, state_out, &motor_inertias, dt, &mut body_f_in)?;
-    *contact_forces =
-        crate::penalty_contact::eval_normal_contacts(model, state_out, contacts, &mut body_f_in)?;
+    *contact_forces = crate::penalty_contact::eval_normal_contacts(model, state_out, contacts)?;
     if let Some(active) = activation {
         active.filter_readings(model, contact_forces)?;
         if !active.joints.iter().any(|&selected| selected) {
@@ -3196,8 +3225,14 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     joint_mass.export(mass_seed)?;
 
     if !defer_constraints
-        && let Some(stats) =
-            crate::contact_friction::apply(model, state_out, &mut qd_new, dt, contact_forces)?
+        && let Some(stats) = crate::contact_friction::apply(
+            model,
+            state_out,
+            &mut qd_new,
+            dt,
+            contact_forces,
+            efforts,
+        )?
     {
         row_stats.absorb(stats);
         let corrected = qd_new.clone();

@@ -4,8 +4,9 @@ use crate::{
     articulated_response::ArticulatedResponse,
     contact_friction,
     distance_constraints::{self, ConstraintReadings, DistanceBound},
+    featherstone::JointEffort,
     joint_mass::MassSeed,
-    penalty_contact::{ContactForce, FrictionRegime},
+    penalty_contact::ContactForce,
     rigid_rows::{self, Domain, Projection, RowSolveStats},
 };
 use molla_core::{Error, Result};
@@ -33,6 +34,11 @@ pub(crate) fn needed(scene: &RigidScene) -> Result<bool> {
         || scene
             .cone_joints()
             .any(|(id, j, _)| distance_constraints::enabled(scene, id, j))
+        || scene.loop_joints().any(|(id, j)| {
+            j.kind != molla_sim::JointType::Distance
+                && scene.joint_softness(id).ok().flatten().is_some()
+                && distance_constraints::enabled(scene, id, j)
+        })
     {
         return Ok(true);
     }
@@ -110,6 +116,8 @@ pub(crate) fn apply(
     selected: Option<&[bool]>,
     seed: Option<&MassSeed<'_>>,
     implicit: Option<&[Real]>,
+    efforts: &[JointEffort],
+    loops: &[crate::loop_forces::LoopRow],
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -150,7 +158,7 @@ pub(crate) fn apply(
     }
     if angular.is_empty() {
         return apply_iteration(
-            scene, input, output, dt, forces, selected, None, seed, implicit,
+            scene, input, output, dt, forces, selected, None, seed, implicit, efforts, loops,
         );
     }
     let stops = react_angular_stops(scene, input, output, dt, selected)?;
@@ -171,6 +179,8 @@ pub(crate) fn apply(
             Some(&prediction),
             seed,
             implicit,
+            efforts,
+            loops,
         )?;
         prediction.copy_from_slice(output.joint_qd.host()?);
         let q = input.joint_q.host()?;
@@ -260,6 +270,8 @@ fn apply_iteration(
     prediction: Option<&[Real]>,
     seed: Option<&MassSeed<'_>>,
     implicit: Option<&[Real]>,
+    efforts: &[JointEffort],
+    loops: &[crate::loop_forces::LoopRow],
 ) -> Result<ConstraintReadings> {
     let model = scene.model();
     let starts = model.articulation_start.host()?;
@@ -334,7 +346,17 @@ fn apply_iteration(
             members
         })
         .collect();
-    let mut parents: Vec<_> = (0..model.articulation_count + scalars.len()).collect();
+    let loop_arts: Vec<BTreeSet<usize>> = loops
+        .iter()
+        .map(|row| {
+            row.ends
+                .iter()
+                .filter_map(|(body, _)| owners[*body])
+                .collect()
+        })
+        .collect();
+    let loop_node = model.articulation_count + scalars.len();
+    let mut parents: Vec<_> = (0..loop_node + loops.len()).collect();
     for members in &contact_arts {
         if let Some(&first) = members.first() {
             for &member in members {
@@ -347,7 +369,12 @@ fn apply_iteration(
             join(&mut parents, model.articulation_count + i, member);
         }
     }
-    let mut islands = BTreeMap::<usize, (Vec<usize>, Vec<usize>)>::new();
+    for (i, members) in loop_arts.iter().enumerate() {
+        for &member in members {
+            join(&mut parents, loop_node + i, member);
+        }
+    }
+    let mut islands = BTreeMap::<usize, (Vec<usize>, Vec<usize>, Vec<usize>)>::new();
     for (i, members) in contact_arts.iter().enumerate() {
         if let Some(&first) = members.first() {
             islands.entry(root(&parents, first)).or_default().0.push(i);
@@ -360,139 +387,241 @@ fn apply_iteration(
             .1
             .push(i);
     }
-    let mut response = match seed {
-        Some(seed) => ArticulatedResponse::seeded(model, input, seed)?,
-        None => ArticulatedResponse::new(model, input),
-    };
-    if let Some(inertia) = implicit {
-        response = response.plus_joint_inertia(inertia);
+    for (i, members) in loop_arts.iter().enumerate() {
+        if !members.is_empty() && selected.is_none_or(|mask| members.iter().all(|&a| mask[a])) {
+            islands
+                .entry(root(&parents, loop_node + i))
+                .or_default()
+                .2
+                .push(i);
+        }
     }
+    let fresh = || -> Result<ArticulatedResponse<'_>> {
+        Ok(match seed {
+            Some(seed) => ArticulatedResponse::seeded(model, input, seed)?,
+            None => ArticulatedResponse::new(model, input),
+        })
+    };
+    let mut plain = None;
+    let mut held = match implicit {
+        Some(inertia) => Some(fresh()?.plus_joint_inertia(inertia)),
+        None => None,
+    };
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
-    for (contact_ids, scalar_ids) in islands.into_values() {
-        let scalar_start = 2 * contact_ids.len();
-        let count = scalar_start + scalar_ids.len();
-        let mut free = Vec::with_capacity(count);
-        let mut domains = Vec::with_capacity(contact_ids.len() + scalar_ids.len());
-        let mut members = BTreeSet::new();
-        for &id in &contact_ids {
-            let contact = &contacts[id];
-            let force = &forces[contact.reading];
-            free.extend(contact.rates);
-            domains.push(Domain::Disk {
-                static_cap: force.static_friction * force.normal_force * dt,
-                dynamic_cap: force.friction * force.normal_force * dt,
-                moving: contact.moving,
-            });
-            members.extend(&contact_arts[id]);
-        }
-        for &id in &scalar_ids {
-            let scalar = &scalars[id];
-            free.push(scalar.rate - scalar.target + scalar.curvature / dt);
-            domains.push(if let Some(feedback) = scalar.feedback {
-                Domain::Interval {
-                    lower: feedback.impulses[0],
-                    upper: feedback.impulses[1],
-                }
-            } else if scalar.bound == DistanceBound::Equality {
-                Domain::Bilateral
-            } else {
-                Domain::Nonnegative
-            });
-            members.extend(&scalar_arts[id]);
-        }
-        let mut projections = Vec::new();
-        for &art in &members {
-            let first = offsets[starts[art] as usize] as usize;
-            let n = offsets[starts[art + 1] as usize] as usize - first;
-            if n == 0 {
-                continue;
-            }
-            let mut projection = Projection::new(art, first, n);
+    for (contact_ids, scalar_ids, loop_ids) in islands.into_values() {
+        // Contact islands carry held drives as coupling rows, others as joint inertia.
+        let response = match (&mut held, contact_ids.is_empty()) {
+            (Some(held), true) => held,
+            _ => match &mut plain {
+                Some(plain) => plain,
+                slot => slot.insert(fresh()?),
+            },
+        };
+        let friction = contact_ids.iter().any(|&id| contacts[id].friction);
+        let mut normals: Option<Vec<Real>> = None;
+        let mut pins = crate::joint_drives::Pins::new();
+        let mut passes = 0;
+        loop {
+            let normal = |c: usize| normals.as_ref().map(|n| n[c]);
+            let mut bases = Vec::with_capacity(contact_ids.len());
+            let mut scalar_start = 0;
             for (c, &id) in contact_ids.iter().enumerate() {
-                for d in 0..2 {
-                    let ends = &contacts[id].ends[d];
-                    if ends.iter().any(|(body, _)| owners[*body] == Some(art)) {
-                        let row = projection.row_mut(2 * c + d);
-                        project(&mut response, &owners, art, ends, row)?;
+                bases.push(scalar_start);
+                scalar_start += contacts[id].width(normal(c));
+            }
+            let loop_start = scalar_start + scalar_ids.len();
+            let count = loop_start + loop_ids.len();
+            let mut free = Vec::with_capacity(count);
+            let mut domains = Vec::with_capacity(contact_ids.len() + scalar_ids.len());
+            let mut softness = vec![0.; count];
+            let mut members = BTreeSet::new();
+            for (c, &id) in contact_ids.iter().enumerate() {
+                let contact = &contacts[id];
+                free.extend_from_slice(&contact.free[..contact.width(normal(c))]);
+                softness[bases[c]] = contact.softness;
+                contact.domains(&forces[contact.reading], normal(c), &mut domains);
+                members.extend(&contact_arts[id]);
+            }
+            for &id in &scalar_ids {
+                let scalar = &scalars[id];
+                free.push(scalar.rate - scalar.target + scalar.curvature / dt);
+                domains.push(if let Some(feedback) = scalar.feedback {
+                    Domain::Interval {
+                        lower: feedback.impulses[0],
+                        upper: feedback.impulses[1],
+                    }
+                } else if scalar.bound == DistanceBound::Equality {
+                    Domain::Bilateral
+                } else {
+                    Domain::Nonnegative
+                });
+                members.extend(&scalar_arts[id]);
+            }
+            for (l, &id) in loop_ids.iter().enumerate() {
+                let (rate, compliance, bounds) = loops[id].row(dt);
+                free.push(rate);
+                softness[loop_start + l] = compliance;
+                domains.push(Domain::Interval {
+                    lower: bounds[0],
+                    upper: bounds[1],
+                });
+                members.extend(&loop_arts[id]);
+            }
+            let couplings: Vec<_> = if contact_ids.is_empty() {
+                Vec::new()
+            } else {
+                members
+                    .iter()
+                    .flat_map(|&art| {
+                        let first = offsets[starts[art] as usize] as usize;
+                        let last = offsets[starts[art + 1] as usize] as usize;
+                        crate::joint_drives::couplings(efforts, first..last, &predicted, dt, &pins)
+                    })
+                    .collect()
+            };
+            let start = input.joint_qd.host()?;
+            for row in &couplings {
+                free.push(start[row.dof] + row.offset);
+                softness.push(row.softness);
+                domains.push(Domain::Interval {
+                    lower: row.bounds[0],
+                    upper: row.bounds[1],
+                });
+            }
+            let mut projections = Vec::new();
+            for &art in &members {
+                let first = offsets[starts[art] as usize] as usize;
+                let n = offsets[starts[art + 1] as usize] as usize - first;
+                if n == 0 {
+                    continue;
+                }
+                let mut projection = Projection::new(art, first, n);
+                for (c, &id) in contact_ids.iter().enumerate() {
+                    for d in 0..contacts[id].width(normal(c)) {
+                        let ends = &contacts[id].ends[d];
+                        if ends.iter().any(|(body, _)| owners[*body] == Some(art)) {
+                            let row = projection.row_mut(bases[c] + d);
+                            project(response, &owners, art, ends, row)?;
+                        }
                     }
                 }
+                for (s, &id) in scalar_ids.iter().enumerate() {
+                    let row = &scalars[id];
+                    let direct = row
+                        .direct
+                        .filter(|(dof, _)| (first..first + n).contains(dof));
+                    if direct.is_none()
+                        && !row.ends.iter().any(|(body, _)| owners[*body] == Some(art))
+                    {
+                        continue;
+                    }
+                    let coef = projection.row_mut(scalar_start + s);
+                    project(response, &owners, art, &row.ends, coef)?;
+                    if let Some((dof, sign)) = direct {
+                        coef[dof - first] = sign;
+                    }
+                }
+                for (l, &id) in loop_ids.iter().enumerate() {
+                    let ends = &loops[id].ends;
+                    if ends.iter().any(|(body, _)| owners[*body] == Some(art)) {
+                        let coef = projection.row_mut(loop_start + l);
+                        project(response, &owners, art, ends, coef)?;
+                    }
+                }
+                for (r, row) in couplings.iter().enumerate() {
+                    if (first..first + n).contains(&row.dof) {
+                        projection.row_mut(count + r)[row.dof - first] = 1.0;
+                    }
+                }
+                projection.add_velocity(&predicted, start, &mut free);
+                projections.push(projection);
+            }
+            for (s, &id) in scalar_ids.iter().enumerate() {
+                if let Some(feedback) = scalars[id].feedback {
+                    softness[scalar_start + s] = feedback.diagonal;
+                }
+            }
+            let solution = rigid_rows::solve(response, &projections, &free, &domains, &softness)?;
+            readings.rows.absorb(solution.stats);
+            if friction && normals.is_none() {
+                normals = Some(bases.iter().map(|&b| solution.impulses[b]).collect());
+                continue;
+            }
+            let coupled: Vec<_> = couplings
+                .iter()
+                .copied()
+                .zip(solution.impulses[count..].iter().copied())
+                .collect();
+            // A pair whose drive crosses an end of its box solves again.
+            let after = |dof: usize| {
+                rates[dof]
+                    + projections
+                        .iter()
+                        .zip(&solution.rates)
+                        .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
+                        .map_or(0.0, |(p, delta)| delta[dof - p.first])
+            };
+            if passes < crate::joint_drives::PAIR_PASSES
+                && crate::joint_drives::settle(&coupled, after, &mut pins)
+            {
+                passes += 1;
+                continue;
+            }
+            readings.couplings.extend(coupled);
+            for (projection, delta) in projections.iter().zip(&solution.rates) {
+                for (c, value) in delta.iter().enumerate() {
+                    rates[projection.first + c] += value;
+                }
+            }
+            let mut domain = 0;
+            for (c, &id) in contact_ids.iter().enumerate() {
+                let contact = &contacts[id];
+                let disk = (contact.width(normal(c)) == 3)
+                    .then(|| (solution.dynamic[domain + 1], solution.sticking[domain + 1]));
+                domain += 1 + usize::from(disk.is_some());
+                contact.record(
+                    &mut forces[contact.reading],
+                    &solution.impulses[bases[c]..],
+                    disk,
+                    dt,
+                );
             }
             for (s, &id) in scalar_ids.iter().enumerate() {
                 let row = &scalars[id];
-                let direct = row
-                    .direct
-                    .filter(|(dof, _)| (first..first + n).contains(dof));
-                if direct.is_none() && !row.ends.iter().any(|(body, _)| owners[*body] == Some(art))
-                {
-                    continue;
-                }
-                let coef = projection.row_mut(scalar_start + s);
-                project(&mut response, &owners, art, &row.ends, coef)?;
-                if let Some((dof, sign)) = direct {
-                    coef[dof - first] = sign;
-                }
-            }
-            projection.add_velocity(&predicted, input.joint_qd.host()?, &mut free);
-            projections.push(projection);
-        }
-        let mut softness = vec![0.; count];
-        for (s, &id) in scalar_ids.iter().enumerate() {
-            if let Some(feedback) = scalars[id].feedback {
-                softness[scalar_start + s] = feedback.diagonal;
-            }
-        }
-        let solution = rigid_rows::solve(&mut response, &projections, &free, &domains, &softness)?;
-        readings.rows.absorb(solution.stats);
-        for (projection, delta) in projections.iter().zip(&solution.rates) {
-            for (c, value) in delta.iter().enumerate() {
-                rates[projection.first + c] += value;
-            }
-        }
-        for (c, &id) in contact_ids.iter().enumerate() {
-            let contact = &contacts[id];
-            let reading = &mut forces[contact.reading];
-            reading.tangent_impulse = contact.directions[0] * solution.impulses[2 * c]
-                + contact.directions[1] * solution.impulses[2 * c + 1];
-            reading.force_on_b += reading.tangent_impulse / dt;
-            reading.friction_regime = if solution.sticking[c] || !solution.dynamic[c] {
-                FrictionRegime::Sticking
-            } else {
-                FrictionRegime::Sliding
-            };
-            reading.applied_friction = if solution.dynamic[c] {
-                reading.friction
-            } else {
-                reading.static_friction
-            };
-            reading.acted = reading.force_on_b.length_squared() > 0.;
-        }
-        for (s, &id) in scalar_ids.iter().enumerate() {
-            let row = &scalars[id];
-            let impulse = solution.impulses[scalar_start + s];
-            if let Some(joint) = row.joint {
-                if row.rigid {
-                    let reading = readings.rigid.get_mut(&joint).unwrap();
-                    let vector = row.direction * (impulse / dt);
+                let impulse = solution.impulses[scalar_start + s];
+                if let Some(joint) = row.joint {
+                    if row.rigid {
+                        let reading = readings.rigid.get_mut(&joint).unwrap();
+                        let vector = row.direction * (impulse / dt);
+                        if row.cone {
+                            reading.angular += vector;
+                        } else {
+                            reading.linear += vector;
+                        }
+                        continue;
+                    }
                     if row.cone {
-                        reading.angular += vector;
+                        let reading = readings.cones.get_mut(&joint).unwrap();
+                        reading.torque += row.direction * (impulse / dt);
+                        reading.active |= impulse != 0. || row.bound == DistanceBound::Equality;
                     } else {
-                        reading.linear += vector;
-                    }
-                    continue;
-                }
-                if row.cone {
-                    let reading = readings.cones.get_mut(&joint).unwrap();
-                    reading.torque += row.direction * (impulse / dt);
-                    reading.active |= impulse != 0. || row.bound == DistanceBound::Equality;
-                } else {
-                    let reading = readings.distance.get_mut(&joint).unwrap();
-                    reading.force += row.direction * (impulse / dt);
-                    if impulse != 0. || row.bound == DistanceBound::Equality {
-                        reading.active = row.bound;
+                        let reading = readings.distance.get_mut(&joint).unwrap();
+                        reading.force += row.direction * (impulse / dt);
+                        if impulse != 0. || row.bound == DistanceBound::Equality {
+                            reading.active = row.bound;
+                        }
                     }
                 }
             }
+            readings.loops.extend(crate::loop_forces::continued(
+                loop_ids
+                    .iter()
+                    .enumerate()
+                    .map(|(l, &id)| (&loops[id], solution.impulses[loop_start + l])),
+                dt,
+            ));
+            break;
         }
     }
     if rates.iter().any(|v| !v.is_finite()) {

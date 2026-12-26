@@ -78,6 +78,10 @@ Each scene adds its own invariants:
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 
+`brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
+wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
+islands of 150 rows or more, and that count sets the cost after 3.5 s.
+
 ## Adding a scene
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep

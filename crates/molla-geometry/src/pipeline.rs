@@ -591,6 +591,7 @@ fn push_contacts_into(
     contacts.dist.extend(manifolds.iter().map(|m| m.separation));
     contacts.id.clear();
     contacts.id.extend_from_slice(ids);
+    contacts.law_force.clear();
     contacts.count = n as u32;
 
     build_body_contact_csr(contacts, model)?;

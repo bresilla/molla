@@ -94,14 +94,21 @@ fn large_wrenches_on_resting_boxes_hold_or_slide_without_failing_a_step() {
     let speed = world.scene.body_velocity(boxes[2]).unwrap().linear.x;
     let steps = 96;
     let mut worst: f64 = 0.0;
+    let (mut solves, mut newton) = (0, 0);
     for _ in 0..steps {
         world.step(DT).unwrap();
         let stats = world.row_stats();
         assert!(stats.solves > 0, "{stats:?}");
         worst = worst.max(stats.residual);
+        solves += stats.solves;
+        newton += stats.newton_iterations;
     }
-    eprintln!("worst residual {worst:e}");
+    eprintln!("worst residual {worst:e} solves {solves} newton {newton}");
     assert!(worst <= 1e-6, "relative row residual {worst:e}");
+    assert!(
+        newton <= 2 * solves,
+        "{newton} newton iterations over {solves} row solves"
+    );
     for k in 0..2 {
         let pose = world.scene.body_pose(boxes[k]).unwrap();
         let travel = (pose.position - start[k].position) * Vec3::new(1.0, 0.0, 1.0);
