@@ -12,7 +12,7 @@ mod orchard_sim;
 mod orchard_spray;
 
 use crate::harness::follow::CameraPath;
-use crate::harness::look::{overlay, palette};
+use crate::harness::look::{overlay, palette, plain_title};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
 
@@ -75,14 +75,14 @@ fn paint(ui: &mut egui::Ui, world: &Orchard, view: &mut draw::Camera, waves: boo
 
 /// Title, values and clock over the orchard; the values make room for a leaf close-up.
 fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool) {
-    let (title, about) = if world.spray.is_some() {
+    let (name, about) = if world.spray.is_some() {
         (
-            "Orchard spraying",
+            "ag_spray",
             "A spray drone stops over each tree and wets its leaves.",
         )
     } else {
         (
-            "Drone orchard",
+            "drone_orchard",
             "The air under a drone moves the leaves of the trees below it.",
         )
     };
@@ -94,7 +94,14 @@ fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool
             values.push(format!("wet leaves          {wet:6}"));
         }
     }
-    overlay(painter, rect, title, about, &values, world.time());
+    overlay(
+        painter,
+        rect,
+        &plain_title(name),
+        about,
+        &values,
+        world.time(),
+    );
 }
 
 fn report(
