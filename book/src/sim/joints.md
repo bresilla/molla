@@ -109,6 +109,14 @@ D6 joints encode **per-axis locks** by setting `lower == upper == 0`
 for the locked axes (no extra "locked" flag needed); the motion
 subspace builder drops those DoFs and the integrator skips them.
 
+Known limits:
+
+- `gpu_runtime_redundant_points_and_zero_caps_hold_under_load` and
+  `gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion` in
+  `tests/standalone_redundant_limits.rs`: GPU solver fault 512 from runtime_distance.wgsl; same site as
+  radial_point_zero_cap on develop; these two tests not yet compared with develop. Both stay ignored, and the
+  aggregate GPU recipes skip them through `PRIMITIVE_GPU_KNOWN`.
+
 ## Articulations
 
 A connected group of joints (one kinematic tree) is an **articulation**.

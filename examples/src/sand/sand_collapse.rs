@@ -5,7 +5,7 @@ use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
     name: "sand_collapse",
-    about: "Layered sand column of aspect ratio 3 collapsing in a frictionless channel (molla-granular).",
+    about: "A layered column of sand slumps into a wedge between smooth walls.",
     look_for: "the column slumps into a wedge; the runout lands near Lube et al. 2005, 1.9 a^(2/3) column widths.",
     view: View::Orbit {
         start: camera([0.16, 0.06, 0.03], 0.62, 0.3, 0.28),

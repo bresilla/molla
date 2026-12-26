@@ -224,7 +224,7 @@ fn build() -> Result<Box<dyn Scene>> {
         let body = rigid::body(&mut world, pose, mass, inertia)?;
         rigid::collider(&mut world, body, geometry, 0.6, 0.2)?;
     }
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let mut planes = vec![None; model.shape_count];

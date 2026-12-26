@@ -4,6 +4,7 @@ pub mod cartpole;
 pub mod chain_stairs;
 pub mod double_pendulum;
 pub mod four_bar;
+pub mod long_chain;
 pub mod pendulum;
 
 use crate::catalog::Entry;
@@ -14,4 +15,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&cartpole::SPEC),
     Entry::Scene(&four_bar::SPEC),
     Entry::Scene(&chain_stairs::SPEC),
+    Entry::Scene(&long_chain::SPEC),
 ];

@@ -11,8 +11,6 @@ struct Solution { impulse: vec2<f32>, slip: vec2<f32>, cap: f32, regime: u32, it
 @group(0) @binding(8) var<uniform> u: Params;
 @group(0) @binding(9) var<storage, read_write> diagnostics: array<vec4<u32>>;
 @group(0) @binding(10) var<storage, read> block_kinds: array<u32>;
-var<workgroup> wg_round: array<atomic<u32>, 64>;
-var<private> wg_lane: u32 = 0u;
 
 const INPUT: u32 = 65536u;
 const NONFINITE: u32 = 131072u;
@@ -29,8 +27,7 @@ fn block_kind(slot: u32) -> u32 {
 fn sread(index: u32) -> f32 { return scratch[index]; }
 fn swrite(index: u32, value: f32) { scratch[index] = value; }
 fn rounded(_index: u32, value: f32) -> f32 {
-    atomicStore(&wg_round[wg_lane], bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&wg_round[wg_lane]));
+    return opaque_round(u.islands, value);
 }
 
 fn residue_base(island: u32) -> u32 {
@@ -289,7 +286,8 @@ fn slip_at(island: u32, n: u32, row: u32, physical: u32) -> vec2<f32> {
             let total = rounded(round_slot, sum + value);
             let virtual_value = rounded(round_slot, total - sum);
             let virtual_sum = rounded(round_slot, total - virtual_value);
-            error += (sum - virtual_sum) + (value - virtual_value) + fma(g, impulse, -value);
+            error += rounded(round_slot, sum - virtual_sum) + rounded(round_slot, value - virtual_value)
+                + rounded(round_slot, fma(g, impulse, -value));
             sum = total;
         }
         if j%2u == 0u && block_kind(island*u.contacts+j/2u) != 0u {
@@ -299,8 +297,8 @@ fn slip_at(island: u32, n: u32, row: u32, physical: u32) -> vec2<f32> {
                 let low_total = rounded(round_slot,sum+low_value);
                 let virtual_low = rounded(round_slot,low_total-sum);
                 let virtual_high = rounded(round_slot,low_total-virtual_low);
-                error += (sum-virtual_high)+(low_value-virtual_low)
-                    + fma(g,low_imp,-low_value);
+                error += rounded(round_slot,sum-virtual_high)+rounded(round_slot,low_value-virtual_low)
+                    + rounded(round_slot,fma(g,low_imp,-low_value));
                 sum = low_total;
             }
         }
@@ -311,7 +309,8 @@ fn slip_at(island: u32, n: u32, row: u32, physical: u32) -> vec2<f32> {
                 let low_total=rounded(round_slot,sum+low_value);
                 let virtual_low=rounded(round_slot,low_total-sum);
                 let virtual_high=rounded(round_slot,low_total-virtual_low);
-                error+=(sum-virtual_high)+(low_value-virtual_low)+fma(g,low,-low_value);
+                error+=rounded(round_slot,sum-virtual_high)+rounded(round_slot,low_value-virtual_low)
+                    +rounded(round_slot,fma(g,low,-low_value));
                 sum=low_total;
             }
         }
@@ -319,7 +318,7 @@ fn slip_at(island: u32, n: u32, row: u32, physical: u32) -> vec2<f32> {
     let high = rounded(round_slot, sum + error);
     let virtual_error = rounded(round_slot, high - sum);
     let virtual_sum = rounded(round_slot, high - virtual_error);
-    let low = (sum - virtual_sum) + (error - virtual_error);
+    let low = rounded(round_slot, sum - virtual_sum) + rounded(round_slot, error - virtual_error);
     return vec2<f32>(high, low);
 }
 
@@ -334,8 +333,9 @@ fn gradient_at(island: u32, n: u32, row: u32, physical: u32) -> vec2<f32> {
     let high = rounded(round_slot, velocity.x+feedback);
     let virtual_feedback = rounded(round_slot, high-velocity.x);
     let virtual_velocity = rounded(round_slot, high-virtual_feedback);
-    let low = velocity.y + (velocity.x-virtual_velocity) + (feedback-virtual_feedback)
-        + fma(diagonal,impulse,-feedback)+diagonal*sread(physical+row+1u);
+    let low = velocity.y + rounded(round_slot, velocity.x-virtual_velocity) + rounded(round_slot, feedback-virtual_feedback)
+        + rounded(round_slot, fma(diagonal,impulse,-feedback))
+        + rounded(round_slot, diagonal*sread(physical+row+1u));
     return vec2<f32>(high,low);
 }
 
@@ -406,8 +406,9 @@ fn physical_kkt(island: u32, count: u32, physical: u32, caps: u32, gradient: u32
             let scaled_value = ldexp(value, vec2<i32>(-value_exponent));
             let first = rounded(round_slot, v.x * scaled_value.y);
             let second = rounded(round_slot, v.y * scaled_value.x);
-            let cross_low = fma(v.x, scaled_value.y, -first) - fma(v.y, scaled_value.x, -second)
-                + vx.y * scaled_value.y - vy.y * scaled_value.x;
+            let cross_low = rounded(round_slot, fma(v.x, scaled_value.y, -first))
+                - rounded(round_slot, fma(v.y, scaled_value.x, -second))
+                + rounded(round_slot, vx.y * scaled_value.y) - rounded(round_slot, vy.y * scaled_value.x);
             angular_error = abs((first - second) + cross_low) / norm2(scaled_value);
             if any(low!=vec2<f32>(0.0)) {
                 let scaled_low=ldexp(low,vec2<i32>(-value_exponent));
@@ -492,7 +493,7 @@ fn refine_physical_impulses(island: u32, count: u32, physical: u32, caps: u32, g
             var value=rounded(round_slot,high+increment);
             let virtual_increment=rounded(round_slot,value-high);
             let virtual_high=rounded(round_slot,value-virtual_increment);
-            var low=(high-virtual_high)+(increment-virtual_increment);
+            var low=rounded(round_slot,high-virtual_high)+rounded(round_slot,increment-virtual_increment);
             let projected=scalar_project(island*u.contacts+c,value,1.0);
             if value!=projected { value=projected; low=0.0; }
             if kind==2u && value==0.0 && low<0.0 { low=0.0; }
@@ -710,11 +711,7 @@ fn canonicalize(island: u32, count: u32, matrix: u32, basis: u32, vector: u32,
 }
 
 @compute @workgroup_size(64)
-fn solve_disks(
-    @builtin(global_invocation_id) gid: vec3<u32>,
-    @builtin(local_invocation_index) lid: u32,
-) {
-    wg_lane = lid;
+fn solve_disks(@builtin(global_invocation_id) gid: vec3<u32>) {
     let island = gid.x;
     if (island >= u.islands) { return; }
     var empty: Solution;
