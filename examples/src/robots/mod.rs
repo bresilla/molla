@@ -8,6 +8,7 @@ pub mod legged;
 pub mod quadruped_walk;
 pub mod robot_sorting_cell;
 pub mod tendon_hand;
+pub mod wheeled_balancer;
 
 use crate::catalog::Entry;
 
@@ -17,4 +18,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&robot_sorting_cell::SPEC),
     Entry::Scene(&hexapod_terrain::SPEC),
     Entry::Scene(&tendon_hand::SPEC),
+    Entry::Scene(&wheeled_balancer::SPEC),
 ];
