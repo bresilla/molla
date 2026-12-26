@@ -125,7 +125,6 @@ struct WalkingLinkage {
     gap: f64,
     heights: [f64; 2],
     lean: f64,
-    view: f64,
 }
 
 /// Body whose origin is the mean of `points`, with the inertia of a slender link.
@@ -214,7 +213,6 @@ fn build() -> Result<Box<dyn Scene>> {
         gap: 0.0,
         heights: [f64::INFINITY, f64::NEG_INFINITY],
         lean: 0.0,
-        view: 0.0,
     }))
 }
 
@@ -262,12 +260,12 @@ impl Scene for WalkingLinkage {
             let y = pose.position.y;
             self.heights = [self.heights[0].min(y), self.heights[1].max(y)];
         }
-        self.view += (pose.position.x - self.view) * (dt / 0.8).min(1.0);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.focus = Some(Vec3::new(self.view + 0.1, 0.42, 0.0));
+        let x = self.pose(self.chassis).position.x;
+        canvas.focus = Some(Vec3::new(x + 0.1, 0.42, 0.0));
         for i in -2..16 {
             let x = i as f64 * 0.5;
             canvas.cuboid(

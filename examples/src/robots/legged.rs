@@ -20,8 +20,6 @@ const GRAVITY: f64 = 9.81;
 const LOADED: f64 = 4.0;
 /// Time constant of the trunk height reference (s).
 const SETTLE: f64 = 0.12;
-/// Rate at which the steady view point closes on the trunk (1/s).
-const EASE: f64 = 1.5;
 
 #[derive(Clone, Copy)]
 pub struct LegPlan {
@@ -162,8 +160,6 @@ pub struct Walker {
     /// Height of the centre of mass over the mean stance foot.
     pub height: f64,
     pub reference: Vec3,
-    /// Trunk position without the bob of single steps.
-    pub view: Vec3,
     pub clock: f64,
     pub time: f64,
     /// Largest torque demanded before clamping over the motor limit.
@@ -286,7 +282,6 @@ impl Walker {
             mass,
             height: 0.0,
             reference: at,
-            view: at,
             clock: 0.0,
             time: 0.0,
             demand: 0.0,
@@ -445,7 +440,7 @@ impl Walker {
                 sense.carry(i, leg, wanted)
             };
         }
-        self.apply(command.velocity, dt)?;
+        self.apply(dt)?;
         if command.stepping {
             self.clock += dt;
         }
@@ -476,7 +471,7 @@ impl Walker {
                 }
             };
         }
-        self.apply(sense.velocity.with_y(0.0), dt)?;
+        self.apply(dt)?;
         self.measure(dt)
     }
 
@@ -546,7 +541,7 @@ impl Walker {
     }
 
     /// Send the leg torques to the motors within their limits and step the world.
-    fn apply(&mut self, drift: Vec3, dt: f64) -> Result<()> {
+    fn apply(&mut self, dt: f64) -> Result<()> {
         let rates = self.world.scene.state().joint_qd.host()?.to_vec();
         self.strain = 0.0;
         for i in 0..self.legs.len() {
@@ -568,8 +563,6 @@ impl Walker {
                 self.net_work += 0.5 * torque * (rates[slot.v] + after[slot.v]) * dt;
             }
         }
-        let trunk = self.trunk_pose().position;
-        self.view += drift * dt + (trunk - self.view) * (EASE * dt);
         self.time += dt;
         Ok(())
     }

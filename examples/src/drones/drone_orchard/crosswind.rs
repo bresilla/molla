@@ -114,7 +114,7 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, wind: &Cros
     let level = wind.level(time);
     let accent = mix(CALM, STRONG, level);
     let gauge = Rect::from_min_size(
-        Pos2::new(rect.left() + 40.0, rect.top() + 36.0),
+        Pos2::new(rect.right() - 362.0, rect.top() + 32.0),
         egui::vec2(330.0, 100.0),
     );
     painter.rect_filled(gauge, 14.0, Color32::from_rgba_unmultiplied(8, 12, 16, 190));
@@ -160,7 +160,7 @@ pub fn overlay(painter: &egui::Painter, rect: Rect, camera: &Camera, wind: &Cros
         return;
     }
     let banner = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.top() + 96.0),
+        Pos2::new(rect.center().x, rect.top() + 230.0),
         egui::vec2(980.0, 112.0),
     );
     painter.rect_filled(

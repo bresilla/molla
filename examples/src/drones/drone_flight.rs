@@ -160,14 +160,14 @@ impl Scene for Flight {
     fn draw(&self, canvas: &mut Canvas) {
         for p in POINTS {
             canvas.ball(p, 0.05, palette::SKY);
-            canvas.cylinder(p.with_y(0.0), p.with_y(0.004), 0.3, palette::GRAPHITE);
+            canvas.cylinder(p.with_y(0.0), p.with_y(0.004), 0.3, palette::SKY);
         }
         for pair in self.trail.windows(2) {
             canvas.capsule(pair[0], pair[1], 0.01, palette::AMBER);
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, self.time));
+            .extend(drone_asset::mesh(&self.drone, palette::CORAL));
         if let Ok(pose) = self.drone.pose() {
             canvas.focus = Some(pose.position);
         }

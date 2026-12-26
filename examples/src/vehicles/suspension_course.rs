@@ -1,4 +1,4 @@
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
@@ -221,7 +221,6 @@ struct Course {
     airborne: f64,
     widest_twist: f64,
     drift: f64,
-    chase: Chase,
 }
 
 fn tyre_load() -> f64 {
@@ -368,11 +367,16 @@ fn build() -> Result<Box<dyn Scene>> {
         airborne: 0.0,
         widest_twist: 0.0,
         drift: 0.0,
-        chase: Chase::new(at + Vec3::X * 0.8, 0.35),
     }))
 }
 
 impl Course {
+    /// Point the camera follows: ahead of the car, with a third of its heave.
+    fn aim(&self) -> Vec3 {
+        let at = self.pose(self.chassis).position;
+        Vec3::new(at.x + 0.8, 0.55 + 0.35 * at.y, 0.0)
+    }
+
     fn pose(&self, b: BodyHandle) -> Transform {
         self.world.scene.body_pose(b).unwrap_or(Transform::IDENTITY)
     }
@@ -487,7 +491,7 @@ impl Course {
     }
 
     fn draw_track(&self, canvas: &mut Canvas) {
-        let at = self.chase.at;
+        let at = self.aim();
         let field = &self.field;
         let first = |x: f64| ((x + 0.5 * COURSE) / CELL).clamp(0.0, (field.nx - 1) as f64) as u32;
         for i in first(at.x - 26.0)..first(at.x + 26.0) {
@@ -630,10 +634,6 @@ impl Scene for Course {
             self.time += h;
             self.measure(h);
         }
-        let at = self.pose(self.chassis).position;
-        let target = Vec3::new(at.x + 0.8, 0.55 + 0.35 * at.y, 0.0);
-        self.chase.at.x = target.x;
-        self.chase.follow(target, dt);
         Ok(())
     }
 
@@ -668,11 +668,11 @@ impl Scene for Course {
         if self.airborne > 0.0 {
             canvas.text(format!("airborne          {:5.2} s", self.airborne));
         }
+        canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.05 * self.time,
                 ..view
             },

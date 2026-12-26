@@ -97,6 +97,30 @@ pub(crate) struct ImpactCache {
     stalled: bool,
 }
 
+/// One-sided row along the normal of `contact`: normal speed plus `bias` stays nonnegative.
+fn normal_row(
+    scene: &RigidScene,
+    state: &State,
+    contact: &ImpactContact,
+    bias: Real,
+) -> Result<ImpactRow> {
+    let mut row = ImpactRow {
+        velocity_bias: bias,
+        ..Default::default()
+    };
+    for side in 0..2 {
+        if let Some(body) = contact.bodies[side] {
+            let pose = state.body_q.host()?[body.index()];
+            let arm = contact.point
+                - (pose.position + pose.rotation * scene.model().body_com.host()?[body.index()]);
+            let normal = contact.normal * if side == 0 { -1. } else { 1. };
+            row.ends
+                .push((body, SpatialVector::new(normal, arm.cross(normal))));
+        }
+    }
+    Ok(row)
+}
+
 fn normal_speed(scene: &RigidScene, state: &State, contact: &ImpactContact) -> Result<Real> {
     let mut speed = 0.;
     for side in 0..2 {
@@ -202,22 +226,12 @@ impl ImpactCache {
             if !sample.new || sample.depth <= 0. {
                 continue;
             }
-            let mut row = ImpactRow {
-                velocity_bias: -sample.depth,
-                ..Default::default()
-            };
-            for side in 0..2 {
-                if let Some(body) = sample.contact.bodies[side] {
-                    let pose = state.body_q.host()?[body.index()];
-                    let arm = sample.contact.point
-                        - (pose.position
-                            + pose.rotation * scene.model().body_com.host()?[body.index()]);
-                    let normal = sample.contact.normal * if side == 0 { -1. } else { 1. };
-                    row.ends
-                        .push((body, SpatialVector::new(normal, arm.cross(normal))));
-                }
-            }
-            rows.push(ImpactConstraint::Nonnegative(row));
+            rows.push(ImpactConstraint::Nonnegative(normal_row(
+                scene,
+                state,
+                &sample.contact,
+                -sample.depth,
+            )?));
         }
         let (groups, _) =
             distance_constraints::prepare(scene, state, None, 1., Some(&self.selection))?;
@@ -570,6 +584,7 @@ impl ImpactCache {
         let mut constraints = Vec::new();
         let mut ids = Vec::new();
         let mut changes = Vec::new();
+        let mut apart = Vec::new();
         for (id, sample) in self.samples.iter().enumerate() {
             if !self.active.contains(&id) {
                 continue;
@@ -579,7 +594,9 @@ impl ImpactCache {
                 (shared + contact.normal * (own - shared).dot(contact.normal)) * dt
             });
             let change = second - first;
-            if normal_speed(scene, &state, &contact)? + contact.normal.dot(change) > 0. {
+            let lead = contact.normal.dot(change);
+            if normal_speed(scene, &state, &contact)? + lead > 0. {
+                apart.push((id, normal_row(scene, &state, &contact, lead)?));
                 continue;
             }
             if !sample.new {
@@ -589,6 +606,10 @@ impl ImpactCache {
             ids.push(id);
             changes.push(change);
         }
+        // Separating points stay out of the way of the impact: speed after it >= 0, no friction.
+        let held_from = 3 * ids.len();
+        let (apart, rows): (Vec<usize>, Vec<ImpactRow>) = apart.into_iter().unzip();
+        constraints.extend(rows.into_iter().map(ImpactConstraint::Nonnegative));
         let (groups, initial) =
             distance_constraints::prepare(scene, input, None, dt, Some(&self.selection))?;
         readings.distance.extend(initial.distance);
@@ -705,8 +726,19 @@ impl ImpactCache {
                 FrictionRegime::Sliding
             };
         }
+        for (index, &id) in apart.iter().enumerate() {
+            let sample = &self.samples[id];
+            let impulse = result.solution.impulses[held_from + index];
+            let force = forces
+                .get_mut(sample.row)
+                .ok_or_else(|| Error::Solver("missing impact force reading".into()))?;
+            force.normal_force += impulse / dt;
+            force.normal_impulse += impulse;
+            force.force_on_b += sample.contact.normal * (impulse / dt);
+            force.acted |= impulse != 0.;
+        }
         for (index, scalar) in scalars.iter().enumerate() {
-            let impulse = result.solution.impulses[3 * ids.len() + index];
+            let impulse = result.solution.impulses[held_from + apart.len() + index];
             if let Some(joint) = scalar.joint {
                 if scalar.rigid {
                     let reading = readings
