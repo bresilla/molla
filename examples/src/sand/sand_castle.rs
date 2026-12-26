@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
         start: camera([0.0, 0.035, 0.0], 0.7, 0.1, 0.38),
         rate: 0.04,
     },
-    seconds: 9.0,
+    seconds: 8.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -26,8 +26,8 @@ const SPIRE: f32 = 0.024;
 const SPIRE_TOP: f32 = 0.12;
 /// Scene time held still before release, then shown slowed by `SLOW` (s).
 const STILL: f64 = 0.8;
-const SLOW_FOR: f64 = 3.2;
-const SLOW: f64 = 4.0;
+const SLOW_FOR: f64 = 4.0;
+const SLOW: f64 = 8.0;
 const COLORS: [Color32; 4] = [
     Color32::from_rgb(230, 201, 148),
     Color32::from_rgb(214, 181, 128),

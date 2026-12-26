@@ -6,13 +6,13 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_impact_large",
-    about: "Steel balls drop from three heights into layered sand, cut open and shown four times slower.",
-    look_for: "the impacts in 4x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
+    about: "Steel balls drop from three heights into layered sand, cut open and shown eight times slower.",
+    look_for: "the impacts in 8x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.63, 3.4, 0.15),
+        start: camera([0.0, 0.11, 0.03], 0.7, 3.3, 0.32),
         rate: 0.05,
     },
-    seconds: 9.5,
+    seconds: 6.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -29,7 +29,7 @@ const DROPS: [(f32, f32); 3] = [(-0.19, 0.04), (0.0, 0.15), (0.19, 0.4)];
 /// Scene time held before the drop, then shown slowed by `SLOW` (s).
 const HOLD: f64 = 0.5;
 const SLOW_FOR: f64 = 4.0;
-const SLOW: f64 = 4.0;
+const SLOW: f64 = 8.0;
 
 struct ImpactLarge {
     sand: Sand,
