@@ -23,6 +23,8 @@ const HST: Hydrostatic = Hydrostatic {
     compliance: 3.3e-13,
     relief: 4e7,
 };
+/// Pump flow below which the leakage has no share of it (m^3/s), a tenth of full stroke.
+const LEAST_FLOW: f64 = 1.7e-4;
 const LEVER: f64 = 0.7;
 const FORWARD: [f64; 2] = [4.5, 6.0];
 const REVERSE: [f64; 2] = [9.5, 11.0];
@@ -152,6 +154,12 @@ impl Shuttle {
     }
 }
 
+/// Share of the pump flow that leaks back, `None` while the pump gives next to no flow.
+fn leakage_share(engine: f64, pressure: f64, stroke: f64) -> Option<f64> {
+    let flow = (stroke * HST.pump * engine).abs();
+    (flow > LEAST_FLOW).then(|| HST.leakage * pressure.abs() / flow)
+}
+
 impl Scene for Shuttle {
     fn step(&mut self, dt: f64) -> Result<()> {
         let h = dt / SUBSTEPS as f64;
@@ -239,11 +247,13 @@ impl Scene for Shuttle {
             pressure / 1e5,
             HST.relief / 1e5
         ));
+        let slip = leakage_share(engine, pressure, lever).map_or("   -".to_string(), |share| {
+            format!("{:4.1}%", 100.0 * share)
+        });
         canvas.text(format!(
-            "ground speed {:+5.2} m/s   loop road speed {:+5.2} m/s   leakage slip {:4.1}%",
+            "ground speed {:+5.2} m/s   loop road speed {:+5.2} m/s   leakage slip {slip}",
             self.heading_speed(),
-            self.loop_wheel_speed() * self.tractor.spec.radius,
-            100.0 * HST.leakage * pressure.abs() / (lever.abs() * HST.pump * engine).max(1e-9)
+            self.loop_wheel_speed() * self.tractor.spec.radius
         ));
         canvas.text(format!(
             "lowest braking pressure {:+6.1} bar   furthest {:5.1} m   from start {:+5.1} m",
@@ -340,5 +350,21 @@ impl Scene for Shuttle {
             ),
             Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leakage_has_no_share_of_a_stopped_pump() {
+        assert_eq!(leakage_share(284.0, 7.2e5, 1e-6), None);
+        assert_eq!(leakage_share(0.0, 7.2e5, 0.7), None);
+        let share = leakage_share(240.0, -2e7, -0.7).unwrap();
+        let flow = 0.7 * HST.pump * 240.0;
+        assert!((share - HST.leakage * 2e7 / flow).abs() < 1e-12);
+        assert!(share < 0.1, "{share}");
+        assert!(leakage_share(240.0, HST.relief, 0.1).unwrap() < 1.0);
     }
 }

@@ -2,13 +2,11 @@
 
 use super::checks::{Check, Monitor, Sample};
 use super::framing::{Framing, Tally};
-use super::look::{self, Canvas};
+use super::look::{self, Canvas, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
-use crate::render::studio;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
-use molla_math::Vec3;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -64,6 +62,21 @@ impl Outcome {
         self.checks.iter().all(Check::pass)
     }
 
+    /// An error naming the halt or the failed checks, unless the run finished and passed.
+    pub fn verdict(&self, name: &str) -> Result<()> {
+        if let Some(reason) = &self.halted {
+            return Err(format!("{name} halted: {reason}").into());
+        }
+        if self.pass() {
+            return Ok(());
+        }
+        let failed = self.checks.iter().filter(|check| !check.pass());
+        let lines: Vec<_> = failed
+            .map(|check| check.line().trim().to_string())
+            .collect();
+        Err(format!("{name} failed: {}", lines.join("; ")).into())
+    }
+
     pub fn print(&self, name: &str) {
         println!(
             "{name:<18} {}  ({:.2} s simulated, {} frames, {:.1} s CPU, {:.1} s wall)",
@@ -90,7 +103,7 @@ impl Outcome {
 enum Event {
     Built,
     Frame {
-        canvas: Option<Canvas>,
+        canvas: Option<Box<Canvas>>,
         sample: Sample,
         simulated: f64,
     },
@@ -136,7 +149,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         let canvas = draw.then(|| {
             let mut canvas = Canvas::default();
             scene.draw(&mut canvas);
-            canvas
+            Box::new(canvas)
         });
         if tx
             .send(Event::Frame {
@@ -238,7 +251,7 @@ fn drive(
     let mut halted: Option<String> = None;
     let mut simulated = 0.0;
     let mut shown = 0;
-    let mut last: Option<Canvas> = None;
+    let mut last: Option<Box<Canvas>> = None;
     let mut scene_checks = None;
     loop {
         let (over, left) = match stepping {
@@ -361,11 +374,11 @@ fn shot(spec: &Spec, canvas: &Canvas, time: f64, zoom_out: f64) -> Camera {
     camera
 }
 
-/// Key light of a run of `seconds`, set up for the middle of the scene view's path, or for the
-/// camera of its first `canvas` when the scene moves the camera itself.
-fn key_light(spec: &Spec, canvas: &Canvas, seconds: f64) -> Vec3 {
+/// Light and tiles of a run of `seconds`, set up for the middle of the scene view's path, or for
+/// the camera of its first `canvas` when the scene moves the camera itself.
+fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
     let camera = canvas.camera.unwrap_or_else(|| spec.view.at(0.5 * seconds));
-    studio::key_light(&camera)
+    Studio::for_view(&camera)
 }
 
 /// Render one frame of `spec` into `capture`.
@@ -375,7 +388,7 @@ fn render(
     camera: &Camera,
     canvas: Canvas,
     time: f64,
-    sun: Vec3,
+    setup: Studio,
     still: Option<&Path>,
 ) -> Result<()> {
     let title = look::plain_title(spec.name);
@@ -386,7 +399,7 @@ fn render(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    look::paint(ui, &title, spec.about, camera, canvas, time, sun);
+                    look::paint(ui, &title, spec.about, camera, canvas, time, setup);
                 });
         },
         still,
@@ -406,17 +419,17 @@ pub fn record(
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
     let mut tally = Tally::default();
     let mut rendering = Duration::ZERO;
-    let mut light = None;
+    let mut studio = None;
     let outcome = drive(
         spec,
         seconds,
         budget,
         |canvas, time| {
             let camera = shot(spec, &canvas, time, zoom_out);
-            let sun = *light.get_or_insert_with(|| key_light(spec, &canvas, seconds));
-            tally.add(Framing::of(&camera, &canvas));
+            let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
+            tally.add(time, Framing::of(&camera, &canvas));
             let start = Instant::now();
-            render(&mut capture, spec, &camera, canvas, time, sun, None)?;
+            render(&mut capture, spec, &camera, canvas, time, setup, None)?;
             rendering += start.elapsed();
             Ok(())
         },
@@ -470,10 +483,10 @@ pub fn still(
     }
     let (canvas, time) = last.ok_or("the scene drew no frame")?;
     let camera = shot(spec, &canvas, time, zoom_out);
-    let sun = key_light(spec, &canvas, spec.seconds);
+    let setup = setup(spec, &canvas, spec.seconds);
     let framing = Framing::of(&camera, &canvas);
     let mut capture = Capture::stills()?;
-    render(&mut capture, spec, &camera, canvas, time, sun, Some(path))?;
+    render(&mut capture, spec, &camera, canvas, time, setup, Some(path))?;
     capture.finish()?;
     Ok(framing)
 }
@@ -768,6 +781,29 @@ mod tests {
         gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };
+
+    #[test]
+    fn halted_and_failed_runs_are_errors() {
+        let error = |o: &Outcome| o.verdict("scene").map_err(|e| e.to_string());
+        let mut outcome = verify(&FAULTY, 1.0, BUDGET).unwrap();
+        let halt = error(&outcome).unwrap_err();
+        assert!(
+            halt.contains("halted") && halt.contains("solver diverged"),
+            "{halt}"
+        );
+        outcome.halted = None;
+        outcome.checks = vec![
+            Check::at_most("gap", 1.0, 2.0, "mm"),
+            Check::at_most("sag", 3.0, 2.0, "mm"),
+        ];
+        let failed = error(&outcome).unwrap_err();
+        assert!(
+            failed.contains("sag") && !failed.contains("gap"),
+            "{failed}"
+        );
+        outcome.checks.pop();
+        assert_eq!(error(&outcome), Ok(()));
+    }
 
     #[test]
     fn step_errors_and_spent_budgets_halt_and_fail() {

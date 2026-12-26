@@ -393,6 +393,7 @@ impl Scene for Rover {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         let n = 96;
         let path: Vec<Vec3> = (0..=n)
             .map(|i| {
@@ -434,7 +435,7 @@ impl Scene for Rover {
             palette::IVORY,
         );
         for (p, t) in self.points.iter().step_by(3) {
-            canvas.ball(*p, 0.025, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.025, panel::turbo(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());

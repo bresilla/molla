@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A shoe sole presses into layered sand and lifts away, cut open to show the layers.",
     look_for: "both pads leave an imprint near the press depth, the sand between them heaves and a rim rises around the outline.",
     view: View::Orbit {
-        start: camera([0.0, 0.05, 0.02], 0.5, 3.6, 0.35),
+        start: camera([0.0, 0.063, 0.02], 0.5, 3.6, 0.35),
         rate: 0.06,
     },
     seconds: 5.0,

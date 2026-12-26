@@ -224,3 +224,43 @@ fn begin_refuses_bodies_it_cannot_push() {
     let mut step = world.begin_coupled_step(DT, &bodies).unwrap();
     assert!(step.solve(&[SpatialVector::ZERO]).is_err());
 }
+
+#[test]
+fn absurd_and_non_finite_asks_leave_no_trace() {
+    let (mut stepped, _) = scene();
+    let (mut coupled, bodies) = scene();
+    let rest = vec![SpatialVector::ZERO; bodies.len()];
+    for frame in 0..30 {
+        stepped.step(DT).unwrap();
+        let before = snapshot(&coupled);
+        let mut step = coupled.begin_coupled_step(DT, &bodies).unwrap();
+        let first = step.solve(&pushes()).unwrap().to_vec();
+        let mut wild = pushes();
+        wild[0] = SpatialVector::new(Vec3::new(1e12, -1e15, 3e12), Vec3::new(1e9, 0.0, -1e10));
+        wild[1].angular = Vec3::splat(1e30);
+        let outcome = step.solve(&wild).map(|t| t.to_vec());
+        let mut broken = pushes();
+        broken[2].linear.y = Real::NAN;
+        let refused = step.solve(&broken).err().map(|e| e.to_string());
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|e| e.contains("non-finite impulse")),
+            "a non-finite ask: {refused:?}"
+        );
+        assert_eq!(step.solve(&pushes()).unwrap(), &first[..], "frame {frame}");
+        if frame % 2 == 0 {
+            drop(step);
+            assert_eq!(snapshot(&coupled), before, "frame {frame}: {outcome:?}");
+            coupled
+                .begin_coupled_step(DT, &bodies)
+                .unwrap()
+                .commit()
+                .unwrap();
+        } else {
+            step.solve(&rest).unwrap();
+            step.commit().unwrap();
+        }
+        assert_eq!(snapshot(&stepped), snapshot(&coupled), "frame {frame}");
+    }
+}

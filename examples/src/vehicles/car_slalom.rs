@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "car_slalom",
     about: "A rear-drive car weaves through a row of cones at 13 m/s.",
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 15.0, 2.35, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.35, 0.40)),
     seconds: 12.0,
     limits: Limits::DEFAULT,
     gpu: false,

@@ -756,3 +756,35 @@ a focused audit**. The `d38739e` round did spot-fixes for Stages 39–46
 but was reactive, not systematic. A planned audit pass (1 day,
 read-only) is overdue. Expect 0–2 critical-math issues and 5–10 contract
 / doc issues, by historical base rate.
+
+### X2. Dual warm start of the exact rigid rows
+
+**Status.** Parked until the contact manifolds carry stable feature ids.
+
+The proximal passes of `rigid_rows` start every step from `f = 0`, so a
+resting scene repeats the whole pass sequence each step (5 passes per
+solve on the draped chain of `runtime_row_rest` after the disk shrink,
+25 before it).
+
+**Needs.**
+- A key per contact point: collider pair plus manifold feature id.
+- A cache of each key's normal and two friction impulses from the last
+  step, kept like `ImpactCache`.
+- A map from keys to row offsets, built with the rows, that seeds
+  `previous` in `solve_exact` for matched rows and leaves new rows at 0.
+
+**Semantics.** Redundant rows keep the split closest to the last step's
+forces instead of the least `R`-weighted one from zero: history-dependent,
+still deterministic.
+
+**Expected gain.** A resting solve starts at the step-to-step change, so
+1-2 passes instead of 5.
+
+The primal warm start (seeding the presolve with each articulation's last
+rate change) was measured and dropped: about 3% fewer Newton iterations
+(38.3 to 37.3 per solve on the draped chain, 9.50 to 9.18 on the pyramid),
+since the presolve already finishes in 1-3 iterations and the passes still
+start from `f = 0`.
+
+Measurements: A2 report, "Phase 6: chain_stairs cost, contact energy,
+proximal passes" (`molla-work/reports/a2.md`).

@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "A silo filled with bands of sand drains through a slot in its floor, shown at half speed.",
     look_for: "funnel flow above the slot in 2x slow motion, a heap growing on the floor and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
-        start: camera([0.0, 0.3, 0.03], 1.05, 0.2, 0.12),
+        start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
     seconds: 11.5,

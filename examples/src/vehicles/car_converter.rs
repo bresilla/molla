@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "car_converter",
     about: "An automatic car strains at full throttle against its brakes, then launches through its gears.",
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 6.4, 2.2, 0.34)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.5, 2.2, 0.32)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
