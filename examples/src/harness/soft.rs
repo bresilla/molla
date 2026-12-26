@@ -8,15 +8,11 @@ use molla_core::WorldId;
 use molla_geometry::CollisionPipeline;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::{
-    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial,
-    TetMeshId, soft_crossings,
+    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial, TetMeshId,
 };
 use molla_solvers::{Solver, VbdSolver};
 use std::collections::HashSet;
 use std::ops::Range;
-
-/// Air density at sea level (kg/m^3).
-pub const AIR_DENSITY: f64 = 1.225;
 
 /// A model of particles and bodies with its two state buffers and its VBD solver.
 pub struct SoftWorld {
@@ -130,48 +126,6 @@ impl SoftWorld {
             .map(|((p, v), w)| (0.5 * v.length_squared() + molla_math::GRAVITY * p.y) / w)
             .sum()
     }
-
-    /// Apply the pressure drag of `wind` on `triangles` over `dt` as particle impulses and
-    /// return its total force on the sheet.
-    pub fn blow(
-        &mut self,
-        triangles: &[[usize; 3]],
-        coefficient: f64,
-        wind: impl Fn(Vec3) -> Vec3,
-        dt: f64,
-    ) -> Result<Vec3> {
-        let inverse = self.model.particle_inv_mass.host()?.to_vec();
-        let q = self.state.particle_q.host()?.to_vec();
-        let qd = self.state.particle_qd.host_mut()?;
-        let before = qd.to_vec();
-        let mut total = Vec3::ZERO;
-        for t in triangles {
-            let [a, b, c] = t.map(|i| q[i]);
-            let normal = (b - a).cross(c - a);
-            let velocity = t.map(|i| before[i]).into_iter().sum::<Vec3>() / 3.0;
-            let slip = wind((a + b + c) / 3.0) - velocity;
-            let weight = t.iter().map(|&i| inverse[i]).sum::<f64>() / 9.0;
-            let force = plate_drag(normal * 0.5, slip, coefficient, dt * weight);
-            total += force;
-            for &i in t {
-                qd[i] += force * (dt * inverse[i] / 3.0);
-            }
-        }
-        Ok(total)
-    }
-}
-
-/// Quadratic pressure drag `½ ρ C A |s_n| s_n` on a plate of area vector `area` in the slip
-/// `s`, solved implicitly over a step whose length times the plate's inverse mass is `gain`.
-fn plate_drag(area: Vec3, slip: Vec3, coefficient: f64, gain: f64) -> Vec3 {
-    let size = area.length();
-    if size <= 0.0 {
-        return Vec3::ZERO;
-    }
-    let normal = area / size;
-    let across = slip.dot(normal);
-    let rate = 0.5 * AIR_DENSITY * coefficient * size * across.abs();
-    normal * (rate * across / (1.0 + rate * gain))
 }
 
 /// Rectangular solid of `cells` hexahedra, each split into six tetrahedra.
@@ -370,50 +324,6 @@ pub fn membrane_energy(model: &Model, q: &[Vec3], material: &ClothMaterial) -> R
         energy += measure * material.membrane.energy(f, 2)?;
     }
     Ok(energy)
-}
-
-/// Triangles of a cloth grid.
-pub fn sheet_triangles(grid: &ClothGrid) -> Vec<[usize; 3]> {
-    let mut triangles = Vec::new();
-    for j in 0..grid.ny - 1 {
-        for i in 0..grid.nx - 1 {
-            let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
-                .map(|(x, y)| grid.particle(x, y) as usize);
-            triangles.extend([[a, b, c], [a, c, d]]);
-        }
-    }
-    triangles
-}
-
-/// Cloth edges and triangles that pass through each other, leaving out neighbours within the
-/// rings that never make a contact pair.
-pub fn crossings(model: &Model, q: &[Vec3]) -> usize {
-    soft_crossings(
-        q,
-        &model.soft_surfaces,
-        &model.soft_surface_tris,
-        &model.soft_surface_edges,
-    )
-    .into_iter()
-    .filter(|&(e, t)| {
-        let (edge, triangle) = (model.soft_surface_edges[e], model.soft_surface_tris[t]);
-        !edge
-            .iter()
-            .any(|&v| triangle.iter().any(|&u| model.soft_ring_contains(v, u)))
-    })
-    .count()
-}
-
-/// Edges of `triangles`, each once.
-pub fn edges(triangles: &[[usize; 3]]) -> Vec<[usize; 2]> {
-    let mut edges: Vec<[usize; 2]> = triangles
-        .iter()
-        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
-        .map(|[a, b]| [a.min(b), a.max(b)])
-        .collect();
-    edges.sort_unstable();
-    edges.dedup();
-    edges
 }
 
 /// Catmull-Rom weights of the four samples around parameter `t` in 0..1.
@@ -746,18 +656,6 @@ impl Canvas {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plate_drag_is_quadratic_and_never_reverses_the_slip() {
-        let area = Vec3::new(0.0, 0.0, 0.5);
-        let force = |speed: f64| plate_drag(area, Vec3::Z * speed, 2.0, 0.0).z;
-        assert!((force(4.0) - 0.5 * AIR_DENSITY * 2.0 * 0.5 * 16.0).abs() < 1e-12);
-        assert!((force(8.0) / force(4.0) - 4.0).abs() < 1e-12);
-        assert_eq!(plate_drag(area, Vec3::X * 9.0, 2.0, 0.0), Vec3::ZERO);
-        let gain = 1.0e6;
-        let kick = plate_drag(area, Vec3::Z * 5.0, 2.0, gain).z * gain;
-        assert!(kick > 0.0 && kick < 5.0);
-    }
 
     #[test]
     fn stiff_elastica_droops_by_the_linear_beam_formula() {
