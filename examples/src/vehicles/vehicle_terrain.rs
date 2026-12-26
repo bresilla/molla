@@ -440,14 +440,11 @@ impl Scene for Vehicle {
             gaps[3] * 1e3
         ));
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                target: chassis.position.with_y(0.45),
-                yaw: view.yaw + 0.05 * self.travelled,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            target: chassis.position.with_y(0.45),
+            yaw: view.yaw + 0.05 * self.travelled,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

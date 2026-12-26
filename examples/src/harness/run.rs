@@ -2,7 +2,7 @@
 
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
-use super::framing::{Framing, Tally};
+use super::framing::{Framing, Subject, Tally};
 use super::look::{self, Canvas, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
@@ -133,6 +133,7 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             if stop.load(Ordering::Relaxed) {
                 return;
             }
+            let dt = dt / scene.slowdown();
             if let Err(error) = scene.step(dt) {
                 let reason = format!("step error at t = {simulated:.3} s: {error}");
                 let _ = tx.send(Event::Halted(reason));
@@ -207,13 +208,14 @@ impl Drop for Stepper {
     }
 }
 
-/// Step `spec` for `seconds`, calling `frame` with each frame's canvas and time.
+/// Step `spec` for `seconds` of video, calling `frame` with each frame's canvas, its time in the
+/// video and the simulated time, which falls behind it in slow motion.
 ///
 /// A step error or a spent budget halts the simulation: the remaining frames repeat the last
-/// state and the run fails the "simulated time completed" check. The budget counts process
-/// CPU time, so box load does not change the result; GPU scenes count wall time, which also
-/// covers their GPU waits. A CPU-budgeted run still halts after `spec.limits.backstop` budgets
-/// of wall.
+/// state and the run fails the "simulated time completed" check, whose target counts every
+/// missing frame. The budget counts process CPU time, so box load does not change the result;
+/// GPU scenes count wall time, which also covers their GPU waits. A CPU-budgeted run still halts
+/// after `spec.limits.backstop` budgets of wall.
 /// These clocks start when the scene's build returns; the build has its own wall-time budget,
 /// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
 /// However the run ends, it returns once the stepping thread has finished its frame and
@@ -222,7 +224,7 @@ fn drive(
     spec: &'static Spec,
     seconds: f64,
     budget: f64,
-    mut frame: impl FnMut(Canvas, f64) -> Result<()>,
+    mut frame: impl FnMut(Canvas, f64, f64) -> Result<()>,
     draw: bool,
 ) -> Result<Outcome> {
     let launched = (Instant::now(), cpu_seconds());
@@ -300,7 +302,7 @@ fn drive(
                 monitor.record(&sample);
                 simulated = time;
                 if let Some(canvas) = canvas {
-                    frame(canvas.duplicate(), shown as f64 * dt)?;
+                    frame(canvas.duplicate(), shown as f64 * dt, simulated)?;
                     last = Some(canvas);
                 }
                 shown += 1;
@@ -331,10 +333,10 @@ fn drive(
         for i in shown..frames {
             let mut canvas = last.duplicate();
             canvas.text(format!("HALTED: {reason}"));
-            frame(canvas, i as f64 * dt)?;
+            frame(canvas, i as f64 * dt, simulated)?;
         }
     }
-    let target = frames.saturating_sub(1) as f64 * dt;
+    let target = simulated + frames.saturating_sub(shown) as f64 * dt;
     let mut checks = vec![Check::at_least(
         "simulated time completed",
         simulated,
@@ -362,7 +364,7 @@ fn drive(
 }
 
 pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome> {
-    drive(spec, seconds, budget, |_, _| Ok(()), false)
+    drive(spec, seconds, budget, |_, _, _| Ok(()), false)
 }
 
 /// Light and tiles of a run of `seconds`, set up for the middle of the scene view's path, or for
@@ -372,7 +374,7 @@ fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
     Studio::for_view(&camera)
 }
 
-/// Render one frame of `spec` into `capture`.
+/// Render one frame of `spec` into `capture` and measure its framing.
 fn render(
     capture: &mut Capture,
     spec: &Spec,
@@ -381,7 +383,9 @@ fn render(
     time: f64,
     setup: Studio,
     still: Option<&Path>,
-) -> Result<()> {
+) -> Result<Framing> {
+    let subject = Subject::of(camera, &canvas);
+    let mut boxes = Vec::new();
     let title = look::plain_title(spec.name);
     let mut canvas = Some(canvas);
     capture.frame(
@@ -390,11 +394,52 @@ fn render(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    look::paint(ui, &title, spec.about, camera, canvas, time, setup);
+                    boxes = look::paint(ui, &title, spec.about, camera, canvas, time, setup);
                 });
         },
         still,
-    )
+    )?;
+    Ok(subject.framing(&boxes))
+}
+
+/// One drawn frame, its time in the video and the time its clock shows.
+type Drawn = (Canvas, f64, f64);
+
+/// Passes frames on in order. The first waits for the second and shows its panels when it has
+/// none itself, so the picture is split the same way from the start.
+#[derive(Default)]
+struct Lead {
+    first: Option<Drawn>,
+    begun: bool,
+}
+
+impl Lead {
+    fn pass(
+        &mut self,
+        frame: Drawn,
+        shoot: &mut impl FnMut(Canvas, f64, f64) -> Result<()>,
+    ) -> Result<()> {
+        if !self.begun {
+            self.begun = true;
+            self.first = Some(frame);
+            return Ok(());
+        }
+        if let Some(first) = &mut self.first
+            && first.0.panels.is_empty()
+        {
+            first.0.panels = frame.0.panels.clone();
+        }
+        self.finish(shoot)?;
+        shoot(frame.0, frame.1, frame.2)
+    }
+
+    /// Hand on the first frame if it still waits.
+    fn finish(&mut self, shoot: &mut impl FnMut(Canvas, f64, f64) -> Result<()>) -> Result<()> {
+        match self.first.take() {
+            Some((canvas, time, clock)) => shoot(canvas, time, clock),
+            None => Ok(()),
+        }
+    }
 }
 
 /// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
@@ -413,22 +458,25 @@ pub fn record(
     let mut studio = None;
     let mut operator = Operator::default();
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
+    let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
+        let camera = operator.camera(spec, &canvas, time, zoom_out);
+        path_seen.add(&camera);
+        let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
+        let start = Instant::now();
+        let framing = render(&mut capture, spec, &camera, canvas, clock, setup, None)?;
+        tally.add(time, framing);
+        rendering += start.elapsed();
+        Ok(())
+    };
+    let mut lead = Lead::default();
     let outcome = drive(
         spec,
         seconds,
         budget,
-        |canvas, time| {
-            let camera = operator.camera(spec, &canvas, time, zoom_out);
-            path_seen.add(&camera);
-            let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
-            tally.add(time, Framing::of(&camera, &canvas));
-            let start = Instant::now();
-            render(&mut capture, spec, &camera, canvas, time, setup, None)?;
-            rendering += start.elapsed();
-            Ok(())
-        },
+        |canvas, time, clock| lead.pass((canvas, time, clock), &mut shoot),
         true,
     )?;
+    lead.finish(&mut shoot)?;
     let frames = capture.frames.max(1) as f64;
     let start = Instant::now();
     capture.finish()?;
@@ -458,8 +506,8 @@ pub fn record(
     Ok(outcome)
 }
 
-/// Render the state of `spec` at `at` seconds to the PNG `path`, the camera `zoom_out` times
-/// farther than the scene view.
+/// Render the state of `spec` at `at` seconds of video to the PNG `path`, the camera `zoom_out`
+/// times farther than the scene view.
 pub fn still(
     spec: &'static Spec,
     path: &Path,
@@ -469,20 +517,27 @@ pub fn still(
 ) -> Result<Framing> {
     let mut last = None;
     let mut operator = Operator::default();
-    let keep = |canvas: Canvas, time: f64| {
+    let keep = |canvas: Canvas, time: f64, clock: f64| {
         let camera = operator.camera(spec, &canvas, time, zoom_out);
-        last = Some((canvas, time, camera));
+        last = Some((canvas, clock, camera));
         Ok(())
     };
     let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
     if let Some(reason) = outcome.halted {
         return Err(reason.into());
     }
-    let (canvas, time, camera) = last.ok_or("the scene drew no frame")?;
+    let (canvas, clock, camera) = last.ok_or("the scene drew no frame")?;
     let setup = setup(spec, &canvas, spec.seconds);
-    let framing = Framing::of(&camera, &canvas);
     let mut capture = Capture::stills()?;
-    render(&mut capture, spec, &camera, canvas, time, setup, Some(path))?;
+    let framing = render(
+        &mut capture,
+        spec,
+        &camera,
+        canvas,
+        clock,
+        setup,
+        Some(path),
+    )?;
     capture.finish()?;
     Ok(framing)
 }
@@ -491,6 +546,33 @@ pub fn still(
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    /// Numbers of panels and times of the frames that come out for frames with `counts` panels.
+    fn led(counts: &[usize]) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        let mut shoot = |canvas: Canvas, time: f64, _clock: f64| {
+            out.push((canvas.panels.len(), time));
+            Ok(())
+        };
+        let mut lead = Lead::default();
+        for (i, &count) in counts.iter().enumerate() {
+            let mut canvas = Canvas::default();
+            for _ in 0..count {
+                canvas.panel(Panel::new("p", 1, 1, vec![Color32::BLACK]));
+            }
+            lead.pass((canvas, i as f64, i as f64), &mut shoot).unwrap();
+        }
+        lead.finish(&mut shoot).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_first_frame_is_split_like_the_second() {
+        assert_eq!(led(&[0, 2, 2]), [(2, 0.0), (2, 1.0), (2, 2.0)]);
+        assert_eq!(led(&[1, 2]), [(1, 0.0), (2, 1.0)]);
+        assert_eq!(led(&[0, 0, 1]), [(0, 0.0), (0, 1.0), (1, 2.0)]);
+        assert_eq!(led(&[0]), [(0, 0.0)]);
+    }
 
     struct Faulty(usize);
 
@@ -822,5 +904,83 @@ mod tests {
             "{:?}",
             full.halted
         );
+    }
+
+    /// Runs four times slower from its tenth to its nineteenth step, and errs at step `fault`.
+    struct Slowed {
+        steps: usize,
+        fault: usize,
+    }
+
+    impl Scene for Slowed {
+        fn slowdown(&self) -> f64 {
+            if (9..19).contains(&self.steps) {
+                4.0
+            } else {
+                1.0
+            }
+        }
+        fn step(&mut self, dt: f64) -> Result<()> {
+            let want = 1.0 / (30.0 * self.slowdown());
+            assert!((dt - want).abs() < 1e-12, "{dt} at step {}", self.steps);
+            self.steps += 1;
+            if self.steps == self.fault {
+                return Err("solver diverged".into());
+            }
+            Ok(())
+        }
+        fn draw(&self, _canvas: &mut Canvas) {}
+        fn sample(&self) -> Result<Sample> {
+            Ok(Sample {
+                finite: true,
+                energy: None,
+                clearance: None,
+            })
+        }
+        fn checks(&self) -> Vec<Check> {
+            Vec::new()
+        }
+    }
+
+    const SLOWED: Spec = Spec {
+        name: "slowed",
+        build: || Ok(Box::new(Slowed { steps: 0, fault: 0 })),
+        ..FAULTY
+    };
+
+    const SLOWED_FAULT: Spec = Spec {
+        name: "slowed fault",
+        build: || {
+            Ok(Box::new(Slowed {
+                steps: 0,
+                fault: 15,
+            }))
+        },
+        ..FAULTY
+    };
+
+    /// Frames count video seconds beside the simulated ones; a halt in slow motion fails.
+    #[test]
+    fn slow_motion_counts_simulated_seconds() {
+        let run = |spec| {
+            let mut times = Vec::new();
+            let note = |_, video: f64, clock: f64| {
+                times.push((video, clock));
+                Ok(())
+            };
+            let outcome = drive(spec, 1.0, BUDGET, note, true).unwrap();
+            (outcome, times)
+        };
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        let (done, times) = run(&SLOWED);
+        assert!(done.pass() && times.len() == 30);
+        assert!(close(done.seconds, (19.0 + 10.0 / 4.0) / 30.0));
+        for (step, clock) in [(9, 9.0), (13, 10.0), (19, 11.5), (29, 21.5)] {
+            let (video, at) = times[step];
+            assert!(close(video, step as f64 / 30.0) && close(at, clock / 30.0));
+        }
+        let (halted, times) = run(&SLOWED_FAULT);
+        assert!(halted.halted.is_some() && !halted.checks[0].pass());
+        assert!(times.len() == 30 && close(times[29].1, halted.seconds));
     }
 }

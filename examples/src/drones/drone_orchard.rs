@@ -11,7 +11,8 @@ mod orchard_model;
 mod orchard_sim;
 mod orchard_spray;
 
-use crate::harness::look::{overlay, palette};
+use crate::harness::follow::CameraPath;
+use crate::harness::look::{overlay, palette, plain_title};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
 
@@ -74,14 +75,14 @@ fn paint(ui: &mut egui::Ui, world: &Orchard, view: &mut draw::Camera, waves: boo
 
 /// Title, values and clock over the orchard; the values make room for a leaf close-up.
 fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool) {
-    let (title, about) = if world.spray.is_some() {
+    let (name, about) = if world.spray.is_some() {
         (
-            "Orchard spraying",
+            "ag_spray",
             "A spray drone stops over each tree and wets its leaves.",
         )
     } else {
         (
-            "Drone orchard",
+            "drone_orchard",
             "The air under a drone moves the leaves of the trees below it.",
         )
     };
@@ -93,7 +94,14 @@ fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool
             values.push(format!("wet leaves          {wet:6}"));
         }
     }
-    overlay(painter, rect, title, about, &values, world.time());
+    overlay(
+        painter,
+        rect,
+        &plain_title(name),
+        about,
+        &values,
+        world.time(),
+    );
 }
 
 fn report(
@@ -642,6 +650,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         let mut capture =
             video_capture::Capture::new_with_title(Path::new(path), "Molla | Drone orchard")?;
         let mut camera = camera();
+        let mut path_seen = CameraPath::new(1.0 / video_capture::FPS as f64);
         let close_up = args.iter().any(|a| a == "--camera-drone");
         let frames = (seconds * video_capture::FPS as f64).ceil() as usize;
         let keyframes = value("--keyframes").map(Path::new);
@@ -729,6 +738,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                 camera.target = Vec3::new(0.0, 1.35 + 0.35 * blend, position.z * blend);
                 camera.distance = 22.0 - 12.5 * blend;
             }
+            path_seen.add(&camera);
             let still = if frame + 1 == frames {
                 Some(Path::new(path).with_extension("png"))
             } else if focus_still.is_some() {
@@ -771,6 +781,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             }
         }
         capture.finish()?;
+        println!("{}", path_seen.report());
         if let Some(state) = value("--state") {
             write_state(&world, state)?;
         }

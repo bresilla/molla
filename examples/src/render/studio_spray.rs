@@ -2,6 +2,8 @@ use crate::render::draw::Camera;
 use eframe::{egui, egui_wgpu, wgpu};
 use molla_math::Vec3;
 
+pub(super) const SHADER: &str = include_str!("studio_spray.wgsl");
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
@@ -19,7 +21,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let d = &state.device;
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("water spray"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("studio_spray.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let attributes = wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Float32];
     let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

@@ -11,6 +11,8 @@ pub const FPS: u32 = 30;
 
 /// Rendered pixels per movie pixel along each axis, filtered down after the frame resolves.
 const SUPERSAMPLE: u32 = 2;
+/// Shader that averages the supersampled picture down to the video size.
+pub(super) const DOWNSAMPLE: &str = include_str!("downsample.wgsl");
 
 /// A submitted frame whose pixels are still being copied into `readback[buffer]`.
 struct Pending {
@@ -148,7 +150,7 @@ impl Downsample {
     fn new(device: &wgpu::Device, source: &wgpu::TextureView, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("frame downsample"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("downsample.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(DOWNSAMPLE.into()),
         });
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("frame downsample"),

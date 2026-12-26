@@ -6,12 +6,12 @@ use super::skeleton::{FINGERS, FLESH, NAMES, PALM_AT, PALM_HALF, RUBBER, THUMB};
 use super::{SPEC, Scenario};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use crate::robots::kit;
 use std::f64::consts::TAU;
 
 /// Pressing force of a fully lit patch (N).
 const BRIGHT: f64 = 1.2;
-const INK: Color32 = Color32::from_rgb(196, 206, 222);
 const FAINT: Color32 = Color32::from_rgb(132, 146, 168);
 const SKIN: Color32 = Color32::from_rgb(38, 46, 60);
 /// Patches at rest on the map and on the hand, and the rubber between them.
@@ -49,10 +49,10 @@ pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
     }
     for (i, patch) in scene.brain.patches().iter().enumerate() {
         let bone = scene.bone_pose(patch.bone);
-        let lit = scene.glow[i] > 0.02;
+        let press = scene.shown[i];
         let at = bone.transform_point(patch.skin - patch.out * (0.6 * patch.size));
-        canvas.dot(at, patch.size, force_colour(REST, scene.glow[i]));
-        if lit {
+        canvas.dot(at, patch.size, force_colour(REST, press));
+        if press > 0.02 {
             canvas.glow(128);
         }
     }
@@ -75,13 +75,21 @@ fn words(scene: &Scenario, canvas: &mut Canvas) {
         Stage::Carry => format!("carrying the {thing} to its mark"),
         Stage::Lower => "lowering until the skin feels the floor".to_string(),
         Stage::Release | Stage::Away => "letting go".to_string(),
-        Stage::Rest => "done".to_string(),
+        Stage::Rest => "both set down".to_string(),
     };
     canvas.text(doing);
-    if brain.stage == Stage::Show {
+    let free = [
+        Stage::Show,
+        Stage::Over,
+        Stage::Down,
+        Stage::Away,
+        Stage::Rest,
+    ];
+    if free.contains(&brain.stage) {
         return;
     }
-    canvas.text(format!("grip on it     {:5.1} N", brain.pressing.max(0.0)));
+    let grip: f64 = scene.shown.iter().sum();
+    canvas.text(format!("grip on it     {} N", newtons(grip)));
     canvas.text(format!("weight felt    {:5.1} N", brain.load.max(0.0)));
     if brain.errand == 0 {
         let [felt, real] = [brain.felt, scene.score.turned].map(|a| a.to_degrees().round() as i32);
@@ -92,6 +100,15 @@ fn words(scene: &Scenario, canvas: &mut Canvas) {
             .map_or("not known yet".to_string(), |m| format!("{m:5.2}"));
         canvas.text(format!("friction felt  {friction}"));
     }
+    if scene.slowdown() > 1.0 {
+        canvas.text("half speed");
+    }
+}
+
+/// Force in five characters, with a second decimal below 1 N.
+fn newtons(force: f64) -> String {
+    let decimals = if force > 0.0 && force < 0.995 { 2 } else { 1 };
+    format!("{force:5.decimals$}")
 }
 
 /// Painted marks where the things belong.
@@ -327,30 +344,37 @@ fn sheet(scene: &Scenario) -> Panel {
         sheet.line(whole, near, point(total), wide + 7.0, TINTS[f]);
         sheet.line(whole, root, point(total), wide, SKIN);
         let (tx, ty) = point(total + 0.018);
-        let press = brain.touches[f].press;
+        let press: f64 = brain
+            .patches()
+            .iter()
+            .zip(&scene.shown)
+            .filter(|(patch, _)| patch.bone.is_some_and(|(finger, _)| finger == f))
+            .map(|(_, press)| press)
+            .sum();
         let (dx, dy) = if f == THUMB { (4, 0) } else { (28, 28) };
         let (px, py) = (
             (tx as usize).saturating_sub(dx),
             (ty as usize).saturating_sub(dy),
         );
-        let colour = if press > 0.1 { palette::AMBER } else { FAINT };
-        sheet.text(px, py, format!("{press:4.1} N"), colour);
+        let colour = if press > 0.0 { palette::AMBER } else { FAINT };
+        sheet.text(px, py, format!("{} N", newtons(press).trim()), colour);
     }
-    for (patch, &glow) in scene.brain.patches().iter().zip(&scene.glow) {
+    for (patch, &press) in scene.brain.patches().iter().zip(&scene.shown) {
         let p = spot(patch.flat[0], patch.flat[1]);
-        let colour = force_colour(DARK, glow);
+        let colour = force_colour(DARK, press);
         sheet.line(whole, p, p, 2.0 * patch.size * SCALE, colour);
     }
-    sheet.text(8, 6, "palm side, laid flat", INK);
-    sheet.text(690, 520, "force on a patch", INK);
+    sheet.text(8, 6, "palm side, laid flat", tone::INK);
+    sheet.text(690, 516, "force on a patch", tone::INK);
+    sheet.line(whole, (696.0, 560.0), (866.0, 560.0), 32.0, SKIN);
     for k in 0..6 {
         let force = BRIGHT * f64::from(k) / 5.0;
         let x = 696.0 + 34.0 * f64::from(k);
         let colour = force_colour(DARK, force);
         sheet.line(whole, (x, 560.0), (x, 560.0), 20.0, colour);
     }
-    sheet.text(688, 576, "0", FAINT);
-    sheet.text(840, 576, format!("{BRIGHT} N"), FAINT);
+    sheet.text(690, 580, "0", tone::INK);
+    sheet.text(836, 580, format!("{BRIGHT} N"), tone::INK);
 
     let area = Area(62, 688, 836, 226);
     let top = 30.0;
@@ -365,18 +389,14 @@ fn sheet(scene: &Scenario) -> Panel {
         let least = scene.least(1);
         let mut t = from;
         while t < SPEC.seconds {
-            sheet.line(
-                area,
-                map(t, least),
-                map(t + 0.12, least),
-                2.0,
-                palette::ROSE,
-            );
+            let end = (t + 0.12).min(SPEC.seconds);
+            sheet.curve(area, &map, [(t, least), (end, least)], 2.5, palette::ROSE);
             t += 0.3;
         }
     }
     for &t in &scene.slip_marks {
-        sheet.line(area, map(t, 0.0), map(t, 0.1 * top), 3.0, palette::CORAL);
+        let mark = [(t, 0.0), (t, 0.1 * top)];
+        sheet.curve(area, &map, mark, 3.0, palette::CORAL);
     }
     let load = scene.history.iter().map(|h| (h.0, h.2));
     sheet.curve(area, &map, load, 2.5, palette::TEAL);
@@ -386,5 +406,5 @@ fn sheet(scene: &Scenario) -> Panel {
     sheet.text(170, 658, "weight felt (N)", palette::TEAL);
     sheet.text(350, 658, "least grip that holds the steel", palette::ROSE);
     sheet.text(680, 658, "| slip felt", palette::CORAL);
-    sheet.into_panel(format!("{} touch sensors", scene.glow.len()))
+    sheet.into_panel(format!("{} touch sensors", scene.shown.len()))
 }

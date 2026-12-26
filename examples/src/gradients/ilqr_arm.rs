@@ -10,12 +10,12 @@ use molla_solvers::{FeatherstoneSolver, gravity_torques};
 pub const SPEC: Spec = Spec {
     name: "ilqr_arm",
     about: "An optimiser improves an arm's motion step by step until the tool stops on the red target.",
-    look_for: "tool paths of successive iLQR iterations fade in and bend toward the red target; then the final plan plays back and the tool stops on the target and holds it against gravity.",
+    look_for: "the tool paths of successive plans fade in and bend toward the red target; then the final plan plays back and the tool stops on the target and holds it against gravity.",
     view: View::Orbit {
         start: camera([0.2, 0.86, 0.2], 3.0, -0.45, 0.25),
         rate: 0.03,
     },
-    seconds: 16.0,
+    seconds: 12.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -203,7 +203,7 @@ impl Scene for IlqrArm {
             let color = if i == k {
                 palette::AMBER
             } else {
-                palette::mix(palette::SKY, palette::GRAPHITE, (0.3 + 2.0 * age).min(0.9))
+                palette::mix(palette::SKY, palette::IVORY, (0.3 + 2.0 * age).min(0.9))
             };
             canvas.polyline(&path, if i == k { 0.01 } else { 0.005 }, color);
         }
@@ -220,16 +220,19 @@ impl Scene for IlqrArm {
         canvas.ball(position(x, TOOL), 0.035, palette::IVORY);
         let plan = &self.plans[k];
         canvas.text(format!(
-            "iLQR iteration   {:4} of {}",
+            "improvement      {:4} of {}",
             plan.iteration,
             self.plans[self.plans.len() - 1].iteration
         ));
-        canvas.text(format!("trajectory cost  {:10.3e}", plan.cost));
         canvas.text(format!(
-            "tool to target   {:8.4} m",
-            (position(x, TOOL) - TARGET).length()
+            "penalty          {:8.2}   (lower is better)",
+            plan.cost
         ));
-        canvas.text("gradients taken through the simulation");
+        canvas.text(format!(
+            "tool to target   {:8.1} mm",
+            1e3 * (position(x, TOOL) - TARGET).length()
+        ));
+        canvas.text("the simulator tells how to change each motor");
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -1,6 +1,6 @@
 struct Camera {
     eye: vec4<f32>, right: vec4<f32>, up: vec4<f32>, forward: vec4<f32>, projection: vec4<f32>,
-    light: vec4<f32>, stage: vec4<f32>, sun: vec4<f32>, viewport: vec4<f32>,
+    light: vec4<f32>, occluded: f32, shadow_depth: f32, distance: f32, sun: vec4<f32>, viewport: vec4<f32>,
 }
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var depths: texture_depth_2d;
@@ -38,7 +38,7 @@ const STEPS: i32 = 5;
     let view = -normalize(p);
     if dot(n,view) < 0.0 { n = -n; }
     let height = f32(textureDimensions(depths).y);
-    let radius = 0.11*camera.stage.z;
+    let radius = 0.11*camera.distance;
     let reach = clamp(radius*1.25*height/p.z,6.0,0.16*height);
     let turn = dither(position.xy); let shift = dither(position.yx+vec2<f32>(37.0,17.0));
     var visibility = 0.0;

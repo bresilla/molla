@@ -38,7 +38,6 @@ struct VbdCable {
     solver: VbdSolver,
     rest: Vec<f64>,
     max_stretch: f64,
-    peak_time: f64,
     time: f64,
     falling: Vec<f64>,
     struck: Vec<bool>,
@@ -77,7 +76,6 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_contact_stiffness(2.0e5),
         rest,
         max_stretch: 0.0,
-        peak_time: 0.0,
         time: 0.0,
         falling: vec![0.0; COUNT],
         struck: vec![false; COUNT],
@@ -142,7 +140,6 @@ impl Scene for VbdCable {
             let stretch = Self::stretch(q, &self.rest);
             if stretch > self.max_stretch {
                 self.max_stretch = stretch;
-                self.peak_time = self.time;
             }
             let qd = self.state.particle_qd.host()?;
             for i in 1..COUNT {
@@ -177,24 +174,23 @@ impl Scene for VbdCable {
             canvas.capsule(pair[0], pair[1], RADIUS, colour);
         }
         canvas.text(format!(
-            "max segment stretch {:7.3} %, peak {:6.3} % at {:5.3} s",
+            "stretch of the cable  {:5.2} %, highest so far {:5.2} %",
             100.0 * Self::stretch(&points, &self.rest),
-            100.0 * self.max_stretch,
-            self.peak_time
+            100.0 * self.max_stretch
         ));
         canvas.text(format!(
-            "fastest floor strike {:5.2} m/s, strain of a string struck so {:6.3} %",
+            "hit the floor at      {:5.2} m/s, a blow that stretches a string by {:5.2} %",
             self.strike,
             100.0 * self.impact_strain()
         ));
         canvas.text(format!(
-            "pinned end drift    {:9.2e} m",
-            (points[0] - PIN).length()
+            "pinned end moved      {:5.3} mm",
+            1e3 * (points[0] - PIN).length()
         ));
         let speed = self.state.particle_qd.host().map_or(f64::NAN, |v| {
             v.iter().map(|v| v.length()).fold(0.0, f64::max)
         });
-        canvas.text(format!("fastest particle    {speed:7.3} m/s"));
+        canvas.text(format!("fastest part          {speed:5.2} m/s"));
     }
 
     fn sample(&self) -> Result<Sample> {

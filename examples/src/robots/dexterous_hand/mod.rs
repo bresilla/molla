@@ -23,7 +23,7 @@ pub const SPEC: Spec = Spec {
         start: camera([0.0, 0.12, 0.0], 0.54, 3.25, 0.12),
         rate: 0.015,
     },
-    seconds: 20.0,
+    seconds: 21.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build: || Ok(Box::new(Scenario::new(Fault::None)?)),
@@ -130,9 +130,9 @@ pub(super) struct Scenario {
     slide: Vec<SensorId>,
     readout: WorldReadout,
     fault: Fault,
-    /// Latest readings, and their fading glow for the picture (N).
+    /// Latest readings, and the mean press of every patch over a video frame (N).
     feels: Vec<Feel>,
-    glow: Vec<f64>,
+    shown: Vec<f64>,
     time: f64,
     score: Score,
     /// Time, summed grip and felt load for the plot.
@@ -225,7 +225,7 @@ impl Scenario {
             readout: WorldReadout::new(),
             fault,
             feels: vec![Feel::default(); count],
-            glow: vec![0.0; count],
+            shown: vec![0.0; count],
             time: 0.0,
             score: Score {
                 fewest: FINGERS,
@@ -473,12 +473,21 @@ impl Scene for Scenario {
                 *m += f.press / steps as f64;
             }
         }
-        for (glow, press) in self.glow.iter_mut().zip(mean) {
-            *glow = press.max(0.6 * *glow);
-        }
+        self.shown = mean;
         self.history
-            .push((self.time, self.brain.pressing, self.brain.load));
+            .push((self.time, self.shown.iter().sum(), self.brain.load));
         Ok(())
+    }
+
+    /// Half speed from the first slip of the weight until it leaves the floor.
+    fn slowdown(&self) -> f64 {
+        let brain = &self.brain;
+        let slipping = brain.errand == 1 && brain.stage == Stage::Lift && brain.slips > 0;
+        if slipping && self.pose(self.bodies[1]).position.y < 1e-3 {
+            2.0
+        } else {
+            1.0
+        }
     }
 
     fn draw(&self, canvas: &mut Canvas) {

@@ -94,6 +94,24 @@ impl Body {
         }
     }
 
+    /// Flat two-sided ring about the vertical axis through `centre`.
+    fn band(&mut self, centre: Vec3, (inner, outer): (f64, f64), color: Color32) {
+        let segments = 28;
+        let ring = |j: usize| {
+            let t = TAU * j as f64 / segments as f64;
+            Vec3::new(t.cos(), t.sin(), 0.0)
+        };
+        for j in 0..segments {
+            let (p, q) = (ring(j), ring(j + 1));
+            let quad = [p * inner, p * outer, q * outer, q * inner].map(|v| centre + v);
+            for normal in [Vec3::Z, -Vec3::Z] {
+                let inside = centre - normal;
+                self.face([quad[0], quad[1], quad[2]], [normal; 3], inside, color);
+                self.face([quad[0], quad[2], quad[3]], [normal; 3], inside, color);
+            }
+        }
+    }
+
     /// Flat two-sided blade from `root` to `tip` radius about `centre`, along `direction`.
     fn blade(&mut self, centre: Vec3, direction: Vec3, (root, tip): (f64, f64), chord: f64) {
         let side = Vec3::Z.cross(direction);
@@ -180,6 +198,32 @@ pub fn airframe(
         let top = centre + at(0.0, 0.0, 0.075);
         for blade in [Vec3::X, -Vec3::X] {
             body.blade(top, spin * blade, (0.06 * rotor, rotor), 0.11 * rotor);
+        }
+    }
+    body.out
+}
+
+/// Quadrotor drawn to be seen from afar: a thick body, and rotor disks as see-through rings.
+pub fn beacon(pose: Transform, arm: f64, rotor: f64, shell: Color32) -> Vec<Triangle> {
+    let mut body = Body {
+        pose,
+        out: Vec::new(),
+    };
+    let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z) * arm;
+    body.ellipsoid(Vec3::ZERO, at(0.62, 0.5, 0.32), shell);
+    body.ellipsoid(at(0.0, 0.0, 0.2), at(0.34, 0.27, 0.18), CANOPY);
+    let light = palette::mix(shell, palette::IVORY, 0.3);
+    for hub in (0..4).map(hub) {
+        let centre = hub * arm;
+        let top = centre + at(0.0, 0.0, 0.12);
+        body.cylinder(centre * 0.3, centre, 0.085 * arm, shell);
+        body.cylinder(centre - at(0.0, 0.0, 0.08), top, 0.12 * arm, MOTOR);
+        for (ring, color) in [
+            ((0.3, 0.5), light),
+            ((0.6, 0.78), light),
+            ((0.88, 1.0), shell),
+        ] {
+            body.band(top, (ring.0 * rotor, ring.1 * rotor), color);
         }
     }
     body.out

@@ -157,10 +157,10 @@ impl Scene for Cartpole {
         );
         let tilt = axis.x.atan2(axis.y).to_degrees();
         canvas.text(format!("pole from upright {tilt:7.1} deg"));
-        canvas.text(format!("cart x           {:7.3} m", cart.position.x));
+        canvas.text(format!("cart from middle  {:7.2} m", cart.position.x));
         canvas.text(format!(
-            "momentum x       {:9.2e} kg m/s",
-            self.momentum().unwrap_or(f64::NAN)
+            "sideways momentum {:7.3} kg m/s   (stays at zero)",
+            (1e3 * self.momentum().unwrap_or(f64::NAN)).round() / 1e3 + 0.0
         ));
     }
 

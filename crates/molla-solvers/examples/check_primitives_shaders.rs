@@ -79,6 +79,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ),
         ),
         (
+            "quaternion_fk",
+            concat!(
+                include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                include_str!("../../molla-kernels/shaders/quaternion_precision.wgsl"),
+                include_str!("../../molla-kernels/shaders/quaternion_fk.wgsl"),
+            ),
+        ),
+        (
             "contact_islands",
             include_str!("../shaders/contact_islands.wgsl"),
         ),

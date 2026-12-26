@@ -178,7 +178,6 @@ pub struct ImagingSonar {
     spec: ImagingSonarSpec,
     grid: BeamGrid,
     rng: SensorRng,
-    frame: u64,
     seed: u64,
 }
 
@@ -196,7 +195,6 @@ impl ImagingSonar {
             spec,
             grid,
             rng: SensorRng::new(seed),
-            frame: 0,
             seed,
         })
     }
@@ -231,7 +229,7 @@ impl ImagingSonar {
                 + self.spec.resolution(),
             surfaces,
             multipath: self.spec.multipath,
-            seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            seed: self.seed,
             filter,
             cell_spread: Some(0.25 * self.spec.resolution() / self.spec.range_scale()),
         }
@@ -283,7 +281,6 @@ impl ImagingSonar {
 
     /// Image of `echoes` traced with [`Self::setup`].
     pub fn image(&mut self, echoes: &[Echo]) -> SonarImage {
-        self.frame += 1;
         let spec = &self.spec;
         let (beams, bins) = (spec.beams as usize, spec.bins as usize);
         let scale = spec.range_scale();

@@ -1,5 +1,6 @@
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use molla_core::BodyId;
 use molla_sensors::{Mount, Noise, PhysicsFrame, Sensor, SensorId, SensorKind, SensorRig};
 use molla_sim::runtime::ColliderDesc;
@@ -376,7 +377,8 @@ impl DeadReckoning {
         for (i, estimate) in self.estimates.iter().enumerate() {
             let e = estimate.position - truth;
             let (x, y) = map(e.x, -e.z);
-            sheet.line(area, (x - 0.1, y), (x + 0.1, y), 4.0, estimate_colour(i));
+            let colour = tone::readable(estimate_colour(i), tone::GROUND, tone::LINE);
+            sheet.line(area, (x - 0.1, y), (x + 0.1, y), 4.0, colour);
         }
         sheet.text(62, 458, "errors from above (m), 1 2 3 sigma", ink);
 
@@ -459,6 +461,7 @@ impl Scene for DeadReckoning {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         // Start pad and slalom rings
         canvas.cylinder(Vec3::ZERO, Vec3::Y * 0.004, 0.55, palette::TEAL);
         for t in [4.3, 7.3, 10.3, 13.3] {

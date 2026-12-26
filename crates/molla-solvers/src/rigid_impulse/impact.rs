@@ -104,7 +104,8 @@ fn contact_rows(
 
 /// Apply a simultaneous midpoint-friction impact to reduced and body velocities.
 ///
-/// The caller supplies the approaching/stationary contact active set. Poses,
+/// The caller supplies the touching contact active set; one separating at onset
+/// takes impulse, and friction with it, only where the impact closes it. Poses,
 /// applied forces and controls are unchanged. No contact detection, integration,
 /// episode tracking or compliant-energy update is performed. Failure leaves state
 /// untouched. Scalar rows share the same articulated response as contact rows.
@@ -331,7 +332,7 @@ fn respond(
                     moving: onset[first + 1].hypot(onset[first + 2]) > 1e-4,
                     base_normal_impulse: 0.,
                     restitution: c.restitution,
-                    incoming_normal_velocity: onset[first],
+                    incoming_normal_velocity: onset[first].min(0.),
                 })
             }
             ImpactConstraint::Bilateral(_) => Domain::Bilateral,

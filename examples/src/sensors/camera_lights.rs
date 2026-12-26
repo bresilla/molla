@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_lights",
-    about: "A camera sees a scene lit by a sun, a circling lamp and a sweeping spot, all casting shadows.",
+    about: "A camera sees a scene lit by a sun, a circling lamp and a sweeping spot.",
     look_for: "shadows of the pillar, crates and falling bodies swing with the lamp and follow the spot; the no-shadow panel shows the same lights without shadow rays, the blocked-light panel is their difference, and the top view shows the spot's soft cone edge and the lamp's inverse-square pool of light.",
     view: View::Orbit {
         start: camera([0.0, 0.5, 0.0], 9.0, 0.6, 0.55),
@@ -357,6 +357,7 @@ impl Scene for Lights {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             let index = self.bodies.iter().position(|&b| b == body)?;
             match self.world.scene.body(body)?.kind {

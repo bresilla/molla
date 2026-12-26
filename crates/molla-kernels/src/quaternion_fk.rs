@@ -26,7 +26,6 @@ pub struct QuaternionFkBindings<'a> {
     pub coordinate_residues: Option<&'a wgpu::Buffer>,
     pub poses: &'a wgpu::Buffer,
     pub rotations: &'a wgpu::Buffer,
-    pub rounding: &'a wgpu::Buffer,
     pub status: &'a wgpu::Buffer,
 }
 
@@ -213,6 +212,7 @@ impl QuaternionFkKernel {
             label: Some("quaternion FK"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
+                    include_str!("../shaders/rounding_barrier.wgsl"),
                     include_str!("../shaders/quaternion_precision.wgsl"),
                     include_str!("../shaders/quaternion_fk.wgsl")
                 )
@@ -226,7 +226,7 @@ impl QuaternionFkKernel {
                 count: None,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Storage {
-                        read_only: binding < 5,
+                        read_only: binding != 5 && binding != 7,
                     },
                     has_dynamic_offset: false,
                     min_binding_size: None,
@@ -279,7 +279,7 @@ impl QuaternionFkKernel {
             residues,
             bindings.poses,
             bindings.rotations,
-            bindings.rounding,
+            &self.zero,
             bindings.status,
         ];
         if (self.coordinates != 0
@@ -289,7 +289,6 @@ impl QuaternionFkKernel {
             || self.bodies == 0
             || bindings.poses.size() != u64::from(self.bodies) * 32
             || bindings.rotations.size() != bindings.poses.size()
-            || bindings.rounding.size() < u64::from(self.bodies) * 4
             || bindings.status.size() < 4
             || buffers.iter().any(|buffer| {
                 !buffer.usage().contains(wgpu::BufferUsages::STORAGE)

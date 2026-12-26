@@ -198,9 +198,8 @@ pub struct Brain {
     turn_speed: f64,
     /// Turn of the thing as felt through the skin (rad).
     pub felt: f64,
-    /// Wanted and felt summed grip (N).
+    /// Wanted summed grip (N).
     pub grip: f64,
-    pub pressing: f64,
     /// Felt load, slow for the fingers and quick for events (N).
     pub load: f64,
     quick: f64,
@@ -212,6 +211,8 @@ pub struct Brain {
     quiet: f64,
     /// Grip over the smallest that holds, after a slip.
     pub margin: f64,
+    /// When the last thing was let go (s).
+    done: Option<f64>,
     /// Largest torque asked for over the motor limit.
     pub demand: f64,
 }
@@ -342,7 +343,6 @@ impl Brain {
             turn_speed: 0.0,
             felt: 0.0,
             grip: 0.0,
-            pressing: 0.0,
             load: 0.0,
             quick: 0.0,
             weight: 0.0,
@@ -351,6 +351,7 @@ impl Brain {
             slips: 0,
             quiet: 0.0,
             margin: MARGIN,
+            done: None,
             demand: 0.0,
         })
     }
@@ -416,10 +417,8 @@ impl Brain {
             }
         }
         self.touches = touches;
-        let pressing: f64 = touches.iter().map(|t| t.press).sum();
         let up = to_palm(Vec3::Y);
         let load: f64 = touches.iter().map(|t| -t.force.dot(up)).sum();
-        ease(&mut self.pressing, pressing, 0.010, dt);
         ease(&mut self.quick, load, 0.015, dt);
         let time = if self.load < load { 0.10 } else { 0.05 };
         ease(&mut self.load, load, time, dt);
@@ -723,6 +722,9 @@ impl Brain {
                     let mut up = self.wrist;
                     up[2] += 0.095;
                     self.go(up, 0.45);
+                    if self.errand + 1 == self.errands.len() {
+                        self.done = Some(self.time);
+                    }
                     self.enter(Stage::Away);
                 }
             }
@@ -737,10 +739,10 @@ impl Brain {
                         for f in 0..FINGERS {
                             self.task(f, Task::Pose);
                         }
-                        let mut up = self.wrist;
-                        up[2] += 0.03;
-                        up[3] = 0.6 * showing(errand.from)[3];
-                        self.go(up, 1.0);
+                        let mut aside = self.wrist;
+                        aside[0] -= 0.06;
+                        aside[3] = 0.6 * showing(errand.from)[3];
+                        self.go(aside, 1.0);
                     }
                 }
             }
@@ -1127,7 +1129,17 @@ impl Brain {
     pub fn focus(&self) -> Vec3 {
         let palm = palm_pose(&self.wrist).transform_point(Vec3::new(0.085, -0.045, 0.0));
         let high = (palm.y - 0.17).max(0.0);
-        Vec3::new(palm.x - 0.01, 0.112 + 1.4 * high, 0.5 * palm.z)
+        let early = 1.0 - kit::blend((self.time - 1.5) / 1.25).0;
+        let up = 0.112 + 1.4 * high + 0.036 * early;
+        let along = Vec3::new(palm.x - 0.01, up, 0.5 * palm.z);
+        // At the end the view rests between the marks
+        let marks: Vec3 = self.errands.iter().map(|e| e.to).sum();
+        let mut middle = marks / self.errands.len() as f64;
+        middle.y = 0.125;
+        let s = self
+            .done
+            .map_or(0.0, |from| kit::blend((self.time - from) / 0.9).0);
+        along + (middle - along) * s
     }
 }
 
