@@ -599,7 +599,7 @@ impl Scene for Wiper {
         let f = self.load.force;
         if f.y > 1.0 {
             let at = pad.transform_point(Vec3::Y * STEM + self.load.centre);
-            let tip = at + pad.rotation * f * 0.009;
+            let tip = at + pad.rotation * f * 0.016;
             let axis = (tip - at).normalize();
             canvas.cylinder(at, tip, 0.008, palette::CORAL);
             for i in 0..6 {
