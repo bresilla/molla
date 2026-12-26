@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "boat_waves",
-    about: "A 3.4 kg model hull floats free while a paddle sends 1 s waves at it, simulated on the GPU.",
+    about: "A 3.4 kg model hull floats free while a paddle sends 1 s waves at it.",
     look_for: "the hull first sits at the draft its weight asks for, then pitches and heaves once per wave, rolls back upright every time and drifts slowly down the tank.",
     view: View::Orbit {
         start: camera([1.3, 0.2, 0.4], 2.4, 0.24, 0.34),

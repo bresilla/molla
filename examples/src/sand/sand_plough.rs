@@ -229,7 +229,7 @@ impl Scene for Plough {
             canvas.text(format!("draught         {:5.0} N", f.round() + 0.0));
         }
         canvas.text(format!(
-            "McKyes-Ali      {:5.0} N",
+            "in theory       {:5.0} N",
             blade_formula(phi, true)
         ));
     }

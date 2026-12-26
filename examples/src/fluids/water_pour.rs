@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "water_pour",
-    about: "A driven jug pours 8.5 litres of water into a bowl, both cut open, simulated on the GPU.",
+    about: "A driven jug pours 8.5 litres of water into a bowl, both cut open.",
     look_for: "the stream starts as a thin sheet, thickens and thins again, the bowl swirls and settles flat, and its level reads the volume that left the jug: not a drop is lost.",
     view: View::Orbit {
         start: camera([-0.1, 0.46, 0.0], 1.22, 0.22, 0.16),

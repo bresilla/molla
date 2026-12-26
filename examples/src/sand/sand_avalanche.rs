@@ -206,7 +206,7 @@ impl Scene for Avalanche {
         canvas.text(format!("layer speed {:5.2} m/s", self.speed));
         if let Some(a) = self.onset {
             canvas.text(format!(
-                "let go at   {a:5.1} deg (friction angle {:.0}, its cone in plane strain {:.1})",
+                "let go at   {a:5.1} deg ({:.0} to {:.1} in theory)",
                 material().friction_angle,
                 cone_slope(f64::from(material().friction_angle))
             ));

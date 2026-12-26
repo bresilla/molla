@@ -306,16 +306,13 @@ impl Scene for DamBreak {
                 .map(|k| palette::cycle(2 * k + 1))
         });
         water::draw_water(canvas, &LOOK, &self.positions, &self.velocities);
-        canvas.text(format!("t                {:6.2} s", self.time));
-        canvas.text(format!("particles        {:6}", self.positions.len()));
-        canvas.text(format!("Stoker bore      {:6.2} m/s", self.bore_speed));
-        if let Some(speed) = self.measured_bore_speed() {
-            canvas.text(format!("measured bore    {speed:6.2} m/s"));
-        }
         canvas.text(format!(
-            "compression      {:6.3} %",
-            self.compression * 100.0
+            "front speed in theory  {:6.2} m/s",
+            self.bore_speed
         ));
+        if let Some(speed) = self.measured_bore_speed() {
+            canvas.text(format!("front speed measured   {speed:6.2} m/s"));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {

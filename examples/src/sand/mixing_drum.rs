@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "mixing_drum",
-    about: "A driven 1 m drum folds two halves of coloured sand into each other, simulated on the GPU.",
+    about: "A driven 1 m drum folds two halves of coloured sand into each other.",
     look_for: "the bed climbs the wall, then a thin layer keeps sliding down a straight surface at the sand's friction angle; the two colours wind into stripes and the Lacey mixing index climbs.",
     view: View::Orbit {
         start: camera([-0.2, 0.62, 0.12], 1.8, 0.3, 0.1),
