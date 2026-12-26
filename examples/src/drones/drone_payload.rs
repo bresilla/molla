@@ -347,13 +347,12 @@ impl Scene for Delivery {
             "pendulum model   {:6.1} mm off, hung from the hook path",
             self.model.at.distance(load) * 1e3
         ));
-        if self.crossings.len() > 1 {
-            canvas.text(format!(
-                "swing period     {:6.3} s   fixed-hook pendulum {:6.3} s",
-                self.period(),
-                self.pendulum_period()
-            ));
-        }
+        let period = (self.crossings.len() > 1).then(|| self.period());
+        canvas.text(format!(
+            "swing period     {} s   fixed hook {:5.3} s",
+            reading(period, 6, 3),
+            self.pendulum_period()
+        ));
         if let Ok(pose) = self.drone.pose() {
             let at = pose.position;
             canvas.focus = Some(Vec3::new(0.217 * at.x, at.y - 1.45, 0.1925 * at.z));

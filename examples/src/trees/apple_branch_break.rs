@@ -348,6 +348,9 @@ impl Scene for BranchBreak {
             canvas.ball(point, 0.022, palette::AMBER);
             arrow(canvas, point, pull, 0.08 + 0.05 * self.load, palette::AMBER);
         }
+        let fall = |raw: f64, corrected: f64| {
+            format!("fall       {raw:6.2} m/s^2, {corrected:5.2} without drag")
+        };
         canvas.text(match self.phase {
             Phase::Settling => "tree settling under its own weight".to_string(),
             Phase::Loading => format!("load       {:6.2} N", self.load),
@@ -358,16 +361,18 @@ impl Scene for BranchBreak {
             ),
         });
         canvas.text(format!(
-            "pieces     {:6}",
-            self.tree.model.components().len()
+            "pieces     {:6}     {}",
+            self.tree.model.components().len(),
+            if self.slow() {
+                format!("slow motion x{SLOW}")
+            } else {
+                String::new()
+            }
         ));
-        if self.slow() {
-            canvas.text(format!("slow motion x{SLOW}"));
-        }
+        canvas.reserve([fall(0.0, 0.0), String::new(), String::new()]);
         if self.fall.len() >= FIT_FRAMES {
             let (raw, corrected) = self.fall_acceleration();
-            canvas.text(format!("fall           {raw:6.2} m/s^2"));
-            canvas.text(format!("fall, no drag  {corrected:6.2} m/s^2"));
+            canvas.text(fall(raw, corrected));
         }
     }
 

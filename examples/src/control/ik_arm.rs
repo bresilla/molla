@@ -229,9 +229,7 @@ impl Scene for IkArm {
             .filter(|&i| self.samples[i] > 0)
             .map(|i| self.errors[i] * 1e3)
             .reduce(f64::max);
-        if let Some(error) = settled {
-            canvas.text(format!("largest error at rest {error:.3} mm"));
-        }
+        canvas.text(format!("held within  {} mm", reading(settled, 8, 3)));
     }
 
     fn sample(&self) -> Result<Sample> {

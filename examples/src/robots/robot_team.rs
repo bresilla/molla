@@ -423,15 +423,16 @@ impl Scene for Team {
             kit::arrow(canvas, from, along, 0.008, 0.005, palette::LIME);
         }
         let inner = 0.5 * (self.loads[0] - self.loads[1]).dot(axis);
-        canvas.text(format!(
-            "force along beam {inner:6.1} N   commanded {:5.1} N   {}",
-            self.press,
-            match self.press {
-                p if p > 1.0 => "pressing",
-                p if p < -1.0 => "pulling",
-                _ => "",
-            }
-        ));
+        let force = |state: &str| {
+            let press = self.press;
+            format!("force along beam {inner:6.1} N   commanded {press:5.1} N   {state}")
+        };
+        canvas.reserve([force("pressing")]);
+        canvas.text(force(match self.press {
+            p if p > 1.0 => "pressing",
+            p if p < -1.0 => "pulling",
+            _ => "",
+        }));
         canvas.text(format!(
             "load shared      {:6.1} N and {:4.1} N of {:4.1} N",
             self.loads[0].y,

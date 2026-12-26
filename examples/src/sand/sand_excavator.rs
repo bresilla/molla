@@ -355,17 +355,9 @@ impl Scene for Excavator {
         );
         canvas.text(format!("draught      {:6.0} N", self.draught.round() + 0.0));
         canvas.text(format!("sand lifted  {:6.1} kg", 2.0 * self.load()));
-        if let Some((load, missing)) = self.carried {
-            canvas.text(format!(
-                "weighed      {:6.1} kg, missing from the bed {:.1} kg",
-                2.0 * load,
-                2.0 * missing
-            ));
-            canvas.text(format!(
-                "bed settled  {:6.1} mm, taken off",
-                1e3 * self.sunk
-            ));
-        }
+        let (weighed, missing) = self.carried.map(|(a, b)| (2.0 * a, 2.0 * b)).unzip();
+        canvas.text(format!("weighed      {} kg", reading(weighed, 6, 1)));
+        canvas.text(format!("pit lacks    {} kg", reading(missing, 6, 1)));
     }
 
     fn sample(&self) -> Result<Sample> {

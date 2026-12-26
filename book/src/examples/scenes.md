@@ -51,8 +51,9 @@ light from above and a bounce from the floor. The title comes from the scene nam
 `look::TITLES` where the name does not say what is shown; `about` wraps under it and the HUD
 lines sit at the bottom left. Their panel keeps the largest size it has had during a run; a scene
 that knows its longest lines passes them to `canvas.reserve`, so the panel has that size from the
-start. Colours reach the screen close to the values the scene gives them, so mid-tone and
-saturated colours work best.
+start. The recorder prints a `VALUE PANEL grows` line when the panel still changes size; `reading`
+formats a value that is not known yet as a dash of the same width. Colours reach the screen close
+to the values the scene gives them, so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.

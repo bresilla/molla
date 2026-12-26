@@ -19,6 +19,8 @@ const GLIMPSE: usize = 15;
 const LOST: f64 = 0.01;
 /// The same for a small subject: a share of the subject, and the least share of the picture.
 const LOST_SMALL: [f64; 2] = [0.05, 0.004];
+/// Share of the subject beyond the edge that crops it however small it is.
+const GONE: f64 = 0.5;
 /// Least median height a subject should fill (share of the picture).
 const TALL: f64 = 0.5;
 /// Triangles lying within this height of y = 0 are ground marks, not subject (m).
@@ -164,10 +166,13 @@ impl Subject {
 }
 
 impl Framing {
-    /// True when a visible part of the subject lies beyond the edge of the picture.
+    /// True when a visible part of the subject, or at least half of it, lies beyond the edge of the
+    /// picture.
     pub fn cropped(&self) -> bool {
         let [share, least] = LOST_SMALL;
-        self.beyond >= LOST || (self.outside >= share && self.beyond >= least)
+        self.beyond >= LOST
+            || self.outside >= GONE
+            || (self.outside >= share && self.beyond >= least)
     }
 
     pub fn line(&self) -> String {
@@ -379,7 +384,11 @@ mod tests {
             Subject::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0), &canvas).framing(&[])
         };
         assert!(at(3.2).cropped() && at(3.2).outside < 0.7, "{:?}", at(3.2));
-        assert!(at(60.0).cropped() && at(60.0).outside > 0.99);
+        let gone = at(60.0);
+        assert!(
+            gone.cropped() && gone.outside > 0.99 && gone.beyond < LOST_SMALL[1],
+            "{gone:?}"
+        );
         assert!(!at(1.0).cropped() && !cube(0.5, 10.0).cropped());
         let mut late = Tally::default();
         let mut early = Tally::default();

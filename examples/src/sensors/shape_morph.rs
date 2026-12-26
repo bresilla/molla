@@ -472,6 +472,7 @@ impl Scene for Morph {
             canvas.beam(pair[0], pair[1], 0.008, palette::CORAL);
         }
         let truth = self.solid.volume();
+        canvas.reserve(["solid        twisted rounded box"]);
         canvas.text(format!("solid        {}", self.solid.name()));
         canvas.text(format!("closed form  {:8.5} m3", truth));
         canvas.text(format!("mesh         {:8.5} m3", self.whole));
