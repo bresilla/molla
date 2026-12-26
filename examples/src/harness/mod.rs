@@ -166,11 +166,6 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
-    const SMOKE_EXEMPT: &[(&str, &str)] =
-        &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
-    const STACK_HANG: &str =
-        "its first RigidWorld step does not finish under the old friction-disk solver";
     /// Cheaper builds of scenes whose full build runs a long optimisation.
     type Build = fn() -> Result<Box<dyn Scene>>;
     const SMOKE_BUILDS: &[(&str, Build)] = &[
@@ -274,12 +269,7 @@ mod tests {
                 "{}",
                 spec.name
             );
-            match SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
-                Some((_, reason)) => {
-                    eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name)
-                }
-                None => queue.push(spec),
-            }
+            queue.push(spec);
         }
         queue.reverse();
         let mut running = Vec::new();
