@@ -15,6 +15,7 @@ fn authored_and_legacy_materials_follow_external_state_edits() {
     let engine = Engine::new_gpu().unwrap();
     for legacy in [false, true] {
         let mut b = ModelBuilder::new();
+        b.set_world_gravity(WorldId(0), Vec3::ZERO);
         for p in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z] {
             b.add_particle(p, 1.0, 0.01, WorldId(0));
         }
@@ -36,7 +37,6 @@ fn authored_and_legacy_materials_follow_external_state_edits() {
         let mut input = m.state().unwrap();
         input.particle_q.host_mut().unwrap()[1].x = 1.2;
         let mut solver = BarrierSolver::new_gpu(&engine).unwrap();
-        solver.params.gravity = Vec3::ZERO;
         let mut output = m.state().unwrap();
         solver
             .step(

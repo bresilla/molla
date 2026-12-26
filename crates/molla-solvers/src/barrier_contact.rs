@@ -178,7 +178,6 @@ pub struct BarrierParams {
     /// Inner PCG relative tolerance / iteration cap.
     pub cg_tol: Real,
     pub max_cg_iters: usize,
-    pub gravity: Vec3,
     /// Hard per-spring strain limit (length/rest), e.g. 1.05 = 5%.
     /// Enforced the same way contact is: a strain barrier keeps
     /// springs from pressing against the bound, and the LINE SEARCH
@@ -219,7 +218,6 @@ impl Default for BarrierParams {
             max_newton_iters: 40,
             cg_tol: 1.0e-10,
             max_cg_iters: 2000,
-            gravity: Vec3::new(0.0, -9.81, 0.0),
             strain_limit: None,
             strain_barrier_scale: 10.0,
             friction_mu_s_scale: 1.0,
@@ -255,9 +253,6 @@ impl BarrierParams {
             return Err(Error::Solver(
                 "barrier: friction_mu_s_scale must be finite and >= 1".into(),
             ));
-        }
-        if !self.gravity.is_finite() {
-            return Err(Error::Solver("barrier: gravity must be finite".into()));
         }
         if self
             .strain_limit
@@ -375,6 +370,8 @@ pub struct BarrierShell {
     /// mass), zero gradient row, identity Hessian row, zero velocity.
     pub pinned: Vec<bool>,
     pub params: BarrierParams,
+    /// Acceleration of gravity on every free vertex and affine body (m/s²).
+    pub gravity: Vec3,
     /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
     pub friction: BarrierFriction,
     /// Step size the barrier stiffness is taken at while a split step solves its parts;
@@ -497,6 +494,7 @@ impl BarrierShell {
             proxy_of: vec![None; n],
             pinned: vec![false; n],
             params,
+            gravity: Vec3::new(0.0, -molla_math::GRAVITY, 0.0),
             friction: BarrierFriction::default(),
             barrier_step: None,
             impulses: Vec::new(),
@@ -509,6 +507,12 @@ impl BarrierShell {
         friction.validate(self.positions.len(), self.obstacles.len())?;
         self.friction = friction;
         Ok(self)
+    }
+
+    /// Acceleration of gravity on the free vertices and affine bodies.
+    pub fn with_gravity(mut self, gravity: Vec3) -> Self {
+        self.gravity = gravity;
+        self
     }
 
     /// Attach constitutive elements with their existing material coordinates.
@@ -1877,7 +1881,7 @@ impl BarrierShell {
                 if self.pinned[i] {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.params.gravity * (h * h)
+                    x_prev[i] + self.velocities[i] * h + self.gravity * (h * h)
                 }
             })
             .collect();
@@ -2093,7 +2097,7 @@ impl BarrierShell {
                 if self.pinned[i] || self.proxy_of[i].is_some() {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.params.gravity * (h * h)
+                    x_prev[i] + self.velocities[i] * h + self.gravity * (h * h)
                 }
             })
             .collect();
@@ -2102,7 +2106,7 @@ impl BarrierShell {
             .iter()
             .map(|b| {
                 (
-                    b.p + b.v_p * h + self.params.gravity * (h * h),
+                    b.p + b.v_p * h + self.gravity * (h * h),
                     b.a_mat + b.v_a * h,
                 )
             })

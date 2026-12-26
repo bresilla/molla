@@ -311,7 +311,7 @@ fn total_energy(shell: &BarrierShell, h: Real) -> Real {
         .filter(|&i| !shell.pinned[i])
         .map(|i| {
             0.5 * shell.masses[i] * shell.velocities[i].length_squared()
-                - shell.masses[i] * shell.params.gravity.dot(x[i])
+                - shell.masses[i] * shell.gravity.dot(x[i])
         })
         .sum();
     motion + shell.fd_probe_energy(x, x, h) / (h * h)

@@ -43,6 +43,9 @@ impl BarrierShell {
         {
             return Err(invalid("particle state"));
         }
+        if !self.gravity.is_finite() {
+            return Err(invalid("gravity"));
+        }
         let ids_valid = |ids: &[u32]| {
             ids.iter()
                 .enumerate()

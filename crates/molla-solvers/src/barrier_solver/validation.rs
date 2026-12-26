@@ -1,5 +1,5 @@
 use molla_core::{Error, Result};
-use molla_math::{SpatialVector, Transform};
+use molla_math::{SpatialVector, Transform, Vec3};
 use molla_sim::{Model, ShapeGeometry, State};
 
 fn invalid(name: &str) -> Error {
@@ -76,6 +76,23 @@ pub(super) fn preflight(model: &Model, input: &State, output: &State) -> Result<
         return Err(invalid("body inverse mass or inertia"));
     }
     Ok(())
+}
+
+/// Gravity shared by the model's worlds.
+pub(super) fn gravity(model: &Model) -> Result<Vec3> {
+    let gravity = model.gravity.host()?;
+    let Some(&first) = gravity.first() else {
+        return Err(invalid("gravity length"));
+    };
+    if !first.is_finite() {
+        return Err(invalid("gravity"));
+    }
+    if gravity.iter().any(|g| *g != first) {
+        return Err(Error::Solver(
+            "barrier solver: worlds with different gravity are not integrated".into(),
+        ));
+    }
+    Ok(first)
 }
 
 /// Model terms the barrier solve has no energy for.

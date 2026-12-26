@@ -222,15 +222,11 @@ impl BarrierSolver {
 
     /// Map the f64 solver params and [`Self::gpu_newton`] onto the f32 kernel params.
     #[cfg(feature = "gpu")]
-    fn gpu_params(&self) -> molla_kernels::BarrierGpuParams {
+    fn gpu_params(&self, gravity: Vec3) -> molla_kernels::BarrierGpuParams {
         molla_kernels::BarrierGpuParams {
             dhat: self.params.dhat as f32,
             kappa_scale: self.params.kappa_scale as f32,
-            gravity: [
-                self.params.gravity.x as f32,
-                self.params.gravity.y as f32,
-                self.params.gravity.z as f32,
-            ],
+            gravity: [gravity.x as f32, gravity.y as f32, gravity.z as f32],
             friction_mu_s_scale: self.params.friction_mu_s_scale as f32,
             friction_epsv: self.params.friction_epsv as f32,
             strain_limit: self.params.strain_limit.unwrap_or(0.0) as f32,
@@ -357,7 +353,7 @@ impl BarrierSolver {
             &pinned,
             elements.as_slice(),
             &friction::to_gpu(&friction),
-            self.gpu_params(),
+            self.gpu_params(validation::gravity(model)?),
         )?;
         let velocities: Vec<[f32; 3]> = state
             .particle_qd
@@ -583,6 +579,7 @@ impl BarrierSolver {
         key: &lifecycle::ModelKey,
     ) -> Result<()> {
         let n_particles = state_in.particle_q.host()?.len();
+        let gravity = validation::gravity(model)?;
         let changed = self.built_key.as_ref().is_none_or(|old| !old.matches(key));
         let mut previous = None;
         if self.shell.is_some()
@@ -612,7 +609,7 @@ impl BarrierSolver {
             } else {
                 None
             };
-            let gp = self.gpu_params();
+            let gp = self.gpu_params(gravity);
             let Some(sim) = replacement
                 .as_mut()
                 .or_else(|| self.gpu.as_mut().and_then(|g| g.sim.as_mut()))
@@ -685,6 +682,7 @@ impl BarrierSolver {
         }
         let shell = self.shell.as_mut().expect("shell built above");
         shell.params = self.params;
+        shell.gravity = gravity;
 
         // Stream state in (positions may have been edited externally,
         // e.g. viewer reset — the topology is what the shell owns).
@@ -721,7 +719,7 @@ impl BarrierSolver {
             if !coupled_i {
                 continue;
             }
-            v_tent[i] += self.params.gravity * dt;
+            v_tent[i] += gravity * dt;
             let disp = v_tent[i] * dt;
             let dlen = disp.length();
             if dlen <= 1.0e-12 {

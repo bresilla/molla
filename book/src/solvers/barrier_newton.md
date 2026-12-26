@@ -35,6 +35,8 @@ friction always, and springs and membranes only when the solve needs it
 
 ## What it covers
 
+- **Loads**: gravity comes from the model and is one vector for every
+  world; a model whose worlds differ is refused.
 - **Obstacles**: analytic half-space + sphere contacts.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights; on the CPU, edge-edge barriers
