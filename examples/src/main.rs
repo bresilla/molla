@@ -18,6 +18,7 @@ mod gradients;
 mod harness;
 mod joints;
 mod render;
+mod robots;
 mod rods;
 mod sand;
 mod sensors;
