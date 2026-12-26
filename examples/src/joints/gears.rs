@@ -2,8 +2,9 @@
 //! bevel teeth, their colliders and their drawing.
 
 use crate::harness::prelude::*;
+use molla_math::SpatialVector;
 use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::runtime::ColliderDesc;
+use molla_sim::runtime::{ColliderDesc, JointEquality};
 use molla_sim::{CoefficientCombineRule, FrictionCoefficients, JointTargetMode};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -12,6 +13,7 @@ pub const STIFFNESS: f64 = 5.0e5;
 pub const DAMPING: f64 = 100.0;
 /// Density a gear blank is weighed with (kg/m^3).
 pub const DENSITY: f64 = 300.0;
+pub const GRAVITY: f64 = 9.81;
 
 /// Cut shared by the spur gears of one train: module, pressure angle, arc taken off each flank
 /// at the pitch circle, half width along the shaft and fineness of the flanks.
@@ -373,6 +375,89 @@ pub fn teeth(
     Ok(())
 }
 
+/// Weight on a rope that winds on a drum of a wheel. The joint coupling only moves the weight
+/// along. Its pull and its inertia act on the wheel, which makes the two one rigid drive.
+pub struct Rope {
+    pub mass: f64,
+    /// Half size of the weight and radius of the drum (m).
+    pub half: Vec3,
+    pub drum: f64,
+}
+
+impl Rope {
+    /// Moments that the weight adds to a wheel with its axis along Z.
+    pub fn inertia(&self) -> Vec3 {
+        Vec3::new(0.5, 0.5, 1.0) * (self.mass * self.drum * self.drum)
+    }
+
+    /// Torque of the weight on the wheel (N m).
+    pub fn load(&self) -> f64 {
+        self.mass * GRAVITY * self.drum
+    }
+
+    /// Weight at `at`, which moves along `way` as `hinge` turns `wheel` about `axis`.
+    pub fn hang(
+        &self,
+        world: &mut RigidWorld,
+        (wheel, hinge): (BodyHandle, JointHandle),
+        axis: Vec3,
+        at: Vec3,
+        way: Vec3,
+    ) -> Result<BodyHandle> {
+        let pose = Transform::from_translation(at);
+        let inertia = rigid::box_inertia(self.mass, self.half);
+        let weight = rigid::body(world, pose, self.mass, inertia)?;
+        let slide = rigid::joint(world, None, weight, JointType::Prismatic, at, way)?;
+        let equality = JointEquality {
+            driver: hinge,
+            polycoef: [0.0, self.drum, 0.0, 0.0, 0.0],
+        };
+        world.scene.set_joint_equality(slide, Some(equality))?;
+        let pull = axis * (self.load() * way.dot(Vec3::NEG_Y));
+        let pull = SpatialVector::new(Vec3::ZERO, pull);
+        world.scene.add_body_wrench(wheel, pull)?;
+        Ok(weight)
+    }
+}
+
+/// How close a weight comes to free fall. Below one its rope stays taut.
+#[derive(Clone, Copy, Default)]
+pub struct Fall {
+    rate: f64,
+    worst: f64,
+}
+
+impl Fall {
+    /// Takes the speed of the weight downwards after a step of length `h`.
+    pub fn follow(&mut self, speed: f64, h: f64) {
+        self.worst = self.worst.max((speed - self.rate) / (h * GRAVITY));
+        self.rate = speed;
+    }
+
+    pub fn check(&self, name: &str) -> Check {
+        let name = format!("{name}rope taut: weight's fall over free fall");
+        Check::at_most(name, self.worst, 1.0, "")
+    }
+}
+
+/// Torque times time that frictionless contacts gave `body` about `axis` through `at` in the last
+/// world step (N m s).
+pub fn contact_twist(world: &RigidWorld, body: BodyHandle, at: Vec3, axis: Vec3) -> f64 {
+    let mut twist = 0.0;
+    for pair in world.contact_pairs() {
+        let sign = match pair.bodies {
+            [_, Some(b)] if b == body => 1.0,
+            [Some(a), _] if a == body => -1.0,
+            _ => continue,
+        };
+        for contact in &pair.points {
+            let push = contact.normal * (sign * contact.normal_impulse);
+            twist += (contact.point - at).cross(push).dot(axis);
+        }
+    }
+    twist
+}
+
 /// Angle a body has turned about a fixed world axis, followed from step to step.
 #[derive(Clone, Copy)]
 pub struct Shaft {
@@ -402,6 +487,11 @@ impl Shaft {
         self.last = now;
         self.angle += step;
         Ok(step)
+    }
+
+    pub fn rate(&self, world: &RigidWorld) -> f64 {
+        let velocity = world.scene.body_velocity(self.body);
+        velocity.map_or(f64::NAN, |v| v.angular.dot(self.axis))
     }
 }
 

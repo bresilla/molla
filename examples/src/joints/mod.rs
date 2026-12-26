@@ -8,10 +8,12 @@ pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_train;
 pub mod gears;
+pub mod geneva_drive;
 pub mod gyro_tops;
 pub mod long_chain;
 pub mod newtons_cradle;
 pub mod pendulum;
+pub mod pendulum_clock;
 pub mod ragdoll_stairs;
 pub mod walking_linkage;
 pub mod wrecking_ball;
@@ -30,6 +32,8 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&gyro_tops::SPEC),
     Entry::Scene(&gear_train::SPEC),
     Entry::Scene(&differential::SPEC),
+    Entry::Scene(&geneva_drive::SPEC),
+    Entry::Scene(&pendulum_clock::SPEC),
     Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),
