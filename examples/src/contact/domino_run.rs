@@ -31,7 +31,7 @@ const PUBLISHED: f64 = 1.27272;
 const OUTER: f64 = 1.3;
 const INNER: f64 = 0.55;
 const PUSH: f64 = 1.6;
-const SUBSTEPS: usize = 7;
+const SUBSTEPS: usize = 14;
 /// Tilt that counts as the arrival of the wave (rad).
 const ARRIVED: f64 = 0.02;
 
@@ -43,6 +43,7 @@ struct DominoRun {
     time: f64,
     slip: f64,
     energy: f64,
+    landings: Landings,
 }
 
 /// Spiral point and tangent angle at arc length `s` from the outer end.
@@ -61,7 +62,7 @@ fn spiral(s: f64) -> (Vec3, f64) {
 
 fn build() -> Result<Box<dyn Scene>> {
     let mut world = RigidWorld::new()?;
-    world.solver.substeps = 2;
+    world.solver.substeps = 1;
     rigid::ground(&mut world, MU_FLOOR)?;
     let half = Vec3::new(THICKNESS, HEIGHT, WIDTH) * 0.5;
     let mass = DENSITY * THICKNESS * HEIGHT * WIDTH;
@@ -90,7 +91,10 @@ fn build() -> Result<Box<dyn Scene>> {
         quiet_time: 0.3,
     }))?;
     let energy = rigid::energy(&world, &dominoes)?;
+    let law = rigid::compliance(&world, dominoes[0]);
+    let landings = Landings::new(half, mass, rigid::box_inertia(mass, half), law);
     Ok(Box::new(DominoRun {
+        landings,
         world,
         arrival: vec![None; COUNT],
         dominoes,
@@ -131,6 +135,8 @@ impl Scene for DominoRun {
         for _ in 0..SUBSTEPS {
             self.world.step(h)?;
             self.time += h;
+            self.landings
+                .follow(&self.world, &self.dominoes, h, |_| false)?;
             for i in self.head()..COUNT {
                 if self.tilt(i) < ARRIVED {
                     break;
@@ -175,6 +181,7 @@ impl Scene for DominoRun {
             None => canvas.text("wave speed         starting"),
         }
         canvas.text(format!("published        {:5.2} m/s", PUBLISHED * unit));
+        canvas.text(self.landings.text());
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -185,7 +192,7 @@ impl Scene for DominoRun {
                 total: rigid::energy(&self.world, &self.dominoes)?,
                 scale: self.energy.max(mass * 9.81 * HEIGHT),
             }),
-            clearance: Some(rigid::clearance(&self.world)?),
+            clearance: self.landings.clearance(),
         })
     }
 
@@ -195,7 +202,7 @@ impl Scene for DominoRun {
         let middle = (first + last) / 2;
         let halves =
             [self.speed(first, middle), self.speed(middle, last)].map(|v| v.unwrap_or(f64::NAN));
-        vec![
+        let mut checks = vec![
             Check::at_least("dominoes fallen", self.head() as f64, COUNT as f64, ""),
             Check::at_most(
                 "wave speed off the published value",
@@ -215,7 +222,9 @@ impl Scene for DominoRun {
                 50.0,
                 "%",
             ),
-        ]
+        ];
+        checks.extend(self.landings.checks(1));
+        checks
     }
 }
 

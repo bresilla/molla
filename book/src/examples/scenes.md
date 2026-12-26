@@ -85,12 +85,12 @@ Each scene adds its own invariants:
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
-| `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run |
+| `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
 | `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm. Known failure: a block sinks 16.2 mm into the ground for a moment, over the 10 mm limit; a second corner landing on a touching pair may get no impact |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). Known failure: a second corner landing on a touching pair gets no impact; waits for impact onset per contact point |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -230,6 +230,35 @@ small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
 The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
 12.6 % is untraced.
 
+## How a landing corner is checked
+
+`wrecking_ball` and `domino_run` follow the corners of every box once per solver substep `h`.
+Over 0.2 m/s the solver stops a new contact with an impact; below that, or after it, each contact
+point is a spring `k` and a damper `c`. Four checks compare a landing with that:
+
+- **Landings not stopped.** A corner that goes under the ground faster than 0.2 m/s closes at
+  less than 0.2 m/s after the substep that meets it. Only boxes that touch nothing but the ground
+  count.
+- **Closing speed left in contact.** The same corners never exceed 0.2 m/s while they stay under.
+- **Landing depth over the predicted.** With closing speed `v` when the corner goes under and `s`
+  the largest speed left after the substep that meets it, the corner stays above
+  `(v + s) h + x(s) + M g / k`. The first term is the way covered until the contact is found and
+  until it acts, the last one the whole box of mass `M` at rest on one corner. `x(s)` is the peak
+  of the spring and damper on the mass the corner feels, `1 / m = 1 / M + (r x n) . I^-1 (r x n)`:
+  `x(s) = (s / w) e^(-z f)`, with `w = sqrt(k / m)`, `z = c / (2 sqrt(k m))` and
+  `f = acos(z) / sqrt(1 - z^2)` (`acosh(z) / sqrt(z^2 - 1)` for `z > 1`).
+- **Contact depth off the lowest corner.** The depth the contacts report equals the depth of the
+  lowest corner within 0.001 mm.
+
+The first three leave out loaded boxes, so the general limit of 10 mm on the lowest point stays
+for every moving body, taken over every substep in these two scenes.
+
+Until the solver starts an impact for each contact point instead of each pair, `wrecking_ball`
+fails the first two and the 10 mm limit: 34 of 43 landings are not stopped, up to 4.0 m/s is left
+and a block goes 17.9 mm deep. `domino_run` stays within 5.9 mm. The deepest `wrecking_ball`
+landing reaches 0.89 of the prediction, and 1.03 without the `s h` term; in `domino_run` it is 0.77,
+and 0.84 without.
+
 ## How deep a chain sinks into the stairs
 
 `chain_stairs` allows 10 mm. The chain tumbles, so a small change of the drop
@@ -271,16 +300,35 @@ The scene samples the depth once a frame and can read less.
   `y = v^2 / (g R)` this is `dy/da = c (y + cos a) - 2 sin a`, solved by
   `y = ((2 - c^2) cos a + 3 c sin a) / (1 + c^2) + K e^(c a)`, with `K` set where slip starts.
 
-| release height | leaves at | with unlimited friction | simulated, step 0.35 ms | simulated, step 0.69 ms |
-|---|---|---|---|---|
-| 2.45 R | 141.3 deg | 143.1 deg | 140.1 deg | 136.8 deg |
-| 2.15 R | 127.6 deg | 129.4 deg | 127.2 deg | 125.1 deg |
-| 1.85 R | 116.3 deg | 118.0 deg | 114.6 deg | 116.4 deg |
+| release height | leaves at | with unlimited friction | simulated, step 0.69 ms | 0.35 ms | 0.17 ms |
+|---|---|---|---|---|---|
+| 2.45 R | 141.3 deg | 143.1 deg | 136.8 deg | 140.1 deg | 139.7 deg |
+| 2.15 R | 127.6 deg | 129.4 deg | 125.1 deg | 127.2 deg | 127.4 deg |
+| 1.85 R | 116.3 deg | 118.0 deg | 116.4 deg | 114.6 deg | 114.6 deg |
 
 The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice that step it is
-4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
-the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
-unlimited friction the scene would miss by 3.4 deg and fail the limit.
+4.5 deg, over the 3 deg limit, and halving the step again does not close the gap. Against the
+angles with unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+Part of the gap is energy lost to the track, a mesh of flat facets. Height the highest marble has lost
+(its energy over `m g`) between the loop's bottom and 110 deg:
+
+| turn per facet | step 0.35 ms | step 0.17 ms |
+|---|---|---|
+| 0.033 deg | 3.7 mm | 2.9 mm |
+| 0.066 deg (the scene) | 4.9 mm | 4.6 mm |
+| 0.133 deg | 8.3 mm | 8.3 mm |
+
+The loss grows linearly with the facet length, on top of a small part that shrinks with the
+step. The straight ramp costs 0.8 mm and the curve before the loop 1.0 to 1.9 mm. In all the
+marble loses about 7 mm in the scene, and by the theory above 8 mm less height means leaving
+1.1 deg earlier.
+
+The simulated angle is that of the last contact, and it scatters more than that. Near the end
+almost nothing presses the marble on: the lowest one hops 0.02 mm off the track at 114.7 deg, with
+4 % of its weight left on it, and does not come back. What starts the hop is open. With facets of
+0.033 deg the misses are 2.9, 1.2 and 0.3 deg at the 0.35 ms step and 1.3, 0.7 and 0.8 deg at
+0.17 ms, so finer facets lose less energy but do not bring every angle closer.
 
 ## Adding a scene
 

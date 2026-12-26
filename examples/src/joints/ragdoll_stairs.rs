@@ -369,10 +369,7 @@ impl Scene for RagdollStairs {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        for (i, &(pose, half)) in self.steps.iter().enumerate() {
-            let shade = palette::mix(palette::SAND, palette::STEEL, 0.35 + 0.3 * (i % 2) as f64);
-            canvas.cuboid(pose, half, shade);
-        }
+        super::draw_steps(canvas, &self.steps);
         let suits = [
             palette::TEAL,
             palette::AMBER,
