@@ -153,6 +153,7 @@ Each scene adds its own invariants:
 | `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
 | `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
 | `robot_leap` | RigidWorld | centre of mass within 3 mm of the ballistic path from the measured take-off; angular momentum constant in the air; landing within 40 mm of the mark; motor work in the push = energy gained within 5 %; demanded torque <= motor limit |
+| `blind_balancer` | RigidWorld, SensorRig | the robot that steers by its own gyro, accelerometer and wheel encoders keeps its balance; lean estimate within 0.3 deg rms and inside the filter's own uncertainty; gyro offset found within 0.2 deg/s; the motion sensor sits 0.10 m over the axle, because at 0.4 m the acceleration of the fall cancels gravity in its reading and hides the lean; back within 50 mm of the mark 5 s after the last shove, where 3.4 s are too short: a robot that knows its exact state is then still 110 mm away |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16

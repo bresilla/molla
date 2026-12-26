@@ -459,7 +459,7 @@ fn draw_leg(canvas: &mut Canvas, robot: &Walker, i: usize) {
         (0.021, 0.014),
         (0.017, 0.013),
         kit::PAINT,
-        kit::SHELL,
+        palette::TEAL,
     );
     kit::hub(canvas, knee, side, 0.021, 0.017, kit::PAINT, kit::CARBON);
     kit::hub(canvas, knee, side, 0.024, 0.008, kit::METAL, kit::ALLOY);
