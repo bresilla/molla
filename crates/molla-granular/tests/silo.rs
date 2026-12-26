@@ -75,11 +75,12 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> f32 {
     stc / stt * mass / DEPTH
 }
 
-/// Exponent of `W = C (D - D0)^n` with `D0` searched over `[0, limit]`.
+/// Exponent of `W = C (D - D0)^n` with `D0` searched over `[-limit, limit]`;
+/// a negative `D0` is an opening wider than drawn.
 fn beverloo_fit(widths: &[f32], flows: &[f32], limit: f32) -> (f32, f32, f32) {
     let mut best = (f32::INFINITY, 0.0, 0.0, 0.0);
     for step in 0..=200 {
-        let d0 = limit * step as f32 / 200.0;
+        let d0 = limit * (step as f32 / 100.0 - 1.0);
         let xs: Vec<f32> = widths.iter().map(|d| (d - d0).ln()).collect();
         let ys: Vec<f32> = flows.iter().map(|w| w.ln()).collect();
         let n = xs.len() as f32;
@@ -99,6 +100,34 @@ fn beverloo_fit(widths: &[f32], flows: &[f32], limit: f32) -> (f32, f32, f32) {
         }
     }
     (best.1, best.2, best.3)
+}
+
+/// Offset `D0` of `W = C (D - D0)^(3/2)` from a straight line through `W^(2/3)` against `D`.
+fn offset_at_three_halves(widths: &[f32], flows: &[f32]) -> f32 {
+    let ys: Vec<f32> = flows.iter().map(|w| w.powf(2.0 / 3.0)).collect();
+    let n = widths.len() as f32;
+    let mx = widths.iter().sum::<f32>() / n;
+    let my = ys.iter().sum::<f32>() / n;
+    let sxx: f32 = widths.iter().map(|x| (x - mx) * (x - mx)).sum();
+    let sxy: f32 = widths
+        .iter()
+        .zip(&ys)
+        .map(|(x, y)| (x - mx) * (y - my))
+        .sum();
+    mx - my * sxx / sxy
+}
+
+#[test]
+fn fits_recover_an_opening_wider_than_drawn() {
+    let widths = [0.04f32, 0.05, 0.06, 0.075, 0.09];
+    let flows: Vec<f32> = widths.iter().map(|d| 2.0 * (d + 0.004).powf(1.5)).collect();
+    let (n, d0, _) = beverloo_fit(&widths, &flows, 3.0 * CELL);
+    assert!(
+        (d0 + 0.004).abs() < 1e-4 && (n - 1.5).abs() < 0.01,
+        "{d0} {n}"
+    );
+    let fixed = offset_at_three_halves(&widths, &flows);
+    assert!((fixed + 0.004).abs() < 1e-5, "{fixed}");
 }
 
 #[test]
@@ -124,6 +153,12 @@ fn slot_discharge_follows_beverloo() {
     );
     let (free, _, _) = beverloo_fit(&widths, &flows, 0.0);
     println!("fit with no offset: exponent {free:.3}");
+    let fixed = offset_at_three_halves(&widths, &flows);
+    println!(
+        "fit with the 3/2 exponent: offset {:.2} mm ({:.2} cells)",
+        fixed * 1e3,
+        fixed / CELL
+    );
     assert!(
         (n - 1.5).abs() < 0.15,
         "slot discharge exponent {n}, Beverloo 3/2"
