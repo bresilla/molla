@@ -1,5 +1,6 @@
 //! Wheeled and tracked vehicles on tyre and track force models.
 
+pub mod bale_loader;
 pub mod brush_locked_skid;
 pub mod car_abs;
 pub mod car_converter;
@@ -29,5 +30,6 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&tracked_skid_steer::SPEC),
     Entry::Scene(&soft_field_ruts::SPEC),
     Entry::Scene(&truck_trailer::SPEC),
+    Entry::Scene(&bale_loader::SPEC),
     Entry::Scene(&tracked_obstacles::SPEC),
 ];

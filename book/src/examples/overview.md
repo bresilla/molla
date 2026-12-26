@@ -38,7 +38,7 @@ There are two kinds of example:
 |---|---|
 | `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs |
 | `contact` | box_pyramid, brick_wall, collision_pour |
-| `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles |
+| `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles, bale_loader |
 | `rods` | vbd_cable, rope_bridge, cargo_bridge, cargo_bridge_gpu, app [cable_lab](./cable_lab.md) |
 | `cloth` | hammock, cloth_table, cloth_snap, flags |
 | `soft` | jelly_cube, jelly_stairs |

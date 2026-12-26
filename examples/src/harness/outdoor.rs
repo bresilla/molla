@@ -153,6 +153,20 @@ pub fn wheel(canvas: &mut Canvas, pose: Transform, radius: f64, width: f64, rim:
     }
 }
 
+/// Lugs across the tread of a [`wheel`].
+pub fn lugs(canvas: &mut Canvas, pose: Transform, radius: f64, width: f64, count: usize) {
+    for i in 0..count {
+        let angle = TAU * i as f64 / count as f64;
+        let turn = molla_math::Quat::from_rotation_z(angle);
+        let bar = pose.compose(&Transform::new(turn * (Vec3::X * radius), turn));
+        canvas.cuboid(
+            bar,
+            Vec3::new(0.03 * radius, 0.045 * radius, 0.5 * width),
+            RUBBER,
+        );
+    }
+}
+
 /// Self-lit ball.
 pub fn glow(canvas: &mut Canvas, at: Vec3, radius: f64, color: Color32) {
     let first = canvas.triangles.len();
