@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     name: "long_chain",
     about: "Chain of 32 capsule links on limited revolute joints with armature, on the GPU Featherstone kernel.",
     look_for: "the chain falls from a diagonal, whips and folds in 3D, every joint stops at its limit, \
-               and it settles hanging from the pivot; links stay joined throughout.",
+               and it swings down to hang below the pivot; links stay joined throughout.",
     view: View::Orbit {
         start: camera([0.6, 2.0, 0.3], 7.0, 0.25, 0.18),
         rate: 0.05,
