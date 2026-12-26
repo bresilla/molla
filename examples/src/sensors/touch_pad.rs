@@ -7,7 +7,7 @@ use molla_solvers::devices::WorldReadout;
 pub const SPEC: Spec = Spec {
     name: "touch_pad",
     about: "Balls, crates and logs land on 196 contact sensors that light up with the force on each.",
-    look_for: "every landing flashes on the pad and settles to a steady glow; the ball rolls a bright trail across the tiles; the summed force on the right spikes with each impact and always returns to the weight on the pad.",
+    look_for: "every landing flashes on the pad and settles to a steady glow; the ball rolls a bright trail across the tiles; the force of all tiles together on the right spikes with each impact and always returns to the weight on the pad.",
     view: View::Orbit {
         start: camera([0.0, 0.25, 0.0], 5.4, 0.55, 0.66),
         rate: 0.04,
@@ -387,14 +387,19 @@ impl TouchPad {
         sheet.curve(area, &map, weight, 6.0, Color32::from_rgb(92, 104, 124));
         let force = self.history.iter().map(|h| (h.0, h.1));
         sheet.curve(area, &map, force, 2.0, palette::AMBER);
-        sheet.text(62, 630, "summed force (N) over time (s)", palette::AMBER);
         sheet.text(
-            400,
+            62,
+            630,
+            "all tiles together (N) over time (s)",
+            palette::AMBER,
+        );
+        sheet.text(
+            440,
             630,
             "weight on the pad",
             Color32::from_rgb(140, 152, 172),
         );
-        sheet.into_panel(format!("{} contact force sensors", TILES * TILES))
+        sheet.into_panel(format!("{} touch sensors", TILES * TILES))
     }
 }
 
@@ -486,10 +491,9 @@ impl Scene for TouchPad {
             })
         });
         if let Some(&(_, force, weight)) = self.history.last() {
-            canvas.text(format!("summed force  {force:7.1} N"));
-            canvas.text(format!("weight        {weight:7.1} N"));
+            canvas.text(format!("all tiles together  {force:5.0} N"));
+            canvas.text(format!("weight on the pad   {weight:5.0} N"));
         }
-        canvas.text(format!("impulse error {:8.1e}", self.impulse_error()));
         canvas.panel(self.sheet());
     }
 
