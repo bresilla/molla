@@ -4,7 +4,7 @@ use molla_solvers::strands::{Bond, BondMaterial, Fiber, Pin, StepConfig, StrandM
 
 pub const SPEC: Spec = Spec {
     name: "rope_bridge",
-    about: "Plank bridge of 20 bonded strand cells hung between two fixed decks, released from a V shape (strands solver).",
+    about: "A plank bridge drops from a V shape, sways and settles into a smooth hanging curve.",
     look_for: "the deck swings down from the V, sways, and settles into a smooth hanging curve whose sag matches the catenary of the same length.",
     view: View::Orbit {
         start: camera([0.0, 1.7, 0.0], 7.6, 0.05, 0.14),
