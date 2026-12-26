@@ -1,5 +1,6 @@
 use super::kit;
 use super::legged::{Command, LegPlan, Plan, Walker};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::Heightfield;
 
@@ -15,6 +16,8 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
+/// Width of a group of four by four ground tiles (m).
+const GROUP: f64 = 0.4;
 const DT: f64 = 1.0 / 480.0;
 const START: f64 = -1.75;
 const SPEED: f64 = 0.27;
@@ -263,6 +266,7 @@ impl Scene for Crossing {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(GROUP);
         draw_ground(canvas, &self.field);
         let trunk = self.robot.trunk_pose();
         draw_trunk(canvas, trunk);
@@ -374,10 +378,9 @@ fn draw_ground(canvas: &mut Canvas, field: &Heightfield) {
             let corners = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
             for t in [[0, 2, 1], [1, 2, 3]] {
                 let p = t.map(|k| corners[k]);
-                let high = (p[0].y + p[1].y + p[2].y) / 3.0;
-                let low = palette::mix(palette::GRAPHITE, palette::BRICK, 0.30);
-                let color = palette::mix(low, palette::SAND, high / 0.075);
-                canvas.quad([p[0], p[1], p[2], p[2]], p[0] + below, color);
+                outdoor::tiled(canvas, |canvas| {
+                    canvas.quad([p[0], p[1], p[2], p[2]], p[0] + below, outdoor::TILE);
+                });
             }
         }
     }
