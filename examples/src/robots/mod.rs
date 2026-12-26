@@ -2,6 +2,7 @@
 
 pub mod arm;
 pub mod gripper_pick;
+pub mod hexapod_terrain;
 pub mod kit;
 pub mod legged;
 pub mod quadruped_walk;
@@ -13,4 +14,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&quadruped_walk::SPEC),
     Entry::Scene(&gripper_pick::SPEC),
     Entry::Scene(&robot_sorting_cell::SPEC),
+    Entry::Scene(&hexapod_terrain::SPEC),
 ];
