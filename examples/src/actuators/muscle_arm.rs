@@ -17,7 +17,7 @@ pub const SPEC: Spec = Spec {
                thickens as its muscle activates, and the extensors wrap the shoulder and elbow \
                drums as the arm flexes.",
     view: View::Orbit {
-        start: camera([0.20, 0.82, -0.12], 1.45, 0.45, 0.8),
+        start: camera([0.12, 0.82, -0.12], 1.45, 0.45, 0.8),
         rate: 0.01,
     },
     seconds: 15.0,
@@ -354,7 +354,7 @@ impl Scene for Arm {
     fn draw(&self, canvas: &mut Canvas) {
         let top = SHOULDER - Vec3::Z * 0.045;
         for (a, b, radius) in [
-            (top.with_z(0.0), top.with_z(0.02), 0.16),
+            (top.with_z(0.0), top.with_z(0.02), 0.12),
             (top.with_z(0.0), top, 0.04),
             (top, top - Vec3::X * 0.26, 0.02),
         ] {
@@ -413,7 +413,10 @@ impl Scene for Arm {
         for (i, s) in self.states.iter().enumerate() {
             canvas.text(format!(
                 "{:<17} act {:4.2}  force {:6.1} of {:3.0} N",
-                NAMES[i], s.activation, s.force, self.peak[i]
+                NAMES[i].replace('_', " "),
+                s.activation,
+                s.force,
+                self.peak[i]
             ));
         }
         let target = hold.map_or("rest".to_owned(), |k| {
