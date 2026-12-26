@@ -76,6 +76,7 @@ Each scene adds its own invariants:
 | `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
+| `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
