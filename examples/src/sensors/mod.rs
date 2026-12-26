@@ -9,6 +9,7 @@ pub mod force_torque_wrist;
 pub mod imu_dead_reckoning;
 pub mod lidar_mapping;
 pub mod lidar_presets;
+pub mod props;
 pub mod radar_traffic;
 pub mod sensor_arm;
 pub mod sensor_field;

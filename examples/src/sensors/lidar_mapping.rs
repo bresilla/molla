@@ -161,7 +161,7 @@ fn yard() -> Result<Yard> {
     let wood = Color32::from_rgb(176, 128, 82);
 
     // Shed with a gable roof
-    yard.block([-2.0, 1.0, 0.0], [1.3, 1.0, 1.1], still, palette::IVORY)?;
+    yard.block([-2.0, 1.0, 0.0], [1.3, 1.0, 1.1], still, palette::VIOLET)?;
     for side in [-1.0, 1.0] {
         yard.block(
             [-2.0, 2.33, 0.62 * side],
@@ -172,8 +172,8 @@ fn yard() -> Result<Yard> {
     }
 
     // Domed tank with an outlet pipe, crates and barrels
-    yard.pole([1.5, 1.35, 0.2], (0.95, 1.35), still, palette::STEEL)?;
-    yard.ball([1.5, 2.7, 0.2], 0.95, palette::STEEL)?;
+    yard.pole([1.5, 1.35, 0.2], (0.95, 1.35), still, palette::LIME)?;
+    yard.ball([1.5, 2.7, 0.2], 0.95, palette::LIME)?;
     yard.pole(
         [0.0, 1.55, 0.2],
         (0.09, 0.75),
