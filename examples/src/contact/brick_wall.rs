@@ -325,7 +325,7 @@ impl Scene for BrickWall {
             let layer = self.layer[i];
             let column = i - self.layer.partition_point(|&l| l < layer);
             let shade = match column {
-                _ if layer % 2 == 0 => column,
+                _ if layer.is_multiple_of(2) => column,
                 _ if column < COLUMNS - 1 => column + 2,
                 _ => COLUMNS - column,
             };
