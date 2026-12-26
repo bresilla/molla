@@ -8,7 +8,7 @@ use std::f64::consts::FRAC_PI_2;
 pub const SPEC: Spec = Spec {
     name: "tracked_obstacles",
     about: "A 5 t tracked carrier crosses logs, a ditch, a 14 degree side slope and a ramp.",
-    look_for: "it pitches over each log and drops level again, bridges the ditch without dipping, holds its line along the side slope and then climbs the ramp on engine torque.",
+    look_for: "it pitches over each log and drops level again, bridges the ditch without dipping, holds its line along the side slope and then climbs the ramp, where at steady speed the sprocket torque equals the one its weight asks for.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 8.8, 0.62, 0.27)),
     seconds: 20.0,
     limits: Limits::DEFAULT,
@@ -143,6 +143,11 @@ impl Crossing {
         let x = self.carrier.pose(&self.world).position.x;
         let reach = 0.5 * self.carrier.spec.length;
         x - reach > from && x + reach < to
+    }
+
+    /// Whether the whole carrier is on the ramp, climbing at a steady speed.
+    fn climbing(&self) -> bool {
+        self.within(RAMP[0] + 0.4, RAMP[1] - 0.1)
     }
 
     /// Sprocket torque that balances the weight on the ramp.
@@ -334,7 +339,7 @@ impl Scene for Crossing {
             for (angle, r) in self.spin.iter_mut().zip(self.carrier.vehicle.readout()) {
                 *angle += r.spin * h;
             }
-            if self.within(RAMP[0] + 0.4, RAMP[1] - 0.1) {
+            if self.climbing() {
                 let torque: f64 = self
                     .carrier
                     .vehicle
@@ -382,9 +387,9 @@ impl Scene for Crossing {
             -roll.to_degrees()
         ));
         canvas.text(format!("sprocket torque  {torque:6.0} N m"));
-        if self.ramp_torque.1 > 0 {
+        if self.climbing() {
             canvas.text(format!(
-                "weight on ramp   {:6.0} N m at the sprockets",
+                "weight on ramp   {:6.0} N m needed to climb steadily",
                 self.grade_torque()
             ));
         }
