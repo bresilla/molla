@@ -212,16 +212,35 @@ and 0.84 without.
   `y = v^2 / (g R)` this is `dy/da = c (y + cos a) - 2 sin a`, solved by
   `y = ((2 - c^2) cos a + 3 c sin a) / (1 + c^2) + K e^(c a)`, with `K` set where slip starts.
 
-| release height | leaves at | with unlimited friction | simulated, step 0.35 ms | simulated, step 0.69 ms |
-|---|---|---|---|---|
-| 2.45 R | 141.3 deg | 143.1 deg | 140.1 deg | 136.8 deg |
-| 2.15 R | 127.6 deg | 129.4 deg | 127.2 deg | 125.1 deg |
-| 1.85 R | 116.3 deg | 118.0 deg | 114.6 deg | 116.4 deg |
+| release height | leaves at | with unlimited friction | simulated, step 0.69 ms | 0.35 ms | 0.17 ms |
+|---|---|---|---|---|---|
+| 2.45 R | 141.3 deg | 143.1 deg | 136.8 deg | 140.1 deg | 139.7 deg |
+| 2.15 R | 127.6 deg | 129.4 deg | 125.1 deg | 127.2 deg | 127.4 deg |
+| 1.85 R | 116.3 deg | 118.0 deg | 116.4 deg | 114.6 deg | 114.6 deg |
 
 The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice that step it is
-4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
-the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
-unlimited friction the scene would miss by 3.4 deg and fail the limit.
+4.5 deg, over the 3 deg limit, and halving the step again does not close the gap. Against the
+angles with unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+Part of the gap is energy lost to the track, a mesh of flat facets. Height the highest marble has lost
+(its energy over `m g`) between the loop's bottom and 110 deg:
+
+| turn per facet | step 0.35 ms | step 0.17 ms |
+|---|---|---|
+| 0.033 deg | 3.7 mm | 2.9 mm |
+| 0.066 deg (the scene) | 4.9 mm | 4.6 mm |
+| 0.133 deg | 8.3 mm | 8.3 mm |
+
+The loss grows linearly with the facet length, on top of a small part that shrinks with the
+step. The straight ramp costs 0.8 mm and the curve before the loop 1.0 to 1.9 mm. In all the
+marble loses about 7 mm in the scene, and by the theory above 8 mm less height means leaving
+1.1 deg earlier.
+
+The simulated angle is that of the last contact, and it scatters more than that. Near the end
+almost nothing presses the marble on: the lowest one hops 0.02 mm off the track at 114.7 deg, with
+4 % of its weight left on it, and does not come back. What starts the hop is open. With facets of
+0.033 deg the misses are 2.9, 1.2 and 0.3 deg at the 0.35 ms step and 1.3, 0.7 and 0.8 deg at
+0.17 ms, so finer facets lose less energy but do not bring every angle closer.
 
 ## Adding a scene
 
