@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Wheel C of Agarwal et al. 2019 at 30% slip and 130 N in medium sand, 2x slow motion.",
     look_for: "a rut with bent layers below it and a bow wave ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. Checked like for like against the paper's MPM at this slip: our error to the measured mean may be no larger than theirs on pull, torque and sinkage, with the load within 10%. Over the nine slips of make test-granular-agarwal our mean error is 8.68 N, 0.97 N m and 4.46 mm against their 9.74 N, 1.17 N m and 3.45 mm (Table 5), like for like at their 5 mm cell: torque better than their simulation and sinkage worse, while the 1.06 N lead on pull is within the grid error, as halving the cell on a slab moves pull by 4.7 N.",
     view: View::Orbit {
-        start: camera([0.3, 0.16, 0.0], 0.55, 3.5, 0.3),
+        start: camera([0.3, 0.16, 0.0], 0.88, 3.5, 0.3),
         rate: 0.03,
     },
     seconds: 5.37,
@@ -159,7 +159,11 @@ impl Scene for WheelScene {
         let half = 0.5 * f64::from(self.wheel.width);
         let centre = Vec3::new(f64::from(c.position[0]), f64::from(c.position[1]), 0.0);
         let r = f64::from(self.wheel.radius);
-        canvas.focus = Some(Vec3::new(centre.x - 1.2 * r, f64::from(self.surface), 0.0));
+        canvas.focus = Some(Vec3::new(
+            centre.x - 1.2 * r,
+            f64::from(self.surface) + 0.02,
+            0.0,
+        ));
         canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::STEEL);
         let spin = Quat::from_array(c.rotation.map(f64::from))
             * Quat::from_rotation_x(std::f64::consts::FRAC_PI_2).inverse();
