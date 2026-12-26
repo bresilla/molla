@@ -1,7 +1,7 @@
 //! Image panels composited beside the 3-D view: sensor images, range maps and plots.
 
 use super::look::palette;
-use eframe::egui::{self, Color32, FontId, Rect, TextureOptions};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
 
 /// Fill of pixels that hold no value (misses, NaN, out of plot).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
