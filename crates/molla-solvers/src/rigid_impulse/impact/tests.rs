@@ -237,7 +237,7 @@ fn a_drive_that_lifts_a_resting_contact_meets_the_impact_without_rejecting_it() 
 }
 
 #[test]
-fn a_contact_parting_by_rounding_counts_as_still() {
+fn a_contact_parting_at_onset_takes_impulse_only_when_closed() {
     let (scene, _, leg, _) = legged(Vec3::X);
     let model = scene.model();
     let foot = contact(
@@ -257,9 +257,10 @@ fn a_contact_parting_by_rounding_counts_as_still() {
             &[Vec3::Y * change],
         )
     };
-    let (still, _) = meet(1e-13).unwrap();
-    assert_eq!(still.contact_impulses[0].unwrap(), Vec3::ZERO);
-    assert!(meet(1e-9).is_err());
+    for parting in [1e-13, 1e-9, 0.1] {
+        let (apart, _) = meet(parting).unwrap();
+        assert_eq!(apart.contact_impulses[0].unwrap(), Vec3::ZERO);
+    }
     let (closing, _) = meet(-0.1).unwrap();
     assert!(closing.contact_impulses[0].unwrap().y > 0.);
 }
