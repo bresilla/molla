@@ -121,9 +121,19 @@ impl Body {
 /// Procedural quadrotor at the drone's pose: shell, arms, motors, skids, camera and two-blade
 /// rotors turned to each propeller's phase.
 pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
-    let pose = drone.pose().unwrap();
-    let arm = drone.config.arm;
-    let rotor = drone.config.rotor_radius;
+    let phases = drone
+        .propellers
+        .map(|id| drone.world.devices.propellers.reading(id).unwrap().phase);
+    airframe(
+        drone.pose().unwrap(),
+        drone.config.arm,
+        drone.config.rotor_radius,
+        phases,
+    )
+}
+
+/// The same quadrotor at any pose and size, its rotors turned to `phases`.
+pub fn airframe(pose: Transform, arm: f64, rotor: f64, phases: [f64; 4]) -> Vec<Triangle> {
     let mut body = Body {
         pose,
         out: Vec::new(),
@@ -148,7 +158,7 @@ pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
             );
         }
     }
-    for i in 0..4 {
+    for (i, phase) in phases.into_iter().enumerate() {
         let centre = hub(i) * arm;
         let root = Vec3::new(0.28 * hub(i).x, 0.14 * hub(i).y, 0.0) * arm;
         body.cylinder(root, centre, 0.045 * arm, SHELL);
@@ -158,13 +168,6 @@ pub fn mesh(drone: &Quadrotor, _time: f64) -> Vec<Triangle> {
             0.085 * arm,
             MOTOR,
         );
-        let phase = drone
-            .world
-            .devices
-            .propellers
-            .reading(drone.propellers[i])
-            .unwrap()
-            .phase;
         let spin = Quat::from_rotation_z(phase);
         let top = centre + at(0.0, 0.0, 0.075);
         for blade in [Vec3::X, -Vec3::X] {

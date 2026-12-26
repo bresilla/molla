@@ -9,7 +9,7 @@ use molla_sim::{ShapeGeometry, State};
 
 pub const SPEC: Spec = Spec {
     name: "camera_exposure",
-    about: "Four GPU cameras pan and slide past a picket fence and a spinning cross: a global shutter, a rolling shutter that reads its rows out over 60 ms, a 40 ms exposure averaged over 8 samples, and a sensor with shot, read and depth noise.",
+    about: "Four cameras pass a fence and a spinning cross: sharp, skewed by slow readout, blurred, and noisy.",
     look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera grains the dark wall more than the lit pickets and its depth panel speckles more with distance.",
     view: View::Orbit {
         start: camera([0.0, 1.0, -1.5], 8.5, 0.5, 0.4),

@@ -38,7 +38,7 @@ There are two kinds of example:
 |---|---|
 | `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs, long_chain |
 | `contact` | box_pyramid, brick_wall, collision_pour |
-| `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts |
+| `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles, bale_loader, suspension_course |
 | `rods` | vbd_cable, rope_bridge, cargo_bridge, cargo_bridge_gpu, cord_fringe, net_catch, cantilever_beams, app [cable_lab](./cable_lab.md) |
 | `cloth` | hammock, cloth_table, cloth_snap, flags, trampoline, cloth_swing |
 | `soft` | jelly_cube, jelly_stairs, twisted_bar, soft_drop, soft_gripper |
@@ -48,7 +48,7 @@ There are two kinds of example:
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |
 | `actuators` | tendon_rig, muscle_arm |
-| `drones` | quadrotor, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
+| `drones` | quadrotor, drone_payload, drone_swarm, [drone_flight](./drone_flight.md), apps [drone_orchard](./drone_orchard.md) and [ag_spray](./ag_spray.md) |
 | `trees` | apple_branch_break, apps [apple_tree](./apple_tree.md) and [leafy_tree](./leafy_tree.md) |
 | `space` | apps space_docking and starship |
 

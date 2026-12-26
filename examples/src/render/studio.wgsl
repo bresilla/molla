@@ -313,7 +313,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     let footprint = max(fwidth(v.world.xz),vec2<f32>(1e-5));
     let pixel = max(footprint.x,footprint.y);
-    let ground = (material > 2.5 && material < 3.5) || (material > 15.5 && material < 16.5);
+    let soil = material > 17.5 && material < 18.5;
+    let ground = soil || (material > 2.5 && material < 3.5) || (material > 15.5 && material < 16.5);
     if material > 2.5 && material < 3.5 {
         // Orchard ground: soil and short grass in patches, each scale faded below pixel size.
         let q = v.world.xz;
@@ -322,6 +323,15 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
         let grain = (value_noise(vec3<f32>(q*46.0,9.5))-0.5)*(1.0-smoothstep(0.005,0.02,pixel));
         color = mix(linear(vec3<f32>(122.0,106.0,82.0)),linear(vec3<f32>(106.0,122.0,70.0)),smoothstep(0.35,0.65,patches));
         color *= 1.0+0.35*clods+0.40*grain;
+        rough = 0.95;
+    }
+    if soil {
+        // Natural ground of any tint: patches, clods and grain, each scale faded below pixel size.
+        let size = max(fwidth(v.uv.x),fwidth(v.uv.y));
+        let patches = value_noise(vec3<f32>(v.uv*0.22,0.5))*0.65+value_noise(vec3<f32>(v.uv*0.71,3.5))*0.35;
+        let clods = (value_noise(vec3<f32>(v.uv*3.7,7.5))-0.5)*(1.0-smoothstep(0.08,0.25,size));
+        let grain = (value_noise(vec3<f32>(v.uv*23.0,9.5))-0.5)*(1.0-smoothstep(0.012,0.04,size));
+        color *= 0.72+0.56*patches+0.35*clods+0.40*grain;
         rough = 0.95;
     }
     if ground && !outdoor {

@@ -1,9 +1,6 @@
 use crate::harness::prelude::*;
-use crate::render::draw::{Surface, Triangle};
+use crate::harness::water::{self, Look};
 use molla_compute::Engine;
-use molla_geometry::{SdfGrid, marching_cubes};
-use molla_sim::MassProperties;
-use molla_sim::runtime::{BodyDesc, ColliderDesc};
 use molla_solvers::coupling::SphRigid;
 use molla_solvers::sph::{DfsphSettings, PressureSolver};
 use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
@@ -33,9 +30,12 @@ const CRATE_DENSITY: f64 = 200.0;
 const SUBSTEPS: u32 = 32;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
-const WATER: Color32 = Color32::from_rgb(38, 112, 150);
-const FOAM: Color32 = Color32::from_rgb(226, 238, 242);
-const WATER_MATERIAL: f32 = 17.0;
+const LOOK: Look = Look {
+    spacing: S as f64,
+    min: Vec3::ZERO,
+    max: Vec3::new(TANK[0] as f64, TANK[1] as f64, TANK[2] as f64),
+    foam: [1.4, 2.8],
+};
 
 struct DamBreak {
     engine: Engine,
@@ -82,104 +82,19 @@ fn config() -> SphConfig {
 
 /// Lattice water: the column against the left wall and the pool, minus the crates.
 fn water(crates: &[Transform]) -> Vec<[f32; 3]> {
-    let n = |k: usize| (TANK[k] / S + 1e-3).floor() as i32;
-    let mut v = Vec::new();
-    for ix in 0..n(0) {
-        for iy in 0..n(1) {
-            for iz in 0..n(2) {
-                let p = [
-                    (ix as f32 + 0.5) * S,
-                    (iy as f32 + 0.5) * S,
-                    (iz as f32 + 0.5) * S,
-                ];
-                let top = if p[0] < COLUMN[0] { COLUMN[1] } else { POOL };
-                if p[1] > top {
-                    continue;
-                }
-                let point = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-                let clear = CRATE_HALF + Vec3::splat(0.25 * S as f64);
-                let inside = crates.iter().any(|pose| {
-                    let local = pose.inverse_transform_point(point);
-                    (0..3).all(|k| local[k].abs() <= clear[k])
-                });
-                if !inside {
-                    v.push(p);
-                }
-            }
-        }
-    }
-    v
-}
-
-/// Fixed slabs on the tank floor and side walls for the rigid crates.
-fn tank_colliders(world: &mut RigidWorld) -> Result<()> {
-    rigid::ground(world, 0.5)?;
-    let [x, y, z] = TANK.map(f64::from);
-    let slabs = [
-        (
-            Vec3::new(-0.05, y * 0.5, z * 0.5),
-            Vec3::new(0.05, y * 0.5, z * 0.5 + 0.1),
-        ),
-        (
-            Vec3::new(x + 0.05, y * 0.5, z * 0.5),
-            Vec3::new(0.05, y * 0.5, z * 0.5 + 0.1),
-        ),
-        (
-            Vec3::new(x * 0.5, y * 0.5, -0.05),
-            Vec3::new(x * 0.5 + 0.1, y * 0.5, 0.05),
-        ),
-        (
-            Vec3::new(x * 0.5, y * 0.5, z + 0.05),
-            Vec3::new(x * 0.5 + 0.1, y * 0.5, 0.05),
-        ),
-    ];
-    for (centre, half) in slabs {
-        let body = rigid::fixed(world, Transform::from_translation(centre))?;
-        rigid::collider(
-            world,
-            body,
-            ColliderGeometry::Cuboid { half_extents: half },
-            0.0,
-            0.0,
-        )?;
-    }
-    Ok(())
-}
-
-fn crate_body(world: &mut RigidWorld, pose: Transform) -> Result<BodyHandle> {
-    let mass = CRATE_DENSITY * 8.0 * CRATE_HALF.x * CRATE_HALF.y * CRATE_HALF.z;
-    let body = world.scene.insert_body(BodyDesc {
-        params: molla_sim::BodyParams::new().with_pose(pose),
-        additional_mass: Some(MassProperties {
-            mass,
-            local_com: Vec3::ZERO,
-            inertia: Mat3::from_diagonal(rigid::box_inertia(mass, CRATE_HALF)),
-        }),
-        ..Default::default()
-    })?;
-    let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid {
-        half_extents: CRATE_HALF,
-    });
-    desc.parent = Some(body);
-    world.scene.insert_collider(desc)?;
-    Ok(body)
-}
-
-/// Lid samples closing the tank top at the wall inset.
-fn tank_lid() -> Vec<[f32; 3]> {
-    let inset = molla_solvers::sph_scene::BOUNDARY_INSET as f32 * S;
-    let n = |k: usize| ((TANK[k] + 2.0 * inset) / S).ceil() as i32;
-    let mut out = Vec::new();
-    for ix in 0..=n(0) {
-        for iz in 0..=n(2) {
-            out.push([
-                ix as f32 * S - inset,
-                TANK[1] + inset,
-                iz as f32 * S - inset,
-            ]);
-        }
-    }
-    out
+    let clear = CRATE_HALF + Vec3::splat(0.25 * S as f64);
+    water::lattice([0.0; 3], TANK, S, |p| {
+        let top = if p.x < COLUMN[0] as f64 {
+            COLUMN[1]
+        } else {
+            POOL
+        };
+        p.y <= top as f64
+            && !crates.iter().any(|pose| {
+                let local = pose.inverse_transform_point(p);
+                (0..3).all(|k| local[k].abs() <= clear[k])
+            })
+    })
 }
 
 /// Speed and depth of the bore of Stoker's wet-bed dam break from depth `upstream` onto `downstream`.
@@ -205,7 +120,7 @@ pub fn stoker_bore(upstream: f64, downstream: f64, g: f64) -> (f64, f64) {
 fn build() -> Result<Box<dyn Scene>> {
     let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let mut world = RigidWorld::new()?;
-    tank_colliders(&mut world)?;
+    water::tank_colliders(&mut world, TANK, 0.5)?;
     let draft = CRATE_DENSITY / 1000.0 * 2.0 * CRATE_HALF.y;
     let float_y = POOL as f64 - draft + CRATE_HALF.y;
     let poses = [
@@ -216,7 +131,7 @@ fn build() -> Result<Box<dyn Scene>> {
     ];
     let crates = poses
         .iter()
-        .map(|pose| crate_body(&mut world, *pose))
+        .map(|pose| water::block(&mut world, *pose, CRATE_HALF, CRATE_DENSITY))
         .collect::<Result<Vec<_>>>()?;
     let (coupled, bodies) = SphRigid::sample(&world, crates.clone(), S as f64)?;
     let cfg = config();
@@ -224,7 +139,7 @@ fn build() -> Result<Box<dyn Scene>> {
     sim.set_pressure_solver(PressureSolver::Dfsph(solver()))?;
     let fluid = water(&poses);
     let mut walls = box_tank_walls([0.0; 3], TANK, S);
-    walls.extend(tank_lid());
+    walls.extend(water::tank_lid(TANK, S));
     let queue = engine.queue().ok_or("no GPU queue")?.clone();
     sim.set_fsi_scene(&queue, &fluid, &walls, bodies)?;
     let (bore_speed, bore_depth) = stoker_bore(COLUMN[1] as f64, POOL as f64, 9.81);
@@ -293,93 +208,6 @@ fn overlap(a: Transform, b: Transform) -> f64 {
         .fold(f64::INFINITY, f64::min)
 }
 
-/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, with mean speed.
-fn water_field(positions: &[[f32; 3]], velocities: &[[f32; 3]], cell: f64) -> (SdfGrid, Vec<f64>) {
-    let radius = 2.0 * S as f64;
-    let sphere = 0.6 * S as f64;
-    let origin = Vec3::splat(-2.0 * cell);
-    let dims = TANK.map(|t| ((t as f64 + 4.0 * cell) / cell).ceil() as usize + 1);
-    let index = |x: usize, y: usize, z: usize| x + dims[0] * (y + dims[1] * z);
-    let count = dims[0] * dims[1] * dims[2];
-    let (mut weight, mut centre, mut speed) =
-        (vec![0.0; count], vec![Vec3::ZERO; count], vec![0.0; count]);
-    let reach = (radius / cell).ceil() as i64;
-    for (p, v) in positions.iter().zip(velocities) {
-        let p = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64);
-        let v = Vec3::new(v[0] as f64, v[1] as f64, v[2] as f64).length();
-        let g = ((p - origin) / cell).round();
-        for dz in -reach..=reach {
-            for dy in -reach..=reach {
-                for dx in -reach..=reach {
-                    let (x, y, z) = (g.x as i64 + dx, g.y as i64 + dy, g.z as i64 + dz);
-                    if x < 0
-                        || y < 0
-                        || z < 0
-                        || x >= dims[0] as i64
-                        || y >= dims[1] as i64
-                        || z >= dims[2] as i64
-                    {
-                        continue;
-                    }
-                    let node = origin + Vec3::new(x as f64, y as f64, z as f64) * cell;
-                    let q = (node - p).length_squared() / (radius * radius);
-                    if q >= 1.0 {
-                        continue;
-                    }
-                    let w = (1.0 - q).powi(3);
-                    let i = index(x as usize, y as usize, z as usize);
-                    weight[i] += w;
-                    centre[i] += p * w;
-                    speed[i] += v * w;
-                }
-            }
-        }
-    }
-    let mut data = vec![radius; count];
-    for z in 0..dims[2] {
-        for y in 0..dims[1] {
-            for x in 0..dims[0] {
-                let i = index(x, y, z);
-                if weight[i] > 0.0 {
-                    let node = origin + Vec3::new(x as f64, y as f64, z as f64) * cell;
-                    data[i] = (node - centre[i] / weight[i]).length() - sphere;
-                    speed[i] /= weight[i];
-                }
-            }
-        }
-    }
-    let grid = SdfGrid {
-        nx: dims[0] as u32,
-        ny: dims[1] as u32,
-        nz: dims[2] as u32,
-        origin,
-        cell_size: cell,
-        data,
-    };
-    (grid, speed)
-}
-
-/// Trilinear sample of node values `values` of `grid` at `p`.
-fn trilinear(grid: &SdfGrid, values: &[f64], p: Vec3) -> f64 {
-    let g = ((p - grid.origin) / grid.cell_size).max(Vec3::ZERO);
-    let (nx, ny, nz) = (grid.nx as usize, grid.ny as usize, grid.nz as usize);
-    let base = [
-        (g.x as usize).min(nx - 2),
-        (g.y as usize).min(ny - 2),
-        (g.z as usize).min(nz - 2),
-    ];
-    let f = g - Vec3::new(base[0] as f64, base[1] as f64, base[2] as f64);
-    let mut value = 0.0;
-    for corner in 0..8 {
-        let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
-        let w = (0..3)
-            .map(|k| if o[k] == 1 { f[k] } else { 1.0 - f[k] })
-            .product::<f64>();
-        value += w * values[(base[0] + o[0]) + nx * ((base[1] + o[1]) + ny * (base[2] + o[2]))];
-    }
-    value
-}
-
 impl DamBreak {
     fn front_x(&self) -> f64 {
         let mut xs: Vec<f64> = self
@@ -405,91 +233,6 @@ impl DamBreak {
         };
         let (a, b) = (crossing(0.55)?, crossing(0.95)?);
         (b > a).then(|| 0.4 / (b - a))
-    }
-
-    fn draw_water(&self, canvas: &mut Canvas) {
-        let cell = 0.75 * S as f64 * 1.6;
-        let (grid, speed) = water_field(&self.positions, &self.velocities, cell);
-        let mesh = marching_cubes(&grid, 0.0);
-        let normal = |p: Vec3| {
-            let e = 0.5 * cell;
-            let d = |axis: Vec3| {
-                trilinear(&grid, &grid.data, p + axis * e)
-                    - trilinear(&grid, &grid.data, p - axis * e)
-            };
-            Vec3::new(d(Vec3::X), d(Vec3::Y), d(Vec3::Z)).normalize_or(Vec3::Y)
-        };
-        let normals: Vec<Vec3> = mesh.vertices.iter().map(|&p| normal(p)).collect();
-        for t in &mesh.indices {
-            let i = t.map(|k| k as usize);
-            let p = i.map(|k| mesh.vertices[k]);
-            let n = i.map(|k| normals[k]);
-            let centre = (p[0] + p[1] + p[2]) / 3.0;
-            let foam = ((trilinear(&grid, &speed, centre) - 1.4) / 1.4).clamp(0.0, 1.0);
-            let color = palette::mix(WATER, FOAM, foam * foam);
-            let outward = n[0] + n[1] + n[2];
-            let (front, front_n) = if (p[1] - p[0]).cross(p[2] - p[0]).dot(outward) >= 0.0 {
-                (p, n)
-            } else {
-                ([p[0], p[2], p[1]], [n[0], n[2], n[1]])
-            };
-            let back = [front[0], front[2], front[1]];
-            let back_n = [-front_n[0], -front_n[2], -front_n[1]];
-            for (points, normals) in [(front, front_n), (back, back_n)] {
-                canvas.triangles.push(Triangle {
-                    p: points,
-                    color,
-                    material: WATER_MATERIAL,
-                    surface: Some(Surface {
-                        normals,
-                        uv: [[0.0; 2]; 3],
-                    }),
-                });
-            }
-        }
-    }
-
-    fn draw_tank(&self, canvas: &mut Canvas) {
-        let [x, y, z] = TANK.map(f64::from);
-        let glass = palette::mix(palette::GRAPHITE, palette::SKY, 0.25);
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(x * 0.5, -0.03, z * 0.5)),
-            Vec3::new(x * 0.5 + 0.06, 0.03, z * 0.5 + 0.06),
-            palette::STEEL,
-        );
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(x * 0.5, y * 0.5, -0.02)),
-            Vec3::new(x * 0.5 + 0.04, y * 0.5, 0.02),
-            glass,
-        );
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(-0.02, y * 0.5, z * 0.5)),
-            Vec3::new(0.02, y * 0.5, z * 0.5),
-            glass,
-        );
-        let corners = [
-            Vec3::new(x, 0.0, 0.0),
-            Vec3::new(x, 0.0, z),
-            Vec3::new(0.0, 0.0, z),
-        ];
-        for c in corners {
-            canvas.cylinder(c, c + Vec3::Y * y, 0.012, palette::STEEL);
-        }
-        let rim = [
-            Vec3::new(0.0, y, z),
-            Vec3::new(x, y, z),
-            Vec3::new(x, y, 0.0),
-        ];
-        canvas.polyline(&rim, 0.012, palette::STEEL);
-        canvas.polyline(
-            &[
-                Vec3::new(0.0, 0.0, z),
-                Vec3::new(x, 0.0, z),
-                Vec3::new(x, 0.0, 0.0),
-            ],
-            0.012,
-            palette::STEEL,
-        );
     }
 
     fn energy(&self) -> Result<Energy> {
@@ -549,14 +292,14 @@ impl Scene for DamBreak {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.draw_tank(canvas);
+        water::draw_tank(canvas, TANK);
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.crates
                 .iter()
                 .position(|&b| b == body)
                 .map(|k| palette::mix(palette::AMBER, palette::BRICK, k as f64 * 0.3))
         });
-        self.draw_water(canvas);
+        water::draw_water(canvas, &LOOK, &self.positions, &self.velocities);
         canvas.text(format!("t                {:6.2} s", self.time));
         canvas.text(format!("particles        {:6}", self.positions.len()));
         canvas.text(format!("Stoker bore      {:6.2} m/s", self.bore_speed));
