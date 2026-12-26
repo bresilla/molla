@@ -1,10 +1,10 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{BodyId, DrivenWheel, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
     name: "sand_field",
-    about: "A cart drives down a 24 m bed of sand with its wheels slipping and presses two ruts into it.",
+    about: "A car drives down a 24 m bed of sand with its wheels slipping and presses two ruts into it.",
     look_for: "two ruts pressed through the light top layer into the dark sand below; the grid only holds blocks around the grains.",
     view: View::Fixed(camera([2.0, 0.1, 1.75], 6.0, 0.62, 0.42)),
     seconds: 21.2,
@@ -101,7 +101,7 @@ impl Field {
         }
     }
 
-    /// Depth of the far rut below the surface over the first metre the cart crossed (m).
+    /// Depth of the far rut below the surface over the first metre the car crossed (m).
     fn rut(&self) -> f64 {
         let track = 0.5 * (WIDTH + TRACK);
         let mut strip: Vec<f32> = self
@@ -119,6 +119,28 @@ impl Field {
         }
         strip.sort_by(f32::total_cmp);
         f64::from(self.surface - strip[strip.len() - strip.len() / 50 - 1])
+    }
+}
+
+/// Body of the car over the point `centre` between its wheels.
+fn draw_car(canvas: &mut Canvas, centre: Vec3) {
+    let long = 0.5 * f64::from(BASE);
+    for x in [-long, long] {
+        let half = Vec3::Z * 0.5 * f64::from(TRACK);
+        let axle = centre + Vec3::X * x;
+        canvas.cylinder(axle - half, axle + half, 0.04, palette::STEEL);
+    }
+    for (at, half, color) in [
+        ([0.0, 0.13, 0.0], [long + 0.28, 0.08, 0.5], palette::TEAL),
+        ([0.62, 0.26, 0.0], [0.3, 0.05, 0.42], palette::AMBER),
+        ([-0.08, 0.38, 0.0], [0.38, 0.17, 0.44], palette::GRAPHITE),
+        ([-0.08, 0.57, 0.0], [0.42, 0.025, 0.47], palette::TEAL),
+        ([-0.68, 0.28, 0.0], [0.21, 0.07, 0.46], palette::AMBER),
+        ([long + 0.3, 0.1, 0.0], [0.03, 0.05, 0.52], palette::IVORY),
+        ([-long - 0.3, 0.1, 0.0], [0.03, 0.05, 0.52], palette::IVORY),
+    ] {
+        let pose = Transform::from_translation(centre + Vec3::from(at));
+        canvas.cuboid(pose, Vec3::from(half), color);
     }
 }
 
@@ -142,6 +164,15 @@ impl Scene for Field {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(LENGTH), f64::from(WIDTH));
+        draw_tray(
+            canvas,
+            (0.0, x),
+            (0.0, z),
+            f64::from(BED),
+            false,
+            palette::VIOLET,
+        );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         let mut centre = Vec3::ZERO;
         for &id in &self.wheels {
@@ -152,16 +183,9 @@ impl Scene for Field {
             centre += p / self.wheels.len() as f64;
             let half = Vec3::Z * 0.5 * f64::from(WHEEL.width);
             canvas.cylinder(p - half, p + half, f64::from(RADIUS), palette::GRAPHITE);
+            canvas.cylinder(p - half * 1.04, p + half * 1.04, 0.17, palette::CORAL);
         }
-        canvas.cuboid(
-            Transform::from_translation(centre + Vec3::Y * 0.12),
-            Vec3::new(
-                0.5 * f64::from(BASE) + 0.25,
-                0.05,
-                0.5 * f64::from(TRACK) - 0.18,
-            ),
-            palette::AMBER,
-        );
+        draw_car(canvas, centre);
         canvas.focus = Some(Vec3::new(centre.x, 0.1, 0.5 * f64::from(WIDTH)));
         let usage = self.sand.world.grid_usage();
         canvas.text(format!(

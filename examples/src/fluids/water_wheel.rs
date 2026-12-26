@@ -214,8 +214,8 @@ impl WaterWheel {
         let [left, right, floor, _] = TANK;
         let top = f64::from(MAX[1]);
         let (z0, z1) = (f64::from(MIN[2]), f64::from(MAX[2]));
-        let glass = palette::mix(palette::GRAPHITE, palette::SKY, 0.25);
-        let wood = palette::mix(palette::BRICK, palette::SAND, 0.35);
+        let glass = palette::mix(palette::STEEL, palette::SKY, 0.35);
+        let frame = palette::VIOLET;
         let slab = |canvas: &mut Canvas, a: Vec3, b: Vec3, color| {
             canvas.cuboid(
                 Transform::from_translation((a + b) * 0.5),
@@ -239,33 +239,33 @@ impl WaterWheel {
             canvas,
             Vec3::new(left - 0.02, floor - 0.025, z0 - 0.02),
             Vec3::new(right + 0.01, floor - 0.006, z1 + 0.01),
-            wood,
+            frame,
         );
         for (a, b) in [(z0 - 0.02, -GATE.1), (GATE.1, z1 + 0.01)] {
             slab(
                 canvas,
                 Vec3::new(right + 0.002, floor - 0.02, a),
                 Vec3::new(right + 0.014, top, b),
-                wood,
+                frame,
             );
         }
         slab(
             canvas,
             Vec3::new(right + 0.002, floor + GATE.0, -GATE.1),
             Vec3::new(right + 0.014, top, GATE.1),
-            wood,
+            frame,
         );
         slab(
             canvas,
             Vec3::new(right, floor - 0.02, -GATE.1 - 0.016),
             Vec3::new(CHUTE_END, floor - 0.005, GATE.1 + 0.016),
-            wood,
+            frame,
         );
         slab(
             canvas,
             Vec3::new(right, floor - 0.02, -GATE.1 - 0.016),
             Vec3::new(CHUTE_END, floor + 0.075, -GATE.1 - 0.004),
-            wood,
+            frame,
         );
         for (x, z) in [
             (left, z0),
@@ -277,7 +277,7 @@ impl WaterWheel {
                 canvas,
                 Vec3::new(x, 0.0, z),
                 Vec3::new(x + 0.03, floor - 0.02, z + 0.03),
-                wood,
+                frame,
             );
         }
         for z in [z0 + 0.03, z1 - 0.06] {
@@ -302,8 +302,8 @@ impl WaterWheel {
     }
 
     fn draw_wheel(&self, canvas: &mut Canvas, pose: Transform) {
-        let wood = palette::mix(palette::AMBER, palette::BRICK, 0.35);
-        let dark = palette::mix(wood, Color32::BLACK, 0.3);
+        let bright = palette::AMBER;
+        let dark = palette::CORAL;
         for k in 0..BUCKETS {
             let [a, b] = blade(k);
             let e = b - a;
@@ -313,7 +313,7 @@ impl WaterWheel {
                     Quat::from_rotation_z(e.y.atan2(e.x)),
                 )),
                 Vec3::new(0.5 * e.length(), 0.004, HALF_WIDTH),
-                wood,
+                bright,
             );
         }
         let segments = 60;
@@ -324,7 +324,7 @@ impl WaterWheel {
         let back = -HALF_WIDTH - 0.006;
         for i in 0..segments {
             let centre = at(i, 0.5 * (SOLE + RADIUS), 0.0);
-            let shade = if i % 10 < 5 { wood } else { dark };
+            let shade = if i % 10 < 5 { bright } else { dark };
             let flat = |canvas: &mut Canvas, r0: f64, r1: f64, z: f64| {
                 let q = [
                     at(i, r0, z),
@@ -355,7 +355,7 @@ impl WaterWheel {
                     pose.transform_point(Vec3::Z * z),
                     pose.transform_point(arm + Vec3::Z * z),
                     0.01,
-                    wood,
+                    bright,
                 );
             }
         }
