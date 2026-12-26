@@ -438,7 +438,7 @@ impl Wiper {
         for (i, (name, value, colour)) in rows.into_iter().enumerate() {
             let y = 14 + 92 * i;
             sheet.text(624, y, name, ink);
-            sheet.text(800, y, format!("{value:5.1} N"), colour);
+            sheet.text(800, y, format!("{:5.1} N", tenths(value)), colour);
             sheet.fill(Area(624, y + 32, 280, 18), tone::GRID);
             let length = (value.clamp(0.0, 50.0) / 50.0 * 280.0) as usize;
             sheet.fill(Area(624, y + 32, length.max(1), 18), colour);
@@ -493,6 +493,11 @@ impl Wiper {
         );
         sheet.into_panel("what the wrist sensor feels")
     }
+}
+
+/// `value` rounded to tenths for display, without a negative zero.
+fn tenths(value: f64) -> f64 {
+    (10.0 * value).round() / 10.0 + 0.0
 }
 
 /// World centre of stain cell `k` on the unloaded table top.
@@ -618,9 +623,9 @@ impl Scene for Wiper {
         canvas.text(format!(
             "set {:4.0} N   wrist {:5.1} N",
             set_force(self.time),
-            f.y
+            tenths(f.y)
         ));
-        canvas.text(format!("scale under table {:5.1} N", self.scale()));
+        canvas.text(format!("scale under table {:5.1} N", tenths(self.scale())));
         canvas.text(format!("stains removed {:5.1} %", 100.0 * self.cleaned()));
         canvas.panel(self.sheet());
     }
