@@ -26,9 +26,9 @@ const HIDDEN: usize = 32;
 const PARAMS: usize = HIDDEN * (INPUTS + 1) + DOFS * (HIDDEN + 1);
 const HOME: [f64; DOFS] = [0.0, -0.45, 0.0, 1.05, 0.0, 0.55, 0.0];
 const WORLDS: usize = 192;
-const ITERATIONS: usize = 90;
+const ITERATIONS: usize = 40;
 /// Control steps of one training episode and of one goal inside it.
-const EPISODE: usize = 60;
+const EPISODE: usize = 180;
 const PER_GOAL: usize = 30;
 const DISCOUNT: f64 = 0.9;
 /// Exploration noise and learning rate at the start and the end of training.
@@ -420,7 +420,7 @@ impl Scene for Reach {
         let names = ["coral  untrained", "amber  part way ", "teal   trained  "];
         for (name, (now, exam)) in names.iter().zip(self.now.iter().zip(&self.exam)) {
             canvas.text(format!(
-                "{name} {:6.1} cm to goal   reached {:3.0} % in the test",
+                "{name} {:6.1} cm to goal   reaches {:3.0} % of single goals",
                 100.0 * now,
                 100.0 * exam.1
             ));
@@ -490,15 +490,7 @@ impl Reach {
             kit::METAL,
             kit::ALLOY,
         );
-        kit::hub(
-            canvas,
-            foot + up * 0.22,
-            up,
-            0.21,
-            0.075,
-            kit::PAINT,
-            kit::CARBON,
-        );
+        kit::hub(canvas, foot + up * 0.22, up, 0.21, 0.075, kit::PAINT, tint);
         kit::hub(
             canvas,
             foot + up * 0.455,
@@ -506,7 +498,7 @@ impl Reach {
             0.030,
             0.085,
             kit::PAINT,
-            tint,
+            kit::CARBON,
         );
         for i in 0..DOFS - 1 {
             let (a, b) = (at(i), at(i + 1));
