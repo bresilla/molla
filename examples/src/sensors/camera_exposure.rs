@@ -10,10 +10,10 @@ use molla_sim::{ShapeGeometry, State};
 pub const SPEC: Spec = Spec {
     name: "camera_exposure",
     about: "Four cameras pass a fence and a spinning cross: sharp, skewed, blurred and noisy.",
-    look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera grains the dark wall more than the lit pickets and its depth panel speckles more with distance.",
+    look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera grains the dark wall more than the lit pickets, and the last picture shows its distances going further wrong the further away things are.",
     view: View::Orbit {
-        start: camera([0.0, 1.0, -1.5], 8.5, 0.5, 0.4),
-        rate: 0.04,
+        start: camera([1.5, 1.0, 0.5], 10.5, 0.35, 0.4),
+        rate: 0.02,
     },
     seconds: 10.0,
     limits: Limits::DEFAULT,
@@ -368,27 +368,43 @@ fn panels(frames: &[Frame]) -> Vec<Panel> {
             .map(|&c| Color32::from_rgb(c as u8, (c >> 8) as u8, (c >> 16) as u8))
             .collect()
     };
-    let depth: Vec<f64> = frames[NOISY]
-        .depth
-        .iter()
-        .map(|&d| if d > 0.0 { d } else { f64::NAN })
+    let pairs = || frames[NOISY].depth.iter().zip(&frames[GLOBAL].depth);
+    let seen = |clean: f64, value: f64| if clean > 0.0 { value } else { f64::NAN };
+    let depth: Vec<f64> = pairs().map(|(&d, &clean)| seen(clean, d)).collect();
+    let wrong: Vec<f64> = pairs()
+        .map(|(&d, &clean)| seen(clean, 100.0 * (d - clean).abs()))
         .collect();
     vec![
-        Panel::new("global shutter", w, h, rgb(&frames[GLOBAL])),
+        Panel::new("sharp: all rows at once", w, h, rgb(&frames[GLOBAL])),
         Panel::new(
-            format!("rolling shutter, {} ms readout", READOUT * 1e3),
+            format!("skewed: row by row in {:.0} ms", READOUT * 1e3),
             w,
             h,
             rgb(&frames[ROLLING]),
         ),
         Panel::new(
-            format!("motion blur, {} ms over {SAMPLES} samples", EXPOSURE * 1e3),
+            format!("blurred: open for {:.0} ms", EXPOSURE * 1e3),
             w,
             h,
             rgb(&frames[BLURRED]),
         ),
-        Panel::new("shot and read noise", w, h, rgb(&frames[NOISY])),
-        Panel::scalar("noisy depth", w, h, &depth, (1.0, 8.0), panel::turbo),
+        Panel::new("noisy: little light", w, h, rgb(&frames[NOISY])),
+        Panel::scalar(
+            "distance with noise, 1 to 8 m",
+            w,
+            h,
+            &depth,
+            (1.0, 8.0),
+            panel::turbo,
+        ),
+        Panel::scalar(
+            "distance error, 0 to 40 cm",
+            w,
+            h,
+            &wrong,
+            (0.0, 40.0),
+            panel::turbo,
+        ),
     ]
 }
 
@@ -412,7 +428,7 @@ fn build() -> Result<Box<dyn Scene>> {
     for k in 0..PICKETS {
         let x = -3.5 + 0.5 * k as f64;
         let colour = if k % 2 == 0 {
-            palette::IVORY
+            palette::ROSE
         } else {
             palette::AMBER
         };
@@ -435,7 +451,7 @@ fn build() -> Result<Box<dyn Scene>> {
     world.scene.set_body_velocity(cross, velocity)?;
     let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
-    let mut albedo = vec![linear(palette::GRAPHITE); model.shape_count];
+    let mut albedo = vec![linear(palette::IVORY); model.shape_count];
     for (handle, desc) in world.scene.colliders() {
         let (Some(body), Some(shape)) = (desc.parent, world.scene.collider_index(handle)) else {
             continue;
@@ -478,6 +494,7 @@ impl Scene for Exposure {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.tints
                 .iter()
@@ -497,23 +514,17 @@ impl Scene for Exposure {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        let s = &self.stats;
         let (_, motion) = rig(self.time);
+        let turn = motion.angular.y;
+        let way = if turn > 0.0 { "left" } else { "right" };
+        let focal = 0.5 * f64::from(IMAGE.1) / 30f64.to_radians().tan();
         canvas.text(format!(
-            "t {:5.2} s   pan {:+.2} rad/s   slide {:+.2} m/s",
-            self.time, motion.angular.y, motion.linear.x
+            "cameras turn {way:5} {:3.0} deg/s",
+            turn.abs().to_degrees()
         ));
         canvas.text(format!(
-            "shutters: {} settled pixels, {} shape mismatches, depth error {:.1e} m",
-            s.settled, s.shape_mismatches, s.depth_error
-        ));
-        canvas.text(format!(
-            "blur: {:.1e} off the mean of {SAMPLES} host-shaded samples over {} pixels",
-            s.blur_error, s.blurred
-        ));
-        canvas.text(format!(
-            "noise over {} pixels: {:.1e}, depth {:.1e} m off the model, {} misrounded",
-            s.noisy, s.noise_hdr_error, s.noise_depth_error, s.noise_lsb
+            "blur in one picture {:3.1} pixels",
+            turn.abs() * f64::from(EXPOSURE) * focal
         ));
     }
 
