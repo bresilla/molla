@@ -194,12 +194,7 @@ impl GyroTops {
 
     fn draw_top(&self, canvas: &mut Canvas, k: usize, color: Color32) {
         let (pivot, pose) = (TOPS[k], self.pose(self.tops[k]));
-        canvas.cylinder(
-            pivot.with_y(0.0),
-            pivot.with_y(0.03),
-            0.2,
-            palette::GRAPHITE,
-        );
+        canvas.cylinder(pivot.with_y(0.0), pivot.with_y(0.03), 0.2, color);
         canvas.cylinder(
             pivot.with_y(0.03),
             pivot - Vec3::Y * 0.02,
