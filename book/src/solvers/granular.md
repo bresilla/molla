@@ -230,6 +230,7 @@ unless marked, and none closes the gap:
 |---|---|---|
 | none (lane, 24.4 deg, no cohesion) | +1.28 N | torque 5.75 N m, sinkage 19.6 mm |
 | cohesion and friction as measured (1500 Pa, 34 deg) | +52.6 N | the wheel does not sink: -3.0 mm at slip 0.3, -2.8 mm at slip 0 against 12.9 mm |
+| cohesion as measured, friction lowered to 8, 4, 1 deg | not run | slip 0 sinkage 3.8, 6.4, 9.8 mm: no angle reaches 12.9 mm |
 | rim friction 0.55 raised to 1.0 | +3.41 N, 2.1 N more | torque 6.04 N m, sinkage 18.4 mm |
 | rear arc behind the axle | carries 4.4 N of the pull | 6.4 of the 140.8 N vertical load |
 | compaction of a loose bed, by estimate | about -3 N, from -6 to +1 N | sinkage 1 to 2 mm more |
