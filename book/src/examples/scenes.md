@@ -99,6 +99,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
+| `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
@@ -466,6 +467,10 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   arm ripples by the same share. Whole teeth average out; the ends of the stretch leave at most one
   tooth's ripple over the number of teeth that passed. Each new pair of teeth can lose the energy
   its spring held.
+- **`geneva_drive`.** While the pin drives, a wheel follows `atan2(a sin t, c - a cos t)` for a crank
+  of length `a` at the distance `c`. While the disc fills a hollow, the wheel can turn by the gap
+  between them over the lever `c sin e`, where `e` is half the angle the hollow spans at the crank.
+  The disc then carries the torque `m g r` of the weight, off by what its facets rock the wheel.
 - **`pendulum_clock`.** The period is the pendulum's at its measured swing. A push at the phase `p`
   that adds the energy `dE` shifts the phase by `dE tan p / (2 E)`, and the latest push comes 2.5 deg
   past the middle. The energy given is contact impulse times turn, the energy lost is the friction's
