@@ -67,6 +67,26 @@ fn column_in_the_domain_box_collapses_and_stays_bounded() {
 
 #[test]
 #[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
+fn a_run_longer_than_one_submission_takes_every_substep() {
+    let engine = engine();
+    let cfg = SphConfig::water();
+    let mut sim = SphSimulation::new(&engine, cfg).expect("sph new");
+    let queue = engine.queue().unwrap().clone();
+    let device = engine.device().unwrap().clone();
+    sim.set_particles(&queue, &[[0.0, 0.5, 0.0]]).expect("set");
+    let (dt, substeps) = (1.0e-4_f32, 150);
+    sim.step_n(&engine, dt, substeps).expect("step");
+    let v = sim.read_velocities_with(&device, &queue).expect("read")[0];
+    let free_fall = cfg.gravity[1] * dt * substeps as f32;
+    assert!(
+        (v[1] - free_fall).abs() < 1.0e-4 * free_fall.abs(),
+        "a lone droplet fell at {} m/s after {substeps} substeps, free fall gives {free_fall}",
+        v[1]
+    );
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-gpu`"]
 fn density_matches_the_cpu_reference() {
     let engine = engine();
     let cfg = SphConfig::water();
