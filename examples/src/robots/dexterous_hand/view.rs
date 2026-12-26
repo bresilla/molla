@@ -14,14 +14,24 @@ const BRIGHT: f64 = 1.2;
 const INK: Color32 = Color32::from_rgb(196, 206, 222);
 const FAINT: Color32 = Color32::from_rgb(132, 146, 168);
 const SKIN: Color32 = Color32::from_rgb(38, 46, 60);
+/// Patches at rest on the map and on the hand, and the rubber between them.
 const DARK: Color32 = Color32::from_rgb(72, 88, 112);
+const REST: Color32 = Color32::from_rgb(176, 190, 212);
+const FLEX: Color32 = Color32::from_rgb(104, 116, 138);
+const TINTS: [Color32; FINGERS] = [
+    palette::TEAL,
+    palette::SKY,
+    palette::VIOLET,
+    palette::ROSE,
+    palette::LIME,
+];
 
-/// Patch colour from resting blue over red to yellow.
-fn force_colour(force: f64) -> Color32 {
+/// Patch colour from `rest` over red to yellow.
+fn force_colour(rest: Color32, force: f64) -> Color32 {
     let t = (force / BRIGHT).clamp(0.0, 1.0).sqrt();
-    let red = Color32::from_rgb(236, 78, 58);
+    let red = Color32::from_rgb(236, 58, 44);
     if t < 0.5 {
-        palette::mix(DARK, red, 2.0 * t)
+        palette::mix(rest, red, 2.0 * t)
     } else {
         palette::mix(red, Color32::from_rgb(255, 220, 110), 2.0 * t - 1.0)
     }
@@ -30,6 +40,15 @@ fn force_colour(force: f64) -> Color32 {
 pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
     canvas.tile = Some(0.1);
     canvas.focus = Some(scene.brain.focus());
+    let yaw = super::tune::knob("yaw", 0.0);
+    if yaw != 0.0 {
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw,
+            pitch: super::tune::knob("pitch", 0.12),
+            distance: super::tune::knob("dist", 0.5),
+            target: scene.brain.focus(),
+        });
+    }
     marks(scene, canvas);
     knob(canvas, scene.pose(scene.bodies[0]), &scene.things[0]);
     weight(canvas, scene.pose(scene.bodies[1]), &scene.things[1]);
@@ -41,7 +60,7 @@ pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
         let bone = scene.bone_pose(patch.bone);
         let lit = scene.glow[i] > 0.02;
         let at = bone.transform_point(patch.skin - patch.out * (0.6 * patch.size));
-        canvas.dot(at, patch.size, force_colour(scene.glow[i]));
+        canvas.dot(at, patch.size, force_colour(REST, scene.glow[i]));
         if lit {
             canvas.glow(128);
         }
@@ -68,13 +87,15 @@ fn words(scene: &Scenario, canvas: &mut Canvas) {
         Stage::Rest => "done".to_string(),
     };
     canvas.text(doing);
+    if brain.stage == Stage::Show {
+        return;
+    }
     canvas.text(format!("grip on it     {:5.1} N", brain.pressing.max(0.0)));
     canvas.text(format!("weight felt    {:5.1} N", brain.load.max(0.0)));
     if brain.errand == 0 {
-        canvas.text(format!(
-            "turn felt      {:5.0} deg",
-            brain.felt.to_degrees()
-        ));
+        let felt = brain.felt.to_degrees();
+        let real = scene.score.turned.to_degrees();
+        canvas.text(format!("turn felt      {felt:5.0} deg   true {real:3.0}"));
     } else {
         let friction = brain
             .friction
@@ -177,12 +198,13 @@ fn knob(canvas: &mut Canvas, pose: Transform, thing: &Thing) {
 }
 
 fn weight(canvas: &mut Canvas, pose: Transform, thing: &Thing) {
-    for (part, tint) in thing
-        .rounds
-        .iter()
-        .zip([palette::STEEL, kit::ALLOY, kit::ALLOY])
-    {
-        round(canvas, pose, *part, kit::METAL, tint);
+    let coats = [
+        (kit::PAINT, palette::VIOLET),
+        (kit::METAL, kit::ALLOY),
+        (kit::METAL, kit::ALLOY),
+    ];
+    for (part, (material, tint)) in thing.rounds.iter().zip(coats) {
+        round(canvas, pose, *part, material, tint);
     }
     let [radius, low, high] = thing.rounds[0];
     let band = 0.5 * (low + high);
@@ -203,7 +225,7 @@ fn arm(scene: &Scenario, canvas: &mut Canvas) {
     kit::link(
         canvas,
         wrist - down * 0.42,
-        wrist - down * 0.050,
+        wrist - down * 0.082,
         Vec3::Z,
         (0.046, 0.046),
         (0.029, 0.034),
@@ -212,10 +234,10 @@ fn arm(scene: &Scenario, canvas: &mut Canvas) {
     );
     kit::hub(
         canvas,
-        wrist - down * 0.048,
+        wrist - down * 0.046,
         down,
-        0.006,
-        0.033,
+        0.007,
+        0.024,
         kit::PAINT,
         palette::TEAL,
     );
@@ -251,7 +273,7 @@ fn arm(scene: &Scenario, canvas: &mut Canvas) {
 
 /// Rubber finger with a light shell on its back and a pin at every hinge.
 fn bones(scene: &Scenario, canvas: &mut Canvas, finger: usize) {
-    let tint = palette::cycle(finger);
+    let tint = TINTS[finger];
     let hinges = &scene.brain.fingers()[finger].hinges;
     for (k, hinge) in hinges.iter().enumerate() {
         if hinge.length == 0.0 {
@@ -260,7 +282,7 @@ fn bones(scene: &Scenario, canvas: &mut Canvas, finger: usize) {
         let bone = scene.pose(scene.hand.bones[finger][k]);
         let at = |x: f64, y: f64| bone.transform_point(Vec3::new(x, y, 0.0));
         let last = k + 1 == hinges.len();
-        canvas.capsule(at(0.0, 0.0), at(hinge.length, 0.0), FLESH, kit::RUBBER);
+        canvas.capsule(at(0.0, 0.0), at(hinge.length, 0.0), FLESH, FLEX);
         let long = 0.5 * hinge.length - if last { 0.002 } else { 0.007 };
         kit::rounded_box(
             canvas,
@@ -272,7 +294,7 @@ fn bones(scene: &Scenario, canvas: &mut Canvas, finger: usize) {
             Vec3::new(long, 0.48 * FLESH, 0.72 * FLESH),
             0.0028,
             kit::PAINT,
-            if last { tint } else { kit::SHELL },
+            tint,
         );
         let across = bone.rotation * Vec3::Z;
         kit::hub(
@@ -289,7 +311,7 @@ fn bones(scene: &Scenario, canvas: &mut Canvas, finger: usize) {
 
 /// Palm side of the hand laid flat with every patch, and the grip over time.
 fn sheet(scene: &Scenario) -> Panel {
-    const SCALE: f64 = 2750.0;
+    const SCALE: f64 = 2560.0;
     let mut sheet = Sheet::default();
     let whole = Area(0, 0, 916, 640);
     let spot = |u: f64, v: f64| (330.0 + SCALE * u, 622.0 - SCALE * v);
@@ -309,13 +331,11 @@ fn sheet(scene: &Scenario) -> Panel {
         let (start, way) = lane(f);
         let point = |s: f64| spot(start[0] + way[0] * s, start[1] + way[1] * s);
         let total: f64 = brain.fingers()[f].hinges.iter().map(|h| h.length).sum();
-        sheet.line(
-            whole,
-            point(if f == THUMB { -0.012 } else { -0.006 }),
-            point(total),
-            2.3 * FLESH * SCALE,
-            SKIN,
-        );
+        let root = point(if f == THUMB { -0.012 } else { -0.006 });
+        let wide = 2.3 * FLESH * SCALE;
+        let near = point(0.45 * total);
+        sheet.line(whole, near, point(total), wide + 7.0, TINTS[f]);
+        sheet.line(whole, root, point(total), wide, SKIN);
         let (tx, ty) = point(total + 0.018);
         let press = brain.touches[f].press;
         let (dx, dy) = if f == THUMB { (4, 0) } else { (28, 28) };
@@ -328,14 +348,16 @@ fn sheet(scene: &Scenario) -> Panel {
     }
     for (patch, &glow) in scene.brain.patches().iter().zip(&scene.glow) {
         let p = spot(patch.flat[0], patch.flat[1]);
-        sheet.line(whole, p, p, 2.0 * patch.size * SCALE, force_colour(glow));
+        let colour = force_colour(DARK, glow);
+        sheet.line(whole, p, p, 2.0 * patch.size * SCALE, colour);
     }
     sheet.text(8, 6, "palm side, laid flat", INK);
     sheet.text(690, 520, "force on a patch", INK);
     for k in 0..6 {
         let force = BRIGHT * f64::from(k) / 5.0;
         let x = 696.0 + 34.0 * f64::from(k);
-        sheet.line(whole, (x, 560.0), (x, 560.0), 20.0, force_colour(force));
+        let colour = force_colour(DARK, force);
+        sheet.line(whole, (x, 560.0), (x, 560.0), 20.0, colour);
     }
     sheet.text(688, 576, "0", FAINT);
     sheet.text(840, 576, format!("{BRIGHT} N"), FAINT);

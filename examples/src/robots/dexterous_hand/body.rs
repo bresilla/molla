@@ -378,9 +378,15 @@ impl Thing {
         self.mass.iter().sum()
     }
 
-    /// Radius, bottom and top of the part the fingers hold.
-    pub fn cap(&self) -> [f64; 3] {
-        self.rounds[self.rounds.len() - 1]
+    /// Height of the lowest point of the foot above the floor.
+    pub fn lowest(&self, pose: &Transform) -> f64 {
+        let up = pose.rotation.inverse() * Vec3::Y;
+        if self.arrow.is_some() {
+            let corner = |&[x, z]: &[f64; 2]| up.dot(Vec3::new(x, 0.0, z));
+            pose.position.y + ARROW.iter().map(corner).fold(f64::INFINITY, f64::min)
+        } else {
+            pose.position.y - self.rounds[0][0] * up.x.hypot(up.z)
+        }
     }
 
     /// Distance of a point in the thing's frame from the surface of its round parts.

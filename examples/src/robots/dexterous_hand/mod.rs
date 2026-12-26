@@ -18,16 +18,26 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "dexterous_hand",
-    about: "A hand feels through 309 touch sensors: it turns a knob in its fingers, then grips a slippery weight just hard enough.",
+    about: "Guided by touch: it turns a knob, then stops a weight from slipping.",
     look_for: "the patches on the fingertips light up where they press; four fingers let go one after another and take hold again while the others keep the knob; the steel weight starts to slip, and the grip rises until it stops.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.62, 3.25, 0.10),
-        rate: 0.0,
+        start: camera([0.0, 0.12, 0.0], 0.54, 3.25, 0.12),
+        rate: 0.015,
     },
     seconds: 20.0,
     limits: Limits::DEFAULT,
     gpu: false,
-    build: || Ok(Box::new(Scenario::new(Fault::None)?)),
+    build: || {
+        let fault = match tune::knob("fault", 0.0) as i32 {
+            1 => Fault::Swapped,
+            2 => Fault::Numb,
+            3 => Fault::Greasy,
+            4 => Fault::NoReflex,
+            5 => Fault::Strong,
+            _ => Fault::None,
+        };
+        Ok(Box::new(Scenario::new(fault)?))
+    },
 };
 
 const DT: f64 = 1.0 / 960.0;
@@ -66,7 +76,11 @@ fn things(fault: Fault) -> [Thing; 2] {
             rounds: vec![[0.009, 0.010, 0.062], [0.027, 0.062, 0.088]],
             arrow: Some(0.010),
             mass: vec![0.080, 0.020, 0.060],
-            friction: if fault == Fault::Greasy { 0.18 } else { 0.9 },
+            friction: if fault == Fault::Greasy {
+                tune::knob("mu", 0.18)
+            } else {
+                0.9
+            },
             from: at(0.0) + ASTRAY[0],
             to: at(0.14),
             heading: -QUARTER,
@@ -106,7 +120,11 @@ struct Score {
     dropped: f64,
     hung: Option<f64>,
     fewest: usize,
+    /// Largest distance between the believed and the true axis of a held thing (m).
+    astray: f64,
+    /// Smallest gap between two fingers, and which two.
     gap: f64,
+    closest: [usize; 2],
     turned: f64,
     heading: Option<f64>,
     felt_turn: f64,
@@ -309,6 +327,13 @@ impl Scenario {
         Ok(())
     }
 
+    /// Level distance from the true axis of the thing in hand to the one the hand believes in.
+    fn astray(&self) -> Vec3 {
+        let pose = self.pose(self.bodies[self.brain.errand]);
+        let off = self.brain.believed() - pose.transform_point(Vec3::Y * GRIP_HEIGHT);
+        Vec3::new(off.x, 0.0, off.z)
+    }
+
     /// Angle of the arrow about the vertical, from X towards Z.
     fn heading(&self, thing: usize) -> f64 {
         let ahead = self.pose(self.bodies[thing]).rotation * Vec3::X;
@@ -355,7 +380,7 @@ impl Scenario {
         }
 
         // Free flight in the fingers: impulse of the skin against weight and momentum
-        if pose.position.y > 0.002 {
+        if thing.lowest(&pose) > 5e-4 {
             self.score.impulse += total * DT;
             self.score.expected +=
                 Vec3::Y * (mass * G * DT) + (velocity - self.score.velocity) * mass;
@@ -373,6 +398,7 @@ impl Scenario {
             let from = *self.score.hung.get_or_insert(hung);
             self.score.dropped = self.score.dropped.max(from - hung);
             self.score.fewest = self.score.fewest.min(self.brain.holding());
+            self.score.astray = self.score.astray.max(self.astray().length());
         } else {
             self.score.hung = None;
         }
@@ -387,7 +413,7 @@ impl Scenario {
             }
             self.score.heading = Some(heading);
         } else {
-            if self.brain.slips > 0 && self.score.first_slip.is_none() {
+            if stage == Stage::Lift && self.brain.slipping && self.score.first_slip.is_none() {
                 self.score.first_slip = Some(self.pressed());
             }
             if stage == Stage::Carry {
@@ -447,7 +473,10 @@ impl Scenario {
             .zip(&senses.hinges)
             .map(|(f, row)| f.pose(&row.iter().map(|r| r.0).collect::<Vec<_>>()))
             .collect();
-        self.score.gap = self.score.gap.min(finger_gap(&poses));
+        let (gap, pair) = finger_gap(&poses);
+        if gap < self.score.gap {
+            (self.score.gap, self.score.closest) = (gap, pair);
+        }
         Ok(())
     }
 
@@ -461,12 +490,13 @@ impl Scenario {
             .map(|t| format!("{:4.1}", t.press))
             .collect();
         println!(
-            "{:6.3} {:12} y {:6.1} felt {:6.1} true {:6.1} grip {:5.1}/{:5.1} load {:5.2} [{}] slips {} mu {:4.2} deep {:4.2} gap {:4.1} off {:4.1} {:4.1} dem {:4.2} {} ghosts {} blind {} cent {:3.1}",
+            "{:6.3} {:12} y {:6.1} felt {:6.1} true {:6.1} arrow {:6.1} grip {:5.1}/{:5.1} load {:5.2} [{}] slips {} mu {:4.2} deep {:4.2} gap {:4.1} {:?} tilt {:4.1} off {:4.1} {:4.1} dem {:4.2} {} ghosts {} blind {} cent {:3.1} few {} astray {:4.1}",
             self.time,
             format!("{:?}", b.stage),
             1e3 * pose.position.y,
             b.felt.to_degrees(),
             self.score.turned.to_degrees(),
+            self.heading(0).to_degrees(),
             b.grip,
             self.pressed(),
             b.load,
@@ -475,13 +505,21 @@ impl Scenario {
             b.friction.unwrap_or(0.0),
             1e3 * self.score.deepest,
             1e3 * self.score.gap,
-            1e3 * (b.believed().x - pose.position.x),
-            1e3 * (b.believed().z - pose.position.z),
+            self.score.closest,
+            (pose.rotation * Vec3::Y)
+                .y
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees(),
+            1e3 * self.astray().x,
+            1e3 * self.astray().z,
             b.demand,
             b.worst,
             self.score.ghosts,
             self.score.blind,
             1e3 * self.score.centre,
+            self.score.fewest,
+            1e3 * self.score.astray,
         );
     }
 }
@@ -562,6 +600,7 @@ impl Scene for Scenario {
                 3.0,
                 "deg",
             ),
+            Check::at_most("believed place off the true one", 1e3 * s.astray, 3.0, "mm"),
             Check::at_most(
                 "first grip on the weight / least grip",
                 s.first_slip.map_or(f64::INFINITY, |g| g / self.least(1)),

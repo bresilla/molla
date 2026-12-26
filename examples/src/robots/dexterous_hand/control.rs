@@ -34,6 +34,9 @@ const ORDER: [usize; 4] = [0, 1, 2, 3];
 pub const LIGHT: f64 = 6.0;
 /// Extra grip over the smallest that holds, once a slip has shown the friction.
 pub const MARGIN: f64 = 1.15;
+/// Ease of sideways against pressing force with all fingers on the thing and with one away.
+const SHY: f64 = 0.05;
+const BOLD: f64 = 0.5;
 /// Lifting height (m).
 const LIFT: f64 = 0.055;
 
@@ -122,6 +125,8 @@ struct Digit {
     speed: Vec3,
     /// Share of the grip this finger takes.
     weight: f64,
+    /// Pressing force added until the skin feels that share (N).
+    extra: f64,
     joints: Vec<f64>,
     rates: Vec<f64>,
 }
@@ -159,13 +164,20 @@ pub struct Brain {
     /// Axis of the thing and its radius as felt, relative to the palm in level axes.
     pub centre: Vec3,
     pub radius: f64,
+    /// Axis the fingertips hold and turn about.
+    axis: Vec3,
+    /// Felt sinking of the thing, and its felt slopes along X and Z.
+    lean: [f64; 3],
+    /// Measured place of the wrist.
+    place: Vec3,
+    /// How freely fingers push sideways to share the grip: more while one of them is away.
+    sideways: f64,
     turn: f64,
     turn_speed: f64,
     /// Turn of the thing as felt through the skin (rad).
     pub felt: f64,
-    /// Wanted, corrected and felt summed grip (N).
+    /// Wanted and felt summed grip (N).
     pub grip: f64,
-    correction: f64,
     pub pressing: f64,
     /// Felt load, slow for the fingers and quick for events (N).
     pub load: f64,
@@ -277,6 +289,7 @@ impl Brain {
                 goal: Vec3::ZERO,
                 speed: Vec3::ZERO,
                 weight: 0.0,
+                extra: 0.0,
                 joints: q.clone(),
                 rates: vec![0.0; q.len()],
             })
@@ -304,11 +317,14 @@ impl Brain {
             touches: [Touch::default(); FINGERS],
             centre,
             radius: 0.0,
+            axis: centre,
+            lean: [0.0; 3],
+            place: Vec3::new(wrist[0], wrist[2], wrist[1]),
+            sideways: SHY,
             turn: 0.0,
             turn_speed: 0.0,
             felt: 0.0,
             grip: 0.0,
-            correction: 0.0,
             pressing: 0.0,
             load: 0.0,
             quick: 0.0,
@@ -342,7 +358,7 @@ impl Brain {
 
     /// Where the hand believes the axis of the thing is, in the world.
     pub fn believed(&self) -> Vec3 {
-        Vec3::new(self.wrist[0], self.wrist[2], self.wrist[1]) + self.centre
+        self.place + self.centre
     }
 
     /// One tick: feel, decide, and work out every motor torque.
@@ -353,6 +369,7 @@ impl Brain {
             .zip(&senses.hinges)
             .map(|(f, row)| f.pose(&row.iter().map(|r| r.0).collect::<Vec<_>>()))
             .collect();
+        self.place = Vec3::new(senses.drives[0].0, senses.drives[2].0, senses.drives[1].0);
         self.feel(senses, &poses, dt);
         self.decide(&poses, dt);
         self.steer(&poses, dt);
@@ -398,21 +415,21 @@ impl Brain {
                 felt.push(t.shear / t.press);
             }
         }
-        let was = self.slipping;
-        self.slipping = !felt.is_empty();
-        self.quiet = if self.slipping { 0.0 } else { self.quiet + dt };
+        let watching = matches!(self.stage, Stage::Lift | Stage::Weigh | Stage::Carry);
+        self.slipping = watching && !felt.is_empty();
         if self.slipping {
             let mean = felt.iter().sum::<f64>() / felt.len() as f64;
             let known = self.friction.get_or_insert(mean);
             ease(known, mean, 0.05, dt);
-            if !was {
+            if self.quiet > 0.1 {
                 self.slips += 1;
             }
         }
+        self.quiet = if self.slipping { 0.0 } else { self.quiet + dt };
 
-        // Plane motion that fits the skin velocity at every touch
-        let mut a = vec![0.0; 9];
-        let mut b = vec![0.0; 3];
+        // Motion in the plane, sinking and leaning that fit the skin velocity at every touch
+        let (mut a, mut up_a) = (vec![0.0; 9], vec![0.0; 9]);
+        let (mut b, mut up_b) = (vec![0.0; 3], vec![0.0; 3]);
         let mut count = 0;
         for (f, t) in touches.iter().enumerate() {
             if t.press < 0.15 {
@@ -429,17 +446,59 @@ impl Brain {
                     b[i] += t.press * row[i] * value;
                 }
             }
+            let row = [1.0, r.x, r.z];
+            for i in 0..3 {
+                for j in 0..3 {
+                    up_a[3 * i + j] += t.press * row[i] * row[j];
+                }
+                up_b[i] += t.press * row[i] * v.y;
+            }
         }
-        if count >= 3
-            && matches!(
-                self.stage,
-                Stage::Turn(_) | Stage::Regrasp(_) | Stage::Carry
-            )
-        {
+        if count < 3 || !self.lifted() {
+            return;
+        }
+        let sink = kit::solve(up_a, up_b);
+        for (lean, rate) in self.lean.iter_mut().zip(sink) {
+            *lean += rate * dt;
+        }
+        if self.stage != Stage::Lift {
             let m = kit::solve(a, b);
             self.felt += m[2] * dt;
             self.centre += Vec3::new(m[0], 0.0, m[1]) * dt;
+            self.centre += self.misfit() * (dt / knob("fit", 0.05)).min(1.0);
         }
+    }
+
+    /// Whether the thing hangs in the fingers or is on its way up or down.
+    fn lifted(&self) -> bool {
+        matches!(
+            self.stage,
+            Stage::Lift
+                | Stage::Weigh
+                | Stage::Turn(_)
+                | Stage::Regrasp(_)
+                | Stage::Carry
+                | Stage::Lower
+        )
+    }
+
+    /// Shift of the believed axis that brings every touched point onto the round cap.
+    fn misfit(&self) -> Vec3 {
+        let (mut a, mut b) = (vec![1e-4, 0.0, 0.0, 1e-4], vec![0.0; 2]);
+        for t in self.touches.iter().filter(|t| t.press > 0.1) {
+            let r = to_level(t.at) - self.centre;
+            let far = r.x.hypot(r.z);
+            let n = [r.x / far, r.z / far];
+            let w = t.press / (t.press + 0.3);
+            for i in 0..2 {
+                for j in 0..2 {
+                    a[2 * i + j] += w * n[i] * n[j];
+                }
+                b[i] += w * n[i] * (far - self.radius);
+            }
+        }
+        let m = kit::solve(a, b);
+        Vec3::new(m[0], 0.0, m[1]).clamp_length_max(0.01)
     }
 
     fn enter(&mut self, stage: Stage) {
@@ -515,13 +574,20 @@ impl Brain {
             Stage::Down => {
                 if self.plan.is_none() {
                     self.centre = nominal;
+                    self.axis = nominal;
+                    self.lean = [0.0; 3];
                     self.turn = 0.0;
                     self.felt = 0.0;
                     self.friction = None;
                     self.slips = 0;
                     for f in 0..FINGERS {
                         let d = &mut self.digits[f];
-                        (d.angle, d.reach, d.height) = (back(f), OPEN, 0.0);
+                        let angle = if errand.turn == 0.0 {
+                            AROUND[f]
+                        } else {
+                            back(f)
+                        };
+                        (d.angle, d.reach, d.height, d.extra) = (angle, OPEN, 0.0, 0.0);
                         self.task(f, Task::Close);
                     }
                     self.enter(Stage::Close);
@@ -554,7 +620,6 @@ impl Brain {
                 let left = self.floor + LIFT - self.wrist[2];
                 let mut speed = (2.0 * 0.3 * left.max(0.0)).sqrt().min(knob("lift", 0.085));
                 if self.slipping {
-                    self.grip += knob("tighten", 16.0) * dt;
                     speed = speed.min(0.006);
                 }
                 self.rise(speed, dt);
@@ -565,6 +630,10 @@ impl Brain {
             Stage::Weigh => {
                 self.rise(0.0, dt);
                 self.weight = self.load;
+                if let Some(friction) = self.friction {
+                    let enough = MARGIN * self.weight / friction;
+                    slew(&mut self.grip, enough.max(LIGHT), 10.0, dt);
+                }
                 if self.since > 0.25 {
                     if errand.turn == 0.0 {
                         self.carry(errand);
@@ -613,6 +682,12 @@ impl Brain {
                 let left = (self.wrist[2] - self.floor).max(0.0);
                 let quick = (2.0 * 0.25 * left).sqrt().clamp(0.018, 0.10);
                 self.rise(-quick, dt);
+                let there = self.over(errand.to, self.centre);
+                for k in 0..2 {
+                    slew(&mut self.wrist[k], there[k], 0.03, dt);
+                    self.wrist_speed[k] = 0.0;
+                    self.wrist_push[k] = 0.0;
+                }
                 let landed = self.quick < 0.4 * self.weight && self.since > 0.15;
                 if landed || self.wrist[2] < self.floor - 0.006 {
                     self.enter(Stage::Release);
@@ -630,7 +705,6 @@ impl Brain {
                 }
                 if self.since > 0.50 {
                     self.grip = 0.0;
-                    self.correction = 0.0;
                     self.wrist_speed[2] = 0.0;
                     let mut up = self.wrist;
                     up[2] += 0.095;
@@ -689,17 +763,21 @@ impl Brain {
     fn carry(&mut self, errand: Errand) {
         let mut to = self.over(errand.to, self.centre);
         to[2] = self.wrist[2];
-        self.go(to, 0.85);
+        self.go(to, 1.0);
         self.enter(Stage::Carry);
     }
 
     /// Hold on to the thing where the tip is now.
     fn grab(&mut self, f: usize, poses: &[Pose]) {
-        let r = to_level(poses[f].tip) - self.centre;
+        let r = to_level(poses[f].tip) - self.axis;
+        let again = matches!(self.stage, Stage::Regrasp(_));
         let d = &mut self.digits[f];
         d.angle = r.z.atan2(r.x) - self.turn;
         d.reach = r.x.hypot(r.z);
-        d.height = r.y;
+        d.extra = 0.0;
+        if !again {
+            d.height = r.y;
+        }
         if d.task != Task::Hold {
             d.reach -= 5e-4;
         }
@@ -735,6 +813,7 @@ impl Brain {
         if off.length() < 0.015 {
             self.radius = (c[2] + off.length_squared()).max(0.0).sqrt();
             self.centre += off;
+            self.axis = self.centre;
         }
     }
 
@@ -784,7 +863,12 @@ impl Brain {
                         d.reach = 0.022;
                     }
                 }
-                Task::Hold => slew_weight(d, self.stage, dt),
+                Task::Hold => {
+                    slew_weight(d, self.stage, dt);
+                    let r = around(d.angle + turn) * d.reach;
+                    let low = self.lean[0] + self.lean[1] * r.x + self.lean[2] * r.z;
+                    d.height -= (knob("level", 4.0) * low).clamp(-0.02, 0.02) * dt;
+                }
                 Task::Swing => {
                     turn_here = 0.0;
                     const EASE: f64 = 0.10;
@@ -812,7 +896,7 @@ impl Brain {
                 }
             }
             let d = &mut self.digits[f];
-            let level = self.centre + around(d.angle + turn_here) * d.reach + Vec3::Y * d.height;
+            let level = self.axis + around(d.angle + turn_here) * d.reach + Vec3::Y * d.height;
             d.goal = to_palm(level);
             d.speed = if fresh || d.since < 1.5 * dt {
                 Vec3::ZERO
@@ -824,8 +908,7 @@ impl Brain {
 
     /// Pressing and sideways force of each finger that hold the thing in balance, for a summed
     /// press of one.
-    fn shares(&self) -> [[f64; 2]; FINGERS] {
-        let way: [f64; FINGERS] = std::array::from_fn(|f| self.digits[f].angle + self.turn);
+    fn shares(&self, way: &[f64; FINGERS]) -> [[f64; 2]; FINGERS] {
         let weight: [f64; FINGERS] = std::array::from_fn(|f| match self.digits[f].task {
             Task::Hold | Task::Swing => self.digits[f].weight.clamp(1e-6, 1.0),
             _ => 1e-6,
@@ -834,14 +917,14 @@ impl Brain {
             let (s, c) = way[f].sin_cos();
             [[-c, -s, 0.0], [-s, c, 1.0]]
         };
-        const SIDE: f64 = 0.02;
+        let side = self.sideways;
         let (mut a, mut b) = (vec![0.0; 9], vec![0.0; 3]);
         for f in 0..FINGERS {
             let [n, t] = rows(f);
             for i in 0..3 {
                 b[i] -= weight[f] * n[i];
                 for j in 0..3 {
-                    a[3 * i + j] += weight[f] * (n[i] * n[j] + SIDE * t[i] * t[j]);
+                    a[3 * i + j] += weight[f] * (n[i] * n[j] + side * t[i] * t[j]);
                 }
             }
         }
@@ -854,7 +937,7 @@ impl Brain {
             let dot = |r: [f64; 3]| (0..3).map(|i| r[i] * m[i]).sum::<f64>();
             [
                 (weight[f] * (1.0 + dot(n))).max(0.0),
-                weight[f] * SIDE * dot(t),
+                weight[f] * side * dot(t),
             ]
         });
         let sum: f64 = out.iter().map(|s| s[0]).sum();
@@ -872,27 +955,32 @@ impl Brain {
             .digits
             .iter()
             .any(|d| d.task == Task::Hold && d.weight > 0.0);
-        if held && self.grip > 0.5 * LIGHT {
-            let off = self.grip - self.pressing;
-            let room = 0.5 * self.grip;
-            self.correction = (self.correction + knob("ki", 6.0) * off * dt).clamp(-room, room);
+        if self.slipping {
+            self.grip += knob("tighten", 16.0) * dt;
         }
-        let grip = if held {
-            self.grip + self.correction
+        let grip = if held { self.grip } else { 0.0 };
+        // Direction of each fingertip about the thing: felt where it presses, planned elsewhere
+        let ways: [f64; FINGERS] = std::array::from_fn(|f| {
+            let (d, t) = (&self.digits[f], &self.touches[f]);
+            let r = to_level(t.at) - self.centre;
+            if d.task == Task::Hold && t.press > 0.1 {
+                r.z.atan2(r.x)
+            } else {
+                d.angle + self.turn
+            }
+        });
+        let goal = if matches!(self.stage, Stage::Regrasp(_)) {
+            BOLD
+        } else {
+            SHY
+        };
+        slew(&mut self.sideways, goal, 5.0, dt);
+        let shares = self.shares(&ways);
+        let load = if self.lifted() {
+            self.load.max(0.0)
         } else {
             0.0
         };
-        let shares = self.shares();
-        let lifted = matches!(
-            self.stage,
-            Stage::Lift
-                | Stage::Weigh
-                | Stage::Turn(_)
-                | Stage::Regrasp(_)
-                | Stage::Carry
-                | Stage::Lower
-        );
-        let load = if lifted { self.load.max(0.0) } else { 0.0 };
 
         let mut drives = [0.0; DRIVES];
         for k in 0..DRIVES {
@@ -910,15 +998,25 @@ impl Brain {
         let (stiff, damp) = (knob("k", 500.0), knob("d", 9.0));
         let mut hinges = Vec::new();
         for f in 0..FINGERS {
-            let d = &self.digits[f];
             let pose = &poses[f];
             let touch = self.touches[f];
-            let way = d.angle + self.turn;
-            let spring = (d.goal - pose.tip) * stiff
-                + (d.speed - skin_speed(pose, &senses.hinges[f], pose.tip)) * damp;
+            let way = ways[f];
             let [press, side] = shares[f];
+            let d = &mut self.digits[f];
+            let mut off = d.goal - pose.tip;
+            if d.task == Task::Hold && d.weight > 0.0 {
+                let out = to_palm(around(way));
+                off -= out * (out.dot(off) * (1.0 - knob("kn", 0.3)));
+                let step = knob("ki", 8.0) * (press * grip - touch.press) - 0.5 * d.extra;
+                let room = 0.5 * press * grip + 0.3;
+                d.extra = (d.extra + step * dt).clamp(-room, room);
+            } else {
+                d.extra = 0.0;
+            }
+            let spring =
+                off * stiff + (d.speed - skin_speed(pose, &senses.hinges[f], pose.tip)) * damp;
             let hold = to_palm(
-                around(way) * (-press * grip)
+                around(way) * (-press * grip - d.extra)
                     + around(way + 0.5 * std::f64::consts::PI) * (side * grip)
                     + Vec3::Y * (press * load),
             );
@@ -1009,7 +1107,13 @@ impl Brain {
 
     /// World point the picture should stay on.
     pub fn focus(&self) -> Vec3 {
-        palm_pose(&self.wrist).transform_point(Vec3::new(0.085, -0.045, 0.0))
+        let palm = palm_pose(&self.wrist).transform_point(Vec3::new(0.085, -0.045, 0.0));
+        let high = (palm.y - 0.17).max(0.0);
+        Vec3::new(
+            palm.x - 0.01,
+            knob("eye", 0.112) + knob("high", 1.4) * high,
+            0.5 * palm.z,
+        )
     }
 }
 
@@ -1052,4 +1156,86 @@ fn skin_speed(pose: &Pose, joints: &[(f64, f64)], at: Vec3) -> Vec3 {
         .zip(joints)
         .map(|((axis, bone), &(_, rate))| axis.cross(at - bone.position) * rate)
         .sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn brain() -> Brain {
+        let errand = Errand {
+            from: Vec3::Y * 0.075,
+            to: Vec3::new(0.14, 0.075, 0.0),
+            turn: 1.0,
+        };
+        let mut brain = Brain::new(vec![errand]).unwrap();
+        for d in &mut brain.digits {
+            (d.task, d.weight) = (Task::Hold, 1.0);
+        }
+        brain
+    }
+
+    #[test]
+    fn grip_shares_balance_with_all_fingers_and_with_one_away() {
+        let mut brain = brain();
+        for away in [None, Some(0), Some(1), Some(2), Some(3)] {
+            brain.sideways = if away.is_some() { BOLD } else { SHY };
+            for (f, d) in brain.digits.iter_mut().enumerate() {
+                d.weight = if away == Some(f) { 0.0 } else { 1.0 };
+            }
+            let ways: [f64; FINGERS] = std::array::from_fn(|f| {
+                let turn = if f == THUMB || away.is_some_and(|a| f < a) {
+                    0.0
+                } else {
+                    BACK
+                };
+                AROUND[f] + turn
+            });
+            let shares = brain.shares(&ways);
+            let mut sum = Vec3::ZERO;
+            for ([press, side], way) in shares.into_iter().zip(ways) {
+                let (out, across) = (around(way), around(way + 0.5 * std::f64::consts::PI));
+                sum += across * side - out * press + Vec3::Y * side;
+            }
+            assert!(sum.length() < 1e-4, "{away:?}: {sum}");
+            for (f, [press, _]) in shares.into_iter().enumerate() {
+                let idle = away == Some(f);
+                assert!(
+                    if idle { press < 1e-4 } else { press > 0.05 },
+                    "{away:?} {f}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn touches_on_a_circle_pull_the_believed_axis_onto_its_middle() {
+        let mut brain = brain();
+        let truth = brain.centre + Vec3::new(0.003, 0.0, -0.002);
+        brain.radius = 0.027;
+        for (t, way) in brain.touches.iter_mut().zip(AROUND) {
+            t.press = 1.0;
+            t.at = to_palm(truth + around(way) * 0.027);
+        }
+        for _ in 0..8 {
+            brain.centre += brain.misfit();
+        }
+        assert!(brain.centre.distance(truth) < 1e-6);
+    }
+
+    #[test]
+    fn every_fingertip_reaches_its_places_on_the_knob() {
+        let brain = brain();
+        let centre = to_level(GRASP);
+        for (f, finger) in brain.fingers.iter().enumerate() {
+            let mut q = brain.ready[f].clone();
+            for step in 0..=8 {
+                let way = back(f) + 2.0 * BACK * f64::from(step) / 8.0;
+                let goal = aim(centre, way, 0.0355, 0.0);
+                q = finger.follow(q, &goal, 20);
+                let miss = finger.pose(&q).tip.distance(goal.tip);
+                assert!(miss < 1.5e-3, "finger {f} at step {step}: {miss}");
+            }
+        }
+    }
 }
