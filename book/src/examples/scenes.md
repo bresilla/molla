@@ -99,6 +99,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
+| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
 | `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
@@ -465,6 +466,13 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   arm ripples by the same share. Whole teeth average out; the ends of the stretch leave at most one
   tooth's ripple over the number of teeth that passed. Each new pair of teeth can lose the energy
   its spring held.
+- **`pendulum_clock`.** The period is the pendulum's at its measured swing. A push at the phase `p`
+  that adds the energy `dE` shifts the phase by `dE tan p / (2 E)`, and the latest push comes 2.5 deg
+  past the middle. The energy given is contact impulse times turn, the energy lost is the friction's
+  torque times turn; both are read once a world step of 1/480 s, in which the swing's speed changes
+  by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
+  contact settles, within 1.5 % of energy for any rebound of the teeth. The rope is a one-way joint
+  equality; the weight's pull and inertia act on the wheel, which is exact while the rope is taut.
 
 ## Adding a scene
 
