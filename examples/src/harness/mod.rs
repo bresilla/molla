@@ -24,6 +24,7 @@ pub mod play;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod soft;
 pub mod tracked;
 
 use crate::render::draw::Camera;
