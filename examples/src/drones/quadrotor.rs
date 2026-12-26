@@ -125,7 +125,7 @@ impl Scene for Flight {
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, palette::CORAL));
+            .extend(drone_asset::flying(&self.drone, palette::CORAL));
         let at = self.position();
         let target = self.reference().map_or(Vec3::NAN, |r| r.position);
         canvas.text(format!("altitude         {:7.3} m", at.y));

@@ -328,7 +328,7 @@ impl Scene for Delivery {
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, palette::SKY));
+            .extend(drone_asset::flying(&self.drone, palette::SKY));
         let (hook, load) = (self.hook(), self.load_at());
         canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
         canvas.ball(load, LOAD_RADIUS, palette::CORAL);
