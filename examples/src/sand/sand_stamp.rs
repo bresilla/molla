@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A waffle stamp presses into dry and damp sand and lifts away, cut open to show the pits.",
     look_for: "both beds take the pit imprint, cut through the pit centres by the mirror faces; after the lift the dry pit walls stand near 36 deg and the damp walls far steeper. The dry walls stand above the 31 deg heap because a wall about three times as long as its depth arches between the pit corners: a 1 mm punch shows mid-side walls fall from 37 to 31 deg as the wall grows from 1.5 to 4.7 times its depth, and to 27 deg for an endless trench.",
     view: View::Orbit {
-        start: camera([0.0, 0.05, 0.05], 0.47, 3.6, 0.53),
+        start: camera([0.0, 0.07, 0.05], 0.47, 3.5, 0.63),
         rate: 0.03,
     },
     seconds: 5.3,

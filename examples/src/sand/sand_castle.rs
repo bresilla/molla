@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Two identical sand castles are released at once: dry sand on the left, damp sand on the right.",
     look_for: "the dry castle slumps into a low heap while the damp castle keeps its keep, towers and crenels standing.",
     view: View::Orbit {
-        start: camera([0.0, 0.045, 0.0], 0.54, 0.35, 0.32),
+        start: camera([0.0, 0.035, 0.0], 0.7, 0.1, 0.38),
         rate: 0.04,
     },
     seconds: 9.0,
@@ -171,8 +171,8 @@ impl Scene for Castles {
     fn draw(&self, canvas: &mut Canvas) {
         draw_tray(
             canvas,
-            (-0.36, 0.36),
-            (-0.16, 0.16),
+            (-0.31, 0.31),
+            (-0.145, 0.145),
             0.012,
             false,
             palette::TEAL,
