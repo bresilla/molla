@@ -77,6 +77,7 @@ Each scene adds its own invariants:
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
+| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
