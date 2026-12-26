@@ -344,12 +344,15 @@ impl Sand {
     }
 }
 
-/// Share of the room around a small grain that others fill, above which it is not drawn. It is a
-/// half on a flat surface and one a cell below it.
-const DEEP: f64 = 0.8;
+/// Share of the room around a grain that others fill, between which the small grains shrink to
+/// nothing and the whole ones behind them grow. It is a half on a flat surface and one a cell
+/// below it.
+const DEEP: (f64, f64) = (0.75, 0.85);
 
-/// The same share above which a simulated grain is drawn whole, behind the small ones.
-const BACKED: f64 = 0.8;
+/// Zero where small grains show, one where only whole ones are drawn.
+fn depth(filled: f64) -> f64 {
+    ((filled - DEEP.0) / (DEEP.1 - DEEP.0)).clamp(0.0, 1.0)
+}
 
 /// Draw every grain within one grid cell of a free surface as a small shaded dome turned to the
 /// eye, or as several smaller ones.
@@ -726,13 +729,13 @@ impl Split<'_> {
             })
         };
         let filled = self.cells.at(&self.fill, home);
-        if filled > BACKED {
-            let radius = self.spacing;
+        if filled > DEEP.0 {
+            let radius = self.spacing * depth(filled);
             let shade = palette::mix(base, Color32::BLACK, 0.25);
             let p = settle(home, radius).to_array();
             out.push(grain(p, radius, hash(g.id), SIDES, shade));
         }
-        if filled > DEEP + 0.17 {
+        if filled > DEEP.1 + 0.15 {
             return;
         }
         let half = 0.65 * self.spacing;
@@ -752,7 +755,8 @@ impl Split<'_> {
                 p[a] += (f64::from(piece >> a & 1) - 0.5 + 0.8 * jitter) * half;
             }
             p = settle(p, radius);
-            if self.cells.at(&self.fill, p) < DEEP {
+            let radius = radius * (1.0 - depth(self.cells.at(&self.fill, p)));
+            if radius > 0.0 {
                 out.push(grain(p.to_array(), radius, look, SIDES, base));
             }
         }
