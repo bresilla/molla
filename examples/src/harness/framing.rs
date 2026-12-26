@@ -21,6 +21,8 @@ pub struct Framing {
     pub covered: f64,
     /// Share of the geometry lying outside the picture.
     pub outside: f64,
+    /// Share of the geometry crossing the edge of the picture.
+    pub cut: f64,
 }
 
 impl Framing {
@@ -30,7 +32,7 @@ impl Framing {
         let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
         let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(WIDTH as f32 * share, HEIGHT as f32));
         let mut cells = vec![false; columns * rows];
-        let (mut seen, mut outside) = (0_usize, 0_usize);
+        let (mut seen, mut outside, mut cut) = (0_usize, 0_usize, 0_usize);
         for t in &canvas.triangles {
             if t.p.iter().all(|p| p.y.abs() <= GROUND) {
                 continue;
@@ -58,6 +60,10 @@ impl Framing {
                 outside += 1;
                 continue;
             };
+            let off = |p: &[f64; 2]| {
+                p[0] < 0.0 || p[1] < 0.0 || p[0] > columns as f64 || p[1] > rows as f64
+            };
+            cut += usize::from(at.iter().any(off));
             for row in down {
                 for column in across.clone() {
                     let centre = [column as f64 + 0.5, row as f64 + 0.5];
@@ -80,16 +86,18 @@ impl Framing {
             height: filled(rows, &|r| (0..columns).any(|c| cells[r * columns + c])),
             covered: cells.iter().filter(|c| **c).count() as f64 / cells.len() as f64,
             outside: outside as f64 / seen.max(1) as f64,
+            cut: cut as f64 / seen.max(1) as f64,
         }
     }
 
     pub fn line(&self) -> String {
         format!(
-            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.0}% of it is out of view",
+            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.0}% of it is out of view, {:.0}% crosses the edge",
             100.0 * self.height,
             100.0 * self.width,
             100.0 * self.covered,
-            100.0 * self.outside
+            100.0 * self.outside,
+            100.0 * self.cut
         )
     }
 }
@@ -102,19 +110,20 @@ fn inside(t: [[f64; 2]; 3], p: [f64; 2]) -> bool {
     s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
 }
 
-/// Framing over a recording.
+/// Framing over a recording, with the time of each frame.
 #[derive(Default)]
-pub struct Tally(Vec<Framing>);
+pub struct Tally(Vec<(f64, Framing)>);
 
 impl Tally {
-    pub fn add(&mut self, framing: Framing) {
-        self.0.push(framing);
+    pub fn add(&mut self, time: f64, framing: Framing) {
+        self.0.push((time, framing));
     }
 
-    /// Median framing and, for a small or cropped subject, what to change.
+    /// Median framing, the frames in which the subject crosses the edge or leaves the
+    /// picture, and, for a small or cropped subject, what to change.
     pub fn report(&self) -> String {
         let median = |of: fn(&Framing) -> f64| {
-            let mut values: Vec<f64> = self.0.iter().map(of).collect();
+            let mut values: Vec<f64> = self.0.iter().map(|(_, f)| of(f)).collect();
             values.sort_by(f64::total_cmp);
             values.get(values.len() / 2).copied().unwrap_or(0.0)
         };
@@ -123,15 +132,43 @@ impl Tally {
             height: median(|f| f.height),
             covered: median(|f| f.covered),
             outside: median(|f| f.outside),
+            cut: median(|f| f.cut),
         };
         let mut text = format!("framing (median): {}", middle.line());
+        let cropped: Vec<f64> = self
+            .0
+            .iter()
+            .filter(|(_, f)| f.cut > 0.0 || f.outside > 0.0)
+            .map(|(t, _)| *t)
+            .collect();
+        let starts_inside = self
+            .0
+            .first()
+            .is_some_and(|(_, f)| f.cut == 0.0 && f.outside == 0.0);
+        if let (Some(first), Some(last)) = (cropped.first(), cropped.last()) {
+            let worst = self
+                .0
+                .iter()
+                .map(|(_, f)| f.cut + f.outside)
+                .fold(0.0, f64::max);
+            text += &format!(
+                "\n    edge: the subject crosses the edge or leaves the picture in {} of {} frames, from {first:.2} s to {last:.2} s, at worst {:.0}% of it",
+                cropped.len(),
+                self.0.len(),
+                100.0 * worst
+            );
+            if starts_inside {
+                text += "\n    CROPPED SUBJECT: it leaves the picture during the take; widen or aim the view";
+            }
+        }
         if middle.height < TALL && middle.width < 0.8 {
             let closer = (0.75 / middle.height.max(0.05)).min(0.85 / middle.width.max(0.05));
             text += &format!(
                 "\n    SMALL SUBJECT: move the camera to about {:.2} of its distance",
                 1.0 / closer
             );
-        } else if middle.outside > 0.25 {
+        }
+        if middle.outside > 0.25 {
             text += "\n    CROPPED SUBJECT: move the camera back or aim it at the middle";
         }
         text
@@ -176,14 +213,41 @@ mod tests {
     #[test]
     fn small_subjects_are_reported() {
         let mut tally = Tally::default();
-        tally.add(cube(0.5, 10.0));
+        tally.add(0.0, cube(0.5, 10.0));
         assert!(tally.report().contains("SMALL SUBJECT"));
         let mut tally = Tally::default();
-        tally.add(cube(0.5, 2.5));
+        tally.add(0.0, cube(0.5, 2.5));
         assert!(
             !tally.report().contains("SMALL SUBJECT"),
             "{}",
             tally.report()
         );
+    }
+
+    #[test]
+    fn a_subject_leaving_the_picture_late_is_reported() {
+        let at = |x: f64| {
+            let mut canvas = Canvas::default();
+            canvas.cuboid(
+                Transform::from_translation(Vec3::new(x, 5.0, 0.0)),
+                Vec3::splat(0.5),
+                palette::TEAL,
+            );
+            Framing::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0), &canvas)
+        };
+        assert!(at(3.2).cut > 0.0 && at(3.2).outside == 0.0, "{:?}", at(3.2));
+        assert_eq!((at(1.0).cut, cube(0.5, 10.0).cut), (0.0, 0.0));
+        let mut late = Tally::default();
+        let mut early = Tally::default();
+        for (time, x) in [(0.0, 0.0), (5.0, 1.0), (9.0, 3.2)] {
+            late.add(time, at(x));
+            early.add(time, at(3.2 - x));
+        }
+        let report = late.report();
+        assert!(report.contains("in 1 of 3 frames, from 9.00 s"), "{report}");
+        assert!(report.contains("CROPPED SUBJECT"), "{report}");
+        let report = early.report();
+        assert!(report.contains("in 1 of 3 frames, from 0.00 s"), "{report}");
+        assert!(!report.contains("CROPPED SUBJECT"), "{report}");
     }
 }
