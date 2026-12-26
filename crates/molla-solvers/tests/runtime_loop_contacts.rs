@@ -26,7 +26,9 @@ struct Case {
     enabled: bool,
 }
 
-fn fixture() -> (RigidScene, Vec<Case>) {
+/// Balls resting on their contacts under a compliant loop, `x` along its
+/// locked axis from the joint.
+fn fixture(x: f64) -> (RigidScene, Vec<Case>) {
     let mut scene = RigidScene::new().unwrap();
     scene.set_gravity(-Vec3::Y * 9.81).unwrap();
     let mut cases = Vec::new();
@@ -49,7 +51,7 @@ fn fixture() -> (RigidScene, Vec<Case>) {
             let body = scene
                 .insert_body(BodyDesc {
                     params: BodyParams::new()
-                        .with_position(origin + Vec3::X * 0.02 - Vec3::Y * penetration),
+                        .with_position(origin + Vec3::X * x - Vec3::Y * penetration),
                     additional_mass: Some(MassProperties {
                         mass,
                         local_com: Vec3::ZERO,
@@ -100,7 +102,7 @@ fn fixture() -> (RigidScene, Vec<Case>) {
                 joint,
                 origin,
                 mass,
-                x: 0.02,
+                x,
                 rate: 0.0,
                 height: origin.y - penetration,
                 normal_rate: 0.0,
@@ -115,7 +117,63 @@ fn fixture() -> (RigidScene, Vec<Case>) {
     (scene, cases)
 }
 
+/// One backward-Euler step of both axes: the external wrench, gravity, the
+/// spring, the effort, the brakes and the contact pressure all act on the
+/// end rates, so a static equilibrium stays put under any brake.
 fn advance(case: &mut Case, h: f64) -> [f64; 3] {
+    let omega = std::f64::consts::TAU * case.softness.natural_frequency;
+    let k = case.mass * omega * omega;
+    let c = case.mass * 2.0 * case.softness.damping_ratio * omega;
+    let (spring, brakes) = if case.enabled {
+        (k, case.brakes)
+    } else {
+        (0.0, [0.0; 2])
+    };
+    // m v' = m v + h (0.3 m - k x) - h (c + h k + b0) v' along X.
+    let gain = if case.enabled {
+        c + h * k + brakes[0]
+    } else {
+        0.0
+    };
+    case.rate =
+        (case.mass * case.rate + h * (0.3 * case.mass - spring * case.x)) / (case.mass + h * gain);
+    let impulse = h * (-spring * case.x - gain * case.rate);
+    case.x += case.rate * h;
+    let effort = if case.enabled {
+        case.motor
+            .target_position
+            .clamp(-case.motor.max_force, case.motor.max_force)
+    } else {
+        0.0
+    };
+    let depth = 0.5 - case.height;
+    assert!(
+        depth > 0.0 && depth < 0.002,
+        "fixture contact depth={depth}"
+    );
+    let (k, gain) = (
+        case.material.stiffness,
+        case.material.stiffness * h + case.material.damping,
+    );
+    // m v' = m v + h (effort - m g - b1 v' + max(k d - gain v', 0)) along Y.
+    let free = case.mass * case.normal_rate + h * effort - h * case.mass * 9.81;
+    let braked = case.mass + h * brakes[1];
+    let mut rate = (free + h * k * depth) / (braked + h * gain);
+    let mut pressure = k * depth - gain * rate;
+    if pressure < 0.0 {
+        pressure = 0.0;
+        rate = free / braked;
+    }
+    let normal_impulse = h * (effort - brakes[1] * rate);
+    case.normal_rate = rate;
+    case.height += case.normal_rate * h;
+    [impulse / h, normal_impulse / h, pressure]
+}
+
+/// The GPU loop rows' step: spring, effort and brakes from the start rates,
+/// then the external wrench, gravity and the contact.
+#[cfg(feature = "gpu")]
+fn advance_staged(case: &mut Case, h: f64) -> [f64; 3] {
     let omega = std::f64::consts::TAU * case.softness.natural_frequency;
     let k = case.mass * omega * omega;
     let c = case.mass * 2.0 * case.softness.damping_ratio * omega;
@@ -143,10 +201,6 @@ fn advance(case: &mut Case, h: f64) -> [f64; 3] {
         0.0
     };
     let depth = 0.5 - case.height;
-    assert!(
-        depth > 0.0 && depth < 0.002,
-        "fixture contact depth={depth}"
-    );
     let (k, gain) = (
         case.material.stiffness,
         case.material.stiffness * h + case.material.damping,
@@ -163,10 +217,15 @@ fn advance(case: &mut Case, h: f64) -> [f64; 3] {
     [impulse / h, normal_impulse / h, pressure]
 }
 
-fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64, brakes: bool) {
+fn certify(
+    mut make_world: impl FnMut(RigidScene) -> RigidWorld,
+    tolerance: f64,
+    brakes: bool,
+    advance: fn(&mut Case, f64) -> [f64; 3],
+) {
     for hz in [60, 240] {
         for substeps in [1, 4] {
-            let (scene, mut cases) = fixture();
+            let (scene, mut cases) = fixture(0.02);
             let mut world = make_world(scene);
             world.solver.substeps = substeps;
             world.set_reaction_readout(true).unwrap();
@@ -295,12 +354,128 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64,
 
 #[test]
 fn cpu_compliant_loops_and_capped_effort_preserve_contact_and_horizontal_recurrence() {
-    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
+    certify(
+        |scene| RigidWorld::from_scene(scene).unwrap(),
+        1e-8,
+        false,
+        advance,
+    );
+}
+
+#[test]
+fn cpu_braked_compliant_loops_hold_their_static_equilibrium() {
+    // The spring holds the wrench and the effort with the contact holds gravity.
+    let omega = std::f64::consts::TAU * 4.0;
+    for substeps in [1, 4] {
+        let (scene, cases) = fixture(0.3 / (omega * omega));
+        let mut world = RigidWorld::from_scene(scene).unwrap();
+        world.solver.substeps = substeps;
+        for case in &cases {
+            for (axis, brake) in [(JointAxis::LinX, 12.0), (JointAxis::LinY, 7.0)] {
+                world
+                    .scene
+                    .set_joint_brake(case.joint, axis, brake * case.mass)
+                    .unwrap();
+            }
+        }
+        let rest: Vec<_> = cases
+            .iter()
+            .map(|case| world.scene.body_pose(case.body).unwrap().position)
+            .collect();
+        for frame in 0..20 {
+            world.step(1.0 / 60.0).unwrap();
+            for (case, rest) in cases.iter().zip(&rest) {
+                let pose = world.scene.body_pose(case.body).unwrap();
+                let velocity = world.scene.body_velocity(case.body).unwrap();
+                assert!(
+                    velocity.linear.length() < 1e-12 && (pose.position - *rest).length() < 1e-12,
+                    "static loop substeps={substeps} frame={frame} mass={} drift={:?} velocity={velocity:?}",
+                    case.mass,
+                    pose.position - *rest
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn cpu_capped_compliant_loop_motors_lift_against_gravity_at_their_end_rates() {
+    // A velocity motor lifts a free body from rest, capped until its law falls under the cap.
+    let h = 1.0 / 60.0;
+    for mass in [0.01, 1.0] {
+        let mut scene = RigidScene::new().unwrap();
+        scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+        let body = scene
+            .insert_body(BodyDesc {
+                additional_mass: Some(MassProperties {
+                    mass,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY * mass,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let joint = scene
+            .insert_loop_joint(
+                JointDesc {
+                    parent: None,
+                    child: body,
+                    kind: JointType::D6,
+                    axis: Vec3::X,
+                    frame_parent: Transform::IDENTITY,
+                    frame_child: Transform::IDENTITY,
+                },
+                JointSoftness {
+                    natural_frequency: 4.0,
+                    damping_ratio: 0.6,
+                },
+            )
+            .unwrap();
+        let (gain, target, cap) = (20.0 * mass, 2.0, 12.0 * mass);
+        let motor = JointMotor {
+            mode: JointTargetMode::Velocity,
+            target_velocity: target,
+            damping: gain,
+            max_force: cap,
+            ..Default::default()
+        };
+        scene
+            .set_joint_motor(joint, JointAxis::LinY, motor)
+            .unwrap();
+        let mut world = RigidWorld::from_scene(scene).unwrap();
+        world.solver.substeps = 1;
+        world.set_reaction_readout(true).unwrap();
+        let mut rate = 0.0;
+        let mut regimes = [false; 2];
+        for frame in 0..60 {
+            // m v' = m v + h (clamp(gain (target - v'), ±cap) - m g).
+            let free = (mass * rate + h * gain * target - h * mass * 9.81) / (mass + h * gain);
+            let force = (gain * (target - free)).clamp(-cap, cap);
+            rate += h * (force / mass - 9.81);
+            regimes[usize::from(force.abs() < cap)] = true;
+            world.step(h).unwrap();
+            let velocity = world.scene.body_velocity(body).unwrap();
+            let reaction = world.joint_reaction(joint).unwrap();
+            assert!(
+                (velocity.linear.y - rate).abs() < 1e-10 * (1.0 + rate.abs())
+                    && (reaction.child.linear.y - force).abs() < 1e-9 * (1.0 + force.abs()),
+                "capped loop motor mass={mass} frame={frame}: rate {} expected {rate}, force {} expected {force}",
+                velocity.linear.y,
+                reaction.child.linear.y
+            );
+        }
+        assert_eq!(regimes, [true; 2]);
+    }
 }
 
 #[test]
 fn cpu_compliant_brakes_share_live_contacts_and_retire_with_disabled_loops() {
-    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, true);
+    certify(
+        |scene| RigidWorld::from_scene(scene).unwrap(),
+        1e-8,
+        true,
+        advance,
+    );
 }
 
 #[cfg(feature = "gpu")]
@@ -322,6 +497,7 @@ fn gpu_compliant_brakes_share_live_contacts_and_retire_with_disabled_loops() {
         },
         2e-4,
         true,
+        advance_staged,
     );
 }
 
@@ -344,5 +520,6 @@ fn gpu_compliant_loops_and_capped_effort_preserve_contact_and_horizontal_recurre
         },
         2e-4,
         false,
+        advance_staged,
     );
 }

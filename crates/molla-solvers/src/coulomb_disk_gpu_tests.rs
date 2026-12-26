@@ -54,7 +54,8 @@ fn rounded_disk_boundary_gap_matches_f64() {
         }
     }
     let source = format!(
-        "{}\n{}",
+        "{}{}\n{}",
+        include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
         include_str!("../shaders/coulomb_disk.wgsl"),
         r#"
 @compute @workgroup_size(1)

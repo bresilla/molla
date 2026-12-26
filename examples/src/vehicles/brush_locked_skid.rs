@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "brush_locked_skid",
-    about: "Car on brush tyres with unequal slip stiffnesses (10 and 8 times the load) sliding on locked wheels at 20 deg sideslip (molla-vehicle BrushTire combined slip, WheelForces).",
+    about: "A car slides diagonally to a stop with all four wheels locked.",
     look_for: "every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.0, 0.55)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 10.0, 2.0, 0.5)),
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -129,7 +129,7 @@ impl Scene for Skid {
         for i in i0 - 8..=i0 + 8 {
             for j in j0 - 6..=j0 + 6 {
                 let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
+                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
                 canvas.quad(
                     [
                         Vec3::new(x, 0.0, z),

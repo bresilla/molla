@@ -3,14 +3,14 @@ use molla_solvers::penalty_contact::ContactForce;
 
 pub const SPEC: Spec = Spec {
     name: "incline_rest",
-    about: "A cube and a flat crate dropped spinning onto a 200 m ground box sloped 0.3 rad, contact points drawn.",
+    about: "A cube and a flat crate land spinning on a 17 degree slope and come to rest.",
     look_for: "both land, settle and hold still; each keeps four corner contacts along one steady normal.",
     view: View::Orbit {
         start: camera([0.0, 2.0, 0.0], 4.6, 0.5, 0.32),
         rate: 0.04,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -26,7 +26,6 @@ const DROP: f64 = 0.05;
 const TILT: f64 = 0.04;
 const SPIN: f64 = 0.6;
 const SETTLE: f64 = 2.0;
-const DEVELOP: &str = "develop before the witness fix settles this drop the same way; its launch needs planar lever arms";
 
 struct InclineRest {
     world: RigidWorld,
@@ -218,7 +217,6 @@ impl Scene for InclineRest {
                 self.max_turn
             ));
         }
-        canvas.text(DEVELOP);
     }
 
     fn sample(&self) -> Result<Sample> {

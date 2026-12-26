@@ -3,14 +3,14 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "pendulum",
-    about: "Rigid pendulum released from 70 degrees on a revolute joint (RigidWorld, Featherstone).",
+    about: "A rigid pendulum released from 70 degrees keeps its height and its textbook period.",
     look_for: "a steady swing that keeps its height; the period matches the large-angle elliptic-integral period.",
     view: View::Orbit {
         start: camera([0.0, 1.3, 0.0], 3.4, 0.30, 0.14),
         rate: 0.025,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

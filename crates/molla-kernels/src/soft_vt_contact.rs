@@ -41,7 +41,8 @@ struct Uniforms {
     stiffness: f32,
     damping: f32,
     load_slots: u32,
-    pad: [u32; 3],
+    rings: u32,
+    pad: [u32; 2],
 }
 
 const PLAN: &str = "
@@ -70,6 +71,7 @@ pub struct SoftPairBinding {
     pub frames: wgpu::Buffer,
     pub capped: wgpu::Buffer,
     pub slots: u32,
+    pub capacity: u32,
     pub margin: f32,
 }
 
@@ -120,6 +122,7 @@ pub struct SoftVtContactKernel {
     slot_capacity: u32,
     pair_capacity: u32,
     margin: f32,
+    rings: bool,
 }
 
 impl SoftVtContactKernel {
@@ -307,7 +310,7 @@ impl SoftVtContactKernel {
             ),
             load_values: scratch(
                 "molla::soft_vt_contact load values",
-                owners * u64::from(LOAD_SLOTS) * 4,
+                owners * u64::from(LOAD_SLOTS) * 8,
             ),
             load_count: upload(
                 "molla::soft_vt_contact load count",
@@ -342,7 +345,14 @@ impl SoftVtContactKernel {
             slot_capacity: SLOTS,
             pair_capacity,
             margin: 0.0,
+            rings: true,
         })
+    }
+
+    /// Whether self-colliding surfaces keep the model's self-contact rings apart, or only
+    /// incident primitives.
+    pub fn set_rings(&mut self, rings: bool) {
+        self.rings = rings;
     }
 
     /// Pairs of the last [`Self::gather`] for the VBD kernel.
@@ -354,6 +364,7 @@ impl SoftVtContactKernel {
             frames: self.frames.clone(),
             capped: self.capped.clone(),
             slots: self.slot_capacity,
+            capacity: self.pair_capacity,
             margin: self.margin,
         }
     }
@@ -571,7 +582,8 @@ impl SoftVtContactKernel {
             stiffness,
             damping,
             load_slots: LOAD_SLOTS,
-            pad: [0; 3],
+            rings: u32::from(self.rings),
+            pad: [0; 2],
         };
         molla_core::gpu_write_buffer!(self.queue, target, 0, bytemuck::bytes_of(&u));
     }

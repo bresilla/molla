@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "car_converter",
-    about: "Rear-drive automatic car with a torque converter and lock-up clutch: a brake stall test, then a launch through the gears (molla-vehicle Coupling::Converter, WheelForces).",
+    about: "An automatic car strains at full throttle against its brakes, then launches through its gears.",
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 2.2, 0.4)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 6.4, 2.2, 0.34)),
     seconds: 14.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -168,7 +168,7 @@ impl Scene for Converter {
         for i in i0 - 6..=i0 + 6 {
             for j in j0 - 5..=j0 + 5 {
                 let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
+                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
                 canvas.quad(
                     [
                         Vec3::new(x, 0.0, z),

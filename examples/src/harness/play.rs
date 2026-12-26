@@ -4,6 +4,7 @@ use super::look::{self, Canvas};
 use super::{Result, Scene, Spec};
 use crate::render::{studio, video_capture::FPS};
 use eframe::egui;
+use molla_math::Vec3;
 use std::time::Instant;
 
 struct Player {
@@ -14,13 +15,22 @@ struct Player {
     error: Option<String>,
     last: Instant,
     owed: f64,
+    /// Direction towards the key light.
+    sun: Vec3,
 }
 
 impl Player {
     fn new(spec: &'static Spec) -> Result<Self> {
+        let scene = (spec.build)()?;
+        let mut first = Canvas::default();
+        scene.draw(&mut first);
+        let view = first
+            .camera
+            .unwrap_or_else(|| spec.view.at(0.5 * spec.seconds));
         Ok(Self {
             spec,
-            scene: (spec.build)()?,
+            scene,
+            sun: studio::key_light(&view),
             time: 0.0,
             paused: false,
             error: None,
@@ -89,11 +99,12 @@ impl eframe::App for Player {
             .show_inside(ui, |ui| {
                 look::paint(
                     ui,
-                    self.spec.name,
+                    &look::plain_title(self.spec.name),
                     self.spec.about,
                     &camera,
                     canvas,
                     self.time,
+                    self.sun,
                 );
             });
         ctx.request_repaint();

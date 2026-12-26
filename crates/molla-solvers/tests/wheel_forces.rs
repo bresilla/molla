@@ -25,6 +25,9 @@ mod readout;
 #[path = "wheel_forces/lifecycle.rs"]
 mod lifecycle;
 
+#[path = "wheel_forces/hold.rs"]
+mod hold;
+
 fn body(w: &mut RigidWorld, mass: f64) -> BodyHandle {
     w.scene
         .insert_body(BodyDesc {

@@ -74,6 +74,7 @@ pub const TOPICS: &[(&str, &[Entry])] = &[
     ("fluids", crate::fluids::EXAMPLES),
     ("sand", crate::sand::EXAMPLES),
     ("sensors", crate::sensors::EXAMPLES),
+    ("robots", crate::robots::EXAMPLES),
     ("control", crate::control::EXAMPLES),
     ("gradients", crate::gradients::EXAMPLES),
     ("actuators", crate::actuators::EXAMPLES),

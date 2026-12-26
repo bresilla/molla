@@ -8,14 +8,14 @@ use molla_solvers::{
 
 pub const SPEC: Spec = Spec {
     name: "ik_arm",
-    about: "7-DOF arm on Featherstone dynamics reaching four targets in turn (batch IK + PD + gravity compensation).",
+    about: "A seven-joint arm moves its gripper to four targets in turn and holds still on each.",
     look_for: "the gripper moves to each glowing target and holds still on it; the HUD shows the remaining error in millimetres.",
     view: View::Orbit {
         start: camera([0.4, 0.72, 0.0], 2.4, 0.75, 0.28),
         rate: 0.03,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -189,6 +189,13 @@ impl Scene for IkArm {
         if let Some(ee) = poses.get(self.ee.0 as usize) {
             let side = ee.rotation * Vec3::Y * 0.05;
             let tip = ee.rotation * Vec3::X * (LENGTHS[DOFS - 1] + 0.07);
+            let palm = ee.position + ee.rotation * Vec3::X * LENGTHS[DOFS - 1];
+            canvas.capsule(
+                z_up(palm - side),
+                z_up(palm + side),
+                0.016,
+                palette::GRAPHITE,
+            );
             for s in [-1.0, 1.0] {
                 let root = ee.position + ee.rotation * Vec3::X * LENGTHS[DOFS - 1] + side * s;
                 canvas.cylinder(

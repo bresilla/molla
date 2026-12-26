@@ -6,14 +6,14 @@ use molla_solvers::airflow::{
 
 pub const SPEC: Spec = Spec {
     name: "quadrotor",
-    about: "8 kg quadrotor in a steady breeze: takes off, hovers, then flies a jerk-limited path to a waypoint (rotor thrust and drag).",
+    about: "An 8 kg quadrotor takes off in a breeze, hovers, then flies to a second marker.",
     look_for: "a clean climb to the first marker, a steady hover against the wind, a leaning cruise to the second marker and a still hover there.",
     view: View::Orbit {
-        start: camera([-0.45, 1.3, 0.0], 6.8, 0.25, 0.20),
+        start: camera([-0.45, 1.2, 0.0], 5.2, 0.25, 0.20),
         rate: 0.03,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

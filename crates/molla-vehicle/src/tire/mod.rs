@@ -271,11 +271,35 @@ pub fn wheel_ground_wrench(
             (-vsx / speed, v_lat / speed)
         }
     };
-    let direction = if v_long < 0.0 { -1.0 } else { 1.0 };
-    slip.kappa = direction * kappa;
+    // Forces of the slip read in the travel direction, blended at standstill
+    // toward the mean of both directions so that they are continuous at rest.
+    // The rolling moment opposes the travel and fades at rest on its own.
     slip.alpha = tan_alpha.atan();
-    let f = tire.forces(&slip);
-    let mut tangent = long * (direction * f.fx) + lat * f.fy;
+    let mut read = |direction: Real| {
+        slip.kappa = direction * kappa;
+        let f = tire.forces(&slip);
+        TireForces {
+            fx: direction * f.fx,
+            fy: f.fy,
+            mz: direction * f.mz,
+            my: direction * f.my,
+        }
+    };
+    let direction = if v_long < 0.0 { -1.0 } else { 1.0 };
+    let travel = read(direction);
+    let f = if standstill > 0.0 {
+        let other = read(-direction);
+        let blend = |a: Real, b: Real| a + standstill * (0.5 * (a + b) - a);
+        TireForces {
+            fx: blend(travel.fx, other.fx),
+            fy: blend(travel.fy, other.fy),
+            mz: blend(travel.mz, other.mz),
+            my: travel.my,
+        }
+    } else {
+        travel
+    };
+    let mut tangent = long * f.fx + lat * f.fy;
     let sinkage = terrain.sinkage(w.hub.x, w.hub.z);
     if sinkage > 0.0 {
         let fade = (0.5 * PI * (v_long / low).clamp(-1.0, 1.0)).sin();
@@ -301,8 +325,8 @@ pub fn wheel_ground_wrench(
         contact_point: w.hub - n * w.radius,
         normal: n,
         axle,
-        aligning_moment: direction * f.mz,
-        rolling_moment: direction * f.my,
+        aligning_moment: f.mz,
+        rolling_moment: f.my,
         fz,
         slip_ratio: kappa,
         slip_angle: slip.alpha,

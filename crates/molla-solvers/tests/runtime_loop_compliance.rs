@@ -139,7 +139,9 @@ fn fixture() -> (RigidScene, Vec<Case>) {
     (scene, cases)
 }
 
-fn advance(case: &mut Case, dt: f64) -> f64 {
+/// One backward-Euler step of the spring under the loads; `staged` adds the
+/// loads after the spring as the GPU loop rows still do.
+fn advance(case: &mut Case, dt: f64, staged: bool) -> f64 {
     let inverse_mass = if case.parent.is_some() {
         1.0 / case.mass[0]
     } else {
@@ -150,7 +152,14 @@ fn advance(case: &mut Case, dt: f64) -> f64 {
     let stiffness = reduced_mass * omega * omega;
     let damping = reduced_mass * 2.0 * case.softness.damping_ratio * omega;
     let error = case.position[1] - case.position[0] + case.offset;
-    let rate = case.velocity[1] - case.velocity[0];
+    let load = if staged {
+        0.0
+    } else if case.parent.is_some() {
+        0.5 * dt
+    } else {
+        0.3 * dt
+    };
+    let rate = case.velocity[1] - case.velocity[0] + load;
     let impulse = if case.enabled {
         (-rate - stiffness * error / (damping + dt * stiffness))
             / (inverse_mass + 1.0 / (dt * (damping + dt * stiffness)))
@@ -166,7 +175,7 @@ fn advance(case: &mut Case, dt: f64) -> f64 {
     impulse / dt
 }
 
-fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64) {
+fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64, staged: bool) {
     for hz in [60, 120, 240] {
         let (scene, mut cases) = fixture();
         let mut world = make_world(scene);
@@ -211,7 +220,10 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64)
                         .unwrap();
                 }
             }
-            let expected: Vec<_> = cases.iter_mut().map(|case| advance(case, dt)).collect();
+            let expected: Vec<_> = cases
+                .iter_mut()
+                .map(|case| advance(case, dt, staged))
+                .collect();
             world
                 .step(dt)
                 .unwrap_or_else(|error| panic!("hz={hz} frame={frame}: {error}"));
@@ -265,7 +277,7 @@ fn certify(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64)
 
 #[test]
 fn cpu_general_compliant_loops_match_independent_loaded_recurrence_and_edits() {
-    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+    certify(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -276,6 +288,7 @@ fn gpu_general_compliant_loops_match_independent_loaded_recurrence_and_edits() {
     certify(
         |scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
         2e-4,
+        true,
     );
 }
 
@@ -383,7 +396,8 @@ fn coupled_fixture() -> (RigidScene, Vec<CoupledCase>) {
     (scene, cases)
 }
 
-fn coupled_advance(case: &mut CoupledCase, dt: f64) -> [f64; 2] {
+/// The coupled pair's step, its rows seeing the loads unless `staged`.
+fn coupled_advance(case: &mut CoupledCase, dt: f64, staged: bool) -> [f64; 2] {
     let g = [
         1.0 / case.mass[0],
         -1.0 / case.mass[0],
@@ -393,7 +407,15 @@ fn coupled_advance(case: &mut CoupledCase, dt: f64) -> [f64; 2] {
         case.position[0] + 0.03,
         case.position[1] - case.position[0] + 0.02,
     ];
-    let rates = [case.velocity[0], case.velocity[1] - case.velocity[0]];
+    let loads = if staged {
+        [0.0; 2]
+    } else {
+        [0.3 * dt, -0.2 * dt]
+    };
+    let rates = [
+        case.velocity[0] + loads[0],
+        case.velocity[1] + loads[1] - case.velocity[0] - loads[0],
+    ];
     let mut diagonal = [g[0], g[2]];
     let mut rhs = [0.0; 2];
     for index in 0..2 {
@@ -416,7 +438,11 @@ fn coupled_advance(case: &mut CoupledCase, dt: f64) -> [f64; 2] {
     impulses.map(|impulse| impulse / dt)
 }
 
-fn certify_coupled(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64) {
+fn certify_coupled(
+    mut make_world: impl FnMut(RigidScene) -> RigidWorld,
+    tolerance: f64,
+    staged: bool,
+) {
     for hz in [60, 120, 240] {
         for substeps in [1, 4] {
             let (scene, mut cases) = coupled_fixture();
@@ -439,7 +465,8 @@ fn certify_coupled(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleran
                 let mut expected = vec![[0.0; 2]; cases.len()];
                 for _ in 0..substeps {
                     for (case, forces) in cases.iter_mut().zip(&mut expected) {
-                        let sample = coupled_advance(case, 1.0 / (hz as f64 * substeps as f64));
+                        let sample =
+                            coupled_advance(case, 1.0 / (hz as f64 * substeps as f64), staged);
                         for index in 0..2 {
                             forces[index] += sample[index] / substeps as f64;
                         }
@@ -493,7 +520,7 @@ fn certify_coupled(mut make_world: impl FnMut(RigidScene) -> RigidWorld, toleran
 
 #[test]
 fn cpu_coupled_compliant_loops_match_two_by_two_loaded_recurrence_and_substeps() {
-    certify_coupled(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+    certify_coupled(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -504,16 +531,24 @@ fn gpu_coupled_compliant_loops_match_two_by_two_loaded_recurrence_and_substeps()
     certify_coupled(
         |scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
         2e-4,
+        true,
     );
 }
 
-fn certify_breakage(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolerance: f64) {
+fn certify_breakage(
+    mut make_world: impl FnMut(RigidScene) -> RigidWorld,
+    tolerance: f64,
+    staged: bool,
+) {
     for substeps in [1, 4] {
         for capture in [false, true] {
             let (mut scene, mut cases) = fixture();
             let dt = 1.0 / 60.0;
             let h = dt / substeps as f64;
-            let forces: Vec<_> = cases.iter_mut().map(|case| advance(case, h)).collect();
+            let forces: Vec<_> = cases
+                .iter_mut()
+                .map(|case| advance(case, h, staged))
+                .collect();
             for (case, force) in cases.iter_mut().zip(&forces) {
                 scene
                     .set_joint_break_limits(
@@ -528,7 +563,7 @@ fn certify_breakage(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolera
             }
             for _ in 1..substeps {
                 for case in &mut cases {
-                    advance(case, h);
+                    advance(case, h, staged);
                 }
             }
             let mut world = make_world(scene);
@@ -563,7 +598,7 @@ fn certify_breakage(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolera
             }
             for _ in 0..substeps {
                 for case in &mut cases {
-                    advance(case, h);
+                    advance(case, h, staged);
                 }
             }
             world.step(dt).unwrap();
@@ -594,7 +629,7 @@ fn certify_breakage(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolera
             }
             for _ in 0..substeps {
                 for case in &mut cases {
-                    advance(case, h);
+                    advance(case, h, staged);
                 }
             }
             world.step(dt).unwrap();
@@ -616,7 +651,7 @@ fn certify_breakage(mut make_world: impl FnMut(RigidScene) -> RigidWorld, tolera
 
 #[test]
 fn cpu_compliant_loop_breakage_preserves_substep_motion_and_explicit_repair() {
-    certify_breakage(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+    certify_breakage(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8, false);
 }
 
 #[cfg(feature = "gpu")]
@@ -627,6 +662,7 @@ fn gpu_compliant_loop_breakage_preserves_substep_motion_and_explicit_repair() {
     certify_breakage(
         |scene| RigidWorld::from_scene_gpu(scene, engine.clone()).unwrap(),
         2e-4,
+        true,
     );
 }
 

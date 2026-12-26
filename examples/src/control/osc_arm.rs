@@ -9,9 +9,7 @@ use molla_solvers::{FeatherstoneSolver, Solver};
 
 pub const SPEC: Spec = Spec {
     name: "osc_arm",
-    about: "7-DOF arm on Featherstone tracking a moving target by operational-space control: a \
-            task-space PD through the site Jacobian and M(q), with the Jacobian-rate term and \
-            gravity from the analysis queries.",
+    about: "A seven-joint arm traces a tilted figure eight and recovers from a push on its forearm.",
     look_for: "the tool tip rides the glowing target around a tilted figure eight while the \
                spare joints hold their posture; a sideways push on the forearm at 8 s knocks it \
                off by a few millimetres and it recovers; the plot shows the tracking error.",
@@ -20,7 +18,7 @@ pub const SPEC: Spec = Spec {
         rate: 0.02,
     },
     seconds: 14.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -440,7 +438,7 @@ impl Scene for OscArm {
         canvas.panel(Panel::scatter(
             format!("tracking error, 0 to {top:.2} mm"),
             420,
-            150,
+            300,
             &dots,
             (0.0, SPEC.seconds),
             (0.0, top),

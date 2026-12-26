@@ -12,6 +12,11 @@ const SCALAR_TOLERANCE: Real = 1e-8;
 const MIXED_TOLERANCE: Real = 1e-10;
 /// Re-linearised solves of the mixed stop rows per step.
 const MIXED_PASSES: usize = 16;
+/// Feasible scaling of the mixed stop rates counted as drastic below this.
+const DRASTIC_SCALE: Real = 1e-3;
+/// Step turn `|ω|·dt` past which the Cayley rotation `2·atan(|ω|·dt/2)` lies
+/// within one ulp of a half turn, where `|ω|·dt/2` exceeds `1/ε`.
+const UNRESOLVED_TURN: Real = 2. / Real::EPSILON;
 
 struct Stop {
     dof: usize,
@@ -177,8 +182,21 @@ pub(crate) fn has_mixed_stops(
     }))
 }
 
-/// Re-linearised stop reactions, reporting the residual of the last iterate
-/// when the passes run out.
+/// Stop reactions with total impulses from the incoming rates: a solve
+/// linearised at the step's start rotation, then solves re-linearised at the
+/// predicted rotations, each kept along its direction while it lowers the
+/// distance to the incoming rates plus the weighted stop violation; the start
+/// solve stays when the first of them moves its end pose by less than the
+/// tolerance. Pushes
+/// from the last rates then close what those solves leave open. A result that
+/// still misses the stops, or holds more kinetic energy than the incoming
+/// rates, gives way to the nearer of the largest feasible scalings of the
+/// incoming rates and of the last rates, or of the first solve when the last
+/// rates gained energy. Non-finite stop rows at the incoming or the last rates
+/// are an error, and so is a scaling of rates that turn a limited joint past
+/// `UNRESOLVED_TURN` in one step, a rotation the Cayley step cannot tell from a
+/// half turn. Scalings are counted in `scaled_stops`, those below
+/// `DRASTIC_SCALE` in `drastic_stop_scalings`.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops(
     model: &Model,
@@ -188,52 +206,297 @@ fn react_mixed_stops(
     dt: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
 ) -> Result<RowSolveStats> {
+    let (first, count) = articulation_dofs(model, articulation)?;
+    let qd = state.joint_qd.host()?[first..first + count].to_vec();
+    let matrix = mass.matrix(articulation)?.to_vec();
+    let base = acceleration.to_vec();
+    let mut pass = |acceleration: &mut [Real], anchored: bool, reaction: Reaction| {
+        react_mixed_stops_iteration(
+            model,
+            state,
+            articulation,
+            acceleration,
+            &base,
+            dt,
+            mass,
+            reaction,
+            anchored,
+        )
+    };
+    let set = |acceleration: &mut [Real], rates: &[Real]| {
+        for (k, rate) in rates.iter().enumerate() {
+            acceleration[first + k] = (rate - qd[k]) / dt;
+        }
+    };
+    let quadratic = |a: &[Real], b: &[Real]| {
+        (0..count)
+            .map(|i| {
+                a[i] * (0..count)
+                    .map(|j| matrix[i * count + j] * b[j])
+                    .sum::<Real>()
+            })
+            .sum::<Real>()
+    };
     let mut stats = RowSolveStats::default();
-    loop {
-        let solve = stats.passes < MIXED_PASSES;
-        let residual =
-            react_mixed_stops_iteration(model, state, articulation, acceleration, dt, mass, solve)?;
-        if !residual.is_finite() {
-            return Err(Error::Solver(
-                "non-finite mixed joint limit reaction".into(),
-            ));
-        }
-        if residual > MIXED_TOLERANCE && solve {
-            stats.passes += 1;
-            continue;
-        }
-        stats.solves = usize::from(stats.passes > 0);
-        stats.residual = residual;
-        stats.converged = residual <= MIXED_TOLERANCE;
+    let incoming = pass(acceleration, false, Reaction::Measure)?;
+    if incoming.residual <= MIXED_TOLERANCE {
+        stats.residual = incoming.residual;
+        stats.converged = true;
+        stats.aliased = aliased_joints(model, articulation, &incoming.rates, dt)?;
         return Ok(stats);
     }
+    if !incoming.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limits at the incoming rates".into(),
+        ));
+    }
+    let origin = incoming.rates;
+    let distance = |rates: &[Real]| {
+        let offset: Vec<_> = rates.iter().zip(&origin).map(|(a, b)| a - b).collect();
+        0.5 * quadratic(&offset, &offset)
+    };
+    pass(acceleration, true, Reaction::Total)?;
+    let anchor = pass(acceleration, false, Reaction::Measure)?.rates;
+    stats.passes = 1;
+    while stats.passes < MIXED_PASSES {
+        let start = acceleration.to_vec();
+        let step = pass(acceleration, false, Reaction::Total)?;
+        stats.passes += 1;
+        if !step.residual.is_finite() {
+            acceleration.copy_from_slice(&start);
+            break;
+        }
+        // The first solve stays, for the pushes to close, when re-linearising
+        // moves its end pose by less than the tolerance.
+        if stats.passes == 2 && step.moved * dt <= MIXED_TOLERANCE {
+            acceleration.copy_from_slice(&start);
+            break;
+        }
+        if step.residual <= MIXED_TOLERANCE && step.moved <= MIXED_TOLERANCE {
+            break;
+        }
+        // Backtracking on the l1 merit with a weight above every impulse.
+        let weight = 2. * step.impulse;
+        let reference = distance(&step.rates) + weight * step.violation;
+        let candidate = acceleration.to_vec();
+        let mut fraction = 1.;
+        let accepted = loop {
+            for (a, (s, c)) in acceleration.iter_mut().zip(start.iter().zip(&candidate)) {
+                *a = s + fraction * (c - s);
+            }
+            let trial = pass(acceleration, false, Reaction::Measure)?;
+            if trial.residual.is_finite()
+                && distance(&trial.rates) + weight * trial.violation < reference
+            {
+                break true;
+            }
+            fraction *= 0.5;
+            if fraction < 1e-6 {
+                break false;
+            }
+        };
+        if !accepted {
+            acceleration.copy_from_slice(&start);
+            break;
+        }
+    }
+    let mut last = pass(acceleration, false, Reaction::Measure)?;
+    for _ in 0..MIXED_PASSES {
+        if !(last.residual > MIXED_TOLERANCE && last.residual.is_finite()) {
+            break;
+        }
+        pass(acceleration, false, Reaction::Increment)?;
+        stats.passes += 1;
+        last = pass(acceleration, false, Reaction::Measure)?;
+    }
+    if !last.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limit reaction".into(),
+        ));
+    }
+    let ceiling = 0.5 * quadratic(&origin, &origin);
+    let gained = 0.5 * quadratic(&last.rates, &last.rates) > ceiling * (1. + 1e-12);
+    if !(last.residual <= MIXED_TOLERANCE) || gained {
+        let solved = if gained { anchor } else { last.rates.clone() };
+        for (rates, which) in [(&origin, "incoming rates"), (&solved, "solved rates")] {
+            if spun_joints(model, articulation, rates, dt, UNRESOLVED_TURN)? > 0 {
+                return Err(Error::Solver(format!(
+                    "mixed joint limits past the step's resolution at the {which}"
+                )));
+            }
+        }
+        // The nearer of the largest feasible scalings of the solve and of the incoming rates.
+        let mut nearest: Option<(Vec<Real>, Real)> = None;
+        for candidate in [solved, origin.clone()] {
+            let scaled =
+                |scale: Real| -> Vec<Real> { candidate.iter().map(|v| scale * v).collect() };
+            let mut feasible = |scale: Real| -> Result<bool> {
+                set(acceleration, &scaled(scale));
+                Ok(pass(acceleration, false, Reaction::Measure)?.residual <= MIXED_TOLERANCE)
+            };
+            if !feasible(0.)? {
+                break;
+            }
+            let scale = largest_feasible_scale(&mut feasible)?;
+            let rates = scaled(scale);
+            if nearest
+                .as_ref()
+                .is_none_or(|(near, _)| distance(&rates) < distance(near))
+            {
+                nearest = Some((rates, scale));
+            }
+        }
+        if let Some((_, scale)) = nearest {
+            stats.scaled_stops = 1;
+            stats.drastic_stop_scalings = usize::from(scale < DRASTIC_SCALE);
+        }
+        set(
+            acceleration,
+            nearest.as_ref().map_or(&last.rates, |(rates, _)| rates),
+        );
+        last = pass(acceleration, false, Reaction::Measure)?;
+    }
+    if !last.residual.is_finite() {
+        return Err(Error::Solver(
+            "non-finite mixed joint limit reaction".into(),
+        ));
+    }
+    stats.solves = stats.passes;
+    stats.residual = last.residual;
+    stats.converged = last.residual <= MIXED_TOLERANCE;
+    stats.aliased = aliased_joints(model, articulation, &last.rates, dt)?;
+    Ok(stats)
 }
 
-/// Relative violation of the stop rows at `acceleration` (infinite when they
-/// are not finite), then one stop reaction when `solve` and above tolerance.
+/// Largest scale in `[0, 1]` that `feasible` accepts, by bisection from an
+/// accepted zero.
+fn largest_feasible_scale(feasible: &mut impl FnMut(Real) -> Result<bool>) -> Result<Real> {
+    if feasible(1.)? {
+        return Ok(1.);
+    }
+    let (mut low, mut high) = (0., 1.);
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        if feasible(middle)? {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+/// What a stop pass does after measuring its rows.
+#[derive(Clone, Copy, PartialEq)]
+enum Reaction {
+    Measure,
+    /// Total impulses from the incoming rates.
+    Total,
+    /// Nonnegative impulses added to the rates the rows are linearised at.
+    Increment,
+}
+
+/// Ball and D6 joints of `articulation` with a finite angular limit whose
+/// angular rate in `rates` turns more than half a turn over `dt`.
+fn aliased_joints(model: &Model, articulation: usize, rates: &[Real], dt: Real) -> Result<usize> {
+    spun_joints(model, articulation, rates, dt, std::f64::consts::PI)
+}
+
+/// Ball and D6 joints of `articulation` with a finite angular limit whose
+/// angular rate in `rates` turns more than `limit` over `dt`.
+fn spun_joints(
+    model: &Model,
+    articulation: usize,
+    rates: &[Real],
+    dt: Real,
+    limit: Real,
+) -> Result<usize> {
+    let (begin, end) = articulation_joints(model, articulation)?;
+    let offsets = model.joint_dof_offset.host()?;
+    let kinds = model.joint_type.host()?;
+    let enabled = model.joint_enabled.host()?;
+    let lower = model.joint_limit_lower.host()?;
+    let upper = model.joint_limit_upper.host()?;
+    let first = offsets[begin] as usize;
+    let mut count = 0;
+    for j in begin..end {
+        let angular = if kinds[j] == JointType::Ball as u32 {
+            0
+        } else if kinds[j] == JointType::D6 as u32 {
+            3
+        } else {
+            continue;
+        };
+        let start = offsets[j] as usize + angular;
+        let limited = (start..start + 3).any(|d| lower[d].is_finite() || upper[d].is_finite());
+        let local = start - first;
+        if enabled[j] == 0 || !limited || rates.len() < local + 3 {
+            continue;
+        }
+        let turn = Vec3::from_slice(&rates[local..local + 3]).length() * dt;
+        count += usize::from(turn > limit);
+    }
+    Ok(count)
+}
+
+/// First and one-past-last joint of `articulation`.
+fn articulation_joints(model: &Model, articulation: usize) -> Result<(usize, usize)> {
+    if model.articulation_count == 0 {
+        return Ok((0, model.joint_count));
+    }
+    let starts = model.articulation_start.host()?;
+    Ok((
+        starts[articulation] as usize,
+        starts[articulation + 1] as usize,
+    ))
+}
+
+/// First DOF and DOF count of `articulation`.
+fn articulation_dofs(model: &Model, articulation: usize) -> Result<(usize, usize)> {
+    let (begin, end) = articulation_joints(model, articulation)?;
+    let offsets = model.joint_dof_offset.host()?;
+    let first = offsets[begin] as usize;
+    Ok((first, offsets[end] as usize - first))
+}
+
+/// One stop pass: the rows' largest relative and summed rate violations at
+/// the rates they are linearised at, and its solve's largest impulse and
+/// relative rate change.
+struct MixedPass {
+    residual: Real,
+    violation: Real,
+    impulse: Real,
+    moved: Real,
+    rates: Vec<Real>,
+}
+
+/// Relative violation of the stop rows linearised at `acceleration` (infinite
+/// when they are not finite), then the `reaction` of those rows, with total
+/// impulses measured from `base`. `anchored` linearises every angular stop at
+/// the step's start rotation.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops_iteration(
     model: &Model,
     state: &State,
     articulation: usize,
     acceleration: &mut [Real],
+    base: &[Real],
     dt: Real,
     mass: &mut crate::joint_mass::JointMass<'_>,
-    solve: bool,
-) -> Result<Real> {
-    use crate::rigid_rows::Domain;
-    let starts = model.articulation_start.host()?;
-    let (begin, end) = if model.articulation_count == 0 {
-        (0, model.joint_count)
-    } else {
-        (
-            starts[articulation] as usize,
-            starts[articulation + 1] as usize,
-        )
+    reaction: Reaction,
+    anchored: bool,
+) -> Result<MixedPass> {
+    let settled = |residual: Real, rates| MixedPass {
+        residual,
+        violation: if residual.is_finite() { 0. } else { residual },
+        impulse: 0.,
+        moved: 0.,
+        rates,
     };
+    use crate::rigid_rows::Domain;
+    let (begin, end) = articulation_joints(model, articulation)?;
     let offsets = model.joint_dof_offset.host()?;
-    let first = offsets[begin] as usize;
-    let count = offsets[end] as usize - first;
+    let (first, count) = articulation_dofs(model, articulation)?;
     let q = state.joint_q.host()?;
     let qd = state.joint_qd.host()?;
     let coords = model.joint_coord_offset.host()?;
@@ -246,13 +509,13 @@ fn react_mixed_stops_iteration(
     let children = model.joint_child.host()?;
     let advance = dt;
     if advance == 0. || count == 0 {
-        return Ok(0.);
+        return Ok(settled(0., Vec::new()));
     }
     let predicted: Vec<_> = (first..first + count)
         .map(|i| qd[i] + dt * acceleration[i])
         .collect();
     if predicted.iter().any(|v| !v.is_finite()) {
-        return Ok(Real::INFINITY);
+        return Ok(settled(Real::INFINITY, predicted));
     }
     let mut units = Vec::new();
     let mut targets = Vec::new();
@@ -316,7 +579,7 @@ fn react_mixed_stops_iteration(
             let rate =
                 Vec3::from_slice(&predicted[start - first + angular..start - first + angular + 3]);
             let half_delta = rate * (0.5 * advance);
-            let nonlinear = !(angular..angular + 3).any(locked);
+            let nonlinear = !anchored && !(angular..angular + 3).any(locked);
             let rotation = if nonlinear {
                 Quat::from_xyzw(half_delta.x, half_delta.y, half_delta.z, 1.).normalize() * initial
             } else {
@@ -383,26 +646,24 @@ fn react_mixed_stops_iteration(
         }
     }
     if units.is_empty() {
-        return Ok(0.);
+        return Ok(settled(0., predicted));
     }
-    let free: Vec<_> = units
-        .iter()
-        .zip(&targets)
-        .map(|(unit, target)| {
-            unit.iter()
-                .zip(&predicted)
-                .map(|(a, b)| a * b)
-                .sum::<Real>()
-                - target
-        })
-        .collect();
+    let value_at = |rates: &[Real]| -> Vec<Real> {
+        units
+            .iter()
+            .zip(&targets)
+            .map(|(unit, target)| unit.iter().zip(rates).map(|(a, b)| a * b).sum::<Real>() - target)
+            .collect()
+    };
     let mut residual: Real = 0.;
-    for ((&value, &target), domain) in free.iter().zip(&targets).zip(&domains) {
+    let mut violations: Real = 0.;
+    for ((&value, &target), domain) in value_at(&predicted).iter().zip(&targets).zip(&domains) {
         let violation = if matches!(domain, Domain::Bilateral) {
             value.abs()
         } else {
             (-value).max(0.)
         };
+        violations += violation;
         let relative = violation / (1. + target.abs() + (value + target).abs());
         residual = residual.max(if relative.is_finite() {
             relative
@@ -410,7 +671,7 @@ fn react_mixed_stops_iteration(
             Real::INFINITY
         });
     }
-    if residual <= MIXED_TOLERANCE || !solve || !residual.is_finite() {
+    if reaction == Reaction::Measure || !residual.is_finite() {
         if residual.is_finite() {
             for j in begin..end {
                 if enabled[j] == 0
@@ -425,7 +686,10 @@ fn react_mixed_stops_iteration(
                 }
             }
         }
-        return Ok(residual);
+        return Ok(MixedPass {
+            violation: violations,
+            ..settled(residual, predicted)
+        });
     }
     let factor = mass.factor(articulation, count)?;
     let responses = factor.solve_batch(&units)?;
@@ -439,14 +703,96 @@ fn react_mixed_stops_iteration(
             gram[j * n + i] = value;
         }
     }
-    let impulses =
+    let free = if reaction == Reaction::Total {
+        let incoming: Vec<_> = (first..first + count)
+            .map(|i| qd[i] + dt * base[i])
+            .collect();
+        value_at(&incoming)
+    } else {
+        value_at(&predicted)
+    };
+    let mut impulses =
         crate::rigid_rows::solve_gram(&gram, &free, &domains, &vec![0.; free.len()])?.impulses;
-    for (response, impulse) in responses.iter().zip(impulses) {
+    polish_impulses(&gram, &free, &domains, &mut impulses)?;
+    if reaction == Reaction::Total {
+        acceleration[first..first + count].copy_from_slice(&base[first..first + count]);
+    }
+    for (response, impulse) in responses.iter().zip(&impulses) {
         for (d, value) in response.iter().enumerate() {
             acceleration[first + d] += value * impulse / dt;
         }
     }
-    Ok(residual)
+    let scale = predicted.iter().fold(1., |m: Real, v| m.max(v.abs()));
+    let moved = (first..first + count)
+        .map(|i| (qd[i] + dt * acceleration[i] - predicted[i - first]).abs())
+        .fold(0., Real::max)
+        / scale;
+    Ok(MixedPass {
+        residual,
+        violation: violations,
+        impulse: impulses.iter().fold(0., |m: Real, v| m.max(v.abs())),
+        moved,
+        rates: predicted,
+    })
+}
+
+/// Exact impulses of `gram·λ + free` from an active set started at the rows
+/// `impulses` holds active, kept when the set settles with every row's sign
+/// and every other row satisfied.
+fn polish_impulses(
+    gram: &[Real],
+    free: &[Real],
+    domains: &[crate::rigid_rows::Domain],
+    impulses: &mut [Real],
+) -> Result<()> {
+    use crate::rigid_rows::Domain;
+    let n = free.len();
+    let bilateral = |i: usize| matches!(domains[i], Domain::Bilateral);
+    let value =
+        |x: &[Real], i: usize| free[i] + (0..n).map(|j| gram[i * n + j] * x[j]).sum::<Real>();
+    let slack = 1e-12 * (1. + free.iter().fold(0., |m: Real, v| m.max(v.abs())));
+    let mut active: Vec<bool> = (0..n).map(|i| bilateral(i) || impulses[i] > 0.).collect();
+    for _ in 0..2 * n + 2 {
+        let rows: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
+        let k = rows.len();
+        let mut trial = vec![0.; n];
+        if k > 0 {
+            let mut matrix = vec![0.; k * k];
+            for (a, &i) in rows.iter().enumerate() {
+                for (b, &j) in rows.iter().enumerate() {
+                    matrix[a * k + b] = gram[i * n + j];
+                }
+            }
+            let rhs: Vec<_> = rows.iter().map(|&i| -free[i]).collect();
+            let solved = crate::rigid_impulse::MassFactor::new(&matrix, k)?.solve(&rhs)?;
+            for (&i, x) in rows.iter().zip(solved) {
+                trial[i] = x;
+            }
+        }
+        let leaving = rows
+            .iter()
+            .copied()
+            .filter(|&i| !bilateral(i) && trial[i] < 0.)
+            .min_by(|&a, &b| trial[a].total_cmp(&trial[b]));
+        if let Some(row) = leaving {
+            active[row] = false;
+            continue;
+        }
+        let entering = (0..n)
+            .filter(|&i| !active[i])
+            .map(|i| (i, value(&trial, i)))
+            .filter(|&(_, v)| v < -slack)
+            .min_by(|a, b| a.1.total_cmp(&b.1));
+        if let Some((row, _)) = entering {
+            active[row] = true;
+            continue;
+        }
+        if trial.iter().all(|v| v.is_finite()) {
+            impulses.copy_from_slice(&trial);
+        }
+        return Ok(());
+    }
+    Ok(())
 }
 
 /// Nonnegative stop impulses from an active set, and whether the set settled

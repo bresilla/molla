@@ -1,25 +1,38 @@
 //! Stepping a scene for verification and for video.
 
 use super::checks::{Check, Monitor, Sample};
+use super::framing::{Framing, Tally};
 use super::look::{self, Canvas};
 use super::{Result, Spec};
+use crate::render::draw::Camera;
+use crate::render::studio;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
+use molla_math::Vec3;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-/// Default budget for one scene run (s): process CPU time, or wall time for GPU scenes.
+/// Default budget for stepping one scene run (s): process CPU time, or wall time for GPU
+/// scenes, counted from the moment the scene's build returns.
 pub const BUDGET: f64 = 300.0;
 
-/// Wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts even
-/// though its CPU time is under budget (a run blocked without computing).
+/// Default wall-time budget of a scene's build (s), cold pipeline compiles included.
+pub const BUILD_BUDGET: f64 = 600.0;
+
+/// Default wall time a CPU-budgeted run may take, as a multiple of its budget, before it halts
+/// even though its CPU time is under budget (a run blocked without computing).
 pub const BACKSTOP: f64 = 10.0;
 
 /// Longest single wait for the stepping thread before the budget is looked at again (s).
 const POLL: f64 = 0.05;
+
+/// Longest wait, once a run ends, for the stepping thread to finish its frame and drop the
+/// scene (s).
+const STOP_GRACE: f64 = 60.0;
 
 /// CPU time of this process over all its threads (s).
 pub fn cpu_seconds() -> f64 {
@@ -36,7 +49,10 @@ pub fn cpu_seconds() -> f64 {
 pub struct Outcome {
     pub frames: usize,
     pub seconds: f64,
-    /// Process CPU time spent by the run (s).
+    /// Process CPU time spent building the scene (s).
+    pub build_cpu: f64,
+    pub build_wall: f64,
+    /// Process CPU time spent stepping the scene, after its build (s).
     pub cpu: f64,
     pub wall: f64,
     pub halted: Option<String>,
@@ -57,6 +73,10 @@ impl Outcome {
             self.cpu,
             self.wall
         );
+        println!(
+            "    build {:.1} s CPU, {:.1} s wall",
+            self.build_cpu, self.build_wall
+        );
         if let Some(reason) = &self.halted {
             println!("    halted: {reason}");
         }
@@ -68,6 +88,7 @@ impl Outcome {
 
 /// What the stepping thread reports to the run.
 enum Event {
+    Built,
     Frame {
         canvas: Option<Canvas>,
         sample: Sample,
@@ -80,6 +101,7 @@ enum Event {
 
 /// Build and step the scene on its own thread, sending one event per frame.
 fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: SyncSender<Event>) {
+    let _save = super::gpu::SaveOnDrop;
     let dt = 1.0 / f64::from(FPS);
     let mut scene = match (spec.build)() {
         Ok(scene) => scene,
@@ -88,6 +110,9 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             return;
         }
     };
+    if stop.load(Ordering::Relaxed) || tx.send(Event::Built).is_err() {
+        return;
+    }
     let mut simulated = 0.0;
     for i in 0..frames {
         if i > 0 {
@@ -127,12 +152,58 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
     let _ = tx.send(Event::Checks(scene.checks()));
 }
 
+/// The stepping thread of one run and the channel it reports on.
+struct Stepper {
+    stop: Arc<AtomicBool>,
+    rx: Receiver<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Stepper {
+    /// Stop the thread after its current frame, discard what it still sends, and join it once
+    /// it has dropped the scene. False when it is still running after `grace` seconds.
+    fn finish(&mut self, grace: f64) -> bool {
+        self.stop.store(true, Ordering::Relaxed);
+        let Some(thread) = self.thread.take() else {
+            return true;
+        };
+        let until = Instant::now() + Duration::from_secs_f64(grace);
+        loop {
+            match self
+                .rx
+                .recv_timeout(until.saturating_duration_since(Instant::now()))
+            {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => {
+                    let _ = thread.join();
+                    return true;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    self.thread = Some(thread);
+                    return false;
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Stepper {
+    fn drop(&mut self) {
+        self.finish(STOP_GRACE);
+    }
+}
+
 /// Step `spec` for `seconds`, calling `frame` with each frame's canvas and time.
 ///
 /// A step error or a spent budget halts the simulation: the remaining frames repeat the last
 /// state and the run fails the "simulated time completed" check. The budget counts process
 /// CPU time, so box load does not change the result; GPU scenes count wall time, which also
-/// covers their GPU waits. A CPU-budgeted run still halts after [`BACKSTOP`] budgets of wall.
+/// covers their GPU waits. A CPU-budgeted run still halts after `spec.limits.backstop` budgets
+/// of wall.
+/// These clocks start when the scene's build returns; the build has its own wall-time budget,
+/// `spec.limits.build_budget`, and a build past it fails the run before the first frame.
+/// However the run ends, it returns once the stepping thread has finished its frame and
+/// dropped the scene, waiting at most [`STOP_GRACE`].
 fn drive(
     spec: &'static Spec,
     seconds: f64,
@@ -140,28 +211,29 @@ fn drive(
     mut frame: impl FnMut(Canvas, f64) -> Result<()>,
     draw: bool,
 ) -> Result<Outcome> {
-    let start = Instant::now();
-    let cpu0 = cpu_seconds();
+    let launched = (Instant::now(), cpu_seconds());
     let (clock, backstop) = if spec.gpu {
         ("wall", budget)
     } else {
-        ("CPU", BACKSTOP * budget)
+        ("CPU", spec.limits.backstop * budget)
     };
-    let spent = || {
-        if spec.gpu {
-            start.elapsed().as_secs_f64()
-        } else {
-            cpu_seconds() - cpu0
-        }
-    };
+    let since =
+        |(start, cpu0): (Instant, f64)| (cpu_seconds() - cpu0, start.elapsed().as_secs_f64());
+    let mut build: Option<(f64, f64)> = None;
+    let mut stepping: Option<(Instant, f64)> = None;
     let dt = 1.0 / f64::from(FPS);
     let frames = (seconds * f64::from(FPS)).round() as usize;
     let stop = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(4);
     let flag = stop.clone();
-    let worker_thread = std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name(format!("example {}", spec.name))
         .spawn(move || worker(spec, frames, draw, flag, tx))?;
+    let mut stepper = Stepper {
+        stop,
+        rx,
+        thread: Some(thread),
+    };
     let mut monitor = Monitor::default();
     let mut halted: Option<String> = None;
     let mut simulated = 0.0;
@@ -169,21 +241,43 @@ fn drive(
     let mut last: Option<Canvas> = None;
     let mut scene_checks = None;
     loop {
-        let (used, wall) = (spent(), start.elapsed().as_secs_f64());
-        let over = if used >= budget {
-            Some(format!("{clock} budget {budget:.0} s"))
-        } else if wall >= backstop {
-            Some(format!("wall backstop {backstop:.0} s"))
-        } else {
-            None
+        let (over, left) = match stepping {
+            None => {
+                let wall = since(launched).1;
+                let over = (wall >= spec.limits.build_budget).then(|| {
+                    format!(
+                        "build budget {:.0} s wall spent before the first frame",
+                        spec.limits.build_budget
+                    )
+                });
+                (over, spec.limits.build_budget - wall)
+            }
+            Some(from) => {
+                let (cpu, wall) = since(from);
+                let used = if spec.gpu { wall } else { cpu };
+                let limit = if used >= budget {
+                    Some(format!("{clock} budget {budget:.0} s"))
+                } else if wall >= backstop {
+                    Some(format!("wall backstop {backstop:.0} s"))
+                } else {
+                    None
+                };
+                let over = limit.map(|limit| format!("{limit} spent at t = {simulated:.3} s"));
+                (over, (budget - used).min(backstop - wall))
+            }
         };
-        if let Some(limit) = over {
-            stop.store(true, Ordering::Relaxed);
-            halted = Some(format!("{limit} spent at t = {simulated:.3} s"));
+        if over.is_some() {
+            halted = over;
             break;
         }
-        let wait = (budget - used).min(backstop - wall).clamp(0.0, POLL);
-        match rx.recv_timeout(Duration::from_secs_f64(wait)) {
+        match stepper
+            .rx
+            .recv_timeout(Duration::from_secs_f64(left.clamp(0.0, POLL)))
+        {
+            Ok(Event::Built) => {
+                build = Some(since(launched));
+                stepping = Some((Instant::now(), cpu_seconds()));
+            }
             Ok(Event::Frame {
                 canvas,
                 sample,
@@ -200,7 +294,6 @@ fn drive(
             Ok(Event::Halted(reason)) => halted = Some(reason),
             Ok(Event::Checks(checks)) => {
                 scene_checks = Some(checks);
-                let _ = worker_thread.join();
                 break;
             }
             Ok(Event::Failed(error)) => return Err(error.into()),
@@ -210,6 +303,15 @@ fn drive(
                 break;
             }
         }
+    }
+    let (build_cpu, build_wall) = build.unwrap_or_else(|| since(launched));
+    let (cpu, wall) = stepping.map_or((0.0, 0.0), since);
+    if !stepper.finish(STOP_GRACE) {
+        let note = format!("stepping thread still running {STOP_GRACE:.0} s after the run ended");
+        halted = Some(match halted {
+            Some(reason) => format!("{reason}; {note}"),
+            None => note,
+        });
     }
     if let (Some(reason), Some(last)) = (&halted, &last) {
         for i in shown..frames {
@@ -226,6 +328,9 @@ fn drive(
         "s",
     )];
     checks.extend(monitor.checks());
+    if build.is_none() {
+        checks.push(Check::at_least("build finished in budget", 0.0, 1.0, ""));
+    }
     match scene_checks {
         Some(scene_checks) => checks.extend(scene_checks),
         None => checks.push(Check::at_least("scene checks evaluated", 0.0, 1.0, "")),
@@ -233,8 +338,10 @@ fn drive(
     Ok(Outcome {
         frames,
         seconds: simulated,
-        cpu: cpu_seconds() - cpu0,
-        wall: start.elapsed().as_secs_f64(),
+        build_cpu,
+        build_wall,
+        cpu,
+        wall,
         halted,
         checks,
     })
@@ -244,8 +351,51 @@ pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome>
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
-/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, and
-/// write `path.txt` with the description and verify numbers.
+/// Camera of one frame: the canvas camera or the scene view, `zoom_out` times farther away.
+fn shot(spec: &Spec, canvas: &Canvas, time: f64, zoom_out: f64) -> Camera {
+    let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
+    camera.distance *= zoom_out;
+    if let Some(focus) = canvas.focus {
+        camera.target = focus;
+    }
+    camera
+}
+
+/// Key light of a run of `seconds`, set up for the middle of the scene view's path, or for the
+/// camera of its first `canvas` when the scene moves the camera itself.
+fn key_light(spec: &Spec, canvas: &Canvas, seconds: f64) -> Vec3 {
+    let camera = canvas.camera.unwrap_or_else(|| spec.view.at(0.5 * seconds));
+    studio::key_light(&camera)
+}
+
+/// Render one frame of `spec` into `capture`.
+fn render(
+    capture: &mut Capture,
+    spec: &Spec,
+    camera: &Camera,
+    canvas: Canvas,
+    time: f64,
+    sun: Vec3,
+    still: Option<&Path>,
+) -> Result<()> {
+    let title = look::plain_title(spec.name);
+    let mut canvas = Some(canvas);
+    capture.frame(
+        |ui| {
+            let canvas = canvas.take().unwrap_or_default();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| {
+                    look::paint(ui, &title, spec.about, camera, canvas, time, sun);
+                });
+        },
+        still,
+    )
+}
+
+/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
+/// much of the picture the subject fills, and write `path.txt` with the description and verify
+/// numbers.
 pub fn record(
     spec: &'static Spec,
     path: &Path,
@@ -254,32 +404,33 @@ pub fn record(
     zoom_out: f64,
 ) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
+    let mut tally = Tally::default();
+    let mut rendering = Duration::ZERO;
+    let mut light = None;
     let outcome = drive(
         spec,
         seconds,
         budget,
         |canvas, time| {
-            let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
-            camera.distance *= zoom_out;
-            if let Some(focus) = canvas.focus {
-                camera.target = focus;
-            }
-            let mut canvas = Some(canvas);
-            capture.frame(
-                |ui| {
-                    let canvas = canvas.take().unwrap_or_default();
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show_inside(ui, |ui| {
-                            look::paint(ui, spec.name, spec.about, &camera, canvas, time);
-                        });
-                },
-                None,
-            )
+            let camera = shot(spec, &canvas, time, zoom_out);
+            let sun = *light.get_or_insert_with(|| key_light(spec, &canvas, seconds));
+            tally.add(Framing::of(&camera, &canvas));
+            let start = Instant::now();
+            render(&mut capture, spec, &camera, canvas, time, sun, None)?;
+            rendering += start.elapsed();
+            Ok(())
         },
         true,
     )?;
+    let frames = capture.frames.max(1) as f64;
+    let start = Instant::now();
     capture.finish()?;
+    println!(
+        "    render {:.1} ms per frame, encoder flush {:.1} s",
+        1000.0 * rendering.as_secs_f64() / frames,
+        start.elapsed().as_secs_f64()
+    );
+    println!("    {}", tally.report());
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
@@ -297,6 +448,34 @@ pub fn record(
         ),
     )?;
     Ok(outcome)
+}
+
+/// Render the state of `spec` at `at` seconds to the PNG `path`, the camera `zoom_out` times
+/// farther than the scene view.
+pub fn still(
+    spec: &'static Spec,
+    path: &Path,
+    at: f64,
+    budget: f64,
+    zoom_out: f64,
+) -> Result<Framing> {
+    let mut last = None;
+    let keep = |canvas: Canvas, time: f64| {
+        last = Some((canvas, time));
+        Ok(())
+    };
+    let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
+    if let Some(reason) = outcome.halted {
+        return Err(reason.into());
+    }
+    let (canvas, time) = last.ok_or("the scene drew no frame")?;
+    let camera = shot(spec, &canvas, time, zoom_out);
+    let sun = key_light(spec, &canvas, spec.seconds);
+    let framing = Framing::of(&camera, &canvas);
+    let mut capture = Capture::stills()?;
+    render(&mut capture, spec, &camera, canvas, time, sun, Some(path))?;
+    capture.finish()?;
+    Ok(framing)
 }
 
 #[cfg(test)]
@@ -328,20 +507,26 @@ mod tests {
         }
     }
 
-    /// Spends 20 ms per step asleep, or 20 ms of CPU time when `busy`.
+    /// Spends `seconds` of process CPU time.
+    fn spin(seconds: f64) {
+        let until = cpu_seconds() + seconds;
+        while cpu_seconds() < until {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// Spends `pause` per step asleep, or as CPU time when `busy`.
     struct Load {
         busy: bool,
+        pause: f64,
     }
 
     impl Scene for Load {
         fn step(&mut self, _dt: f64) -> Result<()> {
             if self.busy {
-                let until = cpu_seconds() + 0.02;
-                while cpu_seconds() < until {
-                    std::hint::spin_loop();
-                }
+                spin(self.pause);
             } else {
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_secs_f64(self.pause));
             }
             Ok(())
         }
@@ -360,13 +545,46 @@ mod tests {
 
     const SLEEPER: Spec = Spec {
         name: "sleeper",
-        build: || Ok(Box::new(Load { busy: false })),
+        build: || {
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.02,
+            }))
+        },
         ..FAULTY
+    };
+
+    /// Backstop past any CPU share a loaded box leaves a test, so only the CPU budget halts.
+    const PATIENT: Limits = Limits {
+        backstop: 1000.0,
+        ..Limits::DEFAULT
+    };
+
+    const PATIENT_SLEEPER: Spec = Spec {
+        name: "patient sleeper",
+        limits: PATIENT,
+        ..SLEEPER
+    };
+
+    /// A sleeper whose backstop is one budget of wall.
+    const TIGHT_SLEEPER: Spec = Spec {
+        name: "tight sleeper",
+        limits: Limits {
+            backstop: 1.0,
+            ..Limits::DEFAULT
+        },
+        ..SLEEPER
     };
 
     const SPINNER: Spec = Spec {
         name: "spinner",
-        build: || Ok(Box::new(Load { busy: true })),
+        limits: PATIENT,
+        build: || {
+            Ok(Box::new(Load {
+                busy: true,
+                pause: 0.02,
+            }))
+        },
         ..FAULTY
     };
 
@@ -376,30 +594,98 @@ mod tests {
         ..SLEEPER
     };
 
-    /// Runs in a child process, so no other test's CPU time lands in the budget.
-    #[test]
-    fn budgets_count_cpu_time_and_gpu_scenes_wall_time() {
+    /// Builds in 0.4 s of CPU time, then steps instantly.
+    const SLOW_BUILD: Spec = Spec {
+        name: "slow build",
+        build: || {
+            spin(0.4);
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.0,
+            }))
+        },
+        ..FAULTY
+    };
+
+    /// Builds in 0.4 s asleep, as a GPU scene waiting on a pipeline compile.
+    const GPU_SLOW_BUILD: Spec = Spec {
+        name: "gpu slow build",
+        gpu: true,
+        build: || {
+            std::thread::sleep(Duration::from_millis(400));
+            Ok(Box::new(Load {
+                busy: false,
+                pause: 0.0,
+            }))
+        },
+        ..FAULTY
+    };
+
+    const OVERDUE_BUILD: Spec = Spec {
+        name: "overdue build",
+        limits: Limits {
+            build_budget: 0.2,
+            ..Limits::DEFAULT
+        },
+        ..GPU_SLOW_BUILD
+    };
+
+    /// True in a child process that runs `test` alone, so no other test's CPU time lands in a
+    /// budget; outside it, runs that child, asserts it passed and returns false.
+    fn in_child(test: &str) -> bool {
         const CHILD: &str = "MOLLA_EXAMPLES_BUDGET_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "harness::run::tests::budgets_count_cpu_time_and_gpu_scenes_wall_time",
-                    "--exact",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "budget child failed:\n{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                &format!("harness::run::tests::{test}"),
+                "--exact",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{test} child failed:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    #[test]
+    fn builds_have_their_own_wall_budget() {
+        if !in_child("builds_have_their_own_wall_budget") {
             return;
         }
         let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
-        let asleep = verify(&SLEEPER, 1.0, 0.3).unwrap();
+        let slow = verify(&SLOW_BUILD, 1.0, 0.3).unwrap();
+        assert!(slow.pass(), "{}", halted(&slow));
+        assert!(
+            slow.build_cpu >= 0.4 && slow.cpu < 0.3,
+            "{} {}",
+            slow.build_cpu,
+            slow.cpu
+        );
+        let gpu = verify(&GPU_SLOW_BUILD, 1.0, 0.3).unwrap();
+        assert!(gpu.pass(), "{}", halted(&gpu));
+        assert!(gpu.build_wall >= 0.4 && gpu.wall < 0.3);
+        let overdue = verify(&OVERDUE_BUILD, 1.0, 0.3).unwrap();
+        assert!(!overdue.pass() && halted(&overdue).contains("build budget"));
+        assert!(overdue.build_wall >= 0.2 && overdue.build_wall < 0.4);
+        let named = |c: &&Check| c.line().contains("build finished in budget");
+        assert!(overdue.checks.iter().find(named).is_some_and(|c| !c.pass()));
+    }
+
+    #[test]
+    fn budgets_count_cpu_time_and_gpu_scenes_wall_time() {
+        if !in_child("budgets_count_cpu_time_and_gpu_scenes_wall_time") {
+            return;
+        }
+        let halted = |o: &Outcome| o.halted.clone().unwrap_or_default();
+        let asleep = verify(&PATIENT_SLEEPER, 1.0, 0.3).unwrap();
         assert!(asleep.pass(), "{}", halted(&asleep));
         assert!(
             asleep.wall > 0.3 && asleep.cpu < 0.3,
@@ -408,11 +694,68 @@ mod tests {
             asleep.cpu
         );
         let busy = verify(&SPINNER, 1.0, 0.3).unwrap();
-        assert!(!busy.pass() && halted(&busy).contains("CPU budget"));
+        assert!(
+            !busy.pass() && halted(&busy).contains("CPU budget") && busy.cpu >= 0.3,
+            "{} after {} s CPU, {} s wall",
+            halted(&busy),
+            busy.cpu,
+            busy.wall
+        );
         let gpu = verify(&GPU_SLEEPER, 1.0, 0.3).unwrap();
         assert!(!gpu.pass() && halted(&gpu).contains("wall budget"));
         let blocked = verify(&SLEEPER, 1.0, 0.3 / BACKSTOP).unwrap();
         assert!(!blocked.pass() && halted(&blocked).contains("wall backstop"));
+        let tight = verify(&TIGHT_SLEEPER, 1.0, 0.3).unwrap();
+        assert!(!tight.pass() && halted(&tight).contains("wall backstop"));
+    }
+
+    /// Set when a `Lingering` scene is dropped.
+    static LINGERING_DROPPED: AtomicBool = AtomicBool::new(false);
+
+    /// Spends 0.5 s asleep per step, as a GPU scene waiting on its device, and records its drop.
+    struct Lingering;
+
+    impl Scene for Lingering {
+        fn step(&mut self, _dt: f64) -> Result<()> {
+            std::thread::sleep(Duration::from_millis(500));
+            Ok(())
+        }
+        fn draw(&self, _canvas: &mut Canvas) {}
+        fn sample(&self) -> Result<Sample> {
+            Ok(Sample {
+                finite: true,
+                energy: None,
+                clearance: None,
+            })
+        }
+        fn checks(&self) -> Vec<Check> {
+            Vec::new()
+        }
+    }
+
+    impl Drop for Lingering {
+        fn drop(&mut self) {
+            LINGERING_DROPPED.store(true, Ordering::SeqCst);
+        }
+    }
+
+    const LINGERING: Spec = Spec {
+        name: "lingering",
+        gpu: true,
+        build: || Ok(Box::new(Lingering)),
+        ..FAULTY
+    };
+
+    #[test]
+    fn a_halted_run_returns_after_its_scene_is_dropped() {
+        let halted = verify(&LINGERING, 1.0, 0.3).unwrap();
+        let reason = halted.halted.clone().unwrap_or_default();
+        assert!(!halted.pass() && reason.contains("wall budget"), "{reason}");
+        assert!(
+            LINGERING_DROPPED.load(Ordering::SeqCst),
+            "the run returned with its scene still stepping"
+        );
+        assert!(halted.wall < 0.45, "{} s of wall", halted.wall);
     }
 
     const FAULTY: Spec = Spec {
@@ -421,7 +764,7 @@ mod tests {
         look_for: "",
         view: View::Fixed(camera([0.0; 3], 1.0, 0.0, 0.0)),
         seconds: 1.0,
-        budget: BUDGET,
+        limits: Limits::DEFAULT,
         gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };

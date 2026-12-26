@@ -9,11 +9,11 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "tractor_pull",
-    about: "Four-wheel-drive tractor with locked differentials dragging a 3.5 t trailer on locked brush tyres across a field (molla-vehicle driveline, drawbar on two ball joints).",
+    about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across a field.",
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 18.0, 2.2, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 14.5, 2.2, 0.38)),
     seconds: 12.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -232,9 +232,9 @@ impl Scene for Pull {
         for k in -14..=14 {
             let z = k as f64 * row;
             let colour = if k % 2 == 0 {
-                palette::mix(palette::SAND, palette::BRICK, 0.35)
+                palette::EARTH
             } else {
-                palette::mix(palette::LIME, palette::GRAPHITE, 0.45)
+                palette::CROP
             };
             canvas.quad(
                 [

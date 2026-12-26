@@ -1,7 +1,7 @@
 //! Image panels composited beside the 3-D view: sensor images, range maps and plots.
 
 use super::look::palette;
-use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
+use eframe::egui::{self, Color32, FontId, Rect, TextureOptions};
 
 /// Fill of pixels that hold no value (misses, NaN, out of plot).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
@@ -16,7 +16,12 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn new(title: impl Into<String>, width: usize, height: usize, pixels: Vec<Color32>) -> Self {
+    pub fn new(
+        title: impl Into<String>,
+        width: usize,
+        height: usize,
+        pixels: Vec<Color32>,
+    ) -> Self {
         assert_eq!(pixels.len(), width * height, "panel pixel count");
         Self {
             title: title.into(),
@@ -119,9 +124,30 @@ pub fn turbo(t: f64) -> Color32 {
         (v.clamp(0.0, 1.0) * 255.0).round() as u8
     };
     Color32::from_rgb(
-        poly([0.13572138, 4.61539260, -42.66032258, 132.13108234, -152.94239396, 59.28637943]),
-        poly([0.09140261, 2.19418839, 4.84296658, -14.18503333, 4.27729857, 2.82956604]),
-        poly([0.10667330, 12.64194608, -60.58204836, 110.36276771, -89.90310912, 27.34824973]),
+        poly([
+            0.13572138,
+            4.61539260,
+            -42.66032258,
+            132.13108234,
+            -152.94239396,
+            59.28637943,
+        ]),
+        poly([
+            0.09140261,
+            2.19418839,
+            4.84296658,
+            -14.18503333,
+            4.27729857,
+            2.82956604,
+        ]),
+        poly([
+            0.10667330,
+            12.64194608,
+            -60.58204836,
+            110.36276771,
+            -89.90310912,
+            27.34824973,
+        ]),
     )
 }
 
@@ -141,7 +167,8 @@ pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
     let cell = egui::vec2(area.width() / columns as f32, area.height() / rows as f32);
     (0..count)
         .map(|i| {
-            let min = area.min + egui::vec2((i % columns) as f32 * cell.x, (i / columns) as f32 * cell.y);
+            let min =
+                area.min + egui::vec2((i % columns) as f32 * cell.x, (i / columns) as f32 * cell.y);
             Rect::from_min_size(min, cell)
         })
         .collect()
@@ -170,13 +197,14 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        painter.text(
-            egui::pos2(image.left(), cell.top() + 2.0),
-            Align2::LEFT_TOP,
-            &panel.title,
-            FontId::monospace(17.0),
-            Color32::from_rgb(196, 206, 222),
-        );
+        let colour = Color32::from_rgb(214, 221, 231);
+        let title =
+            |size| painter.layout_no_wrap(panel.title.clone(), FontId::monospace(size), colour);
+        let mut line = title(18.0);
+        if line.size().x > cell.width() {
+            line = title((18.0 * cell.width() / line.size().x).max(11.0));
+        }
+        painter.galley(egui::pos2(image.left(), cell.top()), line, colour);
     }
 }
 

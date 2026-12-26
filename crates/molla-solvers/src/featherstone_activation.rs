@@ -296,6 +296,9 @@ impl FeatherstoneSolver {
             self.contact_forces.clear();
             cpu_step(
                 self.integrator,
+                &self.symplectic,
+                &mut self.symplectic_stats,
+                &mut self.implicit_stats,
                 model,
                 &scratch,
                 control,
@@ -310,6 +313,7 @@ impl FeatherstoneSolver {
                 &mut mass_seed,
                 defer_constraints,
                 &mut self.row_stats,
+                self.momentum_transport.then_some(&mut self.rk4_trace),
             )?;
             constraints(self, &scratch, output, sub_dt, &mask, &mass_seed)?;
             for reading in &mut self.contact_forces {
@@ -362,6 +366,9 @@ impl FeatherstoneSolver {
             self.contact_forces.clear();
             cpu_step(
                 self.integrator,
+                &self.symplectic,
+                &mut self.symplectic_stats,
+                &mut self.implicit_stats,
                 model,
                 &scratch,
                 control,
@@ -376,6 +383,7 @@ impl FeatherstoneSolver {
                 &mut crate::joint_mass::MassSeed::new(model),
                 false,
                 &mut self.row_stats,
+                self.momentum_transport.then_some(&mut self.rk4_trace),
             )?;
             for reading in &mut self.contact_forces {
                 reading.sample_dt = sub_dt;

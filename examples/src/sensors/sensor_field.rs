@@ -16,14 +16,14 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_field",
-    about: "Rover sensors on deformables: a VBD jelly cube, VBD cloth draped on a crate and MPM sand poured into a heap.",
+    about: "A rover's camera and laser scanner watch jelly, cloth and pouring sand move.",
     look_for: "the camera, depth and segmentation panels show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the LiDAR rings bend over all three, and each keeps its own segmentation colour.",
     view: View::Orbit {
         start: camera([0.0, 0.2, 0.0], 8.5, 0.6, 0.5),
         rate: 0.03,
     },
     seconds: 16.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: true,
     build,
 };
@@ -354,7 +354,7 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_iterations(12)
             .with_contact_stiffness(6.0e4),
     )?;
-    let engine = molla_granular::engine()?;
+    let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
     let sand = sand(&engine)?;
     let sensors = sensors(engine)?;
     let mut field = Field {

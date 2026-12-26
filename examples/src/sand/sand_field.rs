@@ -4,11 +4,14 @@ use molla_granular::{BodyId, DrivenWheel, GranularConfig, GranularMaterial, Mate
 
 pub const SPEC: Spec = Spec {
     name: "sand_field",
-    about: "A four-wheel cart driven at 25% slip down a 24 m x 3.5 m two-tone sand bed on the sparse grid (molla-granular driven wheels).",
+    about: "A cart drives down a 24 m bed of sand with its wheels slipping and presses two ruts into it.",
     look_for: "two ruts pressed through the light top layer into the dark sand below; the grid only holds blocks around the grains.",
     view: View::Fixed(camera([2.0, 0.1, 1.75], 6.0, 0.62, 0.42)),
     seconds: 21.2,
-    budget: 2000.0,
+    limits: Limits {
+        budget: 2000.0,
+        ..Limits::DEFAULT
+    },
     gpu: true,
     build,
 };

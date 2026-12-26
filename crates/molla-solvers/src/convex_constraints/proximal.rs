@@ -1,6 +1,6 @@
 //! Proximal-point passes that drive regularized rows to their exact targets.
 
-use molla_core::Result;
+use molla_core::{Error, Result};
 use molla_math::Real;
 
 use super::ConvexSolverConfig;
@@ -52,10 +52,11 @@ fn verdict(residual: Real, before: Real, settled: Real, tolerance: Real) -> (boo
 /// Solve rows prepared by [`ConstraintRows::prepare_direct`] so that rows
 /// marked `hard` meet their targets: every pass shifts the hard targets by
 /// `R f` of the previous pass, a proximal-point iteration on the dual that
-/// starts from `f = 0` and so leaves redundant rows with the least
-/// `R`-weighted force. A pass whose residual stays above `SLOW` of the last
-/// one scales every hard disk row's `R` by `SHRINK`, down to `SHARPEST` of
-/// its prepared value; the prepared `R` is restored on return. `start` seeds
+/// starts from `centre`, or `f = 0` without one, and so leaves redundant rows
+/// with the force nearest it in the `R`-weighted norm. A pass whose residual
+/// stays above `SLOW` of the last one scales every hard disk row's `R` by
+/// `SHRINK`, down to `SHARPEST` of its prepared value. The prepared `R`, `D`
+/// and targets are restored on every return, errors included. `start` seeds
 /// the first pass's iterate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_exact(
@@ -66,14 +67,19 @@ pub(crate) fn solve_exact(
     qacc_smooth: &[Real],
     qfrc_smooth: &[Real],
     start: Option<&[Real]>,
+    centre: Option<&[Real]>,
     passes: usize,
     tolerance: Real,
     out: &mut ConstraintSolution,
     scratch: &mut Scratch,
 ) -> Result<ExactSolveStats> {
     let n = rows.nefc();
+    let mut previous = match centre {
+        None => vec![0.0; n],
+        Some(force) if force.len() == n && force.iter().all(|f| f.is_finite()) => force.to_vec(),
+        Some(_) => return Err(Error::Solver("invalid proximal centre".into())),
+    };
     let target = rows.aref.clone();
-    let mut previous = vec![0.0; n];
     let mut warm: Option<Vec<Real>> = start.map(<[Real]>::to_vec);
     let mut stats = ExactSolveStats::default();
     let mut history = [Real::INFINITY; 2];
@@ -89,67 +95,73 @@ pub(crate) fn solve_exact(
         disk[blk.row + 1] = hard[blk.row + 1];
     }
     let mut sharpness: Real = 1.0;
-    for pass in 0..passes.max(1) {
-        for i in 0..n {
-            rows.aref[i] = target[i]
-                + if hard[i] {
-                    rows.r[i] * previous[i]
-                } else {
-                    0.0
-                };
-        }
-        solve_with_scratch(
-            config,
-            mass,
-            rows,
-            qacc_smooth,
-            qfrc_smooth,
-            warm.as_deref(),
-            out,
-            scratch,
-        )?;
-        stats.passes = pass + 1;
-        stats.newton_iterations += out.stats.iterations;
-        let own = |i: usize| target[i].abs().max(rows.diag_a[i] * out.force[i].abs());
-        let floor = FLOOR
-            * (0..n)
-                .filter(|&i| out.force[i] != 0.0)
-                .map(own)
-                .fold(MINVAL, Real::max);
-        if pass == 0 {
-            first = (0..n).map(|i| own(i).max(floor)).collect();
-        }
-        let shift = |i: usize| rows.r[i] * (out.force[i] - previous[i]).abs();
-        let worst = |scale: &dyn Fn(usize) -> Real| {
-            (0..n)
-                .filter(|&i| hard[i])
-                .map(|i| shift(i) / scale(i))
-                .fold(0.0, Real::max)
-        };
-        stats.residual = worst(&|i| own(i).max(floor));
-        let settled = worst(&|i| first[i]);
-        let (stop, stalled, converged) = verdict(stats.residual, history[0], settled, tolerance);
-        stats.stalled = stalled;
-        stats.converged = converged;
-        let slow = pass > 0 && stats.residual > SLOW * history[1];
-        history = [history[1], stats.residual];
-        previous.copy_from_slice(&out.force);
-        if stop {
-            break;
-        }
-        if slow && sharpness > SHARPEST {
-            sharpness = (sharpness * SHRINK).max(SHARPEST);
-            for i in (0..n).filter(|&i| disk[i]) {
-                rows.r[i] = sharpness * prepared.0[i];
-                rows.d[i] = 1.0 / rows.r[i];
+    let solved = 'passes: {
+        for pass in 0..passes.max(1) {
+            for i in 0..n {
+                rows.aref[i] = target[i]
+                    + if hard[i] {
+                        rows.r[i] * previous[i]
+                    } else {
+                        0.0
+                    };
             }
+            if let Err(error) = solve_with_scratch(
+                config,
+                mass,
+                rows,
+                qacc_smooth,
+                qfrc_smooth,
+                warm.as_deref(),
+                out,
+                scratch,
+            ) {
+                break 'passes Err(error);
+            }
+            stats.passes = pass + 1;
+            stats.newton_iterations += out.stats.iterations;
+            let own = |i: usize| target[i].abs().max(rows.diag_a[i] * out.force[i].abs());
+            let floor = FLOOR
+                * (0..n)
+                    .filter(|&i| out.force[i] != 0.0)
+                    .map(own)
+                    .fold(MINVAL, Real::max);
+            if pass == 0 {
+                first = (0..n).map(|i| own(i).max(floor)).collect();
+            }
+            let shift = |i: usize| rows.r[i] * (out.force[i] - previous[i]).abs();
+            let worst = |scale: &dyn Fn(usize) -> Real| {
+                (0..n)
+                    .filter(|&i| hard[i])
+                    .map(|i| shift(i) / scale(i))
+                    .fold(0.0, Real::max)
+            };
+            stats.residual = worst(&|i| own(i).max(floor));
+            let settled = worst(&|i| first[i]);
+            let (stop, stalled, converged) =
+                verdict(stats.residual, history[0], settled, tolerance);
+            stats.stalled = stalled;
+            stats.converged = converged;
+            let slow = pass > 0 && stats.residual > SLOW * history[1];
+            history = [history[1], stats.residual];
+            previous.copy_from_slice(&out.force);
+            if stop {
+                break;
+            }
+            if slow && sharpness > SHARPEST {
+                sharpness = (sharpness * SHRINK).max(SHARPEST);
+                for i in (0..n).filter(|&i| disk[i]) {
+                    rows.r[i] = sharpness * prepared.0[i];
+                    rows.d[i] = 1.0 / rows.r[i];
+                }
+            }
+            warm = Some(out.qacc.clone());
         }
-        warm = Some(out.qacc.clone());
-    }
+        Ok(stats)
+    };
     rows.aref.copy_from_slice(&target);
     rows.r.copy_from_slice(&prepared.0);
     rows.d.copy_from_slice(&prepared.1);
-    Ok(stats)
+    solved
 }
 
 #[cfg(test)]
@@ -216,6 +228,7 @@ mod tests {
             &[0.0; 4],
             &[0.0; 4],
             None,
+            None,
             32,
             1e-10,
             &mut out,
@@ -232,5 +245,49 @@ mod tests {
             a[1] + coupling * a[3] - target[3],
         ];
         assert!(slip.iter().all(|s| s.abs() < 1e-10), "{slip:?}");
+    }
+    #[test]
+    fn a_pass_that_fails_restores_the_prepared_rows_and_targets() {
+        use super::super::{ConstraintSolverKind, FrictionCone, TreeWork};
+        let mut mass = TreeMass::new(&[-1, -1]).unwrap();
+        for k in 0..2 {
+            mass.add(k, k, 1.0);
+        }
+        mass.factor().unwrap();
+        let mut rows = ConstraintRows::new(2, FrictionCone::Elliptic);
+        rows.add_disk([&[(0, 1.0)], &[(1, 1.0)]], 1e3, 0).unwrap();
+        rows.prepare_direct(
+            &mass,
+            &[1.0, 0.5],
+            &[0.0; 2],
+            &[1e-6; 2],
+            &mut TreeWork::default(),
+        )
+        .unwrap();
+        let prepared = (rows.aref.clone(), rows.r.clone(), rows.d.clone());
+        assert!(prepared.1.iter().all(|&r| r > 0.0), "{prepared:?}");
+        let config = ConvexSolverConfig {
+            solver: ConstraintSolverKind::Newton,
+            ..ConvexSolverConfig::default()
+        };
+        let solved = solve_exact(
+            &config,
+            &mass,
+            &mut rows,
+            &[true; 2],
+            &[0.0; 1],
+            &[0.0; 2],
+            None,
+            Some(&[2.0, -1.0]),
+            8,
+            1e-10,
+            &mut ConstraintSolution::default(),
+            &mut Scratch::default(),
+        );
+        assert!(solved.is_err(), "{solved:?}");
+        assert_eq!(
+            (rows.aref.clone(), rows.r.clone(), rows.d.clone()),
+            prepared
+        );
     }
 }
