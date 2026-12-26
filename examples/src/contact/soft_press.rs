@@ -11,10 +11,10 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "soft_press",
-    about: "Three rigid dies pressed into elastic pads. Hydroelastic contact spreads each load over a patch.",
+    about: "Three rigid dies press into elastic pads. The charts show the pressure under each one.",
     look_for: "the patch grows from a dot, a line and a ring as the load steps up; bright means high pressure.",
     view: View::Orbit {
-        start: camera([0.0, 0.8, 0.25], 3.4, -0.25, 0.55),
+        start: camera([0.0, 0.86, 0.25], 3.55, -0.25, 0.55),
         rate: 0.045,
     },
     seconds: 13.0,
@@ -466,7 +466,7 @@ impl Scene for SoftPress {
             canvas.cylinder(shoulder, bracket, 0.03, palette::IVORY);
         }
         canvas.text(format!(
-            "{:6.1} N held   force N   closed form   depth mm   patch cm2",
+            "{:6.1} N load   force N   closed form   depth mm   patch cm2",
             load(self.time)
         ));
         for (s, name) in self.stations.iter().zip(["ball", "bar ", "ring"]) {
