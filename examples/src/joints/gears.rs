@@ -84,6 +84,84 @@ impl Spur {
         }
         parts
     }
+
+    fn base(&self, gear: Toothed) -> f64 {
+        self.pitch(gear.teeth) * self.pressure.cos()
+    }
+
+    /// Length of the line of action from the pitch point to the tip of `gear` (m).
+    fn beyond_pitch(&self, gear: Toothed) -> f64 {
+        let r = self.pitch(gear.teeth);
+        let tip = r + self.module * if gear.internal { -0.9 } else { 1.0 };
+        let base = self.base(gear);
+        ((tip * tip - base * base).sqrt() - r * self.pressure.sin()).abs()
+    }
+
+    /// Facets of the involute part of a flank; the sag is a length (m).
+    pub fn facets(&self, gear: Toothed) -> Facets {
+        let half = |rho: f64| {
+            if gear.internal {
+                PI / gear.teeth as f64 - self.half_angle(gear.teeth, rho, -self.slack)
+            } else {
+                self.half_angle(gear.teeth, rho, self.slack)
+            }
+        };
+        let at = |rho: f64| Vec3::new(half(rho).cos(), half(rho).sin(), 0.0) * rho;
+        let slices = self.slices(gear.teeth, gear.internal);
+        let ends = slices.iter().flat_map(|s| s.windows(2));
+        let base = self.base(gear);
+        let curved: Vec<_> = ends
+            .map(|w| [w[0].0.max(base), w[1].0])
+            .filter(|[low, high]| low < high)
+            .collect();
+        let chords: Vec<_> = curved
+            .iter()
+            .map(|&[low, high]| (at(high) - at(low)).normalize())
+            .collect();
+        let sag = curved.iter().zip(&chords).map(|(&[low, high], chord)| {
+            let middle = at(0.5 * (low + high)) - at(low);
+            middle.cross(*chord).length()
+        });
+        let turn = chords.windows(2).map(|c| c[0].angle_between(c[1]));
+        Facets {
+            sag: sag.fold(0.0, f64::max),
+            turn: turn.fold(0.0, f64::max),
+        }
+    }
+
+    /// See [`Bevel::lag`].
+    pub fn lag(&self, gear: Toothed, mate: Toothed, torque: f64) -> f64 {
+        let base = self.base(gear);
+        let play = 2.0 * self.slack / self.pitch(gear.teeth);
+        let facets = (self.facets(gear).sag + self.facets(mate).sag) / base;
+        play + facets + 2.0 * torque / (STIFFNESS * base * base)
+    }
+
+    /// See [`Bevel::ripple`].
+    pub fn ripple(&self, gear: Toothed, mate: Toothed) -> f64 {
+        let turn = 0.5 * self.facets(gear).turn.max(self.facets(mate).turn);
+        let away = self.beyond_pitch(gear).max(self.beyond_pitch(mate));
+        turn * away * (1.0 / self.base(gear) + 1.0 / self.base(mate))
+    }
+
+    /// See [`Bevel::passing_loss`].
+    pub fn passing_loss(&self, gear: Toothed, torque: f64) -> f64 {
+        (torque / self.base(gear)).powi(2) / STIFFNESS
+    }
+}
+
+/// A spur gear, with its teeth on the inside of a ring when `internal`.
+#[derive(Clone, Copy)]
+pub struct Toothed {
+    pub teeth: usize,
+    pub internal: bool,
+}
+
+pub const fn external(teeth: usize) -> Toothed {
+    Toothed {
+        teeth,
+        internal: false,
+    }
 }
 
 /// Hold the speed of `joint` at `target` with `gain` times the difference, up to `limit`.
