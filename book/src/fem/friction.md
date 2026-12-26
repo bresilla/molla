@@ -337,6 +337,16 @@ error-free product without `fma` is no way out: §15.7.5 lets a compiler
 reassociate and fuse, which undoes a Veltkamp split unless every
 intermediate passes the rounding barrier.
 
+`radial_gap` in `runtime_distance.wgsl` measures distance-row gaps the
+same way, \\( (b^2 - |d|^2) / (b + |d|) \\) with error-free squares and an
+`fma` remainder. On lavapipe a distance of 1.0001 to a bound of 1 exports
+the gap \\( 1.00011595 \cdot 10^{-4} \\) instead of
+\\( 1.00016594 \cdot 10^{-4} \\), bit for bit the unfused emulation, so
+its test takes \\( u (b^2 + |d|^2) / (b + |d|) + 3 u |g| \\) on software
+adapters and keeps exact equality on hardware. On a software adapter the
+compensation terms are zero anyway, so a loss in them shows only in the
+hardware run; a green lavapipe run of this test does not cover it.
+
 ## Why this is non-trivial
 
 Three reasons it isn't a simple copy-paste from particles:
