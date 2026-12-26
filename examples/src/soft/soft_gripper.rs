@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "Soft pads lift a rough ball and a slick one. Friction carries the rough ball; the slick one slips out.",
     look_for: "the pads bulge around the balls; the rough ball rides up and stays put through the sway, the slick one slides out and stays on its stand.",
     view: View::Orbit {
-        start: camera([0.0, 0.42, 0.0], 1.6, 0.32, 0.2),
+        start: camera([-0.05, 0.46, 0.0], 1.75, -0.8, 0.2),
         rate: 0.025,
     },
     seconds: 8.5,
@@ -40,6 +40,8 @@ const OPEN: f64 = 0.035;
 const SQUEEZE: f64 = 0.012;
 const LIFT: f64 = 0.3;
 const SWAY: f64 = 0.05;
+/// End of the last commanded motion (s).
+const SWAYED: f64 = 6.6;
 const DT: f64 = 1.0 / 480.0;
 
 struct SoftGripper {
@@ -63,7 +65,7 @@ fn ease(time: f64, from: f64, to: f64) -> f64 {
 /// Distance of the pad backs from the ball's axis, and offset of the carriers.
 fn path(time: f64) -> (f64, Vec3) {
     let gap = OPEN - (OPEN + SQUEEZE) * ease(time, 0.0, 1.2);
-    let window = ease(time, 3.4, 4.0) * (1.0 - ease(time, 6.0, 6.6));
+    let window = ease(time, 3.4, 4.0) * (1.0 - ease(time, 6.0, SWAYED));
     let sway = SWAY * window * (TAU * 0.7 * (time - 3.4)).sin();
     (
         BALL_RADIUS + gap + PAD.z,
@@ -294,8 +296,13 @@ impl Scene for SoftGripper {
             down.max(0.0)
         ));
         canvas.text(format!(
-            "weight of ball and pads           {:5.1} N",
-            self.pad_weight + 9.81 * BALL_MASS
+            "weight of ball and pads           {:5.1} N {}",
+            self.pad_weight + 9.81 * BALL_MASS,
+            if self.world.time < SWAYED {
+                "(moving)"
+            } else {
+                ""
+            }
         ));
         canvas.text(format!("rough ball slipped    {:6.2} mm", 1e3 * self.slip));
         canvas.text(format!(
