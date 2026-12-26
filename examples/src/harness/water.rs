@@ -3,7 +3,7 @@
 
 use super::Result;
 use super::checks::Check;
-use super::look::{Canvas, palette};
+use super::look::{Canvas, UNIT_SPHERE, palette};
 use super::rigid;
 use crate::render::draw::{Surface, Triangle};
 use eframe::egui::Color32;
@@ -15,10 +15,16 @@ use molla_solvers::rigid_world::RigidWorld;
 use molla_solvers::sph::{DfsphSettings, PressureSolver};
 use molla_solvers::sph_scene::SphRigidBody;
 use molla_solvers::{SphConfig, SphSimulation};
+use std::collections::HashMap;
 
 pub const WATER: Color32 = Color32::from_rgb(38, 112, 150);
 pub const FOAM: Color32 = Color32::from_rgb(226, 238, 242);
 const WATER_MATERIAL: f32 = 17.0;
+/// Radius at which the faces of a droplet enclose the volume of one particle (spacings).
+const DROPLET: f64 = 0.64;
+/// Crowding up to which a particle shows as a whole droplet, and from which it shows none.
+/// A film one particle thick has 2.2, its edge 1.52.
+const SPRAY: [f64; 2] = [0.75, 1.5];
 
 pub fn point(p: [f32; 3]) -> Vec3 {
     Vec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]))
@@ -246,7 +252,56 @@ fn trilinear(grid: &SdfGrid, values: &[f64], p: Vec3) -> f64 {
     value
 }
 
-/// Draw the water surface over the particles, whitened where it moves fast.
+/// Kernel weight of the other particles within two spacings of each particle.
+fn crowding(look: &Look, positions: &[[f32; 3]]) -> Vec<f64> {
+    let radius = 2.0 * look.spacing;
+    let cell = |p: &[f32; 3]| {
+        ((point(*p) - look.min) / radius)
+            .floor()
+            .to_array()
+            .map(|x| x as i32)
+    };
+    let mut cells: HashMap<[i32; 3], Vec<usize>> = HashMap::new();
+    for (i, p) in positions.iter().enumerate() {
+        cells.entry(cell(p)).or_default().push(i);
+    }
+    let weight = |i: usize, j: usize| {
+        let q = (point(positions[i]) - point(positions[j])).length_squared() / (radius * radius);
+        if i == j {
+            0.0
+        } else {
+            (1.0 - q).max(0.0).powi(3)
+        }
+    };
+    (0..positions.len())
+        .map(|i| {
+            let c = cell(&positions[i]);
+            (0..27)
+                .filter_map(|k| {
+                    cells.get(&[c[0] + k % 3 - 1, c[1] + k / 3 % 3 - 1, c[2] + k / 9 - 1])
+                })
+                .flatten()
+                .map(|&j| weight(i, j))
+                .sum()
+        })
+        .collect()
+}
+
+/// Loose particles and the radius of the droplet each one shows, shrinking to none as others
+/// crowd in.
+fn spray(look: &Look, positions: &[[f32; 3]]) -> Vec<(usize, f64)> {
+    let [whole, none] = SPRAY;
+    crowding(look, positions)
+        .into_iter()
+        .map(|crowd| ((none - crowd) / (none - whole)).clamp(0.0, 1.0))
+        .enumerate()
+        .filter(|&(_, share)| share > 0.0)
+        .map(|(i, share)| (i, share * DROPLET * look.spacing))
+        .collect()
+}
+
+/// Draw the water surface over the particles, whitened where it moves fast, and loose particles
+/// as droplets.
 pub fn draw_water(
     canvas: &mut Canvas,
     look: &Look,
@@ -265,13 +320,16 @@ pub fn draw_water(
     };
     let normals: Vec<Vec3> = mesh.vertices.iter().map(|&p| normal(p)).collect();
     let [calm, white] = look.foam;
+    let tint = |speed: f64| {
+        let foam = ((speed - calm) / (white - calm)).clamp(0.0, 1.0);
+        palette::mix(WATER, FOAM, foam * foam)
+    };
     for t in &mesh.indices {
         let i = t.map(|k| k as usize);
         let p = i.map(|k| mesh.vertices[k]);
         let n = i.map(|k| normals[k]);
         let centre = (p[0] + p[1] + p[2]) / 3.0;
-        let foam = ((trilinear(&grid, &speed, centre) - calm) / (white - calm)).clamp(0.0, 1.0);
-        let color = palette::mix(WATER, FOAM, foam * foam);
+        let color = tint(trilinear(&grid, &speed, centre));
         let outward = n[0] + n[1] + n[2];
         let (front, front_n) = if (p[1] - p[0]).cross(p[2] - p[0]).dot(outward) >= 0.0 {
             (p, n)
@@ -291,6 +349,21 @@ pub fn draw_water(
                 }),
             });
         }
+    }
+    for (i, radius) in spray(look, positions) {
+        let centre = point(positions[i]);
+        let color = tint(point(velocities[i]).length());
+        canvas
+            .triangles
+            .extend(UNIT_SPHERE.iter().map(|&normals| Triangle {
+                p: normals.map(|n| centre + n * radius),
+                color,
+                material: WATER_MATERIAL,
+                surface: Some(Surface {
+                    normals,
+                    uv: [[0.0; 2]; 3],
+                }),
+            }));
     }
 }
 
@@ -452,6 +525,71 @@ impl Fluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const FILM: Look = Look {
+        spacing: 0.02,
+        min: Vec3::ZERO,
+        max: Vec3::new(0.4, 0.4, 0.3),
+        foam: [1.0, 2.0],
+    };
+
+    #[test]
+    fn a_lone_particle_shows_wherever_it_sits_on_the_grid() {
+        for k in 0..64 {
+            let step = [k % 4, k / 4 % 4, k / 16].map(|n| 0.2 + 0.006 * n as f32);
+            let mut canvas = Canvas::default();
+            draw_water(&mut canvas, &FILM, &[step], &[[0.0; 3]]);
+            let centre = point(step);
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                for side in [axis, -axis] {
+                    let reach = canvas
+                        .triangles
+                        .iter()
+                        .flat_map(|t| t.p)
+                        .map(|p| (p - centre).dot(side))
+                        .fold(0.0, f64::max);
+                    assert!((reach - 0.0128).abs() < 1e-3, "{reach} m at {step:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn droplets_fade_out_as_particles_crowd_in() {
+        let radii = |positions: &[[f32; 3]]| spray(&FILM, positions);
+        let line = |gap: f32| {
+            [
+                [0.1, 0.1, 0.1],
+                [0.1 + gap, 0.1, 0.1],
+                [0.1 - gap, 0.1, 0.1],
+            ]
+        };
+        assert_eq!(radii(&line(0.05)), [(0, 0.0128), (1, 0.0128), (2, 0.0128)]);
+        let close = radii(&line(0.015));
+        assert!(
+            close[0].0 == 0 && close[0].1 < 0.0045 && close[0].1 > 0.003,
+            "{close:?}"
+        );
+        let block = lattice([0.0; 3], [0.4, 0.2, 0.3], 0.02, |_| true);
+        assert!(radii(&block).is_empty());
+        let film = lattice([0.0; 3], [0.4, 0.02, 0.3], 0.02, |_| true);
+        assert_eq!(film.len(), 300);
+        assert_eq!(radii(&film).len(), 4);
+    }
+
+    #[test]
+    fn a_droplet_faces_outward_and_holds_one_particle() {
+        let (_, radius) = spray(&FILM, &[[0.2; 3]])[0];
+        let volume: f64 = UNIT_SPHERE
+            .iter()
+            .map(|t| t.map(|n| n * radius))
+            .map(|[a, b, c]| a.cross(b).dot(c) / 6.0)
+            .sum();
+        assert!(
+            (volume / FILM.spacing.powi(3) - 1.0).abs() < 0.01,
+            "{volume}"
+        );
+    }
 
     #[test]
     fn a_filled_lattice_meshes_as_its_box() {
