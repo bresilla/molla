@@ -661,31 +661,18 @@ impl Scene for Leaper {
         let i = self.next.min(self.leaps.len() - 1);
         let b = self.blocks;
         canvas.text(format!(
-            "leap {} of 2       gap {:.2} m, {:.0} cm up   robot 0.63 m long",
+            "leap {}   gap {:.2} m, {:.0} cm up   robot 0.63 m long",
             i + 1,
             b[i + 1].0 - b[i].1,
             100.0 * (b[i + 1].2 - b[i].2)
         ));
-        match self.flights.get(i) {
-            Some(f) => {
-                canvas.text(format!(
-                    "time in the air   {:4.2} s   off a thrown ball's path {:4.1} mm",
-                    f.lasted,
-                    1e3 * f.off_path
-                ));
-                canvas.text(format!(
-                    "landing           {}",
-                    f.miss.map_or("in flight".into(), |m| format!(
-                        "{:4.1} mm off the mark",
-                        1e3 * m
-                    ))
-                ));
-            }
-            None => {
-                canvas.text("time in the air   run-up");
-                canvas.text("landing           -");
-            }
-        }
+        let flight = self.flights.get(i);
+        canvas.text(format!(
+            "flight   {} s   {} mm off a thrown ball   landing {} mm off the mark",
+            reading(flight.map(|f| f.lasted), 4, 2),
+            reading(flight.map(|f| 1e3 * f.off_path), 4, 1),
+            reading(flight.and_then(|f| f.miss).map(|m| 1e3 * m), 4, 1)
+        ));
         let toll = self.tolls[i];
         let [push, air, land] = [toll.push, toll.air, toll.land].map(|part| {
             if part > 0.0 {
@@ -695,7 +682,7 @@ impl Scene for Leaper {
             }
         });
         let torque = |push: &str, air: &str, land: &str| {
-            format!("motor torque      push {push}   air {air}   landing {land}   of the limit")
+            format!("torque   push {push}   air {air}   landing {land}   of the limit")
         };
         canvas.reserve([torque("100 %", "100 %", "100 %")]);
         canvas.text(torque(&push, &air, &land));
