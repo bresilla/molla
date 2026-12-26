@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
     about: "A survey vehicle sweeps a seabed in three lanes and stitches its side-scan into a map.",
     look_for: "each pass adds a strip to the map on the right and fills the blind band under the previous one; the wreck, the pipe, the rocks and the posts stand out bright with black shadows pointing away from the vehicle, and the measured shadow lengths give the height of each post.",
     view: View::Orbit {
-        start: camera([-4.0, 2.0, 1.0], 30.0, -1.8, 0.5),
+        start: camera([-7.0, 2.0, 1.0], 30.0, -1.8, 0.5),
         rate: 0.03,
     },
     seconds: 13.4,
