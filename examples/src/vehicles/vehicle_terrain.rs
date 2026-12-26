@@ -1,5 +1,6 @@
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
+use crate::render::video_capture::FPS;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
 use molla_solvers::wheel_forces::WheelDesc;
@@ -11,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A rear-driven buggy steers a steady circle over rolling ground at 2 m/s.",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Fixed(camera([0.0, 0.35, 0.0], 4.3, 0.6, 0.24)),
-    seconds: 10.0,
+    seconds: 10.0 - SETTLE,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -225,7 +226,7 @@ fn build() -> Result<Box<dyn Scene>> {
             driven: !front,
         });
     }
-    Ok(Box::new(Vehicle {
+    let mut scene = Vehicle {
         world,
         field,
         chassis,
@@ -237,7 +238,12 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest_up: 1.0,
         airborne_frames: 0,
         time: 0.0,
-    }))
+    };
+    let frame = 1.0 / f64::from(FPS);
+    while scene.time < SETTLE - 1e-9 {
+        scene.step(frame)?;
+    }
+    Ok(Box::new(scene))
 }
 
 impl Vehicle {
@@ -442,17 +448,13 @@ impl Scene for Vehicle {
             "speed {speed:4.2} m/s   driven {:5.1} m",
             self.travelled
         ));
-        if self.time > SETTLE {
-            canvas.text(format!(
-                "gap between tyre and ground (mm)   front {:5.1} {:5.1}   rear {:5.1} {:5.1}",
-                gaps[0] * 1e3,
-                gaps[1] * 1e3,
-                gaps[2] * 1e3,
-                gaps[3] * 1e3
-            ));
-        } else {
-            canvas.text("settling onto the ground");
-        }
+        canvas.text(format!(
+            "gap between tyre and ground (mm)   front {:5.1} {:5.1}   rear {:5.1} {:5.1}",
+            gaps[0] * 1e3,
+            gaps[1] * 1e3,
+            gaps[2] * 1e3,
+            gaps[3] * 1e3
+        ));
         let View::Fixed(view) = SPEC.view else { return };
         canvas.camera = Some(crate::render::draw::Camera {
             target: chassis.position.with_y(0.45),
