@@ -41,9 +41,10 @@ camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` an
 ramps and banks, and `canvas.relief = true` leaves out the level floor.
 
 The key light stands to the left of the camera, set up for the middle of its path, with soft
-light from above and a bounce from the floor. The title comes from the scene name, `about` wraps
-under it and the HUD lines sit at the bottom left. Colours reach the screen close to the values
-the scene gives them, so mid-tone and saturated colours work best.
+light from above and a bounce from the floor. The title comes from the scene name, or from
+`look::TITLES` where the name does not say what is shown; `about` wraps under it and the HUD
+lines sit at the bottom left. Colours reach the screen close to the values the scene gives them,
+so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.

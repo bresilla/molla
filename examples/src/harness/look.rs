@@ -469,36 +469,89 @@ const ACRONYMS: [(&str, &str); 20] = [
     ("vbd", "VBD"),
 ];
 
-/// Titles of scenes whose names do not read as one.
-const TITLES: [(&str, &str); 28] = [
+/// Titles in plain words of scenes whose names do not say what is shown.
+const TITLES: [(&str, &str); 81] = [
+    ("ag_spray", "Orchard spraying"),
+    ("arm_ik", "Arm tracing a figure eight"),
+    ("arm_swarm", "100 arms"),
+    ("bale_loader", "Stacking straw bales"),
     ("boat_waves", "Boat in waves"),
+    ("brick_wall", "Wrecking ball and loose bricks"),
+    ("brush_locked_skid", "Sliding to a stop"),
+    ("cantilever_beams", "Bending beams"),
+    ("car_abs", "Braking with and without ABS"),
+    ("car_converter", "Automatic gearbox"),
+    ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
+    ("cartpole", "Cart and pole"),
     ("chain_stairs", "Chain down the stairs"),
-    ("convex_pile", "Pile of hollow shapes"),
+    ("cloth_swing", "Two swinging ribbons"),
+    ("cloth_table", "Tablecloth on a turning table"),
+    ("convex_pile", "Pile of odd shapes"),
+    ("cord_fringe", "A fringe of 90 cords"),
+    ("dam_break_boxes", "Dam break with crates"),
+    ("depth_to_mesh", "From depth images to a 3D surface"),
+    ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),
-    ("gear_train", "Planetary gears"),
+    ("drone_orchard", "Drone over an orchard"),
+    ("drone_payload", "Drone with a swinging load"),
+    ("flags", "Three flags in a gusting breeze"),
+    ("force_torque_wrist", "A robot that feels how hard it wipes"),
+    ("four_bar", "Four-bar linkage"),
+    ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
-    ("newtons_cradle", "Newton's cradle"),
+    ("ik_arm", "Arm reaching four targets"),
+    ("ilqr_arm", "7-joint arm reach"),
+    ("ilqr_cartpole", "Cartpole swing-up"),
+    ("imu_dead_reckoning", "Finding the way by feel alone"),
+    ("jelly_stairs", "Jelly on the stairs"),
+    ("learned_policy", "Learning to reach"),
+    ("lidar_mapping", "Mapping a yard with a lidar"),
+    ("long_chain", "Long chain on the GPU"),
+    ("newtons_cradle", "Newton's cradles"),
+    ("osc_arm", "Arm steering its tool"),
+    ("parallel_robot", "Delta robot drawing"),
+    ("planetary_lander", "Landing on the moon"),
+    ("quadrotor", "Quadrotor in a breeze"),
+    ("quadruped_walk", "Four-legged walker"),
+    ("radar_traffic", "Car radar in traffic"),
     ("ragdoll_stairs", "Ragdolls on the stairs"),
-    ("sand_castle", "Sand castles"),
+    ("robot_sorting_cell", "Sorting from a moving belt"),
+    ("robot_team", "Two arms, one beam"),
+    ("rover_climb", "Rover over tall blocks"),
+    ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),
-    ("sand_excavator", "Digger bucket"),
+    ("sand_excavator", "Digger bucket in sand"),
     ("sand_field", "Car on sand"),
     ("sand_footprint", "Shoe print"),
     ("sand_footprint_fine", "Footprint"),
     ("sand_impact", "Small ball impact"),
-    ("sand_impact_large", "Ball impact"),
+    ("sand_impact_large", "Balls into sand"),
     ("sand_mound", "Balls through sand"),
     ("sand_pour", "Sand cone"),
     ("sand_pour_large", "Pouring sand"),
     ("sand_silo", "Small silo"),
     ("sand_silo_deep", "Draining silo"),
-    ("sand_stamp", "Waffle stamp"),
+    ("sand_stamp", "Stamp in dry and damp sand"),
+    ("shape_morph", "Morphing solid"),
     ("slosh_tank", "Sloshing tanks"),
-    ("soft_press", "Pressing soft pads"),
+    ("soft_drop", "Soft cubes"),
+    ("soft_field_ruts", "Tracks in soft sand"),
+    ("sonar_seabed", "Mapping the seabed with sound"),
+    ("sonar_survey", "Underwater robot with sonar"),
+    ("suspension_course", "Bumpy course and a jump"),
+    ("tendon_hand", "Hand pulled by cables"),
+    ("throw_to_target", "An arm learns to throw"),
+    ("tracked_obstacles", "Tracked carrier on an obstacle course"),
+    ("tracked_skid_steer", "Tracked dozer"),
+    ("tractor_hst", "Tractor driven by oil"),
+    ("tractor_pto", "Tractor with a mower"),
+    ("truck_trailer", "Truck with a trailer"),
+    ("ultrasonic_barn", "Ultrasonic sensors in a barn"),
     ("vbd_cable", "Swinging cable"),
-    ("walking_linkage", "Walking machine"),
+    ("vehicle_terrain", "Buggy on rolling ground"),
     ("water_pour", "Pouring water"),
+    ("wheeled_balancer", "One push too many"),
 ];
 
 /// Example name in plain words: `arm_ik` reads "Arm IK".
@@ -712,10 +765,10 @@ mod tests {
 
     #[test]
     fn titles_read_as_plain_words() {
-        assert_eq!(plain_title("arm_ik"), "Arm IK");
-        assert_eq!(plain_title("sand_impact_large"), "Ball impact");
+        assert_eq!(plain_title("arm_ik"), "Arm tracing a figure eight");
+        assert_eq!(plain_title("sand_impact_large"), "Balls into sand");
         assert_eq!(plain_title("sand_wheel"), "Sand wheel");
-        assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
+        assert_eq!(plain_title("lidar_presets"), "LiDAR presets");
     }
 
     #[test]
