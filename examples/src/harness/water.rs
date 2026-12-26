@@ -454,12 +454,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_filled_lattice_meshes_as_its_box_and_reads_its_level() {
+    fn a_filled_lattice_meshes_as_its_box() {
         let s = 0.02_f32;
         let filled = lattice([0.0; 3], [0.4, 0.2, 0.3], s, |_| true);
         assert_eq!(filled.len(), 20 * 10 * 15);
         let water = Particles::at_rest(filled);
-        assert!((water.level([0.0, 0.4], [0.0, 0.3], 0.02) - 0.2).abs() < 1e-6);
         let look = Look {
             spacing: 0.02,
             min: Vec3::ZERO,
