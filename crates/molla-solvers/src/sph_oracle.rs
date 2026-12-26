@@ -1,12 +1,12 @@
 //! CPU reference for the WCSPH kernels in `shaders/sph.wgsl`.
 //!
 //! A brute-force `O(N²)` `f64` stepper with the same math as the GPU
-//! solver: cubic-spline WCSPH, Tait pressure, Monaghan viscosity, the
+//! solver: cubic-spline WCSPH, Tait pressure, physical and Monaghan viscosity, the
 //! granular Drucker-Prager stress, and Akinci rigid boundaries. It has
 //! no neighbour grid; it exists for parity tests and small checks.
 
 use crate::math::{Transform, Vec3};
-use crate::sph_scene::{SphConfig, SphWrench};
+use crate::sph_scene::{BOUNDARY_INSET, SphConfig, SphWrench};
 
 /// Cubic-spline kernel (Monaghan), 3-D normalisation, support `q < 2`.
 pub fn kernel_w(r: f64, h: f64) -> f64 {
@@ -47,6 +47,10 @@ pub fn tait_pressure(density: f64, rest_density: f64, b: f64, gamma: f64) -> f64
 }
 
 const STRESS_STAB_K: f64 = 16.0;
+/// Pair factor of the SPH Laplacian of the velocity from the kernel's radial derivative.
+const VISCOUS_PAIR: f64 = 2.0;
+/// Wall pair factor: each sample stands for a mirrored particle moving at `2 v_b - v_i`.
+const WALL_PAIR: f64 = 4.0;
 
 /// Brute-force `f64` WCSPH stepper mirroring `shaders/sph.wgsl`.
 ///
@@ -69,6 +73,10 @@ pub struct SphOracle {
     pub stress: Vec<[f64; 6]>,
     /// Force on each boundary sample from the last step.
     pub force: Vec<[f64; 3]>,
+    /// Moment about each boundary sample of its pair forces from the last step.
+    pub couple: Vec<[f64; 3]>,
+    /// Angular velocity of the body each boundary sample belongs to; zero for walls.
+    pub spin: Vec<[f64; 3]>,
     /// Smoothing length.
     pub h: f64,
     /// Fluid particle mass.
@@ -79,10 +87,12 @@ pub struct SphOracle {
     pub stiffness_b: f64,
     /// Tait exponent.
     pub gamma: f64,
-    /// Monaghan artificial-viscosity coefficient.
+    /// Kinematic viscosity of the fluid.
     pub viscosity: f64,
-    /// Akinci boundary viscosity coefficient.
+    /// Kinematic viscosity at the boundary samples.
     pub boundary_viscosity: f64,
+    /// Monaghan artificial-viscosity coefficient.
+    pub artificial_viscosity: f64,
     /// Gravity vector.
     pub gravity: [f64; 3],
     /// Domain box minimum corner.
@@ -113,6 +123,8 @@ impl SphOracle {
             pressure: vec![0.0; n],
             stress: vec![[0.0; 6]; n],
             force: vec![[0.0; 3]; n],
+            couple: vec![[0.0; 3]; n],
+            spin: vec![[0.0; 3]; n],
             h: cfg.h as f64,
             mass: cfg.particle_mass as f64,
             rest_density: cfg.rest_density as f64,
@@ -120,6 +132,7 @@ impl SphOracle {
             gamma: cfg.gamma as f64,
             viscosity: cfg.viscosity as f64,
             boundary_viscosity: cfg.boundary_viscosity as f64,
+            artificial_viscosity: cfg.wcsph_artificial_viscosity as f64,
             gravity: f64x3(cfg.gravity),
             domain_min: f64x3(cfg.domain_min),
             domain_max: f64x3(cfg.domain_max),
@@ -242,14 +255,29 @@ impl SphOracle {
         let gw = kernel_grad_w(rvec, r, self.h);
         let p_b = (p_i - rho_i * dot(self.gravity, rvec)).max(0.0);
         let dp = p_i / (rho_i * rho_i) + p_b / (self.rest_density * self.rest_density);
-        let mut scale = -psi * dp;
-        let vr = dot(sub(self.vel[i], self.vel[b]), rvec);
-        if vr < 0.0 {
-            let nu = self.boundary_viscosity * self.h * self.sound_speed() / (2.0 * rho_i);
-            let pi_ib = -nu * vr / (dot(rvec, rvec) + 0.01 * self.h * self.h);
-            scale -= psi * pi_ib;
+        let laplacian = dot(rvec, gw) / (dot(rvec, rvec) + 0.01 * self.h * self.h);
+        let visc = WALL_PAIR * self.boundary_viscosity * (psi / rho_i) * laplacian;
+        let reach = BOUNDARY_INSET * self.h / r;
+        let turn = cross(self.spin[b], rvec.map(|x| reach * x));
+        let surface: [f64; 3] = std::array::from_fn(|k| self.vel[b][k] + turn[k]);
+        let vib = sub(self.vel[i], surface);
+        std::array::from_fn(|k| -psi * dp * gw[k] + visc * vib[k])
+    }
+
+    /// Moment about every boundary sample of the forces its fluid
+    /// neighbours put on it, each acting at the neighbour.
+    pub fn compute_couples(&self) -> Vec<[f64; 3]> {
+        let mut couple = vec![[0.0; 3]; self.len()];
+        for (b, c) in couple.iter_mut().enumerate().skip(self.n_fluid) {
+            for i in 0..self.n_fluid {
+                let f = self.boundary_accel(i, b).map(|a| -self.mass * a);
+                let m = cross(sub(self.pos[i], self.pos[b]), f);
+                for k in 0..3 {
+                    c[k] += m[k];
+                }
+            }
         }
-        gw.map(|g| scale * g)
+        couple
     }
 
     /// Fluid accelerations, and the reaction force on every boundary sample.
@@ -284,13 +312,18 @@ impl SphOracle {
                 for k in 0..3 {
                     a[k] -= self.mass * pterm * gw[k];
                 }
-                let vr = dot(sub(vi, self.vel[j]), rvec);
-                if vr < 0.0 {
-                    let mu = self.h * vr / (dot(rvec, rvec) + 0.01 * self.h * self.h);
-                    let visc = -self.viscosity * c * mu / (0.5 * (rho_i + rho_j));
-                    for k in 0..3 {
-                        a[k] -= self.mass * visc * gw[k];
-                    }
+                let vij = sub(vi, self.vel[j]);
+                let den = dot(rvec, rvec) + 0.01 * self.h * self.h;
+                let m_rho = self.mass / (0.5 * (rho_i + rho_j));
+                let visc = m_rho * VISCOUS_PAIR * self.viscosity * dot(rvec, gw) / den;
+                let vr = dot(vij, rvec);
+                let av = if vr < 0.0 {
+                    m_rho * self.artificial_viscosity * c * self.h * vr / den
+                } else {
+                    0.0
+                };
+                for k in 0..3 {
+                    a[k] += visc * vij[k] + av * gw[k];
                 }
                 if self.friction > 0.0 {
                     let wi = 1.0 / (rho_i * rho_i);
@@ -358,6 +391,7 @@ impl SphOracle {
         self.update_stress(dt);
         let accel = self.compute_accels();
         self.force = accel.clone();
+        self.couple = self.compute_couples();
         self.integrate(&accel, dt);
     }
 }
@@ -405,6 +439,8 @@ impl SphFsiOracle {
         sph.pressure.resize(n, 0.0);
         sph.stress.resize(n, [0.0; 6]);
         sph.force.resize(n, [0.0; 3]);
+        sph.couple.resize(n, [0.0; 3]);
+        sph.spin.resize(n, [0.0; 3]);
         Self { sph, bodies }
     }
 
@@ -418,6 +454,7 @@ impl SphFsiOracle {
                 let v = body.linear_velocity + body.angular_velocity.cross(p - body.com);
                 self.sph.pos[body.start + k] = p.to_array();
                 self.sph.vel[body.start + k] = v.to_array();
+                self.sph.spin[body.start + k] = body.angular_velocity.to_array();
             }
         }
         let anchors: Vec<Vec<Vec3>> = self
@@ -434,8 +471,9 @@ impl SphFsiOracle {
             for ((body, wrench), anchor) in self.bodies.iter().zip(&mut wrenches).zip(&anchors) {
                 for (k, x) in anchor.iter().enumerate() {
                     let f = Vec3::from_array(self.sph.force[body.start + k]);
+                    let couple = Vec3::from_array(self.sph.couple[body.start + k]);
                     wrench.force += f;
-                    wrench.torque += (*x - body.com).cross(f);
+                    wrench.torque += (*x - body.com).cross(f) + couple;
                 }
             }
         }
@@ -450,6 +488,14 @@ impl SphFsiOracle {
 
 fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -474,7 +520,7 @@ mod tests {
             h,
             particle_mass: 1000.0 * h * h * h,
             stiffness_b: 5.0e4,
-            viscosity: 0.3,
+            wcsph_artificial_viscosity: 0.3,
             domain_min: [-100.0; 3],
             domain_max: [100.0; 3],
             ..SphConfig::water()
@@ -518,6 +564,240 @@ mod tests {
         assert!(tait_pressure(1000.0, 1000.0, 5.0e4, 7.0).abs() < 1e-6);
         assert!(tait_pressure(1050.0, 1000.0, 5.0e4, 7.0) > 0.0);
         assert_eq!(tait_pressure(900.0, 1000.0, 5.0e4, 7.0), 0.0);
+    }
+
+    /// Largest relative error of the viscous term against the exact
+    /// Laplacian, for every flow, on a cubic lattice at spacing `h`.
+    const LATTICE_TOLERANCE: f64 = 0.03;
+
+    #[test]
+    fn the_viscous_term_is_the_laplacian_of_the_velocity_in_every_direction() {
+        let (h, nu) = (0.05, 1e-3);
+        let cfg = SphConfig {
+            gravity: [0.0; 3],
+            viscosity: nu as f32,
+            wcsph_artificial_viscosity: 0.0,
+            ..water(h as f32)
+        };
+        let pos = lattice([0.0; 3], [13; 3], h);
+        let mut oracle = SphOracle::from_config(&cfg, &pos, &[]);
+        let centre = 6 * 169 + 6 * 13 + 6;
+        let mut flow = |field: &dyn Fn([f64; 3]) -> [f64; 3]| {
+            for (v, p) in oracle.vel.iter_mut().zip(&pos) {
+                *v = field(*p);
+            }
+            oracle.compute_density();
+            oracle.pressure.iter_mut().for_each(|p| *p = 0.0);
+            oracle.compute_accels()[centre]
+        };
+        let k = 2.0;
+        let vortex = |p: [f64; 3]| {
+            let (x, y) = (k * (p[0] - 0.3) + 0.7, k * (p[1] - 0.3) + 0.4);
+            [x.sin() * y.cos(), -x.cos() * y.sin(), 0.0]
+        };
+        let flows: [(&str, &dyn Fn([f64; 3]) -> [f64; 3], [f64; 3]); 3] = [
+            (
+                "shear u = y^2 x",
+                &|p| [(p[1] - 0.3).powi(2), 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ),
+            (
+                "stretch u = x^2 x",
+                &|p| [(p[0] - 0.3).powi(2), 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+            ),
+            (
+                "Taylor-Green",
+                &vortex,
+                vortex([0.3; 3]).map(|c| -2.0 * k * k * c),
+            ),
+        ];
+        for (name, field, laplacian) in flows {
+            let a = flow(field);
+            let exact = laplacian.map(|c| nu * c);
+            let scale = exact.iter().fold(0.0_f64, |m, c| m.max(c.abs()));
+            let off = (0..3).fold(0.0_f64, |m, i| m.max((a[i] - exact[i]).abs()));
+            assert!(
+                off <= LATTICE_TOLERANCE * scale,
+                "{name}: the term gives {a:?} against nu times the Laplacian {exact:?}"
+            );
+        }
+        let straight = flow(&|p| [p[1] - 0.3, 0.0, 0.0]);
+        assert!(
+            straight.iter().all(|a| a.abs() < 1e-3 * nu),
+            "a uniform shear has no Laplacian, got {straight:?}"
+        );
+    }
+
+    /// Largest viscous pull left on the first fluid layer of a linear shear
+    /// over a wall, against the pull of the fluid above it alone.
+    const WALL_TOLERANCE: f64 = 0.05;
+
+    #[test]
+    fn a_wall_holds_a_linear_shear_over_it_steady() {
+        let h = 0.05;
+        let wall = |nu: f64| SphConfig {
+            gravity: [0.0; 3],
+            viscosity: 1e-3,
+            boundary_viscosity: nu as f32,
+            wcsph_artificial_viscosity: 0.0,
+            ..water(h as f32)
+        };
+        let fluid = lattice([0.0, 0.0, 0.5 * h], [13, 13, 6], h);
+        let samples = lattice([0.0, 0.0, -BOUNDARY_INSET * h], [13, 13, 1], h);
+        let centre = 6 * 13 * 6 + 6 * 6;
+        let pull = |cfg: &SphConfig| {
+            let mut oracle = SphOracle::from_config(cfg, &fluid, &samples);
+            for (v, p) in oracle.vel.iter_mut().zip(&fluid) {
+                *v = [p[2], 0.0, 0.0];
+            }
+            oracle.compute_density();
+            oracle.pressure.iter_mut().for_each(|p| *p = 0.0);
+            oracle.compute_accels()[centre]
+        };
+        let above = pull(&wall(0.0));
+        let held = pull(&wall(1e-3));
+        assert!(above[0] > 0.0, "the fluid above pulls {above:?}");
+        assert!(
+            held[0].abs() <= WALL_TOLERANCE * above[0],
+            "the first layer keeps {held:?} of the pull {above:?}"
+        );
+    }
+
+    #[test]
+    fn the_viscous_terms_keep_the_momentum_of_fluid_and_wall() {
+        let h = 0.05;
+        let cfg = SphConfig {
+            gravity: [0.0; 3],
+            viscosity: 1e-2,
+            boundary_viscosity: 1e-2,
+            wcsph_artificial_viscosity: 0.25,
+            ..water(h as f32)
+        };
+        let pos = lattice([0.0, 0.0, 0.5 * h], [9; 3], h);
+        let wall = lattice([0.0, 0.0, -BOUNDARY_INSET * h], [9, 9, 1], h);
+        let mut oracle = SphOracle::from_config(&cfg, &pos, &wall);
+        for (v, p) in oracle.vel.iter_mut().zip(&pos) {
+            *v = [
+                (17.0 * p[0] + 3.0 * p[1]).sin(),
+                (11.0 * p[1] - 5.0 * p[2]).cos(),
+                (7.0 * p[2] + 13.0 * p[0]).sin(),
+            ];
+        }
+        oracle.vel[pos.len()..].fill([0.3, -0.2, 0.1]);
+        oracle.compute_density();
+        oracle.pressure.iter_mut().for_each(|p| *p = 0.0);
+        let accel = oracle.compute_accels();
+        let mass = oracle.mass;
+        let force = |i: usize| -> [f64; 3] {
+            if i < pos.len() {
+                accel[i].map(|a| mass * a)
+            } else {
+                accel[i]
+            }
+        };
+        let total: [f64; 3] = std::array::from_fn(|k| (0..accel.len()).map(|i| force(i)[k]).sum());
+        let scale: f64 = (0..accel.len()).map(|i| norm(force(i))).sum();
+        assert!(scale > 0.0, "the flow has no viscous forces");
+        assert!(
+            norm(total) <= 1e-9 * scale,
+            "viscous forces on fluid and wall sum to {total:?} N against {scale:.3e} N in all"
+        );
+    }
+
+    #[test]
+    fn a_spinning_wall_drags_the_fluid_at_its_surface_velocity() {
+        let h = 0.05;
+        let cfg = SphConfig {
+            gravity: [0.0; 3],
+            boundary_viscosity: 1e-2,
+            ..water(h as f32)
+        };
+        let gap = (1.1 * h, 0.4 * h);
+        let mut oracle = SphOracle::from_config(&cfg, &[[gap.1, gap.0, 0.0]], &[[0.0; 3]]);
+        oracle.compute_density();
+        oracle.pressure.iter_mut().for_each(|p| *p = 0.0);
+        oracle.vel[1] = [0.1, -0.05, 0.02];
+        oracle.spin[1] = [0.4, -1.0, 2.0];
+        let r = norm(oracle.pos[0]);
+        let reach = oracle.pos[0].map(|x| BOUNDARY_INSET * h * x / r);
+        let turn = cross(oracle.spin[1], reach);
+        oracle.vel[0] = std::array::from_fn(|k| oracle.vel[1][k] + turn[k]);
+        let along = norm(oracle.compute_accels()[0]);
+        oracle.vel[0] = oracle.vel[1];
+        let still = norm(oracle.compute_accels()[0]);
+        assert!(still > 0.0, "the wall exerts no viscous force");
+        assert!(
+            along <= 1e-12 * still,
+            "fluid moving with the wall's surface feels {along:.3e} m/s² against {still:.3e} moving with the sample"
+        );
+    }
+
+    #[test]
+    fn the_wall_terms_keep_the_angular_momentum_of_fluid_and_body() {
+        let h = 0.05;
+        let cfg = SphConfig {
+            gravity: [0.0; 3],
+            viscosity: 1e-2,
+            boundary_viscosity: 1e-2,
+            ..water(h as f32)
+        };
+        let pos = lattice([0.0, 0.0, 0.5 * h], [4, 4, 1], 2.2 * h);
+        let wall = lattice([0.0, 0.0, -BOUNDARY_INSET * h], [16, 16, 1], 0.6 * h);
+        let mut oracle = SphOracle::from_config(&cfg, &pos, &wall);
+        for (v, p) in oracle.vel.iter_mut().zip(&pos) {
+            *v = [(17.0 * p[0]).sin(), (11.0 * p[1] + 1.0).cos(), (7.0 * p[0] + 13.0 * p[1]).sin()];
+        }
+        let centre = [0.2, 0.15, -0.3];
+        let spin = [0.7, -1.3, 2.1];
+        for b in pos.len()..oracle.len() {
+            let arm = sub(oracle.pos[b], centre);
+            oracle.vel[b] = cross(spin, arm);
+            oracle.spin[b] = spin;
+        }
+        oracle.compute_density();
+        for (k, p) in oracle.pressure.iter_mut().take(pos.len()).enumerate() {
+            *p = 50.0 + 10.0 * k as f64;
+        }
+        let accel = oracle.compute_accels();
+        let couple = oracle.compute_couples();
+        let o = [0.13, -0.07, 0.21];
+        let mut total = [0.0; 3];
+        let mut scale = 0.0;
+        for (i, a) in accel.iter().enumerate() {
+            let f = if i < pos.len() { a.map(|x| oracle.mass * x) } else { *a };
+            let m = cross(sub(oracle.pos[i], o), f);
+            scale += norm(m);
+            for k in 0..3 {
+                total[k] += m[k] + couple[i][k];
+            }
+        }
+        assert!(scale > 0.0, "the wall exerts no force");
+        assert!(
+            norm(total) <= 1e-9 * scale,
+            "the pair forces' moments sum to {total:?} N m against {scale:.3e} N m in all"
+        );
+    }
+
+    #[test]
+    fn the_viscous_step_limit_follows_h_squared_over_the_larger_viscosity() {
+        let cfg = SphConfig {
+            viscosity: 1e-2,
+            boundary_viscosity: 1e-3,
+            ..SphConfig::water().with_spacing(0.01)
+        };
+        assert!((cfg.viscous_dt() - 0.125e-4 / 1e-2).abs() < 1e-9);
+        let walls = SphConfig {
+            boundary_viscosity: 2e-2,
+            ..cfg
+        };
+        assert!((walls.viscous_dt() - 0.125e-4 / 2e-2).abs() < 1e-9);
+        let free = SphConfig {
+            viscosity: 0.0,
+            boundary_viscosity: 0.0,
+            ..cfg
+        };
+        assert!(free.viscous_dt().is_infinite());
     }
 
     #[test]
@@ -662,7 +942,7 @@ mod tests {
         let make = |friction: f32| {
             let cfg = SphConfig {
                 gravity: [0.0; 3],
-                viscosity: 0.25,
+                wcsph_artificial_viscosity: 0.25,
                 friction,
                 ..water(h as f32)
             };

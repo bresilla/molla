@@ -88,6 +88,7 @@
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
 - [Rigid impacts](./solvers/impacts.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
+- [SPH viscosity](./solvers/sph_viscosity.md)
 
 ---
 

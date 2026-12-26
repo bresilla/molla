@@ -170,7 +170,6 @@ fn dam_break_front_follows_martin_and_moyce_incompressibly() {
     let (a, s, depth) = (0.15_f32, 0.005_f32, 0.05_f32);
     let tank = [5.0 * a, 2.4 * a, depth];
     let cfg = SphConfig {
-        viscosity: 0.05,
         boundary_viscosity: 0.0,
         domain_min: [-2.0 * s; 3],
         domain_max: [tank[0] + 2.0 * s, tank[1] + 2.0 * s, tank[2] + 2.0 * s],

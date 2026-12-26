@@ -63,8 +63,8 @@ struct Uniforms {
     coupled: u32,
 
     body_limit: f32,
-    limit_pad_a: u32,
-    limit_pad_b: u32,
+    artificial_viscosity: f32,
+    position_shift: u32,
     limit_pad_c: u32,
 };
 
@@ -77,6 +77,8 @@ struct Uniforms {
 @group(1) @binding(4) var<storage, read_write> p_accel:    array<vec4<f32>>;
 @group(1) @binding(5) var<storage, read_write> p_stress:   array<f32>;
 @group(1) @binding(6) var<storage, read_write> p_force:    array<vec4<f32>>;
+// Moment of every boundary sample's pair forces about the sample, summed like p_force.
+@group(1) @binding(7) var<storage, read_write> p_couple:   array<vec4<f32>>;
 
 @group(2) @binding(0) var<storage, read_write> g_count: array<atomic<u32>>;
 @group(2) @binding(1) var<storage, read_write> g_cell:  array<u32>;
@@ -287,9 +289,31 @@ fn compute_stress(@builtin(global_invocation_id) gid: vec3<u32>) {
     p_stress[base + 5u] = scale * dyz;
 }
 
+// Pair factor of the SPH Laplacian of the velocity from the kernel's radial derivative.
+const VISCOUS_PAIR: f32 = 2.0;
+// Wall pair factor: each sample stands for a mirrored particle moving at 2 v_b - v_i.
+const WALL_PAIR: f32 = 4.0;
+// Depth of the boundary samples under the surface, in smoothing lengths.
+const BOUNDARY_INSET: f32 = 0.6;
+
+// Velocity of the boundary surface between sample j and fluid particle i,
+// `rvec` from j to i: a body sample's rigid motion carried along the pair
+// to the surface, a wall sample's own velocity.
+fn wall_velocity(j: u32, rvec: vec3<f32>, r: f32) -> vec3<f32> {
+    var v = p_vel[j].xyz;
+    if (j >= u.body_first) {
+        let k = bitcast<u32>(b_local[j].w);
+        if (k < u.n_bodies) {
+            v = v + cross(b_body[k].omega.xyz, (BOUNDARY_INSET * u.h / r) * rvec);
+        }
+    }
+    return v;
+}
+
 // Fluid-boundary pressure and viscous acceleration on fluid particle i
 // from boundary sample j: Akinci 2012 form with the sample pressure
-// extrapolated hydrostatically from i (Adami et al. 2012).
+// extrapolated hydrostatically from i (Adami et al. 2012), and the
+// boundary's kinematic viscosity over the sample's volume.
 fn boundary_accel(i: u32, j: u32, rvec: vec3<f32>, r: f32) -> vec3<f32> {
     let rho_i = p_density[i];
     let p_i = p_pressure[i];
@@ -301,12 +325,8 @@ fn boundary_accel(i: u32, j: u32, rvec: vec3<f32>, r: f32) -> vec3<f32> {
         let dp = p_i / (rho_i * rho_i) + p_b / (u.rest_density * u.rest_density);
         a = -psi * dp * gw;
     }
-    let vr = dot(p_vel[i].xyz - p_vel[j].xyz, rvec);
-    if (vr < 0.0) {
-        let nu = u.boundary_viscosity * u.h * u.sound_speed / (2.0 * rho_i);
-        let pi_ib = -nu * vr / (dot(rvec, rvec) + 0.01 * u.h * u.h);
-        a = a - psi * pi_ib * gw;
-    }
+    let laplacian = dot(rvec, gw) / (dot(rvec, rvec) + 0.01 * u.h * u.h);
+    a = a + WALL_PAIR * u.boundary_viscosity * (psi / rho_i) * laplacian * (p_vel[i].xyz - wall_velocity(j, rvec, r));
     return a;
 }
 
@@ -320,6 +340,7 @@ fn compute_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rho_i = p_density[i];
     let p_i = p_pressure[i];
     var accel = vec3<f32>(0.0, 0.0, 0.0);
+    var couple = vec3<f32>(0.0, 0.0, 0.0);
     if (i_is_fluid) { accel = u.gravity; }
     let c = cell_coord(xi);
     for (var dz = -1; dz <= 1; dz = dz + 1) {
@@ -338,8 +359,11 @@ fn compute_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
                     let r = length(rvec);
                     if (r >= 2.0 * u.h || r < 1e-7) { continue; }
                     if (!i_is_fluid) {
-                        // Reaction on sample i from fluid particle j.
-                        accel = accel - u.mass * boundary_accel(j, i, -rvec, r);
+                        // Reaction on sample i from fluid particle j, and its
+                        // moment about i from acting at j.
+                        let f = -u.mass * boundary_accel(j, i, -rvec, r);
+                        accel = accel + f;
+                        couple = couple + cross(-rvec, f);
                         continue;
                     }
                     if (!j_is_fluid) {
@@ -353,11 +377,13 @@ fn compute_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
                         let pterm = p_i / (rho_i * rho_i) + p_j / (rho_j * rho_j);
                         accel = accel - u.mass * pterm * gw;
                     }
-                    let vr = dot(vi - p_vel[j].xyz, rvec);
-                    if (vr < 0.0) {
-                        let mu = u.h * vr / (dot(rvec, rvec) + 0.01 * u.h * u.h);
-                        let visc = -u.viscosity * u.sound_speed * mu / (0.5 * (rho_i + rho_j));
-                        accel = accel - u.mass * visc * gw;
+                    let vij = vi - p_vel[j].xyz;
+                    let den = dot(rvec, rvec) + 0.01 * u.h * u.h;
+                    let m_rho = u.mass / (0.5 * (rho_i + rho_j));
+                    accel = accel + m_rho * VISCOUS_PAIR * u.viscosity * dot(rvec, gw) / den * vij;
+                    let vr = dot(vij, rvec);
+                    if (u.solver == 0u && vr < 0.0) {
+                        accel = accel + m_rho * u.artificial_viscosity * u.sound_speed * u.h * vr / den * gw;
                     }
                     if (u.friction > 0.0) {
                         let si = i * 6u;
@@ -383,6 +409,7 @@ fn compute_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     p_accel[i] = vec4<f32>(accel, 0.0);
     if (!i_is_fluid) {
         p_force[i] = p_force[i] + vec4<f32>(accel, 0.0);
+        p_couple[i] = p_couple[i] + vec4<f32>(couple, 0.0);
     }
 }
 
@@ -396,6 +423,9 @@ fn integrate(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
     var v = p_vel[i].xyz + p_accel[i].xyz * u.dt;
     var x = p_pos[i].xyz + v * u.dt;
+    // Position shift: the density pressure moves the particle only, and its
+    // velocity is the divergence-free one resampled at the shifted position.
+    if (u.position_shift != 0u) { v = p_vel[i].xyz + p_force[i].xyz; }
     let e = u.wall_restitution;
     if (x.x < u.domain_min.x) { x.x = u.domain_min.x; v.x = -e * v.x; }
     if (x.x > u.domain_max.x) { x.x = u.domain_max.x; v.x = -e * v.x; }
@@ -728,6 +758,39 @@ fn dfsph_kick(@builtin(global_invocation_id) gid: vec3<u32>) {
     p_vel[i] = vec4<f32>(p_vel[i].xyz + p_accel[i].xyz * u.dt, 0.0);
 }
 
+// Velocity change of a fluid particle moved by the density pressure's shift
+// dt² a, from the SPH gradient of the fluid velocity at its old position;
+// into p_force, which fluid particles do not otherwise use.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn dfsph_resample(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.n_fluid) { return; }
+    let xi = p_pos[i].xyz;
+    let vi = p_vel[i].xyz;
+    let shift = p_accel[i].xyz * u.dt * u.dt;
+    let c = cell_coord(xi);
+    var dv = vec3<f32>(0.0, 0.0, 0.0);
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+        for (var dy = -1; dy <= 1; dy = dy + 1) {
+            for (var dx = -1; dx <= 1; dx = dx + 1) {
+                let cc = c + vec3<i32>(dx, dy, dz);
+                if (!in_grid(cc)) { continue; }
+                let cell = u32(cell_index(cc));
+                let cnt = min(atomicLoad(&g_count[cell]), u.max_per_cell);
+                for (var s = 0u; s < cnt; s = s + 1u) {
+                    let j = g_cell[cell * u.max_per_cell + s];
+                    if (j == i || j >= u.n_fluid) { continue; }
+                    let rvec = xi - p_pos[j].xyz;
+                    let r = length(rvec);
+                    if (r >= 2.0 * u.h || r < 1e-7) { continue; }
+                    dv = dv + (p_vel[j].xyz - vi) * dot(kernel_grad_w(rvec, r), shift);
+                }
+            }
+        }
+    }
+    p_force[i] = vec4<f32>(dv * u.mass / p_density[i], 0.0);
+}
+
 // Store the density pressure in step-size-free form for the next warm start.
 @compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
 fn dfsph_store(@builtin(global_invocation_id) gid: vec3<u32>) {
@@ -773,6 +836,7 @@ struct Body {
 
 @group(3) @binding(5) var<storage, read_write> b_body:  array<Body>;
 @group(3) @binding(6) var<storage, read_write> b_local: array<vec4<f32>>;
+@group(3) @binding(8) var<storage, read_write> b_share: array<atomic<u32>>;
 
 const BODY_SIZE: u32 = 64u;
 
@@ -784,10 +848,9 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
     return v + q.w * t + cross(q.xyz, t);
 }
 
-// Adds the force and torque on body `k` from its samples' forces in p_accel.
-@compute @workgroup_size(BODY_SIZE, 1, 1)
-fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
-    let k = w.x;
+// Adds the force and torque on body `k` from its samples' forces in p_accel,
+// with the samples' couples in p_couple when `couples`.
+fn body_add(t: u32, k: u32, couples: bool) {
     let range = b_body[k].range;
     let com = b_body[k].com.xyz;
     let first = range.x;
@@ -798,6 +861,7 @@ fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: v
         let fs = p_accel[s].xyz;
         f = f + fs;
         tau = tau + cross(p_pos[s].xyz - com, fs);
+        if (couples) { tau = tau + p_couple[s].xyz; }
     }
     body_force[t] = f;
     body_torque[t] = tau;
@@ -811,6 +875,17 @@ fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: v
     if (t != 0u) { return; }
     b_body[k].force = vec4<f32>(b_body[k].force.xyz + body_force[0], 0.0);
     b_body[k].torque = vec4<f32>(b_body[k].torque.xyz + body_torque[0], 0.0);
+}
+
+@compute @workgroup_size(BODY_SIZE, 1, 1)
+fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
+    body_add(t, w.x, false);
+}
+
+// Body load of the non-pressure forces, couples included.
+@compute @workgroup_size(BODY_SIZE, 1, 1)
+fn body_sum_couples(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
+    body_add(t, w.x, true);
 }
 
 // Pressure force on every body sample from the current iterate, into p_accel.
@@ -889,6 +964,124 @@ fn body_respond(@builtin(workgroup_id) w: vec3<u32>) {
     if (!(fast <= u.body_limit)) {
         b_body[k].free.z = 1.0;
     }
+}
+
+// Bodies one particle reaches beyond BODY_SLOTS are bounded together;
+// SHARE_SCALE is the fixed point of the bodies' shares in b_share, whose
+// last entry holds the share of bodies past the slots.
+const BODY_SLOTS: u32 = 4u;
+const SHARE_SCALE: f32 = 4096.0;
+
+// The coupled bodies in reach of a fluid particle: per body, the sum g of
+// its samples' V grad W and the sum h of their moments about its centre of
+// mass; past BODY_SLOTS bodies, the sum of every further sample's own norm.
+struct Reach {
+    ids: array<u32, BODY_SLOTS>,
+    g: array<vec3<f32>, BODY_SLOTS>,
+    h: array<vec3<f32>, BODY_SLOTS>,
+    count: u32,
+    over: f32,
+};
+
+// The impulse pair (g, h) on body k dotted with its free response to it.
+fn body_norm(k: u32, g: vec3<f32>, h: vec3<f32>) -> f32 {
+    return b_body[k].free.x * dot(g, g) + dot(h, b_body[k].inverse_inertia * h);
+}
+
+fn body_reach(i: u32) -> Reach {
+    var reach: Reach;
+    let xi = p_pos[i].xyz;
+    let c = cell_coord(xi);
+    for (var dz = -1; dz <= 1; dz = dz + 1) {
+        for (var dy = -1; dy <= 1; dy = dy + 1) {
+            for (var dx = -1; dx <= 1; dx = dx + 1) {
+                let cc = c + vec3<i32>(dx, dy, dz);
+                if (!in_grid(cc)) { continue; }
+                let cell = u32(cell_index(cc));
+                let cnt = min(atomicLoad(&g_count[cell]), u.max_per_cell);
+                for (var s = 0u; s < cnt; s = s + 1u) {
+                    let j = g_cell[cell * u.max_per_cell + s];
+                    if (j < u.body_first || j >= u.particle_count) { continue; }
+                    let rvec = xi - p_pos[j].xyz;
+                    let r = length(rvec);
+                    if (r >= 2.0 * u.h || r < 1e-7) { continue; }
+                    let k = bitcast<u32>(b_local[j].w);
+                    let g = (p_density[j] / u.rest_density) * kernel_grad_w(rvec, r);
+                    let h = cross(p_pos[j].xyz - b_body[k].com.xyz, g);
+                    var slot = reach.count;
+                    for (var q = 0u; q < reach.count; q = q + 1u) {
+                        if (reach.ids[q] == k) { slot = q; }
+                    }
+                    if (slot == reach.count && reach.count < BODY_SLOTS) {
+                        reach.ids[slot] = k;
+                        reach.count = reach.count + 1u;
+                    }
+                    if (slot < BODY_SLOTS) {
+                        reach.g[slot] = reach.g[slot] + g;
+                        reach.h[slot] = reach.h[slot] + h;
+                    } else {
+                        reach.over = reach.over + sqrt(max(body_norm(k, g, h), 0.0));
+                    }
+                }
+            }
+        }
+    }
+    return reach;
+}
+
+// The fluid-only diagonal dfsph_factor left, 0 where it found none.
+fn fluid_diagonal(i: u32) -> f32 {
+    return select(0.0, 1.0 / d_factor[i], d_factor[i] > 0.0);
+}
+
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn body_share_clear(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < arrayLength(&b_share)) { atomicStore(&b_share[gid.x], 0u); }
+}
+
+// Each coupled body's share of the diagonals in its reach: per particle,
+// the body's own term over the particle's diagonal with every own term,
+// summed in fixed point and rounded up.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn dfsph_body_share(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.n_fluid) { return; }
+    let reach = body_reach(i);
+    if (reach.count == 0u) { return; }
+    let over = u.mass * reach.over * reach.over;
+    var terms: array<f32, BODY_SLOTS>;
+    var own = over;
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        terms[q] = u.mass * body_norm(reach.ids[q], reach.g[q], reach.h[q]);
+        own = own + terms[q];
+    }
+    let whole = fluid_diagonal(i) + own;
+    if (!(whole > DFSPH_EPS)) { return; }
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        atomicAdd(&b_share[reach.ids[q]], u32(ceil(SHARE_SCALE * terms[q] / whole)));
+    }
+    if (over > 0.0) {
+        atomicAdd(&b_share[arrayLength(&b_share) - 1u], u32(ceil(SHARE_SCALE * over / whole)));
+    }
+}
+
+// The diagonal with the coupled bodies' response: the particle's own body
+// terms added, the whole scaled by one plus the shares of the bodies in its
+// reach and of the bodies past the slots.
+@compute @workgroup_size(WORKGROUP_SIZE, 1, 1)
+fn dfsph_body_factor(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.n_fluid) { return; }
+    let reach = body_reach(i);
+    if (reach.count == 0u) { return; }
+    var own = u.mass * reach.over * reach.over;
+    var shares = f32(atomicLoad(&b_share[arrayLength(&b_share) - 1u]));
+    for (var q = 0u; q < reach.count; q = q + 1u) {
+        own = own + u.mass * body_norm(reach.ids[q], reach.g[q], reach.h[q]);
+        shares = shares + f32(atomicLoad(&b_share[reach.ids[q]]));
+    }
+    let whole = (fluid_diagonal(i) + own) * (1.0 + shares / SHARE_SCALE);
+    d_factor[i] = select(0.0, 1.0 / whole, whole > DFSPH_EPS);
 }
 
 @compute @workgroup_size(1, 1, 1)

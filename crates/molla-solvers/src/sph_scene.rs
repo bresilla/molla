@@ -5,7 +5,10 @@
 
 use crate::math::{Mat3, Transform, Vec3};
 
-/// WCSPH solver configuration. The neighbour grid is derived from
+/// Fraction of `h² / nu` the explicit viscous terms are stable for.
+pub const VISCOUS_STEP: f32 = 0.125;
+
+/// SPH solver configuration. The neighbour grid is derived from
 /// `domain_*` and `h` (cell size = `2 * h`, the cubic-spline support).
 #[derive(Copy, Clone, Debug)]
 pub struct SphConfig {
@@ -21,15 +24,19 @@ pub struct SphConfig {
     pub stiffness_b: f32,
     /// Tait exponent `gamma` (7 for water).
     pub gamma: f32,
-    /// Monaghan artificial-viscosity coefficient `alpha` (~0.1–0.5).
+    /// Kinematic viscosity `nu` of the fluid (m²/s); water is about `1e-6`.
+    pub viscosity: f32,
+    /// Kinematic viscosity at the walls and bodies (m²/s); `0` is a free-slip wall.
+    pub boundary_viscosity: f32,
+    /// WCSPH's stabiliser: Monaghan artificial viscosity `alpha` (~0.1–0.5)
+    /// at the Tait sound speed, between approaching fluid pairs. DFSPH has
+    /// no sound speed and ignores it.
     ///
     /// It thickens the fluid to a kinematic viscosity of about
     /// `alpha c h / 20`, with `c` the Tait sound speed. A Taylor–Green vortex
     /// in the water preset (`alpha` 0.25, `c` 18.7 m/s) decays as 2.2e-3 m²/s
-    /// at `h` = 10 mm and 1.3e-3 m²/s at 5 mm, against water's 1e-6.
-    pub viscosity: f32,
-    /// Akinci boundary viscosity coefficient `sigma`; `0` is a free-slip wall.
-    pub boundary_viscosity: f32,
+    /// at `h` = 10 mm and 1.3e-3 m²/s at 5 mm.
+    pub wcsph_artificial_viscosity: f32,
     /// Gravity vector (m/s²).
     pub gravity: [f32; 3],
     /// Domain box minimum corner; fluid is clamped to it as a backstop.
@@ -57,8 +64,9 @@ impl SphConfig {
             particle_mass: rest_density * h * h * h,
             stiffness_b: 50_000.0,
             gamma: 7.0,
-            viscosity: 0.25,
-            boundary_viscosity: 0.25,
+            viscosity: 1e-6,
+            boundary_viscosity: 1e-6,
+            wcsph_artificial_viscosity: 0.25,
             gravity: [0.0, -9.81, 0.0],
             domain_min: [-0.5, 0.0, -0.5],
             domain_max: [0.5, 1.0, 0.5],
@@ -68,10 +76,25 @@ impl SphConfig {
         }
     }
 
+    /// Water at spacing `h`, thickened to the viscosity the WCSPH stabiliser
+    /// gives it there: `alpha c h / 20` with the preset's `alpha` and sound
+    /// speed, 4.1e-3 m²/s at 17.5 mm, about 4,000 times water. For scenes
+    /// stepped with `SphSimulation::step_coupled`, where water's own viscosity
+    /// leaves a pool at rest unsettled.
+    pub fn thickened_water(h: f32) -> Self {
+        let water = Self::water().with_spacing(h);
+        let nu = water.wcsph_artificial_viscosity * water.sound_speed() * h / 20.0;
+        Self {
+            viscosity: nu,
+            boundary_viscosity: nu,
+            ..water
+        }
+    }
+
     /// Dry-sand-like granular preset, `mu = 0.6` (repose near 31°).
     pub fn sand() -> Self {
         Self {
-            viscosity: 0.4,
+            wcsph_artificial_viscosity: 0.4,
             friction: 0.6,
             ..Self::water()
         }
@@ -102,6 +125,17 @@ impl SphConfig {
     /// Largest stable time step, `0.4 h / c`.
     pub fn stable_dt(&self) -> f32 {
         0.4 * self.h / self.sound_speed()
+    }
+
+    /// Largest step the explicit viscous terms allow, `0.125 h² / nu` for the
+    /// larger of [`Self::viscosity`] and [`Self::boundary_viscosity`].
+    pub fn viscous_dt(&self) -> f32 {
+        let nu = self.viscosity.max(self.boundary_viscosity);
+        if nu > 0.0 {
+            VISCOUS_STEP * self.h * self.h / nu
+        } else {
+            f32::INFINITY
+        }
     }
 
     #[cfg(feature = "gpu")]
@@ -324,4 +358,24 @@ pub struct SphWrench {
     pub force: Vec3,
     /// Torque about the centre of mass (N m).
     pub torque: Vec3,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thickened_water_has_the_viscosity_the_wcsph_stabiliser_gave_it() {
+        let thick = SphConfig::thickened_water(0.01);
+        let formula = 2.34e-3;
+        assert!(
+            (thick.viscosity / formula - 1.0).abs() < 0.01,
+            "thickened water at 10 mm: nu {:.4e} m²/s, alpha c h / 20 is {formula:.2e}",
+            thick.viscosity
+        );
+        assert_eq!(thick.boundary_viscosity, thick.viscosity);
+        assert_eq!(thick.h, 0.01);
+        assert_eq!(thick.particle_mass, SphConfig::water().with_spacing(0.01).particle_mass);
+        assert_eq!(SphConfig::water().viscosity, 1e-6);
+    }
 }

@@ -197,7 +197,7 @@ fn sph_granular_angle_of_repose() {
     let granular = |friction: f32| SphConfig {
         gravity: [0.0, -3.0, 0.0],
         friction,
-        viscosity: 0.4,
+        wcsph_artificial_viscosity: 0.4,
         ..SphConfig::water()
     };
     let floor_y = SphConfig::water().domain_min[1];
