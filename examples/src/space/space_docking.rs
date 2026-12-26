@@ -403,7 +403,12 @@ fn paint_hud(ctx: &egui::Context, sim: &SpaceDockingSim, mode: CameraMode, pause
 }
 
 /// Title box, a few lines of the panel and the clock, over a film.
-fn paint_film_panel(ui: &egui::Ui, rect: egui::Rect, sim: &SpaceDockingSim) {
+fn paint_film_panel(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    sim: &SpaceDockingSim,
+    caption: &mut look::Caption,
+) {
     let Ok(t) = sim.telemetry() else {
         return;
     };
@@ -426,8 +431,7 @@ fn paint_film_panel(ui: &egui::Ui, rect: egui::Rect, sim: &SpaceDockingSim) {
             format!("{:2}/12 · {:5.1} kN", t.hooks_engaged, t.clamp_force_kn),
         ),
     ];
-    let title = look::plain_title(APP.name);
-    look::overlay(ui.painter(), rect, &title, FILM_CAPTION, &lines, t.time_s);
+    look::overlay(ui.painter(), rect, caption, &lines, &[], t.time_s);
 }
 
 /// Camera of the film: from the side, on both spacecraft, farther away the wider they are apart.
@@ -893,6 +897,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             "Molla | ISS IDSS Mechanical Docking",
         )?;
         let mut film = Film::default();
+        let mut caption = look::Caption::new(look::plain_title(APP.name), FILM_CAPTION);
         let mut path_seen = CameraPath::new(1.0 / video_capture::FPS as f64);
         let speed: f64 = value("--speed").unwrap_or("1").parse()?;
         if !speed.is_finite() || speed <= 0.0 {
@@ -920,7 +925,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                         .show_inside(ui, |ui| {
                             paint_scene(ui, &mut sim, &mut camera, &mut vid_mode, true, false);
                         });
-                    paint_film_panel(ui, rect, &sim);
+                    paint_film_panel(ui, rect, &sim, &mut caption);
                 },
                 None,
             )?;

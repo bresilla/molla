@@ -452,6 +452,30 @@ mod tests {
         assert!(framing.beyond > 0.0 && !framing.cropped(), "{framing:?}");
     }
 
+    /// A bed that runs out of the picture, lines on it and a rim, all drawn as ground.
+    #[test]
+    fn marked_ground_is_not_part_of_the_subject() {
+        let seen = |ground: bool| {
+            let mut canvas = Canvas::default();
+            if ground {
+                canvas.ground(|canvas| {
+                    let bed = Transform::from_translation(Vec3::Y * 4.0);
+                    canvas.cuboid(bed, Vec3::new(20.0, 0.1, 20.0), palette::SAND);
+                    canvas.polyline(
+                        &[Vec3::Y * 4.2, Vec3::new(9.0, 4.2, 0.0)],
+                        0.1,
+                        palette::ROSE,
+                    );
+                    canvas.cuboid(bed, Vec3::new(20.0, 0.3, 0.2), palette::STEEL);
+                });
+            }
+            canvas.ball(Vec3::Y * 5.0, 0.5, palette::TEAL);
+            Subject::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.2), &canvas).framing(&[])
+        };
+        assert_eq!(seen(true), seen(false));
+        assert!(seen(true).covered > 0.0 && !seen(true).cropped());
+    }
+
     #[test]
     fn half_a_second_behind_the_text_is_reported() {
         let clear = cube(0.5, 2.5);
