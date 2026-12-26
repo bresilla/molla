@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     name: "tractor_pto",
     about: "A parked tractor spins up its mowing drum from the engine, then mows away in first gear.",
     look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 9.5, -1.05, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 7.9, -1.05, 0.40)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,

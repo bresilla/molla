@@ -52,7 +52,7 @@ fn foothold(p: Vec3) -> Vec3 {
     Vec3::new(x, height(x), p.z)
 }
 
-fn plan() -> Plan {
+pub(super) fn plan() -> Plan {
     let leg = |front: f64, side: f64, phase: f64| {
         let hip = Vec3::new(0.21 * front, 0.0, 0.075 * side);
         let shoulder = hip + Vec3::Z * 0.075 * side;
@@ -295,7 +295,7 @@ impl Scene for Trot {
     }
 }
 
-fn draw_trunk(canvas: &mut Canvas, pose: Transform) {
+pub(super) fn draw_trunk(canvas: &mut Canvas, pose: Transform) {
     let hull = [
         kit::ring_at(-0.300, 0.000, 0.0, 0.030, 0.045),
         kit::ring_at(-0.292, 0.002, 0.0, 0.044, 0.060),
@@ -363,7 +363,7 @@ fn draw_trunk(canvas: &mut Canvas, pose: Transform) {
     );
 }
 
-fn draw_leg(canvas: &mut Canvas, robot: &Walker, i: usize) {
+pub(super) fn draw_leg(canvas: &mut Canvas, robot: &Walker, i: usize) {
     let leg = &robot.legs[i];
     let [root, hip, knee, foot] = robot.points(i);
     let Ok(thigh) = robot.world.scene.body_pose(leg.bodies[1]) else {

@@ -135,9 +135,13 @@ impl Scene for Impact {
                 palette::STEEL,
             );
             let d = self.depth(id);
+            let state = if d < 0.0 {
+                "in the air".to_string()
+            } else {
+                format!("depth {:5.1} mm", 1e3 * d)
+            };
             canvas.text(format!(
-                "drop {h:4.2} m  depth {:5.1} mm  Ambroso {:5.1} mm",
-                1e3 * d,
+                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

@@ -1,10 +1,9 @@
 //! Live playback of a scene in a window: the same frames `record` writes, stepped in real time.
 
-use super::look::{self, Canvas};
+use super::look::{self, Canvas, Studio};
 use super::{Result, Scene, Spec};
 use crate::render::{studio, video_capture::FPS};
 use eframe::egui;
-use molla_math::Vec3;
 use std::time::Instant;
 
 struct Player {
@@ -15,8 +14,7 @@ struct Player {
     error: Option<String>,
     last: Instant,
     owed: f64,
-    /// Direction towards the key light.
-    sun: Vec3,
+    setup: Studio,
 }
 
 impl Player {
@@ -30,7 +28,7 @@ impl Player {
         Ok(Self {
             spec,
             scene,
-            sun: studio::key_light(&view),
+            setup: Studio::for_view(&view),
             time: 0.0,
             paused: false,
             error: None,
@@ -104,7 +102,7 @@ impl eframe::App for Player {
                     &camera,
                     canvas,
                     self.time,
-                    self.sun,
+                    self.setup,
                 );
             });
         ctx.request_repaint();

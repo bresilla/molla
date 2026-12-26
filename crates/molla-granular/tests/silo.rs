@@ -28,6 +28,8 @@ const FILL: f32 = 0.8;
 const SAMPLE: f32 = 0.025;
 const WINDOW: (f32, f32) = (0.2, 0.7);
 const PARTS: usize = 4;
+const TENTHS: usize = 5;
+const CAPACITY: u32 = 1 << 21;
 const WIDTHS: [f32; 7] = [0.03, 0.04, 0.05, 0.06, 0.075, 0.09, 0.12];
 /// Slots of 13 cells or more, as `(width, cell)`, none of them among `WIDTHS`.
 const RESOLVED: [(f32, f32); 6] = [
@@ -47,6 +49,8 @@ struct Discharge {
     scatter: f32,
     /// Fill height left in the bin at the end of the window, m.
     fill_end: f32,
+    /// Mean mass flow over each 0.1 s of the window, kg/s.
+    tenths: Vec<f32>,
 }
 
 /// Flow rates of `parts` equal parts of `(time, count)` samples, in counts per second.
@@ -67,15 +71,16 @@ fn spread(values: &[f32]) -> f32 {
     (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (n - 1.0)).sqrt()
 }
 
-/// Discharge through a slot `d` wide at cells of `cell`, in a bin `DEPTH_CELLS` cells deep.
-fn discharge(engine: &molla_compute::Engine, d: f32, cell: f32) -> Discharge {
+/// Discharge through a slot `d` wide at cells of `cell`, in a bin `DEPTH_CELLS` cells deep
+/// holding at most `capacity` particles.
+fn discharge(engine: &molla_compute::Engine, d: f32, cell: f32, capacity: u32) -> Discharge {
     let depth = DEPTH_CELLS * cell;
     let top = PLATE + PLATE_THICKNESS + FILL + 0.02;
     let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, depth]);
     cfg.cell_size = cell;
     cfg.wall_friction = 0.0;
     cfg.floor_friction = 0.5;
-    cfg.max_particles = 1 << 21;
+    cfg.max_particles = capacity;
     let material = GranularMaterial::dry_sand();
     let mut world = GranularWorld::new(engine, cfg, material).unwrap();
     let floor = PLATE + PLATE_THICKNESS;
@@ -130,6 +135,10 @@ fn discharge(engine: &molla_compute::Engine, d: f32, cell: f32) -> Discharge {
         flow: stc / stt * unit,
         scatter: spread(&part_rates(&samples, PARTS)) * unit,
         fill_end: left * cfg.particle_volume() / (2.0 * HALF_WIDTH * depth),
+        tenths: part_rates(&samples, TENTHS)
+            .iter()
+            .map(|r| r * unit)
+            .collect(),
     }
 }
 
@@ -251,6 +260,7 @@ fn criterion_holds_the_law_offset_scatter_and_bin() {
                 flow: 1000.0 * (d - d0).powf(1.5) * if i == 3 { 1.0 + kick } else { 1.0 },
                 scatter: 0.4,
                 fill_end: fill,
+                tenths: Vec::new(),
             })
             .collect()
     };
@@ -271,12 +281,12 @@ fn criterion_holds_the_law_offset_scatter_and_bin() {
 }
 
 #[test]
-#[ignore = "needs a GPU adapter"]
+#[ignore = "GPU; fails: the 30 mm slot, 10 cells across, flows 20% below the 3/2 line"]
 fn slot_discharge_follows_beverloo() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
     let runs: Vec<Discharge> = WIDTHS
         .iter()
-        .map(|&d| discharge(&engine, d, CELL))
+        .map(|&d| discharge(&engine, d, CELL, 1 << 20))
         .collect();
     let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
     let rho = GranularMaterial::dry_sand().density;
@@ -309,13 +319,13 @@ fn slot_discharge_follows_beverloo() {
 }
 
 #[test]
-#[ignore = "needs a GPU adapter"]
+#[ignore = "GPU; fails: its 3 mm slots sit 5% below those of the first run, cause open"]
 fn slots_of_thirteen_cells_or_more_follow_beverloo() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
     let widths: Vec<f32> = RESOLVED.iter().map(|r| r.0).collect();
     let runs: Vec<Discharge> = RESOLVED
         .iter()
-        .map(|&(d, cell)| discharge(&engine, d, cell))
+        .map(|&(d, cell)| discharge(&engine, d, cell, CAPACITY))
         .collect();
     let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
     let rho = GranularMaterial::dry_sand().density;
@@ -346,4 +356,28 @@ fn slots_of_thirteen_cells_or_more_follow_beverloo() {
     }
     let failures = beverloo_failures(&widths, &runs, bin);
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "GPU diagnostic: repeats and particle capacity at 40, 45 and 50 mm"]
+fn repeats_and_capacity_at_40_45_50_mm() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let rho = GranularMaterial::dry_sand().density;
+    for capacity in [1u32 << 20, 1 << 21] {
+        for repeat in 1..=2 {
+            for d in [0.04f32, 0.045, 0.05] {
+                let r = discharge(&engine, d, CELL, capacity);
+                let tenths: Vec<String> = r.tenths.iter().map(|w| format!("{w:.2}")).collect();
+                println!(
+                    "capacity 2^{} repeat {repeat} D {d:.3} m: {:.3} +- {:.3} kg/s per m depth, \
+                     W / (rho sqrt(g) D^1.5) = {:.3}, per 0.1 s [{}]",
+                    capacity.trailing_zeros(),
+                    r.flow,
+                    r.scatter,
+                    r.flow / (rho * 9.81f32.sqrt() * d.powf(1.5)),
+                    tenths.join(", ")
+                );
+            }
+        }
+    }
 }

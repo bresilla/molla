@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "suspension_course",
     about: "A sprung car crosses speed bumps, a washboard and one-sided bumps, then flies off a ramp at 11 m/s.",
     look_for: "the wheels dance under a nearly level body on the washboard, as a quarter-car model predicts; one-sided bumps twist the axles, and all four wheels leave the ground at the jump.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 8.6, 0.42, 0.17)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 6.4, 0.42, 0.17)),
     seconds: 15.0,
     limits: Limits::DEFAULT,
     gpu: false,

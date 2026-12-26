@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "tractor_pull",
     about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across a field.",
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 14.5, 2.2, 0.38)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.2, 0.38)),
     seconds: 12.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -226,7 +226,7 @@ impl Scene for Pull {
 
     fn draw(&self, canvas: &mut Canvas) {
         let at = self.tractor.pose(&self.world).position;
-        canvas.focus = Some(at.with_y(0.8) - Vec3::X * 3.5);
+        canvas.focus = Some(at.with_y(0.1) - Vec3::X * 2.6);
         let row = 0.75;
         let (x0, x1) = (at.x - 35.0, at.x + 25.0);
         for k in -14..=14 {

@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "A cart rolls without friction as the pole on it falls and swings; each pushes the other.",
     look_for: "the pole falls from near upright and swings while the cart shuttles against it; RK4 keeps the total horizontal momentum at zero and the energy constant, where the default semi-implicit Euler lets both drift.",
     view: View::Orbit {
-        start: camera([0.0, 1.0, 0.0], 4.2, 0.18, 0.18),
+        start: camera([0.0, 1.12, 0.0], 4.1, 0.18, 0.18),
         rate: 0.02,
     },
     seconds: 10.0,
@@ -16,7 +16,7 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const RAIL: Vec3 = Vec3::new(0.0, 0.9, 0.0);
+const RAIL: Vec3 = Vec3::new(0.0, 1.15, 0.0);
 const CART_MASS: f64 = 0.8;
 const CART_HALF: Vec3 = Vec3::new(0.2, 0.08, 0.14);
 const POLE_MASS: f64 = 1.2;

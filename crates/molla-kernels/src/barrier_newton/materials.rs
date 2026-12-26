@@ -263,7 +263,7 @@ impl Materials {
         uniforms: &wgpu::Buffer,
         pinned: &wgpu::Buffer,
         state: [&wgpu::Buffer; 5],
-        outputs: [&wgpu::Buffer; 4],
+        outputs: [&wgpu::Buffer; 5],
     ) -> Self {
         let layout = |count: u32, uniform: bool, read_only: bool| {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -290,7 +290,7 @@ impl Materials {
             layout(1, true, true),
             layout(7, false, true),
             layout(5, false, true),
-            layout(6, false, false),
+            layout(7, false, false),
         ];
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("bn.material.pipeline_layout"),
@@ -309,6 +309,7 @@ impl Materials {
             "element_gradient",
             "element_product",
             "element_hessian",
+            "element_block",
             "element_energy",
             "element_sum_energy",
             "element_bound",
@@ -406,7 +407,7 @@ impl Materials {
             group(
                 3,
                 &[
-                    outputs[0], outputs[1], outputs[2], outputs[3], &cache, &work,
+                    outputs[0], outputs[1], outputs[2], outputs[3], &cache, &work, outputs[4],
                 ],
             ),
         ];
@@ -432,6 +433,11 @@ impl Materials {
     }
 
     pub(super) fn encode_after(&self, pass: &mut wgpu::ComputePass<'_>, name: &str) -> bool {
+        if name == "vertex_block" {
+            self.bind(pass);
+            self.dispatch(pass, "element_block", self.vertices.div_ceil(64));
+            return true;
+        }
         let (first, second, vertex_output) = match name {
             "gradient" => ("element_prepare", "element_gradient", true),
             "hessian_mul" => ("element_product", "element_hessian", true),

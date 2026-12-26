@@ -15,6 +15,9 @@ pub const CONTACT_RESPONSE_FAULT_INPUT: u32 = 1 << 22;
 pub const CONTACT_RESPONSE_FAULT_MASS: u32 = 1 << 23;
 pub const CONTACT_RESPONSE_FAULT_NONFINITE: u32 = 1 << 24;
 
+/// Capped friction solves per response, after the frictionless one.
+const CAP_ROUNDS: usize = 8;
+
 pub struct ContactResponseState<'a> {
     pub input: &'a State,
     pub predicted_rates: &'a wgpu::Buffer,
@@ -46,7 +49,7 @@ struct ResponseCore {
     solver: ResponseSolver,
     mass_dispatch: Vec<Option<MassMatrixDispatch>>,
     jacobian_dispatch: Vec<Option<JacobianDispatch>>,
-    pipelines: [wgpu::ComputePipeline; 6],
+    pipelines: [wgpu::ComputePipeline; 9],
     groups: Vec<wgpu::BindGroup>,
     scratch: wgpu::Buffer,
     gram: wgpu::Buffer,
@@ -60,7 +63,9 @@ struct ResponseCore {
     scalar_solutions: wgpu::Buffer,
     predicted_contacts: wgpu::Buffer,
     filter_predicted: bool,
-    work: [u32; 6],
+    work: [u32; 9],
+    impact: bool,
+    skipped: wgpu::Buffer,
 }
 
 impl ResidentContactResponse {
@@ -193,8 +198,17 @@ impl ResidentContactResponse {
     }
 
     /// Record retained island, response, disk solve and application stages without host transfers.
+    /// Loaded rows are solved frictionless, then with disks capped at the friction
+    /// coefficients times the last normal impulses, for up to eight capped solves
+    /// while a binding disk's cap still moves.
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
         self.core.encode(encoder, state)
+    }
+    /// Write each solved row's normal force `lambda_n / dt` into its row (`normal.w`
+    /// and the normal part of `force_on_b`), replacing the explicit estimate.
+    /// Record it after the last [`Self::encode`] that reuses the rows.
+    pub fn encode_publish(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
+        self.core.publish(encoder, state)
     }
     pub fn islands(&self) -> &ResidentContactIslands {
         &self.core.islands
@@ -220,7 +234,8 @@ impl ResidentContactResponse {
     pub fn corrected_rates_buffer(&self) -> &wgpu::Buffer {
         &self.core.corrected
     }
-    /// World tangent impulse on B in original normal-row order.
+    /// World tangent impulse on B in original normal-row order; `w` holds the applied
+    /// friction coefficient, with its sign bit set when the disk ended in dynamic mode.
     pub fn world_impulse_buffer(&self) -> &wgpu::Buffer {
         &self.core.world_impulses
     }
@@ -597,7 +612,7 @@ impl ResponseCore {
             || inertias.len() != model.body_count
             || model.body_count > u32::MAX as usize
             || model.joint_dof_total > u32::MAX as usize
-            || limits.max_storage_buffers_per_shader_stage < 32
+            || limits.max_storage_buffers_per_shader_stage < 33
         {
             return Err(invalid());
         }
@@ -778,6 +793,9 @@ impl ResponseCore {
         }
         let alloc = |label, size: u64| storage(device, label, size.max(4));
         let empty = alloc("contact response empty", 32);
+        for (body, &f) in bodies.iter_mut().zip(flags) {
+            body.com[3] = if f & BodyFlags::FIXED == 0 { 1.0 } else { 0.0 };
+        }
         let body_data = alloc("contact response bodies", bodies.len() as u64 * 32);
         molla_core::gpu_write_buffer!(queue, &body_data, 0, bytemuck::cast_slice(&bodies));
         let art_data = alloc("contact response articulations", arts.len() as u64 * 16);
@@ -805,6 +823,10 @@ impl ResponseCore {
         let world_impulses = alloc(
             "contact world impulses",
             u64::from(config.row_capacity) * 16,
+        );
+        let skipped = alloc(
+            "contact response skipped islands",
+            u64::from(config.disks.island_capacity) * 4,
         );
         let predicted_contacts = alloc(
             "predicted impact contacts",
@@ -885,6 +907,7 @@ impl ResponseCore {
                 islands.island_count_buffer(),
                 status,
                 Some(&block_kinds),
+                Some(&skipped),
                 config.disks,
             )?)
         };
@@ -920,7 +943,7 @@ impl ResponseCore {
         params.unmap();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("contact response layout"),
-            entries: &(0..33)
+            entries: &(0..35)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -930,11 +953,12 @@ impl ResponseCore {
                             wgpu::BufferBindingType::Uniform
                         } else {
                             wgpu::BufferBindingType::Storage {
-                                read_only: binding < 13
+                                read_only: (1..13).contains(&binding)
                                     || binding == 19
                                     || (24..28).contains(&binding)
                                     || binding == 30
-                                    || binding == 31,
+                                    || binding == 31
+                                    || binding == 33,
                             }
                         },
                         has_dynamic_offset: false,
@@ -965,6 +989,9 @@ impl ResponseCore {
             "apply",
             "readout",
             "predict_contacts",
+            "caps",
+            "publish",
+            "recap",
         ]
         .map(|entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -982,7 +1009,9 @@ impl ResponseCore {
         for state in states {
             let poses = state.input.body_q.device_buffer().unwrap_or(&empty);
             let rates = state.input.joint_qd.device_buffer().unwrap_or(&empty);
+            let velocities = state.input.body_qd.device_buffer().unwrap_or(&empty);
             check(poses, model.body_count as u64 * 32)?;
+            check(velocities, model.body_count as u64 * 32)?;
             check(rates, model.joint_dof_total as u64 * 4)?;
             check(
                 state.predicted_rates,
@@ -1029,6 +1058,8 @@ impl ResponseCore {
                     .device_buffer()
                     .unwrap_or(&empty),
                 &predicted_contacts,
+                velocities,
+                &skipped,
             ];
             groups.push(
                 device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1079,7 +1110,12 @@ impl ResponseCore {
                 art_count as u32,
                 slots as u32,
                 config.row_capacity,
+                config.disks.island_capacity,
+                slots as u32,
+                config.disks.island_capacity,
             ],
+            impact,
+            skipped,
         })
     }
 
@@ -1101,6 +1137,7 @@ impl ResponseCore {
             &self.block_kinds,
             &self.scalar_solutions,
             &self.predicted_contacts,
+            &self.skipped,
         ] {
             encoder.clear_buffer(b, 0, None);
         }
@@ -1121,14 +1158,38 @@ impl ResponseCore {
         for stage in 0..5 {
             if stage == 3 {
                 self.solver.encode(encoder);
+                if !self.impact {
+                    self.dispatch(encoder, group, 6);
+                    for round in 0..CAP_ROUNDS {
+                        if round > 0 {
+                            self.dispatch(encoder, group, 8);
+                        }
+                        self.solver.encode(encoder);
+                    }
+                }
             }
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-            pass.set_pipeline(&self.pipelines[stage]);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(self.work[stage].div_ceil(64).max(1), 1, 1);
-            molla_core::gpu_metrics::record_dispatch();
+            self.dispatch(encoder, group, stage);
         }
         Ok(())
+    }
+
+    fn publish(&self, encoder: &mut wgpu::CommandEncoder, state: usize) -> Result<()> {
+        let group = self
+            .groups
+            .get(state)
+            .ok_or_else(|| Error::Gpu("invalid contact response state binding".into()))?;
+        if !self.impact {
+            self.dispatch(encoder, group, 7);
+        }
+        Ok(())
+    }
+
+    fn dispatch(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup, stage: usize) {
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+        pass.set_pipeline(&self.pipelines[stage]);
+        pass.set_bind_group(0, group, &[]);
+        pass.dispatch_workgroups(self.work[stage].div_ceil(64).max(1), 1, 1);
+        molla_core::gpu_metrics::record_dispatch();
     }
 }
 

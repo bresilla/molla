@@ -3,8 +3,8 @@
 use molla_compute::Engine;
 use molla_solvers::constraint_rows_gpu::ScalarConstraintRow;
 use molla_solvers::contact_islands_gpu::{
-    CONTACT_ISLAND_FAULT_CAPACITY, CONTACT_ISLAND_FAULT_INPUT, ContactIslandConfig,
-    NO_CONTACT_ISLAND as NONE, ResidentContactIslands,
+    CONTACT_ISLAND_FAULT_CAPACITY, CONTACT_ISLAND_FAULT_INPUT, CONTACT_NORMAL_SLOT,
+    ContactIslandConfig, NO_CONTACT_ISLAND as NONE, ResidentContactIslands,
 };
 use molla_solvers::normal_contact_gpu::NormalContactRow;
 use std::collections::BTreeMap;
@@ -37,7 +37,12 @@ fn read(device: &wgpu::Device, b: &wgpu::Buffer) -> Vec<u32> {
         .map_async(wgpu::MapMode::Read, move |r| tx.send(r).unwrap());
     device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
     rx.recv().unwrap().unwrap();
-    let result = bytemuck::cast_slice(&b.slice(..).get_mapped_range().expect("mapped GPU buffer range")).to_vec();
+    let result = bytemuck::cast_slice(
+        &b.slice(..)
+            .get_mapped_range()
+            .expect("mapped GPU buffer range"),
+    )
+    .to_vec();
     b.unmap();
     result
 }
@@ -124,9 +129,7 @@ fn expected_graph(
     }
     let mut groups = BTreeMap::<u32, Vec<u32>>::new();
     for (index, r) in rows.iter().enumerate() {
-        if r.coefficients[3] == 0.0
-            || (onsets.is_none() && (r.normal_force[3] == 0.0 || r.coefficients[0] == 0.0))
-        {
+        if r.coefficients[3] == 0.0 || (onsets.is_none() && r.normal_force[3] == 0.0) {
             continue;
         }
         let a = owner(r.endpoints[2]).min(owner(r.endpoints[3]));
@@ -158,14 +161,24 @@ fn expected_graph(
     let mut slots = vec![NONE; (config.row_capacity as usize + scalar.len()) * 2];
     let mut arts = vec![NONE; nodes.max(1) as usize];
     for (island, (&r, contacts)) in groups.iter().enumerate() {
-        counts[island] = contacts.len() as u32;
         roots[island] = r;
         arts[r as usize] = island as u32;
-        for (slot, &index) in contacts.iter().enumerate() {
-            indices[island * config.contacts_per_island as usize + slot] = index;
+        // Outside impact mode a contact row takes a normal slot, then its disk slot.
+        let mut slot = 0;
+        for &index in contacts {
+            let first = island * config.contacts_per_island as usize + slot;
             slots[2 * index as usize] = island as u32;
             slots[2 * index as usize + 1] = slot as u32;
+            if onsets.is_none() && (index as usize) < rows.len() {
+                indices[first] = index | CONTACT_NORMAL_SLOT;
+                indices[first + 1] = index;
+                slot += 2;
+            } else {
+                indices[first] = index;
+                slot += 1;
+            }
         }
+        counts[island] = slot as u32;
         for a in 0..config.articulation_count {
             if root(&parent, a) == r {
                 arts[a as usize] = island as u32;
@@ -206,7 +219,7 @@ fn mixed_joint_contact_graphs_preserve_joint_only_and_boundary_only_islands() {
         articulation_count: 129,
         row_capacity: 129,
         island_capacity: 130,
-        contacts_per_island: 300,
+        contacts_per_island: 400,
     };
     let mut owners: Vec<_> = (0..129u32).collect();
     owners.push(NONE);
@@ -324,7 +337,7 @@ fn mixed_graph_validation_capacity_and_sticky_recovery() {
         articulation_count: 1,
         row_capacity: 1,
         island_capacity: 3,
-        contacts_per_island: 2,
+        contacts_per_island: 3,
     };
     let normal = buffer(device, queue, bytemuck::bytes_of(&row(0, NONE)));
     let scalar = buffer(device, queue, &[0; 64]);
@@ -719,7 +732,7 @@ fn reversed_cross_workgroup_chains_keep_one_whole_articulation_component() {
         articulation_count: 1025,
         row_capacity: 2048,
         island_capacity: 1,
-        contacts_per_island: 2048,
+        contacts_per_island: 4096,
     };
     let owners: Vec<_> = (0..1025).collect();
     let rows = buffer(device, queue, &vec![0; config.row_capacity as usize * 128]);
@@ -861,7 +874,7 @@ fn contact_island_faults_retire_outputs_and_reset_at_explicit_boundary() {
             assert_eq!(frames[1][1], 3);
         }
         if case == 1 {
-            assert_eq!(frames[1][2], 3);
+            assert_eq!(frames[1][2], 6);
         }
     }
     for invalid in [

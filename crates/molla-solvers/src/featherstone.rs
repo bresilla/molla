@@ -56,6 +56,8 @@ mod singular_root;
 #[path = "featherstone_integrate.rs"]
 mod integration;
 
+#[path = "featherstone_carry.rs"]
+mod carry;
 #[path = "featherstone_rk4.rs"]
 mod rk4;
 pub(crate) use rk4::Trace as StagedTrace;

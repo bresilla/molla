@@ -33,14 +33,25 @@ distance, and scenes draw ground markings at y = 0.
 print how much of the picture the subject fills, and `record` says how far to move the
 camera when the subject is small. Aim for at least half the picture height.
 
-Scenes are drawn in a pale studio with a metre grid floor. The key light stands to the left
-of the camera, set up for the middle of its path, with soft light from above and a bounce
-from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
-sit at the bottom left. Colours reach the screen close to the values the scene gives them, so
-mid-tone and saturated colours work best.
+Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
+every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
+camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` and
+`outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
+ramps and banks, and `canvas.relief = true` leaves out the level floor.
+
+The key light stands to the left of the camera, set up for the middle of its path, with soft
+light from above and a bounce from the floor. The title comes from the scene name, `about` wraps
+under it and the HUD lines sit at the bottom left. Colours reach the screen close to the values
+the scene gives them, so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
+
+`record` writes the whole video first, then exits 1 when the run halted or a check failed. A
+recording cut short with `--seconds` can fail for that reason alone. The apps `starship`,
+`space_docking`, `drone_orchard`, `ag_spray`, `apple_tree` and `leafy_tree` record through
+their own code, outside these checks: exit 0 there means only that the video was written. Run
+`make verify-example` on them as well.
 
 ## Checks
 
@@ -78,7 +89,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm. Known failure: a block sinks 16.2 mm into the ground for a moment, over the 10 mm limit; a second corner landing on a touching pair may get no impact |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -131,6 +142,7 @@ Each scene adds its own invariants:
 | `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
 | `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
 | `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
+| `robot_leap` | RigidWorld | centre of mass within 3 mm of the ballistic path from the measured take-off; angular momentum constant in the air; landing within 40 mm of the mark; motor work in the push = energy gained within 5 %; demanded torque <= motor limit |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
