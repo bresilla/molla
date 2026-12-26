@@ -1,6 +1,15 @@
 //! Discharge of a flat-bottomed silo through a slot against the Beverloo law,
 //! which for a plane (slot) orifice reads `W = C rho sqrt(g) (D - k d)^(3/2)`.
 //!
+//! The bin meets the conditions quoted by Mankoc et al. 2007 (Granular Matter 9,
+//! "The flow rate of granular materials through an orifice", sec. I): bin width
+//! over 2.5 `D` and over `D + 30 d`, with `d` taken as the cell, and fill height
+//! over 1.2 bin widths to the end of the measurement. The criterion fixes the
+//! exponent at 3/2 and takes the offset `k d` of a continuum without grains as
+//! zero within one cell (Staron, Lagree, Popinet 2014, EPJE 37:5, find
+//! `k = 0.56` grains for their mu(I) continuum); every width must lie on that
+//! law within the spread of its own flow rate over four parts of the window.
+//!
 //! Run with `make test-granular-silo`.
 
 use molla_granular::{
@@ -8,16 +17,45 @@ use molla_granular::{
 };
 
 const CELL: f32 = 0.003;
-const HALF_WIDTH: f32 = 0.25;
-const PLATE: f32 = 0.3;
+const HALF_WIDTH: f32 = 0.16;
+const PLATE: f32 = 0.6;
 const PLATE_THICKNESS: f32 = 0.012;
-const FILL: f32 = 0.45;
+const FILL: f32 = 0.8;
 const DEPTH: f32 = 4.0 * CELL;
 const SAMPLE: f32 = 0.025;
 const WINDOW: (f32, f32) = (0.2, 0.7);
+const PARTS: usize = 4;
+const WIDTHS: [f32; 7] = [0.03, 0.04, 0.05, 0.06, 0.075, 0.09, 0.12];
 
-/// Mass flow per unit depth (kg/s/m) through a slot of width `d`.
-fn discharge(engine: &molla_compute::Engine, d: f32) -> f32 {
+/// Discharge through one slot, per m depth.
+struct Discharge {
+    /// Mean mass flow over the window, kg/s.
+    flow: f32,
+    /// Standard deviation of the flow over `PARTS` equal parts of the window, kg/s.
+    scatter: f32,
+    /// Fill height left in the bin at the end of the window, m.
+    fill_end: f32,
+}
+
+/// Flow rates of `parts` equal parts of `(time, count)` samples, in counts per second.
+fn part_rates(samples: &[(f32, f32)], parts: usize) -> Vec<f32> {
+    let per = (samples.len() - 1) / parts;
+    (0..parts)
+        .map(|k| {
+            let (a, b) = (samples[k * per], samples[(k + 1) * per]);
+            (b.1 - a.1) / (b.0 - a.0)
+        })
+        .collect()
+}
+
+/// Sample standard deviation.
+fn spread(values: &[f32]) -> f32 {
+    let n = values.len() as f32;
+    let mean = values.iter().sum::<f32>() / n;
+    (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (n - 1.0)).sqrt()
+}
+
+fn discharge(engine: &molla_compute::Engine, d: f32) -> Discharge {
     let top = PLATE + PLATE_THICKNESS + FILL + 0.02;
     let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, DEPTH]);
     cfg.cell_size = CELL;
@@ -36,6 +74,7 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> f32 {
             [0.0; 3],
         )
         .unwrap();
+    let total = world.particle_count() as f32;
     let half = 0.5 * (HALF_WIDTH - 0.5 * d) + 0.02;
     let plate = |side: f32| {
         Collider::new(
@@ -71,8 +110,13 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> f32 {
     let mc = samples.iter().map(|s| s.1).sum::<f32>() / n;
     let stt: f32 = samples.iter().map(|s| (s.0 - mt) * (s.0 - mt)).sum();
     let stc: f32 = samples.iter().map(|s| (s.0 - mt) * (s.1 - mc)).sum();
-    let mass = material.density * cfg.particle_volume();
-    stc / stt * mass / DEPTH
+    let unit = material.density * cfg.particle_volume() / DEPTH;
+    let left = total - samples.last().unwrap().1;
+    Discharge {
+        flow: stc / stt * unit,
+        scatter: spread(&part_rates(&samples, PARTS)) * unit,
+        fill_end: left * cfg.particle_volume() / (2.0 * HALF_WIDTH * DEPTH),
+    }
 }
 
 /// Exponent of `W = C (D - D0)^n` with `D0` searched over `[-limit, limit]`;
@@ -102,8 +146,9 @@ fn beverloo_fit(widths: &[f32], flows: &[f32], limit: f32) -> (f32, f32, f32) {
     (best.1, best.2, best.3)
 }
 
-/// Offset `D0` of `W = C (D - D0)^(3/2)` from a straight line through `W^(2/3)` against `D`.
-fn offset_at_three_halves(widths: &[f32], flows: &[f32]) -> f32 {
+/// Offset `D0` and slope `s` of `W^(2/3) = s (D - D0)`, the law with exponent 3/2,
+/// from a straight line through `W^(2/3)` against `D`.
+fn three_halves_line(widths: &[f32], flows: &[f32]) -> (f32, f32) {
     let ys: Vec<f32> = flows.iter().map(|w| w.powf(2.0 / 3.0)).collect();
     let n = widths.len() as f32;
     let mx = widths.iter().sum::<f32>() / n;
@@ -114,7 +159,8 @@ fn offset_at_three_halves(widths: &[f32], flows: &[f32]) -> f32 {
         .zip(&ys)
         .map(|(x, y)| (x - mx) * (y - my))
         .sum();
-    mx - my * sxx / sxy
+    let slope = sxy / sxx;
+    (mx - my / slope, slope)
 }
 
 #[test]
@@ -126,41 +172,121 @@ fn fits_recover_an_opening_wider_than_drawn() {
         (d0 + 0.004).abs() < 1e-4 && (n - 1.5).abs() < 0.01,
         "{d0} {n}"
     );
-    let fixed = offset_at_three_halves(&widths, &flows);
+    let (fixed, slope) = three_halves_line(&widths, &flows);
     assert!((fixed + 0.004).abs() < 1e-5, "{fixed}");
+    assert!((slope - 2.0f32.powf(2.0 / 3.0)).abs() < 1e-4, "{slope}");
+}
+
+#[test]
+fn window_parts_give_rates_and_their_spread() {
+    let samples: Vec<(f32, f32)> = (0..=8)
+        .map(|i| {
+            let t = 0.1 * i as f32;
+            (
+                t,
+                if i <= 4 {
+                    10.0 * t
+                } else {
+                    4.0 + 30.0 * (t - 0.4)
+                },
+            )
+        })
+        .collect();
+    let rates = part_rates(&samples, 4);
+    assert_eq!(rates.len(), 4);
+    for (r, want) in rates.iter().zip([10.0, 10.0, 30.0, 30.0]) {
+        assert!((r - want).abs() < 1e-3, "{rates:?}");
+    }
+    let sd = spread(&rates);
+    assert!((sd - (400.0f32 / 3.0).sqrt()).abs() < 1e-3, "{sd}");
+}
+
+/// Breaches of the criterion for discharges `runs` through slots `widths` of a bin `bin` wide.
+fn beverloo_failures(widths: &[f32], runs: &[Discharge], bin: f32) -> Vec<String> {
+    let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
+    let (d0, slope) = three_halves_line(widths, &flows);
+    let mut failures = Vec::new();
+    for (&d, r) in widths.iter().zip(runs) {
+        let off = r.flow - (slope * (d - d0)).powf(1.5);
+        if bin <= 2.5 * d || bin <= d + 30.0 * CELL {
+            failures.push(format!("D {d}: bin {bin} m too narrow"));
+        }
+        if r.fill_end <= 1.2 * bin {
+            failures.push(format!("D {d}: fill fell to {:.3} m", r.fill_end));
+        }
+        if off.abs() > r.scatter {
+            failures.push(format!(
+                "D {d}: {off:.3} off the 3/2 line, spread {:.3}",
+                r.scatter
+            ));
+        }
+    }
+    if d0.abs() > CELL {
+        failures.push(format!("offset {:.2} cells, over one", d0 / CELL));
+    }
+    failures
+}
+
+#[test]
+fn criterion_holds_the_law_offset_scatter_and_bin() {
+    let runs = |d0: f32, kick: f32, fill: f32| -> Vec<Discharge> {
+        WIDTHS
+            .iter()
+            .enumerate()
+            .map(|(i, d)| Discharge {
+                flow: 1000.0 * (d - d0).powf(1.5) * if i == 3 { 1.0 + kick } else { 1.0 },
+                scatter: 0.4,
+                fill_end: fill,
+            })
+            .collect()
+    };
+    assert!(beverloo_failures(&WIDTHS, &runs(0.5 * CELL, 0.0, 0.5), 0.32).is_empty());
+    let wide = beverloo_failures(&WIDTHS, &runs(-1.5 * CELL, 0.0, 0.5), 0.32);
+    assert_eq!(wide, ["offset -1.50 cells, over one"]);
+    let narrow = beverloo_failures(&WIDTHS, &runs(1.5 * CELL, 0.0, 0.5), 0.32);
+    assert_eq!(narrow, ["offset 1.50 cells, over one"]);
+    let kicked = beverloo_failures(&WIDTHS, &runs(0.0, 0.1, 0.5), 0.32);
+    assert!(
+        kicked.iter().any(|f| f.starts_with("D 0.06:")),
+        "{kicked:?}"
+    );
+    let low = beverloo_failures(&WIDTHS, &runs(0.0, 0.0, 0.38), 0.32);
+    assert_eq!(low.len(), WIDTHS.len(), "{low:?}");
+    let tight = beverloo_failures(&WIDTHS, &runs(0.0, 0.0, 0.5), 0.29);
+    assert_eq!(tight, ["D 0.12: bin 0.29 m too narrow"]);
 }
 
 #[test]
 #[ignore = "needs a GPU adapter"]
 fn slot_discharge_follows_beverloo() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
-    let widths = [0.04f32, 0.05, 0.06, 0.075, 0.09];
-    let flows: Vec<f32> = widths.iter().map(|&d| discharge(&engine, d)).collect();
+    let runs: Vec<Discharge> = WIDTHS.iter().map(|&d| discharge(&engine, d)).collect();
+    let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
     let rho = GranularMaterial::dry_sand().density;
-    for (d, w) in widths.iter().zip(&flows) {
-        println!(
-            "D {:.3} m: {w:.3} kg/s per m depth, W / (rho sqrt(g) D^1.5) = {:.3}",
-            d,
-            w / (rho * 9.81f32.sqrt() * d.powf(1.5))
-        );
-    }
-    let (n, d0, c) = beverloo_fit(&widths, &flows, 3.0 * CELL);
-    println!(
-        "fit: exponent {n:.3}, offset {:.2} mm ({:.2} cells), C = {:.3}",
-        d0 * 1e3,
-        d0 / CELL,
-        c / (rho * 9.81f32.sqrt())
-    );
-    let (free, _, _) = beverloo_fit(&widths, &flows, 0.0);
-    println!("fit with no offset: exponent {free:.3}");
-    let fixed = offset_at_three_halves(&widths, &flows);
+    let bin = 2.0 * HALF_WIDTH;
+    let (d0, slope) = three_halves_line(&WIDTHS, &flows);
     println!(
         "fit with the 3/2 exponent: offset {:.2} mm ({:.2} cells)",
-        fixed * 1e3,
-        fixed / CELL
+        d0 * 1e3,
+        d0 / CELL
     );
-    assert!(
-        (n - 1.5).abs() < 0.15,
-        "slot discharge exponent {n}, Beverloo 3/2"
+    for (&d, r) in WIDTHS.iter().zip(&runs) {
+        println!(
+            "D {d:.3} m: {:.3} +- {:.3} kg/s per m depth, W / (rho sqrt(g) D^1.5) = {:.3}, \
+             off the 3/2 line {:+.3}, bin / D {:.2}, end fill / bin {:.2}",
+            r.flow,
+            r.scatter,
+            r.flow / (rho * 9.81f32.sqrt() * d.powf(1.5)),
+            r.flow - (slope * (d - d0)).powf(1.5),
+            bin / d,
+            r.fill_end / bin
+        );
+    }
+    let (n, free, _) = beverloo_fit(&WIDTHS, &flows, 3.0 * CELL);
+    println!(
+        "free exponent: {n:.3} at offset {:.2} cells (search bound 3)",
+        free / CELL
     );
+    let failures = beverloo_failures(&WIDTHS, &runs, bin);
+    assert!(failures.is_empty(), "{failures:#?}");
 }
