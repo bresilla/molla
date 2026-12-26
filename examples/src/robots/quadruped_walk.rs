@@ -228,8 +228,8 @@ impl Scene for Trot {
             }
         }
         canvas.focus = Some(Vec3::new(
-            trunk.position.x + 0.05,
-            0.25 + 0.6 * (trunk.position.y - 0.32),
+            self.robot.view.x + 0.05,
+            0.25 + 0.6 * (self.robot.view.y - 0.32),
             0.0,
         ));
         let peak = self

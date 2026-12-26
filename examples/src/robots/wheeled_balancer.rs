@@ -30,7 +30,7 @@ const BODY_HALF: Vec3 = Vec3::new(0.055, 0.27, 0.085);
 const TORQUE: f64 = 1.7;
 const PUSH_HEIGHT: f64 = 0.50;
 const PUSH_TIME: f64 = 0.025;
-const TIMES: [f64; 3] = [1.5, 5.0, 8.8];
+const TIMES: [f64; 3] = [0.5, 4.6, 8.8];
 const PUSHES: [[f64; 3]; 2] = [[0.40, -0.60, 0.85], [0.40, -0.60, 1.15]];
 const FALLEN: f64 = 1.0;
 
