@@ -171,8 +171,59 @@ acceleration of the iterations [Wang 2015]. The acceleration also raises
 the stretch of the cloth once it rests, from 2.8% to 8.5% at 40
 iterations. When a fabric this stiff has to hold a strain limit under
 impact, solve each step to convergence with Newton, as
-[`BarrierSolver`](./barrier_newton.md) does. It carries cloth as
-springs, not as the FEM membrane.
+[`BarrierSolver`](./barrier_newton.md) does. It carries the
+same membrane and bending hinges; on the GPU it refuses the hinges.
+
+**Swinging: small steps before many iterations.** An iteration moves one
+vertex at a time, so the slow sideways swing of a whole sheet takes many
+of them to arrive. A solve that stops early swings too slowly, and the
+cloth looks stiff. The measure here is a limp strip of 20 by 5 cm at
+149 g/m², held along its upper edge and let go at 4° in vacuum. It should
+swing at `1.2024 √(g/L) / 2π` = 1.340 Hz. VBD on the CPU gives, in Hz:
+
+| substeps × iterations per 1/60 s | 110 N/m, 2.5 cm cells | 1100 N/m, 2.5 cm | 110 N/m, 1 cm | 1100 N/m, 1 cm |
+|---:|---:|---:|---:|---:|
+| 6 × 12 | 0.92 | 0.35 | 0.43 | none |
+| 12 × 6 | 1.11 | 0.48 | 0.59 | none |
+| 24 × 3 | 1.23 | 0.63 | 0.77 | 0.29 |
+| 36 × 2 | 1.27 | 0.73 | 0.88 | 0.35 |
+| 72 × 1 | 1.27 | 0.90 | 1.02 | 0.57 |
+| 72 × 2 | 1.34 | 1.11 | 1.20 | 0.62 |
+| 144 × 1 | 1.33 | 1.16 | 1.23 | 0.78 |
+
+"None" means that the strip does not cross the middle twice in 3 s. For
+the same number of sweeps, more substeps with fewer iterations come
+closer. Softer threads and coarser cells help as well: the work grows with
+`k dt² / (w h²)`, with thread stiffness `k`, areal density `w` and cell
+size `h`. [`BarrierSolver`](./barrier_newton.md) solves for the whole
+sheet at once and gives 1.330 to 1.344 Hz for 1100 and 7000 N/m on both
+meshes, at steps of 1/60 to 1/360 s.
+
+An early stop can also add energy. A 1.3 m tablecloth of 64 by 64 nodes
+(1100 N/m, 200 g/m²) falls over a round table. At 6 × 12 without air it
+gains 0.114 J on the CPU, and its hem springs back up by 29 cm. At 36 × 2
+in still air it gains 0.0001 J and springs back by 9 cm.
+
+**Against measured cloth.** Both of these are hanging strips, not a
+tablecloth.
+
+- Y. Morikawa, "Measuring the Local Oscillation Properties of a
+  Rod-Supported Cotton Fabric Strip in Free Damped Swing", Sen'i
+  Gakkaishi 51 (1995), p. 333: the cotton strip above swings in air at
+  1.18 ± 0.01 Hz. Its swing falls at 0.48 per second in the first 2 to 3 s
+  and at 0.16 per second after that.
+- Kim Jongjun, "A Study on the Dynamic Bending Properties of Textile Fabrics",
+  Journal of Fashion Business 15(3) (2011), pp. 84–96: a hemp strip with a
+  period of 0.54 s has a damping ratio of 0.213. Each swing is about a
+  quarter of the one before.
+
+The gap between 1.340 and 1.18 Hz is the air that the strip carries along,
+which `with_air` leaves out: it models drag only. An exact solution for a
+flat plate gives 0.042 kg/m² of air for the swinging strip, and with it
+1.185 Hz. Implicit Euler damps a swing of angular frequency `ω` by
+`ω² dt / 2` per second, here 0.29 at 1/120 s. That is about the size of
+the measured decay by accident, not a match: the friction inside the cloth
+is not modelled.
 
 ## Tet Neo-Hookean (Stage 20.2)
 

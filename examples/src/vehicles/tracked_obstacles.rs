@@ -406,7 +406,7 @@ impl Scene for Crossing {
         canvas.relief = true;
         let at = self.carrier.pose(&self.world).position;
         self.draw_course(canvas, at);
-        self.draw_carrier(canvas);
+        canvas.hero(|canvas| self.draw_carrier(canvas));
         let (pitch, roll) = self.angles();
         let speed = self.carrier.planar(&self.world)[0];
         let torque: f64 = self
@@ -422,9 +422,10 @@ impl Scene for Crossing {
             pitch.to_degrees(),
             -roll.to_degrees()
         ));
-        canvas.text(format!("sprocket torque  {torque:6.0} N m"));
-        let ramp = self.climbing().then(|| self.grade_torque());
-        canvas.text(format!("ramp needs       {} N m", reading(ramp, 6, 0)));
+        let driven = format!("sprocket torque  {torque:6.0} N m");
+        let needed = format!("{driven}, ramp needs {:5.0}", self.grade_torque());
+        canvas.reserve([&*needed]);
+        canvas.text(if self.climbing() { needed } else { driven });
         canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         canvas.camera = Some(crate::render::draw::Camera {

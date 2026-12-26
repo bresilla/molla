@@ -1,4 +1,5 @@
-//! How much of the picture the subject of a scene fills.
+//! How much of the picture the subject of a scene fills, and its hero alone when the scene marks one.
+//! Depth is ignored: what other geometry hides still counts as in view.
 
 use super::look::Canvas;
 use crate::render::draw::Camera;
@@ -6,6 +7,7 @@ use crate::render::studio::{TILED, TILES, emissive};
 use crate::render::video_capture::{HEIGHT, WIDTH};
 use eframe::egui::{Rect, pos2, vec2};
 use molla_math::Vec3;
+use std::ops::Range;
 
 /// Cells of the coverage raster across and down the picture.
 const CELLS: [usize; 2] = [96, 54];
@@ -21,6 +23,8 @@ const LOST: f64 = 0.01;
 const LOST_SMALL: [f64; 2] = [0.05, 0.004];
 /// Share of the subject beyond the edge that crops it however small it is.
 const GONE: f64 = 0.5;
+/// Share of the hero beyond the edge that crops it, in at least `GLIMPSE` frames.
+const HERO_LOST: f64 = 0.05;
 /// Least median height a subject should fill (share of the picture).
 const TALL: f64 = 0.5;
 /// Triangles lying within this height of y = 0 are ground marks, not subject (m).
@@ -55,74 +59,117 @@ pub struct Subject {
 impl Subject {
     /// Subject of `canvas` seen from `camera`.
     pub fn of(camera: &Camera, canvas: &Canvas) -> Self {
+        let (all, grains) = (0..canvas.triangles.len(), 0..canvas.grains.len());
+        let one = std::slice::from_ref;
+        Self::parts(camera, canvas, one(&all), one(&grains))
+    }
+
+    /// The marked hero of `canvas` alone, if it has one.
+    pub fn hero(camera: &Camera, canvas: &Canvas) -> Option<Self> {
+        (!canvas.heroes.is_empty())
+            .then(|| Self::parts(camera, canvas, &canvas.heroes, &canvas.grain_heroes))
+    }
+
+    /// Subject among the triangles in `parts` and the grains in `balls`, both in rising order.
+    fn parts(
+        camera: &Camera,
+        canvas: &Canvas,
+        parts: &[Range<usize>],
+        balls: &[Range<usize>],
+    ) -> Self {
         let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
         let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(WIDTH as f32 * share, HEIGHT as f32));
         let [columns, rows] = CELLS.map(|n| n * SPAN);
-        let mut cells = vec![0.0; columns * rows];
-        let mut far = 0.0;
+        let mut subject = Self {
+            view,
+            cells: vec![0.0; columns * rows],
+            far: 0.0,
+        };
         let mut notes = canvas.notes.iter().peekable();
-        for (i, t) in canvas.triangles.iter().enumerate() {
+        for i in parts.iter().cloned().flatten() {
+            let t = &canvas.triangles[i];
             while notes.next_if(|n| n.end <= i).is_some() {}
             if notes.peek().is_some_and(|n| n.contains(&i)) || emissive(t.material) {
                 continue;
             }
             let floor = t.material == TILES || t.material == TILED;
-            if floor || t.p.iter().all(|p| p.y.abs() <= GROUND) {
-                continue;
-            }
-            let projected = t.p.map(|p| camera.project(p, view));
-            let mut stray = || far += far_cells(camera, view, t.p);
-            if projected.iter().any(|(_, depth)| *depth < 0.05) {
-                stray();
-                continue;
-            }
-            let margin = CELLS.map(|n| (n * (SPAN / 2)) as f64);
-            let at = projected.map(|(p, _)| {
-                [
-                    f64::from(p.x / view.width()) * CELLS[0] as f64 + margin[0],
-                    f64::from(p.y / view.height()) * CELLS[1] as f64 + margin[1],
-                ]
-            });
-            let span = |axis: usize, count: usize| {
-                let values = at.map(|p| p[axis]);
-                let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-                let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                (low < count as f64 && high >= 0.0)
-                    .then(|| (low.max(0.0) as usize)..=(high.min(count as f64 - 1.0) as usize))
-            };
-            let (Some(across), Some(down)) = (span(0, columns), span(1, rows)) else {
-                stray();
-                continue;
-            };
-            let middles = || {
-                let across = across.clone();
-                down.clone()
-                    .flat_map(move |row| across.clone().map(move |column| (column, row)))
-                    .filter(|&(c, r)| inside(at, [c as f64 + 0.5, r as f64 + 0.5]))
-            };
-            let count = middles().count();
-            if count > 0 && thickness(at) >= 1.0 {
-                for (column, row) in middles() {
-                    cells[row * columns + column] = 1.0;
-                }
-                continue;
-            }
-            // Thin or small: spread the area, half of it for each side of the body
-            let mut add = |cell: usize, count: usize| {
-                cells[cell] = (cells[cell] + (0.5 * area(at) / count as f64) as f32).min(1.0);
-            };
-            if count > 0 {
-                middles().for_each(|(column, row)| add(row * columns + column, count));
-            } else {
-                let count = across.clone().count() * down.clone().count();
-                for row in down.clone() {
-                    across
-                        .clone()
-                        .for_each(|column| add(row * columns + column, count));
-                }
+            if !floor && t.p.iter().any(|p| p.y.abs() > GROUND) {
+                subject.cover(camera, t.p);
             }
         }
-        Self { view, cells, far }
+        let mut notes = canvas.grain_notes.iter().peekable();
+        let toward = -camera.ray(view.center(), view).1;
+        for i in balls.iter().cloned().flatten() {
+            let grain = &canvas.grains[i];
+            while notes.next_if(|n| n.end <= i).is_some() {}
+            let (p, radius) = (
+                Vec3::from_array(grain.position.map(f64::from)),
+                f64::from(grain.radius),
+            );
+            if notes.peek().is_some_and(|n| n.contains(&i)) || p.y + radius <= GROUND {
+                continue;
+            }
+            subject.cover(camera, facing(p, radius, toward));
+        }
+        subject
+    }
+
+    /// Add the triangle `p` to the cells it covers.
+    fn cover(&mut self, camera: &Camera, p: [Vec3; 3]) {
+        let [columns, rows] = CELLS.map(|n| n * SPAN);
+        let Self { view, cells, far } = self;
+        let view = *view;
+        let projected = p.map(|p| camera.project(p, view));
+        let mut stray = || *far += far_cells(camera, view, p);
+        if projected.iter().any(|(_, depth)| *depth < 0.05) {
+            stray();
+            return;
+        }
+        let margin = CELLS.map(|n| (n * (SPAN / 2)) as f64);
+        let at = projected.map(|(p, _)| {
+            [
+                f64::from(p.x / view.width()) * CELLS[0] as f64 + margin[0],
+                f64::from(p.y / view.height()) * CELLS[1] as f64 + margin[1],
+            ]
+        });
+        let span = |axis: usize, count: usize| {
+            let values = at.map(|p| p[axis]);
+            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (low < count as f64 && high >= 0.0)
+                .then(|| (low.max(0.0) as usize)..=(high.min(count as f64 - 1.0) as usize))
+        };
+        let (Some(across), Some(down)) = (span(0, columns), span(1, rows)) else {
+            stray();
+            return;
+        };
+        let middles = || {
+            let across = across.clone();
+            down.clone()
+                .flat_map(move |row| across.clone().map(move |column| (column, row)))
+                .filter(|&(c, r)| inside(at, [c as f64 + 0.5, r as f64 + 0.5]))
+        };
+        let count = middles().count();
+        if count > 0 && thickness(at) >= 1.0 {
+            for (column, row) in middles() {
+                cells[row * columns + column] = 1.0;
+            }
+            return;
+        }
+        // Thin or small: spread the area, half of it for each side of the body
+        let mut add = |cell: usize, count: usize| {
+            cells[cell] = (cells[cell] + (0.5 * area(at) / count as f64) as f32).min(1.0);
+        };
+        if count > 0 {
+            middles().for_each(|(column, row)| add(row * columns + column, count));
+        } else {
+            let count = across.clone().count() * down.clone().count();
+            for row in down.clone() {
+                across
+                    .clone()
+                    .for_each(|column| add(row * columns + column, count));
+            }
+        }
     }
 
     /// Framing of the subject with text `boxes` drawn over the picture.
@@ -185,6 +232,26 @@ impl Framing {
             100.0 * self.hidden
         )
     }
+
+    fn hero_line(&self) -> String {
+        format!(
+            "hero: fills {:.0}% of the height; {:.1}% of it is out of view, {:.1}% lies behind text",
+            100.0 * self.height,
+            100.0 * self.outside,
+            100.0 * self.hidden
+        )
+    }
+}
+
+/// Triangle at `p` across the direction `toward` that is as large as a disc of `radius`.
+fn facing(p: Vec3, radius: f64, toward: Vec3) -> [Vec3; 3] {
+    let u = toward.cross(Vec3::Y).normalize_or(Vec3::X);
+    let v = toward.cross(u);
+    let reach = radius * (4.0 * std::f64::consts::PI / 27f64.sqrt()).sqrt();
+    [0.0, 1.0, 2.0].map(|i| {
+        let (sin, cos) = (std::f64::consts::TAU * i / 3.0).sin_cos();
+        p + (u * cos + v * sin) * reach
+    })
 }
 
 /// Cells that a triangle out of sight would cover at its distance, a quarter of its area seen.
@@ -218,50 +285,76 @@ fn inside(t: [[f64; 2]; 3], p: [f64; 2]) -> bool {
     s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
 }
 
+/// Framing of one frame: everything drawn, and the hero alone when the scene marks one.
+pub struct Shot {
+    pub all: Framing,
+    pub hero: Option<Framing>,
+}
+
+impl Shot {
+    pub fn line(&self) -> String {
+        let hero = self.hero.map(|h| format!("\n    {}", h.hero_line()));
+        self.all.line() + &hero.unwrap_or_default()
+    }
+}
+
 /// Framing over a recording, with the time of each frame.
 #[derive(Default)]
-pub struct Tally(Vec<(f64, Framing)>);
+pub struct Tally {
+    frames: Vec<(f64, Framing)>,
+    heroes: Vec<(f64, Framing)>,
+}
+
+/// Framing with the median of each share over `frames`.
+fn median(frames: &[(f64, Framing)]) -> Framing {
+    let of = |share: fn(&Framing) -> f64| {
+        let mut values: Vec<f64> = frames.iter().map(|(_, f)| share(f)).collect();
+        values.sort_by(f64::total_cmp);
+        values.get(values.len() / 2).copied().unwrap_or(0.0)
+    };
+    Framing {
+        width: of(|f| f.width),
+        height: of(|f| f.height),
+        covered: of(|f| f.covered),
+        outside: of(|f| f.outside),
+        beyond: of(|f| f.beyond),
+        hidden: of(|f| f.hidden),
+    }
+}
 
 impl Tally {
-    pub fn add(&mut self, time: f64, framing: Framing) {
-        self.0.push((time, framing));
+    pub fn add(&mut self, time: f64, shot: Shot) {
+        self.frames.push((time, shot.all));
+        self.heroes.extend(shot.hero.map(|hero| (time, hero)));
     }
 
     /// Median framing, the frames in which the subject crosses the edge or leaves the
     /// picture, and, for a small or cropped subject, what to change.
     pub fn report(&self) -> String {
-        let median = |of: fn(&Framing) -> f64| {
-            let mut values: Vec<f64> = self.0.iter().map(|(_, f)| of(f)).collect();
-            values.sort_by(f64::total_cmp);
-            values.get(values.len() / 2).copied().unwrap_or(0.0)
-        };
-        let middle = Framing {
-            width: median(|f| f.width),
-            height: median(|f| f.height),
-            covered: median(|f| f.covered),
-            outside: median(|f| f.outside),
-            beyond: median(|f| f.beyond),
-            hidden: median(|f| f.hidden),
-        };
+        let middle = median(&self.frames);
         let mut text = format!("framing (median): {}", middle.line());
         let cropped: Vec<f64> = self
-            .0
+            .frames
             .iter()
             .filter(|(_, f)| f.cropped())
             .map(|(t, _)| *t)
             .collect();
-        let starts_inside = self.0.first().is_some_and(|(_, f)| !f.cropped());
+        let starts_inside = self.frames.first().is_some_and(|(_, f)| !f.cropped());
         if let (Some(first), Some(last)) = (cropped.first(), cropped.last()) {
-            let worst = self.0.iter().map(|(_, f)| f.outside).fold(0.0, f64::max);
+            let worst = self
+                .frames
+                .iter()
+                .map(|(_, f)| f.outside)
+                .fold(0.0, f64::max);
             text += &format!(
                 "\n    edge: the subject crosses the edge or leaves the picture in {} of {} frames, from {first:.2} s to {last:.2} s, at worst {:.0}% of it",
                 cropped.len(),
-                self.0.len(),
+                self.frames.len(),
                 100.0 * worst
             );
             if starts_inside {
                 text += "\n    CROPPED SUBJECT: it leaves the picture during the take; widen or aim the view";
-            } else if 2 * cropped.len() > self.0.len() {
+            } else if 2 * cropped.len() > self.frames.len() {
                 text += "\n    CROPPED SUBJECT: move the camera back or aim it at the middle";
             }
         }
@@ -273,7 +366,7 @@ impl Tally {
             );
         }
         if let Some((time, worst)) = self
-            .0
+            .frames
             .iter()
             .map(|(t, f)| (*t, f.hidden))
             .max_by(|a, b| a.1.total_cmp(&b.1))
@@ -285,11 +378,50 @@ impl Tally {
                 100.0 * worst
             );
         }
-        let behind = self.0.iter().filter(|(_, f)| f.hidden > HIDDEN).count();
+        let behind = self
+            .frames
+            .iter()
+            .filter(|(_, f)| f.hidden > HIDDEN)
+            .count();
         if middle.hidden > HIDDEN || behind >= GLIMPSE {
             text += &format!(
                 "\n    HIDDEN SUBJECT: more than {:.0}% lies behind the text in {behind} frames; move the camera so that the subject clears it",
                 100.0 * HIDDEN
+            );
+        }
+        text + &self.hero_report()
+    }
+
+    /// Median framing of the hero, and the marks for one that is cut by the edge or lies behind
+    /// the text for half a second or more.
+    fn hero_report(&self) -> String {
+        if self.heroes.is_empty() {
+            return String::new();
+        }
+        let mut text = format!("\n    median {}", median(&self.heroes).hero_line());
+        let marks: [(&str, &str, f64, fn(&Framing) -> f64); 2] = [
+            ("CROPPED HERO", "beyond the edge", HERO_LOST, |f| f.outside),
+            ("HIDDEN HERO", "behind the text", HIDDEN, |f| f.hidden),
+        ];
+        for (mark, place, limit, share) in marks {
+            let bad: Vec<(f64, f64)> = self
+                .heroes
+                .iter()
+                .map(|(t, f)| (*t, share(f)))
+                .filter(|(_, share)| *share > limit)
+                .collect();
+            if bad.len() < GLIMPSE {
+                continue;
+            }
+            let worst = bad.iter().map(|(_, share)| *share).fold(0.0, f64::max);
+            text += &format!(
+                "\n    {mark}: more than {:.0}% of it lies {place} in {} of {} frames, from {:.2} s to {:.2} s, at worst {:.0}%",
+                100.0 * limit,
+                bad.len(),
+                self.heroes.len(),
+                bad[0].0,
+                bad[bad.len() - 1].0,
+                100.0 * worst
             );
         }
         text
@@ -301,6 +433,11 @@ mod tests {
     use super::*;
     use crate::harness::look::palette;
     use crate::harness::prelude::*;
+
+    /// Frame of a scene without a marked hero.
+    fn alone(all: Framing) -> Shot {
+        Shot { all, hero: None }
+    }
 
     fn cube(half: f64, distance: f64) -> Framing {
         let mut canvas = Canvas::default();
@@ -351,7 +488,7 @@ mod tests {
         assert_eq!(clear, subject.framing(&[]));
         let report = |framing| {
             let mut tally = Tally::default();
-            tally.add(0.0, framing);
+            tally.add(0.0, alone(framing));
             tally.report()
         };
         assert!(report(half).contains("HIDDEN SUBJECT"));
@@ -361,10 +498,10 @@ mod tests {
     #[test]
     fn small_subjects_are_reported() {
         let mut tally = Tally::default();
-        tally.add(0.0, cube(0.5, 10.0));
+        tally.add(0.0, alone(cube(0.5, 10.0)));
         assert!(tally.report().contains("SMALL SUBJECT"));
         let mut tally = Tally::default();
-        tally.add(0.0, cube(0.5, 2.5));
+        tally.add(0.0, alone(cube(0.5, 2.5)));
         assert!(
             !tally.report().contains("SMALL SUBJECT"),
             "{}",
@@ -393,8 +530,8 @@ mod tests {
         let mut late = Tally::default();
         let mut early = Tally::default();
         for (time, x) in [(0.0, 0.0), (5.0, 1.0), (9.0, 3.2)] {
-            late.add(time, at(x));
-            early.add(time, at(3.2 - x));
+            late.add(time, alone(at(x)));
+            early.add(time, alone(at(3.2 - x)));
         }
         let report = late.report();
         assert!(report.contains("in 1 of 3 frames, from 9.00 s"), "{report}");
@@ -437,7 +574,7 @@ mod tests {
         assert!(triangles < 500, "{triangles}");
         assert!(cut.cropped() && cut.outside > 0.02, "{cut:?}");
         let mut tally = Tally::default();
-        tally.add(0.0, cut);
+        tally.add(0.0, alone(cut));
         assert!(
             tally.report().contains("CROPPED SUBJECT"),
             "{}",
@@ -497,12 +634,77 @@ mod tests {
             for i in 0..100 {
                 tally.add(
                     f64::from(i) / 30.0,
-                    if (i as usize) < frames { behind } else { clear },
+                    alone(if (i as usize) < frames { behind } else { clear }),
                 );
             }
             tally.report()
         };
         assert!(report(GLIMPSE).contains("HIDDEN SUBJECT"));
         assert!(!report(GLIMPSE - 1).contains("HIDDEN SUBJECT"));
+    }
+
+    /// Report on `frames` pictures of a small ball at `at`, marked as the hero or not, over a bed
+    /// across the whole picture, with a text box over its left quarter.
+    fn flight(marked: bool, frames: usize, at: impl Fn(usize) -> Vec3) -> String {
+        let mut tally = Tally::default();
+        let text = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.25 * WIDTH as f32, HEIGHT as f32));
+        for i in 0..frames {
+            let mut canvas = Canvas::default();
+            let bed = Transform::from_translation(Vec3::Y * 4.0);
+            canvas.cuboid(bed, Vec3::new(3.0, 0.6, 0.5), palette::SAND);
+            let ball = |canvas: &mut Canvas| canvas.ball(at(i), 0.05, palette::TEAL);
+            if marked {
+                canvas.hero(ball);
+            } else {
+                ball(&mut canvas);
+            }
+            let view = camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0);
+            let framing = |subject: Subject| subject.framing(&[text]);
+            let shot = Shot {
+                all: framing(Subject::of(&view, &canvas)),
+                hero: Subject::hero(&view, &canvas).map(framing),
+            };
+            tally.add(i as f64 / 30.0, shot);
+        }
+        tally.report()
+    }
+
+    /// The ball starts in the middle and leaves at the top in the last `gone` frames.
+    #[test]
+    fn a_small_hero_that_leaves_a_large_bed_is_reported() {
+        let leaves = |marked: bool, gone: usize| {
+            flight(marked, 90, |i| {
+                Vec3::Y * if i + gone < 90 { 5.5 } else { 9.0 }
+            })
+        };
+        let report = leaves(true, GLIMPSE);
+        assert!(
+            report.contains("CROPPED HERO") && report.contains("in 15 of 90 frames, from 2.50 s"),
+            "{report}"
+        );
+        assert!(!report.contains("HIDDEN HERO"), "{report}");
+        assert!(!report.contains("CROPPED SUBJECT"), "{report}");
+        let short = leaves(true, GLIMPSE - 1);
+        assert!(
+            short.contains("hero: fills") && !short.contains("HERO"),
+            "{short}"
+        );
+        assert!(!leaves(false, 90).contains("hero"));
+    }
+
+    #[test]
+    fn a_small_hero_behind_the_text_is_reported() {
+        let behind = |frames: usize| {
+            flight(true, 90, |i| {
+                Vec3::new(if i < frames { -2.6 } else { 0.0 }, 5.5, 0.0)
+            })
+        };
+        let report = behind(GLIMPSE);
+        assert!(
+            report.contains("HIDDEN HERO") && report.contains("at worst 100%"),
+            "{report}"
+        );
+        assert!(!report.contains("CROPPED HERO"), "{report}");
+        assert!(!behind(GLIMPSE - 1).contains("HERO"));
     }
 }

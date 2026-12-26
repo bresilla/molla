@@ -455,7 +455,7 @@ impl Scene for Landing {
         }
         let accents = [palette::TEAL, palette::VIOLET, palette::CORAL];
         for (lander, accent) in self.landers.iter().zip(accents) {
-            lander.draw(&self.world, canvas, accent);
+            canvas.hero(|canvas| lander.draw(&self.world, canvas, accent));
         }
         let last = &self.landers[2];
         if let Ok(pose) = self.world.scene.body_pose(last.body) {

@@ -28,6 +28,10 @@ mod foliage;
 pub(crate) mod leaves;
 pub(crate) use leaves::LeafInstance;
 
+#[path = "studio_grains.rs"]
+pub(crate) mod grains;
+pub(crate) use grains::Grain;
+
 #[path = "studio_occlusion.rs"]
 mod occlusion;
 
@@ -123,6 +127,7 @@ struct Materials {
 struct Slot {
     uniform: wgpu::Buffer,
     mesh: MeshUpload,
+    grains: MeshUpload,
     shadow: wgpu::TextureView,
     bindings: wgpu::BindGroup,
     leaf_bindings: wgpu::BindGroup,
@@ -137,6 +142,8 @@ struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     leaf_pipeline: wgpu::RenderPipeline,
     leaf_shadow_pipeline: wgpu::RenderPipeline,
+    grain_pipeline: wgpu::RenderPipeline,
+    grain_shadow_pipeline: wgpu::RenderPipeline,
     leaf_mesh: wgpu::Buffer,
     leaf_mesh_vertices: u32,
     leaf_instances: wgpu::Buffer,
@@ -401,6 +408,7 @@ impl Slot {
             shadow_bindings: camera(shadow_pipeline),
             leaf_shadow_bindings: camera(leaf_shadow_pipeline),
             mesh: MeshUpload::new(device, 4 * 1024 * 1024),
+            grains: MeshUpload::new(device, 64 * 1024),
             uniform,
             shadow,
             bindings,
@@ -474,31 +482,56 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let surface = ["vertex", "fragment"];
     let level = wgpu::DepthBiasState::default();
     let pipeline = shaded("studio shaded surfaces", surface, &vertices, level, true);
+    let grain_buffers = [grains::LAYOUT];
+    let entries = ["grain_vertex", "fragment"];
+    let grain_pipeline = shaded("studio grains", entries, &grain_buffers, level, true);
     let floor_pipeline = shaded("studio floor", surface, &vertices, FLOOR_BIAS, true);
     let entries = ["backdrop_vertex", "backdrop_fragment"];
     let backdrop_pipeline = shaded("studio backdrop", entries, &[], level, false);
-    let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("studio shadow depth"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &shader,
-            entry_point: Some("shadow_vertex"),
-            compilation_options: Default::default(),
-            buffers: &vertices,
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: Some(wgpu::DepthStencilState {
-            format: wgpu::TextureFormat::Depth32Float,
-            depth_write_enabled: Some(true),
-            depth_compare: Some(wgpu::CompareFunction::LessEqual),
-            stencil: Default::default(),
-            bias: Default::default(),
-        }),
-        multisample: Default::default(),
-        fragment: None,
-        multiview_mask: None,
-        cache: None,
+    let camera_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("studio camera"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
     });
+    let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("studio shadow depth"),
+        bind_group_layouts: &[Some(&camera_layout)],
+        immediate_size: 0,
+    });
+    let shadows = |entry, buffers: &[wgpu::VertexBufferLayout<'_>]| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                buffers,
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        })
+    };
+    let shadow_pipeline = shadows("shadow_vertex", &vertices);
+    let grain_shadow_pipeline = shadows("grain_shadow_vertex", &grain_buffers);
     let [leaf_pipeline, leaf_shadow_pipeline] =
         leaves::pipelines(device, &shader, state.target_format);
     let materials = Materials {
@@ -529,7 +562,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
             mapped_at_creation: false,
         })
     });
-    let occlusion = occlusion::Occlusion::new(device, &shader, &vertices, &first);
+    let occlusion = occlusion::Occlusion::new(device, &shader, &vertices, &first, &camera_layout);
     let mut index = 0;
     let slots = [first, second].map(|uniform| {
         let shadows = [&shadow_pipeline, &leaf_shadow_pipeline];
@@ -552,6 +585,8 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         shadow_pipeline,
         leaf_pipeline,
         leaf_shadow_pipeline,
+        grain_pipeline,
+        grain_shadow_pipeline,
         leaf_mesh,
         leaf_mesh_vertices: leaf_shape.len() as u32,
         leaf_instances: leaf_instance_buffer(device, leaf_capacity),
@@ -621,14 +656,33 @@ struct ShadowFit {
 }
 
 impl ShadowFit {
-    /// Cover the `casters`, or the part of them near the camera target when they reach farther
+    /// Cover the `casters` and `grains`, or the part of them near the camera target when they reach farther
     /// than twice the camera distance. The width moves in steps of 2^(1/4) and the centre in
     /// whole texels, so the shadow edges hold still while the scene moves.
-    fn new(casters: &[Triangle], camera: &Camera, sun: Vec3, texels: u32, margin: f64) -> Self {
-        let points = || casters.iter().flat_map(|t| t.p).filter(|p| p.is_finite());
+    fn new(
+        casters: &[Triangle],
+        grains: &[Grain],
+        camera: &Camera,
+        sun: Vec3,
+        texels: u32,
+        margin: f64,
+    ) -> Self {
+        let balls = grains.iter().map(|g| {
+            (
+                Vec3::from_array(g.position.map(f64::from)),
+                f64::from(g.radius),
+            )
+        });
+        let corners = casters.iter().flat_map(|t| t.p).map(|p| (p, 0.0));
+        let points = || {
+            corners
+                .clone()
+                .chain(balls.clone())
+                .filter(|(p, _)| p.is_finite())
+        };
         let (low, high) = points().fold(
             (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY)),
-            |(low, high), p| (low.min(p), high.max(p)),
+            |(low, high), (p, r)| (low.min(p - Vec3::splat(r)), high.max(p + Vec3::splat(r))),
         );
         if !low.is_finite() {
             return Self {
@@ -638,12 +692,7 @@ impl ShadowFit {
             };
         }
         let middle = (low + high) * 0.5;
-        let radius = |c: Vec3| {
-            points()
-                .map(|p| p.distance_squared(c))
-                .fold(0.0, f64::max)
-                .sqrt()
-        };
+        let radius = |c: Vec3| points().map(|(p, r)| p.distance(c) + r).fold(0.0, f64::max);
         let all = radius(middle) + margin;
         let near = 2.0 * camera.distance;
         let pull = ((all - near) / (0.5 * near)).clamp(0.0, 1.0);
@@ -656,7 +705,7 @@ impl ShadowFit {
         let snap = |axis: Vec3| axis * ((centre.dot(axis) / texel).round() * texel);
         let centre = snap(right) + snap(up) + sun * centre.dot(sun);
         let depth = points()
-            .map(|p| (p - centre).dot(sun).abs())
+            .map(|(p, r)| (p - centre).dot(sun).abs() + r)
             .fold(0.0, f64::max);
         Self {
             centre,
@@ -733,6 +782,7 @@ struct Frame {
     rect: egui::Rect,
     view: View,
     leaves: Vec<LeafInstance>,
+    grains: Vec<Grain>,
 }
 
 /// Paint triangles in the studio, on its tiled floor.
@@ -758,6 +808,7 @@ pub fn paint_lit(
         rect,
         triangles,
         Vec::new(),
+        Vec::new(),
         sun,
         floor,
         slot.min(1),
@@ -774,7 +825,40 @@ pub fn paint_leaves(
     sun: Vec3,
     floor: Option<Floor>,
 ) {
-    paint_stage(painter, camera, rect, triangles, leaves, sun, floor, 0);
+    paint_stage(
+        painter,
+        camera,
+        rect,
+        triangles,
+        leaves,
+        Vec::new(),
+        sun,
+        floor,
+        0,
+    );
+}
+
+/// [`paint_lit`] with round grains in one instanced pass.
+pub fn paint_grains(
+    painter: &egui::Painter,
+    camera: &Camera,
+    rect: egui::Rect,
+    triangles: Vec<Triangle>,
+    grains: Vec<Grain>,
+    sun: Vec3,
+    floor: Option<Floor>,
+) {
+    paint_stage(
+        painter,
+        camera,
+        rect,
+        triangles,
+        Vec::new(),
+        grains,
+        sun,
+        floor,
+        0,
+    );
 }
 
 /// Material of tiled ground, which receives shadows and casts none.
@@ -790,6 +874,7 @@ fn paint_stage(
     rect: egui::Rect,
     mut triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
+    grains: Vec<Grain>,
     sun: Vec3,
     floor: Option<Floor>,
     slot: usize,
@@ -799,6 +884,7 @@ fn paint_stage(
     let margin = if leaves.is_empty() { 0.0 } else { 0.5 };
     let shadow = ShadowFit::new(
         &triangles[..casters],
+        &grains,
         camera,
         sun,
         SHADOW_SIZE[slot],
@@ -868,6 +954,7 @@ fn paint_stage(
             floor_start,
             rect,
             leaves,
+            grains,
             view: View {
                 eye: vector(eye, 0.0),
                 right: vector(right, 0.0),
@@ -887,6 +974,16 @@ fn paint_stage(
     ));
 }
 
+impl Frame {
+    fn batch<'a>(&self, slot: &'a Slot) -> grains::Batch<'a> {
+        grains::Batch {
+            buffer: &slot.grains.vertices,
+            vertices: grains::vertex_count(&self.grains),
+            count: self.grains.len() as u32,
+        }
+    }
+}
+
 impl egui_wgpu::CallbackTrait for Frame {
     fn prepare(
         &self,
@@ -900,6 +997,8 @@ impl egui_wgpu::CallbackTrait for Frame {
         let slot = &mut renderer.slots[self.slot];
         let bytes = bytemuck::cast_slice(&self.vertices);
         slot.mesh.upload(device, queue, bytes);
+        slot.grains
+            .upload(device, queue, bytemuck::cast_slice(&self.grains));
         let leaf_bytes: &[u8] = bytemuck::cast_slice(&self.leaves);
         if leaf_bytes.len() as u64 > renderer.leaf_capacity {
             renderer.leaf_capacity = (leaf_bytes.len() as u64).next_power_of_two();
@@ -930,6 +1029,8 @@ impl egui_wgpu::CallbackTrait for Frame {
             pass.set_bind_group(0, &slot.shadow_bindings, &[]);
             pass.set_vertex_buffer(0, slot.mesh.vertices.slice(..));
             pass.draw(0..self.shadow_vertices, 0..1);
+            pass.set_pipeline(&renderer.grain_shadow_pipeline);
+            self.batch(slot).draw(&mut pass);
             if !self.leaves.is_empty() {
                 pass.set_pipeline(&renderer.leaf_shadow_pipeline);
                 pass.set_bind_group(0, &slot.leaf_shadow_bindings, &[]);
@@ -961,7 +1062,7 @@ impl egui_wgpu::CallbackTrait for Frame {
             let solid = [0..self.solid_vertices, floor];
             renderer
                 .occlusion
-                .record(encoder, &slot.mesh.vertices, &solid);
+                .record(encoder, &slot.mesh.vertices, &solid, self.batch(slot));
         }
         Vec::new()
     }
@@ -980,6 +1081,8 @@ impl egui_wgpu::CallbackTrait for Frame {
         pass.draw(0..self.floor_start, 0..1);
         pass.set_pipeline(&renderer.floor_pipeline);
         pass.draw(self.floor_start..self.vertices.len() as u32, 0..1);
+        pass.set_pipeline(&renderer.grain_pipeline);
+        self.batch(slot).draw(pass);
         pass.set_pipeline(&renderer.backdrop_pipeline);
         pass.draw(0..3, 0..1);
         if !self.leaves.is_empty() {
@@ -1199,5 +1302,127 @@ mod tests {
             assert_eq!(&*target.slice(..).get_mapped_range(), expected.as_slice());
             target.unmap();
         }
+    }
+
+    /// A pile of round grains over the floor, as instances or as the triangles they stand for.
+    fn pile(camera: &Camera, instanced: bool) -> image::RgbaImage {
+        use crate::render::video_capture::Capture;
+        let dir = std::env::temp_dir().join(format!("molla-grains-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let still = dir.join("pile.png");
+        let grains: Vec<Grain> = (0..6000u32)
+            .map(|i| {
+                let turn = f64::from(i) * 2.399_963;
+                let out = 0.4 * (f64::from(i) / 6000.0).sqrt();
+                let at = [out * turn.cos(), 0.35 - 0.8 * out, out * turn.sin()];
+                Grain {
+                    position: at.map(|v| v as f32),
+                    radius: 0.012,
+                    color: [200, 150 + (i % 60) as u8, 90, (i * 37 % 256) as u8],
+                    sides: 5 + i % 4,
+                }
+            })
+            .collect();
+        let (eye, _) = camera.ray(egui::Pos2::ZERO, egui::Rect::EVERYTHING);
+        let triangles = || grains.iter().flat_map(|g| dome(g, eye)).collect::<Vec<_>>();
+        let mut capture = Capture::new(&dir.join("pile.mp4")).unwrap();
+        for _ in 0..2 {
+            let show = |ui: &mut egui::Ui| {
+                let (triangles, grains) = match instanced {
+                    true => (Vec::new(), grains.clone()),
+                    false => (triangles(), Vec::new()),
+                };
+                let (rect, floor) = (ui.max_rect(), Some(Floor::for_view(camera)));
+                paint_grains(ui.painter(), camera, rect, triangles, grains, SUN, floor);
+            };
+            capture.frame(show, Some(&still)).unwrap();
+        }
+        capture.finish().unwrap();
+        let image = image::open(&still).unwrap().to_rgba8();
+        std::fs::remove_dir_all(&dir).unwrap();
+        image
+    }
+
+    /// Triangles of `grain`, its top turned to `eye`.
+    fn dome(grain: &Grain, eye: Vec3) -> Vec<Triangle> {
+        let p = Vec3::from_array(grain.position.map(f64::from));
+        let radius = f64::from(grain.radius);
+        let up = (eye - p).normalize();
+        let u = up.cross(Vec3::Y).normalize_or(Vec3::X);
+        let v = up.cross(u);
+        let [r, g, b, turn] = grain.color;
+        let ring = |i: u32| {
+            let part = f64::from(turn) / 255.0 + f64::from(i) / f64::from(grain.sides);
+            let (sin, cos) = (std::f64::consts::TAU * part).sin_cos();
+            u * cos + v * sin
+        };
+        (0..grain.sides)
+            .map(|i| {
+                let (a, b_) = (ring(i), ring((i + 1) % grain.sides));
+                Triangle {
+                    p: [p + up * radius, p + a * radius, p + b_ * radius],
+                    color: egui::Color32::from_rgb(r, g, b),
+                    material: 10.0,
+                    surface: Some(crate::render::draw::Surface {
+                        normals: [up, a * 0.94 + up * 0.34, b_ * 0.94 + up * 0.34],
+                        uv: [[0.0; 2]; 3],
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    #[ignore = "requires Vulkan and ffmpeg; grains as instances and as triangles"]
+    fn instanced_grains_look_like_the_triangles_they_stand_for() {
+        let camera = Camera {
+            yaw: 0.5,
+            pitch: 0.4,
+            distance: 1.6,
+            target: Vec3::new(0.0, 0.15, 0.0),
+        };
+        let [a, b] = [true, false].map(|instanced| pile(&camera, instanced));
+        let bare = image::Rgba([0, 0, 0, 0]);
+        assert!(a.pixels().any(|p| *p != bare));
+        let off = |(p, q): (&image::Rgba<u8>, &image::Rgba<u8>)| {
+            (0..3).map(|c| p.0[c].abs_diff(q.0[c])).max().unwrap()
+        };
+        let off: Vec<u8> = a.pixels().zip(b.pixels()).map(off).collect();
+        let mean = off.iter().map(|&d| f64::from(d)).sum::<f64>() / off.len() as f64;
+        let far = off.iter().filter(|d| **d > 24).count();
+        println!("pixel difference: mean {mean:.4}, {far} pixels above 24");
+        assert!(
+            mean < 0.1 && far * 1000 < off.len(),
+            "mean {mean}, {far} pixels off"
+        );
+    }
+
+    #[test]
+    fn the_shadow_map_reaches_around_every_grain() {
+        let camera = Camera {
+            yaw: 0.0,
+            pitch: 0.3,
+            distance: 4.0,
+            target: Vec3::ZERO,
+        };
+        let grain = |x: f32, y: f32| Grain {
+            position: [x, y, 0.0],
+            radius: 0.2,
+            color: [255; 4],
+            sides: 5,
+        };
+        let grains = [grain(-1.5, 0.2), grain(1.5, 0.2), grain(0.0, 1.8)];
+        let fit = ShadowFit::new(&[], &grains, &camera, SUN, 2048, 0.0);
+        let right = Vec3::Y.cross(SUN).normalize();
+        let up = SUN.cross(right);
+        for g in grains {
+            let off = Vec3::from_array(g.position.map(f64::from)) - fit.centre;
+            let reach = |axis: Vec3| off.dot(axis).abs() + f64::from(g.radius);
+            assert!(
+                reach(right).max(reach(up)) <= fit.extent && reach(SUN) <= fit.depth,
+                "{fit:?}"
+            );
+        }
+        assert!(fit.extent < camera.distance);
     }
 }

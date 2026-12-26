@@ -209,11 +209,14 @@ impl Scene for SiloDeep {
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        canvas.text(format!("sand drained {:6.2} kg", self.below()));
-        canvas.reserve([""; 2]);
-        if self.slowdown() > 1.0 {
-            canvas.text(format!("slow motion x{SLOW}"));
-        }
+        let drained = format!("sand drained {:6.2} kg", self.below());
+        let slowed = format!("{drained}   slow motion x{SLOW}");
+        canvas.reserve([&*slowed]);
+        canvas.text(if self.slowdown() > 1.0 {
+            slowed
+        } else {
+            drained
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -438,7 +438,7 @@ impl TouchPad {
         sheet.text(
             440,
             630,
-            "weight on the pad",
+            "weight let go so far",
             Color32::from_rgb(140, 152, 172),
         );
         sheet.into_panel(format!("{} touch sensors", TILES * TILES))
@@ -533,7 +533,7 @@ impl Scene for TouchPad {
         }
         if let Some(&(_, force, weight)) = self.history.last() {
             canvas.text(format!("all tiles together  {force:5.0} N"));
-            canvas.text(format!("weight on the pad   {weight:5.0} N"));
+            canvas.text(format!("weight let go       {weight:5.0} N"));
         }
         canvas.panel(self.sheet());
     }

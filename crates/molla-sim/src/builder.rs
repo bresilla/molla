@@ -2534,6 +2534,8 @@ impl ModelBuilder {
     /// q[driven] = c0 + c1*q[driver] + c2*q[driver]^2 + c3*q[driver]^3 + c4*q[driver]^4
     /// ```
     ///
+    /// The coupling is one-way: the driven joint follows, and the driver feels no force.
+    ///
     /// Both joints must exist, differ, and be 1-DoF (`Revolute` or
     /// `Prismatic`); coefficients must be finite. `[0, 1, 0, 0, 0]` is an
     /// identity coupling, `[0, -1, 0, 0, 0]` an antiparallel gripper.

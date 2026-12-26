@@ -2419,6 +2419,7 @@ impl RigidScene {
 
     /// Couple `driven` to a driver tree joint, or remove its coupling with `None`.
     /// Both must be 1-DoF tree joints of one world; broken or disabled joints suspend it.
+    /// The coupling is one-way: `driven` follows, and the driver feels no force.
     pub fn set_joint_equality(
         &mut self,
         driven: JointHandle,

@@ -207,10 +207,9 @@ impl Scene for Hourglass {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[1, 0]],
-                mirror: false,
+                ..Default::default()
             },
         );
         let (_, m) = self.fallen[self.fallen.len() - 1];

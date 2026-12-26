@@ -172,9 +172,11 @@ impl Scene for Flight {
         for pair in self.trail.windows(2) {
             canvas.capsule(pair[0], pair[1], 0.01, palette::AMBER);
         }
-        canvas
-            .triangles
-            .extend(drone_asset::flying(&self.drone, palette::CORAL));
+        canvas.hero(|canvas| {
+            canvas
+                .triangles
+                .extend(drone_asset::flying(&self.drone, palette::CORAL));
+        });
         if let Ok((r, _)) = reference(self.time) {
             canvas.ball(r.position, 0.03, palette::LIME);
         }

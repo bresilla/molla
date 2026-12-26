@@ -484,8 +484,10 @@ impl Scene for Morph {
         let truth = self.solid.volume();
         canvas.reserve(["solid        twisted rounded box"]);
         canvas.text(format!("solid        {}", self.solid.name()));
-        canvas.text(format!("closed form  {:8.5} m3", truth));
-        canvas.text(format!("mesh         {:8.5} m3", self.whole));
+        canvas.text(format!(
+            "volume       {:8.5} m3, exact {truth:.5}",
+            self.whole
+        ));
         let sum = self.halves[0].volume + self.halves[1].volume;
         canvas.text(format!("two halves   {sum:8.5} m3"));
         canvas.panel(self.sheet());

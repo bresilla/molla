@@ -353,7 +353,7 @@ impl Scene for Ruts {
         let pose = self.tractor.pose(&self.world);
         canvas.focus = Some(pose.position.with_y(0.3 + BED));
         canvas.ground(|canvas| self.draw_field(canvas));
-        self.tractor.draw(&self.world, canvas, palette::LIME);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::LIME));
         self.raise_on_bed(canvas);
         let [v, _, w] = self.tractor.planar(&self.world);
         let [l, r] = self.sinkage();

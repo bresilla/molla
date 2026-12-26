@@ -165,14 +165,25 @@ fn line_up(
         let place = Transform::new(at, Quat::from_rotation_y(turn));
         figure(world, place, bodies, joints)?;
     }
+    connect(world, joints, false)?;
     for &b in bodies.iter() {
         world.scene.set_body_kind(b, BodyKind::Fixed)?;
     }
     Ok(())
 }
 
-/// Let go of figure `k`, whose limbs are `bodies`, with its throwing speed.
-fn throw(world: &mut RigidWorld, k: usize, bodies: &[BodyHandle]) -> Result<()> {
+/// Switch `joints` on or off.
+fn connect(world: &mut RigidWorld, joints: &[Joint], enabled: bool) -> Result<()> {
+    for j in joints {
+        let mut settings = world.scene.joint_settings(j.joint).ok_or("missing joint")?;
+        settings.enabled = enabled;
+        world.scene.set_joint_settings(j.joint, settings)?;
+    }
+    Ok(())
+}
+
+/// Let go of figure `k` with its throwing speed: free its limbs `bodies`, then close its `joints`.
+fn throw(world: &mut RigidWorld, k: usize, bodies: &[BodyHandle], joints: &[Joint]) -> Result<()> {
     let (_, at, _, push, tumble) = THROWS[k];
     let velocity = Vec3::new(push, 0.6, 0.0);
     let spin = Vec3::new(0.0, 0.0, -tumble);
@@ -180,6 +191,7 @@ fn throw(world: &mut RigidWorld, k: usize, bodies: &[BodyHandle]) -> Result<()> 
     for &b in bodies {
         world.scene.set_body_kind(b, BodyKind::Dynamic)?;
     }
+    connect(world, joints, true)?;
     for &b in bodies {
         let arm = world.scene.body_pose(b)?.position - pivot;
         world
@@ -200,11 +212,14 @@ fn build() -> Result<Box<dyn Scene>> {
     }
     let (mut bodies, mut joints) = (Vec::new(), Vec::new());
     line_up(&mut world, &mut bodies, &mut joints)?;
-    let (mut spare, mut all) = (RigidWorld::new()?, Vec::new());
-    line_up(&mut spare, &mut all, &mut Vec::new())?;
+    let (mut spare, mut all, mut links) = (RigidWorld::new()?, Vec::new(), Vec::new());
+    line_up(&mut spare, &mut all, &mut links)?;
     let held = rigid::energy(&spare, &all)?;
-    for (k, limbs) in all.chunks(all.len() / FIGURES).enumerate() {
-        throw(&mut spare, k, limbs)?;
+    let figures = all
+        .chunks(all.len() / FIGURES)
+        .zip(links.chunks(links.len() / FIGURES));
+    for (k, (limbs, links)) in figures.enumerate() {
+        throw(&mut spare, k, limbs, links)?;
     }
     let energy = rigid::energy(&spare, &all)?;
     Ok(Box::new(RagdollStairs {
@@ -365,8 +380,10 @@ impl Scene for RagdollStairs {
         if k < FIGURES && self.time >= THROWS[k].0 {
             let count = self.bodies.len() / FIGURES;
             let figure = &self.bodies[k * count..(k + 1) * count];
+            let count = self.joints.len() / FIGURES;
+            let joints = &self.joints[k * count..(k + 1) * count];
             let held = rigid::energy(&self.world, figure)?;
-            throw(&mut self.world, k, figure)?;
+            throw(&mut self.world, k, figure, joints)?;
             self.waiting -= rigid::energy(&self.world, figure)? - held;
             self.thrown += 1;
         }
@@ -491,5 +508,37 @@ impl Scene for RagdollStairs {
             ),
             Check::at_most("fastest limb at the end", self.fastest(), 0.1, "m/s"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_figure_stands_still_until_it_is_thrown_in_one_piece() {
+        let mut world = RigidWorld::new().unwrap();
+        let (mut bodies, mut joints) = (Vec::new(), Vec::new());
+        line_up(&mut world, &mut bodies, &mut joints).unwrap();
+        let poses = |world: &RigidWorld| -> Vec<Transform> {
+            let pose = |&b| world.scene.body_pose(b).unwrap();
+            bodies.iter().map(pose).collect()
+        };
+        let before = poses(&world);
+        world.step(0.01).unwrap();
+        assert_eq!(poses(&world), before);
+        let (limbs, links) = (bodies.len() / FIGURES, joints.len() / FIGURES);
+        throw(&mut world, 0, &bodies[..limbs], &joints[..links]).unwrap();
+        for _ in 0..50 {
+            world.step(0.002).unwrap();
+        }
+        for j in &joints[..links] {
+            let (a, b) = rigid::joint_anchors(&world, j.joint).unwrap();
+            assert!((a - b).length() < 1e-9);
+        }
+        let after = poses(&world);
+        let moved = |i: usize| (after[i].position - before[i].position).length();
+        assert!((0..limbs).all(|i| moved(i) > 0.1));
+        assert!((limbs..bodies.len()).all(|i| moved(i) == 0.0));
     }
 }

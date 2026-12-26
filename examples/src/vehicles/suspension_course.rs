@@ -676,32 +676,33 @@ impl Scene for Course {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         self.draw_track(canvas);
-        self.draw_car(canvas);
+        canvas.hero(|canvas| self.draw_car(canvas));
         let squeeze = self.compression().map(|s| s * 1e3);
         canvas.text(format!(
-            "spring travel (mm, + pressed in)   front left {:+4.0}  right {:+4.0}   rear left {:+4.0}  right {:+4.0}",
+            "springs pressed in (mm)   front {:+4.0} {:+4.0}   rear {:+4.0} {:+4.0}",
             squeeze[0], squeeze[1], squeeze[2], squeeze[3]
         ));
         let quarter = QuarterCar::new();
         let bounce = self.bounce_hz();
-        canvas.text(format!(
-            "body bounce   {} Hz   predicted {:4.2} Hz",
-            reading(Some(bounce).filter(|hz| hz.is_finite()), 4, 2),
-            quarter.ride_frequency()
-        ));
-        if self.wave_speed.1 > 0 {
+        let washboard = |[body, body_theory, wheels, wheels_theory]: [f64; 4]| {
+            format!(
+                "washboard: body {body:4.1} mm (theory {body_theory:4.1}), wheels {wheels:4.1} mm (theory {wheels_theory:4.1})"
+            )
+        };
+        canvas.reserve(["", &washboard([0.0; 4])]);
+        canvas.text(if self.airborne > 0.0 {
+            format!("in the air    {:4.2} s", self.airborne)
+        } else if self.wave_speed.1 > 0 {
             let (body, travel) = quarter.gains(self.wave_hz());
-            canvas.text(format!(
-                "washboard     body moves {:4.1} mm, wheels {:4.1} mm   predicted {:4.1} and {:4.1} mm",
-                self.body_wave.amplitude() * 1e3,
-                self.travel_wave.amplitude() * 1e3,
-                body * RIPPLE * 1e3,
-                travel * RIPPLE * 1e3
-            ));
+            let [moved, rode] = [&self.body_wave, &self.travel_wave].map(|w| w.amplitude());
+            washboard([moved, body * RIPPLE, rode, travel * RIPPLE].map(|a| a * 1e3))
         } else {
-            canvas.text("washboard     not reached yet");
-        }
-        canvas.text(format!("in the air    {:4.2} s", self.airborne));
+            format!(
+                "body bounce   {} Hz   predicted {:4.2} Hz",
+                reading(Some(bounce).filter(|hz| hz.is_finite()), 4, 2),
+                quarter.ride_frequency()
+            )
+        });
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         let side = self.side_on();

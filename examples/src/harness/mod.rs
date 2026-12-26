@@ -94,14 +94,6 @@ impl View {
             },
         }
     }
-
-    /// Eye position at `seconds`.
-    pub fn eye(&self, seconds: f64) -> molla_math::Vec3 {
-        let c = self.at(seconds);
-        let (sin, cos) = c.yaw.sin_cos();
-        let (rise, flat) = c.pitch.sin_cos();
-        c.target + molla_math::Vec3::new(sin * flat, rise, cos * flat) * c.distance
-    }
 }
 
 /// Camera looking at `target` from `distance`, yaw and pitch in radians.
@@ -166,11 +158,6 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
-    const SMOKE_EXEMPT: &[(&str, &str)] =
-        &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
-    const STACK_HANG: &str =
-        "its first RigidWorld step does not finish under the old friction-disk solver";
     /// Cheaper builds of scenes whose full build runs a long optimisation.
     type Build = fn() -> Result<Box<dyn Scene>>;
     const SMOKE_BUILDS: &[(&str, Build)] = &[
@@ -207,7 +194,7 @@ mod tests {
         }
         let mut canvas = Canvas::default();
         scene.draw(&mut canvas);
-        if canvas.triangles.is_empty() {
+        if canvas.triangles.is_empty() && canvas.grains.is_empty() {
             return Err("draws nothing".into());
         }
         if scene.checks().is_empty() {
@@ -274,12 +261,7 @@ mod tests {
                 "{}",
                 spec.name
             );
-            match SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
-                Some((_, reason)) => {
-                    eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name)
-                }
-                None => queue.push(spec),
-            }
+            queue.push(spec);
         }
         queue.reverse();
         let mut running = Vec::new();

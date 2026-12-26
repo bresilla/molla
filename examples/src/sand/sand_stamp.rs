@@ -365,7 +365,12 @@ impl Scene for Stamps {
             }
         }
         let pressed = (self.surface - self.deepest).max(0.0);
-        canvas.text(format!("pressed {:4.1} mm", 1e3 * pressed));
+        let slow = if self.slowdown() > 1.0 {
+            format!("slow motion x{SLOW}")
+        } else {
+            String::new()
+        };
+        canvas.text(format!("pressed {:4.1} mm   {slow}", 1e3 * pressed));
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             let m = self.imprint(k);
             canvas.text(format!(
@@ -375,10 +380,6 @@ impl Scene for Stamps {
                 m.lo,
                 m.hi
             ));
-        }
-        canvas.reserve([""; 4]);
-        if self.slowdown() > 1.0 {
-            canvas.text(format!("slow motion x{SLOW}"));
         }
     }
 

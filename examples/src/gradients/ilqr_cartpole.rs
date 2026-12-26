@@ -1,3 +1,4 @@
+use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_autograd::differentiable::{ControlField, StateField};
 use molla_autograd::trajopt::{Problem, QuadraticCost, ilqr};
@@ -11,9 +12,9 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "ilqr_cartpole",
     about: "An optimiser works out how to swing a pole upright by pushing only the cart.",
-    look_for: "the pole-tip paths of successive plans fade in, each reaching closer to upright; then the final plan plays back and the pole ends balanced above the cart, which is the only actuated joint.",
+    look_for: "three early attempts play in turn, each getting the pole closer to upright, and the tip paths of the plans in between appear while the cart returns; the final plan ends with the pole balanced above the cart, which is the only actuated joint.",
     view: View::Fixed(camera([0.0, 0.85, 0.0], 2.95, 0.0, 0.1)),
-    seconds: 14.0,
+    seconds: 17.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -23,7 +24,11 @@ const RAIL_Y: f64 = 0.9;
 const POLE: f64 = 0.6;
 const DT: f64 = 0.03;
 const HORIZON: usize = 100;
-const SEARCH: f64 = 10.0;
+/// Iteration counts of the plans that play before the final one.
+const ATTEMPTS: [usize; 3] = [1, 3, 8];
+/// Pause at the end of an attempt, and time the cart takes back to the start (s).
+const REST: f64 = 0.4;
+const RETURN: f64 = 0.9;
 const ITERATIONS: [usize; 18] = [
     1, 2, 3, 4, 6, 8, 11, 15, 20, 27, 36, 48, 64, 85, 113, 150, 200, 300,
 ];
@@ -149,17 +154,32 @@ fn tip(x: &[f64]) -> Vec3 {
 }
 
 impl IlqrCartpole {
-    /// Plan on screen and the state index along it.
-    fn shown(&self) -> (usize, usize) {
-        let per = SEARCH / self.plans.len() as f64;
-        if self.time < SEARCH {
-            let k = ((self.time / per) as usize).min(self.plans.len() - 1);
-            let phase = (self.time - k as f64 * per) / per;
-            (k, (phase * HORIZON as f64) as usize)
+    /// Plan on screen, cart and pole state, and how far the cart is on its way back.
+    fn shown(&self) -> (usize, [f64; 2], f64) {
+        let last = self.plans.len() - 1;
+        let played: Vec<usize> = (0..last)
+            .filter(|&k| ATTEMPTS.contains(&self.plans[k].iteration))
+            .chain([last])
+            .collect();
+        let run = HORIZON as f64 * DT;
+        let whole = run + REST + RETURN;
+        let n = ((self.time / whole) as usize).min(played.len() - 1);
+        let since = self.time - n as f64 * whole;
+        let k = played[n];
+        let next = played.get(n + 1).copied().unwrap_or(k);
+        let back = if next > k {
+            passing((since - run - REST) / RETURN)
         } else {
-            let t = ((self.time - SEARCH) / DT) as usize;
-            (self.plans.len() - 1, t.min(HORIZON))
-        }
+            0.0
+        };
+        let at = (since / DT).min(HORIZON as f64);
+        let i = (at as usize).min(HORIZON - 1);
+        let xs = &self.plans[k].xs;
+        let state = std::array::from_fn(|j| {
+            let now = xs[i][j] + (xs[i + 1][j] - xs[i][j]) * (at - i as f64);
+            now + (xs[0][j] - now) * back
+        });
+        (k + (back * (next - k) as f64) as usize, state, back)
     }
 
     fn last(&self) -> &[f64] {
@@ -174,7 +194,7 @@ impl Scene for IlqrCartpole {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let (k, t) = self.shown();
+        let (k, x, back) = self.shown();
         for z in [-0.09, 0.09] {
             canvas.cylinder(
                 Vec3::new(-1.4, RAIL_Y - 0.1, z),
@@ -193,15 +213,15 @@ impl Scene for IlqrCartpole {
             };
             canvas.polyline(&path, if i == k { 0.012 } else { 0.006 }, color);
         }
-        let x = &self.plans[k].xs[t];
+        let fade = |color| palette::mix(color, palette::IVORY, 0.6 * (PI * back).sin());
         let cart = Vec3::new(x[0], RAIL_Y, 0.0);
         canvas.cuboid(
             Transform::from_translation(cart),
             Vec3::new(0.2, 0.08, 0.14),
-            palette::TEAL,
+            fade(palette::TEAL),
         );
-        canvas.cylinder(cart, tip(x), 0.025, palette::AMBER);
-        canvas.ball(tip(x), 0.05, palette::CORAL);
+        canvas.cylinder(cart, tip(&x), 0.025, fade(palette::AMBER));
+        canvas.ball(tip(&x), 0.05, fade(palette::CORAL));
         let plan = &self.plans[k];
         canvas.text(format!(
             "improvement      {:4} of {}",
@@ -216,7 +236,11 @@ impl Scene for IlqrCartpole {
             "pole from upright {:7.1} deg",
             (x[1] - PI).to_degrees()
         ));
-        canvas.text("the simulator tells how to change each push");
+        canvas.text(if back > 0.0 {
+            "back to the start with better pushes"
+        } else {
+            "the simulator tells how to change each push"
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

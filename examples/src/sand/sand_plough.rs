@@ -294,14 +294,14 @@ impl Scene for Plough {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
                 mirror: true,
+                ..Default::default()
             },
         );
         if let Some(d) = self.draught.last() {
-            let [low, high] = d.narrow;
+            let (low, high) = (d.least, d.narrow[1]);
             canvas.text(format!("travel          {:5.2} m", d.travel));
             canvas.text(format!("draught         {:5.0} N", d.force.round() + 0.0));
             canvas.text(format!("theory with pile{low:5.0} to {high:.0} N"));

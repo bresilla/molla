@@ -114,6 +114,7 @@ impl Scene for Skid {
         };
         for _ in 0..SUBSTEPS {
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h * SLOW);
         }
         self.marks.record(&self.world, 0.07);
         let [angle, grip] = self.force_alignment()?;
@@ -139,8 +140,8 @@ impl Scene for Skid {
         ];
         car::paint_line(canvas, &path, 0.12, palette::SKY);
         self.marks.draw(canvas, 0.2);
-        self.car.draw(&self.world, canvas, palette::AMBER);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::AMBER));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let travelled = (at - self.start).with_y(0.0).length();
         canvas.text(format!(
