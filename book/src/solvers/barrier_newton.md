@@ -52,6 +52,16 @@ volumes, positive-slope friction.
   `BarrierSolver::unconverged_steps`, with the final ‖∇E‖∞ over the
   Newton scale in `last_residual` on both backends.
 - **Volumetric tets**: `½k_v(V−V₀)²` with exact volume gradients.
+- **Cloth shells**: the model's cloth membranes run as constitutive
+  elements, and its dihedral hinges as `½ Σ K_ij (θ_i − θ̄_i)(θ_j − θ̄_j)`
+  with the Gauss-Newton tangent `Jᵀ K J` (PSD since `K` is), coupled
+  as the builder makes them. A sheet clamped at one edge rests within
+  1.37 times the `qL⁴/8D` of a beam at 7 intervals (1.21 at 11, 1.15
+  at 15) and its drop scales as `1/D`. Hinges run on the CPU; the GPU
+  refuses them by name.
+- **Preconditioning**: conjugate gradients on exact 3×3 vertex blocks
+  (springs, elements, hinges, barriers, friction) and 12×12 affine-body
+  blocks `Jᵀ H J`, on the CPU and the GPU (vertex blocks).
 - **Hard strain limiting**: the bound comes from *line-search
   truncation* (a limit crossing is a TOI); the strain barrier
   (κ_s = scale·k·rest², elasticity-derived) only keeps springs off the
