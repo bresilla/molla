@@ -6,9 +6,9 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_snap",
-    about: "Cloth shot up at a sheet at 90 m/s: the whole flight is one solver step, and it still stops under it.",
-    look_for: "each patch flies up from its block and stops flat under the sheet; the flight is slowed 40 times. The patches fly at 30, 60 and 90 m/s, and a fourth is pulled up by springs that press it into the sheet with 1.6 MN. The solver steps are 1/60 s, so at 60 and 90 m/s a whole flight lies inside one step: between two solved steps a patch is drawn on a straight line at its launch speed. The checks count the steps of each flight and include a pair that is not drawn, a narrow strip that flies crosswise at a narrow pinned strip at 90 m/s. VBD pairs the cloths through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass. A start threaded through the sheet is refused at build.",
-    view: View::Fixed(camera([-1.05, 0.66, 0.0], 2.2, 0.35, -0.12)),
+    about: "Cloth shot up at a stretched sheet at up to 90 m/s stops below it and never passes through.",
+    look_for: "each patch flies up from its block and stops under the sheet; the flight is slowed 16 times. Three patches start at 30, 60 and 90 m/s, and a fourth is pulled up by springs that press it into the sheet with 1.6 MN. None passes through, but none arrives at its launch speed either: in one step of 1/60 s the solver lets a cloth close at most 42.5 % of its gap to another one. So at 60 and at 90 m/s a patch covers the same 0.30 m of the 0.70 m in the first step, and it needs about five steps to come within 10 mm. The checks include a pair that is not drawn, a narrow strip shot crosswise at a narrow pinned strip at 90 m/s. VBD solves the vertex-triangle and edge-edge pairs with a log barrier below half the margin and runs no CCD pass. A start threaded through the sheet is refused at build.",
+    view: View::Fixed(camera([0.0, 0.52, 0.0], 3.2, 0.25, -0.05)),
     seconds: 10.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -28,21 +28,22 @@ const PRESSING: f64 = 1.6e6 / (4.0 * 0.7);
 /// Centre x, launch speed (m/s), spring stiffness (N/m) and launch time (s) of each patch, then
 /// of the strip.
 const TETHERS: [(f64, f64, f64, f64); 5] = [
-    (-1.05, 30.0, SPRING, 1.0),
-    (-0.35, 60.0, SPRING, 2.0),
-    (0.35, 90.0, SPRING, 3.0),
-    (1.05, 0.0, PRESSING, 4.0),
-    (2.4, 90.0, SPRING, 3.0),
+    (-1.05, 30.0, SPRING, 0.5),
+    (-0.35, 60.0, SPRING, 1.25),
+    (0.35, 90.0, SPRING, 2.0),
+    (1.05, 0.0, PRESSING, 2.75),
+    (2.4, 90.0, SPRING, 2.0),
 ];
 const STRIP: usize = 4;
-/// Solver steps each patch needs from its launch to the sheet.
-const FLIGHT: [usize; STRIP] = [2, 1, 1, 1];
+/// Largest share of its gap to another cloth that the solver lets a cloth close in one step.
+const APPROACH: f64 = 0.425;
 const MASS: f64 = 0.01;
 const MARGIN: f64 = 0.01;
-const FRAME_DT: f64 = 1.0 / 60.0;
-/// Solver steps drawn slowed down after each launch, and the video frames each of them lasts.
-const SLOW_STEPS: usize = 2;
-const SLOW_FRAMES: usize = 20;
+const STEPS_PER_SECOND: f64 = 60.0;
+/// Solver steps drawn in slow motion after each launch.
+const SLOW_STEPS: usize = 6;
+const SLOWDOWN: f64 = 16.0;
+const TIME_SLACK: f64 = 1.0e-6;
 const SHEET_NODES: (u32, u32) = (13, 6);
 const SHEET_TONE: Color32 = palette::TEAL;
 const FREE_TONE: Color32 = palette::CORAL;
@@ -72,11 +73,13 @@ struct ClothSnap {
     solver: VbdSolver,
     tethers: Vec<Tether>,
     refusal: String,
+    /// Solver steps so far, and their time (s).
+    solved: usize,
     time: f64,
     /// Nodes before the last solver step.
     before: Vec<Vec3>,
-    /// Video frame inside the last step while it is drawn slowed down.
-    frame: Option<usize>,
+    /// Drawn moment, at most one solver step behind `time`.
+    clock: f64,
 }
 
 fn cloth(b: &mut ModelBuilder, origin: Vec3, u: Vec3, v: Vec3, nx: u32, ny: u32) -> u32 {
@@ -185,8 +188,9 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_vt_contact_margin(MARGIN),
         tethers,
         refusal,
+        solved: 0,
         time: 0.0,
-        frame: None,
+        clock: 0.0,
     }))
 }
 
@@ -225,7 +229,7 @@ impl ClothSnap {
     /// Launch the tethers due at the current time.
     fn snap(&mut self) -> Result<()> {
         for t in &self.tethers {
-            if self.time >= t.snap_at && self.time < t.snap_at + FRAME_DT {
+            if self.time >= t.snap_at && self.time < t.snap_at + 1.0 / STEPS_PER_SECOND {
                 let q = self.state.particle_q.host_mut()?;
                 for &a in &t.anchors {
                     q[a as usize].y = SNAP_Y;
@@ -249,12 +253,13 @@ impl ClothSnap {
             &self.state,
             &self.control,
             &self.contacts,
-            FRAME_DT,
+            1.0 / STEPS_PER_SECOND,
             &mut self.next,
         )?;
         std::mem::swap(&mut self.state, &mut self.next);
         let start = self.time;
-        self.time += FRAME_DT;
+        self.solved += 1;
+        self.time = self.solved as f64 / STEPS_PER_SECOND;
         let q = self.state.particle_q.host()?;
         for (k, t) in self.tethers.iter_mut().enumerate() {
             if start >= t.snap_at && t.highest < SHEET_Y - MARGIN {
@@ -266,64 +271,24 @@ impl ClothSnap {
         Ok(())
     }
 
-    /// Whether the next solver step is one of the slowed ones after a launch.
-    fn slow(&self) -> bool {
-        let window = SLOW_STEPS as f64 * FRAME_DT;
-        self.tethers
-            .iter()
-            .any(|t| self.time >= t.snap_at && self.time < t.snap_at + window)
-    }
-
-    /// Nodes at the drawn moment. Inside a slowed step a launched cloth covers its way at its
-    /// launch speed and then stays, everything else moves evenly.
+    /// Nodes at the drawn moment, moving evenly from one solved step to the next.
     fn shown(&self) -> Vec<Vec3> {
         let Ok(after) = self.state.particle_q.host() else {
             return Vec::new();
         };
-        let Some(frame) = self.frame else {
-            return after.to_vec();
-        };
-        let share = (frame + 1) as f64 / SLOW_FRAMES as f64;
-        let mut q: Vec<Vec3> = self
-            .before
+        let share = (1.0 - (self.time - self.clock) * STEPS_PER_SECOND).clamp(0.0, 1.0);
+        self.before
             .iter()
             .zip(after)
             .map(|(a, b)| a.lerp(*b, share))
-            .collect();
-        for t in &self.tethers {
-            let rise = t
-                .nodes()
-                .map(|i| after[i].y - self.before[i].y)
-                .sum::<f64>()
-                / f64::from(t.count);
-            let flown = t.launch * share * FRAME_DT;
-            if t.launch > 0.0 && rise > 0.02 {
-                for i in t.nodes() {
-                    q[i] = self.before[i].lerp(after[i], (flown / rise).min(1.0));
-                }
-            }
-        }
-        q
-    }
-
-    /// Camera target x, gliding from each patch to the next after it lands.
-    fn watch(&self) -> f64 {
-        let mut x = TETHERS[0].0;
-        for pair in TETHERS[..STRIP].windows(2) {
-            let (from, to) = (pair[0].3 + 0.15, pair[1].3 - 0.1);
-            let s = ((self.time - from) / (to - from)).clamp(0.0, 1.0);
-            if self.time > from {
-                x = pair[0].0 + (pair[1].0 - pair[0].0) * s * s * (3.0 - 2.0 * s);
-            }
-        }
-        x
+            .collect()
     }
 
     /// The patch launched last, or the first one before any launch.
     fn current(&self) -> usize {
         self.tethers[..STRIP]
             .iter()
-            .rposition(|t| self.time > t.snap_at)
+            .rposition(|t| self.clock > t.snap_at)
             .unwrap_or(0)
     }
 }
@@ -341,25 +306,24 @@ fn stand(a: [f64; 2], b: [f64; 2], canvas: &mut Canvas) {
 
 impl Scene for ClothSnap {
     fn step(&mut self, dt: f64) -> Result<()> {
-        if let Some(frame) = self.frame.filter(|f| f + 1 < SLOW_FRAMES) {
-            self.frame = Some(frame + 1);
-            return Ok(());
-        }
-        self.frame = None;
-        for _ in 0..(dt / FRAME_DT).round() as usize {
-            let slow = self.slow();
+        self.clock += dt;
+        while self.time < self.clock - TIME_SLACK {
             self.advance()?;
-            if slow {
-                self.frame = Some(0);
-                break;
-            }
         }
         Ok(())
     }
 
+    fn slowdown(&self) -> f64 {
+        let window = SLOW_STEPS as f64 / STEPS_PER_SECOND;
+        let near = self.tethers[..STRIP].iter().any(|t| {
+            let since = self.clock - t.snap_at;
+            since > -TIME_SLACK && since < window - TIME_SLACK
+        });
+        if near { SLOWDOWN } else { 1.0 }
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::TABLE_TOP);
-        canvas.focus = Some(Vec3::new(self.watch(), 0.66, 0.0));
         let q = self.shown();
         let grid = |first: u32, nx: u32, ny: u32| ClothGrid {
             mesh: ClothMeshId(0),
@@ -397,10 +361,10 @@ impl Scene for ClothSnap {
             format!("patch {} of 4  shot up at {:.0} m/s", k + 1, t.launch)
         });
         canvas.text(format!("gap to the sheet  {gap:6.1} mm"));
-        canvas.text(match (self.frame, FLIGHT[k]) {
-            (None, _) => "real time".to_string(),
-            (_, 1) => "slowed 40 times, solved in 1 step".to_string(),
-            (_, n) => format!("slowed 40 times, solved in {n} steps"),
+        canvas.text(if self.slowdown() > 1.0 {
+            format!("slowed {SLOWDOWN:.0} times")
+        } else {
+            "real time".to_string()
         });
     }
 
@@ -435,20 +399,15 @@ impl Scene for ClothSnap {
                 "mm",
             )
         }));
-        checks.extend(
-            self.tethers
-                .iter()
-                .zip(FLIGHT)
-                .enumerate()
-                .map(|(k, (t, n))| {
-                    Check::at_most(
-                        format!("patch {k} steps off the {n} on screen"),
-                        t.steps.abs_diff(n) as f64,
-                        0.0,
-                        "",
-                    )
-                }),
-        );
+        let most = ((MARGIN / (SHEET_Y - START_Y)).ln() / (1.0 - APPROACH).ln()).ceil();
+        checks.extend(self.tethers[..STRIP].iter().enumerate().map(|(k, t)| {
+            Check::at_most(
+                format!("patch {k} steps to the sheet"),
+                t.steps as f64,
+                most,
+                "",
+            )
+        }));
         checks.push(Check::at_least(
             "threaded start refused",
             if self.refusal.is_empty() { 0.0 } else { 1.0 },
