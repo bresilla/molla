@@ -14,6 +14,7 @@ use crate::joint_limits::has_mixed_stops;
 use crate::math::{
     Mat3, Quat, Real, SpatialMatrix6, SpatialVector, Vec3, spatial_cross, spatial_cross_dual,
 };
+use crate::penalty_contact::ContactForce;
 use crate::sim::{BodyFlags, JointType, Model, State};
 
 /// Runge-Kutta steps tried in one substep of one articulation.
@@ -378,7 +379,9 @@ impl Refiner {
     /// Integrates the articulation over `h` with controlled Runge-Kutta steps when the rate
     /// error of its Euler substep exceeds the tolerance, writing the coordinates and rates it
     /// ends at. The joint torques that give `q_dd` at the start and the body `wrenches` are
-    /// held. Returns whether it did.
+    /// held. While one of the `contacts` loads the articulation, the error of the rate change
+    /// that its velocity products alone make has to exceed the tolerance too. Returns whether
+    /// it did.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn refine(
         &mut self,
@@ -387,6 +390,7 @@ impl Refiner {
         articulation: usize,
         joints: std::ops::Range<usize>,
         wrenches: &[SpatialVector],
+        contacts: &[ContactForce],
         q_in: &[Real],
         qd_in: &[Real],
         q_dd: &[Real],
@@ -409,22 +413,38 @@ impl Refiner {
         let a0 = chain.unlocked(&q_dd[span.clone()]);
         chain.move_at(v0, 0.0)?;
         chain.hold(&a0)?;
-        let middle = blend(v0, 0.5 * h, &a0);
-        chain.move_at(&middle, 0.0)?;
-        let shifted = chain.solve()?;
-        let error: Vec<Real> = shifted.iter().zip(&a0).map(|(b, a)| h * (b - a)).collect();
         let total = chain
             .energy(v0, false)
             .max(chain.energy(&a0, false) * h * h);
         let speed = chain.energy(v0, chain.floating);
         let gain = chain.energy(&a0, chain.floating) * h * h;
-        let limit = tolerance(self.rate, h, speed, gain, total);
         let floor = rounding(total);
-        let error = chain.energy(&error, false).max(0.0).sqrt();
+        let limit = tolerance(self.rate, h, speed, gain, total);
+        let error = chain.rate_error(v0, &a0, &a0, h)?;
         #[cfg(test)]
         assert!(error <= self.bound * (1.0 + 1e-6) + 1e-12 * total.sqrt());
         if error <= limit {
             return Ok(false);
+        }
+        let children = &model.joint_child.host()?[joints.clone()];
+        let held = contacts.iter().any(|contact| {
+            contact.normal_force > 0.0
+                && !contact.law_owned
+                && contact
+                    .bodies
+                    .into_iter()
+                    .flatten()
+                    .any(|body| children.contains(&(body.index() as i32)))
+        });
+        if held {
+            // Velocity products move the rates by `own`, the torques and loads by the rest.
+            chain.move_at(&vec![0.0; v0.len()], 0.0)?;
+            let own: Vec<Real> = chain.solve()?.iter().zip(&a0).map(|(l, a)| a - l).collect();
+            let gain = chain.energy(&own, chain.floating) * h * h;
+            let limit = tolerance(self.rate, h, speed, gain, total);
+            if chain.rate_error(v0, &a0, &own, h)? <= limit {
+                return Ok(false);
+            }
         }
         let end = if aliases(model, joints.clone(), v0, h)? {
             None
@@ -964,6 +984,19 @@ impl<'a> Chain<'a> {
             motion[i] = a;
         }
         Ok(accelerations)
+    }
+
+    /// Norm of the rate change over `h` that rates moved on from `v0` by half a substep of
+    /// `push` add to that of the accelerations `a0`, at the current pose.
+    fn rate_error(&mut self, v0: &[Real], a0: &[Real], push: &[Real], h: Real) -> Result<Real> {
+        self.move_at(&blend(v0, 0.5 * h, push), 0.0)?;
+        let error: Vec<Real> = self
+            .solve()?
+            .iter()
+            .zip(a0)
+            .map(|(b, a)| h * (b - a))
+            .collect();
+        Ok(self.energy(&error, false).max(0.0).sqrt())
     }
 
     /// `vᵀ·M·v` of joint rates `v` at the current pose, less the part of the centre of mass

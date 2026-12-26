@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "three arms chase the same goals: the coral one with the untrained network, the amber \
                one part way through training, the teal one with the finished network.",
     view: View::Orbit {
-        start: camera([0.32, 0.30, 0.07], 3.15, 0.62, 0.36),
+        start: camera([1.0, 0.40, 0.40], 3.4, 0.80, 0.27),
         rate: 0.014,
     },
     seconds: 16.0,

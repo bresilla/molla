@@ -396,7 +396,7 @@ impl ArmApp {
             z_to_y(Vec3::new(0.0, 0.0, 0.06)),
             z_to_y(Vec3::new(0.0, 0.0, 0.50)),
             0.075,
-            Color32::from_rgb(72, 80, 92),
+            harness::look::palette::TEAL,
         );
 
         let link_colors = [
@@ -771,7 +771,7 @@ const HEADLESS: Spec = Spec {
     name: "arm_ik",
     about: "A seven-joint arm follows a target moving around a figure eight.",
     look_for: "the wrist following the target orb and its triad closely while the arm sweeps a figure eight.",
-    view: View::Fixed(harness::camera([0.40, 0.58, 0.0], 1.95, 0.72, 0.30)),
+    view: View::Fixed(harness::camera([0.55, 0.55, 0.0], 2.05, 0.45, 0.30)),
     seconds: 12.0,
     limits: harness::Limits::DEFAULT,
     gpu: false,
@@ -816,9 +816,14 @@ impl Scene for Headless {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.triangles.extend(self.app.build_mesh());
-        canvas.text(format!("position error {:6.1} mm", self.app.last_pos_mm));
-        canvas.text(format!("orientation    {:6.2} deg", self.app.last_rot_deg));
-        canvas.text(format!("IK iterations  {:6}", self.app.last_ik_iters));
+        canvas.text(format!(
+            "hand off the target {:6.1} mm",
+            self.app.last_pos_mm
+        ));
+        canvas.text(format!(
+            "hand turned off     {:6.1} deg",
+            self.app.last_rot_deg
+        ));
     }
 
     fn sample(&self) -> harness::Result<Sample> {
