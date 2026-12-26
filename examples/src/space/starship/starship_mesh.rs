@@ -23,6 +23,10 @@ use crate::render::studio::PlumeBillboard;
 pub const RENDER_SCALE: f64 = 0.04;
 
 const STEEL_304L: Color32 = Color32::from_rgb(206, 214, 224);
+/// Paint of the booster: hull, bands, and the end with the engines.
+const BOOSTER_WHITE: Color32 = Color32::from_rgb(228, 232, 238);
+const BOOSTER_BAND: Color32 = palette::CORAL;
+const BOOSTER_TAIL: Color32 = Color32::from_rgb(44, 49, 58);
 const HLS_WHITE: Color32 = Color32::from_rgb(232, 236, 242);
 const STEEL_RING: Color32 = Color32::from_rgb(168, 178, 192);
 const TPS_BLACK: Color32 = Color32::from_rgb(24, 27, 33);
@@ -224,22 +228,35 @@ fn build_raptor_bells(
 }
 
 fn build_booster_mesh(out: &mut Vec<Triangle>, sim: &StarshipSim, pose: Transform, origin: Vec3) {
-    // Main 71 m stainless-steel cylindrical barrel (9.0 m diameter) with weld rings.
-    push_frustum_y(
-        out,
-        pose,
-        -BOOSTER_HALF_LEN,
-        BOOSTER_HALF_LEN,
-        4.5,
-        4.5,
-        28,
-        origin,
-        STEEL_304L,
-        STEEL_304L,
-        12.0,
-        true,
-        true,
-    );
+    // Main 71 m cylindrical barrel (9.0 m diameter), painted in rings from the engines up. The
+    // half-painted rings show the turning about the long axis.
+    let rings = [
+        (-BOOSTER_HALF_LEN, BOOSTER_TAIL, BOOSTER_TAIL),
+        (-27.5, BOOSTER_BAND, BOOSTER_BAND),
+        (-24.0, BOOSTER_WHITE, BOOSTER_WHITE),
+        (-10.0, BOOSTER_BAND, BOOSTER_WHITE),
+        (2.0, BOOSTER_WHITE, BOOSTER_BAND),
+        (14.0, BOOSTER_WHITE, BOOSTER_WHITE),
+        (31.5, BOOSTER_BAND, BOOSTER_BAND),
+    ];
+    for (i, &(low, front, back)) in rings.iter().enumerate() {
+        let high = rings.get(i + 1).map_or(BOOSTER_HALF_LEN, |ring| ring.0);
+        push_frustum_y(
+            out,
+            pose,
+            low,
+            high,
+            4.5,
+            4.5,
+            28,
+            origin,
+            front,
+            back,
+            11.0,
+            i == 0,
+            i + 1 == rings.len(),
+        );
+    }
     // Dark ventilated hot-staging interstage ring on top of Booster!
     push_frustum_y(
         out,
@@ -572,13 +589,14 @@ pub fn build_plume_billboards(sim: &StarshipSim, render_origin: Vec3) -> Vec<Plu
         .collect()
 }
 
-/// Paints flight trajectory trails & active 3D mouse nudge tether.
+/// Paints flight trajectory trails (if `trails`) & active 3D mouse nudge tether.
 pub fn paint_overlays(
     painter: &egui::Painter,
     camera: &Camera,
     rect: Rect,
     sim: &StarshipSim,
     render_origin: Vec3,
+    trails: bool,
 ) {
     let draw_trail = |pts: &std::collections::VecDeque<Vec3>, col: Color32| {
         let mut prev: Option<Pos2> = None;
@@ -594,8 +612,10 @@ pub fn paint_overlays(
             }
         }
     };
-    draw_trail(&sim.booster_trail, Color32::from_rgba_unmultiplied(255, 185, 86, 150));
-    draw_trail(&sim.ship_trail, Color32::from_rgba_unmultiplied(115, 220, 255, 165));
+    if trails {
+        draw_trail(&sim.booster_trail, Color32::from_rgba_unmultiplied(255, 185, 86, 150));
+        draw_trail(&sim.ship_trail, Color32::from_rgba_unmultiplied(115, 220, 255, 165));
+    }
 
     if let Some(nudge) = sim.user_nudge
         && let Ok(pose) = sim.world.scene.body_pose(nudge.body)

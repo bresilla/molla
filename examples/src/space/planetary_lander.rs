@@ -10,10 +10,10 @@ pub const SPEC: Spec = Spec {
     about: "Three landers cut their engines and drop onto lunar slopes; crushable leg cores stop them.",
     look_for: "the uphill legs touch and crush first, then the lander rocks onto the downhill pair; the cores stay crushed, and nothing bounces or tips.",
     view: View::Orbit {
-        start: camera([0.0, 2.5, 0.0], 21.0, 0.12, 0.17),
+        start: camera([1.0, 5.5, 0.0], 14.5, 0.06, 0.20),
         rate: 0.018,
     },
-    seconds: 13.0,
+    seconds: 10.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -37,8 +37,10 @@ const PAD_RADIUS: f64 = 0.3;
 const PAD_HALF: f64 = 0.05;
 const SLOPES: [f64; 3] = [0.0, 8.0, 15.0];
 const SITES: [f64; 3] = [-6.4, 0.0, 6.6];
-/// Engine cut times.
-const CUTS: [f64; 3] = [0.9, 3.4, 5.9];
+/// Engine cut times, each just after a whole number of steps (s).
+const CUTS: [f64; 3] = [0.6, 2.1001, 3.6];
+/// Points the camera looks at while the last lander is up and when it stands.
+const AIM: [Vec3; 2] = [Vec3::new(1.0, 5.5, 0.0), Vec3::new(0.5, 3.0, 0.0)];
 /// Half length of each sloped site.
 const SITE: f64 = 2.9;
 
@@ -426,27 +428,29 @@ impl Scene for Landing {
         for (lander, accent) in self.landers.iter().zip(accents) {
             lander.draw(&self.world, canvas, accent);
         }
-        canvas.text(format!(
-            "lunar gravity {GRAVITY:.2} m/s2   crush force {CRUSH:.0} N a leg"
-        ));
-        for lander in &self.landers {
-            let s = lander.stroke.map(|s| s.max(0.0) * 1e3);
-            canvas.text(format!(
-                "slope {:4.0} deg   touchdown {:5.2} m/s   crushed {:4.0} {:4.0} {:4.0} {:4.0} mm   absorbed {:5.0} J",
-                lander.slope.to_degrees(),
-                lander.touchdown.unwrap_or(0.0),
-                s[0],
-                s[1],
-                s[2],
-                s[3],
-                lander.absorbed
-            ));
+        let last = &self.landers[2];
+        if let Ok(pose) = self.world.scene.body_pose(last.body) {
+            let ground = SITE * last.slope.tan() + LEG;
+            let up = (pose.position.y - ground) / (last.start.y - ground);
+            canvas.focus = Some(AIM[1].lerp(AIM[0], up.clamp(0.0, 1.0)));
         }
-        canvas.text(format!(
-            "level ground closed form   {:5.2} m/s   crushed {:4.0} mm",
-            drop_speed(),
-            level_stroke(drop_speed()) * 1e3
-        ));
+        let row = |name: &str, unit: &str, value: &dyn Fn(&Lander) -> Option<String>| {
+            let cells = self.landers.iter().map(|l| {
+                let text = value(l).unwrap_or_else(|| "-".to_string());
+                format!("{text:>6}")
+            });
+            format!("{name:<18}{} {unit}", cells.collect::<String>())
+        };
+        canvas.text(row("ground slope", "deg", &|l| {
+            Some(format!("{:.0}", l.slope.to_degrees()))
+        }));
+        canvas.text(row("touchdown speed", "m/s", &|l| {
+            l.touchdown.map(|v| format!("{v:.2}"))
+        }));
+        canvas.text(row("legs crushed by", "mm", &|l| {
+            let most = l.stroke.iter().copied().fold(0.0, f64::max);
+            l.touchdown.map(|_| format!("{:.0}", most * 1e3))
+        }));
     }
 
     fn sample(&self) -> Result<Sample> {

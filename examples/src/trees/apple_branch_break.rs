@@ -284,8 +284,11 @@ impl BranchBreak {
 }
 
 impl Scene for BranchBreak {
-    fn step(&mut self, frame: f64) -> Result<()> {
-        let dt = if self.slow() { frame / SLOW } else { frame };
+    fn slowdown(&self) -> f64 {
+        if self.slow() { SLOW } else { 1.0 }
+    }
+
+    fn step(&mut self, dt: f64) -> Result<()> {
         if self.phase == Phase::Settling && self.tree.time + 1e-9 >= SETTLE {
             self.start_load();
         }
