@@ -149,7 +149,10 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
             }
         };
         let canvas = draw.then(|| {
-            let mut canvas = Canvas::default();
+            let mut canvas = Canvas {
+                eye: Some(spec.view.eye(i as f64 / f64::from(FPS))),
+                ..Canvas::default()
+            };
             scene.draw(&mut canvas);
             Box::new(canvas)
         });
