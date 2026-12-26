@@ -365,6 +365,7 @@ impl Scene for Swarm {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         let (k, since) = Self::leg(self.time);
         for (drone, colour) in self.drones.iter().zip(self.colours()) {
             let Ok(pose) = self.world.scene.body_pose(drone.body) else {

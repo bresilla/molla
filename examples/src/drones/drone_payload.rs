@@ -302,6 +302,7 @@ impl Scene for Delivery {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         for (at, colour) in GATES.iter().map(|a| course(*a)).zip(palette::CYCLE) {
             canvas.cylinder(at.with_y(-0.01), at.with_y(0.03), 0.5, colour);
         }

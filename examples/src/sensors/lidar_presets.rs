@@ -435,6 +435,7 @@ impl Scene for Presets {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             let index = self.world.scene.body_index(body)?.index();
             match self.world.scene.body(body)?.kind {

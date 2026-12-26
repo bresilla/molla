@@ -530,6 +530,7 @@ impl Scene for Headless {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(studio::tile::ROBOT);
         canvas.triangles.extend(self.app.build_mesh());
         canvas.text(format!("episodes  {:6}", self.finished));
         canvas.text(format!("reached   {:6}", self.reached));
