@@ -269,6 +269,34 @@ held at 80 N (5.1 against 4.61 mm) and ran away above 130 N (15.8 against
 stops growing above 130 N and the model's does not. The 3D bin of the lane
 above runs 130 N only.
 
+## Blade in dry sand against McKyes and Ali
+
+`sand_plough` drives an upright blade 30 cm wide through sand at 33 deg, 10 cm
+deep, with a blade friction coefficient of 0.4. The draught is compared with
+Reece's wedge equation and with the two side crescents that McKyes and Ali
+(1977) add to it. Both carry the weight of the sand piled up ahead of the blade.
+Means over four stretches of 0.3 m each, between 0.3 and 1.5 m of travel, at
+18 mm cells:
+
+| formula | friction angle | draught / formula |
+|---|---|---|
+| wide wedge, no crescents | 33 deg | 1.47 to 1.49 |
+| with crescents | 33 deg | 0.86 to 0.85 |
+| with crescents | 37.5 deg, plane strain | 0.63 |
+
+The draught lies 15 % below the lowest estimate with crescents and 37 % below
+the one at the plane-strain angle of our cone. The ratios stay the same while the
+pile grows, so the pile is not the reason. The mirror plane through the middle of
+the blade is exact for this symmetric problem, and the failure wedge ends about
+0.3 m ahead of the blade, short of the tray walls, 0.44 m beside it.
+
+The cause is not known. Two candidates remain:
+
+- Blade friction. The formula at 37.5 deg gives 46 % less when the sand uses only
+  half of the blade's friction.
+- Sand that loosens ahead of the blade. The formula is proportional to the
+  density, so this needs 15 to 37 % less density to explain the gap alone.
+
 ## Slot silo against Beverloo
 
 A flat-bottomed bin, 4 cells deep and 0.32 m wide, drains through slots

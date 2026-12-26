@@ -302,7 +302,7 @@ impl Scene for Plough {
             },
         );
         if let Some(d) = self.draught.last() {
-            let [low, high] = d.narrow;
+            let (low, high) = (d.least, d.narrow[1]);
             canvas.text(format!("travel          {:5.2} m", d.travel));
             canvas.text(format!("draught         {:5.0} N", d.force.round() + 0.0));
             canvas.text(format!("theory with pile{low:5.0} to {high:.0} N"));
