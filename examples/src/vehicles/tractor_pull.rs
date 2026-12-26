@@ -1,3 +1,4 @@
+use super::car_slalom::gear_name;
 use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
@@ -9,7 +10,7 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "tractor_pull",
-    about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across a field.",
+    about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across the floor.",
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.2, 0.38)),
     seconds: 12.0,
@@ -247,21 +248,24 @@ impl Scene for Pull {
             at.x - self.start.x
         ));
         canvas.text(format!(
-            "drawbar pull {:6.1} kN   trailer tyres mu (m g - lift) {:6.1} kN",
+            "pull on the hitch {:6.1} kN   predicted from the trailer tyres' sliding friction {:6.1} kN",
             self.pull / 1e3,
             self.limit / 1e3
         ));
         let slips = self.tractor.wheel_slips(&self.world);
         canvas.text(format!(
-            "tractor slip ratio  FL {:5.2} FR {:5.2} RL {:5.2} RR {:5.2}",
-            slips[0].0, slips[1].0, slips[2].0, slips[3].0
+            "tractor tyre slip   front left {:3.0} %  right {:3.0} %   rear left {:3.0} %  right {:3.0} %",
+            100.0 * slips[0].0,
+            100.0 * slips[1].0,
+            100.0 * slips[2].0,
+            100.0 * slips[3].0
         ));
         if let Some(p) = &self.tractor.vehicle.powertrain {
             canvas.text(format!(
-                "engine {:5.0} rpm  clutch {:5.0} N m  gear {:?}",
+                "gear {}   engine {:5.0} rpm   clutch torque {:5.0} N m",
+                gear_name(p.state.gear),
                 p.state.engine_speed * 60.0 / std::f64::consts::TAU,
-                p.state.clutch_torque,
-                p.state.gear
+                p.state.clutch_torque
             ));
         }
     }

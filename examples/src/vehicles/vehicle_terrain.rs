@@ -66,6 +66,13 @@ fn terrain(x: f64, z: f64) -> f64 {
         - 0.05 * (0.9 * z - 0.4 * x).cos()
 }
 
+/// Paint of the ground at height `h`: blue in the hollows to violet on the crests, which lie
+/// 0.28 m, the sum of the wave amplitudes, either side of 0.3 m.
+fn hill(h: f64) -> Color32 {
+    let t = ((h - 0.02) / 0.56).clamp(0.0, 1.0);
+    palette::mix(palette::SKY, palette::VIOLET, t)
+}
+
 fn field_height(field: &Heightfield, x: f64, z: f64) -> f64 {
     field.height_and_normal(x, z).map_or(f64::NAN, |(h, _)| h)
 }
@@ -367,7 +374,7 @@ fn draw_banks(canvas: &mut Canvas) {
                 canvas.quad(
                     [p, q, q.with_y(0.0), p.with_y(0.0)],
                     Vec3::Y * 0.3,
-                    outdoor::TILE,
+                    hill(0.5 * (p.y + q.y)),
                 );
             }
         }
@@ -407,7 +414,8 @@ impl Scene for Vehicle {
                     continue;
                 };
                 for t in cells {
-                    outdoor::slab(canvas, t, outdoor::TILE);
+                    let h = (t[0].y + t[1].y + t[2].y) / 3.0;
+                    outdoor::slab(canvas, t, hill(h));
                 }
             }
         }
@@ -430,15 +438,21 @@ impl Scene for Vehicle {
             .body_velocity(self.chassis)
             .map_or(f64::NAN, |v| v.linear.length());
         let gaps = self.tyre_gaps();
-        canvas.text(format!("speed            {speed:6.2} m/s"));
-        canvas.text(format!("distance driven  {:6.2} m", self.travelled));
         canvas.text(format!(
-            "tyre gaps (mm)   {:6.1} {:6.1} {:6.1} {:6.1}",
-            gaps[0] * 1e3,
-            gaps[1] * 1e3,
-            gaps[2] * 1e3,
-            gaps[3] * 1e3
+            "speed {speed:4.2} m/s   driven {:5.1} m",
+            self.travelled
         ));
+        if self.time > SETTLE {
+            canvas.text(format!(
+                "gap between tyre and ground (mm)   front {:5.1} {:5.1}   rear {:5.1} {:5.1}",
+                gaps[0] * 1e3,
+                gaps[1] * 1e3,
+                gaps[2] * 1e3,
+                gaps[3] * 1e3
+            ));
+        } else {
+            canvas.text("settling onto the ground");
+        }
         let View::Fixed(view) = SPEC.view else { return };
         canvas.camera = Some(crate::render::draw::Camera {
             target: chassis.position.with_y(0.45),
