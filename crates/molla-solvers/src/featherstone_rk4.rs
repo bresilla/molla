@@ -53,6 +53,7 @@ impl<'m> Stages<'_, 'm> {
             self.defer_constraints,
             &mut crate::rigid_rows::RowSolveStats::default(),
             None,
+            None,
         )
     }
 

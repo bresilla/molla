@@ -2,6 +2,7 @@
 
 pub mod cartpole;
 pub mod chain_stairs;
+pub mod chain_whip;
 pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_train;
@@ -28,4 +29,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),
     Entry::Scene(&long_chain::SPEC),
+    Entry::Scene(&chain_whip::SPEC),
 ];

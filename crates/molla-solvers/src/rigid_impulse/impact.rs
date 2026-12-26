@@ -8,6 +8,9 @@ use molla_core::{BodyId, Error, Result};
 use molla_math::{Mat3, Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, Model, State, eval_body_velocities};
 
+/// Parting speed (m/s) of a contact at impact onset that counts as rounding of a still one.
+const STILL: Real = 1e-12;
+
 /// A scalar row of world COM wrenches and prescribed relative velocity.
 #[derive(Clone, Debug, Default)]
 pub struct ImpactRow {
@@ -133,10 +136,22 @@ pub(crate) fn apply_impact_with_drives(
     constraints: &[ImpactConstraint],
     drives: &[ImpactDrive],
 ) -> Result<(ImpactResponse, Vec<Real>)> {
+    apply_moving_impact(model, state, constraints, drives, &[])
+}
+
+/// [`apply_impact_with_drives`] with `changes` added to the relative velocities of the first
+/// constraints, which must be contacts: what their points gain over the substep at held rates.
+pub(crate) fn apply_moving_impact(
+    model: &Model,
+    state: &mut State,
+    constraints: &[ImpactConstraint],
+    drives: &[ImpactDrive],
+    changes: &[Vec3],
+) -> Result<(ImpactResponse, Vec<Real>)> {
     let mut yielded: Vec<Option<Real>> = vec![None; drives.len()];
     for _ in 0..=drives.len() {
         let mut next = state.clone_host()?;
-        let result = respond(model, &mut next, constraints, drives, &yielded)?;
+        let result = respond(model, &mut next, constraints, changes, drives, &yielded)?;
         let (before, after) = (state.joint_qd.host()?, next.joint_qd.host()?);
         let mut settled = true;
         let mut impulses = Vec::with_capacity(drives.len());
@@ -165,6 +180,7 @@ fn respond(
     model: &Model,
     state: &mut State,
     constraints: &[ImpactConstraint],
+    changes: &[Vec3],
     drives: &[ImpactDrive],
     yielded: &[Option<Real>],
 ) -> Result<ImpactResponse> {
@@ -205,10 +221,15 @@ fn respond(
     let mut rows = Vec::new();
     let mut frames = Vec::new();
     let mut offsets = vec![0];
-    for constraint in constraints {
+    for (index, constraint) in constraints.iter().enumerate() {
         match constraint {
             ImpactConstraint::Contact(c) => {
-                let (contact, frame) = contact_rows(model, &input, *c)?;
+                let (mut contact, frame) = contact_rows(model, &input, *c)?;
+                if let Some(&change) = changes.get(index) {
+                    for (row, direction) in contact.iter_mut().zip(frame) {
+                        row.velocity_bias += direction.dot(change);
+                    }
+                }
                 rows.extend(contact);
                 frames.push(Some(frame));
             }
@@ -253,7 +274,13 @@ fn respond(
         }
         Ok(velocities)
     };
-    let onset = velocities(&input)?;
+    let mut onset = velocities(&input)?;
+    for (b, constraint) in constraints.iter().enumerate() {
+        let speed = &mut onset[offsets[b]];
+        if matches!(constraint, ImpactConstraint::Contact(_)) && (0.0..STILL).contains(speed) {
+            *speed = 0.0;
+        }
+    }
     // Holding drives add their impedance to their joint rate and push with
     // their bias; yielded ones push with their bound before the impact.
     let mut inertia = vec![0.; model.joint_dof_total];

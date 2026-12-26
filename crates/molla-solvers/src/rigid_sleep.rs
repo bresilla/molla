@@ -537,6 +537,7 @@ impl RigidWorld {
                         position_reference.as_ref(),
                         Some(selected),
                         solver.staged_trace(),
+                        solver.refinement(),
                     )?;
                 } else if let Some(anchor) = &anchor {
                     anchor.restore(scene.model(), input, output)?;

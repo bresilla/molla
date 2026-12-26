@@ -235,3 +235,31 @@ fn a_drive_that_lifts_a_resting_contact_meets_the_impact_without_rejecting_it() 
         );
     }
 }
+
+#[test]
+fn a_contact_parting_by_rounding_counts_as_still() {
+    let (scene, _, leg, _) = legged(Vec3::X);
+    let model = scene.model();
+    let foot = contact(
+        [None, scene.body_index(leg)],
+        Vec3::new(-0.6, 0.2, 0.),
+        Vec3::Y,
+        [0.6, 0.5],
+        0.,
+    );
+    let meet = |change: Real| {
+        let mut state = scene.state().clone_host().unwrap();
+        apply_moving_impact(
+            model,
+            &mut state,
+            std::slice::from_ref(&foot),
+            &[],
+            &[Vec3::Y * change],
+        )
+    };
+    let (still, _) = meet(1e-13).unwrap();
+    assert_eq!(still.contact_impulses[0].unwrap(), Vec3::ZERO);
+    assert!(meet(1e-9).is_err());
+    let (closing, _) = meet(-0.1).unwrap();
+    assert!(closing.contact_impulses[0].unwrap().y > 0.);
+}

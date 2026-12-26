@@ -26,6 +26,7 @@ mod body_wrenches;
 mod cone_constraints;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
+mod contact_drift;
 mod contact_friction;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
@@ -133,7 +134,8 @@ pub use barrier_solver::{BarrierSolver, GpuNewton};
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{
-    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
+    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, RefineStats, SymplecticSettings,
+    SymplecticStats,
 };
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
