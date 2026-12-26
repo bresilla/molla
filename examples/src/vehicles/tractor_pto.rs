@@ -200,9 +200,9 @@ impl Scene for Mower {
         for k in -12..=12 {
             let z = k as f64 * row;
             let colour = if k % 2 == 0 {
-                palette::mix(palette::LIME, palette::GRAPHITE, 0.35)
+                palette::CROP
             } else {
-                palette::mix(palette::LIME, palette::GRAPHITE, 0.5)
+                palette::mix(palette::CROP, palette::EARTH, 0.3)
             };
             canvas.quad(
                 [
@@ -225,7 +225,7 @@ impl Scene for Mower {
                     Vec3::new(cut, car::MARK, 1.0),
                 ],
                 Vec3::new(cut, -1.0, 0.0),
-                palette::mix(palette::SAND, palette::LIME, 0.4),
+                palette::mix(palette::SAND, palette::CROP, 0.35),
             );
         }
         self.tractor.draw(&self.world, canvas, palette::LIME);
