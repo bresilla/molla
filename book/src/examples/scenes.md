@@ -84,6 +84,7 @@ Each scene adds its own invariants:
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
+| `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
@@ -166,6 +167,27 @@ small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
 
 The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
 12.6 % is untraced.
+
+## How deep a chain sinks into the stairs
+
+`chain_stairs` allows 10 mm. The chain tumbles, so a small change of the drop
+height gives another fall. Deepest point in a step, 240 steps per second:
+
+| Drop height against the scene's | Deepest point |
+|---|---|
+| -5 cm | 1.9 mm |
+| -4 cm | 2.5 mm |
+| -3 cm | 3.7 mm |
+| -2 cm | 2.1 mm |
+| -1 cm | 3.2 mm |
+| 0 | 2.4 mm |
+| +1 cm | 4.2 mm |
+| +2 cm | 3.4 mm |
+| +3 cm | 4.6 mm |
+| +4 cm | 3.4 mm |
+| +5 cm | 1.7 mm |
+
+The scene samples the depth once a frame and can read less.
 
 ## Where a slow marble leaves the loop
 
