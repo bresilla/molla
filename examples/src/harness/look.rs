@@ -24,8 +24,6 @@ pub mod palette {
     pub const IVORY: Color32 = Color32::from_rgb(232, 234, 238);
     pub const BRICK: Color32 = Color32::from_rgb(196, 98, 72);
     pub const SAND: Color32 = Color32::from_rgb(214, 188, 140);
-    pub const EARTH: Color32 = Color32::from_rgb(112, 82, 58);
-    pub const CROP: Color32 = Color32::from_rgb(70, 108, 48);
 
     /// Distinct colours cycled by index.
     pub const CYCLE: [Color32; 7] = [TEAL, AMBER, VIOLET, CORAL, LIME, SKY, ROSE];

@@ -1,3 +1,4 @@
+use super::props::sand_bed;
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Sheet};
 use molla_core::BodyId;
@@ -12,7 +13,7 @@ pub const SPEC: Spec = Spec {
     about: "A survey vehicle sweeps a seabed in three lanes and stitches its side-scan into a map.",
     look_for: "each pass adds a strip to the map on the right and fills the blind band under the previous one; the wreck, the pipe, the rocks and the posts stand out bright with black shadows pointing away from the vehicle, and the measured shadow lengths give the height of each post.",
     view: View::Orbit {
-        start: camera([0.0, -1.0, 0.0], 27.0, 0.45, 0.6),
+        start: camera([-4.0, 2.0, 0.0], 30.0, -1.8, 0.5),
         rate: 0.03,
     },
     seconds: 15.0,
@@ -182,7 +183,7 @@ fn build() -> Result<Box<dyn Scene>> {
             pose,
             ColliderGeometry::Cuboid { half_extents: half },
             metal,
-            palette::BRICK,
+            palette::CORAL,
         )?;
     }
     let pipe = Transform::new(
@@ -207,7 +208,7 @@ fn build() -> Result<Box<dyn Scene>> {
             at,
             ColliderGeometry::Ball { radius: r },
             MaterialClass::Rock,
-            palette::STEEL,
+            palette::VIOLET,
         )?;
     }
     for (x, z, radius, height) in POSTS {
@@ -216,7 +217,7 @@ fn build() -> Result<Box<dyn Scene>> {
             radius,
         };
         let at = Transform::from_translation(Vec3::new(x, 0.5 * height, z));
-        place(at, geometry, MaterialClass::Concrete, palette::IVORY)?;
+        place(at, geometry, MaterialClass::Concrete, palette::SKY)?;
     }
     let size = ((2.0 * MAP.0 / CELL) as usize, (2.0 * MAP.1 / CELL) as usize);
     let bins = sonar_spec.bins as usize;
@@ -527,9 +528,7 @@ impl Scene for Survey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let sand = Color32::from_rgb(150, 128, 92);
-        let bed = Transform::from_translation(Vec3::Y * 0.004);
-        canvas.cuboid(bed, Vec3::new(80.0, 0.004, 80.0), sand);
+        sand_bed(canvas, Vec3::ZERO, (17.0, 16.0), palette::SAND);
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
