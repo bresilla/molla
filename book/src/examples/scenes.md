@@ -92,6 +92,7 @@ Each scene adds its own invariants:
 | `truck_trailer` | RigidWorld + WheelForces + Vehicle | hitch angle within 2 deg of the no-slip trailer model, forward and over 2 s reverse predictions; docks within 0.15 m along, 0.1 m across and 1.5 deg; no cone touched |
 | `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 | `bale_loader` | RigidWorld + WheelForces + Vehicle | front axle load within 2 % of the moment balance with one and two bales up; bale slip in the clamp <= 15 mm; stack of three straight within 80 mm and at rest |
+| `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
