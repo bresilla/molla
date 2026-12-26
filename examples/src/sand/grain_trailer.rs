@@ -600,11 +600,10 @@ impl Scene for Loading {
             self.sand.draw_grains(
                 canvas,
                 GrainView {
-                    eye: SPEC.view.eye(self.time),
                     colors: &[TONES[0], TONES[1], TONES[0], TONES[1]],
                     hidden: &[[1, 0]],
                     solid: &solid,
-                    mirror: false,
+                    ..Default::default()
                 },
             );
         });
