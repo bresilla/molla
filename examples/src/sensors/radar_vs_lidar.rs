@@ -363,7 +363,7 @@ impl Duel {
         let dim = Color32::from_rgb(128, 140, 160);
         let mut sheet = Sheet::default();
         let (w, h) = (452, 600);
-        let scale = h as f64 / 26.0;
+        let scale = h as f64 / 27.5;
         for side in 0..2 {
             let area = Area(side * (w + 12), 0, w, h);
             let at = |p: Vec3| {
@@ -442,6 +442,7 @@ impl Duel {
                 "laser scanner, coloured by object",
                 "radar, coloured by speed",
             ][side];
+            sheet.fill(Area(area.0, 0, w, 36), tone::GROUND);
             sheet.text(area.0 + 12, 10, title, ink);
         }
 
