@@ -13,9 +13,9 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "arm_fleet",
-    about: "Ten thousand robot arms, all simulated together on the graphics card. Each arm reaches for a target of its own and turns green when it gets there.",
+    about: "Each arm reaches for its own targets and turns green when it gets there.",
     look_for: "close by, every arm moves smoothly to its own small ball, stops on it, turns green for a moment and leaves for the next one; then the camera draws back until the whole field is in view, all of it moving, with rings of green running outwards; no arm jumps, sags or stands still.",
-    view: View::Fixed(camera([0.04, 0.05, 10.96], 0.84, 0.2, 0.32)),
+    view: View::Fixed(camera([0.036, 0.045, 9.864], 0.756, 0.2, 0.32)),
     seconds: 18.0,
     limits: Limits {
         budget: 900.0,
@@ -28,12 +28,14 @@ pub const SPEC: Spec = Spec {
 /// Columns and rows of the field.
 const FIELD: [usize; 2] = [125, 80];
 /// Drawn size of a metre: keeps the far side of the floor in front of the haze.
-const SCALE: f64 = 0.2;
+const SCALE: f64 = 0.18;
 /// Start and length of the camera's way back (s).
 const PULL: [f64; 2] = [5.0, 9.5];
 /// First and last camera, in metres of the field.
 const NEAR: Camera = camera([0.2, 0.25, 54.8], 4.2, 0.20, 0.32);
-const FAR: Camera = camera([12.0, 0.0, 40.0], 134.0, 0.35, 0.62);
+const FAR: Camera = camera([7.0, 0.0, 26.0], 150.0, 0.35, 0.62);
+/// Distances from the eye over which the joint housings take on the colour of the arm (m).
+const BLEND: [f64; 2] = [35.0, 85.0];
 /// Distances from the eye at which an arm loses detail (m), and the sides of its tubes.
 const DETAIL: [(f64, usize); 4] = [(9.0, 20), (25.0, 10), (90.0, 6), (f64::INFINITY, 4)];
 const PAINT: [Color32; 5] = [
@@ -113,9 +115,9 @@ fn tube(
     }
 }
 
-/// One arm in drawn coordinates, with `sides` sided tubes: joint housings down to six sides,
-/// fingers and the goal only close by.
-fn arm(canvas: &mut Canvas, fleet: &Fleet, a: usize, sides: usize) {
+/// One arm in drawn coordinates `away` from the eye (m), with `sides` sided tubes: joint housings
+/// down to six sides, fingers and the goal only close by.
+fn arm(canvas: &mut Canvas, fleet: &Fleet, a: usize, sides: usize, away: f64) {
     let links = fleet.links(a);
     let Some(last) = links.get(DOFS - 1) else {
         return;
@@ -153,24 +155,14 @@ fn arm(canvas: &mut Canvas, fleet: &Fleet, a: usize, sides: usize) {
     );
     rod(shoulder, elbow, [0.055, 0.050], false, body);
     rod(elbow, wrist, [0.048, 0.040], false, body);
+    let blend = (away - BLEND[0]) / (BLEND[1] - BLEND[0]);
+    let joint = palette::mix(palette::GRAPHITE, body, blend);
     let housings = [(1, 0.074), (3, 0.062), (5, 0.050)];
     for (link, r) in housings.into_iter().filter(|_| sides >= 6) {
         let pose = links[link];
         let axis = pose.rotation * Vec3::Y * (1.05 * r);
-        rod(
-            pose.position,
-            pose.position + axis,
-            [r, r],
-            true,
-            palette::GRAPHITE,
-        );
-        rod(
-            pose.position,
-            pose.position - axis,
-            [r, r],
-            true,
-            palette::GRAPHITE,
-        );
+        rod(pose.position, pose.position + axis, [r, r], true, joint);
+        rod(pose.position, pose.position - axis, [r, r], true, joint);
     }
     if sides < 10 {
         rod(wrist, tip, [0.036, 0.024], false, metal);
@@ -199,9 +191,9 @@ fn arm(canvas: &mut Canvas, fleet: &Fleet, a: usize, sides: usize) {
     }
 }
 
-/// Sides of the tubes of an arm standing at `place` as seen by `camera`, both in metres of the
-/// field; `None` outside the picture.
-fn detail(camera: &Camera, place: Vec3) -> Option<usize> {
+/// Sides of the tubes of an arm at `place` and its distance from the eye of `camera`, in metres
+/// of the field; `None` outside the picture.
+fn detail(camera: &Camera, place: Vec3) -> Option<(usize, f64)> {
     let (yaw, pitch) = (camera.yaw.sin_cos(), camera.pitch.sin_cos());
     let forward = Vec3::new(yaw.0 * pitch.1, pitch.0, yaw.1 * pitch.1);
     let right = Vec3::Y.cross(forward).normalize();
@@ -214,7 +206,7 @@ fn detail(camera: &Camera, place: Vec3) -> Option<usize> {
     (near && depth > -2.0)
         .then(|| DETAIL.iter().find(|(limit, _)| away < *limit))
         .flatten()
-        .map(|(_, sides)| *sides)
+        .map(|(_, sides)| (*sides, away))
 }
 
 impl Scene for Arms {
@@ -233,8 +225,8 @@ impl Scene for Arms {
                     scope.spawn(move || {
                         let mut part = Canvas::default();
                         for &a in chunk {
-                            if let Some(sides) = detail(&view, fleet.places[a]) {
-                                arm(&mut part, fleet, a, sides);
+                            if let Some((sides, away)) = detail(&view, fleet.places[a]) {
+                                arm(&mut part, fleet, a, sides, away);
                             }
                         }
                         part.triangles
@@ -347,6 +339,9 @@ mod tests {
         assert!(red.is_empty(), "{red:?}");
     }
 
+    /// Lower edge of the title box, as a share of half the picture height above its middle.
+    const TITLE: f64 = 1.0 - 2.0 * 164.0 / 1080.0;
+
     /// Turn of the view within 30 degrees a second, and changes of its acceleration within one
     /// camera distance per second squared from frame to frame.
     #[test]
@@ -382,6 +377,7 @@ mod tests {
                 p.dot(forward.cross(right)) / depth / 0.4,
             ];
             assert!(seen.iter().all(|v| v.abs() < 1.0), "corner at {seen:?}");
+            assert!(seen[1] < TITLE, "corner behind the title at {seen:?}");
         }
     }
 }
