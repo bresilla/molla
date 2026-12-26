@@ -95,7 +95,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). Known failure: a second corner landing on a touching pair gets no impact; waits for impact onset per contact point |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -254,12 +254,13 @@ The scene samples the depth once a frame and can read less.
 ## How a landing corner is checked
 
 `wrecking_ball` and `domino_run` follow the corners of every box once per solver substep `h`.
-Over 0.2 m/s the solver stops a new contact with an impact; below that, or after it, each contact
-point is a spring `k` and a damper `c`. Four checks compare a landing with that:
+Over 0.2 m/s the solver stops a new contact point with an impact; below that, or after it, each
+contact point is a spring `k` and a damper `c`. Five checks compare a landing with that:
 
 - **Landings not stopped.** A corner that goes under the ground faster than 0.2 m/s closes at
   less than 0.2 m/s after the substep that meets it. Every landing counts, also of a box that
-  leans on others or carries them.
+  leans on others or carries them, and also when the corner is above the ground again after that
+  substep: 42 of 42 landings in `domino_run` and 29 of 105 in `wrecking_ball`.
 - **Closing speed left in contact.** The corners of a box that touches nothing but the ground
   never exceed 0.2 m/s while they stay under.
 - **Landing depth over the predicted.** With closing speed `v` when the corner goes under and `s`
@@ -269,18 +270,31 @@ point is a spring `k` and a damper `c`. Four checks compare a landing with that:
   of the spring and damper on the mass the corner feels, `1 / m = 1 / M + (r x n) . I^-1 (r x n)`:
   `x(s) = (s / w) e^(-z f)`, with `w = sqrt(k / m)`, `z = c / (2 sqrt(k m))` and
   `f = acos(z) / sqrt(1 - z^2)` (`acosh(z) / sqrt(z^2 - 1)` for `z > 1`).
+- **Landings without a depth limit.** At most a tenth of the freely landing corners, see below.
 - **Contact depth off the lowest corner.** The depth the contacts report equals the depth of the
   lowest corner within 0.001 mm.
 
-The second and third leave out loaded boxes, and `domino_run` does not use them: its dominoes lean
-on each other as they land. The general limit of 10 mm on the lowest point stays
-for every moving body, taken over every substep in these two scenes.
+A box that slides on a single corner can sink deeper, because friction grows with the load and
+turns the box. With the friction `q` per newton of load, as the contact reports it, and
+`W = 1 / M - [r]x I^-1 [r]x`, the corner feels the mass `m_s = 1 / (n . W (n + q))`. Without load it
+falls at `p = g - n . (w x (w x r) + (I^-1 (I w x w)) x r)`. While a corner is the only loaded one,
+the depth check takes the larger of `m` and `m_s` in `x(s)` and the larger of `M g / k` and
+`m_s p / k` as the sink, each at its largest since the corner went under. The deepest corner of
+`wrecking_ball` against its limit is of this kind: 1.35 mm deep, with `m` = 8.1 kg and `m_s` = 15.8 kg
+on a block of 11.2 kg. It reaches 0.78 of its limit of 1.72 mm, and 1.004 with `m` alone.
 
-Until the solver starts an impact for each contact point instead of each pair, `wrecking_ball`
-fails the first two and the 10 mm limit: 34 of 43 landings are not stopped, up to 4.0 m/s is left
-and a block goes 17.9 mm deep. `domino_run` stays within 5.9 mm. The deepest `wrecking_ball`
-landing reaches 0.89 of the prediction, and 1.03 without the `s h` term; in `domino_run` it is 0.77,
-and 0.84 without.
+Where `m_s` is over three times `M`, or `n . W (n + q)` is not positive, friction can hold the corner
+down and the prediction gives no limit. Those corners are counted instead; `wrecking_ball` has none
+among 121.
+
+The checks of a freely landing corner leave out loaded boxes, and `domino_run` does not use them:
+its dominoes lean on each other as they land. The general limit of 10 mm on the lowest point stays
+for every moving body, taken over every substep in these two scenes: 7.0 mm in `wrecking_ball`,
+5.8 mm in `domino_run`.
+
+With one impact for each pair of bodies instead of each contact point, `wrecking_ball` fails three
+checks: 60 of 114 landings are not stopped, up to 3.8 m/s is left and a block goes 19.0 mm deep.
+`domino_run` passes all its checks with either rule, so there they guard only against other faults.
 
 ## Where a slow marble leaves the loop
 
