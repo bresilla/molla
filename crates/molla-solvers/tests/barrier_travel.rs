@@ -282,12 +282,14 @@ fn a_plane_still_stops_a_falling_box() {
     assert!((0.1..0.102).contains(&y), "box centre {y} m");
 }
 
-/// A 9 by 9 spring cloth pinned at two corners starts to swing down: under a one-iteration
-/// Newton budget every step stops short of the tolerance and is counted with its residual
-/// above `newton_tol`, while the default budget converges every step at or below it. Under
-/// either budget a step is counted exactly when its residual ends above the tolerance.
+/// A 9 by 9 spring cloth pinned at two corners starts to swing down. Under a one-iteration
+/// Newton budget the first step stops short of the tolerance down to its last halving and
+/// fails by name; under a four-iteration budget steps are split and every part converges;
+/// the default budget converges every step whole. A step that returns is counted, as
+/// unconverged or as stopped at its rounding floor, exactly when its residual ends above
+/// `newton_tol`.
 #[test]
-fn unconverged_steps_are_counted_with_their_residual() {
+fn stopped_steps_are_split_or_named_and_never_pass_uncounted() {
     let mut b = ModelBuilder::new();
     let (first, _, _) = b.add_cloth_grid(
         Vec3::ZERO,
@@ -305,16 +307,10 @@ fn unconverged_steps_are_counted_with_their_residual() {
     b.pin_particle(first + 8);
     let model = b.build().unwrap();
     let (control, contacts) = (model.control(), Contacts::with_capacity(1));
-    let mut solvers = [1, BarrierParams::default().max_newton_iters].map(|max_newton_iters| {
-        BarrierSolver::new().with_params(BarrierParams {
-            max_newton_iters,
-            ..BarrierParams::default()
-        })
-    });
-    for solver in &mut solvers {
+    let swing = |solver: &mut BarrierSolver| -> Result<(), String> {
         let (mut state, mut next) = (model.state().unwrap(), model.state().unwrap());
         for step in 0..8 {
-            let before = solver.unconverged_steps;
+            let before = (solver.unconverged_steps, solver.floor_steps);
             Solver::step(
                 solver,
                 &model,
@@ -324,22 +320,40 @@ fn unconverged_steps_are_counted_with_their_residual() {
                 1.0 / 60.0,
                 &mut next,
             )
-            .unwrap();
+            .map_err(|e| e.to_string())?;
             std::mem::swap(&mut state, &mut next);
-            let above = solver.last_residual > solver.params.newton_tol;
+            let counted = (solver.unconverged_steps, solver.floor_steps) != before;
             assert_eq!(
-                solver.unconverged_steps > before,
-                above,
+                counted,
+                solver.last_residual > solver.params.newton_tol,
                 "step {step}: residual {:.3e}",
                 solver.last_residual
             );
         }
-    }
-    let [capped, full] = solvers;
+        Ok(())
+    };
+    let budget = |max_newton_iters| {
+        BarrierSolver::new().with_params(BarrierParams {
+            max_newton_iters,
+            ..BarrierParams::default()
+        })
+    };
+    let (mut one, mut four, mut full) = (budget(1), budget(4), BarrierSolver::new());
+    let error = swing(&mut one).unwrap_err();
+    swing(&mut four).unwrap();
+    swing(&mut full).unwrap();
     eprintln!(
-        "one iteration: {} unconverged, residual {:.3e}; default: {} unconverged, residual {:.3e}",
-        capped.unconverged_steps, capped.last_residual, full.unconverged_steps, full.last_residual
+        "one iteration: {error}; four: {} split, {} unconverged, residual {:.3e}; default: {} \
+         split, {} unconverged, residual {:.3e}",
+        four.split_steps,
+        four.unconverged_steps,
+        four.last_residual,
+        full.split_steps,
+        full.unconverged_steps,
+        full.last_residual
     );
-    assert_eq!(capped.unconverged_steps, 8);
-    assert_eq!(full.unconverged_steps, 0);
+    assert!(error.contains("halvings down"), "{error}");
+    assert!(four.split_steps > 0, "four iterations split no step");
+    assert_eq!(four.unconverged_steps, 0);
+    assert_eq!((full.split_steps, full.unconverged_steps), (0, 0));
 }
