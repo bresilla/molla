@@ -115,11 +115,13 @@ fn swing(world: &mut RigidWorld, links: &[BodyHandle], hz: f64, seconds: f64) ->
 
 #[test]
 fn rk4_stops_never_add_energy() {
-    for hz in [120.0, 240.0] {
-        let (mut world, links) = chain(32, Some(0.45));
+    let long = [120.0, 240.0].map(|hz| (32, hz, 4.0));
+    let short = [120.0, 240.0, 480.0].map(|hz| (8, hz, 3.0));
+    for (count, hz, seconds) in long.into_iter().chain(short) {
+        let (mut world, links) = chain(count, Some(0.45));
         world.solver.integrator = Integrator::Rk4;
-        let extremes = swing(&mut world, &links, hz, 4.0);
-        println!("rk4 limits, {hz} Hz: {extremes:?}");
-        assert!(extremes.gain < 1e-9, "{hz} Hz: {extremes:?}");
+        let extremes = swing(&mut world, &links, hz, seconds);
+        println!("rk4 limits, {count} rods, {hz} Hz: {extremes:?}");
+        assert!(extremes.gain < 1e-9, "{count} rods, {hz} Hz: {extremes:?}");
     }
 }
