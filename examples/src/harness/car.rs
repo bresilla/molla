@@ -423,17 +423,21 @@ const JOIN: f64 = 3.0;
 impl SkidMarks {
     /// Records the contacts of `world` whose combined slip exceeds `threshold`.
     pub fn record(&mut self, world: &RigidWorld, threshold: f64) {
-        let sliding = world.wheels.samples(&world.scene).filter_map(|sample| {
-            let o = &sample.output;
-            let s = slip(o.slip_ratio, o.slip_angle);
-            let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
-            (o.in_contact && sample.dt > 0.0 && s > threshold).then_some((
-                sample.wheel.to_bits(),
-                o.contact_point,
-                along,
-                s,
-            ))
-        });
+        let sliding = world
+            .wheels
+            .samples(&world.scene)
+            .into_iter()
+            .filter_map(|sample| {
+                let o = &sample.output;
+                let s = slip(o.slip_ratio, o.slip_angle);
+                let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
+                (o.in_contact && sample.dt > 0.0 && s > threshold).then_some((
+                    sample.wheel.to_bits(),
+                    o.contact_point,
+                    along,
+                    s,
+                ))
+            });
         self.lay(sliding);
     }
 
@@ -443,7 +447,7 @@ impl SkidMarks {
         let mut seen: Vec<(u64, Vec3)> = Vec::new();
         for (wheel, point, along, s) in sliding {
             let p = point.with_y(MARK);
-            let before = seen.iter().rev().chain(self.last.iter().rev());
+            let mut before = seen.iter().rev().chain(self.last.iter().rev());
             let step = before
                 .find(|(w, _)| *w == wheel)
                 .map(|&(_, q)| q)
