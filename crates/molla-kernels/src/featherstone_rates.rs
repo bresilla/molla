@@ -76,9 +76,7 @@ pub(super) fn split_acceleration_source(source: &str, acceleration: bool) -> Str
         result.replace_range(integration..end, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        for (var d=0u; d<joint_dof_offset[j+1u]-dof; d++) { velocity_delta[dof+d]=q_dd_arr[k][d]; }\n    }\n");
         result = result.replace("uniforms.drift_only", "0u");
     } else {
-        let dynamics = result
-            .find("    if uniforms.drift_only == 0u || has_stops")
-            .unwrap();
+        let dynamics = result.find("    let run_dynamics = ").unwrap();
         result.replace_range(dynamics..integration, "    for (var k=0u; k<n; k++) {\n        let j=j_begin+k;\n        let dof=joint_dof_offset[j];\n        n_dof_arr[k]=joint_dof_offset[j+1u]-dof;\n        if uniforms.drift_only==0u {\n            for (var d=0u; d<n_dof_arr[k]; d++) { q_dd_arr[k][d]=velocity_delta[dof+d]; }\n        }\n    }\n\n");
     }
     result
@@ -113,14 +111,6 @@ pub(super) fn external_prediction_source(source: &str) -> String {
 pub(super) fn shader_source(source: &str) -> String {
     let mut result = source.to_owned();
     for (from, to) in [
-        (
-            "return bitcast<f32>(atomicLoad(&position_error[4u * child + 3u]));",
-            "return bitcast<f32>(atomicAdd(&position_error[4u * child + 3u],0u));",
-        ),
-        (
-            "return bitcast<f32>(atomicLoad(&coordinate_error[coord]));",
-            "return bitcast<f32>(atomicAdd(&coordinate_error[coord],0u));",
-        ),
         (
             "let error = position_round(child, (a - va) + (b - vb));",
             "let error = position_round(child, position_round(child,a-va) + position_round(child,b-vb));",

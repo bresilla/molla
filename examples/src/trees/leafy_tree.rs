@@ -607,7 +607,7 @@ fn verify(engine: &Engine) -> Result<()> {
 
 pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let value = |key: &str| args.windows(2).find(|v| v[0] == key).map(|v| v[1].clone());
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     eprintln!("Leafy physics adapter: {:?}", engine.adapter_info());
     if args.iter().any(|a| a == "--verify") {
         verify(&engine)?;

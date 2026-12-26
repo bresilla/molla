@@ -791,7 +791,7 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan and FFmpeg"]
     fn watermark_is_present_in_captured_frame() {
-        let engine = Engine::new_gpu().unwrap();
+        let engine = crate::harness::gpu::cached(Engine::new_gpu().unwrap()).unwrap();
         let directory =
             std::env::temp_dir().join(format!("molla-leafy-overlay-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();

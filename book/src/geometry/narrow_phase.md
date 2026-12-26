@@ -152,3 +152,24 @@ produce 4; cylinder–plane / capsule–plane up to 2; everything else
 `torsional_friction`, `restitution`) are stamped on every emitted
 manifold by the post-loop at `narrow_phase.rs:368-374` — the
 geometry routines themselves don't touch them.
+
+## Known gap: position residues on Mesa software Vulkan
+
+The resident GPU narrow phase can take each body's position as an f32 high
+part plus an f32 residue (`plane_position_residues`). It adds the residue
+with compensated f32 sums in `narrow_epa.wgsl` (`plane_sum`, `plane_add`,
+`plane_round`). On an NVIDIA RTX 4080 the residue survives. On llvmpipe
+(Mesa lavapipe, LLVM 21.1.8) the residue is lost, and three resident tests
+fail:
+
+| test | device depth | expected |
+|---|---|---|
+| `sphere_sphere_contacts_preserve_depth_symmetry_and_halted_status`, pair 2 | 6.347894668579102e-4 | 6.34765625e-4 |
+| `sphere_box_analytic_contacts_cover_faces_edges_inside_and_low_translation_bits`, pair 0 | 0 | 9.765625808011436e-13 |
+| `resident_plane_depths_consume_sub_ulp_body_translation_residues`, pair 0 | 0 | 9.536742894344983e-16 |
+
+In each case the error equals the dropped residue: 2.384e-8 for the
+sphere pair, and the whole sub-ulp depth for the other two. WGSL has no
+qualifier that stops a compiler from simplifying `(a + b) - a`, so the
+residue path is only exact on drivers that keep the atomic round trip in
+`plane_round` as a rounding barrier.

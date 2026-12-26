@@ -985,7 +985,7 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan"]
     fn gpu_held_leaves_rest_on_still_twigs_without_shedding() {
-        let engine = Engine::new_gpu().unwrap();
+        let engine = crate::harness::gpu::cached(Engine::new_gpu().unwrap()).unwrap();
         let mut canopy = orchard_model::build().unwrap();
         hold_leaves(&mut canopy);
         let mut gpu =

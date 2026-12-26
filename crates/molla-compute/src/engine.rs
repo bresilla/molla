@@ -51,6 +51,20 @@ impl AdapterInfo {
             driver_info: info.driver_info,
         }
     }
+
+    /// File-name-safe key for persisted compiler cache data of this adapter and driver.
+    pub fn cache_key(&self) -> String {
+        format!(
+            "{}-{:04x}-{}-{}",
+            self.backend, self.vendor, self.name, self.driver_info
+        )
+        .chars()
+        .map(|c| match c {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '.' | '-' => c,
+            _ => '_',
+        })
+        .collect()
+    }
 }
 
 /// The runtime that owns the `wgpu::Device` / `Queue` and feeds them
@@ -240,28 +254,29 @@ impl Engine {
         result
     }
 
-    /// Enable compiler caching on a device requested with `PIPELINE_CACHE`.
-    /// Existing programs remain valid; only subsequent pipeline builds use this cache.
-    /// Incompatible snapshots fall back to empty caches. No disk I/O is performed.
-    pub fn enable_pipeline_cache(
-        &mut self,
-        snapshot: Option<&crate::PipelineCacheSnapshot>,
-    ) -> Result<()> {
-        self.check_device()?;
-        let device = self.device.as_ref().expect("GPU health has a device");
+    /// Load compiler data for later pipeline builds on a device with `PIPELINE_CACHE`.
+    /// `None` starts an empty cache; data from another adapter or driver falls back to empty.
+    /// Returns `false` and keeps no cache when there is no GPU device with the feature.
+    /// Existing programs remain valid. No disk I/O is performed.
+    ///
+    /// # Safety
+    /// `data` must be unmodified bytes returned by [`Self::pipeline_cache_data`].
+    pub unsafe fn load_pipeline_cache(&mut self, data: Option<&[u8]>) -> Result<bool> {
+        let Some(device) = self.device.as_ref() else {
+            return Ok(false);
+        };
         if !device.features().contains(wgpu::Features::PIPELINE_CACHE) {
-            return Err(Error::Gpu(
-                "PIPELINE_CACHE feature was not requested".into(),
-            ));
+            return Ok(false);
         }
+        self.check_device()?;
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        // Snapshot bytes originate from get_data or the unsafe import contract.
+        // SAFETY: the caller guarantees the bytes came from `pipeline_cache_data`.
         let cache = unsafe {
             device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
                 label: Some("molla::compiler cache"),
-                data: snapshot.map(|snapshot| snapshot.as_bytes()),
+                data,
                 fallback: true,
             })
         };
@@ -277,7 +292,7 @@ impl Engine {
             )));
         }
         self.pipeline_cache = Some(cache);
-        Ok(())
+        Ok(true)
     }
 
     /// Compiler cache for pipelines created on this engine's device.
@@ -285,17 +300,16 @@ impl Engine {
         self.pipeline_cache.as_ref()
     }
 
-    /// Export driver compilation data, not physical state or a cache-hit report.
-    /// This explicit setup/maintenance operation may block and allocate host memory.
-    pub fn pipeline_cache_snapshot(&self) -> Result<Option<crate::PipelineCacheSnapshot>> {
+    /// Serialized compiler data for the caller to persist; empty without a loaded cache.
+    /// This explicit maintenance call may block and allocate host memory.
+    pub fn pipeline_cache_data(&self) -> Result<Vec<u8>> {
+        let Some(cache) = self.pipeline_cache.as_ref() else {
+            return Ok(Vec::new());
+        };
         self.check_device()?;
-        let snapshot = self
-            .pipeline_cache
-            .as_ref()
-            .and_then(|cache| cache.get_data())
-            .map(|bytes| crate::PipelineCacheSnapshot { bytes });
+        let data = cache.get_data().unwrap_or_default();
         self.check_device()?;
-        Ok(snapshot)
+        Ok(data)
     }
 
     /// Stop supplying compiler data to future builds; existing programs remain valid.
@@ -304,13 +318,14 @@ impl Engine {
     }
 
     /// Retain up to 64 immutable GPU programs by type and compiler-input variant.
+    /// Initializers receive the loaded compiler cache for their pipeline descriptors.
     /// Up to two different keys initialize concurrently; each key has one initializer.
     /// Initializers must not reenter this engine's cache.
     /// Programs contain pipelines/layouts, not model/state buffers. Failed builds are not retained.
     pub fn cached_gpu_program<T: std::any::Any + Send + Sync>(
         &self,
         variant: &str,
-        create: impl FnOnce(&wgpu::Device) -> Result<T>,
+        create: impl FnOnce(&wgpu::Device, Option<&wgpu::PipelineCache>) -> Result<T>,
     ) -> Result<Arc<T>> {
         self.check_device()?;
         let device = self.device.as_ref().expect("GPU health has a device");
@@ -318,7 +333,7 @@ impl Engine {
             let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
             let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-            let program = create(device);
+            let program = create(device, self.pipeline_cache.as_ref());
             let errors = [
                 pollster::block_on(internal.pop()),
                 pollster::block_on(allocation.pop()),
@@ -420,7 +435,7 @@ fn init_gpu(backends: wgpu::Backends, features: wgpu::Features) -> Result<Engine
     // browser we'll need to consolidate buffers.
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("molla::compute::Engine"),
-        required_features: features,
+        required_features: features | (adapter.features() & wgpu::Features::PIPELINE_CACHE),
         required_limits: adapter.limits(),
         experimental_features: wgpu::ExperimentalFeatures::default(),
         memory_hints: wgpu::MemoryHints::Performance,
@@ -602,7 +617,7 @@ mod tests {
     fn cpu_engine_does_not_initialize_cached_gpu_programs() {
         let e = Engine::new_cpu();
         assert!(
-            e.cached_gpu_program::<u32>("cpu", |_| panic!("CPU used GPU cache"))
+            e.cached_gpu_program::<u32>("cpu", |_, _| panic!("CPU used GPU cache"))
                 .is_err()
         );
         e.clear_gpu_program_cache();
@@ -615,7 +630,7 @@ mod tests {
         let a = Engine::new_gpu().unwrap();
         let source = "@compute @workgroup_size(1) fn main() {}";
         let first = a
-            .cached_gpu_program("same", |device| {
+            .cached_gpu_program("same", |device, _| {
                 Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("cache identity"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -625,12 +640,12 @@ mod tests {
         let weak = Arc::downgrade(&first);
         drop(first);
         let retained = a
-            .cached_gpu_program::<wgpu::ShaderModule>("same", |_| panic!("cache recompiled"))
+            .cached_gpu_program::<wgpu::ShaderModule>("same", |_, _| panic!("cache recompiled"))
             .unwrap();
         assert!(Arc::ptr_eq(&retained, &weak.upgrade().unwrap()));
         let b = Engine::new_gpu().unwrap();
         let other = b
-            .cached_gpu_program("same", |device| {
+            .cached_gpu_program("same", |device, _| {
                 Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("other cache"),
                     source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -642,7 +657,7 @@ mod tests {
         a.destroy_device().unwrap();
         assert!(weak.upgrade().is_none());
         assert!(
-            a.cached_gpu_program::<wgpu::ShaderModule>("same", |_| panic!("lost device compiled"))
+            a.cached_gpu_program::<wgpu::ShaderModule>("same", |_, _| panic!("lost device compiled"))
                 .is_err()
         );
         assert!(b.check_device().is_ok());
@@ -655,7 +670,7 @@ mod tests {
         let engine = Engine::new_gpu().unwrap();
         let device = engine.device().unwrap();
         let outer = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let failed = engine.cached_gpu_program("retry", |device| {
+        let failed = engine.cached_gpu_program("retry", |device, _| {
             Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("invalid cache fixture"),
                 source: wgpu::ShaderSource::Wgsl("invalid WGSL".into()),
@@ -670,7 +685,7 @@ mod tests {
         );
         assert!(pollster::block_on(outer.pop()).is_none());
         let valid = engine
-            .cached_gpu_program("retry", |device| {
+            .cached_gpu_program("retry", |device, _| {
                 Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("valid retry"),
                     source: wgpu::ShaderSource::Wgsl(
@@ -680,7 +695,7 @@ mod tests {
             })
             .unwrap();
         let again = engine
-            .cached_gpu_program::<wgpu::ShaderModule>("retry", |_| panic!("valid variant rebuilt"))
+            .cached_gpu_program::<wgpu::ShaderModule>("retry", |_, _| panic!("valid variant rebuilt"))
             .unwrap();
         assert!(Arc::ptr_eq(&valid, &again));
     }
@@ -691,7 +706,7 @@ mod tests {
         let engine = Engine::new_gpu().unwrap();
         let barrier = std::sync::Barrier::new(2);
         let build = |bad| {
-            engine.cached_gpu_program(if bad { "bad" } else { "good" }, |device| {
+            engine.cached_gpu_program(if bad { "bad" } else { "good" }, |device, _| {
                 barrier.wait();
                 Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("parallel cache validation"),
@@ -720,13 +735,13 @@ mod tests {
         assert!(Arc::ptr_eq(
             &good,
             &engine
-                .cached_gpu_program::<wgpu::ShaderModule>("good", |_| panic!(
+                .cached_gpu_program::<wgpu::ShaderModule>("good", |_, _| panic!(
                     "valid concurrent build lost"
                 ))
                 .unwrap()
         ));
         engine
-            .cached_gpu_program("bad", |device| {
+            .cached_gpu_program("bad", |device, _| {
                 Ok(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("parallel failure retry"),
                     source: wgpu::ShaderSource::Wgsl(
@@ -738,3 +753,7 @@ mod tests {
         engine.check_device().unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "pipeline_cache_tests.rs"]
+mod pipeline_cache_tests;

@@ -2,7 +2,7 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "box_pyramid",
-    about: "Pyramid of 55 wooden boxes (rows of 10 down to 1) resting on the ground.",
+    about: "A pyramid of 55 loose boxes stands still, held up only by contact and friction.",
     look_for: "nothing should move: the stack stays put, no jitter, no creep, no sinking.",
     view: View::Orbit {
         start: camera([0.0, 1.45, 0.0], 6.6, 0.42, 0.20),

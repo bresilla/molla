@@ -34,6 +34,7 @@ const MAX_ITERS:    u32 = 32u;
 const STATUS_OK:       u32 = 1u;  // contact valid
 const STATUS_FALLBACK: u32 = 2u;  // host EPA on CPU
 const STATUS_NONE:     u32 = 0u;  // pair was disjoint or skipped
+const STATUS_UNCONVERGED: u32 = 3u;  // polytope degenerated before converging
 
 // Stride matches GjkKernel::GJK_SIMPLEX_STRIDE — 12 vec4 per pair
 // (4 vertices × 3 vec3 (w, a, b)).
@@ -475,8 +476,9 @@ fn epa_pair(i: u32) {
     }
     let tolerance = EPA_TOLERANCE * v_scale;
 
-    // Expand towards the nearest face until the support stops gaining;
-    // a full polytope, a sliver or a non-convex step keeps that face.
+    // Expand towards the nearest face until the support stops gaining; a
+    // full polytope keeps that face, and a sliver, a non-convex step or an
+    // empty horizon leaves the pair unconverged.
     var converged_face: i32 = -1;
     for (var iter: u32 = 0u; iter < MAX_ITERS; iter = iter + 1u) {
         let face_idx = nearest_face();
@@ -505,15 +507,20 @@ fn epa_pair(i: u32) {
                 _ = push_edge(f_i2[k], f_i0[k]);
             }
         }
-        var stitchable = e_count > 0u && free >= e_count;
+        var degenerate = e_count == 0u;
         for (var k: u32 = 0u; k < e_count; k = k + 1u) {
             let v0 = v_w[e_a[k]];
             let raw = cross(v_w[e_b[k]] - v0, v_w[new_idx] - v0);
             let len = length(raw);
             if (!(len > EPA_SLIVER * v_scale * v_scale) || dot(v0, raw / len) < -tolerance) {
-                stitchable = false;
+                degenerate = true;
             }
         }
+        if (degenerate) {
+            write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_UNCONVERGED);
+            return;
+        }
+        let stitchable = free >= e_count;
         for (var k: u32 = 0u; k < f_count; k = k + 1u) {
             if (f_alive[k] == 2u) { f_alive[k] = select(1u, 0u, stitchable); }
         }

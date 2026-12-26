@@ -10,7 +10,7 @@ use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
 
 pub const SPEC: Spec = Spec {
     name: "dam_break_boxes",
-    about: "A 0.5 m water column collapses onto a shallow pool holding four light crates (200 kg/m^3), in GPU DFSPH with Akinci boundaries; every density iteration RigidWorld solves the crates' step, their contacts with the tank and each other included, under the water's impulse so far.",
+    about: "A column of water collapses, runs down a tank and carries four light crates with it.",
     look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
         start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),
@@ -203,7 +203,7 @@ pub fn stoker_bore(upstream: f64, downstream: f64, g: f64) -> (f64, f64) {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let mut world = RigidWorld::new()?;
     tank_colliders(&mut world)?;
     let draft = CRATE_DENSITY / 1000.0 * 2.0 * CRATE_HALF.y;
