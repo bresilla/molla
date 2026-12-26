@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A survey vehicle sweeps a seabed in three lanes and stitches its side-scan into a map.",
     look_for: "each pass adds a strip to the map on the right and fills the blind band under the previous one; the wreck, the pipe, the rocks and the posts stand out bright with black shadows pointing away from the vehicle, and the measured shadow lengths give the height of each post.",
     view: View::Orbit {
-        start: camera([0.0, 0.0, 0.0], 30.0, 0.45, 0.72),
+        start: camera([0.0, -2.0, 0.0], 32.0, 0.45, 0.72),
         rate: 0.03,
     },
     seconds: 15.0,
@@ -471,14 +471,14 @@ impl Survey {
             let (x, z, ..) = POSTS[post];
             let (px, py) = at(Vec3::new(x, 0.0, z));
             let line = format!("{found:.2} m ({truth:.1})");
-            sheet.text(
+            sheet.note(
                 (px as usize + 14).min(w - 150),
                 (py as usize).saturating_sub(30),
                 line,
                 palette::LIME,
             );
         }
-        sheet.text(
+        sheet.note(
             12,
             10,
             "stitched map, 28 x 27 m; green = post height from its shadow (true)",

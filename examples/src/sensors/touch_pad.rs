@@ -361,7 +361,9 @@ impl TouchPad {
                 if self.press[n] >= 1.0 {
                     let text = format!("{:.0}", self.press[n]);
                     let inset = if text.len() > 2 { 5 } else { 11 };
-                    sheet.text(x + inset, y + 10, text, Color32::WHITE);
+                    let bright = self.glow[n] > 0.0 && force_colour(self.glow[n]).g() > 150;
+                    let digits = if bright { Color32::BLACK } else { Color32::WHITE };
+                    sheet.text(x + inset, y + 10, text, digits);
                 }
             }
         }

@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A depth camera circles a stone snail; its noisy images are fused into a mesh.",
     look_for: "the camera spirals around the snail on the left while the mesh on the right grows out of its depth images; the first views are rough and incomplete, and more views fill the holes and average the noise away, so the colour turns from red to teal.",
     view: View::Orbit {
-        start: camera([0.0, 0.62, 0.0], 5.2, 0.35, 0.42),
+        start: camera([0.0, 0.95, 0.0], 5.4, 0.35, 0.42),
         rate: 0.05,
     },
     seconds: 15.0,
@@ -407,7 +407,7 @@ impl Scanner {
         let mut sheet = Sheet::default();
         let yaw = 0.35 + 0.05 * self.time;
         let view = camera([0.0, PLINTH + 0.31, 0.0], 3.1, yaw, 0.42);
-        let mut image = CloudImage::new(FULL.0, 600, &view, 1.35);
+        let mut image = CloudImage::new(FULL.0, 600, &view, 2.1);
         let light = Vec3::new(-0.45, 0.8, 0.5).normalize();
         let eye = Vec3::new(yaw.sin(), 0.45, yaw.cos()).normalize();
         for (t, (n, d)) in self.fused.triangles.iter().zip(&self.fused.centres) {

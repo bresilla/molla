@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "200 noisy IMUs ride one quadrotor; each integrates its own path with no other fix.",
     look_for: "the drone flies the amber figure of eight while 200 dead-reckoned paths fan out from it; the cloud of estimates grows with the 2-sigma ellipsoid that the noise model predicts, and the measured error on the right stays on the predicted curve.",
     view: View::Orbit {
-        start: camera([0.0, 1.25, 0.0], 10.5, 0.45, 0.42),
+        start: camera([0.0, 1.05, 0.0], 11.4, 0.45, 0.42),
         rate: 0.035,
     },
     seconds: 16.0,

@@ -61,6 +61,19 @@ impl Sheet {
         });
     }
 
+    /// Text on a dark plate, for use over an image.
+    pub fn note(&mut self, x: usize, y: usize, text: impl Into<String>, colour: Color32) {
+        let text = text.into();
+        let plate = Area(
+            x.saturating_sub(6),
+            y.saturating_sub(3),
+            12 + 10 * text.chars().count(),
+            26,
+        );
+        self.fill(plate, EMPTY);
+        self.text(x, y, text, colour);
+    }
+
     /// Image of `size` pixels scaled to fill `area`, nearest neighbour.
     pub fn image(&mut self, area: Area, size: (usize, usize), image: &[Color32]) {
         assert_eq!(image.len(), size.0 * size.1, "sheet image pixel count");

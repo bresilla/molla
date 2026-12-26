@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A distance field morphs through seven solids while a moving plane cuts it in two.",
     look_for: "the solid twists, rounds into a ball, opens into a ring and stretches into a chain link; the plane slides through it, the upper half lifts off, and the bands on the cut follow the distance to the surface; the measured volume stays on the closed-form curve.",
     view: View::Orbit {
-        start: camera([0.0, 1.12, 0.0], 4.6, 0.6, 0.34),
+        start: camera([0.0, 0.9, 0.0], 5.0, 0.6, 0.34),
         rate: 0.05,
     },
     seconds: 16.0,
