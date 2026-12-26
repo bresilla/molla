@@ -6,7 +6,7 @@ use molla_solvers::VbdSolver;
 
 pub const SPEC: Spec = Spec {
     name: "net_catch",
-    about: "A rope net catches four falling crates. VBD solves the ropes and the crates together.",
+    about: "A rope net catches four falling crates. The pull on its ties settles at the weight they carry.",
     look_for: "the net bags out under each crate, throws it up a little and holds all four in a sagging pocket; at rest the pull of the ties carries exactly the weight.",
     view: View::Orbit {
         start: camera([0.0, 1.4, 0.0], 4.0, 0.5, 0.4),

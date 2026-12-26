@@ -162,12 +162,6 @@ impl Scene for Beams {
                 1e3 * self.theory(k)
             ));
         }
-        canvas.text(format!(
-            "stiffest beam bobs every {}, beam theory {:.3} s",
-            self.period()
-                .map_or("... s".into(), |t| format!("{t:.3} s")),
-            first_period(YOUNG[4])
-        ));
     }
 
     fn sample(&self) -> Result<Sample> {

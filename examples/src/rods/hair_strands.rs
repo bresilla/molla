@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "hair_strands",
-    about: "A fringe of 90 VBD cords is shaken from its rail; half of it sweeps over a ball.",
+    about: "A fringe of 90 cords is shaken from its rail; half of it sweeps over a ball.",
     look_for: "the fringe swings as one curtain, parts around the ball, and settles; the free cords swing at the period of a hanging chain and no cord gets longer.",
     view: View::Orbit {
         start: camera([0.05, 1.02, 0.0], 2.45, 0.5, 0.14),
