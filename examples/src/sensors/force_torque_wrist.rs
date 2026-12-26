@@ -1,5 +1,6 @@
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use crate::render::video_capture::FPS;
 use molla_core::BodyId;
 use molla_sensors::rig::ContactMatch;
@@ -12,9 +13,9 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "force_torque_wrist",
     about: "An arm wipes a sprung table, holding a set force with its wrist force/torque sensor.",
-    look_for: "the pad comes down, presses at 15, 30, 45 and 20 N and wipes the stains away, faster under more force; the wrist reading lies on the reading of the scale under the table, the drag on friction times load, and the pressure centre found from the wrench stays inside the pad.",
+    look_for: "the pad comes down, presses at 15, 30, 45 and 20 N and wipes the stains away, faster under more force; the wrist reading lies on the reading of the scale under the table, the drag on friction times load, and the point of pressure found from the wrist sensor stays inside the pad.",
     view: View::Orbit {
-        start: camera([0.42, 0.5, 0.0], 2.0, 0.75, 0.5),
+        start: camera([0.42, 0.6, 0.0], 2.2, 0.75, 0.5),
         rate: 0.05,
     },
     seconds: 14.0,
@@ -398,12 +399,12 @@ impl Wiper {
                 let i = ((x / TABLE.x + 1.0) * 0.5 * CELLS.0 as f64) as usize;
                 let j = ((z / TABLE.z + 1.0) * 0.5 * CELLS.1 as f64) as usize;
                 let dirt = self.stains[j.min(CELLS.1 - 1) * CELLS.0 + i.min(CELLS.0 - 1)];
-                let base = palette::mix(Color32::from_rgb(44, 54, 70), palette::BRICK, dirt);
+                let base = palette::mix(tone::GROUND, palette::BRICK, dirt);
                 let world = Vec3::new(TABLE_AT.x + x, pad.position.y, z);
                 let q = pad.inverse_transform_point(world).abs() - PAD;
                 let edge = q.x.max(q.z);
                 if edge < 0.0 && edge > -0.003 && touching {
-                    Color32::WHITE
+                    tone::INK
                 } else {
                     base
                 }
@@ -417,11 +418,12 @@ impl Wiper {
             )
         };
         for pair in self.trail.windows(2) {
-            let colour = panel::turbo(pair[1].1 / 50.0);
+            let force = panel::turbo(pair[1].1 / 50.0);
+            let colour = tone::readable(force, tone::GROUND, tone::LINE);
             sheet.line(area, place(pair[0].0), place(pair[1].0), 3.0, colour);
         }
         sheet.outline(area, Color32::from_rgb(92, 104, 124));
-        sheet.text(12, 10, "pressure centre from the wrench", ink);
+        sheet.text(12, 10, "where the pad presses, felt at the wrist", ink);
         sheet.text(12, 372, "line colour = force, 0 to 50 N", ink);
 
         // Read-outs beside the map
@@ -437,7 +439,7 @@ impl Wiper {
             let y = 14 + 92 * i;
             sheet.text(624, y, name, ink);
             sheet.text(800, y, format!("{value:5.1} N"), colour);
-            sheet.fill(Area(624, y + 32, 280, 18), Color32::from_rgb(30, 38, 50));
+            sheet.fill(Area(624, y + 32, 280, 18), tone::GRID);
             let length = (value.clamp(0.0, 50.0) / 50.0 * 280.0) as usize;
             sheet.fill(Area(624, y + 32, length.max(1), 18), colour);
         }

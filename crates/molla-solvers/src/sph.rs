@@ -52,6 +52,8 @@ pub use crate::sph_scene::{
 use bytemuck::{Pod, Zeroable};
 
 const WORKGROUP_SIZE: u32 = 64;
+/// Most substeps encoded in one GPU submission; longer runs are split.
+const SUBMIT_SUBSTEPS: u32 = 64;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -1489,7 +1491,7 @@ impl SphSimulation {
         self.step_n(engine, dt, 1)
     }
 
-    /// Advance `substeps` substeps of size `dt` in one GPU submission.
+    /// Advance `substeps` substeps of size `dt`, at most 64 to a GPU submission.
     pub fn step_n(&mut self, engine: &Engine, dt: f32, substeps: u32) -> Result<()> {
         let device = engine
             .device()
@@ -1513,7 +1515,7 @@ impl SphSimulation {
         self.step_encoded(device, queue, dt, substeps)
     }
 
-    /// Advance `substeps` substeps of `dt` in one submission.
+    /// Advance `substeps` substeps of `dt`, at most [`SUBMIT_SUBSTEPS`] to a submission.
     fn step_encoded(
         &mut self,
         device: &wgpu::Device,
@@ -1529,14 +1531,19 @@ impl SphSimulation {
             PressureSolver::Dfsph(s) => Some(s),
             PressureSolver::Wcsph => None,
         };
-        self.submit(device, queue, |sim, pass| {
-            for _ in 0..substeps {
-                match dfsph {
-                    None => sim.encode_wcsph(pass, groups),
-                    Some(s) => sim.encode_dfsph(pass, groups, &s),
+        let mut left = substeps;
+        while left > 0 {
+            let count = left.min(SUBMIT_SUBSTEPS);
+            self.submit(device, queue, |sim, pass| {
+                for _ in 0..count {
+                    match dfsph {
+                        None => sim.encode_wcsph(pass, groups),
+                        Some(s) => sim.encode_dfsph(pass, groups, &s),
+                    }
                 }
-            }
-        });
+            });
+            left -= count;
+        }
         Ok(())
     }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "car_slalom",
-    about: "A rear-drive car weaves through a row of cones at 13 m/s.",
+    about: "A rear-drive car weaves through a row of barrels at 13 m/s.",
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.35, 0.40)),
     seconds: 12.0,
@@ -31,6 +31,15 @@ fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
     Arc::new(MagicFormula::new(
         MfCoefficients::car_205_60r15().scaled(radius, 4000.0),
     ))
+}
+
+/// Gear as the panel shows it.
+pub fn gear_name(gear: Gear) -> String {
+    match gear {
+        Gear::Forward(n) => n.to_string(),
+        Gear::Neutral => "neutral".into(),
+        Gear::Reverse => "reverse".into(),
+    }
 }
 
 pub fn car_spec(tyre: car::Tyre) -> MachineSpec {
@@ -210,16 +219,15 @@ impl Scene for Slalom {
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let speed = v.linear.with_y(0.0).length();
-        canvas.text(format!("speed          {speed:6.2} m/s"));
         canvas.text(format!(
-            "lateral accel  {:6.2} m/s2   steer {:5.1} deg",
+            "speed {speed:5.2} m/s   sideways acceleration {:5.2} m/s2   steering {:5.1} deg",
             speed * v.angular.y,
             self.steer.to_degrees()
         ));
         let r = self.car.vehicle.readout();
         let slips = self.car.wheel_slips(&self.world);
         canvas.text(format!(
-            "slip angle deg  FL {:5.1} FR {:5.1} RL {:5.1} RR {:5.1}",
+            "tyre slip angle (deg)   front left {:5.1}  right {:5.1}   rear left {:5.1}  right {:5.1}",
             slips[0].1.to_degrees(),
             slips[1].1.to_degrees(),
             slips[2].1.to_degrees(),
@@ -227,8 +235,8 @@ impl Scene for Slalom {
         ));
         if let Some(p) = &self.car.vehicle.powertrain {
             canvas.text(format!(
-                "gear {:?}  engine {:5.0} rpm  drive {:5.0} {:5.0} N m",
-                p.state.gear,
+                "gear {}   engine {:5.0} rpm   rear wheel torque left {:5.0}  right {:5.0} N m",
+                gear_name(p.state.gear),
                 p.state.engine_speed * 60.0 / std::f64::consts::TAU,
                 r[2].drive_torque,
                 r[3].drive_torque

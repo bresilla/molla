@@ -1,5 +1,7 @@
 use super::kit;
+use crate::harness::follow::Film;
 use crate::harness::prelude::*;
+use crate::render::draw::Camera;
 use molla_autograd::{FeatherstoneRecord, StateGrad, backward, final_seeds, gradcheck, rollout};
 use molla_core::{BodyId, WorldId};
 use molla_optim::{LbfgsConfig, LbfgsSolver};
@@ -10,19 +12,22 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "throw_to_target",
-    about: "An arm learns a throw: each simulated miss tells it how to change its motion. The grip is a simple hold.",
+    about: "Each simulated miss tells the arm how to change its motion. The grip is a simple hold.",
     look_for: "the first throw drops at the robot's feet; each later one is a better set of motor \
                torques, until the ball falls through the ring into the basket.",
-    view: View::Orbit {
-        start: camera([-0.11, 0.64, -0.07], 2.60, 0.42, 0.17),
-        rate: -0.012,
-    },
+    view: View::Fixed(SHOTS[1].1),
     seconds: 16.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
+/// Views and the times the camera leaves for them (s): the arm, the whole flight, the basket.
+const SHOTS: [(f64, Camera); 3] = [
+    (0.0, camera([-1.27, 0.53, 0.12], 1.75, 0.42, 0.17)),
+    (0.15, camera([-0.11, 0.66, -0.07], 2.50, 0.40, 0.17)),
+    (11.9, camera([0.95, 0.60, -0.45], 1.75, 0.32, 0.17)),
+];
 const DT: f64 = 1.0 / 240.0;
 const ROOT: Vec3 = Vec3::new(-1.35, 0.0, 0.15);
 const SHOULDER: f64 = 0.46;
@@ -290,6 +295,8 @@ struct Scenario {
     plan: Throw,
     attempts: Vec<Attempt>,
     gradient_error: f64,
+    film: Film,
+    camera: Camera,
     evaluations: usize,
     world: RigidWorld,
     shots: Vec<Shot>,
@@ -391,6 +398,8 @@ fn build() -> Result<Box<dyn Scene>> {
         arm,
         next,
         steps: 0,
+        film: Film::default(),
+        camera: SHOTS[0].1,
     }))
 }
 
@@ -517,10 +526,17 @@ impl Scene for Scenario {
                 }
             }
         }
+        let time = self.steps as f64 * DT;
+        let number = SHOTS
+            .iter()
+            .rposition(|(from, _)| time >= *from)
+            .unwrap_or(0);
+        self.camera = self.film.step(number as u32, SHOTS[number].1, dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.camera = Some(self.camera);
         let (k, t) = self.moment();
         draw_basket(canvas);
         self.draw_arm(canvas, t < THROW);
@@ -550,15 +566,15 @@ impl Scene for Scenario {
         }
         let attempt = &self.attempts[k];
         canvas.text(format!(
-            "throw            {:3} of {}   after {} gradient steps",
+            "throw            {:3} of {}   corrections so far {}",
             k + 1,
             self.attempts.len(),
             attempt.iteration
         ));
         canvas.text(format!("planned miss     {:7.1} mm", 1e3 * attempt.miss));
         canvas.text(format!(
-            "simulator runs   {:3} in all, gradient within {:.1e} of finite differences",
-            self.evaluations, self.gradient_error
+            "practice throws  {:3} in the simulator, in all",
+            self.evaluations
         ));
     }
 

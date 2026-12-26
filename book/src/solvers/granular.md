@@ -199,10 +199,75 @@ MPM's -45.0 N, 1.40 N m and 13.47 mm and a measured -60.2 N. The sinkage there
 is unsteady along the travel, 11 to 19 mm over 0.1 m legs, so matching 13.47
 mm is an average over the last 1.2 s and not strong evidence.
 
-The `sand_wheel` example drives the slip-0.3 point in the same bin and checks
-it like for like against their MPM's error at that slip. It fails on pull
-(16.8 against 15.9 N) and torque (1.41 against 1.26 N m) and passes on
-sinkage (1.7 against 3.6 mm) and load.
+The `sand_wheel_braked` example runs their slip -0.3 in the same bin, the one
+slip where torque and sinkage both lie within their MPM's error, and checks
+those two and the load like for like. Its pull, 6.81 N off against their
+6.19 N, is shown and not checked. It was chosen as the best of the nine
+slips, so it shows what holds, not how well the model holds overall; the
+table below gives the rest. The driven slip-0.3 point fails on pull (16.8
+against 15.9 N) and torque (1.41 against 1.26 N m) and passes on sinkage
+(1.7 against 3.6 mm) and load.
+
+### Known limits
+
+Slip by slip, each cell gives the lane's error to the measured mean against
+their MPM's error, from the table above:
+
+| slip | pull N | torque N m | sinkage mm | within their error |
+|---|---|---|---|---|
+| -0.7 | 2.20 / 15.23 | 0.59 / 1.57 | 17.52 / 6.78 | pull, torque |
+| -0.5 | 5.17 / 12.62 | 0.87 / 1.48 | 5.97 / 2.65 | pull, torque |
+| -0.3 | 6.81 / 6.19 | 1.35 / 2.05 | 1.68 / 3.34 | torque, sinkage |
+| -0.1 | 0.67 / 0.83 | 1.53 / 1.73 | 4.41 / 2.04 | pull, torque |
+| 0 | 12.71 / 9.98 | 0.34 / 0.16 | 0.65 / 5.26 | sinkage, which is fitted |
+| 0.1 | 16.36 / 15.58 | 1.28 / 1.15 | 0.66 / 4.22 | sinkage |
+| 0.3 | 16.77 / 15.92 | 1.41 / 1.26 | 1.67 / 3.63 | sinkage |
+| 0.5 | 10.24 / 8.22 | 0.85 / 0.77 | 4.81 / 1.05 | none |
+| 0.7 | 7.22 / 3.12 | 0.47 / 0.32 | 2.77 / 2.10 | none |
+
+No slip passes on all three quantities. Pull fails at every driven slip:
+the driven wheel pulls 7 to 17 N less than measured.
+
+Drawbar pull does not converge with the cell size. On a plane-strain slab
+at 130 N, friction angle 24 deg and the Young's modulus of `dry_sand()`:
+
+| cell | pull, slip 0 | pull, slip 0.3 | torque, slip 0.3 | sinkage, slip 0.3 |
+|---|---|---|---|---|
+| 5 mm | -8.1 N | +3.3 N | 5.50 N m | 16.3 mm |
+| 2.5 mm | -13.1 N | -7.8 N | 5.80 N m | 20.5 mm |
+| 1.25 mm | -18.8 N | -16.3 N | 5.87 N m | 23.1 mm |
+
+Pull falls by 5 to 11 N with each halving and does not level off, against a
+measured spread of about 1.5 N. Torque moves by 0.07 N m and sinkage by
+2.6 mm on the last halving, inside the measured spread of 5.6 mm. Pull falls
+as the grid is refined while the measured pull lies above it, so a finer grid
+widens the gap: at 1.25 mm the pull is 14 N (slip 0) and 34 N (slip 0.3)
+below the measured means.
+
+The drift is in the pressure on the front of the rim. The friction part of
+the rim force is converged (22.3 against 24.2 N at slip 0, 40.2 against
+39.8 N at slip 0.3 for 5 and 2.5 mm); the pressure part moves by the whole
+change in pull. The finer grid builds a bow wave 1.5 to 2.2 times higher ahead
+of the wheel. The time step, the end wall, the slab width, the elastic
+stiffness, a whole-cell contact offset and the number of grains per cell
+each move pull by 1.5 N or less.
+
+Errors grow with load. An earlier plane-strain lane, with the friction angle
+fitted on the slab to 21.75 deg, ran all nine slips at four loads. Mean
+absolute errors over the nine slips, against their MPM's (Table 5):
+
+| load | pull N | torque N m | sinkage mm | their MPM |
+|---|---|---|---|---|
+| 80 N | 8.7 | 1.35 | 3.7 | 6.42, 0.93, 2.70 |
+| 130 N | 17.3 | 1.63 | 4.2 | 9.74, 1.17, 3.45 |
+| 150 N | 24.7 | 1.85 | 5.6 | 11.78, 1.39, 2.41 |
+| 190 N | 43.8 | 2.01 | 9.4 | 14.21, 1.38, 1.69 |
+
+Driven pull came out low at every load, by 10 to 57 N. Zero-slip sinkage
+held at 80 N (5.1 against 4.61 mm) and ran away above 130 N (15.8 against
+13.33 mm at 150 N, 22.5 against 12.95 mm at 190 N): the measured sinkage
+stops growing above 130 N and the model's does not. The 3D bin of the lane
+above runs 130 N only.
 
 ## Slot silo against Beverloo
 

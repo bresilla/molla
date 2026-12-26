@@ -270,8 +270,8 @@ impl Scene for WalkingLinkage {
             let x = i as f64 * 0.5;
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(x, 0.001, 1.05)),
-                Vec3::new(0.006, 0.001, if i % 2 == 0 { 0.12 } else { 0.06 }),
-                palette::IVORY,
+                Vec3::new(0.012, 0.002, if i % 2 == 0 { 0.12 } else { 0.06 }),
+                palette::CORAL,
             );
         }
         for link in &self.links {
@@ -317,7 +317,7 @@ impl Scene for WalkingLinkage {
         canvas.cuboid(
             body.compose(&Transform::from_translation(Vec3::Y * 0.3 * SCALE)),
             Vec3::new(0.075, 0.13, 0.14),
-            palette::GRAPHITE,
+            palette::SKY,
         );
         canvas.cylinder(
             at(0.0, 0.0, -4.0),
@@ -339,7 +339,7 @@ impl Scene for WalkingLinkage {
             self.travel() / (self.turned / TAU).max(0.1),
             gait().1
         ));
-        canvas.text(format!("widest loop gap  {:8.1e} m", self.gap));
+        canvas.text(format!("widest loop gap  {:7.4} mm", self.gap * 1e3));
     }
 
     fn sample(&self) -> Result<Sample> {

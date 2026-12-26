@@ -23,6 +23,18 @@ fn rotation_vector(q: Quat) -> Vec3 {
     q.to_scaled_axis()
 }
 
+/// First body the CPU sweep moves that owns a shape particles can touch.
+#[cfg(feature = "gpu")]
+pub(crate) fn free_body_with_shapes(model: &Model) -> Result<Option<usize>> {
+    let inv_mass = model.body_inv_mass.host()?;
+    let flags = model.body_flags.host()?;
+    let owners = model.shape_body.host()?;
+    Ok(owners
+        .iter()
+        .filter_map(|&b| usize::try_from(b).ok())
+        .find(|&b| inv_mass[b] > 0.0 && flags[b] & BodyFlags::IMMOVABLE == 0))
+}
+
 /// Contact force law between a particle and a shape: penalty normal force, damping over
 /// the penetration gained this substep and IPC-regularised Coulomb friction on the
 /// relative slip `slip` (particle minus surface displacement over the substep).

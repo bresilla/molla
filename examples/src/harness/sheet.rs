@@ -1,14 +1,14 @@
 //! One composed panel: images, plots and text placed on a pixel sheet.
 
 use super::panel::{EMPTY, Label, Panel};
+use super::tone::{self, FRAME, GRID, GROUND, INK};
 use eframe::egui::Color32;
 
 /// Pixel size at which a lone panel is shown 1:1 in the 1080p video.
 pub const FULL: (usize, usize) = (916, 954);
 
-const FRAME: Color32 = Color32::from_rgb(52, 62, 78);
-const GRID: Color32 = Color32::from_rgb(30, 38, 50);
-const INK: Color32 = Color32::from_rgb(168, 180, 198);
+/// Curves of this width (px) and more are bands behind the lines of a plot.
+const BAND_WIDTH: f64 = 5.0;
 
 /// Pixel rectangle: left, top, width, height.
 #[derive(Clone, Copy, Debug)]
@@ -40,7 +40,7 @@ impl Sheet {
         Self {
             width,
             height,
-            pixels: vec![EMPTY; width * height],
+            pixels: vec![GROUND; width * height],
             labels: Vec::new(),
         }
     }
@@ -52,25 +52,40 @@ impl Sheet {
         }
     }
 
+    /// Text over what the sheet shows there so far, in a tone of `colour` that is readable on it.
     pub fn text(&mut self, x: usize, y: usize, text: impl Into<String>, colour: Color32) {
+        let text = text.into();
+        let below = self.average(plate(x, y, &text));
         self.labels.push(Label {
             x: x as f32,
             y: y as f32,
-            text: text.into(),
-            colour,
+            text,
+            colour: tone::readable(colour, below, tone::TEXT),
         });
+    }
+
+    /// Mean colour inside `area`.
+    fn average(&self, area: Area) -> Color32 {
+        let Area(x0, y0, w, h) = area;
+        let mut sum = [0_u64; 4];
+        for y in y0..(y0 + h).min(self.height) {
+            for x in x0..(x0 + w).min(self.width) {
+                let c = self.pixels[y * self.width + x];
+                for (s, v) in sum.iter_mut().zip([c.r(), c.g(), c.b(), 1]) {
+                    *s += u64::from(v);
+                }
+            }
+        }
+        match sum[3] {
+            0 => GROUND,
+            n => Color32::from_rgb((sum[0] / n) as u8, (sum[1] / n) as u8, (sum[2] / n) as u8),
+        }
     }
 
     /// Text on a dark plate, for use over an image.
     pub fn note(&mut self, x: usize, y: usize, text: impl Into<String>, colour: Color32) {
         let text = text.into();
-        let plate = Area(
-            x.saturating_sub(6),
-            y.saturating_sub(3),
-            12 + 10 * text.chars().count(),
-            26,
-        );
-        self.fill(plate, EMPTY);
+        self.fill(plate(x, y, &text), EMPTY);
         self.text(x, y, text, colour);
     }
 
@@ -158,7 +173,8 @@ impl Sheet {
         map
     }
 
-    /// Polyline of data points through `map`, clipped to `area`.
+    /// Polyline of data points through `map`, clipped to `area`, in a tone of `colour` that is
+    /// readable on the ground; from [`BAND_WIDTH`] up a pale band.
     pub fn curve(
         &mut self,
         area: Area,
@@ -167,6 +183,11 @@ impl Sheet {
         width: f64,
         colour: Color32,
     ) {
+        let colour = if width >= BAND_WIDTH {
+            tone::band(colour)
+        } else {
+            tone::readable(colour, GROUND, tone::LINE)
+        };
         let mut last = None;
         for (x, y) in points {
             let p = map(x, y);
@@ -176,6 +197,16 @@ impl Sheet {
             last = Some(p);
         }
     }
+}
+
+/// Area that `text` with its corner at `x`, `y` covers.
+fn plate(x: usize, y: usize, text: &str) -> Area {
+    Area(
+        x.saturating_sub(6),
+        y.saturating_sub(3),
+        12 + 10 * text.chars().count(),
+        26,
+    )
 }
 
 /// Tick label without trailing zeros.
@@ -196,7 +227,7 @@ mod tests {
         let at = |x: usize, y: usize| sheet.pixels[y * 10 + x];
         assert_eq!((at(2, 1), at(3, 3)), (Color32::RED, Color32::RED));
         assert_eq!((at(4, 1), at(5, 3)), (Color32::BLUE, Color32::BLUE));
-        let painted = sheet.pixels.iter().filter(|&&p| p != EMPTY).count();
+        let painted = sheet.pixels.iter().filter(|&&p| p != GROUND).count();
         assert_eq!(painted, 12);
     }
 
@@ -214,7 +245,9 @@ mod tests {
         assert_eq!(map(0.0, 1.0), (20.0, 10.0));
         assert_eq!(map(2.0, -1.0), (80.0, 60.0));
         sheet.curve(area, &map, [(-9.0, 0.0), (9.0, 0.0)], 2.0, Color32::RED);
-        let red = |x: usize, y: usize| sheet.pixels[y * 100 + x] == Color32::RED;
+        let red = |x: usize, y: usize| {
+            sheet.pixels[y * 100 + x] == tone::readable(Color32::RED, GROUND, tone::LINE)
+        };
         assert!(red(50, 35) && !red(10, 35) && !red(90, 35));
         assert_eq!((tick(2.0), tick(0.25)), ("2".into(), "0.25".into()));
     }

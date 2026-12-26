@@ -3,13 +3,14 @@ use crate::harness::prelude::*;
 use molla_solvers::airflow::{
     FlightReference, FlightSegment, MotionLimits, Quadrotor, QuadrotorConfig,
 };
+use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "drone_flight",
     about: "A 5.6 kg quadrotor flies sideways, forward and diagonally, then holds its place in a gust.",
     look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust.",
-    view: View::Fixed(camera([0.0, 2.3, 1.2], 2.7, 0.85, 0.30)),
-    seconds: 30.0,
+    view: View::Fixed(camera([-0.8, 2.0, 1.5], 4.6, -1.0, 0.32)),
+    seconds: 22.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -24,18 +25,20 @@ const POINTS: [Vec3; 5] = [
     Vec3::new(-2.0, 3.0, 0.0),
 ];
 /// Start and duration of each leg (s), and the heading flown on it.
-const LEGS: [(f64, f64); 4] = [(3.0, 4.0), (9.0, 4.0), (15.0, 5.0), (22.0, 4.0)];
+const LEGS: [(f64, f64); 4] = [(0.5, 4.0), (5.0, 4.0), (9.5, 5.0), (15.0, 3.0)];
 const HEADINGS: [Vec3; 4] = [Vec3::Z, Vec3::Z, Vec3::NEG_X, Vec3::NEG_X];
-const GUST: f64 = 26.0;
+const GUST: f64 = 18.2;
+/// Rate of the gust (rad/s), which comes in two pushes.
+const GUST_RATE: f64 = 1.8;
 /// Windows where the thrust axis must lean along `direction` by `sign`: start and stop of
 /// each horizontal leg.
 const LEANS: [(&str, f64, f64, [f64; 3], f64); 6] = [
-    ("lateral start", 3.0, 4.2, [1.0, 0.0, 0.0], 1.0),
-    ("lateral stop", 5.8, 7.0, [1.0, 0.0, 0.0], -1.0),
-    ("forward start", 9.0, 10.2, [0.0, 0.0, 1.0], 1.0),
-    ("forward stop", 11.8, 13.0, [0.0, 0.0, 1.0], -1.0),
-    ("diagonal start", 15.0, 16.5, [-0.8, 0.0, -0.6], 1.0),
-    ("diagonal stop", 18.5, 20.0, [-0.8, 0.0, -0.6], -1.0),
+    ("lateral start", 0.5, 1.7, [1.0, 0.0, 0.0], 1.0),
+    ("lateral stop", 3.3, 4.5, [1.0, 0.0, 0.0], -1.0),
+    ("forward start", 5.0, 6.2, [0.0, 0.0, 1.0], 1.0),
+    ("forward stop", 7.8, 9.0, [0.0, 0.0, 1.0], -1.0),
+    ("diagonal start", 9.5, 11.0, [-0.8, 0.0, -0.6], 1.0),
+    ("diagonal stop", 13.0, 14.5, [-0.8, 0.0, -0.6], -1.0),
 ];
 
 fn reference(t: f64) -> Result<(FlightReference, Vec3)> {
@@ -55,8 +58,9 @@ fn reference(t: f64) -> Result<(FlightReference, Vec3)> {
 }
 
 fn gust(t: f64) -> Vec3 {
-    if t > GUST {
-        Vec3::new(2.5, 0.0, -1.2) * ((t - GUST) * 1.8).sin().powi(2)
+    let phase = (t - GUST) * GUST_RATE;
+    if (0.0..TAU).contains(&phase) {
+        Vec3::new(2.5, 0.0, -1.2) * phase.sin().powi(2)
     } else {
         Vec3::ZERO
     }
@@ -168,9 +172,6 @@ impl Scene for Flight {
         canvas
             .triangles
             .extend(drone_asset::mesh(&self.drone, palette::CORAL));
-        if let Ok(pose) = self.drone.pose() {
-            canvas.focus = Some(pose.position);
-        }
         if let Ok((r, _)) = reference(self.time) {
             canvas.ball(r.position, 0.03, palette::LIME);
         }
@@ -179,7 +180,7 @@ impl Scene for Flight {
             "peak tilt           {:5.1} deg",
             self.peak_tilt.to_degrees()
         ));
-        if self.time > GUST {
+        if gust(self.time) != Vec3::ZERO {
             canvas.text("gust".to_string());
         }
     }

@@ -8,10 +8,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_table",
-    about: "A cotton tablecloth drops on a table that starts to turn, simulated on the GPU",
+    about: "A cotton tablecloth drops on a table, falls into folds and turns with it when it starts to spin.",
     look_for: "the cloth drapes over the edge in many soft round folds, then turns with the table top through friction instead of sliding off or sinking in; no edge stretches past 5%. The cloth is 1.3 m square and 64 by 64 nodes on the GPU VBD, and the round table turns at 0.8 rad/s: cotton at 200 g/m2 with ZOZO PPF's cotton ratios (Cusick drape and ASTM D1388 cantilever fits, Gan, Ly and Steven 1991), an 1100 N/m FEM membrane, Poisson 0.35, plate bending 1.1e-5 N m, a strict 5% stretch cap, Coulomb friction 0.8 on the table and a 0.3 /s drag for air.",
     view: View::Orbit {
-        start: camera([0.0, 0.55, 0.0], 2.6, 0.4, 0.42),
+        start: camera([0.0, 0.5, 0.0], 1.9, 0.4, 0.42),
         rate: 0.03,
     },
     seconds: 10.0,
@@ -51,6 +51,7 @@ struct ClothTable {
     angle: f64,
     time: f64,
     worst_sink: f64,
+    stretch_now: f64,
     worst_stretch: f64,
     edges: Vec<([usize; 2], f64)>,
     corner_angle: f64,
@@ -150,6 +151,7 @@ fn build() -> Result<Box<dyn Scene>> {
         angle: 0.0,
         time: 0.0,
         worst_sink: 0.0,
+        stretch_now: 0.0,
         worst_stretch: 0.0,
         edges,
         corner_angle: 0.0,
@@ -238,7 +240,8 @@ impl Scene for ClothTable {
         let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
         self.state.particle_q.download(&device, &queue)?;
         self.worst_sink = self.worst_sink.max(self.sink());
-        self.worst_stretch = self.worst_stretch.max(self.stretch());
+        self.stretch_now = self.stretch();
+        self.worst_stretch = self.worst_stretch.max(self.stretch_now);
         if self.time >= SPIN_START && self.corner_start.is_none() {
             self.corner_start = Some(self.corner_bearing());
             self.corner_angle = 0.0;
@@ -279,7 +282,11 @@ impl Scene for ClothTable {
         canvas.text(format!("cloth turned    {:8.2} rad", self.corner_angle));
         canvas.text(format!("deepest sink    {:8.1} mm", self.sink() * 1e3));
         canvas.text(format!(
-            "worst stretch   {:8.2} %  cap {:.0} %",
+            "stretch now     {:8.2} %",
+            self.stretch_now * 100.0
+        ));
+        canvas.text(format!(
+            "largest so far  {:8.2} %  cap {:.0} %",
             self.worst_stretch * 100.0,
             STRAIN_LIMIT * 100.0
         ));

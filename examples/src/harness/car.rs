@@ -4,6 +4,7 @@
 use super::Result;
 use super::look::{Canvas, palette};
 use eframe::egui::Color32;
+use molla_core::WorldId;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
 use molla_sim::{BodyParams, JointType, MassProperties};
@@ -81,9 +82,17 @@ pub fn wheel_ground(
     Ok(())
 }
 
-fn body(world: &mut RigidWorld, at: Vec3, mass: f64, inertia: Mat3) -> Result<BodyHandle> {
+fn body(
+    world: &mut RigidWorld,
+    id: WorldId,
+    at: Vec3,
+    mass: f64,
+    inertia: Mat3,
+) -> Result<BodyHandle> {
     Ok(world.scene.insert_body(BodyDesc {
-        params: BodyParams::new().with_pose(Transform::from_translation(at)),
+        params: BodyParams::new()
+            .with_pose(Transform::from_translation(at))
+            .with_world(id),
         additional_mass: Some(MassProperties {
             mass,
             local_com: Vec3::ZERO,
@@ -95,11 +104,22 @@ fn body(world: &mut RigidWorld, at: Vec3, mass: f64, inertia: Mat3) -> Result<Bo
 
 /// Four-wheeled machine facing +X with its rear axle centre above `rear_axle`.
 pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Result<Machine> {
+    build_in(world, WorldId(0), spec, rear_axle)
+}
+
+/// [`build`] with every body of the machine in world `id` of the scene.
+pub fn build_in(
+    world: &mut RigidWorld,
+    id: WorldId,
+    spec: MachineSpec,
+    rear_axle: Vec3,
+) -> Result<Machine> {
     let com = rear_axle + Vec3::new(spec.com_ahead, spec.com_height, 0.0);
     let h = spec.body_half;
     let m = spec.chassis_mass;
     let chassis = body(
         world,
+        id,
         com,
         m,
         Mat3::from_diagonal(Vec3::new(
@@ -126,9 +146,9 @@ pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Resu
         } else {
             spec.wheel_mass
         };
-        let wheel = body(world, hub, wheel_mass, spin_inertia)?;
+        let wheel = body(world, id, hub, wheel_mass, spin_inertia)?;
         let (carrier, steer, frame) = if front {
-            let knuckle = body(world, hub, 2.0, Mat3::IDENTITY * 0.05)?;
+            let knuckle = body(world, id, hub, 2.0, Mat3::IDENTITY * 0.05)?;
             let joint = world.scene.insert_joint(JointDesc {
                 parent: Some(chassis),
                 child: knuckle,

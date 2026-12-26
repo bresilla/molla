@@ -696,6 +696,12 @@ impl Solver for VbdSolver {
                     "VBD GPU: energy projection runs on the CPU backend only".into(),
                 ));
             }
+            if let Some(body) = bodies::free_body_with_shapes(model)? {
+                return Err(Error::Solver(format!(
+                    "VBD GPU backend does not move free bodies: body {body} has shapes that \
+                     can touch particles; make it kinematic or use the CPU backend"
+                )));
+            }
             self.stats.iterations = self.iterations as u32;
             self.stats.substeps += n_sub as u32;
             if n_sub == 1 {

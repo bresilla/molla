@@ -22,6 +22,11 @@ pub struct SphConfig {
     /// Tait exponent `gamma` (7 for water).
     pub gamma: f32,
     /// Monaghan artificial-viscosity coefficient `alpha` (~0.1–0.5).
+    ///
+    /// It thickens the fluid to a kinematic viscosity of about
+    /// `alpha c h / 20`, with `c` the Tait sound speed. A Taylor–Green vortex
+    /// in the water preset (`alpha` 0.25, `c` 18.7 m/s) decays as 2.2e-3 m²/s
+    /// at `h` = 10 mm and 1.3e-3 m²/s at 5 mm, against water's 1e-6.
     pub viscosity: f32,
     /// Akinci boundary viscosity coefficient `sigma`; `0` is a free-slip wall.
     pub boundary_viscosity: f32,
