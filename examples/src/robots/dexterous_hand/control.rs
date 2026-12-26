@@ -32,7 +32,7 @@ const ORDER: [usize; 4] = [0, 1, 2, 3];
 /// Grip every grasp starts with: summed pressing force of all fingertips (N).
 pub const LIGHT: f64 = 6.0;
 /// Extra grip over the smallest that holds, once a slip has shown the friction.
-pub const MARGIN: f64 = 1.15;
+const MARGIN: f64 = 1.15;
 /// Ease of sideways against pressing force with all fingers on the thing and with one away.
 const SHY: f64 = 0.05;
 const BOLD: f64 = 0.5;
@@ -210,6 +210,8 @@ pub struct Brain {
     pub friction: Option<f64>,
     pub slips: usize,
     quiet: f64,
+    /// Grip over the smallest that holds, after a slip.
+    pub margin: f64,
     /// Largest torque asked for over the motor limit.
     pub demand: f64,
 }
@@ -348,6 +350,7 @@ impl Brain {
             friction: None,
             slips: 0,
             quiet: 0.0,
+            margin: MARGIN,
             demand: 0.0,
         })
     }
@@ -643,11 +646,12 @@ impl Brain {
             Stage::Weigh => {
                 self.rise(0.0, dt);
                 self.weight = self.load;
+                let mut enough = self.grip;
                 if let Some(friction) = self.friction {
-                    let enough = MARGIN * self.weight / friction;
-                    slew(&mut self.grip, enough.max(LIGHT), 10.0, dt);
+                    enough = (self.margin * self.weight / friction).max(LIGHT);
+                    slew(&mut self.grip, enough, 10.0, dt);
                 }
-                if self.since > 0.25 {
+                if self.since > 0.25 && self.grip > enough - 0.2 {
                     if errand.turn == 0.0 {
                         self.carry(errand);
                     } else {
@@ -1233,10 +1237,12 @@ mod tests {
         assert!(brain.centre.distance(truth) < 1e-6);
     }
 
-    /// The posture spring, at the shortest lever of 60 mm, shifts a held tip by under 0.2 mm.
+    /// Pull of the posture spring at a 60 mm lever, against the friction of one tip at the
+    /// lightest grip on the slippery weight.
     #[test]
-    fn every_fingertip_reaches_its_places_on_the_knob() {
-        let soft = HINGE_HELD[0] / 0.06f64.powi(2) / TIP[0];
+    fn the_posture_never_drags_a_tip_off_its_place() {
+        let spring = HINGE_HELD[0] / 0.06f64.powi(2);
+        let friction = 0.30 * LIGHT / FINGERS as f64;
         let brain = brain();
         let centre = to_level(GRASP);
         for (f, finger) in brain.fingers.iter().enumerate() {
@@ -1246,7 +1252,10 @@ mod tests {
                 let goal = aim(centre, way, 0.0355, 0.0);
                 q = finger.follow(q, &goal, 20);
                 let miss = finger.pose(&q).tip.distance(goal.tip);
-                assert!(soft * miss < 2e-4, "finger {f} at step {step}: {miss}");
+                assert!(
+                    spring * miss < friction,
+                    "finger {f} at step {step}: {miss}"
+                );
             }
         }
     }

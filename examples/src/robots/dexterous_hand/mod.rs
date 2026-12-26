@@ -53,7 +53,7 @@ pub enum Fault {
     Greasy,
     /// The slip reflex does nothing.
     NoReflex,
-    /// Every grip is three times as strong as asked for.
+    /// After a slip the hand grips half as hard again as it should.
     Strong,
 }
 
@@ -150,7 +150,10 @@ impl Scenario {
             to: things[i].to + Vec3::Y * GRIP_HEIGHT,
             turn,
         };
-        let brain = Brain::new(vec![plan(0, QUARTER), plan(1, 0.0)])?;
+        let mut brain = Brain::new(vec![plan(0, QUARTER), plan(1, 0.0)])?;
+        if fault == Fault::Strong {
+            brain.margin *= 1.5;
+        }
         let mut world = RigidWorld::new()?;
         world.solver.substeps = 2;
         rigid::ground(&mut world, 0.6)?;
@@ -266,11 +269,6 @@ impl Scenario {
                 slip = [0.0; FINGERS];
             }
             Fault::NoReflex => slip = [0.0; FINGERS],
-            Fault::Strong => {
-                for p in &mut patches {
-                    p.press /= 3.0;
-                }
-            }
             _ => {}
         }
         Ok(Senses {

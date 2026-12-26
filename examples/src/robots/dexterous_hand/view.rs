@@ -84,9 +84,8 @@ fn words(scene: &Scenario, canvas: &mut Canvas) {
     canvas.text(format!("grip on it     {:5.1} N", brain.pressing.max(0.0)));
     canvas.text(format!("weight felt    {:5.1} N", brain.load.max(0.0)));
     if brain.errand == 0 {
-        let felt = brain.felt.to_degrees();
-        let real = scene.score.turned.to_degrees();
-        canvas.text(format!("turn felt      {felt:5.0} deg   true {real:3.0}"));
+        let [felt, real] = [brain.felt, scene.score.turned].map(|a| a.to_degrees().round() as i32);
+        canvas.text(format!("turn felt      {felt:5} deg   true {real:3}"));
     } else {
         let friction = brain
             .friction
