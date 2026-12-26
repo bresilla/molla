@@ -110,6 +110,7 @@ Each scene adds its own invariants:
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
+| `pea_thresher` | RigidWorld, slow motion x5 | a pod pressed flat opens within 5 % of the set seam strength; no seam opens below that strength or without a push from a blade, the sieve or a pressed pod; at least one pod opens; every pea is in the drum or below it; shells overlap <= 0.5 mm, bare peas <= 0.78 mm. [What is measured and what is assumed](#what-is-assumed-about-the-pea-pods) |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
@@ -452,6 +453,48 @@ runner's energy gain and the room to the rails stay.
 Every distance, the ball slip and the creep print the same to the last digit with 1 and 8 threads
 and with every body started 1 µm further down the ramp, so the coral block's 0.4114 of 0.418 mm
 is the lead and settle above, not noise.
+
+## What is assumed about the pea pods
+
+`pea_thresher` rubs ten pods between sprung blades and a turning sieve. A pod is two rigid half
+shells of five plates each, held by a fixed joint, with five balls inside. The shells are drawn
+rounded, within the outline of their plates. The drum is smaller than a real one, 0.6 m instead of
+1.68 m. It turns at 47 rpm, so that gravity and centrifugal load relate as at 28 rpm in the large
+drum.
+
+| quantity | value | origin |
+|---|---|---|
+| pod | 55.2 x 24.3 x 10.2 mm | Selvan and Mani 2020, table 1, without two misprinted thicknesses |
+| pea | 7.77 mm, 0.41 g | the same table |
+| gap between blade and sieve | 9 mm | roller gap of the sheller in the same paper |
+| large drum | 1.68 m, 28 rpm | US 4028867, US 6960131 |
+| seam strength | 41.5 N | assumed, see below |
+| contact stiffness | 1e5 N/m | assumed; a pea pressed to its breaking load by Elashhab 2016 gives about 8e4 N/m |
+| contact damping, shell mass, friction, blades | 10 N s/m, 1 g, 0.5, 16 N m/rad | assumed |
+
+**Seam strength.** We found no measured force for opening a fresh pea pod. Selvan and Mani print
+41.5 N as "rupture force" in the pod columns, without a method. The paper they cite beside the table
+(Elashhab 2016) pressed single peas between plates and found 39 to 45 N. So 41.5 N is an
+assumption, and so is that shear opens a seam as easily as pressing. Rigid shells cannot bulge when
+pressed flat as real ones do; the limit on the total load stands in for that. The flat press in the
+checks only shows that a seam opens at the number it was given.
+
+**When a seam opens.** The load is averaged over 0.1 ms, as a vector. The peak of a single step is
+no measure: starting the blade a fraction of a step earlier moved the largest shear of one stroke
+between 30 and 90 N, and the largest pressing load grew by a third with every halving of the step.
+`contact_impacts` is off, since the load of a resolved impact is its impulse divided by the step.
+
+**What the scene shows.** The number of opened pods depends on the assumed stiffness: 6 or 7 of ten
+at 1e5 N/m, 1 at a quarter of it. It says nothing about a real machine. What held in every run
+is the direction: no pod opened without the beater, and faster blades opened more.
+
+**Load on a pea.** The largest load on a loose pea, 99 N, fits the inertia of the blade rather than
+its spring: a tip of 3.9 g at 4.9 m/s against 1e5 N/m gives `v sqrt(k m) = 97 N`. This is
+calculated, not measured. The overlap limit for a bare pea is a tenth of its diameter, a choice of
+ours; for shells it is half their wall.
+
+Sources: Selvan and Mani, Indian Journal of Agricultural Sciences 90 (2), 2020; Elashhab, Global
+Journal of Advanced Research 3 (4), 2016.
 
 ## Open bug: deep overlaps in collision_pour
 
