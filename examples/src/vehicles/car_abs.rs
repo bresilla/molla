@@ -1,4 +1,5 @@
 use super::car_slalom::car_spec;
+use super::tractor_hst::tidy;
 use crate::harness::car::{self, Machine, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
@@ -180,7 +181,7 @@ impl Scene for Braking {
                 "{name}   {:5.2} m/s   braked over {:5.1} m   turned {:5.1} deg",
                 run.speed(&self.world),
                 run.stopping_distance(&self.world),
-                run.heading_change(&self.world)
+                tidy(run.heading_change(&self.world), 0.1)
             ));
         }
     }
