@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Five cubes, 8 kPa to 1 MPa, dropped together. Each ring marks the height its own weight should leave.",
     look_for: "the softest cube flattens and wobbles for seconds, the stiffest barely gives; each comes to rest level with the ring on its pin.",
     view: View::Orbit {
-        start: camera([-0.1, 0.3, 0.0], 2.1, -0.15, 0.34),
+        start: camera([0.15, 0.26, 0.0], 2.45, -0.15, 0.34),
         rate: 0.024,
     },
     seconds: 10.0,
@@ -28,6 +28,8 @@ const YOUNG: [f64; 5] = [8.0e3, 2.0e4, 6.0e4, 2.0e5, 1.0e6];
 const POISSON: f64 = 0.35;
 const SPACING: f64 = 0.34;
 const ROW_GAP: f64 = 0.56;
+/// Distance of each height pin from the drop point, clear of where the cube comes to rest.
+const PINS: [f64; 5] = [0.27, 0.27, 0.27, 0.55, 0.58];
 const DROP: f64 = 0.55;
 const RADIUS: f64 = 0.004;
 const CONTACT: f64 = 1.0e5;
@@ -153,7 +155,7 @@ impl Scene for SoftDrop {
                 let edge = (0..3).any(|a| a != axis && near(at[a]));
                 if edge { line } else { colour }
             });
-            let pin = place(k) + Vec3::X * 0.27;
+            let pin = place(k) + Vec3::X * PINS[k];
             canvas.cylinder(pin, pin + Vec3::Y * 0.4, 0.006, palette::STEEL);
             let mark = pin + Vec3::Y * self.theory[k];
             canvas.cylinder(
