@@ -135,6 +135,11 @@ Each scene adds its own invariants:
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
+In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
+the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
+friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
+limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
+
 ## Long scenes
 
 `twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
