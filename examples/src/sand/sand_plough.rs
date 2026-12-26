@@ -160,24 +160,25 @@ impl Plough {
         [sum(|d| d.least), sum(|d| d.narrow[1])].map(|theory| sum(|d| d.force) / theory)
     }
 
-    /// Part of the draught's rise from the first to the last of [`CUTS`] that the formula with its
-    /// pile leaves open: the spread of their ratio against the rise, both as logarithms.
+    /// How much the ratio of draught to formula wanders over the [`CUTS`], as a part of what the
+    /// pile adds to the formula over the last of them, both as logarithms.
     fn unexplained(&self) -> f64 {
         let ratio = CUTS.map(|cut| self.ratios(cut)[1]);
-        let mean = |cut: (f64, f64)| {
-            let used = self.draught.iter();
-            let used: Vec<f64> = used
-                .filter(|d| (cut.0..cut.1).contains(&d.travel))
-                .map(|d| d.force)
-                .collect();
-            used.iter().sum::<f64>() / used.len() as f64
-        };
-        let rise = (mean(CUTS[3]) / mean(CUTS[0])).ln();
+        let phi = cone_slope(f64::from(material().friction_angle)).to_radians();
+        let last = CUTS[CUTS.len() - 1];
+        let loaded: Vec<f64> = self
+            .draught
+            .iter()
+            .filter(|d| (last.0..last.1).contains(&d.travel))
+            .map(|d| d.narrow[1])
+            .collect();
+        let mean = loaded.iter().sum::<f64>() / loaded.len() as f64;
+        let added = (mean / blade_formula(phi, true, |_| 0.0)).ln();
         let (low, high) = ratio
             .iter()
             .fold((f64::INFINITY, 0.0f64), |(l, h), r| (l.min(*r), h.max(*r)));
-        if rise > 0.0 && ratio.iter().all(|r| r.is_finite()) {
-            (high / low).ln() / rise
+        if added > 0.0 && ratio.iter().all(|r| r.is_finite()) {
+            (high / low).ln() / added
         } else {
             f64::NAN
         }
@@ -337,7 +338,7 @@ impl Scene for Plough {
         }
         checks.extend([
             Check::at_most(
-                "rise of the draught the pile leaves unexplained",
+                "draught over formula wanders, of the pile's part",
                 100.0 * self.unexplained(),
                 25.0,
                 "%",
