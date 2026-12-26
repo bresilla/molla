@@ -92,7 +92,8 @@ Each scene adds its own invariants:
 | `double_pendulum` | RigidWorld | energy drift <= 0.5 % of the available energy |
 | `cartpole` | RigidWorld | horizontal momentum <= 0.1 % of (m_c + m_p) sqrt(g L); cart travel >= 0.2 m; energy drift <= 0.5 % of m g L |
 | `four_bar` | RigidWorld | ball loop-closure gap <= 1 mm; crank turns within 5 % of the command; rocker swing within 1 deg of the law-of-cosines value; a revolute loop closure steps without error |
-| `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
+| `box_pyramid` | RigidWorld | 55 boxes in rows 10..1, started on their static sag: top box and largest box drift <= a tenth of the modelled bottom-row squeeze N W / (4 rows k); least and most bottom-row squeeze within that tenth of it |
+| `collision_pour` | XpbdSolver | deepest terrain overlap <= 10 mm; deepest body overlap <= 10 mm, measured as the exact separating-axis depth for polytope pairs; no centre below the terrain; top speed of the bodies over the terrain during the last 2 s <= 0.1 m/s. Pieces can roll over the edge and fall freely; the panel shows how many have. Open: a known energy gain on turning curved contacts (start 205, +16.4 J/kg on one cylinder) stays below the scene-wide energy check, because the rest of the pile has lost more by then. The default start is red, with a top speed over the last 2 s of 0.2046 m/s against the 0.1 m/s limit, from a sphere that XPBD keeps spinning, and the XPBD spin fixes must turn this same start green |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
 | `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
@@ -448,6 +449,22 @@ runner's energy gain and the room to the rails stay.
 Every distance, the ball slip and the creep print the same to the last digit with 1 and 8 threads
 and with every body started 1 µm further down the ramp, so the coral block's 0.4114 of 0.418 mm
 is the lead and settle above, not noise.
+
+## Open bug: deep overlaps in collision_pour
+
+`collision_pour` keeps its overlaps under 10 mm at its own seed, but the pour is an open
+bug. Across 20 seeds (`POUR_SEED` in a probe build), 6 still end with an overlap above
+10 mm: the worst is 19.5 mm, and the median of the per-seed worst is 6.5 mm. The overlaps
+are measured with the exact separating-axis depth.
+
+Two narrow-phase faults behind such overlaps are fixed:
+
+- the incident face could miss a hull's deepest vertex;
+- a capsule could lose its witness past an inner triangle edge.
+
+Neither fix changed the count. The deepest events come from fast-spinning hulls,
+about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
+during a substep has no contact point until the next collide.
 
 ## Adding a scene
 
