@@ -292,6 +292,36 @@ fn assert_device_manifolds(
     expected: &[Vec<(Vec3, Vec3, f64)>],
     tolerances: &[f64],
 ) {
+    let device = device_manifolds(model, pairs, injected);
+    for (slot, points) in device.iter().enumerate() {
+        let label = &labels[slot];
+        let reference = &expected[slot];
+        let tolerance = tolerances[slot];
+        assert_eq!(points.len(), reference.len(), "{label}");
+        let mut matched = vec![false; reference.len()];
+        for (index, &(midpoint, normal, depth)) in points.iter().enumerate() {
+            let found = reference.iter().enumerate().position(|(j, contact)| {
+                !matched[j]
+                    && (contact.0 - midpoint).length() < tolerance
+                    && (contact.1 - normal).length() < 1e-5
+                    && (contact.2 - depth).abs() < tolerance
+            });
+            let found = found.unwrap_or_else(|| {
+                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
+            });
+            matched[found] = true;
+        }
+    }
+}
+
+/// The device manifold of each pair as `(midpoint, normal, depth)` points,
+/// with the EPA stage replaced by `injected` as in
+/// [`assert_device_manifolds`].
+fn device_manifolds(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
+) -> Vec<Vec<(Vec3, Vec3, f64)>> {
     use molla_math::GpuTransform;
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
@@ -362,40 +392,134 @@ fn assert_device_manifolds(
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
     assert_eq!(words[0], 0);
-    for (slot, row) in words[1..].chunks_exact(row_bytes as usize / 4).enumerate() {
-        let label = &labels[slot];
-        let reference = &expected[slot];
-        let tolerance = tolerances[slot];
-        assert_eq!(row[0] as usize, reference.len(), "{label}");
-        let mut matched = vec![false; reference.len()];
-        for (index, point) in row[1..].chunks_exact(16).enumerate() {
-            if index >= reference.len() {
-                assert!(point.iter().all(|&v| v == 0), "{label}");
-                continue;
+    let rows = words[1..].chunks_exact(row_bytes as usize / 4);
+    rows.enumerate()
+        .map(|(slot, row)| {
+            let count = row[0] as usize;
+            let points = row[1..].chunks_exact(16);
+            assert!(
+                points.clone().skip(count).flatten().all(|&v| v == 0),
+                "slot {slot}"
+            );
+            points
+                .take(count)
+                .map(|point| {
+                    assert_eq!(point[12], molla_geometry::EPA_STATUS_OK, "slot {slot}");
+                    let vector = |start: usize| {
+                        Vec3::new(
+                            f32::from_bits(point[start]) as f64,
+                            f32::from_bits(point[start + 1]) as f64,
+                            f32::from_bits(point[start + 2]) as f64,
+                        )
+                    };
+                    let (normal, pa, pb) = (vector(0), vector(4), vector(8));
+                    ((pa + pb) * 0.5, normal, f32::from_bits(point[3]) as f64)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Penetration depth of two posed boxes over every separating axis, and
+/// whether a face normal reaches it with each edge-pair axis more than
+/// `margin` deeper.
+fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
+    let corners = |(_, half, pose): Placed| -> Vec<Vec3> {
+        (0..8)
+            .map(|i| {
+                let s = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                pose.transform_point(Vec3::new(s(0) * half.x, s(1) * half.y, s(2) * half.z))
+            })
+            .collect()
+    };
+    let axes = |(_, _, pose): Placed| [Vec3::X, Vec3::Y, Vec3::Z].map(|e| pose.rotation * e);
+    let (pa, pb) = (corners(a), corners(b));
+    let overlap = |axis: Vec3| {
+        let d = axis.normalize();
+        let span = |points: &[Vec3]| {
+            let along = points.iter().map(|p| p.dot(d));
+            along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+        };
+        let ((la, ha), (lb, hb)) = (span(&pa), span(&pb));
+        (ha - lb).min(hb - la)
+    };
+    let (ea, eb) = (axes(a), axes(b));
+    let face = (ea.iter().chain(&eb))
+        .map(|&f| overlap(f))
+        .fold(f64::INFINITY, f64::min);
+    let edge = (ea.iter())
+        .flat_map(|u| eb.iter().map(move |v| u.cross(*v)))
+        .filter(|c| c.length() > 1e-9)
+        .map(overlap)
+        .fold(f64::INFINITY, f64::min);
+    (face.min(edge), face + margin < edge)
+}
+
+/// Random box pairs in both orders whose depth a face normal decides: the
+/// deepest device point reaches the exact separating-axis depth, short of
+/// it only by the depth tie of the reduction to four points.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn face_separated_box_pairs_reach_their_exact_depth_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::{GpuTransform, Quat};
+    let mut seed = 0x005e_ed0f_b0c5_u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
+        loop {
+            let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
+            if v.length() > 0.1 && v.length() <= 1.0 {
+                return v.normalize();
             }
-            assert_eq!(point[12], molla_geometry::EPA_STATUS_OK, "{label}");
-            let vector = |start: usize| {
-                Vec3::new(
-                    f32::from_bits(point[start]) as f64,
-                    f32::from_bits(point[start + 1]) as f64,
-                    f32::from_bits(point[start + 2]) as f64,
-                )
-            };
-            let (normal, pa, pb) = (vector(0), vector(4), vector(8));
-            let depth = f32::from_bits(point[3]) as f64;
-            let midpoint = (pa + pb) * 0.5;
-            let found = reference.iter().enumerate().position(|(j, contact)| {
-                !matched[j]
-                    && (contact.0 - midpoint).length() < tolerance
-                    && (contact.1 - normal).length() < 1e-5
-                    && (contact.2 - depth).abs() < tolerance
-            });
-            let found = found.unwrap_or_else(|| {
-                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
-            });
-            matched[found] = true;
         }
     }
+    fn draw(at: Vec3, next: &mut dyn FnMut() -> f64) -> Placed {
+        let half = on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03));
+        let turn = Quat::from_axis_angle(direction(next), next() * std::f64::consts::TAU);
+        let pose = Transform::from(GpuTransform::from(Transform::new(at, turn)));
+        (molla_core::ShapeId(u32::MAX), half, pose)
+    }
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut depths, mut ties) = (Vec::new(), Vec::new(), Vec::new());
+    while pairs.len() < 800 {
+        let a = draw(Vec3::ZERO, &mut next);
+        let gap = (0.3 + 0.65 * next()) * (a.1.length() + 0.52);
+        let b = draw(direction(&mut next) * gap, &mut next);
+        let (depth, face) = box_pair_depth(a, b, 1e-3);
+        if face && depth > 1e-3 {
+            let tie = 1e-3 * 2.0 * a.1.length().max(b.1.length());
+            let [a, b] = [a, b].map(|p| placed_box(&mut builder, p.1, p.2));
+            for (x, y) in [(a, b), (b, a)] {
+                pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                depths.push(depth);
+                ties.push(tie);
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut short = 0;
+    for (slot, points) in device.iter().enumerate() {
+        let (depth, tie) = (depths[slot], ties[slot]);
+        let deepest = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+        let within = deepest < depth + 2e-5 && deepest > depth - 2e-5 - tie;
+        assert!(
+            within,
+            "pair {slot}: {deepest} vs {depth} tie {tie} {points:?}"
+        );
+        short += usize::from(deepest <= depth - 2e-5);
+    }
+    eprintln!(
+        "{} pairs, {short} short of the exact depth within the reduction tie",
+        pairs.len()
+    );
 }
 
 /// The unit box of the loaded-incline test turned onto its captured EPA

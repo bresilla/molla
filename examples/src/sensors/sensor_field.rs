@@ -55,6 +55,8 @@ const STATICS: [(Vec3, Vec3); 3] = [
     (Vec3::new(0.0, 0.12, -1.55), Vec3::new(0.9, 0.12, 0.08)),
     (Vec3::new(-2.0, 0.55, 1.0), Vec3::new(0.12, 0.55, 0.12)),
 ];
+/// Colours of the statics, in the drawn scene and in the simulated camera.
+const STATIC_COLOURS: [Color32; 3] = [palette::VIOLET, palette::SKY, palette::ROSE];
 
 /// One VBD model stepped in isolation; its particles are a contiguous range of the
 /// sensor model's particles.
@@ -289,7 +291,10 @@ fn sensors(engine: Engine) -> Result<Sensors> {
             .ok_or("sensor field: no cloud slot")?,
     };
     let mut colours = vec![linear(palette::STEEL); scene.shape_id_count()];
-    colours[0] = linear(palette::GRAPHITE);
+    colours[0] = linear(palette::IVORY);
+    for (slot, colour) in colours[1..].iter_mut().zip(STATIC_COLOURS) {
+        *slot = linear(colour);
+    }
     colours[ids.jelly as usize] = linear(jelly_colour());
     colours[ids.cloth as usize] = linear(palette::CORAL);
     colours[ids.sand as usize] = linear(palette::SAND);
@@ -579,6 +584,7 @@ impl Scene for Field {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         let n = 96;
         let path: Vec<Vec3> = (0..=n)
             .map(|i| {
@@ -586,9 +592,9 @@ impl Scene for Field {
                 Vec3::new(LOOP.0 * a.cos(), 0.005, LOOP.1 * a.sin())
             })
             .collect();
-        canvas.polyline(&path, 0.015, palette::GRAPHITE);
-        for &(at, half) in &STATICS {
-            canvas.cuboid(Transform::from_translation(at), half, palette::STEEL);
+        canvas.polyline(&path, 0.015, palette::TEAL);
+        for (&(at, half), colour) in STATICS.iter().zip(STATIC_COLOURS) {
+            canvas.cuboid(Transform::from_translation(at), half, colour);
         }
         if let Ok(points) = self.particles() {
             for (id, tris) in &self.sensors.surfaces {
@@ -623,7 +629,7 @@ impl Scene for Field {
         );
         let stride = self.points.len().div_ceil(1000).max(1);
         for (p, t) in self.points.iter().step_by(stride) {
-            canvas.ball(*p, 0.02, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.02, panel::turbo(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());

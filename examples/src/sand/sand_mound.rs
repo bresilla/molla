@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::Sand;
+use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "Steel balls are driven through a dry and a damp mound of sand, cut open to show the inside.",
     look_for: "both balls bore down to the floor; the dry crater flank stands near 38 deg, and the damp flank more than 15 deg steeper. The bore is a short ring of sand that arches like a small pit wall, so it stands steeper than the free 31 deg heap (38 deg at 3 mm cells, 35.5 at 2 mm).",
     view: View::Orbit {
-        start: camera([0.0, 0.04, 0.04], 0.7, 3.5, 0.12),
+        start: camera([0.0, 0.04, 0.04], 0.48, 3.5, 0.14),
         rate: 0.02,
     },
     seconds: 10.0,
@@ -249,13 +249,21 @@ impl Scene for Mounds {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        draw_tray(
+            canvas,
+            (-0.32, 0.32),
+            (0.0, 0.16),
+            0.012,
+            true,
+            palette::AMBER,
+        );
         self.sand.draw(canvas, f64::from(CELL), &COLORS);
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             if let Some(c) = self.ball(k) {
                 canvas.ball(
                     Vec3::from(c.position.map(f64::from)),
                     f64::from(BALL),
-                    palette::STEEL,
+                    palette::cycle(3 * (k + 1)),
                 );
                 canvas.text(format!(
                     "{name} bore {:5.1} mm  ball {:+5.2} m/s  flank {:4.1} deg  wall above centre {:4.1} deg",

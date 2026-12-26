@@ -1,5 +1,5 @@
 use crate::harness::car::{self, Machine, MachineSpec};
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::{SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::WheelDesc;
@@ -174,7 +174,6 @@ struct Rig {
     clearance: f64,
     pin_gap: f64,
     trail: Vec<[Vec3; 2]>,
-    chase: Chase,
 }
 
 fn trailer_wheels(world: &mut RigidWorld, trailer: BodyHandle, pin: Vec3) -> Result<Vehicle> {
@@ -282,7 +281,6 @@ fn build() -> Result<Box<dyn Scene>> {
         clearance: f64::INFINITY,
         pin_gap: 0.0,
         trail: Vec::new(),
-        chase: Chase::new(Vec3::new(-2.0, 1.2, 0.0), 0.9),
     };
     for _ in 0..120 {
         rig.advance(VehicleInput::default(), 1.0 / 120.0)?;
@@ -341,6 +339,13 @@ impl Rig {
         self.pin_pose()
             .transform_point(-Vec3::X * TRAILER_BASE)
             .with_y(0.0)
+    }
+
+    /// Point the camera follows: above the middle between bumper and rear doors.
+    fn aim(&self) -> Vec3 {
+        let ahead = self.truck.pose(&self.world).rotation * Vec3::X * 5.0;
+        let doors = self.pin_pose().transform_point(-Vec3::X * 9.0);
+        ((self.truck_axle() + ahead + doors) * 0.5).with_y(1.2)
     }
 
     fn truck_axle(&self) -> Vec3 {
@@ -558,16 +563,11 @@ impl Rig {
 
     fn draw_trailer(&self, canvas: &mut Canvas) {
         let pin = self.pin_pose();
-        let shell = Color32::from_rgb(226, 228, 224);
+        let shell = palette::TEAL;
+        let ribs = palette::mix(shell, palette::IVORY, 0.45);
         outdoor::block(canvas, pin, BOX_AT, BOX_HALF, shell);
         let stripe = Vec3::new(BOX_HALF.x - 0.3, 0.16, BOX_HALF.z + 0.012);
-        outdoor::block(
-            canvas,
-            pin,
-            BOX_AT - Vec3::Y * 0.75,
-            stripe,
-            Color32::from_rgb(42, 116, 148),
-        );
+        outdoor::block(canvas, pin, BOX_AT - Vec3::Y * 0.75, stripe, palette::AMBER);
         for i in 0..11 {
             let x = -BOX_HALF.x + 0.02 + i as f64 * 0.97;
             outdoor::block(
@@ -575,7 +575,7 @@ impl Rig {
                 pin,
                 BOX_AT + Vec3::X * x,
                 Vec3::new(0.03, BOX_HALF.y + 0.02, BOX_HALF.z + 0.025),
-                palette::STEEL,
+                ribs,
             );
         }
         outdoor::block(
@@ -608,26 +608,11 @@ impl Rig {
         }
     }
 
-    fn draw_yard(&self, canvas: &mut Canvas, at: Vec3) {
-        let (reach, low) = (Vec3::new(260.0, 0.0, 260.0), at.with_y(-0.06));
-        outdoor::patch(canvas, low - reach, low + reach, outdoor::GRASS);
-        outdoor::patch(
-            canvas,
-            Vec3::new(-60.0, 0.0, -8.0),
-            Vec3::new(170.0, 0.0, 15.0),
-            outdoor::ASPHALT,
-        );
+    fn draw_yard(&self, canvas: &mut Canvas) {
         for z in [-7.6, 14.6] {
-            canvas.quad(
-                [
-                    Vec3::new(-60.0, car::MARK, z - 0.08),
-                    Vec3::new(170.0, car::MARK, z - 0.08),
-                    Vec3::new(170.0, car::MARK, z + 0.08),
-                    Vec3::new(-60.0, car::MARK, z + 0.08),
-                ],
-                Vec3::new(0.0, -1.0, z),
-                palette::IVORY,
-            );
+            let half = Vec3::new(0.0, 0.0, 0.08);
+            let (a, b) = (Vec3::new(-60.0, 0.0, z), Vec3::new(170.0, 0.0, z));
+            car::paint_strip(canvas, a - half, b + half, palette::SKY);
         }
         for i in 0..CONES {
             outdoor::cone(canvas, cone(i), 0.75);
@@ -635,16 +620,9 @@ impl Rig {
         let back = DOCK - (BOX_HALF.x + 4.1 - TRAILER_BASE) - 0.25;
         for side in [-1.0, 1.0] {
             let z = DOCK_LANE + side * 1.75;
-            canvas.quad(
-                [
-                    Vec3::new(back, car::MARK, z - 0.07),
-                    Vec3::new(back + 16.0, car::MARK, z - 0.07),
-                    Vec3::new(back + 16.0, car::MARK, z + 0.07),
-                    Vec3::new(back, car::MARK, z + 0.07),
-                ],
-                Vec3::new(back, -1.0, z),
-                palette::AMBER,
-            );
+            let half = Vec3::new(0.0, 0.0, 0.07);
+            let (a, b) = (Vec3::new(back, 0.0, z), Vec3::new(back + 16.0, 0.0, z));
+            car::paint_strip(canvas, a - half, b + half, palette::AMBER);
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(back - 0.15, 0.75, z)),
                 Vec3::new(0.15, 0.75, 0.3),
@@ -654,7 +632,7 @@ impl Rig {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(back - 3.3, 0.6, DOCK_LANE)),
             Vec3::new(3.0, 0.6, 3.4),
-            outdoor::CONCRETE,
+            palette::mix(palette::GRAPHITE, palette::STEEL, 0.4),
         );
     }
 }
@@ -672,13 +650,12 @@ impl Scene for Rig {
         let (a, b) = rigid::joint_anchors(&self.world, self.kingpin)?;
         self.pin_gap = self.pin_gap.max(a.distance(b));
         self.trail.push([self.truck_axle(), self.trailer_axle()]);
-        let middle = (self.truck_axle() + self.trailer_axle()) * 0.5 + Vec3::Y * 1.2;
-        self.chase.follow(middle, dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.draw_yard(canvas, self.chase.at);
+        canvas.tile = Some(tile::VEHICLE);
+        self.draw_yard(canvas);
         for (k, colour) in [(0, palette::CORAL), (1, palette::SKY)] {
             for pair in self.trail.windows(2) {
                 let [a, b] = [pair[0][k], pair[1][k]].map(|p| p.with_y(1.5 * car::MARK));
@@ -712,11 +689,11 @@ impl Scene for Rig {
             Leg::Docked => "docked",
         });
         canvas.text("red: truck rear axle   blue: trailer axle");
+        canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.01 * self.time,
                 ..view
             },

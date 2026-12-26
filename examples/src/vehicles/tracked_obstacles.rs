@@ -1,4 +1,4 @@
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::tracked::{self, Tracked, TrackedSpec};
 use molla_solvers::tracked::TrackedInput;
@@ -32,7 +32,7 @@ const SLOPE: [f64; 4] = [4.6, 7.6, 12.6, 15.6];
 const RAMP: [f64; 2] = [17.8, 23.8];
 const GRADE: f64 = 13.0 * std::f64::consts::PI / 180.0;
 const TOP: f64 = 6.0;
-const BODY: Color32 = Color32::from_rgb(118, 132, 84);
+const BODY: Color32 = palette::TEAL;
 
 struct Crossing {
     world: RigidWorld,
@@ -45,7 +45,6 @@ struct Crossing {
     slope_roll: Vec<f64>,
     slope_drift: f64,
     ramp_torque: (f64, usize),
-    chase: Chase,
 }
 
 /// Solids of the course as convex corner clouds: the banks, the side slope and the ramp.
@@ -126,7 +125,6 @@ fn build() -> Result<Box<dyn Scene>> {
         slope_roll: Vec::new(),
         slope_drift: 0.0,
         ramp_torque: (0.0, 0),
-        chase: Chase::new(Vec3::new(START + 0.5, 0.8, 0.0), 0.7),
     }))
 }
 
@@ -174,7 +172,7 @@ impl Crossing {
                 canvas,
                 Vec3::new(x0, 0.0, -far),
                 Vec3::new(x1, 0.0, far),
-                outdoor::GRASS,
+                outdoor::TILE,
             );
         }
         let [x0, x1] = DITCH;
@@ -182,20 +180,22 @@ impl Crossing {
             canvas,
             Vec3::new(x0, -DITCH_DEPTH, -far),
             Vec3::new(x1, -DITCH_DEPTH, far),
-            outdoor::EARTH,
+            outdoor::TILE,
         );
-        for (x, out) in [(x0, -1.0), (x1, 1.0)] {
-            canvas.quad(
-                [
-                    Vec3::new(x, 0.0, -far),
-                    Vec3::new(x, 0.0, far),
-                    Vec3::new(x, -DITCH_DEPTH, far),
-                    Vec3::new(x, -DITCH_DEPTH, -far),
-                ],
-                Vec3::new(x + out, -0.4, 0.0),
-                outdoor::EARTH,
-            );
-        }
+        outdoor::tiled(canvas, |canvas| {
+            for (x, out) in [(x0, -1.0), (x1, 1.0)] {
+                canvas.quad(
+                    [
+                        Vec3::new(x, 0.0, -far),
+                        Vec3::new(x, 0.0, far),
+                        Vec3::new(x, -DITCH_DEPTH, far),
+                        Vec3::new(x, -DITCH_DEPTH, -far),
+                    ],
+                    Vec3::new(x + out, -0.4, 0.0),
+                    outdoor::TILE,
+                );
+            }
+        });
         for x in LOGS {
             let half = Vec3::Z * HALF_WIDTH;
             let centre = Vec3::new(x, LOG_CENTRE, 0.0);
@@ -209,7 +209,7 @@ impl Crossing {
             );
         }
         for points in &self.solids[2..] {
-            draw_solid(canvas, points, outdoor::EARTH);
+            draw_solid(canvas, points, outdoor::TILE);
         }
     }
 
@@ -313,20 +313,22 @@ fn draw_solid(canvas: &mut Canvas, points: &[Vec3], colour: Color32) {
     let [la, ra, ua, va, lb, rb, ub, vb] = std::array::from_fn(|i| points[i]);
     let inside = points.iter().copied().sum::<Vec3>() / points.len() as f64;
     if ua.y + vb.y >= va.y + ub.y {
-        outdoor::soil(canvas, [ua, va, vb], colour);
-        outdoor::soil(canvas, [ua, vb, ub], colour);
+        outdoor::slab(canvas, [ua, va, vb], colour);
+        outdoor::slab(canvas, [ua, vb, ub], colour);
     } else {
-        outdoor::soil(canvas, [ua, va, ub], colour);
-        outdoor::soil(canvas, [va, vb, ub], colour);
+        outdoor::slab(canvas, [ua, va, ub], colour);
+        outdoor::slab(canvas, [va, vb, ub], colour);
     }
-    for q in [
-        [la, ua, ub, lb],
-        [ra, va, vb, rb],
-        [la, ra, va, ua],
-        [lb, rb, vb, ub],
-    ] {
-        canvas.quad(q, inside, colour);
-    }
+    outdoor::tiled(canvas, |canvas| {
+        for q in [
+            [la, ua, ub, lb],
+            [ra, va, vb, rb],
+            [la, ra, va, ua],
+            [lb, rb, vb, ub],
+        ] {
+            canvas.quad(q, inside, colour);
+        }
+    });
 }
 
 impl Scene for Crossing {
@@ -363,13 +365,14 @@ impl Scene for Crossing {
             self.slope_roll.push(roll);
             self.slope_drift = self.slope_drift.max(at.z.abs());
         }
-        self.chase
-            .follow(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0), dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.draw_course(canvas, self.chase.at);
+        canvas.tile = Some(tile::VEHICLE);
+        canvas.relief = true;
+        let at = self.carrier.pose(&self.world).position;
+        self.draw_course(canvas, at);
         self.draw_carrier(canvas);
         let (pitch, roll) = self.angles();
         let speed = self.carrier.planar(&self.world)[0];
@@ -393,11 +396,11 @@ impl Scene for Crossing {
                 self.grade_torque()
             ));
         }
+        canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.02 * self.time,
                 ..view
             },

@@ -211,6 +211,8 @@ fn add_root_rates(
 /// added to its end rates, at `input`. With a `trace`, the centre of mass
 /// advances along the stages while the corrections leave the articulation's
 /// end rates as the trace recorded them, and by the end momentum otherwise.
+/// An articulation in `refinement` takes the impulse and the centre's advance
+/// recorded there in the place of a trace.
 pub(crate) fn transport(
     model: &Model,
     input: &State,
@@ -219,6 +221,7 @@ pub(crate) fn transport(
     position_reference: Option<&State>,
     selected: Option<&[bool]>,
     trace: Option<&crate::featherstone::StagedTrace>,
+    refinement: &crate::featherstone::Refinement,
 ) -> Result<()> {
     if !dt.is_finite() || dt <= 0.0 {
         return Err(Error::Solver(
@@ -315,6 +318,13 @@ pub(crate) fn transport(
             // Corrected rates move the centre by the end momentum, as they move the joints.
             let rates = output.joint_qd.host()?;
             advance = (rates[dofs.clone()] == trace.rates[dofs.clone()]).then_some(linear);
+        } else if let Some(refined) = refinement.of(art) {
+            let mut reached = input_rates.to_vec();
+            reached[dofs.clone()].copy_from_slice(&refined.rates);
+            let corrected = derivative - wrench(input, &change(&reached))?;
+            derivative = corrected + refined.impulse.scale(1.0 / dt);
+            advance = (output.joint_qd.host()?[dofs.clone()] == refined.rates[..])
+                .then_some(before.momentum.linear + refined.advance);
         }
         let mut target = before.momentum + derivative.scale(dt);
         let mut drift_center = before.center;

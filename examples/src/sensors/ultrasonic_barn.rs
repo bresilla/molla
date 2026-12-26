@@ -8,11 +8,11 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "ultrasonic_barn",
-    about: "A farm robot drives down a barn aisle by ultrasound and stops one metre short of the gate.",
+    about: "A farm robot drives down a barn aisle by ultrasound and stops 1 m from the gate.",
     look_for: "each cone ends at its first echo above the threshold, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo dips under the threshold as posts pass; the waterfalls show each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
     view: View::Orbit {
-        start: camera([5.0, 0.6, 0.0], 12.5, -0.6, 0.9),
-        rate: 0.04,
+        start: camera([5.6, 0.6, 0.0], 17.0, -0.6, 0.85),
+        rate: 0.01,
     },
     seconds: 14.0,
     limits: Limits::DEFAULT,
@@ -76,7 +76,7 @@ fn build() -> Result<Box<dyn Scene>> {
             boxed(Vec3::new(8.0, 1.2, 0.08)),
             MaterialClass::Wood,
         )?;
-        colours.push((wall, palette::mix(palette::BRICK, palette::GRAPHITE, 0.4)));
+        colours.push((wall, palette::SKY));
     }
     for i in 0..7 {
         for z in [-1.9, 1.9] {
@@ -90,7 +90,7 @@ fn build() -> Result<Box<dyn Scene>> {
                 },
                 MaterialClass::Wood,
             )?;
-            colours.push((post, palette::SAND));
+            colours.push((post, palette::VIOLET));
         }
     }
     for (x, z) in [(3.0, -2.25), (5.2, 2.25), (6.0, -2.25), (9.0, 2.25)] {
@@ -111,7 +111,7 @@ fn build() -> Result<Box<dyn Scene>> {
         boxed(Vec3::new(0.04, 0.6, 1.8)),
         MaterialClass::Wood,
     )?;
-    colours.push((gate, palette::mix(palette::BRICK, palette::SAND, 0.5)));
+    colours.push((gate, palette::CORAL));
     let cow = fixed_shape(
         &mut world,
         &mut surfaces,
@@ -119,7 +119,7 @@ fn build() -> Result<Box<dyn Scene>> {
         boxed(Vec3::new(0.75, 0.5, 0.3)),
         MaterialClass::Flesh,
     )?;
-    colours.push((cow, palette::IVORY));
+    colours.push((cow, palette::BRICK));
     let robot = world.scene.insert_body(BodyDesc {
         kind: BodyKind::Kinematic,
         params: molla_sim::BodyParams::new()

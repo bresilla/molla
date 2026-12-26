@@ -1,4 +1,4 @@
-//! Long scene: a full run takes about 16 minutes of CPU time.
+//! Long scene: a full run takes about 17 minutes of CPU time.
 
 use crate::harness::prelude::*;
 use crate::harness::soft::{SoftWorld, SolidBlock};
@@ -273,7 +273,7 @@ impl Scene for SoftGripper {
                 hub - Vec3::Y * 0.02,
                 hub + Vec3::Y * 0.03,
                 0.035,
-                palette::STEEL,
+                palette::VIOLET,
             );
             canvas.cylinder(hub, Vec3::new(hub.x, 0.84, hub.z), 0.014, palette::STEEL);
             let ball = self.world.pose(self.balls[gripper]);
@@ -283,13 +283,13 @@ impl Scene for SoftGripper {
             canvas.cuboid(
                 Transform::from_translation(at),
                 Vec3::new(0.035, 0.5 * STAND, 0.035),
-                palette::STEEL,
+                palette::VIOLET,
             );
         }
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, 0.858, offset.z)),
             Vec3::new(0.42, 0.018, 0.03),
-            palette::STEEL,
+            palette::VIOLET,
         );
         let (down, out) = self.load(0).unwrap_or((f64::NAN, f64::NAN));
         canvas.text(format!(
@@ -306,7 +306,7 @@ impl Scene for SoftGripper {
                 ""
             }
         ));
-        canvas.text(format!("rough ball slipped    {:6.2} mm", 1e3 * self.slip));
+        canvas.text(format!("rough ball crept      {:6.2} mm", 1e3 * self.slip));
         canvas.text(format!(
             "slick ball left behind {:5.0} mm",
             -1e3 * self.ride(1)

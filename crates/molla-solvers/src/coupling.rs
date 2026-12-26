@@ -525,9 +525,11 @@ pub fn static_fluid_samples(world: &RigidWorld, spacing: Real) -> Result<Vec<[f3
 /// Couples [`crate::sph::SphSimulation`] rigid bodies to [`RigidWorld`] bodies:
 /// body `i` of the simulation follows `bodies[i]`. Under the DFSPH solver
 /// each fluid substep of [`Self::step`] is one [`RigidWorld::begin_coupled_step`]
-/// of the world: every density iteration solves the world's step, its
-/// contacts and joints included, under the fluid's impulse so far, the
-/// fluid sees the bodies' answer, and the world commits the last one. Under
+/// of the world, which solves the world's step, its contacts and joints
+/// included, under the fluid's impulse whenever the density solve asks
+/// (see [`crate::sph::SphSimulation::step_coupled`]); the fluid moves the
+/// bodies on the world's answers and its prediction from them, and the
+/// world commits the last answer. Under
 /// WCSPH the fluid runs on the bodies' current state and the world then
 /// steps once under the mean fluid wrench.
 #[cfg(feature = "gpu")]
@@ -646,6 +648,8 @@ fn set_fluid_body(body: &mut crate::sph::SphRigidBody, state: &BodyState) {
     body.com = state.com();
     body.linear_velocity = state.linear_velocity;
     body.angular_velocity = state.angular_velocity;
+    body.inverse_mass = state.inverse_mass;
+    body.inverse_inertia = state.inverse_inertia;
 }
 
 /// Area of `geometry` projected on the plane normal to the unit `direction`,

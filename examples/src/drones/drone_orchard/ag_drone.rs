@@ -2,18 +2,19 @@ use super::{
     draw::{Surface, Triangle},
     orchard_spray::nozzle_local,
 };
+use crate::harness::look::palette;
 use eframe::egui::Color32;
 use molla_math::{Quat, Vec3};
 use molla_solvers::airflow::Quadrotor;
 use std::sync::OnceLock;
 
-const FRAME: Color32 = Color32::from_rgb(43, 48, 52);
-const SHELL: Color32 = Color32::from_rgb(116, 125, 124);
+const FRAME: Color32 = palette::GRAPHITE;
+const SHELL: Color32 = palette::CORAL;
 const TANK: Color32 = Color32::from_rgb(219, 223, 211);
 const RUBBER: Color32 = Color32::from_rgb(22, 27, 29);
 const METAL: Color32 = Color32::from_rgb(142, 153, 161);
-const SAFETY: Color32 = Color32::from_rgb(218, 145, 43);
-const HOSE: Color32 = Color32::from_rgb(38, 104, 115);
+const SAFETY: Color32 = palette::AMBER;
+const HOSE: Color32 = palette::SKY;
 const GLASS: Color32 = Color32::from_rgb(22, 44, 54);
 
 fn face(out: &mut Vec<Triangle>, p: [Vec3; 3], color: Color32, normals: Option<[Vec3; 3]>) {

@@ -1,3 +1,4 @@
+use super::props::sand_bed;
 use crate::harness::prelude::*;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Medium};
 use molla_sensors::sonar::{ImagingSonar, ImagingSonarSpec, SideScan, SonarImage};
@@ -10,8 +11,8 @@ pub const SPEC: Spec = Spec {
     about: "An underwater robot maps a seabed with rocks, a pipe and a wreck, using sound.",
     look_for: "in the fan, bright returns on the faces turned to the sonar with dark acoustic shadows behind them, from the rocks, the pipe and at the end the wreck; the fan is dark nearer than the seabed, where only the water column lies; the side-scan waterfall scrolls the seabed past with the rocks bright on their near side and shadowed behind, and the pipe crossing at the end; its black middle band is the water column under the ROV.",
     view: View::Orbit {
-        start: camera([10.0, 1.0, 0.0], 22.0, -0.7, 0.6),
-        rate: 0.03,
+        start: camera([9.0, 0.5, 0.0], 30.0, -0.75, 0.6),
+        rate: 0.01,
     },
     seconds: 16.0,
     limits: Limits::DEFAULT,
@@ -96,7 +97,7 @@ fn build() -> Result<Box<dyn Scene>> {
             MaterialClass::Rock,
             frequency,
         )?;
-        colours.push((rock, palette::STEEL));
+        colours.push((rock, palette::VIOLET));
     }
     let pipe = fixed_shape(
         &mut world,
@@ -258,11 +259,7 @@ impl Scene for SonarSurvey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(14.0, 0.0, 0.0)),
-            Vec3::new(20.0, 0.01, 10.0),
-            palette::SAND,
-        );
+        sand_bed(canvas, Vec3::X * 14.0, (20.0, 12.6), palette::SAND);
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)
