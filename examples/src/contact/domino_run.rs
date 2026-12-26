@@ -224,13 +224,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn spiral_places_neighbours_one_pitch_apart_along_the_tangent() {
+    fn spiral_places_neighbours_one_pitch_apart_and_half_a_turn_off_the_tangent() {
         for i in 0..COUNT - 1 {
             let (a, yaw) = spiral(i as f64 * PITCH);
-            let (b, _) = spiral((i + 1) as f64 * PITCH);
-            assert!(((b - a).length() / PITCH - 1.0).abs() < 0.01, "{i}");
-            let tangent = Quat::from_rotation_y(yaw) * Vec3::X;
-            assert!(tangent.dot((b - a).normalize()) > 0.1f64.cos());
+            let (b, next) = spiral((i + 1) as f64 * PITCH);
+            assert!(((b - a).length() / PITCH - 1.0).abs() < 0.003, "{i}");
+            let along = |yaw: f64| Quat::from_rotation_y(yaw) * Vec3::X;
+            let turn = along(yaw).dot(along(next)).acos();
+            let off = along(yaw).dot((b - a).normalize()).acos();
+            assert!((off - 0.5 * turn).abs() < 2e-3, "{i}");
         }
         assert!(spiral(COUNT as f64 * PITCH).0.length() > INNER * 0.9);
     }
