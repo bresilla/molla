@@ -5,7 +5,7 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 pub const SPEC: Spec = Spec {
     name: "sand_plough",
     about: "A driven blade 30 cm wide cuts a 10 cm deep furrow through dry sand.",
-    look_for: "a wedge of sand breaks loose ahead of the blade and spills to both sides as berms, bending the coloured stripes; the draught climbs with the pile of sand the blade pushes along, as the McKyes-Ali narrow-blade formula loaded with that pile says.",
+    look_for: "a wedge of sand breaks loose ahead of the blade and spills to both sides as berms, bending the coloured stripes; the draught climbs with the pile of sand the blade pushes along, in step with the McKyes-Ali formula for a blade loaded with that pile.",
     view: View::Orbit {
         start: camera([0.95, 0.18, 0.0], 2.25, 0.75, 0.42),
         rate: 0.03,
