@@ -181,7 +181,6 @@ impl Scene for DominoRun {
             None => canvas.text("wave speed         starting"),
         }
         canvas.text(format!("published        {:5.2} m/s", PUBLISHED * unit));
-        canvas.text(self.landings.text());
     }
 
     fn sample(&self) -> Result<Sample> {
