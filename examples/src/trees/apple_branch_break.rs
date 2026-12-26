@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 pub const SPEC: Spec = Spec {
     name: "apple_branch_break",
     about: "A growing pull bends an apple limb down and away from the trunk until its wood fails.",
-    look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy and the camera follows it down to the floor.",
+    look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy and the camera follows it down to the floor with the trunk still in frame.",
     view: View::Fixed(camera(
         [-0.17, 1.85, 0.0],
-        2.3,
+        2.6,
         std::f64::consts::PI + 0.3,
         0.12,
     )),
@@ -28,8 +28,8 @@ const SLOW: f64 = 4.0;
 const LEAD: f64 = 0.5;
 /// Simulated time the snap burst stays drawn (s).
 const BURST: f64 = 0.3;
-/// Time constant of the camera following the limb and the piece (s of video).
-const FOLLOW: f64 = 0.25;
+/// Camera target after the snap, as a share of the way from the trunk to the piece.
+const BETWEEN: f64 = 0.3;
 /// Lowest camera target height, which keeps the floor in frame (m).
 const LOW: f64 = 0.55;
 
@@ -82,8 +82,6 @@ struct BranchBreak {
     slow_from: f64,
     /// Centre of the fracture faces on the piece at the snap.
     snap_point: Option<Vec3>,
-    /// Camera target, eased each frame.
-    focus: Vec3,
 }
 
 /// A rehearsal run finds the snap time, so slow motion can start before it;
@@ -119,7 +117,6 @@ impl BranchBreak {
             swing: Vec::new(),
             slow_from: f64::INFINITY,
             snap_point: None,
-            focus: Vec3::NAN,
         })
     }
 
@@ -138,27 +135,18 @@ impl BranchBreak {
         Ok(self.break_time.unwrap_or(f64::INFINITY))
     }
 
-    /// Ease the camera target toward the loaded limb, then the broken piece, never so low
-    /// that the floor leaves the frame.
-    fn follow(&mut self, frame: f64) {
+    /// Camera subject and its aim: the loaded limb, then a point between the trunk and the
+    /// falling piece, never so low that the floor leaves the frame.
+    fn aim(&self) -> Option<(u32, Vec3)> {
         let piece = self.piece();
-        let goal = match self.phase {
-            Phase::Settling | Phase::Loading => self
-                .tree
-                .model
-                .fiber(self.loaded)
-                .map(|f| f.center() + Vec3::Y * 0.1),
-            _ => (!piece.is_empty()).then(|| centre(&piece).0),
-        };
-        let Some(goal) = goal else {
-            return;
-        };
-        let goal = Vec3::new(goal.x, goal.y.max(LOW), goal.z);
-        self.focus = if self.focus.is_finite() {
-            self.focus + (goal - self.focus) * (1.0 - (-frame / FOLLOW).exp())
+        let (subject, aim) = if piece.is_empty() {
+            let limb = self.tree.model.fiber(self.loaded)?.center();
+            (0, limb + Vec3::Y * 0.1)
         } else {
-            goal
+            let at = centre(&piece).0;
+            (1, Vec3::new(BETWEEN * at.x, at.y, BETWEEN * at.z))
         };
+        Some((subject, aim.with_y(aim.y.max(LOW))))
     }
 
     fn rooted(&self) -> Vec<u64> {
@@ -325,7 +313,6 @@ impl Scene for BranchBreak {
         if self.break_time.is_some() {
             self.swing.push((self.tree.time, self.rooted_speed()));
         }
-        self.follow(frame);
         Ok(())
     }
 
@@ -333,7 +320,10 @@ impl Scene for BranchBreak {
         canvas
             .triangles
             .extend(branch_draw::wood(&self.tree.model, false));
-        canvas.focus = self.focus.is_finite().then_some(self.focus);
+        if let Some((subject, aim)) = self.aim() {
+            canvas.subject = subject;
+            canvas.focus = Some(aim);
+        }
         let since = self.break_time.map_or(f64::NAN, |t| self.tree.time - t);
         if let Some(point) = self.snap_point.filter(|_| since < BURST) {
             burst(canvas, point, 0.03 + 0.2 * since, palette::CORAL);
@@ -373,8 +363,8 @@ impl Scene for BranchBreak {
         }
         if self.fall.len() >= FIT_FRAMES {
             let (raw, corrected) = self.fall_acceleration();
-            canvas.text(format!("fall       {raw:6.2} m/s^2"));
-            canvas.text(format!("with drag  {corrected:6.2} m/s^2"));
+            canvas.text(format!("fall           {raw:6.2} m/s^2"));
+            canvas.text(format!("fall, no drag  {corrected:6.2} m/s^2"));
         }
     }
 

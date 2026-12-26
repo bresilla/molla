@@ -227,11 +227,8 @@ impl Scene for Trot {
                 );
             }
         }
-        canvas.focus = Some(Vec3::new(
-            self.robot.view.x + 0.05,
-            0.25 + 0.6 * (self.robot.view.y - 0.32),
-            0.0,
-        ));
+        let at = self.robot.trunk_pose().position;
+        canvas.focus = Some(Vec3::new(at.x + 0.05, 0.25 + 0.6 * (at.y - 0.32), 0.0));
         let peak = self
             .robot
             .legs
