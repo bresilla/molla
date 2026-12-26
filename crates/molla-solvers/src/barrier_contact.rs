@@ -1004,10 +1004,10 @@ impl BarrierShell {
         )
     }
 
-    /// Strain-limit barrier band and stiffness for a spring: the gap
-    /// is `limit − strain` (dimensionless), the activation band the
-    /// last 20% of the allowed over-strain, κ_s from the spring's own
-    /// stiffness (`k·rest²` is the energy scale of a unit strain).
+    /// b, b', b'' of the strain-limit barrier of a spring at `strain`: the log barrier
+    /// `−(κ/d̂)(g − d̂)² ln(g/d̂)` of the gap `g = limit − strain` over the last 20% of the
+    /// allowed over-strain `d̂`, with κ = `strain_barrier_scale·k·rest²`; infinite at and past
+    /// the limit.
     fn strain_barrier_terms(&self, s: &BarrierSpring, strain: Real) -> (Real, Real, Real) {
         let Some(limit) = self.params.strain_limit else {
             return (0.0, 0.0, 0.0);
@@ -1019,8 +1019,19 @@ impl BarrierShell {
         }
         let gap = limit - strain;
         let band = 0.2 * (limit - 1.0).max(1.0e-6);
-        let kappa = self.params.strain_barrier_scale * s.k * s.rest * s.rest;
-        Self::barrier_with(gap, band, kappa)
+        let kappa = self.params.strain_barrier_scale * s.k * s.rest * s.rest / band;
+        if gap >= band {
+            return (0.0, 0.0, 0.0);
+        }
+        if gap <= 0.0 {
+            return (Real::INFINITY, 0.0, 0.0);
+        }
+        let (u, ln) = (gap - band, (gap / band).ln());
+        (
+            -kappa * u * u * ln,
+            -kappa * (2.0 * u * ln + u * u / gap),
+            -kappa * (2.0 * ln + 4.0 * u / gap - u * u / (gap * gap)),
+        )
     }
 
     /// Incremental potential at `x` (with predicted target `x_tilde`).
@@ -1224,7 +1235,7 @@ impl BarrierShell {
             tangents: (0..self.elastic_elements.len())
                 .map(|i| self.material_response(i, x, projected))
                 .collect::<Result<_>>()?,
-            pairs: self.pair_blocks(x, h, pairs, true),
+            pairs: self.pair_blocks(x, h, pairs, projected),
             projected,
         })
     }
@@ -1387,15 +1398,16 @@ impl BarrierShell {
         let mut alpha: Real = 1.0;
         // (Pinned vertices never move — p is zero on their rows — so
         // their below-surface anchors cannot truncate the step.)
-        // HARD strain bound: truncate any step that would cross the
-        // limit. Conservative: |Δstrain| ≤ |p_b − p_a|/rest.
+        // Hard strain bound: 0.9 of the step at which a spring first reaches its limit length.
         if let Some(limit) = self.params.strain_limit {
             for s in &self.springs {
-                let len = (x[s.b as usize] - x[s.a as usize]).length();
-                let gap = limit - len / s.rest;
-                let rate = (p[s.b as usize] - p[s.a as usize]).length() / s.rest;
-                if rate > 0.0 && gap > 0.0 {
-                    alpha = alpha.min(0.9 * gap / rate);
+                let d = x[s.b as usize] - x[s.a as usize];
+                let q = p[s.b as usize] - p[s.a as usize];
+                let reach = limit * s.rest;
+                let (c, qq) = (d.length_squared() - reach * reach, q.length_squared());
+                if c < 0.0 && qq > 0.0 {
+                    let b = d.dot(q);
+                    alpha = alpha.min(0.9 * -c / (b + (b * b - qq * c).sqrt()));
                 }
             }
         }
