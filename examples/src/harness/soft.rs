@@ -12,6 +12,7 @@ use molla_sim::{
     TetMeshId, soft_crossings,
 };
 use molla_solvers::{Solver, VbdSolver};
+use std::collections::HashSet;
 use std::ops::Range;
 
 /// Air density at sea level (kg/m^3).
@@ -286,6 +287,7 @@ impl SolidBlock {
     ) -> Result<SpatialVector> {
         let (ids, inverse) = (model.tet_indices.host()?, model.tet_dm_inv.host()?);
         let start = model.tet_mesh_offsets.host()?[self.mesh.index()] as usize;
+        let nodes: HashSet<usize> = nodes.iter().copied().collect();
         let mut total = SpatialVector::ZERO;
         for (t, (f, volume)) in self.strains(model, q)?.enumerate() {
             let t = start + t;

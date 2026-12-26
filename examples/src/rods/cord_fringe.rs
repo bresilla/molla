@@ -6,7 +6,7 @@ use molla_solvers::VbdSolver;
 use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
-    name: "hair_strands",
+    name: "cord_fringe",
     about: "A fringe of 90 cords is shaken from its rail; half of it sweeps over a ball.",
     look_for: "the fringe swings as one curtain, parts around the ball, and settles; the free cords swing at the period of a hanging chain and no cord gets longer.",
     view: View::Orbit {
@@ -55,7 +55,7 @@ fn rail(time: f64) -> (f64, f64) {
     (STROKE * s, STROKE * rate * c)
 }
 
-struct Hair {
+struct Fringe {
     world: SoftWorld,
     strands: Vec<Vec<usize>>,
     worst_stretch: f64,
@@ -92,7 +92,7 @@ fn build() -> Result<Box<dyn Scene>> {
         .with_iterations(16)
         .with_contact_stiffness(2.0e3)
         .with_contact_damping(0.2);
-    Ok(Box::new(Hair {
+    Ok(Box::new(Fringe {
         world: SoftWorld::new(b.build()?, solver)?,
         strands,
         worst_stretch: 0.0,
@@ -102,7 +102,7 @@ fn build() -> Result<Box<dyn Scene>> {
     }))
 }
 
-impl Hair {
+impl Fringe {
     fn length_error(&self) -> f64 {
         let q = self.world.points();
         self.strands
@@ -134,7 +134,7 @@ impl Hair {
     }
 }
 
-impl Scene for Hair {
+impl Scene for Fringe {
     fn step(&mut self, dt: f64) -> Result<()> {
         for _ in 0..(dt / DT).round() as usize {
             let (x, speed) = rail(self.world.time + DT);
