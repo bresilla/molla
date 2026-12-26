@@ -613,7 +613,7 @@ impl Fleet {
         vec![
             Check::at_least("arms in a state of their own", a.distinct as f64, count, ""),
             Check::at_least(
-                format!("targets reached of {} due", a.due),
+                format!("targets held to the end of the rest, of {} due", a.due),
                 a.reached as f64,
                 a.due as f64,
                 "",
