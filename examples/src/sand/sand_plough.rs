@@ -160,6 +160,29 @@ impl Plough {
         [sum(|d| d.least), sum(|d| d.narrow[1])].map(|theory| sum(|d| d.force) / theory)
     }
 
+    /// Part of the draught's rise from the first to the last of [`CUTS`] that the formula with its
+    /// pile leaves open: the spread of their ratio against the rise, both as logarithms.
+    fn unexplained(&self) -> f64 {
+        let ratio = CUTS.map(|cut| self.ratios(cut)[1]);
+        let mean = |cut: (f64, f64)| {
+            let used = self.draught.iter();
+            let used: Vec<f64> = used
+                .filter(|d| (cut.0..cut.1).contains(&d.travel))
+                .map(|d| d.force)
+                .collect();
+            used.iter().sum::<f64>() / used.len() as f64
+        };
+        let rise = (mean(CUTS[3]) / mean(CUTS[0])).ln();
+        let (low, high) = ratio
+            .iter()
+            .fold((f64::INFINITY, 0.0f64), |(l, h), r| (l.min(*r), h.max(*r)));
+        if rise > 0.0 && ratio.iter().all(|r| r.is_finite()) {
+            (high / low).ln() / rise
+        } else {
+            f64::NAN
+        }
+    }
+
     /// Weight (N) of the sand above the bed's surface within each [`RING`] of distance ahead of
     /// the blade: straight ahead of its face, and with the crescents beside it.
     fn pile(&self) -> [Vec<f64>; 2] {
@@ -280,7 +303,7 @@ impl Scene for Plough {
             let [low, high] = d.narrow;
             canvas.text(format!("travel          {:5.2} m", d.travel));
             canvas.text(format!("draught         {:5.0} N", d.force.round() + 0.0));
-            canvas.text(format!("in theory       {low:5.0} to {high:.0} N"));
+            canvas.text(format!("theory with pile{low:5.0} to {high:.0} N"));
         }
     }
 
@@ -313,6 +336,12 @@ impl Scene for Plough {
             ));
         }
         checks.extend([
+            Check::at_most(
+                "rise of the draught the pile leaves unexplained",
+                100.0 * self.unexplained(),
+                25.0,
+                "%",
+            ),
             Check::at_least("furrow left behind the blade", 1e3 * furrow, 20.0, "mm"),
             Check::at_least("berm beside it", 1e3 * berm, 10.0, "mm"),
         ]);
