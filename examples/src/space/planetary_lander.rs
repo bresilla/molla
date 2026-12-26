@@ -455,7 +455,7 @@ impl Scene for Landing {
         }
         let accents = [palette::TEAL, palette::VIOLET, palette::CORAL];
         for (lander, accent) in self.landers.iter().zip(accents) {
-            lander.draw(&self.world, canvas, accent);
+            canvas.hero(|canvas| lander.draw(&self.world, canvas, accent));
         }
         let last = &self.landers[2];
         if let Ok(pose) = self.world.scene.body_pose(last.body) {
@@ -564,6 +564,7 @@ mod tests {
             scene.braking_off()
         };
         let (right, weak) = (off(CRUSH), off(0.95 * CRUSH));
+        println!("braking distance off by {right:.3} %, with weak cores by {weak:.3} %");
         assert!(right <= 1.0, "off by {right} %");
         assert!(weak > 1.0, "off by {weak} %");
     }

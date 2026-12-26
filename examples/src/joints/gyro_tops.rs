@@ -289,12 +289,10 @@ impl Scene for GyroTops {
             nutation_tilt().to_degrees()
         ));
         let expected = flip_period(nut_rates());
-        match self.mean_flip() {
-            Some(t) => canvas.text(format!(
-                "free body     flips every {t:6.4} s   closed form {expected:6.4}"
-            )),
-            None => canvas.text("free body     waiting for two flips"),
-        }
+        canvas.text(format!(
+            "free body     flips every {} s   closed form {expected:6.4}",
+            reading(self.mean_flip(), 6, 4)
+        ));
         canvas.text(format!(
             "amber rod     its angular momentum, drift {:7.1e}",
             self.nut_drift

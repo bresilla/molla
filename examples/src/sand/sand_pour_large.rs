@@ -73,13 +73,9 @@ impl Scene for PourLarge {
         canvas.rod(Vec3::ZERO, Vec3::Y * board, 0.36, 72, palette::TEAL);
         self.sand.draw(canvas, 0.75 * f64::from(CELL), &LAYERS);
         canvas.text(format!("grains     {:7}", self.sand.grains.len()));
-        if self.time >= POUR {
-            canvas.text("nozzle     off");
-        }
-        match self.flank() {
-            Some(angle) => canvas.text(format!("flank      {angle:7.1} deg")),
-            None => canvas.text("flank       heap too small"),
-        }
+        let state = if self.time < POUR { "open" } else { "off" };
+        canvas.text(format!("nozzle     {state:>7}"));
+        canvas.text(format!("flank      {} deg", reading(self.flank(), 7, 1)));
     }
 
     fn sample(&self) -> Result<Sample> {

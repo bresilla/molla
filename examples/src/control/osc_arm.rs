@@ -465,13 +465,8 @@ impl Scene for OscArm {
         canvas.text(format!("target speed   {:5.2} m/s", self.speed));
         canvas.text(format!("miss now       {:5.2} mm", self.error * 1e3));
         canvas.text(format!("largest miss   {:5.2} mm", self.worst * 1e3));
-        if self.time >= PUSH_AT {
-            canvas.text(format!(
-                "after the push {:5.2} mm   ({:.0} N sideways)",
-                self.push_worst * 1e3,
-                PUSH.length()
-            ));
-        }
+        let pushed = (self.time >= PUSH_AT).then_some(self.push_worst * 1e3);
+        canvas.text(format!("after the push {} mm", reading(pushed, 5, 2)));
     }
 
     fn sample(&self) -> Result<Sample> {

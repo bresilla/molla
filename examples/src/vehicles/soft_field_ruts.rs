@@ -300,11 +300,13 @@ impl Ruts {
         };
         let ring = [(0, 0), (nx - 1, 0), (nx - 1, nz - 1), (0, nz - 1)].map(|(i, k)| corner(i, k));
         let inside = 0.5 * (ring[0] + ring[2]) + Vec3::Y * 0.5 * BED;
-        for i in 0..4 {
-            let (a, b) = (ring[i], ring[(i + 1) % 4]);
-            let up = Vec3::Y * BED;
-            canvas.quad([a, b, b + up, a + up], inside, palette::STEEL);
-        }
+        let up = Vec3::Y * BED;
+        canvas.ground(|canvas| {
+            for i in 0..4 {
+                let (a, b) = (ring[i], ring[(i + 1) % 4]);
+                canvas.quad([a, b, b + up, a + up], inside, palette::STEEL);
+            }
+        });
     }
 }
 
@@ -350,7 +352,7 @@ impl Scene for Ruts {
         canvas.tile = Some(tile::VEHICLE);
         let pose = self.tractor.pose(&self.world);
         canvas.focus = Some(pose.position.with_y(0.3 + BED));
-        self.draw_field(canvas);
+        canvas.ground(|canvas| self.draw_field(canvas));
         self.tractor.draw(&self.world, canvas, palette::LIME);
         self.raise_on_bed(canvas);
         let [v, _, w] = self.tractor.planar(&self.world);

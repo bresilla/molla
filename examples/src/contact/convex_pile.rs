@@ -410,7 +410,7 @@ impl Scene for ConvexPile {
             }
         }
         canvas.text(format!(
-            "{} solids of {} convex pieces",
+            "{:2} solids of {:3} convex pieces",
             self.bodies.len(),
             self.pieces()
         ));

@@ -145,11 +145,15 @@ impl Scene for CollapseGate {
             palette::TEAL,
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        if self.slowdown() > 1.0 {
-            canvas.text(format!("slow motion x{SLOW}"));
-        }
         canvas.text(format!("runout / width {:6.2}", self.runout()));
-        canvas.text(format!("expected       {:6.2}", lube()));
+        let expected = format!("expected       {:6.2}", lube());
+        let slowed = format!("{expected}   slow motion x{SLOW}");
+        canvas.reserve([&*slowed]);
+        canvas.text(if self.slowdown() > 1.0 {
+            slowed
+        } else {
+            expected
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
