@@ -431,7 +431,8 @@ fn paint_film_panel(
             format!("{:2}/12 · {:5.1} kN", t.hooks_engaged, t.clamp_force_kn),
         ),
     ];
-    look::overlay(ui.painter(), rect, caption, &lines, &[], t.time_s);
+    let room = vec![MissionPhase::HardClamping.label().to_string()];
+    look::overlay(ui.painter(), rect, caption, &lines, &[room], t.time_s);
 }
 
 /// Camera of the film: from the side, on both spacecraft, farther away the wider they are apart.
