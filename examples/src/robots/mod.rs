@@ -9,6 +9,7 @@ pub mod legged;
 pub mod parallel_robot;
 pub mod quadruped_walk;
 pub mod robot_sorting_cell;
+pub mod robot_team;
 pub mod tendon_hand;
 pub mod throw_to_target;
 pub mod wheeled_balancer;
@@ -25,4 +26,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&parallel_robot::SPEC),
     Entry::Scene(&throw_to_target::SPEC),
     Entry::Scene(&learned_policy::SPEC),
+    Entry::Scene(&robot_team::SPEC),
 ];
