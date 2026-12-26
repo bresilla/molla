@@ -5,7 +5,7 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 pub const SPEC: Spec = Spec {
     name: "sand_plough",
     about: "A driven blade 30 cm wide cuts a 10 cm deep furrow through dry sand.",
-    look_for: "a wedge of sand breaks loose ahead of the blade and spills to both sides as berms, bending the coloured stripes; the draught settles near the McKyes-Ali narrow-blade formula.",
+    look_for: "a wedge of sand breaks loose ahead of the blade and spills to both sides as berms, bending the coloured stripes; the draught climbs with the pile of sand the blade pushes along, as the McKyes-Ali narrow-blade formula loaded with that pile says.",
     view: View::Orbit {
         start: camera([0.95, 0.18, 0.0], 2.25, 0.75, 0.42),
         rate: 0.03,
@@ -27,15 +27,28 @@ const START: f64 = 0.16;
 const SPEED: f64 = 0.17;
 /// Time over which the blade runs up to speed (s).
 const RAMP: f64 = 0.5;
-/// Blade travel over which the draught is averaged (m).
-const CUT: (f64, f64) = (0.4, 1.2);
+/// Stretches of blade travel over each of which the draught is averaged (m).
+const CUTS: [(f64, f64); 4] = [(0.3, 0.6), (0.6, 0.9), (0.9, 1.2), (1.2, 1.5)];
+/// Width of the rings the pile ahead of the blade is weighed in (m).
+const RING: f64 = 0.01;
 
 struct Plough {
     sand: Sand,
     surface: f64,
     time: f64,
-    /// Blade travel (m) and draught of the whole blade (N).
-    draught: Vec<(f64, f64)>,
+    /// One entry per frame.
+    draught: Vec<Draught>,
+}
+
+/// Draught of the whole blade, and what the formula says under the pile it pushes (N).
+#[derive(Clone, Copy)]
+struct Draught {
+    travel: f64,
+    force: f64,
+    /// A wide blade at the friction angle.
+    least: f64,
+    /// The narrow blade at the friction angle and at its cone's plane-strain angle.
+    narrow: [f64; 2],
 }
 
 fn material() -> GranularMaterial {
@@ -53,26 +66,27 @@ fn travel(t: f64) -> (f64, f64) {
 
 /// Horizontal force of dry soil of friction angle `phi` on an upright blade: the
 /// `N_gamma` term of Reece's earthmoving equation over the weakest failure plane, with the
-/// two side crescents of McKyes and Ali (1977) when `crescents` is set.
-fn blade_formula(phi: f64, crescents: bool) -> f64 {
+/// two side crescents of McKyes and Ali (1977) when `crescents` is set. `pile` is the weight of
+/// loose sand (N) lying on the wedge that reaches a given distance ahead of the blade.
+fn blade_formula(phi: f64, crescents: bool, pile: impl Fn(f64) -> f64) -> f64 {
     let weight = f64::from(material().density) * 9.81;
     let delta = STEEL_FRICTION.atan();
     let width = 2.0 * BLADE.z;
-    let factor = |beta: f64| {
+    let force = |beta: f64| {
         let cot = 1.0 / beta.tan();
         let side = if crescents {
             2.0 * DEPTH * cot / (3.0 * width)
         } else {
             0.0
         };
-        0.5 * cot * (1.0 + side) / (delta.cos() / (beta + phi).tan() - delta.sin())
+        let wedge = 0.5 * weight * DEPTH * DEPTH * width * cot * (1.0 + side);
+        (wedge + pile(DEPTH * cot)) * delta.cos() / (delta.cos() / (beta + phi).tan() - delta.sin())
     };
-    let least = (100..600)
+    (100..600)
         .map(|i| f64::from(i) * 1e-3 * std::f64::consts::FRAC_PI_2)
-        .map(factor)
+        .map(force)
         .filter(|n| *n > 0.0)
-        .fold(f64::INFINITY, f64::min);
-    least * weight * DEPTH * DEPTH * width * delta.cos()
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Blade collider at `centre` moving forwards at `speed`.
@@ -132,15 +146,42 @@ impl Plough {
         (Vec3::new(START + x, self.surface - DEPTH + BLADE.y, 0.0), v)
     }
 
-    /// Mean draught over the cut (N).
-    fn mean(&self) -> Option<f64> {
-        let cut: Vec<f64> = self
-            .draught
-            .iter()
-            .filter(|(x, _)| (CUT.0..CUT.1).contains(x))
-            .map(|(_, f)| *f)
-            .collect();
-        (cut.len() > 10).then(|| cut.iter().sum::<f64>() / cut.len() as f64)
+    /// Mean draught over the travel `cut`, against the wide and the narrow blade of the formula.
+    fn ratios(&self, cut: (f64, f64)) -> [f64; 2] {
+        let used = || {
+            self.draught
+                .iter()
+                .filter(|d| (cut.0..cut.1).contains(&d.travel))
+        };
+        let sum = |f: fn(&Draught) -> f64| used().map(f).sum::<f64>();
+        if used().count() < 10 {
+            return [f64::NAN; 2];
+        }
+        [sum(|d| d.least), sum(|d| d.narrow[1])].map(|theory| sum(|d| d.force) / theory)
+    }
+
+    /// Weight (N) of the sand above the bed's surface within each [`RING`] of distance ahead of
+    /// the blade: straight ahead of its face, and with the crescents beside it.
+    fn pile(&self) -> [Vec<f64>; 2] {
+        let (blade, _) = self.blade();
+        let weight = 2.0 * 9.81 * self.sand.grain_mass();
+        let mut rings = [vec![0.0; 80], vec![0.0; 80]];
+        for g in &self.sand.grains {
+            let p = crate::harness::water::point(g.position);
+            let ahead = p.x - blade.x - BLADE.x;
+            if p.y < self.surface || ahead < 0.0 {
+                continue;
+            }
+            let beside = (p.z.abs() - BLADE.z).max(0.0);
+            let ring = (ahead.hypot(beside) / RING) as usize;
+            if ring < 80 {
+                rings[1][ring] += weight;
+                if beside == 0.0 {
+                    rings[0][ring] += weight;
+                }
+            }
+        }
+        rings
     }
 
     /// Mean surface height of the strip `|z|` in `z` at `x` in the cut behind the blade.
@@ -167,7 +208,19 @@ impl Scene for Plough {
         self.sand.step(dt)?;
         self.time += dt;
         let force = f64::from(self.sand.world.read_wrenches()?[0].force[0]);
-        self.draught.push((travel(self.time).0, -2.0 * force));
+        let [ahead, around] = self.pile();
+        let within = |rings: &[f64], reach: f64| {
+            let n = ((reach / RING) as usize).min(rings.len());
+            rings[..n].iter().sum::<f64>()
+        };
+        let phi = f64::from(material().friction_angle);
+        self.draught.push(Draught {
+            travel: travel(self.time).0,
+            force: -2.0 * force,
+            least: blade_formula(phi.to_radians(), false, |r| within(&ahead, r)),
+            narrow: [phi, cone_slope(phi)]
+                .map(|a| blade_formula(a.to_radians(), true, |r| within(&around, r))),
+        });
         Ok(())
     }
 
@@ -223,15 +276,12 @@ impl Scene for Plough {
                 mirror: true,
             },
         );
-        let phi = f64::from(material().friction_angle).to_radians();
-        if let Some((x, f)) = self.draught.last() {
-            canvas.text(format!("travel          {x:5.2} m"));
-            canvas.text(format!("draught         {:5.0} N", f.round() + 0.0));
+        if let Some(d) = self.draught.last() {
+            let [low, high] = d.narrow;
+            canvas.text(format!("travel          {:5.2} m", d.travel));
+            canvas.text(format!("draught         {:5.0} N", d.force.round() + 0.0));
+            canvas.text(format!("in theory       {low:5.0} to {high:.0} N"));
         }
-        canvas.text(format!(
-            "in theory       {:5.0} N",
-            blade_formula(phi, true)
-        ));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -243,26 +293,30 @@ impl Scene for Plough {
     }
 
     fn checks(&self) -> Vec<Check> {
-        let phi = f64::from(material().friction_angle);
-        let mean = self.mean().unwrap_or(f64::NAN);
         let furrow = self.surface - self.strip((0.0, 0.6 * BLADE.z));
         let berm = self.strip((1.2 * BLADE.z, 2.0 * BLADE.z)) - self.surface;
-        vec![
-            Check::at_least(
-                "draught over Reece's wide-blade wedge",
-                mean,
-                blade_formula(phi.to_radians(), false),
-                "N",
-            ),
-            Check::at_most(
-                "draught under McKyes-Ali on the cone's plane-strain angle",
-                mean,
-                1.25 * blade_formula(cone_slope(phi).to_radians(), true),
-                "N",
-            ),
+        let mut checks = Vec::new();
+        for cut in CUTS {
+            let [wide, narrow] = self.ratios(cut);
+            let at = format!("{} to {} m", cut.0, cut.1);
+            checks.push(Check::at_least(
+                format!("draught over the wide wedge and its pile, {at}"),
+                wide,
+                1.0,
+                "",
+            ));
+            checks.push(Check::at_most(
+                format!("draught over McKyes-Ali at plane strain and its pile, {at}"),
+                narrow,
+                1.25,
+                "",
+            ));
+        }
+        checks.extend([
             Check::at_least("furrow left behind the blade", 1e3 * furrow, 20.0, "mm"),
             Check::at_least("berm beside it", 1e3 * berm, 10.0, "mm"),
-        ]
+        ]);
+        checks
     }
 }
 
@@ -277,8 +331,19 @@ mod tests {
         let beta = std::f64::consts::FRAC_PI_4 - 0.5 * phi;
         let rankine = 0.5 * (std::f64::consts::FRAC_PI_4 + 0.5 * phi).tan().powi(2);
         assert!((factor(beta) - rankine).abs() < 1e-12);
-        assert!(blade_formula(phi, true) > blade_formula(phi, false));
+        let bare = |crescents| blade_formula(phi, crescents, |_| 0.0);
+        assert!(bare(true) > bare(false));
         let weight = f64::from(material().density) * 9.81 * DEPTH * DEPTH * 2.0 * BLADE.z;
-        assert!(blade_formula(phi, false) > rankine * weight);
+        assert!(bare(false) > rankine * weight);
+    }
+
+    #[test]
+    fn an_even_pile_adds_twice_its_height_over_the_depth() {
+        let phi = 33f64.to_radians();
+        let height = 0.03;
+        let load = f64::from(material().density) * 9.81 * height * 2.0 * BLADE.z;
+        let bare = blade_formula(phi, false, |_| 0.0);
+        let loaded = blade_formula(phi, false, |reach| load * reach);
+        assert!((loaded / bare - (1.0 + 2.0 * height / DEPTH)).abs() < 1e-9);
     }
 }
