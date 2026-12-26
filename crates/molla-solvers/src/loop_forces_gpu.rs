@@ -327,7 +327,6 @@ impl LoopGpu {
         let rotations = std::array::from_fn::<_, 2, _>(|_| {
             data(device, queue, &[], model.body_count as u64 * 32)
         });
-        let orientation_rounding = data(device, queue, &[], model.body_count as u64 * 4);
         let orientations = std::array::from_fn::<_, 2, _>(|i| {
             orientation_kernel.prepare(
                 device,
@@ -340,7 +339,6 @@ impl LoopGpu {
                     coordinate_residues: Some(coordinates[i]),
                     poses: states[i].body_q.device_buffer_current()?,
                     rotations: &rotations[i],
-                    rounding: &orientation_rounding,
                     status,
                 },
             )
