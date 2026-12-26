@@ -309,7 +309,7 @@ impl Scene for RadarTraffic {
                 let way = if speed > 0.0 { "moving away" } else { "coming" };
                 format!("{range:4.1} m, {way} at {:.1} m/s", speed.abs())
             }
-            None => "not in view".to_string(),
+            None => "not measured".to_string(),
         };
         canvas.text(format!("radar points   {:4}", frame.detections.len()));
         canvas.text(format!("car ahead      {}", line(self.seen[0])));

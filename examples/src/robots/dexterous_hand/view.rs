@@ -78,6 +78,8 @@ fn words(scene: &Scenario, canvas: &mut Canvas) {
         Stage::Rest => "both set down".to_string(),
     };
     canvas.text(doing);
+    let longest = "lowering until the skin feels the floor";
+    canvas.reserve([longest, "", "", "", ""]);
     let free = [
         Stage::Show,
         Stage::Over,

@@ -368,7 +368,7 @@ impl Scene for SonarSurvey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        sand_bed(canvas, Vec3::X * 14.0, (20.0, 12.6), palette::SAND);
+        canvas.ground(|canvas| sand_bed(canvas, Vec3::X * 14.0, (20.0, 12.6), palette::SAND));
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)

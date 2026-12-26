@@ -3,7 +3,7 @@
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
 use super::framing::{Framing, Subject, Tally};
-use super::look::{self, Canvas, Studio};
+use super::look::{self, Canvas, Caption, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
@@ -374,10 +374,10 @@ fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
     Studio::for_view(&camera)
 }
 
-/// Render one frame of `spec` into `capture` and measure its framing.
+/// Render one frame into `capture` and measure its framing.
 fn render(
     capture: &mut Capture,
-    spec: &Spec,
+    caption: &mut Caption,
     camera: &Camera,
     canvas: Canvas,
     time: f64,
@@ -386,7 +386,6 @@ fn render(
 ) -> Result<Framing> {
     let subject = Subject::of(camera, &canvas);
     let mut boxes = Vec::new();
-    let title = look::plain_title(spec.name);
     let mut canvas = Some(canvas);
     capture.frame(
         |ui| {
@@ -394,7 +393,7 @@ fn render(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    boxes = look::paint(ui, &title, spec.about, camera, canvas, time, setup);
+                    boxes = look::paint(ui, caption, camera, canvas, time, setup);
                 });
         },
         still,
@@ -405,8 +404,8 @@ fn render(
 /// One drawn frame, its time in the video and the time its clock shows.
 type Drawn = (Canvas, f64, f64);
 
-/// Passes frames on in order. The first waits for the second and shows its panels when it has
-/// none itself, so the picture is split the same way from the start.
+/// Passes frames on in order. The first waits for the second, shows its panels when it has
+/// none itself and keeps room for its values, so the picture is laid out the same from the start.
 #[derive(Default)]
 struct Lead {
     first: Option<Drawn>,
@@ -424,10 +423,11 @@ impl Lead {
             self.first = Some(frame);
             return Ok(());
         }
-        if let Some(first) = &mut self.first
-            && first.0.panels.is_empty()
-        {
-            first.0.panels = frame.0.panels.clone();
+        if let Some((first, ..)) = &mut self.first {
+            if first.panels.is_empty() {
+                first.panels = frame.0.panels.clone();
+            }
+            first.reserve(frame.0.hud.clone());
         }
         self.finish(shoot)?;
         shoot(frame.0, frame.1, frame.2)
@@ -453,6 +453,7 @@ pub fn record(
     zoom_out: f64,
 ) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
+    let mut caption = Caption::new(look::plain_title(spec.name), spec.about);
     let mut tally = Tally::default();
     let mut rendering = Duration::ZERO;
     let mut studio = None;
@@ -463,7 +464,15 @@ pub fn record(
         path_seen.add(&camera);
         let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
         let start = Instant::now();
-        let framing = render(&mut capture, spec, &camera, canvas, clock, setup, None)?;
+        let framing = render(
+            &mut capture,
+            &mut caption,
+            &camera,
+            canvas,
+            clock,
+            setup,
+            None,
+        )?;
         tally.add(time, framing);
         rendering += start.elapsed();
         Ok(())
@@ -531,7 +540,7 @@ pub fn still(
     let mut capture = Capture::stills()?;
     let framing = render(
         &mut capture,
-        spec,
+        &mut Caption::new(look::plain_title(spec.name), spec.about),
         &camera,
         canvas,
         clock,
@@ -564,6 +573,22 @@ mod tests {
         }
         lead.finish(&mut shoot).unwrap();
         out
+    }
+
+    #[test]
+    fn the_first_frame_keeps_room_for_the_values_of_the_second() {
+        let mut lead = Lead::default();
+        let mut room = Vec::new();
+        let mut shoot = |canvas: Canvas, _: f64, _: f64| {
+            room.push(canvas.reserved);
+            Ok(())
+        };
+        for hud in ["short", "a longer line"] {
+            let mut canvas = Canvas::default();
+            canvas.text(hud);
+            lead.pass((canvas, 0.0, 0.0), &mut shoot).unwrap();
+        }
+        assert_eq!(room, [vec![vec!["a longer line".to_string()]], vec![]]);
     }
 
     #[test]

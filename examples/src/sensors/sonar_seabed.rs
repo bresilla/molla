@@ -457,7 +457,11 @@ impl Survey {
                 palette::TEAL,
             );
         }
-        for (post, truth, found) in self.heights() {
+        let heights = self.heights();
+        for (i, &(post, truth, found)) in heights.iter().enumerate() {
+            if heights[i + 1..].iter().any(|later| later.0 == post) {
+                continue;
+            }
             let (x, z, ..) = POSTS[post];
             let (px, py) = at(Vec3::new(x, 0.0, z));
             let line = format!("{found:.2} m ({truth:.1})");
@@ -517,7 +521,7 @@ impl Scene for Survey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        sand_bed(canvas, Vec3::ZERO, (17.0, 16.0), palette::SAND);
+        canvas.ground(|canvas| sand_bed(canvas, Vec3::ZERO, (17.0, 16.0), palette::SAND));
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
