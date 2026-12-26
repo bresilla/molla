@@ -2,7 +2,7 @@ struct Camera {
     eye: vec4<f32>, right: vec4<f32>, up: vec4<f32>, forward: vec4<f32>, projection: vec4<f32>,
     // Shadow map centre (xyz) and half width (w), in metres.
     light: vec4<f32>,
-    // Stage kind, half depth of the shadow map (m), camera distance (m), occlusion on or off.
+    // Occlusion on or off, half depth of the shadow map (m), camera distance (m).
     stage: vec4<f32>,
     // Direction towards the key light.
     sun: vec4<f32>,
@@ -11,7 +11,6 @@ struct Camera {
     // Tile group size (m) and the drawn position of the world origin the tiles are fixed to.
     tiles: vec4<f32>,
 }
-const SPACE: f32 = 1.0;
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
@@ -133,8 +132,7 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
     let slope = clamp(n.xy/facing,vec2<f32>(-3.0),vec2<f32>(3.0));
     let bias = 0.7*texel/depth;
     let angle = 6.2831853*dither(pixel);
-    let source = select(0.048,0.022,camera.stage.x > 0.5);
-    let reach = max(source*min(camera.stage.y,0.9*extent),2.0*texel);
+    let reach = max(0.048*min(camera.stage.y,0.9*extent),2.0*texel);
     var blockers = 0.0; var height = 0.0;
     for (var i = 0u; i < 20u; i++) {
         let o = vogel(i,20.0,angle)*sqrt((f32(i)+0.5)/20.0)*reach;
@@ -155,7 +153,7 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
 }
 // Occlusion of the ambient light, from the four nearest texels that lie at this depth.
 fn ambient_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
-    if camera.stage.w < 0.5 { return 1.0; }
+    if camera.stage.x < 0.5 { return 1.0; }
     let size = vec2<f32>(textureDimensions(occlusion));
     let at = (pixel-camera.viewport.xy)/camera.viewport.zw*size-0.5;
     let base = floor(at); let f = at-base;
@@ -266,8 +264,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
 }
 @fragment fn fragment(v: Surface) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal); var n = n0;
-    let view = normalize(camera.eye.xyz-v.world); let halfway = normalize(camera.sun.xyz+view);
-    let space = camera.stage.x == SPACE;
+    let view = normalize(camera.eye.xyz-v.world);
     var color = pow(v.color.rgb,vec3<f32>(2.2));
     let material = v.material;
     var rough = 0.42; var metal = 0.0;
@@ -354,34 +351,6 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     let diffuse = max(dot(n,camera.sun.xyz),0.0)*shadow;
     let facing = max(dot(n,view),0.0);
-    if space {
-        let rim = pow(1.0-max(dot(n,view),0.0),3.0)*max(dot(n,normalize(vec3<f32>(0.5,0.3,-1.0))),0.0);
-        let specular = pow(max(dot(n,halfway),0.0),select(36.0,110.0,material < 0.5))*shadow;
-        let earthshine = vec3<f32>(0.07,0.16,0.30)*max(-n.y,0.0) + vec3<f32>(0.028,0.036,0.055);
-        let studio_ambient = vec3<f32>(0.28,0.33,0.42)*(0.65+0.35*max(n.y,0.0));
-        let sun_color = select(vec3<f32>(1.5,1.35,1.12), vec3<f32>(2.35,2.28,2.16), space);
-        let lighting = select(studio_ambient, earthshine, space) + sun_color*diffuse;
-        var result = color*lighting+vec3<f32>(gloss)*specular+vec3<f32>(0.13,0.18,0.24)*rim;
-        if material > 12.5 && material < 13.5 {
-            let facing = max(dot(n,view),0.0);
-            let fresnel = 0.04+0.96*pow(1.0-facing,5.0);
-            let glint = pow(max(dot(n,halfway),0.0),240.0)*shadow;
-            let sky = select(vec3<f32>(0.42,0.50,0.60)*(0.6+0.4*max(n.y,0.0)), vec3<f32>(0.16,0.36,0.68)*(0.25+0.75*max(-n.y,0.0)), space);
-            result = color*lighting*(0.35+0.25*facing)+vec3<f32>(3.4)*glint+sky*fresnel;
-        }
-        if (material >= 10.0 && material < 12.5) || (material > 14.5 && material < 15.5) {
-            let metal = material >= 11.5;
-            let foil = material > 14.5;
-            let sheen = pow(max(dot(n,halfway),0.0),select(24.0,select(95.0,140.0,foil),metal))*shadow;
-            let reflectance = select(vec3<f32>(0.018),mix(vec3<f32>(0.10),color,select(0.55,0.85,foil)),metal);
-            result = color*lighting+reflectance*sheen+vec3<f32>(0.035,0.045,0.055)*rim;
-        }
-        if material >= 13.8 && material < 14.5 {
-            // Emissive RCS plume / glowing docking beacon with soft edge falloff.
-            result = color*(1.2+2.4*pow(max(abs(dot(n,view)),0.05),0.75));
-        }
-        return vec4<f32>(pow(result/(vec3<f32>(1.0)+result),vec3<f32>(1.0/2.2)),1.0);
-    }
     if material >= 13.8 && material < 14.5 {
         // Rays, sparks and lamps show their own colour, a little brighter where they face the camera.
         return vec4<f32>(pow(color*(0.82+0.30*facing),vec3<f32>(1.0/2.2)),1.0);
