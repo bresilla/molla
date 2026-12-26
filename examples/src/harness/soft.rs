@@ -1,13 +1,14 @@
 //! Particle worlds stepped by the VBD solver, and smooth drawing of cloth, rope and solids.
 
 use super::Result;
-use super::look::Canvas;
+use super::look::{Canvas, palette};
 use eframe::egui::Color32;
 use molla_core::WorldId;
 use molla_geometry::CollisionPipeline;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::{
-    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial, TetMeshId,
+    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial,
+    TetMeshId, soft_crossings,
 };
 use molla_solvers::{Solver, VbdSolver};
 use std::collections::HashSet;
@@ -324,6 +325,63 @@ pub fn membrane_energy(model: &Model, q: &[Vec3], material: &ClothMaterial) -> R
         energy += measure * material.membrane.energy(f, 2)?;
     }
     Ok(energy)
+}
+
+/// Block standing on the floor: sides in a darker shade of `colour`, the top in a lighter one.
+pub fn block(canvas: &mut Canvas, centre: Vec3, half: Vec3, colour: Color32) {
+    const TOP: f64 = 0.004;
+    let mut part = |y: f64, thick: f64, colour: Color32| {
+        let at = Transform::from_translation(centre + Vec3::Y * y);
+        canvas.cuboid(at, half.with_y(0.5 * thick), colour);
+    };
+    let side = palette::mix(colour, palette::GRAPHITE, 0.2);
+    part(-0.5 * TOP, 2.0 * half.y - TOP, side);
+    let top = palette::mix(colour, palette::IVORY, 0.45);
+    part(half.y - 0.5 * TOP, TOP, top);
+}
+
+/// Triangles of a cloth grid.
+pub fn sheet_triangles(grid: &ClothGrid) -> Vec<[usize; 3]> {
+    let mut triangles = Vec::new();
+    for j in 0..grid.ny - 1 {
+        for i in 0..grid.nx - 1 {
+            let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                .map(|(x, y)| grid.particle(x, y) as usize);
+            triangles.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    triangles
+}
+
+/// Cloth edges and triangles that pass through each other, leaving out neighbours within the
+/// rings that never make a contact pair.
+pub fn crossings(model: &Model, q: &[Vec3]) -> usize {
+    soft_crossings(
+        q,
+        &model.soft_surfaces,
+        &model.soft_surface_tris,
+        &model.soft_surface_edges,
+    )
+    .into_iter()
+    .filter(|&(e, t)| {
+        let (edge, triangle) = (model.soft_surface_edges[e], model.soft_surface_tris[t]);
+        !edge
+            .iter()
+            .any(|&v| triangle.iter().any(|&u| model.soft_ring_contains(v, u)))
+    })
+    .count()
+}
+
+/// Edges of `triangles`, each once.
+pub fn edges(triangles: &[[usize; 3]]) -> Vec<[usize; 2]> {
+    let mut edges: Vec<[usize; 2]> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
 }
 
 /// Catmull-Rom weights of the four samples around parameter `t` in 0..1.

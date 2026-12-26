@@ -8,15 +8,17 @@ use std::sync::Arc;
 pub const SPEC: Spec = Spec {
     name: "brush_locked_skid",
     about: "A car slides diagonally to a stop with all four wheels locked.",
-    look_for: "every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 8.4, 2.0, 0.46)),
-    seconds: 6.0,
+    look_for: "in slow motion x3, every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.4, 2.0, 0.46)),
+    seconds: 2.2 * SLOW,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
 const SUBSTEPS: usize = 4;
+/// Slow motion: frames per frame of simulated time.
+const SLOW: f64 = 3.0;
 const SPEED: f64 = 15.0;
 const SIDESLIP: f64 = 20.0;
 const FAST: f64 = 2.0;
@@ -103,7 +105,7 @@ impl Skid {
 
 impl Scene for Skid {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let h = dt / SUBSTEPS as f64;
+        let h = dt / (SLOW * SUBSTEPS as f64);
         let input = VehicleInput {
             brake: 1.0,
             ..Default::default()
@@ -141,7 +143,7 @@ impl Scene for Skid {
         let v = self.car.velocity(&self.world);
         let travelled = (at - self.start).with_y(0.0).length();
         canvas.text(format!(
-            "t {:5.2} s   speed {:5.2} m/s   yaw rate {:5.2} rad/s",
+            "slow motion x{SLOW}   t {:5.2} s   speed {:5.2} m/s   yaw rate {:5.2} rad/s",
             self.time,
             v.linear.with_y(0.0).length(),
             v.angular.y
