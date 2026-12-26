@@ -829,7 +829,15 @@ impl Hand {
 fn draw_stand(canvas: &mut Canvas) {
     let up = Vec3::Y;
     kit::hub(canvas, up * 0.012, up, 0.012, 0.150, kit::METAL, kit::ALLOY);
-    kit::hub(canvas, up * 0.135, up, 0.120, 0.060, kit::PAINT, kit::SHELL);
+    kit::hub(
+        canvas,
+        up * 0.135,
+        up,
+        0.120,
+        0.060,
+        kit::PAINT,
+        palette::VIOLET,
+    );
     kit::hub(
         canvas,
         up * 0.262,
