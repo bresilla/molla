@@ -208,6 +208,30 @@ table below gives the rest. The driven slip-0.3 point fails on pull (16.8
 against 15.9 N) and torque (1.41 against 1.26 N m) and passes on sinkage
 (1.7 against 3.6 mm) and load.
 
+### Driven pull belongs to the model class
+
+At slip 0.3 and 130 N the measured pull is +18.06 N. The paper's MPM, a
+Drucker-Prager continuum at the critical density, gets +2.14 N. The lane gets
++1.29 N averaged over the last 1.2 s and +5.4 N mid-run, with the same kind
+of model at the same critical density. The solver matches the published
+method; the missing 13 to 17 N belongs to the model class, not to this
+implementation. Each change below was run in the 3D bin at the 5 mm cell
+unless marked, and none closes the gap:
+
+| change | pull, slip 0.3 | what else it does |
+|---|---|---|
+| none (lane, 24.4 deg, no cohesion) | +1.28 N | torque 5.75 N m, sinkage 19.6 mm |
+| cohesion and friction as measured (1500 Pa, 34 deg) | +52.6 N | the wheel does not sink: -3.0 mm at slip 0.3, -2.8 mm at slip 0 against 12.9 mm |
+| rim friction 0.55 raised to 1.0 | +3.41 N, 2.1 N more | torque 6.04 N m, sinkage 18.4 mm |
+| rear arc behind the axle | carries 4.4 N of the pull | 6.4 of the 140.8 N vertical load |
+| compaction of a loose bed, by estimate | about -3 N, from -6 to +1 N | sinkage 1 to 2 mm more |
+| grid refined to 1.25 mm (slab) | 19.6 N less than at 5 mm | see the table above |
+
+On the front of the rim the shear stress falls from 0.46 of the normal stress
+to 0.23 within 40 deg of the bottom, while the normal stress peaks at 14.7 kPa
+17.5 deg ahead of the axle. Closing the gap would take about 10 N more rim
+shear and 7 N less pressure at once.
+
 ### Known limits
 
 Slip by slip, each cell gives the lane's error to the measured mean against
