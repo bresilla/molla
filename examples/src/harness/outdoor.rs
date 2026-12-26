@@ -1,9 +1,9 @@
 //! Tiled ground beyond the level studio floor, chase cameras and machine parts.
 //!
-//! The studio lays whitish tiles at y = 0. `canvas.tile = Some(tile::VEHICLE)` sets their
-//! size, [`slab`] and [`patch`] lay them over terrain and paint them, and
-//! `tiled(canvas, |canvas| canvas.cuboid(..))` puts them on steps, ramps and banks.
-//! `canvas.relief = true` leaves out the level floor.
+//! The studio lays pale tiles at y = 0, four by four in groups with a thicker line around each.
+//! `canvas.tile = Some(tile::VEHICLE)` sets the group size, [`slab`] and [`patch`] lay the tiles
+//! over terrain and paint them, and `tiled(canvas, |canvas| canvas.cuboid(..))` puts them on
+//! steps, ramps and banks. `canvas.relief = true` leaves out the level floor.
 
 use super::look::{Canvas, palette};
 use crate::render::draw::{Camera, Triangle};

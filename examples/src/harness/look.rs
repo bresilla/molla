@@ -162,7 +162,7 @@ pub struct Canvas {
     pub focus: Option<Vec3>,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
-    /// Tile edge of the ground (m), the same in every frame, in place of the one chosen from
+    /// Width of a tile group (m), the same in every frame, in place of the one chosen from
     /// the camera distance: [`tile`] has the usual sizes.
     pub tile: Option<f64>,
     /// The scene draws all of its ground itself: leave out the level floor.
@@ -583,7 +583,7 @@ fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
 pub struct Studio {
     /// Direction towards the key light.
     pub sun: Vec3,
-    /// Tile edge of the ground (m).
+    /// Width of a tile group of the ground (m).
     pub tile: f64,
 }
 

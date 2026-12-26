@@ -675,7 +675,7 @@ struct View {
 /// Surroundings of a view: light, background and ground.
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
-    /// Pale sweep over a floor of whitish tiles.
+    /// Pale sweep over a tiled floor.
     Studio,
     /// Black vacuum under a hard sun, without ground.
     Space,
@@ -684,7 +684,7 @@ enum Stage {
 /// Tiled ground of a studio view.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Floor {
-    /// Edge length of a tile (m).
+    /// Width of a group of four by four tiles (m).
     pub tile: f64,
     /// Where the world origin lies in drawn coordinates: the tiles are fixed to it.
     pub origin: Vec3,
@@ -693,7 +693,7 @@ pub struct Floor {
 }
 
 impl Floor {
-    /// Level floor at y = 0, its tiles sized to the distance of `camera`.
+    /// Level floor at y = 0, its tile groups sized to the distance of `camera`.
     pub fn for_view(camera: &Camera) -> Self {
         Self {
             tile: match camera.distance {
@@ -707,7 +707,7 @@ impl Floor {
     }
 }
 
-/// Tile edges (m) by the scale of a scene.
+/// Widths of a tile group (m) by the scale of a scene.
 pub mod tile {
     pub const TABLE_TOP: f64 = 0.1;
     pub const ROBOT: f64 = 1.0;
