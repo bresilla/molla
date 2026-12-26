@@ -1,4 +1,4 @@
-//! Tiled ground beyond the level studio floor, chase cameras and machine parts.
+//! Tiled ground beyond the level studio floor and machine parts.
 //!
 //! The studio lays pale tiles at y = 0, four by four in groups with a thicker line around each.
 //! `canvas.tile = Some(tile::VEHICLE)` sets the group size, [`slab`] and [`patch`] lay the tiles
@@ -19,34 +19,6 @@ pub const CONCRETE: Color32 = TILE;
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);
 pub const GLASS: Color32 = Color32::from_rgb(70, 104, 128);
-
-/// Camera target that follows a moving point smoothly, without trailing one at steady speed.
-pub struct Chase {
-    pub at: Vec3,
-    pub lag: f64,
-    last: Option<Vec3>,
-    velocity: Vec3,
-}
-
-impl Chase {
-    pub fn new(at: Vec3, lag: f64) -> Self {
-        Self {
-            at,
-            lag,
-            last: None,
-            velocity: Vec3::ZERO,
-        }
-    }
-
-    pub fn follow(&mut self, target: Vec3, dt: f64) {
-        let gain = 1.0 - (-dt / self.lag).exp();
-        let moved = (target - self.last.unwrap_or(target)) / dt;
-        self.last = Some(target);
-        self.velocity += (moved - self.velocity) * gain;
-        let ahead = target + self.velocity * dt * (1.0 / gain - 1.0);
-        self.at += (ahead - self.at) * gain;
-    }
-}
 
 /// Draw the frame from `camera`.
 pub fn frame(canvas: &mut Canvas, camera: Camera) {

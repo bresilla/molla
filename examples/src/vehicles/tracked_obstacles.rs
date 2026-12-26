@@ -1,4 +1,4 @@
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::harness::tracked::{self, Tracked, TrackedSpec};
 use molla_solvers::tracked::TrackedInput;
@@ -45,7 +45,6 @@ struct Crossing {
     slope_roll: Vec<f64>,
     slope_drift: f64,
     ramp_torque: (f64, usize),
-    chase: Chase,
 }
 
 /// Solids of the course as convex corner clouds: the banks, the side slope and the ramp.
@@ -126,7 +125,6 @@ fn build() -> Result<Box<dyn Scene>> {
         slope_roll: Vec::new(),
         slope_drift: 0.0,
         ramp_torque: (0.0, 0),
-        chase: Chase::new(Vec3::new(START + 0.5, 0.8, 0.0), 0.7),
     }))
 }
 
@@ -367,15 +365,14 @@ impl Scene for Crossing {
             self.slope_roll.push(roll);
             self.slope_drift = self.slope_drift.max(at.z.abs());
         }
-        self.chase
-            .follow(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0), dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         canvas.relief = true;
-        self.draw_course(canvas, self.chase.at);
+        let at = self.carrier.pose(&self.world).position;
+        self.draw_course(canvas, at);
         self.draw_carrier(canvas);
         let (pitch, roll) = self.angles();
         let speed = self.carrier.planar(&self.world)[0];
@@ -399,11 +396,11 @@ impl Scene for Crossing {
                 self.grade_torque()
             ));
         }
+        canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.02 * self.time,
                 ..view
             },

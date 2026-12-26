@@ -1,6 +1,7 @@
 //! Stepping a scene for verification and for video.
 
 use super::checks::{Check, Monitor, Sample};
+use super::follow::{CameraPath, Operator};
 use super::framing::{Framing, Tally};
 use super::look::{self, Canvas, Studio};
 use super::{Result, Spec};
@@ -364,16 +365,6 @@ pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome>
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
-/// Camera of one frame: the canvas camera or the scene view, `zoom_out` times farther away.
-fn shot(spec: &Spec, canvas: &Canvas, time: f64, zoom_out: f64) -> Camera {
-    let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
-    camera.distance *= zoom_out;
-    if let Some(focus) = canvas.focus {
-        camera.target = focus;
-    }
-    camera
-}
-
 /// Light and tiles of a run of `seconds`, set up for the middle of the scene view's path, or for
 /// the camera of its first `canvas` when the scene moves the camera itself.
 fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
@@ -420,12 +411,15 @@ pub fn record(
     let mut tally = Tally::default();
     let mut rendering = Duration::ZERO;
     let mut studio = None;
+    let mut operator = Operator::default();
+    let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
     let outcome = drive(
         spec,
         seconds,
         budget,
         |canvas, time| {
-            let camera = shot(spec, &canvas, time, zoom_out);
+            let camera = operator.camera(spec, &canvas, time, zoom_out);
+            path_seen.add(&camera);
             let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
             tally.add(time, Framing::of(&camera, &canvas));
             let start = Instant::now();
@@ -444,6 +438,7 @@ pub fn record(
         start.elapsed().as_secs_f64()
     );
     println!("    {}", tally.report());
+    println!("    {}", path_seen.report());
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
@@ -473,16 +468,17 @@ pub fn still(
     zoom_out: f64,
 ) -> Result<Framing> {
     let mut last = None;
+    let mut operator = Operator::default();
     let keep = |canvas: Canvas, time: f64| {
-        last = Some((canvas, time));
+        let camera = operator.camera(spec, &canvas, time, zoom_out);
+        last = Some((canvas, time, camera));
         Ok(())
     };
     let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
     if let Some(reason) = outcome.halted {
         return Err(reason.into());
     }
-    let (canvas, time) = last.ok_or("the scene drew no frame")?;
-    let camera = shot(spec, &canvas, time, zoom_out);
+    let (canvas, time, camera) = last.ok_or("the scene drew no frame")?;
     let setup = setup(spec, &canvas, spec.seconds);
     let framing = Framing::of(&camera, &canvas);
     let mut capture = Capture::stills()?;
