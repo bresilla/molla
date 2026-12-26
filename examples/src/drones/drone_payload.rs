@@ -326,18 +326,20 @@ impl Scene for Delivery {
         for pair in self.trail.windows(2) {
             canvas.cylinder(pair[0], pair[1], 0.014, palette::AMBER);
         }
-        canvas
-            .triangles
-            .extend(drone_asset::flying(&self.drone, palette::SKY));
         let (hook, load) = (self.hook(), self.load_at());
-        canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
-        canvas.ball(load, LOAD_RADIUS, palette::CORAL);
-        canvas.cylinder(
-            load - Vec3::Y * 0.03,
-            load + Vec3::Y * 0.03,
-            1.02 * LOAD_RADIUS,
-            palette::IVORY,
-        );
+        canvas.hero(|canvas| {
+            canvas
+                .triangles
+                .extend(drone_asset::flying(&self.drone, palette::SKY));
+            canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
+            canvas.ball(load, LOAD_RADIUS, palette::CORAL);
+            canvas.cylinder(
+                load - Vec3::Y * 0.03,
+                load + Vec3::Y * 0.03,
+                1.02 * LOAD_RADIUS,
+                palette::IVORY,
+            );
+        });
         let rope = load - hook;
         let swing = rope.with_y(0.0).length().atan2(-rope.y).to_degrees();
         let speed = self.drone.velocity().map_or(f64::NAN, |v| v.length());

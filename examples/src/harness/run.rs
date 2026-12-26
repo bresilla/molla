@@ -2,7 +2,7 @@
 
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
-use super::framing::{Framing, Subject, Tally};
+use super::framing::{Shot, Subject, Tally};
 use super::look::{self, Canvas, Caption, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
@@ -383,8 +383,9 @@ fn render(
     time: f64,
     setup: Studio,
     still: Option<&Path>,
-) -> Result<Framing> {
+) -> Result<Shot> {
     let subject = Subject::of(camera, &canvas);
+    let hero = Subject::hero(camera, &canvas);
     let mut boxes = Vec::new();
     let mut canvas = Some(canvas);
     capture.frame(
@@ -398,7 +399,10 @@ fn render(
         },
         still,
     )?;
-    Ok(subject.framing(&boxes))
+    Ok(Shot {
+        all: subject.framing(&boxes),
+        hero: hero.map(|hero| hero.framing(&boxes)),
+    })
 }
 
 /// One drawn frame, its time in the video and the time its clock shows.
@@ -546,7 +550,7 @@ pub fn still(
     at: f64,
     budget: f64,
     zoom_out: f64,
-) -> Result<Framing> {
+) -> Result<Shot> {
     let mut last = None;
     let mut operator = Operator::default();
     let keep = |canvas: Canvas, time: f64, clock: f64| {

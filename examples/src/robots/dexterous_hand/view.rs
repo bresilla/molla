@@ -44,9 +44,11 @@ pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
     knob(canvas, scene.pose(scene.bodies[0]), &scene.things[0]);
     weight(canvas, scene.pose(scene.bodies[1]), &scene.things[1]);
     arm(scene, canvas);
-    for finger in 0..FINGERS {
-        bones(scene, canvas, finger);
-    }
+    canvas.hero(|canvas| {
+        for finger in 0..FINGERS {
+            bones(scene, canvas, finger);
+        }
+    });
     for (i, patch) in scene.brain.patches().iter().enumerate() {
         let bone = scene.bone_pose(patch.bone);
         let press = scene.shown[i];
@@ -238,43 +240,45 @@ fn arm(scene: &Scenario, canvas: &mut Canvas) {
         kit::PAINT,
         kit::SHELL,
     );
-    kit::hub(
-        canvas,
-        wrist - down * 0.046,
-        down,
-        0.007,
-        0.024,
-        kit::PAINT,
-        palette::TEAL,
-    );
-    kit::hub(
-        canvas,
-        wrist,
-        palm.rotation * Vec3::Z,
-        0.026,
-        0.017,
-        kit::METAL,
-        kit::ALLOY,
-    );
-    canvas.cylinder(wrist - down * 0.045, wrist, 0.013, kit::CARBON);
-    kit::rounded_box(
-        canvas,
-        palm.compose(&Transform::from_translation(
-            PALM_AT - Vec3::Y * 0.5 * RUBBER,
-        )),
-        PALM_HALF + Vec3::new(0.002, 0.0, 0.002),
-        0.007,
-        kit::PAINT,
-        kit::CARBON,
-    );
-    kit::rounded_box(
-        canvas,
-        palm.compose(&Transform::from_translation(PALM_AT + Vec3::Y * 0.010)),
-        Vec3::new(PALM_HALF.x - 0.004, 0.007, PALM_HALF.z - 0.004),
-        0.005,
-        kit::PAINT,
-        kit::SHELL,
-    );
+    canvas.hero(|canvas| {
+        kit::hub(
+            canvas,
+            wrist - down * 0.046,
+            down,
+            0.007,
+            0.024,
+            kit::PAINT,
+            palette::TEAL,
+        );
+        kit::hub(
+            canvas,
+            wrist,
+            palm.rotation * Vec3::Z,
+            0.026,
+            0.017,
+            kit::METAL,
+            kit::ALLOY,
+        );
+        canvas.cylinder(wrist - down * 0.045, wrist, 0.013, kit::CARBON);
+        kit::rounded_box(
+            canvas,
+            palm.compose(&Transform::from_translation(
+                PALM_AT - Vec3::Y * 0.5 * RUBBER,
+            )),
+            PALM_HALF + Vec3::new(0.002, 0.0, 0.002),
+            0.007,
+            kit::PAINT,
+            kit::CARBON,
+        );
+        kit::rounded_box(
+            canvas,
+            palm.compose(&Transform::from_translation(PALM_AT + Vec3::Y * 0.010)),
+            Vec3::new(PALM_HALF.x - 0.004, 0.007, PALM_HALF.z - 0.004),
+            0.005,
+            kit::PAINT,
+            kit::SHELL,
+        );
+    });
 }
 
 /// Rubber finger with a light shell on its back and a pin at every hinge.

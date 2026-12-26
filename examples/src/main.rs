@@ -137,6 +137,7 @@ fn list(options: &Options) -> Result<()> {
         } else {
             let mut notes = String::new();
             if let Some(spec) = entry.scene() {
+                notes.push_str(&format!(" [{} s]", spec.seconds));
                 if spec.gpu {
                     notes.push_str(" [gpu]");
                 }
