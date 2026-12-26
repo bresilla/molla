@@ -1,7 +1,7 @@
 //! The controller of the hand. It knows its own joint angles, what its skin feels and where a
 //! thing roughly stands; it is never told where the thing really is or how it turns.
 
-use super::body::{self, Body, DRIVE_LIMIT, DRIVES, Patch, palm_pose};
+use super::body::{self, Body, DRIVE_LIMIT, DRIVES, Patch};
 use super::skeleton::{Aim, FINGERS, Finger, Pose, THUMB};
 use crate::harness::prelude::*;
 use crate::robots::kit;
@@ -161,6 +161,13 @@ struct Move {
     time: f64,
 }
 
+/// Move of the point the picture looks at; a later one takes over from it without a jump.
+struct Glide {
+    start: f64,
+    time: f64,
+    to: Vec3,
+}
+
 pub struct Brain {
     fingers: [Finger; FINGERS],
     patches: Vec<Patch>,
@@ -211,8 +218,7 @@ pub struct Brain {
     quiet: f64,
     /// Grip over the smallest that holds, after a slip.
     pub margin: f64,
-    /// When the last thing was let go (s).
-    done: Option<f64>,
+    glides: Vec<Glide>,
     /// Largest torque asked for over the motor limit.
     pub demand: f64,
 }
@@ -269,6 +275,7 @@ impl Brain {
         let (fingers, patches) = body::anatomy();
         let open = opened(&fingers);
         let wrist = showing(errands[0].from);
+        let first = Vec3::new(errands[0].from.x - 0.030, 0.195, 0.0);
         let mut twin = RigidWorld::new()?;
         let mut model = body::insert(&mut twin, &fingers, &patches, wrist, &open, false)?;
         model.locate(&twin)?;
@@ -351,7 +358,11 @@ impl Brain {
             slips: 0,
             quiet: 0.0,
             margin: MARGIN,
-            done: None,
+            glides: vec![Glide {
+                start: -1.0,
+                time: 1.0,
+                to: first,
+            }],
             demand: 0.0,
         })
     }
@@ -519,6 +530,7 @@ impl Brain {
     fn enter(&mut self, stage: Stage) {
         self.stage = stage;
         self.since = 0.0;
+        self.watch();
     }
 
     fn task(&mut self, f: usize, task: Task) {
@@ -722,9 +734,6 @@ impl Brain {
                     let mut up = self.wrist;
                     up[2] += 0.095;
                     self.go(up, 0.45);
-                    if self.errand + 1 == self.errands.len() {
-                        self.done = Some(self.time);
-                    }
                     self.enter(Stage::Away);
                 }
             }
@@ -1128,25 +1137,37 @@ impl Brain {
 
     /// World point the picture should stay on.
     pub fn focus(&self) -> Vec3 {
-        let palm = palm_pose(&self.wrist).transform_point(Vec3::new(0.085, -0.045, 0.0));
-        // Rises with the palm, setting in smoothly over 30 mm
-        let over = (palm.y - 0.12).max(0.0);
-        let high = if over < 0.03 {
-            over * over / 0.06
-        } else {
-            over - 0.015
+        self.glides.iter().fold(Vec3::ZERO, |at, glide| {
+            at.lerp(
+                glide.to,
+                kit::blend((self.time - glide.start) / glide.time).0,
+            )
+        })
+    }
+
+    /// Send the view on when a stage begins that takes the hand elsewhere.
+    fn watch(&mut self) {
+        let errand = self.errands[self.errand];
+        let beside = |x: f64, up: f64| Vec3::new(x - 0.012, up, 0.0);
+        let (to, time) = match self.stage {
+            Stage::Over => (beside(errand.from.x, 0.130), 1.5),
+            Stage::Lift => (beside(errand.from.x, 0.160), 1.2),
+            Stage::Carry => (beside(errand.to.x, 0.135), 1.6),
+            Stage::Release => match self.errands.get(self.errand + 1) {
+                Some(next) => (beside(errand.to.lerp(next.from, 0.6).x, 0.205), 1.2),
+                None => {
+                    let marks: f64 = self.errands.iter().map(|e| e.to.x).sum();
+                    let middle = marks / self.errands.len() as f64;
+                    (beside(middle - 0.013, 0.180), 1.2)
+                }
+            },
+            _ => return,
         };
-        let early = 1.0 - kit::blend((self.time - 1.5) / 1.25).0;
-        let up = 0.112 + 0.95 * high + 0.016 * early;
-        let along = Vec3::new(palm.x - 0.01, up, 0.5 * palm.z);
-        // At the end the view rests between the marks
-        let marks: Vec3 = self.errands.iter().map(|e| e.to).sum();
-        let mut middle = marks / self.errands.len() as f64;
-        middle.y = 0.125;
-        let s = self
-            .done
-            .map_or(0.0, |from| kit::blend((self.time - from) / 0.9).0);
-        along + (middle - along) * s
+        self.glides.push(Glide {
+            start: self.time,
+            time,
+            to,
+        });
     }
 }
 
@@ -1194,6 +1215,7 @@ fn skin_speed(pose: &Pose, joints: &[(f64, f64)], at: Vec3) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::harness::follow::Follow;
 
     fn brain() -> Brain {
         let errand = Errand {
@@ -1206,6 +1228,47 @@ mod tests {
             (d.task, d.weight) = (Task::Hold, 1.0);
         }
         brain
+    }
+
+    /// Stages at the times of the scene; the camera stands 0.6 m away.
+    #[test]
+    fn the_view_follows_the_work_without_a_jolt() {
+        let errand = |from: f64, to: f64| Errand {
+            from: Vec3::new(from, 0.075, 0.0),
+            to: Vec3::new(to, 0.075, 0.0),
+            turn: 0.0,
+        };
+        let mut brain = Brain::new(vec![errand(0.0, 0.14), errand(-0.15, 0.0)]).unwrap();
+        let work = [
+            (1.5, 0, Stage::Over),
+            (3.95, 0, Stage::Lift),
+            (9.7, 0, Stage::Carry),
+            (11.45, 0, Stage::Release),
+            (12.4, 1, Stage::Over),
+            (14.5, 1, Stage::Lift),
+            (16.2, 1, Stage::Carry),
+            (17.85, 1, Stage::Release),
+        ];
+        let dt = 1.0 / 30.0;
+        let mut follow = Follow::default();
+        let mut seen = Vec::new();
+        for frame in 0..630 {
+            let now = f64::from(frame) * dt;
+            brain.time = now;
+            for (start, errand, stage) in work {
+                if start > now - dt && start <= now {
+                    brain.errand = errand;
+                    brain.enter(stage);
+                }
+            }
+            seen.push(follow.step(0, brain.focus(), 0.5, dt));
+        }
+        for (i, p) in seen.windows(4).enumerate() {
+            let change = p[3] - p[2] * 3.0 + p[1] * 3.0 - p[0];
+            let jolt = change.length() / (dt * dt * 0.6);
+            assert!(jolt < 0.25, "jolt {jolt} at frame {i}");
+        }
+        assert!((seen[480].x + 0.162).abs() < 5e-3 && (seen[629].x - 0.045).abs() < 5e-3);
     }
 
     #[test]
