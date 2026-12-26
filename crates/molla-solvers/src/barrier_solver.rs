@@ -73,7 +73,8 @@ pub struct BarrierSolver {
     /// below `params.newton_tol` when the step converged.
     pub last_residual: Real,
     /// Steps since construction or [`Self::reset`] that ended with their residual above the
-    /// tolerance, at the iteration cap or in a stalled line search.
+    /// tolerance, at the iteration cap or in a stalled line search; on the CPU such a solve is
+    /// split instead, so only GPU steps count here.
     pub unconverged_steps: usize,
     /// Of [`Self::unconverged_steps`], those whose line search stalled: no trial lowered the
     /// energy, or on the GPU an accepted step changed it by less than
@@ -81,6 +82,9 @@ pub struct BarrierSolver {
     pub stalled_steps: usize,
     /// Newton settings of the GPU backend.
     pub gpu_newton: GpuNewton,
+    /// CPU steps since construction or [`Self::reset`] covered by halved steps because a
+    /// Newton solve stopped unconverged.
+    pub split_steps: usize,
     /// Obstacle provenance parallel to the shell's obstacle list.
     bindings: Vec<ObstacleBinding>,
     /// Treat every Model spring as a COLLISION edge (rod/chain scenes
@@ -143,6 +147,7 @@ impl BarrierSolver {
             unconverged_steps: 0,
             stalled_steps: 0,
             gpu_newton: GpuNewton::default(),
+            split_steps: 0,
             bindings: Vec::new(),
             springs_as_collision_edges: false,
             abd_bodies: Vec::new(),
@@ -172,6 +177,7 @@ impl BarrierSolver {
         self.last_residual = 0.0;
         self.unconverged_steps = 0;
         self.stalled_steps = 0;
+        self.split_steps = 0;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
             gpu.sim = None;
@@ -772,17 +778,17 @@ impl BarrierSolver {
 
         let stats = shell.step(dt)?;
 
-        // Reaction wrench (third-law-exact — see `obstacle_reactions`)
+        // Reaction wrench (third-law-exact — see `obstacle_impulses`)
         // → velocity update; position already advanced by the capped
         // displacement above. Torque about the body origin (v1 treats
         // it as the COM — documented).
         let inv_inertia = model.body_inv_inertia.host()?;
-        let reactions = shell.obstacle_reactions(dt);
+        let impulses = shell.obstacle_impulses();
         let mut wrench: Vec<(Vec3, Vec3)> = vec![(Vec3::ZERO, Vec3::ZERO); q.len()];
         for (o, b) in self.bindings.iter().enumerate() {
             if b.body >= 0 && inv_mass[b.body as usize] > 0.0 {
                 let bi = b.body as usize;
-                let (f, tau_origin) = reactions[o];
+                let (f, tau_origin) = (impulses[o].0 / dt, impulses[o].1 / dt);
                 wrench[bi].0 += f;
                 wrench[bi].1 += tau_origin - q[bi].position.cross(f);
             }
@@ -843,6 +849,7 @@ impl BarrierSolver {
         self.last_residual = stats.residual;
         self.unconverged_steps += usize::from(stats.hit_iter_cap || stats.stalled);
         self.stalled_steps += usize::from(stats.stalled);
+        self.split_steps += usize::from(stats.splits > 0);
         Ok(())
     }
 }
