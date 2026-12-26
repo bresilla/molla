@@ -4,7 +4,6 @@
 
 use crate::barrier_contact::BarrierFriction;
 use crate::core::Result;
-use crate::math::Real;
 use molla_sim::Model;
 
 /// Group 0 holds particles outside every soft surface, groups `1..=surfaces` the soft surfaces,
@@ -53,7 +52,7 @@ pub(super) fn shape_group(model: &Model, s: usize) -> u32 {
 pub(super) fn to_gpu(friction: &BarrierFriction) -> molla_kernels::BarrierGpuFriction {
     molla_kernels::BarrierGpuFriction {
         groups: friction.groups,
-        mu: friction.mu.iter().map(|&m: &Real| m as f32).collect(),
+        mu: friction.mu.iter().map(|&m| m as f32).collect(),
         vertex_groups: friction.vertex_groups.clone(),
         obstacle_groups: friction.obstacle_groups.clone(),
     }
