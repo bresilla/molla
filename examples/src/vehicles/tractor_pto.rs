@@ -206,24 +206,26 @@ impl Scene for Mower {
                 palette::mix(palette::LIME, palette::IVORY, 0.35),
             );
         }
-        self.tractor.draw(&self.world, canvas, palette::LIME);
-        if let Ok((hub, _)) = rigid::joint_anchors(&self.world, self.joint) {
-            let pose = self.world.scene.body_pose(self.drum).unwrap_or_default();
-            let axis = pose.rotation * Vec3::Z;
-            canvas.cylinder(hub - axis * 1.0, hub + axis * 1.0, 0.22, palette::VIOLET);
-            for k in 0..6 {
-                let phase = self.angle + k as f64 * std::f64::consts::TAU / 6.0;
-                let arm = Quat::from_axis_angle(axis, phase) * Vec3::X;
-                let z = -0.9 + 0.36 * k as f64;
-                canvas.cylinder(
-                    hub + axis * z,
-                    hub + axis * z + arm * 0.3,
-                    0.035,
-                    palette::CORAL,
-                );
+        canvas.hero(|canvas| {
+            self.tractor.draw(&self.world, canvas, palette::LIME);
+            if let Ok((hub, _)) = rigid::joint_anchors(&self.world, self.joint) {
+                let pose = self.world.scene.body_pose(self.drum).unwrap_or_default();
+                let axis = pose.rotation * Vec3::Z;
+                canvas.cylinder(hub - axis * 1.0, hub + axis * 1.0, 0.22, palette::VIOLET);
+                for k in 0..6 {
+                    let phase = self.angle + k as f64 * std::f64::consts::TAU / 6.0;
+                    let arm = Quat::from_axis_angle(axis, phase) * Vec3::X;
+                    let z = -0.9 + 0.36 * k as f64;
+                    canvas.cylinder(
+                        hub + axis * z,
+                        hub + axis * z + arm * 0.3,
+                        0.035,
+                        palette::CORAL,
+                    );
+                }
+                canvas.cylinder(hub, hub + Vec3::new(1.2, 0.25, 0.0), 0.05, palette::AMBER);
             }
-            canvas.cylinder(hub, hub + Vec3::new(1.2, 0.25, 0.0), 0.05, palette::AMBER);
-        }
+        });
         let rpm = 60.0 / std::f64::consts::TAU;
         let v = self
             .tractor

@@ -167,7 +167,7 @@ impl Scene for Braking {
                 let across = pose.rotation * Vec3::Z * 1.3;
                 car::paint_line(canvas, &[front - across, front + across], 0.2, colour);
             }
-            run.car.draw(&self.world, canvas, colour);
+            canvas.hero(|canvas| run.car.draw(&self.world, canvas, colour));
             run.car.draw_forces(canvas, 1.0 / 2500.0);
         }
         canvas.text(format!(
