@@ -47,6 +47,12 @@ impl<'a> ArticulatedResponse<'a> {
         Ok(response)
     }
 
+    /// The same response with `inertia` added on each joint rate's own diagonal.
+    pub(crate) fn plus_joint_inertia(mut self, inertia: &'a [Real]) -> Self {
+        self.inertia = Some(inertia);
+        self
+    }
+
     pub(crate) fn state(&self) -> &'a State {
         self.state
     }

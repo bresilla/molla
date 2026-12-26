@@ -1,10 +1,14 @@
 //! Stepping a scene for verification and for video.
 
 use super::checks::{Check, Monitor, Sample};
+use super::framing::{Framing, Tally};
 use super::look::{self, Canvas};
 use super::{Result, Spec};
+use crate::render::draw::Camera;
+use crate::render::studio;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
+use molla_math::Vec3;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -346,8 +350,51 @@ pub fn verify(spec: &'static Spec, seconds: f64, budget: f64) -> Result<Outcome>
     drive(spec, seconds, budget, |_, _| Ok(()), false)
 }
 
-/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, and
-/// write `path.txt` with the description and verify numbers.
+/// Camera of one frame: the canvas camera or the scene view, `zoom_out` times farther away.
+fn shot(spec: &Spec, canvas: &Canvas, time: f64, zoom_out: f64) -> Camera {
+    let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
+    camera.distance *= zoom_out;
+    if let Some(focus) = canvas.focus {
+        camera.target = focus;
+    }
+    camera
+}
+
+/// Key light of a run of `seconds`, set up for the middle of the scene view's path, or for the
+/// camera of its first `canvas` when the scene moves the camera itself.
+fn key_light(spec: &Spec, canvas: &Canvas, seconds: f64) -> Vec3 {
+    let camera = canvas.camera.unwrap_or_else(|| spec.view.at(0.5 * seconds));
+    studio::key_light(&camera)
+}
+
+/// Render one frame of `spec` into `capture`.
+fn render(
+    capture: &mut Capture,
+    spec: &Spec,
+    camera: &Camera,
+    canvas: Canvas,
+    time: f64,
+    sun: Vec3,
+    still: Option<&Path>,
+) -> Result<()> {
+    let title = look::plain_title(spec.name);
+    let mut canvas = Some(canvas);
+    capture.frame(
+        |ui| {
+            let canvas = canvas.take().unwrap_or_default();
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| {
+                    look::paint(ui, &title, spec.about, camera, canvas, time, sun);
+                });
+        },
+        still,
+    )
+}
+
+/// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
+/// much of the picture the subject fills, and write `path.txt` with the description and verify
+/// numbers.
 pub fn record(
     spec: &'static Spec,
     path: &Path,
@@ -356,32 +403,33 @@ pub fn record(
     zoom_out: f64,
 ) -> Result<Outcome> {
     let mut capture = Capture::new_with_title(path, &format!("molla examples | {}", spec.name))?;
+    let mut tally = Tally::default();
+    let mut rendering = Duration::ZERO;
+    let mut light = None;
     let outcome = drive(
         spec,
         seconds,
         budget,
         |canvas, time| {
-            let mut camera = canvas.camera.unwrap_or_else(|| spec.view.at(time));
-            camera.distance *= zoom_out;
-            if let Some(focus) = canvas.focus {
-                camera.target = focus;
-            }
-            let mut canvas = Some(canvas);
-            capture.frame(
-                |ui| {
-                    let canvas = canvas.take().unwrap_or_default();
-                    egui::CentralPanel::default()
-                        .frame(egui::Frame::NONE)
-                        .show_inside(ui, |ui| {
-                            look::paint(ui, spec.name, spec.about, &camera, canvas, time);
-                        });
-                },
-                None,
-            )
+            let camera = shot(spec, &canvas, time, zoom_out);
+            let sun = *light.get_or_insert_with(|| key_light(spec, &canvas, seconds));
+            tally.add(Framing::of(&camera, &canvas));
+            let start = Instant::now();
+            render(&mut capture, spec, &camera, canvas, time, sun, None)?;
+            rendering += start.elapsed();
+            Ok(())
         },
         true,
     )?;
+    let frames = capture.frames.max(1) as f64;
+    let start = Instant::now();
     capture.finish()?;
+    println!(
+        "    render {:.1} ms per frame, encoder flush {:.1} s",
+        1000.0 * rendering.as_secs_f64() / frames,
+        start.elapsed().as_secs_f64()
+    );
+    println!("    {}", tally.report());
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
     let halted = outcome
@@ -399,6 +447,34 @@ pub fn record(
         ),
     )?;
     Ok(outcome)
+}
+
+/// Render the state of `spec` at `at` seconds to the PNG `path`, the camera `zoom_out` times
+/// farther than the scene view.
+pub fn still(
+    spec: &'static Spec,
+    path: &Path,
+    at: f64,
+    budget: f64,
+    zoom_out: f64,
+) -> Result<Framing> {
+    let mut last = None;
+    let keep = |canvas: Canvas, time: f64| {
+        last = Some((canvas, time));
+        Ok(())
+    };
+    let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
+    if let Some(reason) = outcome.halted {
+        return Err(reason.into());
+    }
+    let (canvas, time) = last.ok_or("the scene drew no frame")?;
+    let camera = shot(spec, &canvas, time, zoom_out);
+    let sun = key_light(spec, &canvas, spec.seconds);
+    let framing = Framing::of(&camera, &canvas);
+    let mut capture = Capture::stills()?;
+    render(&mut capture, spec, &camera, canvas, time, sun, Some(path))?;
+    capture.finish()?;
+    Ok(framing)
 }
 
 #[cfg(test)]

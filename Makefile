@@ -100,6 +100,7 @@ PRIMITIVE_CPU_LANES += test-primitives-softness-activation
 PRIMITIVE_CPU_LANES += test-primitives-construction-cpu
 PRIMITIVE_CPU_LANES += test-primitives-program-cache-cpu
 PRIMITIVE_GPU_LANES += test-primitives-program-cache-gpu
+PRIMITIVE_GPU_LANES += test-engine-adapter-gpu
 HAS_REL := $(shell command -v git-rel 2>/dev/null)
 
 # GPU test lane (see `test-gpu`): package P + test file T, extra args A.
@@ -275,6 +276,10 @@ test-primitives-program-cache-cpu:
 
 test-primitives-program-cache-gpu:
 	@$(RUN_WITH) $(CARGO) test -p molla-compute --features gpu --lib engine::tests::gpu_program_cache -- --ignored --nocapture --test-threads=1
+
+.PHONY: test-engine-adapter-gpu
+test-engine-adapter-gpu:
+	@$(RUN_WITH) $(CARGO) test -p molla-compute --features gpu --lib engine::loss_tests:: -- --include-ignored --nocapture --test-threads=1
 
 test-primitives-contact-geometry-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-geometry --lib -- --nocapture'

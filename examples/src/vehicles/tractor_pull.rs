@@ -232,9 +232,9 @@ impl Scene for Pull {
         for k in -14..=14 {
             let z = k as f64 * row;
             let colour = if k % 2 == 0 {
-                palette::mix(palette::SAND, palette::BRICK, 0.35)
+                palette::EARTH
             } else {
-                palette::mix(palette::LIME, palette::GRAPHITE, 0.45)
+                palette::CROP
             };
             canvas.quad(
                 [

@@ -207,7 +207,7 @@ impl Scene for Shuttle {
         let (x0, x1) = (at.x - 40.0, at.x + 40.0);
         for k in -14..=14 {
             let z = k as f64 * row;
-            let shade = if k % 2 == 0 { 0.35 } else { 0.5 };
+            let shade = if k % 2 == 0 { 0.0 } else { 0.3 };
             canvas.quad(
                 [
                     Vec3::new(x0, 0.0, z - 0.5 * row),
@@ -216,7 +216,7 @@ impl Scene for Shuttle {
                     Vec3::new(x0, 0.0, z + 0.5 * row),
                 ],
                 Vec3::new(at.x, -1.0, z),
-                palette::mix(palette::LIME, palette::GRAPHITE, shade),
+                palette::mix(palette::CROP, palette::EARTH, shade),
             );
         }
         for x in [self.start.x, self.start.x + self.furthest] {

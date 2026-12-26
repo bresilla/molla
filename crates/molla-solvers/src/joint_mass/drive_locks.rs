@@ -113,6 +113,15 @@ impl JointMass<'_> {
         units: &[Vec<Real>],
     ) -> Result<Vec<Vec<Real>>> {
         self.prepare_drive_locks(articulation, count)?;
+        let entry = self.entry(articulation)?;
+        if entry
+            .drive_locks
+            .as_ref()
+            .is_some_and(|projection| projection.factor.is_none())
+            && let Some(responses) = cholesky_responses(&entry.matrix, count, units)
+        {
+            return Ok(responses);
+        }
         let mut responses = self.factor(articulation, count)?.solve_batch(units)?;
         let projection = self.entry(articulation)?.drive_locks.as_ref().unwrap();
         for response in &mut responses {
@@ -145,6 +154,34 @@ impl JointMass<'_> {
         }
         Ok(())
     }
+}
+
+/// `M⁻¹·unit` for each unit from a full-rank Cholesky of the normalized mass, or none.
+fn cholesky_responses(matrix: &[Real], n: usize, units: &[Vec<Real>]) -> Option<Vec<Vec<Real>>> {
+    let scale = matrix.iter().copied().map(Real::abs).fold(0.0, Real::max);
+    if !(scale > 0.0 && scale.is_finite()) {
+        return None;
+    }
+    let mut factor: Vec<Real> = matrix.iter().map(|v| v / scale).collect();
+    crate::math::dense_solve::dense_chol(&mut factor, n).ok()?;
+    if (0..n).any(|i| !(factor[i * n + i].powi(2) > 1e-12)) || factor.iter().any(|v| !v.is_finite())
+    {
+        return None;
+    }
+    let solve = |unit: &Vec<Real>| {
+        let mut x = unit.clone();
+        for i in 0..n {
+            let sum: Real = (0..i).map(|k| factor[i * n + k] * x[k]).sum();
+            x[i] = (x[i] - sum) / factor[i * n + i];
+        }
+        for i in (0..n).rev() {
+            let sum: Real = (i + 1..n).map(|k| factor[k * n + i] * x[k]).sum();
+            x[i] = (x[i] - sum) / factor[i * n + i];
+        }
+        x.iter_mut().for_each(|v| *v /= scale);
+        x
+    };
+    Some(units.iter().map(solve).collect())
 }
 
 impl Projection {

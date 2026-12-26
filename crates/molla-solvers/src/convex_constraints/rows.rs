@@ -516,11 +516,25 @@ impl ConstraintRows {
         ))
     }
 
-    /// Radius of a disk block.
-    pub(crate) fn set_disk_radius(&mut self, block: usize, radius: Real) {
+    /// Radius of a disk block; a radius that is not finite or is negative is
+    /// an error, as in [`Self::add_disk`].
+    pub(crate) fn set_disk_radius(&mut self, block: usize, radius: Real) -> Result<()> {
+        if !(radius.is_finite() && radius >= 0.0) {
+            return Err(Error::Solver(
+                "disk radius must be finite and nonnegative".into(),
+            ));
+        }
         let row = self.blocks[block].row;
         self.bounds[row][1] = radius;
         self.bounds[row + 1][1] = radius;
+        Ok(())
+    }
+
+    /// Removes the radius of a disk block.
+    pub(crate) fn unbound_disk(&mut self, block: usize) {
+        let row = self.blocks[block].row;
+        self.bounds[row][1] = Real::INFINITY;
+        self.bounds[row + 1][1] = Real::INFINITY;
     }
 
     /// Row velocities, `diag(J M^{-1} J')` (exact unless body weights are set),

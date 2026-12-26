@@ -208,7 +208,9 @@ fn add_root_rates(
 /// momentum of `input` plus the impulses of the substep. The impulses come
 /// from the rate change at `input`; with an RK4 or implicit `trace`, from the
 /// stage-weighted wrenches of its stages plus the rate change the corrections
-/// added to its end rates, at `input`.
+/// added to its end rates, at `input`. With a `trace`, the centre of mass
+/// advances along the stages while the corrections leave the articulation's
+/// end rates as the trace recorded them, and by the end momentum otherwise.
 pub(crate) fn transport(
     model: &Model,
     input: &State,
@@ -310,7 +312,9 @@ pub(crate) fn transport(
                 derivative = derivative + force.scale(stage.weight / total);
                 linear += force.linear * (dt * stage.drift);
             }
-            advance = Some(linear);
+            // Corrected rates move the centre by the end momentum, as they move the joints.
+            let rates = output.joint_qd.host()?;
+            advance = (rates[dofs.clone()] == trace.rates[dofs.clone()]).then_some(linear);
         }
         let mut target = before.momentum + derivative.scale(dt);
         let mut drift_center = before.center;
