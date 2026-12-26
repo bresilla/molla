@@ -154,6 +154,7 @@ mod tests {
     const SMOKE_BUILDS: &[(&str, Build)] = &[
         ("ilqr_cartpole", crate::gradients::ilqr_cartpole::smoke),
         ("ilqr_arm", crate::gradients::ilqr_arm::smoke),
+        ("learned_policy", crate::robots::learned_policy::smoke),
     ];
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;
