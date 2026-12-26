@@ -94,6 +94,7 @@ Each scene adds its own invariants:
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
 | `twisted_bar` | VbdSolver (Neo-Hookean tets) | long scene; clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
 | `soft_gripper` | VbdSolver (tets + bodies) | long scene; carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
+| `silk_over_sphere` | VbdSolver GPU (cloth) | thread stretch <= 3 % in both sheets; no sheet inside a ball; no frame in which a sheet crosses itself or the other |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
@@ -139,6 +140,12 @@ In `soft_gripper` the held ball does not stand still: it creeps down at about 0.
 the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
 friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
 limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
+
+`silk_over_sphere` drops two sheets of the same weight and bending. The left membrane is equally
+stiff in every direction, 1500 N/m in stretch and so 577 N/m in shear. The right one shears like
+the JIS standard silk fabric, 6.2 N/m (Nakajima and Miura 2013, JARQ 47(2), table 6, fabric E),
+and only its warp and weft edges carry the stretch cap. Its diagonal edges stretch by about 11 %
+while it drapes. That is shear, which real silk hardly resists, not a missed cap.
 
 ## Long scenes
 

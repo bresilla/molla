@@ -7,7 +7,8 @@ use molla_core::WorldId;
 use molla_geometry::CollisionPipeline;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::{
-    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial, TetMeshId,
+    ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial,
+    TetMeshId, soft_crossings,
 };
 use molla_solvers::{Solver, VbdSolver};
 use std::collections::HashSet;
@@ -324,6 +325,50 @@ pub fn membrane_energy(model: &Model, q: &[Vec3], material: &ClothMaterial) -> R
         energy += measure * material.membrane.energy(f, 2)?;
     }
     Ok(energy)
+}
+
+/// Triangles of a cloth grid.
+pub fn sheet_triangles(grid: &ClothGrid) -> Vec<[usize; 3]> {
+    let mut triangles = Vec::new();
+    for j in 0..grid.ny - 1 {
+        for i in 0..grid.nx - 1 {
+            let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                .map(|(x, y)| grid.particle(x, y) as usize);
+            triangles.extend([[a, b, c], [a, c, d]]);
+        }
+    }
+    triangles
+}
+
+/// Cloth edges and triangles that pass through each other, leaving out neighbours within the
+/// rings that never make a contact pair.
+pub fn crossings(model: &Model, q: &[Vec3]) -> usize {
+    soft_crossings(
+        q,
+        &model.soft_surfaces,
+        &model.soft_surface_tris,
+        &model.soft_surface_edges,
+    )
+    .into_iter()
+    .filter(|&(e, t)| {
+        let (edge, triangle) = (model.soft_surface_edges[e], model.soft_surface_tris[t]);
+        !edge
+            .iter()
+            .any(|&v| triangle.iter().any(|&u| model.soft_ring_contains(v, u)))
+    })
+    .count()
+}
+
+/// Edges of `triangles`, each once.
+pub fn edges(triangles: &[[usize; 3]]) -> Vec<[usize; 2]> {
+    let mut edges: Vec<[usize; 2]> = triangles
+        .iter()
+        .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+        .map(|[a, b]| [a.min(b), a.max(b)])
+        .collect();
+    edges.sort_unstable();
+    edges.dedup();
+    edges
 }
 
 /// Catmull-Rom weights of the four samples around parameter `t` in 0..1.
