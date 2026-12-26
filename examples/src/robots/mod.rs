@@ -4,6 +4,7 @@ pub mod arm;
 pub mod gripper_pick;
 pub mod hexapod_terrain;
 pub mod kit;
+pub mod learned_policy;
 pub mod legged;
 pub mod parallel_robot;
 pub mod quadruped_walk;
@@ -23,4 +24,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&wheeled_balancer::SPEC),
     Entry::Scene(&parallel_robot::SPEC),
     Entry::Scene(&throw_to_target::SPEC),
+    Entry::Scene(&learned_policy::SPEC),
 ];
