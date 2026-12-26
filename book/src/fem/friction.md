@@ -313,6 +313,21 @@ stall there, so the sweep of 30 pushes allows at most 14 above
 not random draws, so the tail measures the spread rather than proving
 anything; the looser tolerances put 19 to 27 of 30 there.
 
+The stall near \\( 10^{-9} \\) is a floor, not an early stop. A probe ran
+32 more passes at the same sharpness after every stalled solve and kept
+measuring the residual against the forces the solve stalled with. In 210
+of the 225 stalled solves of the pushed stacks, and in 6018 of 7843 on
+the loop rows, which stall between \\( 10^{-10} \\) and \\( 10^{-7} \\),
+those passes take no Newton step: the rates do not move at
+all and the residual on the held scale stays the same to
+\\( 10^{-12} \\) of itself. Only the forces drift, by up to 5 times that
+scale on the stacks and 15 times on the loops, and the residual a solve
+reports falls only because the drift raises the force in its
+denominator. Where the extra passes do take Newton steps, 2 of the 15
+stack solves and 17 of the 1825 loop solves reach \\( 10^{-10} \\) on
+the held scale, and 1610 of those loop solves end above where they
+stalled. A tolerance below the stall therefore buys drift, not accuracy.
+
 On the brick-wall debris islands the kept rates cut the Newton
 iterations per round by about two thirds. The kept force and the early
 stops halve what is left: from the strike to 4 s the cap rounds take
