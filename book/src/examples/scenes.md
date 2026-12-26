@@ -78,7 +78,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm. Known failure: a block sinks 16.2 mm into the ground for a moment, over the 10 mm limit; a second corner landing on a touching pair may get no impact |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
