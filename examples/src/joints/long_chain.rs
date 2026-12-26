@@ -7,7 +7,7 @@ use std::time::Instant;
 
 pub const SPEC: Spec = Spec {
     name: "long_chain",
-    about: "Chain of 32 capsule links on limited revolute joints, stepped on the GPU Featherstone kernel.",
+    about: "Chain of 32 capsule links on limited revolute joints with armature, on the GPU Featherstone kernel.",
     look_for: "the chain falls from a diagonal, whips and folds in 3D, every joint stops at its limit, \
                and it settles hanging from the pivot; links stay joined throughout.",
     view: View::Orbit {
@@ -26,7 +26,8 @@ const RADIUS: f64 = 0.025;
 const LINK_MASS: f64 = 0.2;
 const LIMIT: f64 = 0.45;
 const PIVOT: Vec3 = Vec3::new(-1.4, 4.3, -0.6);
-const SUBSTEPS: usize = 4;
+const SUBSTEPS: usize = 8;
+const ARMATURE: f64 = 1e-3;
 
 struct LongChain {
     world: RigidWorld,
@@ -71,6 +72,8 @@ fn build() -> Result<Box<dyn Scene>> {
         )?;
         host.scene
             .set_joint_limits(joint, JointAxis::AngX, Some([-LIMIT, LIMIT]))?;
+        host.scene
+            .set_joint_armature(joint, JointAxis::AngX, ARMATURE)?;
         links.push(link);
         joints.push(joint);
     }
