@@ -104,6 +104,101 @@ advances, and the proxy's mean load is added to the rigid body as a world
 wrench about its centre of mass for the same interval, then removed. The
 wrench goes through the persistent body force, not a host force callback.
 
+## Wheel on medium sand against Agarwal et al. 2019
+
+`make test-granular-agarwal` drives wheel C of Agarwal, Senatore, Zhang,
+Kingsbury, Iagnemma, Goldman and Kamrin, "Modeling of the interaction of
+rigid wheels with dry granular media" (arXiv:1901.10667, 2019), across their
+medium sand (MS) at 130 N and compares it with their forced-slip measurements
+(Fig. 11) and with their own MPM. Their continuum model is the one molla
+uses (sec. 4): "a Drucker-Prager yield criterion, incompressible plastic
+shear flow, and cohesionless response in extension whereby the material
+becomes stress free when below a critical density", run "with very stiff
+elastic response".
+
+| | paper | lane |
+|---|---|---|
+| wheel | wheel C, a "Smooth Wheel" of radius 130 mm and aspect ratio 1.23 (Table 2), "an aluminum cylinder coated with MMS", surface friction 0.55 (sec. 6.3) | rigid cylinder, radius 0.13 m, width 0.16 m, rim friction 0.55 |
+| sand | MS, grain density 2600 kg/m^3, packing fraction 0.6 (Table 1), "repeatable consistent loosely packed conditions" (sec. 9.3) | 1560 kg/m^3, Drucker-Prager cone, Young's modulus 16 times `dry_sand()` |
+| bin | "The container width is 0.6 m, while the soil depth is 0.16 m." (sec. 6.1) | 0.16 m deep; half of a 0.4 m bin mirrored at the wheel's mid-plane, frictionless far wall |
+| their MPM | plane strain, 200 x 200 grid on 1 m x 1 m, 2 x 2 points per cell, internal friction fitted to zero-slip sinkage (sec. 6.2, 8) | 3D, 5 mm cells, 2 x 2 x 2 points per cell, friction angle fitted the same way |
+
+Bins 0.3 and 0.4 m wide give the same zero-slip run within 0.3 N and 0.2 mm,
+so the bench's 0.6 m adds nothing. Plane strain does change the fit: at the
+angle that fits the slab (21.75 deg) the 3D wheel sinks 24.2 mm against the
+slab's 14.1 mm. Like the paper, which found the friction "which when used in
+the MPM simulation results in the same sinkage found experimentally ... once
+(for the zero-slip case)" (sec. 6.2), the lane fits the angle once, in the
+bin, at zero slip:
+
+| friction angle | pull N | torque N m | sinkage mm |
+|---|---|---|---|
+| 21.75 | -25.7 | 2.91 | 24.2 |
+| 24 | -16.9 | 2.98 | 14.3 |
+| 24.4 | -17.2 | 2.95 | 13.5 |
+| 25 | -14.7 | 2.79 | 10.7 |
+| 28 | -6.4 | 2.80 | 4.5 |
+| measured | -4.48 | 3.29 | 12.86 |
+
+The other eight slips are predictions. Their MPM values are read from the
+dashed curves of Fig. 11 and reproduce their Table 5. Each cell gives pull (N),
+torque (N m) and sinkage (mm):
+
+| slip | lane | measured | their MPM |
+|---|---|---|---|
+| -0.7 | -58.02, 0.42, 24.21 | -60.22, -0.17, 6.69 | -44.99, 1.40, 13.47 |
+| -0.5 | -46.44, 0.89, 19.42 | -51.61, 0.02, 13.45 | -38.99, 1.50, 10.80 |
+| -0.3 | -31.85, 1.70, 14.54 | -38.66, 0.35, 12.86 | -32.47, 2.40, 9.52 |
+| -0.1 | -22.48, 2.58, 14.05 | -21.81, 1.05, 9.64 | -20.98, 2.78, 7.60 |
+| 0 | -17.19, 2.95, 13.51 | -4.48, 3.29, 12.86 | -14.46, 3.13, 7.60 |
+| 0.1 | -9.83, 3.77, 14.13 | 6.53, 5.05, 13.47 | -9.05, 3.90, 9.25 |
+| 0.3 | 1.29, 5.75, 19.57 | 18.06, 7.16, 17.90 | 2.14, 5.90, 14.27 |
+| 0.5 | 10.89, 7.32, 25.88 | 21.13, 8.17, 21.07 | 12.91, 7.40, 20.02 |
+| 0.7 | 17.76, 8.25, 31.58 | 24.98, 8.72, 28.81 | 21.86, 8.40, 26.71 |
+
+| mean absolute error over the nine slips | lane | their MPM (Table 5) |
+|---|---|---|
+| drawbar pull | 8.68 N | 9.74 N |
+| driving torque | 0.97 N m | 1.17 N m |
+| sinkage | 4.46 mm | 3.45 mm |
+
+The comparison is like for like at the paper's 5 mm cell, and it is not grid
+converged. On a plane-strain slab at slip 0.3, the one slip measured on both
+grids, halving the cell moves each quantity by:
+
+| slab, slip 0.3 | 5 mm | 2.5 mm | change | nine-slip lead over their MPM, bin | measured spread |
+|---|---|---|---|---|---|
+| drawbar pull | -13.54 N | -18.27 N | -4.73 N | 1.06 N | 1.39 N |
+| driving torque | 5.24 N m | 5.15 N m | -0.09 N m | 0.20 N m | 0.11 N m |
+| sinkage | 22.36 mm | 22.34 mm | -0.02 mm | - | 5.58 mm |
+
+Torque is better than their simulation, and it moves less than its lead when
+the cell is halved, so that result stands, on the slab. Pull moves 4.73 N, more
+than its 1.06 N lead and in the direction that widens the driven-pull gap, so
+the lead on pull is within the grid error. Sinkage is worse than their
+simulation, so the lane fails on sinkage, and the grid check fails on pull.
+Both continuum models underpredict drawbar pull on MS
+at every driven slip: at slip 0.3 the lane gives +1.3 N and their MPM +2.1 N
+against a measured 18.1 N. The paper reports the same of its models (sec.
+9.3): "For the MS sand, both the RFT and MPM underestimate (in absolute value)
+drawbar pull, while they both underestimate torque for positive slip only."
+
+Looked at after the fact, as context and not as the result: most of the
+sinkage error is one point. At slip -0.7 the lane sinks 24.2 mm against a
+measured 6.69 +/- 4.98 mm, where the other loads at that slip measured 8.11
+(80 N), 19.13 (150 N) and 23.40 mm (190 N). Over the other eight slips the
+mean sinkage error is 2.83 mm against their 3.03 mm. In their setup, a
+plane-strain slab at their friction (mu 0.53, 23.46 deg in our cone, 0.5 m
+of travel), the same slip gives -62.0 N, 1.77 N m and 13.2 mm, against their
+MPM's -45.0 N, 1.40 N m and 13.47 mm and a measured -60.2 N. The sinkage there
+is unsteady along the travel, 11 to 19 mm over 0.1 m legs, so matching 13.47
+mm is an average over the last 1.2 s and not strong evidence.
+
+The `sand_wheel` example drives the slip-0.3 point in the same bin and checks
+it like for like against their MPM's error at that slip. It fails on pull
+(16.8 against 15.9 N) and torque (1.41 against 1.26 N m) and passes on
+sinkage (1.7 against 3.6 mm) and load.
+
 ## Tests
 
 | Lane | Checks |
@@ -119,6 +214,6 @@ wrench goes through the persistent body force, not a host force callback.
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
 | `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
 | `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
-| `make test-granular-agarwal` | wheel C on medium sand at a 5 mm grid against Agarwal et al. 2019: sinkage and torque within 1.5x the error of their MPM at 80 and 130 N; braking drawbar pull, with driven pull printed as a known gap; the change at 2.5 mm |
+| `make test-granular-agarwal` | wheel C on medium sand at 130 N against Agarwal et al. 2019 in a 3D bin: over the nine slips of Fig. 11, mean error of pull, torque and sinkage no more than their MPM's (Table 5); zero-slip sinkage fit; on a slab at slip 0.3, halving the cell moves pull, torque and sinkage by no more than the measured spread. Each GPU run takes `GPU_LOCK` on its own, and the checks read the stored runs |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |
 | `make test-granular-mirror` | half a damp column against a mirror plane matches the whole column, collapsing and stretched |
