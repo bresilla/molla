@@ -985,7 +985,7 @@ impl GranularWorld {
     }
 
     /// Run `n` substeps; a run that outgrows the grid is rolled back to its
-    /// checkpoint and repeated on the grown grid.
+    /// checkpoint and repeated on the grown grid, at most `step_redos` times.
     fn run_substeps(
         &mut self,
         substep: f32,
@@ -997,7 +997,7 @@ impl GranularWorld {
                 "invalid granular substeps {n} x {substep}"
             )));
         }
-        loop {
+        for _ in 0..=self.config.step_redos {
             if self.blocks_stale {
                 self.measure_blocks()?;
             }
@@ -1011,6 +1011,11 @@ impl GranularWorld {
             }
             self.restore(saved);
         }
+        Err(Error::Solver(format!(
+            "a granular step still outgrew the grid block table after {} redos; the table now \
+             holds {} blocks: step again, or start with a larger block_capacity",
+            self.config.step_redos, self.grid.capacity
+        )))
     }
 
     /// Host state a step changes, and room on the GPU for the particles it starts from.

@@ -168,6 +168,52 @@ fn outgrown_steps_are_redone_on_the_grown_grid() {
 
 #[test]
 #[ignore = "needs a GPU adapter"]
+fn a_step_past_its_redos_fails_and_leaves_the_world_as_it_was() {
+    let engine = engine();
+    let pour = |redos: u32| {
+        let mut cfg = GranularConfig::new([-0.5, 0.0, -0.5], [0.5, 0.4, 0.5]);
+        cfg.cell_size = CELL;
+        cfg.block_capacity = 1;
+        cfg.step_redos = redos;
+        let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+        world
+            .spawn_box(
+                [-0.45, 0.0, -0.45],
+                [-0.35, 0.05, -0.35],
+                MaterialId(0),
+                0,
+                [1.0, 0.0, 0.0],
+            )
+            .unwrap();
+        world.add_emitter(Emitter::new([0.0, 0.3, 0.0], [0.0, -1.0, 0.0], 0.4, 1.0));
+        world
+    };
+    let mut strict = pour(0);
+    let mut lenient = pour(3);
+    let mut failures = Vec::new();
+    for frame in 0..6 {
+        lenient.step(FRAME).unwrap();
+        let (time, count) = (strict.time(), strict.particle_count());
+        if let Err(error) = strict.step(FRAME) {
+            failures.push(frame);
+            println!("frame {frame}: {error}");
+            assert!(error.to_string().contains("after 0 redos"), "{error}");
+            assert_eq!((strict.time(), strict.particle_count()), (time, count));
+            strict.step(FRAME).unwrap();
+        }
+    }
+    let gap = largest_gap(&by_id(&strict), &by_id(&lenient));
+    println!("failed frames {failures:?}; largest position gap {gap:.2e} m");
+    assert!(!failures.is_empty(), "no step outgrew its table");
+    assert_eq!(strict.time(), lenient.time());
+    assert!(
+        gap < 1e-4,
+        "a failed and repeated step moved the grains by {gap} m"
+    );
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
 fn a_lone_grain_activates_only_the_blocks_under_its_stencil() {
     let engine = engine();
     let blocks = |node: f32| {

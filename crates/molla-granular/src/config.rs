@@ -43,6 +43,9 @@ pub struct GranularConfig {
     /// Initial slots of the sparse grid, in 4x4x4 node blocks; the world grows
     /// it to keep at least half the slots free.
     pub block_capacity: u32,
+    /// Times one step is repeated on a grown grid after it outgrew the block
+    /// table; one more overflow fails the step and leaves the world as it was.
+    pub step_redos: u32,
     /// Substeps between particle reorderings by grid block.
     pub sort_interval: u32,
 }
@@ -63,6 +66,7 @@ impl GranularConfig {
             cfl: 0.45,
             max_substep: 2.0e-3,
             block_capacity: 1024,
+            step_redos: 3,
             sort_interval: 16,
         }
     }

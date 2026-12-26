@@ -80,8 +80,16 @@ under the particles into slots, then runs the grid update over the active
 slots only. The slot count starts at `block_capacity` and doubles whenever a
 step fills more than half of it. Each step first copies the particles to a
 checkpoint; a step that outgrows the grid is rolled back to it, the grid
-grows, and the step runs again, so only running out of device memory is an
-error. `grid_usage()` reports the peak block count, the steps run again and
+grows, and the step runs again, at most `step_redos` times (3). The block
+count keeps counting past the slots, up to the hash table of twice as many
+entries, so a redo gets at least twice the blocks the overflowing substep
+asked for, or four times the slots when the hash table itself filled, and
+one redo is normally enough. Every step starts with half its slots free and
+every redo at least doubles them, so three redos hold any step whose block
+count grows less than sixteenfold. A step that still outgrows
+the grid returns an error and leaves the world as it was before it, on the
+grown grid, so calling `step` again continues.
+`grid_usage()` reports the peak block count, the steps run again and
 the bytes held by the grid, the particles and the checkpoint.
 
 ## Coupling with `RigidWorld`
@@ -361,7 +369,7 @@ mirror face.
 | `make test-granular-wheel` | plate sinkage and wheel loads against a Wong-Reece oracle kept in `tests/wong_reece` |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
-| `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
+| `make test-granular-sparse` | sparse storage follows the grains, grows from one block, redoes outgrown steps and fails one past its redos |
 | `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
 | `make test-granular-agarwal` | wheel C on medium sand at 130 N against Agarwal et al. 2019 in a 3D bin: over the nine slips of Fig. 11, mean error of pull, torque and sinkage no more than their MPM's (Table 5); zero-slip sinkage fit; on a slab at slip 0.3, halving the cell moves pull, torque and sinkage by no more than the measured spread. Each GPU run takes `GPU_LOCK` on its own, and the checks read the stored runs |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |
