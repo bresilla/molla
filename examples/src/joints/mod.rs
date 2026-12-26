@@ -3,6 +3,7 @@
 pub mod cartpole;
 pub mod chain_stairs;
 pub mod chain_whip;
+pub mod differential;
 pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_train;
@@ -28,6 +29,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&newtons_cradle::SPEC),
     Entry::Scene(&gyro_tops::SPEC),
     Entry::Scene(&gear_train::SPEC),
+    Entry::Scene(&differential::SPEC),
     Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),

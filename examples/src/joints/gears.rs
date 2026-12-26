@@ -1,9 +1,10 @@
-//! Toothed wheels that drive each other by contact: involute spur teeth, their colliders and
-//! their drawing.
+//! Toothed wheels that drive each other by contact: involute spur teeth, spherical-involute
+//! bevel teeth, their colliders and their drawing.
 
 use crate::harness::prelude::*;
+use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::ColliderDesc;
-use molla_sim::{CoefficientCombineRule, FrictionCoefficients};
+use molla_sim::{CoefficientCombineRule, FrictionCoefficients, JointTargetMode};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 /// Spring (N/m) and damper (N s/m) of one contact point between teeth.
@@ -83,6 +84,37 @@ impl Spur {
     }
 }
 
+/// Hold the speed of `joint` at `target` with `gain` times the difference, up to `limit`.
+pub fn drive(
+    world: &mut RigidWorld,
+    joint: JointHandle,
+    target: f64,
+    [gain, limit]: [f64; 2],
+) -> Result<()> {
+    let motor = JointMotor {
+        mode: JointTargetMode::Velocity,
+        target_velocity: target,
+        damping: gain,
+        max_force: limit,
+        ..Default::default()
+    };
+    Ok(world.scene.set_joint_motor(joint, JointAxis::AngX, motor)?)
+}
+
+/// Mean effort of the drive of `joint` over the last world step.
+pub fn effort(world: &RigidWorld, joint: JointHandle) -> Result<f64> {
+    let joint = world.scene.joint_index(joint).ok_or("joint")?;
+    let dof = world.scene.model().joint_dof_offset.host()?[joint.index()] as usize;
+    let efforts = world.solver.joint_efforts();
+    Ok(efforts.get(dof).map_or(0.0, |e| e.drive))
+}
+
+/// Smooth rise from 0 to 1 between two times.
+pub fn ease(time: f64, [from, to]: [f64; 2]) -> f64 {
+    let s = ((time - from) / (to - from)).clamp(0.0, 1.0);
+    s * s * (3.0 - 2.0 * s)
+}
+
 /// Points along one flank of a tooth and back along the other.
 pub fn outline(slice: &[(f64, f64)], middle: f64, at: impl Fn(f64, f64) -> Vec3) -> Vec<Vec3> {
     let up = slice.iter().map(|&(rho, half)| at(rho, middle - half));
@@ -91,6 +123,235 @@ pub fn outline(slice: &[(f64, f64)], middle: f64, at: impl Fn(f64, f64) -> Vec3)
         .rev()
         .map(|&(rho, half)| at(rho, middle + half));
     up.chain(down).collect()
+}
+
+/// Straight bevel gear with spherical-involute teeth. Its own frame has the axis along +Z and
+/// the apex of its pitch cone at the origin.
+#[derive(Clone, Copy)]
+pub struct Bevel {
+    pub teeth: usize,
+    /// Angle of the pitch cone from the axis (rad).
+    pub cone: f64,
+    /// Distances of the inner and outer ends of the teeth from the apex (m).
+    pub reach: [f64; 2],
+    pub pressure: f64,
+    /// Arc taken off each flank at the outer pitch circle (m).
+    pub slack: f64,
+}
+
+/// Flat facets that stand in for a curved flank.
+#[derive(Clone, Copy, Debug)]
+pub struct Facets {
+    /// Deepest a facet lies below the flank, as an angle at the apex (rad).
+    pub sag: f64,
+    /// Largest turn from one facet to the next (rad).
+    pub turn: f64,
+}
+
+impl Bevel {
+    /// Facets along the involute part of a flank.
+    const STEPS: usize = 16;
+
+    /// Two gears on crossing shafts at a right angle, with a common apex.
+    pub fn pair(teeth: [usize; 2], reach: [f64; 2], pressure: f64, slack: f64) -> [Self; 2] {
+        let cone = (teeth[0] as f64).atan2(teeth[1] as f64);
+        [(teeth[0], cone), (teeth[1], FRAC_PI_2 - cone)].map(|(teeth, cone)| Self {
+            teeth,
+            cone,
+            reach,
+            pressure,
+            slack,
+        })
+    }
+
+    /// Outer pitch radius (m).
+    pub fn pitch(&self) -> f64 {
+        self.reach[1] * self.cone.sin()
+    }
+
+    /// Radius of the base circle at the inner end of the teeth (m).
+    pub fn inner_base(&self) -> f64 {
+        self.reach[0] * self.base().sin()
+    }
+
+    /// Outer module over the outer cone distance: the addendum as an angle (rad).
+    fn addendum(&self) -> f64 {
+        2.0 * self.cone.sin() / self.teeth as f64
+    }
+
+    pub fn tip(&self) -> f64 {
+        self.cone + self.addendum()
+    }
+
+    pub fn root(&self) -> f64 {
+        self.cone - 1.25 * self.addendum()
+    }
+
+    /// Angle of the base cone from the axis.
+    fn base(&self) -> f64 {
+        (self.cone.sin() * self.pressure.cos()).asin()
+    }
+
+    /// Arc of the great circle rolled off the base cone where the flank is `theta` from the
+    /// axis.
+    fn rolled(&self, theta: f64) -> f64 {
+        (theta.cos() / self.base().cos()).min(1.0).acos()
+    }
+
+    /// Angle around the axis the flank has moved from its start on the base cone.
+    fn wound(&self, rolled: f64) -> f64 {
+        let s = self.base().sin();
+        rolled / s - rolled.sin().atan2(s * rolled.cos())
+    }
+
+    /// Angle from the axis and half angle around it of the flank after `rolled`.
+    fn flank(&self, rolled: f64) -> (f64, f64) {
+        let theta = (self.base().cos() * rolled.cos()).acos();
+        let middle = 0.5 * PI / self.teeth as f64 - self.slack / self.pitch();
+        let at_pitch = self.wound(self.rolled(self.cone));
+        (theta, middle + at_pitch - self.wound(rolled))
+    }
+
+    /// Outline of a tooth from root to tip as angles from the axis and around it.
+    pub fn profile(&self) -> Vec<(f64, f64)> {
+        let (first, last) = (self.rolled(self.root()), self.rolled(self.tip()));
+        let step = (last - first) / Self::STEPS as f64;
+        let flank = (0..=Self::STEPS).map(|i| self.flank(first + step * i as f64));
+        let foot = (self.root() < self.base()).then(|| (self.root(), self.flank(0.0).1));
+        foot.into_iter().chain(flank).collect()
+    }
+
+    pub fn facets(&self) -> Facets {
+        let (first, last) = (self.rolled(self.root()), self.rolled(self.tip()));
+        let step = (last - first) / Self::STEPS as f64;
+        let at = |i: f64| {
+            let (theta, half) = self.flank(first + step * i);
+            polar(theta, half)
+        };
+        let normal = |i: usize| at(i as f64).cross(at(i as f64 + 1.0)).normalize();
+        let mut facets = Facets {
+            sag: 0.0,
+            turn: 0.0,
+        };
+        for i in 0..Self::STEPS {
+            let middle = at(i as f64 + 0.5).dot(normal(i)).abs();
+            facets.sag = facets.sag.max(middle);
+            if i > 0 {
+                facets.turn = facets.turn.max(normal(i).angle_between(normal(i - 1)));
+            }
+        }
+        facets
+    }
+
+    /// Convex body of every tooth in the frame `seat` puts the gear in, tooth 0 centred on the
+    /// angle `phase`.
+    pub fn prisms(&self, phase: f64, seat: Transform) -> Vec<Vec<Vec3>> {
+        let profile = self.profile();
+        (0..self.teeth)
+            .map(|k| {
+                let middle = phase + TAU * k as f64 / self.teeth as f64;
+                let outline = outline(&profile, middle, polar);
+                self.reach
+                    .iter()
+                    .flat_map(|&reach| {
+                        let ends = outline.iter().map(move |&p| p * reach);
+                        ends.map(|p| seat.transform_point(p))
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Blank that carries the teeth, as a closed ring of radius and height along the axis.
+    pub fn blank(&self, bore: f64, back: f64) -> [[f64; 2]; 4] {
+        let [inner, outer] = self.reach;
+        let (sin, cos) = self.root().sin_cos();
+        [
+            [bore, inner * cos],
+            [inner * sin, inner * cos],
+            [outer * sin, outer * cos],
+            [bore, (outer * cos).max(inner * cos + back)],
+        ]
+    }
+
+    /// Mass and moments of the pitch cone's disc about its own centre.
+    pub fn weight(&self) -> (f64, Vec3) {
+        let r = 0.5 * (self.reach[0] + self.reach[1]) * self.cone.sin();
+        let width = (self.reach[1] - self.reach[0]) * self.cone.cos().max(0.5);
+        disc(r, width)
+    }
+
+    /// Height of the middle of the teeth along the axis.
+    pub fn centre(&self) -> f64 {
+        0.5 * (self.reach[0] + self.reach[1]) * self.cone.cos()
+    }
+
+    /// Length of the line of action from the pitch point to the tip, as an angle at the apex.
+    fn beyond_pitch(&self) -> f64 {
+        self.rolled(self.tip()) - self.rolled(self.cone)
+    }
+
+    /// Largest angle this gear can stand off from where `mate` puts it (rad): half the play
+    /// between the teeth, both facets below their flanks, and twice the spring travel of one
+    /// contact point at the inner end under `torque` on one tooth.
+    pub fn lag(&self, mate: &Self, torque: f64) -> f64 {
+        let play = (self.slack + mate.slack) / self.pitch();
+        let facets = (self.facets().sag + mate.facets().sag) / self.base().sin();
+        play + facets + 2.0 * torque / (STIFFNESS * self.inner_base().powi(2))
+    }
+
+    /// Largest relative departure of the torque ratio with `mate` from the teeth at one instant.
+    /// A facet turned by `n` from the flank turns the line of force by `n` about the contact,
+    /// up to `d` from the pitch point, and changes the lever arms `b` by `n d / b` in opposite
+    /// directions.
+    pub fn ripple(&self, mate: &Self) -> f64 {
+        let turn = 0.5 * self.facets().turn.max(mate.facets().turn);
+        let away = self.beyond_pitch().max(mate.beyond_pitch());
+        turn * away * (1.0 / self.base().sin() + 1.0 / mate.base().sin())
+    }
+
+    /// Energy one tooth pair can take up and lose while it passes under `torque` (J): the work
+    /// of the spring of one contact point, once stored and once damped away.
+    pub fn passing_loss(&self, torque: f64) -> f64 {
+        (torque / self.inner_base()).powi(2) / STIFFNESS
+    }
+
+    /// Mean number of tooth pairs that carry the load at once, for a mesh with `mate`.
+    #[cfg(test)]
+    fn overlap(&self, mate: &Self) -> f64 {
+        let arc = self.beyond_pitch() + mate.beyond_pitch();
+        arc / (TAU / self.teeth as f64 * self.base().sin())
+    }
+
+    /// Room between the start of this flank and the tip of `mate`, as an angle at the apex.
+    #[cfg(test)]
+    fn undercut_room(&self, mate: &Self) -> f64 {
+        self.rolled(self.cone) - mate.beyond_pitch()
+    }
+}
+
+/// Unit vector `theta` from the Z axis and `phi` around it.
+fn polar(theta: f64, phi: f64) -> Vec3 {
+    let (sin, cos) = theta.sin_cos();
+    Vec3::new(sin * phi.cos(), sin * phi.sin(), cos)
+}
+
+/// Mass and moments of a solid disc about its centre, its axis along Z.
+pub fn disc(radius: f64, width: f64) -> (f64, Vec3) {
+    let mass = DENSITY * PI * radius * radius * width;
+    let axial = 0.5 * mass * radius * radius;
+    (mass, Vec3::new(0.6 * axial, 0.6 * axial, axial))
+}
+
+/// Turn that lays the Z axis of a gear along `axis`.
+pub fn along(axis: Vec3) -> Quat {
+    Quat::from_rotation_arc(Vec3::Z, axis)
+}
+
+/// Phase that turns a tooth of a gear on `axis` towards `toward`, or a gap with `gap`.
+pub fn phase(teeth: usize, axis: Vec3, toward: Vec3, gap: bool) -> f64 {
+    let d = along(axis).inverse() * toward;
+    d.y.atan2(d.x) + if gap { PI / teeth as f64 } else { 0.0 }
 }
 
 /// Collider of the convex `parts` on `body`, frictionless, touching only its own `group`.
@@ -110,6 +371,38 @@ pub fn teeth(
     desc.contact_material.friction_combine = CoefficientCombineRule::Max;
     world.scene.insert_collider(desc)?;
     Ok(())
+}
+
+/// Angle a body has turned about a fixed world axis, followed from step to step.
+#[derive(Clone, Copy)]
+pub struct Shaft {
+    pub body: BodyHandle,
+    axis: Vec3,
+    last: Quat,
+    pub angle: f64,
+}
+
+impl Shaft {
+    pub fn new(world: &RigidWorld, body: BodyHandle, axis: Vec3) -> Result<Self> {
+        Ok(Self {
+            body,
+            axis,
+            last: world.scene.body_pose(body)?.rotation,
+            angle: 0.0,
+        })
+    }
+
+    /// Adds the turn since the last call and returns it.
+    pub fn follow(&mut self, world: &RigidWorld) -> Result<f64> {
+        let now = world.scene.body_pose(self.body)?.rotation;
+        let turn = now * self.last.inverse();
+        let sign = if turn.w < 0.0 { -1.0 } else { 1.0 };
+        let sine = Vec3::new(turn.x, turn.y, turn.z).dot(self.axis);
+        let step = 2.0 * (sign * sine).atan2(sign * turn.w);
+        self.last = now;
+        self.angle += step;
+        Ok(step)
+    }
 }
 
 /// Body with its first half of points on one face and the rest on the other.
@@ -172,4 +465,127 @@ pub fn band(
     let (low, high) = (z - half, z + half);
     let section = [[inner, low], [outer, low], [outer, high], [inner, high]];
     lathe(canvas, pose, &section, color);
+}
+
+/// Spokes from radius `from` to `to` in the plane `z` of `pose`; the first has its own colour.
+pub fn spokes(
+    canvas: &mut Canvas,
+    pose: Transform,
+    count: usize,
+    [from, to]: [f64; 2],
+    [z, wide, thick]: [f64; 3],
+    colours: [Color32; 2],
+) {
+    for i in 0..count {
+        let turn = Quat::from_rotation_z(TAU * i as f64 / count as f64);
+        let at = Vec3::new(0.5 * (from + to), 0.0, z);
+        canvas.cuboid(
+            pose.compose(&Transform::new(turn * at, turn)),
+            Vec3::new(0.5 * (to - from), wide, thick),
+            colours[usize::from(i == 0)],
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PRESSURE: f64 = 25.0 * PI / 180.0;
+
+    fn pairs() -> [[Bevel; 2]; 2] {
+        [([10, 16], [0.2, 0.3]), ([12, 36], [0.42, 0.56])]
+            .map(|(teeth, reach)| Bevel::pair(teeth, reach, PRESSURE, 0.0))
+    }
+
+    #[test]
+    fn bevel_pairs_share_a_pitch_line_and_a_base_pitch() {
+        for [a, b] in pairs() {
+            assert!((a.cone + b.cone - FRAC_PI_2).abs() < 1e-12);
+            let ratio = a.pitch() / b.pitch();
+            assert!((ratio - a.teeth as f64 / b.teeth as f64).abs() < 1e-12);
+            let pitch = |g: &Bevel| g.base().sin() * TAU / g.teeth as f64;
+            assert!((pitch(&a) - pitch(&b)).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn bevel_tooth_and_gap_are_equal_on_the_pitch_cone() {
+        for gear in pairs().as_flattened() {
+            let (theta, half) = gear.flank(gear.rolled(gear.cone));
+            assert!((theta - gear.cone).abs() < 1e-12);
+            assert!((half - 0.5 * PI / gear.teeth as f64).abs() < 1e-12);
+            assert!(gear.profile().last().unwrap().1 > 0.0, "tip has a width");
+        }
+    }
+
+    #[test]
+    fn more_than_one_pair_of_bevel_teeth_carries_and_none_undercuts() {
+        for [a, b] in pairs() {
+            assert!(a.overlap(&b) > 1.2, "{}", a.overlap(&b));
+            assert!((a.overlap(&b) - b.overlap(&a)).abs() < 1e-9);
+            assert!(a.undercut_room(&b) > 0.0 && b.undercut_room(&a) > 0.0);
+        }
+    }
+
+    /// Two mating flanks touch at one point of the great circle tangent to both base cones, at
+    /// every angle, when the gears turn in the ratio of their teeth.
+    #[test]
+    fn bevel_flanks_are_conjugate() {
+        for [a, b] in pairs() {
+            let (at_a, at_b) = (a.rolled(a.cone), b.rolled(b.cone));
+            for shift in [-0.06, -0.02, 0.0, 0.03, 0.07] {
+                let turn = |g: &Bevel| shift / g.base().sin();
+                let (ta, ha) = a.flank(at_a + shift);
+                let (tb, hb) = b.flank(at_b - shift);
+                // Gear a on +Z with its tooth's leading flank, gear b on +X, meshing between.
+                let half = |g: &Bevel| 0.5 * PI / g.teeth as f64;
+                let on_a = polar(ta, ha - half(&a) + turn(&a));
+                let p = polar(tb, hb - half(&b) - turn(&b));
+                let on_b = Vec3::new(p.z, -p.y, p.x);
+                assert!((on_a - on_b).length() < 1e-12, "{shift}: {on_a} {on_b}");
+            }
+        }
+    }
+
+    #[test]
+    fn facets_stay_close_to_the_flank() {
+        for gear in pairs().as_flattened() {
+            let facets = gear.facets();
+            assert!(facets.sag > 0.0 && facets.sag < 2e-3 * gear.addendum());
+            assert!(facets.turn > 0.0 && facets.turn < 0.12, "{facets:?}");
+        }
+    }
+
+    #[test]
+    fn bevel_teeth_are_convex() {
+        for gear in pairs().as_flattened() {
+            let profile = gear.profile();
+            let points = outline(&profile, 0.0, polar);
+            let n = points.len();
+            for i in 0..n {
+                let side = points[i].cross(points[(i + 1) % n]);
+                for p in &points {
+                    assert!(side.dot(*p) > -1e-12, "{} teeth, edge {i}", gear.teeth);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_shaft_counts_more_than_a_turn() {
+        let mut world = RigidWorld::new().unwrap();
+        let axis = Vec3::new(0.6, 0.0, 0.8);
+        let pose = |a: f64| Transform::new(Vec3::Y, Quat::from_axis_angle(axis, a));
+        let body = rigid::body(&mut world, pose(0.0), 1.0, Vec3::ONE).unwrap();
+        let mut shaft = Shaft::new(&world, body, axis).unwrap();
+        for i in 1..=40 {
+            world
+                .scene
+                .set_body_pose(body, pose(-0.3 * i as f64))
+                .unwrap();
+            shaft.follow(&world).unwrap();
+        }
+        assert!((shaft.angle + 12.0).abs() < 1e-9);
+    }
 }

@@ -103,6 +103,7 @@ Each scene adds its own invariants:
 | `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
+| `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
 | `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
@@ -468,6 +469,27 @@ Two narrow-phase faults behind such overlaps are fixed:
 Neither fix changed the count. The deepest events come from fast-spinning hulls,
 about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
 during a substep has no contact point until the next collide.
+
+## Limits of the gear scenes
+
+These scenes have no gear joint: their wheels drive each other by contact between convex teeth.
+When only the ratio of two shafts matters, `RigidScene::set_joint_equality` ties one hinge to the
+other without teeth. It works one way: the second joint follows the first, and the first feels no
+torque from it. It ties two joints, so it cannot stand in for a differential or a planetary set,
+which tie three.
+
+The teeth are frictionless unless a scene says otherwise, so the torques are those of ideal gears.
+A real mesh loses some of its power to sliding.
+
+The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` between them:
+
+- **Speeds.** Two shafts can stand off their tooth ratio by the play cut into the flanks, the sag of
+  the flat facets under the true curve and twice the static spring travel. Over a stretch in which a
+  shaft turns by `A`, the mean ratio is off by at most twice that angle over `A`.
+- **Torques.** A facet leans off the true flank by up to half the angle between facets, so the lever
+  arm ripples by the same share. Whole teeth average out; the ends of the stretch leave at most one
+  tooth's ripple over the number of teeth that passed. Each new pair of teeth can lose the energy
+  its spring held.
 
 ## Adding a scene
 
