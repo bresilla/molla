@@ -482,7 +482,7 @@ impl Scene for Presets {
             grouped(self.returns[shown])
         ));
         canvas.text(format!(
-            "walls measured to within {:.3} mm",
+            "calculation within {:.3} mm of exact",
             1e3 * self.stats.wall_error
         ));
     }
