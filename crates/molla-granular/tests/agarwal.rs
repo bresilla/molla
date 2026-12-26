@@ -1,61 +1,164 @@
 //! Wheel C of arXiv:1901.10667 (Agarwal et al. 2019) on their medium sand
-//! (MS), in plane strain at the 5 mm grid their MPM used. The friction angle
-//! was fitted once to the zero-slip sinkage at 130 N; every other point is a
-//! prediction against the means of their Fig. 11. Their braking slip
-//! `1 - v / (r w)` is converted to `r w / v - 1`.
+//! (MS) at 130 N, in a 3D bin at the 5 mm grid their MPM used. Half the bin
+//! is simulated, mirrored at the wheel's mid-plane, with a frictionless far
+//! wall 0.12 m past the rim. The friction angle was fitted once, in this
+//! bin, to the measured zero-slip sinkage; every other point is a
+//! prediction. Their braking slip `1 - v / (r w)` is converted to
+//! `r w / v - 1`.
 //!
-//! Each load runs slips -0.3, 0 and 0.3, and its mean absolute error is held
-//! to 1.5 times that of the paper's own plane-strain MPM at the same load
-//! (their Table 5). Sinkage and torque pass at 80 and 130 N. At 150 and
-//! 190 N the 5 mm model's sinkage error over all nine slips is 5.6 and
-//! 9.4 mm against bounds of 3.6 and 2.5 mm, so those loads are left out.
-//! Driven drawbar pull misses at both loads kept: the lane prints it as a
-//! known gap and asserts braking pull only. Pull is not converged at 5 mm
-//! either; `grid_error_at_half_the_cell` prints how far it moves at 2.5 mm.
+//! The nine slips of their Fig. 11 are run, and the mean absolute errors of
+//! drawbar pull, driving torque and sinkage against the measured means are
+//! held to no more than those of the paper's own plane-strain MPM over the
+//! same slips (their Table 5). Their MPM values are read from the dashed
+//! curves of Fig. 11 and reproduce Table 5.
+//!
+//! `grid_error_at_half_the_cell` halves the cell on the plane-strain slab,
+//! where a 2.5 mm run is affordable, and prints how far each quantity moves.
+//!
+//! Each GPU run is its own test and writes its steady values to
+//! `AGARWAL_STORE`, so `make test-granular-agarwal` takes the GPU lock once
+//! per run, in a store named by the test binary's hash, and skips runs the
+//! same binary already stored; the two checks then read the runs back.
 //!
 //! Run with `make test-granular-agarwal`.
 
-use std::sync::{Mutex, PoisonError};
+use std::path::PathBuf;
 
 use molla_granular::{DrivenWheel, GranularConfig, GranularMaterial, GranularWorld, MaterialId};
 
 const CELL: f32 = 0.005;
-const PHI: f32 = 21.75;
+const PHI: f32 = 24.4;
+const SLAB_PHI: f32 = 21.75;
 const STIFFNESS: f32 = 16.0;
 const RADIUS: f32 = 0.13;
 const WIDTH: f32 = 0.16;
 const RIM_FRICTION: f32 = 0.55;
 const DENSITY: f32 = 1560.0;
+const HALF_BIN: f32 = 0.2;
 const SLAB_CELLS: f32 = 8.0;
-const LENGTH: f32 = 0.9;
+const LENGTH: f32 = 0.75;
 const BED: f32 = 0.16;
 const SPEED: f32 = 0.15;
 const START: f32 = 0.18;
-const TRAVEL: f32 = 0.5;
+const TRAVEL: f32 = 0.4;
 const AVERAGE: f32 = 1.2;
 const FRAME: f32 = 1.0 / 60.0;
-const LOADS: [f32; 2] = [130.0, 80.0];
-const FIT_LOAD: f32 = 130.0;
+const LOAD: f32 = 130.0;
 const FIT_SINKAGE: f32 = 1.5;
-const MARGIN: f32 = 1.5;
-const SIGNED_SLIP: f32 = 0.2;
+const QUANTITIES: [(&str, &str); 3] = [("pull", "N"), ("torque", "N m"), ("sinkage", "mm")];
 
-/// Steady pull (N), driving torque (N m) and sinkage (mm) of the full-width wheel.
-#[derive(Clone, Copy, Debug)]
-struct Steady {
-    pull: f32,
-    torque: f32,
-    sinkage: f32,
+/// Mean absolute error of the paper's MPM on MS at 130 N (Table 5): pull,
+/// torque, sinkage.
+const TABLE_5: [f32; 3] = [9.74, 1.17, 3.45];
+
+/// A slip of Fig. 11 at 130 N in their convention, the lane's run of it, the
+/// measured means and their MPM, each as pull (N), torque (N m) and sinkage
+/// (mm).
+struct Point {
+    slip: f32,
+    run: &'static str,
+    measured: [f32; 3],
+    mpm: [f32; 3],
 }
 
-/// A measured point of Fig. 11: load, slip in their convention, then mean
-/// and one standard deviation of pull, torque and sinkage.
-struct Measured {
-    load: f32,
-    slip: f32,
-    pull: (f32, f32),
-    torque: (f32, f32),
-    sinkage: (f32, f32),
+const FIG_11: [Point; 9] = [
+    point(
+        -0.7,
+        "run_bin_slip_minus_0_7",
+        [-60.22, -0.17, 6.69],
+        [-44.99, 1.40, 13.47],
+    ),
+    point(
+        -0.5,
+        "run_bin_slip_minus_0_5",
+        [-51.61, 0.02, 13.45],
+        [-38.99, 1.50, 10.80],
+    ),
+    point(
+        -0.3,
+        "run_bin_slip_minus_0_3",
+        [-38.66, 0.35, 12.86],
+        [-32.47, 2.40, 9.52],
+    ),
+    point(
+        -0.1,
+        "run_bin_slip_minus_0_1",
+        [-21.81, 1.05, 9.64],
+        [-20.98, 2.78, 7.60],
+    ),
+    point(
+        0.0,
+        "run_bin_slip_0",
+        [-4.48, 3.29, 12.86],
+        [-14.46, 3.13, 7.60],
+    ),
+    point(
+        0.1,
+        "run_bin_slip_0_1",
+        [6.53, 5.05, 13.47],
+        [-9.05, 3.90, 9.25],
+    ),
+    point(
+        0.3,
+        "run_bin_slip_0_3",
+        [18.06, 7.16, 17.90],
+        [2.14, 5.90, 14.27],
+    ),
+    point(
+        0.5,
+        "run_bin_slip_0_5",
+        [21.13, 8.17, 21.07],
+        [12.91, 7.40, 20.02],
+    ),
+    point(
+        0.7,
+        "run_bin_slip_0_7",
+        [24.98, 8.72, 28.81],
+        [21.86, 8.40, 26.71],
+    ),
+];
+
+const fn point(slip: f32, run: &'static str, measured: [f32; 3], mpm: [f32; 3]) -> Point {
+    Point {
+        slip,
+        run,
+        measured,
+        mpm,
+    }
+}
+
+/// Slab runs of the grid check at slip 0.3, at the lane's cell and half of it.
+const SLAB_SLIP: f32 = 0.3;
+const SLAB_RUNS: [(&str, f32); 2] = [
+    ("run_slab_slip_0_3_at_5_mm", CELL),
+    ("run_slab_slip_0_3_at_2_5_mm", 0.5 * CELL),
+];
+
+/// One GPU run per test, so the lane takes the GPU lock once per run.
+macro_rules! gpu_runs {
+    ($($name:ident: $bed:expr, $cell:expr, $slip:expr;)*) => {
+        $(
+            #[test]
+            #[ignore = "GPU run of `make test-granular-agarwal`"]
+            fn $name() {
+                record(stringify!($name), $bed, $cell, $slip);
+            }
+        )*
+    };
+}
+
+gpu_runs! {
+    run_bin_slip_minus_0_7: Bed::Bin, CELL, -0.7;
+    run_bin_slip_minus_0_5: Bed::Bin, CELL, -0.5;
+    run_bin_slip_minus_0_3: Bed::Bin, CELL, -0.3;
+    run_bin_slip_minus_0_1: Bed::Bin, CELL, -0.1;
+    run_bin_slip_0: Bed::Bin, CELL, 0.0;
+    run_bin_slip_0_1: Bed::Bin, CELL, 0.1;
+    run_bin_slip_0_3: Bed::Bin, CELL, 0.3;
+    run_bin_slip_0_5: Bed::Bin, CELL, 0.5;
+    run_bin_slip_0_7: Bed::Bin, CELL, 0.7;
+    run_slab_slip_0_3_at_5_mm: Bed::Slab, CELL, SLAB_SLIP;
+    run_slab_slip_0_3_at_2_5_mm: Bed::Slab, 0.5 * CELL, SLAB_SLIP;
 }
 
 /// Slip in the convention of [`DrivenWheel`].
@@ -67,18 +170,33 @@ fn our_slip(paper: f32) -> f32 {
     }
 }
 
-/// Drive the wheel across a settled plane-strain slab between frictionless
-/// walls and average the last `AVERAGE` seconds.
-fn drive(engine: &molla_compute::Engine, cell: f32, load: f32, slip: f32) -> Steady {
-    let depth = SLAB_CELLS * cell;
-    let scale = WIDTH / depth;
+/// Medium between the wheel and the far wall.
+#[derive(Clone, Copy, Debug)]
+enum Bed {
+    /// Half the bin, mirrored at the wheel's mid-plane.
+    Bin,
+    /// Plane-strain slab between frictionless walls.
+    Slab,
+}
+
+/// Drive the wheel across the settled bed and return the full-width pull,
+/// torque and sinkage averaged over the last `AVERAGE` seconds.
+fn drive(engine: &molla_compute::Engine, bed: Bed, cell: f32, slip: f32) -> [f32; 3] {
+    let slab = SLAB_CELLS * cell;
+    let (depth, phi, width, centre, scale) = match bed {
+        Bed::Bin => (HALF_BIN, PHI, WIDTH, 0.0, 2.0),
+        Bed::Slab => (slab, SLAB_PHI, slab + 4.0 * cell, 0.5 * slab, WIDTH / slab),
+    };
     let material = GranularMaterial {
         density: DENSITY,
-        friction_angle: PHI,
+        friction_angle: phi,
         youngs: GranularMaterial::dry_sand().youngs * STIFFNESS,
         ..GranularMaterial::dry_sand()
     };
     let mut cfg = GranularConfig::new([0.0; 3], [LENGTH, BED + 2.0 * RADIUS + 0.03, depth]);
+    if let Bed::Bin = bed {
+        cfg = cfg.with_mirror(2, 0);
+    }
     cfg.cell_size = cell;
     cfg.wall_friction = 0.0;
     cfg.floor_friction = 0.5;
@@ -101,23 +219,19 @@ fn drive(engine: &molla_compute::Engine, cell: f32, load: f32, slip: f32) -> Ste
     let surface = heights[..top].iter().sum::<f32>() / top as f32;
     let wheel = DrivenWheel {
         radius: RADIUS,
-        width: depth + 4.0 * cell,
-        load: load / scale,
+        width,
+        load: LOAD / scale,
         forward_speed: SPEED,
         slip,
         friction: RIM_FRICTION,
     };
     let g = world.config().gravity[1];
     let id = world
-        .add_body(wheel.body([START, surface, 0.5 * depth], g))
+        .add_body(wheel.body([START, surface, centre], g))
         .unwrap();
     let frames = (TRAVEL / SPEED / FRAME).round() as u32;
     let window = (AVERAGE / FRAME).round() as u32;
-    let mut sum = Steady {
-        pull: 0.0,
-        torque: 0.0,
-        sinkage: 0.0,
-    };
+    let mut sum = [0.0; 3];
     for f in 0..frames {
         world.step(FRAME).unwrap();
         if f + window >= frames {
@@ -126,202 +240,188 @@ fn drive(engine: &molla_compute::Engine, cell: f32, load: f32, slip: f32) -> Ste
                 &world.body_load(id).unwrap(),
                 surface,
             );
-            sum.pull += r.drawbar_pull * scale / window as f32;
-            sum.torque += r.driving_torque * scale / window as f32;
-            sum.sinkage += 1e3 * r.sinkage / window as f32;
+            sum[0] += r.drawbar_pull * scale / window as f32;
+            sum[1] += r.driving_torque * scale / window as f32;
+            sum[2] += 1e3 * r.sinkage / window as f32;
         }
     }
     sum
 }
 
-/// Shared runs keyed by cell, load and slip, so each point runs once per process.
-static RUNS: Mutex<Vec<([u32; 3], Steady)>> = Mutex::new(Vec::new());
-
-fn steady(engine: &molla_compute::Engine, cell: f32, load: f32, slip: f32) -> Steady {
-    let key = [cell.to_bits(), load.to_bits(), slip.to_bits()];
-    let mut runs = RUNS.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, s)) = runs.iter().find(|(k, _)| *k == key) {
-        return *s;
-    }
-    let s = drive(engine, cell, load, slip);
-    runs.push((key, s));
-    s
-}
-
-/// Steady run of a measured point at the lane's grid.
-fn run(engine: &molla_compute::Engine, m: &Measured) -> Steady {
-    steady(engine, CELL, m.load, our_slip(m.slip))
-}
-
-/// Print one quantity of a point and return its absolute error.
-fn row(m: &Measured, name: &str, sim: f32, (mean, sd): (f32, f32)) -> f32 {
-    println!(
-        "  {:>3.0} N slip {:+.1} {name:<8} {sim:7.2} paper {mean:7.2} +/- {sd:4.2}  error {:+7.2}",
-        m.load,
-        m.slip,
-        sim - mean
-    );
-    (sim - mean).abs()
-}
-
-fn header() {
-    println!(
-        "wheel C, MS sand, phi {PHI} deg, E x{STIFFNESS}, {} mm cells, plane strain",
-        1e3 * CELL
-    );
-}
-
-#[test]
-#[ignore = "GPU lane: run with `make test-granular-agarwal`"]
-fn grid_error_at_half_the_cell() {
-    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
-    let (load, slip, sinkage_sd) = (130.0, 0.3, 5.58);
-    let coarse = steady(&engine, CELL, load, slip);
-    let fine = steady(&engine, 0.5 * CELL, load, slip);
-    println!(
-        "grid error at {load} N slip {slip}: pull {:+.1} N ({:.1} -> {:.1}), torque {:+.2} N m ({:.2} -> {:.2}), sinkage {:+.1} mm ({:.1} -> {:.1}), from {} to {} mm",
-        fine.pull - coarse.pull,
-        coarse.pull,
-        fine.pull,
-        fine.torque - coarse.torque,
-        coarse.torque,
-        fine.torque,
-        fine.sinkage - coarse.sinkage,
-        coarse.sinkage,
-        fine.sinkage,
-        1e3 * CELL,
-        5e2 * CELL
-    );
-    assert!(
-        (fine.sinkage - coarse.sinkage).abs() < sinkage_sd,
-        "sinkage moved by more than the measured spread when the cell was halved"
-    );
-}
-
-/// Fig. 11 point: load (N), paper slip, then (mean, sd) of pull, torque and sinkage.
-fn point(
-    load: f32,
-    slip: f32,
-    pull: (f32, f32),
-    torque: (f32, f32),
-    sinkage: (f32, f32),
-) -> Measured {
-    Measured {
-        load,
-        slip,
-        pull,
-        torque,
-        sinkage,
-    }
-}
-
-/// Fig. 11 at slips 0, -0.3 and 0.3 for one load.
-fn fig11(load: f32) -> [Measured; 3] {
-    match load as u32 {
-        130 => [
-            point(130.0, 0.0, (-4.48, 1.53), (3.29, 0.0), (12.86, 0.0)),
-            point(130.0, -0.3, (-38.66, 2.65), (0.35, 0.20), (12.86, 6.10)),
-            point(130.0, 0.3, (18.06, 1.39), (7.16, 0.11), (17.90, 5.58)),
-        ],
-        80 => [
-            point(80.0, 0.0, (-3.16, 1.17), (1.76, 0.0), (4.61, 0.0)),
-            point(80.0, -0.3, (-26.38, 1.24), (-0.43, 0.08), (7.83, 6.53)),
-            point(80.0, 0.3, (15.05, 0.34), (4.97, 0.06), (10.09, 4.18)),
-        ],
-        _ => panic!("no Fig. 11 points kept for {load} N"),
-    }
-}
-
-/// Mean absolute error of the paper's MPM on MS (Table 5): pull (N), torque
-/// (N m) and sinkage (mm), scaled by `MARGIN`.
-fn bound(load: f32) -> (f32, f32, f32) {
-    let (pull, torque, sinkage) = match load as u32 {
-        130 => (9.74, 1.17, 3.45),
-        80 => (6.42, 0.93, 2.70),
-        _ => panic!("no Table 5 error kept for {load} N"),
+/// Settings a stored run must have been made with.
+fn setup(bed: Bed, cell: f32, slip: f32) -> String {
+    let phi = match bed {
+        Bed::Bin => PHI,
+        Bed::Slab => SLAB_PHI,
     };
-    (MARGIN * pull, MARGIN * torque, MARGIN * sinkage)
+    format!(
+        "{bed:?} phi {phi} E x{STIFFNESS} cell {cell} slip {slip} bin {HALF_BIN} length {LENGTH} travel {TRAVEL} average {AVERAGE}"
+    )
 }
 
-/// Sinkage and driving torque at 130 and 80 N, each load's mean error held
-/// to 1.5 times the paper's own MPM error, and the fitted zero-slip sinkage
-/// to 1.5 mm.
-#[test]
-#[ignore = "GPU lane: run with `make test-granular-agarwal`"]
-fn wheel_c_sinkage_and_torque_on_medium_sand_at_a_5_mm_grid() {
+/// Stored run `name`, in `AGARWAL_STORE` when set, else in a `manual`
+/// directory under `CARGO_TARGET_TMPDIR`.
+fn run_file(name: &str) -> PathBuf {
+    std::env::var_os("AGARWAL_STORE")
+        .map_or_else(
+            || PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("agarwal/manual"),
+            PathBuf::from,
+        )
+        .join(format!("{name}.txt"))
+}
+
+/// Drive one point, paper slip `slip`, and store its steady values.
+fn record(name: &str, bed: Bed, cell: f32, slip: f32) {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
-    header();
-    for load in LOADS {
-        let (_, torque_bound, sinkage_bound) = bound(load);
-        let (mut torque, mut sinkage) = (0.0, 0.0);
-        let points = fig11(load);
-        let n = points.len() as f32;
-        for m in points {
-            let s = run(&engine, &m);
-            torque += row(&m, "torque", s.torque, m.torque) / n;
-            let error = row(&m, "sinkage", s.sinkage, m.sinkage);
-            sinkage += error / n;
-            if load == FIT_LOAD && m.slip == 0.0 {
-                assert!(
-                    error <= FIT_SINKAGE,
-                    "fitted sinkage at {load} N is off by {error:.2} mm, over {FIT_SINKAGE} mm"
-                );
-            }
+    let v = drive(&engine, bed, cell, our_slip(slip));
+    let path = run_file(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let text = format!("{}\n{} {} {}\n", setup(bed, cell, slip), v[0], v[1], v[2]);
+    let partial = path.with_extension("part");
+    std::fs::write(&partial, text).unwrap();
+    std::fs::rename(&partial, &path).unwrap();
+    println!(
+        "{name}: {}: pull {:+.2} N, torque {:.2} N m, sinkage {:.2} mm",
+        setup(bed, cell, slip),
+        v[0],
+        v[1],
+        v[2]
+    );
+}
+
+/// Steady values of a stored run made with the current settings.
+fn recorded(name: &str, bed: Bed, cell: f32, slip: f32) -> [f32; 3] {
+    let want = setup(bed, cell, slip);
+    let text = std::fs::read_to_string(run_file(name)).unwrap_or_default();
+    let mut lines = text.lines();
+    assert_eq!(
+        lines.next(),
+        Some(want.as_str()),
+        "no run {name} with {want}: run `make test-granular-agarwal`"
+    );
+    let v: Vec<f32> = lines
+        .next()
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|x| x.parse().unwrap())
+        .collect();
+    [v[0], v[1], v[2]]
+}
+
+/// Mean absolute error against the measured means of Fig. 11 of one value
+/// per slip.
+fn mean_error(values: &[[f32; 3]]) -> [f32; 3] {
+    let mut error = [0.0; 3];
+    for (p, v) in FIG_11.iter().zip(values) {
+        for q in 0..3 {
+            error[q] += (v[q] - p.measured[q]).abs() / FIG_11.len() as f32;
         }
-        println!(
-            "  {load:>3.0} N mean error: torque {torque:.2} N m (bound {torque_bound:.2}), sinkage {sinkage:.2} mm (bound {sinkage_bound:.2})"
-        );
+    }
+    error
+}
+
+#[test]
+fn paper_mpm_points_reproduce_table_5() {
+    let mpm: Vec<[f32; 3]> = FIG_11.iter().map(|p| p.mpm).collect();
+    let error = mean_error(&mpm);
+    for q in 0..3 {
         assert!(
-            torque <= torque_bound && sinkage <= sinkage_bound,
-            "{load} N mean error is over the paper's bound"
+            (error[q] - TABLE_5[q]).abs() < 0.01,
+            "{} error of the read MPM points is {:.3}, Table 5 has {}",
+            QUANTITIES[q].0,
+            error[q],
+            TABLE_5[q]
         );
     }
 }
 
-/// Drawbar pull at 130 and 80 N against the same bound. Braking pull at
-/// slip -0.3 is asserted to the bound with the measured sign; the driven
-/// points and the mean error over all three slips are printed only.
-///
-/// Known gap at 5 mm: the driven wheel's pull is 15-31 N under the
-/// measurement and has the wrong sign at slip 0.3 at both loads, and the
-/// mean error is 19.6 N at 130 N (bound 14.6 N) and 10.0 N at 80 N (bound
-/// 9.6 N).
 #[test]
-#[ignore = "GPU lane: run with `make test-granular-agarwal`"]
-fn wheel_c_drawbar_pull_on_medium_sand_at_a_5_mm_grid() {
-    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
-    header();
-    let mut failures = Vec::new();
-    let mut gap = Vec::new();
-    for load in LOADS {
-        let (bound, _, _) = bound(load);
-        let mut error = 0.0;
-        let points = fig11(load);
-        let n = points.len() as f32;
-        for m in points {
-            let s = run(&engine, &m);
-            let off = row(&m, "pull", s.pull, m.pull);
-            error += off / n;
-            let signed = s.pull.signum() == m.pull.0.signum();
-            if m.slip <= -SIGNED_SLIP && (off > bound || !signed) {
-                failures.push(format!(
-                    "{load} N slip {:+.1}: pull {:+.1} N against {:+.1} N measured",
-                    m.slip, s.pull, m.pull.0
-                ));
-            }
-            if m.slip >= SIGNED_SLIP && !signed {
-                gap.push(format!("{load} N slip {:+.1} has the wrong sign", m.slip));
-            }
+fn braking_slip_converts_to_the_wheel_convention() {
+    let wheel = DrivenWheel {
+        radius: RADIUS,
+        width: WIDTH,
+        load: LOAD,
+        forward_speed: SPEED,
+        slip: our_slip(-0.3),
+        friction: RIM_FRICTION,
+    };
+    let paper = 1.0 - SPEED / (RADIUS * wheel.angular_speed());
+    assert!((paper + 0.3).abs() < 1e-5, "paper slip {paper}");
+    assert_eq!(our_slip(0.3), 0.3);
+}
+
+/// Nine slips at 130 N in the bin: the mean absolute error of each quantity
+/// is held to that of the paper's MPM, and the fitted zero-slip sinkage to
+/// 1.5 mm.
+#[test]
+#[ignore = "check of `make test-granular-agarwal`, after its GPU runs"]
+fn wheel_c_on_medium_sand_errs_no_more_than_the_paper_mpm() {
+    println!(
+        "wheel C, MS sand, {LOAD} N, phi {PHI} deg, E x{STIFFNESS}, {} mm cells, {} m bin mirrored at the wheel",
+        1e3 * CELL,
+        2.0 * HALF_BIN
+    );
+    let ours: Vec<[f32; 3]> = FIG_11
+        .iter()
+        .map(|p| recorded(p.run, Bed::Bin, CELL, p.slip))
+        .collect();
+    for (p, s) in FIG_11.iter().zip(&ours) {
+        for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+            println!(
+                "  slip {:+.1} {name:<8} ours {:7.2}  measured {:7.2}  paper MPM {:7.2}  error ours {:6.2}  MPM {:6.2} {unit}",
+                p.slip,
+                s[q],
+                p.measured[q],
+                p.mpm[q],
+                (s[q] - p.measured[q]).abs(),
+                (p.mpm[q] - p.measured[q]).abs()
+            );
         }
-        println!("  {load:>3.0} N mean error: pull {error:.2} N (bound {bound:.2})");
-        if error > bound {
-            gap.push(format!(
-                "{load} N mean error {error:.1} N over {bound:.1} N"
+    }
+    let error = mean_error(&ours);
+    let mut over = Vec::new();
+    for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+        println!(
+            "  mean error over nine slips, {name}: ours {:.2} {unit}, paper MPM {:.2} {unit}",
+            error[q], TABLE_5[q]
+        );
+        if error[q] > TABLE_5[q] {
+            over.push(format!(
+                "{name} {:.2} over {:.2} {unit}",
+                error[q], TABLE_5[q]
             ));
         }
     }
-    if !gap.is_empty() {
-        println!("  known driven-pull gap: {}", gap.join("; "));
+    let fit = FIG_11.iter().position(|p| p.slip == 0.0).unwrap();
+    let off = (ours[fit][2] - FIG_11[fit].measured[2]).abs();
+    assert!(
+        off <= FIT_SINKAGE,
+        "fitted zero-slip sinkage is off by {off:.2} mm, over {FIT_SINKAGE} mm"
+    );
+    assert!(
+        over.is_empty(),
+        "mean error over the paper MPM: {}",
+        over.join("; ")
+    );
+}
+
+#[test]
+#[ignore = "check of `make test-granular-agarwal`, after its GPU runs"]
+fn grid_error_at_half_the_cell() {
+    let sinkage_sd = 5.58;
+    let [coarse, fine] = SLAB_RUNS.map(|(name, cell)| recorded(name, Bed::Slab, cell, SLAB_SLIP));
+    for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+        println!(
+            "  slab, {LOAD} N slip {SLAB_SLIP}: {name} {:+.2} {unit} ({:.2} -> {:.2}) from {} to {} mm",
+            fine[q] - coarse[q],
+            coarse[q],
+            fine[q],
+            1e3 * CELL,
+            5e2 * CELL
+        );
     }
-    assert!(failures.is_empty(), "braking pull: {}", failures.join("; "));
+    assert!(
+        (fine[2] - coarse[2]).abs() < sinkage_sd,
+        "sinkage moved by more than the measured spread when the cell was halved"
+    );
 }
