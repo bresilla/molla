@@ -137,13 +137,13 @@ islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
 ## Long scenes
 
-`twisted_bar` takes about 18 minutes of CPU time for its 12 s and `soft_gripper` about 16 for
-its 8.5 s; `trampoline` takes about 6. `record NAME --video PATH --seconds S` films the start only; the checks need
+`twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
+its 8.5 s; `trampoline` takes about 7. `record NAME --video PATH --seconds S` films the start only; the checks need
 the full run.
 
 `twisted_bar` shows where the time is best spent. It winds a bar of 21 756 tetrahedra, lets go
 and checks that the energy never rises again by more than 0.1 %. The step is 1/480 s and the
-damping is the same in every row:
+damping is the same in every row, and the CPU times are from before the solver ran in parallel:
 
 | Substeps x iterations | Sweeps per step | Energy gain after release | CPU |
 |---|---|---|---|
@@ -153,6 +153,18 @@ damping is the same in every row:
 
 At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
 scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
+
+The bar is 12.6 % too stiff at a quarter turn, nearly all of it from the mesh. A static solve of a
+small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
+
+| Cells across | Short piece, ends free to warp | Whole bar, ends held |
+|---|---|---|
+| 7 (used) | +11.3 % | +12.1 % |
+| 14 | +2.9 % | +3.5 % |
+| 28 | +0.7 % | not run |
+
+The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
+12.6 % is untraced.
 
 ## Where a slow marble leaves the loop
 
