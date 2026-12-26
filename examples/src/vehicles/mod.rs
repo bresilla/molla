@@ -6,6 +6,7 @@ pub mod car_converter;
 pub mod car_slalom;
 pub mod diff_split_mu;
 pub mod soft_field_ruts;
+pub mod tracked_obstacles;
 pub mod tracked_skid_steer;
 pub mod tractor_hst;
 pub mod tractor_pto;
@@ -28,4 +29,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&tracked_skid_steer::SPEC),
     Entry::Scene(&soft_field_ruts::SPEC),
     Entry::Scene(&truck_trailer::SPEC),
+    Entry::Scene(&tracked_obstacles::SPEC),
 ];

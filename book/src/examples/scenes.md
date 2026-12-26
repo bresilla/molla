@@ -90,6 +90,7 @@ Each scene adds its own invariants:
 | `drone_swarm` | RigidWorld + copters | closest pair >= formation spacing / sqrt 2 less the tracking error, and >= one drone width; no contacts; tracking error <= 0.3 m; last formation error <= 30 mm |
 | `drone_payload` | airflow Quadrotor + distance joint | load within 30 mm of a pendulum integrated from the hook path alone; hover swing period within 5 % of the finite-amplitude pendulum; rope stretch <= 2 mm; drone and load pass all four gates |
 | `truck_trailer` | RigidWorld + WheelForces + Vehicle | hitch angle within 2 deg of the no-slip trailer model, forward and over 2 s reverse predictions; docks within 0.15 m along, 0.1 m across and 1.5 deg; no cone touched |
+| `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
