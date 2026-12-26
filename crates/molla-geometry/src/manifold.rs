@@ -592,7 +592,7 @@ pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<Con
 
 /// Reduced manifold of a convex pair already known to touch at `witness`,
 /// as [`convex_manifold`] builds it from the GJK/EPA contact, taken along
-/// the face that [`separating_face`] picks when there is one.
+/// the face that `separating_face` picks when there is one.
 pub fn witness_manifold(
     a: &Convex,
     b: &Convex,
