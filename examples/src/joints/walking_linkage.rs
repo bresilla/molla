@@ -339,7 +339,7 @@ impl Scene for WalkingLinkage {
             self.travel() / (self.turned / TAU).max(0.1),
             gait().1
         ));
-        canvas.text(format!("widest loop gap  {:8.1e} m", self.gap));
+        canvas.text(format!("widest loop gap  {:7.4} mm", self.gap * 1e3));
     }
 
     fn sample(&self) -> Result<Sample> {

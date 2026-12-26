@@ -55,3 +55,16 @@ fn draw_link(canvas: &mut Canvas, i: usize, a: Vec3, b: Vec3, colours: [Color32;
     canvas.capsule(a + inset, b - inset, RADIUS, colours[i % 2]);
     canvas.ball(a, 0.026, palette::GRAPHITE);
 }
+
+/// A post with an arm that carries the hinge ball at `pivot`.
+fn draw_post(canvas: &mut Canvas, pivot: Vec3, frame: Color32, ball: Color32) {
+    let top = pivot - Vec3::Z * 2.8;
+    canvas.cuboid(
+        Transform::from_translation(top.with_y(0.05)),
+        Vec3::new(0.3, 0.05, 0.3),
+        frame,
+    );
+    canvas.cylinder(top.with_y(0.0), top, 0.055, frame);
+    canvas.cylinder(top, pivot, 0.045, frame);
+    canvas.ball(pivot, 0.08, ball);
+}

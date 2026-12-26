@@ -128,15 +128,7 @@ impl Scene for LongChain {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let post = PIVOT - Vec3::Z * 2.8;
-        canvas.cuboid(
-            Transform::from_translation(post.with_y(0.05)),
-            Vec3::new(0.3, 0.05, 0.3),
-            palette::SKY,
-        );
-        canvas.cylinder(post.with_y(0.0), post, 0.055, palette::SKY);
-        canvas.cylinder(post, PIVOT, 0.045, palette::SKY);
-        canvas.ball(PIVOT, 0.08, palette::CORAL);
+        super::draw_post(canvas, PIVOT, palette::SKY, palette::CORAL);
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.ends(link);
             super::draw_link(canvas, i, a, b, [palette::VIOLET, palette::AMBER]);

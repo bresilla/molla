@@ -6,8 +6,8 @@ pub const SPEC: Spec = Spec {
     look_for: "the tail cracks like a whip at over 100 rad/s again and again while the energy error \
                (HUD) stays under 1 % of the chain's fall.",
     view: View::Orbit {
-        start: camera([1.0, 4.5, 0.8], 5.6, 0.25, 0.1),
-        rate: 0.04,
+        start: camera([-0.8, 2.8, -0.2], 7.4, -0.54, 0.12),
+        rate: 0.05,
     },
     seconds: 10.0,
     limits: Limits::DEFAULT,
@@ -21,7 +21,7 @@ const RADIUS: f64 = 0.025;
 const LINK_MASS: f64 = 0.2;
 const PIVOT: Vec3 = Vec3::new(-0.6, 4.5, -0.2);
 const SUBSTEPS: usize = 8;
-const TRAIL: usize = 30;
+const TRAIL: usize = 96;
 
 struct ChainWhip {
     world: RigidWorld,
@@ -98,23 +98,21 @@ impl Scene for ChainWhip {
             self.error = self.error.max((energy - self.start).abs() / Self::fall());
             let rates = self.world.scene.state().joint_qd.host()?;
             self.fastest = rates.iter().fold(self.fastest, |most, r| most.max(r.abs()));
+            self.trail.push(self.ends(self.links[LINKS - 1]).1);
+            if self.trail.len() > TRAIL {
+                self.trail.remove(0);
+            }
         }
         for &joint in &self.joints {
             let (a, b) = rigid::joint_anchors(&self.world, joint)?;
             self.separation = self.separation.max((a - b).length());
-        }
-        self.trail.push(self.ends(self.links[LINKS - 1]).1);
-        if self.trail.len() > TRAIL {
-            self.trail.remove(0);
         }
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        let middle = self.links.iter().map(|&l| self.ends(l).1).sum::<Vec3>() / LINKS as f64;
-        canvas.focus = Some(middle);
-        canvas.ball(PIVOT, 0.08, palette::VIOLET);
+        super::draw_post(canvas, PIVOT, palette::VIOLET, palette::SKY);
         for (i, pair) in self.trail.windows(2).enumerate() {
             let age = i as f64 / TRAIL as f64;
             let shade = palette::mix(palette::IVORY, palette::ROSE, age);
