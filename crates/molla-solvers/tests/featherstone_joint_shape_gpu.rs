@@ -102,8 +102,8 @@ fn initial(model: &Model, case: Case) -> State {
                 state.joint_qd.host_mut().unwrap()[dof] = 1.0;
             }
             _ => {
-                state.joint_q.host_mut().unwrap()[coord] = 0.3;
-                state.joint_qd.host_mut().unwrap()[dof] = 2.0;
+                state.joint_q.host_mut().unwrap()[coord] = 0.35;
+                state.joint_qd.host_mut().unwrap()[dof] = 0.5;
             }
         }
     }
@@ -210,18 +210,44 @@ fn max_difference(a: &[Real], b: &[Real]) -> Real {
     a.iter()
         .zip(b)
         .map(|(x, y)| (x - y).abs())
-        .fold(0.0, Real::max)
+        .fold(0.0, |most, d| if d.is_nan() || d > most { d } else { most })
+}
+
+const CASES: [Case; 5] = [
+    case(JointType::Revolute, 15, false),
+    case(JointType::Ball, 15, false),
+    case(JointType::Ball, 15, true),
+    case(JointType::Free, 0, false),
+    case(JointType::Distance, 15, false),
+];
+
+#[test]
+fn limits_change_every_cpu_reference() {
+    for case in CASES {
+        let reference = run_cpu(case, true);
+        let unlimited = run_cpu(case, false);
+        let difference = max_difference(&reference, &unlimited);
+        assert!(
+            difference > 0.05,
+            "{case:?}: limits stay inactive ({difference})"
+        );
+    }
+    let open = run_cpu(CASES[1], true);
+    let locked = run_cpu(CASES[2], true);
+    assert!(
+        max_difference(&open, &locked) > 0.05,
+        "ball locks stay inactive"
+    );
+}
+
+#[test]
+fn max_difference_carries_nan() {
+    assert!(max_difference(&[0.0, Real::NAN, 1.0], &[0.0, 0.0, 0.0]).is_nan());
+    assert_eq!(max_difference(&[0.0, 3.0, 1.0], &[0.0, 1.0, 0.5]), 2.0);
 }
 
 fn matches_cpu(engine: &Engine, case: Case) {
     let reference = run_cpu(case, true);
-    if case.kind != JointType::Free {
-        let unlimited = run_cpu(case, false);
-        assert!(
-            max_difference(&reference, &unlimited) > 0.05,
-            "{case:?}: limits stay inactive"
-        );
-    }
     let gpu = run_gpu(engine, case);
     let difference = max_difference(&reference, &gpu);
     eprintln!("{case:?}: max |q_gpu - q_cpu| = {difference:.3e}");
