@@ -157,8 +157,8 @@ impl Film {
 
 /// Largest change of acceleration from one frame to the next that still looks calm (1/s^2, in
 /// camera distances), and the fastest calm turn (deg/s).
-const STEP_LIMIT: f64 = 1.0;
-const TURN_LIMIT: f64 = 30.0;
+const STEP_LIMIT: f64 = 0.4;
+const TURN_LIMIT: f64 = 20.0;
 
 /// Camera path of a recording. Lengths count in camera distances, so one limit fits a small and
 /// a large scene.
