@@ -228,7 +228,7 @@ impl Scene for Shuttle {
                 palette::AMBER,
             );
         }
-        self.tractor.draw(&self.world, canvas, palette::CORAL);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::CORAL));
         let (engine, pressure, lever) = self.state();
         let spec = &self.tractor.spec;
         let h = spec.body_half;
