@@ -1,9 +1,10 @@
 //! Image panels composited beside the 3-D view: sensor images, range maps and plots.
 
 use super::look::palette;
+use super::tone;
 use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
 
-/// Fill of pixels that hold no value (misses, NaN, out of plot).
+/// Fill of image pixels that hold no value (misses, NaN).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
 
 /// Text drawn over a panel, its top-left corner in image pixels.
@@ -81,7 +82,8 @@ impl Panel {
     }
 
     /// Dots of `radius` pixels at `(x, y, colour)` in plot units over `x_range` by `y_range`,
-    /// y growing upwards; later dots paint over earlier ones.
+    /// y growing upwards; later dots paint over earlier ones. Colours too pale for
+    /// the ground take a deeper tone.
     pub fn scatter(
         title: impl Into<String>,
         width: usize,
@@ -91,7 +93,7 @@ impl Panel {
         y_range: (f64, f64),
         radius: usize,
     ) -> Self {
-        let mut pixels = vec![EMPTY; width * height];
+        let mut pixels = vec![tone::GROUND; width * height];
         let r = radius as isize;
         for &(x, y, colour) in dots {
             let u = (x - x_range.0) / (x_range.1 - x_range.0) * width as f64;
@@ -100,6 +102,7 @@ impl Panel {
                 continue;
             }
             let (cx, cy) = (u.floor() as isize, v.floor() as isize);
+            let colour = tone::readable(colour, tone::GROUND, tone::LINE);
             for dy in -r..=r {
                 for dx in -r..=r {
                     let (px, py) = (cx + dx, cy + dy);
@@ -185,7 +188,7 @@ pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
         .collect()
 }
 
-/// Paint `panels` into `area`, each fitted into its grid cell under its title.
+/// Paint `panels` into `area`, each fitted into its grid cell under its title in a pale frame.
 pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rect) {
     const TITLE: f32 = 26.0;
     const GAP: f32 = 10.0;
@@ -201,7 +204,8 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
             egui::ColorImage::new([panel.width, panel.height], panel.pixels.clone()),
             TextureOptions::NEAREST,
         );
-        painter.rect_filled(image.expand(2.0), 3.0, Color32::from_rgb(44, 52, 66));
+        painter.rect_filled(image.expand(6.0), 3.0, tone::FRAME);
+        painter.rect_filled(image.expand(5.0), 2.0, tone::GROUND);
         painter.image(
             texture.id(),
             image,
@@ -217,14 +221,14 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 label.colour,
             );
         }
-        let colour = Color32::from_rgb(214, 221, 231);
+        let colour = tone::INK;
         let title =
             |size| painter.layout_no_wrap(panel.title.clone(), FontId::monospace(size), colour);
         let mut line = title(18.0);
         if line.size().x > cell.width() {
             line = title((18.0 * cell.width() / line.size().x).max(11.0));
         }
-        painter.galley(egui::pos2(image.left(), cell.top()), line, colour);
+        painter.galley(egui::pos2(image.left(), cell.top() - 5.0), line, colour);
     }
 }
 
@@ -254,7 +258,7 @@ mod tests {
     fn scatter_places_dots_with_y_up() {
         let red = Color32::RED;
         let p = Panel::scatter("c", 10, 10, &[(0.25, 0.85, red)], (0.0, 1.0), (0.0, 1.0), 0);
-        let at: Vec<_> = (0..100).filter(|&i| p.pixels[i] == red).collect();
+        let at: Vec<_> = (0..100).filter(|&i| p.pixels[i] != tone::GROUND).collect();
         assert_eq!(at, vec![10 + 2]);
     }
 

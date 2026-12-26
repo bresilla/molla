@@ -402,6 +402,46 @@ fn render(
     Ok(subject.framing(&boxes))
 }
 
+/// One drawn frame, its time in the video and the time its clock shows.
+type Drawn = (Canvas, f64, f64);
+
+/// Passes frames on in order. The first waits for the second and shows its panels when it has
+/// none itself, so the picture is split the same way from the start.
+#[derive(Default)]
+struct Lead {
+    first: Option<Drawn>,
+    begun: bool,
+}
+
+impl Lead {
+    fn pass(
+        &mut self,
+        frame: Drawn,
+        shoot: &mut impl FnMut(Canvas, f64, f64) -> Result<()>,
+    ) -> Result<()> {
+        if !self.begun {
+            self.begun = true;
+            self.first = Some(frame);
+            return Ok(());
+        }
+        if let Some(first) = &mut self.first
+            && first.0.panels.is_empty()
+        {
+            first.0.panels = frame.0.panels.clone();
+        }
+        self.finish(shoot)?;
+        shoot(frame.0, frame.1, frame.2)
+    }
+
+    /// Hand on the first frame if it still waits.
+    fn finish(&mut self, shoot: &mut impl FnMut(Canvas, f64, f64) -> Result<()>) -> Result<()> {
+        match self.first.take() {
+            Some((canvas, time, clock)) => shoot(canvas, time, clock),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
 /// much of the picture the subject fills, and write `path.txt` with the description and verify
 /// numbers.
@@ -418,22 +458,25 @@ pub fn record(
     let mut studio = None;
     let mut operator = Operator::default();
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
+    let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
+        let camera = operator.camera(spec, &canvas, time, zoom_out);
+        path_seen.add(&camera);
+        let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
+        let start = Instant::now();
+        let framing = render(&mut capture, spec, &camera, canvas, clock, setup, None)?;
+        tally.add(time, framing);
+        rendering += start.elapsed();
+        Ok(())
+    };
+    let mut lead = Lead::default();
     let outcome = drive(
         spec,
         seconds,
         budget,
-        |canvas, time, clock| {
-            let camera = operator.camera(spec, &canvas, time, zoom_out);
-            path_seen.add(&camera);
-            let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
-            let start = Instant::now();
-            let framing = render(&mut capture, spec, &camera, canvas, clock, setup, None)?;
-            tally.add(time, framing);
-            rendering += start.elapsed();
-            Ok(())
-        },
+        |canvas, time, clock| lead.pass((canvas, time, clock), &mut shoot),
         true,
     )?;
+    lead.finish(&mut shoot)?;
     let frames = capture.frames.max(1) as f64;
     let start = Instant::now();
     capture.finish()?;
@@ -503,6 +546,33 @@ pub fn still(
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    /// Numbers of panels and times of the frames that come out for frames with `counts` panels.
+    fn led(counts: &[usize]) -> Vec<(usize, f64)> {
+        let mut out = Vec::new();
+        let mut shoot = |canvas: Canvas, time: f64, _clock: f64| {
+            out.push((canvas.panels.len(), time));
+            Ok(())
+        };
+        let mut lead = Lead::default();
+        for (i, &count) in counts.iter().enumerate() {
+            let mut canvas = Canvas::default();
+            for _ in 0..count {
+                canvas.panel(Panel::new("p", 1, 1, vec![Color32::BLACK]));
+            }
+            lead.pass((canvas, i as f64, i as f64), &mut shoot).unwrap();
+        }
+        lead.finish(&mut shoot).unwrap();
+        out
+    }
+
+    #[test]
+    fn the_first_frame_is_split_like_the_second() {
+        assert_eq!(led(&[0, 2, 2]), [(2, 0.0), (2, 1.0), (2, 2.0)]);
+        assert_eq!(led(&[1, 2]), [(1, 0.0), (2, 1.0)]);
+        assert_eq!(led(&[0, 0, 1]), [(0, 0.0), (0, 1.0), (1, 2.0)]);
+        assert_eq!(led(&[0]), [(0, 0.0)]);
+    }
 
     struct Faulty(usize);
 
