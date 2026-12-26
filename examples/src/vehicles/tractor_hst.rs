@@ -155,7 +155,7 @@ impl Shuttle {
 }
 
 /// `value` with anything under half of the shown `step` set to zero, so it prints unsigned.
-fn tidy(value: f64, step: f64) -> f64 {
+pub fn tidy(value: f64, step: f64) -> f64 {
     if value.abs() < 0.5 * step { 0.0 } else { value }
 }
 
