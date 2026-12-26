@@ -2,7 +2,7 @@
 
 use super::look::Canvas;
 use crate::render::draw::Camera;
-use crate::render::studio::SOIL;
+use crate::render::studio::TILES;
 use crate::render::video_capture::{HEIGHT, WIDTH};
 use eframe::egui::{Rect, pos2};
 
@@ -35,7 +35,7 @@ impl Framing {
         let mut cells = vec![false; columns * rows];
         let (mut seen, mut outside, mut cut) = (0_usize, 0_usize, 0_usize);
         for t in &canvas.triangles {
-            if t.material == SOIL || t.p.iter().all(|p| p.y.abs() <= GROUND) {
+            if t.material == TILES || t.p.iter().all(|p| p.y.abs() <= GROUND) {
                 continue;
             }
             let projected = t.p.map(|p| camera.project(p, view));

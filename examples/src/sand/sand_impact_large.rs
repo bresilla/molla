@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -153,18 +153,26 @@ impl Scene for ImpactLarge {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(HALF_WIDTH), f64::from(DEPTH));
+        let rim = f64::from(BED);
+        draw_tray(canvas, (-x, x), (0.0, z), rim, true, palette::TEAL);
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        for (&id, (_, h)) in self.balls.iter().zip(DROPS) {
+        let colors = [palette::CORAL, palette::VIOLET, palette::LIME];
+        for ((&id, (_, h)), color) in self.balls.iter().zip(DROPS).zip(colors) {
             let c = self.ball(id);
             canvas.ball(
                 Vec3::from(c.position.map(f64::from)),
                 f64::from(RADIUS),
-                palette::STEEL,
+                color,
             );
             let d = self.depth(id);
+            let state = if d < 0.0 {
+                "in the air".to_string()
+            } else {
+                format!("depth {:5.1} mm", 1e3 * d)
+            };
             canvas.text(format!(
-                "drop {h:4.2} m  depth {:5.1} mm  Ambroso {:5.1} mm",
-                1e3 * d,
+                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

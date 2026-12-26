@@ -1,3 +1,4 @@
+use super::props::{car_trim, lanes};
 use crate::harness::prelude::*;
 use molla_core::BodyId;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Wave};
@@ -9,7 +10,7 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "radar_traffic",
     about: "A car radar picks out the car ahead and an oncoming car by their distance and speed.",
-    look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static white; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
+    look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static grey; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
     view: View::Orbit {
         start: camera([17.5, 0.5, 0.0], 34.0, -0.9, 0.5),
         rate: 0.03,
@@ -102,10 +103,10 @@ fn build() -> Result<Box<dyn Scene>> {
     )?;
     surfaces.set(id, radio(MaterialClass::Flesh));
     let mut colours = vec![
-        (ego, palette::GRAPHITE),
+        (ego, palette::VIOLET),
         (lead, palette::CORAL),
         (oncoming, palette::SKY),
-        (parked, palette::STEEL),
+        (parked, palette::LIME),
         (walker, palette::AMBER),
     ];
     for i in 0..10 {
@@ -122,7 +123,7 @@ fn build() -> Result<Box<dyn Scene>> {
             },
         )?;
         surfaces.set(id, radio(MaterialClass::Metal));
-        colours.push((post, palette::IVORY));
+        colours.push((post, palette::ROSE));
     }
     let radar = Radar::new(RadarSpec::default(), 11)?;
     Ok(Box::new(RadarTraffic {
@@ -153,9 +154,9 @@ fn radar_pose() -> Transform {
 fn speed_colour(v: f64) -> Color32 {
     let t = (v / SPEED_SPAN).clamp(-1.0, 1.0);
     if t < 0.0 {
-        palette::mix(palette::IVORY, palette::SKY, -t * 1.6)
+        palette::mix(palette::STEEL, palette::SKY, -t * 1.6)
     } else {
-        palette::mix(palette::IVORY, palette::CORAL, t * 1.6)
+        palette::mix(palette::STEEL, palette::CORAL, t * 1.6)
     }
 }
 
@@ -222,23 +223,16 @@ impl Scene for RadarTraffic {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(20.0, 0.005, -1.8)),
-            Vec3::new(26.0, 0.005, 3.7),
-            palette::GRAPHITE,
-        );
-        for i in 0..13 {
-            let x = -4.0 + 4.0 * i as f64;
-            canvas.cuboid(
-                Transform::from_translation(Vec3::new(x, 0.012, -1.8)),
-                Vec3::new(1.0, 0.004, 0.06),
-                palette::IVORY,
-            );
-        }
+        lanes(canvas, (-6.0, 46.0), (-5.5, 1.9), Some(-1.8));
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
+        for &(body, _) in &colours[..4] {
+            if let Ok(pose) = self.world.scene.body_pose(body) {
+                car_trim(canvas, pose, CAR_HALF);
+            }
+        }
         let pose = radar_pose();
         let spec = self.radar.spec();
         let reach = spec.max_range();

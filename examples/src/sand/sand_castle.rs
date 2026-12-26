@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::Sand;
+use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -169,6 +169,14 @@ impl Scene for Castles {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        draw_tray(
+            canvas,
+            (-0.36, 0.36),
+            (-0.16, 0.16),
+            0.012,
+            false,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &COLORS);
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             canvas.text(format!(

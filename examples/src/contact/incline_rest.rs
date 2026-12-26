@@ -1,3 +1,4 @@
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_solvers::penalty_contact::ContactForce;
 
@@ -183,11 +184,8 @@ impl Scene for InclineRest {
         let (u, w) = (self.frame * Vec3::X, Vec3::Z);
         let patch =
             [(-3.0, -2.5), (3.0, -2.5), (3.0, 2.5), (-3.0, 2.5)].map(|(x, z)| LIFT + u * x + w * z);
-        canvas.quad(
-            patch,
-            LIFT - self.frame * Vec3::Y,
-            palette::mix(palette::SAND, Color32::GRAY, 0.5),
-        );
+        let inside = LIFT - self.frame * Vec3::Y;
+        outdoor::tiled(canvas, |canvas| canvas.quad(patch, inside, outdoor::TILE));
         rigid::draw_colliders(&self.world, canvas, |b| {
             let found = self.bodies.iter().position(|&x| x == b)?;
             Some(if found == 0 {
