@@ -314,6 +314,8 @@ impl FeatherstoneSolver {
                 defer_constraints,
                 &mut self.row_stats,
                 self.momentum_transport.then_some(&mut self.rk4_trace),
+                self.refine_above,
+                &mut self.refinement,
             )?;
             constraints(self, &scratch, output, sub_dt, &mask, &mass_seed)?;
             for reading in &mut self.contact_forces {
@@ -384,6 +386,8 @@ impl FeatherstoneSolver {
                 false,
                 &mut self.row_stats,
                 self.momentum_transport.then_some(&mut self.rk4_trace),
+                self.refine_above,
+                &mut self.refinement,
             )?;
             for reading in &mut self.contact_forces {
                 reading.sample_dt = sub_dt;
