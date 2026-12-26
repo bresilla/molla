@@ -21,6 +21,8 @@ pub mod palette {
     pub const IVORY: Color32 = Color32::from_rgb(232, 234, 238);
     pub const BRICK: Color32 = Color32::from_rgb(196, 98, 72);
     pub const SAND: Color32 = Color32::from_rgb(214, 188, 140);
+    pub const EARTH: Color32 = Color32::from_rgb(112, 82, 58);
+    pub const CROP: Color32 = Color32::from_rgb(70, 108, 48);
 
     /// Distinct colours cycled by index.
     pub const CYCLE: [Color32; 7] = [TEAL, AMBER, VIOLET, CORAL, LIME, SKY, ROSE];
@@ -420,6 +422,11 @@ fn card(
     }
 }
 
+/// Font size for a HUD of `lines` lines: 23 px up to five, then 1.5 px less per line, down to 16 px.
+fn line_size(lines: usize) -> f32 {
+    (23.0 - 1.5 * lines.saturating_sub(5) as f32).max(16.0)
+}
+
 /// Font size of the HUD: smaller for many or long lines, never below a readable size.
 fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
     let widest = |size: f32| {
@@ -434,7 +441,7 @@ fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
             })
             .fold(0.0, f32::max)
     };
-    let tallest = if lines.len() > 10 { 19.0 } else { 23.0 };
+    let tallest = line_size(lines.len());
     let fitted = tallest * ((width - 40.0) / widest(tallest).max(1.0)).min(1.0);
     fitted.max(16.0)
 }
@@ -519,6 +526,14 @@ mod tests {
         assert_eq!(plain_title("arm_ik"), "Arm IK");
         assert_eq!(plain_title("sand_impact_large"), "Sand impact large");
         assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
+    }
+
+    #[test]
+    fn long_huds_use_smaller_text() {
+        assert_eq!(line_size(1), 23.0);
+        assert_eq!(line_size(5), 23.0);
+        assert_eq!(line_size(9), 17.0);
+        assert_eq!(line_size(30), 16.0);
     }
 
     fn outward(canvas: &Canvas, centre: Vec3) -> bool {
