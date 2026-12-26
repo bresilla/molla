@@ -85,12 +85,16 @@ fn corners(world: &RigidWorld, b: BodyHandle, corners: &[Vec3]) -> Vec<(f64, f64
 }
 
 fn box_corners() -> Vec<Vec3> {
+    box_corners_of(HALF)
+}
+
+fn box_corners_of(half: Vec3) -> Vec<Vec3> {
     (0..8)
         .map(|i| {
             Vec3::new(
-                if i & 1 == 0 { -HALF.x } else { HALF.x },
-                if i & 2 == 0 { -HALF.y } else { HALF.y },
-                if i & 4 == 0 { -HALF.z } else { HALF.z },
+                if i & 1 == 0 { -half.x } else { half.x },
+                if i & 2 == 0 { -half.y } else { half.y },
+                if i & 4 == 0 { -half.z } else { half.z },
             )
         })
         .collect()
@@ -311,5 +315,69 @@ fn a_fine_prism_tipping_onto_its_cap_meets_the_far_rim_with_an_impact() {
     assert!(!far.is_empty(), "the cap never landed");
     for &(close, after) in &far {
         assert!(after < 0.2, "{close} m/s left {after} m/s: {far:?}");
+    }
+}
+
+#[test]
+fn a_plank_landing_on_its_far_edge_keeps_the_near_edge_out_of_the_ground() {
+    let half = Vec3::new(0.3, 0.05, 0.3);
+    let s = half * 2.0;
+    let inertia = Mat3::from_diagonal(
+        Vec3::new(
+            s.y * s.y + s.z * s.z,
+            s.x * s.x + s.z * s.z,
+            s.x * s.x + s.y * s.y,
+        ) * (MASS / 12.0),
+    );
+    let tilt = Quat::from_rotation_z(0.005);
+    let low = (tilt * Vec3::new(-half.x, -half.y, 0.0)).y;
+    let points = box_corners_of(half);
+    let near: Vec<usize> = (0..8)
+        .filter(|&i| points[i].x < 0.0 && points[i].y < 0.0)
+        .collect();
+    let far: Vec<usize> = (0..8)
+        .filter(|&i| points[i].x > 0.0 && points[i].y < 0.0)
+        .collect();
+    // Near edge 0.5 mm in the ground, then 0.5 mm above it.
+    for sunk in [5e-4, -5e-4] {
+        let mut world = world(0.0, 0.6);
+        let b = body(
+            &mut world,
+            ColliderGeometry::Cuboid { half_extents: half },
+            inertia,
+            Transform::new(Vec3::Y * (sunk - low), tilt),
+            0.0,
+            0.6,
+        );
+        world.step(1.0 / RATE).unwrap();
+        // Near edge rising at 0.05 m/s, far edge falling at 2 m/s.
+        let spin = -2.05 / (2.0 * half.x);
+        world
+            .scene
+            .set_body_velocity(
+                b,
+                SpatialVector::new(Vec3::Y * (0.05 + spin * half.x), Vec3::Z * spin),
+            )
+            .unwrap();
+        let (mut landed, mut reached) = (false, false);
+        for step in 0..12 {
+            let before = corners(&world, b, &points);
+            world.step(1.0 / RATE).unwrap();
+            let now = corners(&world, b, &points);
+            landed |= far.iter().any(|&i| now[i].0 <= 0.0 && before[i].0 > 0.0);
+            if !landed {
+                continue;
+            }
+            for &i in &near {
+                reached |= now[i].0 <= 0.0;
+                assert!(
+                    before[i].0 > 0.0 || -now[i].1 < 0.2,
+                    "{sunk}: near corner closes at {} m/s at {step}",
+                    -now[i].1
+                );
+            }
+        }
+        assert!(landed, "{sunk}: the far edge never landed");
+        assert!(reached, "{sunk}: the near edge stopped above the ground");
     }
 }
