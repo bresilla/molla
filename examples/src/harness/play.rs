@@ -11,7 +11,9 @@ use std::time::Instant;
 struct Player {
     spec: &'static Spec,
     scene: Box<dyn Scene>,
+    /// Time in the video and simulated time (s).
     time: f64,
+    clock: f64,
     paused: bool,
     error: Option<String>,
     last: Instant,
@@ -38,6 +40,7 @@ impl Player {
             scene,
             setup: Studio::for_view(&view),
             time: 0.0,
+            clock: 0.0,
             paused: false,
             error: None,
             last: Instant::now(),
@@ -53,6 +56,7 @@ impl Player {
             Ok(scene) => {
                 self.scene = scene;
                 self.time = 0.0;
+                self.clock = 0.0;
                 self.error = None;
                 self.operator = Operator::default();
                 self.shoot();
@@ -81,11 +85,13 @@ impl Player {
         }
         while self.owed >= dt {
             self.owed -= dt;
-            if let Err(error) = self.scene.step(dt) {
+            let step = dt / self.scene.slowdown();
+            if let Err(error) = self.scene.step(step) {
                 self.error = Some(error.to_string());
                 return;
             }
             self.time += dt;
+            self.clock += step;
             self.shoot();
         }
     }
@@ -120,7 +126,7 @@ impl eframe::App for Player {
                     self.spec.about,
                     &self.camera,
                     canvas,
-                    self.time,
+                    self.clock,
                     self.setup,
                 );
             });

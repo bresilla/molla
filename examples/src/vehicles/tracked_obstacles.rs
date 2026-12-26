@@ -398,13 +398,10 @@ impl Scene for Crossing {
         }
         canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.02 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.02 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

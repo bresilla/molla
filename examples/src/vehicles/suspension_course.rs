@@ -670,13 +670,10 @@ impl Scene for Course {
         }
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.05 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.05 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
