@@ -6,7 +6,7 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_wheel_heavy",
-    about: "A rigid 0.2 m wheel carrying 80 N on its half driven at 50% slip and 0.2 m/s through a 0.1 m layered bed, cut along a mirror wall (molla-granular bodies).",
+    about: "A loaded wheel spins twice as fast as it moves through layered sand, seen cut open.",
     look_for: "a deep rut with bent layers below it and a bow wave ahead, in 2x slow motion, then the wheel stopping and resting in its rut.",
     view: View::Orbit {
         start: camera([0.3, 0.1, 0.0], 0.85, 3.5, 0.2),
