@@ -10,8 +10,8 @@ pub const SPEC: Spec = Spec {
     about: "An underwater robot maps a seabed with rocks, a pipe and a wreck, using sound.",
     look_for: "in the fan, bright returns on the faces turned to the sonar with dark acoustic shadows behind them, from the rocks, the pipe and at the end the wreck; the fan is dark nearer than the seabed, where only the water column lies; the side-scan waterfall scrolls the seabed past with the rocks bright on their near side and shadowed behind, and the pipe crossing at the end; its black middle band is the water column under the ROV.",
     view: View::Orbit {
-        start: camera([10.0, 1.0, 0.0], 22.0, -0.7, 0.6),
-        rate: 0.03,
+        start: camera([10.5, 0.5, 0.0], 28.0, -0.75, 0.6),
+        rate: 0.01,
     },
     seconds: 16.0,
     limits: Limits::DEFAULT,

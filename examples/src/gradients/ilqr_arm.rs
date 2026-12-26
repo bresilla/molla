@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "An optimiser improves an arm's motion step by step until the tool stops on the red target.",
     look_for: "tool paths of successive iLQR iterations fade in and bend toward the red target; then the final plan plays back and the tool stops on the target and holds it against gravity.",
     view: View::Orbit {
-        start: camera([0.3, 0.8, 0.2], 3.0, 0.6, 0.25),
+        start: camera([0.2, 0.78, 0.2], 2.9, -0.45, 0.25),
         rate: 0.03,
     },
     seconds: 16.0,
