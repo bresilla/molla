@@ -209,7 +209,7 @@ impl Scene for Fringe {
             Vec3::new(BALL.x, 0.0, BALL.z),
             BALL - Vec3::Y * (BALL_RADIUS - 0.01),
             0.03,
-            palette::STEEL,
+            palette::VIOLET,
         );
         canvas.text(format!(
             "largest length error {:7.4} %",

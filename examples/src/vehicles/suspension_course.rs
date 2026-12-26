@@ -1,4 +1,4 @@
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
@@ -221,7 +221,6 @@ struct Course {
     airborne: f64,
     widest_twist: f64,
     drift: f64,
-    chase: Chase,
 }
 
 fn tyre_load() -> f64 {
@@ -368,11 +367,16 @@ fn build() -> Result<Box<dyn Scene>> {
         airborne: 0.0,
         widest_twist: 0.0,
         drift: 0.0,
-        chase: Chase::new(at + Vec3::X * 0.8, 0.35),
     }))
 }
 
 impl Course {
+    /// Point the camera follows: ahead of the car, with a third of its heave.
+    fn aim(&self) -> Vec3 {
+        let at = self.pose(self.chassis).position;
+        Vec3::new(at.x + 0.8, 0.55 + 0.35 * at.y, 0.0)
+    }
+
     fn pose(&self, b: BodyHandle) -> Transform {
         self.world.scene.body_pose(b).unwrap_or(Transform::IDENTITY)
     }
@@ -487,7 +491,7 @@ impl Course {
     }
 
     fn draw_track(&self, canvas: &mut Canvas) {
-        let at = self.chase.at;
+        let at = self.aim();
         let field = &self.field;
         let first = |x: f64| ((x + 0.5 * COURSE) / CELL).clamp(0.0, (field.nx - 1) as f64) as u32;
         for i in first(at.x - 26.0)..first(at.x + 26.0) {
@@ -496,13 +500,23 @@ impl Course {
                     continue;
                 };
                 for t in cells {
-                    let h = (t[0].y + t[1].y + t[2].y) / 3.0;
-                    let colour = palette::mix(outdoor::EARTH, outdoor::STRAW, 6.0 * h);
-                    outdoor::soil(canvas, t, colour);
+                    outdoor::slab(canvas, t, outdoor::TILE);
                 }
             }
         }
-        outdoor::ground(canvas, at, 90.0, outdoor::GRASS);
+        let edge = |x: f64, z: f64| Vec3::new(x, terrain(x, z), z);
+        outdoor::tiled(canvas, |canvas| {
+            for i in first(at.x - 26.0)..first(at.x + 26.0) {
+                let x = -0.5 * COURSE + f64::from(i) * CELL;
+                for z in [-0.5 * LANE, 0.5 * LANE] {
+                    let (p, q) = (edge(x, z), edge(x + CELL, z));
+                    if p.y.max(q.y) > 1e-4 {
+                        let bank = [p, q, q.with_y(0.0), p.with_y(0.0)];
+                        canvas.quad(bank, Vec3::new(x, 0.0, 0.0), outdoor::TILE);
+                    }
+                }
+            }
+        });
         for k in 0..40 {
             let x = -0.5 * COURSE + 4.0 * k as f64;
             if (x - at.x).abs() > 30.0 {
@@ -511,7 +525,7 @@ impl Course {
             let colour = if k % 2 == 0 {
                 palette::CORAL
             } else {
-                palette::IVORY
+                palette::SKY
             };
             let foot = Vec3::new(x, 0.0, -0.5 * LANE - 0.4);
             canvas.cylinder(foot, foot + Vec3::Y * 0.8, 0.06, colour);
@@ -620,14 +634,11 @@ impl Scene for Course {
             self.time += h;
             self.measure(h);
         }
-        let at = self.pose(self.chassis).position;
-        let target = Vec3::new(at.x + 0.8, 0.55 + 0.35 * at.y, 0.0);
-        self.chase.at.x = target.x;
-        self.chase.follow(target, dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         self.draw_track(canvas);
         self.draw_car(canvas);
         let squeeze = self.compression().map(|s| s * 1e3);
@@ -657,11 +668,11 @@ impl Scene for Course {
         if self.airborne > 0.0 {
             canvas.text(format!("airborne          {:5.2} s", self.airborne));
         }
+        canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.05 * self.time,
                 ..view
             },

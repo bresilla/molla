@@ -33,11 +33,16 @@ distance, and scenes draw ground markings at y = 0.
 print how much of the picture the subject fills, and `record` says how far to move the
 camera when the subject is small. Aim for at least half the picture height.
 
-Scenes are drawn in a pale studio with a metre grid floor. The key light stands to the left
-of the camera, set up for the middle of its path, with soft light from above and a bounce
-from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
-sit at the bottom left. Colours reach the screen close to the values the scene gives them, so
-mid-tone and saturated colours work best.
+Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
+every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
+camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` and
+`outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
+ramps and banks, and `canvas.relief = true` leaves out the level floor.
+
+The key light stands to the left of the camera, set up for the middle of its path, with soft
+light from above and a bounce from the floor. The title comes from the scene name, `about` wraps
+under it and the HUD lines sit at the bottom left. Colours reach the screen close to the values
+the scene gives them, so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
@@ -90,6 +95,7 @@ Each scene adds its own invariants:
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
+| `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
@@ -108,9 +114,8 @@ Each scene adds its own invariants:
 | `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
 | `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
 | `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
-| `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
+| `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s; the wheels and windows of the cars are drawn only, the radar sees plain boxes |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
-| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 | `drone_swarm` | RigidWorld + copters | closest pair >= formation spacing / sqrt 2 less the tracking error, and >= one drone width; no contacts; tracking error <= 0.3 m; last formation error <= 30 mm |
 | `drone_payload` | airflow Quadrotor + distance joint | load within 30 mm of a pendulum integrated from the hook path alone; hover swing period within 5 % of the finite-amplitude pendulum; rope stretch <= 2 mm; drone and load pass all four gates |
 | `truck_trailer` | RigidWorld + WheelForces + Vehicle | hitch angle within 2 deg of the no-slip trailer model, forward and over 2 s reverse predictions; docks within 0.15 m along, 0.1 m across and 1.5 deg; no cone touched |
@@ -128,11 +133,12 @@ Each scene adds its own invariants:
 | `sand_avalanche` | molla-granular | the layer holds up to the friction angle and lets go within 2 deg of the cone's plane-strain slope; heap slope within 6 deg of the friction angle |
 | `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
 | `sand_plough` | molla-granular | draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle; furrow >= 20 mm deep; berm >= 10 mm |
+| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
 | `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass |
-| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped |
+| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 | `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 | `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
@@ -150,6 +156,11 @@ Each scene adds its own invariants:
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
+
+In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
+the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
+friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
+limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
 
 ## Long scenes
 
@@ -170,6 +181,19 @@ damping is the same in every row, and the CPU times are from before the solver r
 At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
 scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
 
+The solver's residual hardly shows this difference. `VbdStats` reports the largest unbalanced
+acceleration of any node at the end of a substep. Over the 0.8 s after release, with each run
+started from the same wound state, its rms (last substep of each step) and highest value are:
+
+| Substeps x iterations | Residual, rms | Residual, highest | Energy gain |
+|---|---|---|---|
+| 1 x 10 | 314 m/s^2 | 2244 m/s^2 | 0.41 % |
+| 2 x 5 (used) | 284 m/s^2 | 2621 m/s^2 | 0.061 % |
+| 4 x 3 | 255 m/s^2 | 3493 m/s^2 | 0.005 % |
+
+The energy gain falls about eighty times while the residual falls by a fifth and its highest value
+rises. Right after a sudden release, trust the energy check.
+
 The bar is 12.6 % too stiff at a quarter turn, nearly all of it from the mesh. A static solve of a
 small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
 
@@ -181,6 +205,27 @@ small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
 
 The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
 12.6 % is untraced.
+
+## How deep a chain sinks into the stairs
+
+`chain_stairs` allows 10 mm. The chain tumbles, so a small change of the drop
+height gives another fall. Deepest point in a step, 240 steps per second:
+
+| Drop height against the scene's | Deepest point |
+|---|---|
+| -5 cm | 1.9 mm |
+| -4 cm | 2.5 mm |
+| -3 cm | 3.7 mm |
+| -2 cm | 2.1 mm |
+| -1 cm | 3.2 mm |
+| 0 | 2.4 mm |
+| +1 cm | 4.2 mm |
+| +2 cm | 3.4 mm |
+| +3 cm | 4.6 mm |
+| +4 cm | 3.4 mm |
+| +5 cm | 1.7 mm |
+
+The scene samples the depth once a frame and can read less.
 
 ## Where a slow marble leaves the loop
 

@@ -70,6 +70,11 @@ pub use gyroscopic::ImplicitStats;
 mod symplectic;
 pub use symplectic::{SymplecticSettings, SymplecticStats};
 
+#[path = "featherstone_refine.rs"]
+mod refine;
+pub use refine::RefineStats;
+pub(crate) use refine::Refinement;
+
 /// Maximum DOFs in any single joint — Free/Distance/D6 hit 6.
 pub(crate) const MAX_JOINT_DOFS: usize = 6;
 
@@ -201,10 +206,23 @@ pub struct FeatherstoneSolver {
     pub contact_impacts: bool,
     /// Time integration of the CPU backend; the GPU backend steps [`Integrator::Euler`] only.
     pub integrator: Integrator,
+    /// Rate `Ω` (rad/s) above which [`Integrator::Euler`] refines an articulation's substep, or
+    /// `None` for the plain Euler step. The substep's velocity-product error
+    /// `e = h·(a(q, v + ½·h·a) − a(q, v))` is held against `(Ω·h)²·max(|v|, h·|a|)` in the
+    /// kinetic-energy norm, without the part of the centre of mass of a floating articulation.
+    /// An articulation above it is integrated over the substep by fourth-order Runge-Kutta
+    /// steps with that error per substep, its joint torques and external forces held, and its
+    /// stops act at the pose it reaches. One below it steps as plain Euler, bit for bit, and so
+    /// does one that 64 steps do not carry over the substep or with a ball or free joint that
+    /// turns past half a turn in it; both count as [`RefineStats::exhausted`].
+    /// `None` by default; [`RigidWorld`](crate::rigid_world::RigidWorld) sets 20. CPU only: the
+    /// GPU backend always takes the plain step. Counters are [`Self::refine_stats`].
+    pub refine_above: Option<Real>,
     /// Fixed-point controls of [`Integrator::SymplecticEuler`].
     pub symplectic: SymplecticSettings,
     symplectic_stats: SymplecticStats,
     implicit_stats: ImplicitStats,
+    refinement: refine::Refinement,
     backend: FeatherstoneBackend,
 }
 
@@ -233,6 +251,8 @@ impl FeatherstoneSolver {
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
             rk4_trace: StagedTrace::default(),
+            refine_above: None,
+            refinement: refine::Refinement::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -364,6 +384,8 @@ impl FeatherstoneSolver {
             joint_efforts: Vec::new(),
             substep_efforts: Vec::new(),
             rk4_trace: StagedTrace::default(),
+            refine_above: None,
+            refinement: refine::Refinement::default(),
             row_stats: crate::rigid_rows::RowSolveStats::default(),
         }
     }
@@ -902,6 +924,13 @@ impl FeatherstoneSolver {
         self
     }
 
+    /// Select the rate above which Euler substeps are refined, [`Self::refine_above`].
+    #[must_use]
+    pub fn with_refine_above(mut self, rate: Option<Real>) -> Self {
+        self.refine_above = rate;
+        self
+    }
+
     /// Rejects what the GPU backend does not integrate: integrators other than Euler and global
     /// body damping.
     pub(crate) fn require_gpu_integration(&self, model: &Model) -> Result<()> {
@@ -1115,6 +1144,17 @@ impl FeatherstoneSolver {
     #[must_use]
     pub fn implicit_stats(&self) -> ImplicitStats {
         self.implicit_stats
+    }
+
+    /// Counters of the substeps [`Self::refine_above`] has checked and refined.
+    #[must_use]
+    pub fn refine_stats(&self) -> RefineStats {
+        self.refinement.stats
+    }
+
+    /// Articulations refined in the latest substep.
+    pub(crate) fn refinement(&self) -> &Refinement {
+        &self.refinement
     }
 
     /// Whether runtime corrections transport floating momentum after a substep.
@@ -1469,11 +1509,11 @@ impl FeatherstoneSolver {
         Ok(readings)
     }
 
-    /// For integrators other than Euler, the poses and rates `output` holds
-    /// for the articulations in `mask`, after scaling each one's rates in
+    /// For integrators other than Euler and for refined Euler substeps, the poses and rates
+    /// `output` holds for the articulations in `mask`, after scaling each one's rates in
     /// `output` so their kinetic energy at `input`'s pose equals that at the
     /// pose from which the Euler map of the rates over `dt` reaches `output`'s
-    /// pose; `None` for Euler or an empty mask. A floating articulation scales
+    /// pose; `None` when no articulation qualifies. A floating articulation scales
     /// only the part of its rates that carries no momentum at `input`'s pose.
     fn integrated(
         &self,
@@ -1483,7 +1523,14 @@ impl FeatherstoneSolver {
         dt: Real,
         mask: &[bool],
     ) -> Result<Option<Integrated>> {
-        if self.integrator == Integrator::Euler || !mask.contains(&true) {
+        let mask: Vec<bool> = mask
+            .iter()
+            .enumerate()
+            .map(|(art, &on)| {
+                on && (self.integrator != Integrator::Euler || self.refinement.of(art).is_some())
+            })
+            .collect();
+        if !mask.contains(&true) {
             return Ok(None);
         }
         let q = output.joint_q.host()?.to_vec();
@@ -1820,6 +1867,8 @@ impl FeatherstoneSolver {
                     defer_constraints,
                     &mut self.row_stats,
                     self.momentum_transport.then_some(&mut self.rk4_trace),
+                    self.refine_above,
+                    &mut self.refinement,
                 )?;
                 for reading in &mut self.contact_forces {
                     reading.sample_dt = dt;
@@ -2035,7 +2084,15 @@ fn cpu_step<'m>(
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
     recorded: Option<&mut StagedTrace>,
+    refine_above: Option<Real>,
+    refinement: &mut Refinement,
 ) -> Result<()> {
+    refinement.records.clear();
+    if refine_above.is_some_and(|rate| !rate.is_finite() || rate <= 0.0) {
+        return Err(Error::Solver(
+            "refine_above must be positive and finite".into(),
+        ));
+    }
     match integrator {
         Integrator::Euler | Integrator::ImplicitGyroscopic => cpu_euler_step(
             model,
@@ -2053,6 +2110,9 @@ fn cpu_step<'m>(
             defer_constraints,
             row_stats,
             (integrator == Integrator::ImplicitGyroscopic).then_some((implicit_stats, recorded)),
+            refine_above
+                .filter(|_| integrator == Integrator::Euler)
+                .map(|rate| (rate, refinement)),
         ),
         Integrator::Rk4 => rk4::step(
             &rk4::Stages {
@@ -2097,6 +2157,8 @@ fn cpu_step<'m>(
 /// One semi-implicit Euler substep. `implicit`, when given, solves the
 /// velocity-product bias implicitly, counts the solves, and records into its
 /// trace the bias-free stage at zero rates and the rates the solve ends at.
+/// `refine`, when given, refines the articulations it finds too fast above its
+/// rate and records them.
 #[allow(clippy::too_many_arguments)]
 fn cpu_euler_step<'m>(
     model: &'m Model,
@@ -2114,6 +2176,7 @@ fn cpu_euler_step<'m>(
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
     implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
+    refine: Option<(Real, &mut Refinement)>,
 ) -> Result<()> {
     efforts.clear();
     efforts.resize(model.joint_dof_total, JointEffort::default());
@@ -2134,6 +2197,7 @@ fn cpu_euler_step<'m>(
             defer_constraints,
             row_stats,
             implicit,
+            refine,
         )
     } else {
         cpu_step_inner::<true>(
@@ -2152,6 +2216,7 @@ fn cpu_euler_step<'m>(
             defer_constraints,
             row_stats,
             implicit,
+            refine,
         )
     }
 }
@@ -2172,6 +2237,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
     defer_constraints: bool,
     row_stats: &mut crate::rigid_rows::RowSolveStats,
     mut implicit: Option<(&mut ImplicitStats, Option<&mut StagedTrace>)>,
+    refine: Option<(Real, &mut Refinement)>,
 ) -> Result<()> {
     let setup_span = tracing::debug_span!("aba_setup").entered();
     if let Some((_, Some(trace))) = implicit.as_mut() {
@@ -2332,6 +2398,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         model.joint_count
     };
     let implicit_on = implicit.is_some();
+    let refine_rate = refine.as_ref().map(|(rate, _)| *rate);
     // Per-DOF rates before and after the implicit solve, when recorded.
     let mut bias_rates: Vec<(Real, Real)> = if matches!(implicit, Some((_, Some(_)))) {
         qd_in.iter().map(|&rate| (rate, rate)).collect()
@@ -2346,7 +2413,12 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                               efforts: &mut [JointEffort],
                               joint_mass: &mut crate::joint_mass::JointMass<'_>,
                               bias_rates: &mut [(Real, Real)]|
-     -> Result<(crate::RowSolveStats, ImplicitStats)> {
+     -> Result<(
+        crate::RowSolveStats,
+        ImplicitStats,
+        Option<refine::Refiner>,
+    )> {
+        let mut refiner = refine_rate.map(refine::Refiner::new);
         let mut stats = crate::RowSolveStats::default();
         let mut implicit_stats = ImplicitStats::default();
         let mut implicit_inertia = Vec::new();
@@ -3081,6 +3153,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
 
             drop(acceleration_span);
             let limits_span = tracing::debug_span!("aba_constraints").entered();
+            let mut singular = false;
             if j_end == j_begin + 1
                 && let Some(acceleration) = singular_root::acceleration(
                     model,
@@ -3094,6 +3167,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             {
                 let first = joint_dof_offset[j_begin] as usize;
                 q_dd[first..first + acceleration.len()].copy_from_slice(&acceleration);
+                singular = true;
             }
 
             crate::joint_drives::solve(
@@ -3106,6 +3180,45 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 dt,
                 joint_mass,
             )?;
+            if let Some(refiner) = refiner.as_mut().filter(|_| !singular) {
+                let pass = refine::Pass {
+                    model,
+                    joints: j_begin..j_end,
+                    poses: &body_q,
+                    origin: spatial_origin,
+                    axes: &s_cols,
+                    active: &dof_active,
+                    counts: &dof_count,
+                    velocities: &v_body,
+                    products: &c_term,
+                };
+                if refiner.trips(&pass, &qd_in, q_dd, dt)?
+                    && refiner.refine(
+                        model,
+                        state_out,
+                        art,
+                        j_begin..j_end,
+                        &body_f_in,
+                        &q_in,
+                        &qd_in,
+                        q_dd,
+                        dt,
+                        q_new,
+                        qd_new,
+                    )?
+                {
+                    stats.absorb(refiner.stop(
+                        model,
+                        j_begin..j_end,
+                        dt,
+                        !defer_constraints,
+                        rigorous_distance,
+                        q_new,
+                        qd_new,
+                    )?);
+                    continue;
+                }
+            }
             if !defer_constraints {
                 stats.absorb(crate::joint_limits::react_scalar_stops(
                     model,
@@ -3141,15 +3254,22 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             )?;
             drop(integration_span);
         } // end per-articulation outer loop
-        Ok((stats, implicit_stats))
+        Ok((stats, implicit_stats, refiner))
     };
     let mut q_new: Vec<Real> = q_in.clone();
     let mut qd_new: Vec<Real> = qd_in.clone();
     let mut q_dd = vec![0.0_f64; model.joint_dof_total];
     drop(setup_span);
     let mut implicit_total = ImplicitStats::default();
+    let mut refinement = refine.map(|(_, refinement)| refinement);
+    let mut keep_refined = |part: Option<refine::Refiner>| {
+        if let (Some(total), Some(part)) = (&mut refinement, part) {
+            total.stats.absorb(part.stats);
+            total.records.extend(part.records);
+        }
+    };
     if parts.is_empty() {
-        let (rows, implicit_part) = step_articulations(
+        let (rows, implicit_part, refined_part) = step_articulations(
             0..art_count,
             &mut q_dd,
             &mut q_new,
@@ -3160,6 +3280,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
         )?;
         row_stats.absorb(rows);
         implicit_total.absorb(implicit_part);
+        keep_refined(refined_part);
     } else {
         let stepped = molla_geometry::parallel::map_parts(
             parts.iter().cloned().zip(masses.drain(..)).collect(),
@@ -3191,10 +3312,11 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                 part_qd_new,
                 part_efforts,
                 part_bias_rates,
-                (rows, implicit_part),
+                (rows, implicit_part, refined_part),
             ) = stepped?;
             row_stats.absorb(rows);
             implicit_total.absorb(implicit_part);
+            keep_refined(refined_part);
             let (dofs, coords) = part_spans(model, part)?;
             if !bias_rates.is_empty() {
                 bias_rates[dofs.clone()].copy_from_slice(&part_bias_rates[dofs.clone()]);
@@ -3260,6 +3382,20 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
             } else {
                 art_start[art] as usize..art_start[art + 1] as usize
             };
+            if let Some(record) = refinement.as_ref().and_then(|refined| refined.of(art)) {
+                refine::carry(
+                    model,
+                    state_out,
+                    record,
+                    range,
+                    dt,
+                    rigorous_distance,
+                    &corrected,
+                    &mut q_new,
+                    &mut qd_new,
+                )?;
+                continue;
+            }
             let mixed =
                 crate::joint_limits::has_mixed_stops(model, range.clone(), rigorous_distance)?;
             integration::integrate(
