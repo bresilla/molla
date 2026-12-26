@@ -1,12 +1,9 @@
 //! Contacts of a substep moved with their bodies to the poses of a later stage.
 
+use crate::contact_drift::rolling;
 use crate::core::Result;
 use crate::math::{Real, Transform, Vec3};
-use crate::sim::{Contacts, Model, ShapeGeometry, State};
-
-/// Sine of the angle between a contact normal and a cylinder's axis below which the contact
-/// lies on a cap.
-const CAP_SINE: Real = 1e-3;
+use crate::sim::{Contacts, Model, State};
 
 /// One side of a contact at the poses it was found at.
 #[derive(Clone, Copy)]
@@ -49,7 +46,8 @@ impl<'a> Carried<'a> {
                                 let turn = body.map_or(local[shape].rotation, |body| {
                                     found[body].rotation * local[shape].rotation
                                 });
-                                rolling(geometry, turn * Vec3::Y, out)
+                                let offset = rolling(geometry, turn * Vec3::Y, out);
+                                (offset, offset.length())
                             });
                     Side {
                         body,
@@ -123,28 +121,4 @@ fn share([a, b]: &[Side; 2]) -> Real {
             _ => 0.5,
         },
     }
-}
-
-/// Offset of the surface point facing `out` from the core it rolls around, and its radius, for
-/// a shape whose local Y axis is `axis`; zero for shapes with no such core.
-fn rolling(geometry: &ShapeGeometry, axis: Vec3, out: Vec3) -> (Vec3, Real) {
-    let across = out - axis * out.dot(axis);
-    let side = |radius: Real| {
-        if across.length() > CAP_SINE {
-            across.normalize() * radius
-        } else {
-            Vec3::ZERO
-        }
-    };
-    let offset = match *geometry {
-        ShapeGeometry::Sphere { radius } | ShapeGeometry::Capsule { radius, .. } => out * radius,
-        ShapeGeometry::Cylinder { radius, .. } => side(radius),
-        ShapeGeometry::RoundCylinder {
-            radius,
-            border_radius,
-            ..
-        } => side(radius) + out * border_radius,
-        _ => Vec3::ZERO,
-    };
-    (offset, offset.length())
 }

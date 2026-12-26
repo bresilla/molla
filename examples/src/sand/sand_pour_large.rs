@@ -67,8 +67,10 @@ impl Scene for PourLarge {
             Vec3::new(0.0, y, 0.0),
             Vec3::new(0.0, y + 0.1, 0.0),
             f64::from(RADIUS) + 0.006,
-            palette::STEEL,
+            palette::CORAL,
         );
+        let board = 0.1 * f64::from(CELL);
+        canvas.cylinder(Vec3::ZERO, Vec3::Y * board, 0.45, palette::TEAL);
         self.sand.draw(canvas, 0.75 * f64::from(CELL), &LAYERS);
         canvas.text(format!("grains     {:7}", self.sand.grains.len()));
         if self.time >= POUR {

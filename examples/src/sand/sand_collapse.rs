@@ -81,12 +81,12 @@ impl Scene for Collapse {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(-0.004, 0.5 * h, 0.5 * t)),
             Vec3::new(0.004, 0.5 * h + 0.01, 0.5 * t),
-            palette::GRAPHITE,
+            palette::CORAL,
         );
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.21, 0.5 * h, -0.003)),
             Vec3::new(0.215, 0.5 * h + 0.01, 0.003),
-            palette::GRAPHITE,
+            palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         canvas.text(format!("runout / width {:6.2}", self.runout()));

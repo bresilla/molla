@@ -114,6 +114,11 @@ struct CachedIslands {
 }
 
 impl RigidWorld {
+    #[cfg(test)]
+    pub(crate) fn impact_cache(&self) -> &crate::rigid_impact::ImpactCache {
+        &self.impacts
+    }
+
     pub fn new() -> Result<Self> {
         Self::from_scene(RigidScene::new()?)
     }
@@ -124,7 +129,8 @@ impl RigidWorld {
             scene,
             solver: FeatherstoneSolver::new_cpu()
                 .with_stable_motor_feedback(true)
-                .with_substeps(8),
+                .with_substeps(8)
+                .with_refine_above(Some(20.0)),
             wheels: crate::wheel_forces::WheelForces::default(),
             tracks: crate::track_forces::TrackForces::default(),
             devices: crate::devices::Devices::default(),
@@ -716,6 +722,7 @@ impl RigidWorld {
                         position_reference.as_ref(),
                         None,
                         solver.staged_trace(),
+                        solver.refinement(),
                     )?;
                 } else if let Some(anchor) = &anchor {
                     anchor.restore(scene.model(), input, output)?;

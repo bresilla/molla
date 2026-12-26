@@ -11,12 +11,12 @@ use std::f64::consts::{PI, TAU};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_math::{Quat, Transform, Vec3};
 
+use crate::harness::look::palette;
 use crate::render::draw::{Camera, Triangle};
 use super::starship_sim::{
     BOOSTER_CATCH_PIN_LOCAL_Y, BOOSTER_HALF_LEN, CHOPSTICK_CATCH_Y, HOTSTAGE_RING_H, OLM_DECK_Y,
     SHIP_HALF_LEN, SHIP_PAD_X, SHIP_PAD_Z, StarshipScenario, StarshipSim,
 };
-use molla_solvers::devices::PlanetAtmosphere;
 use crate::render::studio::PlumeBillboard;
 
 /// Visual world scale (`1 m SI = 0.04 studio units` -> 121 m stack = 4.84 units).
@@ -26,15 +26,10 @@ const STEEL_304L: Color32 = Color32::from_rgb(206, 214, 224);
 const HLS_WHITE: Color32 = Color32::from_rgb(232, 236, 242);
 const STEEL_RING: Color32 = Color32::from_rgb(168, 178, 192);
 const TPS_BLACK: Color32 = Color32::from_rgb(24, 27, 33);
-const TITANIUM_FIN: Color32 = Color32::from_rgb(108, 114, 124);
-const TOWER_STEEL: Color32 = Color32::from_rgb(84, 92, 102);
-const TOWER_RED: Color32 = Color32::from_rgb(165, 58, 42);
-const CONCRETE_PAD: Color32 = Color32::from_rgb(122, 124, 120);
-const COAST_SAND: Color32 = Color32::from_rgb(112, 108, 92);
-const MARS_REGOLITH: Color32 = Color32::from_rgb(154, 78, 48);
-const MARS_PAD: Color32 = Color32::from_rgb(116, 62, 42);
-const LUNAR_REGOLITH: Color32 = Color32::from_rgb(104, 106, 110);
-const LUNAR_PAD: Color32 = Color32::from_rgb(78, 82, 88);
+const TITANIUM_FIN: Color32 = palette::AMBER;
+const TOWER_STEEL: Color32 = palette::TEAL;
+const TOWER_RED: Color32 = palette::CORAL;
+const PAD: Color32 = palette::STEEL;
 const RAPTOR_BELL: Color32 = Color32::from_rgb(56, 60, 68);
 const RAPTOR_GLOW: Color32 = Color32::from_rgb(185, 205, 255);
 const PIN_GOLD: Color32 = Color32::from_rgb(228, 182, 74);
@@ -377,29 +372,10 @@ fn build_ship_mesh(out: &mut Vec<Triangle>, sim: &StarshipSim, pose: Transform, 
 
 fn build_starbase_tower_and_pad(out: &mut Vec<Triangle>, sim: &StarshipSim, origin: Vec3) {
     let ground_pose = Transform::IDENTITY;
-    let ground_col = match sim.scenario {
-        StarshipScenario::MarsSrpLanding => MARS_REGOLITH,
-        StarshipScenario::LunarHlsDescent => LUNAR_REGOLITH,
-        _ => COAST_SAND,
-    };
-    let pad_col = match sim.scenario {
-        StarshipScenario::MarsSrpLanding => MARS_PAD,
-        StarshipScenario::LunarHlsDescent => LUNAR_PAD,
-        _ => CONCRETE_PAD,
-    };
     let ring_col = match sim.scenario {
         StarshipScenario::LunarHlsDescent => PIN_GOLD,
         _ => TOWER_RED,
     };
-    push_box(
-        out,
-        ground_pose,
-        Vec3::new(110.0, -1.5, 0.0),
-        Vec3::new(1_200.0, 1.5, 1_200.0),
-        origin,
-        ground_col,
-        11.0,
-    );
     // Starship Landing Zone Pad (`x = 260 m, z = 0 m`) with target bullseye ring!
     push_frustum_y(
         out,
@@ -410,8 +386,8 @@ fn build_starbase_tower_and_pad(out: &mut Vec<Triangle>, sim: &StarshipSim, orig
         35.0,
         24,
         origin,
-        pad_col,
-        pad_col,
+        PAD,
+        PAD,
         11.0,
         false,
         true,
@@ -441,7 +417,7 @@ fn build_starbase_tower_and_pad(out: &mut Vec<Triangle>, sim: &StarshipSim, orig
         Vec3::new(-4.0, 0.3, 0.0),
         Vec3::new(34.0, 0.35, 34.0),
         origin,
-        CONCRETE_PAD,
+        PAD,
         11.0,
     );
     push_frustum_y(
@@ -469,7 +445,7 @@ fn build_starbase_tower_and_pad(out: &mut Vec<Triangle>, sim: &StarshipSim, orig
             1.1,
             8,
             origin,
-            CONCRETE_PAD,
+            PAD,
             11.0,
         );
     }
@@ -594,74 +570,6 @@ pub fn build_plume_billboards(sim: &StarshipSim, render_origin: Vec3) -> Vec<Plu
             })
         })
         .collect()
-}
-
-/// Planetary sky backdrop: Earth coastal-to-space blue, Mars butterscotch CO₂ dust sky,
-/// or pure starlit Lunar vacuum black!
-pub fn paint_sky_backdrop(
-    painter: &egui::Painter,
-    rect: Rect,
-    camera: &Camera,
-    altitude_m: f64,
-    atmosphere: PlanetAtmosphere,
-) {
-    let space_frac = match atmosphere {
-        PlanetAtmosphere::Vacuum => 1.0_f32,
-        PlanetAtmosphere::MarsCospar => ((altitude_m - 1_500.0) / 18_000.0).clamp(0.0, 1.0) as f32,
-        PlanetAtmosphere::EarthUs76 => ((altitude_m - 2_000.0) / 28_000.0).clamp(0.0, 1.0) as f32,
-    };
-    let lerp_u8 = |a: f32, b: f32, t: f32| (a + (b - a) * t).clamp(0.0, 255.0) as u8;
-    let bands = 14;
-    let mut sky = egui::Mesh::default();
-    for i in 0..=bands {
-        let t0 = i as f32 / bands as f32;
-        let y = rect.top() + t0 * rect.height();
-        let (r, g, b) = match atmosphere {
-            PlanetAtmosphere::Vacuum => (3_u8, 4_u8, 8_u8),
-            PlanetAtmosphere::MarsCospar => (
-                lerp_u8(54.0 + 136.0 * t0.powf(1.4), 12.0 + 28.0 * t0.powf(1.8), space_frac),
-                lerp_u8(28.0 + 78.0 * t0.powf(1.5), 7.0 + 14.0 * t0.powf(1.8), space_frac),
-                lerp_u8(22.0 + 42.0 * t0.powf(1.6), 10.0 + 12.0 * t0.powf(1.8), space_frac),
-            ),
-            PlanetAtmosphere::EarthUs76 => (
-                lerp_u8(16.0 + 96.0 * t0.powf(1.6), 4.0 + 18.0 * t0.powf(2.0), space_frac),
-                lerp_u8(48.0 + 115.0 * t0.powf(1.5), 7.0 + 26.0 * t0.powf(2.0), space_frac),
-                lerp_u8(108.0 + 108.0 * t0.powf(1.4), 16.0 + 52.0 * t0.powf(1.8), space_frac),
-            ),
-        };
-        for x in [rect.left(), rect.right()] {
-            sky.colored_vertex(Pos2::new(x, y), Color32::from_rgb(r, g, b));
-        }
-        if i < bands {
-            let first = 2 * i as u32;
-            sky.add_triangle(first, first + 1, first + 2);
-            sky.add_triangle(first + 1, first + 3, first + 2);
-        }
-    }
-    painter.add(sky);
-    // Stars emerge above 6 km on Earth/Mars, and shine bright at all altitudes on the Moon!
-    if space_frac > 0.15 {
-        let (eye, _) = camera.ray(rect.center(), rect);
-        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut nf = || {
-            seed ^= seed << 13;
-            seed ^= seed >> 7;
-            seed ^= seed << 17;
-            (seed as f64) / (u64::MAX as f64)
-        };
-        let a_star = ((space_frac - 0.15) / 0.85).clamp(0.0, 1.0);
-        for _ in 0..220 {
-            let u = nf() * 2.0 - 1.0;
-            let phi = nf() * TAU;
-            let r = (1.0 - u * u).sqrt();
-            let dir = Vec3::new(r * phi.cos(), u, r * phi.sin());
-            let (pos, depth) = camera.project(eye + dir * 80.0, rect);
-            if depth > 1.0 && rect.contains(pos) {
-                let bright = (180.0 * a_star * nf() as f32) as u8;
-                painter.circle_filled(pos, 1.2, Color32::from_rgba_unmultiplied(230, 240, 255, bright));
-            }
-        }
-    }
 }
 
 /// Paints flight trajectory trails & active 3D mouse nudge tether.

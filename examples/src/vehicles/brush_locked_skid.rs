@@ -8,15 +8,17 @@ use std::sync::Arc;
 pub const SPEC: Spec = Spec {
     name: "brush_locked_skid",
     about: "A car slides diagonally to a stop with all four wheels locked.",
-    look_for: "every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 8.4, 2.0, 0.46)),
-    seconds: 6.0,
+    look_for: "in slow motion x3, every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.4, 2.0, 0.46)),
+    seconds: 2.2 * SLOW,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
 const SUBSTEPS: usize = 4;
+/// Slow motion: frames per frame of simulated time.
+const SLOW: f64 = 3.0;
 const SPEED: f64 = 15.0;
 const SIDESLIP: f64 = 20.0;
 const FAST: f64 = 2.0;
@@ -103,7 +105,7 @@ impl Skid {
 
 impl Scene for Skid {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let h = dt / SUBSTEPS as f64;
+        let h = dt / (SLOW * SUBSTEPS as f64);
         let input = VehicleInput {
             brake: 1.0,
             ..Default::default()
@@ -122,26 +124,9 @@ impl Scene for Skid {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.car.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.6));
-        let tile = 4.0;
-        let (i0, j0) = ((at.x / tile).floor() as i64, (at.z / tile).floor() as i64);
-        for i in i0 - 8..=i0 + 8 {
-            for j in j0 - 6..=j0 + 6 {
-                let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
-                canvas.quad(
-                    [
-                        Vec3::new(x, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z + tile),
-                        Vec3::new(x, 0.0, z + tile),
-                    ],
-                    Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
-                    palette::mix(palette::GRAPHITE, palette::STEEL, shade),
-                );
-            }
-        }
         let path = [
             self.start.with_y(0.01),
             self.start.with_y(0.01)
@@ -151,18 +136,14 @@ impl Scene for Skid {
                     SIDESLIP.to_radians().sin(),
                 ) * 14.0,
         ];
-        canvas.polyline(
-            &path,
-            0.03,
-            palette::mix(palette::SKY, palette::GRAPHITE, 0.4),
-        );
+        car::paint_line(canvas, &path, 0.12, palette::SKY);
         self.marks.draw(canvas, 0.2);
         self.car.draw(&self.world, canvas, palette::AMBER);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let travelled = (at - self.start).with_y(0.0).length();
         canvas.text(format!(
-            "t {:5.2} s   speed {:5.2} m/s   yaw rate {:5.2} rad/s",
+            "slow motion x{SLOW}   t {:5.2} s   speed {:5.2} m/s   yaw rate {:5.2} rad/s",
             self.time,
             v.linear.with_y(0.0).length(),
             v.angular.y

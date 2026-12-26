@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -174,6 +174,10 @@ impl FootprintFine {
 }
 
 impl Scene for FootprintFine {
+    fn slowdown(&self) -> f64 {
+        if self.time < phases()[2] { SLOW } else { 1.0 }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let [press, hold, lift] = phases();
         let speed = match self.time {
@@ -182,7 +186,6 @@ impl Scene for FootprintFine {
             t if t < lift => SPEED,
             _ => 0.0,
         };
-        let dt = if self.time < lift { dt / SLOW } else { dt };
         let mut stamp = self.stamp();
         stamp.linear_velocity = [0.0, speed, 0.0];
         self.sand.world.set_colliders(&[stamp])?;
@@ -193,6 +196,15 @@ impl Scene for FootprintFine {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(HALF_LENGTH), f64::from(DEPTH));
+        draw_tray(
+            canvas,
+            (-x, x),
+            (0.0, z),
+            f64::from(BED),
+            true,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         let y = f64::from(self.stamp().position[1]);
         let t = f64::from(HALF_THICK);

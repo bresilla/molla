@@ -30,8 +30,9 @@ a depth bias, so it loses depth ties to anything drawn on it or just above it at
 distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
-print how much of the picture the subject fills, and `record` says how far to move the
-camera when the subject is small. Aim for at least half the picture height.
+print how much of the picture the subject fills and how much of it lies behind the title box
+and the value panel. `record` says how far to move the camera when the subject is small, and
+warns when more than 5% of it lies behind text. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
@@ -95,6 +96,7 @@ Each scene adds its own invariants:
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
 | `soft_press` | RigidWorld + hydroelastic patches | patch force within 5 % of the closed-form pressure integral for a ball, a bar and a ring; within 0.5 % of the held load |
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
+| `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
@@ -114,22 +116,26 @@ Each scene adds its own invariants:
 | `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
 | `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
 | `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
-| `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
+| `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s; the wheels and windows of the cars are drawn only, the radar sees plain boxes |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
-| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 | `drone_swarm` | RigidWorld + copters | closest pair >= formation spacing / sqrt 2 less the tracking error, and >= one drone width; no contacts; tracking error <= 0.3 m; last formation error <= 30 mm |
 | `drone_payload` | airflow Quadrotor + distance joint | load within 30 mm of a pendulum integrated from the hook path alone; hover swing period within 5 % of the finite-amplitude pendulum; rope stretch <= 2 mm; drone and load pass all four gates |
 | `truck_trailer` | RigidWorld + WheelForces + Vehicle | hitch angle within 2 deg of the no-slip trailer model, forward and over 2 s reverse predictions; docks within 0.15 m along, 0.1 m across and 1.5 deg; no cone touched |
 | `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 | `bale_loader` | RigidWorld + WheelForces + Vehicle | front axle load within 2 % of the moment balance with one and two bales up; bale slip in the clamp <= 15 mm; stack of three straight within 80 mm and at rest |
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
+| `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
+| `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
 | `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
-| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
+| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the frame around the sand bed is drawn only, the sonar hears an open seabed |
+| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
-| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass |
-| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped |
+| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass; the load centre of every tile within 1 mm of that tile |
+| `sensor_wall` | RigidWorld + TiledCamera + Lidar | distance, normal, object id and image motion of >= 1e6 pixels on the closed form; LiDAR ranges within 1 mm |
+| `radar_vs_lidar` | RigidWorld + Radar + LidarScan | radar speed of the car within 0.15 m/s rms; cable seen by the radar in >= 95 % of frames and by the LiDAR in <= 5 %; leaning steel sheet the other way round; the wheels and windows of the car are drawn only, both sensors see a plain box |
+| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 3.5 cm, since one 4.5 cm range bin at the end of a shadow is worth up to 3.2 cm of post height; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 | `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 | `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
@@ -140,9 +146,10 @@ Each scene adds its own invariants:
 | `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
 | `parallel_robot` | RigidWorld | platform tracking error <= 1.5 mm; ball-joint loop gap <= 0.5 mm; platform tilt <= 0.2 deg; motor angles on the closed-form inverse kinematics within 0.1 deg |
 | `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
-| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
+| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (10 of 12 random seeds pass this last check, seed 11 is shown; seed 31 ends 26 cm away and seed 102 10 cm). Eight of the seeds were used to choose the length of a training round, six goals; four were kept for the end, and three of those pass. With 64 arms per seed on chains of ten held-out goals, at least one arm goes astray in seeds 29, 31 and 103, 63 to 85 cm off on average, and in seed 102 all arms are imprecise, 10 cm off on average. The posture cost was picked by hand |
 | `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
 | `robot_leap` | RigidWorld | centre of mass within 3 mm of the ballistic path from the measured take-off; angular momentum constant in the air; landing within 40 mm of the mark; motor work in the push = energy gained within 5 %; demanded torque <= motor limit |
+| `blind_balancer` | RigidWorld, SensorRig | the robot that steers by its own gyro, accelerometer and wheel encoders keeps its balance; lean estimate within 0.3 deg rms and inside the filter's own uncertainty; gyro offset found within 0.2 deg/s; the motion sensor sits 0.10 m over the axle, because at 0.4 m the acceleration of the fall cancels gravity in its reading and hides the lean; back within 50 mm of the mark 5 s after the last shove, where 3.4 s are too short: a robot that knows its exact state is then still 110 mm away |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
@@ -218,6 +225,27 @@ small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
 The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
 12.6 % is untraced.
 
+## How deep a chain sinks into the stairs
+
+`chain_stairs` allows 10 mm. The chain tumbles, so a small change of the drop
+height gives another fall. Deepest point in a step, 240 steps per second:
+
+| Drop height against the scene's | Deepest point |
+|---|---|
+| -5 cm | 1.9 mm |
+| -4 cm | 2.5 mm |
+| -3 cm | 3.7 mm |
+| -2 cm | 2.1 mm |
+| -1 cm | 3.2 mm |
+| 0 | 2.4 mm |
+| +1 cm | 4.2 mm |
+| +2 cm | 3.4 mm |
+| +3 cm | 4.6 mm |
+| +4 cm | 3.4 mm |
+| +5 cm | 1.7 mm |
+
+The scene samples the depth once a frame and can read less.
+
 ## Where a slow marble leaves the loop
 
 `marble_run` compares the drop-off angle with the motion below. It uses only the marble's mass
@@ -256,7 +284,11 @@ unlimited friction the scene would miss by 3.4 deg and fail the limit.
    `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
    engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
    change one limit, so limits added later need no edit to the scene) and implement `Scene`:
-   - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
+   - `step(&mut self, dt)` advances one frame (dt = 1/30 s, divided by `slowdown()`) and updates
+     the scene's maxima;
+   - `slowdown(&self)`, for scenes in slow motion, says how many times slower than real time the
+     next frame runs. The corner clock and "simulated time completed" count simulated seconds;
+     `seconds`, `--at` and the camera path count seconds of video;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
    - `sample()` returns finiteness, the energy of passive scenes and the lowest clearance;

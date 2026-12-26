@@ -162,7 +162,7 @@ impl Scene for SiloDeep {
                 canvas.cuboid(
                     Transform::from_translation(Vec3::new(p[0], p[1], d)),
                     Vec3::new(f64::from(h[0]), f64::from(h[1]), d),
-                    palette::STEEL,
+                    palette::AMBER,
                 );
             }
         }
@@ -171,13 +171,13 @@ impl Scene for SiloDeep {
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(x * (f64::from(HALF_WIDTH) + 0.006), h, d)),
                 Vec3::new(0.006, h, d + 0.006),
-                palette::GRAPHITE,
+                palette::VIOLET,
             );
         }
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, h, -0.006)),
             Vec3::new(f64::from(HALF_WIDTH) + 0.012, h, 0.006),
-            palette::GRAPHITE,
+            palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {

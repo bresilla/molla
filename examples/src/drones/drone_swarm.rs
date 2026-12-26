@@ -1,11 +1,10 @@
 use super::drone_orchard::drone_asset;
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::ColliderMass;
 use molla_sim::runtime::ColliderDesc;
 use molla_solvers::airflow::{FlightReference, FlightSegment, MotionLimits};
 use molla_solvers::devices::{
-    CopterCommand, CopterId, CopterLimits, CopterSpec, MotorLimits, PropellerId, PropellerSpec,
+    CopterCommand, CopterId, CopterLimits, CopterSpec, MotorLimits, PropellerSpec,
 };
 use std::f64::consts::{FRAC_PI_2, SQRT_2, TAU};
 
@@ -14,7 +13,7 @@ pub const SPEC: Spec = Spec {
     about: "27 quadrotors fly from the ground into a cube, a double helix, a sphere and a wave without touching.",
     look_for: "all drones fly straight lines at once; the assignment with the least total squared distance keeps every pair farther apart than the formation spacing over the square root of two.",
     view: View::Orbit {
-        start: camera([0.0, 4.0, 0.0], 13.0, 0.45, 0.1),
+        start: camera([0.0, 4.0, 0.0], 13.0, 0.45, 0.3),
         rate: 0.045,
     },
     seconds: 20.0,
@@ -40,21 +39,23 @@ const LEGS: usize = 4;
 /// Length whose flight uses the full motion limits; every other flight is the same profile scaled.
 const REACH: f64 = 10.0;
 /// Colours of the drones that form the lower, middle and upper layer of the cube.
-const COLOURS: [Color32; 3] = [
-    Color32::from_rgb(255, 150, 20),
-    Color32::from_rgb(235, 40, 90),
-    Color32::from_rgb(30, 100, 245),
-];
+const COLOURS: [Color32; 3] = [palette::AMBER, palette::CORAL, palette::SKY];
+
+/// Half width and half height the formation takes up in the picture, per camera distance.
+const FILL: [f64; 2] = [0.53, 0.29];
+/// Time the links between neighbours take to appear and to go (s).
+const FADE: f64 = 0.5;
 
 struct Drone {
     body: BodyHandle,
     copter: CopterId,
-    rotors: [PropellerId; 4],
 }
 
 /// Straight synchronous flights of the whole swarm between two formations.
 struct Transit {
     segments: Vec<FlightSegment>,
+    /// Place in the formation that each drone flies to.
+    slots: Vec<usize>,
     /// Smallest spacing inside the two formations it joins.
     spacing: f64,
 }
@@ -109,6 +110,49 @@ fn formation(k: usize) -> Vec<Vec3> {
             }
         })
         .collect()
+}
+
+/// Pairs of neighbours that show the shape of formation `k`: the edges of the cube, the strands
+/// of the helix, the nearest places on the sphere, the rows of the wave.
+fn links(k: usize) -> Vec<[usize; 2]> {
+    let points = formation(k);
+    let near = 1.4 * closest_pair(&points);
+    let joined = |i: usize, j: usize| match k {
+        1 => {
+            let [a, b] = [i, j].map(|n| [n % 3, n / 3 % 3, n / 9]);
+            let apart: usize = (0..3).map(|c| a[c].abs_diff(b[c])).sum();
+            apart == 1 && (0..3).all(|c| a[c] != b[c] || a[c] != 1)
+        }
+        2 => j == i + 2,
+        3 => points[i].distance(points[j]) < near,
+        _ => j == i + 9 || (j == i + 1 && !j.is_multiple_of(9)),
+    };
+    (0..COUNT)
+        .flat_map(|i| (i + 1..COUNT).map(move |j| [i, j]))
+        .filter(|&[i, j]| joined(i, j))
+        .collect()
+}
+
+/// Middle of formation `k` and the camera distance at which it fills the picture, seen under
+/// `yaw` and `pitch`.
+fn framing(k: usize, yaw: f64, pitch: f64) -> (Vec3, f64) {
+    let points = formation(k);
+    let low = points.iter().copied().fold(Vec3::INFINITY, Vec3::min);
+    let high = points.iter().copied().fold(Vec3::NEG_INFINITY, Vec3::max);
+    let middle = (low + high) * 0.5;
+    let back = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(-pitch);
+    let distance = points
+        .iter()
+        .map(|p| back.inverse() * (*p - middle))
+        .map(|p| p.z + ((p.y.abs() + 0.2) / FILL[1]).max((p.x.abs() + 0.5) / FILL[0]))
+        .fold(0.0, f64::max);
+    (middle, distance)
+}
+
+/// Smooth step from 0 to 1 with no speed or acceleration at either end.
+fn ease(u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    u * u * u * (10.0 - 15.0 * u + 6.0 * u * u)
 }
 
 /// Goal of each start that minimises the summed cost (Hungarian algorithm with potentials).
@@ -177,7 +221,8 @@ fn plan() -> Result<Vec<Transit>> {
             .iter()
             .map(|a| goals.iter().map(|b| a.distance_squared(*b)).collect())
             .collect();
-        let next: Vec<Vec3> = assign(&cost).into_iter().map(|j| goals[j]).collect();
+        let slots = assign(&cost);
+        let next: Vec<Vec3> = slots.iter().map(|&j| goals[j]).collect();
         let segments = at
             .iter()
             .zip(&next)
@@ -193,6 +238,7 @@ fn plan() -> Result<Vec<Transit>> {
             .collect::<std::result::Result<Vec<_>, _>>()?;
         transits.push(Transit {
             segments,
+            slots,
             spacing: closest_pair(&at).min(closest_pair(&next)),
         });
         at = next;
@@ -244,7 +290,7 @@ fn insert_drone(world: &mut RigidWorld, at: Vec3) -> Result<Drone> {
         CopterSpec {
             body,
             frame: Transform::IDENTITY,
-            propellers: rotors.clone(),
+            propellers: rotors,
             limits: CopterLimits {
                 max_tilt: 0.7,
                 max_speed: 8.0,
@@ -256,11 +302,7 @@ fn insert_drone(world: &mut RigidWorld, at: Vec3) -> Result<Drone> {
             },
         },
     )?;
-    Ok(Drone {
-        body,
-        copter,
-        rotors: rotors.try_into().map_err(|_| "four rotors")?,
-    })
+    Ok(Drone { body, copter })
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -308,6 +350,40 @@ impl Swarm {
             .iter()
             .map(|y| COLOURS[((y - middle) / (1.45 * SPACING) + 1.0).round() as usize % 3])
             .collect()
+    }
+
+    /// Camera that turns slowly and moves in or out with the size of the formation.
+    fn film(&self) -> crate::render::draw::Camera {
+        let view = SPEC.view.at(self.time);
+        let (k, since) = Self::leg(self.time);
+        let [from, to] = [k, k + 1].map(|k| framing(k, view.yaw, view.pitch));
+        let u = ease(since / TRANSIT);
+        crate::render::draw::Camera {
+            target: from.0.lerp(to.0, u),
+            distance: from.1 + (to.1 - from.1) * u,
+            ..view
+        }
+    }
+
+    /// Links between neighbours once the formation stands.
+    fn draw_links(&self, canvas: &mut Canvas) {
+        let (k, since) = Self::leg(self.time);
+        let mut shown = ease((since - TRANSIT) / FADE);
+        if k + 1 < LEGS {
+            shown = shown.min(ease((TRANSIT + HOLD - since) / FADE));
+        }
+        if shown <= 0.0 {
+            return;
+        }
+        let at = self.positions();
+        let slots = &self.transits[k].slots;
+        let holder = |slot: usize| slots.iter().position(|&s| s == slot).map(|i| at[i]);
+        let colour = palette::mix(palette::IVORY, palette::VIOLET, shown);
+        for pair in links(k + 1) {
+            if let [Some(a), Some(b)] = pair.map(holder) {
+                canvas.rod(a, b, 0.022 * shown, 8, colour);
+            }
+        }
     }
 
     fn positions(&self) -> Vec<Vec3> {
@@ -370,33 +446,16 @@ impl Scene for Swarm {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::CONCRETE);
+        canvas.tile = Some(tile::ROBOT);
         let (k, since) = Self::leg(self.time);
         for (drone, colour) in self.drones.iter().zip(self.colours()) {
             let Ok(pose) = self.world.scene.body_pose(drone.body) else {
                 continue;
             };
-            let phases = drone.rotors.map(|id| {
-                self.world
-                    .devices
-                    .propellers
-                    .reading(id)
-                    .map_or(0.0, |r| r.phase)
-            });
-            canvas.triangles.extend(drone_asset::airframe(
-                pose,
-                1.35 * ARM,
-                1.35 * ROTOR,
-                phases,
-            ));
+            canvas
+                .triangles
+                .extend(drone_asset::beacon(pose, 1.35 * ARM, 1.35 * ROTOR, colour));
             let belly = pose.transform_point(Vec3::Z * -0.09);
-            outdoor::glow(canvas, belly, 0.1, colour);
-            canvas.cylinder(
-                pose.transform_point(Vec3::Z * 0.05),
-                pose.transform_point(Vec3::Z * 0.1),
-                0.2,
-                colour,
-            );
             if since < TRANSIT && since > 0.0 {
                 let v = self
                     .world
@@ -404,14 +463,12 @@ impl Scene for Swarm {
                     .body_velocity(drone.body)
                     .map_or(Vec3::ZERO, |v| v.linear);
                 if v.length() > 0.2 {
-                    let first = canvas.triangles.len();
-                    canvas.cylinder(belly - v * 0.3, belly, 0.03, colour);
-                    for t in &mut canvas.triangles[first..] {
-                        t.material = 14.0;
-                    }
+                    canvas.cylinder(belly - v * 0.3, belly, 0.02, colour);
                 }
             }
         }
+        self.draw_links(canvas);
+        canvas.camera = Some(self.film());
         let name = ["cube", "double helix", "sphere", "wave"][k];
         let bound = self.transits[k].spacing / SQRT_2;
         canvas.text(format!("flying to          {name}"));
@@ -504,6 +561,15 @@ mod tests {
         assert_eq!(seen, (0..6).collect::<Vec<_>>());
         let total: f64 = goal.iter().enumerate().map(|(i, &j)| cost[i][j]).sum();
         assert!((total - best(&cost, 0, &mut vec![false; 6])).abs() < 1e-9);
+    }
+
+    #[test]
+    fn links_join_every_place_of_a_formation() {
+        for (k, count) in [(1, 24), (2, 25), (4, 42)] {
+            assert_eq!(links(k).len(), count);
+        }
+        let sphere = links(3);
+        assert!((0..COUNT).all(|i| sphere.iter().any(|pair| pair.contains(&i))));
     }
 
     #[test]

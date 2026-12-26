@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "car_converter",
     about: "An automatic car strains at full throttle against its brakes, then launches through its gears.",
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.5, 2.2, 0.32)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.9, 2.2, 0.32)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -161,26 +161,10 @@ impl Scene for Converter {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let at = self.car.pose(&self.world).position;
-        canvas.focus = Some(at.with_y(0.6));
-        let tile = 6.0;
-        let (i0, j0) = ((at.x / tile).floor() as i64, (at.z / tile).floor() as i64);
-        for i in i0 - 6..=i0 + 6 {
-            for j in j0 - 5..=j0 + 5 {
-                let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
-                canvas.quad(
-                    [
-                        Vec3::new(x, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z + tile),
-                        Vec3::new(x, 0.0, z + tile),
-                    ],
-                    Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
-                    palette::mix(palette::GRAPHITE, palette::STEEL, shade),
-                );
-            }
-        }
+        canvas.tile = Some(tile::VEHICLE);
+        let pose = self.car.pose(&self.world);
+        let at = pose.position;
+        canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
         self.marks.draw(canvas, 0.2);
         self.car.draw(&self.world, canvas, palette::SKY);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);

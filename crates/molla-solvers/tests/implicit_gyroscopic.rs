@@ -184,6 +184,7 @@ fn struck_link_divergence_under_euler_is_an_error() {
     for integrator in Integrator::ALL {
         for transport in [false, true] {
             let (mut world, link, shot) = struck_link(integrator, transport);
+            world.solver.refine_above = None;
             let start = kinetic(&world, link) + kinetic(&world, shot);
             let mut peak: Real = 0.0;
             let mut failure = None;
@@ -219,6 +220,27 @@ fn struck_link_divergence_under_euler_is_an_error() {
                 ),
             }
         }
+    }
+}
+
+#[test]
+fn struck_link_keeps_its_energy_when_refined() {
+    for transport in [false, true] {
+        let (mut world, link, shot) = struck_link(Integrator::Euler, transport);
+        let start = kinetic(&world, link) + kinetic(&world, shot);
+        for step in 1..=1000 {
+            world.step(0.01).unwrap();
+            let now = kinetic(&world, link) + kinetic(&world, shot);
+            assert!(
+                now <= start,
+                "transport {transport}, step {step}: kinetic energy {now} above {start}"
+            );
+        }
+        let stats = world.solver.refine_stats();
+        assert!(
+            stats.refined > 0 && stats.exhausted == 0,
+            "transport {transport}: {stats:?}"
+        );
     }
 }
 

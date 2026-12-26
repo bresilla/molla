@@ -4,6 +4,7 @@ use eframe::wgpu;
 /// Format of the visibility textures: ambient visibility and view depth.
 const VISIBILITY: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+pub(super) const SHADER: &str = include_str!("studio_occlusion.wgsl");
 
 /// Textures of one view size.
 struct Targets {
@@ -128,7 +129,7 @@ impl Occlusion {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ambient occlusion"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("studio_occlusion.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(SHADER.into()),
         });
         let fullscreen = |entry| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

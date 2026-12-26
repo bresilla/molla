@@ -1,3 +1,4 @@
+use super::props::{car_trim, lanes};
 use crate::harness::prelude::*;
 use molla_core::BodyId;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Wave};
@@ -9,10 +10,10 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "radar_traffic",
     about: "A car radar picks out the car ahead and an oncoming car by their distance and speed.",
-    look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static white; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
+    look_for: "points sit on the back of the car ahead, and on the front of the oncoming car once it is in range, with echoes of the still ground close to the radar; red points move away, blue ones come closer, grey ones stand still; in the upper picture the car ahead sits above the line of still things, the oncoming car below it.",
     view: View::Orbit {
-        start: camera([17.5, 0.5, 0.0], 34.0, -0.9, 0.5),
-        rate: 0.03,
+        start: camera([8.0, 0.5, 1.0], 31.0, -1.25, 0.55),
+        rate: 0.015,
     },
     seconds: 12.0,
     limits: Limits::DEFAULT,
@@ -25,7 +26,8 @@ const CAR_HALF: Vec3 = Vec3::new(2.2, 0.7, 0.9);
 const LEAD_SPEED: f64 = 1.5;
 const ONCOMING_SPEED: f64 = 6.0;
 const WALKER_SPEED: f64 = 1.1;
-const SPEED_SPAN: f64 = 8.0;
+/// Radial speed drawn in full colour (m/s).
+const FULL_COLOUR: f64 = 1.2;
 
 struct RadarTraffic {
     world: RigidWorld,
@@ -33,6 +35,8 @@ struct RadarTraffic {
     caster: CpuRaycaster,
     surfaces: EchoSurfaces,
     frame: Option<RadarFrame>,
+    /// Range and radial speed measured this frame: car ahead, oncoming car.
+    seen: [Option<(f64, f64)>; 2],
     lead: BodyHandle,
     oncoming: BodyHandle,
     walker: BodyHandle,
@@ -102,10 +106,10 @@ fn build() -> Result<Box<dyn Scene>> {
     )?;
     surfaces.set(id, radio(MaterialClass::Flesh));
     let mut colours = vec![
-        (ego, palette::GRAPHITE),
+        (ego, palette::VIOLET),
         (lead, palette::CORAL),
         (oncoming, palette::SKY),
-        (parked, palette::STEEL),
+        (parked, palette::LIME),
         (walker, palette::AMBER),
     ];
     for i in 0..10 {
@@ -122,7 +126,7 @@ fn build() -> Result<Box<dyn Scene>> {
             },
         )?;
         surfaces.set(id, radio(MaterialClass::Metal));
-        colours.push((post, palette::IVORY));
+        colours.push((post, palette::ROSE));
     }
     let radar = Radar::new(RadarSpec::default(), 11)?;
     Ok(Box::new(RadarTraffic {
@@ -131,6 +135,7 @@ fn build() -> Result<Box<dyn Scene>> {
         caster: CpuRaycaster::default(),
         surfaces,
         frame: None,
+        seen: [None; 2],
         lead,
         oncoming,
         walker,
@@ -149,13 +154,13 @@ fn radar_pose() -> Transform {
     Transform::new(RADAR_AT, Quat::from_rotation_x(-0.5 * PI))
 }
 
-/// Blue approaching, white still, red receding.
+/// Blue approaching, grey still, red receding.
 fn speed_colour(v: f64) -> Color32 {
-    let t = (v / SPEED_SPAN).clamp(-1.0, 1.0);
+    let t = v / FULL_COLOUR;
     if t < 0.0 {
-        palette::mix(palette::IVORY, palette::SKY, -t * 1.6)
+        palette::mix(palette::STEEL, palette::SKY, -t)
     } else {
-        palette::mix(palette::IVORY, palette::CORAL, t * 1.6)
+        palette::mix(palette::STEEL, palette::CORAL, t)
     }
 }
 
@@ -169,6 +174,7 @@ impl RadarTraffic {
     }
 
     fn score(&mut self) {
+        self.seen = [None; 2];
         let Some(frame) = &self.frame else { return };
         let strongest = |range: f64, azimuth: f64| {
             frame
@@ -182,6 +188,7 @@ impl RadarTraffic {
             && range < 0.9 * self.radar.spec().max_range()
             && let Some(d) = strongest(range, azimuth)
         {
+            self.seen[0] = Some((d.range, d.radial_velocity));
             self.lead_seen += 1;
             self.lead_range_error = self.lead_range_error.max((d.range - range).abs());
             let speed = LEAD_SPEED * d.azimuth.cos();
@@ -193,6 +200,7 @@ impl RadarTraffic {
             && range > 8.0
             && let Some(d) = strongest(range, azimuth)
         {
+            self.seen[1] = Some((d.range, d.radial_velocity));
             self.oncoming_seen += 1;
             let speed = -ONCOMING_SPEED * d.azimuth.cos();
             self.oncoming_speed_error = self
@@ -222,23 +230,16 @@ impl Scene for RadarTraffic {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(20.0, 0.005, -1.8)),
-            Vec3::new(26.0, 0.005, 3.7),
-            palette::GRAPHITE,
-        );
-        for i in 0..13 {
-            let x = -4.0 + 4.0 * i as f64;
-            canvas.cuboid(
-                Transform::from_translation(Vec3::new(x, 0.012, -1.8)),
-                Vec3::new(1.0, 0.004, 0.06),
-                palette::IVORY,
-            );
-        }
+        lanes(canvas, (-6.0, 46.0), (-5.5, 1.9), Some(-1.8));
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
+        for &(body, _) in &colours[..4] {
+            if let Ok(pose) = self.world.scene.body_pose(body) {
+                car_trim(canvas, pose, CAR_HALF);
+            }
+        }
         let pose = radar_pose();
         let spec = self.radar.spec();
         let reach = spec.max_range();
@@ -257,7 +258,7 @@ impl Scene for RadarTraffic {
         for d in &frame.detections {
             canvas.ball(
                 pose.transform_point(d.position),
-                0.16,
+                0.2,
                 speed_colour(d.radial_velocity),
             );
         }
@@ -268,42 +269,55 @@ impl Scene for RadarTraffic {
             .iter()
             .map(|p| 10.0 * (p / floor).max(1e-12).log10())
             .collect();
-        canvas.panel(Panel::scalar(
-            "range-Doppler, dB over noise (range right, closing down)",
+        let mut speeds = Panel::scalar(
+            "echo strength by distance (right, 0 to 38 m) and speed",
             map.range_bins,
             map.doppler_bins,
             &values,
             (0.0, 45.0),
             panel::turbo,
-        ));
+        );
+        for (y, text) in [
+            (1.0, "moving away"),
+            (33.6, "still"),
+            (61.0, "coming closer"),
+        ] {
+            speeds.labels.push(panel::Label {
+                x: 1.0,
+                y,
+                text: text.to_string(),
+                colour: palette::IVORY,
+            });
+        }
+        canvas.panel(speeds);
         let dots: Vec<(f64, f64, Color32)> = frame
             .detections
             .iter()
             .map(|d| (-d.position.y, d.position.x, speed_colour(d.radial_velocity)))
             .collect();
         canvas.panel(Panel::scatter(
-            "detections from above, coloured by radial speed",
+            "radar points from above: red moves away, blue comes closer",
             256,
             256,
             &dots,
             (-20.0, 20.0),
             (0.0, 40.0),
-            2,
+            3,
         ));
+        let line = |seen: Option<(f64, f64)>| match seen {
+            Some((range, speed)) => {
+                let way = if speed > 0.0 { "moving away" } else { "coming" };
+                format!("{range:4.1} m, {way} at {:.1} m/s", speed.abs())
+            }
+            None => "not in view".to_string(),
+        };
+        canvas.text(format!("radar points   {:4}", frame.detections.len()));
+        canvas.text(format!("car ahead      {}", line(self.seen[0])));
+        canvas.text(format!("oncoming car   {}", line(self.seen[1])));
         canvas.text(format!(
-            "77 GHz FMCW  dR {:.2} m  dv {:.2} m/s  {} channels",
-            spec.range_resolution(),
-            spec.velocity_resolution(),
-            spec.channels()
-        ));
-        canvas.text(format!(
-            "detections {:4}  echo tubes {:6}",
-            frame.detections.len(),
-            frame.echoes.len()
-        ));
-        canvas.text(format!(
-            "lead car  seen {}/{}  |range err| {:.2} m  |speed err| {:.2} m/s",
-            self.lead_seen, self.frames, self.lead_range_error, self.lead_speed_error
+            "largest error  {:4.2} m, {:.2} m/s",
+            self.lead_range_error,
+            self.lead_speed_error.max(self.oncoming_speed_error)
         ));
     }
 

@@ -16,35 +16,35 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const DT: f64 = 1.0 / 480.0;
-const GRAVITY: f64 = 9.81;
-const MU: f64 = 0.9;
-const RADIUS: f64 = 0.10;
-const TRACK: f64 = 0.17;
+pub(super) const DT: f64 = 1.0 / 480.0;
+pub(super) const GRAVITY: f64 = 9.81;
+pub(super) const MU: f64 = 0.9;
+pub(super) const RADIUS: f64 = 0.10;
+pub(super) const TRACK: f64 = 0.17;
 const BODY_MASS: f64 = 7.0;
 const WHEEL_MASS: f64 = 0.7;
 /// Centre of mass of the body over the axle, and its height range (m).
-const LEVER: f64 = 0.34;
-const BODY_HALF: Vec3 = Vec3::new(0.055, 0.27, 0.085);
+pub(super) const LEVER: f64 = 0.34;
+pub(super) const BODY_HALF: Vec3 = Vec3::new(0.055, 0.27, 0.085);
 /// Total wheel torque of one robot (N m).
-const TORQUE: f64 = 1.7;
-const PUSH_HEIGHT: f64 = 0.50;
-const PUSH_TIME: f64 = 0.025;
+pub(super) const TORQUE: f64 = 1.7;
+pub(super) const PUSH_HEIGHT: f64 = 0.50;
+pub(super) const PUSH_TIME: f64 = 0.025;
 const TIMES: [f64; 3] = [0.5, 4.6, 8.8];
 const PUSHES: [[f64; 3]; 2] = [[0.40, -0.60, 0.85], [0.40, -0.60, 1.15]];
-const FALLEN: f64 = 1.0;
+pub(super) const FALLEN: f64 = 1.0;
 
 /// Linear model of lean and travel about the upright pose, wheels rolling without slip.
-struct Linear {
+pub(super) struct Linear {
     /// Effective travelling mass, lean-travel coupling and lean inertia about the axle.
-    travel: f64,
-    couple: f64,
-    lean: f64,
-    det: f64,
+    pub travel: f64,
+    pub couple: f64,
+    pub lean: f64,
+    pub det: f64,
 }
 
 impl Linear {
-    fn new() -> Self {
+    pub fn new() -> Self {
         let wheel = 0.5 * WHEEL_MASS * RADIUS * RADIUS;
         let travel = BODY_MASS + 2.0 * WHEEL_MASS + 2.0 * wheel / (RADIUS * RADIUS);
         let couple = BODY_MASS * LEVER;
@@ -63,7 +63,7 @@ impl Linear {
     }
 
     /// Lean acceleration per unit wheel torque.
-    fn grip(&self) -> f64 {
+    pub fn grip(&self) -> f64 {
         (self.travel + self.couple / RADIUS) / self.det
     }
 
@@ -78,12 +78,12 @@ impl Linear {
     }
 
     /// Largest recoverable impulse on an upright robot at rest (N s).
-    fn limit(&self) -> f64 {
+    pub fn limit(&self) -> f64 {
         self.capture() * self.rate() / self.kick(PUSH_HEIGHT)
     }
 
     /// Feedback gains on lean, lean rate, travel and speed: discrete Riccati iteration.
-    fn gains(&self) -> [f64; 4] {
+    pub fn gains(&self) -> [f64; 4] {
         let h = 0.002;
         let fall = self.travel * self.couple * GRAVITY / self.det;
         let roll = -self.couple * self.couple * GRAVITY / self.det;
@@ -122,14 +122,14 @@ impl Linear {
     }
 }
 
-struct Robot {
-    body: BodyHandle,
+pub(super) struct Robot {
+    pub body: BodyHandle,
     wheels: [BodyHandle; 2],
-    joints: [JointHandle; 2],
-    slots: [Slot; 2],
-    lane: f64,
-    fallen: Option<f64>,
-    torque: f64,
+    pub joints: [JointHandle; 2],
+    pub slots: [Slot; 2],
+    pub lane: f64,
+    pub fallen: Option<f64>,
+    pub torque: f64,
     slip: f64,
     rolled: f64,
     leans: Vec<f64>,
@@ -137,13 +137,33 @@ struct Robot {
 
 /// Lean, lean rate, travel, speed and heading of a robot.
 #[derive(Clone, Copy)]
-struct Motion {
-    lean: f64,
-    rate: f64,
-    travel: f64,
-    speed: f64,
-    yaw: f64,
-    turn: f64,
+pub(super) struct Motion {
+    pub lean: f64,
+    pub rate: f64,
+    pub travel: f64,
+    pub speed: f64,
+    pub yaw: f64,
+    pub turn: f64,
+}
+
+impl Robot {
+    pub fn motion(&self, world: &RigidWorld) -> Result<Motion> {
+        let scene = &world.scene;
+        let pose = scene.body_pose(self.body)?;
+        let velocity = scene.body_velocity(self.body)?;
+        let up = pose.rotation * Vec3::Y;
+        let axle = pose.position - up * LEVER;
+        let speed = scene.body_velocity_at_point(self.body, axle)?;
+        let side = pose.rotation * Vec3::Z;
+        Ok(Motion {
+            lean: up.x.atan2(up.y),
+            rate: -velocity.angular.z,
+            travel: axle.x,
+            speed: speed.x,
+            yaw: side.x.atan2(side.z),
+            turn: velocity.angular.y,
+        })
+    }
 }
 
 struct Balance {
@@ -187,7 +207,7 @@ fn build() -> Result<Box<dyn Scene>> {
     }))
 }
 
-fn place(world: &mut RigidWorld, lane: f64) -> Result<Robot> {
+pub(super) fn place(world: &mut RigidWorld, lane: f64) -> Result<Robot> {
     let axle = Vec3::new(0.0, RADIUS, lane);
     let body = rigid::body(
         world,
@@ -253,22 +273,7 @@ fn place(world: &mut RigidWorld, lane: f64) -> Result<Robot> {
 
 impl Balance {
     fn motion(&self, i: usize) -> Result<Motion> {
-        let robot = &self.robots[i];
-        let scene = &self.world.scene;
-        let pose = scene.body_pose(robot.body)?;
-        let velocity = scene.body_velocity(robot.body)?;
-        let up = pose.rotation * Vec3::Y;
-        let axle = pose.position - up * LEVER;
-        let speed = scene.body_velocity_at_point(robot.body, axle)?;
-        let side = pose.rotation * Vec3::Z;
-        Ok(Motion {
-            lean: up.x.atan2(up.y),
-            rate: -velocity.angular.z,
-            travel: axle.x,
-            speed: speed.x,
-            yaw: side.x.atan2(side.z),
-            turn: velocity.angular.y,
-        })
+        self.robots[i].motion(&self.world)
     }
 
     /// Running push of robot `i`: its number and size in N s, if one is on.
@@ -462,7 +467,7 @@ impl Scene for Balance {
     }
 }
 
-fn draw_robot(canvas: &mut Canvas, world: &RigidWorld, robot: &Robot, tint: Color32) {
+pub(super) fn draw_robot(canvas: &mut Canvas, world: &RigidWorld, robot: &Robot, tint: Color32) {
     let Ok(pose) = world.scene.body_pose(robot.body) else {
         return;
     };
@@ -502,7 +507,7 @@ fn draw_robot(canvas: &mut Canvas, world: &RigidWorld, robot: &Robot, tint: Colo
         kit::ring_at(0.048, 0.0, 0.0, 0.036, 0.062),
     ];
     let crown = at(Vec3::new(0.005, 0.250, 0.0));
-    kit::loft(canvas, crown, &head, 4.0, kit::PAINT, kit::SHELL);
+    kit::loft(canvas, crown, &head, 4.0, kit::PAINT, tint);
     let face = [
         kit::ring_at(0.040, 0.0, 0.0, 0.030, 0.056),
         kit::ring_at(0.053, 0.0, 0.0, 0.028, 0.053),
@@ -576,8 +581,8 @@ fn draw_robot(canvas: &mut Canvas, world: &RigidWorld, robot: &Robot, tint: Colo
                 axis,
                 (0.009, 0.004),
                 (0.007, 0.004),
-                kit::METAL,
-                kit::ALLOY,
+                kit::PAINT,
+                palette::VIOLET,
             );
         }
         kit::hub(canvas, centre, axis, 0.025, 0.016, kit::PAINT, tint);
