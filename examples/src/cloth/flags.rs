@@ -135,7 +135,12 @@ fn build() -> Result<Box<dyn Scene>> {
     next.upload_to_device(&device, &queue)?;
     control.upload_to_device(&device, &queue)?;
     let solver = VbdSolver::new_gpu(&engine, &model)?
-        .with_iterations(12)
+        .with_iterations(
+            std::env::var("ITER")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(12),
+        )
         .with_substeps(SUBSTEPS)
         .with_air(Air::new(wind(0.0)));
     Ok(Box::new(Flags {
@@ -214,6 +219,21 @@ impl Scene for Flags {
             }
             let now = self.stretch.iter().copied().fold(0.0, f64::max);
             self.worst_stretch = self.worst_stretch.max(now);
+            if std::env::var_os("TRACE").is_some() {
+                let s = self.solver.read_stats()?;
+                eprintln!(
+                    "TRACE {:.4} nylon {:.3} bunting {:.3} canvas {:.3} iterations {} residual {:.0} excess {:.3} largest {:.3} over {}",
+                    self.time,
+                    self.stretch[0] * 100.0,
+                    self.stretch[1] * 100.0,
+                    self.stretch[2] * 100.0,
+                    s.iterations,
+                    s.max_residual,
+                    s.cap_excess * 100.0,
+                    s.max_cap_excess * 100.0,
+                    s.cap_violations
+                );
+            }
             if self.time >= SETTLED_FROM {
                 for k in 0..3 {
                     let end = self.fly_end(k);
