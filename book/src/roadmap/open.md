@@ -781,8 +781,10 @@ still deterministic.
 1-2 passes instead of 5.
 
 The primal warm start (seeding the presolve with each articulation's last
-rate change) needs no contact identity and is a separate, smaller item;
-it saves Newton iterations, not passes.
+rate change) was measured and dropped: about 3% fewer Newton iterations
+(38.3 to 37.3 per solve on the draped chain, 9.50 to 9.18 on the pyramid),
+since the presolve already finishes in 1-3 iterations and the passes still
+start from `f = 0`.
 
 Measurements: A2 report, "Phase 6: chain_stairs cost, contact energy,
 proximal passes" (`molla-work/reports/a2.md`).
