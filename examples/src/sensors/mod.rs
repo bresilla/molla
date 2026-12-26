@@ -11,6 +11,7 @@ pub mod radar_traffic;
 pub mod sensor_arm;
 pub mod sensor_field;
 pub mod sensor_rover;
+pub mod shape_morph;
 pub mod solids;
 pub mod sonar_seabed;
 pub mod sonar_survey;
@@ -33,4 +34,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&lidar_mapping::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
+    Entry::Scene(&shape_morph::SPEC),
 ];
