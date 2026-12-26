@@ -17,6 +17,7 @@ pub mod shape_morph;
 pub mod solids;
 pub mod sonar_seabed;
 pub mod sonar_survey;
+pub mod touch_pad;
 pub mod ultrasonic_barn;
 
 use crate::catalog::Entry;
@@ -36,6 +37,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&lidar_mapping::SPEC),
     Entry::Scene(&depth_to_mesh::SPEC),
     Entry::Scene(&imu_dead_reckoning::SPEC),
+    Entry::Scene(&touch_pad::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
     Entry::Scene(&shape_morph::SPEC),
