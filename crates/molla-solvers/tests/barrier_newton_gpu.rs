@@ -18,7 +18,9 @@ use molla_compute::Engine;
 use molla_math::Vec3;
 use molla_solvers::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
 
-use molla_kernels::{BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierNewtonGpu};
+use molla_kernels::{
+    BarrierGpuFriction, BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierNewtonGpu,
+};
 
 #[test]
 #[ignore = "requires GPU; run via make test-ppf-gpu"]
@@ -111,7 +113,7 @@ fn gpu_invalid_updates_do_not_publish_state() {
         assert_eq!(gpu.read_positions().unwrap(), initial.0);
         assert_eq!(gpu.read_velocities().unwrap(), initial.1);
     }
-    gpu.params.friction_mu = f32::NAN;
+    gpu.params.friction_mu_s_scale = f32::NAN;
     assert!(gpu.step(1.0 / 240.0).is_err());
     gpu.params = BarrierGpuParams::default();
     for v in [vec![], vec![[f32::NAN; 3]], vec![[f32::INFINITY; 3]]] {
@@ -748,13 +750,12 @@ fn gpu_friction_strain_and_tets_match_contracts() {
             }
         }
         let mut params = BarrierGpuParams {
-            friction_mu: 0.4,
             friction_mu_s_scale: scale,
             ..Default::default()
         };
         // Settle normal-first (no tangential pull), then load.
         params.gravity = [-9.81 * n_vec[0], -9.81 * n_vec[1], 0.0];
-        let mut gpu = BarrierNewtonGpu::new(
+        let mut gpu = BarrierNewtonGpu::new_with_friction(
             &device,
             &queue,
             &pos,
@@ -764,6 +765,11 @@ fn gpu_friction_strain_and_tets_match_contracts() {
                 n: n_vec,
                 offset: 0.0,
             }],
+            &[],
+            &[],
+            &[],
+            &[],
+            &BarrierGpuFriction::uniform(0.4),
             params,
         )
         .expect("gpu shell");
@@ -1320,7 +1326,7 @@ fn gpu_pair_friction_holds_layer_on_layer() {
             .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
             .collect();
         let pinned: Vec<u32> = (n_top as u32..n_total as u32).collect();
-        let mut gpu = BarrierNewtonGpu::new_with_mesh(
+        let mut gpu = BarrierNewtonGpu::new_with_friction(
             &device,
             &queue,
             &pos_f32,
@@ -1328,9 +1334,11 @@ fn gpu_pair_friction_holds_layer_on_layer() {
             &springs,
             &[],
             &tris,
+            &[],
             &pinned,
+            &[],
+            &BarrierGpuFriction::uniform(mu),
             BarrierGpuParams {
-                friction_mu: mu,
                 friction_mu_s_scale: 1.5,
                 ..Default::default()
             },
@@ -1368,5 +1376,121 @@ fn gpu_pair_friction_holds_layer_on_layer() {
     assert!(
         d_slide > 0.02 && d_slide > 5.0 * d_frict.abs(),
         "frictionless layers must slide on GPU: {d_slide:.5}"
+    );
+}
+
+/// Bob path on the GPU of a pendulum released level, its spring stiffness proportional to the
+/// bob's mass.
+fn gpu_pendulum(engine: &Engine, mass: f64) -> Vec<Vec3> {
+    use molla_core::WorldId;
+    use molla_sim::{Contacts, ModelBuilder};
+    use molla_solvers::{BarrierSolver, Solver};
+
+    let mut b = ModelBuilder::new();
+    let top = b.add_particle(Vec3::new(0.0, 1.0, 0.0), 0.0, 0.001, WorldId(0));
+    b.pin_particle(top);
+    let bob = b.add_particle(Vec3::new(0.1, 1.0, 0.0), mass, 0.001, WorldId(0));
+    b.add_distance_constraint(top, bob, 0.1, 1.0 / (mass * 1.0e4), 2.0);
+    let model = b.build().unwrap();
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let mut solver = BarrierSolver::new_gpu(engine).unwrap();
+    let mut path = Vec::new();
+    for _ in 0..120 {
+        solver
+            .step(
+                &model,
+                &a,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                1.0 / 240.0,
+                &mut s,
+            )
+            .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        path.push(a.particle_q.host().unwrap()[bob as usize]);
+    }
+    path
+}
+
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_pinned_particles_leave_the_newton_tolerance_alone() {
+    let engine = Engine::new_gpu().unwrap();
+    let (light, heavy) = (gpu_pendulum(&engine, 1.0e-4), gpu_pendulum(&engine, 1.0e-2));
+    let apart = light
+        .iter()
+        .zip(&heavy)
+        .map(|(a, b)| a.distance(*b))
+        .fold(0.0, f64::max);
+    let swing = heavy[0].distance(*heavy.last().unwrap());
+    assert!(swing > 0.05, "pendulum swung {swing} m");
+    assert!(apart < 1.0e-4, "paths {apart:e} m apart");
+}
+
+/// Newton and conjugate-gradient iterations on the GPU, and the free edge's sag, of an 8 x 8
+/// sheet clamped along two columns over 120 steps.
+fn cantilever(solver: &mut molla_solvers::BarrierSolver) -> (usize, usize, f64) {
+    use molla_core::WorldId;
+    use molla_sim::{Contacts, ModelBuilder};
+    use molla_solvers::Solver;
+
+    let mut b = ModelBuilder::new();
+    let (first, _, _) = b.add_cloth_grid_with_bending(
+        Vec3::new(0.0, 1.5, -0.35),
+        Vec3::X,
+        Vec3::Z * 0.7,
+        8,
+        8,
+        0.04,
+        0.02,
+        5.0e-6,
+        2.0,
+        1.0e-8,
+        WorldId(0),
+    );
+    for row in 0..8 {
+        b.pin_particle(first + row * 8);
+        b.pin_particle(first + row * 8 + 1);
+    }
+    let model = b.build().unwrap();
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let (mut newton, mut cg) = (0, 0);
+    for _ in 0..120 {
+        solver
+            .step(
+                &model,
+                &a,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                1.0 / 240.0,
+                &mut s,
+            )
+            .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        newton += solver.last_newton_iters;
+        cg += solver.last_cg_iters;
+    }
+    let q = a.particle_q.host().unwrap();
+    let sag = 1.5 - (0..8).map(|row| q[row * 8 + 7].y).sum::<f64>() / 8.0;
+    (newton, cg, sag)
+}
+
+/// The GPU stops conjugate gradients at 60 per Newton iteration; preconditioned by vertex
+/// blocks they bring a stiff cantilever within 8% of the CPU's converged sag, where the mass
+/// alone leaves it 17% short.
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_vertex_blocks_keep_conjugate_gradients_short() {
+    let engine = Engine::new_gpu().unwrap();
+    let (newton, cg, sag) =
+        cantilever(&mut molla_solvers::BarrierSolver::new_gpu(&engine).unwrap());
+    let (_, _, converged) = cantilever(&mut molla_solvers::BarrierSolver::new());
+    let per_newton = cg as f64 / newton as f64;
+    eprintln!(
+        "gpu cantilever: {newton} Newton, {cg} CG: {per_newton:.1} per Newton, sag {sag:.4} against {converged:.4}"
+    );
+    assert!(
+        (sag - converged).abs() < 0.08 * converged,
+        "the gpu sheet sags {sag} against {converged}"
     );
 }

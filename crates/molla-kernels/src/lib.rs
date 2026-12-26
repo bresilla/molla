@@ -183,7 +183,8 @@ pub use actuator_neural_lstm::ActuatorNeuralLstmKernel;
 pub use actuator_neural_mlp::ActuatorNeuralMlpKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
-    BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
+    BarrierGpuFriction, BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats,
+    BarrierNewtonGpu,
 };
 #[cfg(feature = "gpu")]
 pub use batch_ik::BatchIkKernel;

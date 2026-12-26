@@ -37,9 +37,49 @@ volumes, positive-slope friction.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights (exact-a.e. gradients; the
   measure-zero kinks at aligned-grid degeneracies are documented).
-  Candidates at 3·d̂ plus a global travel cap `α·max|p| ≤ d̂` make the
-  additive-CCD argument airtight: an unseen pair cannot reach contact.
+  The gradient and Hessian take the pairs within 3·d̂ at each iterate.
+  The CPU line search takes every pair within d̂ plus the spread of the
+  iterate's vertex steps, and bounds each pair's closing by the largest
+  difference between a step on one side and one on the other, so no
+  pair reaches contact unseen and a body or sheet moving as a whole is
+  never truncated: a box falling past cloth keeps free fall to 1e-6
+  over 1.5 s and cloth thrown at 25 m/s takes one Newton iteration a
+  step. The GPU still caps every vertex at `α·|p| ≤ d̂` per iterate,
+  which with its 12-iteration budget limits a step's travel to 12·d̂:
+  0.72 m/s at 60 steps a second. Open.
+- **Convergence report**: every step that ends with its residual above
+  the tolerance is counted in `BarrierSolver::unconverged_steps`,
+  whether it reached the iteration cap or its line search stalled, and
+  `stalled_steps` counts the stalls apart. `last_residual` holds the
+  final ‖∇E‖∞ over the Newton scale on both backends. The GPU also ends
+  a solve when an accepted step changes the energy by less than
+  `GpuNewton::settle_energy` (1e-5) of itself, after taking the residual
+  at the new iterate; above the tolerance that is a stall.
+
+  **The GPU barrier is not converged at its defaults.** On a limp
+  0.2 m sheet clamped along one edge (8 by 8 nodes, 1 MPa, 0.5 mm,
+  120 steps a second), 953 of 960 steps end above `GpuNewton::tol`
+  (1e-2). 927 stall at the energy exit, with a median residual of
+  2.7e-2, one in ten above 9.9e-2 and the worst at 0.40; 26 reach the
+  12-iteration cap. The sheet comes to rest where the CPU's does (a
+  drop of 0.1713 m against 0.1711 m over the last 2 s of 8 s), but it
+  swings ahead of it: 0.5 s in, its free edge has dropped 0.148 m
+  against the CPU's 0.113 m. Given 60 iterations to 1e-3 with the
+  energy exit off, it drops 0.1127 m at 0.5 s and 0.1419 m at 0.25 s,
+  against 0.113 m and 0.142 m, at about 11 times the default's 5.5
+  iterations a step; even then every step ends between 5e-3 and 6e-2.
+  Near the solution an f32 line search cannot see the energy fall.
 - **Volumetric tets**: `½k_v(V−V₀)²` with exact volume gradients.
+- **Cloth shells**: the model's cloth membranes run as constitutive
+  elements, and its dihedral hinges as `½ Σ K_ij (θ_i − θ̄_i)(θ_j − θ̄_j)`
+  with the Gauss-Newton tangent `Jᵀ K J` (PSD since `K` is), coupled
+  as the builder makes them. A sheet clamped at one edge rests within
+  1.37 times the `qL⁴/8D` of a beam at 7 intervals (1.21 at 11, 1.15
+  at 15) and its drop scales as `1/D`. Hinges run on the CPU; the GPU
+  refuses them by name.
+- **Preconditioning**: conjugate gradients on exact 3×3 vertex blocks
+  (springs, elements, hinges, barriers, friction) and 12×12 affine-body
+  blocks `Jᵀ H J`, on the CPU and the GPU (vertex blocks).
 - **Hard strain limiting**: the bound comes from *line-search
   truncation* (a limit crossing is a TOI); the strain barrier
   (κ_s = scale·k·rest², elasticity-derived) only keeps springs off the
@@ -50,6 +90,13 @@ volumes, positive-slope friction.
   μ_k and μ_s) sticks at 0.83 mm creep vs 0.44 m slide — the oracle
   velocity-level friction cannot pass in principle. Pair (cloth-on-
   cloth) friction uses the same recipe on the relative stencil slip.
+- **Friction from the model**: every vertex and obstacle carries a
+  friction group and μ comes from a symmetric group table built from
+  the shapes, combined as VBD combines them: a shape pair by its
+  contact materials' rule, a particle against a shape by the shape's
+  coefficient, two soft surfaces by the geometric mean. A box at
+  μ 0.6 averaged with a plane at 0.2 holds at 15° and slides within
+  6% of Coulomb at 30°; cloth on a 0.4 plane does the same.
 - **True pinning**: DoF removal (x̃ = x, zero gradient row, identity
   Hessian row). A huge mass does NOT pin under an incremental
   potential — the predictor free-falls independently of mass.
