@@ -171,7 +171,7 @@ impl Scene for Flight {
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, palette::CORAL));
+            .extend(drone_asset::flying(&self.drone, palette::CORAL));
         if let Ok((r, _)) = reference(self.time) {
             canvas.ball(r.position, 0.03, palette::LIME);
         }
