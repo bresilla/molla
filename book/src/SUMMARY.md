@@ -86,6 +86,7 @@
 - [VBD](./solvers/vbd.md)
 - [Granular media](./solvers/granular.md)
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
+- [Rigid impacts](./solvers/impacts.md)
 
 ---
 

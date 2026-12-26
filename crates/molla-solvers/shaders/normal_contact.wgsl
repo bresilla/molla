@@ -130,7 +130,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     row.relative_velocity = vec4<f32>(relative, vn);
     row.surface_velocity = vec4<f32>(belt[1] - belt[0], 0.0);
     let enabled = (ma.tags.y & 3u) == 1u && (mb.tags.y & 3u) == 1u;
-    let acting = enabled && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]) && normal_depth.w >= 0.0;
+    let acting = enabled && !track_override && ma.tags.x != mb.tags.x && (dynamic[0] || dynamic[1]) && normal_depth.w >= 0.0;
     if (acting) {
         row.coefficients.w = 1.0;
     }

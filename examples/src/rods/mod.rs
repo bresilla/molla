@@ -2,6 +2,7 @@
 
 pub mod cable_lab;
 pub mod cargo_bridge;
+pub mod cargo_bridge_gpu;
 pub mod rope_bridge;
 pub mod vbd_cable;
 
@@ -11,5 +12,6 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&vbd_cable::SPEC),
     Entry::Scene(&rope_bridge::SPEC),
     Entry::Scene(&cargo_bridge::SPEC),
+    Entry::Scene(&cargo_bridge_gpu::SPEC),
     Entry::App(&cable_lab::APP),
 ];

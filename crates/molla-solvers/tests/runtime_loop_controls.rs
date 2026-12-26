@@ -41,11 +41,15 @@ impl Case {
         }
     }
 
-    fn advance(&mut self, h: f64) -> f64 {
+    /// One backward-Euler step of spring, motor, brake and load; `staged` adds
+    /// the load after the rows as the GPU loop rows still do.
+    fn advance(&mut self, h: f64, staged: bool) -> f64 {
+        let load = 0.2 * h;
+        let velocity = self.velocity + if staged { 0.0 } else { load };
         let mobility = 1.0 / self.inertia;
         let brake_factor = 1.0 + h * self.brake * mobility;
         let g = mobility / brake_factor;
-        let free_rate = self.velocity / brake_factor;
+        let free_rate = velocity / brake_factor;
         let omega = std::f64::consts::TAU * 4.0;
         let k = self.inertia * omega * omega;
         let c = self.inertia * 1.2 * omega;
@@ -93,11 +97,21 @@ impl Case {
             }
         };
         let spring_impulse = (b - g * motor_impulse) / a;
-        let total =
-            (spring_impulse + motor_impulse - h * self.brake * self.velocity) / brake_factor;
-        self.velocity += total * mobility + 0.2 * h;
+        let total = (spring_impulse + motor_impulse - h * self.brake * velocity) / brake_factor;
+        self.velocity = velocity + total * mobility + if staged { load } else { 0.0 };
         self.position += self.velocity * h;
         total / h
+    }
+}
+
+/// Whether `world` steps on the GPU, whose loop rows still act before the loads.
+fn staged(world: &RigidWorld) -> bool {
+    #[cfg(feature = "gpu")]
+    return world.gpu_diagnostics().is_some();
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = world;
+        false
     }
 }
 
@@ -232,6 +246,7 @@ fn certify_selected(
         for &substeps in steps {
             let (scene, mut cases) = fixture(focused);
             let mut world = make_world(scene);
+            let staged = staged(&world);
             world.solver.substeps = substeps;
             world.set_reaction_readout(true).unwrap();
             #[cfg(feature = "gpu")]
@@ -298,8 +313,8 @@ fn certify_selected(
                 let mut forces = vec![0.0; cases.len()];
                 for _ in 0..substeps {
                     for (case, force) in cases.iter_mut().zip(&mut forces) {
-                        *force +=
-                            case.advance(1.0 / (hz as f64 * substeps as f64)) / substeps as f64;
+                        *force += case.advance(1.0 / (hz as f64 * substeps as f64), staged)
+                            / substeps as f64;
                     }
                 }
                 world.step(1.0 / hz as f64).unwrap_or_else(|error| {
@@ -509,6 +524,7 @@ fn certify_singular(
         }
     }
     let mut world = make_world(scene);
+    let staged = staged(&world);
     world.solver.substeps = 4;
     world.set_reaction_readout(capture).unwrap();
     for frame in 0..12 {
@@ -517,7 +533,7 @@ fn certify_singular(
             for (case, force) in cases.iter_mut().zip(&mut forces) {
                 if case.inertia != 0.0 {
                     let previous = case.position;
-                    *force += case.advance(1.0 / 240.0) / 4.0;
+                    *force += case.advance(1.0 / 240.0, staged) / 4.0;
                     case.position = previous + 2.0 * (case.velocity / 480.0).atan();
                 }
             }

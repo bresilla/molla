@@ -266,6 +266,13 @@ fn external_ball_and_compliant_loop_loads_are_not_double_counted() {
         );
         if !compliant {
             assert!((load + 8.0).abs() < 1e-8);
+        } else {
+            let device = world.devices.reaction(link).unwrap().force;
+            let sample = world.joint_reaction(link).unwrap().child.linear;
+            assert!(
+                (device - sample).length() < 1e-10,
+                "device={device} sample={sample}"
+            );
         }
     }
 }

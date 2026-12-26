@@ -584,6 +584,32 @@ fn servo_caps_set_the_stall_pull_and_the_power_limited_speed() {
     }
 }
 
+/// Deepest frame-end sinkage of a mass `mass` dropped from touching onto the
+/// spring `m g / sinkage` with damping ratio `ratio`, with both stepped by
+/// backward Euler at `h` and read every `substeps` steps for `frames`.
+fn stepped_peak(
+    mass: f64,
+    sinkage: f64,
+    ratio: f64,
+    h: f64,
+    substeps: usize,
+    frames: usize,
+) -> f64 {
+    let weight = mass * 9.81;
+    let stiffness = weight / sinkage;
+    let damping = 2.0 * ratio * weight / (9.81 * sinkage).sqrt();
+    let (mut x, mut v, mut peak) = (0.0, 0.0, 0.0_f64);
+    for step in 1..=frames * substeps {
+        v = (v + h / mass * (weight - stiffness * x))
+            / (1.0 + h * damping / mass + h * h * stiffness / mass);
+        x += h * v;
+        if step % substeps == 0 {
+            peak = peak.max(x);
+        }
+    }
+    peak
+}
+
 #[test]
 fn tracks_sink_by_the_material_sinkage_with_its_damping_ratio() {
     for (sinkage, ratio) in [(0.003, 0.7), (0.008, 0.3)] {
@@ -599,11 +625,17 @@ fn tracks_sink_by_the_material_sinkage_with_its_damping_ratio() {
             peak = peak.max(0.14 - w.scene.body_pose(chassis).unwrap().position.y);
         }
         let rest = 0.14 - w.scene.body_pose(chassis).unwrap().position.y;
-        let overshoot = (-std::f64::consts::PI * ratio / (1.0 - ratio * ratio).sqrt()).exp();
+        let want = stepped_peak(
+            weight(&w) / 9.81,
+            sinkage,
+            ratio,
+            1.0 / (120 * w.solver.substeps) as f64,
+            w.solver.substeps,
+            480,
+        );
         let sample = w.tracks.sample(&w.scene, rotors[0]).unwrap();
         eprintln!(
-            "sinkage {rest} of {sinkage}, peak {peak} vs {}, {} contacts carry {} N of {} N",
-            sinkage * (1.0 + overshoot),
+            "sinkage {rest} of {sinkage}, peak {peak} vs {want}, {} contacts carry {} N of {} N",
             sample.contacts,
             sample.normal_load,
             weight(&w) / 2.0
@@ -613,9 +645,8 @@ fn tracks_sink_by_the_material_sinkage_with_its_damping_ratio() {
             "static sinkage {rest} m vs {sinkage} m"
         );
         assert!(
-            (peak / (sinkage * (1.0 + overshoot)) - 1.0).abs() < 0.01,
-            "first peak {peak} m vs step response {} m",
-            sinkage * (1.0 + overshoot)
+            (peak / want - 1.0).abs() < 0.01,
+            "first peak {peak} m vs step response {want} m"
         );
         assert!(sample.contacts > 1);
         assert!((sample.normal_load / (weight(&w) / 2.0) - 1.0).abs() < 1e-3);
@@ -662,6 +693,73 @@ fn slab_height(machine: bool, seconds: f64) -> f64 {
 }
 
 #[test]
+fn track_law_contacts_skip_the_generic_contact_solve() {
+    let (mut w, _, rotors) = fixture_with(true, 0.85, TrackMaterial::default(), 0.14);
+    run(&mut w, 480);
+    w.solver.substeps = 1;
+    let h = 1.0 / 960.0;
+    let momentum = |w: &RigidWorld| {
+        w.scene
+            .bodies()
+            .map(|(id, _)| {
+                w.scene.body_velocity(id).unwrap().linear.y
+                    * w.scene.body_mass_properties(id).unwrap().mass
+            })
+            .sum::<f64>()
+    };
+    let before = momentum(&w);
+    w.step(h).unwrap();
+    let rate = (momentum(&w) - before) / h;
+    let belts: Vec<_> = rotors
+        .iter()
+        .map(|&r| w.tracks.descriptor(r).unwrap().contact_colliders[0])
+        .collect();
+    let readings: Vec<_> = w
+        .solver
+        .contact_forces()
+        .iter()
+        .filter(|r| {
+            r.colliders.iter().flatten().any(|&s| {
+                w.scene
+                    .collider_handle(s)
+                    .is_some_and(|c| belts.contains(&c))
+            })
+        })
+        .collect();
+    assert!(readings.len() > 2);
+    for r in &readings {
+        assert!(r.law_owned && r.acted && r.penetration > 0.0, "{r:?}");
+    }
+    let carried: f64 = readings.iter().map(|r| r.normal_force).sum();
+    let load: f64 = rotors
+        .iter()
+        .map(|&r| w.tracks.sample(&w.scene, r).unwrap().normal_load)
+        .sum();
+    let ulp = f64::EPSILON * 16.0 * weight(&w);
+    for r in &readings {
+        assert!(
+            (r.force_on_b.dot(r.normal) - r.normal_force).abs() <= ulp,
+            "reading force {:?} vs normal force {} N",
+            r.force_on_b,
+            r.normal_force
+        );
+    }
+    eprintln!(
+        "track law carries {carried} N, samples {load} N, weight {} N, momentum rate {rate} N",
+        weight(&w)
+    );
+    assert!(
+        (carried - load).abs() <= ulp,
+        "readings {carried} N vs track law {load} N"
+    );
+    assert!(
+        (carried - weight(&w) - rate).abs() <= ulp,
+        "track law {carried} N vs weight {} N and momentum rate {rate} N",
+        weight(&w)
+    );
+}
+
+#[test]
 fn track_contacts_press_a_dynamic_ground_with_the_machine_weight() {
     let carried = slab_height(true, 6.0);
     let loaded = slab_height(false, 6.0);
@@ -671,5 +769,156 @@ fn track_contacts_press_a_dynamic_ground_with_the_machine_weight() {
     assert!(
         (carried - loaded).abs() < 1e-3 * sinkage,
         "slab at {carried} m under the tracks vs {loaded} m under the same weight"
+    );
+}
+
+/// Frame-end sinkage of a mass dropped from `height` above touching onto the
+/// spring `m g / sinkage`, stepped by backward Euler at `h`: the damping ratio
+/// `ratio` acts only while the end-of-step speed closes the contact, and an
+/// opening contact that would pull lets go.
+fn dropped(sinkage: f64, ratio: f64, h: f64, height: f64, steps: usize) -> Vec<f64> {
+    let g = 9.81;
+    let stiffness = g / sinkage;
+    let damping = 2.0 * ratio * stiffness.sqrt();
+    let (mut x, mut v) = (-height, 0.0);
+    (0..steps)
+        .map(|_| {
+            let free = v + h * g;
+            v = if x > 0.0 {
+                let push = free - h * stiffness * x;
+                let c = if push > 0.0 { damping } else { 0.0 };
+                let end = push / (1.0 + h * c + h * h * stiffness);
+                if stiffness * (x + h * end) + c * end > 0.0 {
+                    end
+                } else {
+                    free
+                }
+            } else {
+                free
+            };
+            x += h * v;
+            x
+        })
+        .collect()
+}
+
+#[test]
+fn dropped_tracks_rebound_with_damping_only_while_closing() {
+    let (sinkage, ratio, drop) = (0.0005, 0.7, 0.02);
+    let material = TrackMaterial {
+        sinkage,
+        damping_ratio: ratio,
+        ..Default::default()
+    };
+    let (mut w, chassis, _) = fixture_with(true, 0.85, material, 0.14 + drop);
+    w.solver.substeps = 1;
+    let sunk: Vec<f64> = (0..120)
+        .map(|_| {
+            w.step(1.0 / 120.0).unwrap();
+            0.14 - w.scene.body_pose(chassis).unwrap().position.y
+        })
+        .collect();
+    let want = dropped(sinkage, ratio, 1.0 / 120.0, drop, 120);
+    let summary = |x: &[f64]| {
+        let first = x.iter().position(|&x| x > 0.0).unwrap();
+        let peak = x.iter().copied().fold(0.0, f64::max);
+        let rebound = x[first..].iter().copied().fold(0.0, f64::min);
+        (peak, rebound)
+    };
+    let ((peak, rebound), (want_peak, want_rebound)) = (summary(&sunk), summary(&want));
+    eprintln!("drop: peak {peak} vs {want_peak}, rebound {rebound} vs {want_rebound}");
+    assert!(rebound < 0.0, "the tracks must leave the ground");
+    assert!(
+        (peak / want_peak - 1.0).abs() < 0.01,
+        "peak sinkage {peak} m vs {want_peak} m"
+    );
+    assert!(
+        (rebound / want_rebound - 1.0).abs() < 0.01,
+        "rebound {rebound} m vs {want_rebound} m"
+    );
+}
+
+#[test]
+fn track_law_loads_reach_the_carrier_joint_once() {
+    let mut w = RigidWorld::new().unwrap();
+    w.scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut ground = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(20.0, 0.1, 20.0),
+    });
+    ground.pose = Transform::from_translation(-Vec3::Y * 0.1);
+    ground.friction = 0.85;
+    w.scene.insert_collider(ground).unwrap();
+    let body = |w: &mut RigidWorld, mass: f64, at: Vec3| {
+        w.scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_pose(Transform::from_translation(at)),
+                additional_mass: Some(MassProperties {
+                    mass,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(Vec3::splat(mass / 6.0)),
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+    };
+    let chassis = body(&mut w, 600.0, Vec3::Y * 0.14);
+    let carrier = body(&mut w, 134.0, Vec3::Y * 0.14);
+    let mount = w
+        .scene
+        .insert_joint(JointDesc {
+            parent: Some(chassis),
+            child: carrier,
+            kind: JointType::Fixed,
+            frame_parent: Transform::IDENTITY,
+            frame_child: Transform::IDENTITY,
+            axis: Vec3::X,
+        })
+        .unwrap();
+    for side in [-1.0, 1.0] {
+        let mut belt = ColliderDesc::new(ColliderGeometry::Cuboid {
+            half_extents: Vec3::new(0.09, 0.06, 0.54),
+        });
+        belt.parent = Some(carrier);
+        belt.pose = Transform::from_translation(Vec3::new(side * 0.41, -0.08, 0.0));
+        belt.friction = 0.0;
+        let contact = w.scene.insert_collider(belt).unwrap();
+        let offset = Vec3::new(side * 0.41, 0.28, 0.0);
+        let rotor = body(&mut w, 8.0, Vec3::Y * 0.14 + offset);
+        let joint = w
+            .scene
+            .insert_joint(JointDesc {
+                parent: Some(carrier),
+                child: rotor,
+                kind: JointType::Revolute,
+                frame_parent: Transform::from_translation(offset),
+                frame_child: Transform::IDENTITY,
+                axis: Vec3::X,
+            })
+            .unwrap();
+        w.tracks
+            .insert(
+                &w.scene,
+                TrackDesc {
+                    carrier,
+                    sprocket: rotor,
+                    spin_joint: joint,
+                    contact_colliders: vec![contact],
+                    local_axle: Vec3::X,
+                    local_forward: Vec3::Z,
+                    pitch_radius: 0.111,
+                    material: TrackMaterial::default(),
+                    motor: TrackMotor::default(),
+                },
+            )
+            .unwrap();
+    }
+    w.set_reaction_readout(true).unwrap();
+    run(&mut w, 480);
+    let held = w.joint_reaction(mount).unwrap().child.linear;
+    let want = -Vec3::Y * 600.0 * 9.81;
+    eprintln!("carrier joint load {held:?} vs chassis weight {want:?}");
+    assert!(
+        (held - want).length() < 1e-6 * weight(&w),
+        "carrier joint load {held:?} vs {want:?}"
     );
 }

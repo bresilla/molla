@@ -489,8 +489,15 @@ impl RigidWorld {
         if !self.solver.is_gpu() {
             return Err(Error::Solver("GPU runtime requires its GPU solver".into()));
         }
-        if self.solver.integrator != crate::Integrator::Euler {
-            return Err(unsupported("RK4 integration"));
+        match self.solver.integrator {
+            crate::Integrator::Euler => {}
+            crate::Integrator::Rk4 => return Err(unsupported("RK4 integration")),
+            crate::Integrator::SymplecticEuler => {
+                return Err(unsupported("symplectic Euler integration"));
+            }
+            crate::Integrator::ImplicitGyroscopic => {
+                return Err(unsupported("implicit gyroscopic integration"));
+            }
         }
         let mut sleeping = self.sleeping.clone();
         let configured = self.solver.substeps;
@@ -555,9 +562,16 @@ impl RigidWorld {
                 let graph = self.islands()?;
                 let (mut selected, mut active) =
                     sleeping.selection(&self.scene, self.scene.state(), &graph)?;
-                let needs_host_wrenches = self.devices.needs_forces()
-                    || !self.wheels.is_empty()
-                    || !track_step.is_empty();
+                let device_wheels = !self.wheels.is_empty()
+                    && track_step.is_empty()
+                    && !has_host_geometry
+                    && !self.devices.needs_forces()
+                    && held_wheels.is_empty()
+                    && !sleeping.any_valid(&self.scene, &self.wheels)
+                    && self.wheels.device_ready(&self.scene);
+                let host_wheels = !self.wheels.is_empty() && !device_wheels;
+                let needs_host_wrenches =
+                    self.devices.needs_forces() || host_wheels || !track_step.is_empty();
                 if !selected.iter().any(|&s| s)
                     && !active.iter().any(|&a| a)
                     && !needs_host_wrenches
@@ -592,8 +606,7 @@ impl RigidWorld {
                 // tracks, allow batching up to 2 substeps as long as the explicit tyre
                 // segment stays within ~1/240 s (~4.17 ms); longer segments exceed the
                 // explicit brush-tyre stiffness/inertia stability limit on loaded wheels.
-                let substep_forces =
-                    !self.wheels.is_empty() || !track_step.is_empty() || has_host_geometry;
+                let substep_forces = host_wheels || !track_step.is_empty() || has_host_geometry;
                 let chunk = if !substep_forces {
                     remaining
                 } else if !self.wheels.is_empty()
@@ -681,6 +694,17 @@ impl RigidWorld {
                 } else {
                     (None, None)
                 };
+                if device_wheels {
+                    let engine = self.gpu.as_ref().unwrap().engine.clone();
+                    self.wheels.begin_device_frame(
+                        &engine,
+                        &self.scene,
+                        eval_state,
+                        &wheel_step,
+                        chunk,
+                        sub_dt,
+                    )?;
+                }
                 let gpu = self.gpu.as_mut().unwrap();
                 let segment = gpu.step(
                     &mut self.scene,
@@ -697,7 +721,13 @@ impl RigidWorld {
                     &track_owners,
                     host_contacts_detected.then_some(&self.contacts),
                     refreshed.as_ref(),
+                    device_wheels.then_some(&mut self.wheels),
                 )?;
+                if device_wheels {
+                    let engine = gpu.engine.clone();
+                    self.wheels
+                        .end_device_frame(&engine, &mut wheel_step, segment.completed)?;
+                }
                 if let Some(pre) = pre_segment_devices
                     && segment.completed < chunk
                 {
@@ -716,7 +746,24 @@ impl RigidWorld {
                 readback_bytes += gpu.diagnostics.last_state_readback_bytes;
                 let weight = (sub_dt * segment.completed as Real) / dt;
                 readings.accumulate(segment.readings, weight, dt);
-                contacts.extend(segment.contacts);
+                // Track-law contacts report the law force in place of the
+                // device rows, which leave them out of the solve.
+                let law = track_step.take_law_readings();
+                let pair = |r: &crate::penalty_contact::ContactForce| {
+                    let mut key = r.colliders.map(|c| c.map(|s| s.index()));
+                    key.sort();
+                    key
+                };
+                let owned: std::collections::BTreeSet<_> = law.iter().map(pair).collect();
+                contacts.extend(
+                    segment
+                        .contacts
+                        .into_iter()
+                        .filter(|r| !owned.contains(&pair(r))),
+                );
+                if segment.completed > 0 {
+                    contacts.extend(law);
+                }
                 if let Some(reactions) = segment.reactions {
                     for (owner, mean) in reactions.means {
                         let total = frame.means.entry(owner).or_default();
@@ -1369,6 +1416,7 @@ impl RuntimeGpu {
         track_shape_owners: &[u32],
         host_contacts: Option<&Contacts>,
         refreshed_host: Option<&State>,
+        mut wheels: Option<&mut crate::wheel_forces::WheelForces>,
     ) -> Result<Segment> {
         let selected = selection.bodies;
         let active = selection.articulations;
@@ -1488,6 +1536,7 @@ impl RuntimeGpu {
         #[cfg(not(test))]
         let has_probe = false;
         let single_batch = substeps >= 1
+            && wheels.is_none()
             && fast_no_contacts
             && !compiled.had_host_contacts
             && compiled.native_prediction.is_none()
@@ -1847,6 +1896,9 @@ impl RuntimeGpu {
                     }
                     let [a, b] = &mut compiled.states;
                     let (input, output) = if i % 2 == 0 { (a, b) } else { (b, a) };
+                    if let Some(wheels) = wheels.as_mut() {
+                        wheels.dispatch_device(&self.engine, input, i)?;
+                    }
                     if let Some(prediction) = &compiled.native_prediction {
                         prediction[i % 2].step(
                             solver,

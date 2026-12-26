@@ -70,6 +70,7 @@ pub struct SoftPairBinding {
     pub frames: wgpu::Buffer,
     pub capped: wgpu::Buffer,
     pub slots: u32,
+    pub capacity: u32,
     pub margin: f32,
 }
 
@@ -307,7 +308,7 @@ impl SoftVtContactKernel {
             ),
             load_values: scratch(
                 "molla::soft_vt_contact load values",
-                owners * u64::from(LOAD_SLOTS) * 4,
+                owners * u64::from(LOAD_SLOTS) * 8,
             ),
             load_count: upload(
                 "molla::soft_vt_contact load count",
@@ -354,6 +355,7 @@ impl SoftVtContactKernel {
             frames: self.frames.clone(),
             capped: self.capped.clone(),
             slots: self.slot_capacity,
+            capacity: self.pair_capacity,
             margin: self.margin,
         }
     }

@@ -5,7 +5,7 @@
 //! Run with `make test-granular-repose`.
 
 use molla_granular::measure::{HeapSlope, heap_slope, radial_profile};
-use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
+use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld, YieldSurface};
 
 const BASE_CELL: f32 = 0.005;
 
@@ -83,6 +83,30 @@ fn dry_sand_heap_stands_at_its_friction_angle() {
     assert!(
         (30.0..=35.0).contains(&slope.angle_deg),
         "repose angle {} deg outside 30..35",
+        slope.angle_deg
+    );
+}
+
+/// The Mohr-Coulomb pyramid flows without dilation and stands at the Davis
+/// (1968) angle `atan(sin(phi))`, 28.6 deg for 33.
+#[test]
+#[ignore = "needs a GPU"]
+fn coulomb_heap_stands_at_the_davis_angle() {
+    let material = GranularMaterial {
+        yield_surface: YieldSurface::MohrCoulomb,
+        ..GranularMaterial::dry_sand()
+    };
+    let slope = pour_heap(material, BASE_CELL);
+    let davis = material
+        .friction_angle
+        .to_radians()
+        .sin()
+        .atan()
+        .to_degrees();
+    assert!(slope.r2 > 0.98, "flank is not straight (r2 {})", slope.r2);
+    assert!(
+        (slope.angle_deg - davis).abs() < 1.5,
+        "repose {} deg against the Davis angle {davis} deg",
         slope.angle_deg
     );
 }

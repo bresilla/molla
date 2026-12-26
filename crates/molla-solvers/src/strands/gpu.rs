@@ -3,11 +3,13 @@ use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_geometry::convex_cut::CutPlane;
 use molla_kernels::strands::{
-    BondRecord, BondStateRecord, FiberRecord, KRYLOV_BYTES, MotionRecord, StrandDispatch,
-    StrandParams, StrandProgram,
+    BondRecord, BondStateRecord, FiberRecord, KRYLOV_BYTES, MotionRecord, StepPlan, StrandDispatch,
+    StrandParams, StrandProgram, StrandRigidDispatch,
 };
 use molla_math::{Mat3, Quat, Vec3};
 use std::sync::Arc;
+
+mod rigid;
 
 fn v4(v: Vec3) -> [f32; 4] {
     [v.x as f32, v.y as f32, v.z as f32, 0.0]
@@ -386,6 +388,10 @@ pub struct GpuStrands {
     island_max: u32,
     tree: [u32; 4],
     published_revision: Option<u64>,
+    rigid: Option<rigid::RigidGpu>,
+    rigid_capacity: usize,
+    /// Fiber face and edge words for rigid contact, and whether every cell can be clipped.
+    rigid_topology: Option<(Vec<u32>, bool)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -644,6 +650,9 @@ impl GpuStrands {
                 island_max: packed.island_max,
                 tree: packed.tree,
                 published_revision: None,
+                rigid: None,
+                rigid_capacity: rigid::DEFAULT_RIGID_CONTACTS,
+                rigid_topology: None,
             })
         })
     }
@@ -658,6 +667,19 @@ impl GpuStrands {
 
     /// Enqueue one step; shader faults retain the last valid state and are sticky.
     pub fn step(&mut self, engine: &Engine, config: StepConfig) -> Result<()> {
+        let encoder = self.encode_step(engine, config, None)?;
+        self.published_revision = None;
+        engine.queue().unwrap().submit([encoder.finish()]);
+        Ok(())
+    }
+
+    /// Write the step parameters and encode one step, with rigid passes when given.
+    fn encode_step(
+        &self,
+        engine: &Engine,
+        config: StepConfig,
+        rigid: Option<&StrandRigidDispatch>,
+    ) -> Result<wgpu::CommandEncoder> {
         self.check_engine(engine)?;
         config.validate()?;
         if config.contact_margin.is_some() && self.limits.contact_pairs == 0 {
@@ -736,7 +758,6 @@ impl GpuStrands {
             return Err(invalid("GPU timestep underflow"));
         }
         let queue = engine.queue().unwrap();
-        self.published_revision = None;
         molla_core::gpu_write_buffer!(queue, &self.buffers[11], 0, bytemuck::bytes_of(&params));
         let mut encoder = self
             .owner
@@ -745,14 +766,16 @@ impl GpuStrands {
             });
         self.dispatch.encode(
             &mut encoder,
-            config.iterations,
-            config.ground_height.is_some(),
-            config.coupled.map(|c| c.nonlinear_iterations),
-            params.counts[3],
-            config.grab.is_some(),
+            StepPlan {
+                iterations: config.iterations,
+                ground: config.ground_height.is_some(),
+                coupled: config.coupled.map(|c| c.nonlinear_iterations),
+                pairs: params.counts[3],
+                grab: config.grab.is_some(),
+            },
+            rigid,
         );
-        queue.submit([encoder.finish()]);
-        Ok(())
+        Ok(encoder)
     }
 
     pub fn snapshot(&mut self, engine: &Engine) -> Result<StrandModel> {
@@ -882,7 +905,9 @@ impl GpuStrands {
         let snapshot = self.snapshot(engine)?;
         let transaction = snapshot.prepare_cut(plane, selected, cut_id)?;
         let report = transaction.report().clone();
-        let replacement = Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        let mut replacement =
+            Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        replacement.rigid_capacity = self.rigid_capacity;
         *self = replacement;
         Ok(report)
     }
@@ -902,7 +927,9 @@ impl GpuStrands {
         let snapshot = self.snapshot(engine)?;
         let transaction = snapshot.prepare_splinter(id, plane, event)?;
         let report = transaction.report().clone();
-        let replacement = Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        let mut replacement =
+            Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        replacement.rigid_capacity = self.rigid_capacity;
         *self = replacement;
         Ok(report)
     }
@@ -918,7 +945,9 @@ impl GpuStrands {
         let snapshot = self.snapshot(engine)?;
         let transaction = snapshot.prepare_fracture(reference, surfaces, event_id)?;
         let report = transaction.report().clone();
-        let replacement = Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        let mut replacement =
+            Self::with_limits(engine, transaction.candidate().clone(), self.limits)?;
+        replacement.rigid_capacity = self.rigid_capacity;
         *self = replacement;
         Ok(report)
     }
