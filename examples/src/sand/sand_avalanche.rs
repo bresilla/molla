@@ -5,10 +5,10 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 
 pub const SPEC: Spec = Spec {
     name: "sand_avalanche",
-    about: "A driven tray of dry sand tilts at 3 deg/s until the layer lets go.",
-    look_for: "the coloured columns stand still while the tray rises, lean once the slope passes the sand's friction angle, then the whole layer streams off and builds a heap at its own angle.",
+    about: "A tray of dry sand tilts at 3 deg/s until the top layer slides off over the board at its lower end.",
+    look_for: "the coloured columns stand still while the tray rises; once the slope passes the sand's friction angle the top layer slides off over the board and builds a heap at its own angle.",
     view: View::Orbit {
-        start: camera([-0.3, 0.72, 0.2], 2.3, 0.3, 0.13),
+        start: camera([-0.75, 0.88, 0.2], 2.9, 0.1, 0.12),
         rate: -0.025,
     },
     seconds: 13.0,
@@ -27,6 +27,8 @@ const START: f64 = 16.0;
 const RATE: f64 = 3.0;
 const STOP: f64 = 41.0;
 const PLATE: f64 = 0.04;
+/// Half thickness of the board that holds the layer at the lower edge (m).
+const TOE: f64 = 0.025;
 /// Mean downhill speed of the upper layer that counts as an avalanche (m/s).
 const LET_GO: f64 = 0.05;
 
@@ -58,8 +60,8 @@ fn axes(angle: f64) -> (Vec3, Vec3) {
     (Vec3::new(-c, s, 0.0), Vec3::new(s, c, 0.0))
 }
 
-/// Centre and half extents of the tray's bed and head board.
-fn boards(angle: f64) -> [(Vec3, Vec3); 2] {
+/// Centre and half extents of the tray's bed, head board and toe board.
+fn boards(angle: f64) -> [(Vec3, Vec3); 3] {
     let (up, out) = axes(angle);
     [
         (
@@ -70,10 +72,14 @@ fn boards(angle: f64) -> [(Vec3, Vec3); 2] {
             PIVOT + up * (LENGTH + PLATE) + out * (0.75 * LAYER),
             Vec3::new(PLATE, 0.75 * LAYER, 0.6),
         ),
+        (
+            PIVOT - up * TOE + out * (0.5 * LAYER - PLATE),
+            Vec3::new(TOE, 0.5 * LAYER + PLATE, 0.6),
+        ),
     ]
 }
 
-fn colliders(t: f64) -> [Collider; 2] {
+fn colliders(t: f64) -> [Collider; 3] {
     let (angle, rate) = tilt(t);
     boards(angle).map(|(centre, half)| {
         let v = Vec3::new(0.0, 0.0, -rate).cross(centre - PIVOT);
@@ -206,7 +212,7 @@ impl Scene for Avalanche {
         canvas.text(format!("layer speed {:5.2} m/s", self.speed));
         if let Some(a) = self.onset {
             canvas.text(format!(
-                "let go at   {a:5.1} deg ({:.0} to {:.1} in theory)",
+                "slides off at {a:3.1} deg ({:.0} to {:.1} in theory)",
                 material().friction_angle,
                 cone_slope(f64::from(material().friction_angle))
             ));
