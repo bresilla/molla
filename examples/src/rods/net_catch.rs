@@ -51,6 +51,7 @@ struct NetCatch {
     lowest_crate: f64,
     lift: f64,
     samples: usize,
+    pulls: Vec<f64>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -137,6 +138,7 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest_crate: f64::INFINITY,
         lift: 0.0,
         samples: 0,
+        pulls: Vec::new(),
     }))
 }
 
@@ -188,6 +190,7 @@ impl Scene for NetCatch {
         }
         self.worst_strain = self.worst_strain.max(self.strain());
         self.lowest_crate = self.lowest_crate.min(self.crate_height());
+        self.pulls.push(self.carried());
         if self.world.time > SETTLED_FROM {
             self.lift += self.carried();
             self.samples += 1;
@@ -253,7 +256,10 @@ impl Scene for NetCatch {
                 }
             }
         }
+        let recent = &self.pulls[self.pulls.len().saturating_sub(60)..];
+        let mean = recent.iter().sum::<f64>() / recent.len().max(1) as f64;
         canvas.text(format!("pull of the ties   {:6.1} N", self.carried()));
+        canvas.text(format!("mean of last 2 s   {mean:6.1} N"));
         canvas.text(format!("weight they carry  {:6.1} N", self.weight()));
         canvas.text(format!(
             "largest rope stretch {:4.1} %",
