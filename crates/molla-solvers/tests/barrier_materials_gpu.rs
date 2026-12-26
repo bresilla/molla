@@ -64,12 +64,12 @@ fn spring_free_membranes_and_solids_follow_cpu_material_trajectories() {
                     offset: 0.0,
                 }],
                 BarrierParams {
-                    gravity: Vec3::ZERO,
                     max_newton_iters: 40,
                     ..Default::default()
                 },
             )
             .unwrap()
+            .with_gravity(Vec3::ZERO)
             .with_triangles(triangles.clone())
             .with_elastic_elements(vec![element.clone()])
             .unwrap();
@@ -277,10 +277,13 @@ fn material_resource_profile(strain_limit: Option<f64>) {
             .map(|t| {
                 let e = ElasticElement::membrane(&rest, *t, 0.01, material).unwrap();
                 if let Some(strain) = strain_limit {
-                    e.with_strain_limit(molla_math::constitutive::MembraneStrainLimit {
-                        strain,
-                        shrink: [1.0; 2],
-                    }, 0.02 * rest.len() as f64 / triangles.len() as f64)
+                    e.with_strain_limit(
+                        molla_math::constitutive::MembraneStrainLimit {
+                            strain,
+                            shrink: [1.0; 2],
+                        },
+                        0.02 * rest.len() as f64 / triangles.len() as f64,
+                    )
                     .unwrap()
                 } else {
                     e

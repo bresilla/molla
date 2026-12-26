@@ -21,7 +21,9 @@
 
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
+use crate::vbd_air::Air;
 
+mod air;
 mod bending;
 mod broad_phase;
 mod floor;
@@ -30,6 +32,7 @@ mod pair_hessian;
 mod precondition;
 mod strain;
 mod validation;
+use air::AirFace;
 pub use bending::BarrierHinges;
 use bending::HingeFrame;
 pub use friction::BarrierFriction;
@@ -178,7 +181,6 @@ pub struct BarrierParams {
     /// Inner PCG relative tolerance / iteration cap.
     pub cg_tol: Real,
     pub max_cg_iters: usize,
-    pub gravity: Vec3,
     /// Hard per-spring strain limit (length/rest), e.g. 1.05 = 5%.
     /// Enforced the same way contact is: a strain barrier keeps
     /// springs from pressing against the bound, and the LINE SEARCH
@@ -219,7 +221,6 @@ impl Default for BarrierParams {
             max_newton_iters: 40,
             cg_tol: 1.0e-10,
             max_cg_iters: 2000,
-            gravity: Vec3::new(0.0, -9.81, 0.0),
             strain_limit: None,
             strain_barrier_scale: 10.0,
             friction_mu_s_scale: 1.0,
@@ -255,9 +256,6 @@ impl BarrierParams {
             return Err(Error::Solver(
                 "barrier: friction_mu_s_scale must be finite and >= 1".into(),
             ));
-        }
-        if !self.gravity.is_finite() {
-            return Err(Error::Solver("barrier: gravity must be finite".into()));
         }
         if self
             .strain_limit
@@ -375,6 +373,14 @@ pub struct BarrierShell {
     /// mass), zero gradient row, identity Hessian row, zero velocity.
     pub pinned: Vec<bool>,
     pub params: BarrierParams,
+    /// Acceleration of gravity on every free vertex and affine body (m/s²).
+    pub gravity: Vec3,
+    /// External force on each vertex (N), held over the step; zero on affine-body proxies.
+    pub forces: Vec<Vec3>,
+    /// Air whose drag acts on the triangles set with [`Self::with_air_triangles`].
+    pub air: Air,
+    air_triangles: Vec<[u32; 3]>,
+    air_faces: Vec<AirFace>,
     /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
     pub friction: BarrierFriction,
     /// Step size the barrier stiffness is taken at while a split step solves its parts;
@@ -497,6 +503,11 @@ impl BarrierShell {
             proxy_of: vec![None; n],
             pinned: vec![false; n],
             params,
+            gravity: Vec3::new(0.0, -molla_math::GRAVITY, 0.0),
+            forces: vec![Vec3::ZERO; n],
+            air: Air::NONE,
+            air_triangles: Vec::new(),
+            air_faces: Vec::new(),
             friction: BarrierFriction::default(),
             barrier_step: None,
             impulses: Vec::new(),
@@ -509,6 +520,12 @@ impl BarrierShell {
         friction.validate(self.positions.len(), self.obstacles.len())?;
         self.friction = friction;
         Ok(self)
+    }
+
+    /// Acceleration of gravity on the free vertices and affine bodies.
+    pub fn with_gravity(mut self, gravity: Vec3) -> Self {
+        self.gravity = gravity;
+        self
     }
 
     /// Attach constitutive elements with their existing material coordinates.
@@ -583,6 +600,7 @@ impl BarrierShell {
         for (x, &m) in samples.iter().zip(sample_masses.iter()) {
             self.positions.push(*x);
             self.velocities.push(Vec3::ZERO);
+            self.forces.push(Vec3::ZERO);
             self.masses.push(m);
             self.vertex_ksum.push(0.0);
             self.pinned.push(false);
@@ -1073,6 +1091,7 @@ impl BarrierShell {
             }
         }
         e += h2 * self.hinge_energy(x);
+        e += self.air_energy(x, h);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue; // pinned = boundary condition, not a contact
@@ -1156,6 +1175,7 @@ impl BarrierShell {
             }
         }
         self.hinge_gradient(x, h2, out);
+        self.air_gradient(x, h, out);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
@@ -1321,6 +1341,7 @@ impl BarrierShell {
             }
         }
         self.hinge_hessian_mul(x, h2, v, y);
+        self.air_hessian_mul(x, h, v, y);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
@@ -1724,7 +1745,7 @@ impl BarrierShell {
     /// Check non-adjacent edges and vertices against triangle surfaces,
     /// including coplanar overlap. Invalid input is reported as intersecting.
     pub fn has_intersections(&self) -> bool {
-        self.validate_inputs().is_err() || self.has_intersections_at(&self.positions)
+        self.validate_inputs().is_err() || self.crossing_at(&self.positions).is_some()
     }
 
     /// Smallest gap between any vertex and any obstacle — THE
@@ -1871,13 +1892,16 @@ impl BarrierShell {
         }
         let n = self.positions.len();
         self.rebuild_friction_lag(h);
+        self.rebuild_air_faces();
         let x_prev = self.positions.clone();
         let x_tilde: Vec<Vec3> = (0..n)
             .map(|i| {
                 if self.pinned[i] {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.params.gravity * (h * h)
+                    x_prev[i]
+                        + self.velocities[i] * h
+                        + (self.gravity + self.forces[i] / self.masses[i]) * (h * h)
                 }
             })
             .collect();
@@ -2085,6 +2109,7 @@ impl BarrierShell {
     fn step_abd(&mut self, h: Real) -> Result<BarrierStepStats> {
         let n = self.positions.len();
         self.rebuild_friction_lag(h);
+        self.rebuild_air_faces();
         let x_prev = self.positions.clone();
         let bodies_prev: Vec<(Vec3, Mat3)> =
             self.affine_bodies.iter().map(|b| (b.p, b.a_mat)).collect();
@@ -2093,7 +2118,9 @@ impl BarrierShell {
                 if self.pinned[i] || self.proxy_of[i].is_some() {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.params.gravity * (h * h)
+                    x_prev[i]
+                        + self.velocities[i] * h
+                        + (self.gravity + self.forces[i] / self.masses[i]) * (h * h)
                 }
             })
             .collect();
@@ -2102,7 +2129,7 @@ impl BarrierShell {
             .iter()
             .map(|b| {
                 (
-                    b.p + b.v_p * h + self.params.gravity * (h * h),
+                    b.p + b.v_p * h + self.gravity * (h * h),
                     b.a_mat + b.v_a * h,
                 )
             })
