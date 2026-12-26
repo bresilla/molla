@@ -507,28 +507,37 @@ impl Scene for ClothSnap {
             }
             grid_lines(&t.ghost, t.side as usize, 0.003 * scale, GHOST, canvas);
         }
-        for (k, t) in self.tethers.iter().enumerate() {
-            let name = match k {
-                STRIP => format!("strip at {:3.0} m/s ", t.launch),
-                _ if TETHERS[k].2 == PRESSING => "patch pressed 1.6 MN".to_string(),
-                _ => format!("patch at {:3.0} m/s ", t.launch),
-            };
-            canvas.text(format!(
-                "{name}  highest {:9.4} mm   now {:9.4} mm",
-                (t.highest - SHEET_Y) * 1e3,
-                (t.top - SHEET_Y) * 1e3
-            ));
-        }
+        let highest: Vec<String> = self
+            .tethers
+            .iter()
+            .enumerate()
+            .map(|(k, t)| {
+                let name = match k {
+                    STRIP => format!("strip {:.0} m/s", t.launch),
+                    _ if TETHERS[k].2 == PRESSING => "pressed 1.6 MN".to_string(),
+                    _ => format!("{:.0} m/s", t.launch),
+                };
+                format!("{name} {:.1}", (t.highest - SHEET_Y) * 1e3)
+            })
+            .collect();
+        let half = highest.len().div_ceil(2);
         canvas.text(format!(
-            "threaded start: {}",
+            "highest over the sheet, mm:  {}",
+            highest[..half].join("   ")
+        ));
+        canvas.text(format!(
+            "                             {}",
+            highest[half..].join("   ")
+        ));
+        canvas.text(format!(
+            "glow: cloth inside the 10 mm margin   threaded start {}   t = {:.3} s",
             if self.refusal.is_empty() {
                 "built"
             } else {
                 "refused"
-            }
+            },
+            self.time
         ));
-        canvas.text("sheet glow: depth of the cloth into the 10 mm contact margin");
-        canvas.text(format!("sim t = {:.3} s", self.time));
         if let Some(t) = shown {
             let past = t
                 .ghost

@@ -1,3 +1,4 @@
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
@@ -7,12 +8,9 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "vehicle_terrain",
-    about: "Four-wheeled car with steered front wheels and driven rear wheels circling over rolling terrain (WheelForces, brush tyres).",
+    about: "A rear-driven buggy steers a steady circle over rolling ground at 2 m/s.",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
-    view: View::Orbit {
-        start: camera([0.0, 0.0, 0.0], 8.5, 0.6, 0.5),
-        rate: 0.12,
-    },
+    view: View::Fixed(camera([0.0, 0.35, 0.0], 4.3, 0.6, 0.24)),
     seconds: 10.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -284,6 +282,75 @@ impl Vehicle {
     }
 }
 
+/// Buggy body: tub, sloping nose, engine cover, two seats and a roll cage.
+fn draw_body(canvas: &mut Canvas, pose: Transform) {
+    let paint = Color32::from_rgb(228, 74, 52);
+    outdoor::block(
+        canvas,
+        pose,
+        Vec3::ZERO,
+        CHASSIS_HALF * Vec3::new(0.72, 0.8, 0.86),
+        palette::GRAPHITE,
+    );
+    let nose = [
+        [1.05, -0.06],
+        [1.05, 0.04],
+        [0.42, 0.24],
+        [0.3, 0.24],
+        [0.3, -0.12],
+        [0.9, -0.12],
+    ];
+    outdoor::prism(canvas, pose, &nose, 0.4, paint);
+    let sill = [[0.34, -0.13], [0.34, 0.2], [-0.5, 0.12], [-0.5, -0.13]];
+    for z in [-0.46, 0.46] {
+        let side = pose.compose(&Transform::from_translation(Vec3::Z * z));
+        outdoor::prism(canvas, side, &sill, 0.03, paint);
+    }
+    let tail = [
+        [-0.46, -0.1],
+        [-0.46, 0.3],
+        [-0.78, 0.24],
+        [-1.02, 0.04],
+        [-1.02, -0.1],
+    ];
+    outdoor::prism(canvas, pose, &tail, 0.34, paint);
+    for z in [-0.22, 0.22] {
+        outdoor::block(
+            canvas,
+            pose,
+            Vec3::new(-0.12, 0.17, z),
+            Vec3::new(0.2, 0.05, 0.17),
+            palette::STEEL,
+        );
+        outdoor::block(
+            canvas,
+            pose,
+            Vec3::new(-0.34, 0.38, z),
+            Vec3::new(0.05, 0.24, 0.17),
+            palette::STEEL,
+        );
+        outdoor::glow(
+            canvas,
+            pose.transform_point(Vec3::new(1.03, 0.06, 1.25 * z)),
+            0.06,
+            palette::IVORY,
+        );
+    }
+    let mut tube = |a: [f64; 3], b: [f64; 3]| {
+        let [a, b] = [a, b].map(|p| pose.transform_point(Vec3::from_array(p)));
+        canvas.capsule(a, b, 0.026, palette::IVORY);
+    };
+    for z in [-0.44, 0.44] {
+        tube([0.36, 0.2, z], [0.06, 0.78, 0.9 * z]);
+        tube([0.06, 0.78, 0.9 * z], [-0.46, 0.8, 0.9 * z]);
+        tube([-0.46, 0.8, 0.9 * z], [-0.46, 0.1, z]);
+        tube([-0.46, 0.8, 0.9 * z], [-0.95, 0.06, 0.7 * z]);
+    }
+    for (x, y) in [(0.06, 0.78), (-0.46, 0.8)] {
+        tube([x, y, -0.4], [x, y, 0.4]);
+    }
+}
+
 impl Scene for Vehicle {
     fn step(&mut self, dt: f64) -> Result<()> {
         for _ in 0..SUBSTEPS {
@@ -310,6 +377,7 @@ impl Scene for Vehicle {
 
     fn draw(&self, canvas: &mut Canvas) {
         let field = &self.field;
+        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
         for j in 0..field.nz - 1 {
             for i in 0..field.nx - 1 {
                 let Some(cells) = field.cell_triangles(i, j) else {
@@ -317,46 +385,22 @@ impl Scene for Vehicle {
                 };
                 for t in cells {
                     let h = (t[0].y + t[1].y + t[2].y) / 3.0;
-                    let shade = palette::mix(
-                        palette::mix(palette::LIME, palette::GRAPHITE, 0.7),
-                        palette::mix(palette::SAND, palette::GRAPHITE, 0.5),
-                        (h - 0.05) / 0.5,
-                    );
-                    canvas.sheet(t, shade);
+                    let shade = palette::mix(outdoor::GRASS, outdoor::EARTH, (h - 0.05) / 0.5);
+                    outdoor::soil(canvas, t, shade);
                 }
             }
         }
         let chassis = self.pose(self.chassis);
-        canvas.focus = Some(chassis.position);
-        canvas.cuboid(chassis, CHASSIS_HALF, palette::CORAL);
-        canvas.cuboid(
-            chassis.compose(&Transform::from_translation(Vec3::new(
-                -0.15,
-                CHASSIS_HALF.y + 0.14,
-                0.0,
-            ))),
-            Vec3::new(0.5, 0.14, 0.45),
-            palette::mix(palette::CORAL, palette::IVORY, 0.35),
-        );
+        draw_body(canvas, chassis);
         for wheel in &self.wheels {
             let pose = self.pose(wheel.body);
-            let axle = pose.rotation * Vec3::Z * 0.11;
-            canvas.cylinder(
-                pose.position - axle,
-                pose.position + axle,
-                RADIUS,
-                palette::GRAPHITE,
-            );
-            let spoke = pose.rotation * Vec3::X * (RADIUS * 0.8);
-            canvas.cylinder(
-                pose.position - spoke + axle * 1.05,
-                pose.position + spoke + axle * 1.05,
-                0.04,
-                palette::STEEL,
-            );
+            outdoor::wheel(canvas, pose, RADIUS, 0.22, palette::AMBER);
+            outdoor::lugs(canvas, pose, RADIUS - 0.004, 0.22, 18);
             let strut = self.pose(wheel.strut);
-            let top = strut.position.with_y(chassis.position.y) - axle * 1.6;
-            canvas.cylinder(strut.position - axle * 1.6, top, 0.045, palette::AMBER);
+            let across = chassis.rotation * Vec3::Z;
+            let inner = across * (-0.15 * (pose.position - chassis.position).dot(across).signum());
+            let top = strut.position.with_y(chassis.position.y + 0.2) + inner;
+            canvas.cylinder(strut.position + inner, top, 0.035, palette::STEEL);
         }
         let speed = self
             .world
@@ -373,6 +417,15 @@ impl Scene for Vehicle {
             gaps[2] * 1e3,
             gaps[3] * 1e3
         ));
+        let View::Fixed(view) = SPEC.view else { return };
+        outdoor::frame(
+            canvas,
+            crate::render::draw::Camera {
+                target: chassis.position.with_y(0.45),
+                yaw: view.yaw + 0.05 * self.travelled,
+                ..view
+            },
+        );
     }
 
     fn sample(&self) -> Result<Sample> {

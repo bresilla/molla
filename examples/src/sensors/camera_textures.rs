@@ -12,7 +12,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_textures",
-    about: "GPU camera with caller-supplied textures, lit by a sun and an orbiting lamp with shadows.",
+    about: "A camera sees textured objects lit by a sun and a circling lamp.",
     look_for: "the floor checker stays put while crates and balls carry their textures as they fall and tumble; the albedo panel shows the textures unlit, the plain panel the same scene without textures, the close-up the sharp nearest checker beside the smooth bilinear planks, and the HUD counts sampled pixels whose GPU colour differs from the CPU texture sampler.",
     view: View::Orbit {
         start: camera([0.0, 0.5, 0.0], 9.0, 0.6, 0.55),

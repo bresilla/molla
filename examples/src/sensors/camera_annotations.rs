@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_annotations",
-    about: "Two GPU cameras report motion vectors, body ids and tight, loose and 3D boxes of a spinning paddle, tumbling crates and balls, and a crate half hidden behind a wall.",
+    about: "Two cameras label every moving object with its motion, its identity and boxes around it.",
     look_for: "the orbiting camera's flow panel paints the static yard in one smooth sweep while the paddle and the falling bodies carry their own colours; the fixed camera's flow stays white on everything that does not move; solid tight boxes shrink to the visible part while dotted loose boxes keep the whole silhouette, so the hidden crate's tight box covers exactly its right half; the 3D view draws each shape's 3D box.",
     view: View::Orbit {
         start: camera([0.8, 0.6, -0.6], 10.5, 0.6, 0.5),
