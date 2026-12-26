@@ -81,6 +81,7 @@ Each scene adds its own invariants:
 | `cantilever_beams` | VbdSolver (bending rods) | settled tip drop of five beams, 2 to 40 MPa, within 2 % of the heavy elastica; ringing period of the stiffest within 3 % of clamped-free beam theory |
 | `cord_fringe` | VbdSolver (cables) | cord length error <= 0.2 %; free swing period within 3 % of the hanging chain, 2 pi / (1.2024 sqrt(g/L)); no node inside the ball |
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
+| `twisted_bar` | VbdSolver (Neo-Hookean tets) | clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
 | `soft_gripper` | VbdSolver (tets + bodies) | carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
