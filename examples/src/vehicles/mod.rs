@@ -10,6 +10,7 @@ pub mod tracked_skid_steer;
 pub mod tractor_hst;
 pub mod tractor_pto;
 pub mod tractor_pull;
+pub mod truck_trailer;
 pub mod vehicle_terrain;
 
 use crate::catalog::Entry;
@@ -26,4 +27,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&diff_split_mu::SPEC),
     Entry::Scene(&tracked_skid_steer::SPEC),
     Entry::Scene(&soft_field_ruts::SPEC),
+    Entry::Scene(&truck_trailer::SPEC),
 ];
