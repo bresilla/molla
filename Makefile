@@ -1328,7 +1328,7 @@ help:
 	@echo "  test-granular-gpu Granular GPU parity, free fall, rest and emitter checks (A=filter)"
 	@echo "  test-granular-repose Poured-heap angle of repose against the friction angle (about 1 min)"
 	@echo "  test-granular-collapse Column collapse runout against Lube et al. 2005 (about 15 s)"
-	@echo "  test-granular-silo Slot silo discharge against the Beverloo 3/2 law (about 40 s)"
+	@echo "  test-granular-silo Slot silo discharge against the Beverloo 3/2 law (about 80 s)"
 	@echo "  test-granular-bodies Rigid bodies on sand: resting load and impact depth (about 30 s)"
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
