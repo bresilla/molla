@@ -15,6 +15,7 @@
 
 pub mod car;
 pub mod checks;
+pub mod cloud;
 pub mod framing;
 pub mod gpu;
 pub mod look;
@@ -24,6 +25,7 @@ pub mod play;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod sheet;
 pub mod soft;
 pub mod tracked;
 pub mod water;

@@ -1,10 +1,19 @@
 //! Image panels composited beside the 3-D view: sensor images, range maps and plots.
 
 use super::look::palette;
-use eframe::egui::{self, Color32, FontId, Rect, TextureOptions};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
 
 /// Fill of pixels that hold no value (misses, NaN, out of plot).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
+
+/// Text drawn over a panel, its top-left corner in image pixels.
+#[derive(Clone)]
+pub struct Label {
+    pub x: f32,
+    pub y: f32,
+    pub text: String,
+    pub colour: Color32,
+}
 
 /// One titled RGBA image, row-major, row 0 at the top.
 #[derive(Clone)]
@@ -13,6 +22,7 @@ pub struct Panel {
     pub width: usize,
     pub height: usize,
     pub pixels: Vec<Color32>,
+    pub labels: Vec<Label>,
 }
 
 impl Panel {
@@ -28,6 +38,7 @@ impl Panel {
             width,
             height,
             pixels,
+            labels: Vec::new(),
         }
     }
 
@@ -197,6 +208,15 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+        for label in &panel.labels {
+            painter.text(
+                top + egui::vec2(label.x, label.y) * scale,
+                Align2::LEFT_TOP,
+                &label.text,
+                FontId::monospace(16.0),
+                label.colour,
+            );
+        }
         let colour = Color32::from_rgb(214, 221, 231);
         let title =
             |size| painter.layout_no_wrap(panel.title.clone(), FontId::monospace(size), colour);
