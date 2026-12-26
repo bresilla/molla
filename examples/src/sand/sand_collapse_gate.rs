@@ -93,8 +93,15 @@ fn lube() -> f64 {
 }
 
 impl Scene for CollapseGate {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
         if !self.lifted && self.clock + 1e-9 >= HOLD {
             let gate = Collider {
                 linear_velocity: [0.0, GATE_SPEED, 0.0],
@@ -113,8 +120,8 @@ impl Scene for CollapseGate {
             self.sand.world.set_colliders(&[])?;
             self.cleared = true;
         }
-        self.clock += dt;
-        self.sand.step(if slow { dt / SLOW } else { dt })
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -138,7 +145,7 @@ impl Scene for CollapseGate {
             palette::TEAL,
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
         canvas.text(format!("runout / width {:6.2}", self.runout()));

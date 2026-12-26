@@ -306,9 +306,17 @@ fn clipped(canvas: &mut Canvas, centre: [f32; 3], half: [f32; 3], color: Color32
 }
 
 impl Scene for Stamps {
+    fn slowdown(&self) -> f64 {
+        if self.clock >= STILL && self.time + 1e-9 < phases()[2] {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let still = self.clock < STILL;
-        self.clock += dt;
+        self.clock += dt * self.slowdown();
         if still {
             return Ok(());
         }
@@ -321,7 +329,6 @@ impl Scene for Stamps {
             t if t < clear => CLEAR_SPEED,
             _ => 0.0,
         };
-        let dt = if t < lift { dt / SLOW } else { dt };
         let mut colliders = vec![self.divider];
         for mut s in self.stamps() {
             s.linear_velocity = [0.0, speed, 0.0];
@@ -373,7 +380,7 @@ impl Scene for Stamps {
                 m.hi
             ));
         }
-        if self.clock >= STILL && self.time < phases()[2] {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }

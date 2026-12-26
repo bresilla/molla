@@ -143,13 +143,20 @@ fn ambroso(drop: f64, depth: f64) -> f64 {
 }
 
 impl Scene for ImpactLarge {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         if self.balls.is_empty() && self.clock + 1e-9 >= HOLD {
             self.drop_balls()?;
         }
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
-        self.clock += dt;
-        self.sand.step(if slow { dt / SLOW } else { dt })
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -176,7 +183,7 @@ impl Scene for ImpactLarge {
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }

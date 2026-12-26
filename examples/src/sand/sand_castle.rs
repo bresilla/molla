@@ -172,14 +172,21 @@ fn quantile(mut values: Vec<f64>, q: f64) -> f64 {
 }
 
 impl Scene for Castles {
+    fn slowdown(&self) -> f64 {
+        if (STILL..STILL + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let held = self.clock < STILL;
-        let slow = self.clock < STILL + SLOW_FOR;
-        self.clock += dt;
+        self.clock += dt * self.slowdown();
         if held {
             return Ok(());
         }
-        self.sand.step(if slow { dt / SLOW } else { dt })?;
+        self.sand.step(dt)?;
         self.tops.push_back((self.clock, self.top(1)));
         while self.tops.len() > 1 && self.clock - self.tops[1].0 > CREEP - 1e-6 {
             self.tops.pop_front();
@@ -206,7 +213,7 @@ impl Scene for Castles {
                 1e3 * self.reach0[k]
             ));
         }
-        if self.clock < STILL + SLOW_FOR {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }

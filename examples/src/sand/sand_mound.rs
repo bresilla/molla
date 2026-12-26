@@ -238,18 +238,21 @@ impl Mounds {
 }
 
 impl Scene for Mounds {
+    fn slowdown(&self) -> f64 {
+        slowed(self.clock)
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let held = self.clock < STILL;
         let impact = STILL + SETTLE;
         if self.balls.is_empty() && self.clock + 1e-9 >= impact {
             self.launch()?;
         }
-        let slow = slowed(self.clock);
-        self.clock += dt;
+        self.clock += dt * self.slowdown();
         if held {
             return Ok(());
         }
-        self.sand.step(dt / slow)?;
+        self.sand.step(dt)?;
         if !self.balls.is_empty() {
             if self.recent.len() == SETTLED {
                 self.recent.pop_front();
@@ -289,7 +292,7 @@ impl Scene for Mounds {
                 }
             }
         }
-        let slow = slowed(self.clock);
+        let slow = self.slowdown();
         if slow > 1.0 {
             canvas.text(format!("slow motion x{slow}"));
         }

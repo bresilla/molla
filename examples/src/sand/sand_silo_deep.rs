@@ -125,8 +125,15 @@ impl SiloDeep {
 }
 
 impl Scene for SiloDeep {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
         let colliders = self.sand.world.colliders().to_vec();
         if self.clock + 1e-9 >= HOLD
             && colliders.len() == 3
@@ -144,11 +151,10 @@ impl Scene for SiloDeep {
         if colliders.len() == 3 && colliders[2].position[1] < PLATE - 0.08 {
             self.sand.world.set_colliders(&self.plates)?;
         }
-        let dt_sim = if slow { dt / SLOW } else { dt };
-        self.clock += dt;
-        self.sand.step(dt_sim)?;
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)?;
         if self.since.is_finite() {
-            self.since += dt_sim;
+            self.since += dt;
             self.discharged.push((self.since, self.below()));
         }
         Ok(())
@@ -180,7 +186,7 @@ impl Scene for SiloDeep {
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
         canvas.text(format!("sand drained {:6.2} kg", self.below()));
