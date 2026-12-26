@@ -26,8 +26,10 @@ The GPU stops such a round at the first iteration that loads a body that hard. T
 - the iterations the stopped rounds took;
 - fallbacks, asks and reads.
 
-## Known limit
+## Known limits
 
 In the `dam_break_boxes` example, rounds miss and fall back while crates collide. In one run out of five, this lasted 21 substeps and three rounds were refused.
 
 The likely cause, not proven: a contact that forms inside the step makes the crate much stiffer than its predicted response. The prediction then overshoots its motion, and the density iteration diverges.
+
+A fluid particle caught between two moving bodies can reach a pressure of about 1 MPa and push the bodies apart faster than they met; in `dam_break_boxes` two crates went from 0.28 to 1.40 J. Momentum is kept, energy is not. The density solve's diagonal does not contain the bodies' own response.
