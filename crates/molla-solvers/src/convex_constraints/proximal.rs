@@ -34,6 +34,27 @@ pub struct ExactSolveStats {
     /// last two passes, with it and the violation over the first pass's
     /// scale at most `STALL`.
     pub stalled: bool,
+    /// Smallest fraction of their prepared regularization the hard disk rows
+    /// were scaled to, 1 without sharpening.
+    pub sharpest: Real,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Keeps every pass of this thread's solves at the prepared regularization.
+    pub(crate) static UNSHARPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether slow passes may sharpen the hard disk rows.
+#[cfg(test)]
+fn sharpening() -> bool {
+    !UNSHARPENED.with(std::cell::Cell::get)
+}
+
+/// Whether slow passes may sharpen the hard disk rows.
+#[cfg(not(test))]
+fn sharpening() -> bool {
+    true
 }
 
 /// Whether the passes stop at `residual`, given the residual two passes
@@ -55,9 +76,12 @@ fn verdict(residual: Real, before: Real, settled: Real, tolerance: Real) -> (boo
 /// starts from `centre`, or `f = 0` without one, and so leaves redundant rows
 /// with the force nearest it in the `R`-weighted norm. A pass whose residual
 /// stays above `SLOW` of the last one scales every hard disk row's `R` by
-/// `SHRINK`, down to `SHARPEST` of its prepared value. The prepared `R`, `D`
-/// and targets are restored on every return, errors included. `start` seeds
-/// the first pass's iterate.
+/// `SHRINK`, down to `SHARPEST` of its prepared value. Passes that stop on
+/// sharpened rows go on at the prepared `R`, without further sharpening,
+/// until they stop there, the first of them from the rates that belong to
+/// the sharpened forces, `M^-1 J' f` past the smooth accelerations.
+/// The prepared `R`, `D` and targets are restored on every return, errors
+/// included. `start` seeds the first pass's iterate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_exact(
     config: &ConvexSolverConfig,
@@ -81,7 +105,10 @@ pub(crate) fn solve_exact(
     };
     let target = rows.aref.clone();
     let mut warm: Option<Vec<Real>> = start.map(<[Real]>::to_vec);
-    let mut stats = ExactSolveStats::default();
+    let mut stats = ExactSolveStats {
+        sharpest: 1.0,
+        ..ExactSolveStats::default()
+    };
     let mut history = [Real::INFINITY; 2];
     let mut first = Vec::new();
     let prepared = (rows.r.clone(), rows.d.clone());
@@ -95,6 +122,7 @@ pub(crate) fn solve_exact(
         disk[blk.row + 1] = hard[blk.row + 1];
     }
     let mut sharpness: Real = 1.0;
+    let mut checking = false;
     let solved = 'passes: {
         for pass in 0..passes.max(1) {
             for i in 0..n {
@@ -144,11 +172,25 @@ pub(crate) fn solve_exact(
             let slow = pass > 0 && stats.residual > SLOW * history[1];
             history = [history[1], stats.residual];
             previous.copy_from_slice(&out.force);
-            if stop {
+            if stop && sharpness >= 1.0 {
                 break;
             }
-            if slow && sharpness > SHARPEST {
+            if stop {
+                sharpness = 1.0;
+                checking = true;
+                rows.r.copy_from_slice(&prepared.0);
+                rows.d.copy_from_slice(&prepared.1);
+                history = [Real::INFINITY; 2];
+                let mut rates = out.qfrc_constraint.clone();
+                mass.solve(&mut rates);
+                for (rate, smooth) in rates.iter_mut().zip(qacc_smooth) {
+                    *rate += smooth;
+                }
+                warm = Some(rates);
+                continue;
+            } else if slow && !checking && sharpness > SHARPEST && sharpening() {
                 sharpness = (sharpness * SHRINK).max(SHARPEST);
+                stats.sharpest = sharpness;
                 for i in (0..n).filter(|&i| disk[i]) {
                     rows.r[i] = sharpness * prepared.0[i];
                     rows.d[i] = 1.0 / rows.r[i];

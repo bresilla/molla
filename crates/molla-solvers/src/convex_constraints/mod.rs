@@ -15,6 +15,8 @@ pub use primal::{ConstraintSolution, ConvexSolveStats, solve_constraints};
 pub(crate) use primal::{Scratch, solve_with_scratch};
 pub use proximal::ExactSolveStats;
 pub(crate) use proximal::solve_exact;
+#[cfg(test)]
+pub(crate) use proximal::UNSHARPENED;
 pub use rows::{ConstraintKind, ConstraintRows};
 pub use stepper::ConvexConstraintSolver;
 pub use tree::{TreeMass, TreeWork};

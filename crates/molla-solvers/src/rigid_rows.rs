@@ -75,6 +75,9 @@ pub struct RowSolveStats {
     pub scaled_stops: usize,
     /// Those scalings that kept less than a thousandth of the scaled rates.
     pub drastic_stop_scalings: usize,
+    /// Smallest fraction of their prepared regularization the hard disk rows
+    /// of any solve were scaled to, 1 without sharpening.
+    pub sharpest: Real,
 }
 
 impl Default for RowSolveStats {
@@ -90,6 +93,7 @@ impl Default for RowSolveStats {
             stalled_impacts: 0,
             scaled_stops: 0,
             drastic_stop_scalings: 0,
+            sharpest: 1.0,
         }
     }
 }
@@ -106,6 +110,7 @@ impl RowSolveStats {
         self.stalled_impacts += other.stalled_impacts;
         self.scaled_stops += other.scaled_stops;
         self.drastic_stop_scalings += other.drastic_stop_scalings;
+        self.sharpest = self.sharpest.min(other.sharpest);
     }
 }
 
@@ -830,6 +835,7 @@ impl Rows {
                 residual: exact.residual,
                 converged: exact.converged,
                 stalled: usize::from(exact.stalled),
+                sharpest: exact.sharpest,
                 ..RowSolveStats::default()
             });
             for (r, v) in velocity.iter_mut().enumerate() {
@@ -1169,9 +1175,12 @@ mod tests {
 
     #[test]
     fn cap_rounds_from_the_last_rates_and_forces_match_cold_solves_with_less_work() {
+        use crate::convex_constraints::UNSHARPENED;
+        const TIGHT: Real = 1e-14;
         let contacts = 10;
         let n = 3 * contacts;
         let (mut warm_work, mut rates_work, mut cold_work) = (0, 0, 0);
+        let (mut sharpened, mut force_peak, mut rate_peak) = (0, 0.0_f64, 0.0_f64);
         for coupling in [0.3, 0.1] {
             for (seed, moving) in SEEDS {
                 let (gram, free) = pressed(contacts, coupling, seed);
@@ -1184,19 +1193,44 @@ mod tests {
                 let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
                 let mut rates = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
                 let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+                let rated = |s: &Solution| -> Vec<Real> {
+                    (0..n)
+                        .map(|r| {
+                            free[r]
+                                + terms[r]
+                                    .iter()
+                                    .map(|&(k, j)| j * s.rates[0][k])
+                                    .sum::<Real>()
+                        })
+                        .collect()
+                };
                 for round in 0..8 {
                     let at = format!("coupling {coupling} seed {seed} round {round}");
                     let domains = capped(&normals, moving);
                     let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
                     let solved = warm.solve(&mass, &domains, TOLERANCE).unwrap();
+                    let alone = |tolerance: Real, sharpen: bool| {
+                        UNSHARPENED.with(|u| u.set(!sharpen));
+                        let solution = Prepared::new(&mass, &terms, &free, &domains, &softness)
+                            .and_then(|mut p| p.solve(&mass, &domains, tolerance));
+                        UNSHARPENED.with(|u| u.set(false));
+                        solution.unwrap()
+                    };
+                    let (tight, reference) = (alone(TIGHT, true), alone(TIGHT, false));
                     let top = loads(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
                     let gap = largest_gap(&loads(&solved), &loads(&cold));
-                    let speeds = largest_gap(
-                        &velocity(&gram, &free, &solved.impulses),
-                        &velocity(&gram, &free, &cold.impulses),
-                    );
                     assert!(gap <= 1e-8 * top, "{at} normal gap {gap:e}");
-                    assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
+                    for (name, a, b) in [("warm", &solved, &cold), ("tight", &tight, &reference)] {
+                        let speeds = largest_gap(
+                            &velocity(&gram, &free, &a.impulses),
+                            &velocity(&gram, &free, &b.impulses),
+                        );
+                        force_peak = force_peak.max(speeds / speed);
+                        assert!(
+                            speeds <= 1e-8 * speed,
+                            "{at} {name} velocity gap {speeds:e}"
+                        );
+                    }
                     assert_eq!(
                         (&solved.dynamic, &solved.sticking),
                         (&cold.dynamic, &cold.sticking),
@@ -1211,11 +1245,31 @@ mod tests {
                         (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
                         "{at}"
                     );
+                    let scale = (0..n).fold(speed, |m: Real, r| {
+                        m.max(fresh.rows.diag_a[r] * reference.impulses[r].abs())
+                    });
                     let Prepared::Rows(kept) = &mut rates else {
                         panic!("{at} has inert rows");
                     };
                     kept.force = None;
                     let from_rates = rates.solve(&mass, &domains, TOLERANCE).unwrap();
+                    for (name, s, tolerance) in [
+                        ("warm", &solved, TOLERANCE),
+                        ("from rates", &from_rates, TOLERANCE),
+                        ("tight", &tight, TIGHT),
+                    ] {
+                        let gap = largest_gap(&rated(s), &rated(&reference));
+                        rate_peak = rate_peak.max(gap / ((tolerance + TIGHT) * scale));
+                        assert!(
+                            gap <= (tolerance + TIGHT) * scale,
+                            "{at} {name} rate gap {gap:e}"
+                        );
+                    }
+                    sharpened += usize::from(
+                        [&solved, &cold, &tight, &from_rates]
+                            .iter()
+                            .any(|s| s.stats.sharpest < 1.0),
+                    );
                     if round > 0 {
                         warm_work += solved.stats.newton_iterations;
                         rates_work += from_rates.stats.newton_iterations;
@@ -1225,7 +1279,10 @@ mod tests {
                 }
             }
         }
-        eprintln!("newton warm {warm_work} from rates {rates_work} cold {cold_work}");
+        eprintln!(
+            "newton warm {warm_work} from rates {rates_work} cold {cold_work}; sharpened rounds {sharpened}, peak force gap {force_peak:e} of 1e-8 speed, peak rate gap {rate_peak:e} of its bound"
+        );
+        assert!(sharpened > 0, "no round sharpened");
         assert!(
             5 * warm_work <= 4 * rates_work && 2 * warm_work <= cold_work,
             "newton warm {warm_work} from rates {rates_work} cold {cold_work}"

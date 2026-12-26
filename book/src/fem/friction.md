@@ -267,6 +267,25 @@ exact rounds to \\( 10^{-8} \\) of their largest value. Where the rounds
 run out with caps still moving by \\( 10^{-2} \\), the tests saw them
 differ by up to \\( 2 \cdot 10^{-5} \\).
 
+Slow passes scale the regularization `R` of the hard disk rows down to
+as little as \\( 10^{-4} \\) of its prepared value, but passes that stop
+on such sharpened rows go on at the prepared `R` until they stop there,
+so the reported residual always refers to the prepared `R`. A force read
+at the sharpened `D` carries the rounding of `J a` times `D`, about
+\\( 10^{-8} \\) of the speed at a hundredth of `R`, while the rates stay
+exact. The first pass at the prepared `R` therefore starts its Newton
+solve from the rates that belong to the sharpened forces, where that
+error stands in the rows and Newton removes it. A later pass whose
+Newton solve takes no step can still move the forces against unchanged
+rates; in the tests' sharpened round at \\( 10^{-14} \\) one pass does,
+and the next one removes it.
+
+Sharpening is kept for nearly redundant disks. Two disks of which the
+second couples a further rate by \\( \sqrt{5 \cdot 10^{-7}} \\) take 6
+passes and 7 Newton steps with it and 32 passes and 33 steps without;
+at \\( \sqrt{5 \cdot 10^{-9}} \\) the unsharpened passes stall at a slip
+of \\( 1.2 \cdot 10^{-9} \\).
+
 A row whose force is below \\( 10^{-8} \\) of the largest is measured
 against that floor. Started from the last round's force, such a row
 can keep a force of rounding size, and its residual stays near
