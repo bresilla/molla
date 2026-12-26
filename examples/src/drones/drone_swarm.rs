@@ -1,5 +1,4 @@
 use super::drone_orchard::drone_asset;
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::ColliderMass;
 use molla_sim::runtime::ColliderDesc;
@@ -40,11 +39,7 @@ const LEGS: usize = 4;
 /// Length whose flight uses the full motion limits; every other flight is the same profile scaled.
 const REACH: f64 = 10.0;
 /// Colours of the drones that form the lower, middle and upper layer of the cube.
-const COLOURS: [Color32; 3] = [
-    Color32::from_rgb(255, 150, 20),
-    Color32::from_rgb(235, 40, 90),
-    Color32::from_rgb(30, 100, 245),
-];
+const COLOURS: [Color32; 3] = [palette::AMBER, palette::CORAL, palette::SKY];
 
 struct Drone {
     body: BodyHandle,
@@ -371,7 +366,6 @@ impl Scene for Swarm {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::CONCRETE);
         let (k, since) = Self::leg(self.time);
         for (drone, colour) in self.drones.iter().zip(self.colours()) {
             let Ok(pose) = self.world.scene.body_pose(drone.body) else {
@@ -389,15 +383,9 @@ impl Scene for Swarm {
                 1.35 * ARM,
                 1.35 * ROTOR,
                 phases,
+                colour,
             ));
             let belly = pose.transform_point(Vec3::Z * -0.09);
-            outdoor::glow(canvas, belly, 0.1, colour);
-            canvas.cylinder(
-                pose.transform_point(Vec3::Z * 0.05),
-                pose.transform_point(Vec3::Z * 0.1),
-                0.2,
-                colour,
-            );
             if since < TRANSIT && since > 0.0 {
                 let v = self
                     .world
@@ -405,11 +393,7 @@ impl Scene for Swarm {
                     .body_velocity(drone.body)
                     .map_or(Vec3::ZERO, |v| v.linear);
                 if v.length() > 0.2 {
-                    let first = canvas.triangles.len();
-                    canvas.cylinder(belly - v * 0.3, belly, 0.03, colour);
-                    for t in &mut canvas.triangles[first..] {
-                        t.material = 14.0;
-                    }
+                    canvas.cylinder(belly - v * 0.3, belly, 0.02, colour);
                 }
             }
         }
