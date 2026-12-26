@@ -1,5 +1,5 @@
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
+use crate::harness::soft;
 use molla_compute::Engine;
 use molla_solvers::coupling::{self, StrandRigid, box_cell};
 use molla_solvers::strands::{
@@ -8,13 +8,13 @@ use molla_solvers::strands::{
 
 pub const SPEC: Spec = Spec {
     name: "cargo_bridge",
-    about: "A 5 kg crate and two balls land on a hanging plank bridge and set it swinging.",
-    look_for: "the deck dips under the crate and swings, the balls roll down, strike the crate and rock in the sag without sinking through, and the strand impulse on the bodies matches their weight plus their momentum change.",
+    about: "A 5 kg crate drops on a hanging plank bridge, then a ball rolls down from either side.",
+    look_for: "the deck dips under the crate and swings; a ball rolls off the left deck at about 2.5 s and one off the right deck at about 5 s, strikes the crate and rocks in the sag without sinking through; the strand impulse on the bodies matches their weight plus their momentum change.",
     view: View::Orbit {
-        start: camera([-0.4, 1.7, 0.0], 8.4, 0.32, 0.2),
-        rate: 0.025,
+        start: camera([0.0, 1.6, 0.0], 9.8, 0.3, 0.18),
+        rate: -0.03,
     },
-    seconds: 16.0,
+    seconds: 9.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -37,6 +37,8 @@ const CRATE_HALF: Vec3 = Vec3::new(0.15, 0.12, 0.12);
 const CRATE_MASS: f64 = 5.0;
 const BALL_RADIUS: f64 = 0.12;
 const BALL_MASS: f64 = 3.0;
+/// Start and rolling speed along the deck of each ball (m, m/s).
+const BALLS: [(f64, f64); 2] = [(-2.9, 0.32), (4.15, -0.41)];
 
 struct CargoBridge {
     world: RigidWorld,
@@ -47,7 +49,6 @@ struct CargoBridge {
     config: StepConfig,
     cargo: Vec<BodyHandle>,
     weight: f64,
-    time: f64,
     held: Vec<f64>,
     momentum: Vec<f64>,
     broken: usize,
@@ -239,7 +240,7 @@ pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
         },
     )?;
     let mut cargo_bodies = vec![crate_body];
-    for (x, speed) in [(-2.5, 0.9), (-3.6, 0.6)] {
+    for (x, speed) in BALLS {
         let centre = Vec3::new(x, top + BALL_RADIUS + 0.002, 0.0);
         let body = cargo(
             &mut world,
@@ -256,7 +257,7 @@ pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
         )?;
         cargo_bodies.push(body);
     }
-    let weight = 9.81 * (CRATE_MASS + 2.0 * BALL_MASS);
+    let weight = 9.81 * (CRATE_MASS + BALLS.len() as f64 * BALL_MASS);
     let coupled = StrandRigid {
         bodies: cargo_bodies.clone(),
         pins: Vec::new(),
@@ -278,7 +279,6 @@ pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
         config: settle_config(),
         cargo: cargo_bodies,
         weight,
-        time: 0.0,
         held: Vec::new(),
         momentum: Vec::new(),
         broken: 0,
@@ -364,7 +364,6 @@ impl Scene for CargoBridge {
             self.held.push(lift / DT);
             let momentum = self.vertical_momentum()?;
             self.momentum.push(momentum);
-            self.time += DT;
         }
         if let Some((engine, strands)) = &mut self.gpu {
             self.model = strands.snapshot(engine)?;
@@ -383,9 +382,7 @@ impl Scene for CargoBridge {
         for (side, pose) in [-1.0, 1.0].into_iter().zip(self.decks) {
             let block = pose.position + Vec3::new(side * 0.3, -DECK_Y * 0.5 - THICK, 0.0);
             let half = Vec3::new(DECK_LEN * 0.5 + 0.3, DECK_Y * 0.5, WIDTH + 0.4);
-            outdoor::tiled(canvas, |canvas| {
-                canvas.cuboid(Transform::from_translation(block), half, outdoor::TILE);
-            });
+            soft::block(canvas, block, half, palette::SKY);
             for z in [-1.0, 1.0] {
                 let post = pose.position
                     + Vec3::new(-side * (DECK_LEN * 0.5 - 0.06), 0.0, z * (WIDTH + 0.05));
@@ -419,7 +416,6 @@ impl Scene for CargoBridge {
                 .position(|&b| b == body)
                 .map(|k| colours[k % colours.len()])
         });
-        canvas.text(format!("t                 {:7.2} s", self.time));
         canvas.text(format!("sag               {:7.3} m", self.sag()));
         canvas.text(format!(
             "deck holds        {:7.1} N of {:.1} N cargo",
