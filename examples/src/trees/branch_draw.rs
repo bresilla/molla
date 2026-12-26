@@ -326,7 +326,7 @@ fn paint_scene(
             egui::Align2::LEFT_TOP,
             "FINITE FIBER VOLUMES  /  EXACT CUT FACES",
             egui::FontId::monospace(12.0),
-            Color32::from_gray(180),
+            Color32::WHITE,
         );
         painter.text(
             rect.left_bottom() + egui::vec2(18.0, -18.0),
@@ -337,7 +337,7 @@ fn paint_scene(
                 "CLICK: CUT / BREAK AT HIT   /   RIGHT DRAG: ORBIT   /   SCROLL: ZOOM"
             },
             egui::FontId::monospace(11.0),
-            Color32::from_gray(150),
+            Color32::WHITE,
         );
     }
     action
