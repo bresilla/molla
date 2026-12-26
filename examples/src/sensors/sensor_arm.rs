@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "An arm carries a box while sensors read its motion, the forces at its wrist and its touch pads.",
     look_for: "the HUD channels follow the motion: touch under the floor box stays at 9.81 N, the tray touch reads the carried box (4.9 N) and swings with the arm, wrist force tracks tray plus box weight.",
     view: View::Orbit {
-        start: camera([0.38, 0.50, 0.0], 2.1, 0.9, 0.28),
+        start: camera([0.38, 0.58, 0.0], 2.15, 0.9, 0.28),
         rate: 0.05,
     },
     seconds: 14.0,
