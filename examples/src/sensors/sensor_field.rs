@@ -623,7 +623,7 @@ impl Scene for Field {
         );
         let stride = self.points.len().div_ceil(1000).max(1);
         for (p, t) in self.points.iter().step_by(stride) {
-            canvas.ball(*p, 0.02, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.02, panel::turbo(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());
