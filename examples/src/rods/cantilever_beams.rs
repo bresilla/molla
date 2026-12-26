@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
         start: camera([0.3, 0.84, 0.05], 1.75, 0.62, 0.3),
         rate: 0.025,
     },
-    seconds: 10.0,
+    seconds: 12.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -27,7 +27,10 @@ const YOUNG: [f64; 5] = [2.0e6, 4.0e6, 8.0e6, 1.6e7, 4.0e7];
 const HEIGHT: f64 = 1.05;
 const SPACING: f64 = 0.24;
 const DAMPING: f64 = 1.2;
-const SETTLED_FROM: f64 = 8.5;
+const SETTLED_FROM: f64 = 10.5;
+/// A tip faster than this (m/s) within the last `QUIET` seconds counts as swinging.
+const STILL: f64 = 0.01;
+const QUIET: f64 = 0.7;
 const DT: f64 = 1.0 / 240.0;
 const SUBSTEPS: usize = 8;
 
@@ -37,6 +40,7 @@ struct Beams {
     curves: Vec<Vec<[f64; 2]>>,
     settled: Vec<f64>,
     samples: usize,
+    last_moved: Vec<f64>,
     rising: bool,
     lows: Vec<f64>,
 }
@@ -89,6 +93,7 @@ fn build() -> Result<Box<dyn Scene>> {
         world: SoftWorld::new(b.build()?, solver)?,
         settled: vec![0.0; beams.len()],
         samples: 0,
+        last_moved: vec![0.0; beams.len()],
         beams,
         curves,
         rising: false,
@@ -121,6 +126,11 @@ impl Scene for Beams {
                 self.lows.push(self.world.time);
             }
             self.rising = speed > 0.0;
+            for (beam, last) in self.beams.iter().zip(&mut self.last_moved) {
+                if self.world.velocities()[beam[SEGMENTS]].length() > STILL {
+                    *last = self.world.time;
+                }
+            }
         }
         if self.world.time > SETTLED_FROM {
             for k in 0..self.beams.len() {
@@ -155,11 +165,15 @@ impl Scene for Beams {
                 let at = Vec3::new(out, HEIGHT - drop, lane(k) + 0.5 * WIDTH + 0.02);
                 canvas.ball(at, 0.006, palette::IVORY);
             }
+            let theory = if self.world.time - self.last_moved[k] < QUIET {
+                "still swinging".to_string()
+            } else {
+                format!("exact {:6.1} mm", 1e3 * self.theory(k))
+            };
             canvas.text(format!(
-                "E {:3.0} MPa   tip drop {:6.1} mm   elastica {:6.1} mm",
+                "E {:3.0} MPa   tip drop {:6.1} mm   {theory:<15}",
                 YOUNG[k] / 1e6,
                 1e3 * self.droop(k),
-                1e3 * self.theory(k)
             ));
         }
     }
