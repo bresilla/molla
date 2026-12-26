@@ -162,8 +162,22 @@ torque (N m) and sinkage (mm):
 | driving torque | 0.97 N m | 1.17 N m |
 | sinkage | 4.46 mm | 3.45 mm |
 
-Pull and torque are better than their simulation; sinkage is worse, so the
-lane fails on sinkage. Both continuum models underpredict drawbar pull on MS
+The comparison is like for like at the paper's 5 mm cell, and it is not grid
+converged. On a plane-strain slab at slip 0.3, the one slip measured on both
+grids, halving the cell moves each quantity by:
+
+| slab, slip 0.3 | 5 mm | 2.5 mm | change | nine-slip lead over their MPM, bin | measured spread |
+|---|---|---|---|---|---|
+| drawbar pull | -13.54 N | -18.27 N | -4.73 N | 1.06 N | 1.39 N |
+| driving torque | 5.24 N m | 5.15 N m | -0.09 N m | 0.20 N m | 0.11 N m |
+| sinkage | 22.36 mm | 22.34 mm | -0.02 mm | - | 5.58 mm |
+
+Torque is better than their simulation, and it moves less than its lead when
+the cell is halved, so that result stands, on the slab. Pull moves 4.73 N, more
+than its 1.06 N lead and in the direction that widens the driven-pull gap, so
+the lead on pull is within the grid error. Sinkage is worse than their
+simulation, so the lane fails on sinkage, and the grid check fails on pull.
+Both continuum models underpredict drawbar pull on MS
 at every driven slip: at slip 0.3 the lane gives +1.3 N and their MPM +2.1 N
 against a measured 18.1 N. The paper reports the same of its models (sec.
 9.3): "For the MS sand, both the RFT and MPM underestimate (in absolute value)
@@ -173,7 +187,12 @@ Looked at after the fact, as context and not as the result: most of the
 sinkage error is one point. At slip -0.7 the lane sinks 24.2 mm against a
 measured 6.69 +/- 4.98 mm, where the other loads at that slip measured 8.11
 (80 N), 19.13 (150 N) and 23.40 mm (190 N). Over the other eight slips the
-mean sinkage error is 2.83 mm against their 3.03 mm.
+mean sinkage error is 2.83 mm against their 3.03 mm. In their setup, a
+plane-strain slab at their friction (mu 0.53, 23.46 deg in our cone, 0.5 m
+of travel), the same slip gives -62.0 N, 1.77 N m and 13.2 mm, against their
+MPM's -45.0 N, 1.40 N m and 13.47 mm and a measured -60.2 N. The sinkage there
+is unsteady along the travel, 11 to 19 mm over 0.1 m legs, so matching 13.47
+mm is an average over the last 1.2 s and not strong evidence.
 
 The `sand_wheel` example drives the slip-0.3 point in the same bin and checks
 it like for like against their MPM's error at that slip. It fails on pull
@@ -195,6 +214,6 @@ sinkage (1.7 against 3.6 mm) and load.
 | `make test-granular-cohesion` | damp cut stands where dry sand slumps, critical height against Rankine, stamp walls |
 | `make test-granular-sparse` | sparse storage follows the grains, grows from one block and redoes outgrown steps |
 | `make test-granular-field` | a four-wheel cart ruts a 10 m x 4 m bed of 2M grains; step time and grid memory |
-| `make test-granular-agarwal` | wheel C on medium sand at 130 N against Agarwal et al. 2019 in a 3D bin: over the nine slips of Fig. 11, mean error of pull, torque and sinkage no more than their MPM's (Table 5); zero-slip sinkage fit; the change at 2.5 mm on a slab. Each GPU run takes `GPU_LOCK` on its own |
+| `make test-granular-agarwal` | wheel C on medium sand at 130 N against Agarwal et al. 2019 in a 3D bin: over the nine slips of Fig. 11, mean error of pull, torque and sinkage no more than their MPM's (Table 5); zero-slip sinkage fit; on a slab at slip 0.3, halving the cell moves pull, torque and sinkage by no more than the measured spread. Each GPU run takes `GPU_LOCK` on its own, and the checks read the stored runs |
 | `make test-granular-coupling` | rigid box, motor cart, tipping foot and paddle drag on sand |
 | `make test-granular-mirror` | half a damp column against a mirror plane matches the whole column, collapsing and stretched |
