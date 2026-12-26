@@ -1,32 +1,33 @@
-//! Verifies the per-mesh BVH actually accelerates shape-vs-trimesh
-//! narrow phase. Builds a 1024-triangle grid mesh and a sphere
-//! sitting near one corner; with BVH on, the contact search visits
-//! only a few triangles. Without BVH (legacy meshes have no nodes)
-//! it would visit all 1024.
-//!
-//! Asserts that wall-time of contact generation is well under what
-//! the old O(N) iteration would cost — modest budget, just enough
-//! to catch regressions.
+//! The per-mesh BVH keeps the shape-vs-trimesh narrow phase from visiting every triangle: a
+//! sphere on a grid with 64 times the triangles costs a few times as much, not 64 times.
 
 use molla_core::BodyId;
 use molla_geometry::CollisionPipeline;
 use molla_math::{Mat3, SpatialInertia, Transform, Vec3 as V3};
-use molla_sim::{BodyParams, Contacts, ModelBuilder, TriMesh};
+use molla_sim::{BodyParams, Contacts, Model, ModelBuilder, State, TriMesh};
+use std::time::{Duration, Instant};
+
+const CELL: f64 = 0.1;
+/// Quads along the sides of the two grids: 64 times as many triangles in the large one.
+const SMALL: usize = 4;
+const LARGE: usize = 32;
+/// Largest allowed cost of the large grid, in costs of the small one.
+const MAX_RATIO: f64 = 8.0;
 
 fn sphere_inertia(mass: f64, r: f64) -> Mat3 {
     let i = (2.0 / 5.0) * mass * r * r;
     Mat3::from_diagonal(V3::new(i, i, i))
 }
 
+/// `n` by `n` quads, two triangles each, in the plane y = 0.
 fn build_grid_mesh(n: usize) -> TriMesh {
-    // n×n quads = 2·n² triangles, all in the y=0 plane.
     let mut mesh = TriMesh::new();
     for j in 0..=n {
         for i in 0..=n {
             mesh.vertices.push(V3::new(
-                (i as f64 - n as f64 * 0.5) * 0.1,
+                (i as f64 - n as f64 * 0.5) * CELL,
                 0.0,
-                (j as f64 - n as f64 * 0.5) * 0.1,
+                (j as f64 - n as f64 * 0.5) * CELL,
             ));
         }
     }
@@ -44,75 +45,82 @@ fn build_grid_mesh(n: usize) -> TriMesh {
     mesh
 }
 
+/// A sphere touching a grid one cell in from its corner.
+struct Scene {
+    model: Model,
+    state: State,
+    contacts: Contacts,
+    pipeline: CollisionPipeline,
+}
+
+impl Scene {
+    fn new(n: usize) -> Self {
+        let mesh = build_grid_mesh(n);
+        assert_eq!(mesh.indices.len(), 2 * n * n);
+        let mut b = ModelBuilder::new();
+        let (mass, radius) = (1.0, 0.05);
+        let corner = (1.0 - n as f64 * 0.5) * CELL;
+        let body = b.add_body(
+            BodyParams::new()
+                .with_spatial_inertia(SpatialInertia {
+                    mass,
+                    com: V3::ZERO,
+                    inertia: sphere_inertia(mass, radius),
+                })
+                .with_position(V3::new(corner, radius, corner)),
+        );
+        b.add_shape_sphere(body, radius, Transform::IDENTITY)
+            .unwrap();
+        let mesh_id = b.add_mesh(mesh);
+        b.add_shape_trimesh(BodyId::NONE, mesh_id, Transform::IDENTITY)
+            .unwrap();
+        let model = b.build().unwrap();
+        let state = model.state().unwrap();
+        Self {
+            model,
+            state,
+            contacts: Contacts::with_capacity(64),
+            pipeline: CollisionPipeline::new(),
+        }
+    }
+
+    /// Wall time of `calls` collision passes.
+    fn collide(&mut self, calls: usize) -> Duration {
+        let start = Instant::now();
+        for _ in 0..calls {
+            self.contacts.clear();
+            self.pipeline
+                .collide(&self.model, &self.state, &mut self.contacts)
+                .unwrap();
+        }
+        start.elapsed()
+    }
+}
+
+/// The two grids take turns, and the quickest turn of each counts, so a busy machine slows both
+/// alike.
 #[test]
 fn bvh_accelerates_sphere_on_grid_mesh() {
-    let n = 32; // 32×32 quads = 2048 triangles
-    let mesh = build_grid_mesh(n);
-    assert_eq!(mesh.indices.len(), 2 * n * n);
-
-    let mut b = ModelBuilder::new();
-    let mass = 1.0_f64;
-    let radius = 0.05_f64;
-    let inertia = sphere_inertia(mass, radius);
-    let body = b.add_body(
-        BodyParams::new()
-            .with_spatial_inertia(SpatialInertia {
-                mass,
-                com: V3::ZERO,
-                inertia,
-            })
-            // Place the sphere near one corner so it overlaps few triangles.
-            .with_position(V3::new(-1.5, radius, -1.5)),
-    );
-    let _ = b
-        .add_shape_sphere(body, radius, Transform::IDENTITY)
-        .unwrap();
-    let mesh_id = b.add_mesh(mesh);
-    b.add_shape_trimesh(BodyId::NONE, mesh_id, Transform::IDENTITY)
-        .unwrap();
-    let model = b.build().unwrap();
-
-    let state = model.state().unwrap();
-    let mut contacts = Contacts::with_capacity(64);
-    let mut pipeline = CollisionPipeline::new();
-
-    // Time 1000 collide() calls.
-    let t0 = std::time::Instant::now();
-    let iters = 1000;
-    for _ in 0..iters {
-        contacts.clear();
-        pipeline.collide(&model, &state, &mut contacts).unwrap();
+    let mut scenes = [SMALL, LARGE].map(Scene::new);
+    let mut quickest = [Duration::MAX; 2];
+    for _ in 0..200 {
+        for (scene, best) in scenes.iter_mut().zip(&mut quickest) {
+            *best = scene.collide(5).min(*best);
+        }
     }
-    let dt_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
-    assert_eq!(pipeline.mesh_bvh_build_count(), 1);
-    eprintln!(
-        "32x32 mesh + 1 sphere narrow-phase: {dt_us:.1} µs / call ({} contacts)",
-        contacts.count
-    );
-    // Sanity: each call should produce at most a small handful of
-    // contacts — the sphere only touches 1-2 triangles.
+    let ratio = quickest[1].as_secs_f64() / quickest[0].as_secs_f64();
+    eprintln!("5 calls: {quickest:?}, ratio {ratio:.2}");
+    for scene in &scenes {
+        assert_eq!(scene.pipeline.mesh_bvh_build_count(), 1);
+        assert!(scene.contacts.count > 0, "the sphere touches no triangle");
+        assert!(
+            scene.contacts.count <= 4,
+            "expected at most 4 contacts, got {}",
+            scene.contacts.count
+        );
+    }
     assert!(
-        contacts.count <= 4,
-        "expected ≤4 contacts, got {}",
-        contacts.count
-    );
-    // Performance gate: with BVH wired in, collide should be well
-    // under 200 µs per call in release. Debug builds are much noisier
-    // on this path (disabled inlining + bounds checks + unoptimised
-    // BVH traversal), so keep a wide debug budget and leave the tight
-    // regression signal to release/bench runs rather than making the
-    // default `make test` lane fail on machine-dependent wall time.
-    // The debug budget only needs to catch "BVH not wired at all"
-    // (a ~100× regression, tens of ms) — 6 ms proved too tight for
-    // shared CI runners (measured 7.5 ms on a hosted GitHub runner
-    // that passes comfortably on dev machines).
-    let budget_us = if cfg!(debug_assertions) {
-        20_000.0
-    } else {
-        200.0
-    };
-    assert!(
-        dt_us < budget_us,
-        "narrow phase too slow ({dt_us:.1} µs > {budget_us} µs); BVH may not be wired in"
+        ratio < MAX_RATIO,
+        "64 times the triangles cost {ratio:.1} times as much"
     );
 }
