@@ -325,7 +325,7 @@ impl Scene for Drum {
         } else {
             "real time".into()
         };
-        canvas.text(format!("time          {:5.1} s, {pace}", self.time));
+        canvas.text(pace);
         canvas.text(format!("speed         {:5.2} rad/s", spin(self.time)));
         canvas.text(format!("turns         {:5.2}", turned(self.time) / TAU));
         canvas.text(format!("mixing index  {:5.2}", self.index));
