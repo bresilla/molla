@@ -9,6 +9,8 @@ use molla_math::Vec3;
 const LAG: f64 = 0.5;
 /// Time the camera takes to pass from one subject to the next (s of video).
 const PASS: f64 = 0.8;
+/// Time a film camera takes to pass from one view to the next (s of video).
+const TAKE: f64 = 2.5;
 
 /// Smooth step from 0 to 1 with no speed or acceleration at either end.
 fn passing(u: f64) -> f64 {
@@ -29,8 +31,9 @@ fn damped(at: Vec3, velocity: Vec3, goal: Vec3, rate: f64, dt: f64) -> (Vec3, Ve
 
 /// Point that follows a target without steps in its acceleration and without trailing behind a
 /// steady one.
-#[derive(Default)]
 pub struct Follow {
+    /// Time to pass from one subject to the next (s).
+    pass: f64,
     /// Position and velocity, once the first target is known.
     at: Option<Vec3>,
     velocity: Vec3,
@@ -42,6 +45,22 @@ pub struct Follow {
     subject: u32,
     /// Goal held from the previous subject and the time since the change (s).
     held: Option<(Vec3, f64)>,
+}
+
+impl Default for Follow {
+    fn default() -> Self {
+        Self {
+            pass: PASS,
+            at: None,
+            velocity: Vec3::ZERO,
+            drift: Vec3::ZERO,
+            drift_change: Vec3::ZERO,
+            frames: 0,
+            goal: Vec3::ZERO,
+            subject: 0,
+            held: None,
+        }
+    }
 }
 
 impl Follow {
@@ -61,7 +80,7 @@ impl Follow {
         let mut goal = target;
         if let Some((from, since)) = &mut self.held {
             *since += dt;
-            goal = from.lerp(target, passing(*since / PASS));
+            goal = from.lerp(target, passing(*since / self.pass));
         }
         let moved = (goal - self.goal) / dt;
         self.goal = goal;
@@ -101,10 +120,45 @@ impl Operator {
     }
 }
 
+/// Camera of a film that goes through numbered views, each with its own aim, angles and distance.
+pub struct Film {
+    aim: Follow,
+    /// Yaw, pitch and the logarithm of the distance.
+    view: Follow,
+}
+
+impl Default for Film {
+    fn default() -> Self {
+        let slow = || Follow {
+            pass: TAKE,
+            ..Follow::default()
+        };
+        Self {
+            aim: slow(),
+            view: slow(),
+        }
+    }
+}
+
+impl Film {
+    /// Camera after `dt`, on its way to `wanted`, the camera of the view `number`.
+    pub fn step(&mut self, number: u32, wanted: Camera, dt: f64) -> Camera {
+        let view = Vec3::new(wanted.yaw, wanted.pitch, wanted.distance.ln());
+        let target = self.aim.step(number, wanted.target, LAG, dt);
+        let view = self.view.step(number, view, LAG, dt);
+        Camera {
+            target,
+            yaw: view.x,
+            pitch: view.y,
+            distance: view.z.exp(),
+        }
+    }
+}
+
 /// Largest change of acceleration from one frame to the next that still looks calm (1/s^2, in
 /// camera distances), and the fastest calm turn (deg/s).
-const STEP_LIMIT: f64 = 1.0;
-const TURN_LIMIT: f64 = 30.0;
+const STEP_LIMIT: f64 = 0.4;
+const TURN_LIMIT: f64 = 20.0;
 
 /// Camera path of a recording. Lengths count in camera distances, so one limit fits a small and
 /// a large scene.
@@ -293,6 +347,33 @@ mod tests {
         let at = |i: usize| Vec3::X * (8.0 * i as f64 * DT);
         let last = (0..90).fold(Vec3::ZERO, |_, i| follow.step(0, at(i), LAG, DT));
         assert!(last.distance(at(89)) < 8.0 * DT);
+    }
+
+    #[test]
+    fn a_film_camera_passes_calmly_and_arrives() {
+        let wide = Camera {
+            target: Vec3::ZERO,
+            distance: 10.2,
+            yaw: 0.4,
+            pitch: 0.22,
+        };
+        let close = Camera {
+            target: Vec3::X,
+            distance: 2.75,
+            yaw: 0.18,
+            pitch: 0.16,
+        };
+        let (mut film, mut path) = (Film::default(), CameraPath::new(DT));
+        let mut camera = film.step(0, wide, DT);
+        for i in 0..240 {
+            let (number, wanted) = if i < 60 { (0, wide) } else { (1, close) };
+            camera = film.step(number, wanted, DT);
+            path.add(&camera);
+        }
+        assert!(path.eye_step.0 < STEP_LIMIT, "{}", path.report());
+        assert!(path.turn.0 < TURN_LIMIT, "{}", path.report());
+        assert!((camera.distance - close.distance).abs() < 0.01);
+        assert!(camera.target.distance(close.target) < 0.01);
     }
 
     #[test]

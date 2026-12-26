@@ -10,6 +10,7 @@ mod space_mesh;
 #[allow(dead_code)]
 mod space_sim;
 
+use crate::harness::follow::{CameraPath, Film};
 use crate::render::{draw, studio, video_capture};
 
 use std::path::Path;
@@ -46,6 +47,9 @@ impl CameraMode {
         }
     }
 }
+
+/// Depth of the studio floor below the station's docking axis (m).
+const FLOOR_DEPTH: f64 = 5.0;
 
 fn default_camera() -> draw::Camera {
     draw::Camera {
@@ -123,9 +127,14 @@ fn paint_scene(
             }
         }
     }
-    space_mesh::paint_backdrop(&painter, camera, rect);
     if let Ok(tris) = space_mesh::scene_mesh(sim) {
-        studio::paint_space(&painter, camera, rect, tris);
+        let sun = studio::key_light(&default_camera());
+        let floor = studio::Floor {
+            tile: studio::tile::VEHICLE,
+            origin: Vec3::NEG_Y * FLOOR_DEPTH,
+            level: true,
+        };
+        studio::paint_lit(&painter, camera, rect, tris, sun, Some(floor), 0);
     }
     // Velocity-stretched wispy FBM vacuum gas & cryo-air plumes!
     let puffs = sim.plume_billboards();
@@ -386,6 +395,20 @@ fn paint_hud(ctx: &egui::Context, sim: &SpaceDockingSim, mode: CameraMode, pause
                     );
                 });
         });
+}
+
+/// Number of the film view of a mission phase; phases with the same view share it.
+fn film_view(phase: MissionPhase) -> u32 {
+    match phase {
+        MissionPhase::Detumble | MissionPhase::FlyAround => 0,
+        MissionPhase::ApproachAndExtend => 1,
+        MissionPhase::FinalClosure => 2,
+        MissionPhase::SoftCaptureDamp | MissionPhase::RingRetract | MissionPhase::HardClamping => 3,
+        MissionPhase::VestibulePressurize => 4,
+        MissionPhase::DepressurizeVent => 5,
+        MissionPhase::EmergencyBlowoff => 6,
+        MissionPhase::UnclampAndDepart => 7,
+    }
 }
 
 fn director_camera_pose(sim: &SpaceDockingSim) -> (Vec3, f64, f64, f64) {
@@ -832,7 +855,9 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             Path::new(path),
             "Molla | ISS IDSS Mechanical Docking",
         )?;
-        let mut camera = default_camera();
+        let mut film = Film::default();
+        let mut path_seen = CameraPath::new(1.0 / video_capture::FPS as f64);
+        film.step(0, default_camera(), 0.0);
         let speed: f64 = value("--speed").unwrap_or("1").parse()?;
         if !speed.is_finite() || speed <= 0.0 {
             return Err("speed must be finite and positive".into());
@@ -846,11 +871,16 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             for _ in 0..substeps_per_frame {
                 sim.step(SIM_DT)?;
             }
-            let (tgt, dist, yaw, pitch) = director_camera_pose(&sim);
-            camera.target = camera.target.lerp(tgt, 0.08);
-            camera.distance += (dist - camera.distance) * 0.07;
-            camera.yaw += (yaw - camera.yaw) * 0.06;
-            camera.pitch += (pitch - camera.pitch) * 0.06;
+            let (target, distance, yaw, pitch) = director_camera_pose(&sim);
+            let wanted = draw::Camera {
+                target,
+                distance,
+                yaw,
+                pitch,
+            };
+            let frame = 1.0 / video_capture::FPS as f64;
+            let mut camera = film.step(1 + film_view(sim.phase), wanted, frame);
+            path_seen.add(&camera);
 
             let mut vid_mode = CameraMode::AutoDirector;
             capture.frame(
@@ -869,6 +899,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         let wall_s = start.elapsed().as_secs_f64();
         let report = build_report(&sim, wall_s)?;
         println!("{report}");
+        println!("{}", path_seen.report());
         capture.finish()?;
         println!(
             "VIDEO {path}: {frames} frames, {:.3} seconds, {}x{} at {} fps",

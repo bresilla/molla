@@ -111,6 +111,7 @@ impl Scene for ChainWhip {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         canvas.ball(PIVOT, 2.0 * RADIUS, palette::STEEL);
         canvas.polyline(
             &self.trail,
