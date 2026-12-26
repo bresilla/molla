@@ -1724,7 +1724,7 @@ impl BarrierShell {
     /// Check non-adjacent edges and vertices against triangle surfaces,
     /// including coplanar overlap. Invalid input is reported as intersecting.
     pub fn has_intersections(&self) -> bool {
-        self.validate_inputs().is_err() || self.has_intersections_at(&self.positions)
+        self.validate_inputs().is_err() || self.crossing_at(&self.positions).is_some()
     }
 
     /// Smallest gap between any vertex and any obstacle — THE

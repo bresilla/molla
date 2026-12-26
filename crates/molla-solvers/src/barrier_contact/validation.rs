@@ -224,8 +224,10 @@ impl BarrierShell {
                     }
                 }
             }
-            if self.has_intersections_at(x) {
-                return Err(fail("mesh INTERSECTS"));
+            if let Some((e, t)) = self.crossing_at(x) {
+                return Err(fail(&format!(
+                    "mesh INTERSECTS, edge {e:?} and triangle {t:?}"
+                )));
             }
             if self.min_self_gap(x) <= 0.0 {
                 return Err(fail("self-contact INTERSECTS"));
@@ -284,6 +286,10 @@ pub(super) fn segment_triangle(
     let plane_eps = eps * normal.abs().element_sum();
     let d0 = normal.dot(p);
     let d1 = normal.dot(q);
+    let far = if shared[0] { d1 } else { d0 };
+    if shared[0] != shared[1] && far.abs() > plane_eps {
+        return false;
+    }
     if (d0 > plane_eps && d1 > plane_eps) || (d0 < -plane_eps && d1 < -plane_eps) {
         return false;
     }
@@ -309,12 +315,7 @@ pub(super) fn segment_triangle(
             orientation * cross(e, p - corners[i]) >= -eps * e.length()
         })
     };
-    let end_eps = 4.0 * eps / (q - p).length().max(eps);
-    let retained = |t: Real| {
-        (0.0..=1.0).contains(&t)
-            && !(shared[0] && t <= end_eps)
-            && !(shared[1] && t >= 1.0 - end_eps)
-    };
+    let retained = |t: Real| (0.0..=1.0).contains(&t);
     if d0.abs() > plane_eps || d1.abs() > plane_eps {
         let t = d0 / (d0 - d1);
         return !t.is_finite() || (retained(t) && inside(project(p + (q - p) * t)));
@@ -334,7 +335,7 @@ pub(super) fn segment_triangle(
     }
     let p = project(p);
     let q = project(q);
-    if (!shared[0] && inside(p)) || (!shared[1] && inside(q)) {
+    if inside(p) || inside(q) {
         return true;
     }
     let d = q - p;
@@ -353,10 +354,63 @@ pub(super) fn segment_triangle(
             let t1 = (start + e - p).dot(d) / d.length_squared();
             let lo = t0.min(t1).max(0.0);
             let hi = t0.max(t1).min(1.0);
-            if lo <= hi && (retained(lo) || retained(hi) || retained((lo + hi) * 0.5)) {
+            if lo <= hi {
                 return true;
             }
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An edge that leaves a triangle's corner beside the triangle, almost in its plane.
+    #[test]
+    fn an_edge_beside_its_neighbour_does_not_cross_it() {
+        let shared = Vec3::new(0.22704058741485755, 0.2505355234707808, 0.40959371473376566);
+        let far = Vec3::new(0.21078452375312418, 0.2389528439168967, 0.32398408108272647);
+        let a = Vec3::new(0.2580645448728781, 0.3337478219231083, 0.3959607217914227);
+        let b = Vec3::new(0.21283931726389804, 0.2459292537916014, 0.3191066673996328);
+        assert!(!segment_triangle(shared, far, a, b, shared, [true, false]));
+        assert!(!segment_triangle(far, shared, a, b, shared, [false, true]));
+    }
+
+    /// An edge in the triangle's plane that runs from its corner into it crosses it.
+    #[test]
+    fn an_edge_flat_on_its_neighbour_crosses_it() {
+        let [a, b, c] = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        for far in [Vec3::new(0.3, 0.0, 0.3), Vec3::new(2.0, 0.0, 1.0)] {
+            assert!(segment_triangle(a, far, a, b, c, [true, false]));
+            assert!(segment_triangle(far, a, a, b, c, [false, true]));
+        }
+        assert!(!segment_triangle(a, -Vec3::X, a, b, c, [true, false]));
+    }
+
+    /// An edge from a corner of a triangle, folded back to `height` over it, at many poses.
+    #[test]
+    fn an_edge_folded_over_its_neighbour_does_not_cross_it() {
+        for height in [1.0e-3, 1.0e-5, 1.0e-7] {
+            for k in 0..400 {
+                let turn = molla_math::Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    k as Real * 0.71,
+                    k as Real * 1.37,
+                    k as Real * 0.29,
+                );
+                let origin = Vec3::new(0.3, 0.7, -0.2) + turn * Vec3::splat(0.1);
+                let at = |x: Real, y: Real, z: Real| origin + turn * Vec3::new(x, y, z);
+                let far = at(0.05, 0.04, height);
+                let mut corners = [at(0.0, 0.0, 0.0), at(0.09, 0.0, 0.0), at(0.0, 0.09, 0.0)];
+                let shared = corners[0];
+                corners.rotate_left(k % 3);
+                let [a, b, c] = corners;
+                assert!(
+                    !segment_triangle(shared, far, a, b, c, [true, false]),
+                    "height {height}, pose {k}"
+                );
+            }
+        }
+    }
 }
