@@ -72,7 +72,7 @@ fn build() -> Result<Box<dyn Scene>> {
             let id = b.add_particle(at, NODE_MASS, ROPE, WorldId(0));
             ids[slot(i, j)] = Some(id);
             let corner = |x: u32| x == 0 || x == n;
-            let tied = |x: u32| x % (n / 4) == 0;
+            let tied = |x: u32| x.is_multiple_of(n / 4);
             if (corner(i) && tied(j)) || (corner(j) && tied(i)) {
                 b.pin_particle(id);
                 ties.push(id as usize);

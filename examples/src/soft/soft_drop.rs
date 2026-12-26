@@ -61,7 +61,7 @@ fn standing_height(material: &TetMaterial) -> Result<f64> {
 
 /// Floor position of cube `k`, in two staggered rows.
 fn place(k: usize) -> Vec3 {
-    let row = if k % 2 == 0 { 0.5 } else { -0.5 };
+    let row = if k.is_multiple_of(2) { 0.5 } else { -0.5 };
     Vec3::new((k as f64 - 2.0) * SPACING, 0.0, row * ROW_GAP)
 }
 
