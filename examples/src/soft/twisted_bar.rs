@@ -8,13 +8,13 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "twisted_bar",
-    about: "A soft rubber bar is stretched, wound two and a half turns and let go.",
-    look_for: "the bar winds up like a screw, snaps back when released, overshoots and rocks to rest without losing volume.",
+    about: "A soft rubber bar is stretched, wound two and a half turns and let go in slow motion.",
+    look_for: "the bar winds up like a screw, snaps back when released, shown up to eight times slower for the first 0.8 s, overshoots and rocks to rest without losing volume.",
     view: View::Orbit {
         start: camera([0.0, 1.0, 0.0], 3.6, 0.5, 0.12),
         rate: 0.03,
     },
-    seconds: 12.0,
+    seconds: 16.0,
     limits: Limits {
         budget: 1500.0,
         ..Limits::DEFAULT
@@ -38,6 +38,8 @@ const TURNED: f64 = 1.2;
 const PAUSE_END: f64 = 2.2;
 const WOUND: f64 = 6.2;
 const RELEASE: f64 = 6.5;
+/// Slow motion after the release: until this long after it (s), so many times slower.
+const SLOW: [(f64, f64); 2] = [(0.4, 8.0), (0.8, 4.0)];
 /// Twist at which the torque on the upper clamp is compared with torsion theory (rad).
 const PROBE: f64 = 0.25 * TAU;
 const DT: f64 = 1.0 / 480.0;
@@ -230,6 +232,13 @@ impl Scene for TwistedBar {
         Ok(())
     }
 
+    fn slowdown(&self) -> f64 {
+        let since = self.world.time - RELEASE;
+        SLOW.iter()
+            .find(|(until, _)| (0.0..*until).contains(&since))
+            .map_or(1.0, |(_, slower)| *slower)
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         let q = self.world.points();
         canvas.block(&self.bar, q, 2, |axis, at| {
@@ -282,6 +291,7 @@ impl Scene for TwistedBar {
             None => format!("wound            {:6.2} turns", twist / TAU),
             Some(_) => format!("released, twist  {:6.1} deg", self.end_twist().to_degrees()),
         });
+        canvas.text(format!("slow motion      x{:.0}", self.slowdown()));
         canvas.text(format!("stored in the rubber {:4.0} J", self.stored));
         canvas.text(format!(
             "largest volume change {:5.2} %",

@@ -312,6 +312,19 @@ its dominoes lean on each other as they land. The general limit of 10 mm on the 
 for every moving body, taken over every substep in these two scenes: 7.0 mm in `wrecking_ball`,
 5.8 mm in `domino_run`.
 
+The checks on speed, depth and contact depth cover each other's gaps, so all of them have to stay.
+A test drops one box on a slab whose contact comes 4 mm late, with its corner 1 mm above the ground
+and with its centre at 0.8 m:
+
+| | limit | on time, 1 mm | late, 1 mm | late, 0.8 m |
+|---|---|---|---|---|
+| Landing depth over the predicted | 1 | 0.62 | **1.49** | 0.90 |
+| Closing speed left in contact | 0.2 m/s | 0.13 | **2.57** | **3.15** |
+| Contact depth off the lowest corner | 0.001 mm | 0 | **4.0** | **4.0** |
+
+Bold values fail. The depth limit grows with the speed `s` left, so after a fast landing it does not
+notice the late contact. The other two do.
+
 With one impact for each pair of bodies instead of each contact point, `wrecking_ball` fails three
 checks: 60 of 114 landings are not stopped, up to 3.8 m/s is left and a block goes 19.0 mm deep.
 `domino_run` passes all its checks with either rule, so there they guard only against other faults.
