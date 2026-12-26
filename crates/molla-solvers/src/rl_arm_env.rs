@@ -531,19 +531,24 @@ impl VectorizedArmEnv {
         Ok(out)
     }
 
-    fn sample_goals_for_mask(&mut self, mask: &[bool]) {
+    /// Shares (0 to 1) of the joint ranges at which the next target of `world` lies.
+    fn next_target_shares(&self, world: usize) -> [Real; ARM_DOFS] {
         let primes = [2u32, 3, 5, 7, 11, 13, 17];
+        let idx = self.reset_epoch.wrapping_mul(self.cfg.num_envs as u32 + 1) + world as u32 + 1;
+        primes.map(|prime| halton(idx, prime))
+    }
+
+    fn sample_goals_for_mask(&mut self, mask: &[bool]) {
         let chain = self.controller.chain();
         for (w, &do_sample) in mask.iter().enumerate() {
             if !do_sample {
                 continue;
             }
-            let idx = self.reset_epoch.wrapping_mul(self.cfg.num_envs as u32 + 1) + w as u32 + 1;
+            let shares = self.next_target_shares(w);
             let mut q = [0.0; ARM_DOFS];
             for d in 0..ARM_DOFS {
-                let h = halton(idx, primes[d]);
                 let span = if d % 2 == 0 { 0.7 } else { 0.55 };
-                q[d] = HOME_Q[d] + (h - 0.5) * 2.0 * span;
+                q[d] = HOME_Q[d] + (shares[d] - 0.5) * 2.0 * span;
             }
             let tf = chain.fk(Transform::IDENTITY, Vec3::ZERO, &q);
             self.goals[w] = tf.position;
