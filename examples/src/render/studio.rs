@@ -31,6 +31,12 @@ pub(crate) use leaves::LeafInstance;
 #[path = "studio_occlusion.rs"]
 mod occlusion;
 
+#[cfg(test)]
+#[path = "studio_shaders.rs"]
+mod shaders;
+
+const SHADER: &str = include_str!("studio.wgsl");
+
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Vertex {
@@ -410,7 +416,7 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
     let device = &state.device;
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("Cable Lab studio"),
-        source: wgpu::ShaderSource::Wgsl(include_str!("studio.wgsl").into()),
+        source: wgpu::ShaderSource::Wgsl(SHADER.into()),
     });
     let attributes =
         wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2];
@@ -660,13 +666,23 @@ impl ShadowFit {
     }
 }
 
-/// Uniform block of `studio.wgsl`; the first five rows are the camera of every studio shader.
+/// Uniform block of `studio.wgsl`, `Camera` there; the shaders beside it read its first rows.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct View {
-    camera: [[f32; 4]; 5],
+    eye: [f32; 4],
+    right: [f32; 4],
+    up: [f32; 4],
+    forward: [f32; 4],
+    projection: [f32; 4],
     light: [f32; 4],
-    stage: [f32; 4],
+    /// Ambient occlusion on (1) or off (0).
+    occluded: f32,
+    /// Half depth of the shadow map (m).
+    shadow_depth: f32,
+    /// Camera distance (m).
+    distance: f32,
+    unused: f32,
     sun: [f32; 4],
     viewport: [f32; 4],
     tiles: [f32; 4],
@@ -853,15 +869,16 @@ fn paint_stage(
             rect,
             leaves,
             view: View {
-                camera: [
-                    vector(eye, 0.0),
-                    vector(right, 0.0),
-                    vector(up, 0.0),
-                    vector(forward, 0.0),
-                    [aspect, 0.0, 0.0, 0.0],
-                ],
+                eye: vector(eye, 0.0),
+                right: vector(right, 0.0),
+                up: vector(up, 0.0),
+                forward: vector(forward, 0.0),
+                projection: [aspect, 0.0, 0.0, 0.0],
                 light: vector(shadow.centre, shadow.extent),
-                stage: [occluded, shadow.depth as f32, distance, 0.0],
+                occluded,
+                shadow_depth: shadow.depth as f32,
+                distance,
+                unused: 0.0,
                 sun: vector(sun, 0.0),
                 viewport: [0.0; 4],
                 tiles,
@@ -921,7 +938,7 @@ impl egui_wgpu::CallbackTrait for Frame {
                 pass.draw(0..renderer.leaf_mesh_vertices, 0..self.leaves.len() as u32);
             }
         }
-        if view.stage[0] > 0.5 {
+        if view.occluded > 0.5 {
             let fine = if scale >= 2.0 { 0.5 * scale } else { scale };
             let size = [area.width(), area.height()].map(|v| (v * fine).ceil() as u32);
             if renderer.occlusion.resize(device, &slot.uniform, size) {

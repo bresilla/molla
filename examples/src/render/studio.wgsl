@@ -2,8 +2,8 @@ struct Camera {
     eye: vec4<f32>, right: vec4<f32>, up: vec4<f32>, forward: vec4<f32>, projection: vec4<f32>,
     // Shadow map centre (xyz) and half width (w), in metres.
     light: vec4<f32>,
-    // Occlusion on or off, half depth of the shadow map (m), camera distance (m).
-    stage: vec4<f32>,
+    // Ambient occlusion on or off, half depth of the shadow map (m), camera distance (m).
+    occluded: f32, shadow_depth: f32, distance: f32,
     // Direction towards the key light.
     sun: vec4<f32>,
     // Viewport origin and size in framebuffer pixels.
@@ -31,7 +31,7 @@ fn light_axes() -> mat3x3<f32> {
 }
 fn light_position(p: vec3<f32>) -> vec3<f32> {
     let q = (p-camera.light.xyz)*light_axes();
-    return vec3<f32>(q.xy/camera.light.w,0.5-0.5*q.z/camera.stage.y);
+    return vec3<f32>(q.xy/camera.light.w,0.5-0.5*q.z/camera.shadow_depth);
 }
 @vertex fn shadow_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return vec4<f32>(light_position(v.position),1.0); }
 fn clip_position(world: vec3<f32>) -> vec4<f32> {
@@ -122,7 +122,7 @@ fn vogel(i: u32, count: f32, angle: f32) -> vec2<f32> {
 // so shadows are sharp at contact and soften with the height of the caster.
 fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f32 {
     let size = f32(textureDimensions(shadows).x);
-    let extent = camera.light.w; let depth = 2.0*camera.stage.y;
+    let extent = camera.light.w; let depth = 2.0*camera.shadow_depth;
     let texel = 2.0*extent/size;
     let n = normal*light_axes();
     let facing = max(n.z,0.12);
@@ -133,7 +133,7 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
     let bias = 0.7*texel/depth;
     let angle = 6.2831853*dither(pixel);
     let source = 0.048;
-    let reach = max(source*min(camera.stage.y,0.9*extent),2.0*texel);
+    let reach = max(source*min(camera.shadow_depth,0.9*extent),2.0*texel);
     var blockers = 0.0; var height = 0.0;
     for (var i = 0u; i < 20u; i++) {
         let o = vogel(i,20.0,angle)*sqrt((f32(i)+0.5)/20.0)*reach;
@@ -154,7 +154,7 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
 }
 // Occlusion of the ambient light, from the four nearest texels that lie at this depth.
 fn ambient_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
-    if camera.stage.x < 0.5 { return 1.0; }
+    if camera.occluded < 0.5 { return 1.0; }
     let size = vec2<f32>(textureDimensions(occlusion));
     let at = (pixel-camera.viewport.xy)/camera.viewport.zw*size-0.5;
     let base = floor(at); let f = at-base;
@@ -249,7 +249,7 @@ fn grid(p: vec2<f32>, footprint: vec2<f32>, pitch: f32, width: f32) -> f32 {
 // Pale floor painted `paint`, in tiles grouped four by four: `p` and the pixel `footprint` count
 // groups. The lines within the groups fade out as the camera moves away.
 fn tiles(p: vec2<f32>, footprint: vec2<f32>, paint: vec3<f32>) -> vec3<f32> {
-    let fine = 1.0-smoothstep(24.0,48.0,camera.stage.z/camera.tiles.x);
+    let fine = 1.0-smoothstep(24.0,48.0,camera.distance/camera.tiles.x);
     let lines = max(grid(p,footprint,1.0,0.010),0.5*fine*grid(p,footprint,0.25,0.004));
     return linear(vec3<f32>(194.0,193.0,190.0))*paint*(1.0-0.34*lines);
 }
@@ -387,7 +387,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     // Distance haze towards the backdrop; the floor has dissolved into it before its edge.
     let away = distance(camera.eye.xyz,v.world);
-    let beyond = max(away/max(camera.stage.z,1.0)-1.4,0.0);
+    let beyond = max(away/max(camera.distance,1.0)-1.4,0.0);
     let thin = 1.0-exp(-0.05*beyond*beyond);
     let haze = max(select(0.45*thin,thin,ground),smoothstep(60.0,92.0,away)*f32(ground));
     let mapped = mix(tone(result),backdrop(-view),haze);
