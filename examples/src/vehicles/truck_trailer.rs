@@ -1,5 +1,5 @@
 use crate::harness::car::{self, Machine, MachineSpec};
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::{SteeringMotor, Vehicle, VehicleInput, VehicleWheel};
 use molla_solvers::wheel_forces::WheelDesc;
@@ -174,7 +174,6 @@ struct Rig {
     clearance: f64,
     pin_gap: f64,
     trail: Vec<[Vec3; 2]>,
-    chase: Chase,
 }
 
 fn trailer_wheels(world: &mut RigidWorld, trailer: BodyHandle, pin: Vec3) -> Result<Vehicle> {
@@ -282,7 +281,6 @@ fn build() -> Result<Box<dyn Scene>> {
         clearance: f64::INFINITY,
         pin_gap: 0.0,
         trail: Vec::new(),
-        chase: Chase::new(Vec3::new(-2.0, 1.2, 0.0), 0.9),
     };
     for _ in 0..120 {
         rig.advance(VehicleInput::default(), 1.0 / 120.0)?;
@@ -341,6 +339,13 @@ impl Rig {
         self.pin_pose()
             .transform_point(-Vec3::X * TRAILER_BASE)
             .with_y(0.0)
+    }
+
+    /// Point the camera follows: above the middle between bumper and rear doors.
+    fn aim(&self) -> Vec3 {
+        let ahead = self.truck.pose(&self.world).rotation * Vec3::X * 5.0;
+        let doors = self.pin_pose().transform_point(-Vec3::X * 9.0);
+        ((self.truck_axle() + ahead + doors) * 0.5).with_y(1.2)
     }
 
     fn truck_axle(&self) -> Vec3 {
@@ -672,13 +677,11 @@ impl Scene for Rig {
         let (a, b) = rigid::joint_anchors(&self.world, self.kingpin)?;
         self.pin_gap = self.pin_gap.max(a.distance(b));
         self.trail.push([self.truck_axle(), self.trailer_axle()]);
-        let middle = (self.truck_axle() + self.trailer_axle()) * 0.5 + Vec3::Y * 1.2;
-        self.chase.follow(middle, dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.draw_yard(canvas, self.chase.at);
+        self.draw_yard(canvas, self.aim());
         for (k, colour) in [(0, palette::CORAL), (1, palette::SKY)] {
             for pair in self.trail.windows(2) {
                 let [a, b] = [pair[0][k], pair[1][k]].map(|p| p.with_y(1.5 * car::MARK));
@@ -712,11 +715,11 @@ impl Scene for Rig {
             Leg::Docked => "docked",
         });
         canvas.text("red: truck rear axle   blue: trailer axle");
+        canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.01 * self.time,
                 ..view
             },

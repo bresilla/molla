@@ -158,8 +158,10 @@ pub struct Canvas {
     pub triangles: Vec<Triangle>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
-    /// Camera target for this frame in place of the scene view target.
+    /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
+    /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
+    pub subject: u32,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
@@ -195,6 +197,7 @@ impl Canvas {
             hud: self.hud.clone(),
             panels: self.panels.clone(),
             focus: self.focus,
+            subject: self.subject,
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,

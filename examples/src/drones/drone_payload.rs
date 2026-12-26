@@ -1,5 +1,5 @@
 use super::drone_orchard::drone_asset;
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::joints::pendulum::elliptic_k;
 use molla_sim::joint_control::DistanceLimits;
@@ -132,7 +132,6 @@ struct Delivery {
     amplitude: f64,
     peak_swing: f64,
     trail: Vec<Vec3>,
-    chase: Chase,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -207,7 +206,6 @@ fn build() -> Result<Box<dyn Scene>> {
         amplitude: 0.0,
         peak_swing: 0.0,
         trail: Vec::new(),
-        chase: Chase::new(Vec3::new(0.0, 2.2, 0.0), 1.6),
         drone,
         load,
     }))
@@ -300,9 +298,6 @@ impl Scene for Delivery {
             self.measure()?;
         }
         self.trail.push(self.load_at());
-        let at = self.drone.pose()?.position;
-        self.chase
-            .follow(Vec3::new(0.62 * at.x, at.y - 0.75, 0.55 * at.z), dt);
         Ok(())
     }
 
@@ -365,11 +360,14 @@ impl Scene for Delivery {
                 self.pendulum_period()
             ));
         }
+        if let Ok(pose) = self.drone.pose() {
+            let at = pose.position;
+            canvas.focus = Some(Vec3::new(0.217 * at.x, at.y - 1.45, 0.1925 * at.z));
+        }
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at * Vec3::new(0.35, 1.0, 0.35) - Vec3::Y * 0.7,
                 yaw: view.yaw - 0.03 * self.time,
                 ..view
             },
