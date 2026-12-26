@@ -88,6 +88,7 @@ Each scene adds its own invariants:
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 | `drone_swarm` | RigidWorld + copters | closest pair >= formation spacing / sqrt 2 less the tracking error, and >= one drone width; no contacts; tracking error <= 0.3 m; last formation error <= 30 mm |
+| `drone_payload` | airflow Quadrotor + distance joint | load within 30 mm of a pendulum integrated from the hook path alone; hover swing period within 5 % of the finite-amplitude pendulum; rope stretch <= 2 mm; drone and load pass all four gates |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
