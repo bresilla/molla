@@ -10,7 +10,7 @@ use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
 
 pub const SPEC: Spec = Spec {
     name: "dam_break_boxes",
-    about: "A 0.5 m water column collapses onto a shallow pool holding four light crates (200 kg/m^3), in GPU DFSPH with Akinci boundaries; every density iteration RigidWorld solves the crates' step, their contacts with the tank and each other included, under the water's impulse so far.",
+    about: "A 0.5 m water column collapses onto a shallow pool holding four light crates (200 kg/m^3), in GPU DFSPH with Akinci boundaries; the density solve runs on the GPU with the crates moving on RigidWorld's answer for the water's impulse, and RigidWorld solves the crates' step, their contacts with the tank and each other included, once it converges, re-anchoring the solve whenever its answer departs from the prediction.",
     look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
         start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),
@@ -31,6 +31,8 @@ const CRATE_HALF: Vec3 = Vec3::new(0.07, 0.05, 0.07);
 const CRATE_DENSITY: f64 = 200.0;
 /// DFSPH substeps per 1/30 s frame, each one coupled RigidWorld step.
 const SUBSTEPS: u32 = 32;
+/// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
+const FALLBACKS: f64 = 1.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
 const WATER: Color32 = Color32::from_rgb(38, 112, 150);
@@ -567,6 +569,13 @@ impl Scene for DamBreak {
             "compression      {:6.3} %",
             self.compression * 100.0
         ));
+        let coupling = self.sim.coupling_stats();
+        let steps = coupling.steps.max(1) as f64;
+        canvas.text(format!(
+            "coupling rounds  {:6.2} /substep",
+            coupling.rounds as f64 / steps
+        ));
+        canvas.text(format!("out of rounds    {:6}", coupling.fallbacks));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -585,6 +594,7 @@ impl Scene for DamBreak {
 
     fn checks(&self) -> Vec<Check> {
         let measured = self.measured_bore_speed().unwrap_or(0.0);
+        let coupling = self.sim.coupling_stats();
         let afloat = self
             .crates
             .iter()
@@ -622,6 +632,12 @@ impl Scene for DamBreak {
                 self.iterations as f64,
                 solver().max_iterations as f64 - 1.0,
                 "",
+            ),
+            Check::at_most(
+                "substeps out of coupling rounds",
+                coupling.fallbacks as f64 * 100.0 / coupling.steps.max(1) as f64,
+                FALLBACKS,
+                "%",
             ),
             Check::at_least(
                 "crates afloat at the end",
