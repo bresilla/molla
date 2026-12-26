@@ -188,11 +188,30 @@ pub fn grid(count: usize, area: Rect) -> Vec<Rect> {
         .collect()
 }
 
+/// Largest and smallest letters of a panel title (px).
+const TITLE_SIZES: (f32, f32) = (24.0, 11.0);
+
+/// Whole letter size at which titles that are `widths` wide at the largest one all fit in `room`.
+fn title_size(widths: impl Iterator<Item = f32>, room: f32) -> f32 {
+    let (most, least) = TITLE_SIZES;
+    let widest = widths.fold(1.0, f32::max);
+    (most * room / widest).floor().clamp(least, most)
+}
+
 /// Paint `panels` into `area`, each fitted into its grid cell under its title in a pale frame.
+/// All titles have the same size.
 pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rect) {
-    const TITLE: f32 = 26.0;
+    const TITLE: f32 = 28.0;
     const GAP: f32 = 10.0;
-    for (i, (panel, cell)) in panels.iter().zip(grid(panels.len(), area)).enumerate() {
+    let title = |text: &str, size| {
+        painter.layout_no_wrap(text.to_owned(), FontId::monospace(size), tone::INK)
+    };
+    let cells = grid(panels.len(), area);
+    let widths = panels
+        .iter()
+        .map(|p| title(&p.title, TITLE_SIZES.0).size().x);
+    let letters = title_size(widths, cells.first().map_or(0.0, |c| c.width() - 2.0 * GAP));
+    for (i, (panel, cell)) in panels.iter().zip(cells).enumerate() {
         let cell = cell.shrink(GAP);
         let room = egui::vec2(cell.width(), cell.height() - TITLE);
         let scale = (room.x / panel.width as f32).min(room.y / panel.height as f32);
@@ -221,20 +240,27 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 label.colour,
             );
         }
-        let colour = tone::INK;
-        let title =
-            |size| painter.layout_no_wrap(panel.title.clone(), FontId::monospace(size), colour);
-        let mut line = title(18.0);
-        if line.size().x > cell.width() {
-            line = title((18.0 * cell.width() / line.size().x).max(11.0));
-        }
-        painter.galley(egui::pos2(image.left(), cell.top() - 5.0), line, colour);
+        let line = title(&panel.title, letters);
+        let left = image.left().min(cell.right() - line.size().x);
+        painter.galley(
+            egui::pos2(left, top.y - 8.0 - line.size().y),
+            line,
+            tone::INK,
+        );
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_share_the_size_at_which_the_longest_fits() {
+        let size = |widths: &[f32]| title_size(widths.iter().copied(), 450.0);
+        assert_eq!(size(&[200.0, 450.0]), 24.0);
+        assert_eq!(size(&[200.0, 640.0]), 16.0);
+        assert_eq!(size(&[2000.0]), 11.0);
+    }
 
     #[test]
     fn scalar_maps_range_ends_and_leaves_gaps_empty() {
