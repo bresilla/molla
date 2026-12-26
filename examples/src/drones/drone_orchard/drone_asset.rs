@@ -303,13 +303,17 @@ mod tests {
         let blades = |t: &&Triangle| t.color == TIP || t.color == BLADE;
         assert!(still.iter().any(|t| blades(&t)));
         assert!(!flying.iter().any(|t| blades(&t)));
-        let far = |triangles: &[Triangle]| {
-            let points = triangles.iter().flat_map(|t| t.p);
-            points
-                .map(|p| p.distance(drone.pose().unwrap().position))
-                .fold(0.0, f64::max)
-        };
-        assert!((far(&flying) - far(&still)).abs() < 0.05 * far(&still));
+        let pose = drone.pose().unwrap();
+        let reach = drone.config.arm * std::f64::consts::SQRT_2 + drone.config.rotor_radius;
+        let radial = flying
+            .iter()
+            .flat_map(|t| t.p)
+            .map(|p| pose.inverse_transform_point(p).truncate().length())
+            .fold(0.0, f64::max);
+        assert!(
+            radial > 0.99 * reach && radial < 1.001 * reach,
+            "{radial} vs {reach}"
+        );
     }
 
     #[test]

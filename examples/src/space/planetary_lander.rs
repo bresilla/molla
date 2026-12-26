@@ -564,6 +564,7 @@ mod tests {
             scene.braking_off()
         };
         let (right, weak) = (off(CRUSH), off(0.95 * CRUSH));
+        println!("braking distance off by {right:.3} %, with weak cores by {weak:.3} %");
         assert!(right <= 1.0, "off by {right} %");
         assert!(weak > 1.0, "off by {weak} %");
     }
