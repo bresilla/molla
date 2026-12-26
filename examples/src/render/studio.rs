@@ -1,5 +1,6 @@
 use crate::render::draw::{Camera, Triangle};
 use eframe::{egui, egui_wgpu, wgpu};
+use molla_math::Vec3;
 use wgpu::util::DeviceExt;
 
 #[allow(dead_code)]
@@ -26,6 +27,9 @@ mod foliage;
 #[path = "studio_leaves.rs"]
 pub(crate) mod leaves;
 pub(crate) use leaves::LeafInstance;
+
+#[path = "studio_occlusion.rs"]
+mod occlusion;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -99,30 +103,42 @@ const FLOOR_BIAS: wgpu::DepthBiasState = wgpu::DepthBiasState {
     clamp: 0.0,
 };
 
+/// What everything but the instanced leaves needs to bind for shading.
+struct Materials {
+    layout: wgpu::BindGroupLayout,
+    leaf_layout: wgpu::BindGroupLayout,
+    shadow_sampler: wgpu::Sampler,
+    albedo: wgpu::TextureView,
+    sampler: wgpu::Sampler,
+    nature: Nature,
+}
+
+/// One viewport: its camera, mesh and shadow map. Two let a split screen draw in one frame.
+struct Slot {
+    uniform: wgpu::Buffer,
+    mesh: MeshUpload,
+    shadow: wgpu::TextureView,
+    bindings: wgpu::BindGroup,
+    leaf_bindings: wgpu::BindGroup,
+    shadow_bindings: wgpu::BindGroup,
+    leaf_shadow_bindings: wgpu::BindGroup,
+}
+
 struct Renderer {
     pipeline: wgpu::RenderPipeline,
     floor_pipeline: wgpu::RenderPipeline,
+    backdrop_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
-    shadow: wgpu::TextureView,
-    mesh: MeshUpload,
-    uniform: wgpu::Buffer,
-    bindings: wgpu::BindGroup,
-    shadow_bindings: wgpu::BindGroup,
     leaf_pipeline: wgpu::RenderPipeline,
     leaf_shadow_pipeline: wgpu::RenderPipeline,
-    leaf_bindings: wgpu::BindGroup,
-    leaf_shadow_bindings: wgpu::BindGroup,
     leaf_mesh: wgpu::Buffer,
     leaf_mesh_vertices: u32,
     leaf_instances: wgpu::Buffer,
     leaf_capacity: u64,
-    // Secondary viewport slot (slot = 1) for simultaneous split-screen 3D rendering!
-    secondary_shadow: wgpu::TextureView,
-    secondary_vertices: wgpu::Buffer,
-    secondary_uniform: wgpu::Buffer,
-    secondary_bindings: wgpu::BindGroup,
-    secondary_shadow_bindings: wgpu::BindGroup,
-    secondary_capacity: u64,
+    materials: Materials,
+    /// Ambient occlusion of slot 0.
+    occlusion: occlusion::Occlusion,
+    slots: [Slot; 2],
 }
 
 struct Nature {
@@ -269,6 +285,14 @@ fn surface_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             array(8),
             filter(9),
             filter(10),
+            entry(
+                11,
+                wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            ),
         ],
     })
 }
@@ -278,10 +302,8 @@ fn bindings(
     layout: &wgpu::BindGroupLayout,
     uniform: &wgpu::Buffer,
     shadow: &wgpu::TextureView,
-    shadow_sampler: &wgpu::Sampler,
-    texture: &wgpu::TextureView,
-    sampler: &wgpu::Sampler,
-    nature: &Nature,
+    visibility: &wgpu::TextureView,
+    materials: &Materials,
 ) -> wgpu::BindGroup {
     let view = |binding, view| wgpu::BindGroupEntry {
         binding,
@@ -291,6 +313,7 @@ fn bindings(
         binding,
         resource: wgpu::BindingResource::Sampler(sampler),
     };
+    let nature = &materials.nature;
     let t = &nature.textures;
     device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("studio lighting and surfaces"),
@@ -306,15 +329,15 @@ fn bindings(
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                resource: wgpu::BindingResource::Sampler(&materials.shadow_sampler),
             },
             wgpu::BindGroupEntry {
                 binding: 3,
-                resource: wgpu::BindingResource::TextureView(texture),
+                resource: wgpu::BindingResource::TextureView(&materials.albedo),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
-                resource: wgpu::BindingResource::Sampler(sampler),
+                resource: wgpu::BindingResource::Sampler(&materials.sampler),
             },
             view(5, &t.leaf_color),
             view(6, &t.leaf_normal),
@@ -322,8 +345,62 @@ fn bindings(
             view(8, &t.bark_normal),
             filter(9, &nature.leaf_sampler),
             filter(10, &nature.bark_sampler),
+            view(11, visibility),
         ],
     })
+}
+
+/// Texels along each side of the shadow map of a slot.
+const SHADOW_SIZE: [u32; 2] = [4096, 2048];
+
+impl Slot {
+    fn new(
+        device: &wgpu::Device,
+        index: usize,
+        uniform: wgpu::Buffer,
+        materials: &Materials,
+        visibility: &wgpu::TextureView,
+        [shadow_pipeline, leaf_shadow_pipeline]: [&wgpu::RenderPipeline; 2],
+    ) -> Self {
+        let shadow = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("studio shadows"),
+                size: wgpu::Extent3d {
+                    width: SHADOW_SIZE[index],
+                    height: SHADOW_SIZE[index],
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default());
+        let camera = |pipeline: &wgpu::RenderPipeline| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("studio shadow camera"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                }],
+            })
+        };
+        let [bindings, leaf_bindings] = [&materials.layout, &materials.leaf_layout]
+            .map(|layout| bindings(device, layout, &uniform, &shadow, visibility, materials));
+        Self {
+            shadow_bindings: camera(shadow_pipeline),
+            leaf_shadow_bindings: camera(leaf_shadow_pipeline),
+            mesh: MeshUpload::new(device, 4 * 1024 * 1024),
+            uniform,
+            shadow,
+            bindings,
+            leaf_bindings,
+        }
+    }
 }
 
 pub fn initialize(state: &egui_wgpu::RenderState) {
@@ -342,81 +419,58 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         step_mode: wgpu::VertexStepMode::Vertex,
         attributes: &attributes,
     }];
-    let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("studio camera"),
-        contents: &[0; 80],
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let shadow = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("studio shadows"),
-            size: wgpu::Extent3d {
-                width: 2048,
-                height: 2048,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
-    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("studio shadow filtering"),
-        compare: Some(wgpu::CompareFunction::LessEqual),
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        ..Default::default()
-    });
     let surfaces = surface_layout(device);
     let shaded_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some("studio shaded surfaces"),
         bind_group_layouts: &[Some(&surfaces)],
         immediate_size: 0,
     });
-    let shaded = |label, bias| {
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(&shaded_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vertex"),
-                compilation_options: Default::default(),
-                buffers: &vertices,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth24Plus,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias,
-            }),
-            multisample: wgpu::MultisampleState {
-                count: 4,
-                ..Default::default()
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: state.target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
-    };
-    let pipeline = shaded("studio shaded surfaces", wgpu::DepthBiasState::default());
-    let floor_pipeline = shaded("studio floor", FLOOR_BIAS);
+    let shaded =
+        |label, entries: [&str; 2], buffers: &[wgpu::VertexBufferLayout], bias, write: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&shaded_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some(entries[0]),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: write.then_some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24Plus,
+                    depth_write_enabled: Some(write),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias,
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: 4,
+                    ..Default::default()
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entries[1]),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: state.target_format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+    let surface = ["vertex", "fragment"];
+    let level = wgpu::DepthBiasState::default();
+    let pipeline = shaded("studio shaded surfaces", surface, &vertices, level, true);
+    let floor_pipeline = shaded("studio floor", surface, &vertices, FLOOR_BIAS, true);
+    let entries = ["backdrop_vertex", "backdrop_fragment"];
+    let backdrop_pipeline = shaded("studio backdrop", entries, &[], level, false);
     let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("studio shadow depth"),
         layout: None,
@@ -439,53 +493,45 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         multiview_mask: None,
         cache: None,
     });
-    let shadow_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("studio shadow camera"),
-        layout: &shadow_pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }],
-    });
-    let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-        label: Some("material filtering"),
-        mag_filter: wgpu::FilterMode::Linear,
-        min_filter: wgpu::FilterMode::Linear,
-        mipmap_filter: wgpu::MipmapFilterMode::Linear,
-        ..Default::default()
-    });
-    let material = material_texture(device, &state.queue);
-    let nature = Nature::new(device, &state.queue);
-    let bindings = bindings(
-        device,
-        &surfaces,
-        &uniform,
-        &shadow,
-        &sampler,
-        &material,
-        &material_sampler,
-        &nature,
-    );
     let [leaf_pipeline, leaf_shadow_pipeline] =
         leaves::pipelines(device, &shader, state.target_format);
-    let leaf_shadow_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("leaf shadow camera"),
-        layout: &leaf_shadow_pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: uniform.as_entire_binding(),
-        }],
+    let materials = Materials {
+        leaf_layout: leaf_pipeline.get_bind_group_layout(0),
+        layout: surfaces,
+        shadow_sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("studio shadow filtering"),
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        }),
+        albedo: material_texture(device, &state.queue),
+        sampler: device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("material filtering"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        }),
+        nature: Nature::new(device, &state.queue),
+    };
+    let [first, second] = [0, 1].map(|_| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("studio camera"),
+            size: std::mem::size_of::<View>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
     });
-    let leaf_bindings = self::bindings(
-        device,
-        &leaf_pipeline.get_bind_group_layout(0),
-        &uniform,
-        &shadow,
-        &sampler,
-        &material,
-        &material_sampler,
-        &nature,
-    );
+    let occlusion = occlusion::Occlusion::new(device, &shader, &vertices, &first);
+    let mut index = 0;
+    let slots = [first, second].map(|uniform| {
+        let shadows = [&shadow_pipeline, &leaf_shadow_pipeline];
+        let visibility = occlusion.visibility();
+        let slot = Slot::new(device, index, uniform, &materials, visibility, shadows);
+        index += 1;
+        slot
+    });
     let leaf_shape = leaves::mesh();
     let leaf_mesh = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("canonical leaf"),
@@ -493,77 +539,20 @@ pub fn initialize(state: &egui_wgpu::RenderState) {
         usage: wgpu::BufferUsages::VERTEX,
     });
     let leaf_capacity = 1 << 20;
-    let leaf_instances = leaf_instance_buffer(device, leaf_capacity);
-    let mesh = MeshUpload::new(device, 4 * 1024 * 1024);
-    let secondary_capacity = 2 * 1024 * 1024;
-    let secondary_vertices = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("studio mesh slot 1"),
-        size: secondary_capacity,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    });
-    let secondary_uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("studio camera slot 1"),
-        contents: &[0; 80],
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let secondary_shadow = device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("studio shadows slot 1"),
-            size: wgpu::Extent3d {
-                width: 1024,
-                height: 1024,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        })
-        .create_view(&Default::default());
-    let secondary_shadow_bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("studio shadow camera slot 1"),
-        layout: &shadow_pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry {
-            binding: 0,
-            resource: secondary_uniform.as_entire_binding(),
-        }],
-    });
-    let secondary_bindings = self::bindings(
-        device,
-        &surfaces,
-        &secondary_uniform,
-        &secondary_shadow,
-        &sampler,
-        &material,
-        &material_sampler,
-        &nature,
-    );
     state.renderer.write().callback_resources.insert(Renderer {
         pipeline,
         floor_pipeline,
+        backdrop_pipeline,
         shadow_pipeline,
-        shadow,
-        mesh,
-        uniform,
-        bindings,
-        shadow_bindings,
         leaf_pipeline,
         leaf_shadow_pipeline,
-        leaf_bindings,
-        leaf_shadow_bindings,
         leaf_mesh,
         leaf_mesh_vertices: leaf_shape.len() as u32,
-        leaf_instances,
+        leaf_instances: leaf_instance_buffer(device, leaf_capacity),
         leaf_capacity,
-        secondary_shadow,
-        secondary_vertices,
-        secondary_uniform,
-        secondary_bindings,
-        secondary_shadow_bindings,
-        secondary_capacity,
+        materials,
+        occlusion,
+        slots,
     });
 }
 
@@ -580,15 +569,138 @@ fn leaf_instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 /// out of the shadow map so they do not shadow themselves (m).
 const GROUND_LAYER: f64 = 0.01;
 
-/// Move ground marks behind the shadow casters, keeping both in order; returns the caster count.
-fn casters_first(triangles: &mut Vec<Triangle>) -> usize {
-    let (casters, marks): (Vec<_>, Vec<_>) = std::mem::take(triangles)
+/// Surfaces that emit light: they cast no shadow and do not darken what is around them.
+fn emissive(material: f32) -> bool {
+    (13.8..14.5).contains(&material)
+}
+
+/// Order triangles as shadow casters, ground marks, then emissive surfaces, each kind in its
+/// own order; returns the number of casters and of casters and marks together.
+fn casters_first(triangles: &mut Vec<Triangle>) -> [usize; 2] {
+    let (solid, glowing): (Vec<_>, Vec<_>) = std::mem::take(triangles)
+        .into_iter()
+        .partition(|t| !emissive(t.material));
+    let (casters, marks): (Vec<_>, Vec<_>) = solid
         .into_iter()
         .partition(|t| t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
-    let count = casters.len();
+    let counts = [casters.len(), casters.len() + marks.len()];
     *triangles = casters;
     triangles.extend(marks);
-    count
+    triangles.extend(glowing);
+    counts
+}
+
+/// Direction towards the key light of the open air and of space.
+const SUN: Vec3 = Vec3::new(-0.4304, 0.7652, 0.4783);
+
+/// Direction towards a studio key light set up for `camera`: high, to the left of the lens.
+pub fn key_light(camera: &Camera) -> Vec3 {
+    let azimuth = camera.yaw - 0.80;
+    let elevation: f64 = 0.88;
+    Vec3::new(
+        azimuth.sin() * elevation.cos(),
+        elevation.sin(),
+        azimuth.cos() * elevation.cos(),
+    )
+}
+
+/// Placement of the orthographic shadow map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShadowFit {
+    centre: Vec3,
+    /// Half width of the map (m).
+    extent: f64,
+    /// Half depth of the map along the light (m).
+    depth: f64,
+}
+
+impl ShadowFit {
+    /// Cover the `casters`, or the part of them near the camera target when they reach farther
+    /// than twice the camera distance. The width moves in steps of 2^(1/4) and the centre in
+    /// whole texels, so the shadow edges hold still while the scene moves.
+    fn new(casters: &[Triangle], camera: &Camera, sun: Vec3, texels: u32, margin: f64) -> Self {
+        let points = || casters.iter().flat_map(|t| t.p).filter(|p| p.is_finite());
+        let (low, high) = points().fold(
+            (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY)),
+            |(low, high), p| (low.min(p), high.max(p)),
+        );
+        if !low.is_finite() {
+            return Self {
+                centre: camera.target,
+                extent: camera.distance,
+                depth: camera.distance,
+            };
+        }
+        let middle = (low + high) * 0.5;
+        let radius = |c: Vec3| {
+            points()
+                .map(|p| p.distance_squared(c))
+                .fold(0.0, f64::max)
+                .sqrt()
+        };
+        let all = radius(middle) + margin;
+        let near = 2.0 * camera.distance;
+        let pull = ((all - near) / (0.5 * near)).clamp(0.0, 1.0);
+        let centre = middle.lerp(camera.target, pull);
+        let extent = all.min(near).max(1e-3);
+        let extent = ((extent.log2() * 4.0).ceil() * 0.25).exp2();
+        let right = Vec3::Y.cross(sun).normalize();
+        let up = sun.cross(right);
+        let texel = 2.0 * extent / f64::from(texels);
+        let snap = |axis: Vec3| axis * ((centre.dot(axis) / texel).round() * texel);
+        let centre = snap(right) + snap(up) + sun * centre.dot(sun);
+        let depth = points()
+            .map(|p| (p - centre).dot(sun).abs())
+            .fold(0.0, f64::max);
+        Self {
+            centre,
+            extent,
+            depth: depth.max(extent) * 1.02,
+        }
+    }
+}
+
+/// Uniform block of `studio.wgsl`; the first five rows are the camera of every studio shader.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct View {
+    camera: [[f32; 4]; 5],
+    light: [f32; 4],
+    stage: [f32; 4],
+    sun: [f32; 4],
+    viewport: [f32; 4],
+}
+
+/// Surroundings of a view: light, background and ground.
+#[derive(Clone, Copy, PartialEq)]
+enum Stage {
+    /// Pale sweep with a metre grid floor.
+    Studio,
+    /// Black vacuum under a hard sun, without ground.
+    Space,
+    /// Daylight under an open sky, over soil and grass.
+    Orchard,
+    /// Daylight under an open sky; the scene draws its own ground.
+    Outdoor,
+}
+
+impl Stage {
+    fn code(self) -> f32 {
+        match self {
+            Self::Studio => 0.0,
+            Self::Space => 1.0,
+            Self::Orchard | Self::Outdoor => 2.0,
+        }
+    }
+
+    /// Material of the ground plane at y = 0, if the stage has one.
+    fn ground(self) -> Option<f32> {
+        match self {
+            Self::Studio => Some(16.0),
+            Self::Orchard => Some(3.0),
+            Self::Space | Self::Outdoor => None,
+        }
+    }
 }
 
 struct Frame {
@@ -596,14 +708,39 @@ struct Frame {
     vertices: Vec<Vertex>,
     /// Vertices drawn into the shadow map, from the start.
     shadow_vertices: u32,
+    /// Vertices that block ambient light, from the start.
+    solid_vertices: u32,
     /// First vertex of the floor, drawn with the floor depth bias.
     floor_start: u32,
-    camera: [[f32; 4]; 5],
+    rect: egui::Rect,
+    stage: Stage,
+    view: View,
     leaves: Vec<LeafInstance>,
 }
 
+/// Paint triangles in the studio, on its metre grid floor.
 pub fn paint(painter: &egui::Painter, camera: &Camera, rect: egui::Rect, triangles: Vec<Triangle>) {
-    paint_leaves(painter, camera, rect, triangles, Vec::new());
+    paint_lit(painter, camera, rect, triangles, SUN);
+}
+
+/// [`paint`] with the key light in the direction `sun`.
+pub fn paint_lit(
+    painter: &egui::Painter,
+    camera: &Camera,
+    rect: egui::Rect,
+    triangles: Vec<Triangle>,
+    sun: Vec3,
+) {
+    paint_stage(
+        painter,
+        camera,
+        rect,
+        triangles,
+        Vec::new(),
+        Stage::Studio,
+        sun,
+        0,
+    );
 }
 
 /// Paint triangles in vacuum/space mode (no ground plane, crisp orbital sun +
@@ -615,7 +752,7 @@ pub fn paint_space(
     rect: egui::Rect,
     triangles: Vec<Triangle>,
 ) {
-    paint_internal(painter, camera, rect, triangles, Vec::new(), true, 0, 3.0);
+    paint_space_slot(painter, camera, rect, triangles, 0);
 }
 
 /// Paint triangles in vacuum/space mode into a specific viewport slot (`0` or `1`)
@@ -628,19 +765,20 @@ pub fn paint_space_slot(
     triangles: Vec<Triangle>,
     slot: usize,
 ) {
-    paint_internal(
+    let slot = slot.min(1);
+    paint_stage(
         painter,
         camera,
         rect,
         triangles,
         Vec::new(),
-        true,
-        slot.min(1),
-        3.0,
+        Stage::Space,
+        SUN,
+        slot,
     );
 }
 
-/// Paint triangles and instanced leaves in one shaded and shadowed pass.
+/// Paint triangles and instanced leaves over orchard ground in one shaded and shadowed pass.
 pub fn paint_leaves(
     painter: &egui::Painter,
     camera: &Camera,
@@ -648,44 +786,60 @@ pub fn paint_leaves(
     triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
 ) {
-    paint_internal(painter, camera, rect, triangles, leaves, false, 0, 3.0);
+    paint_stage(
+        painter,
+        camera,
+        rect,
+        triangles,
+        leaves,
+        Stage::Orchard,
+        SUN,
+        0,
+    );
 }
 
-/// Paint triangles on the gallery floor: metre checker tiles with grid lines.
+/// Paint triangles under the open sky; the scene draws its own ground.
 #[allow(dead_code)]
-pub fn paint_gallery(
+pub fn paint_outdoor(
     painter: &egui::Painter,
     camera: &Camera,
     rect: egui::Rect,
     triangles: Vec<Triangle>,
 ) {
-    paint_internal(painter, camera, rect, triangles, Vec::new(), false, 0, 16.0);
+    paint_stage(
+        painter,
+        camera,
+        rect,
+        triangles,
+        Vec::new(),
+        Stage::Outdoor,
+        SUN,
+        0,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
-fn paint_internal(
+fn paint_stage(
     painter: &egui::Painter,
     camera: &Camera,
     rect: egui::Rect,
     mut triangles: Vec<Triangle>,
     leaves: Vec<LeafInstance>,
-    space: bool,
+    stage: Stage,
+    sun: Vec3,
     slot: usize,
-    ground_material: f32,
 ) {
-    use molla_math::Vec3;
-    let casters = casters_first(&mut triangles);
-    let shadow_vertices = (casters * 3) as u32;
-    let shadow_extent = triangles
-        .iter()
-        .filter(|t| {
-            t.material < 3.0 || (t.material >= 10.0 && (t.material < 13.8 || t.material > 14.5))
-        })
-        .flat_map(|t| t.p)
-        .map(|p| (p - if space { Vec3::ZERO } else { Vec3::Y }).length() as f32 + 0.5)
-        .fold(3.5_f32, f32::max);
+    let [casters, solid] = casters_first(&mut triangles);
+    let margin = if leaves.is_empty() { 0.0 } else { 0.5 };
+    let shadow = ShadowFit::new(
+        &triangles[..casters],
+        camera,
+        sun,
+        SHADOW_SIZE[slot],
+        margin,
+    );
     let floor_start = (triangles.len() * 3) as u32;
-    if !space {
+    if let Some(material) = stage.ground() {
         let ground = [
             Vec3::new(-100.0, -0.001, -100.0),
             Vec3::new(-100.0, -0.001, 100.0),
@@ -695,8 +849,8 @@ fn paint_internal(
         for ids in [[0, 1, 2], [0, 2, 3]] {
             triangles.push(Triangle {
                 p: ids.map(|i| ground[i]),
-                color: egui::Color32::from_rgb(65, 75, 90),
-                material: ground_material,
+                color: egui::Color32::GRAY,
+                material,
                 surface: None,
             });
         }
@@ -729,27 +883,34 @@ fn paint_internal(
     let forward = -ray;
     let right = Vec3::Y.cross(forward).normalize();
     let up = forward.cross(right);
-    let vector = |v: Vec3| [v.x as f32, v.y as f32, v.z as f32, 0.0];
+    let vector = |v: Vec3, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
+    let aspect = 2.5 * rect.height() / rect.width();
+    let occluded = f32::from(u8::from(slot == 0 && stage != Stage::Space));
+    let distance = camera.distance as f32;
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
         Frame {
             slot,
             vertices,
-            shadow_vertices,
+            shadow_vertices: (casters * 3) as u32,
+            solid_vertices: (solid * 3) as u32,
             floor_start,
+            rect,
+            stage,
             leaves,
-            camera: [
-                vector(eye),
-                vector(right),
-                vector(up),
-                vector(forward),
-                [
-                    2.5 * rect.height() / rect.width(),
-                    if space { 1.0 } else { 0.0 },
-                    0.0,
-                    shadow_extent,
+            view: View {
+                camera: [
+                    vector(eye, 0.0),
+                    vector(right, 0.0),
+                    vector(up, 0.0),
+                    vector(forward, 0.0),
+                    [aspect, 0.0, 0.0, 0.0],
                 ],
-            ],
+                light: vector(shadow.centre, shadow.extent),
+                stage: [stage.code(), shadow.depth as f32, distance, occluded],
+                sun: vector(sun, 0.0),
+                viewport: [0.0; 4],
+            },
         },
     ));
 }
@@ -759,53 +920,14 @@ impl egui_wgpu::CallbackTrait for Frame {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _: &egui_wgpu::ScreenDescriptor,
+        screen: &egui_wgpu::ScreenDescriptor,
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let renderer = resources.get_mut::<Renderer>().unwrap();
-        if self.slot == 1 {
-            let bytes = bytemuck::cast_slice(&self.vertices);
-            if bytes.len() as u64 > renderer.secondary_capacity {
-                renderer.secondary_capacity = (bytes.len() as u64).next_power_of_two();
-                renderer.secondary_vertices = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("studio mesh slot 1"),
-                    size: renderer.secondary_capacity,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-            }
-            if !bytes.is_empty() {
-                queue.write_buffer(&renderer.secondary_vertices, 0, bytes);
-            }
-            queue.write_buffer(
-                &renderer.secondary_uniform,
-                0,
-                bytemuck::cast_slice(&self.camera),
-            );
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("studio shadows slot 1"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &renderer.secondary_shadow,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&renderer.shadow_pipeline);
-            pass.set_bind_group(0, &renderer.secondary_shadow_bindings, &[]);
-            pass.set_vertex_buffer(0, renderer.secondary_vertices.slice(..));
-            pass.draw(0..self.shadow_vertices, 0..1);
-            return Vec::new();
-        }
+        let slot = &mut renderer.slots[self.slot];
         let bytes = bytemuck::cast_slice(&self.vertices);
-        renderer.mesh.upload(device, queue, bytes);
+        slot.mesh.upload(device, queue, bytes);
         let leaf_bytes: &[u8] = bytemuck::cast_slice(&self.leaves);
         if leaf_bytes.len() as u64 > renderer.leaf_capacity {
             renderer.leaf_capacity = (leaf_bytes.len() as u64).next_power_of_two();
@@ -814,32 +936,60 @@ impl egui_wgpu::CallbackTrait for Frame {
         if !leaf_bytes.is_empty() {
             queue.write_buffer(&renderer.leaf_instances, 0, leaf_bytes);
         }
-        queue.write_buffer(&renderer.uniform, 0, bytemuck::cast_slice(&self.camera));
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("studio shadows"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &renderer.shadow,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
+        let scale = screen.pixels_per_point;
+        let mut view = self.view;
+        let area = self.rect;
+        view.viewport = [area.left(), area.top(), area.width(), area.height()].map(|v| v * scale);
+        queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&view));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("studio shadows"),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &slot.shadow,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
                 }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        pass.set_pipeline(&renderer.shadow_pipeline);
-        pass.set_bind_group(0, &renderer.shadow_bindings, &[]);
-        pass.set_vertex_buffer(0, renderer.mesh.vertices.slice(..));
-        pass.draw(0..self.shadow_vertices, 0..1);
-        if !self.leaves.is_empty() {
-            pass.set_pipeline(&renderer.leaf_shadow_pipeline);
-            pass.set_bind_group(0, &renderer.leaf_shadow_bindings, &[]);
-            pass.set_vertex_buffer(0, renderer.leaf_mesh.slice(..));
-            pass.set_vertex_buffer(1, renderer.leaf_instances.slice(..));
-            pass.draw(0..renderer.leaf_mesh_vertices, 0..self.leaves.len() as u32);
+                ..Default::default()
+            });
+            pass.set_pipeline(&renderer.shadow_pipeline);
+            pass.set_bind_group(0, &slot.shadow_bindings, &[]);
+            pass.set_vertex_buffer(0, slot.mesh.vertices.slice(..));
+            pass.draw(0..self.shadow_vertices, 0..1);
+            if !self.leaves.is_empty() {
+                pass.set_pipeline(&renderer.leaf_shadow_pipeline);
+                pass.set_bind_group(0, &slot.leaf_shadow_bindings, &[]);
+                pass.set_vertex_buffer(0, renderer.leaf_mesh.slice(..));
+                pass.set_vertex_buffer(1, renderer.leaf_instances.slice(..));
+                pass.draw(0..renderer.leaf_mesh_vertices, 0..self.leaves.len() as u32);
+            }
+        }
+        if view.stage[3] > 0.5 {
+            let fine = if scale >= 2.0 { 0.5 * scale } else { scale };
+            let size = [area.width(), area.height()].map(|v| (v * fine).ceil() as u32);
+            if renderer.occlusion.resize(device, &slot.uniform, size) {
+                let visibility = renderer.occlusion.visibility();
+                let bind = |layout| {
+                    let materials = &renderer.materials;
+                    bindings(
+                        device,
+                        layout,
+                        &slot.uniform,
+                        &slot.shadow,
+                        visibility,
+                        materials,
+                    )
+                };
+                slot.bindings = bind(&renderer.materials.layout);
+                slot.leaf_bindings = bind(&renderer.materials.leaf_layout);
+            }
+            let floor = self.floor_start..self.vertices.len() as u32;
+            let solid = [0..self.solid_vertices, floor];
+            renderer
+                .occlusion
+                .record(encoder, &slot.mesh.vertices, &solid);
         }
         Vec::new()
     }
@@ -851,20 +1001,20 @@ impl egui_wgpu::CallbackTrait for Frame {
         resources: &egui_wgpu::CallbackResources,
     ) {
         let renderer = resources.get::<Renderer>().unwrap();
-        let (bindings, vertices) = if self.slot == 1 {
-            (&renderer.secondary_bindings, &renderer.secondary_vertices)
-        } else {
-            (&renderer.bindings, &renderer.mesh.vertices)
-        };
-        pass.set_bind_group(0, bindings, &[]);
-        pass.set_vertex_buffer(0, vertices.slice(..));
+        let slot = &renderer.slots[self.slot];
+        pass.set_bind_group(0, &slot.bindings, &[]);
+        pass.set_vertex_buffer(0, slot.mesh.vertices.slice(..));
         pass.set_pipeline(&renderer.pipeline);
         pass.draw(0..self.floor_start, 0..1);
         pass.set_pipeline(&renderer.floor_pipeline);
         pass.draw(self.floor_start..self.vertices.len() as u32, 0..1);
-        if self.slot == 0 && !self.leaves.is_empty() {
+        if self.stage != Stage::Space {
+            pass.set_pipeline(&renderer.backdrop_pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        if !self.leaves.is_empty() {
             pass.set_pipeline(&renderer.leaf_pipeline);
-            pass.set_bind_group(0, &renderer.leaf_bindings, &[]);
+            pass.set_bind_group(0, &slot.leaf_bindings, &[]);
             pass.set_vertex_buffer(0, renderer.leaf_mesh.slice(..));
             pass.set_vertex_buffer(1, renderer.leaf_instances.slice(..));
             pass.draw(0..renderer.leaf_mesh_vertices, 0..self.leaves.len() as u32);
@@ -912,7 +1062,6 @@ mod tests {
 
     #[test]
     fn ground_marks_follow_the_shadow_casters_in_order() {
-        use molla_math::Vec3;
         let at = |y: f64, tag: u8| Triangle {
             p: [Vec3::new(0.0, y, 0.0), Vec3::X, Vec3::Z].map(|p| p.with_y(y)),
             color: egui::Color32::from_gray(tag),
@@ -925,17 +1074,20 @@ mod tests {
             at(GROUND_LAYER, 3),
             at(-0.2, 4),
             at(0.005, 5),
+            Triangle {
+                material: 14.0,
+                ..at(0.7, 6)
+            },
         ];
-        assert_eq!(casters_first(&mut triangles), 2);
+        assert_eq!(casters_first(&mut triangles), [2, 5]);
         let tags: Vec<u8> = triangles.iter().map(|t| t.color.r()).collect();
-        assert_eq!(tags, [2, 4, 1, 3, 5]);
+        assert_eq!(tags, [2, 4, 1, 3, 5, 6]);
     }
 
     /// Pixels of a frame where the floor shows and where a red decal shows, for 2 m decal tiles
     /// at y = 0 covering the floor, seen from a low camera `distance` away.
     fn floor_through_decals(distance: f64) -> (usize, usize) {
         use crate::render::video_capture::Capture;
-        use molla_math::Vec3;
         let dir = std::env::temp_dir().join(format!("molla-decal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let still = dir.join("decal.png");
@@ -975,10 +1127,11 @@ mod tests {
         capture.finish().unwrap();
         let image = image::open(&still).unwrap().to_rgba8();
         std::fs::remove_dir_all(&dir).unwrap();
-        image.pixels().fold((0, 0), |(floor, decal), p| {
+        let near = image.pixels().skip((1920 * 540) as usize);
+        near.fold((0, 0), |(floor, decal), p| {
             let [r, g, b, _] = p.0.map(i32::from);
             (
-                floor + usize::from(b > r && b > 16),
+                floor + usize::from(r.abs_diff(b) < 30 && r > 60),
                 decal + usize::from(r > g + b),
             )
         })
