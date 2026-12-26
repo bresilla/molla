@@ -68,6 +68,31 @@ The Makefile has one target per parity test family
 (`make test-gpu`, `make test-gpu P=molla-solvers T=featherstone_gpu_parity`, etc.) — each is just
 a `cargo test --features gpu --test <name> -- --ignored` invocation.
 
+### The molla-solvers lib GPU suite
+
+The ignored tests inside the molla-solvers library run in module chunks,
+one process per chunk:
+
+```sh
+make test-solvers-lib-gpu                                  # every chunk
+make test-solvers-lib-gpu CHUNK=contact_response_gpu::tests  # one chunk
+make test-solvers-metrics-gpu                              # tests that need resource counters
+```
+
+`SOLVERS_LIB_GPU_CHUNKS` in the Makefile lists the chunks. The longest
+chunks are `contact_response_gpu::position_tests` (its fault-path test
+compiles a cold pipeline for about 400 s) and `rigid_world::gpu::scale_tests`.
+Tests that need the `resource-counters` or `native-geometry-drift`
+features are compiled only with those features, so a plain
+`--ignored` run never reports them as failures; `test-solvers-metrics-gpu`
+runs them. Their capture files are written only when
+`MOLLA_GENERALIZED_PREDICTION_CAPTURE` or `MOLLA_NATIVE_PREDICTION_CAPTURE`
+names a new directory.
+
+`Engine::new_gpu` refuses a software adapter while a hardware one is
+listed, and prints the first software adapter a process uses. A run whose
+output says `molla: running on software adapter` was not a hardware run.
+
 ## Fixed seeds, deterministic inputs
 
 Parity tests use **fixed-seed inputs** to make failures
