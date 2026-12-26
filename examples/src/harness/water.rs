@@ -345,25 +345,6 @@ impl Particles {
             .filter(|p| (0..3).any(|k| p[k] < min[k] - slack || p[k] > max[k] + slack))
             .count()
     }
-
-    /// Mean surface height over the columns of `[x0, x1] x [z0, z1]`: the top of the highest
-    /// particle in each column of width `2 spacing`, half a spacing above its centre.
-    pub fn level(&self, x: [f64; 2], z: [f64; 2], spacing: f64) -> f64 {
-        let w = 2.0 * spacing;
-        let nx = ((x[1] - x[0]) / w).floor().max(1.0) as usize;
-        let nz = ((z[1] - z[0]) / w).floor().max(1.0) as usize;
-        let mut top = vec![f64::NEG_INFINITY; nx * nz];
-        for p in &self.positions {
-            let p = point(*p);
-            let (i, k) = ((p.x - x[0]) / w, (p.z - z[0]) / w);
-            if i >= 0.0 && k >= 0.0 && (i as usize) < nx && (k as usize) < nz {
-                let t = &mut top[k as usize * nx + i as usize];
-                *t = t.max(p.y + 0.5 * spacing);
-            }
-        }
-        let wet: Vec<f64> = top.into_iter().filter(|t| t.is_finite()).collect();
-        wet.iter().sum::<f64>() / wet.len().max(1) as f64
-    }
 }
 
 /// Dynamic box of `density` whose collider touches rigid bodies and carries its fluid samples.
@@ -423,7 +404,7 @@ impl Fluid {
         walls: &[[f32; 3]],
         bodies: Vec<SphRigidBody>,
     ) -> Result<Self> {
-        let engine = Engine::new_gpu()?;
+        let engine = super::gpu::cached(Engine::new_gpu()?)?;
         let samples: usize = bodies.iter().map(|b| b.samples.len()).sum();
         let pad = 2.0 * spacing;
         let config = SphConfig {
