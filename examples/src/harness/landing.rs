@@ -60,15 +60,16 @@ pub struct Landings {
     corners: HashMap<BodyHandle, [Option<Landing>; 8]>,
     /// Depth of the lowest corner of each box after the last step (m).
     depth: HashMap<BodyHandle, f64>,
-    /// Free landings faster than `ONSET`.
+    /// Landings faster than `ONSET`, free or loaded.
     count: usize,
+    /// Those of boxes that touch only the ground.
+    free: usize,
     /// Largest closing speed of a freely landing corner after the substep that met it (m/s), and
     /// how many of them kept more than `ONSET`.
     closing: f64,
     unstopped: usize,
-    /// Largest depth of a free landing over its limit, and the deepest one with its limit (m).
+    /// Largest depth of a free landing over its limit.
     worst: f64,
-    deepest: [f64; 2],
     /// Lowest point of any moving body, free or loaded, over all substeps (m).
     lowest: f64,
     /// Largest difference between a contact's depth and the lowest corner's (m).
@@ -85,10 +86,10 @@ impl Landings {
             corners: HashMap::new(),
             depth: HashMap::new(),
             count: 0,
+            free: 0,
             closing: 0.0,
             unstopped: 0,
             worst: 0.0,
-            deepest: [0.0; 2],
             lowest: f64::INFINITY,
             mismatch: 0.0,
         }
@@ -166,8 +167,9 @@ impl Landings {
                         let first = landing.left.is_none();
                         landing.free &= !loaded;
                         landing.left = Some(landing.left.unwrap_or(0.0).max(closing));
-                        if first && landing.free && landing.touch > ONSET {
+                        if first && landing.touch > ONSET {
                             self.count += 1;
+                            self.free += usize::from(landing.free);
                             self.unstopped += usize::from(closing > ONSET);
                         }
                         landing
@@ -180,9 +182,6 @@ impl Landings {
                 let mass = effective_mass(pose, self.mass, self.inertia, arm, Vec3::Y);
                 let limit = self.limit(*landing, mass, dt);
                 self.worst = self.worst.max(depth / limit);
-                if depth > self.deepest[0] {
-                    self.deepest = [depth, limit];
-                }
             }
             self.corners.insert(body, corners);
             self.depth.insert(body, low);
@@ -196,28 +195,31 @@ impl Landings {
     }
 
     pub fn text(&self) -> String {
-        let [depth, limit] = self.deepest.map(|d| d * 1e3);
-        format!("deepest landing {depth:5.1} mm   at most {limit:.1} predicted")
+        let stopped = self.count - self.unstopped;
+        format!("hard landings stopped  {stopped:4} of {}", self.count)
     }
 
-    pub fn checks(&self, landings: usize) -> Vec<Check> {
-        vec![
-            Check::at_least(
-                "free corner landings",
-                self.count as f64,
-                landings as f64,
-                "",
-            ),
+    /// At least `landings` corners have to land, `free` of them on boxes touching only the
+    /// ground; the checks of free boxes are left out when `free` is zero.
+    pub fn checks(&self, landings: usize, free: usize) -> Vec<Check> {
+        let mut checks = vec![
+            Check::at_least("corner landings", self.count as f64, landings as f64, ""),
             Check::at_most("landings not stopped", self.unstopped as f64, 0.0, ""),
-            Check::at_most("closing speed left in contact", self.closing, ONSET, "m/s"),
-            Check::at_most("landing depth over the predicted", self.worst, 1.0, ""),
             Check::at_most(
                 "contact depth off the lowest corner",
                 self.mismatch * 1e3,
                 1e-3,
                 "mm",
             ),
-        ]
+        ];
+        if free > 0 {
+            checks.extend([
+                Check::at_least("free corner landings", self.free as f64, free as f64, ""),
+                Check::at_most("closing speed left in contact", self.closing, ONSET, "m/s"),
+                Check::at_most("landing depth over the predicted", self.worst, 1.0, ""),
+            ]);
+        }
+        checks
     }
 }
 
@@ -225,7 +227,7 @@ impl Landings {
 mod tests {
     use super::super::checks::{Monitor, Sample};
     use super::*;
-    use molla_math::{Quat, SpatialVector};
+    use molla_math::Quat;
     use molla_sim::runtime::ColliderGeometry;
 
     /// Deepest point of the contact law under the acceleration `pull`, stepped with
@@ -282,8 +284,8 @@ mod tests {
         }
     }
 
-    /// A box turned by `turn`, spinning at `spin`, dropped on a slab with its top at `floor`.
-    fn drop_box(turn: Quat, spin: Vec3, floor: f64) -> Landings {
+    /// A box turned by `turn`, dropped on a slab with its top at `floor`, as free or `held`.
+    fn drop_box(turn: Quat, floor: f64, held: bool) -> Landings {
         let half = Vec3::new(0.16, 0.14, 0.24);
         let (mass, dt) = (11.0, 1.0 / 720.0);
         let inertia = rigid::box_inertia(mass, half);
@@ -299,13 +301,11 @@ mod tests {
         let body = rigid::body(&mut world, pose, mass, inertia).unwrap();
         let shape = ColliderGeometry::Cuboid { half_extents: half };
         rigid::collider(&mut world, body, shape, 0.6, 0.0).unwrap();
-        let velocity = SpatialVector::new(Vec3::ZERO, spin);
-        world.scene.set_body_velocity(body, velocity).unwrap();
         let law = rigid::compliance(&world, body);
         let mut landings = Landings::new(half, mass, inertia, law);
         for _ in 0..720 {
             world.step(dt).unwrap();
-            landings.follow(&world, &[body], dt, |_| false).unwrap();
+            landings.follow(&world, &[body], dt, |_| held).unwrap();
         }
         landings
     }
@@ -313,16 +313,29 @@ mod tests {
     #[test]
     fn the_contact_of_a_dropped_box_is_its_lowest_corner() {
         let turn = Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.5);
-        let landings = drop_box(turn, Vec3::ZERO, 0.0);
-        let checks = landings.checks(4);
-        assert!(checks[0].pass() && checks[4].pass(), "{checks:?}");
+        let checks = drop_box(turn, 0.0, false).checks(4, 0);
+        assert!(checks[0].pass() && checks[2].pass(), "{checks:?}");
     }
 
     #[test]
     fn a_late_contact_fails_the_checks() {
         let turn = Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.5);
-        let checks = drop_box(turn, Vec3::ZERO, -0.05).checks(4);
-        assert!(checks[1..].iter().all(|c| !c.pass()), "{checks:?}");
+        let checks = drop_box(turn, -0.05, false).checks(4, 4);
+        let failed: Vec<_> = checks.iter().map(|c| !c.pass()).collect();
+        assert_eq!(failed, [false, true, true, false, true, true], "{checks:?}");
+    }
+
+    #[test]
+    fn both_edges_of_a_dropped_box_are_stopped() {
+        let checks = drop_box(Quat::from_rotation_x(0.5), 0.0, false).checks(4, 4);
+        assert!(checks.iter().all(|c| c.pass()), "{checks:?}");
+    }
+
+    #[test]
+    fn a_held_box_has_to_be_stopped_too() {
+        let turn = Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.5);
+        let checks = drop_box(turn, -0.05, true).checks(4, 0);
+        assert!(checks[0].pass() && !checks[1].pass(), "{checks:?}");
     }
 
     #[test]
