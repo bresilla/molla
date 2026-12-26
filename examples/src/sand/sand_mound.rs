@@ -98,6 +98,19 @@ fn slowed(clock: f64) -> f64 {
     }
 }
 
+/// Slope from the level (deg) of the line `r` over `y` through the points `(y, r)`.
+fn fit(wall: &[(f64, f64)]) -> f64 {
+    let n = wall.len() as f64;
+    if wall.len() < 3 {
+        return f64::NAN;
+    }
+    let y = wall.iter().map(|p| p.0).sum::<f64>() / n;
+    let r = wall.iter().map(|p| p.1).sum::<f64>() / n;
+    let yy: f64 = wall.iter().map(|p| (p.0 - y).powi(2)).sum();
+    let yr: f64 = wall.iter().map(|p| (p.0 - y) * (p.1 - r)).sum();
+    yy.atan2(yr.max(0.0)).to_degrees()
+}
+
 struct Mounds {
     sand: Sand,
     balls: Vec<BodyId>,
@@ -190,24 +203,25 @@ impl Mounds {
         Some(r)
     }
 
-    /// Crater flank of mound `k` between the slices at 10 % and 90 % of its sand top, from the
-    /// slice centres (deg); 90 deg when the wall does not widen upward.
+    /// Crater flank of mound `k`: the slope of the line through every slice from 10 % to 90 % of
+    /// its sand top (deg); 90 deg when the wall does not widen upward.
     fn flank(&self, k: usize) -> f64 {
         let Some(r) = self.profile(k) else {
             return f64::NAN;
         };
-        let s = self.sand.world.config().particle_spacing();
         let Some(top) = r.iter().rposition(Option::is_some) else {
             return f64::NAN;
         };
-        let y = |j: usize| (j as f32 + 0.5) * s;
-        let top = y(top);
-        let (a, b) = ((0.1 * top / s) as usize, (0.9 * top / s) as usize);
-        match (r.get(a).copied().flatten(), r.get(b).copied().flatten()) {
-            (Some(ra), Some(rb)) if rb > ra => f64::from((y(b) - y(a)).atan2(rb - ra)).to_degrees(),
-            (Some(_), Some(_)) => 90.0,
-            _ => f64::NAN,
-        }
+        let top = top as f64 + 0.5;
+        let s = f64::from(self.sand.world.config().particle_spacing());
+        let wall: Vec<(f64, f64)> = r
+            .iter()
+            .enumerate()
+            .map(|(j, r)| (j as f64 + 0.5, *r))
+            .filter(|(j, _)| (0.1 * top..=0.9 * top).contains(j))
+            .filter_map(|(j, r)| Some((j * s, f64::from(r?))))
+            .collect();
+        fit(&wall)
     }
 
     fn ball_energy(&self) -> f64 {
@@ -344,5 +358,23 @@ impl Scene for Mounds {
             Check::at_most("ball speed at the end", speed, 0.05, "m/s"),
             Check::at_most("fastest grain over the last second", fastest, 0.05, "m/s"),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_flank_is_the_line_through_all_slices() {
+        let wall: Vec<(f64, f64)> = (0..30)
+            .map(|j| 0.0015 * f64::from(j))
+            .map(|y| (y, 0.02 + y / 38f64.to_radians().tan()))
+            .collect();
+        assert!((fit(&wall) - 38.0).abs() < 1e-9);
+        let mut jumped = wall.clone();
+        jumped[29].1 += 0.0015;
+        assert!((fit(&jumped) - 38.0).abs() < 0.5);
+        assert!((fit(&[(0.0, 0.1), (0.1, 0.1), (0.2, 0.1)]) - 90.0).abs() < 1e-9);
     }
 }
