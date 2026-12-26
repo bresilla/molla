@@ -264,3 +264,36 @@ fn a_contact_parting_at_onset_takes_impulse_only_when_closed() {
     let (closing, _) = meet(-0.1).unwrap();
     assert!(closing.contact_impulses[0].unwrap().y > 0.);
 }
+
+/// A body held by a touching row on one side and a new row asking it to move by `depth`
+/// into that side, in the order of `ImpactCache::position_rows`: the move along the
+/// touching row's normal, or the solver's error.
+fn squeeze(depth: Real) -> Result<Real> {
+    let (scene, body, _, _) = legged(Vec3::ZERO);
+    let index = scene.body_index(body).unwrap();
+    let row = |normal: Vec3, bias: Real| {
+        ImpactConstraint::Nonnegative(ImpactRow {
+            ends: vec![(index, SpatialVector::new(normal, Vec3::ZERO))],
+            velocity_bias: bias,
+            direct: None,
+        })
+    };
+    let rows = [row(-Vec3::X, -depth), row(Vec3::X, 0.)];
+    let mut state = scene.state().clone_host().unwrap();
+    apply_impact_with_drives(scene.model(), &mut state, &rows, &[])?;
+    Ok(state.body_qd.host().unwrap()[index.index()].linear.x)
+}
+
+#[test]
+fn a_new_row_with_no_room_leaves_the_touching_row_or_fails() {
+    let moved = squeeze(1e-5).unwrap();
+    assert!(
+        moved.abs() <= 1e-12,
+        "moved {moved:e} along the touching row"
+    );
+    let failed = squeeze(1e-2);
+    assert!(
+        matches!(&failed, Err(Error::Solver(m)) if m.contains("did not converge")),
+        "{failed:?}"
+    );
+}

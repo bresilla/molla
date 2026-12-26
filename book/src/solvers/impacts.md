@@ -126,6 +126,21 @@ the impact, and the impact alters them.
   `brick_wall` problem (`n = 804`, 268 contacts) that is 1.0 to 1.2 s on one
   core, 0.25 to 0.29 ms a sweep.
 
+## Position projection
+
+After the velocity response the bodies move once so that each new point opens
+by its depth. The touching points of the impact's islands take part as rows
+that may open but not deepen (`ImpactCache::position_rows`). Without them a
+new point's depth would be split between the two neighbours, whose springs
+throw the bodies back: three cubes on the ground at 60 Hz then meet a new
+impact every other step.
+
+The new points come first in the sweep and the touching ones after them. When
+there is no room, a new point's push and a touching point's hold contradict
+each other. A small conflict stalls below `1e-4` and is kept: the touching
+point holds and the rest of the depth stays with the new point's spring. A
+larger one fails to converge and the substep takes the path below.
+
 ## Stalled impacts
 
 When the velocity response or the position projection of an impact does not
@@ -183,6 +198,8 @@ What is left:
 - The GPU impact step (`shaders/impact_episodes.wgsl`, `classify`) still
   starts impacts per pair: a pair that already touches meets no impact at
   a new point, which then lands on the contact spring alone.
+- The GPU position projection takes the new points alone, so it can press a
+  new point's depth into the contacts beside it.
 - On the GPU a separating point of an onset pair carries no friction: the
   impact's active set (`shaders/contact_response.wgsl`) keeps only points
   that approach or rest, so a separating point takes neither normal impulse

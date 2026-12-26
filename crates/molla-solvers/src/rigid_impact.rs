@@ -190,34 +190,40 @@ impl ImpactCache {
     pub(crate) fn stalled(&self) -> bool {
         self.stalled
     }
+    /// Position rows of the active contacts and selected articulations: the
+    /// new contacts first, each to open by its depth, then the touching ones,
+    /// which may open but not deepen.
     pub(crate) fn position_rows(
         &self,
         scene: &RigidScene,
         state: &State,
         selected: Option<&[bool]>,
     ) -> Result<Vec<ImpactConstraint>> {
+        let centres = scene.model().body_com.host()?;
         let mut rows = Vec::new();
-        for &id in &self.active {
-            let sample = &self.samples[id];
-            if !sample.new || sample.depth <= 0. {
-                continue;
-            }
-            let mut row = ImpactRow {
-                velocity_bias: -sample.depth,
-                ..Default::default()
-            };
-            for side in 0..2 {
-                if let Some(body) = sample.contact.bodies[side] {
+        for opening in [true, false] {
+            for &id in &self.active {
+                let sample = &self.samples[id];
+                if opening != (sample.new && sample.depth > 0.) {
+                    continue;
+                }
+                let mut row = ImpactRow {
+                    velocity_bias: if opening { -sample.depth } else { 0. },
+                    ..Default::default()
+                };
+                for side in 0..2 {
+                    let Some(body) = sample.contact.bodies[side] else {
+                        continue;
+                    };
                     let pose = state.body_q.host()?[body.index()];
                     let arm = sample.contact.point
-                        - (pose.position
-                            + pose.rotation * scene.model().body_com.host()?[body.index()]);
+                        - (pose.position + pose.rotation * centres[body.index()]);
                     let normal = sample.contact.normal * if side == 0 { -1. } else { 1. };
                     row.ends
                         .push((body, SpatialVector::new(normal, arm.cross(normal))));
                 }
+                rows.push(ImpactConstraint::Nonnegative(row));
             }
-            rows.push(ImpactConstraint::Nonnegative(row));
         }
         let (groups, _) =
             distance_constraints::prepare(scene, state, None, 1., Some(&self.selection))?;
