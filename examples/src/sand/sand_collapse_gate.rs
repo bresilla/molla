@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_granular::measure::deposit_front;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId};
 
@@ -144,7 +144,14 @@ impl Scene for CollapseGate {
             Vec3::new(0.325, 0.001, d + 0.01),
             palette::TEAL,
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         canvas.text(format!("runout / width {:6.2}", self.runout()));
         let expected = format!("expected       {:6.2}", lube());
         let slowed = format!("{expected}   slow motion x{SLOW}");

@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, seeds, slope};
+use crate::harness::sand::{GrainView, LAYERS, Sand, seeds, slope};
 use molla_granular::measure::{heap_slope, radial_profile};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, SdfGrid};
 use std::f64::consts::PI;
@@ -207,7 +207,7 @@ impl Scene for Hourglass {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[1, 0]],
                 ..Default::default()
             },

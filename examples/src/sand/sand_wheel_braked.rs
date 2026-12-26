@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, draw_tray};
+use crate::harness::sand::{GrainView, LAYERS, Sand, draw_tray};
 use molla_granular::{
     BodyId, Collider, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, WheelReport,
 };
@@ -163,7 +163,14 @@ impl Scene for WheelScene {
     fn draw(&self, canvas: &mut Canvas) {
         let (length, bin) = (f64::from(LENGTH), f64::from(HALF_BIN));
         draw_tray(canvas, (0.0, length), (0.0, bin), RIM, false, palette::TEAL);
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let Some(c) = self.collider() else {
             return;
         };

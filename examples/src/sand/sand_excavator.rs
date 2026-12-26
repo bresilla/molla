@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, about_z, seeds, surface_height};
+use crate::harness::sand::{GrainView, LAYERS, Sand, about_z, seeds, surface_height};
 use crate::harness::water::point;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, SdfGrid};
 
@@ -347,7 +347,7 @@ impl Scene for Excavator {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0]],
                 ..Default::default()
             },
