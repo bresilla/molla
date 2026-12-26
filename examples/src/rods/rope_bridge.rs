@@ -1,3 +1,4 @@
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_geometry::convex_cut::{CellFace, ConvexCell, FaceOrigin};
 use molla_solvers::strands::{Bond, BondMaterial, Fiber, Pin, StepConfig, StrandModel, step_cpu};
@@ -243,15 +244,14 @@ impl Scene for RopeBridge {
     fn draw(&self, canvas: &mut Canvas) {
         for (side, pose) in [-1.0, 1.0].into_iter().zip(self.decks) {
             let block = pose.position + Vec3::new(side * 0.6, -DECK_Y * 0.5 - THICK, 0.0);
-            canvas.cuboid(
-                Transform::from_translation(block),
-                Vec3::new(DECK_LEN * 0.5 + 0.6, DECK_Y * 0.5, WIDTH + 0.4),
-                palette::STEEL,
-            );
+            let half = Vec3::new(DECK_LEN * 0.5 + 0.6, DECK_Y * 0.5, WIDTH + 0.4);
+            outdoor::tiled(canvas, |canvas| {
+                canvas.cuboid(Transform::from_translation(block), half, outdoor::TILE);
+            });
             for z in [-1.0, 1.0] {
                 let post = pose.position
                     + Vec3::new(-side * (DECK_LEN * 0.5 - 0.06), 0.0, z * (WIDTH + 0.05));
-                canvas.cylinder(post, post + Vec3::Y * 0.9, 0.05, palette::GRAPHITE);
+                canvas.cylinder(post, post + Vec3::Y * 0.9, 0.05, palette::TEAL);
             }
         }
         for (i, fiber) in self.model.fibers().iter().enumerate() {

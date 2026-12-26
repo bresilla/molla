@@ -9,8 +9,8 @@ pub const SPEC: Spec = Spec {
     about: "Five clamped beams, 2 to 40 MPa, fall under their own weight. Dots: the exact curve of a heavy beam.",
     look_for: "all five drop and bob, the softest slowest and deepest; each comes to rest along its own dotted curve.",
     view: View::Orbit {
-        start: camera([0.3, 0.84, 0.05], 1.75, 0.62, 0.3),
-        rate: 0.025,
+        start: camera([0.1, 0.8, 0.18], 1.85, 0.62, 0.3),
+        rate: -0.02,
     },
     seconds: 12.0,
     limits: Limits::DEFAULT,
@@ -166,12 +166,12 @@ impl Scene for Beams {
                 canvas.ball(at, 0.006, palette::IVORY);
             }
             let theory = if self.world.time - self.last_moved[k] < QUIET {
-                "still swinging".to_string()
+                "swinging".to_string()
             } else {
-                format!("exact {:6.1} mm", 1e3 * self.theory(k))
+                format!("exact {:5.1} mm", 1e3 * self.theory(k))
             };
             canvas.text(format!(
-                "E {:3.0} MPa   tip drop {:6.1} mm   {theory:<15}",
+                "{:2.0} MPa  tip drop {:5.1} mm  {theory:<14}",
                 YOUNG[k] / 1e6,
                 1e3 * self.droop(k),
             ));

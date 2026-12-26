@@ -469,7 +469,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles of scenes whose names do not read as one.
-const TITLES: [(&str, &str); 27] = [
+const TITLES: [(&str, &str); 28] = [
     ("boat_waves", "Boat in waves"),
     ("chain_stairs", "Chain down the stairs"),
     ("convex_pile", "Pile of hollow shapes"),
@@ -495,6 +495,7 @@ const TITLES: [(&str, &str); 27] = [
     ("sand_stamp", "Waffle stamp"),
     ("slosh_tank", "Sloshing tanks"),
     ("soft_press", "Pressing soft pads"),
+    ("vbd_cable", "Swinging cable"),
     ("walking_linkage", "Walking machine"),
     ("water_pour", "Pouring water"),
 ];
