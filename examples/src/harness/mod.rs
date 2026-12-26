@@ -26,6 +26,7 @@ pub mod run;
 pub mod sand;
 pub mod soft;
 pub mod tracked;
+pub mod water;
 
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
