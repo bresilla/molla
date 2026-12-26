@@ -341,8 +341,9 @@ impl Scene for Delivery {
         let rope = load - hook;
         let swing = rope.with_y(0.0).length().atan2(-rope.y).to_degrees();
         let speed = self.drone.velocity().map_or(f64::NAN, |v| v.length());
-        canvas.text(format!("drone speed      {speed:6.2} m/s"));
-        canvas.text(format!("rope swing       {swing:6.1} deg"));
+        canvas.text(format!(
+            "drone speed      {speed:6.2} m/s   rope swing {swing:5.1} deg"
+        ));
         canvas.text(format!(
             "pendulum model   {:6.1} mm off, hung from the hook path",
             self.model.at.distance(load) * 1e3
