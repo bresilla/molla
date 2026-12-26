@@ -31,14 +31,16 @@ distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
 print how much of the picture the subject fills and how much of it lies behind the title box
-and the value panel. `record` says how far to move the camera when the subject is small, and
-warns when more than 5% of it lies behind text. Aim for at least half the picture height.
+and the value panel. `record` says how far to move the camera when the subject is small. It
+warns when the subject runs out of the picture, and when more than 5% of it lies behind text for
+half a second. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
 camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` and
 `outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
-ramps and banks, and `canvas.relief = true` leaves out the level floor.
+ramps and banks, and `canvas.relief = true` leaves out the level floor. A bed or seabed the scene
+draws in another way goes inside `canvas.ground(|canvas| ...)`: it then does not count as subject.
 
 `canvas.panel` puts a chart beside the 3-D view. Plots have a pale ground; `sheet::Sheet` and
 `Panel::scatter` deepen line, dot and text colours that would be too pale on it, and draw curves
@@ -47,8 +49,10 @@ of 5 px and more as pale bands behind the others. Sensor images keep their own c
 The key light stands to the left of the camera, set up for the middle of its path, with soft
 light from above and a bounce from the floor. The title comes from the scene name, or from
 `look::TITLES` where the name does not say what is shown; `about` wraps under it and the HUD
-lines sit at the bottom left. Colours reach the screen close to the values the scene gives them,
-so mid-tone and saturated colours work best.
+lines sit at the bottom left. Their panel keeps the largest size it has had during a run; a scene
+that knows its longest lines passes them to `canvas.reserve`, so the panel has that size from the
+start. Colours reach the screen close to the values the scene gives them, so mid-tone and
+saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
