@@ -1,6 +1,7 @@
 //! Robots built in code: legs, grippers, hands, balancing and learned control.
 
 pub mod arm;
+pub mod dexterous_hand;
 pub mod gripper_pick;
 pub mod hexapod_terrain;
 pub mod kit;
@@ -23,6 +24,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&robot_sorting_cell::SPEC),
     Entry::Scene(&hexapod_terrain::SPEC),
     Entry::Scene(&tendon_hand::SPEC),
+    Entry::Scene(&dexterous_hand::SPEC),
     Entry::Scene(&wheeled_balancer::SPEC),
     Entry::Scene(&parallel_robot::SPEC),
     Entry::Scene(&throw_to_target::SPEC),
