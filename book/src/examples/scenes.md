@@ -33,9 +33,14 @@ distance, and scenes draw ground markings at y = 0.
 print how much of the picture the subject fills, and `record` says how far to move the
 camera when the subject is small. Aim for at least half the picture height.
 
-Scenes are drawn in a pale studio with a metre grid floor. The key light stands to the left
-of the camera, set up for the middle of its path, with soft light from above and a bounce
-from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
+Scenes are drawn in a pale studio on worn whitish tiles, fixed to the world. The tiles are 0.1 m,
+1 m or 4 m wide, picked once per video from the camera distance; `canvas.tile =
+Some(tile::VEHICLE)` sets the size. `outdoor::slab` and `outdoor::patch` lay the tiles over
+terrain and paint them, `outdoor::tiled` puts them on steps, ramps and banks, and
+`canvas.relief = true` leaves out the level floor.
+
+The key light stands to the left of the camera, set up for the middle of its path, with soft
+light from above and a bounce from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
 sit at the bottom left. Colours reach the screen close to the values the scene gives them, so
 mid-tone and saturated colours work best.
 

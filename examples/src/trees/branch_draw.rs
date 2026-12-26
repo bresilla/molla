@@ -1,6 +1,7 @@
 use super::branch::Branch;
 use crate::harness::Canvas;
 use crate::render::draw::{self, Camera, Surface, Triangle};
+use crate::render::studio;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_geometry::convex_cut::FaceOrigin;
 use molla_math::Vec3;
@@ -269,7 +270,9 @@ fn paint_scene(
     draw::grid(&painter, camera, rect);
     let mut triangles = foliage;
     triangles.extend(wood(model, stand));
-    crate::render::studio::paint_leaves(&painter, camera, rect, triangles, leaves);
+    let sun = studio::key_light(camera);
+    let floor = Some(studio::Floor::for_view(camera));
+    studio::paint_leaves(&painter, camera, rect, triangles, leaves, sun, floor);
     if show_bonds {
         for bond in model.bonds().iter().filter(|b| b.intact()) {
             let points = [0, 1].map(|i| {

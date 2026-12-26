@@ -579,6 +579,7 @@ impl Scene for Field {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         let n = 96;
         let path: Vec<Vec3> = (0..=n)
             .map(|i| {

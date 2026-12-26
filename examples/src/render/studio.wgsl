@@ -8,10 +8,10 @@ struct Camera {
     sun: vec4<f32>,
     // Viewport origin and size in framebuffer pixels.
     viewport: vec4<f32>,
+    // Tile size (m) and the drawn position of the world origin the tiles are fixed to.
+    tiles: vec4<f32>,
 }
-const STUDIO: f32 = 0.0;
 const SPACE: f32 = 1.0;
-const OUTDOOR: f32 = 2.0;
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
@@ -204,25 +204,18 @@ fn tone(input: vec3<f32>) -> vec3<f32> {
     let g = 1.0-1.0/(0.15*(peak-lowered)+1.0);
     return mix(c*lowered/peak,vec3<f32>(lowered),g);
 }
-// Background seen along a ray: a pale studio sweep, or the open sky with haze at the horizon.
+// Background seen along a ray: a pale studio sweep.
 fn backdrop(ray: vec3<f32>) -> vec3<f32> {
-    if camera.stage.x > 1.5 {
-        let rise = 1.0-exp(-3.2*max(ray.y,0.0));
-        let glow = pow(max(dot(ray,normalize(vec3<f32>(camera.sun.xyz.x,0.12,camera.sun.xyz.z))),0.0),4.0);
-        return mix(linear(vec3<f32>(202.0,213.0,222.0)),linear(vec3<f32>(84.0,134.0,190.0)),rise)
-            +vec3<f32>(0.10,0.075,0.04)*glow*(1.0-rise);
-    }
     let rise = smoothstep(0.0,0.55,ray.y);
     return mix(linear(vec3<f32>(214.0,214.0,212.0)),linear(vec3<f32>(150.0,161.0,176.0)),rise);
 }
 // Light arriving from a direction for reflections, blurred by roughness: the backdrop, the floor,
 // an overhead panel and a side strip.
 fn surroundings(ray: vec3<f32>, rough: f32) -> vec3<f32> {
-    let floor_light = select(vec3<f32>(0.34,0.32,0.30),vec3<f32>(0.20,0.21,0.14),camera.stage.x > 1.5);
+    let floor_light = vec3<f32>(0.40,0.39,0.375);
     let soft = 0.08+0.6*rough;
     let above = backdrop(normalize(vec3<f32>(ray.x,max(ray.y,0.0),ray.z)));
     let base = mix(floor_light,above,smoothstep(-soft,soft,ray.y));
-    if camera.stage.x > 1.5 { return base; }
     let panel = smoothstep(0.80-0.5*soft,0.80+0.5*soft,ray.y);
     let strip = smoothstep(0.86-0.7*soft,0.86+0.3*soft,dot(ray,normalize(vec3<f32>(-0.55*camera.sun.x-0.75*camera.sun.z,0.35,0.75*camera.sun.x-0.55*camera.sun.z))));
     return base+(vec3<f32>(0.7)*panel+vec3<f32>(0.9,0.95,1.0)*strip)*(1.0-0.6*rough);
@@ -245,14 +238,63 @@ fn highlight(n: vec3<f32>, view: vec3<f32>, f0: vec3<f32>, rough: f32) -> vec3<f
     let visible = 0.25/((nl*(1.0-k)+k)*(nv*(1.0-k)+k));
     return (f0+(1.0-f0)*pow(1.0-vh,5.0))*(a2/(d*d)*visible*nl);
 }
-// Coverage of grid lines `pitch` metres apart and `width` metres wide, box filtered over a pixel.
-fn grid(p: vec2<f32>, footprint: vec2<f32>, pitch: f32, width: f32) -> f32 {
-    let drawn = max(vec2<f32>(width),1.4*footprint);
-    let edge = abs(fract(p/pitch+0.5)-0.5)*pitch;
-    let line = 1.0-smoothstep(0.5*drawn-0.7*footprint,0.5*drawn+0.7*footprint,edge);
-    let share = line*width/drawn;
-    let faded = mix(share,vec2<f32>(width/pitch),clamp(2.5*footprint/pitch-0.25,vec2<f32>(0.0),vec2<f32>(1.0)));
-    return faded.x+faded.y-faded.x*faded.y;
+// Integral from 0 to `x` of joints `width` wide centred on the tile borders, in tiles.
+fn joint_sum(x: vec2<f32>, width: f32) -> vec2<f32> {
+    let f = fract(x); let h = vec2<f32>(0.5*width);
+    return floor(x)*width+min(f,h)+max(f-1.0+h,vec2<f32>(0.0));
+}
+// Integral from 0 to `x` of grime that falls off over `reach` from the tile borders, in tiles.
+fn grime_sum(x: vec2<f32>, reach: f32) -> vec2<f32> {
+    let f = fract(x); let far = exp(-1.0/reach);
+    return reach*(floor(x)*2.0*(1.0-far)+1.0-exp(-f/reach)+exp((f-1.0)/reach)-far);
+}
+// Tone of a tile: a slight spread, and one tile in six clearly greyer.
+fn tile_tone(id: vec2<f32>) -> f32 {
+    let h = hash(vec3<f32>(id,1.0));
+    return 0.10*(h-0.5)-0.15*f32(h > 0.83);
+}
+struct Tiles { color: vec3<f32>, rough: f32 }
+// Worn industrial tiles painted `paint`: `p` in tiles with derivatives `px`, `py`. Joints and
+// grime are box filtered over the pixel, finer marks fade out before they reach pixel size. Marks
+// repeat after 64 tiles, across a joint.
+fn tiles(p: vec2<f32>, px: vec2<f32>, py: vec2<f32>, paint: vec3<f32>) -> Tiles {
+    let w = max(abs(px)+abs(py),vec2<f32>(1e-4)); let size = max(w.x,w.y);
+    let home = floor(p); let id = home-64.0*floor(home/64.0); let at = id+p-home;
+    let a = p-home-0.5*w; let b = p-home+0.5*w;
+    let joints = clamp((joint_sum(b,0.007)-joint_sum(a,0.007))/w,vec2<f32>(0.0),vec2<f32>(1.0));
+    let joint = joints.x+joints.y-joints.x*joints.y;
+    let rim = clamp((grime_sum(b,0.035)-grime_sum(a,0.035))/w,vec2<f32>(0.0),vec2<f32>(1.0));
+    let wide = clamp((grime_sum(b,0.13)-grime_sum(a,0.13))/w,vec2<f32>(0.0),vec2<f32>(1.0));
+    // Tone of each tile, blended over the tiles a pixel straddles.
+    let low = fract((id+floor(a)+64.0)/64.0)*64.0; let high = fract((id+floor(b)+64.0)/64.0)*64.0;
+    let share = clamp((b-floor(b))/w,vec2<f32>(0.0),vec2<f32>(1.0));
+    let tone = mix(
+        mix(tile_tone(low),tile_tone(vec2<f32>(high.x,low.y)),share.x),
+        mix(tile_tone(vec2<f32>(low.x,high.y)),tile_tone(high),share.x),share.y);
+    let calm = 1.0-smoothstep(0.4,1.2,size);
+    let patches = mix(0.5,value_noise(vec3<f32>(at*2.3,2.5)),1.0-smoothstep(0.15,0.45,size));
+    let smudge = mix(0.5,0.62*value_noise(vec3<f32>(at*8.0,5.5))+0.38*value_noise(vec3<f32>(at*27.0,6.5)),
+        1.0-smoothstep(0.02,0.09,size));
+    let grain = (value_noise(vec3<f32>(at*70.0,7.5))-0.5)*(1.0-smoothstep(0.005,0.014,size));
+    let turn = 6.2831853*hash(vec3<f32>(id,4.0));
+    let along = vec2<f32>(cos(turn),sin(turn));
+    let streak = value_noise(vec3<f32>(dot(at,along)*2.0,dot(at,vec2<f32>(-along.y,along.x))*34.0,9.5));
+    let scuff = smoothstep(0.76,0.92,streak)*smoothstep(0.55,0.75,patches)*(1.0-smoothstep(0.01,0.03,size));
+    // One corner of a few tiles is broken off.
+    let pick = hash(vec3<f32>(id,2.0));
+    let q = abs(p-home-vec2<f32>(f32(pick < 0.06),f32(pick < 0.03 || pick > 0.09)));
+    let cut = 0.03+0.07*hash(vec3<f32>(id,3.0))+0.07*(smudge-0.5)+0.03*grain;
+    let edge = max(0.8*size,0.002);
+    let chip = f32(pick < 0.12)*smoothstep(-edge,edge,cut-q.x-q.y)*(1.0-smoothstep(0.03,0.10,size));
+    let wear = smoothstep(0.15,0.80,0.55*patches+0.45*smudge);
+    let edges = max(rim.x,rim.y); let bands = max(wide.x,wide.y);
+    let corner = wide.x*wide.y;
+    let grime = clamp((0.15+0.75*wear)*(0.50*edges+0.22*bands)+(0.35+0.60*wear)*corner+0.10*wear*wear,0.0,0.85);
+    var color = linear(vec3<f32>(232.0,231.0,227.0))*(1.0+mix(-0.026,tone,calm)+0.10*(patches-0.5)+0.09*grain)*paint;
+    color = mix(color,linear(vec3<f32>(144.0,141.0,135.0))*mix(vec3<f32>(1.0),paint,0.6),grime+0.20*scuff);
+    color = mix(color,linear(vec3<f32>(120.0,117.0,112.0))*(0.7+0.6*smudge),0.9*chip);
+    color = mix(color,linear(vec3<f32>(128.0,126.0,122.0)),0.9*joint);
+    return Tiles(color,0.5+0.3*max(grime,max(chip,joint)));
 }
 struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2<f32> }
 @vertex fn backdrop_vertex(@builtin(vertex_index) i: u32) -> Backdrop {
@@ -267,7 +309,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
 @fragment fn fragment(v: Surface) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal); var n = n0;
     let view = normalize(camera.eye.xyz-v.world); let halfway = normalize(camera.sun.xyz+view);
-    let space = camera.stage.x == SPACE; let outdoor = camera.stage.x == OUTDOOR;
+    let space = camera.stage.x == SPACE;
     var color = pow(v.color.rgb,vec3<f32>(2.2));
     let material = v.material;
     var rough = 0.42; var metal = 0.0;
@@ -311,36 +353,18 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     if material > 1.5 && material < 2.5 {
         color *= 0.94+0.06*rings;
     }
-    let footprint = max(fwidth(v.world.xz),vec2<f32>(1e-5));
-    let pixel = max(footprint.x,footprint.y);
-    let soil = material > 17.5 && material < 18.5;
-    let ground = soil || (material > 2.5 && material < 3.5) || (material > 15.5 && material < 16.5);
-    if material > 2.5 && material < 3.5 {
-        // Orchard ground: soil and short grass in patches, each scale faded below pixel size.
-        let q = v.world.xz;
-        let patches = value_noise(vec3<f32>(q*0.45,0.5))*0.65+value_noise(vec3<f32>(q*1.7,3.5))*0.35;
-        let clods = (value_noise(vec3<f32>(q*7.0,7.5))-0.5)*(1.0-smoothstep(0.03,0.12,pixel));
-        let grain = (value_noise(vec3<f32>(q*46.0,9.5))-0.5)*(1.0-smoothstep(0.005,0.02,pixel));
-        color = mix(linear(vec3<f32>(122.0,106.0,82.0)),linear(vec3<f32>(106.0,122.0,70.0)),smoothstep(0.35,0.65,patches));
-        color *= 1.0+0.35*clods+0.40*grain;
-        rough = 0.95;
-    }
-    if soil {
-        // Natural ground of any tint: patches, clods and grain, each scale faded below pixel size.
-        let size = max(fwidth(v.uv.x),fwidth(v.uv.y));
-        let patches = value_noise(vec3<f32>(v.uv*0.22,0.5))*0.65+value_noise(vec3<f32>(v.uv*0.71,3.5))*0.35;
-        let clods = (value_noise(vec3<f32>(v.uv*3.7,7.5))-0.5)*(1.0-smoothstep(0.08,0.25,size));
-        let grain = (value_noise(vec3<f32>(v.uv*23.0,9.5))-0.5)*(1.0-smoothstep(0.012,0.04,size));
-        color *= 0.72+0.56*patches+0.35*clods+0.40*grain;
-        rough = 0.95;
-    }
-    if ground && !outdoor {
-        // Studio floor: pale warm grey with metre lines, and quarter-metre lines close up.
-        color = linear(vec3<f32>(194.0,193.0,190.0));
-        let fine = 1.0-smoothstep(3.0,6.0,camera.stage.z);
-        let lines = max(grid(v.world.xz,footprint,1.0,0.010),0.5*fine*grid(v.world.xz,footprint,0.25,0.004));
-        color *= 1.0-0.34*lines;
-        rough = 0.55;
+    let ground = material > 17.5 && material < 18.5;
+    if ground {
+        // Tiles lie flat on level ground and slopes, and upright on steep faces.
+        let at = v.world-camera.tiles.yzw;
+        var lay = array<vec2<f32>,3>(at.xz,dpx.xz,dpy.xz);
+        if abs(n0.y) < 0.6 {
+            if abs(n0.x) > abs(n0.z) { lay = array<vec2<f32>,3>(at.zy,dpx.zy,dpy.zy); }
+            else { lay = array<vec2<f32>,3>(at.xy,dpx.xy,dpy.xy); }
+        }
+        let size = camera.tiles.x;
+        let worn = tiles(lay[0]/size,lay[1]/size,lay[2]/size,color);
+        color = worn.color; rough = worn.rough;
     }
     if material >= 9.99 && material < 11.4 { rough = 0.34; }
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }
@@ -406,9 +430,9 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let depth = -dot(v.world-camera.eye.xyz,camera.forward.xyz);
     let open = ambient_visibility(v.position.xy,depth);
     // Diffuse light: warm key, cool light from above, warm bounce from below.
-    let key = select(vec3<f32>(0.85,0.815,0.76),vec3<f32>(1.15,1.04,0.88),outdoor);
-    let above = select(vec3<f32>(0.41,0.43,0.455),vec3<f32>(0.34,0.41,0.52),outdoor);
-    let below = select(vec3<f32>(0.27,0.25,0.23),vec3<f32>(0.17,0.17,0.12),outdoor);
+    let key = vec3<f32>(0.85,0.815,0.76);
+    let above = vec3<f32>(0.41,0.43,0.455);
+    let below = vec3<f32>(0.27,0.25,0.23);
     let ambient = mix(below,above,0.5+0.5*n.y);
     let bounce = open/(1.0-min(color,vec3<f32>(0.9))*(1.0-open));
     var lit = ambient*bounce+key*diffuse*mix(1.0,open,0.35);
