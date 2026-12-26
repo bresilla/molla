@@ -25,10 +25,29 @@ const INPUTS: usize = 2 * DOFS + 6;
 const HIDDEN: usize = 32;
 const PARAMS: usize = HIDDEN * (INPUTS + 1) + DOFS * (HIDDEN + 1);
 const HOME: [f64; DOFS] = [0.0, -0.45, 0.0, 1.05, 0.0, 0.55, 0.0];
-const WORLDS: usize = 192;
-const ITERATIONS: usize = 40;
-/// Control steps of one training episode and of one goal inside it.
-const EPISODE: usize = 180;
+/// Size of the training and of the exam after it.
+struct Course {
+    /// Arms trained side by side, and training rounds.
+    worlds: usize,
+    iterations: usize,
+    /// Control steps of one training episode.
+    episode: usize,
+    /// Goals to train on and goals held out.
+    lessons: usize,
+    tests: usize,
+    /// Control steps given to reach a held-out goal.
+    test_steps: usize,
+}
+
+const FULL: Course = Course {
+    worlds: 192,
+    iterations: 40,
+    episode: 180,
+    lessons: 1024,
+    tests: 64,
+    test_steps: 90,
+};
+/// Control steps of one goal inside a training episode.
 const PER_GOAL: usize = 30;
 const DISCOUNT: f64 = 0.9;
 /// Exploration noise and learning rate at the start and the end of training.
@@ -38,9 +57,7 @@ const RATE: (f64, f64) = (0.012, 0.0018);
 /// away from the home posture.
 const NEAR: f64 = 0.03;
 const BEND: f64 = 0.10;
-const TESTS: usize = 64;
-/// Control steps given to reach a held-out goal, and the distance that counts (m).
-const TEST_STEPS: usize = 90;
+/// Distance at which a goal counts as reached (m).
 const CLOSE: f64 = 0.05;
 /// Seconds between goals on show, and the lateral spacing of the arms (m).
 const HOLD: f64 = 1.6;
@@ -211,7 +228,13 @@ struct Lesson {
 }
 
 /// Policy-gradient training with Adam over `iterations` batches of parallel episodes.
-fn train(env: &mut VectorizedArmEnv, goals: &[Vec3], iterations: usize) -> Result<Lesson> {
+fn train(env: &mut VectorizedArmEnv, goals: &[Vec3], course: &Course) -> Result<Lesson> {
+    let &Course {
+        worlds,
+        iterations,
+        episode,
+        ..
+    } = course;
     let mut random = Random(11);
     let split = HIDDEN * (INPUTS + 1);
     let mut weights: Vec<f64> = (0..PARAMS)
@@ -232,19 +255,19 @@ fn train(env: &mut VectorizedArmEnv, goals: &[Vec3], iterations: usize) -> Resul
             ..Default::default()
         };
         env.reset_all()?;
-        let mut steps = Vec::with_capacity(EPISODE);
+        let mut steps = Vec::with_capacity(episode);
         let mut left = 0.0;
-        for t in 0..EPISODE {
+        for t in 0..episode {
             if t % PER_GOAL == 0 {
-                let picks: Vec<Vec3> = (0..WORLDS)
+                let picks: Vec<Vec3> = (0..worlds)
                     .map(|_| goals[random.below(goals.len())])
                     .collect();
                 env.set_goals(&picks)?;
             }
             let before = distances(env)?;
             let obs = env.observe()?;
-            let mut actions = Vec::with_capacity(WORLDS * DOFS);
-            let mut row = Vec::with_capacity(WORLDS);
+            let mut actions = Vec::with_capacity(worlds * DOFS);
+            let mut row = Vec::with_capacity(worlds);
             for (o, &before) in obs.chunks(OBS).zip(&before) {
                 let x = inputs(o);
                 let (hidden, mean) = forward(&weights, &x);
@@ -269,10 +292,10 @@ fn train(env: &mut VectorizedArmEnv, goals: &[Vec3], iterations: usize) -> Resul
             }
             steps.push(row);
         }
-        curve.push(left / (WORLDS * EPISODE / PER_GOAL) as f64);
+        curve.push(left / (worlds * episode / PER_GOAL) as f64);
         let value = advantages(&steps);
         let mut grad = vec![0.0; PARAMS];
-        let scale = -1.0 / (spread * (WORLDS * EPISODE) as f64);
+        let scale = -1.0 / (spread * (worlds * episode) as f64);
         for (row, value) in steps.iter().zip(&value) {
             for (c, v) in row.iter().zip(value) {
                 let seed = c.noise.map(|n| scale * v * n);
@@ -293,11 +316,11 @@ fn train(env: &mut VectorizedArmEnv, goals: &[Vec3], iterations: usize) -> Resul
 }
 
 /// Mean final distance and share of held-out goals reached from the home posture.
-fn examine(weights: &[f64], goals: &[Vec3]) -> Result<(f64, f64)> {
+fn examine(weights: &[f64], goals: &[Vec3], steps: usize) -> Result<(f64, f64)> {
     let mut env = worlds(goals.len())?;
     env.reset_all()?;
     env.set_goals(goals)?;
-    for _ in 0..TEST_STEPS {
+    for _ in 0..steps {
         let actions: Vec<f32> = env
             .observe()?
             .chunks(OBS)
@@ -325,24 +348,31 @@ struct Reach {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    school(ITERATIONS)
+    school(&FULL)
 }
 
-/// The scene after a token amount of training, for the gallery smoke test.
+/// The scene after a token course, for the gallery smoke test.
 #[cfg(test)]
 pub fn smoke() -> Result<Box<dyn Scene>> {
-    school(2)
+    school(&Course {
+        worlds: 8,
+        iterations: 2,
+        episode: PER_GOAL,
+        lessons: 16,
+        tests: 16,
+        test_steps: 5,
+    })
 }
 
-fn school(iterations: usize) -> Result<Box<dyn Scene>> {
-    let mut env = worlds(WORLDS)?;
-    let pool = goal_pool(&mut env, 1024 + TESTS)?;
-    let (lessons, tests) = pool.split_at(1024);
-    let lesson = train(&mut env, lessons, iterations)?;
+fn school(course: &Course) -> Result<Box<dyn Scene>> {
+    let mut env = worlds(course.worlds)?;
+    let pool = goal_pool(&mut env, course.lessons + course.tests)?;
+    let (lessons, tests) = pool.split_at(course.lessons);
+    let lesson = train(&mut env, lessons, course)?;
     let policies = [lesson.start, lesson.middle, lesson.trained];
     let mut exam = [(0.0, 0.0); 3];
     for (result, weights) in exam.iter_mut().zip(&policies) {
-        *result = examine(weights, tests)?;
+        *result = examine(weights, tests, course.test_steps)?;
     }
     let mut goals = vec![tests[0]];
     for &g in tests {
@@ -426,9 +456,9 @@ impl Scene for Reach {
             ));
         }
         canvas.text(format!(
-            "training  {} updates, {} arm steps, {PARAMS} weights",
+            "training  {} rounds, {:.1} million arm moves",
             self.curve.len(),
-            self.curve.len() * WORLDS * EPISODE
+            1e-6 * (self.curve.len() * FULL.worlds * FULL.episode) as f64
         ));
     }
 
