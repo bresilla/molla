@@ -327,7 +327,7 @@ impl DistanceProgram {
                 .into(),
             ),
         });
-        let pipeline = Some({
+        let pipeline = (!export_rows).then(|| {
             #[cfg(test)]
             trace_prepare("standalone solve pipeline");
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {

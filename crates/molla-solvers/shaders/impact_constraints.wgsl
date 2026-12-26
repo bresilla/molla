@@ -11,8 +11,6 @@ struct Solution { impulse: vec4<f32>, velocity: vec4<f32>, diagnostics: vec4<u32
 @group(0) @binding(7) var<storage, read_write> solutions: array<Solution>;
 @group(0) @binding(8) var<storage, read_write> diagnostics: array<vec4<u32>>;
 @group(0) @binding(9) var<uniform> u: Params;
-var<workgroup> wg_round: array<atomic<u32>, 64>;
-var<private> wg_lane: u32 = 0u;
 const INPUT: u32 = 33554432u;
 const NONFINITE: u32 = 67108864u;
 const PSD: u32 = 134217728u;
@@ -28,10 +26,7 @@ fn norm2(v: vec2<f32>) -> f32 {
 }
 fn sread(i: u32) -> f32 { return scratch[i]; }
 fn swrite(i: u32, v: f32) { scratch[i] = v; }
-fn rounded(_i: u32, v: f32) -> f32 {
-    atomicStore(&wg_round[wg_lane], bitcast<u32>(v));
-    return bitcast<f32>(atomicLoad(&wg_round[wg_lane]));
-}
+fn rounded(_i: u32, v: f32) -> f32 { return opaque_round(u.islands, v); }
 fn fault(island: u32, code: u32) {
     diagnostics[island].x = code;
     atomicOr(&status, code);
@@ -196,11 +191,7 @@ fn contact(island: u32, a: vec3<f32>, tangent: vec3<f32>, velocity: vec3<f32>, m
 }
 
 @compute @workgroup_size(64)
-fn solve_impacts(
-    @builtin(global_invocation_id) id: vec3<u32>,
-    @builtin(local_invocation_index) lid: u32,
-) {
-    wg_lane = lid;
+fn solve_impacts(@builtin(global_invocation_id) id: vec3<u32>) {
     let island = id.x;
     if island >= u.islands { return; }
     var empty: Solution;
