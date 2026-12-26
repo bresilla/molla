@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the chain falls from a diagonal, whips and folds in 3D, every joint stops at its limit, \
                and it swings down to hang below the pivot; links stay joined throughout.",
     view: View::Orbit {
-        start: camera([-1.91, 2.89, -0.71], 6.6, -0.54, 0.12),
+        start: camera([-1.4, 2.6, -0.6], 5.3, -0.54, 0.12),
         rate: 0.05,
     },
     seconds: 12.0,
