@@ -211,6 +211,7 @@ impl Scene for Pour {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::TABLE_TOP);
         let glass = palette::mix(palette::STEEL, palette::SKY, 0.35);
         let pose = jug(self.time);
         draw_can(canvas, pose, JUG_RADIUS, JUG_HEIGHT, glass);
