@@ -377,7 +377,7 @@ impl Scene for WreckingBall {
                 total: self.total_energy()?,
                 scale: self.energy,
             }),
-            clearance: None,
+            clearance: self.landings.clearance(),
         })
     }
 

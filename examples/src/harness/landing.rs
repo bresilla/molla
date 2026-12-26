@@ -2,6 +2,7 @@
 
 use super::Result;
 use super::checks::Check;
+use super::rigid;
 use molla_math::{Transform, Vec3};
 use molla_sim::runtime::{BodyHandle, BodyKind};
 use molla_solvers::rigid_world::RigidWorld;
@@ -68,6 +69,8 @@ pub struct Landings {
     /// Largest depth of a free landing over its limit, and the deepest one with its limit (m).
     worst: f64,
     deepest: [f64; 2],
+    /// Lowest point of any moving body, free or loaded, over all substeps (m).
+    lowest: f64,
     /// Largest difference between a contact's depth and the lowest corner's (m).
     mismatch: f64,
 }
@@ -86,6 +89,7 @@ impl Landings {
             unstopped: 0,
             worst: 0.0,
             deepest: [0.0; 2],
+            lowest: f64::INFINITY,
             mismatch: 0.0,
         }
     }
@@ -117,6 +121,7 @@ impl Landings {
             let body = world.scene.body(b);
             body.is_some_and(|b| b.kind == BodyKind::Fixed)
         };
+        self.lowest = self.lowest.min(rigid::clearance(world)?);
         let mut ground: HashMap<BodyHandle, f64> = HashMap::new();
         let mut touched: HashSet<BodyHandle> = HashSet::new();
         for pair in world.contact_pairs() {
@@ -185,6 +190,11 @@ impl Landings {
         Ok(())
     }
 
+    /// Lowest point of any moving body so far, once a substep has been recorded (m).
+    pub fn clearance(&self) -> Option<f64> {
+        self.lowest.is_finite().then_some(self.lowest)
+    }
+
     pub fn text(&self) -> String {
         let [depth, limit] = self.deepest.map(|d| d * 1e3);
         format!("deepest landing {depth:5.1} mm   at most {limit:.1} predicted")
@@ -213,7 +223,7 @@ impl Landings {
 
 #[cfg(test)]
 mod tests {
-    use super::super::rigid;
+    use super::super::checks::{Monitor, Sample};
     use super::*;
     use molla_math::{Quat, SpatialVector};
     use molla_sim::runtime::ColliderGeometry;
@@ -313,5 +323,38 @@ mod tests {
         let turn = Quat::from_rotation_x(0.6) * Quat::from_rotation_z(0.5);
         let checks = drop_box(turn, Vec3::ZERO, -0.05).checks(4);
         assert!(checks[1..].iter().all(|c| !c.pass()), "{checks:?}");
+    }
+
+    #[test]
+    fn a_box_pushed_in_by_its_load_fails_the_depth_check() {
+        let half = Vec3::splat(0.2);
+        let (mass, load, dt) = (10.0, 2000.0, 1.0 / 720.0);
+        let mut world = RigidWorld::new().unwrap();
+        world.solver.substeps = 1;
+        rigid::ground(&mut world, 0.6).unwrap();
+        let mut stack = Vec::new();
+        for (mass, y) in [(mass, 0.2), (load, 0.6)] {
+            let pose = Transform::from_translation(Vec3::Y * y);
+            let inertia = rigid::box_inertia(mass, half);
+            let body = rigid::body(&mut world, pose, mass, inertia).unwrap();
+            let shape = ColliderGeometry::Cuboid { half_extents: half };
+            rigid::collider(&mut world, body, shape, 0.6, 0.0).unwrap();
+            stack.push(body);
+        }
+        let law = rigid::compliance(&world, stack[0]);
+        let mut landings = Landings::new(half, mass, rigid::box_inertia(mass, half), law);
+        for _ in 0..360 {
+            world.step(dt).unwrap();
+            landings.follow(&world, &stack[..1], dt, |_| false).unwrap();
+        }
+        let mut monitor = Monitor::default();
+        monitor.record(&Sample {
+            finite: true,
+            energy: None,
+            clearance: landings.clearance(),
+        });
+        let checks = monitor.checks();
+        let depth = checks.iter().find(|c| c.name.starts_with("lowest point"));
+        assert!(!depth.unwrap().pass(), "{checks:?}");
     }
 }

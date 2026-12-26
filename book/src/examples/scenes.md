@@ -271,9 +271,13 @@ point is a spring `k` and a damper `c`. Four checks compare a landing with that:
 - **Contact depth off the lowest corner.** The depth the contacts report equals the depth of the
   lowest corner within 0.001 mm.
 
+The first three leave out loaded boxes, so the general limit of 10 mm on the lowest point stays
+for every moving body, taken over every substep in these two scenes.
+
 Until the solver starts an impact for each contact point instead of each pair, `wrecking_ball`
-fails the first two: 34 of 43 landings are not stopped and up to 4.0 m/s is left. Its deepest
-ratio of depth to prediction is 0.89, and 1.03 without the `s h` term; in `domino_run` it is 0.77,
+fails the first two and the 10 mm limit: 34 of 43 landings are not stopped, up to 4.0 m/s is left
+and a block goes 17.9 mm deep. `domino_run` stays within 5.9 mm. The deepest `wrecking_ball`
+landing reaches 0.89 of the prediction, and 1.03 without the `s h` term; in `domino_run` it is 0.77,
 and 0.84 without.
 
 ## Where a slow marble leaves the loop

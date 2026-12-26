@@ -192,7 +192,7 @@ impl Scene for DominoRun {
                 total: rigid::energy(&self.world, &self.dominoes)?,
                 scale: self.energy.max(mass * 9.81 * HEIGHT),
             }),
-            clearance: None,
+            clearance: self.landings.clearance(),
         })
     }
 
