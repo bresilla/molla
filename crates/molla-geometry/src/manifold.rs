@@ -672,7 +672,7 @@ fn feature_points(
             } else {
                 clip_against(&fa, &fb, normal_b, n, radii, max_dist, true, out);
             }
-            exact = !a.curved() && !b.curved();
+            exact = na >= 3 && nb >= 3 && !a.curved() && !b.curved();
         }
         _ => {}
     }
@@ -1572,6 +1572,34 @@ mod tests {
             },
             Transform::new(xf.position, lying),
         )
+    }
+
+    #[test]
+    fn a_capsule_leaning_past_an_inner_triangle_edge_keeps_its_closest_point() {
+        let (top, low) = (Vec3::new(0.3, 0.3, 0.3), Vec3::new(-0.3, 0.1, 0.3));
+        let axis = top - low;
+        let capsule = convex(
+            ShapeGeometry::Capsule {
+                half_height: 0.5 * axis.length(),
+                radius: 0.05,
+            },
+            Transform::new(
+                0.5 * (top + low),
+                Quat::from_rotation_arc(Vec3::Y, axis.normalize()),
+            ),
+        );
+        let mut out = Vec::new();
+        triangle_manifold(&capsule, [Vec3::ZERO, Vec3::Z, Vec3::X], 0, 0.2, &mut out);
+        let nearest = out
+            .iter()
+            .map(|c| c.separation)
+            .fold(Real::INFINITY, Real::min);
+        let gap = 0.18 * (1.0 - 0.05 / 0.036_f64.sqrt());
+        assert!((nearest - gap).abs() < 1e-9, "{out:?}");
+        assert!(
+            out.iter().all(|c| (c.normal + Vec3::Y).length() < 1e-12),
+            "{out:?}"
+        );
     }
 
     #[test]

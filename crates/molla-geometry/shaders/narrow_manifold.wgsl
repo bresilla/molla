@@ -315,7 +315,7 @@ fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, ma
         if (fa.count >= 3u && fb.count >= 3u) { a_reference = dot(normal_a, n) >= -dot(normal_b, n) - 1e-6; }
         if (a_reference) { clip_against(fb, fa, normal_a, n, ra, rb, max_dist, false); }
         else { clip_against(fa, fb, normal_b, n, ra, rb, max_dist, true); }
-        exact = !curved;
+        exact = fa.count >= 3u && fb.count >= 3u && !curved;
     }
     if (raw_count == 0u || (!exact && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
         push_contact(witness_a, n, witness_sep);
