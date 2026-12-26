@@ -226,29 +226,6 @@ impl Canvas {
         self.rod(a, b, radius, 28, color);
     }
 
-    /// Ball with `segments` sides, for scenes with thousands of them.
-    pub fn bead(&mut self, centre: Vec3, radius: f64, segments: usize, color: Color32) {
-        let rings = (segments / 2).max(2);
-        let point = |i: usize, j: usize| {
-            let (s, c) = (PI * i as f64 / rings as f64).sin_cos();
-            let (v, u) = (TAU * j as f64 / segments as f64).sin_cos();
-            Vec3::new(s * u, c, s * v)
-        };
-        for i in 0..rings {
-            for j in 0..segments {
-                let q = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)].map(|(i, j)| point(i, j));
-                if i + 1 < rings {
-                    let n = [q[0], q[1], q[2]];
-                    self.facet(n.map(|n| centre + n * radius), Some(n), centre, color);
-                }
-                if i > 0 {
-                    let n = [q[0], q[2], q[3]];
-                    self.facet(n.map(|n| centre + n * radius), Some(n), centre, color);
-                }
-            }
-        }
-    }
-
     /// Capped cylinder with `segments` sides.
     pub fn rod(&mut self, a: Vec3, b: Vec3, radius: f64, segments: usize, color: Color32) {
         let axis = (b - a).normalize_or(Vec3::Y);

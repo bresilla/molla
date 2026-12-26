@@ -2,7 +2,7 @@
 
 use crate::harness::Result;
 use molla_math::{Transform, Vec3};
-use molla_sim::runtime::{BodyHandle, ColliderGeometry};
+use molla_sim::runtime::ColliderGeometry;
 use molla_solvers::rigid_world::RigidWorld;
 
 #[derive(Clone, Copy, Debug)]
@@ -15,9 +15,6 @@ pub enum Shape {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Solid {
-    pub body: Option<BodyHandle>,
-    /// Collider index, which sensors report as the shape id.
-    pub shape_id: u32,
     pub pose: Transform,
     pub shape: Shape,
 }
@@ -39,12 +36,6 @@ pub fn solids(world: &RigidWorld) -> Result<Vec<Solid>> {
                 _ => return Err("solids: shape without a closed form".into()),
             };
             Ok(Solid {
-                body: desc.parent,
-                shape_id: world
-                    .scene
-                    .collider_index(handle)
-                    .ok_or("solids: collider without an index")?
-                    .index() as u32,
                 pose: world.scene.collider_world_pose(handle)?,
                 shape,
             })
@@ -111,36 +102,6 @@ impl Solid {
             }
         };
         (enter <= exit && enter >= 0.0).then_some(enter)
-    }
-
-    /// Outward unit normal at a surface point; `None` within `edge` of an edge.
-    pub fn normal(&self, point: Vec3, edge: f64) -> Option<Vec3> {
-        let p = self.pose.inverse_transform_point(point);
-        let local = match self.shape {
-            Shape::Ball(_) => p.normalize(),
-            Shape::Box(h) => {
-                let q = p.abs() - h;
-                let k = (0..3).max_by(|&a, &b| q[a].total_cmp(&q[b]))?;
-                if (0..3).any(|j| j != k && q[j] > -edge) {
-                    return None;
-                }
-                let mut n = Vec3::ZERO;
-                n[k] = p[k].signum();
-                n
-            }
-            Shape::Cylinder(r, h) => {
-                let (radial, axial) = (p.x.hypot(p.z) - r, p.y.abs() - h);
-                if radial.min(axial) > -edge {
-                    return None;
-                }
-                if radial > axial {
-                    Vec3::new(p.x, 0.0, p.z).normalize()
-                } else {
-                    Vec3::Y * p.y.signum()
-                }
-            }
-        };
-        Some(self.pose.rotation * local)
     }
 
     /// Signed distance from a point to the surface, negative inside.
@@ -213,10 +174,6 @@ mod tests {
                         assert!((hit - t).abs() < 1e-3, "{hit} vs {t}");
                         let p = origin + d * hit;
                         assert!(solid.distance(p).abs() < 1e-9);
-                        if let Some(n) = solid.normal(p, 1e-3) {
-                            assert!(n.dot(d) < 0.0);
-                            assert!((solid.distance(p + n * 1e-3) - 1e-3).abs() < 1e-9);
-                        }
                     }
                     None => assert!(t >= 6.0),
                 }
