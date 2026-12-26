@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A wrecking ball swings into a wall of loose bricks.",
     look_for: "the wall stands perfectly still until the ball arrives, then bricks fly and tumble; nothing passes through anything.",
     view: View::Orbit {
-        start: camera([0.35, 1.05, 0.0], 6.2, 0.95, 0.2),
+        start: camera([0.35, 1.05, 0.0], 5.5, 0.95, 0.2),
         rate: 0.03,
     },
     seconds: 6.0,
@@ -25,7 +25,7 @@ pub const SPEC_GPU: Spec = Spec {
     about: "The brick wall on the GPU rigid runtime, with backward-Euler contact normals.",
     look_for: "the wall stands still under its own weight until the ball arrives, then bricks fly and tumble.",
     view: View::Orbit {
-        start: camera([0.35, 1.05, 0.0], 6.2, 0.95, 0.2),
+        start: camera([0.35, 1.05, 0.0], 5.5, 0.95, 0.2),
         rate: 0.03,
     },
     seconds: 10.0,
@@ -322,7 +322,14 @@ impl Scene for BrickWall {
                 return Some(palette::SKY);
             }
             let i = self.bricks.iter().position(|&x| x == b)?;
-            Some(shades[(i + self.layer[i]) % 3])
+            let layer = self.layer[i];
+            let column = i - self.layer.partition_point(|&l| l < layer);
+            let shade = match column {
+                _ if layer % 2 == 0 => column,
+                _ if column < COLUMNS - 1 => column + 2,
+                _ => COLUMNS - column,
+            };
+            Some(shades[shade % 3])
         });
         canvas.text(format!(
             "wall moved before the hit {:7.3} mm",
