@@ -42,6 +42,25 @@ contact's work is then at most zero. The kinetic energy changes by that work
 plus the drives' impulses times the mean of their joint rates before and
 after.
 
+## Velocity of a turning contact
+
+An impact is solved at the pose the substep starts with, from the velocities
+it ends with. Each contact adds the change its velocity makes over the substep
+at constant joint rates, as the
+[contact rows](../sim/featherstone.md#velocity-in-a-contact-row) do. An impact
+stops every contact of its chain at once, so this also reaches the links that
+rest elsewhere. A rod that spins at 80 rad/s on the end of a rod lying on the
+floor shows it, in one substep of 1/1920 s with a light strike at the other
+end. The lying rod should leave the floor at 0.062 m/s:
+
+| | Speed of the lying rod | Energy gained |
+|---|---|---|
+| with the change | 0.114 m/s | -0.037 J |
+| without | 0.402 m/s | +0.028 J |
+
+The rest of the error is first order. The change is taken at the rates before
+the impact, and the impact alters them.
+
 ## Solve
 
 - `validate` checks sizes, finiteness, domains, symmetry and the

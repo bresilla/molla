@@ -513,7 +513,7 @@ impl Stacking {
 
     fn draw_bale(&self, canvas: &mut Canvas, k: usize) {
         let pose = self.body(self.bales[k]);
-        let shade = palette::mix(outdoor::STRAW, outdoor::EARTH, 0.1 * k as f64);
+        let shade = palette::mix(outdoor::STRAW, palette::GRAPHITE, 0.05 * k as f64);
         let flakes = 9;
         for i in 0..flakes {
             let width = BALE.z / flakes as f64;
@@ -559,12 +559,7 @@ impl Scene for Stacking {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        outdoor::ground(
-            canvas,
-            Vec3::new(self.chase.at.x, 0.0, 0.0),
-            90.0,
-            palette::mix(outdoor::GRASS, outdoor::STRAW, 0.45),
-        );
+        canvas.tile = Some(tile::VEHICLE);
         self.draw_tractor(canvas);
         self.draw_loader(canvas);
         for k in 0..3 {

@@ -375,6 +375,33 @@ pub fn taper(
     canvas.quad(high, inside, colour);
 }
 
+/// Height of painted lines and strips, under the tyre marks (m).
+pub const PAINT: f64 = 0.6 * MARK;
+
+/// Painted line on the ground through `points`, `width` wide.
+pub fn paint_line(canvas: &mut Canvas, points: &[Vec3], width: f64, colour: Color32) {
+    for pair in points.windows(2) {
+        let (a, b) = (pair[0].with_y(PAINT), pair[1].with_y(PAINT));
+        let side = Vec3::Y.cross(b - a).normalize_or_zero() * (0.5 * width);
+        if side == Vec3::ZERO {
+            continue;
+        }
+        let ends = [a - side, a + side, b + side, b - side];
+        canvas.quad(ends, 0.5 * (a + b) - Vec3::Y, colour);
+    }
+}
+
+/// Painted rectangle on the ground between the corners `a` and `b`.
+pub fn paint_strip(canvas: &mut Canvas, a: Vec3, b: Vec3, colour: Color32) {
+    let corners = [
+        Vec3::new(a.x, PAINT, a.z),
+        Vec3::new(b.x, PAINT, a.z),
+        Vec3::new(b.x, PAINT, b.z),
+        Vec3::new(a.x, PAINT, b.z),
+    ];
+    canvas.quad(corners, 0.5 * (a + b).with_y(-2.0), colour);
+}
+
 /// Combined slip of a tyre.
 pub fn slip(ratio: f64, angle: f64) -> f64 {
     ratio.hypot(angle.tan())
@@ -448,5 +475,36 @@ mod tests {
             |s: f64| 4.0 * (base[0] + (top[0] - base[0]) * s) * (base[1] + (top[1] - base[1]) * s);
         let exact = height * (area(0.0) + 4.0 * area(0.5) + area(1.0)) / 6.0;
         assert!((volume - exact).abs() < 1e-12, "{volume} {exact}");
+    }
+
+    /// Area of the canvas's triangles, and whether all face up at paint height.
+    fn painted(canvas: &Canvas) -> (f64, bool) {
+        let area = |t: &[Vec3; 3]| 0.5 * (t[1] - t[0]).cross(t[2] - t[0]).length();
+        let up = |t: &[Vec3; 3]| {
+            (t[1] - t[0]).cross(t[2] - t[0]).y > 0.0 && t.iter().all(|p| p.y == PAINT)
+        };
+        let triangles = canvas.triangles.iter().map(|t| t.p);
+        (
+            triangles.clone().map(|t| area(&t)).sum(),
+            triangles.clone().all(|t| up(&t)),
+        )
+    }
+
+    #[test]
+    fn paint_covers_its_strip_and_line_facing_up() {
+        let mut canvas = Canvas::default();
+        let (a, b) = (Vec3::new(1.0, 0.4, -2.0), Vec3::new(4.0, 0.0, 0.5));
+        paint_strip(&mut canvas, a, b, palette::SKY);
+        let (area, up) = painted(&canvas);
+        assert!((area - 3.0 * 2.5).abs() < 1e-12 && up, "{area} {up}");
+        let mut canvas = Canvas::default();
+        let points = [
+            Vec3::ZERO,
+            Vec3::new(3.0, 0.2, 4.0),
+            Vec3::new(3.0, 0.0, 4.0),
+        ];
+        paint_line(&mut canvas, &points, 0.2, palette::SKY);
+        let (area, up) = painted(&canvas);
+        assert!((area - 5.0 * 0.2).abs() < 1e-12 && up, "{area} {up}");
     }
 }

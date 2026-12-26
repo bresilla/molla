@@ -558,16 +558,11 @@ impl Rig {
 
     fn draw_trailer(&self, canvas: &mut Canvas) {
         let pin = self.pin_pose();
-        let shell = Color32::from_rgb(226, 228, 224);
+        let shell = palette::TEAL;
+        let ribs = palette::mix(shell, palette::IVORY, 0.45);
         outdoor::block(canvas, pin, BOX_AT, BOX_HALF, shell);
         let stripe = Vec3::new(BOX_HALF.x - 0.3, 0.16, BOX_HALF.z + 0.012);
-        outdoor::block(
-            canvas,
-            pin,
-            BOX_AT - Vec3::Y * 0.75,
-            stripe,
-            Color32::from_rgb(42, 116, 148),
-        );
+        outdoor::block(canvas, pin, BOX_AT - Vec3::Y * 0.75, stripe, palette::AMBER);
         for i in 0..11 {
             let x = -BOX_HALF.x + 0.02 + i as f64 * 0.97;
             outdoor::block(
@@ -575,7 +570,7 @@ impl Rig {
                 pin,
                 BOX_AT + Vec3::X * x,
                 Vec3::new(0.03, BOX_HALF.y + 0.02, BOX_HALF.z + 0.025),
-                palette::STEEL,
+                ribs,
             );
         }
         outdoor::block(
@@ -608,26 +603,11 @@ impl Rig {
         }
     }
 
-    fn draw_yard(&self, canvas: &mut Canvas, at: Vec3) {
-        let (reach, low) = (Vec3::new(260.0, 0.0, 260.0), at.with_y(-0.06));
-        outdoor::patch(canvas, low - reach, low + reach, outdoor::GRASS);
-        outdoor::patch(
-            canvas,
-            Vec3::new(-60.0, 0.0, -8.0),
-            Vec3::new(170.0, 0.0, 15.0),
-            outdoor::ASPHALT,
-        );
+    fn draw_yard(&self, canvas: &mut Canvas) {
         for z in [-7.6, 14.6] {
-            canvas.quad(
-                [
-                    Vec3::new(-60.0, car::MARK, z - 0.08),
-                    Vec3::new(170.0, car::MARK, z - 0.08),
-                    Vec3::new(170.0, car::MARK, z + 0.08),
-                    Vec3::new(-60.0, car::MARK, z + 0.08),
-                ],
-                Vec3::new(0.0, -1.0, z),
-                palette::IVORY,
-            );
+            let half = Vec3::new(0.0, 0.0, 0.08);
+            let (a, b) = (Vec3::new(-60.0, 0.0, z), Vec3::new(170.0, 0.0, z));
+            car::paint_strip(canvas, a - half, b + half, palette::SKY);
         }
         for i in 0..CONES {
             outdoor::cone(canvas, cone(i), 0.75);
@@ -635,16 +615,9 @@ impl Rig {
         let back = DOCK - (BOX_HALF.x + 4.1 - TRAILER_BASE) - 0.25;
         for side in [-1.0, 1.0] {
             let z = DOCK_LANE + side * 1.75;
-            canvas.quad(
-                [
-                    Vec3::new(back, car::MARK, z - 0.07),
-                    Vec3::new(back + 16.0, car::MARK, z - 0.07),
-                    Vec3::new(back + 16.0, car::MARK, z + 0.07),
-                    Vec3::new(back, car::MARK, z + 0.07),
-                ],
-                Vec3::new(back, -1.0, z),
-                palette::AMBER,
-            );
+            let half = Vec3::new(0.0, 0.0, 0.07);
+            let (a, b) = (Vec3::new(back, 0.0, z), Vec3::new(back + 16.0, 0.0, z));
+            car::paint_strip(canvas, a - half, b + half, palette::AMBER);
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(back - 0.15, 0.75, z)),
                 Vec3::new(0.15, 0.75, 0.3),
@@ -654,7 +627,7 @@ impl Rig {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(back - 3.3, 0.6, DOCK_LANE)),
             Vec3::new(3.0, 0.6, 3.4),
-            outdoor::CONCRETE,
+            palette::mix(palette::GRAPHITE, palette::STEEL, 0.4),
         );
     }
 }
@@ -678,7 +651,8 @@ impl Scene for Rig {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.draw_yard(canvas, self.chase.at);
+        canvas.tile = Some(tile::VEHICLE);
+        self.draw_yard(canvas);
         for (k, colour) in [(0, palette::CORAL), (1, palette::SKY)] {
             for pair in self.trail.windows(2) {
                 let [a, b] = [pair[0][k], pair[1][k]].map(|p| p.with_y(1.5 * car::MARK));

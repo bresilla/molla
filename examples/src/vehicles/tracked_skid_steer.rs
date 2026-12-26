@@ -149,6 +149,7 @@ impl Scene for SkidSteer {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let centre = self.dozer.pose(&self.world).position;
         canvas.focus = Some(Vec3::new(centre.x, 0.5, centre.z));
         for &p in &self.prints {

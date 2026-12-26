@@ -167,10 +167,10 @@ impl Scene for VbdCable {
             PIN.with_y(0.0) - Vec3::Z * 0.25,
             PIN - Vec3::Z * 0.25,
             0.04,
-            palette::STEEL,
+            palette::AMBER,
         );
-        canvas.cylinder(PIN - Vec3::Z * 0.25, PIN, 0.03, palette::STEEL);
-        canvas.ball(PIN, 0.05, palette::GRAPHITE);
+        canvas.cylinder(PIN - Vec3::Z * 0.25, PIN, 0.03, palette::AMBER);
+        canvas.ball(PIN, 0.05, palette::CORAL);
         let points = self.points();
         for (i, pair) in points.windows(2).enumerate() {
             let colour = palette::mix(palette::TEAL, palette::VIOLET, i as f64 / COUNT as f64);
