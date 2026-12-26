@@ -395,7 +395,7 @@ impl Scene for WreckingBall {
             Check::at_least("blocks thrown over 10 cm", self.moved() as f64, 6.0, ""),
             Check::at_most("chain joint separation", self.gap * 1e3, 1.0, "mm"),
         ];
-        checks.extend(self.landings.checks(8));
+        checks.extend(self.landings.checks(8, 8));
         checks
     }
 }

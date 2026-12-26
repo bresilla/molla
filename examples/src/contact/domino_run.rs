@@ -223,7 +223,7 @@ impl Scene for DominoRun {
                 "%",
             ),
         ];
-        checks.extend(self.landings.checks(1));
+        checks.extend(self.landings.checks(2, 0));
         checks
     }
 }

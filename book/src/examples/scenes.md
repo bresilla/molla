@@ -241,9 +241,10 @@ Over 0.2 m/s the solver stops a new contact with an impact; below that, or after
 point is a spring `k` and a damper `c`. Four checks compare a landing with that:
 
 - **Landings not stopped.** A corner that goes under the ground faster than 0.2 m/s closes at
-  less than 0.2 m/s after the substep that meets it. Only boxes that touch nothing but the ground
-  count.
-- **Closing speed left in contact.** The same corners never exceed 0.2 m/s while they stay under.
+  less than 0.2 m/s after the substep that meets it. Every landing counts, also of a box that
+  leans on others or carries them.
+- **Closing speed left in contact.** The corners of a box that touches nothing but the ground
+  never exceed 0.2 m/s while they stay under.
 - **Landing depth over the predicted.** With closing speed `v` when the corner goes under and `s`
   the largest speed left after the substep that meets it, the corner stays above
   `(v + s) h + x(s) + M g / k`. The first term is the way covered until the contact is found and
@@ -254,7 +255,8 @@ point is a spring `k` and a damper `c`. Four checks compare a landing with that:
 - **Contact depth off the lowest corner.** The depth the contacts report equals the depth of the
   lowest corner within 0.001 mm.
 
-The first three leave out loaded boxes, so the general limit of 10 mm on the lowest point stays
+The second and third leave out loaded boxes, and `domino_run` does not use them: its dominoes lean
+on each other as they land. The general limit of 10 mm on the lowest point stays
 for every moving body, taken over every substep in these two scenes.
 
 Until the solver starts an impact for each contact point instead of each pair, `wrecking_ball`
