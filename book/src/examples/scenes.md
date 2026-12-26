@@ -93,6 +93,7 @@ Each scene adds its own invariants:
 | `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass |
 | `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
+| `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
