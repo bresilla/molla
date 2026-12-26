@@ -31,7 +31,7 @@ const WHEEL: DrivenWheel = DrivenWheel {
     slip: 0.5,
     friction: 0.6,
 };
-/// Scene time of the slowed drive, and its slow-motion factor.
+/// Video time of the slowed drive, and its slow-motion factor.
 const DRIVE: f64 = 4.5;
 const SLOW: f64 = 2.0;
 /// Frames of the drive's end averaged into its report.
@@ -41,6 +41,7 @@ struct WheelHeavy {
     sand: Sand,
     id: BodyId,
     surface: f32,
+    /// Video time (s).
     clock: f64,
     stopped: bool,
     reports: Vec<WheelReport>,
@@ -127,6 +128,10 @@ impl WheelHeavy {
 }
 
 impl Scene for WheelHeavy {
+    fn slowdown(&self) -> f64 {
+        if self.clock < DRIVE { SLOW } else { 1.0 }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let driving = self.clock < DRIVE;
         if !driving && !self.stopped {
@@ -140,8 +145,8 @@ impl Scene for WheelHeavy {
             c.angular_velocity = [0.0; 3];
             self.stopped = true;
         }
-        self.clock += dt;
-        self.sand.step(if driving { dt / SLOW } else { dt })?;
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)?;
         if driving {
             let body = self.sand.world.body(self.id).ok_or("wheel body")?;
             let load = self.sand.world.body_load(self.id).ok_or("wheel load")?;

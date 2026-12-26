@@ -174,6 +174,10 @@ impl FootprintFine {
 }
 
 impl Scene for FootprintFine {
+    fn slowdown(&self) -> f64 {
+        if self.time < phases()[2] { SLOW } else { 1.0 }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let [press, hold, lift] = phases();
         let speed = match self.time {
@@ -182,7 +186,6 @@ impl Scene for FootprintFine {
             t if t < lift => SPEED,
             _ => 0.0,
         };
-        let dt = if self.time < lift { dt / SLOW } else { dt };
         let mut stamp = self.stamp();
         stamp.linear_velocity = [0.0, speed, 0.0];
         self.sand.world.set_colliders(&[stamp])?;
