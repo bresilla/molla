@@ -264,6 +264,35 @@ The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice tha
 the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
 unlimited friction the scene would miss by 3.4 deg and fail the limit.
 
+## How much sand the excavator's pit is missing
+
+`sand_excavator` weighs the lifted sand twice: by the load on the arm, and by the volume
+missing from the bed. In the filmed run the arm load is within 0.5 % of the 50.4 kg of sand in
+the bucket, and the bed is missing 44.1 kg, 12.5 % less. The gap comes from reading a volume
+off grains:
+
+- The surface of each 40 mm column is the lowest height at which a 40 mm cube holds less than
+  half the solid fraction of the settled bed. Times the bulk density of the bed, that gives a
+  mass. Falling grains do not count as surface.
+- The bed settles a little while the bucket works. The scene measures
+  that at the far end and takes it off everywhere, also under the pit and the heap, where the
+  sand settles less.
+
+An earlier run with nearly the same load, counted grain by grain in the simulated half of the
+bed (kg, sand gone from each part):
+
+| part | volume reading | grains gone |
+|---|---|---|
+| pit | 35.1 | 35.8 |
+| heap | -9.8 | -9.9 |
+| rest of the bed | 2.9 | -0.8 |
+| whole bed, before the settling is taken off | 28.2 | 25.1 |
+
+Pit and heap are read to within 0.7 kg. The rest of the bed looks 3.7 kg emptier than it is,
+and the correction for settling, 5.3 kg, takes off more than that. Reading the same grains with
+cubes of 50, 60 and 80 mm gives 14, 14 and 9 % too little, so the size of the cube moves the
+result by about 5 points; the 40 mm of the scene gave 9 %. The limit of the check is 15 %.
+
 ## Adding a scene
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
