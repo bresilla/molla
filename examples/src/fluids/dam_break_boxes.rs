@@ -7,7 +7,7 @@ use molla_solvers::{SphConfig, SphSimulation, box_tank_walls};
 
 pub const SPEC: Spec = Spec {
     name: "dam_break_boxes",
-    about: "A water column collapses onto a shallow pool with four light crates (GPU DFSPH, RigidWorld).",
+    about: "A water column collapses onto a shallow pool with four light crates, simulated on the GPU.",
     look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
         start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),

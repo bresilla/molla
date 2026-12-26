@@ -225,7 +225,7 @@ impl Sand {
     pub fn draw_grains(&self, canvas: &mut Canvas, view: GrainView) {
         let cfg = self.world.config();
         let cell = f64::from(cfg.cell_size);
-        let radius = 0.68 * f64::from(cfg.particle_spacing());
+        let radius = 0.74 * f64::from(cfg.particle_spacing());
         let min = cfg.domain_min.map(f64::from);
         let dims: [usize; 3] = std::array::from_fn(|a| {
             ((f64::from(cfg.domain_max[a]) - min[a]) / cell).ceil() as usize + 1

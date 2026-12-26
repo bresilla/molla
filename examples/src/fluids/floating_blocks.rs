@@ -5,7 +5,7 @@ use molla_solvers::coupling::SphRigid;
 
 pub const SPEC: Spec = Spec {
     name: "floating_blocks",
-    about: "Blocks of 200, 400, 600, 800 and 1500 kg/m^3 drop into a pool (GPU DFSPH, RigidWorld).",
+    about: "Blocks of 200, 400, 600, 800 and 1500 kg/m^3 drop into a pool, simulated on the GPU.",
     look_for: "the splash rocks the pool, four blocks bob up and settle each at its own depth, as deep as Archimedes says, and the fifth sinks to the floor.",
     view: View::Orbit {
         start: camera([0.6, 0.28, 0.27], 1.75, 0.22, 0.3),
@@ -140,7 +140,7 @@ impl Scene for Blocks {
         canvas.text("kg/m^3   submerged   Archimedes");
         let level = self.level();
         for (i, pose) in self.poses().iter().enumerate() {
-            let depth = level - (pose.position.y - HALF.y);
+            let depth = (level - (pose.position.y - HALF.y)).max(0.0);
             canvas.text(if DENSITY[i] < 1000.0 {
                 format!(
                     "{:6.0}   {:6.0} mm   {:6.0} mm",
