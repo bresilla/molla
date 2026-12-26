@@ -375,7 +375,10 @@ mod tests {
         );
         assert_eq!(thick.boundary_viscosity, thick.viscosity);
         assert_eq!(thick.h, 0.01);
-        assert_eq!(thick.particle_mass, SphConfig::water().with_spacing(0.01).particle_mass);
+        assert_eq!(
+            thick.particle_mass,
+            SphConfig::water().with_spacing(0.01).particle_mass
+        );
         assert_eq!(SphConfig::water().viscosity, 1e-6);
     }
 }

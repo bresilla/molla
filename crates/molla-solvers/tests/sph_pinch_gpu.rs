@@ -55,7 +55,13 @@ impl Crate {
     }
 
     /// Twist after the impulse `j` from `start` under `gravity` over `dt`.
-    fn answer(self, start: SpatialVector, j: SpatialVector, gravity: Vec3, dt: f64) -> SpatialVector {
+    fn answer(
+        self,
+        start: SpatialVector,
+        j: SpatialVector,
+        gravity: Vec3,
+        dt: f64,
+    ) -> SpatialVector {
         SpatialVector::new(
             start.linear + gravity * dt + j.linear / self.mass(),
             start.angular + j.angular / self.inertia(),
@@ -200,7 +206,12 @@ struct Pinch {
 }
 
 fn pinch(engine: &Engine, p: Pinch) -> PinchRun {
-    let Pinch { sheet, rounds, most, apart } = p;
+    let Pinch {
+        sheet,
+        rounds,
+        most,
+        apart,
+    } = p;
     let s = PINCH_SPACING;
     let cfg = SphConfig {
         gravity: [0.0; 3],
@@ -220,13 +231,22 @@ fn pinch(engine: &Engine, p: Pinch) -> PinchRun {
     };
     let tolerance = f64::from(settings.max_density_error) * h / f64::from(PINCH_DT);
     let mut sim = SphSimulation::new(engine, cfg).unwrap();
-    sim.set_pressure_solver(PressureSolver::Dfsph(settings)).unwrap();
+    sim.set_pressure_solver(PressureSolver::Dfsph(settings))
+        .unwrap();
     let c = PINCH_CRATE;
     let x0 = c.half.x - BOUNDARY_INSET * f64::from(s) + f64::from(s);
     let v0 = 0.5 * CLOSING;
     let bodies = vec![
-        c.body(Vec3::new(-x0, 0.0, 0.0), Vec3::new(v0, 0.0, 0.0), f64::from(s)),
-        c.body(Vec3::new(x0, 0.0, 0.0), Vec3::new(-v0, 0.0, 0.0), f64::from(s)),
+        c.body(
+            Vec3::new(-x0, 0.0, 0.0),
+            Vec3::new(v0, 0.0, 0.0),
+            f64::from(s),
+        ),
+        c.body(
+            Vec3::new(x0, 0.0, 0.0),
+            Vec3::new(-v0, 0.0, 0.0),
+            f64::from(s),
+        ),
     ];
     let fluid: Vec<[f32; 3]> = (-sheet..=sheet)
         .flat_map(|j| (-sheet..=sheet).map(move |k| [0.1 * s, j as f32 * s, k as f32 * s]))
@@ -238,7 +258,9 @@ fn pinch(engine: &Engine, p: Pinch) -> PinchRun {
         let (vel, _, kinetic) = fluid_state(engine, sim);
         let ke = m * kinetic + (0..2).map(|i| c.kinetic(sim.body(i))).sum::<f64>();
         let p = vel.iter().map(|v| *v * m).sum::<Vec3>()
-            + (0..2).map(|i| sim.body(i).linear_velocity * c.mass()).sum::<Vec3>();
+            + (0..2)
+                .map(|i| sim.body(i).linear_velocity * c.mass())
+                .sum::<Vec3>();
         (ke, p)
     };
     let (ke0, p0) = total(&mut sim);
@@ -316,11 +338,22 @@ fn crates_closing_on_caught_water_get_back_no_more_energy_than_they_brought() {
     let mut failed = Vec::new();
     for (sheet, rounds) in [(0, 0), (2, 0), (0, 4), (2, 4)] {
         let apart = None;
-        let run = pinch(&engine, Pinch { sheet, rounds, most, apart });
+        let run = pinch(
+            &engine,
+            Pinch {
+                sheet,
+                rounds,
+                most,
+                apart,
+            },
+        );
         let peak = run.ratios.iter().cloned().fold(0.0, f64::max);
         let end = *run.ratios.last().unwrap();
         let lagged = if rounds == 0 {
-            run.lags.iter().filter(|l| l.off > 1.0 + 1e-9 && !l.unsettled).count()
+            run.lags
+                .iter()
+                .filter(|l| l.off > 1.0 + 1e-9 && !l.unsettled)
+                .count()
         } else {
             0
         };
@@ -347,7 +380,15 @@ fn crates_closing_on_caught_water_get_back_no_more_energy_than_they_brought() {
 fn a_pinch_capped_at_one_iteration_counts_its_steps_unsettled() {
     let engine = engine();
     let most = 1;
-    let run = pinch(&engine, Pinch { sheet: 2, rounds: 0, most, apart: None });
+    let run = pinch(
+        &engine,
+        Pinch {
+            sheet: 2,
+            rounds: 0,
+            most,
+            apart: None,
+        },
+    );
     let unsettled: Vec<&Lag> = run.lags.iter().filter(|l| l.unsettled).collect();
     println!(
         "capped pinch: {} steps unsettled, {} resumes, the most twist change left {:.3} tolerances",
@@ -355,10 +396,18 @@ fn a_pinch_capped_at_one_iteration_counts_its_steps_unsettled() {
         run.stats.resumes,
         run.lags.iter().map(|l| l.off).fold(0.0, f64::max)
     );
-    assert!(!unsettled.is_empty(), "no step of the capped pinch was counted unsettled");
+    assert!(
+        !unsettled.is_empty(),
+        "no step of the capped pinch was counted unsettled"
+    );
     assert_eq!(run.stats.unsettled as usize, unsettled.len());
     for l in &run.lags {
-        assert_eq!(l.unsettled, l.off > 1.0, "a step off by {:.3} tolerances", l.off);
+        assert_eq!(
+            l.unsettled,
+            l.off > 1.0,
+            "a step off by {:.3} tolerances",
+            l.off
+        );
     }
     assert!(unsettled.iter().all(|l| l.iterations == most));
 }
@@ -408,8 +457,17 @@ fn released(engine: &Engine, r: Release) -> (Vec<f64>, f64, u32) {
     let clear = c.half + Vec3::splat(0.25 * f64::from(s));
     let n = |k: usize| (TANK[k] / s).round() as i32;
     let fluid: Vec<[f32; 3]> = (0..n(0))
-        .flat_map(|ix| (0..(DEPTH / s).round() as i32).flat_map(move |iy| (0..n(2)).map(move |iz| (ix, iy, iz))))
-        .map(|(ix, iy, iz)| [(ix as f32 + 0.5) * s, (iy as f32 + 0.5) * s, (iz as f32 + 0.5) * s])
+        .flat_map(|ix| {
+            (0..(DEPTH / s).round() as i32)
+                .flat_map(move |iy| (0..n(2)).map(move |iz| (ix, iy, iz)))
+        })
+        .map(|(ix, iy, iz)| {
+            [
+                (ix as f32 + 0.5) * s,
+                (iy as f32 + 0.5) * s,
+                (iz as f32 + 0.5) * s,
+            ]
+        })
         .filter(|p| {
             let q = Vec3::new(p[0] as f64, p[1] as f64, p[2] as f64) - centre;
             (0..3).any(|k| q[k].abs() > clear[k])
@@ -433,7 +491,8 @@ fn released(engine: &Engine, r: Release) -> (Vec<f64>, f64, u32) {
             .unwrap();
     }
     let queue = engine.queue().unwrap();
-    sim.set_fluid_velocities(queue, &vec![[0.0; 3]; fluid.len()]).unwrap();
+    sim.set_fluid_velocities(queue, &vec![[0.0; 3]; fluid.len()])
+        .unwrap();
     if r.free {
         sim.body_mut(0).inverse_mass = free_mass;
         sim.body_mut(0).inverse_inertia = free_inertia;
@@ -473,8 +532,18 @@ fn light_and_dense_crates_let_go_in_water_gain_no_energy() {
     let afloat = f64::from(DEPTH) - 0.1 * 2.0 * 0.03;
     let runs = [
         ("floating at a tenth of water's density", 100.0, afloat, 0.5),
-        ("dropped at a tenth of water's density", 100.0, f64::from(DEPTH) + DROP, 0.5),
-        ("dropped at 2.5 times water's density", 2500.0, f64::from(DEPTH) + DROP, 0.25),
+        (
+            "dropped at a tenth of water's density",
+            100.0,
+            f64::from(DEPTH) + DROP,
+            0.5,
+        ),
+        (
+            "dropped at 2.5 times water's density",
+            2500.0,
+            f64::from(DEPTH) + DROP,
+            0.25,
+        ),
     ];
     let mut failed = Vec::new();
     for (name, density, bottom, seconds) in runs {
@@ -492,7 +561,10 @@ fn light_and_dense_crates_let_go_in_water_gain_no_energy() {
             failed.push((name, most, iterations));
         }
     }
-    assert!(failed.is_empty(), "crate, energy gained over m g DROP, iterations: {failed:?}");
+    assert!(
+        failed.is_empty(),
+        "crate, energy gained over m g DROP, iterations: {failed:?}"
+    );
 }
 
 #[test]
@@ -504,7 +576,12 @@ fn crates_parting_from_pressed_water_resume_their_solve_and_settle() {
     let mut failed = Vec::new();
     for sheet in [0, 2] {
         for speed in [0.05, 0.1, 0.2, 0.4] {
-            let p = Pinch { sheet, rounds: 0, most, apart: Some(speed) };
+            let p = Pinch {
+                sheet,
+                rounds: 0,
+                most,
+                apart: Some(speed),
+            };
             let run = pinch(&engine, p);
             let off = run.lags.iter().map(|l| l.off).fold(0.0, f64::max);
             let miscounted = run

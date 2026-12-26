@@ -46,8 +46,8 @@ use crate::compute::Engine;
 use crate::core::{Error, Result};
 use crate::math::{Mat3, SpatialVector, Vec3};
 pub use crate::sph_scene::{
-    BOUNDARY_INSET, SphConfig, SphRigidBody, SphWrench, box_tank_walls, surface_box,
-    VISCOUS_STEP, surface_capsule, surface_cylinder, surface_sphere,
+    BOUNDARY_INSET, SphConfig, SphRigidBody, SphWrench, VISCOUS_STEP, box_tank_walls, surface_box,
+    surface_capsule, surface_cylinder, surface_sphere,
 };
 use bytemuck::{Pod, Zeroable};
 
@@ -832,7 +832,11 @@ impl SphSimulation {
     }
 
     /// Set the velocity of every fluid particle, in the order the scene placed them.
-    pub fn set_fluid_velocities(&mut self, queue: &wgpu::Queue, velocities: &[[f32; 3]]) -> Result<()> {
+    pub fn set_fluid_velocities(
+        &mut self,
+        queue: &wgpu::Queue,
+        velocities: &[[f32; 3]],
+    ) -> Result<()> {
         if velocities.len() != self.n_fluid as usize {
             return Err(Error::Gpu(format!(
                 "set_fluid_velocities: {} velocities for {} fluid particles",
@@ -1585,7 +1589,11 @@ impl SphSimulation {
             label: Some("molla::sph read_forces"),
         });
         encoder.copy_buffer_to_buffer(
-            if couples { &self.p_couple } else { &self.p_force },
+            if couples {
+                &self.p_couple
+            } else {
+                &self.p_force
+            },
             self.n_fluid as u64 * 16,
             &self.stage_pos,
             0,

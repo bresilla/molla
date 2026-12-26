@@ -720,7 +720,7 @@ mod tests {
         oracle.vel[1] = [0.1, -0.05, 0.02];
         oracle.spin[1] = [0.4, -1.0, 2.0];
         let r = norm(oracle.pos[0]);
-        let reach = oracle.pos[0].map(|x| BOUNDARY_INSET * h * x / r);
+        let reach = oracle.pos[0].map(|x| BOUNDARY_INSET * f64::from(cfg.h) * x / r);
         let turn = cross(oracle.spin[1], reach);
         oracle.vel[0] = std::array::from_fn(|k| oracle.vel[1][k] + turn[k]);
         let along = norm(oracle.compute_accels()[0]);
@@ -746,7 +746,11 @@ mod tests {
         let wall = lattice([0.0, 0.0, -BOUNDARY_INSET * h], [16, 16, 1], 0.6 * h);
         let mut oracle = SphOracle::from_config(&cfg, &pos, &wall);
         for (v, p) in oracle.vel.iter_mut().zip(&pos) {
-            *v = [(17.0 * p[0]).sin(), (11.0 * p[1] + 1.0).cos(), (7.0 * p[0] + 13.0 * p[1]).sin()];
+            *v = [
+                (17.0 * p[0]).sin(),
+                (11.0 * p[1] + 1.0).cos(),
+                (7.0 * p[0] + 13.0 * p[1]).sin(),
+            ];
         }
         let centre = [0.2, 0.15, -0.3];
         let spin = [0.7, -1.3, 2.1];
@@ -765,7 +769,11 @@ mod tests {
         let mut total = [0.0; 3];
         let mut scale = 0.0;
         for (i, a) in accel.iter().enumerate() {
-            let f = if i < pos.len() { a.map(|x| oracle.mass * x) } else { *a };
+            let f = if i < pos.len() {
+                a.map(|x| oracle.mass * x)
+            } else {
+                *a
+            };
             let m = cross(sub(oracle.pos[i], o), f);
             scale += norm(m);
             for k in 0..3 {

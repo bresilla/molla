@@ -108,12 +108,17 @@ fn taylor_green(engine: &Engine, cfg: SphConfig, v: Vortex) -> Decay {
         .iter()
         .map(|&p| {
             let m = mode(p, k);
-            [(v.speed as f64 * m[0]) as f32, (v.speed as f64 * m[1]) as f32, 0.0]
+            [
+                (v.speed as f64 * m[0]) as f32,
+                (v.speed as f64 * m[1]) as f32,
+                0.0,
+            ]
         })
         .collect();
     let mut sim = dfsph(engine, cfg);
     sim.set_scene(&queue, &fluid, &walls).expect("scene");
-    sim.set_fluid_velocities(&queue, &start).expect("velocities");
+    sim.set_fluid_velocities(&queue, &start)
+        .expect("velocities");
     let frames = 40;
     let per = ((v.seconds / v.dt) as u32 / frames).max(1);
     let mut amplitude = Vec::new();
@@ -449,11 +454,18 @@ fn couette_flow_turns_the_cylinder_with_the_exact_torque() {
             c.particles
         );
         let row = |f: fn(&(f64, f64)) -> f64| {
-            c.bins.iter().map(|b| format!("{:.3}", f(b))).collect::<Vec<_>>().join(" ")
+            c.bins
+                .iter()
+                .map(|b| format!("{:.3}", f(b)))
+                .collect::<Vec<_>>()
+                .join(" ")
         };
         println!("  measured {}\n  exact    {}", row(|b| b.0), row(|b| b.1));
         if (c.torque / exact - 1.0).abs() > TORQUE_TOLERANCE {
-            misses.push(format!("nu {nu:.1e}: torque {:.4e} N m, exact {exact:.4e}", c.torque));
+            misses.push(format!(
+                "nu {nu:.1e}: torque {:.4e} N m, exact {exact:.4e}",
+                c.torque
+            ));
         }
         if c.profile_error > PROFILE_TOLERANCE {
             misses.push(format!(
@@ -482,7 +494,8 @@ fn a_step_past_the_viscous_limit_is_refused_by_name() {
     let walls = box_tank_walls([0.0; 3], [0.2, 0.2, 0.2], s);
     let mut sim = dfsph(&engine, cfg);
     sim.set_scene(&queue, &fluid, &walls).expect("scene");
-    sim.step_n(&engine, 0.99 * limit, 2).expect("a step inside the limit");
+    sim.step_n(&engine, 0.99 * limit, 2)
+        .expect("a step inside the limit");
     let refused = sim
         .step_n(&engine, 1.01 * limit, 1)
         .expect_err("a step past the viscous limit ran");
@@ -528,28 +541,39 @@ fn sparse_box(engine: &Engine, s: f32) -> (SphSimulation, Vec3) {
     body.inverse_mass = 1.0 / mass;
     body.inverse_inertia = Mat3::from_diagonal(Vec3::splat(6.0 / (mass * 0.01)));
     let mut sim = dfsph(engine, cfg);
-    sim.set_fsi_scene(&queue, &fluid, &[], vec![body]).expect("scene");
+    sim.set_fsi_scene(&queue, &fluid, &[], vec![body])
+        .expect("scene");
     let speed: Vec<[f32; 3]> = fluid
         .iter()
         .map(|p| {
             let v = |a: f32| 0.05 * a.sin();
-            [v(170.0 * p[0] + 3.0), v(110.0 * p[1] - 1.0), v(70.0 * p[2] + 2.0)]
+            [
+                v(170.0 * p[0] + 3.0),
+                v(110.0 * p[1] - 1.0),
+                v(70.0 * p[2] + 2.0),
+            ]
         })
         .collect();
-    sim.set_fluid_velocities(&queue, &speed).expect("velocities");
+    sim.set_fluid_velocities(&queue, &speed)
+        .expect("velocities");
     (sim, centre)
 }
 
 /// Linear momentum of the fluid, and its angular momentum about `centre`.
 fn fluid_momentum(engine: &Engine, sim: &mut SphSimulation, centre: Vec3) -> (Vec3, Vec3) {
-    let (device, queue) = (engine.device().unwrap().clone(), engine.queue().unwrap().clone());
+    let (device, queue) = (
+        engine.device().unwrap().clone(),
+        engine.queue().unwrap().clone(),
+    );
     let pos = sim.read_positions_with(&device, &queue).expect("pos");
     let vel = sim.read_velocities_with(&device, &queue).expect("vel");
     let m = f64::from(sim.config().particle_mass);
     let v3 = |p: [f32; 3]| Vec3::new(f64::from(p[0]), f64::from(p[1]), f64::from(p[2]));
-    pos.iter().zip(&vel).fold((Vec3::ZERO, Vec3::ZERO), |(p, l), (x, v)| {
-        (p + v3(*v) * m, l + (v3(*x) - centre).cross(v3(*v)) * m)
-    })
+    pos.iter()
+        .zip(&vel)
+        .fold((Vec3::ZERO, Vec3::ZERO), |(p, l), (x, v)| {
+            (p + v3(*v) * m, l + (v3(*x) - centre).cross(v3(*v)) * m)
+        })
 }
 
 #[test]
@@ -572,7 +596,8 @@ fn the_wall_viscosity_keeps_the_angular_momentum_of_fluid_and_body() {
                     start.angular + body.inverse_inertia * j[0].angular,
                 )])
             };
-            sim.step_coupled(&engine, dt, &mut answer).expect("coupled step")
+            sim.step_coupled(&engine, dt, &mut answer)
+                .expect("coupled step")
         } else {
             sim.step_fsi(&engine, dt, 1).expect("driven step")
         };
@@ -581,16 +606,30 @@ fn the_wall_viscosity_keeps_the_angular_momentum_of_fluid_and_body() {
         let (dp, dl) = (p1 - p0, l1 - l0);
         let jp = wrench[0].force * dt64;
         let jl = wrench[0].torque * dt64 + (centre - about).cross(jp);
-        let body = if free { "free body, coupled step" } else { "driven body, fsi step" };
-        let point = if corner { "the domain's corner" } else { "its centre" };
+        let body = if free {
+            "free body, coupled step"
+        } else {
+            "driven body, fsi step"
+        };
+        let point = if corner {
+            "the domain's corner"
+        } else {
+            "its centre"
+        };
         let name = format!("{body}, about {point}");
         println!(
             "{name}: fluid gains {dl:?} N m s of angular momentum, the body loses {:?}; \
              linear {dp:?} against {:?}",
             -jl, -jp
         );
-        if (dl + jl).length() > SPIN_BALANCE * dl.length() || (dp + jp).length() > SPIN_BALANCE * dp.length() {
-            misses.push(format!("{name}: angular off by {:.3e}, linear by {:.3e}", (dl + jl).length() / dl.length(), (dp + jp).length() / dp.length()));
+        if (dl + jl).length() > SPIN_BALANCE * dl.length()
+            || (dp + jp).length() > SPIN_BALANCE * dp.length()
+        {
+            misses.push(format!(
+                "{name}: angular off by {:.3e}, linear by {:.3e}",
+                (dl + jl).length() / dl.length(),
+                (dp + jp).length() / dp.length()
+            ));
         }
     }
     assert!(misses.is_empty(), "{misses:?}");

@@ -2,6 +2,8 @@
 
 `SphSimulation::step_coupled` couples a DFSPH fluid to rigid bodies that another solver moves. The density solve runs on the GPU. The `rigid` callback answers on the host with each body's twist for the fluid's impulse on it.
 
+`step_coupled` refuses `DfsphSettings::position_shift` by name for now: the shifted density solve gives the bodies no reaction (see [position shift](sph_viscosity.md#position-shift)).
+
 ## Rounds
 
 With `coupling_rounds` set to 0, the solve asks `rigid` in every density iteration.
