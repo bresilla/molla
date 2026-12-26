@@ -76,7 +76,7 @@ impl Solid {
             let s = ((t - a) / (b - a)).clamp(0.0, 1.0);
             s * s * (3.0 - 2.0 * s)
         };
-        if t < 4.5 || t > 14.0 {
+        if !(4.5..=14.0).contains(&t) {
             let t = if t > 14.0 { 4.4 - (t - 14.0) * 2.1 } else { t };
             let k = usize::from(t > blocks[1].0);
             let (a, b) = (blocks[k], blocks[k + 1]);
@@ -524,16 +524,17 @@ impl Scene for Morph {
 mod tests {
     use super::*;
 
-    /// Midpoint-rule volume of the negative set.
+    /// Midpoint-rule volume of the negative set on a grid tilted against its flat faces.
     fn counted(solid: Solid) -> f64 {
         let n = 160;
         let cell = 2.0 / f64::from(n);
         let at = |i: i32| (f64::from(i) + 0.5) * cell - 1.0;
+        let tilt = Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.4);
         let mut inside = 0_u32;
         for i in 0..n {
             for j in 0..n {
                 for k in 0..n {
-                    let p = Vec3::new(at(i), at(j), at(k));
+                    let p = tilt * Vec3::new(at(i), at(j), at(k));
                     inside += u32::from(solid.field(p) < 0.0);
                 }
             }

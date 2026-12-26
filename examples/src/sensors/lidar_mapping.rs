@@ -15,7 +15,7 @@ pub const SPEC: Spec = Spec {
     about: "A rover on a set path maps a yard with a 32-beam LiDAR and known poses.",
     look_for: "the sweep of laser hits runs around the yard on the left while the point cloud on the right fills in; walls, tanks and trees appear as the rover first sees them, and the holes behind them close as it drives past.",
     view: View::Orbit {
-        start: camera([0.0, 0.8, 0.0], 25.0, 0.55, 0.62),
+        start: camera([-1.0, 0.8, 0.6], 28.0, 0.55, 0.62),
         rate: 0.03,
     },
     seconds: 16.0,

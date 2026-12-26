@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A survey vehicle sweeps a seabed in three lanes and stitches its side-scan into a map.",
     look_for: "each pass adds a strip to the map on the right and fills the blind band under the previous one; the wreck, the pipe, the rocks and the posts stand out bright with black shadows pointing away from the vehicle, and the measured shadow lengths give the height of each post.",
     view: View::Orbit {
-        start: camera([0.0, -2.0, 0.0], 32.0, 0.45, 0.72),
+        start: camera([0.0, -1.0, 0.0], 27.0, 0.45, 0.6),
         rate: 0.03,
     },
     seconds: 15.0,
@@ -83,8 +83,8 @@ fn route(t: f64) -> (Vec3, f64, Option<usize>) {
     let lane = ((t / (line + turn)) as usize).min(2);
     let s = t - lane as f64 * (line + turn);
     let z = (lane as f64 - 1.0) * LANE;
-    let side = if lane % 2 == 0 { 1.0 } else { -1.0 };
-    let heading = if lane % 2 == 0 { 0.0 } else { PI };
+    let side = if lane.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let heading = if lane.is_multiple_of(2) { 0.0 } else { PI };
     if s <= line || lane == 2 {
         let x = side * (s * SPEED - RUN);
         return (
@@ -126,7 +126,7 @@ fn build() -> Result<Box<dyn Scene>> {
     // Mean level of bare sand per range bin
     let mut bare = RigidWorld::new()?;
     rigid::ground(&mut bare, 0.0)?;
-    let mut sonar = SideScan::new(sonar_spec.clone(), DEPRESSION, 90)?;
+    let mut sonar = SideScan::new(sonar_spec, DEPRESSION, 90)?;
     let mut power = vec![0.0; sonar_spec.bins as usize];
     let trials = 60;
     for i in 0..trials {
@@ -224,7 +224,7 @@ fn build() -> Result<Box<dyn Scene>> {
         world,
         surfaces,
         caster,
-        sonar: SideScan::new(sonar_spec.clone(), DEPRESSION, 91)?,
+        sonar: SideScan::new(sonar_spec, DEPRESSION, 91)?,
         time: 0.0,
         pose: Transform::IDENTITY,
         lane: Some(0),
@@ -529,7 +529,7 @@ impl Scene for Survey {
     fn draw(&self, canvas: &mut Canvas) {
         let sand = Color32::from_rgb(150, 128, 92);
         let bed = Transform::from_translation(Vec3::Y * 0.004);
-        canvas.cuboid(bed, Vec3::new(MAP.0 + 3.0, 0.004, MAP.1 + 1.0), sand);
+        canvas.cuboid(bed, Vec3::new(80.0, 0.004, 80.0), sand);
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
