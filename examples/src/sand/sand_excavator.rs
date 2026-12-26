@@ -347,11 +347,9 @@ impl Scene for Excavator {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0]],
-                solid: &[],
-                mirror: false,
+                ..Default::default()
             },
         );
         canvas.text(format!("draught      {:6.0} N", self.draught.round() + 0.0));

@@ -294,11 +294,10 @@ impl Scene for Plough {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
-                solid: &[],
                 mirror: true,
+                ..Default::default()
             },
         );
         if let Some(d) = self.draught.last() {

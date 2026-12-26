@@ -202,11 +202,9 @@ impl Scene for Avalanche {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[1, 0], [2, 0]],
-                solid: &[],
-                mirror: false,
+                ..Default::default()
             },
         );
         canvas.text(format!("tilt        {:5.1} deg", angle.to_degrees()));

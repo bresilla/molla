@@ -59,22 +59,32 @@ pub struct Subject {
 impl Subject {
     /// Subject of `canvas` seen from `camera`.
     pub fn of(camera: &Camera, canvas: &Canvas) -> Self {
-        let all = 0..canvas.triangles.len();
-        Self::parts(camera, canvas, std::slice::from_ref(&all))
+        let (all, grains) = (0..canvas.triangles.len(), 0..canvas.grains.len());
+        let one = std::slice::from_ref;
+        Self::parts(camera, canvas, one(&all), one(&grains))
     }
 
     /// The marked hero of `canvas` alone, if it has one.
     pub fn hero(camera: &Camera, canvas: &Canvas) -> Option<Self> {
-        (!canvas.heroes.is_empty()).then(|| Self::parts(camera, canvas, &canvas.heroes))
+        (!canvas.heroes.is_empty())
+            .then(|| Self::parts(camera, canvas, &canvas.heroes, &canvas.grain_heroes))
     }
 
-    /// Subject among the triangles in `parts`, which are in rising order.
-    fn parts(camera: &Camera, canvas: &Canvas, parts: &[Range<usize>]) -> Self {
+    /// Subject among the triangles in `parts` and the grains in `balls`, both in rising order.
+    fn parts(
+        camera: &Camera,
+        canvas: &Canvas,
+        parts: &[Range<usize>],
+        balls: &[Range<usize>],
+    ) -> Self {
         let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
         let view = Rect::from_min_max(pos2(0.0, 0.0), pos2(WIDTH as f32 * share, HEIGHT as f32));
         let [columns, rows] = CELLS.map(|n| n * SPAN);
-        let mut cells = vec![0.0; columns * rows];
-        let mut far = 0.0;
+        let mut subject = Self {
+            view,
+            cells: vec![0.0; columns * rows],
+            far: 0.0,
+        };
         let mut notes = canvas.notes.iter().peekable();
         for i in parts.iter().cloned().flatten() {
             let t = &canvas.triangles[i];
@@ -83,62 +93,83 @@ impl Subject {
                 continue;
             }
             let floor = t.material == TILES || t.material == TILED;
-            if floor || t.p.iter().all(|p| p.y.abs() <= GROUND) {
-                continue;
-            }
-            let projected = t.p.map(|p| camera.project(p, view));
-            let mut stray = || far += far_cells(camera, view, t.p);
-            if projected.iter().any(|(_, depth)| *depth < 0.05) {
-                stray();
-                continue;
-            }
-            let margin = CELLS.map(|n| (n * (SPAN / 2)) as f64);
-            let at = projected.map(|(p, _)| {
-                [
-                    f64::from(p.x / view.width()) * CELLS[0] as f64 + margin[0],
-                    f64::from(p.y / view.height()) * CELLS[1] as f64 + margin[1],
-                ]
-            });
-            let span = |axis: usize, count: usize| {
-                let values = at.map(|p| p[axis]);
-                let low = values.iter().copied().fold(f64::INFINITY, f64::min);
-                let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                (low < count as f64 && high >= 0.0)
-                    .then(|| (low.max(0.0) as usize)..=(high.min(count as f64 - 1.0) as usize))
-            };
-            let (Some(across), Some(down)) = (span(0, columns), span(1, rows)) else {
-                stray();
-                continue;
-            };
-            let middles = || {
-                let across = across.clone();
-                down.clone()
-                    .flat_map(move |row| across.clone().map(move |column| (column, row)))
-                    .filter(|&(c, r)| inside(at, [c as f64 + 0.5, r as f64 + 0.5]))
-            };
-            let count = middles().count();
-            if count > 0 && thickness(at) >= 1.0 {
-                for (column, row) in middles() {
-                    cells[row * columns + column] = 1.0;
-                }
-                continue;
-            }
-            // Thin or small: spread the area, half of it for each side of the body
-            let mut add = |cell: usize, count: usize| {
-                cells[cell] = (cells[cell] + (0.5 * area(at) / count as f64) as f32).min(1.0);
-            };
-            if count > 0 {
-                middles().for_each(|(column, row)| add(row * columns + column, count));
-            } else {
-                let count = across.clone().count() * down.clone().count();
-                for row in down.clone() {
-                    across
-                        .clone()
-                        .for_each(|column| add(row * columns + column, count));
-                }
+            if !floor && t.p.iter().any(|p| p.y.abs() > GROUND) {
+                subject.cover(camera, t.p);
             }
         }
-        Self { view, cells, far }
+        let mut notes = canvas.grain_notes.iter().peekable();
+        let toward = -camera.ray(view.center(), view).1;
+        for i in balls.iter().cloned().flatten() {
+            let grain = &canvas.grains[i];
+            while notes.next_if(|n| n.end <= i).is_some() {}
+            let (p, radius) = (
+                Vec3::from_array(grain.position.map(f64::from)),
+                f64::from(grain.radius),
+            );
+            if notes.peek().is_some_and(|n| n.contains(&i)) || p.y + radius <= GROUND {
+                continue;
+            }
+            subject.cover(camera, facing(p, radius, toward));
+        }
+        subject
+    }
+
+    /// Add the triangle `p` to the cells it covers.
+    fn cover(&mut self, camera: &Camera, p: [Vec3; 3]) {
+        let [columns, rows] = CELLS.map(|n| n * SPAN);
+        let Self { view, cells, far } = self;
+        let view = *view;
+        let projected = p.map(|p| camera.project(p, view));
+        let mut stray = || *far += far_cells(camera, view, p);
+        if projected.iter().any(|(_, depth)| *depth < 0.05) {
+            stray();
+            return;
+        }
+        let margin = CELLS.map(|n| (n * (SPAN / 2)) as f64);
+        let at = projected.map(|(p, _)| {
+            [
+                f64::from(p.x / view.width()) * CELLS[0] as f64 + margin[0],
+                f64::from(p.y / view.height()) * CELLS[1] as f64 + margin[1],
+            ]
+        });
+        let span = |axis: usize, count: usize| {
+            let values = at.map(|p| p[axis]);
+            let low = values.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = values.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (low < count as f64 && high >= 0.0)
+                .then(|| (low.max(0.0) as usize)..=(high.min(count as f64 - 1.0) as usize))
+        };
+        let (Some(across), Some(down)) = (span(0, columns), span(1, rows)) else {
+            stray();
+            return;
+        };
+        let middles = || {
+            let across = across.clone();
+            down.clone()
+                .flat_map(move |row| across.clone().map(move |column| (column, row)))
+                .filter(|&(c, r)| inside(at, [c as f64 + 0.5, r as f64 + 0.5]))
+        };
+        let count = middles().count();
+        if count > 0 && thickness(at) >= 1.0 {
+            for (column, row) in middles() {
+                cells[row * columns + column] = 1.0;
+            }
+            return;
+        }
+        // Thin or small: spread the area, half of it for each side of the body
+        let mut add = |cell: usize, count: usize| {
+            cells[cell] = (cells[cell] + (0.5 * area(at) / count as f64) as f32).min(1.0);
+        };
+        if count > 0 {
+            middles().for_each(|(column, row)| add(row * columns + column, count));
+        } else {
+            let count = across.clone().count() * down.clone().count();
+            for row in down.clone() {
+                across
+                    .clone()
+                    .for_each(|column| add(row * columns + column, count));
+            }
+        }
     }
 
     /// Framing of the subject with text `boxes` drawn over the picture.
@@ -210,6 +241,17 @@ impl Framing {
             100.0 * self.hidden
         )
     }
+}
+
+/// Triangle at `p` across the direction `toward` that is as large as a disc of `radius`.
+fn facing(p: Vec3, radius: f64, toward: Vec3) -> [Vec3; 3] {
+    let u = toward.cross(Vec3::Y).normalize_or(Vec3::X);
+    let v = toward.cross(u);
+    let reach = radius * (4.0 * std::f64::consts::PI / 27f64.sqrt()).sqrt();
+    [0.0, 1.0, 2.0].map(|i| {
+        let (sin, cos) = (std::f64::consts::TAU * i / 3.0).sin_cos();
+        p + (u * cos + v * sin) * reach
+    })
 }
 
 /// Cells that a triangle out of sight would cover at its distance, a quarter of its area seen.
