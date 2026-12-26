@@ -423,7 +423,7 @@ pub(super) fn draw_leg(canvas: &mut Canvas, robot: &Walker, i: usize) {
         (0.020, 0.012),
         (0.011, 0.010),
         kit::PAINT,
-        kit::CARBON,
+        palette::TEAL,
     );
     canvas.ball(foot, FOOT, kit::RUBBER);
 }
