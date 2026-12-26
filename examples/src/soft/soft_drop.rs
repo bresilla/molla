@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Five cubes, 8 kPa to 1 MPa, dropped together. Each ring marks the height its own weight should leave.",
     look_for: "the softest cube flattens and wobbles for seconds, the stiffest barely gives; each comes to rest level with the ring on its pin.",
     view: View::Orbit {
-        start: camera([0.05, 0.3, 0.0], 2.75, -0.12, 0.2),
+        start: camera([-0.1, 0.3, 0.0], 2.1, -0.15, 0.34),
         rate: 0.024,
     },
     seconds: 10.0,
@@ -26,7 +26,8 @@ const CELLS: u32 = 5;
 const DENSITY: f64 = 1000.0;
 const YOUNG: [f64; 5] = [8.0e3, 2.0e4, 6.0e4, 2.0e5, 1.0e6];
 const POISSON: f64 = 0.35;
-const SPACING: f64 = 0.58;
+const SPACING: f64 = 0.34;
+const ROW_GAP: f64 = 0.56;
 const DROP: f64 = 0.55;
 const RADIUS: f64 = 0.004;
 const CONTACT: f64 = 1.0e5;
@@ -56,6 +57,12 @@ fn standing_height(material: &TetMaterial) -> Result<f64> {
         .sum()
 }
 
+/// Floor position of cube `k`, in two staggered rows.
+fn place(k: usize) -> Vec3 {
+    let row = if k % 2 == 0 { 0.5 } else { -0.5 };
+    Vec3::new((k as f64 - 2.0) * SPACING, 0.0, row * ROW_GAP)
+}
+
 fn build() -> Result<Box<dyn Scene>> {
     let mut b = ModelBuilder::new();
     let mut blocks = Vec::new();
@@ -66,10 +73,10 @@ fn build() -> Result<Box<dyn Scene>> {
             shear: 2.0 * DAMPING * young / rate / 3.0,
             bulk: 0.0,
         });
-        let x = (k as f64 - 2.0) * SPACING;
+        let place = place(k);
         let tilt =
             Quat::from_rotation_y(0.35) * Quat::from_rotation_z(0.2) * Quat::from_rotation_x(0.14);
-        let pose = Transform::new(Vec3::new(x, DROP + 0.5 * SIDE, 0.0), tilt);
+        let pose = Transform::new(place + Vec3::Y * (DROP + 0.5 * SIDE), tilt);
         blocks.push(SolidBlock::add(
             &mut b,
             pose,
@@ -146,7 +153,7 @@ impl Scene for SoftDrop {
                 let edge = (0..3).any(|a| a != axis && near(at[a]));
                 if edge { line } else { colour }
             });
-            let pin = Vec3::new((k as f64 - 2.0) * SPACING + 0.27, 0.0, 0.22);
+            let pin = place(k) + Vec3::X * 0.27;
             canvas.cylinder(pin, pin + Vec3::Y * 0.4, 0.006, palette::STEEL);
             let mark = pin + Vec3::Y * self.theory[k];
             canvas.cylinder(
