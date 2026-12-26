@@ -5,10 +5,12 @@ pub mod gripper_pick;
 pub mod kit;
 pub mod legged;
 pub mod quadruped_walk;
+pub mod robot_sorting_cell;
 
 use crate::catalog::Entry;
 
 pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&quadruped_walk::SPEC),
     Entry::Scene(&gripper_pick::SPEC),
+    Entry::Scene(&robot_sorting_cell::SPEC),
 ];
