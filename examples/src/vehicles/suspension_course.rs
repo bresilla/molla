@@ -674,7 +674,7 @@ impl Scene for Course {
         self.draw_car(canvas);
         let squeeze = self.compression().map(|s| s * 1e3);
         canvas.text(format!(
-            "springs pressed in (mm)   front left {:4.0}  right {:4.0}   rear left {:4.0}  right {:4.0}",
+            "spring travel (mm, + pressed in)   front left {:+4.0}  right {:+4.0}   rear left {:+4.0}  right {:+4.0}",
             squeeze[0], squeeze[1], squeeze[2], squeeze[3]
         ));
         let quarter = QuarterCar::new();
