@@ -430,12 +430,16 @@ impl Scene for SoftPress {
                 .body_pose(s.ram)
                 .unwrap_or(Transform::IDENTITY);
             let p = pose.position;
-            let color = palette::STEEL;
             let shoulder = p + Vec3::Y * 0.02;
             match s.die {
-                Die::Ball { radius } => canvas.ball(p, radius, color),
+                Die::Ball { radius } => canvas.ball(p, radius, palette::CORAL),
                 Die::Bar { radius, half } => {
-                    canvas.cylinder(p - Vec3::Z * half, p + Vec3::Z * half, radius, color);
+                    canvas.cylinder(
+                        p - Vec3::Z * half,
+                        p + Vec3::Z * half,
+                        radius,
+                        palette::AMBER,
+                    );
                 }
                 Die::Ring { radius, tube } => {
                     let at = |i: usize| {
@@ -443,7 +447,7 @@ impl Scene for SoftPress {
                         p + Vec3::new(a.cos(), 0.0, a.sin()) * radius
                     };
                     for i in 0..40 {
-                        canvas.capsule(at(i), at(i + 1), tube, color);
+                        canvas.capsule(at(i), at(i + 1), tube, palette::LIME);
                     }
                     for i in 0..3 {
                         let rim = at(i * 40 / 3) + Vec3::Y * 0.03;
@@ -454,7 +458,7 @@ impl Scene for SoftPress {
             let bracket = Vec3::new(p.x, beam, 0.0);
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(p.x, beam, -0.12)),
-                Vec3::new(0.05, 0.045, 0.18),
+                Vec3::new(0.04, 0.045, 0.16),
                 palette::TEAL,
             );
             canvas.cylinder(

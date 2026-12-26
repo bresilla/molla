@@ -2,11 +2,11 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "chain_whip",
-    about: "Chain of 32 free revolute links on alternating axes, dropped from horizontal, on the default CPU rigid runtime, which refines fast substeps.",
+    about: "A chain of 32 links falls from horizontal and cracks like a whip.",
     look_for: "the tail cracks like a whip at over 100 rad/s again and again while the energy error \
-               (HUD) stays under 1 % of the chain's fall; the HUD counts the refined substeps.",
+               (HUD) stays under 1 % of the chain's fall.",
     view: View::Orbit {
-        start: camera([-0.6, 2.6, -0.2], 9.5, 0.25, 0.1),
+        start: camera([1.0, 4.5, 0.8], 5.6, 0.25, 0.1),
         rate: 0.04,
     },
     seconds: 10.0,
@@ -112,27 +112,29 @@ impl Scene for ChainWhip {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        canvas.ball(PIVOT, 2.0 * RADIUS, palette::STEEL);
-        canvas.polyline(
-            &self.trail,
-            0.008,
-            palette::mix(palette::VIOLET, palette::GRAPHITE, 0.3),
-        );
+        let middle = self.links.iter().map(|&l| self.ends(l).1).sum::<Vec3>() / LINKS as f64;
+        canvas.focus = Some(middle);
+        canvas.ball(PIVOT, 0.08, palette::VIOLET);
+        for (i, pair) in self.trail.windows(2).enumerate() {
+            let age = i as f64 / TRAIL as f64;
+            let shade = palette::mix(palette::IVORY, palette::ROSE, age);
+            canvas.capsule(pair[0], pair[1], 0.004 + 0.012 * age, shade);
+        }
+        // Links, thicker than their colliders, with a ball at each hinge.
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.ends(link);
-            let shade = palette::mix(palette::TEAL, palette::CORAL, i as f64 / (LINKS - 1) as f64);
-            canvas.capsule(a, b, RADIUS, shade);
+            let along = (b - a) / PITCH;
+            let shade = [palette::TEAL, palette::CORAL][i % 2];
+            canvas.capsule(a + along * 0.036, b - along * 0.036, 0.036, shade);
+            canvas.ball(a, 0.026, palette::GRAPHITE);
         }
-        let stats = self.world.solver.refine_stats();
+        let tip = self.ends(self.links[LINKS - 1]).1;
+        canvas.ball(tip, 0.06, palette::AMBER);
         canvas.text(format!(
             "energy error   {:8.3} % of fall",
             100.0 * self.error
         ));
         canvas.text(format!("fastest joint  {:8.1} rad/s", self.fastest));
-        canvas.text(format!(
-            "refined        {:8} of {} substeps",
-            stats.refined, stats.checked
-        ));
     }
 
     fn sample(&self) -> Result<Sample> {
