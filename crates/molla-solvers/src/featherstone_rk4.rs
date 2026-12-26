@@ -108,8 +108,68 @@ impl<'m> Stages<'_, 'm> {
                 joint_type_from_u32(kinds[j]),
                 JointType::Revolute | JointType::Prismatic
             ) {
-                (q[c], qd[d]) = clamp_joint_pos(q[c], qd[d], lower[d], upper[d]);
+                let (place, rate) = clamp_joint_pos(q[c], qd[d], lower[d], upper[d]);
+                q[c] = place;
+                if (upper[d] - lower[d]).abs() < 1e-12 {
+                    qd[d] = rate;
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Stops the scalar rates `qd` that would carry `q` out of its limits
+    /// within the step, by impulses on the whole articulation at pose `q`.
+    fn stop(&self, input: &State, advancing: &[bool], q: &[Real], qd: &mut [Real]) -> Result<()> {
+        let model = self.model;
+        let kinds = model.joint_type.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let lower = model.joint_limit_lower.host()?;
+        let upper = model.joint_limit_upper.host()?;
+        let starts = model.articulation_start.host()?;
+        let leaves = |j: usize| {
+            let (c, d) = (coords[j] as usize, dofs[j] as usize);
+            advancing[j]
+                && matches!(
+                    joint_type_from_u32(kinds[j]),
+                    JointType::Revolute | JointType::Prismatic
+                )
+                && (q[c] + self.dt * qd[d] < lower[d] || q[c] + self.dt * qd[d] > upper[d])
+        };
+        let stopped: Vec<(usize, std::ops::Range<usize>)> = (0..model.articulation_count.max(1))
+            .map(|art| {
+                let joints = if model.articulation_count == 0 {
+                    0..model.joint_count
+                } else {
+                    starts[art] as usize..starts[art + 1] as usize
+                };
+                (art, joints)
+            })
+            .filter(|(_, joints)| joints.clone().any(leaves))
+            .collect();
+        if stopped.is_empty() {
+            return Ok(());
+        }
+        let mut end = input.clone_host()?;
+        end.joint_q.host_mut()?.copy_from_slice(q);
+        end.joint_qd.host_mut()?.copy_from_slice(qd);
+        eval_fk(model, &mut end)?;
+        let mut mass = crate::joint_mass::JointMass::new(model, &end);
+        let mut change = vec![0.0; qd.len()];
+        for (art, _) in stopped {
+            crate::joint_limits::react_scalar_stops(
+                model,
+                &end,
+                art,
+                &mut change,
+                self.dt,
+                self.rigorous_distance,
+                &mut mass,
+            )?;
+        }
+        for (rate, change) in qd.iter_mut().zip(change) {
+            *rate += self.dt * change;
         }
         Ok(())
     }
@@ -235,6 +295,7 @@ pub(super) fn step<'m>(
     keep_euler(model, &advancing, state_out, &mut q, &mut qd)?;
     if !stages.defer_constraints {
         stages.bound(&advancing, &mut q, &mut qd)?;
+        stages.stop(state_in, &advancing, &q, &mut qd)?;
     }
     apply_joint_equalities(model, &mut q, &mut qd, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q);
