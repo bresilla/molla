@@ -110,6 +110,15 @@ impl Landings {
         (landing.touch + left) * dt + self.law.peak(left, mass) + rest
     }
 
+    /// Count a landing at the speed `touch` that closes at `left` after the next substep.
+    fn judge(&mut self, touch: f64, left: f64, free: bool) {
+        if touch > ONSET {
+            self.count += 1;
+            self.free += usize::from(free);
+            self.unstopped += usize::from(left > ONSET);
+        }
+    }
+
     /// Record one solver substep of length `dt`; `held` tells whether a joint holds the box.
     pub fn follow(
         &mut self,
@@ -152,11 +161,15 @@ impl Landings {
             for (corner, arm) in corners.iter_mut().zip(self.arms(pose)) {
                 let depth = -(pose.position.y + arm.y);
                 low = low.max(depth);
+                let closing = -(velocity.linear + velocity.angular.cross(arm)).y;
                 if depth <= 0.0 {
-                    *corner = None;
+                    if let Some(landing) = corner.take()
+                        && landing.left.is_none()
+                    {
+                        self.judge(landing.touch, closing, landing.free && !loaded);
+                    }
                     continue;
                 }
-                let closing = -(velocity.linear + velocity.angular.cross(arm)).y;
                 let landing = match corner {
                     None => corner.insert(Landing {
                         touch: closing.max(0.0),
@@ -164,14 +177,11 @@ impl Landings {
                         free: !loaded,
                     }),
                     Some(landing) => {
-                        let first = landing.left.is_none();
                         landing.free &= !loaded;
-                        landing.left = Some(landing.left.unwrap_or(0.0).max(closing));
-                        if first && landing.touch > ONSET {
-                            self.count += 1;
-                            self.free += usize::from(landing.free);
-                            self.unstopped += usize::from(closing > ONSET);
+                        if landing.left.is_none() {
+                            self.judge(landing.touch, closing, landing.free);
                         }
+                        landing.left = Some(landing.left.unwrap_or(0.0).max(closing));
                         landing
                     }
                 };
