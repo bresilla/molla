@@ -14,7 +14,7 @@ pub const SPEC: Spec = Spec {
     about: "Three rigid dies press into elastic pads. The charts show the pressure under each one.",
     look_for: "the patch grows from a dot, a line and a ring as the load steps up; bright means high pressure.",
     view: View::Orbit {
-        start: camera([0.0, 0.86, 0.25], 3.55, -0.25, 0.55),
+        start: camera([0.0, 0.92, 0.25], 3.7, -0.25, 0.55),
         rate: 0.045,
     },
     seconds: 13.0,

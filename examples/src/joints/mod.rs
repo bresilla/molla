@@ -47,3 +47,11 @@ fn draw_steps(canvas: &mut Canvas, steps: &[(Transform, Vec3)]) {
         );
     }
 }
+
+/// Chain link `i` between two hinges, in one of two colours, with a dark ball at its first hinge.
+fn draw_link(canvas: &mut Canvas, i: usize, a: Vec3, b: Vec3, colours: [Color32; 2]) {
+    const RADIUS: f64 = 0.036;
+    let inset = (b - a).normalize() * RADIUS;
+    canvas.capsule(a + inset, b - inset, RADIUS, colours[i % 2]);
+    canvas.ball(a, 0.026, palette::GRAPHITE);
+}
