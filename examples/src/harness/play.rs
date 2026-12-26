@@ -1,22 +1,28 @@
 //! Live playback of a scene in a window: the same frames `record` writes, stepped in real time.
 
-use super::look::{self, Canvas};
+use super::follow::Operator;
+use super::look::{self, Canvas, Studio};
 use super::{Result, Scene, Spec};
+use crate::render::draw::Camera;
 use crate::render::{studio, video_capture::FPS};
 use eframe::egui;
-use molla_math::Vec3;
 use std::time::Instant;
 
 struct Player {
     spec: &'static Spec,
     scene: Box<dyn Scene>,
+    /// Time in the video and simulated time (s).
     time: f64,
+    clock: f64,
     paused: bool,
     error: Option<String>,
     last: Instant,
     owed: f64,
-    /// Direction towards the key light.
-    sun: Vec3,
+    setup: Studio,
+    operator: Operator,
+    /// Camera of the last simulated frame, and its picture until it has been shown.
+    camera: Camera,
+    drawn: Option<Canvas>,
 }
 
 impl Player {
@@ -27,15 +33,21 @@ impl Player {
         let view = first
             .camera
             .unwrap_or_else(|| spec.view.at(0.5 * spec.seconds));
+        let mut operator = Operator::default();
+        let camera = operator.camera(spec, &first, 0.0, 1.0);
         Ok(Self {
             spec,
             scene,
-            sun: studio::key_light(&view),
+            setup: Studio::for_view(&view),
             time: 0.0,
+            clock: 0.0,
             paused: false,
             error: None,
             last: Instant::now(),
             owed: 0.0,
+            operator,
+            camera,
+            drawn: Some(first),
         })
     }
 
@@ -44,10 +56,21 @@ impl Player {
             Ok(scene) => {
                 self.scene = scene;
                 self.time = 0.0;
+                self.clock = 0.0;
                 self.error = None;
+                self.operator = Operator::default();
+                self.shoot();
             }
             Err(error) => self.error = Some(error.to_string()),
         }
+    }
+
+    /// Draw the current state and move the camera on to it.
+    fn shoot(&mut self) {
+        let mut canvas = Canvas::default();
+        self.scene.draw(&mut canvas);
+        self.camera = self.operator.camera(self.spec, &canvas, self.time, 1.0);
+        self.drawn = Some(canvas);
     }
 
     /// Step whole frames for the wall time since the last call, at most four per call.
@@ -62,11 +85,14 @@ impl Player {
         }
         while self.owed >= dt {
             self.owed -= dt;
-            if let Err(error) = self.scene.step(dt) {
+            let step = dt / self.scene.slowdown();
+            if let Err(error) = self.scene.step(step) {
                 self.error = Some(error.to_string());
                 return;
             }
             self.time += dt;
+            self.clock += step;
+            self.shoot();
         }
     }
 }
@@ -81,18 +107,15 @@ impl eframe::App for Player {
             self.reset();
         }
         self.advance();
-        let mut canvas = Canvas::default();
-        self.scene.draw(&mut canvas);
+        let mut canvas = self.drawn.take().unwrap_or_else(|| {
+            let mut canvas = Canvas::default();
+            self.scene.draw(&mut canvas);
+            canvas
+        });
         if let Some(error) = &self.error {
             canvas.text(format!("HALTED: {error}"));
         } else if self.paused {
             canvas.text("paused [Space], reset [R]");
-        }
-        let mut camera = canvas
-            .camera
-            .unwrap_or_else(|| self.spec.view.at(self.time));
-        if let Some(focus) = canvas.focus {
-            camera.target = focus;
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE)
@@ -101,10 +124,10 @@ impl eframe::App for Player {
                     ui,
                     &look::plain_title(self.spec.name),
                     self.spec.about,
-                    &camera,
+                    &self.camera,
                     canvas,
-                    self.time,
-                    self.sun,
+                    self.clock,
+                    self.setup,
                 );
             });
         ctx.request_repaint();

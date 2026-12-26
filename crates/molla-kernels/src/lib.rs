@@ -297,7 +297,7 @@ pub use tiled_camera::{
     CameraTraceKernel, CameraTraceParams, MAX_SHADE_LIGHTS,
 };
 #[cfg(feature = "gpu")]
-pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};
+pub use vbd_cloth::{ClothSolveStats, MaterialContactPatchBindings, VbdClothKernel};
 #[cfg(feature = "gpu")]
 pub use world_reset::WorldResetKernel;
 #[cfg(feature = "gpu")]

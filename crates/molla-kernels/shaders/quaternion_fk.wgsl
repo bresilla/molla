@@ -10,13 +10,10 @@ struct Joint {
 @group(0) @binding(3) var<storage, read> coordinate_residues: array<f32>;
 @group(0) @binding(4) var<storage, read> poses: array<Transform>;
 @group(0) @binding(5) var<storage, read_write> rotations: array<QuaternionPair>;
-@group(0) @binding(6) var<storage, read_write> rounding: array<atomic<u32>>;
+@group(0) @binding(6) var<storage, read> round_key_word: array<u32>;
 @group(0) @binding(7) var<storage, read_write> status: atomic<u32>;
-var<workgroup> wg_rounding: array<atomic<u32>, 64>;
-fn rounded(slot: u32, value: f32) -> f32 {
-    atomicStore(&wg_rounding[slot],bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&wg_rounding[slot]));
-}
+var<private> round_key: u32;
+fn rounded(_slot: u32, value: f32) -> f32 { return opaque_round(round_key, value); }
 fn two_sum(slot: u32, a: f32, b: f32) -> vec2<f32> {
     let sum = rounded(slot,a+b);
     let virtual_b = rounded(slot,sum-a);
@@ -30,6 +27,7 @@ fn initialize(
     @builtin(local_invocation_index) lane: u32,
 ) {
     if id.x >= arrayLength(&poses) { return; }
+    round_key = round_key_word[0];
     let norm = dot(poses[id.x].rotation,poses[id.x].rotation);
     if !finite(poses[id.x].rotation) || !(norm > 0.0 && norm <= 3.402823e38) { atomicOr(&status,32768u); return; }
     let rotation=normalize_pair(lane,QuaternionPair(poses[id.x].rotation,vec4<f32>(0.0)));
@@ -42,6 +40,7 @@ fn evaluate(
     @builtin(local_invocation_index) lane: u32,
 ) {
     if id.x+1u >= arrayLength(&starts) || atomicLoad(&status) != 0u { return; }
+    round_key = round_key_word[0];
     for (var index = starts[id.x]; index < starts[id.x+1u]; index++) {
         let joint = joints[index];
         let child = joint.metadata.y;

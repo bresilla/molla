@@ -2,16 +2,15 @@ struct Camera {
     eye: vec4<f32>, right: vec4<f32>, up: vec4<f32>, forward: vec4<f32>, projection: vec4<f32>,
     // Shadow map centre (xyz) and half width (w), in metres.
     light: vec4<f32>,
-    // Stage kind, half depth of the shadow map (m), camera distance (m), occlusion on or off.
-    stage: vec4<f32>,
+    // Ambient occlusion on or off, half depth of the shadow map (m), camera distance (m).
+    occluded: f32, shadow_depth: f32, distance: f32,
     // Direction towards the key light.
     sun: vec4<f32>,
     // Viewport origin and size in framebuffer pixels.
     viewport: vec4<f32>,
+    // Tile group size (m) and the drawn position of the world origin the tiles are fixed to.
+    tiles: vec4<f32>,
 }
-const STUDIO: f32 = 0.0;
-const SPACE: f32 = 1.0;
-const OUTDOOR: f32 = 2.0;
 @group(0) @binding(0) var<uniform> camera: Camera;
 @group(0) @binding(1) var shadows: texture_depth_2d;
 @group(0) @binding(2) var shadow_sampler: sampler_comparison;
@@ -32,7 +31,7 @@ fn light_axes() -> mat3x3<f32> {
 }
 fn light_position(p: vec3<f32>) -> vec3<f32> {
     let q = (p-camera.light.xyz)*light_axes();
-    return vec3<f32>(q.xy/camera.light.w,0.5-0.5*q.z/camera.stage.y);
+    return vec3<f32>(q.xy/camera.light.w,0.5-0.5*q.z/camera.shadow_depth);
 }
 @vertex fn shadow_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return vec4<f32>(light_position(v.position),1.0); }
 fn clip_position(world: vec3<f32>) -> vec4<f32> {
@@ -123,7 +122,7 @@ fn vogel(i: u32, count: f32, angle: f32) -> vec2<f32> {
 // so shadows are sharp at contact and soften with the height of the caster.
 fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f32 {
     let size = f32(textureDimensions(shadows).x);
-    let extent = camera.light.w; let depth = 2.0*camera.stage.y;
+    let extent = camera.light.w; let depth = 2.0*camera.shadow_depth;
     let texel = 2.0*extent/size;
     let n = normal*light_axes();
     let facing = max(n.z,0.12);
@@ -133,8 +132,8 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
     let slope = clamp(n.xy/facing,vec2<f32>(-3.0),vec2<f32>(3.0));
     let bias = 0.7*texel/depth;
     let angle = 6.2831853*dither(pixel);
-    let source = select(0.048,0.022,camera.stage.x > 0.5);
-    let reach = max(source*min(camera.stage.y,0.9*extent),2.0*texel);
+    let source = 0.048;
+    let reach = max(source*min(camera.shadow_depth,0.9*extent),2.0*texel);
     var blockers = 0.0; var height = 0.0;
     for (var i = 0u; i < 20u; i++) {
         let o = vogel(i,20.0,angle)*sqrt((f32(i)+0.5)/20.0)*reach;
@@ -155,7 +154,7 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
 }
 // Occlusion of the ambient light, from the four nearest texels that lie at this depth.
 fn ambient_visibility(pixel: vec2<f32>, depth: f32) -> f32 {
-    if camera.stage.w < 0.5 { return 1.0; }
+    if camera.occluded < 0.5 { return 1.0; }
     let size = vec2<f32>(textureDimensions(occlusion));
     let at = (pixel-camera.viewport.xy)/camera.viewport.zw*size-0.5;
     let base = floor(at); let f = at-base;
@@ -204,25 +203,18 @@ fn tone(input: vec3<f32>) -> vec3<f32> {
     let g = 1.0-1.0/(0.15*(peak-lowered)+1.0);
     return mix(c*lowered/peak,vec3<f32>(lowered),g);
 }
-// Background seen along a ray: a pale studio sweep, or the open sky with haze at the horizon.
+// Background seen along a ray: a pale studio sweep.
 fn backdrop(ray: vec3<f32>) -> vec3<f32> {
-    if camera.stage.x > 1.5 {
-        let rise = 1.0-exp(-3.2*max(ray.y,0.0));
-        let glow = pow(max(dot(ray,normalize(vec3<f32>(camera.sun.xyz.x,0.12,camera.sun.xyz.z))),0.0),4.0);
-        return mix(linear(vec3<f32>(202.0,213.0,222.0)),linear(vec3<f32>(84.0,134.0,190.0)),rise)
-            +vec3<f32>(0.10,0.075,0.04)*glow*(1.0-rise);
-    }
     let rise = smoothstep(0.0,0.55,ray.y);
     return mix(linear(vec3<f32>(214.0,214.0,212.0)),linear(vec3<f32>(150.0,161.0,176.0)),rise);
 }
 // Light arriving from a direction for reflections, blurred by roughness: the backdrop, the floor,
 // an overhead panel and a side strip.
 fn surroundings(ray: vec3<f32>, rough: f32) -> vec3<f32> {
-    let floor_light = select(vec3<f32>(0.34,0.32,0.30),vec3<f32>(0.20,0.21,0.14),camera.stage.x > 1.5);
+    let floor_light = vec3<f32>(0.34,0.32,0.30);
     let soft = 0.08+0.6*rough;
     let above = backdrop(normalize(vec3<f32>(ray.x,max(ray.y,0.0),ray.z)));
     let base = mix(floor_light,above,smoothstep(-soft,soft,ray.y));
-    if camera.stage.x > 1.5 { return base; }
     let panel = smoothstep(0.80-0.5*soft,0.80+0.5*soft,ray.y);
     let strip = smoothstep(0.86-0.7*soft,0.86+0.3*soft,dot(ray,normalize(vec3<f32>(-0.55*camera.sun.x-0.75*camera.sun.z,0.35,0.75*camera.sun.x-0.55*camera.sun.z))));
     return base+(vec3<f32>(0.7)*panel+vec3<f32>(0.9,0.95,1.0)*strip)*(1.0-0.6*rough);
@@ -254,6 +246,13 @@ fn grid(p: vec2<f32>, footprint: vec2<f32>, pitch: f32, width: f32) -> f32 {
     let faded = mix(share,vec2<f32>(width/pitch),clamp(2.5*footprint/pitch-0.25,vec2<f32>(0.0),vec2<f32>(1.0)));
     return faded.x+faded.y-faded.x*faded.y;
 }
+// Pale floor painted `paint`, in tiles grouped four by four: `p` and the pixel `footprint` count
+// groups. The lines within the groups fade out as the camera moves away.
+fn tiles(p: vec2<f32>, footprint: vec2<f32>, paint: vec3<f32>) -> vec3<f32> {
+    let fine = 1.0-smoothstep(24.0,48.0,camera.distance/camera.tiles.x);
+    let lines = max(grid(p,footprint,1.0,0.010),0.5*fine*grid(p,footprint,0.25,0.004));
+    return linear(vec3<f32>(194.0,193.0,190.0))*paint*(1.0-0.34*lines);
+}
 struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2<f32> }
 @vertex fn backdrop_vertex(@builtin(vertex_index) i: u32) -> Backdrop {
     let ndc = vec2<f32>(f32(i&1u)*4.0-1.0,f32(i>>1u)*4.0-1.0);
@@ -266,8 +265,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
 }
 @fragment fn fragment(v: Surface) -> @location(0) vec4<f32> {
     let n0 = normalize(v.normal); var n = n0;
-    let view = normalize(camera.eye.xyz-v.world); let halfway = normalize(camera.sun.xyz+view);
-    let space = camera.stage.x == SPACE; let outdoor = camera.stage.x == OUTDOOR;
+    let view = normalize(camera.eye.xyz-v.world);
     var color = pow(v.color.rgb,vec3<f32>(2.2));
     let material = v.material;
     var rough = 0.42; var metal = 0.0;
@@ -311,42 +309,25 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     if material > 1.5 && material < 2.5 {
         color *= 0.94+0.06*rings;
     }
-    let footprint = max(fwidth(v.world.xz),vec2<f32>(1e-5));
-    let pixel = max(footprint.x,footprint.y);
-    let soil = material > 17.5 && material < 18.5;
-    let ground = soil || (material > 2.5 && material < 3.5) || (material > 15.5 && material < 16.5);
-    if material > 2.5 && material < 3.5 {
-        // Orchard ground: soil and short grass in patches, each scale faded below pixel size.
-        let q = v.world.xz;
-        let patches = value_noise(vec3<f32>(q*0.45,0.5))*0.65+value_noise(vec3<f32>(q*1.7,3.5))*0.35;
-        let clods = (value_noise(vec3<f32>(q*7.0,7.5))-0.5)*(1.0-smoothstep(0.03,0.12,pixel));
-        let grain = (value_noise(vec3<f32>(q*46.0,9.5))-0.5)*(1.0-smoothstep(0.005,0.02,pixel));
-        color = mix(linear(vec3<f32>(122.0,106.0,82.0)),linear(vec3<f32>(106.0,122.0,70.0)),smoothstep(0.35,0.65,patches));
-        color *= 1.0+0.35*clods+0.40*grain;
-        rough = 0.95;
-    }
-    if soil {
-        // Natural ground of any tint: patches, clods and grain, each scale faded below pixel size.
-        let size = max(fwidth(v.uv.x),fwidth(v.uv.y));
-        let patches = value_noise(vec3<f32>(v.uv*0.22,0.5))*0.65+value_noise(vec3<f32>(v.uv*0.71,3.5))*0.35;
-        let clods = (value_noise(vec3<f32>(v.uv*3.7,7.5))-0.5)*(1.0-smoothstep(0.08,0.25,size));
-        let grain = (value_noise(vec3<f32>(v.uv*23.0,9.5))-0.5)*(1.0-smoothstep(0.012,0.04,size));
-        color *= 0.72+0.56*patches+0.35*clods+0.40*grain;
-        rough = 0.95;
-    }
-    if ground && !outdoor {
-        // Studio floor: pale warm grey with metre lines, and quarter-metre lines close up.
-        color = linear(vec3<f32>(194.0,193.0,190.0));
-        let fine = 1.0-smoothstep(3.0,6.0,camera.stage.z);
-        let lines = max(grid(v.world.xz,footprint,1.0,0.010),0.5*fine*grid(v.world.xz,footprint,0.25,0.004));
-        color *= 1.0-0.34*lines;
+    let ground = material > 17.5 && material < 18.5;
+    if ground {
+        // Tiles lie flat on level ground and slopes, and upright on steep faces.
+        let at = v.world-camera.tiles.yzw;
+        let wide = abs(dpx)+abs(dpy);
+        var lay = array<vec2<f32>,2>(at.xz,wide.xz);
+        if abs(n0.y) < 0.6 {
+            if abs(n0.x) > abs(n0.z) { lay = array<vec2<f32>,2>(at.zy,wide.zy); }
+            else { lay = array<vec2<f32>,2>(at.xy,wide.xy); }
+        }
+        let size = camera.tiles.x;
+        color = tiles(lay[0]/size,max(lay[1]/size,vec2<f32>(1e-5)),color);
         rough = 0.55;
     }
     if material >= 9.99 && material < 11.4 { rough = 0.34; }
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }
     if material > 14.5 && material < 15.5 { rough = 0.28; metal = 0.9; }
     let shadow = shadow_visibility(v.world,n0,v.position.xy);
-    if space && material > 14.5 && material < 15.5 {
+    if material > 14.5 && material < 15.5 {
         // Body-locked crinkled gold Kapton MLI thermal foil (UV space -> zero sliding!).
         let p_foil = vec3<f32>(v.uv * 16.0, 0.37);
         let p_fine = vec3<f32>(v.uv * 38.0, 4.19);
@@ -356,13 +337,13 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
                + 0.45 * (value_noise(p_fine + vec3<f32>(0.0, 0.22, 0.0)) - value_noise(p_fine - vec3<f32>(0.0, 0.22, 0.0)));
         n = perturb(n0, dpx, dpy, duvx, duvy, normalize(vec3<f32>(gu * 2.1, gv * 2.1, 1.0)));
     }
-    if space && material > 10.5 && material < 11.5 {
+    if material > 10.5 && material < 11.5 {
         // Body-locked aerospace Whipple-shield hull panel seams on white MLI.
         let seam = smoothstep(0.015, 0.045, abs(fract(v.uv.x * 1.35) - 0.5))
                  * smoothstep(0.015, 0.045, abs(fract(v.uv.y * 1.35) - 0.5));
         color *= mix(0.89, 1.0, seam);
     }
-    if space && material > 12.5 && material < 13.5 {
+    if material > 13.2 && material < 13.5 {
         // Body-locked photovoltaic solar cell wafer grid & subtle cell tint variation.
         let gu = smoothstep(0.03, 0.075, abs(fract(v.uv.x * 9.0) - 0.5));
         let gv = smoothstep(0.03, 0.075, abs(fract(v.uv.y * 9.0) - 0.5));
@@ -371,34 +352,6 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     let diffuse = max(dot(n,camera.sun.xyz),0.0)*shadow;
     let facing = max(dot(n,view),0.0);
-    if space {
-        let rim = pow(1.0-max(dot(n,view),0.0),3.0)*max(dot(n,normalize(vec3<f32>(0.5,0.3,-1.0))),0.0);
-        let specular = pow(max(dot(n,halfway),0.0),select(36.0,110.0,material < 0.5))*shadow;
-        let earthshine = vec3<f32>(0.07,0.16,0.30)*max(-n.y,0.0) + vec3<f32>(0.028,0.036,0.055);
-        let studio_ambient = vec3<f32>(0.28,0.33,0.42)*(0.65+0.35*max(n.y,0.0));
-        let sun_color = select(vec3<f32>(1.5,1.35,1.12), vec3<f32>(2.35,2.28,2.16), space);
-        let lighting = select(studio_ambient, earthshine, space) + sun_color*diffuse;
-        var result = color*lighting+vec3<f32>(gloss)*specular+vec3<f32>(0.13,0.18,0.24)*rim;
-        if material > 12.5 && material < 13.5 {
-            let facing = max(dot(n,view),0.0);
-            let fresnel = 0.04+0.96*pow(1.0-facing,5.0);
-            let glint = pow(max(dot(n,halfway),0.0),240.0)*shadow;
-            let sky = select(vec3<f32>(0.42,0.50,0.60)*(0.6+0.4*max(n.y,0.0)), vec3<f32>(0.16,0.36,0.68)*(0.25+0.75*max(-n.y,0.0)), space);
-            result = color*lighting*(0.35+0.25*facing)+vec3<f32>(3.4)*glint+sky*fresnel;
-        }
-        if (material >= 10.0 && material < 12.5) || (material > 14.5 && material < 15.5) {
-            let metal = material >= 11.5;
-            let foil = material > 14.5;
-            let sheen = pow(max(dot(n,halfway),0.0),select(24.0,select(95.0,140.0,foil),metal))*shadow;
-            let reflectance = select(vec3<f32>(0.018),mix(vec3<f32>(0.10),color,select(0.55,0.85,foil)),metal);
-            result = color*lighting+reflectance*sheen+vec3<f32>(0.035,0.045,0.055)*rim;
-        }
-        if material >= 13.8 && material < 14.5 {
-            // Emissive RCS plume / glowing docking beacon with soft edge falloff.
-            result = color*(1.2+2.4*pow(max(abs(dot(n,view)),0.05),0.75));
-        }
-        return vec4<f32>(pow(result/(vec3<f32>(1.0)+result),vec3<f32>(1.0/2.2)),1.0);
-    }
     if material >= 13.8 && material < 14.5 {
         // Rays, sparks and lamps show their own colour, a little brighter where they face the camera.
         return vec4<f32>(pow(color*(0.82+0.30*facing),vec3<f32>(1.0/2.2)),1.0);
@@ -406,9 +359,9 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let depth = -dot(v.world-camera.eye.xyz,camera.forward.xyz);
     let open = ambient_visibility(v.position.xy,depth);
     // Diffuse light: warm key, cool light from above, warm bounce from below.
-    let key = select(vec3<f32>(0.85,0.815,0.76),vec3<f32>(1.15,1.04,0.88),outdoor);
-    let above = select(vec3<f32>(0.41,0.43,0.455),vec3<f32>(0.34,0.41,0.52),outdoor);
-    let below = select(vec3<f32>(0.27,0.25,0.23),vec3<f32>(0.17,0.17,0.12),outdoor);
+    let key = vec3<f32>(0.85,0.815,0.76);
+    let above = vec3<f32>(0.41,0.43,0.455);
+    let below = vec3<f32>(0.27,0.25,0.23);
     let ambient = mix(below,above,0.5+0.5*n.y);
     let bounce = open/(1.0-min(color,vec3<f32>(0.9))*(1.0-open));
     var lit = ambient*bounce+key*diffuse*mix(1.0,open,0.35);
@@ -434,7 +387,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     // Distance haze towards the backdrop; the floor has dissolved into it before its edge.
     let away = distance(camera.eye.xyz,v.world);
-    let beyond = max(away/max(camera.stage.z,1.0)-1.4,0.0);
+    let beyond = max(away/max(camera.distance,1.0)-1.4,0.0);
     let thin = 1.0-exp(-0.05*beyond*beyond);
     let haze = max(select(0.45*thin,thin,ground),smoothstep(60.0,92.0,away)*f32(ground));
     let mapped = mix(tone(result),backdrop(-view),haze);

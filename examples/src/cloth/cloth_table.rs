@@ -268,9 +268,9 @@ impl Scene for ClothTable {
             TOP_RADIUS,
             palette::SAND,
         );
-        canvas.cylinder(Vec3::ZERO, pose.position, 0.05, palette::STEEL);
+        canvas.cylinder(Vec3::ZERO, pose.position, 0.05, palette::TEAL);
         let mark = pose.position + pose.rotation * Vec3::new(TOP_RADIUS * 0.8, TOP_HALF, 0.0);
-        canvas.ball(mark, 0.025, palette::GRAPHITE);
+        canvas.ball(mark, 0.025, palette::VIOLET);
         canvas.text(format!(
             "table spin      {:8.2} rad/s",
             spin_rate(self.time)

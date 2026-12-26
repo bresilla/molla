@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::Sand;
+use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Two identical sand castles are released at once: dry sand on the left, damp sand on the right.",
     look_for: "the dry castle slumps into a low heap while the damp castle keeps its keep, towers and crenels standing.",
     view: View::Orbit {
-        start: camera([0.0, 0.045, 0.0], 0.72, 0.35, 0.32),
+        start: camera([0.0, 0.045, 0.0], 0.54, 0.35, 0.32),
         rate: 0.04,
     },
     seconds: 9.0,
@@ -169,6 +169,14 @@ impl Scene for Castles {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        draw_tray(
+            canvas,
+            (-0.36, 0.36),
+            (-0.16, 0.16),
+            0.012,
+            false,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &COLORS);
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             canvas.text(format!(

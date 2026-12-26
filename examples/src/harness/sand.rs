@@ -5,7 +5,7 @@ use super::Result;
 use super::look::{Canvas, palette};
 use eframe::egui::Color32;
 use molla_granular::{GranularConfig, GranularMaterial, GranularWorld, Particle};
-use molla_math::Vec3;
+use molla_math::{Transform, Vec3};
 
 /// Dry sand and darker sand for alternating layers, by tag.
 pub const LAYERS: [Color32; 2] = [palette::SAND, Color32::from_rgb(150, 104, 70)];
@@ -156,6 +156,32 @@ impl Sand {
                 }
             }
         }
+    }
+}
+
+/// Tray of `color` round sand in `x` by `z`: a thin floor and rims as high as `rim`, the side
+/// at `z.0` left open when `cut`.
+pub fn draw_tray(
+    canvas: &mut Canvas,
+    x: (f64, f64),
+    z: (f64, f64),
+    rim: f64,
+    cut: bool,
+    color: Color32,
+) {
+    let wall = 0.02 * (x.1 - x.0).min(3.0);
+    let near = if cut { z.0 } else { z.0 - wall };
+    let mut slab = |a: Vec3, b: Vec3| {
+        let centre = Transform::from_translation((a + b) * 0.5);
+        canvas.cuboid(centre, (b - a) * 0.5, color);
+    };
+    slab(Vec3::new(x.0, 0.0, near), Vec3::new(x.1, 0.05 * wall, z.1));
+    for (from, to) in [(x.0 - wall, x.0), (x.1, x.1 + wall)] {
+        slab(Vec3::new(from, 0.0, near), Vec3::new(to, rim, z.1 + wall));
+    }
+    slab(Vec3::new(x.0, 0.0, z.1), Vec3::new(x.1, rim, z.1 + wall));
+    if !cut {
+        slab(Vec3::new(x.0, 0.0, near), Vec3::new(x.1, rim, z.0));
     }
 }
 

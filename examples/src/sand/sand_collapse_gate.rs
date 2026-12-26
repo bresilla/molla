@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A gate lifts and a banded column of sand slumps into a wedge, shown four times slower.",
     look_for: "the gate lifts clear, the column slumps into a wedge in 4x slow motion and the runout lands near Lube et al. 2005, 1.9 a^(2/3) column widths.",
     view: View::Orbit {
-        start: camera([0.25, 0.1, 0.06], 0.75, 0.35, 0.26),
+        start: camera([0.25, 0.13, 0.06], 0.88, 0.35, 0.26),
         rate: 0.05,
     },
     seconds: 9.4,
@@ -123,15 +123,20 @@ impl Scene for CollapseGate {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(-0.006, half_height, d)),
             Vec3::new(0.006, half_height, d + 0.01),
-            palette::GRAPHITE,
+            palette::VIOLET,
         );
         for c in self.sand.world.colliders() {
             canvas.cuboid(
                 Transform::from_translation(Vec3::from(c.position.map(f64::from))),
                 Vec3::from(GATE_HALF.map(f64::from)),
-                palette::STEEL,
+                palette::CORAL,
             );
         }
+        canvas.cuboid(
+            Transform::from_translation(Vec3::new(0.325, 0.0, d)),
+            Vec3::new(0.325, 0.001, d + 0.01),
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
             canvas.text(format!("slow motion x{SLOW}"));

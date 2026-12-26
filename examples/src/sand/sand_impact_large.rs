@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Steel balls drop from three heights into layered sand, cut open and shown four times slower.",
     look_for: "the impacts in 4x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.85, 3.4, 0.15),
+        start: camera([0.0, 0.12, 0.0], 0.63, 3.4, 0.15),
         rate: 0.05,
     },
     seconds: 9.5,
@@ -153,18 +153,26 @@ impl Scene for ImpactLarge {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(HALF_WIDTH), f64::from(DEPTH));
+        let rim = f64::from(BED);
+        draw_tray(canvas, (-x, x), (0.0, z), rim, true, palette::TEAL);
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        for (&id, (_, h)) in self.balls.iter().zip(DROPS) {
+        let colors = [palette::CORAL, palette::VIOLET, palette::LIME];
+        for ((&id, (_, h)), color) in self.balls.iter().zip(DROPS).zip(colors) {
             let c = self.ball(id);
             canvas.ball(
                 Vec3::from(c.position.map(f64::from)),
                 f64::from(RADIUS),
-                palette::STEEL,
+                color,
             );
             let d = self.depth(id);
+            let state = if d < 0.0 {
+                "in the air".to_string()
+            } else {
+                format!("depth {:5.1} mm", 1e3 * d)
+            };
             canvas.text(format!(
-                "drop {h:4.2} m  depth {:5.1} mm  Ambroso {:5.1} mm",
-                1e3 * d,
+                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

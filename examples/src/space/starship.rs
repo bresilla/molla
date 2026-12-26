@@ -112,6 +112,8 @@ struct App {
     split_mode: SplitMode,
     was_split: bool,
     render_origin: Vec3,
+    /// Direction towards the key light.
+    sun: Vec3,
     paused: bool,
     time_scale: f64,
     last: Instant,
@@ -205,6 +207,7 @@ fn paint_viewport(
     sim: &mut StarshipSim,
     camera: &mut draw::Camera,
     render_origin: Vec3,
+    sun: Vec3,
     slot: usize,
     banner: Option<(&str, Color32)>,
 ) {
@@ -258,9 +261,13 @@ fn paint_viewport(
         }
     }
 
-    starship_mesh::paint_sky_backdrop(&painter, rect, camera, render_origin.y, sim.atmosphere);
     if let Ok(tris) = starship_mesh::build_scene_mesh(sim, render_origin) {
-        studio::paint_space_slot(&painter, camera, rect, tris, slot);
+        let floor = studio::Floor {
+            tile: studio::tile::VEHICLE * RENDER_SCALE,
+            origin: -render_origin * RENDER_SCALE,
+            level: true,
+        };
+        studio::paint_lit(&painter, camera, rect, tris, sun, Some(floor), slot);
     }
     let puffs = starship_mesh::build_plume_billboards(sim, render_origin);
     if !puffs.is_empty() {
@@ -320,8 +327,18 @@ fn paint_hud(
                             .color(Color32::from_rgb(160, 224, 255)),
                     );
                     let mono = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
+                        let key = RichText::new(k).color(Color32::from_rgb(152, 174, 200));
+                        // A long value takes its own line below the key.
+                        let key = if v.chars().count() > 56 {
+                            ui.label(key);
+                            None
+                        } else {
+                            Some(key)
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).color(Color32::from_rgb(152, 174, 200)));
+                            if let Some(key) = key {
+                                ui.label(key);
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
@@ -465,6 +482,7 @@ impl App {
             split_mode: SplitMode::Auto,
             was_split: false,
             render_origin: Vec3::ZERO,
+            sun: studio::key_light(&default_camera(scenario)),
             paused: false,
             time_scale: 1.0,
             last: Instant::now(),
@@ -523,6 +541,7 @@ impl App {
                 &mut self.sim,
                 &mut self.camera,
                 bp,
+                self.sun,
                 0,
                 Some((&b_label, Color32::from_rgb(255, 198, 92))),
             );
@@ -533,6 +552,7 @@ impl App {
                 &mut self.sim,
                 &mut self.camera_ship,
                 sp,
+                self.sun,
                 1,
                 Some((&s_label, Color32::from_rgb(130, 224, 255))),
             );
@@ -553,6 +573,7 @@ impl App {
                 &mut self.sim,
                 &mut self.camera,
                 self.render_origin,
+                self.sun,
                 0,
                 None,
             );

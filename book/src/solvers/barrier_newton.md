@@ -27,16 +27,19 @@ the GPU), and the piece that carries the guarantee: a **CCD-truncated
 line search** — step length capped at 0.9×TOI *before* Armijo
 backtracking, so no trial state ever crosses a surface.
 
-Every Hessian term follows one projection discipline (SPD only):
+On the GPU every Hessian term is projected to be positive definite:
 compression-clamped springs, convex-part barriers, Gauss-part tet
-volumes, positive-slope friction.
+volumes, positive-slope friction. The CPU projects contact pairs and
+friction always, and springs and membranes only when the solve needs it
+(see Newton convergence below).
 
 ## What it covers
 
 - **Obstacles**: analytic half-space + sphere contacts.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
-  with clamped closest-point weights (exact-a.e. gradients; the
-  measure-zero kinks at aligned-grid degeneracies are documented).
+  with clamped closest-point weights; on the CPU, edge-edge barriers
+  are mollified as nearly parallel edges approach alignment (see
+  below).
   The gradient and Hessian take the pairs within 3·d̂ at each iterate.
   The CPU line search takes every pair within d̂ plus the spread of the
   iterate's vertex steps, and bounds each pair's closing by the largest
@@ -47,14 +50,18 @@ volumes, positive-slope friction.
   step. The GPU still caps every vertex at `α·|p| ≤ d̂` per iterate,
   which with its 12-iteration budget limits a step's travel to 12·d̂:
   0.72 m/s at 60 steps a second. Open.
-- **Convergence report**: every step that ends with its residual above
-  the tolerance is counted in `BarrierSolver::unconverged_steps`,
-  whether it reached the iteration cap or its line search stalled, and
-  `stalled_steps` counts the stalls apart. `last_residual` holds the
-  final ‖∇E‖∞ over the Newton scale on both backends. The GPU also ends
-  a solve when an accepted step changes the energy by less than
-  `GpuNewton::settle_energy` (1e-5) of itself, after taking the residual
-  at the new iterate; above the tolerance that is a stall.
+- **Convergence report**: `last_residual` holds the final ‖∇E‖∞ over
+  the Newton scale on both backends. On the GPU every step that ends
+  with its residual above the tolerance is counted in
+  `BarrierSolver::unconverged_steps`, whether it reached the iteration
+  cap or its line search stalled, and `stalled_steps` counts the stalls
+  apart. The GPU also ends a solve when an accepted step changes the
+  energy by less than `GpuNewton::settle_energy` (1e-5) of itself, after
+  taking the residual at the new iterate; above the tolerance that is a
+  stall. On the CPU a solve that stops above the tolerance, at the cap
+  or in a stalled line search, is split (see Newton convergence below)
+  and counted in `split_steps`, or accepted at its rounding floor and
+  counted in `floor_steps`.
 
   **The GPU barrier is not converged at its defaults.** On a limp
   0.2 m sheet clamped along one edge (8 by 8 nodes, 1 MPa, 0.5 mm,
@@ -80,10 +87,13 @@ volumes, positive-slope friction.
 - **Preconditioning**: conjugate gradients on exact 3×3 vertex blocks
   (springs, elements, hinges, barriers, friction) and 12×12 affine-body
   blocks `Jᵀ H J`, on the CPU and the GPU (vertex blocks).
-- **Hard strain limiting**: the bound comes from *line-search
-  truncation* (a limit crossing is a TOI); the strain barrier
-  (κ_s = scale·k·rest², elasticity-derived) only keeps springs off the
-  wall. An unlimited 15.8× stretch holds at 1.0486 < 1.05.
+- **Hard strain limiting**: each spring carries the log barrier
+  `−(κ_s/d̂)(g − d̂)² ln(g/d̂)` of its gap `g` to the limit, over the
+  last 20% of the allowed over-strain `d̂`, with κ_s = scale·k·rest²;
+  it is infinite at the limit. On the CPU the line search stops at 0.9
+  of the step at which a spring first reaches its limit length, solved
+  exactly from `|d + αq| = limit·rest`. An unlimited 15.8× stretch
+  holds at 1.0460 < 1.05 (see Newton convergence below).
 - **Lagged IPC friction with a true μ_s/μ_k split**: normal force and
   frame frozen at step start; C¹ mollifier (stick well to μ_s·λ, blend,
   kinetic plateau μ_k·λ). The discriminating incline (tan θ between
@@ -107,6 +117,153 @@ volumes, positive-slope friction.
   proxy vertices (`add_affine_body`), one line search protecting
   everything, momentum machine-exact (5e-15) with no exchange
   approximation.
+
+## Newton convergence
+
+The CPU solve takes three measures so that every step it accepts has
+converged.
+
+**The contact pair Hessian.** The barrier acts on the distance between a
+point and a triangle, or between two edges, measured to the closest point.
+When the iterate moves, the closest point slides along the primitives.
+The Hessian of the pair is that of this distance with the closest point
+free, found by eliminating the one or two closest-point parameters (a
+Schur complement), and it has two parts: `(b'' − b'/d)·∇d∇dᵀ` and
+`(b'/d)·H`, where `H` is the curvature of the distance. Each pair's 12×12
+block is projected onto its positive part by a Jacobi eigen-solve, as in
+IPC (Li et al. 2020). The GPU keeps only `b''·∇d∇dᵀ`, with the closest
+point frozen.
+
+**The energy of the line search.** The line search measures each pair's
+barrier at the closest points of the trial iterate. The gradient already
+took them anew at every iterate, so the solution does not change; but with
+the closest points frozen at the start of the iteration, a contact that
+slides makes the measured energy curve the wrong way and the line search
+stalls. Tests check the unprojected Hessian of pairs, springs and pressed
+membranes against central differences of the gradient (to 1.5e-10 of its
+scale), and the measured energy against the Hessian along a direction
+(2.816319e6 against 2.816341e6).
+
+**Nearly parallel edges.** The distance between two edges is not
+differentiable where they are parallel: the closest point jumps along
+them as the angle changes sign. Two patches on the same grid, one laid on
+the other, keep hundreds of such pairs. Dropping one onto the other
+without friction, the line search stalled with the energy change at
+1e-15 J, the rounding of the energy itself, and the step failed after four
+halvings. As in IPC, each edge-edge barrier is multiplied by the
+mollifier `m = (2 − c/ε)·c/ε` while `c = |e₁ × e₂|²` is below
+`ε = 1e-3·|ē₁|²|ē₂|²`, with `ē` the edges' rest vectors. It takes the barrier
+of nearly parallel edges smoothly to zero, where the point-triangle pairs
+of the same contact carry it, and the friction of the pair is scaled by
+the same `m`. A test turns one patch 0.01 rad against the other and
+checks the gradient against central differences of the energy
+(−951.3779061 against −951.3779136) and the Hessian against central
+differences of the gradient (to 2.6e-8 of its scale).
+
+**Projection on demand.** A membrane or a spring under compression has
+directions of negative curvature, which projection removes. Close to the
+solution of a step in which a box presses a canvas, the projected model
+gave 4 to 8 times the true curvature along the Newton step, so each
+iteration took only about a fifth of the remaining distance. The solve now
+uses the unprojected tangents of membranes and springs, as in
+Project-on-Demand Newton (Longva et al. 2023, "Pitfalls of Projection").
+An iteration switches to projected tangents when its conjugate gradients
+meet negative curvature, or when the direction does not go downhill, and
+keeps them for three more iterations. It also takes projected tangents
+after a step shorter than the full Newton step. Contact pair blocks follow
+the same rule; friction stays projected. Two sheets closing head on show
+why the pairs need it: with their blocks always projected, the residual
+fell by only a factor of 0.68 an iteration, the trial slope came out 1.33
+times the predicted one, and the step failed four halvings down at a
+residual of 1.5e-6.
+
+**Accepting a line-search step.** A trial step is accepted when the
+energy falls by the Armijo margin, or, as in the approximate Wolfe
+conditions of Hager and Zhang (2005), when the energy rises by no more
+than 1e-10 of itself and the slope along the direction at the trial point
+lies between 0.9 and −0.9998 times the slope at the start. Near the solution of
+a stiff step the energy change sinks under its own rounding: a clamped
+cantilever at `h` = 0.25 s stopped at a residual of 1.0e-3 with the slope
+along the Newton step at −1.2e-19 and the energy change at +1.7e-17,
+against an energy rounding of 1.5e-17. The largest relative rounding of
+the energy measured in the suites is 6e-13.
+
+**Strain limits.** With a cubic strain barrier, which is finite at the
+limit, a load past the barrier's largest force puts the minimum of the
+step on the limit itself, where the gradient does not vanish. A strip
+swinging down under 40 times heavier tip vertices did that: the solve
+crept along at steps of 1% of the Newton step against a bound that
+over-estimated each spring's stretch rate, and with the exact bound it
+reached the limit to within rounding, which validation rejects. The log
+barrier, as in C-IPC (Li et al. 2021), is infinite there, so the minimum
+of every step lies inside the limit and the solve converges to it.
+
+**Splitting a stopped step.** A step whose Newton solve stops at
+`max_newton_iters` or in a stalled line search is undone, and its time is
+covered by two steps of half the size, each split again if it stops, down
+to `MAX_STEP_SPLITS` (4) halvings. Past that the step fails with an error
+that names the residual and the step size. The parts keep the barrier
+stiffness of the whole step: `κ` is proportional to `1/h²`, and taking it
+at the part's own step size would make the barrier four times stiffer at
+each halving, changing the potential under the split. A test drops a patch
+without friction onto another and checks that the total energy, barrier
+included, falls at every step: it does, while taking `κ` at the part's own
+step made it rise by 4.0e-8 J at exactly the split steps.
+
+**The tolerance.** The steps of the hammock duel that still stop end at a
+residual of 1e-6 to 1e-5, just over the default `newton_tol` of 1e-6.
+Moving every coordinate by one unit in the last place changes the residual
+by 1e-13 to 8e-13 at these steps, so they stop six to seven orders of
+magnitude above the rounding floor, and the tolerance stays.
+
+**Stopping on the rounding floor.** Some steps cannot reach `newton_tol`
+at all. A cloth patch starting on a 15° incline inside the barrier band
+stopped at a residual of 3.5e-5 where one-ulp moves change the gradient by
+2.3e-5; split in halves, its first step launched the patch off the plane,
+and it crept 6.1 cm. Where a solve stops, the solver now measures that
+floor: it moves every free coordinate and every body pose entry by one
+unit in the last place in four random sign patterns and takes the largest
+change of the gradient. A solve whose residual is within 10 times its
+floor, and whose projected Newton step left (the gradient's 2-norm over
+the smallest inertia) is under 1e-3 of `d̂`, is accepted as converged and
+counted in `floor_steps`, with that bound in metres in
+`last_floor_reach`. The test patch stops at a residual of 5.0e-6 after
+40 iterations with less than 1.1e-8 m of Newton step left, and is
+accepted whole.
+
+The barrier side of the hammock duel (a 1 kg box dropped into a 24 by 24
+canvas of membranes, 2 s at 240 steps a second) measures each change:
+
+| solve | Newton iterations a step | steps accepted unconverged | steps split | worst stretch | kinetic and gravitational energy change |
+|---|---|---|---|---|---|
+| projected, pair Hessian `b''·∇d∇dᵀ` | 15.94 | 51 | - | 4.265% | −4.3977 J |
+| full pair Hessian, energy at the closest points | 14.59 | 29 | - | 4.209% | −4.3912 J |
+| and projection on demand | 8.39 | 18 | - | 4.209% | −4.3913 J |
+| and splitting | 9.61 | 0 | 11 | 4.600% | −4.3818 J |
+
+No step failed. The worst stretch rises with splitting because the steps
+it splits are those of the impact, now solved in halves: the first 0.5 s
+at 480 steps a second reach 5.21%, with no step stopped or split.
+
+**ZOZO's `ppf-contact-solver`** handles the same questions differently.
+It projects every element Hessian (`eiganalysis-eps` 1e-2 guards the
+eigen-analysis when singular values are close), and has no residual
+tolerance on the Newton loop: it ends when the accumulated time of impact
+reaches `target-toi` (0.25), with at least `min-newton-steps` (0, raised
+to 16 or more for friction) and at most `max-newton-steps` (2048)
+iterations, and then shortens the step to the fraction of time the line
+searches covered. Its line search extends the CCD time of impact by
+`line-search-max-t` (1.25), caps the direction at `max-dx` (1.0), and its
+conjugate gradients stop at a relative `cg-tol` of 1e-3 or after
+`cg-max-iter` (10000). molla ends a step on the gradient, `newton_tol`
+1e-6 of the Newton scale (the inertia of moving the heaviest free vertex
+by `d̂`), with conjugate gradients at `cg_tol` 1e-10, and covers a stopped
+step in halves.
+
+**Open.** The GPU still keeps the first part of the pair Hessian only,
+measures the energy with the closest points frozen, projects every term,
+does not split a stopped step or accept one at its rounding floor, and
+bounds strain with the cubic barrier and a conservative stretch rate.
 
 ## API
 

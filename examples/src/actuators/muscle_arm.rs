@@ -352,16 +352,18 @@ impl Scene for Arm {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let table = SHOULDER.z - 0.05;
-        canvas.cuboid(
-            at(z_up(Vec3::new(0.2, 0.0, table - 0.02))),
-            Vec3::new(0.75, 0.02, 0.75),
-            palette::GRAPHITE,
-        );
+        let top = SHOULDER - Vec3::Z * 0.045;
+        for (a, b, radius) in [
+            (top.with_z(0.0), top.with_z(0.02), 0.16),
+            (top.with_z(0.0), top, 0.04),
+            (top, top - Vec3::X * 0.26, 0.02),
+        ] {
+            canvas.cylinder(z_up(a), z_up(b), radius, palette::TEAL);
+        }
         canvas.cuboid(
             at(z_up(SHOULDER + Vec3::new(-0.26, 0.0, -0.025))),
             Vec3::new(0.05, 0.02, 0.16),
-            palette::STEEL,
+            palette::TEAL,
         );
         for (drum, r) in self.drums.iter().zip([SHOULDER_R, ELBOW_R]) {
             let p = self

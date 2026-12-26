@@ -26,8 +26,8 @@ const COLORS: [Color32; 5] = [
     palette::AMBER,
     palette::LIME,
     palette::ROSE,
-    palette::VIOLET,
-    palette::STEEL,
+    palette::TEAL,
+    palette::CORAL,
 ];
 const SUBSTEPS: u32 = 32;
 /// The drafts are averaged from this time on (s).

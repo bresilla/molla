@@ -2200,6 +2200,9 @@ const CAP_CARRY: f32 = 0.99;
 const CAP_STIFFEST: f32 = 300.0;
 const CAP_DUAL_STEP: f32 = 0.1;
 const CAP_START_SHARE: f32 = 0.7;
+// Share of its cap by which a capped edge may end a substep longer than the cap before the
+// substep counts as violating it.
+const CAP_SLACK: f32 = 5.0e-3;
 
 fn stretch_cap_ends(l: u32) -> vec2<u32> {
     return vec2<u32>(stretch_limit_indices[2u * l], stretch_limit_indices[2u * l + 1u]);
@@ -2247,6 +2250,33 @@ fn stretch_cap_update(@builtin(global_invocation_id) gid: vec3<u32>) {
         s.y = s.w / CAP_STIFFEST;
     }
     stretch_cap_state[l] = s;
+}
+
+// Raises both cap excess words to the share of its cap by which cap `l`'s edge is longer
+// than the cap; NaN for a non-finite length.
+@compute @workgroup_size(64)
+fn stretch_cap_excess(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let l = gid.x;
+    if l >= u.work_count {
+        return;
+    }
+    let e = stretch_cap_ends(l);
+    let cap = stretch_limit_rest[l] * (1.0 + stretch_limit_max[l]);
+    let excess = max(length(cloth_point(e.x) - cloth_point(e.y)) / cap - 1.0, 0.0);
+    let bits = select(0x7fc00000u, bitcast<u32>(excess), excess <= 3.402823e38);
+    atomicMax(&solve_stats[2], bits);
+    atomicMax(&solve_stats[3], bits);
+}
+
+// Counts the substep in the violation word when its cap excess passed CAP_SLACK.
+@compute @workgroup_size(64)
+fn stretch_cap_tally(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if gid.x != 0u {
+        return;
+    }
+    if atomicLoad(&solve_stats[2]) > bitcast<u32>(CAP_SLACK) {
+        atomicAdd(&solve_stats[4], 1u);
+    }
 }
 
 // Force and tangent the stretch caps of particle `v` add.

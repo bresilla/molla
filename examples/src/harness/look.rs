@@ -2,9 +2,12 @@
 
 use super::panel::{self, Panel};
 use crate::render::draw::{Camera, Surface, Triangle};
+pub use crate::render::studio::tile;
+use crate::render::studio::{self, Floor};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
+use std::sync::LazyLock;
 
 pub mod palette {
     use eframe::egui::Color32;
@@ -21,8 +24,6 @@ pub mod palette {
     pub const IVORY: Color32 = Color32::from_rgb(232, 234, 238);
     pub const BRICK: Color32 = Color32::from_rgb(196, 98, 72);
     pub const SAND: Color32 = Color32::from_rgb(214, 188, 140);
-    pub const EARTH: Color32 = Color32::from_rgb(112, 82, 58);
-    pub const CROP: Color32 = Color32::from_rgb(70, 108, 48);
 
     /// Distinct colours cycled by index.
     pub const CYCLE: [Color32; 7] = [TEAL, AMBER, VIOLET, CORAL, LIME, SKY, ROSE];
@@ -118,18 +119,54 @@ pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
 }
 
+/// Outward-wound triangles of a unit sphere for small round marks and droplets.
+pub static UNIT_SPHERE: LazyLock<Vec<[Vec3; 3]>> = LazyLock::new(unit_sphere);
+
+/// Outward-wound triangles of a unit sphere, from an octahedron split twice.
+fn unit_sphere() -> Vec<[Vec3; 3]> {
+    let mut faces = Vec::new();
+    for k in 0..8 {
+        let sign = |bit: usize| if k & bit == 0 { 1.0 } else { -1.0 };
+        let (x, y, z) = (Vec3::X * sign(1), Vec3::Y * sign(2), Vec3::Z * sign(4));
+        faces.push(if sign(1) * sign(2) * sign(4) > 0.0 {
+            [x, y, z]
+        } else {
+            [x, z, y]
+        });
+    }
+    for _ in 0..2 {
+        faces = faces
+            .into_iter()
+            .flat_map(|[a, b, c]| {
+                let (ab, bc, ca) = (
+                    (a + b).normalize(),
+                    (b + c).normalize(),
+                    (c + a).normalize(),
+                );
+                [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+            })
+            .collect();
+    }
+    faces
+}
+
 /// Triangles, HUD text and image panels of one frame.
 #[derive(Default)]
 pub struct Canvas {
     pub triangles: Vec<Triangle>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
-    /// Camera target for this frame in place of the scene view target.
+    /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
+    /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
+    pub subject: u32,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
-    /// Daylight under an open sky in place of the studio; the scene draws its own ground.
-    pub outdoor: bool,
+    /// Width of a tile group (m), the same in every frame, in place of the one chosen from
+    /// the camera distance: [`tile`] has the usual sizes.
+    pub tile: Option<f64>,
+    /// The scene draws all of its ground itself: leave out the level floor.
+    pub relief: bool,
 }
 
 impl Canvas {
@@ -158,8 +195,10 @@ impl Canvas {
             hud: self.hud.clone(),
             panels: self.panels.clone(),
             focus: self.focus,
+            subject: self.subject,
             camera: self.camera,
-            outdoor: self.outdoor,
+            tile: self.tile,
+            relief: self.relief,
         }
     }
 
@@ -228,6 +267,14 @@ impl Canvas {
 
     pub fn ball(&mut self, centre: Vec3, radius: f64, color: Color32) {
         self.capsule_frame(Transform::from_translation(centre), 0.0, radius, color);
+    }
+
+    /// Small ball of 128 triangles, for scenes that draw many.
+    pub fn dot(&mut self, centre: Vec3, radius: f64, color: Color32) {
+        for &normals in UNIT_SPHERE.iter() {
+            let p = normals.map(|n| centre + n * radius);
+            self.facet(p, Some(normals), centre, color);
+        }
     }
 
     /// Capsule between two points.
@@ -422,8 +469,43 @@ const ACRONYMS: [(&str, &str); 20] = [
     ("vbd", "VBD"),
 ];
 
+/// Titles of scenes whose names do not read as one.
+const TITLES: [(&str, &str); 28] = [
+    ("boat_waves", "Boat in waves"),
+    ("chain_stairs", "Chain down the stairs"),
+    ("convex_pile", "Pile of hollow shapes"),
+    ("domino_run", "Domino spiral"),
+    ("gear_train", "Planetary gears"),
+    ("gyro_tops", "Spinning tops"),
+    ("newtons_cradle", "Newton's cradle"),
+    ("ragdoll_stairs", "Ragdolls on the stairs"),
+    ("sand_castle", "Sand castles"),
+    ("sand_collapse", "Falling column"),
+    ("sand_collapse_gate", "Lifting gate"),
+    ("sand_excavator", "Digger bucket"),
+    ("sand_field", "Car on sand"),
+    ("sand_footprint", "Shoe print"),
+    ("sand_footprint_fine", "Footprint"),
+    ("sand_impact", "Small ball impact"),
+    ("sand_impact_large", "Ball impact"),
+    ("sand_mound", "Balls through sand"),
+    ("sand_pour", "Sand cone"),
+    ("sand_pour_large", "Pouring sand"),
+    ("sand_silo", "Small silo"),
+    ("sand_silo_deep", "Draining silo"),
+    ("sand_stamp", "Waffle stamp"),
+    ("slosh_tank", "Sloshing tanks"),
+    ("soft_press", "Pressing soft pads"),
+    ("vbd_cable", "Swinging cable"),
+    ("walking_linkage", "Walking machine"),
+    ("water_pour", "Pouring water"),
+];
+
 /// Example name in plain words: `arm_ik` reads "Arm IK".
 pub fn plain_title(name: &str) -> String {
+    if let Some((_, title)) = TITLES.iter().find(|(key, _)| *key == name) {
+        return (*title).to_string();
+    }
     let words: Vec<String> = name
         .split('_')
         .enumerate()
@@ -448,7 +530,7 @@ fn card(
     anchor: Align2,
     width: f32,
     lines: Vec<(&str, FontId, Color32)>,
-) {
+) -> egui::Rect {
     const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
     const GAP: f32 = 5.0;
     let lines: Vec<_> = lines
@@ -472,6 +554,7 @@ fn card(
         painter.galley(at, line, colour);
         at.y += height + GAP;
     }
+    rect
 }
 
 /// Font size for a HUD of `lines` lines: 23 px up to five, then 1.5 px less per line, down to 16 px.
@@ -498,7 +581,27 @@ fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
     fitted.max(16.0)
 }
 
-/// Paint one example frame: scene on the studio floor lit from `sun`, caption and HUD.
+/// Light and ground scale of a whole run.
+#[derive(Clone, Copy)]
+pub struct Studio {
+    /// Direction towards the key light.
+    pub sun: Vec3,
+    /// Width of a tile group of the ground (m).
+    pub tile: f64,
+}
+
+impl Studio {
+    /// Light and tiles set up for a run seen from `camera`.
+    pub fn for_view(camera: &Camera) -> Self {
+        Self {
+            sun: studio::key_light(camera),
+            tile: Floor::for_view(camera).tile,
+        }
+    }
+}
+
+/// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD. Returns the
+/// title box and the value panel.
 pub fn paint(
     ui: &mut egui::Ui,
     title: &str,
@@ -506,8 +609,8 @@ pub fn paint(
     camera: &Camera,
     canvas: Canvas,
     time: f64,
-    sun: Vec3,
-) {
+    setup: Studio,
+) -> Vec<egui::Rect> {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
     let (view, panels) = if canvas.panels.is_empty() {
@@ -521,56 +624,86 @@ pub fn paint(
         right.max.x -= 24.0;
         (view, Some(right))
     };
-    if canvas.outdoor {
-        crate::render::studio::paint_outdoor(&painter, camera, view, canvas.triangles);
+    let floor = Floor {
+        tile: canvas.tile.unwrap_or(setup.tile),
+        origin: Vec3::ZERO,
+        level: !canvas.relief,
+    };
+    studio::paint_lit(
+        &painter,
+        camera,
+        view,
+        canvas.triangles,
+        setup.sun,
+        Some(floor),
+        0,
+    );
+    if let Some(area) = panels {
+        let boxes = boxes(&painter, view, title, about, &canvas.hud, 1.0);
+        panel::paint(ui, &painter, &canvas.panels, area);
+        painter.text(
+            rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
+            Align2::RIGHT_BOTTOM,
+            clock(time),
+            FontId::monospace(20.0),
+            BODY_TEXT,
+        );
+        boxes
     } else {
-        crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+        overlay(&painter, rect, title, about, &canvas.hud, time)
     }
-    let share = if panels.is_some() { 1.0 } else { 0.72 };
+}
+
+fn clock(time: f64) -> String {
+    format!("molla   t = {time:5.2} s")
+}
+
+/// Title box, value panel and clock over the picture `view`. Returns the box and the panel.
+pub fn overlay(
+    painter: &egui::Painter,
+    view: egui::Rect,
+    title: &str,
+    about: &str,
+    hud: &[String],
+    time: f64,
+) -> Vec<egui::Rect> {
+    let boxes = boxes(painter, view, title, about, hud, 0.72);
+    let clock = clock(time);
+    let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
+    let corner = view.shrink(MARGIN).right_bottom();
+    card(painter, corner, Align2::RIGHT_BOTTOM, view.width(), line);
+    boxes
+}
+
+/// Title box at the top left and value panel at the bottom left, up to `share` of the width.
+fn boxes(
+    painter: &egui::Painter,
+    view: egui::Rect,
+    title: &str,
+    about: &str,
+    hud: &[String],
+    share: f32,
+) -> Vec<egui::Rect> {
     let width = (view.width() - 2.0 * MARGIN) * share;
     let inner = view.shrink(MARGIN);
     let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
     if !about.is_empty() {
         caption.push((about, FontId::proportional(22.0), BODY_TEXT));
     }
-    card(&painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
-    if !canvas.hud.is_empty() {
-        let font = FontId::monospace(hud_size(&painter, &canvas.hud, width));
-        let lines = canvas
-            .hud
-            .iter()
-            .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
-            .collect();
-        card(
-            &painter,
-            inner.left_bottom(),
-            Align2::LEFT_BOTTOM,
-            width,
-            lines,
-        );
+    let top = card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
+    if hud.is_empty() {
+        return vec![top];
     }
-    if let Some(area) = panels {
-        panel::paint(ui, &painter, &canvas.panels, area);
-    }
-    let clock = format!("molla   t = {time:5.2} s");
-    if panels.is_some() {
-        painter.text(
-            rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
-            Align2::RIGHT_BOTTOM,
-            clock,
-            FontId::monospace(20.0),
-            BODY_TEXT,
-        );
-    } else {
-        let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
-        card(
-            &painter,
-            inner.right_bottom(),
-            Align2::RIGHT_BOTTOM,
-            width,
-            line,
-        );
-    }
+    let font = FontId::monospace(hud_size(painter, hud, width));
+    let lines = hud
+        .iter()
+        .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
+        .collect();
+    let corner = inner.left_bottom();
+    vec![
+        top,
+        card(painter, corner, Align2::LEFT_BOTTOM, width, lines),
+    ]
 }
 
 #[cfg(test)]
@@ -580,7 +713,8 @@ mod tests {
     #[test]
     fn titles_read_as_plain_words() {
         assert_eq!(plain_title("arm_ik"), "Arm IK");
-        assert_eq!(plain_title("sand_impact_large"), "Sand impact large");
+        assert_eq!(plain_title("sand_impact_large"), "Ball impact");
+        assert_eq!(plain_title("sand_wheel"), "Sand wheel");
         assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
     }
 

@@ -1,4 +1,4 @@
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "suspension_course",
     about: "A sprung car crosses speed bumps, a washboard and one-sided bumps, then flies off a ramp at 11 m/s.",
     look_for: "the wheels dance under a nearly level body on the washboard, as a quarter-car model predicts; one-sided bumps twist the axles, and all four wheels leave the ground at the jump.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 6.4, 0.42, 0.17)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 9.0, 0.75, 0.24)),
     seconds: 15.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -62,6 +62,20 @@ const DASH_FROM: f64 = 25.5;
 const KICKER: f64 = 8.0;
 const LANDING: f64 = 9.0;
 const CREST: f64 = 0.8;
+
+/// Paint of the raised ground in each part of the course: speed bumps, washboard, one-sided
+/// bumps and the jump.
+fn section(x: f64) -> Color32 {
+    if x < WASHBOARD - 1.0 {
+        palette::CORAL
+    } else if x < TWIST - 1.0 {
+        palette::VIOLET
+    } else if x < JUMP - 1.0 {
+        palette::TEAL
+    } else {
+        palette::SKY
+    }
+}
 
 fn hump(s: f64) -> f64 {
     if (0.0..1.0).contains(&s) {
@@ -221,7 +235,6 @@ struct Course {
     airborne: f64,
     widest_twist: f64,
     drift: f64,
-    chase: Chase,
 }
 
 fn tyre_load() -> f64 {
@@ -368,11 +381,27 @@ fn build() -> Result<Box<dyn Scene>> {
         airborne: 0.0,
         widest_twist: 0.0,
         drift: 0.0,
-        chase: Chase::new(at + Vec3::X * 0.8, 0.35),
     }))
 }
 
 impl Course {
+    /// How far the camera has turned from the front-side view to the side view of the jump,
+    /// from 0 to 1 over the one-sided bumps.
+    fn side_on(&self) -> f64 {
+        let at = self.pose(self.chassis).position;
+        let s = ((at.x - TWIST - 3.0) / (JUMP - TWIST - 5.0)).clamp(0.0, 1.0);
+        s * s * (3.0 - 2.0 * s)
+    }
+
+    /// Point the camera follows: ahead of the car with a third of its heave, moving over to
+    /// halfway between the car and the middle of the jump.
+    fn aim(&self) -> Vec3 {
+        let at = self.pose(self.chassis).position;
+        let ahead = Vec3::new(at.x + 2.5, 0.55 + 0.35 * at.y, 0.0);
+        let jump = Vec3::new(0.5 * (at.x + JUMP + 0.5 * (KICKER + LANDING)), 0.9, 0.0);
+        ahead.lerp(jump, self.side_on())
+    }
+
     fn pose(&self, b: BodyHandle) -> Transform {
         self.world.scene.body_pose(b).unwrap_or(Transform::IDENTITY)
     }
@@ -487,7 +516,7 @@ impl Course {
     }
 
     fn draw_track(&self, canvas: &mut Canvas) {
-        let at = self.chase.at;
+        let at = self.aim();
         let field = &self.field;
         let first = |x: f64| ((x + 0.5 * COURSE) / CELL).clamp(0.0, (field.nx - 1) as f64) as u32;
         for i in first(at.x - 26.0)..first(at.x + 26.0) {
@@ -496,22 +525,38 @@ impl Course {
                     continue;
                 };
                 for t in cells {
-                    let h = (t[0].y + t[1].y + t[2].y) / 3.0;
-                    let colour = palette::mix(outdoor::EARTH, outdoor::STRAW, 6.0 * h);
-                    outdoor::soil(canvas, t, colour);
+                    let top = t.iter().map(|p| p.y).fold(0.0, f64::max);
+                    let colour = if top > 2e-3 {
+                        section((t[0].x + t[1].x + t[2].x) / 3.0)
+                    } else {
+                        outdoor::TILE
+                    };
+                    outdoor::slab(canvas, t, colour);
                 }
             }
         }
-        outdoor::ground(canvas, at, 90.0, outdoor::GRASS);
+        let edge = |x: f64, z: f64| Vec3::new(x, terrain(x, z), z);
+        outdoor::tiled(canvas, |canvas| {
+            for i in first(at.x - 26.0)..first(at.x + 26.0) {
+                let x = -0.5 * COURSE + f64::from(i) * CELL;
+                for z in [-0.5 * LANE, 0.5 * LANE] {
+                    let (p, q) = (edge(x, z), edge(x + CELL, z));
+                    if p.y.max(q.y) > 1e-4 {
+                        let bank = [p, q, q.with_y(0.0), p.with_y(0.0)];
+                        canvas.quad(bank, Vec3::new(x, 0.0, 0.0), section(x));
+                    }
+                }
+            }
+        });
         for k in 0..40 {
             let x = -0.5 * COURSE + 4.0 * k as f64;
             if (x - at.x).abs() > 30.0 {
                 continue;
             }
             let colour = if k % 2 == 0 {
-                palette::CORAL
+                palette::LIME
             } else {
-                palette::IVORY
+                palette::ROSE
             };
             let foot = Vec3::new(x, 0.0, -0.5 * LANE - 0.4);
             canvas.cylinder(foot, foot + Vec3::Y * 0.8, 0.06, colour);
@@ -620,52 +665,48 @@ impl Scene for Course {
             self.time += h;
             self.measure(h);
         }
-        let at = self.pose(self.chassis).position;
-        let target = Vec3::new(at.x + 0.8, 0.55 + 0.35 * at.y, 0.0);
-        self.chase.at.x = target.x;
-        self.chase.follow(target, dt);
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         self.draw_track(canvas);
         self.draw_car(canvas);
         let squeeze = self.compression().map(|s| s * 1e3);
         canvas.text(format!(
-            "strut travel mm   FL {:5.0}  FR {:5.0}  RL {:5.0}  RR {:5.0}",
+            "spring travel (mm, + pressed in)   front left {:+4.0}  right {:+4.0}   rear left {:+4.0}  right {:+4.0}",
             squeeze[0], squeeze[1], squeeze[2], squeeze[3]
         ));
         let quarter = QuarterCar::new();
-        canvas.text(format!(
-            "ride frequency    {:5.3} Hz   quarter car {:5.3} Hz",
-            self.bounce_hz(),
-            quarter.ride_frequency()
-        ));
+        let bounce = self.bounce_hz();
+        if bounce.is_finite() {
+            canvas.text(format!(
+                "body bounce   {bounce:4.2} Hz   predicted {:4.2} Hz",
+                quarter.ride_frequency()
+            ));
+        }
         if self.wave_speed.1 > 0 {
             let (body, travel) = quarter.gains(self.wave_hz());
             canvas.text(format!(
-                "washboard body    {:5.1} mm   quarter car {:5.1} mm",
+                "washboard     body moves {:4.1} mm, wheels {:4.1} mm   predicted {:4.1} and {:4.1} mm",
                 self.body_wave.amplitude() * 1e3,
-                body * RIPPLE * 1e3
-            ));
-            canvas.text(format!(
-                "washboard struts  {:5.1} mm   quarter car {:5.1} mm",
                 self.travel_wave.amplitude() * 1e3,
+                body * RIPPLE * 1e3,
                 travel * RIPPLE * 1e3
             ));
         }
         if self.airborne > 0.0 {
-            canvas.text(format!("airborne          {:5.2} s", self.airborne));
+            canvas.text(format!("in the air    {:4.2} s", self.airborne));
         }
+        canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                target: self.chase.at,
-                yaw: view.yaw - 0.05 * self.time,
-                ..view
-            },
-        );
+        let side = self.side_on();
+        canvas.camera = Some(crate::render::draw::Camera {
+            distance: view.distance + 5.0 * side,
+            yaw: view.yaw * (1.0 - side),
+            pitch: view.pitch - 0.06 * side,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

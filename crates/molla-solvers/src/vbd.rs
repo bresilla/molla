@@ -158,7 +158,19 @@ pub struct VbdStats {
     /// factor of 1.5 on the velocities either way; the velocities were rescaled by that limit
     /// and the rest of the energy carried to the next substep, for at most 8 substeps.
     pub clamped: u32,
+    /// Largest share of its cap by which a stretch-capped edge ended the last substep longer
+    /// than the cap.
+    pub cap_excess: Real,
+    /// Largest such share of a substep since the last read.
+    pub max_cap_excess: Real,
+    /// Substeps since the last read that ended with a capped edge longer than its cap by more
+    /// than [`CAP_SLACK`] of it.
+    pub cap_violations: u32,
 }
+
+/// Share of its cap by which a capped edge may end a substep longer than the cap before the
+/// substep counts in [`VbdStats::cap_violations`].
+pub const CAP_SLACK: Real = 5.0e-3;
 
 impl VbdStats {
     fn record(&mut self, solve: &SubstepSolve, tolerance: Real) {
@@ -167,6 +179,9 @@ impl VbdStats {
         self.max_residual = self.max_residual.max(solve.residual);
         self.substeps += 1;
         self.unconverged += u32::from(tolerance > 0.0 && solve.residual >= tolerance);
+        self.cap_excess = solve.cap_excess;
+        self.max_cap_excess = self.max_cap_excess.max(solve.cap_excess);
+        self.cap_violations += u32::from(solve.cap_excess > CAP_SLACK);
     }
 }
 
@@ -437,14 +452,18 @@ impl VbdSolver {
     pub fn read_stats(&mut self) -> Result<VbdStats> {
         #[cfg(feature = "gpu")]
         if let VbdBackend::Gpu(gpu) = &self.backend {
-            let (residual, max_residual) = gpu.kernel.read_solve_stats(&gpu.device, &gpu.queue)?;
-            self.stats.residual = Real::from(residual);
-            self.stats.max_residual = Real::from(max_residual);
+            let read = gpu.kernel.read_solve_stats(&gpu.device, &gpu.queue)?;
+            self.stats.residual = Real::from(read.residual);
+            self.stats.max_residual = Real::from(read.max_residual);
+            self.stats.cap_excess = Real::from(read.cap_excess);
+            self.stats.max_cap_excess = Real::from(read.max_cap_excess);
+            self.stats.cap_violations = read.cap_violations;
         }
         let last = self.stats;
         self.stats = VbdStats {
             iterations: last.iterations,
             residual: last.residual,
+            cap_excess: last.cap_excess,
             ..VbdStats::default()
         };
         Ok(last)
@@ -1551,6 +1570,7 @@ impl VertexStep {
 pub(crate) struct SubstepSolve {
     pub(crate) iterations: usize,
     pub(crate) residual: Real,
+    pub(crate) cap_excess: Real,
 }
 
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
@@ -1781,6 +1801,7 @@ pub(crate) fn cpu_step(
     let mut solve = SubstepSolve {
         iterations: 0,
         residual: 0.0,
+        cap_excess: 0.0,
     };
     let mut converged = false;
     for pass in 0..passes {
@@ -2340,6 +2361,7 @@ pub(crate) fn cpu_step(
             *at = soft.truncate(p, *at).0;
         }
     }
+    solve.cap_excess = caps.excess(&x);
 
     // Velocity recovery.
     for i in 0..n {

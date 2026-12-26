@@ -318,7 +318,7 @@ impl Scene for Delta {
                 (0.026, 0.018),
                 (0.016, 0.013),
                 kit::PAINT,
-                kit::SHELL,
+                palette::SKY,
             );
             kit::hub(
                 canvas,
