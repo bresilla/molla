@@ -9,7 +9,7 @@ use molla_sim::{ShapeGeometry, State};
 
 pub const SPEC: Spec = Spec {
     name: "camera_exposure",
-    about: "Four cameras pass a fence and a spinning cross: sharp, skewed by slow readout, blurred, and noisy.",
+    about: "Four cameras pass a fence and a spinning cross: sharp, skewed, blurred and noisy.",
     look_for: "the global shutter keeps the pickets upright; the rolling shutter leans them one way while the pan swings right and the other way on the swing back; the blurred camera smears every picket sideways by the pan of its exposure and stays sharp at the turning points; the noisy camera grains the dark wall more than the lit pickets and its depth panel speckles more with distance.",
     view: View::Orbit {
         start: camera([0.0, 1.0, -1.5], 8.5, 0.5, 0.4),
@@ -82,6 +82,7 @@ struct Exposure {
     state: State,
     cameras: Vec<TiledCamera>,
     albedo: Vec<Vec3>,
+    tints: Vec<(BodyHandle, Color32)>,
     time: f64,
     panels: Vec<Panel>,
     stats: Stats,
@@ -160,8 +161,13 @@ fn config(camera: usize) -> TiledCameraConfig {
     }
 }
 
-/// Entry of the ray `o + t d` into a box: distance, face (axis * 2 + side) and normal.
+/// Entry of the ray `o + t d`, `d` of unit length, into a box: distance, face (axis * 2 + side) and
+/// normal. Rays that pass its bounding sphere are dropped first.
 fn enter(solid: &Solid, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
+    let reach = 1.0001 * solid.half.length_squared();
+    if (solid.pose.position - o).cross(d).length_squared() > reach {
+        return None;
+    }
     let (lo_o, lo_d) = (
         solid.pose.inverse_transform_point(o),
         solid.pose.rotation.inverse() * d,
@@ -452,6 +458,7 @@ fn build() -> Result<Box<dyn Scene>> {
         state,
         cameras,
         albedo,
+        tints,
         time: 0.0,
         panels: Vec::new(),
         stats: Stats::default(),
@@ -472,12 +479,10 @@ impl Scene for Exposure {
 
     fn draw(&self, canvas: &mut Canvas) {
         rigid::draw_colliders(&self.world, canvas, |body| {
-            let index = self.world.scene.body_index(body)?.index();
-            Some(match self.world.scene.body(body)?.kind {
-                BodyKind::Kinematic => palette::CORAL,
-                _ if index == 0 => return None,
-                _ => palette::STEEL,
-            })
+            self.tints
+                .iter()
+                .find(|(b, _)| *b == body)
+                .map(|(_, colour)| *colour)
         });
         let (pose, _) = rig(self.time);
         canvas.ball(pose.position, 0.1, palette::AMBER);
@@ -507,7 +512,7 @@ impl Scene for Exposure {
             s.blur_error, s.blurred
         ));
         canvas.text(format!(
-            "noise over {} pixels: hdr {:.1e}, depth {:.1e} m off the host model, {} lanes past 1 LSB",
+            "noise over {} pixels: {:.1e}, depth {:.1e} m off the model, {} misrounded",
             s.noisy, s.noise_hdr_error, s.noise_depth_error, s.noise_lsb
         ));
     }

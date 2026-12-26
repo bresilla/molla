@@ -9,26 +9,31 @@ use std::f64::consts::{FRAC_PI_2, PI, TAU};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_math::{Transform, Vec3};
 
+use crate::harness::look::palette;
 use crate::render::draw::{Camera, Surface, Triangle};
 use super::space_sim::{
     CHASER_BULKHEAD_X, RING_FACE_OFFSET_X, STATION_PORT_X, SpaceDockingSim, stewart_anchors,
 };
 
+const STATION_PAINT: Color32 = palette::TEAL;
+const CAPSULE_PAINT: Color32 = palette::CORAL;
 const WHITE_HULL: Color32 = Color32::from_rgb(228, 232, 238);
 const RADIATOR_WHITE: Color32 = Color32::from_rgb(240, 243, 248);
 const TITANIUM: Color32 = Color32::from_rgb(164, 174, 188);
 const STEEL_ROD: Color32 = Color32::from_rgb(206, 214, 224);
 const DARK_CARBON: Color32 = Color32::from_rgb(38, 43, 52);
 const RUBBER_SEAL: Color32 = Color32::from_rgb(28, 30, 34);
-const GOLD_KAPTON: Color32 = Color32::from_rgb(218, 170, 52);
+const GOLD_KAPTON: Color32 = palette::AMBER;
 const COPPER_PETAL: Color32 = Color32::from_rgb(202, 132, 74);
 const CLAMP_AMBER: Color32 = Color32::from_rgb(228, 162, 54);
-const SOLAR_BLUE: Color32 = Color32::from_rgb(28, 62, 128);
+const SOLAR_BLUE: Color32 = Color32::from_rgb(40, 92, 190);
 const CUPOLA_GLASS: Color32 = Color32::from_rgb(48, 114, 168);
 const EVA_YELLOW: Color32 = Color32::from_rgb(232, 198, 56);
 const BEACON_GREEN: Color32 = Color32::from_rgb(92, 255, 164);
 const BEACON_AMBER: Color32 = Color32::from_rgb(255, 198, 72);
 const NOZZLE_GLOW: Color32 = Color32::from_rgb(225, 246, 255);
+/// Material of photovoltaic cells: glass with a wafer grid.
+const SOLAR_CELLS: f32 = 13.25;
 
 fn tri_mat(a: Vec3, b: Vec3, c: Vec3, color: Color32, material: f32) -> Triangle {
     Triangle {
@@ -480,7 +485,7 @@ fn build_solar_wing_inner(out: &mut Vec<Triangle>, pose: Transform, sign_z: f64)
                 Vec3::new(x_off, 0.0, zc),
                 Vec3::new(0.72, 0.014, seg_len * 0.46),
                 SOLAR_BLUE,
-                13.0,
+                SOLAR_CELLS,
             );
             push_box(
                 out,
@@ -529,7 +534,7 @@ fn build_solar_wing_outer(out: &mut Vec<Triangle>, pose: Transform, sign_z: f64)
                 Vec3::new(x_off, 0.0, zc),
                 Vec3::new(0.72, 0.014, seg_len * 0.46),
                 SOLAR_BLUE,
-                13.0,
+                SOLAR_CELLS,
             );
             push_box(
                 out,
@@ -583,8 +588,8 @@ fn build_station_mesh(
             Vec3::new(x + 0.055, 0.0, 0.0),
             1.01,
             32,
-            if x < -0.5 { TITANIUM } else { GOLD_KAPTON },
-            if x < -0.5 { 12.0 } else { 15.0 },
+            if x < -0.5 { STATION_PAINT } else { GOLD_KAPTON },
+            if x < -0.5 { 11.0 } else { 15.0 },
         );
     }
     // EVA yellow handrails.
@@ -609,7 +614,7 @@ fn build_station_mesh(
         Vec3::new(-0.95, 0.0, -2.55),
         0.68,
         24,
-        WHITE_HULL,
+        STATION_PAINT,
         11.0,
     );
     push_frustum(
@@ -1089,7 +1094,7 @@ fn build_dragon_capsule_mesh(
         Vec3::new(1.02, 0.0, 0.0),
         0.64,
         32,
-        WHITE_HULL,
+        CAPSULE_PAINT,
         11.0,
     );
     push_cylinder(
@@ -1118,7 +1123,7 @@ fn build_dragon_capsule_mesh(
         Vec3::new(0.68, 0.65, 0.0),
         Vec3::new(0.30, 0.018, 0.36),
         SOLAR_BLUE,
-        13.0,
+        SOLAR_CELLS,
     );
     for &sign_z in &[-1.0, 1.0] {
         push_box(
@@ -1135,7 +1140,7 @@ fn build_dragon_capsule_mesh(
             Vec3::new(0.72, 0.0, sign_z * 1.18),
             Vec3::new(0.32, 0.016, 0.44),
             SOLAR_BLUE,
-            13.0,
+            SOLAR_CELLS,
         );
         push_cylinder(
             out,
@@ -1165,7 +1170,7 @@ fn build_dragon_capsule_mesh(
     let rings: &[(f64, f64, Color32, f32)] = &[
         (0.20, 0.68, WHITE_HULL, 11.0),
         (-0.22, 0.64, WHITE_HULL, 11.0),
-        (-0.62, 0.56, WHITE_HULL, 11.0),
+        (-0.62, 0.56, CAPSULE_PAINT, 11.0),
         (CHASER_BULKHEAD_X + 0.06, 0.54, GOLD_KAPTON, 15.0),
     ];
     for pair in rings.windows(2) {
@@ -1240,89 +1245,6 @@ pub fn scene_mesh(sim: &SpaceDockingSim) -> molla_core::Result<Vec<Triangle>> {
     build_solar_wing_outer(&mut tris, solar_starboard_outer, -1.0);
     build_dragon_capsule_mesh(&mut tris, sim, chaser_pose, ring_pose);
     Ok(tris)
-}
-
-/// Smooth 16-step Rayleigh LEO Earth atmosphere limb + 420-star color-temperature starfield.
-pub fn paint_backdrop(painter: &egui::Painter, camera: &Camera, rect: Rect) {
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(3, 5, 11));
-
-    let limb_y = rect.bottom() + (camera.pitch as f32 * 240.0) + rect.height() * 0.56;
-    let limb_r = rect.width().max(rect.height()) * 1.18;
-    let limb_center = Pos2::new(rect.center().x, limb_y + limb_r * 0.40);
-    for i in (1..=16).rev() {
-        let t = i as f32 / 16.0;
-        let dr = (t * t) * 76.0;
-        let falloff = (1.0 - t).powf(2.2);
-        let r_col = (24.0 + 165.0 * falloff) as u8;
-        let g_col = (90.0 + 148.0 * falloff) as u8;
-        let b_col = (190.0 + 65.0 * falloff) as u8;
-        let alpha = (6.0 + 34.0 * falloff) as u8;
-        painter.circle_filled(
-            limb_center,
-            limb_r + dr,
-            Color32::from_rgba_unmultiplied(r_col, g_col, b_col, alpha),
-        );
-    }
-    painter.circle_filled(
-        limb_center,
-        limb_r + 1.8,
-        Color32::from_rgba_unmultiplied(195, 238, 255, 110),
-    );
-    painter.circle_filled(limb_center, limb_r, Color32::from_rgb(10, 30, 66));
-    painter.circle_filled(
-        limb_center,
-        (limb_r - 14.0).max(10.0),
-        Color32::from_rgb(8, 24, 54),
-    );
-    painter.circle_filled(
-        limb_center,
-        (limb_r - 42.0).max(10.0),
-        Color32::from_rgb(6, 18, 42),
-    );
-    painter.circle_filled(
-        limb_center,
-        (limb_r - 95.0).max(10.0),
-        Color32::from_rgb(4, 13, 32),
-    );
-
-    let (eye, _) = camera.ray(rect.center(), rect);
-    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
-    let mut next_f = || {
-        seed ^= seed << 13;
-        seed ^= seed >> 7;
-        seed ^= seed << 17;
-        (seed as f64) / (u64::MAX as f64)
-    };
-    for _ in 0..420 {
-        let u = next_f() * 2.0 - 1.0;
-        let phi = next_f() * TAU;
-        let r = (1.0 - u * u).sqrt();
-        let dir = Vec3::new(r * phi.cos(), u, r * phi.sin());
-        let (pos, depth) = camera.project(eye + dir * 200.0, rect);
-        if depth > 1.0 && rect.contains(pos) {
-            if pos.distance(limb_center) < limb_r + 2.0 {
-                continue;
-            }
-            let mag = next_f().powi(3);
-            let bright = (85.0 + 170.0 * mag) as u8;
-            let tint = next_f();
-            let color = if tint < 0.18 {
-                Color32::from_rgb(bright, bright.saturating_sub(24), bright.saturating_sub(52))
-            } else if tint > 0.78 {
-                Color32::from_rgb(bright.saturating_sub(36), bright.saturating_sub(12), bright)
-            } else {
-                Color32::from_rgb(bright, bright, bright)
-            };
-            let radius = if mag > 0.78 {
-                1.8
-            } else if mag > 0.45 {
-                1.3
-            } else {
-                0.9
-            };
-            painter.circle_filled(pos, radius, color);
-        }
-    }
 }
 
 /// Clean V-bar optical alignment centerline + 0.5 m range ticks + subtle approach trail.
