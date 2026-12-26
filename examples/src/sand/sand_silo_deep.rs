@@ -4,13 +4,13 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, 
 
 pub const SPEC: Spec = Spec {
     name: "sand_silo_deep",
-    about: "A silo filled with bands of sand drains through a slot in its floor, shown at half speed.",
-    look_for: "funnel flow above the slot in 2x slow motion, a heap growing on the floor and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
+    about: "A silo of banded sand drains through a floor slot until the heap below closes it, shown at half speed.",
+    look_for: "funnel flow above the slot in 2x slow motion at a steady rate near the Beverloo law W = C rho sqrt(g) D^(3/2), until the heap on the floor grows up to the slot and stops the flow.",
     view: View::Orbit {
         start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
-    seconds: 11.5,
+    seconds: 5.5,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -28,8 +28,9 @@ const BANDS: u32 = 7;
 const HOLD: f64 = 1.0;
 const SLOW_FOR: f64 = 9.0;
 const SLOW: f64 = 2.0;
-/// Simulated window after the gate drops over which the discharge rate is fitted (s).
-const WINDOW: (f64, f64) = (0.3, 1.5);
+/// Simulated window over which the discharge rate is fitted, from the gate's drop until the
+/// heap reaches the slot (s).
+const WINDOW: (f64, f64) = (0.3, 1.1);
 
 struct SiloDeep {
     sand: Sand,
