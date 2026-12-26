@@ -120,7 +120,7 @@ pub trait Scene {
 pub mod prelude {
     pub use super::checks::{Check, Energy, Sample};
     pub use super::landing::Landings;
-    pub use super::look::{Canvas, palette};
+    pub use super::look::{Canvas, palette, tile};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
     pub use super::{Limits, Result, Scene, Spec, View, camera};
