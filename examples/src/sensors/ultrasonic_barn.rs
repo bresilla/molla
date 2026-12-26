@@ -8,14 +8,14 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "ultrasonic_barn",
-    about: "Farm robot in a barn aisle with four 40 kHz ultrasonic rangefinders (piston beams, physical-optics echoes, matched-filter envelope, first-echo threshold); it stops when the front sensor reads the wooden gate at the end of the aisle.",
+    about: "A farm robot drives down a barn aisle by ultrasound and stops one metre short of the gate.",
     look_for: "each cone ends at its first echo above the threshold, or at 4 m with none; the left sensor reads the stall wall at 2.3 m, with gaps where the wall echo dips under the threshold as posts pass; the waterfalls show each stall post as an arc that sweeps in and out; the front range falls until the robot halts 1 m short of the wooden gate; a cow stands behind the gate.",
     view: View::Orbit {
         start: camera([5.0, 0.6, 0.0], 12.5, -0.6, 0.9),
         rate: 0.04,
     },
     seconds: 14.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

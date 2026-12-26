@@ -71,7 +71,8 @@ pub fn epa_with_hulls(
 
 const MAX_ITERS: usize = 128;
 
-/// EPA on two support maps.
+/// EPA on two support maps; `None` when the polytope degenerates before
+/// the support stops gaining on its nearest face.
 pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
     a: &A,
     b: &B,
@@ -108,7 +109,7 @@ pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
             }
         }
         if visible.is_empty() {
-            return Some(extract_contact(&vertices, &face));
+            return None;
         }
         let mut added = Vec::with_capacity(directed.len());
         for (s, e) in directed {
@@ -116,11 +117,11 @@ pub fn epa_maps<A: SupportMap + ?Sized, B: SupportMap + ?Sized>(
             let raw = (ve - vs).cross(vn - vs);
             let len = raw.length();
             if !(len > 1e-12 * scale * scale) {
-                return Some(extract_contact(&vertices, &face));
+                return None;
             }
             let normal = raw / len;
             if vs.dot(normal) < -tolerance {
-                return Some(extract_contact(&vertices, &face));
+                return None;
             }
             added.push(Face {
                 indices: [s, e, new_idx],

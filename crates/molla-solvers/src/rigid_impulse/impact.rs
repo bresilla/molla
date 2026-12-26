@@ -109,42 +109,50 @@ pub fn apply_impact(
     state: &mut State,
     constraints: &[ImpactConstraint],
 ) -> Result<ImpactResponse> {
-    apply_impact_with_drives(model, state, constraints, &[])
+    apply_impact_with_drives(model, state, constraints, &[]).map(|(response, _)| response)
 }
 
-/// A joint drive as an impact meets it: across the step it answers a change of
-/// its joint rate with `impedance` times that change, up to `cap` either way.
+/// A joint drive as an impact meets it: across the step it answers a change
+/// `Δ` of its joint rate with the impulse `impedance·(bias − Δ)` inside `bounds`.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ImpactDrive {
     pub dof: usize,
     pub impedance: Real,
-    pub cap: Real,
+    pub bias: Real,
+    pub bounds: [Real; 2],
 }
 
-/// [`apply_impact`] with joint drives resisting it; a drive the impact pushes
-/// past its cap yields and holds with the cap.
+/// [`apply_impact`] with joint drives resisting it, and each drive's impulse;
+/// a drive the impact pushes past its bounds yields and holds at the bound.
 pub(crate) fn apply_impact_with_drives(
     model: &Model,
     state: &mut State,
     constraints: &[ImpactConstraint],
     drives: &[ImpactDrive],
-) -> Result<ImpactResponse> {
+) -> Result<(ImpactResponse, Vec<Real>)> {
     let mut yielded: Vec<Option<Real>> = vec![None; drives.len()];
     for _ in 0..=drives.len() {
         let mut next = state.clone_host()?;
         let result = respond(model, &mut next, constraints, drives, &yielded)?;
         let (before, after) = (state.joint_qd.host()?, next.joint_qd.host()?);
         let mut settled = true;
+        let mut impulses = Vec::with_capacity(drives.len());
         for (drive, load) in drives.iter().zip(&mut yielded) {
-            let impulse = -drive.impedance * (after[drive.dof] - before[drive.dof]);
-            if load.is_none() && impulse.abs() > drive.cap {
-                *load = Some(drive.cap.copysign(impulse));
+            let impulse = load
+                .unwrap_or(drive.impedance * (drive.bias - (after[drive.dof] - before[drive.dof])));
+            if load.is_none() && (impulse < drive.bounds[0] || impulse > drive.bounds[1]) {
+                *load = Some(if impulse < drive.bounds[0] {
+                    drive.bounds[0]
+                } else {
+                    drive.bounds[1]
+                });
                 settled = false;
             }
+            impulses.push(impulse);
         }
         if settled {
             *state = next;
-            return Ok(result);
+            return Ok((result, impulses));
         }
     }
     Err(Error::Solver("impact drive yield did not converge".into()))
@@ -191,14 +199,17 @@ fn respond(
     {
         return Err(Error::Solver("nonfinite articulated impact state".into()));
     }
-    // Holding drives add their impedance to their joint rate; yielded ones
-    // push with their cap before the impact.
+    // Holding drives add their impedance to their joint rate and push with
+    // their bias; yielded ones push with their bound before the impact.
     let mut inertia = vec![0.; model.joint_dof_total];
     let mut loads = vec![0.; model.joint_dof_total];
     for (drive, load) in drives.iter().zip(yielded) {
         match load {
             Some(load) => loads[drive.dof] += load,
-            None => inertia[drive.dof] += drive.impedance,
+            None => {
+                inertia[drive.dof] += drive.impedance;
+                loads[drive.dof] += drive.impedance * drive.bias;
+            }
         }
     }
     if loads.iter().any(|&load| load != 0.) {
@@ -415,7 +426,7 @@ fn respond(
         };
         &feedback_gram
     } else { &gram };
-    let solution = impact_constraints::solve_midpoint(effective, &free, &domains)?;
+    let solution = impact_constraints::solve_midpoint_assembled(effective, &free, &domains)?;
     let mut delta = vec![0.; model.joint_dof_total];
     for (art, first, touching, projected) in projections {
         let rhs: Vec<_> = (0..projected[0].len())

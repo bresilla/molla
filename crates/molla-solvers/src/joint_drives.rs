@@ -26,16 +26,111 @@ pub(crate) struct DriveLaw {
     pub(crate) bounds: [Real; 2],
 }
 
+/// A drive and brake on one DOF whose sum the brake's bounds limit, as one
+/// row of the sum, or as the brake's row while the drive holds an end of its box.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Pair {
+    /// The drive's impulse is `share·λ + shift` for the row's impulse `λ`.
+    pub(crate) share: Real,
+    pub(crate) shift: Real,
+    /// The drive's and brake's laws `law[0] − law[1]·v`, the drive's box and the sum's.
+    pub(crate) drive: [Real; 2],
+    pub(crate) brake: [Real; 2],
+    pub(crate) bounds: [Real; 2],
+    pub(crate) sum: [Real; 2],
+    pub(crate) pinned: Option<Real>,
+}
+
+impl Pair {
+    /// The end of its box the drive holds at the DOF rate `v`: the drive keeps
+    /// its law inside its box, and with the sum bound both laws fall short alike.
+    fn end(&self, v: Real) -> Option<Real> {
+        let (drive, brake) = (
+            self.drive[0] - self.drive[1] * v,
+            self.brake[0] - self.brake[1] * v,
+        );
+        let held = drive.max(self.bounds[0]).min(self.bounds[1]);
+        let sum = held + brake;
+        let torque = if sum > self.sum[0] && sum < self.sum[1] {
+            held
+        } else {
+            let bound = sum.max(self.sum[0]).min(self.sum[1]);
+            drive - self.drive[1] * (drive + brake - bound) / (self.drive[1] + self.brake[1])
+        };
+        (torque >= self.bounds[1])
+            .then_some(self.bounds[1])
+            .or((torque <= self.bounds[0]).then_some(self.bounds[0]))
+    }
+}
+
+/// What a coupling row's impulse moves.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Share {
+    Drive,
+    Brake,
+    Pair(Pair),
+}
+
 /// A solved drive or brake as a soft row of a later impulse solve on the
 /// same step; its impulse is `dt` times the change of its torque.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Coupling {
     pub(crate) dof: usize,
-    pub(crate) brake: bool,
+    pub(crate) share: Share,
     /// Row velocity minus the DOF rate.
     pub(crate) offset: Real,
     pub(crate) softness: Real,
     pub(crate) bounds: [Real; 2],
+}
+
+/// The end of its box each bounded-sum pair's drive holds, by DOF, or `None`
+/// where it follows its law; unlisted pairs start from their solved drive.
+pub(crate) type Pins = std::collections::BTreeMap<usize, Option<Real>>;
+
+/// Solves of one island before its pairs keep their last drive ends.
+pub(crate) const PAIR_PASSES: usize = 8;
+
+/// Drive and brake laws on one DOF whose sum the brake's bounds limit.
+fn pair_laws(effort: &JointEffort) -> Option<(DriveLaw, DriveLaw)> {
+    let (Some(drive), Some(brake)) = (effort.drive_law, effort.brake_law) else {
+        return None;
+    };
+    brake
+        .bounds
+        .iter()
+        .all(|b| b.is_finite())
+        .then_some((drive, brake))
+}
+
+/// The torque a row continues from: its own if held, else its law past `bounds`.
+fn centre(law: DriveLaw, torque: Real, bounds: [Real; 2], rate: Real) -> Real {
+    let free = law.gain * (law.target - rate);
+    if torque >= bounds[1] {
+        free.max(torque)
+    } else if torque <= bounds[0] {
+        free.min(torque)
+    } else {
+        torque
+    }
+}
+
+/// The row of gain `gain` holding `torque` inside `bounds`, centred on `centre`.
+fn row(
+    dof: usize,
+    share: Share,
+    gain: Real,
+    [torque, centre]: [Real; 2],
+    bounds: [Real; 2],
+    rate: Real,
+    dt: Real,
+) -> Coupling {
+    Coupling {
+        dof,
+        share,
+        offset: (torque - centre) / gain - rate,
+        softness: 1.0 / (dt * gain),
+        bounds: bounds.map(|bound| dt * (bound - torque)),
+    }
 }
 
 /// The coupling rows of the solved drives and brakes on `dofs`, centred on
@@ -45,59 +140,157 @@ pub(crate) fn couplings(
     dofs: std::ops::Range<usize>,
     rates: &[Real],
     dt: Real,
+    pins: &Pins,
 ) -> Vec<Coupling> {
     let mut rows = Vec::new();
     for dof in dofs {
         let Some(effort) = efforts.get(dof) else {
             continue;
         };
-        for (brake, law, torque) in [
-            (false, effort.drive_law, effort.drive),
-            (true, effort.brake_law, effort.brake),
-        ] {
-            if let Some(law) = law {
-                // A held row continues its torque; a bound one its law past the bound.
-                let rate = rates[dof];
+        let rate = rates[dof];
+        if let Some((drive, brake)) = pair_laws(effort) {
+            // Both rows continue past a bound sum; the drive also past its own box.
+            let sum = effort.drive + effort.brake;
+            let past = |law: DriveLaw, torque: Real| {
                 let free = law.gain * (law.target - rate);
-                let centre = if torque >= law.bounds[1] {
+                if sum >= brake.bounds[1] {
                     free.max(torque)
-                } else if torque <= law.bounds[0] {
+                } else if sum <= brake.bounds[0] {
                     free.min(torque)
                 } else {
                     torque
-                };
+                }
+            };
+            let braking = past(brake, effort.brake);
+            let driving = if effort.drive > drive.bounds[0] && effort.drive < drive.bounds[1] {
+                past(drive, effort.drive)
+            } else {
+                centre(drive, effort.drive, drive.bounds, rate)
+            };
+            let pinned = pins.get(&dof).copied().unwrap_or_else(|| {
+                (effort.drive >= drive.bounds[1])
+                    .then_some(drive.bounds[1])
+                    .or((effort.drive <= drive.bounds[0]).then_some(drive.bounds[0]))
+            });
+            let mut pair = Pair {
+                share: 0.0,
+                shift: 0.0,
+                drive: [driving + drive.gain * rate, drive.gain],
+                brake: [braking + brake.gain * rate, brake.gain],
+                bounds: drive.bounds,
+                sum: brake.bounds,
+                pinned,
+            };
+            if let Some(end) = pinned {
+                let fixed = dt * (end - effort.drive);
                 rows.push(Coupling {
                     dof,
-                    brake,
-                    offset: (torque - centre) / law.gain - rate,
-                    softness: 1.0 / (dt * law.gain),
-                    bounds: law.bounds.map(|bound| dt * (bound - torque)),
+                    share: Share::Drive,
+                    offset: -rate,
+                    softness: 1.0 / (dt * drive.gain),
+                    bounds: [fixed; 2],
                 });
+                let bounds = brake.bounds.map(|bound| bound - end);
+                rows.push(row(
+                    dof,
+                    Share::Pair(pair),
+                    brake.gain,
+                    [effort.brake, braking],
+                    bounds,
+                    rate,
+                    dt,
+                ));
+            } else {
+                let gain = drive.gain + brake.gain;
+                let (d, b) = (driving - effort.drive, braking - effort.brake);
+                pair.share = drive.gain / gain;
+                pair.shift = dt * (brake.gain * d - drive.gain * b) / gain;
+                rows.push(row(
+                    dof,
+                    Share::Pair(pair),
+                    gain,
+                    [sum, driving + braking],
+                    brake.bounds,
+                    rate,
+                    dt,
+                ));
+            }
+            continue;
+        }
+        for (share, law, torque) in [
+            (Share::Drive, effort.drive_law, effort.drive),
+            (Share::Brake, effort.brake_law, effort.brake),
+        ] {
+            if let Some(law) = law {
+                let held = centre(law, torque, law.bounds, rate);
+                rows.push(row(
+                    dof,
+                    share,
+                    law.gain,
+                    [torque, held],
+                    law.bounds,
+                    rate,
+                    dt,
+                ));
             }
         }
     }
     rows
 }
 
+/// Moves each bounded-sum pair's drive between its law and the end of its box
+/// it holds at the solved DOF rates `after`; true when any pair moved.
+pub(crate) fn settle(
+    rows: &[(Coupling, Real)],
+    after: impl Fn(usize) -> Real,
+    pins: &mut Pins,
+) -> bool {
+    let mut moved = false;
+    for (row, _) in rows {
+        if let Share::Pair(pair) = row.share {
+            let end = pair.end(after(row.dof));
+            if end != pair.pinned {
+                pins.insert(row.dof, end);
+                moved = true;
+            }
+        }
+    }
+    moved
+}
+
 /// Adds coupled impulses to their torques; a row keeps answering later rate
-/// changes with its gain while its torque stays inside its bounds.
+/// changes with its gain while its torque, and a pair's sum, stays inside its bounds.
 pub(crate) fn absorb(efforts: &mut [JointEffort], rows: &[(Coupling, Real)], dt: Real) {
-    for (row, impulse) in rows {
-        let effort = &mut efforts[row.dof];
-        let (torque, gain, law) = if row.brake {
-            (&mut effort.brake, &mut effort.brake_gain, effort.brake_law)
-        } else {
-            (&mut effort.drive, &mut effort.drive_gain, effort.drive_law)
-        };
-        let Some(law) = law else {
-            continue;
-        };
-        *torque += impulse / dt;
-        *gain = if *torque > law.bounds[0] && *torque < law.bounds[1] {
+    let inside = |torque: Real, law: DriveLaw| {
+        if torque > law.bounds[0] && torque < law.bounds[1] {
             law.gain
         } else {
             0.0
-        };
+        }
+    };
+    for (row, impulse) in rows {
+        let effort = &mut efforts[row.dof];
+        match row.share {
+            Share::Drive => effort.drive += impulse / dt,
+            Share::Brake => effort.brake += impulse / dt,
+            Share::Pair(pair) => {
+                let drive = pair.share * impulse + pair.shift;
+                effort.drive += drive / dt;
+                effort.brake += (impulse - drive) / dt;
+            }
+        }
+        if let Some((drive, brake)) = pair_laws(effort) {
+            effort.brake_gain = inside(effort.drive + effort.brake, brake);
+            effort.drive_gain = if effort.brake_gain > 0.0 {
+                inside(effort.drive, drive)
+            } else {
+                0.0
+            };
+        } else if let (Share::Drive, Some(law)) = (row.share, effort.drive_law) {
+            effort.drive_gain = inside(effort.drive, law);
+        } else if let (Share::Brake, Some(law)) = (row.share, effort.brake_law) {
+            effort.brake_gain = inside(effort.brake, law);
+        }
     }
 }
 
@@ -209,13 +402,45 @@ pub(crate) fn solve(
         rhs[i] = row.target - qd[row.dof] - dt * acceleration[row.dof];
     }
     let bounds: Vec<_> = active.iter().map(|(row, _)| row.bounds).collect();
-    let torques = crate::loop_forces::bounded_feedback_solve(&matrix, &rhs, &bounds)?;
-    for ((row, gain), torque) in active.iter().zip(torques) {
+    // A drive and a brake on one DOF under finite brake bounds solve for the
+    // drive and their sum, `τ = T·σ` with `Tᵀ·A·T` and `Tᵀ·b`.
+    let pairs: Vec<(usize, usize)> = (0..n)
+        .filter(|&i| !active[i].0.brake)
+        .filter_map(|i| {
+            (0..n)
+                .find(|&j| {
+                    active[j].0.brake
+                        && active[j].0.dof == active[i].0.dof
+                        && active[j].0.bounds.iter().all(|b| b.is_finite())
+                })
+                .map(|j| (i, j))
+        })
+        .collect();
+    for &(i, j) in &pairs {
+        for r in 0..n {
+            matrix[r * n + i] -= matrix[r * n + j];
+        }
+        for c in 0..n {
+            matrix[i * n + c] -= matrix[j * n + c];
+        }
+        rhs[i] -= rhs[j];
+    }
+    let mut torques = crate::loop_forces::bounded_feedback_solve(&matrix, &rhs, &bounds)?;
+    for &(i, j) in &pairs {
+        torques[j] -= torques[i];
+    }
+    for (index, ((row, gain), &torque)) in active.iter().zip(&torques).enumerate() {
         for (k, value) in response(row.dof).iter().enumerate() {
             acceleration[first + k] += torque * value;
         }
-        // Rows inside their box keep answering later rate changes with their gain.
-        let held = torque > row.bounds[0] && torque < row.bounds[1];
+        // Rows inside their box, and a pair inside its sum's, keep answering
+        // later rate changes with their gain.
+        let mut held = torque > row.bounds[0] && torque < row.bounds[1];
+        if let Some(&(i, j)) = pairs.iter().find(|&&(i, j)| index == i || index == j) {
+            let sum = torques[i] + torques[j];
+            let inside = sum > bounds[j][0] && sum < bounds[j][1];
+            held = inside && (index == j || held);
+        }
         let effort = &mut efforts[row.dof];
         let law = Some(DriveLaw {
             gain: *gain,

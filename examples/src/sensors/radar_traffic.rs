@@ -8,14 +8,14 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "radar_traffic",
-    about: "77 GHz FMCW MIMO front radar on a parked car: physical-optics ray-tube echoes, range-Doppler cube over 8 virtual channels, CA-CFAR and RELAX angle estimation.",
+    about: "A car radar picks out the car ahead and an oncoming car by their distance and speed.",
     look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static white; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
     view: View::Orbit {
         start: camera([14.0, 0.5, 0.0], 30.0, -0.9, 0.5),
         rate: 0.03,
     },
     seconds: 12.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

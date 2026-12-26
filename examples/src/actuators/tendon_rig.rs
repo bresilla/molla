@@ -11,8 +11,7 @@ use molla_solvers::{FeatherstoneSolver, apply_passive_forces_cpu, apply_tendon_f
 
 pub const SPEC: Spec = Spec {
     name: "tendon_rig",
-    about: "MuJoCo modelling layer on Featherstone: a cable arm wrapping a cylinder and a sphere, \
-            a tendon-coupled finger, and a suction gripper moving two boxes.",
+    about: "A cable-driven arm, a finger pulled by a tendon, and a suction gripper moving two boxes.",
     look_for: "the cable hugs the shoulder pulley and the elbow ball as the arm lifts; the finger \
                curls when its flexor tendon pulls; the pad turns green, lifts each box and sets it \
                on its marker.",
@@ -21,7 +20,7 @@ pub const SPEC: Spec = Spec {
         rate: 0.018,
     },
     seconds: 16.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

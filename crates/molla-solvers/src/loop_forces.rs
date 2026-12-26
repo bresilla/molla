@@ -42,6 +42,75 @@ pub struct LoopReaction {
     pub torque: Vec3,
 }
 
+/// A solved loop feedback row of law `gain·(target - v)`, rate `rate` at the
+/// state it was solved from and force `force`, that later impulse solves of
+/// the same step continue.
+#[derive(Clone, Debug)]
+pub(crate) struct LoopRow {
+    pub(crate) joint: JointHandle,
+    pub(crate) arm: Vec3,
+    pub(crate) ends: Vec<(usize, SpatialVector)>,
+    pub(crate) gain: Real,
+    pub(crate) target: Real,
+    pub(crate) rate: Real,
+    pub(crate) force: Real,
+    pub(crate) bounds: [Real; 2],
+}
+
+impl LoopRow {
+    /// The row's free value from the solved state and force, its softness
+    /// and its impulse interval over `dt`, for an impulse that moves its force
+    /// along its law.
+    pub(crate) fn row(&self, dt: Real) -> (Real, Real, [Real; 2]) {
+        (
+            self.rate + self.force / self.gain - self.target,
+            1.0 / (dt * self.gain),
+            self.bounds.map(|bound| dt * (bound - self.force)),
+        )
+    }
+}
+
+/// Adds `more` into `total`, both ordered by joint.
+pub(crate) fn add_reactions(
+    total: &mut Vec<(JointHandle, LoopReaction)>,
+    more: &[(JointHandle, LoopReaction)],
+) {
+    for &(joint, reaction) in more {
+        match total.binary_search_by_key(&joint, |(id, _)| *id) {
+            Ok(i) => {
+                total[i].1.force += reaction.force;
+                total[i].1.torque += reaction.torque;
+            }
+            Err(i) => total.insert(i, (joint, reaction)),
+        }
+    }
+}
+
+/// The reaction each loop joint's continued rows add on its child for their
+/// impulses over `dt`.
+pub(crate) fn continued<'a>(
+    rows: impl IntoIterator<Item = (&'a LoopRow, Real)>,
+    dt: Real,
+) -> Vec<(JointHandle, LoopReaction)> {
+    let mut reactions: Vec<(JointHandle, LoopReaction)> = Vec::new();
+    for (row, impulse) in rows {
+        let (force, torque) = (
+            row.ends[0].1.linear * (impulse / dt),
+            row.ends[0].1.angular * (impulse / dt),
+        );
+        if reactions
+            .last()
+            .is_none_or(|(joint, _)| *joint != row.joint)
+        {
+            reactions.push((row.joint, LoopReaction::default()));
+        }
+        let reaction = &mut reactions.last_mut().expect("pushed above").1;
+        reaction.force += force;
+        reaction.torque += torque - row.arm.cross(force);
+    }
+    reactions
+}
+
 fn rows(scene: &RigidScene, state: &State, selected: Option<&[bool]>) -> Result<Vec<Row>> {
     if selected.is_some_and(|mask| mask.len() != scene.model().body_count) {
         return Err(Error::Solver("loop body selection length mismatch".into()));
@@ -225,15 +294,17 @@ fn rows(scene: &RigidScene, state: &State, selected: Option<&[bool]>) -> Result<
 }
 
 /// Adds every loop joint's wrenches into `forces` and returns each joint's
-/// reaction on its child. `islands` are the scene's joint-only islands.
+/// reaction on its child, and its soft rows into `continued`. `islands` are
+/// the scene's joint-only islands.
 pub(crate) fn apply(
     scene: &RigidScene,
     islands: &crate::rigid_islands::RigidIslands,
     cache: &mut crate::articulated_response::ArticulatedResponse<'_>,
     dt: Real,
     forces: &mut [SpatialVector],
+    continued: &mut Vec<LoopRow>,
 ) -> Result<Vec<(JointHandle, LoopReaction)>> {
-    apply_selected(scene, islands, cache, dt, forces, None)
+    apply_selected(scene, islands, cache, dt, forces, continued, None)
 }
 
 pub(crate) fn apply_selected(
@@ -242,6 +313,7 @@ pub(crate) fn apply_selected(
     cache: &mut crate::articulated_response::ArticulatedResponse<'_>,
     dt: Real,
     forces: &mut [SpatialVector],
+    continued: &mut Vec<LoopRow>,
     selected: Option<&[bool]>,
 ) -> Result<Vec<(JointHandle, LoopReaction)>> {
     let state = cache.state();
@@ -252,7 +324,7 @@ pub(crate) fn apply_selected(
         return Ok(Vec::new());
     }
     let mut reactions = if scene.model().articulation_count == 1 {
-        apply_rows(scene, cache, dt, forces, &rows, &[0])?
+        apply_rows(scene, cache, dt, forces, continued, &rows, &[0])?
     } else {
         let mut groups =
             std::collections::BTreeMap::<(Vec<usize>, Option<JointHandle>), Vec<Row>>::new();
@@ -269,7 +341,9 @@ pub(crate) fn apply_selected(
         }
         let mut reactions = Vec::new();
         for ((arts, _), rows) in groups {
-            reactions.extend(apply_rows(scene, cache, dt, forces, &rows, &arts)?);
+            reactions.extend(apply_rows(
+                scene, cache, dt, forces, continued, &rows, &arts,
+            )?);
         }
         reactions
     };
@@ -288,6 +362,7 @@ fn apply_rows(
     cache: &mut crate::articulated_response::ArticulatedResponse<'_>,
     dt: Real,
     forces: &mut [SpatialVector],
+    continued: &mut Vec<LoopRow>,
     rows: &[Row],
     arts: &[usize],
 ) -> Result<Vec<(JointHandle, LoopReaction)>> {
@@ -334,6 +409,7 @@ fn apply_rows(
     }
     let mut rhs = vec![0.0; count];
     let mut bounds = vec![[0.0; 2]; count];
+    let mut laws = vec![None; count];
     for (i, row) in rows.iter().enumerate() {
         if row
             .motor
@@ -377,8 +453,10 @@ fn apply_rows(
         let gain = dt * (damping + dt * stiffness);
         if gain > 0.0 && mass > 0.0 {
             response[i * count + i] += 1.0 / gain;
-            rhs[i] = -row.rate
-                + (damping * target_rate - stiffness * row.error) / (damping + dt * stiffness);
+            let target =
+                (damping * target_rate - stiffness * row.error) / (damping + dt * stiffness);
+            laws[i] = Some((damping + dt * stiffness, target));
+            rhs[i] = -row.rate + target;
             bounds[i] = [row.bounds[0] * dt, row.bounds[1] * dt];
         } else {
             response[i * count + i] += 1.0;
@@ -390,10 +468,22 @@ fn apply_rows(
         bounded_solve_inner::<false, false>(&response, &rhs, &bounds)?
     };
     let mut reactions: Vec<(JointHandle, LoopReaction)> = Vec::new();
-    for (row, impulse) in rows.iter().zip(impulses) {
+    for ((row, impulse), law) in rows.iter().zip(impulses).zip(laws) {
         for &(body, wrench) in &row.ends {
             forces[body].linear += wrench.linear * (impulse / dt);
             forces[body].angular += wrench.angular * (impulse / dt);
+        }
+        if let Some((gain, target)) = law {
+            continued.push(LoopRow {
+                joint: row.joint,
+                arm: row.arm,
+                ends: row.ends.clone(),
+                gain,
+                target,
+                rate: row.rate,
+                force: impulse / dt,
+                bounds: row.bounds,
+            });
         }
         // The child is always the first end.
         let (force, torque) = (

@@ -5,14 +5,14 @@ use molla_granular::{Emitter, EmitterId, GranularConfig, GranularMaterial};
 
 pub const SPEC: Spec = Spec {
     name: "sand_pour_large",
-    about: "Dry sand poured for 11 s from a 35 mm nozzle 0.3 m above a rough floor in a 1.2 m box, in alternating bands, then left to rest (molla-granular).",
+    about: "Dry sand pours from a nozzle for 11 seconds, builds a banded cone and comes to rest.",
     look_for: "a wide banded cone that grows while the nozzle runs and then stands still at a flank angle near the 33 degree friction angle.",
     view: View::Orbit {
         start: camera([0.0, 0.1, 0.0], 1.0, 0.61, 0.36),
         rate: 0.105,
     },
     seconds: 16.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: true,
     build,
 };

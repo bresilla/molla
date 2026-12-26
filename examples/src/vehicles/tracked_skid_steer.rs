@@ -5,11 +5,11 @@ use molla_vehicle::Gear;
 
 pub const SPEC: Spec = Spec {
     name: "tracked_skid_steer",
-    about: "A 5 t tracked dozer (molla_solvers::tracked on TrackForces): a pivot turn on the spot in neutral with the steering drive counter-rotating the sprockets, then a skid-steer circle in second gear.",
+    about: "A 5 tonne dozer turns on the spot, then drives a tight circle on its tracks.",
     look_for: "the dozer turns half round on the spot without its centre moving, then shifts into gear and drives a tight circle; the inner track pushes backwards against the ground while the outer track drives, and the prints show both tracks sliding sideways.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 2.2, 0.55)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 8.2, 2.2, 0.45)),
     seconds: 16.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

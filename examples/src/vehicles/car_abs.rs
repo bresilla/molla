@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "car_abs",
-    about: "Two identical cars on Magic Formula tyres brake hard from 22 m/s and swerve: red without ABS, blue with threshold ABS, each steering away from the other (molla-vehicle brakes and ABS on RigidWorld).",
+    about: "Two cars brake hard and swerve: the blue one has anti-lock brakes, the red one does not.",
     look_for: "the car without ABS locks its wheels, lays solid skid marks and barely answers the steering; the ABS car leaves only short marks at brake onset, stops shorter and turns well away while braking.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 24.0, 2.6, 0.55)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 17.5, 2.6, 0.5)),
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -147,7 +147,7 @@ impl Scene for Braking {
         for i in i0 - 8..=i0 + 9 {
             for j in -4..4 {
                 let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
+                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
                 canvas.quad(
                     [
                         Vec3::new(x, 0.0, z),

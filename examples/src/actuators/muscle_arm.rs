@@ -12,17 +12,16 @@ use molla_solvers::{FeatherstoneSolver, LengthRangeOptions, Solver, compile_actu
 
 pub const SPEC: Spec = Spec {
     name: "muscle_arm",
-    about: "Four MuJoCo muscles on wrapping tendons drive a planar two-link arm on Featherstone. \
-            Length ranges and peak forces (200 / acc0) come from the compiled actuator constants.",
+    about: "Four muscles pull on cables to move a two-link arm from target to target.",
     look_for: "the hand reaches each target in turn and the marker turns green; a tendon glows and \
                thickens as its muscle activates, and the extensors wrap the shoulder and elbow \
                drums as the arm flexes.",
     view: View::Orbit {
-        start: camera([0.22, 0.9, -0.12], 1.3, 0.45, 0.8),
+        start: camera([0.20, 0.82, -0.12], 1.45, 0.45, 0.8),
         rate: 0.01,
     },
     seconds: 15.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
@@ -326,8 +325,8 @@ impl Arm {
         std::mem::swap(&mut self.state, &mut self.next);
         self.time += DT;
         for (i, s) in self.states.iter().enumerate() {
-            self.force_ratio = self.force_ratio.max(s.force.abs() / self.bound[i]);
             let [lo, hi] = self.model.actuators()[i].length_range;
+            self.force_ratio = self.force_ratio.max(s.force.abs() / self.bound[i]);
             self.outside = self.outside.max(lo - s.length).max(s.length - hi);
         }
         Ok(())
@@ -410,10 +409,9 @@ impl Scene for Arm {
         canvas.ball(z_up(tip_at(goal) + lift), 0.03, mark);
         canvas.ball(z_up(self.tip() + lift), 0.02, palette::VIOLET);
         for (i, s) in self.states.iter().enumerate() {
-            let [lo, hi] = self.model.actuators()[i].length_range;
             canvas.text(format!(
-                "{:<17} peak {:5.0} N  act {:4.2}  force {:6.1} N  length {:5.3} in [{:5.3}, {:5.3}] m",
-                NAMES[i], self.peak[i], s.activation, s.force, s.length, lo, hi
+                "{:<17} act {:4.2}  force {:6.1} of {:3.0} N",
+                NAMES[i], s.activation, s.force, self.peak[i]
             ));
         }
         let target = hold.map_or("rest".to_owned(), |k| {

@@ -11,10 +11,11 @@ use crate::self_fold::{self, CREASE_MARGIN, HALF_ROWS, STRIP_COLUMNS, STRIP_EDGE
 /// `q0 q1`, `c0 q0`, `c0 q1` and `c1 q1`, `c0 p0` faces `q0 q1`, `c0 p1` faces `q0 q1` and
 /// `c1 q1`, `c1 p1` faces `q0 q1` and `c0 q1`, 9 edge-edge pairs. With 2 rings every q-triangle
 /// has `c0`, next to `p0` and `p1`, and every q-edge but `q0 q1` touches `c0` or `c1`, next to
-/// the ends of every p-edge but `p0 p1`: one pair, as with the default. With 3 rings `q0` and `q1`
-/// lie two edges from `p0` and `p1`: none.
+/// the ends of every p-edge but `p0 p1`: one pair. With 3 rings `q0` and `q1` lie two edges from
+/// `p0` and `p1`: none. The default drops the ring neighbours only when the margin reaches their
+/// rest distance, 3 cm here, so under the 2 cm margin it pairs as 1 ring.
 pub fn crease_pairs(gpu: bool) {
-    for (rings, expected) in [(Some(1), 15), (None, 1), (Some(2), 1), (Some(3), 0)] {
+    for (rings, expected) in [(Some(1), 15), (None, 15), (Some(2), 1), (Some(3), 0)] {
         let model = self_fold::crease(rings);
         let start = model.initial_particle_q.host().unwrap().to_vec();
         let (mut pairs, mut moved) = (usize::MAX, Real::INFINITY);
@@ -116,11 +117,14 @@ fn upper_heights(q: &[Vec3], from: u32) -> Vec<Real> {
 }
 
 /// A free sheet dropped 13 cm onto a pinned one lands the same whether both sheets are one
-/// self-colliding mesh or two meshes, and 3 s later rests in contact, under the 1 cm margin,
-/// where the penalty of 1e3 N/m holds a vertex's weight `w = g * 0.2 kg/m^2 * edge^2` of 4.9 mN
-/// within `w / k` = 4.9e-6 m of it.
+/// self-colliding mesh or two meshes, and 3 s later rests, slower than 0.1 mm/s, in contact under
+/// the 1 cm margin, at contact stiffnesses of 1e3 and 1e5 N/m. A pair's stiffness grows by 1e4
+/// N/m² times its penetration each of the 20 iterations, 0.99 of it carries to the next step,
+/// and it stops at the contact stiffness `k`: with one pair under a vertex of weight
+/// `w = g * 0.2 kg/m^2 * edge^2` = 4.9 mN, the steady penetration is `sqrt(0.01 w / (20 * 1e4))`
+/// = 1.6e-5 m, or `w / k` once the pair reaches `k`, and more pairs share the weight.
 pub fn stacked(gpu: bool, tolerance: Real) {
-    let (margin, stiffness): (Real, Real) = (0.01, 1.0e3);
+    let margin: Real = 0.01;
     let weight = GRAVITY * 0.2 * STRIP_EDGE * STRIP_EDGE;
     let land = |one_mesh: bool, stiffness: Real| {
         let (model, upper) = self_fold::stacked_sheets(one_mesh);
@@ -152,36 +156,39 @@ pub fn stacked(gpu: bool, tolerance: Real) {
         );
         (end, speed, momentum)
     };
-    let (one, speed, momentum) = land(true, stiffness);
-    let (two, _, _) = land(false, stiffness);
-    let (_, stiff_speed, stiff_momentum) = land(true, 1.0e5);
-    let apart = one
-        .iter()
-        .zip(&two)
-        .map(|(a, b)| (*a - *b).length())
-        .fold(0.0, Real::max);
-    let (low, high) = one
-        .iter()
-        .fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), p| {
-            (lo.min(p.y), hi.max(p.y))
-        });
-    eprintln!(
-        "stacked: one mesh off two by {apart:.2e} m, rest {low:.7}..{high:.7} m, \
-         w / k {:.2e} m, fastest {speed:.2e} m/s, momentum {momentum:.2e} kg m/s; \
-         at k 1e5 fastest {stiff_speed:.2e} m/s, momentum {stiff_momentum:.2e} kg m/s",
-        weight / stiffness
-    );
-    assert!(apart <= tolerance, "one mesh lands {apart} m from two");
-    assert!(
-        high < margin,
-        "upper sheet rests out of contact at {high} m"
-    );
-    assert!(
-        margin - low <= weight / stiffness,
-        "upper sheet sank {} m into the margin",
-        margin - low
-    );
-    assert!(speed < 1.0e-3, "upper sheet still moving at {speed} m/s");
+    let rests = [1.0e3, 1.0e5].map(|stiffness| {
+        let (one, speed, momentum) = land(true, stiffness);
+        let (two, _, _) = land(false, stiffness);
+        let apart = one
+            .iter()
+            .zip(&two)
+            .map(|(a, b)| (*a - *b).length())
+            .fold(0.0, Real::max);
+        let (low, high) = one
+            .iter()
+            .fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), p| {
+                (lo.min(p.y), hi.max(p.y))
+            });
+        eprintln!(
+            "stacked at k {stiffness:.0e}: one mesh off two by {apart:.2e} m, rest \
+             {low:.7}..{high:.7} m, fastest {speed:.2e} m/s, momentum {momentum:.2e} kg m/s"
+        );
+        (stiffness, apart, low, high, speed)
+    });
+    for (stiffness, apart, low, high, speed) in rests {
+        assert!(apart <= tolerance, "one mesh lands {apart} m from two");
+        assert!(
+            high < margin,
+            "upper sheet rests out of contact at {high} m"
+        );
+        let ramped = (0.01 * weight / (20.0 * 1.0e4)).sqrt();
+        assert!(
+            margin - low <= ramped.max(weight / stiffness),
+            "upper sheet sank {} m into the margin",
+            margin - low
+        );
+        assert!(speed < 1.0e-4, "upper sheet still moving at {speed} m/s");
+    }
 }
 
 /// The upper half of the folded strip falls 13 cm onto its pinned lower half: no edge ever
@@ -232,9 +239,24 @@ pub fn landing(gpu: bool) {
     );
 }
 
-/// Halves of the free fold thrown together at 1 m/s each, with no gravity: no edge crosses a
-/// triangle, the halves meet within the margin, and no kinetic energy is gained.
+/// Halves of the free fold thrown together at 1 m/s each, with no gravity, solved with 10, 20
+/// and 40 iterations: no edge crosses a triangle, the halves meet within the margin, no kinetic
+/// energy is gained, and the largest momentum, zero in the exact solution, shrinks as the
+/// iterations grow.
 pub fn free_fold(gpu: bool) {
+    let mut last = Real::INFINITY;
+    for iterations in [10, 20, 40] {
+        let drift = fold_freely(gpu, iterations);
+        assert!(
+            drift < last,
+            "momentum drift {drift} with {iterations} iterations, {last} with fewer"
+        );
+        last = drift;
+    }
+}
+
+/// [`free_fold`] with `iterations` iterations; returns the largest momentum over a half's.
+fn fold_freely(gpu: bool, iterations: usize) -> Real {
     let margin: Real = 0.01;
     let model = self_fold::free_fold();
     let probe = self_fold::free_fold();
@@ -274,7 +296,7 @@ pub fn free_fold(gpu: bool) {
         |state| self_fold::launch(state, 1.0),
         gpu,
         |s| {
-            s.with_iterations(20)
+            s.with_iterations(iterations)
                 .with_contact_stiffness(1.0e3)
                 .with_vt_contact_margin(margin)
         },
@@ -297,8 +319,8 @@ pub fn free_fold(gpu: bool) {
         },
     );
     eprintln!(
-        "free fold: closest {closest:.4} m, kinetic energy at most {energy:.4} J of {start:.4} J, \
-         momentum drift {:.1}% of a half's",
+        "free fold, {iterations} iterations: closest {closest:.4} m, kinetic energy at most \
+         {energy:.4} J of {start:.4} J, momentum drift {:.2}% of a half's",
         100.0 * drift
     );
     assert_eq!(crossed, None, "the halves passed through each other");
@@ -307,6 +329,7 @@ pub fn free_fold(gpu: bool) {
         energy <= start,
         "kinetic energy rose to {energy} J from {start} J"
     );
+    drift
 }
 
 /// A ribbon standing on its end collapses onto the floor and piles up in folds, 2 s at 240

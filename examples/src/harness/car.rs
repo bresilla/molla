@@ -229,23 +229,53 @@ impl Machine {
         Ok(())
     }
 
-    /// Body, cabin, wheels with a spoke and the axles.
+    /// Body with a bonnet, lamps and a glazed cabin, and the wheels.
     pub fn draw(&self, world: &RigidWorld, canvas: &mut Canvas, colour: Color32) {
-        let pose = self.pose(world);
         let h = self.spec.body_half;
         let body_centre = Vec3::new(0.5 * self.spec.wheelbase - self.spec.com_ahead, 0.1, 0.0);
+        let body = self
+            .pose(world)
+            .compose(&Transform::from_translation(body_centre));
+        let on_body = |x, y, z| body.compose(&Transform::from_translation(Vec3::new(x, y, z)));
+        let waist = 0.3 * h.y;
         canvas.cuboid(
-            pose.compose(&Transform::from_translation(body_centre)),
-            h,
+            on_body(0.0, 0.5 * (waist - h.y), 0.0),
+            Vec3::new(h.x, 0.5 * (waist + h.y), h.z),
             colour,
         );
+        let shoulder = [0.96 * h.x, 0.88 * h.z];
+        taper(
+            canvas,
+            on_body(0.0, waist, 0.0),
+            [h.x, h.z],
+            shoulder,
+            h.y - waist,
+            colour,
+        );
+        for side in [-0.7, 0.7] {
+            for (x, lamp) in [(h.x, palette::IVORY), (-h.x, palette::BRICK)] {
+                canvas.cuboid(
+                    on_body(x, -0.05 * h.y, side * h.z),
+                    Vec3::new(0.01 * h.x, 0.17 * h.y, 0.16 * h.z),
+                    lamp,
+                );
+            }
+        }
         if self.spec.cabin {
+            let (x, height) = (-0.15 * h.x, 1.3 * h.y);
+            let roof = [0.3 * h.x, 0.68 * h.z];
+            taper(
+                canvas,
+                on_body(x, h.y, 0.0),
+                [0.52 * h.x, 0.84 * h.z],
+                roof,
+                height,
+                palette::GRAPHITE,
+            );
             canvas.cuboid(
-                pose.compose(&Transform::from_translation(
-                    body_centre + Vec3::new(-0.15 * h.x, h.y + 0.45 * h.y, 0.0),
-                )),
-                Vec3::new(0.45 * h.x, 0.45 * h.y, 0.9 * h.z),
-                palette::mix(colour, palette::IVORY, 0.35),
+                on_body(x, h.y + height, 0.0),
+                Vec3::new(1.04 * roof[0], 0.09 * h.y, 1.04 * roof[1]),
+                colour,
             );
         }
         for wheel in &self.vehicle.wheels {
@@ -322,6 +352,29 @@ impl Machine {
     }
 }
 
+/// Box narrowing from `base` to `top` half sizes (x, z) over `height`; `pose` is at the base centre.
+pub fn taper(
+    canvas: &mut Canvas,
+    pose: Transform,
+    base: [f64; 2],
+    top: [f64; 2],
+    height: f64,
+    colour: Color32,
+) {
+    let ring = |half: [f64; 2], y: f64| {
+        [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)]
+            .map(|(x, z)| pose.transform_point(Vec3::new(x * half[0], y, z * half[1])))
+    };
+    let (low, high) = (ring(base, 0.0), ring(top, height));
+    let inside = pose.transform_point(Vec3::Y * 0.5 * height);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        canvas.quad([low[i], low[j], high[j], high[i]], inside, colour);
+    }
+    canvas.quad(low, inside, colour);
+    canvas.quad(high, inside, colour);
+}
+
 /// Combined slip of a tyre.
 pub fn slip(ratio: f64, angle: f64) -> f64 {
     ratio.hypot(angle.tan())
@@ -351,7 +404,7 @@ impl SkidMarks {
             let side = Vec3::Y.cross(along).normalize_or(Vec3::Z) * (0.5 * width);
             let length = along * 0.12;
             let shade = palette::mix(
-                palette::mix(palette::GRAPHITE, palette::STEEL, 0.6),
+                palette::mix(palette::GRAPHITE, palette::STEEL, 0.1),
                 Color32::from_rgb(24, 26, 30),
                 (s / 0.5).clamp(0.3, 1.0),
             );
@@ -366,5 +419,34 @@ impl SkidMarks {
                 shade,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tapered_box_is_closed_and_faces_outward() {
+        let mut canvas = Canvas::default();
+        let (base, top, height) = ([2.0, 1.0], [1.2, 0.6], 0.5);
+        taper(
+            &mut canvas,
+            Transform::from_translation(Vec3::X * 3.0),
+            base,
+            top,
+            height,
+            palette::SKY,
+        );
+        // Divergence theorem: the outward faces enclose the volume of the frustum.
+        let volume: f64 = canvas
+            .triangles
+            .iter()
+            .map(|t| t.p[0].dot(t.p[1].cross(t.p[2])) / 6.0)
+            .sum();
+        let area =
+            |s: f64| 4.0 * (base[0] + (top[0] - base[0]) * s) * (base[1] + (top[1] - base[1]) * s);
+        let exact = height * (area(0.0) + 4.0 * area(0.5) + area(1.0)) / 6.0;
+        assert!((volume - exact).abs() < 1e-12, "{volume} {exact}");
     }
 }

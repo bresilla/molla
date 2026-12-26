@@ -2,7 +2,8 @@
 // edge-edge (both edges in turn). `key` holds the kind (0 vertex-triangle, 1 edge-edge), the
 // owner of its load and the load key. `normal` is the unit direction at detection toward the
 // vertex or the first edge, with the lagged normal force in w (-1 without one); `room` the
-// distance each particle may move toward the division plane; `material` friction and restitution.
+// distance each particle may move toward the division plane; `material` friction, restitution
+// and the ramped stiffness.
 struct SoftPair {
     ids: vec4<u32>,
     key: vec4<u32>,
@@ -23,6 +24,39 @@ fn pair_barrier(depth: f32, margin: f32, k: f32) -> vec2<f32> {
     if distance > floor { return vec2<f32>(scale / distance, scale / (distance * distance)); }
     let curvature = scale / (floor * floor);
     return vec2<f32>(curvature * (2.0 * floor - distance), curvature);
+}
+
+// Stiffness a penetrating pair gains per iteration per metre of penetration (N/m²), and the
+// share of it carried to the next step.
+const PAIR_RAMP: f32 = 1.0e4;
+const PAIR_CARRY: f32 = 0.99;
+
+// Stiffness of a pair with stored stiffness `k` and inverse effective mass `inv_weight`, the sum
+// over its particles of inverse mass times weight squared: at least that mass over dt², at most
+// `cap`.
+fn pair_stiffness(k: f32, inv_weight: f32, dt: f32, cap: f32) -> f32 {
+    var floor = cap;
+    if inv_weight > 0.0 { floor = 1.0 / (inv_weight * dt * dt); }
+    return min(max(k, floor), cap);
+}
+
+// Normal force and its derivative of a pair at penetration `depth` into `margin` with stiffness
+// `k`: `k` times the depth, and past half the margin the excess of the barrier of stiffness
+// `cap` over its linear part.
+fn pair_force(depth: f32, margin: f32, k: f32, cap: f32) -> vec2<f32> {
+    if depth <= 0.0 { return vec2<f32>(0.0); }
+    var out = vec2<f32>(k * depth, k);
+    if depth > 0.5 * margin {
+        let barrier = pair_barrier(depth, margin, cap);
+        out += vec2<f32>(barrier.x - cap * depth, barrier.y - cap);
+    }
+    return out;
+}
+
+// Stiffness of a pair after an iteration at penetration `depth`: raised by PAIR_RAMP times a
+// positive depth.
+fn pair_ramp(depth: f32, k: f32) -> f32 {
+    return select(k, k + PAIR_RAMP * depth, depth > 0.0);
 }
 
 // Whether particle `role` of a pair of kind `kind` lies on the side its normal points to.

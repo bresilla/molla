@@ -111,6 +111,10 @@ pub mod tracked;
 #[cfg(all(test, feature = "gpu"))]
 mod tractor_fixture;
 mod vbd;
+pub mod vbd_air;
+mod vbd_cable_stretch;
+mod vbd_projection;
+mod vbd_stretch_cap;
 pub mod vbd_soft_contact;
 mod vbd_soft_pairs;
 pub mod vehicle;
@@ -128,7 +132,9 @@ pub use arm_control::{
 pub use barrier_solver::BarrierSolver;
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
-pub use featherstone::{FeatherstoneSolver, Integrator, JointEffort};
+pub use featherstone::{
+    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
+};
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
     IkSphereObstacle, IkTarget, halton, halton_seeds, ik_solver_health,
@@ -143,7 +149,7 @@ pub use semi_implicit::SemiImplicitSolver;
 #[cfg(feature = "gpu")]
 pub use sph::{SphConfig, SphRigidBody, SphSimulation, box_tank_walls};
 pub use sph_oracle::{SphFsiOracle, SphOracle, SphOracleBody};
-pub use vbd::{VbdMode, VbdSolver};
+pub use vbd::{VbdMode, VbdSolver, VbdStats};
 pub use vbd_soft_contact::{
     EeContact, SoftContact, VtContact, gather_ee_contacts, gather_soft_contacts,
     gather_vt_contacts, project_soft_contacts,

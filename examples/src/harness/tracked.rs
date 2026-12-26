@@ -2,8 +2,8 @@
 //! road wheels, one sprocket per side driven through
 //! `molla_solvers::tracked`, the Coulomb steady-turn reference and drawing.
 
-use super::Result;
 use super::look::{Canvas, palette};
+use super::{Result, car};
 use eframe::egui::Color32;
 use molla_math::{Mat3, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
@@ -247,10 +247,19 @@ impl Tracked {
             Vec3::new(0.5 * s.length + 0.2, 0.35, 0.5 * s.tread - 0.3),
             colour,
         );
+        let cabin = Vec3::new(-0.4, 0.5, 0.0);
+        car::taper(
+            canvas,
+            at(cabin),
+            [0.6, 0.58],
+            [0.45, 0.48],
+            0.8,
+            palette::GRAPHITE,
+        );
         canvas.cuboid(
-            at(Vec3::new(-0.4, 0.95, 0.0)),
-            Vec3::new(0.55, 0.45, 0.55),
-            palette::mix(colour, palette::IVORY, 0.4),
+            at(cabin + Vec3::Y * 0.83),
+            Vec3::new(0.52, 0.05, 0.54),
+            colour,
         );
         canvas.cuboid(
             at(Vec3::new(0.5 * s.length + 0.75, -0.3, 0.0)),
@@ -260,15 +269,18 @@ impl Tracked {
         for side in [1.0, -1.0] {
             let z = -side * 0.5 * s.tread;
             let belt_y = -s.roller_drop * 0.5;
+            let round = 0.5 * s.roller_drop + s.roller_radius;
+            let straight = 0.5 * s.length + 0.45 - round;
             canvas.cuboid(
                 at(Vec3::new(-0.15, belt_y, z)),
-                Vec3::new(
-                    0.5 * s.length + 0.45,
-                    0.5 * s.roller_drop + s.roller_radius,
-                    0.28,
-                ),
+                Vec3::new(straight, round, 0.28),
                 palette::GRAPHITE,
             );
+            for end in [-straight, straight] {
+                let centre = pose.transform_point(Vec3::new(end - 0.15, belt_y, z));
+                let axle = pose.rotation * Vec3::Z * 0.28;
+                canvas.cylinder(centre - axle, centre + axle, round, palette::GRAPHITE);
+            }
             for x in s.roller_offsets() {
                 let c = pose.transform_point(Vec3::new(x, -s.roller_drop, z));
                 let axle = pose.rotation * Vec3::Z * 0.3;

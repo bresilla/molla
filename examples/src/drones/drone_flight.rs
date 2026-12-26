@@ -6,11 +6,11 @@ use molla_solvers::airflow::{
 
 pub const SPEC: Spec = Spec {
     name: "drone_flight",
-    about: "5.6 kg quadrotor flying lateral, forward, diagonal and climbing legs, then rejecting a gust (molla_solvers::airflow).",
+    about: "A 5.6 kg quadrotor flies sideways, forward and diagonally, then holds its place in a gust.",
     look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust.",
-    view: View::Fixed(camera([0.0, 2.3, 1.2], 4.6, 0.85, 0.30)),
+    view: View::Fixed(camera([0.0, 2.3, 1.2], 3.8, 0.85, 0.30)),
     seconds: 30.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };

@@ -19,7 +19,7 @@ pub const SPEC: Spec = Spec {
         rate: 0.03,
     },
     seconds: 12.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: true,
     build,
 };
@@ -335,7 +335,7 @@ fn plain_colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
 }
 
 fn cameras(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<Cameras> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut textured = SensorScene::from_model(&engine, model, Default::default())?;
     let mut plain = SensorScene::from_model(&engine, model, Default::default())?;

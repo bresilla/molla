@@ -183,6 +183,7 @@ fn contact_row(
         normal_impulse: 0.2,
         force_on_b: normal * 20.0,
         acted: true,
+        law_owned: false,
     };
     (row, reading)
 }

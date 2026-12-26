@@ -4,14 +4,14 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, 
 
 pub const SPEC: Spec = Spec {
     name: "sand_silo",
-    about: "Layered sand draining from a flat-bottomed silo through a slot (molla-granular).",
+    about: "Layered sand drains through a slot in the floor of a silo.",
     look_for: "funnel flow above the slot and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
         start: camera([0.0, 0.2, 0.015], 0.95, 0.25, 0.12),
         rate: 0.03,
     },
     seconds: 6.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: true,
     build,
 };
@@ -60,7 +60,11 @@ fn build() -> Result<Box<dyn Scene>> {
             ColliderShape::Box {
                 half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
             },
-            [side * (0.5 * SLOT + half), PLATE + 0.5 * PLATE_THICKNESS, 0.5 * DEPTH],
+            [
+                side * (0.5 * SLOT + half),
+                PLATE + 0.5 * PLATE_THICKNESS,
+                0.5 * DEPTH,
+            ],
         )
         .with_friction(0.5)
     };
@@ -148,7 +152,11 @@ impl Scene for Silo {
         let h = 0.5 * f64::from(PLATE + PLATE_THICKNESS + FILL + 0.02);
         for x in [-1.0, 1.0] {
             canvas.cuboid(
-                Transform::from_translation(Vec3::new(x * (f64::from(HALF_WIDTH) + 0.004), h, 0.5 * f64::from(DEPTH))),
+                Transform::from_translation(Vec3::new(
+                    x * (f64::from(HALF_WIDTH) + 0.004),
+                    h,
+                    0.5 * f64::from(DEPTH),
+                )),
                 Vec3::new(0.004, h, 0.5 * f64::from(DEPTH) + 0.004),
                 palette::GRAPHITE,
             );

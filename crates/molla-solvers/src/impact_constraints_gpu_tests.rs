@@ -596,6 +596,65 @@ fn uncoupled_normal_rebound_does_not_round_through_tangent_mass_scaling() {
 
 #[test]
 #[ignore = "requires GPU"]
+fn coupled_scalar_rows_converge_on_the_compensated_residual() {
+    const EPSILON: f64 = 1.0 / 16_777_216.0;
+    const TOLERANCE: f32 = 1e-7;
+    let coupling = [[1., 0., 0.5], [0., 1., 0.5], [0.5, 0.5, 1.]];
+    let fixtures: Vec<_> = [1000.0_f64, 1537.173, 3001.7, 12345.6]
+        .into_iter()
+        .map(|scale| {
+            let mut gram = vec![0.; 81];
+            let mut free = vec![0.; 9];
+            for (row, values) in coupling.iter().enumerate() {
+                for (column, &value) in values.iter().enumerate() {
+                    gram[27 * row + 3 * column] = value;
+                }
+            }
+            free[0] = (-2. * scale) as f32;
+            free[3] = (2. * scale) as f32;
+            free[6] = 0.16685;
+            Fixture {
+                gram,
+                free,
+                blocks: vec![
+                    ImpactGpuBlock {
+                        metadata: [1, 0, 0, 0],
+                        ..Default::default()
+                    };
+                    3
+                ],
+            }
+        })
+        .collect();
+    let harness = Harness::with_tolerance(&fixtures, 4096, TOLERANCE);
+    let (status, solutions) = harness.run(1);
+    assert_eq!(status, 0);
+    for (island, fixture) in fixtures.iter().enumerate() {
+        let impulse: [f32; 3] = std::array::from_fn(|row| solutions[3 * island + row].impulse[0]);
+        for row in 0..3 {
+            let mut terms = vec![f64::from(fixture.free[3 * row])];
+            terms.extend((0..3).map(|column| {
+                f64::from(fixture.gram[27 * row + 3 * column]) * f64::from(impulse[column])
+            }));
+            let residual: f64 = terms.iter().sum();
+            let own = impulse[row].abs();
+            let gap = f64::from(f32::from_bits(own.to_bits() + 1) - own);
+            let bound = f64::from(TOLERANCE) + 0.5 * f64::from(fixture.gram[30 * row]) * gap;
+            let scale: f64 = terms.iter().map(|term| term.abs()).sum();
+            let slack = 4.0 * EPSILON * (EPSILON * scale + bound);
+            eprintln!(
+                "island={island} row={row} impulse={impulse:?} residual={residual:e} bound={bound:e}"
+            );
+            assert!(
+                residual.abs() <= bound + slack,
+                "island={island} row={row} residual={residual:e} bound={bound:e}"
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires GPU"]
 fn sliding_isotropic_tangents_converge_at_runtime_tolerance() {
     let fixtures: Vec<_> = [1.75, 1.747_501_3, 1.7475]
         .into_iter()

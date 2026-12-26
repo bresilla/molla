@@ -164,6 +164,7 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
             dt as f64,
             projected_case.then_some(&projected),
             None,
+            None,
         )
         .unwrap();
         let mut states = [initial, predicted];

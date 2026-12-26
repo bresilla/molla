@@ -57,6 +57,16 @@ fn friction_project(v: Vec3, n: Vec3, mu: f32) -> Vec3 {
     vt * (1.0 + mu * vn / lt)
 }
 
+/// Velocity on the `side` face of `axis` with inward normal `n`: a mirror
+/// zeroes the normal component, a wall projects it with Coulomb friction.
+fn face_project(cfg: &GranularConfig, v: Vec3, n: Vec3, axis: usize, side: usize) -> Vec3 {
+    if cfg.mirror[axis][side] {
+        v - v.dot(n) * n
+    } else {
+        friction_project(v, n, cfg.face_friction(axis, side))
+    }
+}
+
 impl CpuGranular {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Self {
         Self {
@@ -146,15 +156,10 @@ impl CpuGranular {
                 let mut n = Vec3::ZERO;
                 n[a] = 1.0;
                 if x[a] <= cfg.domain_min[a] + eps {
-                    let mu = if a == 1 {
-                        cfg.floor_friction
-                    } else {
-                        cfg.wall_friction
-                    };
-                    v = friction_project(v, n, mu);
+                    v = face_project(&cfg, v, n, a, 0);
                 }
                 if x[a] >= cfg.domain_max[a] - eps {
-                    v = friction_project(v, -n, cfg.wall_friction);
+                    v = face_project(&cfg, v, -n, a, 1);
                 }
             }
             for col in &self.colliders {
@@ -236,6 +241,23 @@ impl CpuGranular {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mirror_face_holds_normal_velocity_both_ways() {
+        let cfg = GranularConfig::new([0.0; 3], [1.0; 3]).with_mirror(0, 1);
+        let minus = Vec3::new(-0.3, 0.2, 0.1);
+        let plus = Vec3::new(0.3, 0.2, 0.1);
+        for v in [minus, plus] {
+            assert_eq!(
+                face_project(&cfg, v, -Vec3::X, 0, 1),
+                Vec3::new(0.0, 0.2, 0.1)
+            );
+        }
+        assert_eq!(face_project(&cfg, plus, Vec3::X, 0, 0), plus);
+        let slid = face_project(&cfg, minus, Vec3::X, 0, 0);
+        assert_eq!(slid, friction_project(minus, Vec3::X, cfg.wall_friction));
+        assert!(slid.length() < minus.length());
+    }
 
     #[test]
     fn free_fall_matches_gravity() {

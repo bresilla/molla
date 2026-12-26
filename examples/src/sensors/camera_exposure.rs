@@ -16,7 +16,7 @@ pub const SPEC: Spec = Spec {
         rate: 0.04,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: true,
     build,
 };
@@ -427,7 +427,7 @@ fn build() -> Result<Box<dyn Scene>> {
     }
     tints.push((cross, palette::CORAL));
     world.scene.set_body_velocity(cross, velocity)?;
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut albedo = vec![linear(palette::GRAPHITE); model.shape_count];
     for (handle, desc) in world.scene.colliders() {

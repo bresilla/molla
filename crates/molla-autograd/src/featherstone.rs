@@ -120,8 +120,13 @@ fn validate(
     if solver.stable_motor_feedback {
         return Err(unsupported("stable motor feedback"));
     }
-    if solver.integrator != Integrator::Euler {
-        return Err(unsupported("RK4 integration"));
+    match solver.integrator {
+        Integrator::Euler => {}
+        Integrator::Rk4 => return Err(unsupported("RK4 integration")),
+        Integrator::SymplecticEuler => return Err(unsupported("symplectic Euler integration")),
+        Integrator::ImplicitGyroscopic => {
+            return Err(unsupported("implicit gyroscopic integration"));
+        }
     }
     if contacts.count > 0 {
         return Err(unsupported("contact"));

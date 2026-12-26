@@ -36,14 +36,14 @@ There are two kinds of example:
 
 | Topic | Examples |
 |---|---|
-| `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs |
+| `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs, long_chain |
 | `contact` | box_pyramid, brick_wall, collision_pour |
 | `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts |
-| `rods` | vbd_cable, rope_bridge, cargo_bridge, app [cable_lab](./cable_lab.md) |
-| `cloth` | hammock, cloth_table, cloth_snap, flags |
+| `rods` | vbd_cable, rope_bridge, cargo_bridge, cargo_bridge_gpu, app [cable_lab](./cable_lab.md) |
+| `cloth` | hammock, cloth_table, cloth_snap, flags, cloth_swing |
 | `soft` | jelly_cube, jelly_stairs |
 | `fluids` | dam_break_boxes |
-| `sand` | sand_pour, sand_pour_large, sand_collapse, sand_collapse_gate, sand_silo, sand_silo_deep, sand_impact, sand_impact_large, sand_wheel, sand_wheel_heavy, sand_footprint, sand_footprint_fine, sand_castle, sand_field |
+| `sand` | sand_pour, sand_pour_large, sand_collapse, sand_collapse_gate, sand_silo, sand_silo_deep, sand_impact, sand_impact_large, sand_wheel, sand_wheel_heavy, sand_footprint, sand_footprint_fine, sand_castle, sand_mound, sand_stamp, sand_field |
 | `sensors` | sensor_arm, sensor_rover, sensor_field, radar_traffic, ultrasonic_barn, sonar_survey |
 | `control` | ik_arm, osc_arm, apps arm_ik and arm_swarm |
 | `gradients` | ilqr_cartpole, ilqr_arm |

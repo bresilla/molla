@@ -278,7 +278,12 @@ struct DistanceProgram {
 }
 
 impl DistanceProgram {
-    fn new(device: &wgpu::Device, export_rows: bool, interval_prediction: bool) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        cache: Option<&wgpu::PipelineCache>,
+        export_rows: bool,
+        interval_prediction: bool,
+    ) -> Self {
         let entries: Vec<_> = (0..28)
             .map(|binding| wgpu::BindGroupLayoutEntry {
                 binding,
@@ -327,7 +332,7 @@ impl DistanceProgram {
                 .into(),
             ),
         });
-        let pipeline = Some({
+        let pipeline = (!export_rows).then(|| {
             #[cfg(test)]
             trace_prepare("standalone solve pipeline");
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -336,7 +341,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("solve"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         #[cfg(test)]
@@ -348,7 +353,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("prepare_rows"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         let verification = interval_prediction.then(|| {
@@ -358,7 +363,7 @@ impl DistanceProgram {
                 module: &shader,
                 entry_point: Some("verify_prediction"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             })
         });
         Self {
@@ -1387,15 +1392,16 @@ impl DistanceGpu {
         #[cfg(not(target_arch = "wasm32"))]
         let variant = format!("export={export_rows};verification={interval_prediction}");
         #[cfg(not(target_arch = "wasm32"))]
-        let program = engine.cached_gpu_program(&variant, |device| {
+        let program = engine.cached_gpu_program(&variant, |device, cache| {
             Ok(DistanceProgram::new(
                 device,
+                cache,
                 export_rows,
                 interval_prediction,
             ))
         })?;
         #[cfg(target_arch = "wasm32")]
-        let program = DistanceProgram::new(device, export_rows, interval_prediction);
+        let program = DistanceProgram::new(device, None, export_rows, interval_prediction);
         let layout = &program.layout;
         let pipeline = program.pipeline.clone();
         let export_pipeline = program.export_pipeline.clone();

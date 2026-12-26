@@ -2,14 +2,14 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "chain_stairs",
-    about: "Chain of 14 capsule links on ball joints dropped across a flight of five stairs.",
+    about: "A chain of 14 links drops across five stairs and slithers down to the floor.",
     look_for: "the chain lands, drapes over the step edges and slithers down; links stay joined and never sink into a step.",
     view: View::Orbit {
-        start: camera([0.7, 0.7, 0.0], 6.8, 0.3, 0.32),
+        start: camera([0.7, 0.55, 0.0], 5.2, 0.3, 0.32),
         rate: 0.04,
     },
     seconds: 10.0,
-    budget: BUDGET,
+    limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
