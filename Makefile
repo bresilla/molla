@@ -1178,16 +1178,17 @@ test-granular-sparse:
 test-granular-field:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test field -- --ignored --nocapture --test-threads=1 $(A)
 
-# Each GPU run (tests named run_*) of the built test binary takes GPU_LOCK on
-# its own under a 900 s timeout and stores its values in a directory named by
-# the binary's hash. Runs the same binary already stored are skipped, a failed
-# run prints the GPU's compute processes and the rest go on, and the two checks
-# then read the stored runs back.
+# Each GPU run (tests named run_* in tests/agarwal.rs) takes GPU_LOCK on its
+# own under a 900 s timeout and stores its values in a directory named by the
+# hash of the binary that ran it. Runs the same binary already stored are
+# skipped, a failed run prints the GPU's compute processes and the rest go on,
+# and the checks of tests/agarwal_check.rs then read the stored runs back.
+AGARWAL_BIN = $(CARGO) test --release -p molla-granular --no-run --message-format=json --test
 test-granular-agarwal:
 	@mkdir -p '$(dir $(GPU_LOCK))'
-	@set -e; bin=$$($(CARGO) test --release -p molla-granular --test agarwal --no-run --message-format=json \
-		| sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1); \
-	test -x "$$bin"; \
+	@set -e; bin=$$($(AGARWAL_BIN) agarwal | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1); \
+	check=$$($(AGARWAL_BIN) agarwal_check | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1); \
+	test -x "$$bin"; test -x "$$check"; \
 	key=$$(sha256sum "$$bin" | cut -c1-16); \
 	export AGARWAL_STORE='$(or $(CARGO_TARGET_DIR),$(TOP_DIR)/target)/tmp/agarwal/'"$$key"; \
 	mkdir -p "$$AGARWAL_STORE"; \
@@ -1201,8 +1202,9 @@ test-granular-agarwal:
 	done; \
 	if [ -n "$$missing" ]; then echo "not stored:$$missing; make test-granular-agarwal again reruns only these"; exit 1; fi; \
 	failed=0; \
-	$$bin --ignored --exact --nocapture wheel_c_on_medium_sand_errs_no_more_than_the_paper_mpm || failed=1; \
-	$$bin --ignored --exact --nocapture grid_error_at_half_the_cell || failed=1; \
+	for t in $$($$check --ignored --list | sed -n 's/^\([a-z0-9_]*\): test$$/\1/p'); do \
+		$$check --ignored --exact --nocapture $$t || failed=1; \
+	done; \
 	exit $$failed
 
 test-granular-coupling:
