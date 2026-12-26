@@ -122,10 +122,7 @@ impl Scene for ChainWhip {
         // Links, thicker than their colliders, with a ball at each hinge.
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.ends(link);
-            let along = (b - a) / PITCH;
-            let shade = [palette::TEAL, palette::CORAL][i % 2];
-            canvas.capsule(a + along * 0.036, b - along * 0.036, 0.036, shade);
-            canvas.ball(a, 0.026, palette::GRAPHITE);
+            super::draw_link(canvas, i, a, b, [palette::TEAL, palette::CORAL]);
         }
         let tip = self.ends(self.links[LINKS - 1]).1;
         canvas.ball(tip, 0.06, palette::AMBER);
