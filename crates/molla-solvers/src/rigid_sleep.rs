@@ -382,7 +382,7 @@ impl RigidWorld {
         let excluded = std::cell::RefCell::new(&mut excluded);
         let mut graph_cache: Option<(Vec<[Option<BodyHandle>; 2]>, RigidIslands)> = None;
         let wheels = &mut self.wheels;
-        let devices = &mut self.devices;
+        let devices = std::cell::RefCell::new(&mut self.devices);
         let weight = 1.0 / self.solver.substeps.max(1) as Real;
         let mut substep = 0usize;
         let mut next = scene.model().state()?;
@@ -391,6 +391,7 @@ impl RigidWorld {
         let mut reaction_frame = crate::joint_reactions::ReactionFrame::default();
         let mut reaction_substep = 0usize;
         let compliant = std::cell::RefCell::new(Vec::new());
+        let loop_rows = std::cell::RefCell::new(Vec::new());
         let bounds = self.bounds.prepare(scene);
         let common = crate::mixed_constraints::needed(scene)?;
         let contact_impacts = self.solver.contact_impacts;
@@ -458,6 +459,8 @@ impl RigidWorld {
                     |a, b| excluded.borrow_mut()(a, b),
                     Some(&selected),
                 )?;
+                let mut rows = loop_rows.borrow_mut();
+                rows.clear();
                 let reactions = if any_awake {
                     crate::loop_forces::apply_selected(
                         scene,
@@ -465,12 +468,16 @@ impl RigidWorld {
                         &mut response,
                         sub_dt,
                         wrenches,
+                        &mut rows,
                         Some(&selected),
                     )?
                 } else {
                     Vec::new()
                 };
-                devices.record_reactions(&reactions, weight, substep == 0);
+                drop(rows);
+                devices
+                    .borrow_mut()
+                    .record_reactions(&reactions, weight, substep == 0);
                 if capture {
                     *compliant.borrow_mut() = reactions;
                 }
@@ -497,7 +504,14 @@ impl RigidWorld {
                     mass_seed,
                     common,
                     Some(selected),
+                    &loop_rows.borrow(),
                 )?;
+                // Devices record the continued loop rows' reactions.
+                if !next_readings.loops.is_empty() {
+                    devices
+                        .borrow_mut()
+                        .record_reactions(&next_readings.loops, weight, false);
+                }
                 if capture {
                     for sample in crate::joint_reactions::sample_cpu(
                         scene,
@@ -522,7 +536,7 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         Some(selected),
-                        solver.runge_kutta_trace(),
+                        solver.staged_trace(),
                     )?;
                 } else if let Some(anchor) = &anchor {
                     anchor.restore(scene.model(), input, output)?;

@@ -538,9 +538,14 @@ fn contacts_model(
                 .set_joint_brake(*joint, JointAxis::LinX, brake)
                 .unwrap();
             assert_eq!(world.scene.body_pose(*body).unwrap(), pose);
-            let normal = (1e4 * *mass * (0.5 - position.y).max(0.)
-                + 100. * *mass * (-velocity.y).max(0.))
-                * h;
+            let (depth, gain) = (0.5 - position.y, (1e4 * h + 100.) * *mass);
+            let normal = if depth > 0. {
+                (h * (1e4 * *mass * depth - gain * (velocity.y - 10. * h))
+                    / (1. + h * gain / *mass))
+                    .max(0.)
+            } else {
+                0.
+            };
             let fixed = if motor.mode == JointTargetMode::Effort {
                 h * motor
                     .target_position
@@ -568,15 +573,17 @@ fn contacts_model(
             } else {
                 let sign = (*mass * velocity.x + at_rest).signum();
                 let friction = -sign * 0.3 * normal;
-                let free = velocity.x + friction / *mass;
-                let b = 1. + h * brake / *mass;
+                // m v' = m v + friction + motor(v') - h brake v', the motor capped.
+                let momentum = *mass * velocity.x + friction;
+                let braked = *mass + h * brake;
                 let motor_impulse = if motor.mode == JointTargetMode::Effort {
                     fixed
                 } else {
-                    (h * kd * (motor.target_velocity - free / b) / (1. + h * kd / (*mass * b)))
+                    let held = (momentum + h * kd * motor.target_velocity) / (braked + h * kd);
+                    (h * kd * (motor.target_velocity - held))
                         .clamp(-h * motor.max_force, h * motor.max_force)
                 };
-                let next = (free + motor_impulse / *mass) / b;
+                let next = (momentum + motor_impulse) / braked;
                 (next, motor_impulse - h * brake * next, friction)
             };
             velocity.x = next;
@@ -655,6 +662,72 @@ fn contacts_model(
 #[test]
 fn cpu_rigid_loop_force_drives_share_live_friction_response() {
     contacts(|scene| RigidWorld::from_scene(scene).unwrap(), 1e-8);
+}
+
+#[test]
+fn cpu_braked_rigid_loops_hold_an_effort_against_gravity() {
+    // An effort equal to the weight holds a slider at rest under any brake.
+    let mut scene = RigidScene::new().unwrap();
+    scene.set_gravity(-Vec3::Y * 9.81).unwrap();
+    let mut cases = Vec::new();
+    for (i, mass) in [0.01, 1., 100.].into_iter().enumerate() {
+        let origin = Vec3::X * (4. * i as f64);
+        let body = scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_position(origin),
+                additional_mass: Some(MassProperties {
+                    mass,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY * mass,
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let joint = scene
+            .insert_rigid_loop_joint(JointDesc {
+                parent: None,
+                child: body,
+                kind: JointType::D6,
+                axis: Vec3::X,
+                frame_parent: Transform::from_translation(origin),
+                frame_child: Transform::IDENTITY,
+            })
+            .unwrap();
+        scene
+            .set_joint_locked_axes(
+                joint,
+                JointAxes::ANG.with(JointAxis::LinX).with(JointAxis::LinZ),
+            )
+            .unwrap();
+        let motor = JointMotor {
+            mode: JointTargetMode::Effort,
+            target_position: 9.81 * mass,
+            max_force: 20. * mass,
+            ..Default::default()
+        };
+        scene
+            .set_joint_motor(joint, JointAxis::LinY, motor)
+            .unwrap();
+        scene
+            .set_joint_brake(joint, JointAxis::LinY, 7. * mass)
+            .unwrap();
+        cases.push((body, origin, mass));
+    }
+    let mut world = RigidWorld::from_scene(scene).unwrap();
+    for substeps in [1, 4] {
+        world.solver.substeps = substeps;
+        for frame in 0..20 {
+            world.step(1. / 60.).unwrap();
+            for &(body, origin, mass) in &cases {
+                let pose = world.scene.body_pose(body).unwrap();
+                let velocity = world.scene.body_velocity(body).unwrap();
+                assert!(
+                    velocity.linear.length() < 1e-12 && (pose.position - origin).length() < 1e-12,
+                    "rigid loop hold substeps={substeps} frame={frame} mass={mass} pose={pose:?} velocity={velocity:?}"
+                );
+            }
+        }
+    }
 }
 
 #[test]

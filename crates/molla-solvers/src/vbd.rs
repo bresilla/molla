@@ -213,7 +213,7 @@ impl Default for VbdSolver {
 
 impl VbdSolver {
     /// CPU backend (used by tests + as a fallback). molla is GPU-first
-    /// — prefer [`Self::new_gpu`] for any user-facing scene.
+    /// — prefer `Self::new_gpu` (`gpu` feature) for any user-facing scene.
     #[must_use]
     pub fn new_cpu() -> Self {
         Self {

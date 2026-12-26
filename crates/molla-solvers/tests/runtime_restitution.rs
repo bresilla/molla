@@ -75,15 +75,21 @@ fn resting_exact_touch_retains_the_episode_for_penalty_support() {
     assert!((world.scene.body_velocity(body).unwrap().linear.y + 0.01).abs() < 1e-12);
     assert!((world.scene.body_pose(body).unwrap().position.y - 0.49999).abs() < 1e-12);
     world.step(0.001).unwrap();
-    assert!((world.scene.body_velocity(body).unwrap().linear.y + 0.0199).abs() < 1e-12);
-    assert!((world.scene.body_pose(body).unwrap().position.y - 0.4999701).abs() < 1e-12);
+    let (k, h, g) = (1e4, 0.001, 10.);
+    let depth = g * h * h;
+    let support = h * (k * depth + k * h * 2. * g * h) / (1. + k * h * h);
+    let rate = support - 2. * g * h;
+    assert!((world.scene.body_velocity(body).unwrap().linear.y - rate).abs() < 1e-12);
+    assert!(
+        (world.scene.body_pose(body).unwrap().position.y - (0.5 - depth + rate * h)).abs() < 1e-12
+    );
     let impulse: f64 = world
         .contact_pairs()
         .iter()
         .flat_map(|pair| &pair.points)
         .map(|point| point.normal_impulse)
         .sum();
-    assert!((impulse - 0.0001).abs() < 1e-12);
+    assert!((impulse - support).abs() < 1e-12);
 }
 
 #[test]
@@ -465,15 +471,26 @@ fn breaking_a_support_preserves_an_existing_contact_episode() {
         );
         let mut positions = [-0.1, 0.4998];
         let mut velocities = [0., 0.];
+        let (k, h): (f64, f64) = (1e4, 0.001);
         for step in 0..4 {
-            let depth = f64::max(positions[0] + 0.6 - positions[1], 0.);
-            let force = 1e4 * depth;
-            velocities[1] += (-10. + force) * 0.001;
+            let depth = positions[0] + 0.6 - positions[1];
+            let inverse = if step == 0 { 1. } else { 1. + 1. / 3. };
+            velocities[1] -= 10. * h;
             if step != 0 {
-                velocities[0] += (-10. - force / 3.) * 0.001;
+                velocities[0] -= 10. * h;
+            }
+            let approach = velocities[1] - velocities[0];
+            let impulse = if depth > 0. {
+                (h * k * (depth - h * approach) / (1. + h * h * k * inverse)).max(0.)
+            } else {
+                0.
+            };
+            velocities[1] += impulse;
+            if step != 0 {
+                velocities[0] -= impulse / 3.;
             }
             for side in 0..2 {
-                positions[side] += velocities[side] * 0.001;
+                positions[side] += velocities[side] * h;
             }
         }
         for (side, body) in [ground, falling].into_iter().enumerate() {

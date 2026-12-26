@@ -117,6 +117,14 @@ they return an error for the others.
 | `SymplecticEuler` | one Euler evaluation plus a quasi-Newton momentum solve | 1 |
 | `ImplicitGyroscopic` | one forward-dynamics evaluation plus a Newton solve on the velocity products | 1 |
 
+In a `RigidWorld` with momentum transport, a floating articulation whose
+end rates the stops, contacts or runtime corrections changed moves its
+centre of mass by its end momentum, as the corrections move its joints.
+Under RK4, an articulation the corrections leave alone moves along the
+stages. A block resting on the ground keeps its speed under 1e-13 m/s
+after 480 steps under all four integrators, with contacts solved in each
+stage or deferred to the common solve.
+
 ### Cost
 
 Cost per step: release build, median of 20000 steps after 200 warm-up
@@ -279,7 +287,8 @@ limited to ±0.5 rad, and a 100 kg ball strikes it at 50 m/s in zero
 gravity, with 4 substeps of 2.5 ms:
 
 - Under Euler, kinetic energy rises above its start from step 42 and
-  peaks at 6.6e101 times its start at step 78.
+  peaks at 6.6e101 times its start at step 78. Step 79 fails with
+  non-finite mixed joint limits at the incoming rates.
 - With the limits removed, it reaches 1.2e52 times its start at step 307
   and fails at step 308.
 - Under `ImplicitGyroscopic`, it never exceeds 0.989 of the start over

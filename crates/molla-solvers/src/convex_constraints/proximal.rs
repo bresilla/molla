@@ -1,6 +1,6 @@
 //! Proximal-point passes that drive regularized rows to their exact targets.
 
-use molla_core::Result;
+use molla_core::{Error, Result};
 use molla_math::Real;
 
 use super::ConvexSolverConfig;
@@ -46,8 +46,9 @@ fn verdict(residual: Real, before: Real, settled: Real, tolerance: Real) -> (boo
 /// Solve rows prepared by [`ConstraintRows::prepare_direct`] so that rows
 /// marked `hard` meet their targets: every pass shifts the hard targets by
 /// `R f` of the previous pass, a proximal-point iteration on the dual that
-/// starts from `f = 0` and so leaves redundant rows with the least
-/// `R`-weighted force. `start` seeds the first pass's iterate.
+/// starts from `centre`, or `f = 0` without one, and so leaves redundant rows
+/// with the force nearest it in the `R`-weighted norm. `start` seeds the first
+/// pass's iterate.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn solve_exact(
     config: &ConvexSolverConfig,
@@ -57,14 +58,19 @@ pub(crate) fn solve_exact(
     qacc_smooth: &[Real],
     qfrc_smooth: &[Real],
     start: Option<&[Real]>,
+    centre: Option<&[Real]>,
     passes: usize,
     tolerance: Real,
     out: &mut ConstraintSolution,
     scratch: &mut Scratch,
 ) -> Result<ExactSolveStats> {
     let n = rows.nefc();
+    let mut previous = match centre {
+        None => vec![0.0; n],
+        Some(force) if force.len() == n && force.iter().all(|f| f.is_finite()) => force.to_vec(),
+        Some(_) => return Err(Error::Solver("invalid proximal centre".into())),
+    };
     let target = rows.aref.clone();
-    let mut previous = vec![0.0; n];
     let mut warm: Option<Vec<Real>> = start.map(<[Real]>::to_vec);
     let mut stats = ExactSolveStats::default();
     let mut history = [Real::INFINITY; 2];
