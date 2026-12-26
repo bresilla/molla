@@ -4,7 +4,7 @@
 use molla_core::BodyId;
 use molla_math::{Quat, Real, SpatialVector, Transform, Vec3};
 use molla_sensors::echo::{
-    Beam, EchoMaterial, EchoSetup, EchoSurfaces, Medium, ray_grid, scatter::trace,
+    Beam, Complex64, EchoMaterial, EchoSetup, EchoSurfaces, Medium, ray_grid, scatter::trace,
 };
 use molla_sensors::radar::{Radar, RadarSpec, Window};
 use molla_sensors::{CpuRaycaster, RayFilter, RigidRays};
@@ -52,7 +52,7 @@ fn coherent_rcs(scene: &RigidScene, fov: Real, rays: u32, range: Real, wavelengt
         caster: &mut caster,
     };
     let echoes = trace(&mut query, &grid, &setup(&surfaces, wavelength)).unwrap();
-    let sum: molla_sensors::echo::Complex64 = echoes.iter().map(|e| e.amplitude).sum();
+    let sum: Complex64 = echoes.iter().map(|e| e.amplitude).sum();
     4.0 * PI * range.powi(4) * sum.norm_sqr()
 }
 
@@ -332,4 +332,172 @@ fn targets_inside_one_resolution_cell_merge() {
     for (found, truth) in azimuths.iter().zip([-resolution, resolution]) {
         assert!((found - truth).abs() < 0.02 * resolution, "{split:?}");
     }
+}
+
+/// Sum of all echoes of a rough square plate `side` wide, held by a body at
+/// `plate`, seen by a uniform `fov` fan of `rays` squared at `sensor`.
+fn rough_sum(
+    plate: Transform,
+    side: Real,
+    sensor: Transform,
+    fov: Real,
+    rays: u32,
+    wavelength: Real,
+    seeds: std::ops::Range<u64>,
+) -> Vec<Complex64> {
+    let mut scene = RigidScene::new().unwrap();
+    let mut body = BodyDesc::default();
+    body.params.pose = plate;
+    let handle = scene.insert_body(body).unwrap();
+    let mut collider = ColliderDesc::new(ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(0.001, 0.5 * side, 0.5 * side),
+    });
+    collider.parent = Some(handle);
+    scene.insert_collider(collider).unwrap();
+    let surfaces = EchoSurfaces::uniform(EchoMaterial::lambert(0.05));
+    let grid = ray_grid([fov, fov], [rays, rays], &Beam::uniform(1.0, 1.0));
+    let mut caster = CpuRaycaster::default();
+    let mut query = RigidRays {
+        scene: &scene,
+        caster: &mut caster,
+    };
+    seeds
+        .map(|seed| {
+            let setup = EchoSetup {
+                pose: sensor,
+                seed,
+                ..setup(&surfaces, wavelength)
+            };
+            let echoes = trace(&mut query, &grid, &setup).unwrap();
+            echoes.iter().map(|e| e.amplitude).sum()
+        })
+        .collect()
+}
+
+/// Complex correlation of two sets of echoes.
+fn correlation(a: &[Complex64], b: &[Complex64]) -> Complex64 {
+    let power = |x: &[Complex64]| x.iter().map(|v| v.norm_sqr()).sum::<Real>();
+    let cross: Complex64 = a.iter().zip(b).map(|(a, b)| a.conj() * b).sum();
+    cross / (power(a) * power(b)).sqrt()
+}
+
+const PLATE_RANGE: Real = 9.0;
+
+fn plate_at(range: Real) -> Transform {
+    Transform::from_translation(Vec3::new(range, 0.0, 0.0))
+}
+
+#[test]
+fn rough_echo_power_is_exponential_about_the_lambert_mean() {
+    let wavelength = Medium::RADIO.wavelength(77e9);
+    let (fov, rays) = (0.03, 14);
+    let beam = PLATE_RANGE * fov;
+    let mut power = Vec::new();
+    for k in 0..900 {
+        let shift = Vec3::new(0.0, Real::from(k % 30) - 14.5, Real::from(k / 30) - 14.5);
+        let sensor = Transform::from_translation(shift * 1.2 * beam);
+        let sum = rough_sum(
+            plate_at(PLATE_RANGE),
+            40.0 * beam,
+            sensor,
+            fov,
+            rays,
+            wavelength,
+            3..4,
+        );
+        power.push(4.0 * PI * PLATE_RANGE.powi(4) * sum[0].norm_sqr());
+    }
+    let n = power.len() as Real;
+    let mean = power.iter().sum::<Real>() / n;
+    let expected = 0.05 * beam * beam;
+    assert!(
+        (mean / expected - 1.0).abs() < 0.12,
+        "mean {mean} vs {expected}"
+    );
+    for level in [0.5, 1.0, 2.0, 3.0] {
+        let share = power.iter().filter(|p| **p > level * mean).count() as Real / n;
+        assert!(
+            (share - (-level).exp()).abs() < 0.05,
+            "above {level}: {share}"
+        );
+    }
+}
+
+#[test]
+fn speckle_turns_with_range_and_fades_with_angle() {
+    let wavelength = Medium::RADIO.wavelength(77e9);
+    let (side, fov, rays) = (0.3, 0.05, 60);
+    let sums = |plate: Transform, sensor: Transform| {
+        rough_sum(plate, side, sensor, fov, rays, wavelength, 0..400)
+    };
+    let still = sums(plate_at(PLATE_RANGE), Transform::IDENTITY);
+    for (share, turn) in [(0.125, -0.5 * PI), (0.25, -PI)] {
+        let moved = sums(
+            plate_at(PLATE_RANGE + share * wavelength),
+            Transform::IDENTITY,
+        );
+        let expected = Complex64::from_polar(1.0, turn);
+        let got = correlation(&still, &moved);
+        assert!(
+            (got - expected).norm() < 0.02,
+            "{share} wavelengths in range: {got}"
+        );
+    }
+    let null = wavelength / (2.0 * side);
+    for (share, expected) in [(0.25, 0.900), (0.5, 0.637), (1.0, 0.0), (1.5, 0.212)] {
+        let turn = Quat::from_rotation_z(share * null);
+        let turned = sums(
+            Transform::new(Vec3::X * PLATE_RANGE, turn),
+            Transform::IDENTITY,
+        );
+        let centre = Vec3::X * PLATE_RANGE;
+        let walked = sums(
+            plate_at(PLATE_RANGE),
+            Transform::new(centre - turn * centre, turn),
+        );
+        for (label, echoes) in [("turned target", turned), ("moved sensor", walked)] {
+            let got = correlation(&still, &echoes).norm();
+            assert!(
+                (got - expected).abs() < 0.1,
+                "{label} by {share} of the null: {got} vs {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn speckle_does_not_depend_on_the_ray_grid() {
+    let wavelength = Medium::RADIO.wavelength(77e9);
+    let plate = Transform::new(Vec3::X * PLATE_RANGE, Quat::from_rotation_z(0.7));
+    let [coarse, fine] = [52, 68].map(|rays| {
+        rough_sum(
+            plate,
+            2.0,
+            Transform::IDENTITY,
+            0.05,
+            rays,
+            wavelength,
+            0..400,
+        )
+    });
+    let got = correlation(&coarse, &fine);
+    assert!((got - 1.0).norm() < 0.05, "52 against 68 rays: {got}");
+}
+
+#[test]
+fn a_still_scene_repeats_bit_for_bit() {
+    let mut scene = RigidScene::new().unwrap();
+    slab(
+        &mut scene,
+        Transform::new(Vec3::new(8.0, 0.0, 0.0), Quat::from_rotation_z(0.4)),
+        Vec3::new(0.05, 2.0, 2.0),
+    );
+    let surfaces = EchoSurfaces::uniform(EchoMaterial::lambert(0.05));
+    let mut radar = Radar::new(quiet(narrow(0.4, 120)), 3).unwrap();
+    let first = scan(&scene, &mut radar, &surfaces);
+    let second = scan(&scene, &mut radar, &surfaces);
+    assert!(first.echoes.iter().any(|e| e.diffuse.norm_sqr() > 0.0));
+    assert_eq!(first.echoes, second.echoes);
+    assert_eq!(first.map.power, second.map.power);
+    assert_eq!(first.detections, second.detections);
 }

@@ -238,7 +238,6 @@ pub struct Radar {
     spec: RadarSpec,
     grid: BeamGrid,
     rng: SensorRng,
-    frame: u64,
     seed: u64,
 }
 
@@ -250,7 +249,6 @@ impl Radar {
             spec,
             grid,
             rng: SensorRng::new(seed),
-            frame: 0,
             seed,
         })
     }
@@ -279,7 +277,7 @@ impl Radar {
             max_range: self.spec.max_range(),
             surfaces,
             multipath: self.spec.multipath,
-            seed: self.seed ^ self.frame.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+            seed: self.seed,
             filter,
             cell_spread: None,
         }
@@ -331,7 +329,6 @@ impl Radar {
 
     /// Detections, map and optional raw samples of `echoes` traced with [`Self::setup`].
     pub fn process(&mut self, echoes: Vec<Echo>) -> RadarFrame {
-        self.frame += 1;
         let spec = &self.spec;
         let scale = spec.link_constant().sqrt();
         let scatterers = gather_scatterers(&echoes, &self.grid, spec, scale);
