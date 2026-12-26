@@ -30,8 +30,9 @@ a depth bias, so it loses depth ties to anything drawn on it or just above it at
 distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
-print how much of the picture the subject fills, and `record` says how far to move the
-camera when the subject is small. Aim for at least half the picture height.
+print how much of the picture the subject fills and how much of it lies behind the title box
+and the value panel. `record` says how far to move the camera when the subject is small, and
+warns when more than 5% of it lies behind text. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
@@ -106,6 +107,7 @@ Each scene adds its own invariants:
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
 | `twisted_bar` | VbdSolver (Neo-Hookean tets) | long scene; clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
 | `soft_gripper` | VbdSolver (tets + bodies) | long scene; carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
+| `silk_over_sphere` | VbdSolver GPU (cloth) | thread stretch <= 3 % in both sheets; no sheet inside a ball; no frame in which a sheet crosses itself or the other |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
@@ -144,9 +146,10 @@ Each scene adds its own invariants:
 | `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
 | `parallel_robot` | RigidWorld | platform tracking error <= 1.5 mm; ball-joint loop gap <= 0.5 mm; platform tilt <= 0.2 deg; motor angles on the closed-form inverse kinematics within 0.1 deg |
 | `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
-| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
+| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (10 of 12 random seeds pass this last check, seed 11 is shown; seed 31 ends 26 cm away and seed 102 10 cm). Eight of the seeds were used to choose the length of a training round, six goals; four were kept for the end, and three of those pass. With 64 arms per seed on chains of ten held-out goals, at least one arm goes astray in seeds 29, 31 and 103, 63 to 85 cm off on average, and in seed 102 all arms are imprecise, 10 cm off on average. The posture cost was picked by hand |
 | `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
 | `robot_leap` | RigidWorld | centre of mass within 3 mm of the ballistic path from the measured take-off; angular momentum constant in the air; landing within 40 mm of the mark; motor work in the push = energy gained within 5 %; demanded torque <= motor limit |
+| `blind_balancer` | RigidWorld, SensorRig | the robot that steers by its own gyro, accelerometer and wheel encoders keeps its balance; lean estimate within 0.3 deg rms and inside the filter's own uncertainty; gyro offset found within 0.2 deg/s; the motion sensor sits 0.10 m over the axle, because at 0.4 m the acceleration of the fall cancels gravity in its reading and hides the lean; back within 50 mm of the mark 5 s after the last shove, where 3.4 s are too short: a robot that knows its exact state is then still 110 mm away |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
@@ -156,6 +159,27 @@ In `soft_gripper` the held ball does not stand still: it creeps down at about 0.
 the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
 friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
 limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
+
+`silk_over_sphere` drops two sheets of the same weight and bending. The left membrane is equally
+stiff in every direction, 1500 N/m in stretch and so 577 N/m in shear. The right one shears like
+the JIS standard silk fabric, 6.2 N/m (Nakajima and Miura 2013, JARQ 47(2), table 6, fabric E),
+and only its warp and weft edges carry the stretch cap. Its diagonal edges stretch by about 11 %
+while it drapes. That is shear, which real silk hardly resists, not a missed cap.
+
+The membrane decides how stiff a sheet looks. This is the area each sheet covers seen from above, as
+a share of its own area, measured on the CPU with 65 by 65 nodes, each sheet alone; a smaller share
+means a softer drape. The solver's stretch cap is 3 % in the first row and 2.5 % in the others.
+
+| Iterations per step | Stiff, at 0.75 s | Silk, at 0.75 s | Stiff, at 1.25 s | Silk, at 1.25 s |
+|---|---|---|---|---|
+| 9 | 0.67 | 0.64 | 0.34 | 0.26 |
+| 20 | 0.67 | 0.62 | 0.36 | 0.27 |
+| 60 | 0.68 | not run | not reached | not run |
+
+Compare within a row. More iterations do not bring the stiff sheet closer to the silk. It is not
+fully solved even at 60, where nodes are still up to 6600 m/s^2 out of balance, so its converged
+shape is not known. Too few iterations slow a stiff sheet's fall as well: a high thread stiffness
+needs many more of them than a soft thread with a stretch cap.
 
 ## Long scenes
 
@@ -260,7 +284,11 @@ unlimited friction the scene would miss by 3.4 deg and fail the limit.
    `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
    engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
    change one limit, so limits added later need no edit to the scene) and implement `Scene`:
-   - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
+   - `step(&mut self, dt)` advances one frame (dt = 1/30 s, divided by `slowdown()`) and updates
+     the scene's maxima;
+   - `slowdown(&self)`, for scenes in slow motion, says how many times slower than real time the
+     next frame runs. The corner clock and "simulated time completed" count simulated seconds;
+     `seconds`, `--at` and the camera path count seconds of video;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
    - `sample()` returns finiteness, the energy of passive scenes and the lowest clearance;

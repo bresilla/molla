@@ -6,7 +6,7 @@
 //! steps, ramps and banks. `canvas.relief = true` leaves out the level floor.
 
 use super::look::{Canvas, palette};
-use crate::render::draw::{Camera, Triangle};
+use crate::render::draw::Triangle;
 use crate::render::studio::{TILED, TILES};
 use eframe::egui::Color32;
 use molla_math::{Transform, Vec3};
@@ -14,16 +14,9 @@ use std::f64::consts::TAU;
 
 /// Plain tiles, without paint.
 pub const TILE: Color32 = Color32::WHITE;
-pub const GRASS: Color32 = TILE;
-pub const CONCRETE: Color32 = TILE;
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);
 pub const GLASS: Color32 = Color32::from_rgb(70, 104, 128);
-
-/// Draw the frame from `camera`.
-pub fn frame(canvas: &mut Canvas, camera: Camera) {
-    canvas.camera = Some(camera);
-}
 
 /// Ground triangle of tiles painted `color`, seen from above. It receives shadows, casts none.
 pub fn slab(canvas: &mut Canvas, mut p: [Vec3; 3], color: Color32) {
@@ -54,8 +47,6 @@ pub fn patch(canvas: &mut Canvas, a: Vec3, b: Vec3, color: Color32) {
     slab(canvas, [a, c, b], color);
     slab(canvas, [a, b, d], color);
 }
-
-pub fn ground(_: &mut Canvas, _: Vec3, _: f64, _: Color32) {}
 
 /// Convex side profile in the local XY plane of `pose`, extruded over +-`half_width` along Z.
 pub fn prism(
@@ -131,15 +122,6 @@ pub fn lugs(canvas: &mut Canvas, pose: Transform, radius: f64, width: f64, count
             Vec3::new(0.03 * radius, 0.045 * radius, 0.5 * width),
             RUBBER,
         );
-    }
-}
-
-/// Self-lit ball.
-pub fn glow(canvas: &mut Canvas, at: Vec3, radius: f64, color: Color32) {
-    let first = canvas.triangles.len();
-    canvas.ball(at, radius, color);
-    for t in &mut canvas.triangles[first..] {
-        t.material = 14.0;
     }
 }
 

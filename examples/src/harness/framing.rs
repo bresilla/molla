@@ -4,10 +4,12 @@ use super::look::Canvas;
 use crate::render::draw::Camera;
 use crate::render::studio::TILES;
 use crate::render::video_capture::{HEIGHT, WIDTH};
-use eframe::egui::{Rect, pos2};
+use eframe::egui::{Rect, pos2, vec2};
 
 /// Cells of the coverage raster across and down the picture.
 const CELLS: [usize; 2] = [96, 54];
+/// Largest median share of the subject that may lie behind the text boxes.
+const HIDDEN: f64 = 0.05;
 /// Least median height a subject should fill (share of the picture).
 const TALL: f64 = 0.5;
 /// Triangles lying within this height of y = 0 are ground marks, not subject (m).
@@ -24,10 +26,22 @@ pub struct Framing {
     pub outside: f64,
     /// Share of the geometry crossing the edge of the picture.
     pub cut: f64,
+    /// Share of the covered picture area that lies behind text boxes.
+    pub hidden: f64,
 }
 
-impl Framing {
-    /// Framing of `canvas` seen from `camera`, on a coarse raster.
+/// Everything one frame draws above the ground, on a coarse raster of the picture.
+pub struct Subject {
+    view: Rect,
+    cells: Vec<bool>,
+    /// Triangles drawn, outside the picture and crossing its edge.
+    seen: usize,
+    outside: usize,
+    cut: usize,
+}
+
+impl Subject {
+    /// Subject of `canvas` seen from `camera`.
     pub fn of(camera: &Camera, canvas: &Canvas) -> Self {
         let [columns, rows] = CELLS;
         let share = if canvas.panels.is_empty() { 1.0 } else { 0.5 };
@@ -75,6 +89,28 @@ impl Framing {
                 }
             }
         }
+        Self {
+            view,
+            cells,
+            seen,
+            outside,
+            cut,
+        }
+    }
+
+    /// Framing of the subject with text `boxes` drawn over the picture.
+    pub fn framing(&self, boxes: &[Rect]) -> Framing {
+        let [columns, rows] = CELLS;
+        let cells = &self.cells;
+        let covered = cells.iter().filter(|c| **c).count();
+        let size = self.view.size() / vec2(columns as f32, rows as f32);
+        let hidden = (0..cells.len()).filter(|&i| {
+            let cell = vec2((i % columns) as f32 + 0.5, (i / columns) as f32 + 0.5);
+            cells[i]
+                && boxes
+                    .iter()
+                    .any(|b| b.contains(self.view.min + cell * size))
+        });
         let filled = |n: usize, test: &dyn Fn(usize) -> bool| {
             let hits: Vec<usize> = (0..n).filter(|&i| test(i)).collect();
             match (hits.first(), hits.last()) {
@@ -82,23 +118,27 @@ impl Framing {
                 _ => 0.0,
             }
         };
-        Self {
+        Framing {
             width: filled(columns, &|c| (0..rows).any(|r| cells[r * columns + c])),
             height: filled(rows, &|r| (0..columns).any(|c| cells[r * columns + c])),
-            covered: cells.iter().filter(|c| **c).count() as f64 / cells.len() as f64,
-            outside: outside as f64 / seen.max(1) as f64,
-            cut: cut as f64 / seen.max(1) as f64,
+            covered: covered as f64 / cells.len() as f64,
+            outside: self.outside as f64 / self.seen.max(1) as f64,
+            cut: self.cut as f64 / self.seen.max(1) as f64,
+            hidden: hidden.count() as f64 / covered.max(1) as f64,
         }
     }
+}
 
+impl Framing {
     pub fn line(&self) -> String {
         format!(
-            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.0}% of it is out of view, {:.0}% crosses the edge",
+            "subject fills {:.0}% of the height, {:.0}% of the width, covers {:.0}% of the picture; {:.0}% of it is out of view, {:.0}% crosses the edge, {:.0}% lies behind text",
             100.0 * self.height,
             100.0 * self.width,
             100.0 * self.covered,
             100.0 * self.outside,
-            100.0 * self.cut
+            100.0 * self.cut,
+            100.0 * self.hidden
         )
     }
 }
@@ -134,6 +174,7 @@ impl Tally {
             covered: median(|f| f.covered),
             outside: median(|f| f.outside),
             cut: median(|f| f.cut),
+            hidden: median(|f| f.hidden),
         };
         let mut text = format!("framing (median): {}", middle.line());
         let cropped: Vec<f64> = self
@@ -169,6 +210,22 @@ impl Tally {
                 1.0 / closer
             );
         }
+        if let Some((time, worst)) = self
+            .0
+            .iter()
+            .map(|(t, f)| (*t, f.hidden))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .filter(|(_, worst)| *worst > 0.0)
+        {
+            text += &format!(
+                "\n    text: the title box and the value panel cover {:.0}% of the subject (median), at worst {:.0}% at {time:.2} s",
+                100.0 * middle.hidden,
+                100.0 * worst
+            );
+        }
+        if middle.hidden > HIDDEN {
+            text += "\n    HIDDEN SUBJECT: move the camera so that the subject clears the text";
+        }
         if middle.outside > 0.25 {
             text += "\n    CROPPED SUBJECT: move the camera back or aim it at the middle";
         }
@@ -190,7 +247,7 @@ mod tests {
             Vec3::splat(half),
             palette::TEAL,
         );
-        Framing::of(&camera([0.0, 5.0, 0.0], distance, 0.0, 0.0), &canvas)
+        Subject::of(&camera([0.0, 5.0, 0.0], distance, 0.0, 0.0), &canvas).framing(&[])
     }
 
     #[test]
@@ -209,6 +266,33 @@ mod tests {
             near.height > 3.0 * f.height && near.covered > 9.0 * f.covered,
             "{near:?}"
         );
+    }
+
+    /// A box over the left half of the picture hides the left half of a centred cube.
+    #[test]
+    fn text_over_the_subject_is_reported() {
+        let mut canvas = Canvas::default();
+        canvas.cuboid(
+            Transform::from_translation(Vec3::Y * 5.0),
+            Vec3::splat(0.5),
+            palette::TEAL,
+        );
+        let subject = Subject::of(&camera([0.0, 5.0, 0.0], 2.5, 0.0, 0.0), &canvas);
+        let [width, height] = [WIDTH as f32, HEIGHT as f32];
+        let left = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5 * width, height));
+        let corner = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.1 * width, 0.1 * height));
+        let half = subject.framing(&[left]);
+        assert!((half.hidden - 0.5).abs() < 0.03, "{half:?}");
+        assert_eq!(subject.framing(&[left, left]), half);
+        let clear = subject.framing(&[corner]);
+        assert_eq!(clear, subject.framing(&[]));
+        let report = |framing| {
+            let mut tally = Tally::default();
+            tally.add(0.0, framing);
+            tally.report()
+        };
+        assert!(report(half).contains("HIDDEN SUBJECT"));
+        assert!(!report(clear).contains("text:"));
     }
 
     #[test]
@@ -234,7 +318,7 @@ mod tests {
                 Vec3::splat(0.5),
                 palette::TEAL,
             );
-            Framing::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0), &canvas)
+            Subject::of(&camera([0.0, 5.0, 0.0], 5.0, 0.0, 0.0), &canvas).framing(&[])
         };
         assert!(at(3.2).cut > 0.0 && at(3.2).outside == 0.0, "{:?}", at(3.2));
         assert_eq!((at(1.0).cut, cube(0.5, 10.0).cut), (0.0, 0.0));

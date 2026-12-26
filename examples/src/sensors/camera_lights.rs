@@ -357,6 +357,7 @@ impl Scene for Lights {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             let index = self.bodies.iter().position(|&b| b == body)?;
             match self.world.scene.body(body)?.kind {

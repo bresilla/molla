@@ -505,6 +505,7 @@ impl Scene for Textured {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             body_colour(&self.world, &self.bodies, body)
         });
