@@ -311,7 +311,7 @@ impl Scene for Split {
         }
         self.marks.draw(canvas, 0.18);
         for run in &self.runs {
-            run.car.draw(&self.world, canvas, run.colour);
+            canvas.hero(|canvas| run.car.draw(&self.world, canvas, run.colour));
             run.car.draw_forces(canvas, 1.0 / 2000.0);
         }
         canvas.text(format!(

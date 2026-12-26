@@ -165,7 +165,7 @@ impl Scene for SkidSteer {
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.25),
             );
         }
-        self.dozer.draw(&self.world, canvas, palette::AMBER);
+        canvas.hero(|canvas| self.dozer.draw(&self.world, canvas, palette::AMBER));
         let [v, u, w] = self.dozer.planar(&self.world);
         let r = self.dozer.vehicle.readout();
         let pitch = self.dozer.spec.pitch_radius;

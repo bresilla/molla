@@ -163,7 +163,7 @@ impl Scene for Converter {
         let pose = self.car.pose(&self.world);
         let at = pose.position;
         canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
-        self.car.draw(&self.world, canvas, palette::SKY);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::SKY));
         self.car.draw_forces(canvas, 1.0 / 2500.0);
         let stalled = self.time < STALL[1];
         let phase = if stalled {

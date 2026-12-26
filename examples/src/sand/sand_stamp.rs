@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{Sand, draw_tray};
+use crate::harness::sand::{DAMP, DRY, GrainView, Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A waffle stamp presses into dry and damp sand and lifts away, cut open to show the pits.",
     look_for: "both beds take the pit imprint, cut through the pit centres by the mirror faces; after the lift the dry pit walls stand near 36 deg and the damp walls far steeper. The dry walls stand above the 31 deg heap because a wall about three times as long as its depth arches between the pit corners: a 1 mm punch shows mid-side walls fall from 37 to 31 deg as the wall grows from 1.5 to 4.7 times its depth, and to 27 deg for an endless trench.",
     view: View::Orbit {
-        start: camera([0.0, 0.07, 0.05], 0.47, 3.5, 0.63),
+        start: camera([0.0, 0.02, 0.05], 0.31, 3.17, 0.85),
         rate: 0.03,
     },
     seconds: 5.3,
@@ -48,12 +48,7 @@ const SLOW: f64 = 2.0;
 const FRAME: f64 = 1.0 / 60.0;
 /// Half width of the pit floor averaged at a pit centre (m).
 const FLOOR: f32 = 0.004;
-const COLORS: [Color32; 4] = [
-    Color32::from_rgb(230, 201, 148),
-    Color32::from_rgb(204, 168, 117),
-    Color32::from_rgb(143, 110, 74),
-    Color32::from_rgb(117, 87, 56),
-];
+const COLORS: [Color32; 4] = [DRY[0], DRY[1], DAMP[0], DAMP[1]];
 
 /// Box `(centre, half extents)` parts of the whole stamp, peg tips at y = 0.
 fn parts() -> Vec<([f32; 3], [f32; 3])> {
@@ -353,14 +348,30 @@ impl Scene for Stamps {
             true,
             palette::TEAL,
         );
-        self.sand.draw(canvas, f64::from(CELL), &COLORS);
         let d = self.divider;
+        let mut solid = Vec::new();
+        if let ColliderShape::Box { half_extents } = d.shape {
+            let at = Transform::from_translation(Vec3::from(d.position.map(f64::from)));
+            solid.push((at, Vec3::from(half_extents.map(f64::from))));
+        }
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &COLORS,
+                hidden: &[[1, 0]],
+                solid: &solid,
+                ..Default::default()
+            },
+        );
         if let ColliderShape::Box { half_extents } = d.shape {
             clipped(canvas, d.position, half_extents, palette::IVORY);
         }
+        // Once clear of the sand the drawn stamps go on up, out of the picture.
+        let away = CLEAR_SPEED * (self.time - phases()[3]).max(0.0) as f32;
         for s in self.stamps() {
+            let from = [s.position[0], s.position[1] + away, s.position[2]];
             for (c, h) in parts() {
-                let at = std::array::from_fn(|a| s.position[a] + c[a]);
+                let at = std::array::from_fn(|a| from[a] + c[a]);
                 clipped(canvas, at, h, palette::VIOLET);
             }
         }
