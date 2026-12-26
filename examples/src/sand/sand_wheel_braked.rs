@@ -51,6 +51,10 @@ struct WheelScene {
     id: BodyId,
     surface: f32,
     reports: Vec<WheelReport>,
+    /// Simulated time, s.
+    time: f64,
+    /// First report inside the averaging window that ends the run.
+    window: Option<usize>,
 }
 
 /// Medium sand of `make test-granular-agarwal`: friction angle fitted in the
@@ -110,6 +114,8 @@ fn build() -> Result<Box<dyn Scene>> {
         id,
         surface,
         reports: Vec::new(),
+        time: 0.0,
+        window: None,
     }))
 }
 
@@ -121,7 +127,13 @@ impl WheelScene {
     /// Mean report over the last `AVERAGE_FRAMES` frames, doubled from the
     /// half wheel in the domain to the whole wheel.
     fn mean(&self) -> Option<WheelReport> {
-        let tail = &self.reports[self.reports.len().saturating_sub(AVERAGE_FRAMES)..];
+        self.mean_from(0)
+    }
+
+    /// Mean report like [`Self::mean`] over the reports from `first` on.
+    fn mean_from(&self, first: usize) -> Option<WheelReport> {
+        let from = first.max(self.reports.len().saturating_sub(AVERAGE_FRAMES));
+        let tail = &self.reports[from.min(self.reports.len())..];
         if tail.is_empty() {
             return None;
         }
@@ -153,6 +165,11 @@ impl Scene for WheelScene {
 
     fn step(&mut self, dt: f64) -> Result<()> {
         self.sand.step(dt)?;
+        self.time += dt;
+        let window = AVERAGE_FRAMES as f64 / 60.0;
+        if self.window.is_none() && self.time > SPEC.seconds / SLOW - window {
+            self.window = Some(self.reports.len());
+        }
         let body = self.sand.world.body(self.id).ok_or("wheel body")?;
         let load = self.sand.world.body_load(self.id).ok_or("wheel load")?;
         self.reports
@@ -189,16 +206,20 @@ impl Scene for WheelScene {
         canvas.text(format!(
             "slow motion x{SLOW}, {LOAD:.0} N, braked at their slip {PAPER_SLIP:.1}"
         ));
-        if let Some(m) = self.mean() {
-            let ours = Self::steady(&m);
-            for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
-                canvas.text(format!(
-                    "{name} {:+7.2} {unit}  measured {:+7.2}  paper MPM {:+7.2}",
-                    ours[q], MEASURED[q], PAPER_MPM[q]
-                ));
-            }
-            canvas.text(format!("load {:5.1} N", m.normal_load));
+        let shown = self.window.and_then(|first| self.mean_from(first));
+        let ours = shown.as_ref().map(Self::steady);
+        for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+            let value = ours.map_or_else(|| format!("{:>7}", "-"), |v| format!("{:+7.2}", v[q]));
+            canvas.text(format!(
+                "{name} {value} {unit}  measured {:+7.2}  paper MPM {:+7.2}",
+                MEASURED[q], PAPER_MPM[q]
+            ));
         }
+        let load = shown.map_or_else(
+            || format!("{:>5}", "-"),
+            |m| format!("{:5.1}", m.normal_load),
+        );
+        canvas.text(format!("load {load} N"));
     }
 
     fn sample(&self) -> Result<Sample> {
