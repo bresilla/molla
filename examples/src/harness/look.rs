@@ -4,7 +4,7 @@ use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
 pub use crate::render::studio::tile;
-use crate::render::studio::{self, Floor};
+use crate::render::studio::{self, Floor, Grain};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
@@ -156,6 +156,8 @@ fn unit_sphere() -> Vec<[Vec3; 3]> {
 #[derive(Default)]
 pub struct Canvas {
     pub triangles: Vec<Triangle>,
+    /// Round grains, drawn as instances.
+    pub grains: Vec<Grain>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
@@ -164,8 +166,6 @@ pub struct Canvas {
     pub subject: u32,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
-    /// Where the scene view looks from in this frame.
-    pub eye: Option<Vec3>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
     /// the camera distance: [`tile`] has the usual sizes.
     pub tile: Option<f64>,
@@ -175,6 +175,9 @@ pub struct Canvas {
     pub notes: Vec<Range<usize>>,
     /// Ranges of `triangles` that the scene is about.
     pub heroes: Vec<Range<usize>>,
+    /// Ranges of `grains` that are ground, and those that the scene is about.
+    pub grain_notes: Vec<Range<usize>>,
+    pub grain_heroes: Vec<Range<usize>>,
     /// Sets of value lines the panel keeps room for, whatever `hud` holds.
     pub reserved: Vec<Vec<String>>,
 }
@@ -194,18 +197,24 @@ impl Canvas {
     /// Draw with `draw` ground of the scene's own, which does not count as part of the subject.
     pub fn ground(&mut self, draw: impl FnOnce(&mut Self)) {
         let (first, notes) = (self.triangles.len(), self.notes.len());
+        let (first_grain, grain_notes) = (self.grains.len(), self.grain_notes.len());
         draw(self);
         self.notes.truncate(notes);
         self.notes.push(first..self.triangles.len());
+        self.grain_notes.truncate(grain_notes);
+        self.grain_notes.push(first_grain..self.grains.len());
     }
 
     /// Draw with `draw` what the scene is about. The framing report then also measures these parts
     /// alone; without a call it covers only everything drawn.
     pub fn hero(&mut self, draw: impl FnOnce(&mut Self)) {
         let (first, heroes) = (self.triangles.len(), self.heroes.len());
+        let (first_grain, grain_heroes) = (self.grains.len(), self.grain_heroes.len());
         draw(self);
         self.heroes.truncate(heroes);
         self.heroes.push(first..self.triangles.len());
+        self.grain_heroes.truncate(grain_heroes);
+        self.grain_heroes.push(first_grain..self.grains.len());
     }
 
     /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
@@ -231,11 +240,13 @@ impl Canvas {
             focus: self.focus,
             subject: self.subject,
             camera: self.camera,
-            eye: self.eye,
             tile: self.tile,
             relief: self.relief,
             notes: self.notes.clone(),
             heroes: self.heroes.clone(),
+            grains: self.grains.clone(),
+            grain_notes: self.grain_notes.clone(),
+            grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
         }
     }
@@ -831,14 +842,14 @@ pub fn paint(
         origin: Vec3::ZERO,
         level: !canvas.relief,
     };
-    studio::paint_lit(
+    studio::paint_grains(
         &painter,
         camera,
         view,
         canvas.triangles,
+        canvas.grains,
         setup.sun,
         Some(floor),
-        0,
     );
     if let Some(area) = panels {
         let boxes = caption.paint(&painter, view, &canvas.hud, &canvas.reserved, 1.0);
