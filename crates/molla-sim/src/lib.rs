@@ -57,7 +57,7 @@ pub use soft_surface::{
     compute_tet_surface_triangles, first_soft_crossing, soft_crossings, soft_vertex_rings,
 };
 pub use state::State;
-pub use soft_material::{ClothMaterial, TetMaterial};
+pub use soft_material::{ClothMaterial, Fabric, TetMaterial};
 pub use tet_viscosity::TetViscosity;
 
 pub mod actuator;

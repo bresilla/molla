@@ -139,3 +139,54 @@ impl ClothMaterial {
         Ok(())
     }
 }
+
+/// A woven fabric as the KES-FB system measures it, averaged over warp and weft.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fabric {
+    /// Mass per unit area (kg/m^2).
+    pub areal_density: Real,
+    /// Thickness (m).
+    pub thickness: Real,
+    /// Bending rigidity B (N m).
+    pub bending: Real,
+    /// Shear rigidity G per radian of shear angle (N/m).
+    pub shear: Real,
+    /// Largest load per unit width of the tensile test (N/m).
+    pub tensile_load: Real,
+    /// Extension at that load (0.0317 = 3.17 %).
+    pub tensile_extension: Real,
+}
+
+impl Fabric {
+    /// JIS L 0803 standard silk test fabric.
+    pub const SILK: Self = Self {
+        areal_density: 0.05825,
+        thickness: 1.64e-4,
+        bending: 4.109e-6,
+        shear: 6.181,
+        tensile_load: 490.3,
+        tensile_extension: 0.0317,
+    };
+
+    /// Secant stiffness of the threads per unit width at the largest tensile load (N/m).
+    pub fn thread_stiffness(&self) -> Real {
+        self.tensile_load / self.tensile_extension
+    }
+
+    /// Stretch stiffness per unit width of [`Self::shear_membrane`] (N/m).
+    pub fn membrane_stretch_stiffness(&self) -> Real {
+        2.0 * self.shear
+    }
+
+    /// Isotropic membrane at Poisson ratio 0 whose shear stiffness is the measured `G`,
+    /// bending as the measured `B`.
+    pub fn shear_membrane(&self) -> Result<ClothMaterial> {
+        Ok(ClothMaterial::neo_hookean(
+            self.membrane_stretch_stiffness() / self.thickness,
+            0.0,
+            self.thickness,
+            self.areal_density,
+        )?
+        .with_bending(self.bending))
+    }
+}
