@@ -9,6 +9,7 @@ pub mod newtons_cradle;
 pub mod pendulum;
 pub mod ragdoll_stairs;
 pub mod walking_linkage;
+pub mod wrecking_ball;
 
 use crate::catalog::Entry;
 
@@ -20,6 +21,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&chain_stairs::SPEC),
     Entry::Scene(&newtons_cradle::SPEC),
     Entry::Scene(&gyro_tops::SPEC),
+    Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),
 ];
