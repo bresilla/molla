@@ -20,6 +20,8 @@ const STIFFNESS: Real = 150_000.0;
 const SLOPE: Real = 10.0;
 const HOLD: Real = 1.0e7;
 const HOLD_DAMPING: Real = 1.0e5;
+const SPIN_INERTIA: Real = 1.0;
+const ROLL_INERTIA: Real = 400.0;
 
 fn body(scene: &mut RigidScene, pose: Transform, mass: Real, inertia: Vec3) -> BodyHandle {
     scene
@@ -59,7 +61,7 @@ fn parked() -> (RigidWorld, BodyHandle, Vec<JointHandle>) {
         &mut scene,
         frame.compose(&Transform::from_translation(com)),
         CHASSIS,
-        Vec3::new(400.0, 1500.0, 1300.0),
+        Vec3::new(ROLL_INERTIA, 1500.0, 1300.0),
     );
     let mut hinges = Vec::new();
     let mut descs = Vec::new();
@@ -69,7 +71,7 @@ fn parked() -> (RigidWorld, BodyHandle, Vec<JointHandle>) {
             &mut scene,
             frame.compose(&Transform::from_translation(com + offset)),
             WHEEL,
-            Vec3::new(0.6, 0.6, 1.0),
+            Vec3::new(0.6, 0.6, SPIN_INERTIA),
         );
         let joint = scene
             .insert_joint(JointDesc {
@@ -165,19 +167,26 @@ fn held_wheels_carry_the_slope_load_through_their_drives() {
     let start = world.scene.body_pose(chassis).unwrap().position;
     let hinges: Vec<_> = hinges.iter().map(|&j| hinge(&world, j)).collect();
 
-    // Static hinge balance: k q = R F on each wheel, and the four tyres carry
-    // M g sin(theta) between them. The backward-Euler drive adds (c + k h) qd,
-    // the car's residual acceleration M dv/dt, and the sums round off at the
-    // scale of its weight.
+    // Static balance: k q = R F per wheel and the tyres carry M g sin(theta), plus the drive's
+    // (c + k h) qd and the car's M dv/dt. Each drive solves (1/g + h W) tau = target - v - h a
+    // in rates of size h W sum|tau|: g times 11 roundings, the 4x4 Cholesky's gamma(13) and the
+    // update's gamma(8). Tyres, chassis and test sums round at gamma(32) of 2 M g.
     let load = TOTAL * 9.81 * SLOPE.to_radians().sin();
     let carried = (HOLD * hinges.iter().map(|h| h.0).sum::<Real>() / RADIUS).abs();
     let h = DT / SUBSTEPS as Real;
-    let rates = (HOLD_DAMPING + HOLD * h) * hinges.iter().map(|h| h.1.abs()).sum::<Real>() / RADIUS;
+    let gain = HOLD_DAMPING + HOLD * h;
+    let rates = gain * hinges.iter().map(|h| h.1.abs()).sum::<Real>() / RADIUS;
     let inertia = TOTAL * (after - before).abs() / DT;
-    let bound = rates + inertia + 16.0 * Real::EPSILON * TOTAL * 9.81;
+    let u = 0.5 * Real::EPSILON;
+    let gamma = |n: Real| n * u / (1.0 - n * u);
+    let torques = HOLD * hinges.iter().map(|h| h.0.abs()).sum::<Real>();
+    let response = h * (1.0 / SPIN_INERTIA + 1.0 / ROLL_INERTIA) + 1.0 / gain;
+    let law = 4.0 * gain * response * torques * (11.0 * u + gamma(13.0) + 2.0 * gamma(8.0));
+    let bound = rates + inertia + law / RADIUS + gamma(32.0) * 2.0 * TOTAL * 9.81;
     println!(
-        "hold: carried {carried:.9} N, M g sin {load:.9} N, gap {:.3e} N, bound {bound:.3e} N (rates {rates:.2e}, inertia {inertia:.2e})",
-        carried - load
+        "hold: carried {carried:.9} N, M g sin {load:.9} N, gap {:.3e} N, bound {bound:.3e} N (rates {rates:.2e}, inertia {inertia:.2e}, drive law {:.2e})",
+        carried - load,
+        law / RADIUS
     );
     assert!(
         (carried - load).abs() <= bound,

@@ -12,6 +12,11 @@ const SCALAR_TOLERANCE: Real = 1e-8;
 const MIXED_TOLERANCE: Real = 1e-10;
 /// Re-linearised solves of the mixed stop rows per step.
 const MIXED_PASSES: usize = 16;
+/// Feasible scaling of the mixed stop rates counted as drastic below this.
+const DRASTIC_SCALE: Real = 1e-3;
+/// Step turn `|ω|·dt` past which the Cayley rotation `2·atan(|ω|·dt/2)` lies
+/// within one ulp of a half turn, where `|ω|·dt/2` exceeds `1/ε`.
+const UNRESOLVED_TURN: Real = 2. / Real::EPSILON;
 
 struct Stop {
     dof: usize,
@@ -188,7 +193,10 @@ pub(crate) fn has_mixed_stops(
 /// rates, gives way to the nearer of the largest feasible scalings of the
 /// incoming rates and of the last rates, or of the first solve when the last
 /// rates gained energy. Non-finite stop rows at the incoming or the last rates
-/// are an error.
+/// are an error, and so is a scaling of rates that turn a limited joint past
+/// `UNRESOLVED_TURN` in one step, a rotation the Cayley step cannot tell from a
+/// half turn. Scalings are counted in `scaled_stops`, those below
+/// `DRASTIC_SCALE` in `drastic_stop_scalings`.
 #[allow(clippy::too_many_arguments)]
 fn react_mixed_stops(
     model: &Model,
@@ -310,8 +318,15 @@ fn react_mixed_stops(
     let gained = 0.5 * quadratic(&last.rates, &last.rates) > ceiling * (1. + 1e-12);
     if !(last.residual <= MIXED_TOLERANCE) || gained {
         let solved = if gained { anchor } else { last.rates.clone() };
+        for (rates, which) in [(&origin, "incoming rates"), (&solved, "solved rates")] {
+            if spun_joints(model, articulation, rates, dt, UNRESOLVED_TURN)? > 0 {
+                return Err(Error::Solver(format!(
+                    "mixed joint limits past the step's resolution at the {which}"
+                )));
+            }
+        }
         // The nearer of the largest feasible scalings of the solve and of the incoming rates.
-        let mut nearest: Option<Vec<Real>> = None;
+        let mut nearest: Option<(Vec<Real>, Real)> = None;
         for candidate in [solved, origin.clone()] {
             let scaled =
                 |scale: Real| -> Vec<Real> { candidate.iter().map(|v| scale * v).collect() };
@@ -322,15 +337,23 @@ fn react_mixed_stops(
             if !feasible(0.)? {
                 break;
             }
-            let rates = scaled(largest_feasible_scale(&mut feasible)?);
+            let scale = largest_feasible_scale(&mut feasible)?;
+            let rates = scaled(scale);
             if nearest
                 .as_ref()
-                .is_none_or(|near| distance(&rates) < distance(near))
+                .is_none_or(|(near, _)| distance(&rates) < distance(near))
             {
-                nearest = Some(rates);
+                nearest = Some((rates, scale));
             }
         }
-        set(acceleration, nearest.as_deref().unwrap_or(&last.rates));
+        if let Some((_, scale)) = nearest {
+            stats.scaled_stops = 1;
+            stats.drastic_stop_scalings = usize::from(scale < DRASTIC_SCALE);
+        }
+        set(
+            acceleration,
+            nearest.as_ref().map_or(&last.rates, |(rates, _)| rates),
+        );
         last = pass(acceleration, false, Reaction::Measure)?;
     }
     if !last.residual.is_finite() {
@@ -376,6 +399,18 @@ enum Reaction {
 /// Ball and D6 joints of `articulation` with a finite angular limit whose
 /// angular rate in `rates` turns more than half a turn over `dt`.
 fn aliased_joints(model: &Model, articulation: usize, rates: &[Real], dt: Real) -> Result<usize> {
+    spun_joints(model, articulation, rates, dt, std::f64::consts::PI)
+}
+
+/// Ball and D6 joints of `articulation` with a finite angular limit whose
+/// angular rate in `rates` turns more than `limit` over `dt`.
+fn spun_joints(
+    model: &Model,
+    articulation: usize,
+    rates: &[Real],
+    dt: Real,
+    limit: Real,
+) -> Result<usize> {
     let (begin, end) = articulation_joints(model, articulation)?;
     let offsets = model.joint_dof_offset.host()?;
     let kinds = model.joint_type.host()?;
@@ -399,7 +434,7 @@ fn aliased_joints(model: &Model, articulation: usize, rates: &[Real], dt: Real) 
             continue;
         }
         let turn = Vec3::from_slice(&rates[local..local + 3]).length() * dt;
-        count += usize::from(turn > std::f64::consts::PI);
+        count += usize::from(turn > limit);
     }
     Ok(count)
 }
