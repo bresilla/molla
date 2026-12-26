@@ -142,8 +142,12 @@ impl WheelScene {
 }
 
 impl Scene for WheelScene {
+    fn slowdown(&self) -> f64 {
+        SLOW
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        self.sand.step(dt / SLOW)?;
+        self.sand.step(dt)?;
         let body = self.sand.world.body(self.id).ok_or("wheel body")?;
         let load = self.sand.world.body_load(self.id).ok_or("wheel load")?;
         self.reports

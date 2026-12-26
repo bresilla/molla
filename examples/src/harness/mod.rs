@@ -115,8 +115,12 @@ pub const fn camera(target: [f64; 3], distance: f64, yaw: f64, pitch: f64) -> Ca
 
 /// A running scene.
 pub trait Scene {
-    /// Advance the simulation by one video frame of `dt` seconds.
+    /// Advance the simulation by `dt` seconds: one video frame divided by [`Scene::slowdown`].
     fn step(&mut self, dt: f64) -> Result<()>;
+    /// How many times slower than real time the next video frame runs.
+    fn slowdown(&self) -> f64 {
+        1.0
+    }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.

@@ -6,7 +6,7 @@
 //! steps, ramps and banks. `canvas.relief = true` leaves out the level floor.
 
 use super::look::{Canvas, palette};
-use crate::render::draw::{Camera, Triangle};
+use crate::render::draw::Triangle;
 use crate::render::studio::{TILED, TILES};
 use eframe::egui::Color32;
 use molla_math::{Transform, Vec3};
@@ -17,11 +17,6 @@ pub const TILE: Color32 = Color32::WHITE;
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);
 pub const GLASS: Color32 = Color32::from_rgb(70, 104, 128);
-
-/// Draw the frame from `camera`.
-pub fn frame(canvas: &mut Canvas, camera: Camera) {
-    canvas.camera = Some(camera);
-}
 
 /// Ground triangle of tiles painted `color`, seen from above. It receives shadows, casts none.
 pub fn slab(canvas: &mut Canvas, mut p: [Vec3; 3], color: Color32) {

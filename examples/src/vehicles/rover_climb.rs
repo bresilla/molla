@@ -504,13 +504,10 @@ impl Scene for Rover {
         canvas.text(format!("wheel heights mm  {}", lifts.join(" ")));
         canvas.focus = Some(self.pose(self.body).position + Vec3::new(0.2, -0.22, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.02 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.02 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

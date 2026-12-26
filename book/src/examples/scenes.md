@@ -343,7 +343,11 @@ almost nothing presses the marble on: the lowest one hops 0.02 mm off the track 
    `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
    engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
    change one limit, so limits added later need no edit to the scene) and implement `Scene`:
-   - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
+   - `step(&mut self, dt)` advances one frame (dt = 1/30 s, divided by `slowdown()`) and updates
+     the scene's maxima;
+   - `slowdown(&self)`, for scenes in slow motion, says how many times slower than real time the
+     next frame runs. The corner clock and "simulated time completed" count simulated seconds;
+     `seconds`, `--at` and the camera path count seconds of video;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
    - `sample()` returns finiteness, the energy of passive scenes and the lowest clearance;
