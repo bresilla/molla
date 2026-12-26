@@ -1,10 +1,13 @@
 //! Cloth membranes and dihedral bending hinges in the barrier solve: hinge forces and
-//! Gauss-Newton tangents against finite differences, and a clamped sheet held up by its
-//! bending stiffness and bent at rest as a cantilever.
+//! Gauss-Newton tangents against finite differences, a clamped sheet held up by its bending
+//! stiffness and bent at rest as a cantilever, and membranes without hinges on the GPU, with
+//! every unconverged GPU step counted.
 
 use molla_core::WorldId;
 use molla_math::{GRAVITY, Real, Vec3};
 use molla_sim::{ClothMaterial, Contacts, Model, ModelBuilder};
+#[cfg(feature = "gpu")]
+use molla_solvers::GpuNewton;
 use molla_solvers::barrier_contact::{BarrierHinges, BarrierParams, BarrierShell};
 use molla_solvers::{BarrierSolver, Solver};
 
@@ -274,4 +277,137 @@ fn the_shell_bends_with_the_coupled_plate_energy() {
         (actual - expected).abs() < 1.0e-12 * expected.max(1.0),
         "{actual} against {expected}"
     );
+}
+
+/// Drop of the free edge after each of `steps` steps of 1/120 s.
+#[cfg(feature = "gpu")]
+fn drops(model: &Model, solver: &mut BarrierSolver, steps: usize) -> Vec<Real> {
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let (control, contacts) = (model.control(), Contacts::with_capacity(0));
+    (0..steps)
+        .map(|_| {
+            solver
+                .step(model, &a, &control, &contacts, 1.0 / 120.0, &mut s)
+                .unwrap();
+            std::mem::swap(&mut a, &mut s);
+            let q = a.particle_q.host().unwrap();
+            1.0 - (0..8).map(|row| q[row * 8 + 7].y).sum::<Real>() / 8.0
+        })
+        .collect()
+}
+
+/// On the GPU a sheet of membranes without hinges comes to rest at the CPU's drop, averaged
+/// over the last 2 s of 8 s, and swings as the CPU's over its first 0.5 s once the solve takes
+/// 60 iterations to a tolerance of 1e-3 without ending at a small energy change. A sheet with
+/// hinges is refused by name.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_membranes_rest_and_swing_as_on_the_cpu_and_hinges_are_refused() {
+    let engine = molla_compute::Engine::new_gpu().unwrap();
+    let limp = clamped_sheet(0.0);
+    let cpu = drops(&limp, &mut BarrierSolver::new(), 960);
+    let gpu = drops(&limp, &mut BarrierSolver::new_gpu(&engine).unwrap(), 960);
+    let mut solved = BarrierSolver::new_gpu(&engine).unwrap();
+    solved.gpu_newton = GpuNewton {
+        tol: 1.0e-3,
+        max_iters: 60,
+        settle_energy: 0.0,
+    };
+    let swing = drops(&limp, &mut solved, 60);
+    let rest = |d: &[Real]| d[720..].iter().sum::<Real>() / 240.0;
+    let apart = |d: &[Real]| {
+        d[..60]
+            .iter()
+            .zip(&cpu)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0, Real::max)
+    };
+    eprintln!(
+        "limp sheet: rest drop gpu {:.4} m, cpu {:.4} m; swing over 0.5 s apart by {:.2e} m at 60 \
+         iterations, {:.2e} m at the defaults",
+        rest(&gpu),
+        rest(&cpu),
+        apart(&swing),
+        apart(&gpu)
+    );
+    assert!(
+        (rest(&gpu) - rest(&cpu)).abs() < 0.01 * rest(&cpu),
+        "rest drop {} against {}",
+        rest(&gpu),
+        rest(&cpu)
+    );
+    assert!(apart(&swing) < 5.0e-3, "swing apart by {}", apart(&swing));
+
+    let bent = clamped_sheet(2.0e-3);
+    let (a, mut s) = (bent.state().unwrap(), bent.state().unwrap());
+    let error = BarrierSolver::new_gpu(&engine)
+        .unwrap()
+        .step(
+            &bent,
+            &a,
+            &bent.control(),
+            &Contacts::with_capacity(0),
+            1.0 / 120.0,
+            &mut s,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("bending hinges on the GPU"), "{error}");
+}
+
+/// Every GPU step of the limp sheet that ends above the tolerance is counted and every step
+/// counted ends above it, whichever way its solve ended: at the defaults, under a two-iteration
+/// budget and without the exit at a small energy change. Across them steps converge, stop at
+/// the cap and stall.
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn every_gpu_step_above_the_tolerance_is_counted() {
+    let engine = molla_compute::Engine::new_gpu().unwrap();
+    let limp = clamped_sheet(0.0);
+    let (control, contacts) = (limp.control(), Contacts::with_capacity(0));
+    let settings = [
+        GpuNewton::default(),
+        GpuNewton {
+            max_iters: 2,
+            ..GpuNewton::default()
+        },
+        GpuNewton {
+            settle_energy: 0.0,
+            ..GpuNewton::default()
+        },
+    ];
+    let (mut converged, mut capped, mut stalled) = (0, 0, 0);
+    for newton in settings {
+        let mut solver = BarrierSolver::new_gpu(&engine).unwrap();
+        solver.gpu_newton = newton;
+        let (mut a, mut s) = (limp.state().unwrap(), limp.state().unwrap());
+        for step in 0..120 {
+            let (before, stalls) = (solver.unconverged_steps, solver.stalled_steps);
+            solver
+                .step(&limp, &a, &control, &contacts, 1.0 / 120.0, &mut s)
+                .unwrap();
+            std::mem::swap(&mut a, &mut s);
+            let counted = solver.unconverged_steps > before;
+            let above = solver.last_residual > newton.tol * (1.0 + 1.0e-5);
+            let below = solver.last_residual <= newton.tol * (1.0 - 1.0e-5);
+            assert!(
+                counted || !above,
+                "{newton:?} step {step}: residual {} not counted",
+                solver.last_residual
+            );
+            assert!(
+                !counted || !below,
+                "{newton:?} step {step}: counted at residual {}",
+                solver.last_residual
+            );
+            let stall = solver.stalled_steps - stalls;
+            converged += usize::from(!counted);
+            stalled += stall;
+            capped += usize::from(counted) - stall;
+        }
+    }
+    eprintln!("gpu steps: {converged} converged, {capped} at the cap, {stalled} stalled");
+    assert!(converged > 0 && capped > 0 && stalled > 0);
 }

@@ -252,6 +252,7 @@ test-ppf-inputs:
 
 test-ppf-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_newton_gpu A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=barrier_shells A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_model_friction A='--nocapture --test-threads=1'
 
 bench-ppf-gpu:
