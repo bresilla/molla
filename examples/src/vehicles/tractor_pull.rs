@@ -227,29 +227,9 @@ impl Scene for Pull {
     fn draw(&self, canvas: &mut Canvas) {
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.8) - Vec3::X * 3.5);
-        let row = 0.75;
-        let (x0, x1) = (at.x - 35.0, at.x + 25.0);
-        for k in -14..=14 {
-            let z = k as f64 * row;
-            let colour = if k % 2 == 0 {
-                palette::EARTH
-            } else {
-                palette::CROP
-            };
-            canvas.quad(
-                [
-                    Vec3::new(x0, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z + 0.5 * row),
-                    Vec3::new(x0, 0.0, z + 0.5 * row),
-                ],
-                Vec3::new(at.x, -1.0, z),
-                colour,
-            );
-        }
         self.marks.draw(canvas, 0.3);
         self.tractor.draw(&self.world, canvas, palette::LIME);
-        self.trailer.draw(&self.world, canvas, palette::STEEL);
+        self.trailer.draw(&self.world, canvas, palette::SKY);
         self.tractor.draw_forces(&self.world, canvas, 1.0 / 6000.0);
         self.trailer.draw_forces(&self.world, canvas, 1.0 / 6000.0);
         if let (Ok((hitch, _)), Ok((eye, _))) = (

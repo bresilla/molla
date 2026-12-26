@@ -9,7 +9,6 @@ use std::f64::consts::TAU;
 
 pub const GRASS: Color32 = Color32::from_rgb(98, 124, 62);
 pub const EARTH: Color32 = Color32::from_rgb(134, 104, 74);
-pub const ASPHALT: Color32 = Color32::from_rgb(92, 96, 102);
 pub const CONCRETE: Color32 = Color32::from_rgb(158, 158, 152);
 pub const STRAW: Color32 = Color32::from_rgb(214, 180, 96);
 pub const RUBBER: Color32 = Color32::from_rgb(38, 40, 44);

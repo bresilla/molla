@@ -7,7 +7,7 @@ use molla_vehicle::{Driveline, Gear, Pto};
 pub const SPEC: Spec = Spec {
     name: "tractor_pto",
     about: "A parked tractor spins up its mowing drum from the engine, then mows away in first gear.",
-    look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting.",
+    look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting and the mown swath grows behind it as a pale green strip.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 9.5, -1.05, 0.42)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
@@ -194,38 +194,14 @@ impl Scene for Mower {
     fn draw(&self, canvas: &mut Canvas) {
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.8) - Vec3::X * 1.5);
-        let row = 0.75;
-        let (x0, x1) = (at.x - 30.0, at.x + 30.0);
         let cut = self.start.x - 1.6;
-        for k in -12..=12 {
-            let z = k as f64 * row;
-            let colour = if k % 2 == 0 {
-                palette::CROP
-            } else {
-                palette::mix(palette::CROP, palette::EARTH, 0.3)
-            };
-            canvas.quad(
-                [
-                    Vec3::new(x0, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z + 0.5 * row),
-                    Vec3::new(x0, 0.0, z + 0.5 * row),
-                ],
-                Vec3::new(at.x, -1.0, z),
-                colour,
-            );
-        }
         let mown = at.x - 1.6;
         if mown > cut {
-            canvas.quad(
-                [
-                    Vec3::new(cut, car::MARK, -1.0),
-                    Vec3::new(mown, car::MARK, -1.0),
-                    Vec3::new(mown, car::MARK, 1.0),
-                    Vec3::new(cut, car::MARK, 1.0),
-                ],
-                Vec3::new(cut, -1.0, 0.0),
-                palette::mix(palette::SAND, palette::CROP, 0.35),
+            car::paint_strip(
+                canvas,
+                Vec3::new(cut, 0.0, -1.0),
+                Vec3::new(mown, 0.0, 1.0),
+                palette::mix(palette::LIME, palette::IVORY, 0.35),
             );
         }
         self.tractor.draw(&self.world, canvas, palette::LIME);
@@ -269,7 +245,7 @@ impl Scene for Mower {
             .with_y(0.0)
             .length();
         canvas.text(format!(
-            "ground speed {v:4.2} m/s   mown {:5.1} m   balance engine {:5.0} rpm",
+            "ground speed {v:4.2} m/s   mown (pale green strip) {:5.1} m   balance engine {:5.0} rpm",
             (mown - cut).max(0.0),
             balance(&tractor_driveline()) * rpm
         ));

@@ -286,7 +286,7 @@ impl Ruts {
         }
     }
 
-    /// Lifts everything drawn so far onto a slab of sand standing on the studio floor.
+    /// Lifts everything drawn so far onto a bed of sand in a steel tray on the floor.
     fn raise_on_bed(&self, canvas: &mut Canvas) {
         for t in &mut canvas.triangles {
             for p in &mut t.p {
@@ -303,7 +303,7 @@ impl Ruts {
         for i in 0..4 {
             let (a, b) = (ring[i], ring[(i + 1) % 4]);
             let up = Vec3::Y * BED;
-            canvas.quad([a, b, b + up, a + up], inside, palette::SAND);
+            canvas.quad([a, b, b + up, a + up], inside, palette::STEEL);
         }
     }
 }

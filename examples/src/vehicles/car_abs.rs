@@ -142,37 +142,10 @@ impl Scene for Braking {
             .map(|r| r.car.pose(&self.world).position)
             .fold(Vec3::ZERO, |a, b| a + 0.5 * b);
         canvas.focus = Some(mid.with_y(0.0) + Vec3::new(4.0, 0.0, 0.0));
-        let tile = 5.0;
-        let i0 = (mid.x / tile).floor() as i64;
-        for i in i0 - 8..=i0 + 9 {
-            for j in -4..4 {
-                let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
-                canvas.quad(
-                    [
-                        Vec3::new(x, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z + tile),
-                        Vec3::new(x, 0.0, z + tile),
-                    ],
-                    Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
-                    palette::mix(palette::GRAPHITE, palette::STEEL, shade),
-                );
-            }
-        }
         for run in &self.runs {
             if let Some(b) = run.braked_at {
-                let z = b.z;
-                canvas.quad(
-                    [
-                        Vec3::new(b.x - 0.1, car::MARK, z - 1.2),
-                        Vec3::new(b.x + 0.1, car::MARK, z - 1.2),
-                        Vec3::new(b.x + 0.1, car::MARK, z + 1.2),
-                        Vec3::new(b.x - 0.1, car::MARK, z + 1.2),
-                    ],
-                    Vec3::new(b.x, -1.0, z),
-                    palette::IVORY,
-                );
+                let corner = Vec3::new(0.1, 0.0, 1.2);
+                car::paint_strip(canvas, b - corner, b + corner, palette::VIOLET);
             }
         }
         self.marks.draw(canvas, 0.2);
