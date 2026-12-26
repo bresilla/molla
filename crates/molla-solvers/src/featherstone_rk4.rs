@@ -1,4 +1,5 @@
 use super::activation::ActiveSet;
+use super::carry::Carried;
 use super::{JointEffort, apply_joint_equalities, clamp_joint_pos, clamp_or_passthrough};
 use super::{cpu_euler_step, integration, joint_type_from_u32};
 use crate::core::Result;
@@ -143,7 +144,8 @@ pub(crate) struct Trace {
 
 /// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
 /// rate change of an Euler step of length `dt` from the stage state; the
-/// coordinates of every stage and of the result advance from the start.
+/// coordinates of every stage and of the result advance from the start. The
+/// contacts of a later stage move with their bodies and keep their normals.
 /// `recorded`, when given, receives the four stages and the rates the step ends at.
 pub(super) fn step<'m>(
     stages: &Stages<'_, 'm>,
@@ -183,6 +185,13 @@ pub(super) fn step<'m>(
     let mut rate_sum: Vec<Real> = v0.iter().map(|v| WEIGHTS[0] * v).collect();
     let mut readings = Readings::start(contact_forces, efforts);
     let mut stage = state_in.clone_host()?;
+    let mut carried = if stages.contacts.count > 0 && !stages.defer_constraints {
+        stage.joint_q.host_mut()?.copy_from_slice(&q0);
+        eval_fk(model, &mut stage)?;
+        Some(Carried::new(model, stages.contacts, &stage)?)
+    } else {
+        None
+    };
     let mut output = state_in.clone_host()?;
     let mut stage_forces = Vec::new();
     let mut stage_efforts = Vec::new();
@@ -196,7 +205,18 @@ pub(super) fn step<'m>(
             .collect();
         stage.joint_q.host_mut()?.copy_from_slice(&q);
         stage.joint_qd.host_mut()?.copy_from_slice(&rate);
-        stages.evaluate(
+        let contacts = match carried.as_mut() {
+            Some(carried) => {
+                eval_fk(model, &mut stage)?;
+                carried.at(&stage)?
+            }
+            None => stages.contacts,
+        };
+        Stages {
+            contacts,
+            ..*stages
+        }
+        .evaluate(
             &stage,
             &mut output,
             &mut stage_forces,
