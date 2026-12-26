@@ -957,7 +957,8 @@ impl FeatherstoneSolver {
         }
     }
 
-    /// Sticky GPU scalar-stop failure bit 32; no state readback is performed.
+    /// Sticky GPU stop status word. A failed [`Solver::step`] is reported as an error by the first
+    /// step after it finishes on the GPU, and every step fails until [`Self::reset_gpu_status`].
     #[cfg(feature = "gpu")]
     pub fn gpu_status_buffer(&self) -> Option<&wgpu::Buffer> {
         match &self.backend {
@@ -979,6 +980,17 @@ impl FeatherstoneSolver {
         match &self.backend {
             FeatherstoneBackend::Gpu(gpu) => Some(gpu.kernel.bind_groups_created()),
             FeatherstoneBackend::Cpu => None,
+        }
+    }
+
+    /// Clears the GPU stop status and any failure a step has reported, so stepping resumes.
+    #[cfg(feature = "gpu")]
+    pub fn reset_gpu_status(&mut self) -> Result<()> {
+        match &mut self.backend {
+            FeatherstoneBackend::Gpu(gpu) => gpu.kernel.reset_status(&gpu.device, &gpu.queue),
+            FeatherstoneBackend::Cpu => Err(crate::core::Error::Solver(
+                "GPU status requires GPU Featherstone".into(),
+            )),
         }
     }
 

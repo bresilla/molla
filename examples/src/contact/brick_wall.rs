@@ -5,7 +5,7 @@ use molla_sim::runtime::ColliderDesc;
 
 pub const SPEC: Spec = Spec {
     name: "brick_wall",
-    about: "Wrecking ball on a hinge, held for 1 s then released into a running-bond wall of 53 bricks and 6 half bricks, built at its static sag.",
+    about: "A wrecking ball swings into a wall of loose bricks.",
     look_for: "the wall stands perfectly still until the ball arrives, then bricks fly and tumble; nothing passes through anything.",
     view: View::Orbit {
         start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),

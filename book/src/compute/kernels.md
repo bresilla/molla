@@ -214,6 +214,15 @@ hand its device out to a dozen kernel dispatchers without lifetime
 juggling. The cost is one atomic increment at construction time —
 negligible compared to the pipeline compile.
 
+## Driver notes
+
+- NVIDIA 595.112.07 (RTX 4080, Vulkan): a storage `array<f32, 6>` row copied into a
+  function-local `array<array<f32, 6>, N>` and read back by a loop index can return another
+  row's element, depending on what else the function contains. The Featherstone pass split
+  reads every carried local that a pass does not write straight from `pass_scratch`, so no
+  such copy exists. After a driver update, rerun `make test-featherstone-shapes-gpu`: every
+  compiled-out joint shape must match the full module bit for bit.
+
 ## Cross-references
 
 - [GPU runtime](./runtime.md) — the `Engine` that produces

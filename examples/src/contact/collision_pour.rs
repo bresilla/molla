@@ -1,5 +1,5 @@
-use crate::render::draw::Triangle;
 use crate::harness::prelude::*;
+use crate::render::draw::Triangle;
 use molla_core::BodyId;
 use molla_geometry::{CollisionPipeline, convex_hull};
 use molla_math::SpatialInertia;
@@ -9,8 +9,7 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "collision_pour",
-    about: "Sixty hulls, capsules, cylinders, boxes and spheres poured on a triangle-mesh terrain \
-            (left) and a heightfield (right): CollisionPipeline manifolds, XPBD.",
+    about: "Sixty mixed shapes pour onto uneven ground and pile up. Dots mark the live contact points.",
     look_for: "nothing sinks or tunnels and the pile comes to rest; dots are live contacts \
                (yellow to red by overlap, with a normal tick), rings are speculative ones.",
     view: View::Orbit {
@@ -644,7 +643,7 @@ impl Scene for Pour {
             self.deepest_body * 1e3
         ));
         canvas.text(format!(
-            "XPBD 1/{:.0} s, {ITERATIONS} iterations, mu {FRICTION}, margin {:.0} mm",
+            "step 1/{:.0} s, {ITERATIONS} iterations, mu {FRICTION}, margin {:.0} mm",
             30.0 * SUBSTEPS as Real,
             MARGIN * 1e3
         ));
