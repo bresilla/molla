@@ -6,7 +6,7 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_swing",
-    about: "Two swinging ribbons: plain implicit Euler loses the swing, the energy projection keeps it",
+    about: "Two swinging ribbons: the plain one damps its swing away, the corrected one keeps swinging",
     look_for: "the plain ribbon swings lower each time and its whip dies out, its energy draining into the integrator; the projected ribbon keeps whipping up past level. The HUD shows the share of the drop each ribbon has lost, counting kinetic, gravity and spring energy, and how many substeps the projection rescaled or clamped. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and released level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The steel one runs plain implicit Euler; the amber one rescales its velocities after every substep to the kinetic energy that the trapezoidal work of the forces leaves, and carries what a clamped rescale could not reach; it measures the work along straight substep paths, so the whipping ribbon still leaks about 1% of the drop a second.",
     view: View::Orbit {
         start: camera([0.0, 0.8, 0.0], 1.3, 0.25, 0.12),
@@ -156,7 +156,7 @@ impl Scene for ClothSwing {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        let colours = [palette::STEEL, palette::AMBER];
+        let colours = [palette::SKY, palette::AMBER];
         let labels = ["plain    ", "projected"];
         for (k, ribbon) in self.ribbons.iter().enumerate() {
             let shift = Vec3::Z * (APART * (0.5 - k as f64));
