@@ -164,7 +164,7 @@ impl Scene for WheelScene {
             f64::from(self.surface) + 0.02,
             0.0,
         ));
-        canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::STEEL);
+        canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::SKY);
         let spin = Quat::from_array(c.rotation.map(f64::from))
             * Quat::from_rotation_x(std::f64::consts::FRAC_PI_2).inverse();
         for k in 0..3 {
