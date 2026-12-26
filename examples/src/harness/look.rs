@@ -530,7 +530,7 @@ fn card(
     anchor: Align2,
     width: f32,
     lines: Vec<(&str, FontId, Color32)>,
-) {
+) -> egui::Rect {
     const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
     const GAP: f32 = 5.0;
     let lines: Vec<_> = lines
@@ -554,6 +554,7 @@ fn card(
         painter.galley(at, line, colour);
         at.y += height + GAP;
     }
+    rect
 }
 
 /// Font size for a HUD of `lines` lines: 23 px up to five, then 1.5 px less per line, down to 16 px.
@@ -599,7 +600,8 @@ impl Studio {
     }
 }
 
-/// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD.
+/// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD. Returns the
+/// title box and the value panel.
 pub fn paint(
     ui: &mut egui::Ui,
     title: &str,
@@ -608,7 +610,7 @@ pub fn paint(
     canvas: Canvas,
     time: f64,
     setup: Studio,
-) {
+) -> Vec<egui::Rect> {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
     let (view, panels) = if canvas.panels.is_empty() {
@@ -637,7 +639,7 @@ pub fn paint(
         0,
     );
     if let Some(area) = panels {
-        boxes(&painter, view, title, about, &canvas.hud, 1.0);
+        let boxes = boxes(&painter, view, title, about, &canvas.hud, 1.0);
         panel::paint(ui, &painter, &canvas.panels, area);
         painter.text(
             rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
@@ -646,8 +648,9 @@ pub fn paint(
             FontId::monospace(20.0),
             BODY_TEXT,
         );
+        boxes
     } else {
-        overlay(&painter, rect, title, about, &canvas.hud, time);
+        overlay(&painter, rect, title, about, &canvas.hud, time)
     }
 }
 
@@ -655,7 +658,7 @@ fn clock(time: f64) -> String {
     format!("molla   t = {time:5.2} s")
 }
 
-/// Title box, value panel and clock over the picture `view`.
+/// Title box, value panel and clock over the picture `view`. Returns the box and the panel.
 pub fn overlay(
     painter: &egui::Painter,
     view: egui::Rect,
@@ -663,12 +666,13 @@ pub fn overlay(
     about: &str,
     hud: &[String],
     time: f64,
-) {
-    boxes(painter, view, title, about, hud, 0.72);
+) -> Vec<egui::Rect> {
+    let boxes = boxes(painter, view, title, about, hud, 0.72);
     let clock = clock(time);
     let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
     let corner = view.shrink(MARGIN).right_bottom();
     card(painter, corner, Align2::RIGHT_BOTTOM, view.width(), line);
+    boxes
 }
 
 /// Title box at the top left and value panel at the bottom left, up to `share` of the width.
@@ -679,16 +683,16 @@ fn boxes(
     about: &str,
     hud: &[String],
     share: f32,
-) {
+) -> Vec<egui::Rect> {
     let width = (view.width() - 2.0 * MARGIN) * share;
     let inner = view.shrink(MARGIN);
     let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
     if !about.is_empty() {
         caption.push((about, FontId::proportional(22.0), BODY_TEXT));
     }
-    card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
+    let top = card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
     if hud.is_empty() {
-        return;
+        return vec![top];
     }
     let font = FontId::monospace(hud_size(painter, hud, width));
     let lines = hud
@@ -696,7 +700,10 @@ fn boxes(
         .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
         .collect();
     let corner = inner.left_bottom();
-    card(painter, corner, Align2::LEFT_BOTTOM, width, lines);
+    vec![
+        top,
+        card(painter, corner, Align2::LEFT_BOTTOM, width, lines),
+    ]
 }
 
 #[cfg(test)]

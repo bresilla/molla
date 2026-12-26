@@ -483,6 +483,7 @@ impl Scene for Mapping {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| self.colours.get(&body).copied());
         let pose = rover_pose(self.time).0;
         for (side, axle) in [(-1.0, -0.7), (-1.0, 0.7), (1.0, -0.7), (1.0, 0.7)] {
