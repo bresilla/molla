@@ -132,7 +132,8 @@ fn shadow_visibility(world: vec3<f32>, normal: vec3<f32>, pixel: vec2<f32>) -> f
     let slope = clamp(n.xy/facing,vec2<f32>(-3.0),vec2<f32>(3.0));
     let bias = 0.7*texel/depth;
     let angle = 6.2831853*dither(pixel);
-    let reach = max(0.048*min(camera.stage.y,0.9*extent),2.0*texel);
+    let source = 0.048;
+    let reach = max(source*min(camera.stage.y,0.9*extent),2.0*texel);
     var blockers = 0.0; var height = 0.0;
     for (var i = 0u; i < 20u; i++) {
         let o = vogel(i,20.0,angle)*sqrt((f32(i)+0.5)/20.0)*reach;
