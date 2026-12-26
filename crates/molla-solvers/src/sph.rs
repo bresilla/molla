@@ -1094,8 +1094,7 @@ impl SphSimulation {
             };
             let missed: Vec<f64> = (0..total.len())
                 .map(|k| {
-                    let predicted = answer[k] + respond(&response[k], total[k] - anchor[k]);
-                    let miss = twists[k] - predicted;
+                    let miss = twists[k] - predict(anchor[k], answer[k], &response[k], total[k]);
                     miss.linear.length() + miss.angular.length() * reach[k]
                 })
                 .map(|m| if tame { m } else { f64::INFINITY })
@@ -1109,15 +1108,20 @@ impl SphSimulation {
 
             // What the round teaches the response: half of it for each body
             // a stalled round missed, else the twist change from the anchor
-            // to the answer.
+            // to the answer, which becomes the anchor.
             for k in 0..total.len() {
                 if stalled {
                     if tame && missed[k] > tolerance {
                         response[k] = response[k].map(|row| row.map(|x| 0.5 * x));
                     }
                 } else {
-                    let (dj, dt) = (total[k] - anchor[k], twists[k] - answer[k]);
-                    teach(&self.bodies[k], &mut response[k], dj, dt);
+                    reanchor(
+                        &self.bodies[k],
+                        &mut response[k],
+                        (&mut anchor[k], &mut answer[k]),
+                        total[k],
+                        twists[k],
+                    );
                 }
             }
             if round >= s.coupling_rounds {
@@ -1152,13 +1156,9 @@ impl SphSimulation {
             }
 
             // A stalled round starts again from the first pressure; otherwise
-            // the answer becomes the anchor, and the solve runs again.
+            // the solve runs again from the new anchor.
             let size = std::mem::size_of::<GpuBody>();
             for k in 0..total.len() {
-                if !stalled {
-                    anchor[k] = total[k];
-                    answer[k] = twists[k];
-                }
                 set_anchor(&mut gpu[k], anchor[k], answer[k], &response[k]);
                 molla_core::gpu_write_buffer!(
                     queue,
@@ -1881,6 +1881,31 @@ fn resumed(body: &SphRigidBody, correction: &Response) -> Response {
     turn(correction, Mat3::from_quat(body.pose.rotation))
 }
 
+/// The twist `w` predicts for the impulse `j`, from the anchor impulse
+/// `anchor` and its answer `answer`.
+fn predict(
+    anchor: SpatialVector,
+    answer: SpatialVector,
+    w: &Response,
+    j: SpatialVector,
+) -> SpatialVector {
+    answer + respond(w, j - anchor)
+}
+
+/// Teach `w` the answer `twist` to the impulse `j` from the anchor and its
+/// answer, then make them the anchor and its answer.
+fn reanchor(
+    body: &SphRigidBody,
+    w: &mut Response,
+    (anchor, answer): (&mut SpatialVector, &mut SpatialVector),
+    j: SpatialVector,
+    twist: SpatialVector,
+) {
+    teach(body, w, j - *anchor, twist - *answer);
+    *anchor = j;
+    *answer = twist;
+}
+
 /// Teach `w` the twist change `dt` for the impulse change `dj`, and say
 /// whether it learned. A `w` with no response along `dj` first takes
 /// [`seed`]'s. A change doing less work than a fifth of what `w` does along
@@ -2237,6 +2262,51 @@ mod tests {
         assert_eq!(w, [[0.0; 6]; 6]);
         assert!(teach(&still, &mut w, push, push * 30.0));
         assert!(close(respond(&w, push), push * 30.0));
+    }
+
+    /// Rounds until a body whose upward answer is clamped at 1 m/s meets
+    /// within 1e-4 m/s a fluid whose impulse falls by half the twist it is
+    /// predicted to move at, the anchor moving to each answer or `kept` on
+    /// the first.
+    fn rounds_to_meet(kept: bool) -> usize {
+        let mut body = SphRigidBody::new(vec![Vec3::new(0.1, 0.0, 0.0)]);
+        body.inverse_mass = 1.0;
+        body.inverse_inertia = Mat3::IDENTITY;
+        let rigid = |j: SpatialVector| {
+            SpatialVector::new(
+                Vec3::new(j.linear.x, j.linear.y.min(1.0), j.linear.z),
+                j.angular,
+            )
+        };
+        let fluid = |t: SpatialVector| twist([0.0, 2.0, 0.0, 0.0, 0.0, 0.0]) - t * 0.5;
+        let (mut anchor, mut answer) = (SpatialVector::ZERO, rigid(SpatialVector::ZERO));
+        let mut w = free_response(&body);
+        for round in 1..=20 {
+            let mut j = anchor;
+            for _ in 0..200 {
+                j = fluid(predict(anchor, answer, &w, j));
+            }
+            let twist = rigid(j);
+            if (twist - predict(anchor, answer, &w, j)).linear.length() <= 1e-4 {
+                return round;
+            }
+            if kept {
+                teach(&body, &mut w, j - anchor, twist - answer);
+            } else {
+                reanchor(&body, &mut w, (&mut anchor, &mut answer), j, twist);
+            }
+        }
+        usize::MAX
+    }
+
+    /// Every round is checked against the real answer, so where the anchor
+    /// sits changes only how many rounds a nonlinear answer takes; no GPU
+    /// scene shows the difference.
+    #[test]
+    fn re_anchoring_meets_a_clamped_answer_in_fewer_rounds() {
+        let (moved, kept) = (rounds_to_meet(false), rounds_to_meet(true));
+        println!("clamped answer: {moved} rounds re-anchored, {kept} on the first anchor");
+        assert!(moved < kept, "{moved} rounds re-anchored, {kept} kept");
     }
 
     #[test]
