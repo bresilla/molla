@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the tool matches the belt speed before it closes, so each box leaves the belt without \
                a jerk, swings round and lands in the bin of its own colour.",
     view: View::Orbit {
-        start: camera([0.02, 0.28, 0.0], 1.95, 0.60, 0.44),
+        start: camera([-0.04, 0.20, 0.04], 1.95, 0.60, 0.44),
         rate: 0.014,
     },
     seconds: 20.0,

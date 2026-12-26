@@ -10,11 +10,11 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "throw_to_target",
-    about: "An arm learns one throw from gradients taken back through the flight and the arm; the grip only holds.",
+    about: "An arm learns a throw: each simulated miss tells it how to change its motion. The grip is a simple hold.",
     look_for: "the first throw drops at the robot's feet; each later one is a better set of motor \
                torques, until the ball falls through the ring into the basket.",
     view: View::Orbit {
-        start: camera([-0.05, 0.72, -0.10], 2.45, 0.42, 0.17),
+        start: camera([-0.11, 0.64, -0.07], 2.60, 0.42, 0.17),
         rate: -0.012,
     },
     seconds: 16.0,

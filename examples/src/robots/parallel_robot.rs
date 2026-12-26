@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the platform never tilts while three nested curves appear on the board; the ink is the \
                measured pen position, so any loop error would show as a wobble.",
     view: View::Orbit {
-        start: camera([0.0, 0.63, 0.0], 1.75, -0.25, 0.38),
+        start: camera([-0.12, 0.63, -0.03], 1.75, -0.25, 0.38),
         rate: 0.022,
     },
     seconds: 15.0,

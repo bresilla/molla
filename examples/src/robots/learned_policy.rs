@@ -6,11 +6,11 @@ use molla_solvers::rl_arm_env::{ArmActionMode, ArmEnvConfig, VectorizedArmEnv};
 
 pub const SPEC: Spec = Spec {
     name: "learned_policy",
-    about: "A small neural network learns to reach by policy gradient, trained here in 192 parallel arm worlds.",
+    about: "A small neural network learns to reach in 192 parallel arm worlds; the teal arm runs the trained one.",
     look_for: "three arms chase the same goals: the coral one with the untrained network, the amber \
                one part way through training, the teal one with the finished network.",
     view: View::Orbit {
-        start: camera([0.42, 0.62, 0.0], 3.15, 0.62, 0.36),
+        start: camera([0.32, 0.30, 0.07], 3.15, 0.62, 0.36),
         rate: 0.014,
     },
     seconds: 16.0,
@@ -417,20 +417,16 @@ impl Scene for Reach {
             let size = 0.010 * (i + 1) as f64 / last as f64;
             kit::lamp(canvas, z_up(p - Vec3::Y * SPACING), size, palette::TEAL);
         }
+        let names = ["coral  untrained", "amber  part way ", "teal   trained  "];
+        for (name, (now, exam)) in names.iter().zip(self.now.iter().zip(&self.exam)) {
+            canvas.text(format!(
+                "{name} {:6.1} cm to goal   reached {:3.0} % in the test",
+                100.0 * now,
+                100.0 * exam.1
+            ));
+        }
         canvas.text(format!(
-            "distance to goal   untrained {:5.1} cm   part way {:5.1} cm   trained {:5.1} cm",
-            100.0 * self.now[0],
-            100.0 * self.now[1],
-            100.0 * self.now[2]
-        ));
-        canvas.text(format!(
-            "held-out goals     {:3.0} %, {:3.0} % and {:3.0} % reached within 5 cm",
-            100.0 * self.exam[0].1,
-            100.0 * self.exam[1].1,
-            100.0 * self.exam[2].1
-        ));
-        canvas.text(format!(
-            "training           {} updates, {} arm steps, {PARAMS} weights",
+            "training  {} updates, {} arm steps, {PARAMS} weights",
             self.curve.len(),
             self.curve.len() * WORLDS * EPISODE
         ));

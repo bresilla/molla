@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "A 15 kg four-legged robot trots over low steps, every joint driven by torque control.",
     look_for: "diagonal legs move in pairs, the green ground forces swap from pair to pair, and the \
                trunk stays level while the feet climb two low steps and come down again.",
-    view: View::Fixed(camera([-2.7, 0.24, 0.0], 1.40, 0.62, 0.20)),
+    view: View::Fixed(camera([-2.7, 0.24, 0.0], 1.25, 0.62, 0.20)),
     seconds: 15.0,
     limits: Limits::DEFAULT,
     gpu: false,

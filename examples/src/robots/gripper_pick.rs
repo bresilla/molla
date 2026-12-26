@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     look_for: "the first try on the brick squeezes with 70 % of the force Coulomb friction needs, so \
                the pads slide off; the second try holds, then the other three parts follow.",
     view: View::Orbit {
-        start: camera([0.27, 0.36, 0.02], 1.38, 0.98, 0.34),
+        start: camera([0.15, 0.36, 0.20], 1.55, 0.98, 0.34),
         rate: 0.018,
     },
     seconds: 19.5,

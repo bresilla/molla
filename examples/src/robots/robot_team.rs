@@ -5,11 +5,11 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "robot_team",
-    about: "Two arms carry one beam over a wall and back, pressing or pulling along it by pad force feedback.",
+    about: "Two arms carry one beam over a wall and back, pressing or pulling on it with a steady force.",
     look_for: "the arrows at the grips: on the way over the arms press the beam together with 15 N, \
                on the way back they pull it apart with 15 N, and the beam does not care.",
     view: View::Orbit {
-        start: camera([0.0, 0.36, 0.0], 1.55, 0.12, 0.40),
+        start: camera([-0.08, 0.36, 0.01], 1.55, 0.12, 0.40),
         rate: 0.016,
     },
     seconds: 16.0,

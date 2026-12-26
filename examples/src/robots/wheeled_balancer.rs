@@ -3,11 +3,11 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "wheeled_balancer",
-    about: "Two equal balancing robots take the same shoves, then one at 85 and one at 115 % of the limit.",
+    about: "Two equal balancing robots take the same shoves, then one gets more than its motors can recover from.",
     look_for: "both robots catch the first two shoves; the third one is 15 % under the capture limit \
                for the teal robot, which recovers, and 15 % over it for the coral one, which falls.",
     view: View::Orbit {
-        start: camera([0.18, 0.42, 0.0], 1.95, 0.42, 0.17),
+        start: camera([0.04, 0.31, 0.06], 1.95, 0.42, 0.17),
         rate: 0.014,
     },
     seconds: 16.0,
