@@ -237,10 +237,10 @@ impl Scene for Castles {
             Check::at_least("dry castle footprint growth", spread(0), 15.0, "%"),
             Check::at_least("damp castle height left", height(1), 90.0, "%"),
             Check::at_most("damp castle footprint growth", spread(1), 8.0, "%"),
-            Check::at_most(
+            Check::within(
                 "damp castle creep over the last second",
                 1e3 * self.creep(),
-                0.1,
+                0.03,
                 "mm/s",
             ),
             Check::at_most("fastest grain at the end", self.sand.fastest(), 0.05, "m/s"),
