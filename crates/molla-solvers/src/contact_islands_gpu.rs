@@ -7,6 +7,8 @@ use molla_kernels::{RadixSortDispatch, RadixSortKernel};
 pub const CONTACT_ISLAND_FAULT_INPUT: u32 = 1 << 20;
 pub const CONTACT_ISLAND_FAULT_CAPACITY: u32 = 1 << 21;
 pub const NO_CONTACT_ISLAND: u32 = u32::MAX;
+/// Flag on a packed row index that marks the normal slot of a friction-island contact.
+pub const CONTACT_NORMAL_SLOT: u32 = 1 << 31;
 
 #[derive(Clone, Copy, Debug)]
 pub struct ContactIslandConfig {
@@ -14,13 +16,15 @@ pub struct ContactIslandConfig {
     /// Original normal-contact row capacity, excluding optional scalar rows.
     pub row_capacity: u32,
     pub island_capacity: u32,
-    /// Combined disk/scalar block capacity per island.
+    /// Combined contact/scalar slot capacity per island.
     pub contacts_per_island: u32,
 }
 
 /// Whole-articulation unions; immovable endpoints use `NO_CONTACT_ISLAND`.
 /// Islands are ordered by minimum articulation, then boundary-only scalar row.
-/// Packed blocks retain original normal-then-scalar row order.
+/// Packed blocks retain original normal-then-scalar row order. Outside impact
+/// mode every loaded row takes two slots, its normal slot (index flagged with
+/// [`CONTACT_NORMAL_SLOT`]) and then its disk slot; scalar rows follow all pairs.
 pub struct ResidentContactIslands {
     pipelines: [wgpu::ComputePipeline; 6],
     group: wgpu::BindGroup,
@@ -270,6 +274,7 @@ impl ResidentContactIslands {
             || contact_limit == 0
             || contact_limit > config.contacts_per_island
             || nodes > u32::MAX / 2
+            || rows >= CONTACT_NORMAL_SLOT
             || body_articulations.len() > u32::MAX as usize
             || dependencies.len() > u32::MAX as usize
             || work > u32::MAX as u64
@@ -560,6 +565,7 @@ impl ResidentContactIslands {
         &self.contact_indices
     }
     /// Per original normal-then-scalar row `(island, local_block)`; inactive slots are MAX.
+    /// A contact row's block outside impact mode is its normal slot; its disk slot follows.
     pub fn row_slots_buffer(&self) -> &wgpu::Buffer {
         &self.row_slots
     }

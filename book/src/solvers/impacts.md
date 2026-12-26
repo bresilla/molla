@@ -18,7 +18,29 @@ collects the rows, `rigid_impulse::apply_impact` assembles the response, and
 
 `μ` is the static coefficient for contacts that were not moving at onset and
 the dynamic coefficient otherwise. The midpoint friction is the same
-symmetric problem with the tangent free velocity doubled.
+symmetric problem with the onset tangent velocity added to the free one.
+
+## Drives in an impact
+
+The solved drives and brakes of the impacting articulations meet the impact
+with their laws (`apply_impact_with_drives`). A holding drive adds its
+impedance to its joint inertia and pushes with its bias. A drive the impact
+pushes past its bounds yields and pushes with that bound, and the impact is
+solved again.
+
+These loads change the free velocities `v⁺` is measured from. The contacts
+keep the values from before the loads:
+
+- the active set (contacts approaching or at rest),
+- the incoming normal speeds `v_n⁻`,
+- the onset slip that picks `μ`,
+- the `v_t⁻` of the midpoint friction.
+
+A contact at rest that the loads push apart gets no impulse. If the impact
+drives it closed again, it gets the impulse that keeps `v_n⁺ ≥ 0`. Each
+contact's work is then at most zero. The kinetic energy changes by that work
+plus the drives' impulses times the mean of their joint rates before and
+after.
 
 ## Solve
 
@@ -96,3 +118,14 @@ What is left:
 - Some generated walls still fail. One example is `falling_wall` with 4
   columns by 7 courses and sliding speed 1 (`n = 552`).
 - With friction mode promotions, each pass can use the whole budget.
+
+## Known limits
+
+- The GPU impact path (`impact_constraints_gpu`, fed by
+  `contact_response_gpu`) leaves out the articulations' drives and brakes.
+  On the GPU they neither resist an impact nor yield to it, so a driven
+  articulation can come off an impact with different joint rates than on
+  the CPU.
+- A contact that is separating at onset stays out of the impact, even when
+  the impact drives it closed. The resting rows of the next substep then
+  catch it.

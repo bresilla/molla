@@ -232,11 +232,18 @@ flow rate over four parts of the 0.5 s window.
 | 90 mm | 30 | 128.59 | 1.48 | 0.950 |
 | 120 mm | 40 | 199.72 | 1.44 | 0.959 |
 
-The test fails. From 13 to 40 cells across, the flow follows `D^(3/2)` with
-no offset: the ratio stays within 0.948 to 0.959. The 30 mm slot, 10 cells
-across, flows 20% less, and it pulls the fitted line off the 40 and 50 mm
-points by more than their spread. The fitted offset is +0.80 cells, so the slot
-is slightly narrower than drawn and shows no widening.
+The test fails. In this run, from 13 to 40 cells across, the ratio stays
+within 0.948 to 0.959. The 30 mm slot, 10 cells across, flows 20% less, and it
+pulls the fitted line off the 40 and 50 mm points by more than their spread.
+The fitted offset is +0.80 cells, so the slot is slightly narrower than drawn
+and shows no widening.
+
+A second run used new widths: 45, 55, 67.5, 82.5 and 105 mm at the 3 mm cell,
+and 30 mm at a 2.25 mm cell (13.3 cells across). Its ratios at 3 mm ran from
+0.900 to 0.968, about 5% below the first run between neighbouring widths, and
+that run fails its own test too (offset +1.14 cells). The cause of the
+difference between the two runs is open. The flat ratio of the first run is
+one run, not a finding.
 
 An earlier version of this test, in a 0.5 m bin filled to 0.45 m, passed
 only because its offset search stopped at zero. Its free fit of exponent,
@@ -244,8 +251,9 @@ offset and prefactor goes to whichever bound it is given: -3 cells with
 exponent 1.80 in that bin, and +3 cells with exponent 1.35 in this one.
 Over this range, those three parameters cannot be told apart. The ratio in
 that bin rose with `D`, from 1.00 to 1.07. In this bin, which meets the
-conditions above, the ratio is flat, so the rise came from the bin and not
-from the slot.
+conditions above, the first run's ratio is flat but the second run's rises
+from 0.900 to 0.968. Whether the rise came from the old bin is open until the
+two runs are reconciled.
 
 Because the slot shows no widening, an excess flow through a neck such as
 the hourglass's comes from something the slot lacks: a converging wall or a

@@ -78,7 +78,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm. Known failure: a block sinks 16.2 mm into the ground for a moment, over the 10 mm limit; a second corner landing on a touching pair may get no impact |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -130,6 +130,7 @@ Each scene adds its own invariants:
 | `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
 | `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
 | `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
+| `robot_leap` | RigidWorld | centre of mass within 3 mm of the ballistic path from the measured take-off; angular momentum constant in the air; landing within 40 mm of the mark; motor work in the push = energy gained within 5 %; demanded torque <= motor limit |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
@@ -137,13 +138,13 @@ islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
 ## Long scenes
 
-`twisted_bar` takes about 18 minutes of CPU time for its 12 s and `soft_gripper` about 16 for
-its 8.5 s; `trampoline` takes about 6. `record NAME --video PATH --seconds S` films the start only; the checks need
+`twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
+its 8.5 s; `trampoline` takes about 7. `record NAME --video PATH --seconds S` films the start only; the checks need
 the full run.
 
 `twisted_bar` shows where the time is best spent. It winds a bar of 21 756 tetrahedra, lets go
 and checks that the energy never rises again by more than 0.1 %. The step is 1/480 s and the
-damping is the same in every row:
+damping is the same in every row, and the CPU times are from before the solver ran in parallel:
 
 | Substeps x iterations | Sweeps per step | Energy gain after release | CPU |
 |---|---|---|---|
@@ -153,6 +154,18 @@ damping is the same in every row:
 
 At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
 scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
+
+The bar is 12.6 % too stiff at a quarter turn, nearly all of it from the mesh. A static solve of a
+small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
+
+| Cells across | Short piece, ends free to warp | Whole bar, ends held |
+|---|---|---|
+| 7 (used) | +11.3 % | +12.1 % |
+| 14 | +2.9 % | +3.5 % |
+| 28 | +0.7 % | not run |
+
+The mesh error falls fourfold each time the cells are halved. The half percent between 12.1 % and
+12.6 % is untraced.
 
 ## Where a slow marble leaves the loop
 
