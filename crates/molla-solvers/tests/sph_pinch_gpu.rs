@@ -2,7 +2,9 @@
 //! between them with gravity off: the pressure on the caught particles must
 //! give crates and water no kinetic energy they did not bring, and keep
 //! their momentum, and each step must end on the twists its density solve
-//! was judged on, or count as unsettled when its iterations ran out. A
+//! was judged on, or count as unsettled when its iterations ran out;
+//! crates sent apart from the water they press resume the solve until it
+//! settles. A
 //! crate a tenth as dense as water floats and is dropped
 //! in next to a dense one: neither gains mechanical energy, and the density
 //! solve converges. Run with `make test-sph-pinch-gpu`.
@@ -162,29 +164,43 @@ const PINCH_MOMENTUM: f64 = 1e-3;
 /// One step of a pinch: how far the twists the step ended on are from the
 /// ones its last density iteration moved the samples on, over the
 /// tolerance; whether the coupling counted the step unsettled; its density
-/// iterations; and how often its solve resumed.
+/// iterations, the questions it asked, and how often its solve resumed.
 struct Lag {
     off: f64,
     unsettled: bool,
     iterations: u32,
+    asks: usize,
     resumes: u64,
 }
 
 /// A pinch run: kinetic energy of crates and water over its start after
 /// every step, the momentum change at the end over one crate's, every
-/// step's lag, and what the coupled steps did.
+/// step's lag, what the coupled steps did, and the step the crates were
+/// sent apart at.
 struct PinchRun {
     ratios: Vec<f64>,
     moved: f64,
     lags: Vec<Lag>,
     stats: CouplingStats,
+    parted: Option<usize>,
 }
 
-/// A pinch of a square sheet of `(2 sheet + 1)²` particles a tenth of a
-/// spacing off centre between two crates whose sample layers start a
-/// spacing from it, under `rounds`, the density solve capped at `most`
-/// iterations, and at least the default's fewest where the cap allows.
-fn pinch(engine: &Engine, sheet: i32, rounds: u32, most: u32) -> PinchRun {
+/// A square sheet of `(2 sheet + 1)²` particles a tenth of a spacing off
+/// centre between two crates whose sample layers start a spacing from it,
+/// under `rounds`, the density solve capped at `most` iterations and at
+/// least the default's fewest where the cap allows; with `apart`, the
+/// crates are sent apart at that speed each once their closing speed has
+/// halved.
+#[derive(Clone, Copy, Debug)]
+struct Pinch {
+    sheet: i32,
+    rounds: u32,
+    most: u32,
+    apart: Option<f64>,
+}
+
+fn pinch(engine: &Engine, p: Pinch) -> PinchRun {
+    let Pinch { sheet, rounds, most, apart } = p;
     let s = PINCH_SPACING;
     let cfg = SphConfig {
         gravity: [0.0; 3],
@@ -228,7 +244,14 @@ fn pinch(engine: &Engine, sheet: i32, rounds: u32, most: u32) -> PinchRun {
     let (ke0, p0) = total(&mut sim);
     let mut ratios = Vec::new();
     let mut lags = Vec::new();
+    let mut parted = None;
     for step in 0..PINCH_STEPS {
+        let closing = sim.body(0).linear_velocity.x - sim.body(1).linear_velocity.x;
+        if let (Some(speed), None, true) = (apart, parted, closing < 0.5 * CLOSING) {
+            sim.body_mut(0).linear_velocity = Vec3::new(-speed, 0.0, 0.0);
+            sim.body_mut(1).linear_velocity = Vec3::new(speed, 0.0, 0.0);
+            parted = Some(step);
+        }
         let before = sim.body(0).linear_velocity;
         let bodies: Vec<SphRigidBody> = (0..2).map(|i| sim.body(i).clone()).collect();
         let was = sim.coupling_stats();
@@ -246,6 +269,7 @@ fn pinch(engine: &Engine, sheet: i32, rounds: u32, most: u32) -> PinchRun {
                 / tolerance,
             unsettled: did.unsettled > was.unsettled,
             iterations,
+            asks: asks.len(),
             resumes: did.resumes - was.resumes,
         };
         if asks.iter().any(|a| a.impulse > 1e-6) {
@@ -280,6 +304,7 @@ fn pinch(engine: &Engine, sheet: i32, rounds: u32, most: u32) -> PinchRun {
         moved: (p - p0).length() / (c.mass() * v0),
         lags,
         stats: sim.coupling_stats(),
+        parted,
     }
 }
 
@@ -290,7 +315,8 @@ fn crates_closing_on_caught_water_get_back_no_more_energy_than_they_brought() {
     let most = DfsphSettings::default().max_iterations;
     let mut failed = Vec::new();
     for (sheet, rounds) in [(0, 0), (2, 0), (0, 4), (2, 4)] {
-        let run = pinch(&engine, sheet, rounds, most);
+        let apart = None;
+        let run = pinch(&engine, Pinch { sheet, rounds, most, apart });
         let peak = run.ratios.iter().cloned().fold(0.0, f64::max);
         let end = *run.ratios.last().unwrap();
         let lagged = if rounds == 0 {
@@ -321,7 +347,7 @@ fn crates_closing_on_caught_water_get_back_no_more_energy_than_they_brought() {
 fn a_pinch_capped_at_one_iteration_counts_its_steps_unsettled() {
     let engine = engine();
     let most = 1;
-    let run = pinch(&engine, 2, 0, most);
+    let run = pinch(&engine, Pinch { sheet: 2, rounds: 0, most, apart: None });
     let unsettled: Vec<&Lag> = run.lags.iter().filter(|l| l.unsettled).collect();
     println!(
         "capped pinch: {} steps unsettled, {} resumes, the most twist change left {:.3} tolerances",
@@ -467,4 +493,39 @@ fn light_and_dense_crates_let_go_in_water_gain_no_energy() {
         }
     }
     assert!(failed.is_empty(), "crate, energy gained over m g DROP, iterations: {failed:?}");
+}
+
+#[test]
+#[ignore = "needs a wgpu adapter; run with `make test-sph-pinch-gpu`"]
+fn crates_parting_from_pressed_water_resume_their_solve_and_settle() {
+    let engine = engine();
+    let most = DfsphSettings::default().max_iterations;
+    let mut resumed = 0;
+    let mut failed = Vec::new();
+    for sheet in [0, 2] {
+        for speed in [0.05, 0.1, 0.2, 0.4] {
+            let p = Pinch { sheet, rounds: 0, most, apart: Some(speed) };
+            let run = pinch(&engine, p);
+            let off = run.lags.iter().map(|l| l.off).fold(0.0, f64::max);
+            let miscounted = run
+                .lags
+                .iter()
+                .filter(|l| l.asks != l.iterations as usize + 2)
+                .count();
+            println!(
+                "parting {p:?} at step {:?}: {} resumes, at most {} in a step, {} unsettled, last twist change at most {off:.3} tolerances, {miscounted} steps whose questions are not their iterations plus two",
+                run.parted, run.stats.resumes, run.stats.most_resumes, run.stats.unsettled
+            );
+            resumed += run.stats.resumes;
+            let settled = run.stats.unsettled == 0 && off <= 1.0 + 1e-9;
+            if !(run.parted.is_some() && settled && miscounted == 0) {
+                failed.push((p, run.parted, run.stats.unsettled, off, miscounted));
+            }
+        }
+    }
+    assert!(resumed > 0, "no parting pair resumed its density solve");
+    assert!(
+        failed.is_empty(),
+        "pinch, parted at, unsettled, most twist change, steps miscounted: {failed:?}"
+    );
 }
