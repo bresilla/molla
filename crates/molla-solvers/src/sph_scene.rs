@@ -3,7 +3,7 @@
 //! Shared by the GPU solver `crate::sph` and the CPU reference
 //! [`crate::sph_oracle`].
 
-use crate::math::{Transform, Vec3};
+use crate::math::{Mat3, Transform, Vec3};
 
 /// WCSPH solver configuration. The neighbour grid is derived from
 /// `domain_*` and `h` (cell size = `2 * h`, the cubic-spline support).
@@ -265,7 +265,9 @@ pub fn surface_capsule(radius: f64, half_height: f64, spacing: f64) -> Vec<Vec3>
 
 /// A rigid body seen by the fluid: boundary samples fixed in the body
 /// frame, placed from the body state before every step of the GPU
-/// solver `crate::sph::SphSimulation`.
+/// solver `crate::sph::SphSimulation`. Its inverse mass and inertia are the
+/// free-body response from which a coupled step predicts its motion between
+/// the rigid solver's answers; zero predicts a body that keeps its velocity.
 #[derive(Clone, Debug)]
 pub struct SphRigidBody {
     /// Sample positions in the body frame.
@@ -278,6 +280,10 @@ pub struct SphRigidBody {
     pub linear_velocity: Vec3,
     /// Angular velocity (world frame).
     pub angular_velocity: Vec3,
+    /// Inverse mass (1/kg).
+    pub inverse_mass: f64,
+    /// Inverse inertia about the centre of mass, body frame.
+    pub inverse_inertia: Mat3,
 }
 
 impl SphRigidBody {
@@ -289,6 +295,8 @@ impl SphRigidBody {
             com: Vec3::ZERO,
             linear_velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
+            inverse_mass: 0.0,
+            inverse_inertia: Mat3::ZERO,
         }
     }
 

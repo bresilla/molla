@@ -28,6 +28,8 @@ const CRATE_HALF: Vec3 = Vec3::new(0.07, 0.05, 0.07);
 const CRATE_DENSITY: f64 = 200.0;
 /// DFSPH substeps per 1/30 s frame, each one coupled RigidWorld step.
 const SUBSTEPS: u32 = 32;
+/// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
+const FALLBACKS: f64 = 1.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
 const LOOK: Look = Look {
@@ -310,6 +312,16 @@ impl Scene for DamBreak {
             "compression      {:6.3} %",
             self.compression * 100.0
         ));
+        let coupling = self.sim.coupling_stats();
+        let steps = coupling.steps.max(1) as f64;
+        canvas.text(format!(
+            "coupling rounds  {:6.2} /substep",
+            coupling.rounds as f64 / steps
+        ));
+        canvas.text(format!("out of rounds    {:6}", coupling.fallbacks));
+        canvas.text(format!("restarted rounds {:6}", coupling.restarts));
+        canvas.text(format!("refused rounds   {:6}", coupling.refused));
+        canvas.text(format!("stopped rounds   {:6}", coupling.stops));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -328,6 +340,7 @@ impl Scene for DamBreak {
 
     fn checks(&self) -> Vec<Check> {
         let measured = self.measured_bore_speed().unwrap_or(0.0);
+        let coupling = self.sim.coupling_stats();
         let afloat = self
             .crates
             .iter()
@@ -364,6 +377,18 @@ impl Scene for DamBreak {
                 "most density iterations",
                 self.iterations as f64,
                 solver().max_iterations as f64 - 1.0,
+                "",
+            ),
+            Check::at_most(
+                "substeps out of coupling rounds",
+                coupling.fallbacks as f64 * 100.0 / coupling.steps.max(1) as f64,
+                FALLBACKS,
+                "%",
+            ),
+            Check::at_most(
+                "stopped rounds asked about",
+                coupling.stops_asked as f64,
+                0.0,
                 "",
             ),
             Check::at_least(
