@@ -318,7 +318,9 @@ impl Scene for WreckingBall {
             };
             canvas.capsule(end(-1.0), end(1.0), LINK_RADIUS, color);
         }
-        canvas.ball(self.position(self.ball), BALL_RADIUS, palette::VIOLET);
+        canvas.hero(|canvas| {
+            canvas.ball(self.position(self.ball), BALL_RADIUS, palette::VIOLET);
+        });
         let shades = [
             palette::CORAL,
             palette::mix(palette::CORAL, palette::AMBER, 0.7),

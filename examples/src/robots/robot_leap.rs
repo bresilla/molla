@@ -675,10 +675,12 @@ impl Scene for Leaper {
                 canvas.polyline(&flight.trace, 0.005, palette::TEAL);
             }
         }
-        quadruped_walk::draw_trunk(canvas, self.robot.trunk_pose());
-        for i in 0..self.robot.legs.len() {
-            quadruped_walk::draw_leg(canvas, &self.robot, i);
-        }
+        canvas.hero(|canvas| {
+            quadruped_walk::draw_trunk(canvas, self.robot.trunk_pose());
+            for i in 0..self.robot.legs.len() {
+                quadruped_walk::draw_leg(canvas, &self.robot, i);
+            }
+        });
         for leg in &self.robot.legs {
             if leg.standing && leg.force.y > 1.0 {
                 kit::arrow(

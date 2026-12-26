@@ -41,6 +41,9 @@ camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` an
 `outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
 ramps and banks, and `canvas.relief = true` leaves out the level floor. A bed or seabed the scene
 draws in another way goes inside `canvas.ground(|canvas| ...)`: it then does not count as subject.
+What the scene is about can go inside `canvas.hero(|canvas| ...)`, in one or more calls: the report
+then also gives the height of these parts alone and prints `CROPPED HERO` or `HIDDEN HERO` when more
+than 5 % of them lies beyond the edge or behind the text for half a second.
 
 `canvas.panel` puts a chart beside the 3-D view. Plots have a pale ground; `sheet::Sheet` and
 `Panel::scatter` deepen line, dot and text colours that would be too pale on it, and draw curves

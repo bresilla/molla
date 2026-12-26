@@ -171,6 +171,8 @@ pub struct Canvas {
     pub relief: bool,
     /// Ranges of `triangles` that are not the subject: ground, trails, paths and theory.
     pub notes: Vec<Range<usize>>,
+    /// Ranges of `triangles` that the scene is about.
+    pub heroes: Vec<Range<usize>>,
     /// Sets of value lines the panel keeps room for, whatever `hud` holds.
     pub reserved: Vec<Vec<String>>,
 }
@@ -193,6 +195,15 @@ impl Canvas {
         draw(self);
         self.notes.truncate(notes);
         self.notes.push(first..self.triangles.len());
+    }
+
+    /// Draw with `draw` what the scene is about. The framing report then also measures these parts
+    /// alone; without a call it covers only everything drawn.
+    pub fn hero(&mut self, draw: impl FnOnce(&mut Self)) {
+        let (first, heroes) = (self.triangles.len(), self.heroes.len());
+        draw(self);
+        self.heroes.truncate(heroes);
+        self.heroes.push(first..self.triangles.len());
     }
 
     /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
@@ -221,6 +232,7 @@ impl Canvas {
             tile: self.tile,
             relief: self.relief,
             notes: self.notes.clone(),
+            heroes: self.heroes.clone(),
             reserved: self.reserved.clone(),
         }
     }

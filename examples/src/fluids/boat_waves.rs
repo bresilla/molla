@@ -441,7 +441,7 @@ impl Scene for Boat {
             inside,
             palette::LIME,
         );
-        self.draw_hull(canvas);
+        canvas.hero(|canvas| self.draw_hull(canvas));
         let water = &self.fluid.water;
         water::draw_water(canvas, &LOOK, &water.positions, &water.velocities);
         let k = wavenumber(TAU / PERIOD, DEPTH);

@@ -557,10 +557,12 @@ impl Scene for Stacking {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
         self.draw_tractor(canvas);
-        self.draw_loader(canvas);
-        for k in 0..3 {
-            self.draw_bale(canvas, k);
-        }
+        canvas.hero(|canvas| {
+            self.draw_loader(canvas);
+            for k in 0..3 {
+                self.draw_bale(canvas, k);
+            }
+        });
         let samples = self.world.wheels.samples(&self.world.scene);
         let axle = |range: std::ops::Range<usize>| -> f64 {
             self.tractor.vehicle.wheels[range]
