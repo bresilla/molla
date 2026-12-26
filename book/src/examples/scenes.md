@@ -159,6 +159,21 @@ the JIS standard silk fabric, 6.2 N/m (Nakajima and Miura 2013, JARQ 47(2), tabl
 and only its warp and weft edges carry the stretch cap. Its diagonal edges stretch by about 11 %
 while it drapes. That is shear, which real silk hardly resists, not a missed cap.
 
+The membrane decides how stiff a sheet looks. This is the area each sheet covers seen from above, as
+a share of its own area, measured on the CPU with 65 by 65 nodes, each sheet alone; a smaller share
+means a softer drape. The solver's stretch cap is 3 % in the first row and 2.5 % in the others.
+
+| Iterations per step | Stiff, at 0.75 s | Silk, at 0.75 s | Stiff, at 1.25 s | Silk, at 1.25 s |
+|---|---|---|---|---|
+| 9 | 0.67 | 0.64 | 0.34 | 0.26 |
+| 20 | 0.67 | 0.62 | 0.36 | 0.27 |
+| 60 | 0.68 | not run | not reached | not run |
+
+Compare within a row. More iterations do not bring the stiff sheet closer to the silk. It is not
+fully solved even at 60, where nodes are still up to 6600 m/s^2 out of balance, so its converged
+shape is not known. Too few iterations slow a stiff sheet's fall as well: a high thread stiffness
+needs many more of them than a soft thread with a stretch cap.
+
 ## Long scenes
 
 `twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
