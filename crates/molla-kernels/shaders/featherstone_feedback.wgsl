@@ -42,8 +42,10 @@ fn prepare_drive_locks(begin: u32, n: u32, counts: ptr<function, StopCounts>,
     inverse: ptr<function, StopBlocks>) -> bool {
     articulation_drive_locks.count=0u;
     articulation_drive_locks.rank=0u;
-    if !prepare_root_drive_locks(begin,n,counts,inverse) { return false; }
-    if root_drive_locks.enabled || !drive_feedback_requested(begin,n,counts) { return true; }
+    root_drive_locks.enabled=false;
+    if !PARTIAL_LOCK_JOINTS { return true; }
+    let root=root_drive_lock_joint(begin,n);
+    if !drive_feedback_requested(begin,n,counts) { return true; }
     var parents: StopParents;
     var candidates: MixedStopRows;
     var lo: MixedStopBounds;
@@ -53,13 +55,16 @@ fn prepare_drive_locks(begin: u32, n: u32, counts: ptr<function, StopCounts>,
         let j=begin+k;
         parents[k]=-1;
         for (var p=0u;p<k;p++) { if joint_child[begin+p]==joint_parent[j] { parents[k]=i32(p); } }
-        if joint_enabled[j]==0u || (body_flags[u32(joint_child[j])] & 3u)!=0u
-            || (joint_type[j]!=JOINT_BALL && joint_type[j]!=JOINT_D6) { continue; }
-        let locked=mixed_angular_lock_count(j);
-        if locked==0u || locked==3u { continue; }
+        if !root {
+            if joint_enabled[j]==0u || (body_flags[u32(joint_child[j])] & 3u)!=0u
+                || (joint_type[j]!=JOINT_BALL && joint_type[j]!=JOINT_D6) { continue; }
+            let locked=mixed_angular_lock_count(j);
+            if locked==0u || locked==3u { continue; }
+        }
         let q=mixed_joint_rotation(j);
         if !mixed_angular_rows(k,j,q,joint_dof_offset[j],uniforms.dt,&candidates,&lo,&hi,&rows) { return false; }
     }
+    if root { return finish_root_drive_locks(counts,inverse,&candidates,&lo,&hi,rows); }
     for (var r=0u;r<rows;r++) {
         if lo[r]!=hi[r] { continue; }
         let index=articulation_drive_locks.count;
@@ -168,41 +173,29 @@ fn project_drive_locks(n: u32, parents: ptr<function, StopParents>, counts: ptr<
     return true;
 }
 
-fn prepare_root_drive_locks(begin: u32, n: u32, counts: ptr<function, StopCounts>, inverse: ptr<function, StopBlocks>) -> bool {
-    root_drive_locks.enabled=false;
+fn root_drive_lock_joint(begin: u32, n: u32) -> bool {
     if n!=1u || joint_parent[begin]>=0 || joint_enabled[begin]==0u
-        || (joint_type[begin]!=JOINT_BALL && joint_type[begin]!=JOINT_D6) { return true; }
+        || (joint_type[begin]!=JOINT_BALL && joint_type[begin]!=JOINT_D6) { return false; }
     let lock_count=mixed_angular_lock_count(begin);
-    if lock_count==0u || lock_count==3u { return true; }
+    return lock_count!=0u && lock_count!=3u;
+}
+
+fn finish_root_drive_locks(counts: ptr<function, StopCounts>, inverse: ptr<function, StopBlocks>,
+    stops: ptr<function, MixedStopRows>, lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>, rows: u32) -> bool {
     let width=(*counts)[0];
-    let dof=joint_dof_offset[begin];
-    var requested=false;
-    for (var d=0u;d<width;d++) {
-        let mode=joint_target_mode[dof+d];
-        requested=requested || (mode>=TARGET_POS && mode<=TARGET_PV
-            && (uniforms.stable_motor_feedback!=0u || joint_motor_model[dof+d]==1u))
-            || joint_brake[dof+d]>0.0;
-    }
-    if !requested { return true; }
-    let q=mixed_joint_rotation(begin);
-    var stops: MixedStopRows;
-    var lo: MixedStopBounds;
-    var hi: MixedStopBounds;
-    var rows=0u;
-    if !mixed_angular_rows(0u,begin,q,dof,uniforms.dt,&stops,&lo,&hi,&rows) { return false; }
     var gradients: array<array<f32,6>,6>;
     var targets: array<f32,6>;
     var locks=0u;
     for (var row=0u;row<rows;row++) {
-        if lo[row]!=hi[row] { continue; }
+        if (*lo)[row]!=(*hi)[row] { continue; }
         if locks==6u { return false; }
-        gradients[locks]=stops[row].gradient;
-        targets[locks]=lo[row];
+        gradients[locks]=(*stops)[row].gradient;
+        targets[locks]=(*lo)[row];
         locks++;
     }
     if locks==0u { return true; }
     var mobility=(*inverse)[0];
-    if root_response_paired {
+    if ISOLATED_ROOT_JOINTS && root_response_paired {
         for (var i=0u;i<36u;i++) { mobility[i]+=root_inverse_low[i]; }
     }
     var responses: array<array<f32,6>,6>;
@@ -369,7 +362,7 @@ fn apply_joint_compliance(
             let dof = joint_dof_offset[j]+d;
             let c = joint_compliance[dof];
             if c.enabled == 0u { continue; }
-            if c.enabled != 1u || joint_type[j] != JOINT_D6 || (*counts)[k] != 6u
+            if c.enabled != 1u || !MIXED_STOP_JOINTS || joint_type[j] != JOINT_D6 || (*counts)[k] != 6u
                 || !(c.lower <= c.upper) || !(c.lower <= 3.402823e38) || !(c.upper >= -3.402823e38)
                 || !(c.natural_frequency >= 0.0 && c.natural_frequency <= 3.402823e38)
                 || !(c.damping_ratio >= 0.0 && c.damping_ratio <= 3.402823e38) { return false; }

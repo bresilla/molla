@@ -21,6 +21,8 @@ pub mod palette {
     pub const IVORY: Color32 = Color32::from_rgb(232, 234, 238);
     pub const BRICK: Color32 = Color32::from_rgb(196, 98, 72);
     pub const SAND: Color32 = Color32::from_rgb(214, 188, 140);
+    pub const EARTH: Color32 = Color32::from_rgb(112, 82, 58);
+    pub const CROP: Color32 = Color32::from_rgb(70, 108, 48);
 
     /// Distinct colours cycled by index.
     pub const CYCLE: [Color32; 7] = [TEAL, AMBER, VIOLET, CORAL, LIME, SKY, ROSE];
@@ -43,6 +45,72 @@ pub mod palette {
 }
 
 /// Map a Z-up point into the studio's Y-up frame.
+/// One Loop subdivision of a triangle mesh: every triangle splits in four. Edges of two
+/// triangles take Loop's weights; other edges are creases, kept by their own vertices.
+pub fn loop_subdivide(points: &[Vec3], triangles: &[[usize; 3]]) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let n = points.len();
+    let mut index = std::collections::HashMap::with_capacity(2 * triangles.len());
+    let (mut ends, mut opposite): (Vec<[usize; 2]>, Vec<Vec<usize>>) = (Vec::new(), Vec::new());
+    let mut split = Vec::with_capacity(triangles.len());
+    for t in triangles {
+        let mut ids = [0; 3];
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let e = *index.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                ends.push([a, b]);
+                opposite.push(Vec::new());
+                ends.len() - 1
+            });
+            opposite[e].push(t[(k + 2) % 3]);
+            ids[k] = n + e;
+        }
+        split.push(ids);
+    }
+    let (mut ring, mut valence) = (vec![Vec3::ZERO; n], vec![0usize; n]);
+    let (mut rim, mut rims) = (vec![Vec3::ZERO; n], vec![0usize; n]);
+    for (e, &[a, b]) in ends.iter().enumerate() {
+        ring[a] += points[b];
+        ring[b] += points[a];
+        valence[a] += 1;
+        valence[b] += 1;
+        if opposite[e].len() != 2 {
+            rim[a] += points[b];
+            rim[b] += points[a];
+            rims[a] += 1;
+            rims[b] += 1;
+        }
+    }
+    let mut out: Vec<Vec3> = (0..n)
+        .map(|v| match (rims[v], valence[v]) {
+            (0, 0) => points[v],
+            (0, k) => {
+                let beta = if k == 3 {
+                    3.0 / 16.0
+                } else {
+                    3.0 / (8.0 * k as f64)
+                };
+                points[v] * (1.0 - k as f64 * beta) + ring[v] * beta
+            }
+            (2, _) => points[v] * 0.75 + rim[v] * 0.125,
+            _ => points[v],
+        })
+        .collect();
+    for (e, &[a, b]) in ends.iter().enumerate() {
+        out.push(match opposite[e][..] {
+            [c, d] => (points[a] + points[b]) * 0.375 + (points[c] + points[d]) * 0.125,
+            _ => (points[a] + points[b]) * 0.5,
+        });
+    }
+    let faces = triangles
+        .iter()
+        .zip(&split)
+        .flat_map(|(t, &[ab, bc, ca])| {
+            [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]]
+        })
+        .collect();
+    (out, faces)
+}
+
 pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
 }
@@ -254,6 +322,12 @@ impl Canvas {
         }
     }
 
+    /// Cloth surface drawn once Loop-subdivided, smooth-shaded and seen from both sides.
+    pub fn fabric(&mut self, points: &[Vec3], triangles: &[[usize; 3]], color: Color32) {
+        let (points, triangles) = loop_subdivide(points, triangles);
+        self.surface(&points, &triangles, color);
+    }
+
     /// Thin tube through a polyline.
     pub fn polyline(&mut self, points: &[Vec3], radius: f64, color: Color32) {
         for pair in points.windows(2) {
@@ -264,9 +338,115 @@ impl Canvas {
     }
 }
 
-const BACKDROP: Color32 = Color32::from_rgb(15, 21, 31);
+/// Fill behind the image panels, and of the text cards at partial opacity.
+const CARD: Color32 = Color32::from_rgb(20, 24, 32);
+const TITLE_TEXT: Color32 = Color32::from_rgb(250, 251, 253);
+const BODY_TEXT: Color32 = Color32::from_rgb(214, 221, 231);
+const HUD_TEXT: Color32 = Color32::from_rgb(158, 236, 230);
+/// Distance of the text cards from the picture edges.
+const MARGIN: f32 = 32.0;
 
-/// Paint one example frame: shaded scene on the grid floor, caption and HUD.
+/// Words written in capitals in a title.
+const ACRONYMS: [(&str, &str); 20] = [
+    ("2d", "2D"),
+    ("3d", "3D"),
+    ("abs", "ABS"),
+    ("cg", "CG"),
+    ("cpu", "CPU"),
+    ("dof", "DOF"),
+    ("fem", "FEM"),
+    ("gpu", "GPU"),
+    ("hst", "HST"),
+    ("ik", "IK"),
+    ("ilqr", "iLQR"),
+    ("imu", "IMU"),
+    ("lidar", "LiDAR"),
+    ("lqr", "LQR"),
+    ("mpc", "MPC"),
+    ("mu", "mu"),
+    ("osc", "OSC"),
+    ("pid", "PID"),
+    ("pto", "PTO"),
+    ("vbd", "VBD"),
+];
+
+/// Example name in plain words: `arm_ik` reads "Arm IK".
+pub fn plain_title(name: &str) -> String {
+    let words: Vec<String> = name
+        .split('_')
+        .enumerate()
+        .map(|(i, word)| {
+            if let Some((_, known)) = ACRONYMS.iter().find(|(key, _)| *key == word) {
+                return (*known).to_string();
+            }
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(first) if i == 0 => first.to_uppercase().chain(letters).collect(),
+                _ => word.to_string(),
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// Text lines on a translucent rounded card with one corner at `corner`, wrapped to `width`.
+fn card(
+    painter: &egui::Painter,
+    corner: egui::Pos2,
+    anchor: Align2,
+    width: f32,
+    lines: Vec<(&str, FontId, Color32)>,
+) {
+    const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
+    const GAP: f32 = 5.0;
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|(text, font, colour)| {
+            (
+                painter.layout(text.to_string(), font, colour, width - 2.0 * PAD.x),
+                colour,
+            )
+        })
+        .collect();
+    let size = lines.iter().fold(egui::vec2(0.0, -GAP), |size, (line, _)| {
+        egui::vec2(size.x.max(line.size().x), size.y + line.size().y + GAP)
+    });
+    let rect = anchor.anchor_size(corner, size + 2.0 * PAD);
+    let [r, g, b, _] = CARD.to_array();
+    painter.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(r, g, b, 196));
+    let mut at = rect.min + PAD;
+    for (line, colour) in lines {
+        let height = line.size().y;
+        painter.galley(at, line, colour);
+        at.y += height + GAP;
+    }
+}
+
+/// Font size for a HUD of `lines` lines: 23 px up to five, then 1.5 px less per line, down to 16 px.
+fn line_size(lines: usize) -> f32 {
+    (23.0 - 1.5 * lines.saturating_sub(5) as f32).max(16.0)
+}
+
+/// Font size of the HUD: smaller for many or long lines, never below a readable size.
+fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
+    let widest = |size: f32| {
+        lines
+            .iter()
+            .map(|line| {
+                let font = FontId::monospace(size);
+                painter
+                    .layout_no_wrap(line.clone(), font, HUD_TEXT)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+    };
+    let tallest = line_size(lines.len());
+    let fitted = tallest * ((width - 40.0) / widest(tallest).max(1.0)).min(1.0);
+    fitted.max(16.0)
+}
+
+/// Paint one example frame: scene on the studio floor lit from `sun`, caption and HUD.
 pub fn paint(
     ui: &mut egui::Ui,
     title: &str,
@@ -274,66 +454,132 @@ pub fn paint(
     camera: &Camera,
     canvas: Canvas,
     time: f64,
+    sun: Vec3,
 ) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
-    painter.rect_filled(rect, 0.0, BACKDROP);
     let (view, panels) = if canvas.panels.is_empty() {
         (rect, None)
     } else {
         let split = rect.left() + rect.width() * 0.5;
         let (view, mut right) = rect.split_left_right_at_x(split);
+        painter.rect_filled(right, 0.0, CARD);
         right.min.y += 24.0;
         right.max.y -= 56.0;
         right.max.x -= 24.0;
         (view, Some(right))
     };
-    crate::render::studio::paint_gallery(&painter, camera, view, canvas.triangles);
+    crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    let share = if panels.is_some() { 1.0 } else { 0.72 };
+    let width = (view.width() - 2.0 * MARGIN) * share;
+    let inner = view.shrink(MARGIN);
+    let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
+    if !about.is_empty() {
+        caption.push((about, FontId::proportional(22.0), BODY_TEXT));
+    }
+    card(&painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
+    if !canvas.hud.is_empty() {
+        let font = FontId::monospace(hud_size(&painter, &canvas.hud, width));
+        let lines = canvas
+            .hud
+            .iter()
+            .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
+            .collect();
+        card(
+            &painter,
+            inner.left_bottom(),
+            Align2::LEFT_BOTTOM,
+            width,
+            lines,
+        );
+    }
     if let Some(area) = panels {
         panel::paint(ui, &painter, &canvas.panels, area);
     }
-    let left = rect.left_top() + egui::vec2(48.0, 40.0);
-    painter.text(
-        left,
-        Align2::LEFT_TOP,
-        title,
-        FontId::proportional(40.0),
-        Color32::from_rgb(238, 242, 248),
-    );
-    painter.text(
-        left + egui::vec2(2.0, 52.0),
-        Align2::LEFT_TOP,
-        about,
-        FontId::proportional(20.0),
-        Color32::from_rgb(168, 180, 198),
-    );
-    for (i, line) in canvas.hud.iter().enumerate() {
+    let clock = format!("molla   t = {time:5.2} s");
+    if panels.is_some() {
         painter.text(
-            left + egui::vec2(2.0, 92.0 + 26.0 * i as f32),
-            Align2::LEFT_TOP,
+            rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
+            Align2::RIGHT_BOTTOM,
+            clock,
+            FontId::monospace(20.0),
+            BODY_TEXT,
+        );
+    } else {
+        let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
+        card(
+            &painter,
+            inner.right_bottom(),
+            Align2::RIGHT_BOTTOM,
+            width,
             line,
-            FontId::monospace(18.0),
-            Color32::from_rgb(140, 214, 214),
         );
     }
-    painter.text(
-        rect.right_bottom() + egui::vec2(-48.0, -36.0),
-        Align2::RIGHT_BOTTOM,
-        format!("molla examples   t = {time:5.2} s"),
-        FontId::monospace(18.0),
-        Color32::from_rgb(120, 132, 150),
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn titles_read_as_plain_words() {
+        assert_eq!(plain_title("arm_ik"), "Arm IK");
+        assert_eq!(plain_title("sand_impact_large"), "Sand impact large");
+        assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
+    }
+
+    #[test]
+    fn long_huds_use_smaller_text() {
+        assert_eq!(line_size(1), 23.0);
+        assert_eq!(line_size(5), 23.0);
+        assert_eq!(line_size(9), 17.0);
+        assert_eq!(line_size(30), 16.0);
+    }
+
     fn outward(canvas: &Canvas, centre: Vec3) -> bool {
         canvas.triangles.iter().all(|t| {
             let n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]);
             n.length() < 1e-12 || n.dot((t.p[0] + t.p[1] + t.p[2]) / 3.0 - centre) > -1e-12
         })
+    }
+
+    /// A flat grid subdivides in its plane, its interior vertices stay put and it has four
+    /// times the triangles; a 128 by 128 grid takes the time printed.
+    #[test]
+    fn loop_subdivision_keeps_a_flat_grid_in_place() {
+        let grid = |nodes: usize| {
+            let points: Vec<Vec3> = (0..nodes * nodes)
+                .map(|k| Vec3::new((k % nodes) as f64, 0.0, (k / nodes) as f64))
+                .collect();
+            let mut triangles = Vec::new();
+            for j in 0..nodes - 1 {
+                for i in 0..nodes - 1 {
+                    let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                        .map(|(x, y)| y * nodes + x);
+                    triangles.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+            (points, triangles)
+        };
+        let (points, triangles) = grid(9);
+        let (fine, faces) = loop_subdivide(&points, &triangles);
+        assert_eq!(faces.len(), 4 * triangles.len());
+        assert!(fine.iter().all(|p| p.y.abs() < 1e-12));
+        for j in 1..8 {
+            for i in 1..8 {
+                let v = j * 9 + i;
+                assert!(fine[v].distance(points[v]) < 1e-12, "vertex {v} moved");
+            }
+        }
+        let (points, triangles) = grid(128);
+        let start = std::time::Instant::now();
+        let (_, faces) = loop_subdivide(&points, &triangles);
+        eprintln!(
+            "128 by 128 grid: {} triangles subdivided to {} in {:.1} ms",
+            triangles.len(),
+            faces.len(),
+            start.elapsed().as_secs_f64() * 1e3
+        );
     }
 
     #[test]

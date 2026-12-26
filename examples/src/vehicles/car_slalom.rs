@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "car_slalom",
-    about: "Rear-drive car with Magic Formula 6.1 tyres weaving through a cone slalom at 13 m/s (molla-vehicle driveline, Ackermann steering, WheelForces).",
+    about: "A rear-drive car weaves through a row of cones at 13 m/s.",
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 15.0, 2.35, 0.42)),
     seconds: 12.0,
@@ -192,7 +192,7 @@ impl Scene for Slalom {
         for i in i0 - 6..=i0 + 6 {
             for j in j0 - 5..=j0 + 5 {
                 let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
+                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
                 canvas.quad(
                     [
                         Vec3::new(x, 0.0, z),

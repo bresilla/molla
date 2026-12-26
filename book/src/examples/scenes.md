@@ -8,6 +8,7 @@ most) at 30 frames per second, checks its own physical invariants and can record
 molla-examples list [--topic T] [--names]
 molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
 molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
+molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 molla-examples run NAME
 ```
 
@@ -24,9 +25,19 @@ Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper can
 the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
 
 `--zoom-out K` records from K times the scene's camera distance, for checking far-field
-rendering such as ground markings over the floor. The renderer draws the gallery floor with
+rendering such as ground markings over the floor. The renderer draws the studio floor with
 a depth bias, so it loses depth ties to anything drawn on it or just above it at every
 distance, and scenes draw ground markings at y = 0.
+
+`still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
+print how much of the picture the subject fills, and `record` says how far to move the
+camera when the subject is small. Aim for at least half the picture height.
+
+Scenes are drawn in a pale studio with a metre grid floor. The key light stands to the left
+of the camera, set up for the middle of its path, with soft light from above and a bounce
+from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
+sit at the bottom left. Colours reach the screen close to the values the scene gives them, so
+mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
@@ -62,6 +73,7 @@ Each scene adds its own invariants:
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
+| `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
@@ -76,6 +88,16 @@ Each scene adds its own invariants:
 | `radar_traffic` | RigidWorld + Radar | lead car detected in >= 90 % of frames, range error <= 0.3 m, speed error <= 0.25 m/s; oncoming car detected in >= 30 frames, speed error <= 0.25 m/s |
 | `ultrasonic_barn` | RigidWorld + SingleBeam | halt gap within 50 mm of the 1 m stop distance; front range within 20 mm of the gate gap once the gate is nearer than 1.8 m |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
+| `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
+| `gripper_pick` | RigidWorld | a grasp at 70 % of m g / (2 mu) lifts nothing; pad impulse = weight and momentum change within 2 %; friction <= 75 % of the cone; parts placed within 3 mm and 1 deg |
+| `robot_sorting_cell` | RigidWorld | all six boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
+| `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
+| `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
+| `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
+| `parallel_robot` | RigidWorld | platform tracking error <= 1.5 mm; ball-joint loop gap <= 0.5 mm; platform tilt <= 0.2 deg; motor angles on the closed-form inverse kinematics within 0.1 deg |
+| `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
+| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
+| `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16

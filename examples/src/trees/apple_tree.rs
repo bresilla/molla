@@ -646,7 +646,7 @@ pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Er
     if !grip_force.is_finite() || !(1.0..=20.0).contains(&grip_force) {
         return Err("grip force must be 1..20 N".into());
     }
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     eprintln!("Apple tree physics adapter: {:?}", engine.adapter_info());
     if args.iter().any(|a| a == "--probe-release-gap") {
         apple_showcase_probe::released_sequence(&engine)?;

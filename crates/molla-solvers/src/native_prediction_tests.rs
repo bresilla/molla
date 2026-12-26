@@ -304,7 +304,7 @@ fn native_prediction_drift_gpu_contract() {
         assert_eq!(transfers.readback_bytes, 0);
         assert!(!transfers.overflowed);
         let dispatches = dispatches.finish();
-        assert_eq!(dispatches.encoded_dispatches, 5);
+        assert_eq!(dispatches.encoded_dispatches, 6);
         assert!(!dispatches.overflowed);
         assert_eq!(before.buffers.read(), after.buffers.read());
         if step >= 2 {

@@ -6,21 +6,21 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_wheel",
-    about: "Wheel C of Agarwal et al. 2019 driven at 30% slip under 130 N through medium sand, in the plane-strain slab of their MPM (molla-granular bodies).",
-    look_for: "a rut with bent layers below it and a bow wave ahead; load and sinkage checked against the measured point of the paper. Torque and pull are shown, not checked: the known gap of make test-granular-agarwal, torque 5.35 N m against the measured 7.16 N m (1.81 N m off, past the paper's own 1.76 N m error bound) and pull -12 N where +18 N was measured.",
+    about: "Wheel C of Agarwal et al. 2019 at 30% slip and 130 N in medium sand, 2x slow motion.",
+    look_for: "a rut with bent layers below it and a bow wave ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. Checked like for like against the paper's MPM at this slip: our error to the measured mean may be no larger than theirs on pull, torque and sinkage, with the load within 10%. Over the nine slips of make test-granular-agarwal our mean error is 8.68 N, 0.97 N m and 4.46 mm against their 9.74 N, 1.17 N m and 3.45 mm (Table 5), like for like at their 5 mm cell: torque better than their simulation and sinkage worse, while the 1.06 N lead on pull is within the grid error, as halving the cell on a slab moves pull by 4.7 N.",
     view: View::Orbit {
-        start: camera([0.58, 0.12, 0.02], 1.25, 3.5, 0.25),
+        start: camera([0.3, 0.16, 0.0], 0.55, 3.5, 0.3),
         rate: 0.03,
     },
-    seconds: 5.0,
+    seconds: 5.37,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
 };
 
 const CELL: f32 = 0.005;
-const SLAB: f32 = 8.0 * CELL;
-const LENGTH: f32 = 1.15;
+const HALF_BIN: f32 = 0.2;
+const LENGTH: f32 = 0.75;
 const BED: f32 = 0.16;
 const BANDS: u32 = 4;
 const RADIUS: f32 = 0.13;
@@ -29,17 +29,16 @@ const LOAD: f32 = 130.0;
 const SLIP: f32 = 0.3;
 const SPEED: f32 = 0.15;
 const START: f32 = 0.18;
-const AVERAGE_FRAMES: usize = 36;
+const SLOW: f64 = 2.0;
+/// Drive frames of 1/60 s averaged into the report: the last 1.2 s.
+const AVERAGE_FRAMES: usize = 72;
 
-/// Wheel C on medium sand at 130 N and slip 0.3, mean and one standard
-/// deviation of Fig. 11 of arXiv:1901.10667 (Agarwal et al. 2019): pull (N),
-/// torque (N m) and sinkage (mm).
-const MEASURED_PULL: (f64, f64) = (18.06, 1.39);
-const MEASURED_TORQUE: (f64, f64) = (7.16, 0.11);
-const MEASURED_SINKAGE: (f64, f64) = (17.90, 5.58);
-
-/// 1.5 times the mean absolute error of the paper's own MPM at 130 N (Table 5).
-const SINKAGE_BOUND: f64 = 1.5 * 3.45;
+/// Wheel C on medium sand at 130 N and slip 0.3 from Fig. 11 of
+/// arXiv:1901.10667 (Agarwal et al. 2019): the measured mean and the
+/// paper's MPM, as pull (N), torque (N m) and sinkage (mm).
+const MEASURED: [f64; 3] = [18.06, 7.16, 17.90];
+const PAPER_MPM: [f64; 3] = [2.14, 5.90, 14.27];
+const QUANTITIES: [(&str, &str); 3] = [("pull", "N"), ("torque", "N m"), ("sinkage", "mm")];
 
 struct WheelScene {
     sand: Sand,
@@ -49,30 +48,32 @@ struct WheelScene {
     reports: Vec<WheelReport>,
 }
 
-/// Medium sand of `make test-granular-agarwal`: friction angle fitted to the
-/// zero-slip sinkage at a 5 mm grid, Young's modulus raised 16 times.
+/// Medium sand of `make test-granular-agarwal`: friction angle fitted in the
+/// bin to the zero-slip sinkage at a 5 mm grid, Young's modulus raised 16
+/// times.
 fn medium_sand() -> GranularMaterial {
     GranularMaterial {
         density: 1560.0,
-        friction_angle: 21.75,
+        friction_angle: 24.4,
         youngs: GranularMaterial::dry_sand().youngs * 16.0,
         ..GranularMaterial::dry_sand()
     }
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let mut cfg = GranularConfig::new([0.0; 3], [LENGTH, BED + 2.0 * RADIUS + 0.03, SLAB]);
+    let mut cfg = GranularConfig::new([0.0; 3], [LENGTH, BED + 2.0 * RADIUS + 0.03, HALF_BIN])
+        .with_mirror(2, 0);
     cfg.cell_size = CELL;
     cfg.wall_friction = 0.0;
     cfg.floor_friction = 0.5;
-    cfg.max_particles = (LENGTH * BED * SLAB / (0.5 * CELL).powi(3) * 1.05) as u32 + 4096;
+    cfg.max_particles = (LENGTH * BED * HALF_BIN / (0.5 * CELL).powi(3) * 1.05) as u32 + 4096;
     let mut sand = Sand::new(cfg, medium_sand())?;
     let band = BED / BANDS as f32;
     for b in 0..BANDS {
         let y = b as f32 * band;
         sand.world.spawn_box(
             [0.0, y, 0.0],
-            [LENGTH, y + band, SLAB],
+            [LENGTH, y + band, HALF_BIN],
             MaterialId(0),
             b % 2,
             [0.0; 3],
@@ -88,8 +89,8 @@ fn build() -> Result<Box<dyn Scene>> {
     let surface = heights[..top].iter().sum::<f32>() / top as f32;
     let wheel = DrivenWheel {
         radius: RADIUS,
-        width: SLAB + 4.0 * CELL,
-        load: LOAD * SLAB / WIDTH,
+        width: WIDTH,
+        load: 0.5 * LOAD,
         forward_speed: SPEED,
         slip: SLIP,
         friction: 0.55,
@@ -97,7 +98,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let gravity = sand.world.config().gravity[1];
     let id = sand
         .world
-        .add_body(wheel.body([START, surface, 0.5 * SLAB], gravity))?;
+        .add_body(wheel.body([START, surface, 0.0], gravity))?;
     Ok(Box::new(WheelScene {
         sand,
         wheel,
@@ -112,14 +113,14 @@ impl WheelScene {
         self.sand.world.body(self.id).map(|b| b.collider)
     }
 
-    /// Mean report over the last `AVERAGE_FRAMES` frames, scaled from the
-    /// slab to the full wheel width.
+    /// Mean report over the last `AVERAGE_FRAMES` frames, doubled from the
+    /// half wheel in the domain to the whole wheel.
     fn mean(&self) -> Option<WheelReport> {
         let tail = &self.reports[self.reports.len().saturating_sub(AVERAGE_FRAMES)..];
         if tail.is_empty() {
             return None;
         }
-        let scale = WIDTH / SLAB / tail.len() as f32;
+        let scale = 2.0 / tail.len() as f32;
         let sum = |f: fn(&WheelReport) -> f32| tail.iter().map(f).sum::<f32>();
         Some(WheelReport {
             drawbar_pull: scale * sum(|r| r.drawbar_pull),
@@ -129,11 +130,20 @@ impl WheelScene {
             ..tail[tail.len() - 1]
         })
     }
+
+    /// Pull (N), torque (N m) and sinkage (mm) of the mean report.
+    fn steady(m: &WheelReport) -> [f64; 3] {
+        [
+            f64::from(m.drawbar_pull),
+            f64::from(m.driving_torque),
+            1e3 * f64::from(m.sinkage),
+        ]
+    }
 }
 
 impl Scene for WheelScene {
     fn step(&mut self, dt: f64) -> Result<()> {
-        self.sand.step(dt)?;
+        self.sand.step(dt / SLOW)?;
         let body = self.sand.world.body(self.id).ok_or("wheel body")?;
         let load = self.sand.world.body_load(self.id).ok_or("wheel load")?;
         self.reports
@@ -147,42 +157,30 @@ impl Scene for WheelScene {
             return;
         };
         let half = 0.5 * f64::from(self.wheel.width);
-        let centre = Vec3::new(
-            f64::from(c.position[0]),
-            f64::from(c.position[1]),
-            f64::from(c.position[2]),
-        );
+        let centre = Vec3::new(f64::from(c.position[0]), f64::from(c.position[1]), 0.0);
         let r = f64::from(self.wheel.radius);
-        canvas.cylinder(
-            centre - Vec3::Z * half,
-            centre + Vec3::Z * half,
-            r,
-            palette::GRAPHITE,
-        );
+        canvas.focus = Some(Vec3::new(centre.x - 1.2 * r, f64::from(self.surface), 0.0));
+        canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::STEEL);
         let spin = Quat::from_array(c.rotation.map(f64::from))
             * Quat::from_rotation_x(std::f64::consts::FRAC_PI_2).inverse();
         for k in 0..3 {
             let turn = spin * Quat::from_rotation_z(f64::from(k) * std::f64::consts::FRAC_PI_3);
             canvas.cuboid(
-                Transform::new(centre - Vec3::Z * (half + 0.002), turn),
+                Transform::new(centre - Vec3::Z * 0.002, turn),
                 Vec3::new(0.92 * r, 0.004, 0.0015),
                 palette::AMBER,
             );
         }
+        canvas.text(format!("slow motion x{SLOW}, {LOAD:.0} N, slip {SLIP:.2}"));
         if let Some(m) = self.mean() {
-            canvas.text(format!(
-                "{LOAD:.0} N, slip {SLIP:.2}: sinkage {:5.1} mm (measured {:.1} +/- {:.1}), torque {:5.2} N m (measured {:.2} +/- {:.2})",
-                1e3 * m.sinkage,
-                MEASURED_SINKAGE.0,
-                MEASURED_SINKAGE.1,
-                m.driving_torque,
-                MEASURED_TORQUE.0,
-                MEASURED_TORQUE.1
-            ));
-            canvas.text(format!(
-                "pull {:+6.1} N (measured {:+.1} +/- {:.1}), load {:5.1} N",
-                m.drawbar_pull, MEASURED_PULL.0, MEASURED_PULL.1, m.normal_load
-            ));
+            let ours = Self::steady(&m);
+            for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+                canvas.text(format!(
+                    "{name} {:+7.2} {unit}  measured {:+7.2}  paper MPM {:+7.2}",
+                    ours[q], MEASURED[q], PAPER_MPM[q]
+                ));
+            }
+            canvas.text(format!("load {:5.1} N", m.normal_load));
         }
     }
 
@@ -198,19 +196,21 @@ impl Scene for WheelScene {
         let Some(m) = self.mean() else {
             return vec![Check::at_most("wheel never stepped", 1.0, 0.0, "")];
         };
-        vec![
-            Check::at_most(
-                "normal load error",
-                100.0 * (f64::from(m.normal_load) / f64::from(LOAD) - 1.0).abs(),
-                10.0,
-                "%",
-            ),
-            Check::at_most(
-                "sinkage off the measured mean",
-                (1e3 * f64::from(m.sinkage) - MEASURED_SINKAGE.0).abs(),
-                SINKAGE_BOUND,
-                "mm",
-            ),
-        ]
+        let ours = Self::steady(&m);
+        let mut checks = vec![Check::at_most(
+            "normal load error",
+            100.0 * (f64::from(m.normal_load) / f64::from(LOAD) - 1.0).abs(),
+            10.0,
+            "%",
+        )];
+        for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+            checks.push(Check::at_most(
+                format!("{name} error, at most the paper MPM's"),
+                (ours[q] - MEASURED[q]).abs(),
+                (PAPER_MPM[q] - MEASURED[q]).abs(),
+                unit,
+            ));
+        }
+        checks
     }
 }

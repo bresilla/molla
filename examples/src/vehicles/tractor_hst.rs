@@ -6,9 +6,9 @@ use molla_vehicle::{Coupling, Driveline, Gear, Gearbox, Hydrostatic};
 
 pub const SPEC: Spec = Spec {
     name: "tractor_hst",
-    about: "Tractor on a hydrostatic transmission: a variable pump on the crank feeds a fixed motor on the axles through a closed oil loop with leakage, compliance and a relief valve; the driver only moves the pump stroke lever (molla-vehicle Hydrostatic, molla-solvers VehicleInput::stroke).",
+    about: "A tractor with a hydraulic drive: one lever moves it forward, brakes it and backs it up.",
     look_for: "lever forward: the tractor pulls away and settles at the speed the pump flow less the leakage gives the motor, with no gear change; lever back through zero: the loop pressure swings negative to the relief valve and brakes the tractor on the oil alone at the relief deceleration, then backs it up at the same speed; lever at zero: it stops and stays stopped with no brakes.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 14.0, 1.6, 0.5)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 1.9, 0.42)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -207,7 +207,7 @@ impl Scene for Shuttle {
         let (x0, x1) = (at.x - 40.0, at.x + 40.0);
         for k in -14..=14 {
             let z = k as f64 * row;
-            let shade = if k % 2 == 0 { 0.35 } else { 0.5 };
+            let shade = if k % 2 == 0 { 0.0 } else { 0.3 };
             canvas.quad(
                 [
                     Vec3::new(x0, 0.0, z - 0.5 * row),
@@ -216,7 +216,7 @@ impl Scene for Shuttle {
                     Vec3::new(x0, 0.0, z + 0.5 * row),
                 ],
                 Vec3::new(at.x, -1.0, z),
-                palette::mix(palette::LIME, palette::GRAPHITE, shade),
+                palette::mix(palette::CROP, palette::EARTH, shade),
             );
         }
         for x in [self.start.x, self.start.x + self.furthest] {

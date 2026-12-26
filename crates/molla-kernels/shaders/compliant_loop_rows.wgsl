@@ -17,19 +17,16 @@ struct Row {
 @group(0) @binding(4) var<storage, read> position_residues: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> rows: array<Row>;
 @group(0) @binding(6) var<storage, read_write> status: atomic<u32>;
-@group(0) @binding(7) var<storage, read_write> rounding: array<atomic<u32>>;
+@group(0) @binding(7) var<storage, read_write> rounding: array<u32>;
 @group(0) @binding(8) var<storage, read> body_rotations: array<QuaternionPair>;
-var<workgroup> wg_rounding: array<atomic<u32>, 64>;
+var<private> round_key: u32;
 
-fn rounded(slot: u32, value: f32) -> f32 {
-    atomicStore(&wg_rounding[slot],bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&wg_rounding[slot]));
-}
+fn rounded(_slot: u32, value: f32) -> f32 { return opaque_round(round_key, value); }
 fn two_sum(slot: u32, a: f32, b: f32) -> vec2<f32> {
     let sum = rounded(slot,a+b);
     let virtual_b = rounded(slot,sum-a);
     let virtual_a = rounded(slot,sum-virtual_b);
-    return vec2<f32>(sum,(a-virtual_a)+(b-virtual_b));
+    return vec2<f32>(sum,rounded(slot,a-virtual_a)+rounded(slot,b-virtual_b));
 }
 
 fn rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
@@ -56,12 +53,10 @@ fn anchor(slot: u32, body: i32, frame: Transform, frame_residue: vec3<f32>) -> m
 }
 
 @compute @workgroup_size(64)
-fn evaluate_rows(
-    @builtin(global_invocation_id) id: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
+fn evaluate_rows(@builtin(global_invocation_id) id: vec3<u32>) {
     let slot = id.x;
     if slot >= arrayLength(&requests) { return; }
+    round_key = rounding[slot];
     rows[slot] = Row(vec4<i32>(0),vec4<f32>(0.0),vec4<f32>(0.0),vec4<f32>(0.0),vec4<f32>(0.0),vec4<f32>(0.0));
     if atomicLoad(&status) != 0u { return; }
     let request = requests[slot];
@@ -73,22 +68,22 @@ fn evaluate_rows(
         || request.metadata.w < 0 || request.metadata.w > 3 {
         atomicOr(&status,32768u); return;
     }
-    let a = anchor(lane,parent,request.parent_frame,request.parent_position_residue.xyz);
-    let b = anchor(lane,child,request.child_frame,request.child_position_residue.xyz);
+    let a = anchor(slot,parent,request.parent_frame,request.parent_position_residue.xyz);
+    let b = anchor(slot,child,request.child_frame,request.child_position_residue.xyz);
     var delta = vec3<f32>(0.0);
     for (var axis = 0u; axis < 3u; axis++) {
-        let difference = two_sum(lane,b[0][axis],-a[0][axis]);
-        let low_difference = rounded(lane,b[1][axis]-a[1][axis]);
-        let low = rounded(lane,difference.y+low_difference);
-        delta[axis] = rounded(lane,difference.x+low);
+        let difference = two_sum(slot,b[0][axis],-a[0][axis]);
+        let low_difference = rounded(slot,b[1][axis]-a[1][axis]);
+        let low = rounded(slot,difference.y+low_difference);
+        delta[axis] = rounded(slot,difference.x+low);
     }
-    let parent_pair = rotation(lane,parent,request.parent_frame,request.parent_rotation_residue);
-    let child_pair = rotation(lane,child,request.child_frame,request.child_rotation_residue);
+    let parent_pair = rotation(slot,parent,request.parent_frame,request.parent_rotation_residue);
+    let child_pair = rotation(slot,child,request.child_frame,request.child_rotation_residue);
     let parent_rotation = normalize(parent_pair.high+parent_pair.low);
     let translation = rotate(vec4<f32>(-parent_rotation.xyz,parent_rotation.w),delta);
     let inverse_parent = QuaternionPair(vec4<f32>(-parent_pair.high.xyz,parent_pair.high.w),
         vec4<f32>(-parent_pair.low.xyz,parent_pair.low.w));
-    let relative_pair = multiply(lane,inverse_parent,child_pair);
+    let relative_pair = multiply(slot,inverse_parent,child_pair);
     var relative = relative_pair.high+relative_pair.low;
     if relative.w < 0.0 { relative = -relative; }
     relative = normalize(relative);

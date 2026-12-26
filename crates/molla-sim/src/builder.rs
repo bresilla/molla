@@ -325,7 +325,8 @@ pub struct ModelBuilder {
     // Stage 33.3 — per-mesh "self-collision enabled" toggle.
     tet_mesh_self_collision: Vec<bool>,
     cloth_mesh_self_collision: Vec<bool>,
-    /// Edge rings within which a soft surface ignores contact with itself; `None` is 2.
+    /// Edge rings within which a soft surface ignores contact with itself; `None` is 2,
+    /// applied by the solver only where its margin reaches their rest distance.
     soft_self_contact_rings: Option<u32>,
     // Stage 33.5 — per-mesh friction/restitution overrides for the
     // soft-surface registry.
@@ -1196,7 +1197,9 @@ impl ModelBuilder {
 
     /// Set the edge rings within which a self-colliding surface makes no contact pairs: a
     /// vertex never pairs with a triangle, nor an edge with an edge, that has a vertex fewer
-    /// than `rings` edges away from it. 1 drops only incident primitives; the default is 2.
+    /// than `rings` edges away from it. 1 drops only incident primitives. By default the rings
+    /// are 2 and a solver applies them only when its contact margin reaches the rest distance
+    /// of the primitives they keep apart; under it only incident primitives are dropped.
     pub fn set_soft_self_contact_rings(&mut self, rings: u32) {
         self.soft_self_contact_rings = Some(rings.max(1));
     }
@@ -3053,6 +3056,7 @@ impl ModelBuilder {
             soft_surface_tris,
             soft_vertex_ring_offsets: ring_offsets,
             soft_vertex_ring: ring,
+            soft_ring_auto: self.soft_self_contact_rings.is_none(),
             soft_surface_edges,
             #[cfg(feature = "gpu")]
             soft_surface_tris_gpu: None,

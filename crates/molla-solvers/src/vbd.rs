@@ -15,7 +15,9 @@
 //!
 //! ## Elements
 //!
-//! - Springs with optional strain caps, projected outward from the pins after the sweep.
+//! - Springs and cloth edges with optional strain caps, held in the sweep by an augmented
+//!   Lagrangian and projected outward from the pins after it.
+//! - Quadratic air drag on cloth triangles in a uniform wind, applied with gravity.
 //! - Membranes and tets from the shared constitutive library (Stable Neo-Hookean,
 //!   corotated, quartic, Baraff-Witkin), with von Mises plasticity and viscosity on tets.
 //! - Kirchhoff plate bending on hinges, coupled between hinges of one triangle.
@@ -41,13 +43,15 @@
 use crate::core::Error;
 use crate::core::Result;
 use crate::math::constitutive::{
-    ElasticMaterial, ElasticModel, PlasticStep, VonMises, shape_gradient,
+    ElasticMaterial, ElasticModel, HingeTerm, PlasticStep, VonMises, shape_gradient,
 };
-use crate::math::{Real, Vec3};
+use crate::math::{Mat3, Real, Vec3};
 use crate::sim::{Contacts, Control, Model, State};
+use rayon::prelude::*;
 use std::collections::HashMap;
 
 use super::Solver;
+use super::vbd_projection::Projection;
 
 mod bending;
 pub(crate) mod bodies;
@@ -128,20 +132,74 @@ pub enum VbdSdfBacking {
     ),
 }
 
+/// What the VBD block solves did: the last substep, and the substeps since the last read.
+///
+/// A residual is the largest unbalanced acceleration (m/s²) in an iteration: a vertex's net
+/// force over its mass, or a dynamic body's net force over its mass or its angular
+/// acceleration times its contact reach, each before its block solve. The GPU backend measures
+/// vertices only.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VbdStats {
+    /// Iterations of the last substep.
+    pub iterations: u32,
+    /// Residual of the last substep's final iteration (m/s²).
+    pub residual: Real,
+    /// Largest final residual of a substep since the last read (m/s²).
+    pub max_residual: Real,
+    /// Substeps since the last read.
+    pub substeps: u32,
+    /// Substeps since the last read that ran every iteration with the residual above a
+    /// nonzero tolerance.
+    pub unconverged: u32,
+    /// Substeps since the last read whose velocities the energy projection rescaled to its
+    /// target.
+    pub projected: u32,
+    /// Substeps since the last read whose energy target lay beyond the projection's range, a
+    /// factor of 1.5 on the velocities either way; the velocities were rescaled by that limit
+    /// and the rest of the energy carried to the next substep, for at most 8 substeps.
+    pub clamped: u32,
+}
+
+impl VbdStats {
+    fn record(&mut self, solve: &SubstepSolve, tolerance: Real) {
+        self.iterations = solve.iterations as u32;
+        self.residual = solve.residual;
+        self.max_residual = self.max_residual.max(solve.residual);
+        self.substeps += 1;
+        self.unconverged += u32::from(tolerance > 0.0 && solve.residual >= tolerance);
+    }
+}
+
 /// Vertex Block Descent cloth + soft-on-rigid solver. Use for
 /// high-stiffness cloth where XPBD compliance produces visible jelly
 /// behaviour, and for cloth that drapes over rigid kinematic bodies.
 pub struct VbdSolver {
-    /// Outer Newton iterations per substep. VBD's convergence is the
-    /// inner block-solve count: more iters → tighter satisfaction of
-    /// the implicit step. 4 is the bare minimum for a cloth grid;
-    /// 8–12 is comfortable; 20+ is overkill outside research.
+    /// Block-solve iterations per substep; with a [`Self::tolerance`], the most.
     pub iterations: usize,
+    /// Residual (m/s², see [`VbdStats`]) under which a substep ends its iterations early, once
+    /// the iteration after the first one under it stays under it too; 0, the default, runs
+    /// every iteration. A dual update measures at the vertices in the iteration after it, so
+    /// the stop misses a cap, cable, pair-ramp or contact dual that jumps in that confirming
+    /// iteration, which happens when a penalty ramps up faster than the solve converges. The
+    /// GPU backend refuses a nonzero tolerance.
+    pub tolerance: Real,
+    /// Rescales the free velocities after every substep to the kinetic energy that keeps the
+    /// total energy, with the work of the forces along the substep taken by the trapezoidal rule
+    /// from the accelerations of the substep and of the one before it, which takes back the
+    /// energy implicit Euler loses to its own damping. Relative to the mass-weighted mean
+    /// velocity when no particle is pinned and the model has no shapes, and to rest otherwise.
+    /// Off by default; the GPU backend refuses it.
+    pub energy_projection: bool,
     /// Substeps per outer `step`. Like XPBD, more small steps beats
     /// a few big ones when stiffness is high.
     pub substeps: usize,
     /// Gauss-Seidel sweeps of the edge stretch-limit projection per substep.
     pub stretch_limit_sweeps: usize,
+    /// Solves the vertices of one colour on the rayon pool on the CPU backend; the
+    /// positions match the serial sweep bit for bit.
+    pub parallel: bool,
+    /// Air whose drag acts on cloth triangles.
+    pub air: super::vbd_air::Air,
     /// Soft contact stiffness against rigid SDFs (N/m). 0 disables
     /// rigid coupling entirely. Recommended ~1e5 for a 1cm-radius
     /// cloth particle dropping onto a kinematic sphere.
@@ -192,11 +250,20 @@ pub struct VbdSolver {
     friction_loads: Option<bodies::FrictionLoads>,
     /// Tensions and penalties of the cable segment springs.
     cable_stretch: super::vbd_cable_stretch::CableStretch,
+    /// Tensions and penalties of the stretch caps.
+    stretch_cap: super::vbd_stretch_cap::StretchCap,
     /// Normal forces and stiffnesses of the soft contact pairs in contact at the end of the last
     /// substep.
     vt_loads: HashMap<super::vbd_soft_pairs::PairKey, super::vbd_soft_pairs::PairMemory>,
+    /// Particle count and rest clearance of the primitives the default self-contact rings
+    /// keep apart.
+    ring_clearance: Option<(usize, Real)>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
+    /// Kinetic energy the energy projection still owes.
+    energy_ledger: super::vbd_projection::Ledger,
+    /// Iterations and residuals of the substeps since the last read.
+    stats: VbdStats,
     backend: VbdBackend,
     /// Device-resident scratch state for GPU multi-substep ping-pong
     /// (same pattern as `XpbdSolver::gpu_scratch`). Built lazily on
@@ -218,8 +285,11 @@ impl VbdSolver {
     pub fn new_cpu() -> Self {
         Self {
             iterations: 8,
+            tolerance: 0.0,
+            energy_projection: false,
             substeps: 1,
             stretch_limit_sweeps: 4,
+            parallel: true,
             contact_stiffness: 1.0e5,
             contact_damping: 0.0,
             friction_epsilon: 1.0e-2,
@@ -232,8 +302,13 @@ impl VbdSolver {
             soft_bvh: None,
             friction_loads: None,
             cable_stretch: Default::default(),
+            stretch_cap: Default::default(),
+            air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
+            ring_clearance: None,
             seed_accel: Vec::new(),
+            energy_ledger: Default::default(),
+            stats: VbdStats::default(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
             gpu_scratch: None,
@@ -286,8 +361,11 @@ impl VbdSolver {
         );
         Ok(Self {
             iterations: 8,
+            tolerance: 0.0,
+            energy_projection: false,
             substeps: 1,
             stretch_limit_sweeps: 4,
+            parallel: true,
             contact_stiffness: 1.0e5,
             contact_damping: 0.0,
             friction_epsilon: 1.0e-2,
@@ -300,8 +378,13 @@ impl VbdSolver {
             soft_bvh: None,
             friction_loads: None,
             cable_stretch: Default::default(),
+            stretch_cap: Default::default(),
+            air: super::vbd_air::Air::NONE,
             vt_loads: HashMap::new(),
+            ring_clearance: None,
             seed_accel: Vec::new(),
+            energy_ledger: Default::default(),
+            stats: VbdStats::default(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
                 queue,
@@ -343,19 +426,83 @@ impl VbdSolver {
         self
     }
 
-    /// Number of VBD outer iterations per substep. Higher = stiffer
-    /// material response, slower step. Defaults to 8.
+    /// VBD iterations per substep, with a tolerance the most. Defaults to 8.
     #[must_use]
     pub fn with_iterations(mut self, n: usize) -> Self {
         self.iterations = n.max(1);
         self
     }
+
+    /// Iterations and residuals of the block solves; clears the counts since the last read.
+    pub fn read_stats(&mut self) -> Result<VbdStats> {
+        #[cfg(feature = "gpu")]
+        if let VbdBackend::Gpu(gpu) = &self.backend {
+            let (residual, max_residual) = gpu.kernel.read_solve_stats(&gpu.device, &gpu.queue)?;
+            self.stats.residual = Real::from(residual);
+            self.stats.max_residual = Real::from(max_residual);
+        }
+        let last = self.stats;
+        self.stats = VbdStats {
+            iterations: last.iterations,
+            residual: last.residual,
+            ..VbdStats::default()
+        };
+        Ok(last)
+    }
+
+    /// Residual that ends a substep's iterations early; see [`Self::tolerance`].
+    #[must_use]
+    pub fn with_tolerance(mut self, tolerance: Real) -> Self {
+        self.tolerance = tolerance.max(0.0);
+        self
+    }
+
+    /// Energy projection of the velocities; see [`Self::energy_projection`].
+    #[must_use]
+    pub fn with_energy_projection(mut self, on: bool) -> Self {
+        self.energy_projection = on;
+        self
+    }
+    /// Whether the self-contact rings of `model` apply: always when set by the builder, and by
+    /// default only when the contact margin reaches the rest clearance they keep.
+    fn soft_rings(&mut self, model: &Model) -> Result<bool> {
+        if !model.soft_ring_auto {
+            return Ok(true);
+        }
+        let clearance = match self.ring_clearance {
+            Some((count, clearance)) if count == model.particle_count => clearance,
+            _ => {
+                let rest = model.initial_particle_q.host()?;
+                let clearance = super::vbd_soft_pairs::ring_clearance(model, rest);
+                self.ring_clearance = Some((model.particle_count, clearance));
+                clearance
+            }
+        };
+        Ok(self.vt_contact_margin >= clearance)
+    }
+
     /// Substep count: each outer `step(dt)` runs `n` substeps with
     /// `dt/n`. Defaults to 1.
     #[must_use]
     pub fn with_substeps(mut self, n: usize) -> Self {
         self.substeps = n.max(1);
         self
+    }
+    /// Colour-parallel CPU vertex solves. Defaults to on.
+    #[must_use]
+    pub fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
+        self
+    }
+    /// Air whose drag acts on cloth triangles. Defaults to none.
+    #[must_use]
+    pub fn with_air(mut self, air: super::vbd_air::Air) -> Self {
+        self.air = air;
+        self
+    }
+    /// Sets the wind of the air.
+    pub fn set_wind(&mut self, wind: Vec3) {
+        self.air.wind = wind;
     }
     /// Gauss-Seidel sweeps of the edge stretch-limit projection. Defaults to 4.
     #[must_use]
@@ -520,6 +667,18 @@ impl Solver for VbdSolver {
                     "VBD GPU backend evaluates stable Neo-Hookean membranes only".into(),
                 ));
             }
+            if self.tolerance > 0.0 {
+                return Err(Error::Solver(
+                    "VBD GPU: a residual tolerance runs on the CPU backend only".into(),
+                ));
+            }
+            if self.energy_projection {
+                return Err(Error::Solver(
+                    "VBD GPU: energy projection runs on the CPU backend only".into(),
+                ));
+            }
+            self.stats.iterations = self.iterations as u32;
+            self.stats.substeps += n_sub as u32;
             if n_sub == 1 {
                 // A single substep advances the full dt (VBD is an
                 // implicit-energy minimiser, stable at large dt given
@@ -565,8 +724,16 @@ impl Solver for VbdSolver {
                     friction_epsilon: self.friction_epsilon,
                 };
                 let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
+                let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
+                let about_mean = model.shape_count == 0 && inv_mass.iter().all(|&w| w > 0.0);
                 for _ in 0..n_sub {
+                    let air: Vec<Vec3> = super::vbd_air::velocity_change(
+                        model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
+                    )?
+                    .into_iter()
+                    .map(|dv| dv / dt_sub)
+                    .collect();
                     let bvh = self
                         .soft_bvh
                         .get_or_insert_with(|| crate::geometry::SoftBvh::build(model, state_in));
@@ -574,7 +741,7 @@ impl Solver for VbdSolver {
                     let pair_loads = &self.vt_loads;
                     let mut detect = |start: &[Vec3], predicted: &[Vec3]| {
                         super::vbd_soft_pairs::gather_pairs(
-                            model, bvh, start, predicted, &inv_mass, margin, pair_loads,
+                            model, bvh, start, predicted, &inv_mass, margin, rings, pair_loads,
                         )
                     };
                     let mut vt = if soft_contact {
@@ -593,7 +760,15 @@ impl Solver for VbdSolver {
                     if !self.cable_stretch.fits(model.spring_count) {
                         self.cable_stretch = super::vbd_cable_stretch::CableStretch::new(model)?;
                     }
-                    cpu_step(
+                    if !self.stretch_cap.fits(model) {
+                        self.stretch_cap = super::vbd_stretch_cap::StretchCap::new(model)?;
+                    }
+                    let earlier = if self.energy_projection {
+                        self.seed_accel.clone()
+                    } else {
+                        Vec::new()
+                    };
+                    let solve = cpu_step(
                         model,
                         &p_in,
                         &v_in,
@@ -603,16 +778,21 @@ impl Solver for VbdSolver {
                         &mut redetect,
                         &mut self.seed_accel,
                         &mut self.cable_stretch,
+                        &mut self.stretch_cap,
+                        &air,
                         &fp,
                         dt_sub,
                         self.iterations,
+                        self.tolerance,
                         law,
                         self.max_spring_stiffness,
                         self.vbd_mode,
                         self.stretch_limit_sweeps,
+                        self.parallel,
                         &mut p_out,
                         &mut v_out,
                     )?;
+                    self.stats.record(&solve, self.tolerance);
                     body_qd = rigid.velocities(&body_qd, dt_sub);
                     body_q = rigid.poses().to_vec();
                     if soft_contact {
@@ -620,6 +800,21 @@ impl Solver for VbdSolver {
                         self.last_vt_contact_count = self.vt_loads.len();
                         self.last_soft_pair_count = vt.pairs.len();
                         vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
+                    }
+                    if self.energy_projection {
+                        match self.energy_ledger.project(
+                            &inv_mass,
+                            &v_in,
+                            &mut v_out,
+                            &earlier,
+                            &self.seed_accel,
+                            dt_sub,
+                            about_mean,
+                        ) {
+                            Projection::Scaled => self.stats.projected += 1,
+                            Projection::Clamped => self.stats.clamped += 1,
+                            Projection::Unready => {}
+                        }
                     }
                     // Plasticity return-mapping pass per tet (uses the
                     // post-step positions). Mutates `fp`, `eps_p`, `alpha`.
@@ -885,6 +1080,7 @@ impl VbdSolver {
         state_out: &mut State,
         dt: Real,
     ) -> Result<()> {
+        let rings = self.soft_rings(model)?;
         let VbdBackend::Gpu(gpu) = &mut self.backend else {
             unreachable!("gpu_substep on CPU backend")
         };
@@ -908,22 +1104,16 @@ impl VbdSolver {
         let queue = gpu.queue.clone();
         let contact_k = self.contact_stiffness as f32;
         let hard = matches!(self.vbd_mode, VbdMode::Hard);
-        // The GPU backend runs a SINGLE VBD substep per step,
-        // advancing the full `dt` (VBD is an implicit-energy
-        // minimiser, stable at large dt given enough inner
-        // iterations). It cannot honour `self.substeps > 1`:
-        // a device-side substep loop would need to ping-pong
-        // through `state_in`, but `state_in` is an immutable
-        // borrow here. Passing `dt` (not `dt / substeps`)
-        // keeps the GPU path advancing real-time — an earlier
-        // version passed `dt_sub` and ran the sim at
-        // 1/substeps speed. Callers that need multi-substep
-        // accuracy on the GPU must drive the substep loop
-        // externally. `dt_sub` is still used by the CPU arm.
+        // One substep of `dt`; `gpu_multi_substep` ping-pongs it for `substeps > 1`.
         gpu.kernel.set_contact_response(
             self.contact_damping as f32,
             self.friction_epsilon as f32,
             self.stretch_limit_sweeps as u32,
+        );
+        gpu.kernel.set_air(
+            self.air.wind.as_vec3().to_array(),
+            (self.air.density * self.air.normal_drag) as f32,
+            (self.air.density * self.air.skin_friction) as f32,
         );
         // Soft contact pairs are gathered before the solve, again within it when the travel bound
         // shortened a step, and their loads and restitution handled after it.
@@ -945,6 +1135,7 @@ impl VbdSolver {
             }
             let soft_bvh = gpu.soft_bvh_gpu.as_mut().unwrap();
             let pairs = gpu.soft_vt_kernel.as_mut().unwrap();
+            pairs.set_rings(rings);
             pairs.gather(
                 model,
                 state_in,
@@ -1313,6 +1504,55 @@ fn seed_step(step: Vec3, fall: Vec3) -> Vec3 {
     }
 }
 
+/// Smallest run of vertices one rayon task takes.
+const PARALLEL_CHUNK: usize = 64;
+
+/// What one vertex block solve changes, applied after the colour's solves.
+#[derive(Default)]
+struct VertexStep {
+    /// Unbalanced force over the mass before the step (m/s²).
+    residual: Real,
+    to: Option<(Vec3, bool)>,
+    touching: bool,
+    seed: Option<(Vec3, Mat3)>,
+    loads: Vec<(usize, Real)>,
+}
+
+impl VertexStep {
+    /// Writes the step of particle `v`; true when a soft-contact plane or bound cut it.
+    fn apply(
+        self,
+        v: usize,
+        x: &mut [Vec3],
+        bending: &mut bending::HingeBending,
+        loads: &mut bodies::FrictionLoads,
+        touching: &mut [bool],
+        seeds: &mut [Option<(Vec3, Mat3)>],
+    ) -> bool {
+        if self.touching {
+            touching[v] = true;
+        }
+        if self.seed.is_some() {
+            seeds[v] = self.seed;
+        }
+        for (s, force) in self.loads {
+            loads.record(v, s, force);
+        }
+        let Some((to, hit)) = self.to else {
+            return false;
+        };
+        x[v] = to;
+        bending.moved(x, v);
+        hit
+    }
+}
+
+/// Iterations one substep's block solves took and the residual of the last.
+pub(crate) struct SubstepSolve {
+    pub(crate) iterations: usize,
+    pub(crate) residual: Real,
+}
+
 /// CPU oracle. Mirrors the GPU kernel's dispatch order: predict →
 /// outer-iters × (per-vertex Gauss-Seidel block solve + soft-contact
 /// pass) → velocity recovery.
@@ -1336,17 +1576,21 @@ pub(crate) fn cpu_step(
     redetect: &mut dyn FnMut(&[Vec3]) -> super::vbd_soft_pairs::SoftPairs,
     accel: &mut Vec<Vec3>,
     cables: &mut super::vbd_cable_stretch::CableStretch,
+    caps: &mut super::vbd_stretch_cap::StretchCap,
+    external: &[Vec3],
     tet_f_plastic: &[crate::math::Mat3],
     dt: Real,
     iterations: usize,
+    tolerance: Real,
     law: bodies::ContactLaw,
     max_spring_stiffness: f64,
     mode: VbdMode,
     stretch_limit_sweeps: usize,
+    parallel: bool,
     particle_q_out: &mut [Vec3],
     particle_qd_out: &mut [Vec3],
-) -> Result<()> {
-    use crate::math::{Mat3, Quat};
+) -> Result<SubstepSolve> {
+    use crate::math::Quat;
 
     let n = model.particle_count;
     let inv_mass = model.particle_inv_mass.host()?;
@@ -1373,7 +1617,8 @@ pub(crate) fn cpu_step(
             continue;
         }
         let world = world_idx[i].max(0) as usize;
-        let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO);
+        let g = gravity.get(world).copied().unwrap_or(Vec3::ZERO)
+            + external.get(i).copied().unwrap_or(Vec3::ZERO);
         let v = particle_qd_in[i] * (1.0 - lin_damp * dt).max(0.0) + g * dt;
         fall[i] = g * (dt * dt);
         y[i] = x_prev[i] + v * dt;
@@ -1449,6 +1694,7 @@ pub(crate) fn cpu_step(
         })
         .collect();
     cables.begin((spring_a, spring_b), inv_mass, &stiffness, dt);
+    caps.begin(&x_prev, inv_mass, dt);
 
     let dt2 = dt * dt;
 
@@ -1532,9 +1778,15 @@ pub(crate) fn cpu_step(
 
     // Outer iterations × colours × per-vertex block solve.
     let passes = iterations.max(1) + usize::from(seed);
+    let mut solve = SubstepSolve {
+        iterations: 0,
+        residual: 0.0,
+    };
+    let mut converged = false;
     for pass in 0..passes {
         let seeding = seed && pass == 0;
-        let last = pass + 1 == passes;
+        let last = pass + 1 == passes || converged;
+        let mut residual: Real = 0.0;
         bending.refresh(&x);
         // Stage 20.4 — refresh per-tet AABBs + mesh-pair overlap table
         // once per outer iteration. Skipping intermediate iterations
@@ -1569,321 +1821,359 @@ pub(crate) fn cpu_step(
                 }
             }
         }
-        for k in 0..color_count {
-            let lo = pcol_off[k] as usize;
-            let hi = pcol_off[k + 1] as usize;
-            for slot in lo..hi {
-                let v = pcol_idx[slot] as usize;
-                if v >= n {
+        let tet_overlap =
+            tet_contact_stiffness > 0.0 && overlapping_pairs.iter().any(|p| !p.is_empty());
+        // Particles a soft pair or tet-tet contact joins to others of their colour.
+        let shared = |v: usize| {
+            !soft.of(v).is_empty()
+                || (tet_overlap && particle_mesh_id.get(v).is_some_and(|&m| m != -1))
+        };
+        let block = |v: usize,
+                     x: &[Vec3],
+                     bending: &bending::HingeBending,
+                     loads: &bodies::FrictionLoads,
+                     hinge_terms: &mut Vec<HingeTerm>|
+         -> Result<VertexStep> {
+            let mut step = VertexStep::default();
+            if v >= n || inv_mass[v] <= 0.0 {
+                return Ok(step);
+            }
+            let inv_m = inv_mass[v];
+            let mass = 1.0 / inv_m;
+            let m_over_dt2 = mass / dt2;
+
+            // Inertia term.
+            let mut f = if seeding {
+                Vec3::ZERO
+            } else {
+                (y[v] - x[v]) * m_over_dt2
+            };
+            let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
+
+            // Spring contributions over incident springs.
+            let off_lo = vadj_off[v] as usize;
+            let off_hi = vadj_off[v + 1] as usize;
+            for s_slot in off_lo..off_hi {
+                let s = vadj_idx[s_slot] as usize;
+                let a = spring_a[s] as usize;
+                let b = spring_b[s] as usize;
+                let other = if a == v { b } else { a };
+                if other >= n {
                     continue;
                 }
-                let inv_m = inv_mass[v];
-                if inv_m <= 0.0 {
-                    continue; // pinned
+                let diff = x[v] - x[other];
+                let len = diff.length().max(1.0e-8);
+                let rest = spring_rest[s];
+                if spring_tension_only[s] != 0 && len <= rest {
+                    continue;
                 }
-                let mass = 1.0 / inv_m;
-                let m_over_dt2 = mass / dt2;
-
-                // Inertia term.
-                let mut f = if seeding {
-                    Vec3::ZERO
-                } else {
-                    (y[v] - x[v]) * m_over_dt2
-                };
-                let mut h = Mat3::from_diagonal(Vec3::splat(m_over_dt2));
-
-                // Spring contributions over incident springs.
-                let off_lo = vadj_off[v] as usize;
-                let off_hi = vadj_off[v + 1] as usize;
-                for s_slot in off_lo..off_hi {
-                    let s = vadj_idx[s_slot] as usize;
-                    let a = spring_a[s] as usize;
-                    let b = spring_b[s] as usize;
-                    let other = if a == v { b } else { a };
-                    if other >= n {
-                        continue;
-                    }
-                    let diff = x[v] - x[other];
-                    let len = diff.length().max(1.0e-8);
-                    let rest = spring_rest[s];
-                    if spring_tension_only[s] != 0 && len <= rest {
-                        continue;
-                    }
-                    let kk = stiffness[s];
-                    let outer = mat3_outer(diff, diff);
-                    let inv_l2 = 1.0 / (len * len);
-                    let outer_scaled = mat3_scale(outer, inv_l2);
-                    let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
-                    if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
-                        f += diff * (-tension / len);
-                        h = mat3_add(
-                            h,
-                            mat3_add(
-                                mat3_scale(outer_scaled, penalty),
-                                mat3_scale(bracket, (tension / len).max(0.0)),
-                            ),
-                        );
-                        continue;
-                    }
-                    let f_self = -kk * (1.0 - rest / len) * diff;
-                    let l0_l = (rest / len).min(1.0);
-                    let h_self =
-                        mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
-                    f += f_self;
-                    h = mat3_add(h, h_self);
+                let kk = stiffness[s];
+                let outer = mat3_outer(diff, diff);
+                let inv_l2 = 1.0 / (len * len);
+                let outer_scaled = mat3_scale(outer, inv_l2);
+                let bracket = mat3_sub(Mat3::IDENTITY, outer_scaled);
+                if let Some((tension, penalty)) = cables.force(s, len, rest, kk) {
+                    f += diff * (-tension / len);
+                    h = mat3_add(
+                        h,
+                        mat3_add(
+                            mat3_scale(outer_scaled, penalty),
+                            mat3_scale(bracket, (tension / len).max(0.0)),
+                        ),
+                    );
+                    continue;
                 }
+                let f_self = -kk * (1.0 - rest / len) * diff;
+                let l0_l = (rest / len).min(1.0);
+                let h_self = mat3_scale(mat3_sub(Mat3::IDENTITY, mat3_scale(bracket, l0_l)), kk);
+                f += f_self;
+                h = mat3_add(h, h_self);
+            }
 
-                // Elastic tet energies on F_e = Ds Dm^-1 Fp^-1 over incident (tet, order) pairs.
-                let to_lo = vadj_tets_off[v] as usize;
-                let to_hi = vadj_tets_off[v + 1] as usize;
-                for slot in (to_lo..to_hi).step_by(2) {
-                    let tet = vadj_tets[slot] as usize;
-                    let order = vadj_tets[slot + 1] as usize;
-                    let ids = &tet_indices[tet * 4..tet * 4 + 4];
-                    let corner: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize]);
-                    let inverse_rest = tet_inverse_rest[tet];
-                    let elastic = Mat3::from_cols(
-                        corner[1] - corner[0],
-                        corner[2] - corner[0],
-                        corner[3] - corner[0],
-                    ) * inverse_rest;
-                    let block = tet_materials[tet].vertex_block(
-                        elastic,
-                        shape_gradient(inverse_rest, 3, order),
-                        tet_rest_volume[tet],
-                        3,
-                    )?;
-                    f += block.force;
-                    h = mat3_add(h, block.hessian);
-                    let visc = tet_viscosity[tet];
-                    if visc.shear > 0.0 || visc.bulk > 0.0 {
-                        let p: [Vec3; 4] = std::array::from_fn(|i| x_prev[ids[i] as usize]);
-                        let d: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize] - p[i]);
-                        let dm = tet_dm_inv[tet];
-                        let previous =
-                            crate::math::Mat3::from_cols(p[1] - p[0], p[2] - p[0], p[3] - p[0])
-                                * dm;
-                        let increment =
-                            crate::math::Mat3::from_cols(d[1] - d[0], d[2] - d[0], d[3] - d[0])
-                                * dm;
-                        let gradient = shape_gradient(dm, 3, order);
-                        let block = viscosity::increment_block(
-                            previous,
-                            increment,
-                            gradient,
-                            visc.shear,
-                            visc.bulk,
-                            dt,
-                            tet_rest_volume[tet],
-                        );
-                        if !block.force.is_finite() || !block.tangent.is_finite() {
-                            return Err(molla_core::Error::Build(
-                                "nonfinite VBD viscous tet block".into(),
-                            ));
-                        }
-                        f += block.force;
-                        h += block.tangent;
-                    }
-                }
-
-                // Membrane energies of incident cloth triangles.
-                for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
-                    let tri = mem_adj[slot] as usize;
-                    let ids = &membrane_indices[tri * 3..tri * 3 + 3];
-                    let inverse_rest = membrane_inverse_rest[tri];
-                    let origin = x[ids[0] as usize];
-                    let deformation = Mat3::from_cols(
-                        x[ids[1] as usize] - origin,
-                        x[ids[2] as usize] - origin,
-                        Vec3::ZERO,
-                    ) * inverse_rest;
-                    let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
-                    let block = membrane_materials[tri].vertex_block(
-                        deformation,
+            // Elastic tet energies on F_e = Ds Dm^-1 Fp^-1 over incident (tet, order) pairs.
+            let to_lo = vadj_tets_off[v] as usize;
+            let to_hi = vadj_tets_off[v + 1] as usize;
+            for slot in (to_lo..to_hi).step_by(2) {
+                let tet = vadj_tets[slot] as usize;
+                let order = vadj_tets[slot + 1] as usize;
+                let ids = &tet_indices[tet * 4..tet * 4 + 4];
+                let corner: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize]);
+                let inverse_rest = tet_inverse_rest[tet];
+                let elastic = Mat3::from_cols(
+                    corner[1] - corner[0],
+                    corner[2] - corner[0],
+                    corner[3] - corner[0],
+                ) * inverse_rest;
+                let block = tet_materials[tet].vertex_block(
+                    elastic,
+                    shape_gradient(inverse_rest, 3, order),
+                    tet_rest_volume[tet],
+                    3,
+                )?;
+                f += block.force;
+                h = mat3_add(h, block.hessian);
+                let visc = tet_viscosity[tet];
+                if visc.shear > 0.0 || visc.bulk > 0.0 {
+                    let p: [Vec3; 4] = std::array::from_fn(|i| x_prev[ids[i] as usize]);
+                    let d: [Vec3; 4] = std::array::from_fn(|i| x[ids[i] as usize] - p[i]);
+                    let dm = tet_dm_inv[tet];
+                    let previous =
+                        crate::math::Mat3::from_cols(p[1] - p[0], p[2] - p[0], p[3] - p[0]) * dm;
+                    let increment =
+                        crate::math::Mat3::from_cols(d[1] - d[0], d[2] - d[0], d[3] - d[0]) * dm;
+                    let gradient = shape_gradient(dm, 3, order);
+                    let block = viscosity::increment_block(
+                        previous,
+                        increment,
                         gradient,
-                        membrane_measure[tri],
-                        2,
-                    )?;
-                    f += block.force;
-                    h += block.hessian;
-                    if membrane_viscosity[tri] > 0.0 {
-                        let origin = x_prev[ids[0] as usize];
-                        let previous = Mat3::from_cols(
-                            x_prev[ids[1] as usize] - origin,
-                            x_prev[ids[2] as usize] - origin,
-                            Vec3::ZERO,
-                        ) * inverse_rest;
-                        let block = crate::math::constitutive::membrane_viscous_block(
-                            deformation,
-                            previous,
-                            gradient,
-                            membrane_viscosity[tri],
-                            dt,
-                        );
-                        f += block.force * membrane_measure[tri];
-                        h += block.hessian * membrane_measure[tri];
+                        visc.shear,
+                        visc.bulk,
+                        dt,
+                        tet_rest_volume[tet],
+                    );
+                    if !block.force.is_finite() || !block.tangent.is_finite() {
+                        return Err(molla_core::Error::Build(
+                            "nonfinite VBD viscous tet block".into(),
+                        ));
                     }
+                    f += block.force;
+                    h += block.tangent;
                 }
+            }
 
-                // Plate bending of incident hinges.
-                let block = bending.vertex_block(&x, v, &mut hinge_terms);
+            // Membrane energies of incident cloth triangles.
+            for slot in (mem_off[v] as usize..mem_off[v + 1] as usize).step_by(2) {
+                let tri = mem_adj[slot] as usize;
+                let ids = &membrane_indices[tri * 3..tri * 3 + 3];
+                let inverse_rest = membrane_inverse_rest[tri];
+                let origin = x[ids[0] as usize];
+                let deformation = Mat3::from_cols(
+                    x[ids[1] as usize] - origin,
+                    x[ids[2] as usize] - origin,
+                    Vec3::ZERO,
+                ) * inverse_rest;
+                let gradient = shape_gradient(inverse_rest, 2, mem_adj[slot + 1] as usize);
+                let block = membrane_materials[tri].vertex_block(
+                    deformation,
+                    gradient,
+                    membrane_measure[tri],
+                    2,
+                )?;
                 f += block.force;
                 h += block.hessian;
-
-                // Cable bending contributions: for every cable that
-                // includes `v` as an *interior* particle (not an
-                // endpoint), the discrete hinge `(v_{i-1}, v_i,
-                // v_{i+1})` produces a force + Hessian on each of the
-                // three particles; here we only need the self-contribution.
-                if model.cable_count > 0 {
-                    for c in 0..model.cable_count {
-                        let lo = cable_off[c] as usize;
-                        let hi = cable_off[c + 1] as usize;
-                        let kb = cable_bending[c];
-                        if kb <= 0.0 || hi - lo < 3 {
-                            continue;
-                        }
-                        // Walk interior triples and check whether any
-                        // of `v_prev`, `v_mid`, `v_next` matches `v`.
-                        for i in (lo + 1)..(hi - 1) {
-                            let v_prev = cable_particles[i - 1] as usize;
-                            let v_mid = cable_particles[i] as usize;
-                            let v_next = cable_particles[i + 1] as usize;
-                            if v_mid == v || v_prev == v || v_next == v {
-                                let role = if v == v_prev {
-                                    0
-                                } else if v == v_mid {
-                                    1
-                                } else {
-                                    2
-                                };
-                                let (f_b, h_b) = cable_bending_vertex_block(
-                                    role, x[v_prev], x[v_mid], x[v_next], kb,
-                                );
-                                f += f_b;
-                                h = mat3_add(h, h_b);
-                            }
-                        }
-                    }
+                if membrane_viscosity[tri] > 0.0 {
+                    let origin = x_prev[ids[0] as usize];
+                    let previous = Mat3::from_cols(
+                        x_prev[ids[1] as usize] - origin,
+                        x_prev[ids[2] as usize] - origin,
+                        Vec3::ZERO,
+                    ) * inverse_rest;
+                    let block = crate::math::constitutive::membrane_viscous_block(
+                        deformation,
+                        previous,
+                        gradient,
+                        membrane_viscosity[tri],
+                        dt,
+                    );
+                    f += block.force * membrane_measure[tri];
+                    h += block.hessian * membrane_measure[tri];
                 }
+            }
 
-                // Stage 20.4 — tet-vs-tet collision (per-vertex penalty).
-                // For each tet in any *other* tet mesh whose AABB
-                // contains `x[v]`, compute the signed distance to the
-                // tet's nearest face and apply a quadratic penalty:
-                //   f_c = +k_c · pen · n_outward
-                //   H_c = +k_c · n n^T
-                // where pen = -signed (positive when penetrating).
-                if !tet_aabbs.is_empty() && tet_contact_stiffness > 0.0 {
-                    let owner = particle_mesh_id.get(v).copied().unwrap_or(-1);
-                    if owner >= 0 {
-                        let pr = radius[v];
-                        let pos = x[v];
-                        for &m_other in &overlapping_pairs[owner as usize] {
-                            let lo_t = tet_mesh_offsets[m_other as usize] as usize;
-                            let hi_t = tet_mesh_offsets[m_other as usize + 1] as usize;
-                            // Skip if the broad AABB of mesh m_other
-                            // doesn't contain `pos` (with the radius
-                            // margin pre-baked into tet_aabb_margin).
-                            // We test individual tet AABBs in the inner
-                            // loop; the pair-list cull above already
-                            // ensures the meshes' root AABBs overlap.
-                            for t in lo_t..hi_t {
-                                let aabb = &tet_aabbs[t];
-                                // Inflate the AABB by `pr` so a vertex
-                                // touching (not yet penetrating) the tet
-                                // still triggers the closest-face test.
-                                let inflated = aabb.inflated(pr);
-                                if !inflated.contains_point(pos) {
-                                    continue;
-                                }
-                                let i0 = tet_indices[t * 4] as usize;
-                                let i1 = tet_indices[t * 4 + 1] as usize;
-                                let i2 = tet_indices[t * 4 + 2] as usize;
-                                let i3 = tet_indices[t * 4 + 3] as usize;
-                                if let Some((signed, n_dir)) =
-                                    tet_closest_face(pos, x[i0], x[i1], x[i2], x[i3])
-                                {
-                                    let pen = -signed; // positive when inside
-                                    if pen > 0.0 {
-                                        let mag = tet_contact_stiffness * pen;
-                                        f += n_dir * mag;
-                                        let n_outer = mat3_outer(n_dir, n_dir);
-                                        h = mat3_add(h, mat3_scale(n_outer, tet_contact_stiffness));
-                                    }
-                                }
-                            }
-                        }
+            // Plate bending of incident hinges.
+            let block = bending.vertex_block(x, v, hinge_terms);
+            f += block.force;
+            h += block.hessian;
+
+            // Stretch caps held inside the solve.
+            let (cap_force, cap_tangent) = caps.vertex_block(x, v);
+            f += cap_force;
+            h += cap_tangent;
+
+            // Cable bending contributions: for every cable that
+            // includes `v` as an *interior* particle (not an
+            // endpoint), the discrete hinge `(v_{i-1}, v_i,
+            // v_{i+1})` produces a force + Hessian on each of the
+            // three particles; here we only need the self-contribution.
+            if model.cable_count > 0 {
+                for c in 0..model.cable_count {
+                    let lo = cable_off[c] as usize;
+                    let hi = cable_off[c + 1] as usize;
+                    let kb = cable_bending[c];
+                    if kb <= 0.0 || hi - lo < 3 {
+                        continue;
                     }
-                }
-
-                // Rigid shape contacts with damping and friction; hard mode adds the dual force.
-                if contact_stiffness > 0.0 && model.shape_count > 0 {
-                    let extra = if hard { lambda[v] } else { 0.0 };
-                    for s in 0..model.shape_count {
-                        if let Some(c) = shapes.contact(
-                            s,
-                            &shape_xforms[s],
-                            rigid,
-                            x[v],
-                            x_prev[v],
-                            radius[v],
-                            dt,
-                        ) {
-                            let (fc, hc) = law.evaluate(
-                                c.depth,
-                                c.normal,
-                                c.slip,
-                                shapes.friction[s],
-                                extra,
-                                loads.load(v, s),
-                                dt,
+                    // Walk interior triples and check whether any
+                    // of `v_prev`, `v_mid`, `v_next` matches `v`.
+                    for i in (lo + 1)..(hi - 1) {
+                        let v_prev = cable_particles[i - 1] as usize;
+                        let v_mid = cable_particles[i] as usize;
+                        let v_next = cable_particles[i + 1] as usize;
+                        if v_mid == v || v_prev == v || v_next == v {
+                            let role = if v == v_prev {
+                                0
+                            } else if v == v_mid {
+                                1
+                            } else {
+                                2
+                            };
+                            let (f_b, h_b) = cable_bending_vertex_block(
+                                role, x[v_prev], x[v_mid], x[v_next], kb,
                             );
-                            if last {
-                                loads.record(v, s, law.normal_force(c.depth, extra));
-                            }
-                            touching[v] |= seeding;
-                            f += fc;
-                            h += hc;
+                            f += f_b;
+                            h = mat3_add(h, h_b);
                         }
                     }
                 }
+            }
 
-                // Soft contact pairs, in any of their four roles.
-                for &(k, role) in soft.of(v) {
-                    let pair = &soft.pairs[k as usize];
-                    if let Some(push) = soft.push(pair, &x, &x_prev, inv_mass, dt, &law) {
-                        let gap = push.gap;
-                        let (fc, hc) = law.respond(
-                            (push.force, push.stiffness),
-                            gap.depth,
-                            gap.normal,
-                            gap.slip,
-                            pair.friction,
-                            pair.load,
+            // Stage 20.4 — tet-vs-tet collision (per-vertex penalty).
+            // For each tet in any *other* tet mesh whose AABB
+            // contains `x[v]`, compute the signed distance to the
+            // tet's nearest face and apply a quadratic penalty:
+            //   f_c = +k_c · pen · n_outward
+            //   H_c = +k_c · n n^T
+            // where pen = -signed (positive when penetrating).
+            if !tet_aabbs.is_empty() && tet_contact_stiffness > 0.0 {
+                let owner = particle_mesh_id.get(v).copied().unwrap_or(-1);
+                if owner >= 0 {
+                    let pr = radius[v];
+                    let pos = x[v];
+                    for &m_other in &overlapping_pairs[owner as usize] {
+                        let lo_t = tet_mesh_offsets[m_other as usize] as usize;
+                        let hi_t = tet_mesh_offsets[m_other as usize + 1] as usize;
+                        // Skip if the broad AABB of mesh m_other
+                        // doesn't contain `pos` (with the radius
+                        // margin pre-baked into tet_aabb_margin).
+                        // We test individual tet AABBs in the inner
+                        // loop; the pair-list cull above already
+                        // ensures the meshes' root AABBs overlap.
+                        for t in lo_t..hi_t {
+                            let aabb = &tet_aabbs[t];
+                            // Inflate the AABB by `pr` so a vertex
+                            // touching (not yet penetrating) the tet
+                            // still triggers the closest-face test.
+                            let inflated = aabb.inflated(pr);
+                            if !inflated.contains_point(pos) {
+                                continue;
+                            }
+                            let i0 = tet_indices[t * 4] as usize;
+                            let i1 = tet_indices[t * 4 + 1] as usize;
+                            let i2 = tet_indices[t * 4 + 2] as usize;
+                            let i3 = tet_indices[t * 4 + 3] as usize;
+                            if let Some((signed, n_dir)) =
+                                tet_closest_face(pos, x[i0], x[i1], x[i2], x[i3])
+                            {
+                                let pen = -signed; // positive when inside
+                                if pen > 0.0 {
+                                    let mag = tet_contact_stiffness * pen;
+                                    f += n_dir * mag;
+                                    let n_outer = mat3_outer(n_dir, n_dir);
+                                    h = mat3_add(h, mat3_scale(n_outer, tet_contact_stiffness));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rigid shape contacts with damping and friction; hard mode adds the dual force.
+            if contact_stiffness > 0.0 && model.shape_count > 0 {
+                let extra = if hard { lambda[v] } else { 0.0 };
+                for s in 0..model.shape_count {
+                    if let Some(c) =
+                        shapes.contact(s, &shape_xforms[s], rigid, x[v], x_prev[v], radius[v], dt)
+                    {
+                        let (fc, hc) = law.evaluate(
+                            c.depth,
+                            c.normal,
+                            c.slip,
+                            shapes.friction[s],
+                            extra,
+                            loads.load(v, s),
                             dt,
                         );
-                        let weight = gap.weights[role as usize];
-                        f += fc * weight;
-                        h += hc * (weight * weight);
-                        touching[v] |= seeding && weight != 0.0;
+                        if last {
+                            step.loads.push((s, law.normal_force(c.depth, extra)));
+                        }
+                        step.touching |= seeding;
+                        f += fc;
+                        h += hc;
                     }
                 }
+            }
 
-                if seeding {
-                    if fall[v] != Vec3::ZERO {
-                        seeds[v] = Some((fall[v] + f / m_over_dt2, h));
+            // Soft contact pairs, in any of their four roles.
+            for &(k, role) in soft.of(v) {
+                let pair = &soft.pairs[k as usize];
+                if let Some(push) = soft.push(pair, x, &x_prev, inv_mass, dt, &law) {
+                    let gap = push.gap;
+                    let (fc, hc) = law.respond(
+                        (push.force, push.stiffness),
+                        gap.depth,
+                        gap.normal,
+                        gap.slip,
+                        pair.friction,
+                        pair.load,
+                        dt,
+                    );
+                    let weight = gap.weights[role as usize];
+                    f += fc * weight;
+                    h += hc * (weight * weight);
+                    step.touching |= seeding && weight != 0.0;
+                }
+            }
+
+            if seeding {
+                if fall[v] != Vec3::ZERO {
+                    step.seed = Some((fall[v] + f / m_over_dt2, h));
+                }
+                return Ok(step);
+            }
+
+            // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
+            step.residual = f.length() * inv_m;
+            step.to = solve_3x3(h, f).map(|dx| soft.truncate(v, x[v] + dx));
+            Ok(step)
+        };
+        // Unshared particles of a colour in parallel, then the shared ones in colour order.
+        for k in 0..color_count {
+            let span = &pcol_idx[pcol_off[k] as usize..pcol_off[k + 1] as usize];
+            let split = parallel && span.len() > PARALLEL_CHUNK;
+            if split {
+                let steps = span
+                    .par_iter()
+                    .with_min_len(PARALLEL_CHUNK)
+                    .map_init(Vec::new, |terms, &v| {
+                        let v = v as usize;
+                        if shared(v) {
+                            return Ok(None);
+                        }
+                        block(v, &x, &bending, &*loads, terms).map(Some)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                for (&v, step) in span.iter().zip(steps) {
+                    if let Some(step) = step {
+                        residual = residual.max(step.residual);
+                        capped |= step.apply(
+                            v as usize,
+                            &mut x,
+                            &mut bending,
+                            loads,
+                            &mut touching,
+                            &mut seeds,
+                        );
                     }
+                }
+            }
+            for &v in span {
+                let v = v as usize;
+                if split && !shared(v) {
                     continue;
                 }
-
-                // Newton step: x ← x + H⁻¹ f, truncated by the soft-contact planes and bound.
-                if let Some(dx) = solve_3x3(h, f) {
-                    let (to, hit) = soft.truncate(v, x[v] + dx);
-                    x[v] = to;
-                    capped |= hit;
-                    bending.moved(&x, v);
-                }
+                let step = block(v, &x, &bending, loads, &mut hinge_terms)?;
+                residual = residual.max(step.residual);
+                capped |= step.apply(v, &mut x, &mut bending, loads, &mut touching, &mut seeds);
             }
         }
         if seeding {
@@ -1979,6 +2269,7 @@ pub(crate) fn cpu_step(
 
         soft.ramp(&x, inv_mass, dt, law.stiffness);
         cables.update(&x, (spring_a, spring_b), spring_rest, &stiffness);
+        caps.update(&x);
 
         // Hard-mode AVBD dual update — once per outer iteration,
         // bump `λ` by the residual penetration. Negative λ would
@@ -2010,7 +2301,7 @@ pub(crate) fn cpu_step(
         }
 
         if contact_stiffness > 0.0
-            && shapes.solve_bodies(
+            && let Some(unbalanced) = shapes.solve_bodies(
                 rigid,
                 &shape_xforms,
                 law,
@@ -2022,11 +2313,24 @@ pub(crate) fn cpu_step(
                 dt,
             )
         {
+            residual = residual.max(unbalanced);
             shape_xforms = shapes.world_transforms(rigid);
         }
         if std::mem::take(&mut capped) && !last {
             *soft = redetect(&x);
         }
+        if seeding {
+            continue;
+        }
+        solve.iterations += 1;
+        solve.residual = residual;
+        if pass + 1 == passes || (last && residual < tolerance) {
+            break;
+        }
+        if last {
+            loads.restart();
+        }
+        converged = residual < tolerance;
     }
     loads.advance();
 
@@ -2053,7 +2357,7 @@ pub(crate) fn cpu_step(
     }
 
     let _ = (Quat::IDENTITY,);
-    Ok(())
+    Ok(solve)
 }
 
 /// Shortens every limited edge longer than `rest * (1 + max)` back to that length, batch by
