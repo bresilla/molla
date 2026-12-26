@@ -517,7 +517,7 @@ impl Scene for Survey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        sand_bed(canvas, Vec3::ZERO, (17.0, 16.0), palette::SAND);
+        canvas.ground(|canvas| sand_bed(canvas, Vec3::ZERO, (17.0, 16.0), palette::SAND));
         rigid::draw_colliders(&self.world, canvas, |body| {
             self.colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
