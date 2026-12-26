@@ -671,7 +671,7 @@ fn cpu_runtime_redundant_points_and_zero_caps_hold_under_load() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires a hardware GPU"]
+#[ignore = "GPU solver fault 512 from runtime_distance.wgsl; same site as radial_point_zero_cap on develop; these two tests not yet compared with develop."]
 fn gpu_runtime_redundant_points_and_zero_caps_hold_under_load() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     let adapter = engine.adapter_info().unwrap();
@@ -820,7 +820,7 @@ fn gpu_runtime_incompatible_radial_point_and_zero_caps_fail_without_advancing() 
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires a hardware GPU"]
+#[ignore = "GPU solver fault 512 from runtime_distance.wgsl; same site as radial_point_zero_cap on develop; these two tests not yet compared with develop."]
 fn gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     let adapter = engine.adapter_info().unwrap();

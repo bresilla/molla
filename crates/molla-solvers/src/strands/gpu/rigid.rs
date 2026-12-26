@@ -265,8 +265,8 @@ fn storage<T>(device: &wgpu::Device, label: &str, count: usize) -> Result<wgpu::
 
 impl RigidGpu {
     fn new(engine: &Engine, base: &Arc<StrandProgram>, shape: Shape) -> Result<Self> {
-        let program = engine.cached_gpu_program("strands-rigid-v1", |device| {
-            StrandRigidProgram::new(device, base)
+        let program = engine.cached_gpu_program("strands-rigid-v1", |device, cache| {
+            StrandRigidProgram::new(device, base, cache)
         })?;
         engine.checked_gpu_setup(|device| {
             let limit = device.limits().max_compute_workgroups_per_dimension;

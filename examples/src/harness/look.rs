@@ -44,6 +44,75 @@ pub mod palette {
     }
 }
 
+/// Studio material of light-emitting surfaces.
+const GLOW: f32 = 14.0;
+
+/// One Loop subdivision of a triangle mesh: every triangle splits in four. Edges of two
+/// triangles take Loop's weights; other edges are creases, kept by their own vertices.
+pub fn loop_subdivide(points: &[Vec3], triangles: &[[usize; 3]]) -> (Vec<Vec3>, Vec<[usize; 3]>) {
+    let n = points.len();
+    let mut index = std::collections::HashMap::with_capacity(2 * triangles.len());
+    let (mut ends, mut opposite): (Vec<[usize; 2]>, Vec<Vec<usize>>) = (Vec::new(), Vec::new());
+    let mut split = Vec::with_capacity(triangles.len());
+    for t in triangles {
+        let mut ids = [0; 3];
+        for k in 0..3 {
+            let (a, b) = (t[k], t[(k + 1) % 3]);
+            let e = *index.entry((a.min(b), a.max(b))).or_insert_with(|| {
+                ends.push([a, b]);
+                opposite.push(Vec::new());
+                ends.len() - 1
+            });
+            opposite[e].push(t[(k + 2) % 3]);
+            ids[k] = n + e;
+        }
+        split.push(ids);
+    }
+    let (mut ring, mut valence) = (vec![Vec3::ZERO; n], vec![0usize; n]);
+    let (mut rim, mut rims) = (vec![Vec3::ZERO; n], vec![0usize; n]);
+    for (e, &[a, b]) in ends.iter().enumerate() {
+        ring[a] += points[b];
+        ring[b] += points[a];
+        valence[a] += 1;
+        valence[b] += 1;
+        if opposite[e].len() != 2 {
+            rim[a] += points[b];
+            rim[b] += points[a];
+            rims[a] += 1;
+            rims[b] += 1;
+        }
+    }
+    let mut out: Vec<Vec3> = (0..n)
+        .map(|v| match (rims[v], valence[v]) {
+            (0, 0) => points[v],
+            (0, k) => {
+                let beta = if k == 3 {
+                    3.0 / 16.0
+                } else {
+                    3.0 / (8.0 * k as f64)
+                };
+                points[v] * (1.0 - k as f64 * beta) + ring[v] * beta
+            }
+            (2, _) => points[v] * 0.75 + rim[v] * 0.125,
+            _ => points[v],
+        })
+        .collect();
+    for (e, &[a, b]) in ends.iter().enumerate() {
+        out.push(match opposite[e][..] {
+            [c, d] => (points[a] + points[b]) * 0.375 + (points[c] + points[d]) * 0.125,
+            _ => (points[a] + points[b]) * 0.5,
+        });
+    }
+    let faces = triangles
+        .iter()
+        .zip(&split)
+        .flat_map(|(t, &[ab, bc, ca])| {
+            [[t[0], ab, ca], [ab, t[1], bc], [ca, bc, t[2]], [ab, bc, ca]]
+        })
+        .collect();
+    (out, faces)
+}
+
 /// Map a Z-up point into the studio's Y-up frame.
 pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
@@ -59,6 +128,8 @@ pub struct Canvas {
     pub focus: Option<Vec3>,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
+    /// Daylight under an open sky in place of the studio; the scene draws its own ground.
+    pub outdoor: bool,
 }
 
 impl Canvas {
@@ -88,6 +159,7 @@ impl Canvas {
             panels: self.panels.clone(),
             focus: self.focus,
             camera: self.camera,
+            outdoor: self.outdoor,
         }
     }
 
@@ -114,6 +186,13 @@ impl Canvas {
     pub fn quad(&mut self, q: [Vec3; 4], inside: Vec3, color: Color32) {
         self.facet([q[0], q[1], q[2]], None, inside, color);
         self.facet([q[0], q[2], q[3]], None, inside, color);
+    }
+
+    /// Smooth-shaded triangle facing along its vertex normals.
+    pub fn smooth(&mut self, p: [Vec3; 3], normals: [Vec3; 3], color: Color32) {
+        let centre = (p[0] + p[1] + p[2]) / 3.0;
+        let out = normals[0] + normals[1] + normals[2];
+        self.facet(p, Some(normals), centre - out, color);
     }
 
     /// Two-sided flat triangle.
@@ -213,11 +292,15 @@ impl Canvas {
 
     /// Capped cylinder between two points.
     pub fn cylinder(&mut self, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+        self.rod(a, b, radius, 28, color);
+    }
+
+    /// Capped cylinder with `segments` sides.
+    pub fn rod(&mut self, a: Vec3, b: Vec3, radius: f64, segments: usize, color: Color32) {
         let axis = (b - a).normalize_or(Vec3::Y);
         let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
         let u = axis.cross(helper).normalize();
         let v = axis.cross(u);
-        let segments = 28;
         let centre = (a + b) * 0.5;
         let ring = |j: usize| {
             let t = TAU * j as f64 / segments as f64;
@@ -254,6 +337,47 @@ impl Canvas {
             self.facet(p, Some(n), centre - face, color);
             self.facet(p, Some(n.map(|v| -v)), centre + face, color);
         }
+    }
+
+    /// Glowing octahedron marking a point; it casts no shadow.
+    pub fn spark(&mut self, centre: Vec3, radius: f64, color: Color32) {
+        for i in 0..8 {
+            let sign = |bit: usize| if i & bit == 0 { radius } else { -radius };
+            let p = [Vec3::X * sign(1), Vec3::Y * sign(2), Vec3::Z * sign(4)];
+            self.facet(p.map(|v| centre + v), None, centre, color);
+        }
+        self.glow(8);
+    }
+
+    /// Glowing three-sided ray between two points; it casts no shadow.
+    pub fn beam(&mut self, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+        let axis = (b - a).normalize_or(Vec3::Y);
+        let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+        let u = axis.cross(helper).normalize();
+        let v = axis.cross(u);
+        let ring = |j: usize| {
+            let t = TAU * j as f64 / 3.0;
+            (u * t.cos() + v * t.sin()) * radius
+        };
+        for j in 0..3 {
+            let (p, q) = (ring(j), ring(j + 1));
+            self.quad([a + p, b + p, b + q, a + q], (a + b) * 0.5, color);
+        }
+        self.glow(6);
+    }
+
+    /// Make the last `count` triangles emissive.
+    pub fn glow(&mut self, count: usize) {
+        let first = self.triangles.len().saturating_sub(count);
+        for t in &mut self.triangles[first..] {
+            t.material = GLOW;
+        }
+    }
+
+    /// Cloth surface drawn once Loop-subdivided, smooth-shaded and seen from both sides.
+    pub fn fabric(&mut self, points: &[Vec3], triangles: &[[usize; 3]], color: Color32) {
+        let (points, triangles) = loop_subdivide(points, triangles);
+        self.surface(&points, &triangles, color);
     }
 
     /// Thin tube through a polyline.
@@ -397,7 +521,11 @@ pub fn paint(
         right.max.x -= 24.0;
         (view, Some(right))
     };
-    crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    if canvas.outdoor {
+        crate::render::studio::paint_outdoor(&painter, camera, view, canvas.triangles);
+    } else {
+        crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    }
     let share = if panels.is_some() { 1.0 } else { 0.72 };
     let width = (view.width() - 2.0 * MARGIN) * share;
     let inner = view.shrink(MARGIN);
@@ -469,6 +597,45 @@ mod tests {
             let n = (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]);
             n.length() < 1e-12 || n.dot((t.p[0] + t.p[1] + t.p[2]) / 3.0 - centre) > -1e-12
         })
+    }
+
+    /// A flat grid subdivides in its plane, its interior vertices stay put and it has four
+    /// times the triangles; a 128 by 128 grid takes the time printed.
+    #[test]
+    fn loop_subdivision_keeps_a_flat_grid_in_place() {
+        let grid = |nodes: usize| {
+            let points: Vec<Vec3> = (0..nodes * nodes)
+                .map(|k| Vec3::new((k % nodes) as f64, 0.0, (k / nodes) as f64))
+                .collect();
+            let mut triangles = Vec::new();
+            for j in 0..nodes - 1 {
+                for i in 0..nodes - 1 {
+                    let [a, b, c, d] = [(i, j), (i + 1, j), (i + 1, j + 1), (i, j + 1)]
+                        .map(|(x, y)| y * nodes + x);
+                    triangles.extend([[a, b, c], [a, c, d]]);
+                }
+            }
+            (points, triangles)
+        };
+        let (points, triangles) = grid(9);
+        let (fine, faces) = loop_subdivide(&points, &triangles);
+        assert_eq!(faces.len(), 4 * triangles.len());
+        assert!(fine.iter().all(|p| p.y.abs() < 1e-12));
+        for j in 1..8 {
+            for i in 1..8 {
+                let v = j * 9 + i;
+                assert!(fine[v].distance(points[v]) < 1e-12, "vertex {v} moved");
+            }
+        }
+        let (points, triangles) = grid(128);
+        let start = std::time::Instant::now();
+        let (_, faces) = loop_subdivide(&points, &triangles);
+        eprintln!(
+            "128 by 128 grid: {} triangles subdivided to {} in {:.1} ms",
+            triangles.len(),
+            faces.len(),
+            start.elapsed().as_secs_f64() * 1e3
+        );
     }
 
     #[test]

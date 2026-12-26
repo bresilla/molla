@@ -263,7 +263,7 @@ pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
         static_colliders: false,
     };
     let gpu = if gpu {
-        let engine = Engine::new_gpu()?;
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
         let strands = GpuStrands::new(&engine, model.clone())?;
         Some((engine, strands))
     } else {

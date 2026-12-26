@@ -145,7 +145,11 @@ impl ResidentImpactConstraints {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("midpoint impact constraints"),
             source: wgpu::ShaderSource::Wgsl(
-                include_str!("../shaders/impact_constraints.wgsl").into(),
+                concat!(
+                    include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                    include_str!("../shaders/impact_constraints.wgsl")
+                )
+                .into(),
             ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

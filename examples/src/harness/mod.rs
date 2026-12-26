@@ -15,14 +15,20 @@
 
 pub mod car;
 pub mod checks;
+pub mod cloud;
 pub mod framing;
+pub mod gpu;
 pub mod look;
+pub mod outdoor;
 pub mod panel;
 pub mod play;
 pub mod rigid;
 pub mod run;
 pub mod sand;
+pub mod sheet;
+pub mod soft;
 pub mod tracked;
+pub mod water;
 
 use crate::render::draw::Camera;
 pub use checks::{Check, Sample};
@@ -154,6 +160,7 @@ mod tests {
     const SMOKE_BUILDS: &[(&str, Build)] = &[
         ("ilqr_cartpole", crate::gradients::ilqr_cartpole::smoke),
         ("ilqr_arm", crate::gradients::ilqr_arm::smoke),
+        ("learned_policy", crate::robots::learned_policy::smoke),
     ];
     /// Frames stepped per scene, and their length (s).
     const SMOKE_FRAMES: usize = 2;

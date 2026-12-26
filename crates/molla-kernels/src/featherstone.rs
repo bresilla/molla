@@ -25,6 +25,7 @@ struct Uniforms {
     compensated_coordinates: u32,
     control_body_wrenches: u32,
     paired_rates: u32,
+    stop_iterations: u32,
 }
 
 const WORKGROUP_SIZE: u32 = 64;
@@ -215,6 +216,17 @@ mod lazy_anchors;
 mod drift_backend;
 use drift_backend::DriftBackend;
 
+#[path = "featherstone_status.rs"]
+mod status;
+
+#[cfg(test)]
+#[path = "featherstone_joint_shape_tests.rs"]
+mod joint_shape_tests;
+
+#[cfg(test)]
+#[path = "featherstone_concurrent_tests.rs"]
+mod concurrent_tests;
+
 #[cfg(test)]
 #[path = "featherstone_construction_tests.rs"]
 mod construction_tests;
@@ -222,6 +234,8 @@ mod construction_tests;
 #[cfg(test)]
 #[path = "featherstone_external_prediction_tests.rs"]
 mod external_prediction_tests;
+#[path = "featherstone_passes.rs"]
+mod passes;
 #[cfg(test)]
 #[path = "featherstone_pipeline_cache_tests.rs"]
 mod pipeline_cache_tests;
@@ -247,12 +261,8 @@ impl FeatherstoneBindings {
         layouts: [&wgpu::BindGroupLayout; 5],
         buffers: &[&wgpu::Buffer],
     ) -> Self {
-        let ranges = if buffers.len() == 57 {
-            [0..18, 18..31, 31..41, 41..51, 51..57]
-        } else {
-            debug_assert_eq!(buffers.len(), 56);
-            [0..18, 18..31, 31..41, 41..50, 50..56]
-        };
+        debug_assert_eq!(buffers.len(), 57);
+        let ranges = [0..18, 18..31, 31..41, 41..51, 51..57];
         let groups = std::array::from_fn(|i| {
             let entries: Vec<_> = buffers[ranges[i].clone()]
                 .iter()
@@ -289,13 +299,14 @@ mod joint_types;
 pub struct FeatherstoneKernel {
     drift_backend: DriftBackend,
     specialized_joint_types: Option<std::sync::Arc<[u32]>>,
+    joint_shape: JointShape,
     split_acceleration: bool,
     external_prediction_only: bool,
-    pipeline: wgpu::ComputePipeline,
+    pipeline: Vec<wgpu::ComputePipeline>,
     execution: FeatherstoneExecution,
-    dynamics_pipeline: wgpu::ComputePipeline,
+    dynamics_pipeline: Vec<wgpu::ComputePipeline>,
     dynamics_workgroup_size: u32,
-    unrestricted_drift_pipeline: wgpu::ComputePipeline,
+    unrestricted_drift_pipeline: Vec<wgpu::ComputePipeline>,
     #[cfg(test)]
     force_generic_drift: bool,
     #[cfg(test)]
@@ -311,6 +322,7 @@ pub struct FeatherstoneKernel {
     /// kernel construction. Length = `articulation_count + 1`.
     art_offsets: wgpu::Buffer,
     stop_status: wgpu::Buffer,
+    status_watch: status::StatusWatch,
     active_articulations: wgpu::Buffer,
     velocity_delta: wgpu::Buffer,
     active_upload: Vec<u32>,
@@ -340,21 +352,24 @@ pub struct FeatherstoneKernel {
     paired_delta: Option<wgpu::Buffer>,
     rate_fallback: [wgpu::Buffer; 2],
     body_velocity_fallback: wgpu::Buffer,
-    wide_scratch: Option<wgpu::Buffer>,
+    wide_scratch: bool,
+    scratch: wgpu::Buffer,
     dispatch_timestamps: Option<(wgpu::QuerySet, [Option<u32>; 2])>,
 }
 
 struct FeatherstoneProgram {
     specialized_joint_types: Option<std::sync::Arc<[u32]>>,
+    joint_shape: JointShape,
     split_acceleration: bool,
     external_prediction_only: bool,
     paired_rates: bool,
     wide_scratch: bool,
-    pipeline: wgpu::ComputePipeline,
+    pass_scratch_stride: u64,
+    pipeline: Vec<wgpu::ComputePipeline>,
     execution: FeatherstoneExecution,
-    dynamics_pipeline: wgpu::ComputePipeline,
+    dynamics_pipeline: Vec<wgpu::ComputePipeline>,
     dynamics_workgroup_size: u32,
-    unrestricted_drift_pipeline: wgpu::ComputePipeline,
+    unrestricted_drift_pipeline: Vec<wgpu::ComputePipeline>,
     drift_backend: DriftBackend,
     layout_model: wgpu::BindGroupLayout,
     layout_state: wgpu::BindGroupLayout,
@@ -591,31 +606,23 @@ impl FeatherstonePasses {
 }
 
 impl FeatherstoneProgram {
-    fn new(device: &wgpu::Device, joint_capacity: u32, mixed_stop_rows: usize) -> Self {
-        Self::with_rounding(
-            device,
-            joint_capacity,
-            mixed_stop_rows,
-            FeatherstoneRounding::Storage,
-        )
-    }
-
-    fn with_rounding(
+    fn new(
         device: &wgpu::Device,
         joint_capacity: u32,
         mixed_stop_rows: usize,
-        rounding: FeatherstoneRounding,
+        joint_shape: JointShape,
     ) -> Self {
         Self::with_options(
             device,
             joint_capacity,
             mixed_stop_rows,
-            rounding,
+            FeatherstoneRounding::Storage,
             FeatherstoneExecution::Generic,
             false,
             false,
             None,
             None,
+            joint_shape,
         )
     }
 
@@ -629,6 +636,7 @@ impl FeatherstoneProgram {
         unrestricted: bool,
         cache: Option<&wgpu::PipelineCache>,
         specialized_joint_types: Option<&[u32]>,
+        joint_shape: JointShape,
     ) -> Self {
         let shared = rounding == FeatherstoneRounding::ExperimentalShared;
         assert!(!unrestricted || paired_rates);
@@ -660,6 +668,7 @@ impl FeatherstoneProgram {
             paired_rates,
             cache,
             specialized_joint_types,
+            joint_shape,
         )
     }
 
@@ -707,6 +716,7 @@ impl FeatherstoneProgram {
             paired_rates,
             None,
             None,
+            JointShape::FULL,
         )
     }
 
@@ -721,6 +731,7 @@ impl FeatherstoneProgram {
         paired_rates: bool,
         cache: Option<&wgpu::PipelineCache>,
         specialized_joint_types: Option<&[u32]>,
+        joint_shape: JointShape,
     ) -> Self {
         let construction_trace =
             std::env::var_os("MOLLA_GPU_CONSTRUCTION_TRACE").map(|_| std::time::Instant::now());
@@ -820,13 +831,15 @@ impl FeatherstoneProgram {
             trace("wide program ready");
             return Self {
                 specialized_joint_types: None,
+                joint_shape: JointShape::FULL,
                 split_acceleration: false,
                 external_prediction_only: false,
                 paired_rates: false,
                 wide_scratch: true,
-                dynamics_pipeline: pipeline.clone(),
-                unrestricted_drift_pipeline: pipeline.clone(),
-                pipeline,
+                pass_scratch_stride: 0,
+                dynamics_pipeline: vec![pipeline.clone()],
+                unrestricted_drift_pipeline: vec![pipeline.clone()],
+                pipeline: vec![pipeline],
                 execution: FeatherstoneExecution::Generic,
                 dynamics_workgroup_size: 1,
                 drift_backend: DriftBackend::Eager,
@@ -847,33 +860,7 @@ impl FeatherstoneProgram {
             );
             assert!(bytes <= device.limits().max_compute_workgroup_storage_size);
         }
-        let source = format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            include_str!("../shaders/featherstone.wgsl"),
-            include_str!("../shaders/featherstone_stops.wgsl"),
-            include_str!("../shaders/featherstone_feedback.wgsl"),
-            include_str!("../shaders/featherstone_mass_inverse.wgsl"),
-            include_str!("../shaders/quaternion_precision.wgsl"),
-            include_str!("../shaders/joint_euler_chart.wgsl"),
-            include_str!("../shaders/euler_bound_precision.wgsl"),
-            include_str!("../shaders/featherstone_mixed_stops.wgsl"),
-            include_str!("../shaders/cone_geometry.wgsl"),
-            include_str!("../shaders/featherstone_rates.wgsl"),
-            include_str!("../shaders/featherstone_body_rates.wgsl")
-        )
-        .replace(
-            "const MAX_JOINTS_PER_ART: u32 = 32u;",
-            &format!("const MAX_JOINTS_PER_ART: u32 = {joint_capacity}u;"),
-        );
-        let source = source.replace(
-            "const MAX_MIXED_STOP_ROWS: u32 = 1u;",
-            &format!("const MAX_MIXED_STOP_ROWS: u32 = {mixed_stop_rows}u;"),
-        );
-        let source = if paired_rates {
-            rates::shader_source(&source)
-        } else {
-            source.replace("uniforms.paired_rates", "0u")
-        };
+        let source = program_source(joint_capacity, mixed_stop_rows, paired_rates, joint_shape);
         #[cfg(test)]
         let source = if matches!(
             passes,
@@ -917,6 +904,11 @@ impl FeatherstoneProgram {
                 source.replace("fn coordinate_round(", "fn storage_coordinate_round("),
                 include_str!("../shaders/featherstone_shared_coordinate.wgsl")
             )
+        } else {
+            source
+        };
+        let source = if local {
+            shared_position_source(&source)
         } else {
             source
         };
@@ -965,53 +957,46 @@ impl FeatherstoneProgram {
             _ => primary_source,
         };
         trace("modules begin");
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("molla::featherstone"),
-            source: wgpu::ShaderSource::Wgsl(
-                rates::dispatch_source(&primary_source, paired_rates).into(),
-            ),
-        });
+        let generic_source = rates::dispatch_source(&primary_source, paired_rates);
         #[cfg(test)]
-        let shader = if let FeatherstonePasses::LoopHintOnly(hint) = passes {
-            construction_tests::loop_hint_shader(device, &primary_source, hint)
+        let generic_module = if let FeatherstonePasses::LoopHintOnly(hint) = passes {
+            Some(construction_tests::loop_hint_shader(
+                device,
+                &primary_source,
+                hint,
+            ))
         } else {
-            shader
+            None
         };
-        let dynamics_shader = passes.dynamics_source(&source).map(|candidate| {
-            let candidate = rates::dispatch_source(&candidate, paired_rates);
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndResidualRounding {
-                return no_contraction_tests::residual_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndIntermediateRounding {
-                return no_contraction_tests::intermediate_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndPassthroughControl {
-                return no_contraction_tests::control_shader(
-                    device,
-                    &candidate,
-                    "featherstone_step",
-                );
-            }
-            #[cfg(test)]
-            if passes == FeatherstonePasses::GenericAndNoContractionDynamics {
-                return no_contraction_tests::shader(device, &candidate, "featherstone_step");
-            }
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("molla::featherstone dynamics"),
-                source: wgpu::ShaderSource::Wgsl(candidate.into()),
-            })
-        });
+        #[cfg(not(test))]
+        let generic_module: Option<wgpu::ShaderModule> = None;
+        let dynamics_source = passes
+            .dynamics_source(&source)
+            .map(|candidate| rates::dispatch_source(&candidate, paired_rates));
+        #[cfg(test)]
+        let dynamics_module = dynamics_source
+            .as_deref()
+            .and_then(|candidate| match passes {
+                FeatherstonePasses::GenericAndResidualRounding => Some(
+                    no_contraction_tests::residual_shader(device, candidate, "featherstone_step"),
+                ),
+                FeatherstonePasses::GenericAndIntermediateRounding => {
+                    Some(no_contraction_tests::intermediate_shader(
+                        device,
+                        candidate,
+                        "featherstone_step",
+                    ))
+                }
+                FeatherstonePasses::GenericAndPassthroughControl => Some(
+                    no_contraction_tests::control_shader(device, candidate, "featherstone_step"),
+                ),
+                FeatherstonePasses::GenericAndNoContractionDynamics => Some(
+                    no_contraction_tests::shader(device, candidate, "featherstone_step"),
+                ),
+                _ => None,
+            });
+        #[cfg(not(test))]
+        let dynamics_module: Option<wgpu::ShaderModule> = None;
 
         trace("modules ready");
         let layout_model = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1038,6 +1023,7 @@ impl FeatherstoneProgram {
                 storage_entries(7, false)[6],
                 storage_entries(8, false)[7],
                 storage_entries(9, false)[8],
+                storage_entries(10, false)[9],
             ],
         });
         let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1081,28 +1067,15 @@ impl FeatherstoneProgram {
                 eprintln!("selective pipeline: generic construction begin");
                 std::time::Instant::now()
             });
-        let constants = [("local_position_rounding", f64::from(local))];
-        let constants: &[(&str, f64)] = &constants;
-        #[cfg(test)]
-        let constants = if matches!(passes, FeatherstonePasses::LoopHintOnly(_)) {
-            &[][..]
-        } else {
-            constants
+        let build = |label: &str, source: PassSource| {
+            pass_pipelines(device, &pipeline_layout, cache, label, source, &trace)
         };
-        trace("generic pipeline begin");
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("molla::featherstone"),
-            layout: Some(&pipeline_layout),
-            module: &shader,
-            entry_point: Some("featherstone_step"),
-            compilation_options: wgpu::PipelineCompilationOptions {
-                constants,
-                ..Default::default()
-            },
-            cache,
-        });
-
-        trace("generic pipeline ready");
+        let (pipeline, generic_stride) = build(
+            "molla::featherstone",
+            generic_module
+                .as_ref()
+                .map_or(PassSource::Text(&generic_source, true), PassSource::Module),
+        );
         #[cfg(test)]
         if let Some(start) = construction {
             eprintln!(
@@ -1110,7 +1083,6 @@ impl FeatherstoneProgram {
                 start.elapsed().as_secs_f64()
             );
         }
-        trace("unrestricted drift begin");
         let drift_backend = if matches!(
             passes,
             FeatherstonePasses::Both
@@ -1127,70 +1099,40 @@ impl FeatherstoneProgram {
         drift_backend
             .validate_features(device.features())
             .expect("validated paired drift device features");
-        let unrestricted_drift_pipeline = if matches!(
+        let (unrestricted_drift_pipeline, drift_stride) = if matches!(
             passes,
             FeatherstonePasses::Both
                 | FeatherstonePasses::BothSharedDynamics
                 | FeatherstonePasses::BothConstraintScratch
                 | FeatherstonePasses::BothSingleLaneDynamics
-        ) || (drift_backend != DriftBackend::Eager
+        ) || (drift_backend
+            != DriftBackend::Eager
             && matches!(
                 passes,
                 FeatherstonePasses::PairedUnrestricted
                     | FeatherstonePasses::PairedExternalPrediction
             )) {
-            let drift_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("molla::featherstone unrestricted drift"),
-                source: wgpu::ShaderSource::Wgsl(
-                    rates::dispatch_source(
-                        &drift_backend.source(&source, paired_rates),
-                        paired_rates,
-                    )
-                    .into(),
-                ),
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("molla::featherstone unrestricted drift"),
-                layout: Some(&pipeline_layout),
-                module: &drift_shader,
-                entry_point: Some("featherstone_step"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[("local_position_rounding", f64::from(local))],
-                    ..Default::default()
-                },
-                cache,
-            })
+            let drift_source =
+                rates::dispatch_source(&drift_backend.source(&source, paired_rates), paired_rates);
+            build(
+                "molla::featherstone unrestricted drift",
+                PassSource::Text(&drift_source, false),
+            )
         } else {
-            pipeline.clone()
+            (pipeline.clone(), 0)
         };
-
-        trace("unrestricted drift ready");
-        let dynamics_pipeline = if let Some(shader) = dynamics_shader {
-            trace("dynamics pipeline begin");
+        let (dynamics_pipeline, dynamics_stride) = if let Some(candidate) = &dynamics_source {
             #[cfg(test)]
             let dynamics_construction = construction.map(|_| {
                 eprintln!("selective pipeline: candidate construction begin");
                 std::time::Instant::now()
             });
-            let constants = [("local_position_rounding", f64::from(local))];
-            let constants: &[(&str, f64)] = &constants;
-            #[cfg(test)]
-            let constants = if passes.uses_passthrough() {
-                &[][..]
-            } else {
-                constants
-            };
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("molla::featherstone dynamics"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some("featherstone_step"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    ..Default::default()
-                },
-                cache,
-            });
+            let built = build(
+                "molla::featherstone dynamics",
+                dynamics_module
+                    .as_ref()
+                    .map_or(PassSource::Text(candidate, true), PassSource::Module),
+            );
             #[cfg(test)]
             if let Some(start) = dynamics_construction {
                 eprintln!(
@@ -1198,18 +1140,20 @@ impl FeatherstoneProgram {
                     start.elapsed().as_secs_f64()
                 );
             }
-            pipeline
+            built
         } else {
-            pipeline.clone()
+            (pipeline.clone(), 0)
         };
 
         trace("program ready");
         Self {
             specialized_joint_types: specialized_joint_types.map(std::sync::Arc::from),
+            joint_shape,
             split_acceleration: passes == FeatherstonePasses::PairedUnrestricted,
             external_prediction_only: passes == FeatherstonePasses::PairedExternalPrediction,
             paired_rates,
             wide_scratch: false,
+            pass_scratch_stride: generic_stride.max(drift_stride).max(dynamics_stride),
             pipeline,
             execution: if specialized_joint_types.is_some() {
                 FeatherstoneExecution::ExperimentalJointTypes
@@ -1237,6 +1181,179 @@ impl FeatherstoneProgram {
             layout_cable_muscle,
             layout_uniforms,
         }
+    }
+}
+
+enum PassSource<'a> {
+    Text(&'a str, bool),
+    Module(&'a wgpu::ShaderModule),
+}
+
+fn pass_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    cache: Option<&wgpu::PipelineCache>,
+    label: &str,
+    source: PassSource,
+    trace: &(dyn Fn(&str) + Sync),
+) -> (Vec<wgpu::ComputePipeline>, u64) {
+    let (module, entries, stride) = match source {
+        PassSource::Text(text, dynamics) => {
+            let split = passes::split(text, dynamics);
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(split.source.into()),
+            });
+            (module, split.entries, split.scratch_stride)
+        }
+        PassSource::Module(module) => (module.clone(), vec!["featherstone_step".into()], 0),
+    };
+    let create = |entry: &String| {
+        trace(&format!("pipeline {label} {entry} begin"));
+        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(label),
+            layout: Some(layout),
+            module: &module,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache,
+        });
+        trace(&format!("pipeline {label} {entry} ready"));
+        pipeline
+    };
+    #[cfg(target_arch = "wasm32")]
+    let pipelines = entries.iter().map(create).collect();
+    #[cfg(not(target_arch = "wasm32"))]
+    let pipelines = create_concurrently(device, &entries, &create);
+    (pipelines, stride)
+}
+
+/// Creates one pipeline per entry on up to half the available cores, in entry order.
+/// An entry whose creation raised a device error is created again on the calling thread,
+/// so the error reaches the caller's error scopes.
+#[cfg(not(target_arch = "wasm32"))]
+fn create_concurrently(
+    device: &wgpu::Device,
+    entries: &[String],
+    create: &(dyn Fn(&String) -> wgpu::ComputePipeline + Sync),
+) -> Vec<wgpu::ComputePipeline> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |cores| cores.get() / 2)
+        .clamp(1, entries.len().max(1));
+    let chunk = entries.len().div_ceil(threads).max(1);
+    let created: Vec<Option<wgpu::ComputePipeline>> = std::thread::scope(|scope| {
+        let workers: Vec<_> = entries
+            .chunks(chunk)
+            .map(|part| {
+                let worker = scope.spawn(move || {
+                    part.iter()
+                        .map(|entry| without_device_error(device, || create(entry)))
+                        .collect::<Vec<_>>()
+                });
+                (part.len(), worker)
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|(count, worker)| {
+                worker
+                    .join()
+                    .unwrap_or_else(|_| (0..count).map(|_| None).collect())
+            })
+            .collect()
+    });
+    created
+        .into_iter()
+        .zip(entries)
+        .map(|(pipeline, entry)| pipeline.unwrap_or_else(|| create(entry)))
+        .collect()
+}
+
+/// Runs `create` inside this thread's own error scopes; `None` when it raised a device error.
+#[cfg(not(target_arch = "wasm32"))]
+fn without_device_error<T>(device: &wgpu::Device, create: impl FnOnce() -> T) -> Option<T> {
+    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let allocation = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let value = create();
+    let clean = [internal, allocation, validation].map(|scope| {
+        let mut pop = std::pin::pin!(scope.pop());
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        matches!(
+            pop.as_mut().poll(&mut context),
+            std::task::Poll::Ready(None)
+        )
+    });
+    clean.iter().all(|&ok| ok).then_some(value)
+}
+
+/// Swaps `position_round` for the workgroup-scratch version of `featherstone_shared_position.wgsl`.
+fn shared_position_source(source: &str) -> String {
+    assert_eq!(source.matches("fn position_round(").count(), 1);
+    format!(
+        "{}\n{}",
+        source.replace("fn position_round(", "fn storage_position_round("),
+        include_str!("../shaders/featherstone_shared_position.wgsl")
+    )
+}
+
+fn program_source(
+    joint_capacity: u32,
+    mixed_stop_rows: usize,
+    paired_rates: bool,
+    joint_shape: JointShape,
+) -> String {
+    let source = format!(
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        include_str!("../shaders/featherstone.wgsl"),
+        include_str!("../shaders/featherstone_stops.wgsl"),
+        include_str!("../shaders/featherstone_feedback.wgsl"),
+        include_str!("../shaders/featherstone_mass_inverse.wgsl"),
+        include_str!("../shaders/quaternion_precision.wgsl"),
+        include_str!("../shaders/joint_euler_chart.wgsl"),
+        include_str!("../shaders/euler_bound_precision.wgsl"),
+        include_str!("../shaders/featherstone_mixed_stops.wgsl"),
+        include_str!("../shaders/cone_geometry.wgsl"),
+        include_str!("../shaders/featherstone_rates.wgsl"),
+        include_str!("../shaders/featherstone_body_rates.wgsl")
+    )
+    .replace(
+        "const MAX_JOINTS_PER_ART: u32 = 32u;",
+        &format!("const MAX_JOINTS_PER_ART: u32 = {joint_capacity}u;"),
+    )
+    .replace(
+        "const MAX_MIXED_STOP_ROWS: u32 = 1u;",
+        &format!("const MAX_MIXED_STOP_ROWS: u32 = {mixed_stop_rows}u;"),
+    )
+    .replace(
+        "const FREE_JOINTS: bool = true;",
+        &format!("const FREE_JOINTS: bool = {};", joint_shape.free),
+    )
+    .replace(
+        "const MIXED_STOP_JOINTS: bool = true;",
+        &format!(
+            "const MIXED_STOP_JOINTS: bool = {};",
+            joint_shape.mixed_stops
+        ),
+    )
+    .replace(
+        "const PARTIAL_LOCK_JOINTS: bool = true;",
+        &format!(
+            "const PARTIAL_LOCK_JOINTS: bool = {};",
+            joint_shape.partial_locks
+        ),
+    )
+    .replace(
+        "const ISOLATED_ROOT_JOINTS: bool = true;",
+        &format!(
+            "const ISOLATED_ROOT_JOINTS: bool = {};",
+            joint_shape.isolated_roots
+        ),
+    );
+    if paired_rates {
+        rates::shader_source(&source)
+    } else {
+        source.replace("uniforms.paired_rates", "0u")
     }
 }
 
@@ -1425,8 +1542,143 @@ fn unrestricted_drift(model: &Model) -> Result<bool> {
             .all(|v| v.is_infinite()))
 }
 
-fn kernel_configuration(model: &Model) -> (Vec<u32>, usize) {
-    let joint_count = model.joint_count as u32;
+/// Joint kinds a module is compiled for, derived from the model; code for absent kinds is
+/// compiled out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct JointShape {
+    /// Any free joint.
+    free: bool,
+    /// Any ball, D6 or distance joint: the mixed stop solve.
+    mixed_stops: bool,
+    /// Any ball or D6 joint with one or two locked angular axes: drive locks and partial-lock stop rows.
+    partial_locks: bool,
+    /// Any one-joint articulation rooted on the world through a ball or six-dof joint: the isolated
+    /// root inverse.
+    isolated_roots: bool,
+}
+
+impl JointShape {
+    const FULL: Self = Self {
+        free: true,
+        mixed_stops: true,
+        partial_locks: true,
+        isolated_roots: true,
+    };
+
+    fn of(model: &Model) -> Self {
+        let host = (|| {
+            Some((
+                model.joint_type.host().ok()?,
+                model.joint_enabled.host().ok()?,
+                model.joint_dof_offset.host().ok()?,
+                model.joint_limit_lower.host().ok()?,
+                model.joint_limit_upper.host().ok()?,
+                model.joint_parent.host().ok()?,
+            ))
+        })();
+        let Some((kinds, enabled, offsets, lower, upper, parents)) = host else {
+            return Self::FULL;
+        };
+        let is = |kind: u32, joint: molla_sim::JointType| kind == joint as u32;
+        let locked = |dof: usize| {
+            let (lo, hi) = (lower.get(dof), upper.get(dof));
+            lo.zip(hi)
+                .is_some_and(|(lo, hi)| lo.is_finite() && hi.is_finite() && (hi - lo).abs() < 1e-12)
+        };
+        let mut shape = Self {
+            free: false,
+            mixed_stops: false,
+            partial_locks: false,
+            isolated_roots: false,
+        };
+        let starts = match model.articulation_count {
+            0 => vec![0, model.joint_count as u32],
+            _ => match model.articulation_start.host() {
+                Ok(starts) => starts.to_vec(),
+                Err(_) => return Self::FULL,
+            },
+        };
+        for range in starts.windows(2) {
+            let joint = range[0] as usize;
+            if range[1] as usize != joint + 1 || parents.get(joint).is_none_or(|&p| p >= 0) {
+                continue;
+            }
+            let dofs = offsets
+                .get(joint + 1)
+                .zip(offsets.get(joint))
+                .map_or(0, |(e, s)| e - s);
+            let ball = kinds
+                .get(joint)
+                .is_some_and(|&k| is(k, molla_sim::JointType::Ball));
+            shape.isolated_roots |= dofs == 6 || (ball && dofs == 3);
+        }
+        for (joint, &kind) in kinds.iter().enumerate() {
+            use molla_sim::JointType::{Ball, D6, Distance, Free};
+            shape.free |= is(kind, Free);
+            shape.mixed_stops |= is(kind, Ball) || is(kind, D6) || is(kind, Distance);
+            let angular = match kind {
+                k if is(k, Ball) => 0,
+                k if is(k, D6) => 3,
+                _ => continue,
+            };
+            let first = offsets.get(joint).map_or(0, |&o| o as usize) + angular;
+            let count = (first..first + 3).filter(|&dof| locked(dof)).count();
+            shape.partial_locks |=
+                enabled.get(joint).is_some_and(|&e| e != 0) && matches!(count, 1 | 2);
+        }
+        shape
+    }
+
+    /// Whether a module of this shape runs every joint of `other`.
+    fn covers(self, other: Self) -> bool {
+        (self.free || !other.free)
+            && (self.mixed_stops || !other.mixed_stops)
+            && (self.partial_locks || !other.partial_locks)
+            && (self.isolated_roots || !other.isolated_roots)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn key(self) -> String {
+        format!(
+            "free_joints={};mixed_stop_joints={};partial_lock_joints={};isolated_root_joints={}",
+            self.free, self.mixed_stops, self.partial_locks, self.isolated_roots
+        )
+    }
+}
+
+/// Module-shape part of a program cache key; the wide module ignores rows and the joint shape.
+#[cfg(not(target_arch = "wasm32"))]
+fn shape_key(
+    joint_capacity: u32,
+    mixed_rows: usize,
+    joint_shape: JointShape,
+    execution: FeatherstoneExecution,
+) -> String {
+    let wide = execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32;
+    let (joints, rows, shape) = match (wide, joint_capacity <= 32) {
+        (false, _) => (joint_capacity, mixed_rows, joint_shape),
+        (true, true) => (32, 0, JointShape::FULL),
+        (true, false) => (128, 0, JointShape::FULL),
+    };
+    format!("joints={joints};mixed_rows={rows};{}", shape.key())
+}
+
+/// Converts the joint count for the kernel uniform, rejecting counts that do not fit in a `u32` and
+/// `u32::MAX`, the value the shader's `rounding_barrier` masks on.
+fn uniform_joint_count(joint_count: usize) -> Result<u32> {
+    u32::try_from(joint_count)
+        .ok()
+        .filter(|&count| count != u32::MAX)
+        .ok_or_else(|| {
+            Error::Gpu(format!(
+                "GPU Featherstone supports at most {} joints, got {joint_count}",
+                u32::MAX - 1
+            ))
+        })
+}
+
+fn kernel_configuration(model: &Model) -> Result<(Vec<u32>, usize)> {
+    let joint_count = uniform_joint_count(model.joint_count)?;
     let art_offsets = if model.articulation_count == 0 {
         vec![0, joint_count]
     } else {
@@ -1441,7 +1693,7 @@ fn kernel_configuration(model: &Model) -> (Vec<u32>, usize) {
         .unwrap_or(13 * joint_capacity as usize)
         .min(13 * joint_capacity as usize)
         .max(1);
-    (art_offsets, mixed_rows)
+    Ok((art_offsets, mixed_rows))
 }
 
 impl FeatherstoneKernel {
@@ -1473,11 +1725,13 @@ impl FeatherstoneKernel {
     }
 
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, model: &Model) -> Self {
-        let (art_offsets, mixed_rows) = kernel_configuration(model);
+        let (art_offsets, mixed_rows) =
+            kernel_configuration(model).unwrap_or_else(|error| panic!("{error}"));
         let program = FeatherstoneProgram::new(
             device,
             articulation_scratch_capacity(&art_offsets),
             mixed_rows,
+            JointShape::of(model),
         );
         Self::from_program(device, queue, model, art_offsets, mixed_rows, &program)
     }
@@ -1530,8 +1784,9 @@ impl FeatherstoneKernel {
             ));
         }
         DriftBackend::select(true, false, false, false).validate_features(device.features())?;
-        let (offsets, rows) = kernel_configuration(model);
+        let (offsets, rows) = kernel_configuration(model)?;
         let capacity = articulation_scratch_capacity(&offsets);
+        let joint_shape = JointShape::of(model);
         if offsets.len().saturating_sub(1)
             > device.limits().max_compute_workgroups_per_dimension as usize
         {
@@ -1539,7 +1794,7 @@ impl FeatherstoneKernel {
                 "external prediction articulation dispatch limit".into(),
             ));
         }
-        let build = |device: &wgpu::Device| {
+        let build = |device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>| {
             Ok(FeatherstoneProgram::with_rate_precision_cached(
                 device,
                 capacity,
@@ -1549,20 +1804,27 @@ impl FeatherstoneKernel {
                 false,
                 FeatherstonePasses::PairedExternalPrediction,
                 true,
-                engine.pipeline_cache(),
+                cache,
                 None,
+                joint_shape,
             ))
         };
         #[cfg(not(target_arch = "wasm32"))]
         let program = engine.cached_gpu_program(
             &format!(
-                "external-prediction;capacity={capacity};rows={rows};drift={}",
+                "external-prediction;capacity={capacity};rows={rows};{};drift={}",
+                if capacity > 32 {
+                    JointShape::FULL
+                } else {
+                    joint_shape
+                }
+                .key(),
                 Self::paired_drift_build_variant()
             ),
             build,
         )?;
         #[cfg(target_arch = "wasm32")]
-        let program = build(device)?;
+        let program = build(device, None)?;
         Ok(Self::from_program(
             device, queue, model, offsets, rows, &program,
         ))
@@ -1584,8 +1846,9 @@ impl FeatherstoneKernel {
         let shared = rounding == FeatherstoneRounding::ExperimentalShared;
         DriftBackend::select(paired_rates, shared, false, shared)
             .validate_features(device.features())?;
-        let (art_offsets, mixed_rows) = kernel_configuration(model);
+        let (art_offsets, mixed_rows) = kernel_configuration(model)?;
         let joint_capacity = articulation_scratch_capacity(&art_offsets);
+        let joint_shape = JointShape::of(model);
         let specialized_joint_types = if execution == FeatherstoneExecution::ExperimentalJointTypes
         {
             let kinds = model.joint_type.host()?;
@@ -1617,28 +1880,15 @@ impl FeatherstoneKernel {
             &device.limits(),
         )?;
         #[cfg(not(target_arch = "wasm32"))]
-        let cache_joints = if execution == FeatherstoneExecution::FlatScratch {
-            if joint_capacity <= 32 { 32 } else { 128 }
-        } else if joint_capacity > 32 {
-            128
-        } else {
-            joint_capacity
-        };
-        #[cfg(not(target_arch = "wasm32"))]
-        let cache_rows = if execution == FeatherstoneExecution::FlatScratch || joint_capacity > 32 {
-            0
-        } else {
-            mixed_rows
-        };
-        #[cfg(not(target_arch = "wasm32"))]
         let variant = format!(
-            "joints={cache_joints};mixed_rows={cache_rows};rounding={};execution={};paired_rates={paired_rates};unrestricted={unrestricted};joint_types={specialized_joint_types:?};paired_drift={}",
+            "{};rounding={};execution={};paired_rates={paired_rates};unrestricted={unrestricted};joint_types={specialized_joint_types:?};paired_drift={}",
+            shape_key(joint_capacity, mixed_rows, joint_shape, execution),
             rounding.label(),
             execution.label(),
             Self::paired_drift_build_variant()
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let program = engine.cached_gpu_program(&variant, |device| {
+        let program = engine.cached_gpu_program(&variant, |device, cache| {
             Ok(FeatherstoneProgram::with_options(
                 device,
                 joint_capacity,
@@ -1647,8 +1897,9 @@ impl FeatherstoneKernel {
                 execution,
                 paired_rates,
                 unrestricted,
-                engine.pipeline_cache(),
+                cache,
                 specialized_joint_types,
+                joint_shape,
             ))
         })?;
         #[cfg(target_arch = "wasm32")]
@@ -1662,6 +1913,7 @@ impl FeatherstoneKernel {
             unrestricted,
             engine.pipeline_cache(),
             specialized_joint_types,
+            joint_shape,
         );
         Ok(Self::from_program(
             device,
@@ -1782,6 +2034,7 @@ impl FeatherstoneKernel {
         Self {
             pipeline,
             specialized_joint_types: program.specialized_joint_types.clone(),
+            joint_shape: program.joint_shape,
             split_acceleration: program.split_acceleration,
             external_prediction_only: program.external_prediction_only,
             execution: program.execution,
@@ -1800,6 +2053,7 @@ impl FeatherstoneKernel {
             layout_cable_muscle,
             art_offsets,
             stop_status,
+            status_watch: status::StatusWatch::new(device),
             active_articulations,
             velocity_delta,
             active_upload,
@@ -1841,19 +2095,22 @@ impl FeatherstoneKernel {
                     mapped_at_creation: false,
                 }
             ),
-            wide_scratch: program.wide_scratch.then(|| {
-                let floats = (model.joint_count.max(1) as u64) * 192
-                    + (articulation_count.max(1) as u64) * 640;
-                molla_core::gpu_create_buffer!(
-                    device,
-                    &wgpu::BufferDescriptor {
-                        label: Some("molla::featherstone wide scratch"),
-                        size: floats * 4,
-                        usage: wgpu::BufferUsages::STORAGE,
-                        mapped_at_creation: false,
-                    }
-                )
-            }),
+            wide_scratch: program.wide_scratch,
+            scratch: molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some("molla::featherstone scratch"),
+                    size: if program.wide_scratch {
+                        ((model.joint_count.max(1) as u64) * 192
+                            + (articulation_count.max(1) as u64) * 640)
+                            * 4
+                    } else {
+                        program.pass_scratch_stride.max(16) * u64::from(articulation_count.max(1))
+                    },
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            ),
             rate_fallback: std::array::from_fn(|_| {
                 molla_core::gpu_create_buffer!(
                     device,
@@ -1890,6 +2147,11 @@ impl FeatherstoneKernel {
     /// Sticky failures: scalar solve bit 5 and nonfinite position displacement bit 31.
     pub fn status_buffer(&self) -> &wgpu::Buffer {
         &self.stop_status
+    }
+
+    /// Clears the status word and any failure [`Self::dispatch`] has reported.
+    pub fn reset_status(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<()> {
+        self.status_watch.reset(device, queue, &self.stop_status)
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -2074,6 +2336,7 @@ impl FeatherstoneKernel {
             return Err(Error::Solver("invalid Featherstone status buffer".into()));
         }
         self.stop_status = buffer.clone();
+        self.status_watch.disable();
         Ok(())
     }
 
@@ -2092,6 +2355,9 @@ impl FeatherstoneKernel {
 
     /// Run one Featherstone step on the GPU. Caller must have
     /// uploaded the model + state + control beforehand.
+    ///
+    /// With the kernel's own status buffer, a failed step is reported as an error by the first
+    /// dispatch after it finishes on the GPU, and every dispatch fails until [`Self::reset_status`].
     ///
     /// `muscle_torque` (optional) is a per-DOF buffer of `f32` of
     /// length `dof_total` containing the pre-computed Hill-type muscle
@@ -2116,9 +2382,14 @@ impl FeatherstoneKernel {
                 "GPU Featherstone contact response is not implemented".into(),
             ));
         }
-        self.dispatch_internal(
+        self.status_watch.check(device)?;
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::featherstone encoder"),
+        });
+        self.encode_internal(
             device,
             queue,
+            &mut encoder,
             model,
             state_in,
             control,
@@ -2129,7 +2400,13 @@ impl FeatherstoneKernel {
             false,
             None,
             false,
-        )
+        )?;
+        let copied = self.status_watch.encode(&mut encoder, &self.stop_status);
+        queue.submit(std::iter::once(encoder.finish()));
+        if copied {
+            self.status_watch.arm();
+        }
+        Ok(())
     }
 
     /// Per-DOF predictor velocity changes retained across drift-only dispatches.
@@ -2373,6 +2650,12 @@ impl FeatherstoneKernel {
         if model.joint_count == 0 {
             return Ok(());
         }
+        if !self.joint_shape.covers(JointShape::of(model)) {
+            return Err(Error::Gpu(
+                "the model has joint kinds this kernel was compiled without; recreate the kernel"
+                    .into(),
+            ));
+        }
         if !self.external_scalar_bounds && mixed_stop_capacity(model)? > self.mixed_stop_rows {
             return Err(Error::Gpu(
                 "mixed joint stops exceed retained row capacity; recreate the kernel".into(),
@@ -2537,9 +2820,7 @@ impl FeatherstoneKernel {
                 .map(|(_, output)| &output.body_low)
                 .unwrap_or(&self.body_velocity_fallback),
         ];
-        if let Some(scratch) = self.wide_scratch.as_ref() {
-            buffers.push(scratch);
-        }
+        buffers.push(&self.scratch);
         buffers.extend_from_slice(&[
             binding_buffer(&model.joint_cable_stiffness_linear, &self.zero_dof_buf)?,
             binding_buffer(&model.joint_cable_stiffness_bend, &self.zero_dof_buf)?,
@@ -2590,6 +2871,7 @@ impl FeatherstoneKernel {
             compensated_coordinates,
             control_body_wrenches: u32::from(!control.body_external_f.is_empty()),
             paired_rates: u32::from(rates.is_some()),
+            stop_iterations: 16,
         };
         let uniform_slot = (uniforms.drift_only as usize).min(3);
         molla_core::gpu_write_buffer!(
@@ -2625,14 +2907,13 @@ impl FeatherstoneKernel {
             } else {
                 pipeline
             };
-            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &bindings.groups[0], &[]);
             pass.set_bind_group(1, &bindings.groups[1], &[]);
             pass.set_bind_group(2, &bindings.groups[2], &[]);
             pass.set_bind_group(3, &bindings.groups[3], &[]);
             pass.set_bind_group(4, &self.uniform_groups[uniform_slot], &[]);
             pass.set_bind_group(5, &bindings.groups[4], &[]);
-            let workgroup_size = if self.wide_scratch.is_some() {
+            let workgroup_size = if self.wide_scratch {
                 1
             } else if dynamics {
                 self.dynamics_workgroup_size
@@ -2641,12 +2922,15 @@ impl FeatherstoneKernel {
             } else {
                 WORKGROUP_SIZE
             };
-            let groups = self.articulation_count.div_ceil(workgroup_size);
-            pass.dispatch_workgroups(groups.max(1), 1, 1);
-            molla_core::gpu_metrics::record_dispatch();
-            if dynamics && self.split_acceleration {
-                pass.set_pipeline(&self.pipeline);
-                pass.dispatch_workgroups(groups.max(1), 1, 1);
+            let groups = self.articulation_count.div_ceil(workgroup_size).max(1);
+            let sequence = if dynamics && self.split_acceleration {
+                pipeline.iter().chain(&self.pipeline).collect::<Vec<_>>()
+            } else {
+                pipeline.iter().collect()
+            };
+            for pipeline in sequence {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(groups, 1, 1);
                 molla_core::gpu_metrics::record_dispatch();
             }
         }
@@ -2733,7 +3017,7 @@ fn copy_buffer<T: BufferElement>(
 
 #[cfg(test)]
 mod scratch_tests {
-    use super::{articulation_scratch_capacity, kernel_configuration};
+    use super::{articulation_scratch_capacity, kernel_configuration, uniform_joint_count};
 
     #[test]
     fn scratch_capacity_tracks_largest_articulation_not_total_scene() {
@@ -2762,13 +3046,29 @@ mod scratch_tests {
             .add_joint_ball(BodyId::NONE, body, Transform::IDENTITY, Transform::IDENTITY)
             .unwrap();
         let mut model = builder.build().unwrap();
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 1));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 1));
         model.joint_limit_lower.host_mut().unwrap()[..2].fill(-0.25);
         model.joint_limit_upper.host_mut().unwrap()[..2].fill(0.25);
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 4));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 4));
         model.joint_velocity_limit.host_mut().unwrap()[..2].fill(0.5);
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 6));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 6));
         model.joint_enabled.host_mut().unwrap()[0] = 0;
-        assert_eq!(kernel_configuration(&model), (vec![0, 1], 1));
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 1], 1));
+    }
+
+    #[test]
+    fn kernel_configuration_rejects_the_rounding_barrier_joint_count() {
+        let max = u32::MAX as usize;
+        assert_eq!(uniform_joint_count(0).unwrap(), 0);
+        assert_eq!(uniform_joint_count(max - 1).unwrap(), u32::MAX - 1);
+        for count in [max, max + 1, max + 2] {
+            let error = uniform_joint_count(count).unwrap_err().to_string();
+            assert!(error.contains(&format!("got {count}")), "{error}");
+        }
+        let mut model = molla_sim::ModelBuilder::new().build().unwrap();
+        assert_eq!(kernel_configuration(&model).unwrap(), (vec![0, 0], 1));
+        model.joint_count = max;
+        let error = kernel_configuration(&model).unwrap_err().to_string();
+        assert!(error.contains("at most 4294967294 joints"), "{error}");
     }
 }

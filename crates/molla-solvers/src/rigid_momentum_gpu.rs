@@ -327,7 +327,9 @@ impl MomentumGpu {
                 mapped_at_creation: false,
             }
         );
-        let create = |device: &wgpu::Device| -> Result<MomentumProgram> {
+        let create = |device: &wgpu::Device,
+                      cache: Option<&wgpu::PipelineCache>|
+         -> Result<MomentumProgram> {
             let entries: Vec<_> = (0..if paired.is_some() { 22 } else { 19 })
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
@@ -373,7 +375,7 @@ impl MomentumGpu {
                 module: &shader,
                 entry_point: Some("transport"),
                 compilation_options: Default::default(),
-                cache: None,
+                cache,
             });
             Ok(MomentumProgram { pipeline, layout })
         };
@@ -383,7 +385,7 @@ impl MomentumGpu {
             create,
         )?;
         #[cfg(target_arch = "wasm32")]
-        let program = create(device)?;
+        let program = create(device, None)?;
         let layout = &program.layout;
         let pipeline = program.pipeline.clone();
         let group = |i: usize| -> Result<_> {
