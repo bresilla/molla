@@ -123,11 +123,11 @@ pub fn tank_colliders(world: &mut RigidWorld, size: [f32; 3], friction: f64) -> 
 /// Draw the tank `[0, size]`: base, back and left panes, and an open frame in front.
 pub fn draw_tank(canvas: &mut Canvas, size: [f32; 3]) {
     let [x, y, z] = size.map(f64::from);
-    let glass = palette::mix(palette::GRAPHITE, palette::SKY, 0.25);
+    let glass = palette::mix(palette::STEEL, palette::SKY, 0.35);
     canvas.cuboid(
         Transform::from_translation(Vec3::new(x * 0.5, -0.03, z * 0.5)),
         Vec3::new(x * 0.5 + 0.06, 0.03, z * 0.5 + 0.06),
-        palette::STEEL,
+        palette::VIOLET,
     );
     canvas.cuboid(
         Transform::from_translation(Vec3::new(x * 0.5, y * 0.5, -0.02)),

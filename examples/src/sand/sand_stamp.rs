@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::Sand;
+use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -337,10 +337,19 @@ impl Scene for Stamps {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(XMAX), f64::from(SIDE));
+        draw_tray(
+            canvas,
+            (-x, x),
+            (0.0, z),
+            f64::from(BED),
+            true,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &COLORS);
         let d = self.divider;
         if let ColliderShape::Box { half_extents } = d.shape {
-            clipped(canvas, d.position, half_extents, palette::GRAPHITE);
+            clipped(canvas, d.position, half_extents, palette::IVORY);
         }
         for s in self.stamps() {
             for (c, h) in parts() {

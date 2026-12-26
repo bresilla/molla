@@ -303,7 +303,7 @@ impl Scene for DamBreak {
             self.crates
                 .iter()
                 .position(|&b| b == body)
-                .map(|k| palette::mix(palette::AMBER, palette::BRICK, k as f64 * 0.3))
+                .map(|k| palette::cycle(2 * k + 1))
         });
         water::draw_water(canvas, &LOOK, &self.positions, &self.velocities);
         canvas.text(format!("t                {:6.2} s", self.time));
