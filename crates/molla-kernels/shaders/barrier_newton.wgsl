@@ -121,6 +121,8 @@ struct Uniforms {
 @group(3) @binding(19) var<storage, read_write> lag_wts: array<vec4<f32>>;
 @group(3) @binding(20) var<storage, read_write> lag_nl: array<vec4<f32>>;
 @group(3) @binding(21) var<storage, read_write> lag_anchors: array<vec4<f32>>;
+// Per-vertex 3x3 diagonal Hessian blocks, inverted before the conjugate gradients.
+@group(3) @binding(22) var<storage, read_write> pc_block: array<mat3x3<f32>>;
 
 const WG: u32 = 64u;
 
@@ -954,6 +956,130 @@ fn hessian_mul(@builtin(global_invocation_id) gid: vec3<u32>) {
     cg_hd[i] = vec4<f32>(y, 0.0);
 }
 
+fn outer3(a: vec3<f32>, b: vec3<f32>) -> mat3x3<f32> {
+    return mat3x3<f32>(a * b.x, a * b.y, a * b.z);
+}
+
+const EYE3: mat3x3<f32> = mat3x3<f32>(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0);
+
+// Tangent-plane friction block of `hessian_mul`.
+fn slip_block(lambda: f32, n: vec3<f32>, ut: vec3<f32>, ew: f32) -> mat3x3<f32> {
+    let plane = EYE3 - outer3(n, n);
+    let sl = length(ut);
+    if (sl > 1.0e-12) {
+        let gg = friction_g(lambda, sl, ew);
+        let along = outer3(ut / sl, ut / sl);
+        return along * gg.y + (plane - along) * (gg.x / sl);
+    }
+    return plane * (u.mu_k * max(u.mu_s_scale, 1.0) * lambda / ew);
+}
+
+// Diagonal 3x3 block of the Hessian `hessian_mul` applies, before the material elements.
+@compute @workgroup_size(WG)
+fn vertex_block(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.vertex_count) { return; }
+    var b = EYE3 * mass[i];
+    if (pinned[i] != 0u) {
+        pc_block[i] = b;
+        return;
+    }
+    let xi = x_iter[i].xyz;
+    let h2 = u.h * u.h;
+    for (var e = csr_offsets[i]; e < csr_offsets[i + 1u]; e = e + 1u) {
+        let s = csr_entries[e];
+        let other = select(spring_a[s], spring_b[s], i == spring_a[s]);
+        let d = x_iter[other].xyz - xi;
+        let len = max(length(d), 1.0e-9);
+        let along = outer3(d / len, d / len);
+        let t = max(1.0 - spring_rest[s] / len, 0.0);
+        b = b + ((EYE3 - along) * t + along) * (h2 * spring_k[s]);
+        if (u.strain_limit > 0.0) {
+            let sb = strain_barrier(s, len / spring_rest[s]);
+            if (sb.z > 0.0) {
+                b = b + along * (h2 * sb.z / (spring_rest[s] * spring_rest[s]));
+            }
+        }
+    }
+    let kappa = vertex_kappa(i);
+    for (var o = 0u; o < u.obstacle_count; o = o + 1u) {
+        let gd = obstacle_distance(o, xi);
+        let ddb = barrier_d2(gd.w, kappa);
+        if (ddb > 0.0) {
+            b = b + outer3(gd.xyz, gd.xyz) * (h2 * ddb);
+        }
+    }
+    let np = active_pair_count();
+    for (var p = 0u; p < np; p = p + 1u) {
+        let wi = pair_weight_of(p, i);
+        if (wi != 0.0) {
+            let diff = pair_diff(p, false);
+            let dist = max(length(diff), 1.0e-9);
+            let ddb2 = barrier_d2(dist, pair_kappa(p));
+            if (ddb2 > 0.0) {
+                let n = diff / dist;
+                b = b + outer3(n, n) * (h2 * ddb2 * wi * wi);
+            }
+        }
+    }
+    for (var t = 0u; t < u.tet_count; t = t + 1u) {
+        let ids = tet_ids[t];
+        var slot = 4u;
+        if (i == ids.x) { slot = 0u; }
+        if (i == ids.y) { slot = 1u; }
+        if (i == ids.z) { slot = 2u; }
+        if (i == ids.w) { slot = 3u; }
+        if (slot < 4u) {
+            let g = tet_grad_slot(ids, slot);
+            b = b + outer3(g, g) * (h2 * tet_kv_v0[t].x);
+        }
+    }
+    if (u.mu_k > 0.0) {
+        let ew = u.epsv * u.h;
+        for (var o = 0u; o < u.obstacle_count; o = o + 1u) {
+            let row = fric_lag[i * u.obstacle_count + o];
+            if (row.w > 0.0) {
+                let nrm = obstacle_distance(o, row.xyz).xyz;
+                let uu = xi - row.xyz;
+                b = b + slip_block(row.w, nrm, uu - nrm * dot(nrm, uu), ew);
+            }
+        }
+        let nl = min(atomicLoad(&pair_count[2]), u.pair_capacity);
+        for (var p = 0u; p < nl; p = p + 1u) {
+            let wi2 = lag_weight_of(p, i);
+            if (wi2 != 0.0) {
+                b = b + slip_block(lag_nl[p].w, lag_nl[p].xyz, lag_slip(p, false), ew) * (wi2 * wi2);
+            }
+        }
+    }
+    pc_block[i] = b;
+}
+
+// Inverts the blocks; a pinned vertex or a block whose inverse is not positive definite keeps
+// its diagonal.
+@compute @workgroup_size(WG)
+fn vertex_block_invert(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.vertex_count) { return; }
+    let b = pc_block[i];
+    let fallback = mat3x3<f32>(
+        vec3<f32>(1.0 / b[0].x, 0.0, 0.0),
+        vec3<f32>(0.0, 1.0 / b[1].y, 0.0),
+        vec3<f32>(0.0, 0.0, 1.0 / b[2].z),
+    );
+    let det = dot(b[0], cross(b[1], b[2]));
+    var inv = transpose(mat3x3<f32>(cross(b[1], b[2]), cross(b[2], b[0]), cross(b[0], b[1]))) * (1.0 / det);
+    inv = (inv + transpose(inv)) * 0.5;
+    let minor = inv[0].x * inv[1].y - inv[0].y * inv[1].x;
+    let det_inv = dot(inv[0], cross(inv[1], inv[2]));
+    let finite = abs(det_inv) <= 3.0e38 && abs(minor) <= 3.0e38;
+    if (pinned[i] != 0u || !(det > 0.0) || !(inv[0].x > 0.0) || !(minor > 0.0) || !(det_inv > 0.0) || !finite) {
+        pc_block[i] = fallback;
+        return;
+    }
+    pc_block[i] = inv;
+}
+
 // ── CG plumbing (single-workgroup reductions; freeze discipline) ────
 
 // cg_r = −grad ; cg_d = M⁻¹ cg_r ; p_dir = 0.
@@ -963,7 +1089,7 @@ fn cg_init(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.vertex_count) { return; }
     let r = -grad[i].xyz;
     cg_r[i] = vec4<f32>(r, 0.0);
-    cg_d[i] = vec4<f32>(r / mass[i], 0.0);
+    cg_d[i] = vec4<f32>(pc_block[i] * r, 0.0);
     p_dir[i] = vec4<f32>(0.0);
 }
 
@@ -984,22 +1110,24 @@ fn cg_init_warm(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (i >= u.vertex_count) { return; }
     let r = -grad[i].xyz - cg_hd[i].xyz;
     cg_r[i] = vec4<f32>(r, 0.0);
-    cg_d[i] = vec4<f32>(r / mass[i], 0.0);
+    cg_d[i] = vec4<f32>(pc_block[i] * r, 0.0);
 }
 
 var<workgroup> red: array<f32, 256>;
 
-// scalars[4] = rz = Σ r·(M⁻¹r); scalars[5] = rr_init (‖r‖²).
+// scalars[4] = rz = Σ r·(B⁻¹r); scalars[5] = rr_init (‖r‖²); scalars[14] = Σ r·(M⁻¹r).
 @compute @workgroup_size(256)
 fn cg_dot_init(@builtin(local_invocation_id) lid: vec3<u32>) {
     var rz = 0.0;
     var rr = 0.0;
+    var rm = 0.0;
     var i = lid.x;
     loop {
         if (i >= u.vertex_count) { break; }
         let r = cg_r[i].xyz;
-        rz = rz + dot(r, r / mass[i]);
+        rz = rz + dot(r, pc_block[i] * r);
         rr = rr + dot(r, r);
+        rm = rm + dot(r, r / mass[i]);
         i = i + 256u;
     }
     red[lid.x] = rz;
@@ -1023,6 +1151,17 @@ fn cg_dot_init(@builtin(local_invocation_id) lid: vec3<u32>) {
         stride = stride / 2u;
     }
     if (lid.x == 0u) { scalars[5] = red[0]; }
+    workgroupBarrier();
+    red[lid.x] = rm;
+    workgroupBarrier();
+    stride = 128u;
+    loop {
+        if (stride == 0u) { break; }
+        if (lid.x < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+        workgroupBarrier();
+        stride = stride / 2u;
+    }
+    if (lid.x == 0u) { scalars[14] = red[0]; }
 }
 
 // scalars[0] = d·Hd, then α = rz/dHd with the freeze guard.
@@ -1049,7 +1188,7 @@ fn cg_dot_dhd(@builtin(local_invocation_id) lid: vec3<u32>) {
         scalars[0] = dhd;
         // Freeze: f32 CG diverges if iterated past convergence
         // (measured twice in this codebase — APIC projection).
-        let frozen = scalars[4] <= 1.0e-12 * max(scalars[5], 1.0e-30);
+        let frozen = scalars[14] <= 1.0e-12 * max(scalars[5], 1.0e-30);
         if (!frozen && dhd > 1.0e-30) {
             scalars[2] = scalars[4] / dhd;
         } else {
@@ -1068,18 +1207,20 @@ fn cg_update_pr(@builtin(global_invocation_id) gid: vec3<u32>) {
     cg_r[i] = vec4<f32>(cg_r[i].xyz - cg_hd[i].xyz * alpha, 0.0);
 }
 
-// new rz → β = rz_new/rz_old (freeze-guarded); rz_old ← rz_new.
+// new rz → β = rz_new/rz_old (freeze-guarded on Σ r·(M⁻¹r), kept in scalars[14]); rz_old ← rz_new.
 @compute @workgroup_size(256)
 fn cg_dot_rz(@builtin(local_invocation_id) lid: vec3<u32>) {
     var acc = 0.0;
+    var rm = 0.0;
     var i = lid.x;
     loop {
         if (i >= u.vertex_count) { break; }
         let r = cg_r[i].xyz;
-        acc = acc + dot(r, r / mass[i]);
+        acc = acc + dot(r, pc_block[i] * r);
+        rm = rm + dot(r, r / mass[i]);
         i = i + 256u;
     }
-    red[lid.x] = acc;
+    red[lid.x] = rm;
     workgroupBarrier();
     var stride = 128u;
     loop {
@@ -1088,9 +1229,20 @@ fn cg_dot_rz(@builtin(local_invocation_id) lid: vec3<u32>) {
         workgroupBarrier();
         stride = stride / 2u;
     }
+    if (lid.x == 0u) { scalars[14] = red[0]; }
+    workgroupBarrier();
+    red[lid.x] = acc;
+    workgroupBarrier();
+    stride = 128u;
+    loop {
+        if (stride == 0u) { break; }
+        if (lid.x < stride) { red[lid.x] = red[lid.x] + red[lid.x + stride]; }
+        workgroupBarrier();
+        stride = stride / 2u;
+    }
     if (lid.x == 0u) {
         let rz_new = red[0];
-        let frozen = rz_new <= 1.0e-12 * max(scalars[5], 1.0e-30);
+        let frozen = scalars[14] <= 1.0e-12 * max(scalars[5], 1.0e-30);
         if (!frozen && scalars[4] > 1.0e-30) {
             scalars[3] = rz_new / scalars[4];
         } else {
@@ -1100,12 +1252,12 @@ fn cg_dot_rz(@builtin(local_invocation_id) lid: vec3<u32>) {
     }
 }
 
-// d = M⁻¹r + β d.
+// d = B⁻¹r + β d.
 @compute @workgroup_size(WG)
 fn cg_update_d(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.vertex_count) { return; }
-    cg_d[i] = vec4<f32>(cg_r[i].xyz / mass[i] + cg_d[i].xyz * scalars[3], 0.0);
+    cg_d[i] = vec4<f32>(pc_block[i] * cg_r[i].xyz + cg_d[i].xyz * scalars[3], 0.0);
 }
 
 // ── Line search machinery ───────────────────────────────────────────

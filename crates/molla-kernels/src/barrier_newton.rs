@@ -201,6 +201,8 @@ const ENTRIES: &[&str] = &[
     "predict",
     "gradient",
     "hessian_mul",
+    "vertex_block",
+    "vertex_block_invert",
     "cg_init",
     "copy_p_to_d",
     "cg_init_warm",
@@ -433,7 +435,7 @@ impl BarrierNewtonGpu {
         });
         let layout_work = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::barrier_newton work"),
-            entries: &(0..22)
+            entries: &(0..23)
                 .map(|i| storage_entry(i, (13..=17).contains(&i)))
                 .collect::<Vec<_>>(),
         });
@@ -603,6 +605,7 @@ impl BarrierNewtonGpu {
             ((n + springs.len() + pair_capacity as usize).max(1) * 4) as u64,
         );
         let scalars = mk("bn.scalars", 64);
+        let pc_block = mk("bn.pc_block", (n.max(1) * 48) as u64);
         let scalar_stage = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
@@ -787,6 +790,7 @@ impl BarrierNewtonGpu {
                 entry(19, &lag_wts),
                 entry(20, &lag_nl),
                 entry(21, &lag_anchors),
+                entry(22, &pc_block),
             ],
         });
 
@@ -825,7 +829,7 @@ impl BarrierNewtonGpu {
                 &uniform_buf,
                 &pinned_buf,
                 [&x_iter, &x_try, &cg_d, &p_dir, &x_pos],
-                [&grad, &cg_hd, &part, &scalars],
+                [&grad, &cg_hd, &part, &scalars, &pc_block],
             )
         });
         Ok(Self {
@@ -1194,6 +1198,7 @@ impl BarrierNewtonGpu {
                 return self.finish_step(h, stats);
             }
             stats.newton_iters = it + 1;
+            self.run(&[("vertex_block", gv), ("vertex_block_invert", gv)]);
 
             // Device PCG (fixed iterations; the freeze makes overshoot
             // a no-op — the APIC lesson).
@@ -1238,7 +1243,7 @@ impl BarrierNewtonGpu {
                 }
                 // rz vs the solve's initial ‖r‖² — same scale the
                 // freeze uses.
-                if sc[4] <= 1.0e-10 * sc[5].max(1.0e-30) {
+                if sc[14] <= 1.0e-10 * sc[5].max(1.0e-30) {
                     break;
                 }
             }
@@ -1390,3 +1395,21 @@ impl BarrierNewtonGpu {
 
 #[cfg(all(test, feature = "resource-counters"))]
 mod publication_tests;
+
+#[cfg(test)]
+mod shader_tests {
+    #[test]
+    fn shader_parses_and_validates() {
+        let source = include_str!("../shaders/barrier_newton.wgsl");
+        let module = naga::front::wgsl::parse_str(source)
+            .unwrap_or_else(|error| panic!("{}", error.emit_to_string(source)));
+        if let Err(error) = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        {
+            panic!("{}", error.emit_to_string(source));
+        }
+    }
+}

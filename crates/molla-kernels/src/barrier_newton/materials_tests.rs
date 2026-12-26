@@ -109,6 +109,7 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
     let gradient = buffer(bytemuck::cast_slice(&zero), false);
     let product = buffer(bytemuck::cast_slice(&zero), false);
     let partial = buffer(bytemuck::cast_slice(&[0.0f32; 5]), false);
+    let blocks = buffer(bytemuck::cast_slice(&[0.0f32; 60]), false);
     let mut scalar_data = [0.0f32; 16];
     scalar_data[6] = 1.0;
     let scalars = buffer(bytemuck::cast_slice(&scalar_data), false);
@@ -124,7 +125,7 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
             &newton_buffer,
             &x_buffer,
         ],
-        [&gradient, &product, &partial, &scalars],
+        [&gradient, &product, &partial, &scalars, &blocks],
     );
     let allocations = DeviceScope::start().unwrap();
     let transfers = TransferScope::start().unwrap();
@@ -132,7 +133,13 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
     material.validate(&mut encoder, &scalars);
     {
         let mut pass = encoder.begin_compute_pass(&Default::default());
-        for name in ["gradient", "hessian_mul", "energy_vertex", "ccd_alpha"] {
+        for name in [
+            "gradient",
+            "hessian_mul",
+            "vertex_block",
+            "energy_vertex",
+            "ccd_alpha",
+        ] {
             assert!(material.encode_after(&mut pass, name));
         }
     }
@@ -144,6 +151,7 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
     assert_eq!(transfer.readback_bytes, 0);
     let actual_g = read(device, queue, &gradient);
     let actual_h = read(device, queue, &product);
+    let actual_b = read(device, queue, &blocks);
     let actual_e: f64 = read(device, queue, &partial)
         .into_iter()
         .map(f64::from)
@@ -152,6 +160,7 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
     assert_eq!(status[13].to_bits(), 0);
     let mut expected_g = [Vec3::ZERO; 5];
     let mut expected_h = [Vec3::ZERO; 5];
+    let mut expected_b = [Mat3::ZERO; 5];
     let mut expected_e = 0.0;
     let mut bound = 1.0f64;
     let newton: Vec<_> = newton
@@ -175,6 +184,14 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
             if pinned[id as usize] == 0 {
                 expected_g[id as usize] += response.gradient * shapes[k] * (h as f64).powi(2);
                 expected_h[id as usize] += stress * shapes[k] * (h as f64).powi(2);
+                let w = shapes[k];
+                let column = |e: Vec3| {
+                    response.hessian_mul(Mat3::from_cols(e * w.x, e * w.y, e * w.z))
+                        * w
+                        * (h as f64).powi(2)
+                };
+                expected_b[id as usize] +=
+                    Mat3::from_cols(column(Vec3::X), column(Vec3::Y), column(Vec3::Z));
             }
         }
         expected_e += response.energy * (h as f64).powi(2);
@@ -184,8 +201,17 @@ fn resident_assembly_matches_coupled_oracle_and_rejects_invalid_trials() {
         for axis in 0..3 {
             assert!((actual_g[4 * i + axis] as f64 - expected_g[i][axis]).abs() < 3e-6);
             assert!((actual_h[4 * i + axis] as f64 - expected_h[i][axis]).abs() < 3e-6);
+            for row in 0..3 {
+                let actual = actual_b[12 * i + 4 * axis + row] as f64;
+                let expected = expected_b[i].col(axis)[row];
+                assert!(
+                    (actual - expected).abs() < 3e-6 * expected.abs().max(1.0),
+                    "vertex {i} block ({row}, {axis}): {actual} against {expected}"
+                );
+            }
         }
     }
+    assert!(expected_b.iter().any(|b| b.col(0).x > 1.0e-3));
     assert!((actual_e - expected_e).abs() < 3e-6);
     assert!(bound < 1.0);
     assert!((status[6] as f64 - bound).abs() < 2e-6);

@@ -1418,3 +1418,71 @@ fn gpu_pinned_particles_leave_the_newton_tolerance_alone() {
     assert!(swing > 0.05, "pendulum swung {swing} m");
     assert!(apart < 1.0e-4, "paths {apart:e} m apart");
 }
+
+/// Newton and conjugate-gradient iterations on the GPU, and the free edge's sag, of an 8 x 8
+/// sheet clamped along two columns over 120 steps.
+fn cantilever(solver: &mut molla_solvers::BarrierSolver) -> (usize, usize, f64) {
+    use molla_core::WorldId;
+    use molla_sim::{Contacts, ModelBuilder};
+    use molla_solvers::Solver;
+
+    let mut b = ModelBuilder::new();
+    let (first, _, _) = b.add_cloth_grid_with_bending(
+        Vec3::new(0.0, 1.5, -0.35),
+        Vec3::X,
+        Vec3::Z * 0.7,
+        8,
+        8,
+        0.04,
+        0.02,
+        5.0e-6,
+        2.0,
+        1.0e-8,
+        WorldId(0),
+    );
+    for row in 0..8 {
+        b.pin_particle(first + row * 8);
+        b.pin_particle(first + row * 8 + 1);
+    }
+    let model = b.build().unwrap();
+    let (mut a, mut s) = (model.state().unwrap(), model.state().unwrap());
+    let (mut newton, mut cg) = (0, 0);
+    for _ in 0..120 {
+        solver
+            .step(
+                &model,
+                &a,
+                &model.control(),
+                &Contacts::with_capacity(0),
+                1.0 / 240.0,
+                &mut s,
+            )
+            .unwrap();
+        std::mem::swap(&mut a, &mut s);
+        newton += solver.last_newton_iters;
+        cg += solver.last_cg_iters;
+    }
+    let q = a.particle_q.host().unwrap();
+    let sag = 1.5 - (0..8).map(|row| q[row * 8 + 7].y).sum::<f64>() / 8.0;
+    (newton, cg, sag)
+}
+
+/// The GPU stops conjugate gradients at 60 per Newton iteration; preconditioned by vertex
+/// blocks they bring a stiff cantilever within 8% of the CPU's converged sag, where the mass
+/// alone leaves it 17% short.
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_vertex_blocks_keep_conjugate_gradients_short() {
+    let engine = Engine::new_gpu().unwrap();
+    let (newton, cg, sag) =
+        cantilever(&mut molla_solvers::BarrierSolver::new_gpu(&engine).unwrap());
+    let (_, _, converged) = cantilever(&mut molla_solvers::BarrierSolver::new());
+    let per_newton = cg as f64 / newton as f64;
+    eprintln!(
+        "gpu cantilever: {newton} Newton, {cg} CG: {per_newton:.1} per Newton, sag {sag:.4} against {converged:.4}"
+    );
+    assert!(
+        (sag - converged).abs() < 0.08 * converged,
+        "the gpu sheet sags {sag} against {converged}"
+    );
+}
