@@ -497,6 +497,10 @@ fn a_smooth_wall_leaves_no_tail_past_its_pulse() {
 #[test]
 fn sonars_pinged_together_match_each_world_pinged_alone() {
     let surfaces = EchoSurfaces::uniform(SMOOTH);
+    let mirrors = EchoSurfaces::uniform(EchoMaterial {
+        diffuse: 0.0,
+        ..SMOOTH
+    });
     let walls = [0.8, 1.4, 2.0];
     let reach = [4.0, 1.0, 4.0];
     let spec = |w: usize| SingleBeamSpec {
@@ -572,19 +576,22 @@ fn sonars_pinged_together_match_each_world_pinged_alone() {
         assert_eq!(ping.envelope, alone.envelope, "world {w} alone");
         assert_eq!(ping.returns, alone.returns, "world {w} alone");
 
+        let shared = sonar(w)
+            .ping(&mut query(&scene, &mut caster), pose, mount, &mirrors)
+            .unwrap();
         let (single, single_mounts) = build(&[w]);
         let (pose, mount) = single_mounts[0];
         let own = sonar(w)
-            .ping(&mut query(&single, &mut caster), pose, mount, &surfaces)
+            .ping(&mut query(&single, &mut caster), pose, mount, &mirrors)
             .unwrap();
         let peak = own.envelope.iter().map(|a| a.norm()).fold(0.0, Real::max);
-        let error = ping
+        let error = shared
             .envelope
             .iter()
             .zip(&own.envelope)
             .map(|(a, b)| (a - b).norm())
             .fold(0.0, Real::max);
-        assert_eq!(ping.envelope.len(), own.envelope.len());
+        assert_eq!(shared.envelope.len(), own.envelope.len());
         assert!(error <= 1e-9 * peak, "world {w}: {error} of {peak}");
     }
     let mut short = vec![sonar(0)];
@@ -594,4 +601,37 @@ fn sonars_pinged_together_match_each_world_pinged_alone() {
         rays.cast_surfaces(&[Vec3::ZERO], &[Vec3::X], 1.0, &[])
             .is_err()
     );
+}
+
+/// Consecutive pings of a still scene give the same echoes, bit for bit.
+#[test]
+fn still_pings_repeat_their_echoes() {
+    let (scene, surfaces) = seabed_with_box(ImagingSonarSpec::forward_looking().frequency);
+    let pose = Transform::new(Vec3::new(0.0, 0.0, 2.0), Quat::from_rotation_y(0.25));
+    let mut caster = CpuRaycaster::default();
+    let spec = ImagingSonarSpec {
+        beams: 16,
+        rays_per_beam: [2, 60],
+        bins: 128,
+        max_range: 15.0,
+        ..ImagingSonarSpec::forward_looking()
+    };
+    let mut fan = ImagingSonar::new(spec, 6).unwrap();
+    let mut single = SingleBeam::new(exact_air(), 6).unwrap();
+    let mut fans = Vec::new();
+    let mut pings = Vec::new();
+    for _ in 0..2 {
+        let mut rays = query(&scene, &mut caster);
+        fans.push(
+            fan.ping(&mut rays, pose, BodyId::NONE, &surfaces)
+                .unwrap()
+                .1,
+        );
+        let ping = single.ping(&mut rays, pose, BodyId::NONE, &surfaces);
+        pings.push(ping.unwrap().echoes);
+    }
+    assert!(fans[0].iter().any(|e| e.diffuse.norm_sqr() > 0.0));
+    assert!(pings[0].iter().any(|e| e.diffuse.norm_sqr() > 0.0));
+    assert_eq!(fans[0], fans[1]);
+    assert_eq!(pings[0], pings[1]);
 }
