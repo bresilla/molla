@@ -159,9 +159,11 @@ pub fn draw_tank(canvas: &mut Canvas, size: [f32; 3]) {
     }
 }
 
-/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, with mean speed.
+/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, empty past the plane
+/// z = `cut`, with mean speed.
 fn field(
     look: &Look,
+    cut: f64,
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
     cell: f64,
@@ -217,6 +219,7 @@ fn field(
                     data[i] = (node - centre[i] / weight[i]).length() - sphere;
                     speed[i] /= weight[i];
                 }
+                data[i] = data[i].max(origin.z + z as f64 * cell - cut);
             }
         }
     }
@@ -308,8 +311,19 @@ pub fn draw_water(
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
 ) {
+    draw_cut_water(canvas, look, f64::INFINITY, positions, velocities);
+}
+
+/// [`draw_water`] with everything in front of the plane z = `cut` taken away.
+pub fn draw_cut_water(
+    canvas: &mut Canvas,
+    look: &Look,
+    cut: f64,
+    positions: &[[f32; 3]],
+    velocities: &[[f32; 3]],
+) {
     let cell = 1.2 * look.spacing;
-    let (grid, speed) = field(look, positions, velocities, cell);
+    let (grid, speed) = field(look, cut, positions, velocities, cell);
     let mesh = marching_cubes(&grid, 0.0);
     let normal = |p: Vec3| {
         let e = 0.5 * cell;
@@ -352,6 +366,9 @@ pub fn draw_water(
     }
     for (i, radius) in spray(look, positions) {
         let centre = point(positions[i]);
+        if centre.z > cut {
+            continue;
+        }
         let color = tint(point(velocities[i]).length());
         canvas
             .triangles
