@@ -18,6 +18,8 @@ const GRAVITY: f64 = 9.81;
 const LOADED: f64 = 4.0;
 /// Time constant of the trunk height reference (s).
 const SETTLE: f64 = 0.12;
+/// Rate at which the steady view point closes on the trunk (1/s).
+const EASE: f64 = 1.5;
 
 #[derive(Clone, Copy)]
 pub struct LegPlan {
@@ -84,6 +86,8 @@ pub struct Walker {
     /// Height of the centre of mass over the mean stance foot.
     height: f64,
     pub reference: Vec3,
+    /// Trunk position without the bob of single steps.
+    pub view: Vec3,
     pub clock: f64,
     pub time: f64,
     /// Largest torque demanded before clamping over the motor limit.
@@ -202,6 +206,7 @@ impl Walker {
             mass,
             height: 0.0,
             reference: at,
+            view: at,
             clock: 0.0,
             time: 0.0,
             demand: 0.0,
@@ -342,6 +347,8 @@ impl Walker {
             }
         }
         self.world.step(dt)?;
+        let trunk = self.trunk_pose().position;
+        self.view += command.velocity * dt + (trunk - self.view) * (EASE * dt);
         self.time += dt;
         if command.stepping {
             self.clock += dt;
