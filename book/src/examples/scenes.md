@@ -132,7 +132,16 @@ Each scene adds its own invariants:
 | `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
 | `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
-| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
+| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; level in the header tank within half a particle spacing (6 mm) of what its water fills; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
+| `wave_tank` | DFSPH | phase speed within 8 % of w^2 = g k tanh(k h); wave height within 20 % of piston theory; mean level within half a particle spacing (7.5 mm) of what its water fills; no particle leaves the tank |
+| `boat_waves` | DFSPH + RigidWorld | calm draft within half a particle spacing (10 mm) of the hydrostatic draft; heave period within 5 % of the wave period; tilt <= 35 deg, <= 20 deg at the end |
+| `slosh_tank` | DFSPH | sloshing period of both tanks within 3 % of w^2 = g k tanh(k d); mean level within 3 % of the fill; no particle leaves the tanks |
+| `water_pour` | DFSPH | bowl level within half a particle spacing (4 mm) of poured volume over area; >= 98 % in the bowl; <= 150 ml left; <= 20 ml spilled |
+| `hourglass` | molla-granular | late flow within 10 % of the early flow; Beverloo coefficient in 0.55..0.65 times the Rose-Tanaka cone factor; heap slope within 6 deg of the friction angle |
+| `mixing_drum` | molla-granular | turning at 0.3 rad/s (Froude number 0.005): slope of the straight surface between the friction angle and the cone's plane-strain slope, 3 deg margin; at 1 rad/s (0.05) the angle of the bed's centre of mass is at least 1 deg larger; all angles steady within 1 deg; at both speeds drum torque within 5 % of the bed's weight moment; Lacey index from <= 0.1 to >= 0.6 |
+| `sand_avalanche` | molla-granular | with a board at the toe, the layer holds up to the friction angle and lets go within 2 deg of the cone's plane-strain slope; heap slope within 6 deg of the friction angle |
+| `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
+| `sand_plough` | molla-granular | in each of four stretches of travel, draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle, both loaded with the sand piled up ahead of the blade; the ratio of draught to formula stays the same along the way to within 25 % of what the pile adds to the formula; furrow >= 20 mm deep; berm >= 10 mm |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
@@ -326,6 +335,35 @@ The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice tha
 4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
 the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
 unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+## How much sand the excavator's pit is missing
+
+`sand_excavator` weighs the lifted sand twice: by the load on the arm, and by the volume
+missing from the bed. In the filmed run the arm load is within 0.5 % of the 50.4 kg of sand in
+the bucket, and the bed is missing 44.1 kg, 12.5 % less. The gap comes from reading a volume
+off grains:
+
+- The surface of each 40 mm column is the lowest height at which a 40 mm cube holds less than
+  half the solid fraction of the settled bed. Times the bulk density of the bed, that gives a
+  mass. Falling grains do not count as surface.
+- The bed settles a little while the bucket works. The scene measures
+  that at the far end and takes it off everywhere, also under the pit and the heap, where the
+  sand settles less.
+
+An earlier run with nearly the same load, counted grain by grain in the simulated half of the
+bed (kg, sand gone from each part):
+
+| part | volume reading | grains gone |
+|---|---|---|
+| pit | 35.1 | 35.8 |
+| heap | -9.8 | -9.9 |
+| rest of the bed | 2.9 | -0.8 |
+| whole bed, before the settling is taken off | 28.2 | 25.1 |
+
+Pit and heap are read to within 0.7 kg. The rest of the bed looks 3.7 kg emptier than it is,
+and the correction for settling, 5.3 kg, takes off more than that. Reading the same grains with
+cubes of 50, 60 and 80 mm gives 14, 14 and 9 % too little, so the size of the cube moves the
+result by about 5 points; the 40 mm of the scene gave 9 %. The limit of the check is 15 %.
 
 ## Adding a scene
 

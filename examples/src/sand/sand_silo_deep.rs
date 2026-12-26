@@ -4,13 +4,13 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, 
 
 pub const SPEC: Spec = Spec {
     name: "sand_silo_deep",
-    about: "A silo filled with bands of sand drains through a slot in its floor, shown at half speed.",
-    look_for: "funnel flow above the slot in 2x slow motion, a heap growing on the floor and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
+    about: "A silo of banded sand drains through a floor slot until the heap below closes it, shown at half speed.",
+    look_for: "funnel flow above the slot in 2x slow motion at a steady rate near the Beverloo law W = C rho sqrt(g) D^(3/2), until the heap on the floor grows up to the slot and stops the flow.",
     view: View::Orbit {
         start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
-    seconds: 11.5,
+    seconds: 5.5,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -28,8 +28,9 @@ const BANDS: u32 = 7;
 const HOLD: f64 = 1.0;
 const SLOW_FOR: f64 = 9.0;
 const SLOW: f64 = 2.0;
-/// Simulated window after the gate drops over which the discharge rate is fitted (s).
-const WINDOW: (f64, f64) = (0.3, 1.5);
+/// Simulated time the flow gets to develop before the discharge rate is fitted (s). The fit
+/// ends once the heap's tip is less than one slot width below the slot.
+const START_UP: f64 = 0.3;
 
 struct SiloDeep {
     sand: Sand,
@@ -38,6 +39,8 @@ struct SiloDeep {
     /// Simulated time since the gate dropped (s), negative before.
     since: f64,
     discharged: Vec<(f64, f64)>,
+    /// The heap's tip is still more than a slot width below the slot.
+    clear: bool,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -90,6 +93,7 @@ fn build() -> Result<Box<dyn Scene>> {
         clock: 0.0,
         since: f64::NEG_INFINITY,
         discharged: Vec::new(),
+        clear: true,
     }))
 }
 
@@ -104,12 +108,28 @@ impl SiloDeep {
         n as f64 * self.sand.grain_mass()
     }
 
-    /// Discharge rate per unit depth over the window after the gate drops (kg/s/m).
+    /// Whether the sand a slot width below the slot has lost more than half the speed of a
+    /// free fall from there, as it does where it lands on the heap.
+    fn backed_up(&self) -> bool {
+        let below = PLATE - SLOT;
+        let falls: Vec<f64> = self
+            .sand
+            .grains
+            .iter()
+            .filter(|g| g.position[0].abs() < 0.5 * SLOT)
+            .filter(|g| (below - 0.25 * SLOT..below).contains(&g.position[1]))
+            .map(|g| f64::from(-g.velocity[1]))
+            .collect();
+        let free = (2.0 * 9.81 * f64::from(SLOT)).sqrt();
+        !falls.is_empty() && falls.iter().sum::<f64>() < 0.5 * free * falls.len() as f64
+    }
+
+    /// Discharge rate per unit depth while the slot is clear of the heap (kg/s/m).
     fn rate(&self) -> f64 {
         let (t, m): (Vec<f64>, Vec<f64>) = self
             .discharged
             .iter()
-            .filter(|(t, _)| (WINDOW.0..=WINDOW.1).contains(t))
+            .filter(|(t, _)| *t >= START_UP)
             .copied()
             .unzip();
         if t.len() < 3 {
@@ -125,8 +145,15 @@ impl SiloDeep {
 }
 
 impl Scene for SiloDeep {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
         let colliders = self.sand.world.colliders().to_vec();
         if self.clock + 1e-9 >= HOLD
             && colliders.len() == 3
@@ -144,12 +171,14 @@ impl Scene for SiloDeep {
         if colliders.len() == 3 && colliders[2].position[1] < PLATE - 0.08 {
             self.sand.world.set_colliders(&self.plates)?;
         }
-        let dt_sim = if slow { dt / SLOW } else { dt };
-        self.clock += dt;
-        self.sand.step(dt_sim)?;
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)?;
         if self.since.is_finite() {
-            self.since += dt_sim;
-            self.discharged.push((self.since, self.below()));
+            self.since += dt;
+            self.clear &= self.since < START_UP || !self.backed_up();
+            if self.clear {
+                self.discharged.push((self.since, self.below()));
+            }
         }
         Ok(())
     }
@@ -180,14 +209,10 @@ impl Scene for SiloDeep {
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
-        canvas.text(format!("discharged {:7.3} kg", self.below()));
-        let c = self.beverloo();
-        if c.is_finite() {
-            canvas.text(format!("W / (rho sqrt(g) D^1.5) {c:5.2}"));
-        }
+        canvas.text(format!("sand drained {:6.2} kg", self.below()));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -206,6 +231,12 @@ impl Scene for SiloDeep {
                 f64::from(u8::from(self.sand.world.colliders().len() == 2)),
                 1.0,
                 "",
+            ),
+            Check::at_least(
+                "rate fitted before the heap reached the slot",
+                self.discharged.last().map_or(0.0, |d| d.0) - START_UP,
+                0.5,
+                "s",
             ),
             Check::at_least("Beverloo coefficient", c, 0.6, ""),
             Check::at_most("Beverloo coefficient", c, 1.6, ""),

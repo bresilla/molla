@@ -76,7 +76,7 @@ impl Scene for Pour {
             palette::CORAL,
         );
         let board = 0.1 * f64::from(CELL);
-        canvas.cylinder(Vec3::ZERO, Vec3::Y * board, 0.24, palette::TEAL);
+        canvas.rod(Vec3::ZERO, Vec3::Y * board, 0.24, 72, palette::TEAL);
         self.sand.draw(canvas, 0.75 * f64::from(CELL), &LAYERS);
         canvas.text(format!("grains     {:7}", self.sand.grains.len()));
         match self.flank() {
