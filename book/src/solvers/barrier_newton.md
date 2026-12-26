@@ -40,6 +40,14 @@ friction always, and springs and membranes only when the solve needs it
   acts as a constant force over the step on the CPU and is carried to
   the output state, as Featherstone carries `body_f`; the GPU refuses
   forces that are not zero.
+- **Air**: `with_air(Air::new(wind))` adds the drag of `VbdSolver` to
+  the triangles of the model's cloth membranes, on the CPU. It enters
+  the potential as `h³·D((c(x) − c₀)/h − wind)` with
+  `D(u) = ρA/6·(C_n|u_n|³ + C_t|u_t|³)`, the normal, area and centroid
+  taken at the start of the step, so it is implicit: silk of 60 g/m² in
+  a 5 m/s wind loses its relative speed at about 120 per second, which
+  an explicit force overshoots at 60 steps a second. The air's own
+  inertia is not modelled.
 - **Obstacles**: analytic half-space + sphere contacts.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights; on the CPU, edge-edge barriers

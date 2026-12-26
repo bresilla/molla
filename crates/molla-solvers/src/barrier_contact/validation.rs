@@ -43,8 +43,8 @@ impl BarrierShell {
         {
             return Err(invalid("particle state"));
         }
-        if !self.gravity.is_finite() {
-            return Err(invalid("gravity"));
+        if !self.gravity.is_finite() || !self.air.is_valid() {
+            return Err(invalid("gravity or air"));
         }
         if self.forces.len() != n
             || self.forces.iter().any(|f| !f.is_finite())
@@ -61,6 +61,9 @@ impl BarrierShell {
                 .enumerate()
                 .all(|(i, &v)| (v as usize) < n && !ids[..i].contains(&v))
         };
+        if !self.air_triangles.iter().all(|t| ids_valid(t)) {
+            return Err(invalid("air triangles"));
+        }
         let mut stiffness = vec![0.0; n];
         for s in &self.springs {
             if !ids_valid(&[s.a, s.b])

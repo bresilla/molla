@@ -60,6 +60,7 @@ impl BarrierShell {
             }
         }
         self.hinge_blocks(x, h2, &mut d);
+        self.air_blocks(x, h, &mut d);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;

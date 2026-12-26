@@ -159,8 +159,9 @@ fn loads_that_are_not_integrated_are_refused_by_name() {
 #[cfg(feature = "gpu")]
 #[test]
 #[ignore = "requires GPU; run via make test-ppf-gpu"]
-fn the_gpu_falls_with_the_model_and_refuses_forces() {
+fn the_gpu_falls_with_the_model_and_refuses_forces_and_air() {
     use molla_compute::Engine;
+    use molla_solvers::vbd_air::Air;
     let engine = Engine::new_gpu().unwrap();
     let moon = Vec3::new(0.3, -1.62, 0.1);
     let mut b = ModelBuilder::new();
@@ -176,4 +177,8 @@ fn the_gpu_falls_with_the_model_and_refuses_forces() {
     a.particle_f.host_mut().unwrap()[0] = Vec3::X;
     let message = step(&mut solver, &m, &a, &mut out).unwrap_err().to_string();
     assert!(message.contains("particle forces on the GPU"), "{message}");
+    a.particle_f.host_mut().unwrap()[0] = Vec3::ZERO;
+    solver.air = Air::new(Vec3::X);
+    let message = step(&mut solver, &m, &a, &mut out).unwrap_err().to_string();
+    assert!(message.contains("air on the GPU"), "{message}");
 }

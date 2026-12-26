@@ -16,6 +16,7 @@ use crate::Solver;
 use crate::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
 use crate::core::Result;
 use crate::math::{Real, Vec3};
+use crate::vbd_air::Air;
 use molla_sim::{Contacts, Control, Model, ShapeGeometry, State};
 
 mod friction;
@@ -64,6 +65,8 @@ pub struct BarrierSolver {
     /// pushed into the live shell every step so viewer panes can
     /// mutate them.
     pub params: BarrierParams,
+    /// Air whose drag acts on cloth membranes, on the CPU backend. Defaults to none.
+    pub air: Air,
     /// Stats from the most recent step (viewer/diagnostics surface).
     pub last_newton_iters: usize,
     /// Conjugate-gradient iterations of the most recent step.
@@ -146,6 +149,7 @@ impl BarrierSolver {
             #[cfg(feature = "gpu")]
             gpu: None,
             params: BarrierParams::default(),
+            air: Air::NONE,
             last_newton_iters: 0,
             last_cg_iters: 0,
             last_min_gap: Real::INFINITY,
@@ -166,6 +170,13 @@ impl BarrierSolver {
 
     pub fn with_params(mut self, params: BarrierParams) -> Self {
         self.params = params;
+        self
+    }
+
+    /// Air whose drag acts on cloth membranes. Defaults to none.
+    #[must_use]
+    pub fn with_air(mut self, air: Air) -> Self {
+        self.air = air;
         self
     }
 
@@ -464,7 +475,15 @@ impl BarrierSolver {
 
         let mut shell = BarrierShell::new(positions, masses_pos, springs, obstacles, self.params)?
             .with_elastic_elements(elements.as_slice().to_vec())?
-            .with_hinges(model_elements::hinges(model)?)?;
+            .with_hinges(model_elements::hinges(model)?)?
+            .with_air_triangles(
+                model
+                    .membrane_indices
+                    .host()?
+                    .chunks_exact(3)
+                    .map(|t| [t[0], t[1], t[2]])
+                    .collect(),
+            );
         shell.velocities = velocities;
         if !triangles.is_empty() {
             shell = shell.with_triangles(triangles);
@@ -687,6 +706,7 @@ impl BarrierSolver {
         let shell = self.shell.as_mut().expect("shell built above");
         shell.params = self.params;
         shell.gravity = gravity;
+        shell.air = self.air;
 
         // Stream state in (positions may have been edited externally,
         // e.g. viewer reset — the topology is what the shell owns).
@@ -901,7 +921,7 @@ impl Solver for BarrierSolver {
         let gpu = self.gpu.is_some();
         #[cfg(not(feature = "gpu"))]
         let gpu = false;
-        validation::loads(model, state_in, state_out, gpu)?;
+        validation::loads(model, state_in, state_out, &self.air, gpu)?;
         self.tet_states.validate(model.tet_count, state_in)?;
         self.tet_states.validate(model.tet_count, state_out)?;
         let key = lifecycle::ModelKey::new(model, self.springs_as_collision_edges);

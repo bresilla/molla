@@ -1,3 +1,4 @@
+use crate::vbd_air::Air;
 use molla_core::{Error, Result};
 use molla_math::{SpatialVector, Transform, Vec3};
 use molla_sim::{Model, ShapeGeometry, State};
@@ -95,8 +96,14 @@ pub(super) fn gravity(model: &Model) -> Result<Vec3> {
     Ok(first)
 }
 
-/// Checks the applied forces of a step.
-pub(super) fn loads(model: &Model, input: &State, output: &State, gpu: bool) -> Result<()> {
+/// Checks the applied forces and the air of a step.
+pub(super) fn loads(
+    model: &Model,
+    input: &State,
+    output: &State,
+    air: &Air,
+    gpu: bool,
+) -> Result<()> {
     let np = model.particle_count;
     let forces = input.particle_f.host()?;
     length(forces.len(), np, "input particle forces length")?;
@@ -108,11 +115,19 @@ pub(super) fn loads(model: &Model, input: &State, output: &State, gpu: bool) -> 
     if forces.iter().any(|f| !f.is_finite()) {
         return Err(invalid("particle forces"));
     }
+    if !air.is_valid() {
+        return Err(invalid("air"));
+    }
     let wrenches = input.body_f.host()?;
     let refused = [
         (
             gpu && forces.iter().any(|f| *f != Vec3::ZERO),
             "particle forces on the GPU",
+        ),
+        (gpu && !air.is_still(), "air on the GPU"),
+        (
+            !air.is_still() && model.membrane_count == 0,
+            "air without cloth membranes",
         ),
         (
             wrenches.iter().any(|w| *w != SpatialVector::ZERO),

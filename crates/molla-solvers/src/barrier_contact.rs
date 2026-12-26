@@ -21,7 +21,9 @@
 
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
+use crate::vbd_air::Air;
 
+mod air;
 mod bending;
 mod broad_phase;
 mod floor;
@@ -30,6 +32,7 @@ mod pair_hessian;
 mod precondition;
 mod strain;
 mod validation;
+use air::AirFace;
 pub use bending::BarrierHinges;
 use bending::HingeFrame;
 pub use friction::BarrierFriction;
@@ -374,6 +377,10 @@ pub struct BarrierShell {
     pub gravity: Vec3,
     /// External force on each vertex (N), held over the step; zero on affine-body proxies.
     pub forces: Vec<Vec3>,
+    /// Air whose drag acts on the triangles set with [`Self::with_air_triangles`].
+    pub air: Air,
+    air_triangles: Vec<[u32; 3]>,
+    air_faces: Vec<AirFace>,
     /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
     pub friction: BarrierFriction,
     /// Step size the barrier stiffness is taken at while a split step solves its parts;
@@ -498,6 +505,9 @@ impl BarrierShell {
             params,
             gravity: Vec3::new(0.0, -molla_math::GRAVITY, 0.0),
             forces: vec![Vec3::ZERO; n],
+            air: Air::NONE,
+            air_triangles: Vec::new(),
+            air_faces: Vec::new(),
             friction: BarrierFriction::default(),
             barrier_step: None,
             impulses: Vec::new(),
@@ -1081,6 +1091,7 @@ impl BarrierShell {
             }
         }
         e += h2 * self.hinge_energy(x);
+        e += self.air_energy(x, h);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue; // pinned = boundary condition, not a contact
@@ -1164,6 +1175,7 @@ impl BarrierShell {
             }
         }
         self.hinge_gradient(x, h2, out);
+        self.air_gradient(x, h, out);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
@@ -1329,6 +1341,7 @@ impl BarrierShell {
             }
         }
         self.hinge_hessian_mul(x, h2, v, y);
+        self.air_hessian_mul(x, h, v, y);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
@@ -1879,6 +1892,7 @@ impl BarrierShell {
         }
         let n = self.positions.len();
         self.rebuild_friction_lag(h);
+        self.rebuild_air_faces();
         let x_prev = self.positions.clone();
         let x_tilde: Vec<Vec3> = (0..n)
             .map(|i| {
@@ -2095,6 +2109,7 @@ impl BarrierShell {
     fn step_abd(&mut self, h: Real) -> Result<BarrierStepStats> {
         let n = self.positions.len();
         self.rebuild_friction_lag(h);
+        self.rebuild_air_faces();
         let x_prev = self.positions.clone();
         let bodies_prev: Vec<(Vec3, Mat3)> =
             self.affine_bodies.iter().map(|b| (b.p, b.a_mat)).collect();
