@@ -241,7 +241,7 @@ fn build() -> Result<Box<dyn Scene>> {
         body: None,
         origin: CENTRE,
         parts,
-        color: palette::STEEL,
+        color: palette::SKY,
     });
     Ok(Box::new(GearTrain {
         world,
@@ -403,7 +403,7 @@ impl Scene for GearTrain {
             shaft + z(BACK - 0.32),
             shaft + z(BACK - 0.06),
             0.13,
-            palette::GRAPHITE,
+            palette::TEAL,
         );
         canvas.cylinder(shaft + z(BACK - 0.06), shaft + z(0.0), 0.03, palette::IVORY);
         let mark = pose(self.pinion).transform_point(Vec3::new(0.08, 0.0, BACK));
@@ -411,7 +411,7 @@ impl Scene for GearTrain {
         // Ring body, planets and the carrier arm.
         let ring = Transform::from_translation(CENTRE);
         let outer = pitch_radius(RING) + 1.3 * MODULE;
-        band(canvas, ring, outer, outer + 0.05, FRONT, palette::STEEL);
+        band(canvas, ring, outer, outer + 0.05, FRONT, palette::SKY);
         let c = pose(self.carrier);
         let front = FRONT + FACE + 0.02;
         for &p in &self.planets {

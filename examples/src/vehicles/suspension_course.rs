@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A sprung car crosses speed bumps, a washboard and one-sided bumps, then flies off a ramp at 11 m/s.",
     look_for: "the wheels dance under a nearly level body on the washboard, as a quarter-car model predicts; one-sided bumps twist the axles, and all four wheels leave the ground at the jump.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 9.0, 0.75, 0.24)),
-    seconds: 15.0,
+    seconds: 15.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -62,6 +62,10 @@ const DASH_FROM: f64 = 25.5;
 const KICKER: f64 = 8.0;
 const LANDING: f64 = 9.0;
 const CREST: f64 = 0.8;
+/// Stretch of the course (x, m) over which the camera turns from the front view to the side of the jump.
+const SWING: [f64; 2] = [-2.0, 35.0];
+/// Camera yaw beside the jump (rad).
+const SIDE_YAW: f64 = 0.25;
 
 /// Paint of the raised ground in each part of the course: speed bumps, washboard, one-sided
 /// bumps and the jump.
@@ -389,16 +393,17 @@ impl Course {
     /// from 0 to 1 over the one-sided bumps.
     fn side_on(&self) -> f64 {
         let at = self.pose(self.chassis).position;
-        let s = ((at.x - TWIST - 3.0) / (JUMP - TWIST - 5.0)).clamp(0.0, 1.0);
+        let s = ((at.x - SWING[0]) / (SWING[1] - SWING[0])).clamp(0.0, 1.0);
         s * s * (3.0 - 2.0 * s)
     }
 
     /// Point the camera follows: ahead of the car with a third of its heave, moving over to
-    /// halfway between the car and the middle of the jump.
+    /// three tenths of the way from the car to the middle of the jump.
     fn aim(&self) -> Vec3 {
         let at = self.pose(self.chassis).position;
         let ahead = Vec3::new(at.x + 2.5, 0.55 + 0.35 * at.y, 0.0);
-        let jump = Vec3::new(0.5 * (at.x + JUMP + 0.5 * (KICKER + LANDING)), 0.9, 0.0);
+        let middle = JUMP + 0.5 * (KICKER + LANDING);
+        let jump = Vec3::new(at.x + 0.3 * (middle - at.x), 0.9, 0.0);
         ahead.lerp(jump, self.side_on())
     }
 
@@ -702,8 +707,8 @@ impl Scene for Course {
         let View::Fixed(view) = SPEC.view else { return };
         let side = self.side_on();
         canvas.camera = Some(crate::render::draw::Camera {
-            distance: view.distance + 5.0 * side,
-            yaw: view.yaw * (1.0 - side),
+            distance: view.distance + 6.0 * side,
+            yaw: view.yaw + (SIDE_YAW - view.yaw) * side,
             pitch: view.pitch - 0.06 * side,
             ..view
         });

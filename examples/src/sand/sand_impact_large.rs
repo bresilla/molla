@@ -6,13 +6,13 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_impact_large",
-    about: "Steel balls drop from three heights into layered sand, cut open and shown four times slower.",
-    look_for: "the impacts in 4x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
+    about: "Steel balls drop from three heights into layered sand, cut open and shown eight times slower.",
+    look_for: "the impacts in 8x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.63, 3.4, 0.15),
+        start: camera([0.0, 0.11, 0.03], 0.7, 3.3, 0.32),
         rate: 0.05,
     },
-    seconds: 9.5,
+    seconds: 6.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -29,7 +29,7 @@ const DROPS: [(f32, f32); 3] = [(-0.19, 0.04), (0.0, 0.15), (0.19, 0.4)];
 /// Scene time held before the drop, then shown slowed by `SLOW` (s).
 const HOLD: f64 = 0.5;
 const SLOW_FOR: f64 = 4.0;
-const SLOW: f64 = 4.0;
+const SLOW: f64 = 8.0;
 
 struct ImpactLarge {
     sand: Sand,
@@ -143,13 +143,20 @@ fn ambroso(drop: f64, depth: f64) -> f64 {
 }
 
 impl Scene for ImpactLarge {
+    fn slowdown(&self) -> f64 {
+        if (HOLD..HOLD + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         if self.balls.is_empty() && self.clock + 1e-9 >= HOLD {
             self.drop_balls()?;
         }
-        let slow = (HOLD..HOLD + SLOW_FOR).contains(&self.clock);
-        self.clock += dt;
-        self.sand.step(if slow { dt / SLOW } else { dt })
+        self.clock += dt * self.slowdown();
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -172,11 +179,11 @@ impl Scene for ImpactLarge {
                 format!("depth {:5.1} mm", 1e3 * d)
             };
             canvas.text(format!(
-                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
+                "drop {h:4.2} m  {state:<14}  expected {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }
-        if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }

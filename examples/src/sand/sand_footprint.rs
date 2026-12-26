@@ -223,15 +223,15 @@ impl Scene for Footprint {
         let pressed = f64::from(self.pressed());
         let arch = f64::from(self.depth(|x, z| (x + 0.008).abs() < 0.005 && z < 0.012));
         vec![
-            Check::at_most(
+            Check::within(
                 "press depth error",
-                100.0 * (pressed / f64::from(PRESS) - 1.0).abs(),
+                100.0 * (pressed / f64::from(PRESS) - 1.0),
                 10.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "forefoot imprint error vs press",
-                100.0 * (f64::from(self.forefoot()) / pressed - 1.0).abs(),
+                100.0 * (f64::from(self.forefoot()) / pressed - 1.0),
                 25.0,
                 "%",
             ),

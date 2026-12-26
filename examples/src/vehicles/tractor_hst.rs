@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A tractor with a hydraulic drive: one lever moves it forward, brakes it and backs it up.",
     look_for: "lever forward: the tractor pulls away and settles at the speed the pump flow less the leakage gives the motor, with no gear change; lever back through zero: the loop pressure swings negative to the relief valve and brakes the tractor on the oil alone at the relief deceleration, then backs it up at the same speed; lever at zero: it stops and stays stopped with no brakes.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 1.9, 0.42)),
-    seconds: 14.0,
+    seconds: 13.4,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -28,7 +28,7 @@ const LEAST_FLOW: f64 = 1.7e-4;
 const LEVER: f64 = 0.7;
 const FORWARD: [f64; 2] = [4.5, 6.0];
 const REVERSE: [f64; 2] = [9.5, 11.0];
-const STOPPED: f64 = 13.0;
+const STOPPED: f64 = 12.4;
 
 struct Shuttle {
     world: RigidWorld,
@@ -154,6 +154,11 @@ impl Shuttle {
     }
 }
 
+/// `value` with anything under half of the shown `step` set to zero, so it prints unsigned.
+pub fn tidy(value: f64, step: f64) -> f64 {
+    if value.abs() < 0.5 * step { 0.0 } else { value }
+}
+
 /// Share of the pump flow that leaks back, `None` while the pump gives next to no flow.
 fn leakage_share(engine: f64, pressure: f64, stroke: f64) -> Option<f64> {
     let flow = (stroke * HST.pump * engine).abs();
@@ -225,13 +230,21 @@ impl Scene for Shuttle {
         }
         self.tractor.draw(&self.world, canvas, palette::CORAL);
         let (engine, pressure, lever) = self.state();
-        let gauge = at + Vec3::new(0.0, 2.6, 0.0);
+        let spec = &self.tractor.spec;
+        let h = spec.body_half;
+        let roof = self.tractor.pose(&self.world).transform_point(Vec3::new(
+            0.5 * spec.wheelbase - spec.com_ahead - 0.15 * h.x,
+            0.1 + 2.39 * h.y,
+            0.0,
+        ));
+        let gauge = roof + Vec3::Y * 0.5;
+        canvas.cylinder(roof, gauge, 0.03, palette::GRAPHITE);
         let fill = pressure / HST.relief;
         canvas.cylinder(
             gauge - Vec3::Z * 1.0,
             gauge + Vec3::Z * 1.0,
             0.04,
-            palette::STEEL,
+            palette::IVORY,
         );
         let colour = if fill >= 0.0 {
             palette::AMBER
@@ -239,28 +252,23 @@ impl Scene for Shuttle {
             palette::SKY
         };
         canvas.cylinder(gauge, gauge + Vec3::Z * fill, 0.09, colour);
-        let rpm = 60.0 / std::f64::consts::TAU;
         canvas.text(format!(
-            "t {:5.2} s   stroke lever {:+5.2}   engine {:5.0} rpm   loop pressure {:+6.1} bar (relief {:.0})",
-            self.time,
-            lever,
-            engine * rpm,
-            pressure / 1e5,
+            "drive lever {:4.0} %   oil {:6.1} bar, relief at {:.0} bar",
+            tidy(100.0 * lever / LEVER, 1.0),
+            tidy(pressure / 1e5, 0.1),
             HST.relief / 1e5
         ));
-        let slip = leakage_share(engine, pressure, lever).map_or("   -".to_string(), |share| {
-            format!("{:4.1}%", 100.0 * share)
-        });
+        let slip = leakage_share(engine, pressure, lever)
+            .map_or("no".to_string(), |share| format!("{:3.1} %", 100.0 * share));
         canvas.text(format!(
-            "ground speed {:+5.2} m/s   loop road speed {:+5.2} m/s   leakage slip {slip}",
-            self.heading_speed(),
-            self.loop_wheel_speed() * self.tractor.spec.radius
+            "ground speed {:5.2} m/s, predicted {:5.2} m/s with {slip} leaking",
+            tidy(self.heading_speed(), 0.01),
+            tidy(self.loop_wheel_speed() * self.tractor.spec.radius, 0.01)
         ));
         canvas.text(format!(
-            "lowest braking pressure {:+6.1} bar   furthest {:5.1} m   from start {:+5.1} m",
-            self.lowest_pressure / 1e5,
+            "furthest {:4.1} m   now {:4.1} m from the start",
             self.furthest,
-            at.x - self.start.x
+            tidy(at.x - self.start.x, 0.1)
         ));
     }
 

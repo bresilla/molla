@@ -22,13 +22,20 @@ pub struct Sample {
     pub clearance: Option<f64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Side {
+    AtMost,
+    AtLeast,
+    Within,
+}
+
 #[derive(Clone, Debug)]
 pub struct Check {
     pub name: String,
     pub value: f64,
     pub limit: f64,
     pub unit: &'static str,
-    pub at_most: bool,
+    side: Side,
 }
 
 impl Check {
@@ -38,7 +45,7 @@ impl Check {
             value,
             limit,
             unit,
-            at_most: true,
+            side: Side::AtMost,
         }
     }
 
@@ -48,16 +55,41 @@ impl Check {
             value,
             limit,
             unit,
-            at_most: false,
+            side: Side::AtLeast,
+        }
+    }
+
+    /// A signed error that may be off by `limit` either way.
+    pub fn within(name: impl Into<String>, value: f64, limit: f64, unit: &'static str) -> Self {
+        Self {
+            name: name.into(),
+            value,
+            limit,
+            unit,
+            side: Side::Within,
         }
     }
 
     pub fn pass(&self) -> bool {
-        if self.at_most {
-            self.value <= self.limit
-        } else {
-            self.value >= self.limit
+        match self.side {
+            Side::AtMost => self.value <= self.limit,
+            Side::AtLeast => self.value >= self.limit,
+            Side::Within => self.value.abs() <= self.limit,
         }
+    }
+
+    fn relation(&self) -> &'static str {
+        match self.side {
+            Side::AtMost => "<=",
+            Side::AtLeast => ">=",
+            Side::Within => "within +-",
+        }
+    }
+
+    /// The value, with a plus sign where its sign tells the side.
+    fn shown(&self) -> String {
+        let plus = self.side == Side::Within && self.value > 0.0;
+        format!("{}{}", if plus { "+" } else { "" }, number(self.value))
     }
 
     pub fn line(&self) -> String {
@@ -65,9 +97,9 @@ impl Check {
             "{} {:<38} {:>12} {:<3} {} {} {}",
             if self.pass() { "PASS" } else { "FAIL" },
             self.name,
-            number(self.value),
+            self.shown(),
             self.unit,
-            if self.at_most { "<=" } else { ">=" },
+            self.relation(),
             bound(self.limit),
             self.unit
         )
@@ -77,9 +109,9 @@ impl Check {
         format!(
             "{} {} {} ({} {} {}, {})",
             self.name,
-            number(self.value),
+            self.shown(),
             self.unit,
-            if self.at_most { "<=" } else { ">=" },
+            self.relation(),
             bound(self.limit),
             self.unit,
             if self.pass() { "pass" } else { "FAIL" }
@@ -174,6 +206,22 @@ mod tests {
             energy: Some(Energy { total, scale: 10.0 }),
             clearance: Some(clearance),
         }
+    }
+
+    #[test]
+    fn a_signed_check_shows_its_side_and_fails_both_ways() {
+        let check = |value| Check::within("period", value, 3.0, "%");
+        for (value, pass, shown) in [
+            (-9.22, false, "period -9.2200 % (within +- 3 %, FAIL)"),
+            (3.5, false, "period +3.5000 % (within +- 3 %, FAIL)"),
+            (-3.0, true, "period -3.0000 % (within +- 3 %, pass)"),
+        ] {
+            assert_eq!(
+                (check(value).pass(), check(value).short().as_str()),
+                (pass, shown)
+            );
+        }
+        assert!(!check(f64::NAN).pass());
     }
 
     #[test]

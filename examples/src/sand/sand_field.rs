@@ -187,17 +187,10 @@ impl Scene for Field {
         }
         draw_car(canvas, centre);
         canvas.focus = Some(Vec3::new(centre.x, 0.1, 0.5 * f64::from(WIDTH)));
-        let usage = self.sand.world.grid_usage();
         canvas.text(format!(
-            "sinkage {:5.1} mm  rut {:5.1} mm",
+            "wheel sinks {:4.0} mm   rut {:4.0} mm",
             1e3 * self.sinkage(self.wheels[0]),
             1e3 * self.rut()
-        ));
-        canvas.text(format!(
-            "grid blocks {} of {} spanned  {:.0} MB",
-            usage.peak_blocks,
-            self.sand.world.config().block_count(),
-            usage.total_bytes() as f64 * 1e-6
         ));
     }
 

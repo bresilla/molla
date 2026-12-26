@@ -1,3 +1,5 @@
+use super::grouped;
+use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sensors::{
@@ -11,9 +13,9 @@ use std::collections::{HashSet, VecDeque};
 pub const SPEC: Spec = Spec {
     name: "lidar_presets",
     about: "Six laser scanners measure the same hall from one mast, each with its own scan pattern.",
-    look_for: "each spinning panel is that sensor's range image over azimuth and elevation, so its beam rows show the layout: even Ouster rows over 90, 45 and 22.5 degrees, the HDL-64E's tight upper block above its wider lower block, the VLS-128's dense band near the horizon; the Mid-40 traces a new rosette every frame and its one-second panel fills in; the 3D cloud cycles through the presets coloured by return intensity, so walls of different reflectivity read brighter or darker.",
+    look_for: "the 3D cloud goes through the sensors one by one, coloured by the light that returns, so walls that reflect more stand out; the pictures show the scan of the sensor on the mast, whose rows lie as its datasheet says: evenly spread, or dense near the horizon; the last sensor draws a flower that fills in over ten scans.",
     view: View::Orbit {
-        start: camera([0.0, 1.2, 0.0], 18.0, 0.5, 0.65),
+        start: camera([0.0, 1.2, 0.0], 21.0, 0.5, 0.65),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -32,8 +34,8 @@ const FRAME: f64 = 1.0 / RATE;
 /// Reflectivity of the floor, the +x, -x, +z and -z walls and the ceiling.
 const REFLECTIVITY: [f32; 6] = [0.15, 0.85, 0.45, 0.3, 0.6, 0.25];
 const ATTENUATION: f64 = 0.004;
-const PANEL: (usize, usize) = (360, 110);
-const ROSETTE_PANEL: usize = 150;
+const PANEL: (usize, usize) = (912, 452);
+const ROSETTE_PANEL: usize = 912;
 const ROSETTE_FOV: f64 = 38.4;
 /// Angular rounding of a unit direction read back as f32, eight f32 epsilons (deg).
 const CONE_TOLERANCE: f64 = 8.0 * f32::EPSILON as f64 * (180.0 / std::f64::consts::PI);
@@ -317,6 +319,7 @@ impl Presets {
         self.state.upload_to_device(device, queue)?;
         self.stats.scans += 1;
         self.panels.clear();
+        let shown = self.shown();
         for (k, sheet) in SPINNING.iter().enumerate() {
             let out = self.cast(k, spinning(k)?)?;
             let rows: Vec<f64> = (0..sheet.channels.min(out.pulse_count()))
@@ -332,37 +335,48 @@ impl Presets {
                 && (top - sheet.elevation.0).abs() < 1e-3
                 && (bottom - sheet.elevation.1).abs() < 1e-3;
             self.stats.layout_mismatches += usize::from(!layout);
-            let dots: Vec<(f64, f64, Color32)> = (0..out.pulse_count())
-                .filter_map(|pulse| {
-                    let hit = out.first_hit(pulse)?;
-                    let (az, el) = bearing(out.pulse_direction(pulse));
-                    Some((az, el, panel::turbo(hit.t / COLOUR_RANGE)))
-                })
-                .collect();
+            if k != shown {
+                continue;
+            }
+            let mut distance = Vec::new();
+            let mut brightness = Vec::new();
+            for pulse in 0..out.pulse_count() {
+                let Some(i) = out.first[pulse as usize] else {
+                    continue;
+                };
+                let (az, el) = bearing(out.pulse_direction(pulse));
+                let far = out.hits[i as usize].t / COLOUR_RANGE;
+                distance.push((az, el, panel::turbo(far)));
+                brightness.push((az, el, panel::turbo(out.intensity[i as usize])));
+            }
             let (hi, lo) = sheet.elevation;
-            self.panels.push(Panel::scatter(
-                format!("{}: {} x {}", sheet.name, sheet.channels, sheet.columns),
-                PANEL.0,
-                PANEL.1,
-                &dots,
-                (-180.0, 180.0),
-                (lo - 1.0, hi + 1.0),
-                0,
-            ));
+            let radius = (PANEL.1 / sheet.channels as usize / 3).clamp(1, 3);
+            for (title, dots) in [
+                ("distance all around the mast, blue near, red far", distance),
+                ("light that returns, blue little, red much", brightness),
+            ] {
+                self.panels.push(Panel::scatter(
+                    title,
+                    PANEL.0,
+                    PANEL.1,
+                    &dots,
+                    (-180.0, 180.0),
+                    (lo - 1.0, hi + 1.0),
+                    radius,
+                ));
+            }
         }
         let start = (self.stats.scans - 1) as f64 * FRAME;
         let meta = ScanMetadata::livox_mid40(MOUNT, Vec3::X, Vec3::Y, start, FRAME)?;
         let out = self.cast(SPINNING.len(), meta)?;
         let n = out.pulse_count();
         let mut frame = Vec::with_capacity(n as usize);
-        let mut dots = Vec::with_capacity(n as usize);
         for pulse in 0..n {
             let d = out.pulse_direction(pulse);
             let off = d.angle_between(Vec3::X).to_degrees();
             self.stats.cone_angle = self.stats.cone_angle.max(off);
             let (az, el) = bearing(d);
             frame.push((az, el));
-            dots.push((az, el, panel::turbo(f64::from(pulse) / f64::from(n))));
         }
         self.rosettes.push_back(frame);
         if self.rosettes.len() > ACCUMULATE {
@@ -383,16 +397,10 @@ impl Presets {
             let ratio = union.len() as f64 / last as f64;
             self.stats.coverage = Some(self.stats.coverage.map_or(ratio, |c: f64| c.min(ratio)));
         }
+        if shown < SPINNING.len() {
+            return Ok(());
+        }
         let half = 0.5 * ROSETTE_FOV + 1.0;
-        self.panels.push(Panel::scatter(
-            format!("Livox Mid-40, 10 Hz: {n} points"),
-            ROSETTE_PANEL,
-            ROSETTE_PANEL,
-            &dots,
-            (-half, half),
-            (-half, half),
-            0,
-        ));
         let age = self.rosettes.len();
         let history: Vec<(f64, f64, Color32)> = self
             .rosettes
@@ -404,19 +412,19 @@ impl Presets {
             })
             .collect();
         self.panels.push(Panel::scatter(
-            format!("Livox Mid-40, 10 Hz: last {age} scans, one colour each"),
+            format!("directions of its last {age} scans, one colour each"),
             ROSETTE_PANEL,
             ROSETTE_PANEL,
             &history,
             (-half, half),
             (-half, half),
-            0,
+            1,
         ));
         Ok(())
     }
 
     fn shown(&self) -> usize {
-        (self.time / CYCLE) as usize % self.clouds.len()
+        (self.time / CYCLE + 1e-6) as usize % self.clouds.len()
     }
 }
 
@@ -441,7 +449,7 @@ impl Scene for Presets {
             match self.world.scene.body(body)?.kind {
                 _ if index == 0 || self.room.contains(&body) => None,
                 BodyKind::Dynamic => Some(palette::cycle(index)),
-                _ => Some(palette::STEEL),
+                _ => Some(palette::cycle(index + 2)),
             }
         });
         canvas.cylinder(Vec3::ZERO, MOUNT - Vec3::Y * 0.08, 0.03, palette::GRAPHITE);
@@ -451,6 +459,8 @@ impl Scene for Presets {
             0.09,
             palette::IVORY,
         );
+        let to_cone = passing((self.time - CYCLE * (SPINNING.len() as f64 - 0.5)) / CYCLE);
+        canvas.focus = Some(Vec3::new(3.5 * to_cone, 1.2, 0.0));
         let shown = self.shown();
         let cloud = &self.clouds[shown];
         for (p, intensity) in cloud
@@ -463,28 +473,18 @@ impl Scene for Presets {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        let name = SPINNING
-            .get(shown)
-            .map_or("Livox Mid-40, 0.1 s frame", |s| s.name);
-        canvas.text(format!("t {:5.2} s   3D cloud: {name}", self.time));
+        canvas.text(match SPINNING.get(shown) {
+            Some(s) => format!("{}: {} rows", s.name, s.channels),
+            None => "Livox Mid-40, 10 Hz".to_string(),
+        });
         canvas.text(format!(
-            "returns per scan: {}",
-            self.returns
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
-        let s = &self.stats;
-        canvas.text(format!(
-            "wall range error {:.1e} m, intensity error {:.1e} over {} wall returns",
-            s.wall_error, s.intensity_error, s.wall_returns
+            "{} points in one scan",
+            grouped(self.returns[shown])
         ));
         canvas.text(format!(
-            "Mid-40 coverage of the last {ACCUMULATE} frames over one: {:.1}x",
-            s.coverage.unwrap_or(f64::NAN)
+            "walls measured to within {:.3} mm",
+            1e3 * self.stats.wall_error
         ));
-        canvas.text("cloud colour = intensity: walls reflect 0.15 to 0.85");
     }
 
     fn sample(&self) -> Result<Sample> {

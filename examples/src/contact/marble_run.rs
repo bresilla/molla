@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "Marbles roll through a loop and two banked turns. Behind, three start too low for their loop.",
     look_for: "fast marbles stay on the loop and ride the banks; slow ones drop off it at the angle rolling theory with limited friction gives.",
     view: View::Orbit {
-        start: camera([-0.3, 0.55, 0.75], 6.4, -0.12, 0.42),
+        start: camera([-0.42, 0.57, 0.75], 5.7, -0.12, 0.42),
         rate: 0.02,
     },
     seconds: 12.0,
@@ -479,11 +479,11 @@ impl Scene for MarbleRun {
                     Quat::from_rotation_arc(Vec3::Y, gate.up),
                 ),
                 Vec3::new(0.09, 0.09, 0.1),
-                palette::GRAPHITE,
+                palette::ROSE,
             );
         }
         for (pose, half) in tray_walls(self.tray) {
-            canvas.cuboid(pose, half, palette::STEEL);
+            canvas.cuboid(pose, half, palette::AMBER);
         }
         for (k, m) in self.marbles.iter().enumerate() {
             let pose = self

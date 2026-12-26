@@ -267,6 +267,26 @@ exact rounds to \\( 10^{-8} \\) of their largest value. Where the rounds
 run out with caps still moving by \\( 10^{-2} \\), the tests saw them
 differ by up to \\( 2 \cdot 10^{-5} \\).
 
+Slow passes scale the regularization `R` of the hard disk rows down to
+as little as \\( 10^{-4} \\) of its prepared value. A solve that ends on
+such sharpened rows still meets the row targets with its rates to its
+residual, but its forces carry the rounding of each row's force law
+\\( D (a_{ref} + R f - J a) \\) at the sharpened \\( D \\), about
+\\( \varepsilon D |J a| \\) per row, and that reaches the velocities
+through the row-space matrix. In the cap-round test, at coupling 0.1,
+seed 4, round 6, the warm answer's rates are within
+\\( 5.7 \cdot 10^{-12} \\) of an unsharpened reference, while the
+velocities of the warm and cold forces differ by
+\\( 1.3 \cdot 10^{-8} \\). The test bounds the rates by the two solves'
+residuals and the forces of each row by that rounding at each solve's
+own \\( D \\) and \\( |J a| \\), and prints the peak ratio for sharpened
+and unsharpened rounds separately. Random pressed problems rarely
+sharpen, so the test adds two sticking contacts whose tangent rows differ
+by \\( 6 \cdot 10^{-4} \\): their gram eigenvalue of about
+\\( 1.8 \cdot 10^{-7} \\) lies below the prepared \\( R \\), every pass
+at that \\( R \\) is slow, and the test fails if no round of that case
+sharpens.
+
 A row whose force is below \\( 10^{-8} \\) of the largest is measured
 against that floor. Started from the last round's force, such a row
 can keep a force of rounding size, and its residual stays near
@@ -295,6 +315,27 @@ round 8 was:
 | Median     | \\( 1.2 \times 10^{-7} \\)                      |
 | p90        | \\( 1.5 \times 10^{-6} \\)                      |
 | Max        | \\( 7.0 \times 10^{-5} \\)                      |
+
+### GPU disk gap without a fused multiply-add
+
+`relative_disk_gap` in `coulomb_disk.wgsl` measures
+\\( (r^2 - x^2 - y^2) / r^2 \\) with error-free products: `fma(a, a, -a * a)`
+recovers the rounding error of each square. WGSL does not promise that
+`fma` is fused. Its accuracy is "inherited from x * y + z" (WGSL §15.7.4),
+and §17.5.32 allows an ordinary multiply followed by an ordinary addition.
+On such a device the three product errors are lost, and the gap is good
+only to \\( u (r^2 + x^2 + y^2) / r^2 + 3 u |g| \\) with
+\\( u = 2^{-24} \\), about \\( 2u = 1.19 \cdot 10^{-7} \\) at the disk
+boundary, instead of \\( 10^{-13} \\).
+
+Mesa lavapipe computes `fma` unfused. For a point one ulp inside a disk of
+radius \\( 7.85 \cdot 10^{-16} \\) it returns \\( 1.5266667 \cdot 10^{-7} \\)
+against the exact \\( 1.3490473 \cdot 10^{-7} \\), bit for bit the value of
+the same f32 steps with an unfused `fma`. The gap probe test accepts that
+bound on software adapters and keeps \\( 10^{-13} \\) on hardware. An
+error-free product without `fma` is no way out: §15.7.5 lets a compiler
+reassociate and fuse, which undoes a Veltkamp split unless every
+intermediate passes the rounding barrier.
 
 ## Why this is non-trivial
 

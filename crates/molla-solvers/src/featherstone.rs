@@ -215,6 +215,8 @@ pub struct FeatherstoneSolver {
     /// stops act at the pose it reaches. One below it steps as plain Euler, bit for bit, and so
     /// does one that 64 steps do not carry over the substep or with a ball or free joint that
     /// turns past half a turn in it; both count as [`RefineStats::exhausted`].
+    /// While a contact pushes on the articulation, `e` also has to exceed the tolerance with the
+    /// part of `a` that comes from `v` alone in place of `a`.
     /// `None` by default; [`RigidWorld`](crate::rigid_world::RigidWorld) sets 20. CPU only: the
     /// GPU backend always takes the plain step. Counters are [`Self::refine_stats`].
     pub refine_above: Option<Real>,
@@ -3199,6 +3201,7 @@ fn cpu_step_inner<'m, const LOCAL: bool>(
                         art,
                         j_begin..j_end,
                         &body_f_in,
+                        contact_forces,
                         &q_in,
                         &qd_in,
                         q_dd,
