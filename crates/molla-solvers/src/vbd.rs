@@ -51,6 +51,7 @@ use rayon::prelude::*;
 use std::collections::HashMap;
 
 use super::Solver;
+use super::vbd_projection::Projection;
 
 mod bending;
 pub(crate) mod bodies;
@@ -150,6 +151,13 @@ pub struct VbdStats {
     /// Substeps since the last read that ran every iteration with the residual above a
     /// nonzero tolerance.
     pub unconverged: u32,
+    /// Substeps since the last read whose velocities the energy projection rescaled to its
+    /// target.
+    pub projected: u32,
+    /// Substeps since the last read whose energy target lay beyond the projection's range, a
+    /// factor of 1.5 on the velocities either way; the velocities were rescaled by that limit
+    /// and the rest of the energy carried to the next substep, for at most 8 substeps.
+    pub clamped: u32,
 }
 
 impl VbdStats {
@@ -175,6 +183,13 @@ pub struct VbdSolver {
     /// iteration, which happens when a penalty ramps up faster than the solve converges. The
     /// GPU backend refuses a nonzero tolerance.
     pub tolerance: Real,
+    /// Rescales the free velocities after every substep to the kinetic energy that keeps the
+    /// total energy, with the work of the forces along the substep taken by the trapezoidal rule
+    /// from the accelerations of the substep and of the one before it, which takes back the
+    /// energy implicit Euler loses to its own damping. Relative to the mass-weighted mean
+    /// velocity when no particle is pinned and the model has no shapes, and to rest otherwise.
+    /// Off by default; the GPU backend refuses it.
+    pub energy_projection: bool,
     /// Substeps per outer `step`. Like XPBD, more small steps beats
     /// a few big ones when stiffness is high.
     pub substeps: usize,
@@ -245,6 +260,8 @@ pub struct VbdSolver {
     ring_clearance: Option<(usize, Real)>,
     /// Particle accelerations over the last substep.
     seed_accel: Vec<Vec3>,
+    /// Kinetic energy the energy projection still owes.
+    energy_ledger: super::vbd_projection::Ledger,
     /// Iterations and residuals of the substeps since the last read.
     stats: VbdStats,
     backend: VbdBackend,
@@ -269,6 +286,7 @@ impl VbdSolver {
         Self {
             iterations: 8,
             tolerance: 0.0,
+            energy_projection: false,
             substeps: 1,
             stretch_limit_sweeps: 4,
             parallel: true,
@@ -289,6 +307,7 @@ impl VbdSolver {
             vt_loads: HashMap::new(),
             ring_clearance: None,
             seed_accel: Vec::new(),
+            energy_ledger: Default::default(),
             stats: VbdStats::default(),
             backend: VbdBackend::Cpu,
             #[cfg(feature = "gpu")]
@@ -343,6 +362,7 @@ impl VbdSolver {
         Ok(Self {
             iterations: 8,
             tolerance: 0.0,
+            energy_projection: false,
             substeps: 1,
             stretch_limit_sweeps: 4,
             parallel: true,
@@ -363,6 +383,7 @@ impl VbdSolver {
             vt_loads: HashMap::new(),
             ring_clearance: None,
             seed_accel: Vec::new(),
+            energy_ledger: Default::default(),
             stats: VbdStats::default(),
             backend: VbdBackend::Gpu(GpuBackend {
                 device,
@@ -433,6 +454,13 @@ impl VbdSolver {
     #[must_use]
     pub fn with_tolerance(mut self, tolerance: Real) -> Self {
         self.tolerance = tolerance.max(0.0);
+        self
+    }
+
+    /// Energy projection of the velocities; see [`Self::energy_projection`].
+    #[must_use]
+    pub fn with_energy_projection(mut self, on: bool) -> Self {
+        self.energy_projection = on;
         self
     }
     /// Whether the self-contact rings of `model` apply: always when set by the builder, and by
@@ -644,6 +672,11 @@ impl Solver for VbdSolver {
                     "VBD GPU: a residual tolerance runs on the CPU backend only".into(),
                 ));
             }
+            if self.energy_projection {
+                return Err(Error::Solver(
+                    "VBD GPU: energy projection runs on the CPU backend only".into(),
+                ));
+            }
             self.stats.iterations = self.iterations as u32;
             self.stats.substeps += n_sub as u32;
             if n_sub == 1 {
@@ -693,6 +726,7 @@ impl Solver for VbdSolver {
                 let soft_contact = model.has_soft_contact() && self.contact_stiffness > 0.0;
                 let rings = self.soft_rings(model)?;
                 let inv_mass = model.particle_inv_mass.host()?.to_vec();
+                let about_mean = model.shape_count == 0 && inv_mass.iter().all(|&w| w > 0.0);
                 for _ in 0..n_sub {
                     let air: Vec<Vec3> = super::vbd_air::velocity_change(
                         model, &self.air, &p_in, &v_in, &inv_mass, dt_sub,
@@ -729,6 +763,11 @@ impl Solver for VbdSolver {
                     if !self.stretch_cap.fits(model) {
                         self.stretch_cap = super::vbd_stretch_cap::StretchCap::new(model)?;
                     }
+                    let earlier = if self.energy_projection {
+                        self.seed_accel.clone()
+                    } else {
+                        Vec::new()
+                    };
                     let solve = cpu_step(
                         model,
                         &p_in,
@@ -761,6 +800,21 @@ impl Solver for VbdSolver {
                         self.last_vt_contact_count = self.vt_loads.len();
                         self.last_soft_pair_count = vt.pairs.len();
                         vt.restitute(&p_out, &p_in, &v_in, &mut v_out, &inv_mass);
+                    }
+                    if self.energy_projection {
+                        match self.energy_ledger.project(
+                            &inv_mass,
+                            &v_in,
+                            &mut v_out,
+                            &earlier,
+                            &self.seed_accel,
+                            dt_sub,
+                            about_mean,
+                        ) {
+                            Projection::Scaled => self.stats.projected += 1,
+                            Projection::Clamped => self.stats.clamped += 1,
+                            Projection::Unready => {}
+                        }
                     }
                     // Plasticity return-mapping pass per tet (uses the
                     // post-step positions). Mutates `fp`, `eps_p`, `alpha`.

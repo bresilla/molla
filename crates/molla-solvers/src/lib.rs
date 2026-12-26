@@ -113,6 +113,7 @@ mod tractor_fixture;
 mod vbd;
 pub mod vbd_air;
 mod vbd_cable_stretch;
+mod vbd_projection;
 mod vbd_stretch_cap;
 pub mod vbd_soft_contact;
 mod vbd_soft_pairs;
