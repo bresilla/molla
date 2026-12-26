@@ -9,8 +9,8 @@ pub const SPEC: Spec = Spec {
     name: "car_abs",
     about: "Two cars brake hard and swerve: the blue one has anti-lock brakes, the red one does not.",
     look_for: "the car without ABS locks its wheels, lays solid skid marks and barely answers the steering; the ABS car leaves only short marks at brake onset, stops shorter and turns well away while braking.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 17.5, 2.6, 0.5)),
-    seconds: 6.0,
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.6, 0.5)),
+    seconds: 4.8,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -155,27 +155,21 @@ impl Scene for Braking {
             run.car.draw(&self.world, canvas, colour);
             run.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         }
-        for (name, run) in ["no ABS (red)", "ABS    (blue)"].iter().zip(&self.runs) {
-            let wheels: Vec<String> = run
-                .car
-                .vehicle
-                .readout()
-                .iter()
-                .map(|w| format!("{:4.0}", w.spin))
-                .collect();
-            canvas.text(format!(
-                "{name}  speed {:5.2} m/s  stop {:5.1} m  turn {:5.1} deg  wheel rad/s {}",
-                run.speed(&self.world),
-                run.stopping_distance(&self.world),
-                run.heading_change(&self.world),
-                wheels.join(" ")
-            ));
-        }
         canvas.text(format!(
-            "t {:4.2} s   brake from {BRAKE_AT} s, steer {:.0} deg from {STEER_AT} s",
-            self.time,
+            "full brakes at {BRAKE_AT} s, steering {:.0} deg from {STEER_AT} s",
             STEER.to_degrees()
         ));
+        for (name, run) in ["red, no anti-lock", "blue, anti-lock  "]
+            .iter()
+            .zip(&self.runs)
+        {
+            canvas.text(format!(
+                "{name}   {:5.2} m/s   braked over {:5.1} m   turned {:5.1} deg",
+                run.speed(&self.world),
+                run.stopping_distance(&self.world),
+                run.heading_change(&self.world)
+            ));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {

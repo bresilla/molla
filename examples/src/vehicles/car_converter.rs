@@ -1,5 +1,5 @@
-use super::car_slalom::{car_driveline, car_spec};
-use crate::harness::car::{self, Machine, SkidMarks};
+use super::car_slalom::{car_driveline, car_spec, gear_name};
+use crate::harness::car::{self, Machine};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
@@ -53,7 +53,6 @@ fn converter() -> TorqueConverter {
 struct Converter {
     world: RigidWorld,
     car: Machine,
-    marks: SkidMarks,
     time: f64,
     stall_speed: f64,
     stall: [f64; 2],
@@ -94,7 +93,6 @@ fn build() -> Result<Box<dyn Scene>> {
     Ok(Box::new(Converter {
         world,
         car,
-        marks: SkidMarks::default(),
         time: 0.0,
         stall_speed: 0.5 * (lo + hi),
         stall: [0.0; 2],
@@ -147,7 +145,6 @@ impl Scene for Converter {
             self.car.vehicle.step(&mut self.world, input, h)?;
             self.time += h;
         }
-        self.marks.record(&self.world, 0.07);
         if let Some((engine, turbine, _, multiplied)) = self.shafts() {
             if self.time < STALL[1] {
                 self.stall = [engine, multiplied];
@@ -165,7 +162,6 @@ impl Scene for Converter {
         let pose = self.car.pose(&self.world);
         let at = pose.position;
         canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
-        self.marks.draw(canvas, 0.2);
         self.car.draw(&self.world, canvas, palette::SKY);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         let phase = if self.time < STALL[1] {
@@ -174,23 +170,20 @@ impl Scene for Converter {
             "launch"
         };
         let speed = self.car.velocity(&self.world).linear.with_y(0.0).length();
-        canvas.text(format!(
-            "t {:5.2} s   {phase}   speed {speed:5.2} m/s",
-            self.time
-        ));
+        canvas.text(format!("{phase}   speed {speed:5.2} m/s"));
         if let (Some((engine, turbine, pump, multiplied)), Some(p)) =
             (self.shafts(), self.car.vehicle.powertrain.as_ref())
         {
             let rpm = 60.0 / std::f64::consts::TAU;
             canvas.text(format!(
-                "gear {:?}  engine {:5.0} rpm  turbine {:5.0} rpm  speed ratio {:4.2}",
-                p.state.gear,
+                "gear {}   engine {:5.0} rpm   converter output {:5.0} rpm, {:3.0} % of the engine",
+                gear_name(p.state.gear),
                 engine * rpm,
                 turbine * rpm,
-                turbine / engine.max(1e-9)
+                100.0 * turbine / engine.max(1e-9)
             ));
             canvas.text(format!(
-                "impeller {pump:5.0} N m  wheel / impeller torque {multiplied:4.2}  stall {:5.0} rpm (closed form {:5.0})",
+                "the engine puts {pump:3.0} N m into the converter, the wheels get {multiplied:4.2} times that   held engine speed {:5.0} rpm, predicted {:5.0}",
                 self.stall[0] * rpm,
                 self.stall_speed * rpm
             ));
