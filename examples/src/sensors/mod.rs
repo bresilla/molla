@@ -6,12 +6,14 @@ pub mod camera_lights;
 pub mod camera_textures;
 pub mod depth_to_mesh;
 pub mod force_torque_wrist;
+pub mod gpu_clock;
 pub mod imu_dead_reckoning;
 pub mod lidar_mapping;
 pub mod lidar_presets;
 pub mod props;
 pub mod radar_traffic;
 pub mod radar_vs_lidar;
+pub mod raycast_storm;
 pub mod sensor_arm;
 pub mod sensor_field;
 pub mod sensor_rover;
@@ -44,6 +46,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&sensor_wall::SPEC),
     Entry::Scene(&radar_vs_lidar::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
+    Entry::Scene(&raycast_storm::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
     Entry::Scene(&shape_morph::SPEC),
 ];
