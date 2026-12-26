@@ -33,6 +33,8 @@ const IMAGE: (u32, u32) = (192, 120);
 const COLUMNS: u32 = 450;
 const RANGE: f64 = 14.0;
 const PLOT: f64 = 8.0;
+/// Floor colour in the simulated camera.
+const FLOOR: Color32 = palette::IVORY;
 
 struct Sensors {
     engine: Engine,
@@ -201,14 +203,17 @@ fn shape_colour(world: &RigidWorld, shape: usize) -> Color32 {
         .collider_handle(ShapeId::from_index(shape))
         .and_then(|c| world.scene.collider(c))
         .and_then(|desc| desc.parent);
-    let index = body
-        .and_then(|b| world.scene.body_index(b))
-        .map_or(0, |b| b.index());
-    match body.and_then(|b| world.scene.body(b)).map(|b| b.kind) {
+    body.map_or(FLOOR, |b| body_colour(world, b))
+}
+
+/// Colour of a body in the drawn scene and in the simulated camera.
+fn body_colour(world: &RigidWorld, body: BodyHandle) -> Color32 {
+    let index = world.scene.body_index(body).map_or(0, |b| b.index());
+    match world.scene.body(body).map(|b| b.kind) {
         Some(BodyKind::Dynamic) => palette::cycle(index),
         Some(BodyKind::Kinematic) => palette::AMBER,
-        _ if index == 0 => palette::GRAPHITE,
-        _ => palette::STEEL,
+        _ if index == 0 => FLOOR,
+        _ => palette::cycle(index + 3),
     }
 }
 
@@ -400,19 +405,10 @@ impl Scene for Rover {
                 Vec3::new(LOOP.0 * a.cos(), 0.005, LOOP.1 * a.sin())
             })
             .collect();
-        canvas.polyline(&path, 0.015, palette::GRAPHITE);
+        canvas.polyline(&path, 0.015, palette::TEAL);
         rigid::draw_colliders(&self.world, canvas, |body| {
-            if body == self.rover {
-                return Some(palette::AMBER);
-            }
-            if !self.bodies.contains(&body) {
-                return None;
-            }
-            let index = self.world.scene.body_index(body)?.index();
-            match self.world.scene.body(body)?.kind {
-                BodyKind::Dynamic => Some(palette::cycle(index)),
-                _ => Some(palette::STEEL),
-            }
+            (body == self.rover || self.bodies.contains(&body))
+                .then(|| body_colour(&self.world, body))
         });
         let pose = self.pose();
         for (side, axle) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {

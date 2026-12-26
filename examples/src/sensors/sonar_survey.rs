@@ -1,3 +1,4 @@
+use super::props::sand_bed;
 use crate::harness::prelude::*;
 use molla_sensors::echo::{EchoSurfaces, MaterialClass, Medium};
 use molla_sensors::sonar::{ImagingSonar, ImagingSonarSpec, SideScan, SonarImage};
@@ -96,7 +97,7 @@ fn build() -> Result<Box<dyn Scene>> {
             MaterialClass::Rock,
             frequency,
         )?;
-        colours.push((rock, palette::STEEL));
+        colours.push((rock, palette::VIOLET));
     }
     let pipe = fixed_shape(
         &mut world,
@@ -258,11 +259,7 @@ impl Scene for SonarSurvey {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        canvas.cuboid(
-            Transform::from_translation(Vec3::new(14.0, 0.0, 0.0)),
-            Vec3::new(20.0, 0.01, 10.0),
-            palette::SAND,
-        );
+        sand_bed(canvas, Vec3::X * 14.0, (20.0, 12.6), palette::SAND);
         let colours = &self.colours;
         rigid::draw_colliders(&self.world, canvas, |body| {
             colours.iter().find(|c| c.0 == body).map(|c| c.1)

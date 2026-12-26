@@ -76,7 +76,7 @@ fn build() -> Result<Box<dyn Scene>> {
             boxed(Vec3::new(8.0, 1.2, 0.08)),
             MaterialClass::Wood,
         )?;
-        colours.push((wall, palette::mix(palette::BRICK, palette::GRAPHITE, 0.4)));
+        colours.push((wall, palette::SKY));
     }
     for i in 0..7 {
         for z in [-1.9, 1.9] {
@@ -90,7 +90,7 @@ fn build() -> Result<Box<dyn Scene>> {
                 },
                 MaterialClass::Wood,
             )?;
-            colours.push((post, palette::SAND));
+            colours.push((post, palette::VIOLET));
         }
     }
     for (x, z) in [(3.0, -2.25), (5.2, 2.25), (6.0, -2.25), (9.0, 2.25)] {
@@ -111,7 +111,7 @@ fn build() -> Result<Box<dyn Scene>> {
         boxed(Vec3::new(0.04, 0.6, 1.8)),
         MaterialClass::Wood,
     )?;
-    colours.push((gate, palette::mix(palette::BRICK, palette::SAND, 0.5)));
+    colours.push((gate, palette::CORAL));
     let cow = fixed_shape(
         &mut world,
         &mut surfaces,
@@ -119,7 +119,7 @@ fn build() -> Result<Box<dyn Scene>> {
         boxed(Vec3::new(0.75, 0.5, 0.3)),
         MaterialClass::Flesh,
     )?;
-    colours.push((cow, palette::IVORY));
+    colours.push((cow, palette::BRICK));
     let robot = world.scene.insert_body(BodyDesc {
         kind: BodyKind::Kinematic,
         params: molla_sim::BodyParams::new()
