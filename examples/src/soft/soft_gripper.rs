@@ -1,3 +1,5 @@
+//! Long scene: a full run takes about 16 minutes of CPU time.
+
 use crate::harness::prelude::*;
 use crate::harness::soft::{SoftWorld, SolidBlock};
 use molla_core::BodyId;

@@ -81,8 +81,8 @@ Each scene adds its own invariants:
 | `cantilever_beams` | VbdSolver (bending rods) | settled tip drop of five beams, 2 to 40 MPa, within 2 % of the heavy elastica; ringing period of the stiffest within 3 % of clamped-free beam theory |
 | `cord_fringe` | VbdSolver (cables) | cord length error <= 0.2 %; free swing period within 3 % of the hanging chain, 2 pi / (1.2024 sqrt(g/L)); no node inside the ball |
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
-| `twisted_bar` | VbdSolver (Neo-Hookean tets) | clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
-| `soft_gripper` | VbdSolver (tets + bodies) | carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
+| `twisted_bar` | VbdSolver (Neo-Hookean tets) | long scene; clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
+| `soft_gripper` | VbdSolver (tets + bodies) | long scene; carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
@@ -98,6 +98,25 @@ Each scene adds its own invariants:
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
+
+## Long scenes
+
+`twisted_bar` takes about 18 minutes of CPU time for its 12 s and `soft_gripper` about 16 for
+its 8.5 s; `trampoline` takes about 6. `record NAME --video PATH --seconds S` films the start only; the checks need
+the full run.
+
+`twisted_bar` shows where the time is best spent. It winds a bar of 21 756 tetrahedra, lets go
+and checks that the energy never rises again by more than 0.1 %. The step is 1/480 s and the
+damping is the same in every row:
+
+| Substeps x iterations | Sweeps per step | Energy gain after release | CPU |
+|---|---|---|---|
+| 1 x 10 | 10 | 0.41 %, fails (run stopped at 9 s) | about 990 s for 12 s |
+| 2 x 5 (used) | 10 | 0.061 %, passes | 1106 s |
+| 4 x 3 | 12 | 0.005 %, passes | 1496 s |
+
+At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
+scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
 
 ## Adding a scene
 
