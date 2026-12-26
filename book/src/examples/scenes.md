@@ -30,8 +30,9 @@ a depth bias, so it loses depth ties to anything drawn on it or just above it at
 distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
-print how much of the picture the subject fills, and `record` says how far to move the
-camera when the subject is small. Aim for at least half the picture height.
+print how much of the picture the subject fills and how much of it lies behind the title box
+and the value panel. `record` says how far to move the camera when the subject is small, and
+warns when more than 5% of it lies behind text. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
