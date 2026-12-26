@@ -329,7 +329,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }
     if material > 14.5 && material < 15.5 { rough = 0.28; metal = 0.9; }
     let shadow = shadow_visibility(v.world,n0,v.position.xy);
-    if space && material > 14.5 && material < 15.5 {
+    if material > 14.5 && material < 15.5 {
         // Body-locked crinkled gold Kapton MLI thermal foil (UV space -> zero sliding!).
         let p_foil = vec3<f32>(v.uv * 16.0, 0.37);
         let p_fine = vec3<f32>(v.uv * 38.0, 4.19);
@@ -339,13 +339,13 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
                + 0.45 * (value_noise(p_fine + vec3<f32>(0.0, 0.22, 0.0)) - value_noise(p_fine - vec3<f32>(0.0, 0.22, 0.0)));
         n = perturb(n0, dpx, dpy, duvx, duvy, normalize(vec3<f32>(gu * 2.1, gv * 2.1, 1.0)));
     }
-    if space && material > 10.5 && material < 11.5 {
+    if material > 10.5 && material < 11.5 {
         // Body-locked aerospace Whipple-shield hull panel seams on white MLI.
         let seam = smoothstep(0.015, 0.045, abs(fract(v.uv.x * 1.35) - 0.5))
                  * smoothstep(0.015, 0.045, abs(fract(v.uv.y * 1.35) - 0.5));
         color *= mix(0.89, 1.0, seam);
     }
-    if space && material > 12.5 && material < 13.5 {
+    if material > 13.2 && material < 13.5 {
         // Body-locked photovoltaic solar cell wafer grid & subtle cell tint variation.
         let gu = smoothstep(0.03, 0.075, abs(fract(v.uv.x * 9.0) - 0.5));
         let gv = smoothstep(0.03, 0.075, abs(fract(v.uv.y * 9.0) - 0.5));
