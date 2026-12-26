@@ -419,7 +419,7 @@ impl Scene for Show {
                     colour,
                 );
             }
-            car.draw(&self.fleet.world, canvas, colour);
+            canvas.hero(|canvas| car.draw(&self.fleet.world, canvas, colour));
         }
         let (gpu, cpu) = (self.real_time_factor(0), self.real_time_factor(1));
         let gaps = self.worst.last().copied().unwrap_or_default();

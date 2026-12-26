@@ -427,17 +427,20 @@ impl Scene for Vehicle {
         }
         draw_banks(canvas);
         let chassis = self.pose(self.chassis);
-        draw_body(canvas, chassis);
-        for wheel in &self.wheels {
-            let pose = self.pose(wheel.body);
-            outdoor::wheel(canvas, pose, RADIUS, 0.22, palette::AMBER);
-            outdoor::lugs(canvas, pose, RADIUS - 0.004, 0.22, 18);
-            let strut = self.pose(wheel.strut);
-            let across = chassis.rotation * Vec3::Z;
-            let inner = across * (-0.15 * (pose.position - chassis.position).dot(across).signum());
-            let top = strut.position.with_y(chassis.position.y + 0.2) + inner;
-            canvas.cylinder(strut.position + inner, top, 0.035, palette::STEEL);
-        }
+        canvas.hero(|canvas| {
+            draw_body(canvas, chassis);
+            for wheel in &self.wheels {
+                let pose = self.pose(wheel.body);
+                outdoor::wheel(canvas, pose, RADIUS, 0.22, palette::AMBER);
+                outdoor::lugs(canvas, pose, RADIUS - 0.004, 0.22, 18);
+                let strut = self.pose(wheel.strut);
+                let across = chassis.rotation * Vec3::Z;
+                let inner =
+                    across * (-0.15 * (pose.position - chassis.position).dot(across).signum());
+                let top = strut.position.with_y(chassis.position.y + 0.2) + inner;
+                canvas.cylinder(strut.position + inner, top, 0.035, palette::STEEL);
+            }
+        });
         let speed = self
             .world
             .scene
