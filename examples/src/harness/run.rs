@@ -449,16 +449,32 @@ impl Lead {
     }
 }
 
-/// Report line on a value panel that grew during the film: when, and to what width and height.
-fn growth(later: &[(f64, [f32; 2])]) -> String {
-    let times: Vec<String> = later
-        .iter()
-        .map(|(t, [w, h])| format!("at {t:.2} s to {w:.0} x {h:.0} px"))
-        .collect();
-    format!(
-        "VALUE PANEL grows {}; reserve its longest lines",
-        times.join(", ")
-    )
+/// Sizes of the value panel over a recording, each with the time from which it held.
+#[derive(Default)]
+struct PanelSizes(Vec<(f64, [f32; 2])>);
+
+impl PanelSizes {
+    fn add(&mut self, time: f64, size: [f32; 2]) {
+        if self.0.last().is_none_or(|(_, last)| *last != size) {
+            self.0.push((time, size));
+        }
+    }
+
+    /// When and to what width and height the panel grew, if it did.
+    fn report(&self) -> Option<String> {
+        let times: Vec<String> = self
+            .0
+            .iter()
+            .skip(1)
+            .map(|(t, [w, h])| format!("at {t:.2} s to {w:.0} x {h:.0} px"))
+            .collect();
+        (!times.is_empty()).then(|| {
+            format!(
+                "VALUE PANEL grows {}; reserve its longest lines",
+                times.join(", ")
+            )
+        })
+    }
 }
 
 /// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
@@ -477,7 +493,7 @@ pub fn record(
     let mut rendering = Duration::ZERO;
     let mut studio = None;
     let mut operator = Operator::default();
-    let (mut panel, mut grown) = ([0.0; 2], Vec::new());
+    let mut sizes = PanelSizes::default();
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
     let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
         let camera = operator.camera(spec, &canvas, time, zoom_out);
@@ -494,11 +510,7 @@ pub fn record(
             None,
         )?;
         tally.add(time, framing);
-        let size = caption.panel_size();
-        if size != panel {
-            grown.push((time, size));
-            panel = size;
-        }
+        sizes.add(time, caption.panel_size());
         rendering += start.elapsed();
         Ok(())
     };
@@ -521,10 +533,8 @@ pub fn record(
     );
     println!("    {}", tally.report());
     println!("    {}", path_seen.report());
-    if let [_, later @ ..] = grown.as_slice()
-        && !later.is_empty()
-    {
-        println!("    {}", growth(later));
+    if let Some(growth) = sizes.report() {
+        println!("    {growth}");
     }
     std::fs::remove_file(path.with_extension("ffmpeg.log"))?;
     let numbers: Vec<String> = outcome.checks.iter().map(Check::short).collect();
@@ -603,6 +613,39 @@ mod tests {
         }
         lead.finish(&mut shoot).unwrap();
         out
+    }
+
+    /// The report on a film whose value panel shows these lines, one set a frame.
+    fn sizes_of(frames: &[&[&str]]) -> Option<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let mut caption = Caption::new("Title", "What it shows");
+        let mut sizes = PanelSizes::default();
+        for (i, lines) in frames.iter().enumerate() {
+            let hud: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                look::overlay(ui.painter(), screen, &mut caption, &hud, &[], 0.0);
+            });
+            sizes.add(i as f64, caption.panel_size());
+        }
+        sizes.report()
+    }
+
+    #[test]
+    fn a_growing_value_panel_is_reported_with_its_times() {
+        let (short, long) = ("speed 1 m/s", "speed 1 m/s, far too long for the panel");
+        assert_eq!(sizes_of(&[&[short, long], &[short], &[long]]), None);
+        let report = sizes_of(&[&[short], &[short], &[long], &[short], &[short, short]]).unwrap();
+        assert!(
+            report.starts_with("VALUE PANEL grows at 2.00 s to "),
+            "{report}"
+        );
+        assert!(report.contains(", at 4.00 s to "), "{report}");
+        assert_eq!(report.matches(" px").count(), 2, "{report}");
     }
 
     #[test]
