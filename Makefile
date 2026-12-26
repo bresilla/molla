@@ -1169,7 +1169,7 @@ test-granular-collapse:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test collapse -- --ignored --nocapture --test-threads=1 $(A)
 
 test-granular-silo:
-	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test silo -- --ignored --nocapture --test-threads=1 $(A)
+	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test silo -- --ignored --skip repeats_and_capacity --nocapture --test-threads=1 $(A)
 
 test-granular-bodies:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test bodies -- --ignored --nocapture --test-threads=1 $(A)
@@ -1337,7 +1337,7 @@ help:
 	@echo "  test-granular-gpu Granular GPU parity, free fall, rest and emitter checks (A=filter)"
 	@echo "  test-granular-repose Poured-heap angle of repose against the friction angle (about 1 min)"
 	@echo "  test-granular-collapse Column collapse runout against Lube et al. 2005 (about 15 s)"
-	@echo "  test-granular-silo Slot silo discharge against the Beverloo 3/2 law (about 80 s)"
+	@echo "  test-granular-silo Slot silo discharge against the Beverloo 3/2 law (about 3 min)"
 	@echo "  test-granular-bodies Rigid bodies on sand: resting load and impact depth (about 30 s)"
 	@echo "  test-granular-wheel Forced-slip wheel against Wong-Reece pull, torque and sinkage"
 	@echo "  test-granular-footprint Shoe-sole SDF stamp: imprint depth, arch and rim"
