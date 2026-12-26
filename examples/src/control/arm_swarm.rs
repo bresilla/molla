@@ -111,7 +111,11 @@ fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, Strin
         },
         ..Default::default()
     };
-    if use_gpu && let Ok(engine) = Engine::new_gpu() {
+    if use_gpu
+        && let Ok(engine) = Engine::new_gpu()
+            .map_err(Into::into)
+            .and_then(crate::harness::gpu::cached)
+    {
         let name = engine
             .adapter_info()
             .map(|i| i.name.clone())

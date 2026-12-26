@@ -354,7 +354,7 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_iterations(12)
             .with_contact_stiffness(6.0e4),
     )?;
-    let engine = molla_granular::engine()?;
+    let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
     let sand = sand(&engine)?;
     let sensors = sensors(engine)?;
     let mut field = Field {

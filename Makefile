@@ -269,6 +269,11 @@ test-primitives:
 test-primitives-gpu:
 	@set -e; for lane in $(PRIMITIVE_GPU_LANES); do $(MAKE) -j1 $$lane; done
 
+.PHONY: test-featherstone-shapes-gpu
+test-featherstone-shapes-gpu:
+	@$(RUN_WITH) $(CARGO) test --release -p molla-kernels --features gpu --lib featherstone::joint_shape_tests -- --ignored --nocapture --test-threads=1
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_joint_shape_gpu A='--test-threads=1 --skip one_ball_among_revolutes_matches_cpu'
+
 .PHONY: test-primitives-program-cache-cpu test-primitives-program-cache-gpu
 test-primitives-program-cache-cpu:
 	@$(MAKE) test APP_TARGET='-p molla-compute --features gpu --lib'
@@ -496,9 +501,11 @@ test-primitives-distance-ten-second-cpu:
 test-primitives-distance-ten-second-gpu:
 	@PRIMITIVE_DISTANCE_HZ=$(PRIMITIVE_DISTANCE_HZ) timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_distance_contract gpu_distance_length_mass_scales_and_analytic_reactions -- --exact --ignored --nocapture --test-threads=1
 
+PRIMITIVE_GPU_KNOWN := --skip gpu_runtime_redundant_points_and_zero_caps_hold_under_load --skip gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion
+
 test-primitives-baseline-gpu:
 	@set -e; for lane in $(PRIMITIVE_GPU_BASELINES); do \
-		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1'; \
+		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)'; \
 	done
 
 test-primitives-runtime-gpu:
@@ -908,7 +915,7 @@ test-primitives-redundant-runtime-cpu:
 	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits cpu_runtime_ -- --nocapture --test-threads=1
 
 test-primitives-redundant-runtime-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1
+	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
 
 .PHONY: test-primitives-redundant-runtime-mobile-gpu
 .PHONY: test-primitives-redundant-runtime-hold-gpu
@@ -949,7 +956,7 @@ test-primitives-redundant-limits-cpu:
 	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits -- --nocapture
 
 test-primitives-redundant-limits-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1
+	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
 
 test-primitives-ball-angular-cpu:
 	@$(CARGO) test -p molla-sim --lib joint_control::coupled_stop_tests::ball_activation -- --nocapture

@@ -215,7 +215,7 @@ fn body_velocities_with_geometry(
                 }
                 let mut control = Control::for_model(&model);
                 control.upload_to_device(device, queue).unwrap();
-                let (offsets, rows) = kernel_configuration(&model);
+                let (offsets, rows) = kernel_configuration(&model).unwrap();
                 let mut kernel = FeatherstoneKernel::from_program(
                     device, queue, &model, offsets, rows, &program,
                 );

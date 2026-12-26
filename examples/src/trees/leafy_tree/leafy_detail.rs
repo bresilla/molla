@@ -396,7 +396,7 @@ mod tests {
     #[test]
     #[ignore = "requires Vulkan"]
     fn distal_bend_moves_visibly_without_fracture() {
-        let engine = Engine::new_gpu().unwrap();
+        let engine = crate::harness::gpu::cached(Engine::new_gpu().unwrap()).unwrap();
         let mut world = Foliage::new(&engine).unwrap();
         world.advance(&engine, 180).unwrap();
         let initial_mass = world.tree.model.fibers().iter().map(|f| f.mass.mass).sum();
