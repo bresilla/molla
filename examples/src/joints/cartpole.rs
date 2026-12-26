@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "cartpole",
-    about: "Passive cart-pole: a cart on a frictionless prismatic rail carries a pole on a hinge, integrated with the CPU Featherstone solver's fourth-order Runge-Kutta (Integrator::Rk4).",
+    about: "A cart rolls without friction as the pole on it falls and swings; each pushes the other.",
     look_for: "the pole falls from near upright and swings while the cart shuttles against it; RK4 keeps the total horizontal momentum at zero and the energy constant, where the default semi-implicit Euler lets both drift.",
     view: View::Orbit {
         start: camera([0.0, 1.0, 0.0], 4.2, 0.18, 0.18),

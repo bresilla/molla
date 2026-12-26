@@ -73,6 +73,7 @@ Each scene adds its own invariants:
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
+| `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
@@ -93,6 +94,16 @@ Each scene adds its own invariants:
 | `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 | `bale_loader` | RigidWorld + WheelForces + Vehicle | front axle load within 2 % of the moment balance with one and two bales up; bale slip in the clamp <= 15 mm; stack of three straight within 80 mm and at rest |
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
+| `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
+| `gripper_pick` | RigidWorld | a grasp at 70 % of m g / (2 mu) lifts nothing; pad impulse = weight and momentum change within 2 %; friction <= 75 % of the cone; parts placed within 3 mm and 1 deg |
+| `robot_sorting_cell` | RigidWorld | all six boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
+| `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
+| `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
+| `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
+| `parallel_robot` | RigidWorld | platform tracking error <= 1.5 mm; ball-joint loop gap <= 0.5 mm; platform tilt <= 0.2 deg; motor angles on the closed-form inverse kinematics within 0.1 deg |
+| `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
+| `learned_policy` | Featherstone VectorizedArmEnv | on held-out goals the untrained network misses by >= 25 cm on average, the trained one by <= 4 cm, with >= 90 % reached within 5 cm; the shown arm ends each goal within 4 cm on average (random seeds 11, shown, and 23 pass; seed 47 fails this last check at 27 cm). The posture cost was picked by hand |
+| `robot_team` | RigidWorld | mean force along the beam within 5 % of the commanded 15 N press and pull; impulse of both arms = beam weight and momentum change within 2 %; beam tracking <= 5 mm |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16

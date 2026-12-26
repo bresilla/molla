@@ -101,6 +101,7 @@ enum Event {
 
 /// Build and step the scene on its own thread, sending one event per frame.
 fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: SyncSender<Event>) {
+    let _save = super::gpu::SaveOnDrop;
     let dt = 1.0 / f64::from(FPS);
     let mut scene = match (spec.build)() {
         Ok(scene) => scene,

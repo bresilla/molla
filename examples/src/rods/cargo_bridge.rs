@@ -7,7 +7,7 @@ use molla_solvers::strands::{
 
 pub const SPEC: Spec = Spec {
     name: "cargo_bridge",
-    about: "A 5 kg crate drops onto a 20-plank strand bridge with side boards and two balls roll down into it and knock it about (strands coupled two-way to RigidWorld bodies).",
+    about: "A 5 kg crate and two balls land on a hanging plank bridge and set it swinging.",
     look_for: "the deck dips under the crate and swings, the balls roll down, strike the crate and rock in the sag without sinking through, and the strand impulse on the bodies matches their weight plus their momentum change.",
     view: View::Orbit {
         start: camera([-0.4, 1.7, 0.0], 8.4, 0.32, 0.2),
@@ -263,7 +263,7 @@ pub(crate) fn build_on(gpu: bool) -> Result<Box<dyn Scene>> {
         static_colliders: false,
     };
     let gpu = if gpu {
-        let engine = Engine::new_gpu()?;
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
         let strands = GpuStrands::new(&engine, model.clone())?;
         Some((engine, strands))
     } else {

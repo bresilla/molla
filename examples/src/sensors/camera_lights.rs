@@ -199,7 +199,7 @@ fn colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
 }
 
 fn cameras(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<Cameras> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let colours = colours(world, bodies);

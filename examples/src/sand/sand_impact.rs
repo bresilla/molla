@@ -6,10 +6,10 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_impact",
-    about: "Steel balls dropped from three heights into layered sand, cut along a mirror wall (molla-granular bodies).",
+    about: "Steel balls drop from three heights into layered sand, cut open to show the layers.",
     look_for: "deeper craters for higher drops, near the Ambroso et al. 2005 depth law d ~ H^(1/3); the balls come to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.08, 0.0], 0.7, 3.4, 0.2),
+        start: camera([0.0, 0.12, 0.0], 0.52, 3.4, 0.25),
         rate: 0.03,
     },
     seconds: 5.0,

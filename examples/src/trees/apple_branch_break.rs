@@ -97,7 +97,7 @@ fn build() -> Result<Box<dyn Scene>> {
 
 impl BranchBreak {
     fn new(loaded: u64, rate: f64) -> Result<Self> {
-        let engine = Engine::new_gpu()?;
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
         let tree = Tree::new(&engine, SOURCE, DEFAULT_LIMBS)?;
         Ok(Self {
             engine,

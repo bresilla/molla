@@ -321,6 +321,28 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
     if (overlap_in[i] != 1u) { return; }
     support_inflation = pair_skin(i).y;
     epa_pair(i);
+    epa_manifold(i);
+}
+
+// Manifolds of convex pairs from the EPA results already in `epa_out`,
+// without running GJK or EPA.
+@compute @workgroup_size(64)
+fn resident_manifold(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= u.pair_count) { return; }
+    atomicStore(&manifold_counts[i], 0u);
+    for (var lane = 0u; lane < MANIFOLD_POINTS * EPA_OUT_STRIDE; lane += 1u) {
+        manifold_points[i * MANIFOLD_POINTS * EPA_OUT_STRIDE + lane] = 0.0;
+    }
+    if (atomicLoad(&resident_status[0]) != 0u) { return; }
+    if (resident_count[0] > u.pair_count || i >= resident_count[0]) { return; }
+    if (overlap_in[i] != 1u) { return; }
+    support_inflation = pair_skin(i).y;
+    epa_manifold(i);
+}
+
+// Checks pair `i`'s EPA result and clips its manifold.
+fn epa_manifold(i: u32) {
     let base = i * EPA_OUT_STRIDE;
     if (bitcast<u32>(epa_out[base + 12u]) == STATUS_FALLBACK) {
         atomicOr(&resident_status[0], FAULT_EPA);
@@ -341,5 +363,12 @@ fn resident_epa(@builtin(global_invocation_id) gid: vec3<u32>) {
         let point_a = vec3<f32>(epa_out[base + 4u], epa_out[base + 5u], epa_out[base + 6u]) - normal * skin.y;
         write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
         convex_manifold(i, normal, point_a, skin);
+    }
+    if (bitcast<u32>(epa_out[base + 12u]) == STATUS_UNCONVERGED) {
+        let centre_a = world_xf_of(pair_a[i]).position.xyz;
+        let towards = unit_or_zero(world_xf_of(pair_b[i]).position.xyz - centre_a);
+        let start = select(towards, vec3<f32>(0.0, 1.0, 0.0), all(towards == vec3<f32>(0.0)));
+        write_contact(i, vec3<f32>(0.0), 0.0, vec3<f32>(0.0), vec3<f32>(0.0), STATUS_NONE);
+        convex_manifold(i, start, centre_a, pair_skin(i));
     }
 }

@@ -5,7 +5,7 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, 
 
 pub const SPEC: Spec = Spec {
     name: "sand_collapse_gate",
-    about: "A ten-band sand column 0.1 m wide and 0.3 m tall released by a gate rising at 3 m/s in a frictionless channel, the plane-strain collapse of tests/collapse.rs (molla-granular).",
+    about: "A gate lifts and a banded column of sand slumps into a wedge, shown four times slower.",
     look_for: "the gate lifts clear, the column slumps into a wedge in 4x slow motion and the runout lands near Lube et al. 2005, 1.9 a^(2/3) column widths.",
     view: View::Orbit {
         start: camera([0.25, 0.1, 0.06], 0.75, 0.35, 0.26),
