@@ -78,6 +78,7 @@ Each scene adds its own invariants:
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame) |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped |
+| `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
