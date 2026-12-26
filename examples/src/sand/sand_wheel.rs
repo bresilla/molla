@@ -7,7 +7,7 @@ use molla_granular::{
 pub const SPEC: Spec = Spec {
     name: "sand_wheel",
     about: "Wheel C of Agarwal et al. 2019 at 30% slip and 130 N in medium sand, 2x slow motion.",
-    look_for: "a rut with bent layers below it and a bow wave ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. Checked like for like against the paper's MPM at this slip: our error to the measured mean may be no larger than theirs on pull, torque and sinkage, with the load within 10%. Over the nine slips of make test-granular-agarwal our mean error is 8.68 N, 0.97 N m and 4.46 mm against their 9.74 N, 1.17 N m and 3.45 mm (Table 5): pull and torque better than their simulation, sinkage worse.",
+    look_for: "a rut with bent layers below it and a bow wave ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. Checked like for like against the paper's MPM at this slip: our error to the measured mean may be no larger than theirs on pull, torque and sinkage, with the load within 10%. Over the nine slips of make test-granular-agarwal our mean error is 8.68 N, 0.97 N m and 4.46 mm against their 9.74 N, 1.17 N m and 3.45 mm (Table 5), like for like at their 5 mm cell: torque better than their simulation and sinkage worse, while the 1.06 N lead on pull is within the grid error, as halving the cell on a slab moves pull by 4.7 N.",
     view: View::Orbit {
         start: camera([0.38, 0.12, 0.0], 0.95, 3.5, 0.25),
         rate: 0.03,
