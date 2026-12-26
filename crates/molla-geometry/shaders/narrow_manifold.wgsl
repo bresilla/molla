@@ -8,8 +8,10 @@ const RAW_POINTS: u32 = 24u;
 const CLIP_POINTS: u32 = 16u;
 const FEATURE_SPLIT: f32 = 0.70710678;
 const MANIFOLD_EPS: f32 = 7.6293945e-6;
-// Separation margin, as a fraction of the smaller shape's size, by which B's
-// face must beat A's to give the manifold normal: 1 mm on a 1 m box.
+// Separation margin, as a fraction of the smaller shape's size, within which
+// two axes separate a pair equally well: B's face must beat A's by more to
+// give the manifold normal, and a face within it of `n` replaces `n`: 1 mm
+// on a 1 m box.
 const FACE_TIE: f32 = 1e-3;
 // Depth, as a fraction of the pair's size, that a face axis must save over
 // the current normal to replace it.
@@ -34,6 +36,24 @@ fn push_contact(point_a: vec3<f32>, normal: vec3<f32>, separation: f32) {
     raw_n[raw_count] = normal;
     raw_sep[raw_count] = separation;
     raw_count += 1u;
+}
+
+// Raise the raw points together until the deepest separation is `depth`,
+// when it is deeper, and drop the points that end beyond `max_dist`.
+fn lift_contacts(depth: f32, max_dist: f32) {
+    let lift = depth - deepest_raw();
+    if (!(lift > 0.0)) { return; }
+    var kept = 0u;
+    for (var j = 0u; j < raw_count; j += 1u) {
+        let separation = raw_sep[j] + lift;
+        if (separation <= max_dist) {
+            raw_a[kept] = raw_a[j];
+            raw_n[kept] = raw_n[j];
+            raw_sep[kept] = separation;
+            kept += 1u;
+        }
+    }
+    raw_count = kept;
 }
 
 fn raw_mid(j: u32) -> vec3<f32> {
@@ -303,9 +323,11 @@ fn parallel_segments(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, m
 // with the incident core's deepest point (`deep_a` along `n`, `deep_b`
 // along `-n`) measured against the reference face like any clipped point.
 // The witness joins them when clipping finds nothing, or when it is deeper
-// and the features are segments or, with `curved`, approximations of
-// curved surfaces. Coordinates are framed.
-fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
+// and the clipping is not exact: the features are segments or, with
+// `curved`, approximations of curved surfaces, or the reference face
+// separates the cores `ca` and `cb` by less than the witness normal does,
+// beyond FACE_TIE of the smaller shape. Coordinates are framed.
+fn feature_contacts(fa: Feature, fb: Feature, ca: Core, cb: Core, n: vec3<f32>, ra: f32, rb: f32, max_dist: f32,
     witness_a: vec3<f32>, witness_sep: f32, curved: bool, deep_a: vec3<f32>, deep_b: vec3<f32>) {
     var exact = false;
     if (fa.count == 2u && fb.count == 2u) {
@@ -315,14 +337,18 @@ fn feature_contacts(fa: Feature, fb: Feature, n: vec3<f32>, ra: f32, rb: f32, ma
         let normal_b = polygon_normal(fb, -n);
         var a_reference = fa.count >= 3u;
         if (fa.count >= 3u && fb.count >= 3u) { a_reference = dot(normal_a, n) >= -dot(normal_b, n) - 1e-6; }
+        var reference = -normal_b;
         if (a_reference) {
             clip_against(fb, fa, normal_a, n, ra, rb, max_dist, false);
             clip_against(point_feature(deep_b), fa, normal_a, n, ra, rb, max_dist, false);
+            reference = normal_a;
         } else {
             clip_against(fa, fb, normal_b, n, ra, rb, max_dist, true);
             clip_against(point_feature(deep_a), fb, normal_b, n, ra, rb, max_dist, true);
         }
-        exact = fa.count >= 3u && fb.count >= 3u && !curved;
+        let tie = FACE_TIE * min(core_span(ca) + 2.0 * ra, core_span(cb) + 2.0 * rb);
+        exact = fa.count >= 3u && fb.count >= 3u && !curved
+            && -core_depth(ca, cb, reference) - ra - rb >= witness_sep - tie;
     }
     if (raw_count == 0u || (!exact && witness_sep < deepest_raw() - MANIFOLD_EPS)) {
         push_contact(witness_a, n, witness_sep);
@@ -659,7 +685,8 @@ fn closest_cores(a: Core, b: Core, shift: vec3<f32>, guess: vec3<f32>) -> Closes
         out.pb += gd_b[m] * gd_l[m];
     }
     out.distance = length(v);
-    out.separated = out.distance > 0.0;
+    let lower = dot(v, core_point(a, -v) - core_point(b, v) - shift);
+    out.separated = out.distance > 0.0 && lower > 0.0;
     return out;
 }
 
@@ -777,8 +804,14 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     if (curved) {
         normal = refine_normal(ca, cb, normal, -normal * ra);
         witness = refined_witness + normal * ra;
-    } else {
+    }
+    var lifted = false;
+    var depth = 0.0;
+    if (!curved) {
+        let before = normal;
         normal = separating_face(sa, sb, ca, cb, ra, rb, normal, point_a, scale);
+        lifted = any(normal != before);
+        depth = -core_depth(ca, cb, before) - ra - rb;
     }
     let separation = -core_depth(ca, cb, normal) - ra - rb;
     raw_count = 0u;
@@ -790,8 +823,9 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
         } else if (fb.count == 1u) {
             witness = fb.p[0] - normal * (rb + separation);
         }
-        feature_contacts(fa, fb, normal, ra, rb, skin.y / scale, witness, separation, curved,
+        feature_contacts(fa, fb, ca, cb, normal, ra, rb, skin.y / scale, witness, separation, curved,
             core_point(ca, normal), core_point(cb, -normal));
+        if (lifted) { lift_contacts(depth, skin.y / scale); }
         reduce_contacts();
     }
     emit_contacts(i, false, skin.x, point_a, vec3<f32>(0.0), scale);

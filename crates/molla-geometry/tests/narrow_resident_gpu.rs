@@ -457,6 +457,208 @@ fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
     (face.min(edge), face + margin < edge)
 }
 
+/// Numbers uniform in [0, 1) from a linear congruential sequence.
+fn uniform(mut seed: u64) -> impl FnMut() -> f64 {
+    move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// A unit direction drawn uniformly from `next`.
+fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
+    loop {
+        let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
+        if v.length() > 0.1 && v.length() <= 1.0 {
+            return v.normalize();
+        }
+    }
+}
+
+/// Random box pairs pushed 0.1 to 10 mm into each other along a random
+/// direction, in both orders, with a 2 cm gap that keeps the clipped points
+/// of an edge-edge contact as speculative points: the deepest device point
+/// reaches the exact separating-axis depth, short of it only by the depth
+/// tie of the reduction to four points.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn shallow_box_pairs_reach_their_exact_depth_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::{GpuTransform, Quat};
+    let mut next = uniform(0x005e_ed0f_5a11);
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut depths, mut ties, mut edges) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    while pairs.len() < 2000 {
+        let half = |next: &mut dyn FnMut() -> f64| {
+            on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03))
+        };
+        let (half_a, half_b) = (half(&mut next), half(&mut next));
+        let turn_a = Quat::from_axis_angle(direction(&mut next), next() * std::f64::consts::TAU);
+        let turn_b = Quat::from_axis_angle(direction(&mut next), next() * std::f64::consts::TAU);
+        let toward = direction(&mut next);
+        let target = 1e-4 + next() * (1e-2 - 1e-4);
+        let id = molla_core::ShapeId(u32::MAX);
+        let pose =
+            |at: Vec3, turn: Quat| Transform::from(GpuTransform::from(Transform::new(at, turn)));
+        let a = (id, half_a, pose(Vec3::ZERO, turn_a));
+        let at = |t: f64| (id, half_b, pose(toward * t, turn_b));
+        let (mut near, mut far) = (0.0, 2.0);
+        for _ in 0..60 {
+            let mid = 0.5 * (near + far);
+            if box_pair_depth(a, at(mid), 0.0).0 > target {
+                near = mid;
+            } else {
+                far = mid;
+            }
+        }
+        let b = at(near);
+        let (depth, face) = box_pair_depth(a, b, 1e-6);
+        let tie = 1e-3 * 2.0 * a.1.length().max(b.1.length());
+        let [a, b] = [a, b].map(|p| placed_box(&mut builder, p.1, p.2));
+        for shape in [a.0, b.0] {
+            builder.set_shape_gap(shape, 0.02).unwrap();
+        }
+        for (x, y) in [(a, b), (b, a)] {
+            pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            depths.push(depth);
+            ties.push(tie);
+            edges += usize::from(!face);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    for (slot, points) in device.iter().enumerate() {
+        let (depth, tie) = (depths[slot], ties[slot]);
+        let deepest = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+        let within = deepest < depth + 2e-5 && deepest > depth - 2e-5 - tie;
+        assert!(
+            within,
+            "pair {slot}: {deepest} vs {depth} tie {tie} {points:?}"
+        );
+    }
+    assert!(edges >= 200, "{edges} edge-edge pairs");
+}
+
+/// A 40 cm box lying on another, tilted about several axes by 0 to 1e-3
+/// rad with its lowest corner 1 mm deep, centred and offset, in both
+/// orders: every device manifold has four points on a face normal of the
+/// pair, and the normal turns between neighbouring tilts by no more than
+/// the tilt does.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn a_box_lying_on_a_box_keeps_its_face_through_tiny_tilts_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let half = Vec3::splat(0.2);
+    let tilts = [0.0, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3];
+    let axes = [
+        Vec3::X,
+        Vec3::Z,
+        Vec3::new(1.0, 0.0, 1.0),
+        Vec3::new(0.3, 0.0, -1.0),
+        Vec3::new(0.6, 0.2, 0.8),
+    ];
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut faces, mut labels) = (Vec::new(), Vec::new(), Vec::new());
+    for axis in axes {
+        for offset in [Vec3::ZERO, Vec3::new(0.05, 0.0, 0.03)] {
+            for tilt in tilts {
+                let rotation = Quat::from_axis_angle(axis.normalize(), tilt);
+                let low: f64 = [Vec3::X, Vec3::Y, Vec3::Z]
+                    .iter()
+                    .map(|&e| 0.2 * (rotation * e).y.abs())
+                    .sum();
+                let centre = offset + Vec3::Y * (half.y + low - 1e-3);
+                let lower = placed_box(&mut builder, half, Transform::IDENTITY);
+                let upper = placed_box(&mut builder, half, Transform::new(centre, rotation));
+                let up = upper.2.rotation * Vec3::Y;
+                for (x, y, sign) in [(lower, upper, 1.0), (upper, lower, -1.0)] {
+                    pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                    faces.push([Vec3::Y * sign, up * sign]);
+                    labels.push((axis, offset, tilt, sign));
+                }
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut wrong = Vec::new();
+    for (slot, points) in device.iter().enumerate() {
+        let n = points.first().map_or(Vec3::ZERO, |p| p.1);
+        let on_face = faces[slot].iter().any(|f| (n - *f).length() < 1e-5);
+        let shared = points.iter().all(|p| (p.1 - n).length() < 1e-6);
+        let tilt = labels[slot].2;
+        let turned = slot % (2 * tilts.len()) >= 2 && {
+            let (previous, was) = (&device[slot - 2], labels[slot - 2].2);
+            previous.len() != points.len()
+                || previous
+                    .first()
+                    .map_or(Vec3::ZERO, |p| p.1)
+                    .angle_between(n)
+                    > tilt - was + 2e-5
+        };
+        if points.len() != 4 || !on_face || !shared || turned {
+            wrong.push((labels[slot], points.len(), n));
+        }
+    }
+    assert!(wrong.is_empty(), "{} wrong: {wrong:?}", wrong.len());
+}
+
+/// A 40 cm post under a 120 cm plank whose low edge lies 5 cm deep and 1 mm
+/// inside the post's top face, the plank turned about that edge in 1e-5 rad
+/// steps through the tilt where the device normal leaves the post's face
+/// for the plank's: the deepest device separation changes between
+/// neighbouring tilts by no more than the turn moves the plank, with the
+/// `f32` rounding of the poses.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn the_deepest_point_holds_where_the_face_rule_changes_sides_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::Quat;
+    let half = Vec3::new(0.15, 0.05, 0.6);
+    let edge = Vec3::new(0.0, 0.15, -0.199);
+    let step = 1e-5;
+    let tilts: Vec<f64> = (0..=4000).map(|k| 0.13 + k as f64 * step).collect();
+    let mut builder = ModelBuilder::new();
+    let post = placed_box(&mut builder, Vec3::splat(0.2), Transform::IDENTITY);
+    let mut pairs = Vec::new();
+    for &tilt in &tilts {
+        let rotation = Quat::from_rotation_x(-tilt);
+        let centre = edge - rotation * Vec3::new(0.0, -half.y, -half.z);
+        let plank = placed_box(&mut builder, half, Transform::new(centre, rotation));
+        pairs.push(ShapePair {
+            a: post.0.0,
+            b: plank.0.0,
+        });
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let normal = |slot: usize| device[slot].first().map_or(Vec3::ZERO, |p| p.1);
+    let plank_face = Quat::from_rotation_x(-tilts[tilts.len() - 1]) * Vec3::Y;
+    assert!((normal(0) - Vec3::Y).length() < 1e-5, "{:?}", normal(0));
+    assert!((normal(tilts.len() - 1) - plank_face).length() < 1e-5);
+    let deepest: Vec<f64> = device
+        .iter()
+        .map(|points| points.iter().map(|p| p.2).fold(f64::MIN, f64::max))
+        .collect();
+    let bound = 2.0 * half.length() * step + 5e-6;
+    let jumps: Vec<_> = (1..tilts.len())
+        .filter(|&k| (deepest[k] - deepest[k - 1]).abs() > bound)
+        .map(|k| {
+            (
+                tilts[k],
+                deepest[k - 1],
+                deepest[k],
+                normal(k - 1),
+                normal(k),
+            )
+        })
+        .collect();
+    assert!(jumps.is_empty(), "{} jumps: {jumps:?}", jumps.len());
+}
+
 /// Random box pairs in both orders whose depth a face normal decides: the
 /// deepest device point reaches the exact separating-axis depth, short of
 /// it only by the depth tie of the reduction to four points.
@@ -465,21 +667,7 @@ fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
 fn face_separated_box_pairs_reach_their_exact_depth_on_device() {
     use molla_geometry::ShapePair;
     use molla_math::{GpuTransform, Quat};
-    let mut seed = 0x005e_ed0f_b0c5_u64;
-    let mut next = move || {
-        seed = seed
-            .wrapping_mul(6_364_136_223_846_793_005)
-            .wrapping_add(1_442_695_040_888_963_407);
-        (seed >> 11) as f64 / (1u64 << 53) as f64
-    };
-    fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
-        loop {
-            let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
-            if v.length() > 0.1 && v.length() <= 1.0 {
-                return v.normalize();
-            }
-        }
-    }
+    let mut next = uniform(0x005e_ed0f_b0c5);
     fn draw(at: Vec3, next: &mut dyn FnMut() -> f64) -> Placed {
         let half = on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03));
         let turn = Quat::from_axis_angle(direction(next), next() * std::f64::consts::TAU);

@@ -296,7 +296,17 @@ fn capsule_capsule_manifold(i: u32) {
     }
     raw_count = 0u;
     if (witness_sep <= max_dist) {
-        feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), n, ra, rb, max_dist,
+        var ca: Core;
+        ca.position = vec3<f32>(0.0);
+        ca.rotation = world_xf_of(a).rotation;
+        ca.kind = KIND_CAPSULE;
+        ca.data = vec3<f32>(da.x / scale, ra, 0.0);
+        var cb: Core;
+        cb.position = centre;
+        cb.rotation = world_xf_of(b).rotation;
+        cb.kind = KIND_CAPSULE;
+        cb.data = vec3<f32>(db.x / scale, rb, 0.0);
+        feature_contacts(segment_feature(a0, a1, n), segment_feature(b0, b1, -n), ca, cb, n, ra, rb, max_dist,
             closest.a + n * ra, witness_sep, false,
             select(a0, a1, dot(a1 - a0, n) > 0.0), select(b0, b1, dot(b1 - b0, n) < 0.0));
         reduce_contacts();
