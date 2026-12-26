@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, about_z, cone_slope, heights, seeds};
+use crate::harness::sand::{GrainView, LAYERS, Sand, about_z, cone_slope, heights, seeds};
 use molla_granular::measure::heap_slope;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 
@@ -202,7 +202,7 @@ impl Scene for Avalanche {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[1, 0], [2, 0]],
                 ..Default::default()
             },

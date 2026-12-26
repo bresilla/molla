@@ -1,6 +1,5 @@
 use crate::harness::look::z_up;
 use crate::harness::prelude::*;
-use crate::harness::tone;
 use molla_core::{BodyId, SiteId, WorldId};
 use molla_sim::{
     BodyParams, Contacts, Control, Model, ModelBuilder, State, eval_body_velocities, eval_fk,
@@ -13,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A seven-joint arm traces a tilted figure eight and recovers from a push on its forearm.",
     look_for: "the tool tip rides the glowing target around a tilted figure eight while the \
                spare joints hold their posture; a sideways push on the forearm at 8 s knocks it \
-               off by a few millimetres and it recovers; a small board draws that miss.",
+               off by a few millimetres and it recovers.",
     view: View::Orbit {
         start: camera([0.72, 0.20, 0.0], 1.85, 0.86, 0.3),
         rate: 0.008,
@@ -51,17 +50,6 @@ const PUSH: Vec3 = Vec3::new(0.0, 30.0, 0.0);
 const PUSHED: usize = 3;
 const TRAIL: usize = 120;
 const STYLUS: f64 = 0.08;
-/// Steps between two points of the curve on the board.
-const PLOT_EVERY: usize = 8;
-/// Foot of the board, its width and height, and the miss at its upper edge (m).
-const BOARD: Vec3 = Vec3::new(0.78, 0.0, -1.57);
-const BOARD_SIZE: [f64; 2] = [0.74, 0.42];
-const BOARD_TOP: f64 = 3.5e-3;
-/// The board faces this yaw and stands up over these seconds.
-const BOARD_YAW: f64 = 0.92;
-const BOARD_RISE: (f64, f64) = (PUSH_AT - 1.2, PUSH_AT - 0.4);
-/// Seconds the curve on the board covers.
-const BOARD_SPAN: (f64, f64) = (PUSH_AT - 0.2, PUSH_AT + PUSH_FOR + RECOVER);
 
 /// Target position, velocity and acceleration at `t`: a figure eight faded in over `RAMP`.
 fn reference(centre: Vec3, t: f64) -> (Vec3, Vec3, Vec3) {
@@ -156,9 +144,7 @@ struct OscArm {
     accel_gap: f64,
     accel_peak: f64,
     path: f64,
-    steps: usize,
     trail: Vec<Vec3>,
-    plot: Vec<(f64, f64)>,
     curve: Vec<Vec3>,
 }
 
@@ -225,9 +211,7 @@ fn build() -> Result<Box<dyn Scene>> {
         accel_gap: 0.0,
         accel_peak: 0.0,
         path: 0.0,
-        steps: 0,
         trail: vec![centre],
-        plot: Vec::new(),
         curve,
     }))
 }
@@ -290,48 +274,6 @@ impl OscArm {
         (self.squares / self.count.max(1) as f64).sqrt()
     }
 
-    /// Board behind the arm with the miss around the push as a curve, a line for every millimetre.
-    fn draw_board(&self, canvas: &mut Canvas) {
-        let (from, to) = BOARD_RISE;
-        let u = ((self.time - from) / (to - from)).clamp(0.0, 1.0);
-        let rise = u * u * (3.0 - 2.0 * u);
-        if rise <= 0.0 {
-            return;
-        }
-        let turn = Quat::from_rotation_y(BOARD_YAW);
-        let [width, height] = BOARD_SIZE;
-        let legs = 0.22;
-        let at = |x: f64, y: f64, z: f64| BOARD + turn * Vec3::new(x, y * rise, z);
-        for x in [-0.4 * width, 0.4 * width] {
-            canvas.cylinder(at(x, 0.0, -0.02), at(x, legs, -0.02), 0.012, palette::TEAL);
-        }
-        for (half, z, colour) in [(0.01, -0.006, tone::FRAME), (0.0, 0.0, tone::GROUND)] {
-            canvas.cuboid(
-                Transform::new(at(0.0, legs + 0.5 * height, z), turn),
-                Vec3::new(0.5 * width + half, (0.5 * height + half) * rise, 0.01),
-                colour,
-            );
-        }
-        let (start, end) = BOARD_SPAN;
-        let on_board = |t: f64, miss: f64| {
-            at(
-                0.92 * width * ((t - start) / (end - start) - 0.5),
-                legs + height * (0.08 + 0.84 * miss / BOARD_TOP),
-                0.014,
-            )
-        };
-        for mm in 0..4 {
-            let miss = 1e-3 * f64::from(mm);
-            let colour = if mm == 0 { tone::FRAME } else { tone::GRID };
-            canvas.polyline(&[on_board(start, miss), on_board(end, miss)], 0.002, colour);
-        }
-        let curve: Vec<Vec3> = self.plot.iter().map(|&(t, e)| on_board(t, e)).collect();
-        if curve.len() > 1 {
-            let colour = tone::readable(palette::CORAL, tone::GROUND, tone::LINE);
-            canvas.polyline(&curve, 0.006, colour);
-        }
-    }
-
     fn poses(&self) -> Vec<Transform> {
         self.state
             .body_q
@@ -368,12 +310,6 @@ impl Scene for OscArm {
                 self.path += (c.tool - *previous).length();
             }
             self.trail.push(c.tool);
-            self.steps += 1;
-            if (BOARD_SPAN.0..=BOARD_SPAN.1).contains(&self.time)
-                && self.steps.is_multiple_of(PLOT_EVERY)
-            {
-                self.plot.push((self.time, self.error));
-            }
 
             self.control
                 .joint_force
@@ -461,7 +397,6 @@ impl Scene for OscArm {
             );
         }
 
-        self.draw_board(canvas);
         canvas.text(format!("target speed   {:5.2} m/s", self.speed));
         canvas.text(format!("miss now       {:5.2} mm", self.error * 1e3));
         canvas.text(format!("largest miss   {:5.2} mm", self.worst * 1e3));
