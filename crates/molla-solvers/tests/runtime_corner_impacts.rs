@@ -381,3 +381,123 @@ fn a_plank_landing_on_its_far_edge_keeps_the_near_edge_out_of_the_ground() {
         assert!(reached, "{sunk}: the near edge stopped above the ground");
     }
 }
+
+/// Near-edge slip of a box on the floor struck low on its near face by a frictionless ball that
+/// has its mass and stays with it, the near edge pressed and sliding, the far edge lifting.
+#[allow(clippy::too_many_arguments)]
+fn struck_slip(
+    m: f64,
+    inertia: f64,
+    w: f64,
+    h: f64,
+    a: f64,
+    mu: f64,
+    u: f64,
+    v0: SpatialVector,
+) -> f64 {
+    let (vx0, vy0, spin0) = (v0.linear.x, v0.linear.y, v0.angular.z);
+    let lever = (w + mu * h) * m;
+    let rows = [
+        [2.0 * m, mu * m * w - m * a, m * vx0 + m * u + mu * m * vy0],
+        [
+            -a * m,
+            inertia + a * a * m + lever * w,
+            inertia * spin0 - a * m * u + lever * vy0,
+        ],
+    ];
+    let det = rows[0][0] * rows[1][1] - rows[0][1] * rows[1][0];
+    let vx = (rows[0][2] * rows[1][1] - rows[0][1] * rows[1][2]) / det;
+    let spin = (rows[0][0] * rows[1][2] - rows[1][0] * rows[0][2]) / det;
+    assert!(m * (w * spin - vy0) > 0.0, "the near edge must be pressed");
+    vx + h * spin
+}
+
+#[test]
+fn a_box_struck_low_slides_on_its_pressed_edge_with_friction_also_when_it_was_lifting() {
+    let half = Vec3::splat(0.15);
+    let inertia = MASS * (half.x * half.x + half.y * half.y) / 3.0;
+    let (mu, radius, height, speed) = (0.9, 0.015, 0.02, 1.0);
+    let near: Vec<Vec3> = box_corners_of(half)
+        .into_iter()
+        .filter(|c| c.x < 0.0 && c.y < 0.0)
+        .collect();
+    // Resting, then with the near edge lifting at 2 cm/s about the far edge.
+    let mut slips = Vec::new();
+    for lifting in [0.0, 0.02] {
+        let mut world = world(0.0, mu);
+        let b = body(
+            &mut world,
+            ColliderGeometry::Cuboid { half_extents: half },
+            Mat3::from_diagonal(Vec3::splat(inertia)),
+            Transform::from_translation(Vec3::Y * (half.y - 5e-4)),
+            0.0,
+            mu,
+        );
+        let ball = world
+            .scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new()
+                    .with_pose(Transform::from_translation(Vec3::new(-1.0, radius, 0.0))),
+                additional_mass: Some(MassProperties {
+                    mass: MASS,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(Vec3::splat(0.4 * MASS * radius * radius)),
+                }),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut desc = ColliderDesc::new(ColliderGeometry::Ball { radius });
+        desc.parent = Some(ball);
+        desc.mass = ColliderMass::Mass(0.0);
+        desc.friction = 0.0;
+        desc.restitution = 0.0;
+        desc.contact_material.friction_combine = molla_sim::CoefficientCombineRule::Min;
+        world.scene.insert_collider(desc).unwrap();
+        for _ in 0..(RATE / 4.0) as usize {
+            world.step(1.0 / RATE).unwrap();
+        }
+        let rest = world.scene.body_pose(b).unwrap();
+        let spin = -lifting / (2.0 * half.x);
+        let v0 = SpatialVector::new(
+            Vec3::new(-spin * half.y, -spin * half.x, 0.0),
+            Vec3::Z * spin,
+        );
+        world.scene.set_body_velocity(b, v0).unwrap();
+        let at = Vec3::new(rest.position.x - half.x - radius + 1e-4, height, 0.0);
+        world
+            .scene
+            .set_body_pose(ball, Transform::from_translation(at))
+            .unwrap();
+        world
+            .scene
+            .set_body_velocity(ball, SpatialVector::new(Vec3::X * speed, Vec3::ZERO))
+            .unwrap();
+        world.step(1.0 / RATE).unwrap();
+        let (pose, v) = (
+            world.scene.body_pose(b).unwrap(),
+            world.scene.body_velocity(b).unwrap(),
+        );
+        let slip = near
+            .iter()
+            .map(|c| (v.linear + v.angular.cross(pose.rotation * *c)).x)
+            .sum::<f64>()
+            / near.len() as f64;
+        let expected = struck_slip(
+            MASS,
+            inertia,
+            half.x,
+            half.y,
+            height - rest.position.y,
+            mu,
+            speed,
+            v0,
+        );
+        slips.push((lifting, slip, expected));
+    }
+    assert!(
+        slips
+            .iter()
+            .all(|&(_, slip, expected)| (slip - expected).abs() <= 0.05 * expected),
+        "near edge slip against the closed form, per lifting speed: {slips:?}"
+    );
+}
