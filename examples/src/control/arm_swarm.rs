@@ -339,7 +339,7 @@ impl SwarmApp {
             egui::Align2::LEFT_BOTTOM,
             "100 PARALLEL 7-DOF ARMS (10x10)  |  LEFT-DRAG ORBIT  |  RIGHT-DRAG PAN  |  SCROLL ZOOM",
             egui::FontId::monospace(11.5),
-            Color32::from_gray(175),
+            Color32::from_gray(60),
         );
     }
 
