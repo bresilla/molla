@@ -30,6 +30,7 @@ const POLISH_EXACT: u32 = 2u;
 const POLISH_OVERSIZED: u32 = 3u;
 const POLISH_SLOTS: u32 = 32u;
 const POLISH_FLOOR: f32 = 1e-12;
+const POLISH_TURNS: u32 = 2u;
 
 fn block_kind(slot: u32) -> u32 {
     if (u.kinds == 0u) { return 0u; }
@@ -742,6 +743,15 @@ fn polish_free(island: u32, i: u32, physical: u32, caps: u32) -> bool {
     return true;
 }
 
+// A disk at its cap whose iterate slips past the tolerance.
+fn polish_sliding(island: u32, c: u32, physical: u32, caps: u32, gradient: u32) -> bool {
+    if block_kind(island * u.contacts + c) != 0u { return false; }
+    let cap = sread(caps + c);
+    let impulse = vec2<f32>(sread(physical + 2u*c), sread(physical + 2u*c + 1u));
+    let slip = vec2<f32>(sread(gradient + 2u*c), sread(gradient + 2u*c + 1u));
+    return cap > 0.0 && norm2(impulse) >= cap * (1.0 - ALLOCATION_TOLERANCE) && norm2(slip) > u.tolerance;
+}
+
 // Least-force weight of coordinate i: the mean Gram diagonal of its block.
 fn polish_weight(island: u32, stride: u32, i: u32) -> f32 {
     let r = i - i % 2u;
@@ -757,7 +767,8 @@ fn polish_root(island: u32, stride: u32, i: u32, heaviest: f32) -> f32 {
 }
 
 // Exact solve on the active set of the iterate: free coordinates meet zero velocity with
-// the least weighted impulse norm, pinned ones keep their value. The candidate replaces
+// the least weighted impulse norm, sliding disks oppose their slip at the cap, the other
+// pinned ones keep their value. The candidate replaces
 // `physical` and `gradient` only when it stays in every cone and domain and meets the
 // tolerance, and, for a unique problem, only when the iterate was not already exact.
 fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u32, basis: u32,
@@ -781,8 +792,52 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
         }
     }
     exact *= f32(n) * EPSILON;
-    if free == 0u || heaviest <= 0.0 { return kept; }
-    // Gram-Schmidt over the free rows of G W^-1/2, each carrying its goal velocity.
+    var sliding = false;
+    for (var c = 0u; c < count; c += 1u) {
+        sliding = sliding || polish_sliding(island, c, physical, caps, gradient);
+    }
+    if (free == 0u || heaviest <= 0.0) && !sliding { return kept; }
+    let source = targets + stride;
+    for (var i = 0u; i < n; i += 1u) { swrite(source + i, sread(physical + i)); }
+    // Each turn solves the free coordinates, then turns every sliding disk against the slip
+    // that solve leaves at it, the maximum-dissipation direction at its cap.
+    for (var turn = 0u; turn <= POLISH_TURNS; turn += 1u) {
+        let rank = polish_solve(island, n, physical, source, caps, basis, targets, candidate, heaviest);
+        if turn == 0u && !sliding && rank == free && previous <= exact { return kept; }
+        if turn == POLISH_TURNS { break; }
+        var turned = false;
+        for (var c = 0u; c < count; c += 1u) {
+            if !polish_sliding(island, c, physical, caps, gradient) { continue; }
+            let slip = vec2<f32>(slip_at(island, n, 2u*c, candidate).x, slip_at(island, n, 2u*c + 1u, candidate).x);
+            let speed = norm2(slip);
+            if !(speed > 0.0) { continue; }
+            let impulse = -sread(caps + c) * (slip / speed);
+            turned = turned || any(impulse != vec2<f32>(sread(source + 2u*c), sread(source + 2u*c + 1u)));
+            swrite(source + 2u*c, impulse.x);
+            swrite(source + 2u*c + 1u, impulse.y);
+        }
+        if !turned { break; }
+    }
+    var rejected = Polish(POLISH_REJECTED, previous);
+    for (var i = 0u; i < n; i += 1u) {
+        if !finite(sread(candidate + i)) { return rejected; }
+    }
+    // Cones and domains are checked by the residual, which is unbounded outside them.
+    let residual = physical_kkt(island, count, candidate, caps, velocity, targets);
+    if !(residual <= 0.999999 * u.tolerance) || residual > max(previous, exact) { return rejected; }
+    for (var i = 0u; i < n; i += 1u) {
+        swrite(physical + i, sread(candidate + i));
+        swrite(gradient + i, sread(velocity + i));
+    }
+    return Polish(POLISH_ACCEPTED, residual);
+}
+
+// Free coordinates of `candidate` meet zero velocity with the least weighted impulse norm,
+// by Gram-Schmidt over the free rows of G W^-1/2 carrying their goal velocities; pinned
+// ones take `source`. Returns the rank of the free rows.
+fn polish_solve(island: u32, n: u32, physical: u32, source: u32, caps: u32, basis: u32,
+    targets: u32, candidate: u32, heaviest: f32) -> u32 {
+    let stride = 2u * u.contacts;
     let independent = f32(n) * EPSILON;
     var rank = 0u;
     for (var i = 0u; i < n; i += 1u) {
@@ -794,7 +849,7 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
             if polish_free(island, j, physical, caps) {
                 entry = solve_entry(island, stride, i, j) / polish_root(island, stride, j, heaviest);
             } else {
-                goal -= solve_entry(island, stride, i, j) * sread(physical + j);
+                goal -= solve_entry(island, stride, i, j) * sread(source + j);
             }
             swrite(candidate + j, entry);
             maximum = max(maximum, abs(entry));
@@ -828,10 +883,9 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
         swrite(targets + rank, goal / residual_length);
         rank += 1u;
     }
-    if rank == free && previous <= exact { return kept; }
     for (var j = 0u; j < n; j += 1u) {
         if !polish_free(island, j, physical, caps) {
-            swrite(candidate + j, sread(physical + j));
+            swrite(candidate + j, sread(source + j));
             continue;
         }
         var scaled = 0.0;
@@ -840,18 +894,7 @@ fn polish_island(island: u32, count: u32, physical: u32, caps: u32, gradient: u3
         }
         swrite(candidate + j, scaled / polish_root(island, stride, j, heaviest));
     }
-    var rejected = Polish(POLISH_REJECTED, previous);
-    for (var i = 0u; i < n; i += 1u) {
-        if !finite(sread(candidate + i)) { return rejected; }
-    }
-    // Cones and domains are checked by the residual, which is unbounded outside them.
-    let residual = physical_kkt(island, count, candidate, caps, velocity, targets);
-    if !(residual <= 0.999999 * u.tolerance) || residual > max(previous, exact) { return rejected; }
-    for (var i = 0u; i < n; i += 1u) {
-        swrite(physical + i, sread(candidate + i));
-        swrite(gradient + i, sread(velocity + i));
-    }
-    return Polish(POLISH_ACCEPTED, residual);
+    return rank;
 }
 
 @compute @workgroup_size(64)
