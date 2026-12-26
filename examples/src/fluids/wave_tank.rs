@@ -9,26 +9,29 @@ pub const SPEC: Spec = Spec {
     about: "A driven paddle sends 1.1 s waves through a row of posts and up a beach.",
     look_for: "crests leave the paddle in step, run at the speed the dispersion relation gives for this depth, wrap round the posts and wash up the beach.",
     view: View::Orbit {
-        start: camera([1.66, 0.24, 0.35], 3.15, 0.3, 0.34),
+        start: camera([1.66, 0.24, 0.18], 3.15, 0.3, 0.34),
         rate: -0.02,
     },
     seconds: 12.0,
-    limits: Limits::DEFAULT,
+    limits: Limits {
+        budget: 900.0,
+        ..Limits::DEFAULT
+    },
     gpu: true,
     build,
 };
 
-const S: f32 = 0.02;
-const TANK: [f32; 3] = [3.4, 0.6, 0.7];
+const S: f32 = 0.015;
+const TANK: [f32; 3] = [3.4, 0.6, 0.36];
 const DEPTH: f64 = 0.3;
 /// Artificial viscosity coefficient of the water.
-const VISCOSITY: f32 = 0.25;
+const VISCOSITY: f32 = 0.01;
 const PERIOD: f64 = 1.1;
 const STROKE: f64 = 0.075;
 /// Mean paddle position (m); the tank behind it is dry.
 const PADDLE: f64 = 0.12;
 const POSTS: f64 = 1.75;
-const POST_RADIUS: f64 = 0.045;
+const POST_RADIUS: f64 = 0.035;
 /// Foot of the beach, and its height at the far wall (m).
 const BEACH: (f64, f64) = (1.95, 0.38);
 /// Three gauges about a quarter wavelength apart, so reflected waves can be told from the paddle's.
@@ -36,7 +39,7 @@ const GAUGES: [f64; 3] = [0.75, 1.1, 1.45];
 /// Time span the gauges are read over, once the waves are steady (s).
 const WINDOW: (f64, f64) = (5.0, 11.9);
 const BATCHES: usize = 4;
-const SUBSTEPS: u32 = 5;
+const SUBSTEPS: u32 = 7;
 const LOOK: Look = Look {
     spacing: S as f64,
     min: Vec3::ZERO,
@@ -80,7 +83,7 @@ fn beach(x: f64) -> f64 {
 }
 
 fn posts() -> impl Iterator<Item = Vec3> {
-    (0..3).map(|i| Vec3::new(POSTS, 0.0, 0.35 + 0.22 * (f64::from(i) - 1.0)))
+    [0.09, 0.27].into_iter().map(|z| Vec3::new(POSTS, 0.0, z))
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -121,6 +124,7 @@ fn build() -> Result<Box<dyn Scene>> {
     let bodies = vec![blade, SphRigidBody::new(row)];
     let base = SphConfig {
         viscosity: VISCOSITY,
+        boundary_viscosity: 0.0,
         ..SphConfig::water()
     };
     let fluid = Fluid::tuned(base, S, [[0.0; 3], TANK], still, &walls, bodies)?;
