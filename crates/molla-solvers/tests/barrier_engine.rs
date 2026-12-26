@@ -299,10 +299,7 @@ fn domino_chain_topples_through_model_path() {
     let control = model.control();
     let contacts = Contacts::with_capacity(4);
     let mut solver = BarrierSolver::new();
-    // Dominoes NEED floor friction: a frictionless tipped domino
-    // slides backward off its pivot instead of falling onto its
-    // neighbour (observed: domino 0 flat, domino 1 untouched).
-    solver.params.friction_mu = 0.5;
+    // Floor friction comes from the shapes' default coefficient, 0.5.
     solver.params.friction_mu_s_scale = 1.2;
 
     let h: Real = 1.0 / 240.0;

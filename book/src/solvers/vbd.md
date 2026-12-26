@@ -118,22 +118,34 @@ cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
-`rest (1 + c)`. On the CPU the cap holds inside the vertex solve as an
-augmented-Lagrangian inequality: each edge carries a tension `λ ≥ 0`
-and a penalty between `m/dt²` and `1000 m/dt²` that doubles while the
-edge is over its cap. After every iteration, `λ` gains a tenth of the
-penalty force. The penalty returns to `m/dt²` once the edge is slack.
-An overstretch present at the start of a substep is held to 90% of
-itself for that substep. `with_stretch_limit_sweeps(0)` turns off the
-projection after the solve. The GPU backend still uses only that
-projection.
+`rest (1 + c)`. On both backends the cap holds inside the vertex solve
+as an augmented-Lagrangian inequality: each edge carries a tension
+`λ ≥ 0` and a penalty between `m/dt²` and `300 m/dt²` that doubles
+while the edge is over its cap. After every iteration, `λ` gains a
+tenth of the penalty force. The penalty returns to `m/dt²` once the
+edge is slack. An overstretch present at the start of a substep is held
+to 70% of itself for that substep. `with_stretch_limit_sweeps(0)` turns
+off the projection after the solve.
+
+A cap the solve does not meet is reported, not hidden. `read_stats()`
+returns the share of its cap by which the worst capped edge ended the
+last substep past the cap (`cap_excess`), the largest such share since
+the last read (`max_cap_excess`), and the substeps that ended more than
+`CAP_SLACK` (0.5% of the cap) past it (`cap_violations`). A 1 m sheet
+of a 100 N/m membrane capped at 5% and hung by two corners ends 230 of
+240 substeps past its cap at one iteration a substep, at most 7.2%
+over it, and none at 12 iterations.
 
 **Air.** `with_air(Air::new(wind))` adds quadratic drag
 `−½ ρ A (C_n |u_n| u_n n + C_t |u_t| u_t)` on every triangle, where `u`
 is its mean velocity relative to the wind. The drag enters the solve the
 way gravity does, as an external acceleration in the inertial target.
-Added to the velocity instead, it gives equilibria that depend on the
-iteration count.
+A force added as a velocity kick between steps instead gives equilibria
+that depend on the iteration count, so a wrong shape when the solve does
+not converge. A 2.5 kN/m panel that should hang at 25.7° in the wind
+hangs at 37.3° with a kick and at 25.7° with `with_air`, both with 60
+iterations per step of 1/240 s. `read_stats` flags every substep of the
+kicked run at a tolerance of 0.1 m/s².
 
 **Self-contact rings.** By default a self-colliding surface keeps
 primitives one edge apart out of contact only when the contact margin

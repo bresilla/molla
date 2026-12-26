@@ -61,6 +61,11 @@ struct Uniforms {
     body_first: u32,
     sample_groups: u32,
     coupled: u32,
+
+    body_limit: f32,
+    limit_pad_a: u32,
+    limit_pad_b: u32,
+    limit_pad_c: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -446,6 +451,7 @@ const CHECK_SIZE: u32 = 256u;
 
 var<workgroup> check_sum: array<f32, CHECK_SIZE>;
 var<workgroup> check_done: u32;
+var<workgroup> check_stop: atomic<u32>;
 
 fn dfsph_volume() -> f32 {
     return u.mass / u.rest_density;
@@ -636,11 +642,25 @@ fn dfsph_begin() {
 }
 
 // Mean residual over the fluid; stops the solve's indirect dispatches once
-// it is under the tolerance after the minimum iterations, or at the cap.
+// it is under the tolerance after the minimum iterations, at the cap, or in
+// a density solve once body_respond flagged a body, whose flag moves to the
+// one the host reads.
 // Stats per solve: iterations, error bits, most iterations since reset.
 fn dfsph_check(t: u32, divergence: bool) {
-    if (t == 0u) { check_done = d_ctrl[CTRL_DONE]; }
+    if (t == 0u) {
+        check_done = d_ctrl[CTRL_DONE];
+        atomicStore(&check_stop, 0u);
+    }
     if (workgroupUniformLoad(&check_done) != 0u) { return; }
+    if (!divergence) {
+        for (var k = t; k < u.n_bodies; k = k + CHECK_SIZE) {
+            let free = b_body[k].free;
+            if (free.z != 0.0) {
+                b_body[k].free = vec4<f32>(free.xy, 0.0, 1.0);
+                atomicStore(&check_stop, 1u);
+            }
+        }
+    }
     var sum = 0.0;
     for (var k = t; k < u.n_fluid; k = k + CHECK_SIZE) {
         sum = sum + d_err[k];
@@ -667,7 +687,7 @@ fn dfsph_check(t: u32, divergence: bool) {
     d_ctrl[stats] = iter;
     d_ctrl[stats + 1u] = bitcast<u32>(err);
     d_ctrl[stats + 2u] = max(d_ctrl[stats + 2u], iter);
-    if ((err <= eta && iter >= least) || iter >= most) {
+    if ((err <= eta && iter >= least) || iter >= most || atomicLoad(&check_stop) != 0u) {
         d_ctrl[CTRL_DONE] = 1u;
         d_ctrl[0] = 0u;
         d_ctrl[3] = 0u;
@@ -717,9 +737,14 @@ fn dfsph_store(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Rigid bodies whose motion the host solves inside the DFSPH density solve
-// (u.coupled != 0): every iteration the host reads the fluid force and
-// torque each body's samples hold, and gives back each body's velocity
-// change, which body_sample_change hands its samples for the next residual.
+// (u.coupled != 0): every iteration each body's velocity change comes from
+// the fluid force and torque its samples hold, either from the host or
+// predicted by body_respond from the body's anchor (an impulse and the
+// twist the host's solver gave for it) and its linear response off the
+// anchor; body_sample_change hands it to the samples for the next residual.
+// inverse_inertia is the free body's in world axes; free holds its inverse
+// mass and reach, and the flags of a body faster than u.body_limit on that
+// free response (z, set by body_respond) and of the solve it stopped (w).
 // b_local holds each body sample's offset from the centre of mass in the
 // body frame, and its body index.
 struct Body {
@@ -732,6 +757,18 @@ struct Body {
     dv: vec4<f32>,
     dw: vec4<f32>,
     range: vec4<u32>,
+    held_force: vec4<f32>,
+    held_torque: vec4<f32>,
+    anchor_force: vec4<f32>,
+    anchor_torque: vec4<f32>,
+    anchor_vel: vec4<f32>,
+    anchor_omega: vec4<f32>,
+    vel_force: mat3x3<f32>,
+    vel_torque: mat3x3<f32>,
+    omega_force: mat3x3<f32>,
+    omega_torque: mat3x3<f32>,
+    inverse_inertia: mat3x3<f32>,
+    free: vec4<f32>,
 };
 
 @group(3) @binding(5) var<storage, read_write> b_body:  array<Body>;
@@ -751,15 +788,16 @@ fn quat_rotate(q: vec4<f32>, v: vec3<f32>) -> vec3<f32> {
 @compute @workgroup_size(BODY_SIZE, 1, 1)
 fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: vec3<u32>) {
     let k = w.x;
-    let b = b_body[k];
-    let first = b.range.x;
-    let end = first + b.range.y;
+    let range = b_body[k].range;
+    let com = b_body[k].com.xyz;
+    let first = range.x;
+    let end = first + range.y;
     var f = vec3<f32>(0.0, 0.0, 0.0);
     var tau = vec3<f32>(0.0, 0.0, 0.0);
     for (var s = first + t; s < end; s = s + BODY_SIZE) {
         let fs = p_accel[s].xyz;
         f = f + fs;
-        tau = tau + cross(p_pos[s].xyz - b.com.xyz, fs);
+        tau = tau + cross(p_pos[s].xyz - com, fs);
     }
     body_force[t] = f;
     body_torque[t] = tau;
@@ -771,8 +809,8 @@ fn body_sum(@builtin(local_invocation_index) t: u32, @builtin(workgroup_id) w: v
         }
     }
     if (t != 0u) { return; }
-    b_body[k].force = vec4<f32>(b.force.xyz + body_force[0], 0.0);
-    b_body[k].torque = vec4<f32>(b.torque.xyz + body_torque[0], 0.0);
+    b_body[k].force = vec4<f32>(b_body[k].force.xyz + body_force[0], 0.0);
+    b_body[k].torque = vec4<f32>(b_body[k].torque.xyz + body_torque[0], 0.0);
 }
 
 // Pressure force on every body sample from the current iterate, into p_accel.
@@ -795,9 +833,68 @@ fn body_probe_divergence(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn body_sample_change(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + u.body_first;
     if (i >= u.particle_count) { return; }
-    let b = b_body[bitcast<u32>(b_local[i].w)];
-    let r = p_pos[i].xyz - b.com.xyz;
-    p_accel[i] = vec4<f32>(b.dv.xyz + cross(b.dw.xyz, r), 0.0);
+    let k = bitcast<u32>(b_local[i].w);
+    let r = p_pos[i].xyz - b_body[k].com.xyz;
+    p_accel[i] = vec4<f32>(b_body[k].dv.xyz + cross(b_body[k].dw.xyz, r), 0.0);
+}
+
+// Twist of body b predicted for the impulse (jf, jt) from its anchor.
+fn body_predict(b: Body, jf: vec3<f32>, jt: vec3<f32>) -> array<vec3<f32>, 2> {
+    let df = jf - b.anchor_force.xyz;
+    let dq = jt - b.anchor_torque.xyz;
+    return array<vec3<f32>, 2>(
+        b.anchor_vel.xyz + b.vel_force * df + b.vel_torque * dq,
+        b.anchor_omega.xyz + b.omega_force * df + b.omega_torque * dq,
+    );
+}
+
+// The impulse each body holds before the density solve, and its velocity
+// predicted for it, which body_place moves the samples on.
+@compute @workgroup_size(1, 1, 1)
+fn body_hold(@builtin(workgroup_id) w: vec3<u32>) {
+    let k = w.x;
+    let b = b_body[k];
+    let jf = b.force.xyz * u.dt;
+    let jt = b.torque.xyz * u.dt;
+    let t = body_predict(b, jf, jt);
+    b_body[k].held_force = vec4<f32>(jf, 0.0);
+    b_body[k].held_torque = vec4<f32>(jt, 0.0);
+    b_body[k].vel = vec4<f32>(t[0], 0.0);
+    b_body[k].omega = vec4<f32>(t[1], 0.0);
+    b_body[k].force = vec4<f32>(0.0);
+    b_body[k].torque = vec4<f32>(0.0);
+    b_body[k].dv = vec4<f32>(0.0);
+    b_body[k].dw = vec4<f32>(0.0);
+}
+
+// Each body's velocity change predicted for the impulse it holds plus the
+// last pressure's, its force cleared for the next sum, and its flag set if
+// that impulse moves it faster than u.body_limit on its free response.
+@compute @workgroup_size(1, 1, 1)
+fn body_respond(@builtin(workgroup_id) w: vec3<u32>) {
+    let k = w.x;
+    let b = b_body[k];
+    let t = body_predict(
+        b,
+        b.held_force.xyz + b.force.xyz * u.dt,
+        b.held_torque.xyz + b.torque.xyz * u.dt,
+    );
+    b_body[k].dv = vec4<f32>(t[0] - b.vel.xyz, 0.0);
+    b_body[k].dw = vec4<f32>(t[1] - b.omega.xyz, 0.0);
+    b_body[k].force = vec4<f32>(0.0);
+    b_body[k].torque = vec4<f32>(0.0);
+    let jf = b.held_force.xyz + b.force.xyz * u.dt;
+    let jt = b.held_torque.xyz + b.torque.xyz * u.dt;
+    let fast = length(b.free.x * jf) + length(b.inverse_inertia * jt) * b.free.y;
+    if (!(fast <= u.body_limit)) {
+        b_body[k].free.z = 1.0;
+    }
+}
+
+@compute @workgroup_size(1, 1, 1)
+fn body_clear(@builtin(workgroup_id) w: vec3<u32>) {
+    b_body[w.x].force = vec4<f32>(0.0);
+    b_body[w.x].torque = vec4<f32>(0.0);
 }
 
 // Body sample positions and velocities from their body's state.
@@ -805,10 +902,10 @@ fn body_sample_change(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn body_place(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x + u.body_first;
     if (i >= u.particle_count) { return; }
-    let b = b_body[bitcast<u32>(b_local[i].w)];
-    let r = quat_rotate(b.rot, b_local[i].xyz);
-    p_pos[i] = vec4<f32>(b.com.xyz + r, 0.0);
-    p_vel[i] = vec4<f32>(b.vel.xyz + cross(b.omega.xyz, r), 0.0);
+    let k = bitcast<u32>(b_local[i].w);
+    let r = quat_rotate(b_body[k].rot, b_local[i].xyz);
+    p_pos[i] = vec4<f32>(b_body[k].com.xyz + r, 0.0);
+    p_vel[i] = vec4<f32>(b_body[k].vel.xyz + cross(b_body[k].omega.xyz, r), 0.0);
 }
 
 

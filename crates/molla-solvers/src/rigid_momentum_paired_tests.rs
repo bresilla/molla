@@ -165,6 +165,7 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
             projected_case.then_some(&projected),
             None,
             None,
+            &crate::featherstone::Refinement::default(),
         )
         .unwrap();
         let mut states = [initial, predicted];

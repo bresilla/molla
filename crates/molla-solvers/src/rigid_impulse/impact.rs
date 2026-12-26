@@ -8,6 +8,9 @@ use molla_core::{BodyId, Error, Result};
 use molla_math::{Mat3, Real, SpatialVector, Vec3};
 use molla_sim::{BodyFlags, Model, State, eval_body_velocities};
 
+/// Parting speed (m/s) of a contact at impact onset that counts as rounding of a still one.
+const STILL: Real = 1e-12;
+
 /// A scalar row of world COM wrenches and prescribed relative velocity.
 #[derive(Clone, Debug, Default)]
 pub struct ImpactRow {
@@ -49,7 +52,8 @@ pub struct ImpactResponse {
     /// World-space contact impulse on the second endpoint; `None` for scalar rows.
     pub contact_impulses: Vec<Option<Vec3>>,
     pub solution: impact_constraints::Solution,
-    /// Impulse work in the relative row frame, including prescribed surface motion.
+    /// Impulse work in the relative row frame, including prescribed surface
+    /// motion, at the mean of the onset and final row velocities.
     pub relative_work: Vec<Real>,
     /// Work transferred from kinematic boundaries and prescribed row motion.
     pub boundary_work: Vec<Real>,
@@ -124,16 +128,30 @@ pub(crate) struct ImpactDrive {
 
 /// [`apply_impact`] with joint drives resisting it, and each drive's impulse;
 /// a drive the impact pushes past its bounds yields and holds at the bound.
+/// Contacts keep the incoming speeds and midpoint friction of `state`; one the
+/// drives push apart takes no impulse unless the impact closes it again.
 pub(crate) fn apply_impact_with_drives(
     model: &Model,
     state: &mut State,
     constraints: &[ImpactConstraint],
     drives: &[ImpactDrive],
 ) -> Result<(ImpactResponse, Vec<Real>)> {
+    apply_moving_impact(model, state, constraints, drives, &[])
+}
+
+/// [`apply_impact_with_drives`] with `changes` added to the relative velocities of the first
+/// constraints, which must be contacts: what their points gain over the substep at held rates.
+pub(crate) fn apply_moving_impact(
+    model: &Model,
+    state: &mut State,
+    constraints: &[ImpactConstraint],
+    drives: &[ImpactDrive],
+    changes: &[Vec3],
+) -> Result<(ImpactResponse, Vec<Real>)> {
     let mut yielded: Vec<Option<Real>> = vec![None; drives.len()];
     for _ in 0..=drives.len() {
         let mut next = state.clone_host()?;
-        let result = respond(model, &mut next, constraints, drives, &yielded)?;
+        let result = respond(model, &mut next, constraints, changes, drives, &yielded)?;
         let (before, after) = (state.joint_qd.host()?, next.joint_qd.host()?);
         let mut settled = true;
         let mut impulses = Vec::with_capacity(drives.len());
@@ -162,6 +180,7 @@ fn respond(
     model: &Model,
     state: &mut State,
     constraints: &[ImpactConstraint],
+    changes: &[Vec3],
     drives: &[ImpactDrive],
     yielded: &[Option<Real>],
 ) -> Result<ImpactResponse> {
@@ -199,6 +218,69 @@ fn respond(
     {
         return Err(Error::Solver("nonfinite articulated impact state".into()));
     }
+    let mut rows = Vec::new();
+    let mut frames = Vec::new();
+    let mut offsets = vec![0];
+    for (index, constraint) in constraints.iter().enumerate() {
+        match constraint {
+            ImpactConstraint::Contact(c) => {
+                let (mut contact, frame) = contact_rows(model, &input, *c)?;
+                if let Some(&change) = changes.get(index) {
+                    for (row, direction) in contact.iter_mut().zip(frame) {
+                        row.velocity_bias += direction.dot(change);
+                    }
+                }
+                rows.extend(contact);
+                frames.push(Some(frame));
+            }
+            ImpactConstraint::Bilateral(row)
+            | ImpactConstraint::Nonnegative(row)
+            | ImpactConstraint::Bounded { row, .. } => {
+                rows.push(row.clone());
+                frames.push(None);
+            }
+        }
+        offsets.push(rows.len());
+    }
+    let flags = model.body_flags.host()?;
+    for row in &rows {
+        if !row.velocity_bias.is_finite()
+            || row
+                .direct
+                .is_some_and(|(dof, sign)| dof >= model.joint_dof_total || !sign.is_finite())
+            || row.ends.iter().any(|(body, w)| {
+                body.index() >= model.body_count || !w.linear.is_finite() || !w.angular.is_finite()
+            })
+        {
+            return Err(Error::Solver("invalid articulated impact row".into()));
+        }
+    }
+    let velocities = |state: &State| -> Result<Vec<Real>> {
+        let (rates, bodies) = (state.joint_qd.host()?, state.body_qd.host()?);
+        let mut velocities = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let mut velocity = row.velocity_bias;
+            if let Some((dof, sign)) = row.direct {
+                velocity += sign * rates[dof];
+            }
+            for &(body, wrench) in &row.ends {
+                let i = body.index();
+                if flags[i] & BodyFlags::FIXED == 0 {
+                    let v = bodies[i];
+                    velocity += wrench.linear.dot(v.linear) + wrench.angular.dot(v.angular);
+                }
+            }
+            velocities.push(velocity);
+        }
+        Ok(velocities)
+    };
+    let mut onset = velocities(&input)?;
+    for (b, constraint) in constraints.iter().enumerate() {
+        let speed = &mut onset[offsets[b]];
+        if matches!(constraint, ImpactConstraint::Contact(_)) && (0.0..STILL).contains(speed) {
+            *speed = 0.0;
+        }
+    }
     // Holding drives add their impedance to their joint rate and push with
     // their bias; yielded ones push with their bound before the impact.
     let mut inertia = vec![0.; model.joint_dof_total];
@@ -212,7 +294,7 @@ fn respond(
             }
         }
     }
-    if loads.iter().any(|&load| load != 0.) {
+    let free = if loads.iter().any(|&load| load != 0.) {
         let starts = if model.articulation_count == 0 {
             vec![0, model.joint_count as u32]
         } else {
@@ -234,52 +316,10 @@ fn respond(
             *rate += change;
         }
         eval_body_velocities(model, &mut input)?;
-    }
-    let mut rows = Vec::new();
-    let mut frames = Vec::new();
-    let mut offsets = vec![0];
-    for constraint in constraints {
-        match constraint {
-            ImpactConstraint::Contact(c) => {
-                let (contact, frame) = contact_rows(model, &input, *c)?;
-                rows.extend(contact);
-                frames.push(Some(frame));
-            }
-            ImpactConstraint::Bilateral(row)
-            | ImpactConstraint::Nonnegative(row)
-            | ImpactConstraint::Bounded { row, .. } => {
-                rows.push(row.clone());
-                frames.push(None);
-            }
-        }
-        offsets.push(rows.len());
-    }
-    let flags = model.body_flags.host()?;
-    let mut free = Vec::with_capacity(rows.len());
-    for row in &rows {
-        if !row.velocity_bias.is_finite()
-            || row
-                .direct
-                .is_some_and(|(dof, sign)| dof >= model.joint_dof_total || !sign.is_finite())
-            || row.ends.iter().any(|(body, w)| {
-                body.index() >= model.body_count || !w.linear.is_finite() || !w.angular.is_finite()
-            })
-        {
-            return Err(Error::Solver("invalid articulated impact row".into()));
-        }
-        let mut velocity = row.velocity_bias;
-        if let Some((dof, sign)) = row.direct {
-            velocity += sign * input.joint_qd.host()?[dof];
-        }
-        for &(body, wrench) in &row.ends {
-            let i = body.index();
-            if flags[i] & BodyFlags::FIXED == 0 {
-                let v = input.body_qd.host()?[i];
-                velocity += wrench.linear.dot(v.linear) + wrench.angular.dot(v.angular);
-            }
-        }
-        free.push(velocity);
-    }
+        velocities(&input)?
+    } else {
+        onset.clone()
+    };
     let mut domains = Vec::new();
     for (b, constraint) in constraints.iter().enumerate() {
         domains.push(match constraint {
@@ -288,10 +328,10 @@ fn respond(
                 Domain::Contact(Contact {
                     static_friction: c.static_friction,
                     dynamic_friction: c.dynamic_friction,
-                    moving: free[first + 1].hypot(free[first + 2]) > 1e-4,
+                    moving: onset[first + 1].hypot(onset[first + 2]) > 1e-4,
                     base_normal_impulse: 0.,
                     restitution: c.restitution,
-                    incoming_normal_velocity: free[first],
+                    incoming_normal_velocity: onset[first],
                 })
             }
             ImpactConstraint::Bilateral(_) => Domain::Bilateral,
@@ -426,7 +466,8 @@ fn respond(
         };
         &feedback_gram
     } else { &gram };
-    let solution = impact_constraints::solve_midpoint_assembled(effective, &free, &domains)?;
+    let solution =
+        impact_constraints::solve_midpoint_assembled(effective, &free, &onset, &domains)?;
     let mut delta = vec![0.; model.joint_dof_total];
     for (art, first, touching, projected) in projections {
         let rhs: Vec<_> = (0..projected[0].len())
@@ -457,7 +498,7 @@ fn respond(
             let jump: Real = (0..count)
                 .map(|k| gram[r * count + k] * result.solution.impulses[k])
                 .sum();
-            relative += impulse * (free[r] + 0.5 * jump);
+            relative += impulse * (0.5 * (onset[r] + free[r]) + 0.5 * jump);
             boundary -= impulse * (free[r] - dynamic_velocity[r]);
         }
         result.relative_work.push(relative);
@@ -500,3 +541,6 @@ fn respond(
     *state = next;
     Ok(result)
 }
+
+#[cfg(test)]
+mod tests;

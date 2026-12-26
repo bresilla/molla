@@ -286,7 +286,11 @@ impl Scene for Crossing {
                 kit::arrow(canvas, leg.contact, leg.force, 0.0028, 0.003, palette::SKY);
             }
         }
-        canvas.focus = Some(Vec3::new(self.robot.view.x + 0.04, 0.13, 0.0));
+        canvas.focus = Some(Vec3::new(
+            self.robot.trunk_pose().position.x + 0.04,
+            0.13,
+            0.0,
+        ));
         canvas.text(format!(
             "speed           {:5.3} m/s   commanded {:5.3} m/s",
             self.speed.max(0.0),

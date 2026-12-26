@@ -592,7 +592,7 @@ pub fn convex_manifold(a: &Convex, b: &Convex, max_dist: Real, out: &mut Vec<Con
 
 /// Reduced manifold of a convex pair already known to touch at `witness`,
 /// as [`convex_manifold`] builds it from the GJK/EPA contact, taken along
-/// the face that [`separating_face`] picks when there is one.
+/// the face that `separating_face` picks when there is one.
 pub fn witness_manifold(
     a: &Convex,
     b: &Convex,
@@ -641,9 +641,10 @@ fn separating_face(a: &Convex, b: &Convex, witness: ContactPoint) -> ContactPoin
 }
 
 /// The clipped feature contacts of a pair already known to touch at
-/// `witness`. The witness joins them when clipping finds nothing, or when
-/// it is deeper and the features are segments or curved approximations
-/// rather than exact polygons.
+/// `witness`, with the incident shape's deepest point along `n` measured
+/// against the reference face like any clipped point. The witness joins
+/// them when clipping finds nothing, or when it is deeper and the features
+/// are segments or curved approximations rather than exact polygons.
 fn feature_points(
     a: &Convex,
     b: &Convex,
@@ -668,11 +669,15 @@ fn feature_points(
                 na >= 3
             };
             if a_reference {
+                let deepest = [b.core.support(-n)];
                 clip_against(&fb, &fa, normal_a, n, radii, max_dist, false, out);
+                clip_against(&deepest, &fa, normal_a, n, radii, max_dist, false, out);
             } else {
+                let deepest = [a.core.support(n)];
                 clip_against(&fa, &fb, normal_b, n, radii, max_dist, true, out);
+                clip_against(&deepest, &fb, normal_b, n, radii, max_dist, true, out);
             }
-            exact = !a.curved() && !b.curved();
+            exact = na >= 3 && nb >= 3 && !a.curved() && !b.curved();
         }
         _ => {}
     }
@@ -1264,6 +1269,367 @@ mod tests {
         Convex::new(geom, xf, &[], None)
     }
 
+    /// Uniform numbers in [0, 1) from a fixed seed.
+    struct Lcg(u64);
+
+    impl Lcg {
+        fn next(&mut self) -> Real {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (self.0 >> 11) as Real / (1u64 << 53) as Real
+        }
+
+        fn range(&mut self, lo: Real, hi: Real) -> Real {
+            lo + (hi - lo) * self.next()
+        }
+
+        fn direction(&mut self) -> Vec3 {
+            loop {
+                let v = Vec3::new(
+                    self.range(-1.0, 1.0),
+                    self.range(-1.0, 1.0),
+                    self.range(-1.0, 1.0),
+                );
+                if v.length() > 0.1 && v.length() <= 1.0 {
+                    return v.normalize();
+                }
+            }
+        }
+
+        fn rotation(&mut self) -> Quat {
+            let axis = self.direction();
+            Quat::from_axis_angle(axis, self.range(0.0, std::f64::consts::TAU))
+        }
+    }
+
+    /// A posed polytope as separating-axis candidates: world vertices, face
+    /// normals and edge directions.
+    struct Solid {
+        points: Vec<Vec3>,
+        faces: Vec<Vec3>,
+        edges: Vec<Vec3>,
+    }
+
+    impl Solid {
+        fn placed(polytope: &Polytope, xf: Transform) -> Self {
+            let mut edges = Vec::new();
+            for (_, ring) in &polytope.faces {
+                for k in 0..ring.len() {
+                    let (i, j) = (ring[k] as usize, ring[(k + 1) % ring.len()] as usize);
+                    edges.push(xf.rotation * (polytope.vertices[j] - polytope.vertices[i]));
+                }
+            }
+            Self {
+                points: polytope
+                    .vertices
+                    .iter()
+                    .map(|&p| xf.transform_point(p))
+                    .collect(),
+                faces: polytope
+                    .faces
+                    .iter()
+                    .map(|(n, _)| xf.rotation * *n)
+                    .collect(),
+                edges,
+            }
+        }
+
+        /// Penetration depth against `other` over every separating axis, and
+        /// whether a face normal reaches it with each edge-pair axis more
+        /// than `margin` deeper.
+        fn depth(&self, other: &Self, margin: Real) -> (Real, bool) {
+            let overlap = |axis: Vec3| {
+                let d = axis.normalize();
+                let span = |points: &[Vec3]| {
+                    let along = points.iter().map(|p| p.dot(d));
+                    along.fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), x| {
+                        (lo.min(x), hi.max(x))
+                    })
+                };
+                let ((la, ha), (lb, hb)) = (span(&self.points), span(&other.points));
+                (ha - lb).min(hb - la)
+            };
+            let face = (self.faces.iter().chain(&other.faces))
+                .map(|&f| overlap(f))
+                .fold(Real::INFINITY, Real::min);
+            let edge = (self.edges.iter())
+                .flat_map(|u| other.edges.iter().map(move |v| u.cross(*v)))
+                .filter(|c| c.length() > 1e-9)
+                .map(overlap)
+                .fold(Real::INFINITY, Real::min);
+            (face.min(edge), face + margin < edge)
+        }
+    }
+
+    /// Unreduced and reduced manifold of `a` against `b`, built as
+    /// [`convex_manifold`] builds it.
+    fn raw_and_reduced(a: &Convex, b: &Convex) -> (Vec<ContactPoint>, Vec<ContactPoint>) {
+        let mut raw = Vec::new();
+        if let Some(witness) = closest_contact(a, b, 0.0) {
+            let witness = separating_face(a, b, witness);
+            if witness.separation <= 0.0 {
+                feature_points(a, b, witness, 0.0, &mut raw);
+            }
+        }
+        let mut reduced = raw.clone();
+        reduce_points(&mut reduced, 0);
+        (raw, reduced)
+    }
+
+    /// Whether the incident shape's deepest point along `n` lies in the
+    /// prism of the reference face that `feature_points` clips against.
+    fn support_over_reference(a: &Convex, b: &Convex, n: Vec3) -> bool {
+        let (fa, fb) = (a.feature(n), b.feature(-n));
+        let (normal_a, normal_b) = (polygon_normal(&fa, n), polygon_normal(&fb, -n));
+        let a_reference = if fa.len() >= 3 && fb.len() >= 3 {
+            normal_a.dot(n) >= -normal_b.dot(n) - 1e-6
+        } else {
+            fa.len() >= 3
+        };
+        let (reference, deepest) = if a_reference {
+            (fa, b.core.support(-n))
+        } else {
+            (fb, a.core.support(n))
+        };
+        !clip_to_prism(&[deepest], &reference, n).is_empty()
+    }
+
+    fn deepest(points: &[ContactPoint]) -> Real {
+        -points
+            .iter()
+            .map(|c| c.separation)
+            .fold(Real::INFINITY, Real::min)
+    }
+
+    /// Random box and hull pairs in both orders whose depth a face normal
+    /// decides: the unreduced manifold reaches the exact separating-axis
+    /// depth, and the reduction keeps its deepest point up to the depth
+    /// tie `reduce_points` allows.
+    #[test]
+    fn face_separated_polytope_pairs_reach_their_exact_depth() {
+        let mut rng = Lcg(0x005e_ed0f_face);
+        let (mut tested, mut over, mut off, mut dropped) = (0, Vec::new(), Vec::new(), Vec::new());
+        let mut reduced_away = 0;
+        for case in 0..3000 {
+            let shape = |rng: &mut Lcg| -> (ShapeGeometry, Vec<Vec3>) {
+                if rng.next() < 0.5 {
+                    let half = Vec3::new(
+                        rng.range(0.03, 0.3),
+                        rng.range(0.03, 0.3),
+                        rng.range(0.03, 0.3),
+                    );
+                    let corners = (0..8)
+                        .map(|i| {
+                            let s = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                            Vec3::new(s(0) * half.x, s(1) * half.y, s(2) * half.z)
+                        })
+                        .collect();
+                    (ShapeGeometry::Box { half_extents: half }, corners)
+                } else {
+                    let stretch = Vec3::new(
+                        rng.range(0.05, 0.3),
+                        rng.range(0.05, 0.3),
+                        rng.range(0.05, 0.3),
+                    );
+                    let count = 6 + (rng.next() * 10.0) as usize;
+                    let points = (0..count).map(|_| rng.direction() * stretch).collect();
+                    (ShapeGeometry::ConvexHull { hull_id: 0 }, points)
+                }
+            };
+            let (geom_a, points_a) = shape(&mut rng);
+            let (geom_b, points_b) = shape(&mut rng);
+            let (poly_a, poly_b) = (Polytope::new(&points_a), Polytope::new(&points_b));
+            let reach = |points: &[Vec3]| points.iter().map(|p| p.length()).fold(0.0, Real::max);
+            let xf_a = Transform::new(Vec3::ZERO, rng.rotation());
+            let gap = rng.range(0.3, 0.95) * (reach(&points_a) + reach(&points_b));
+            let xf_b = Transform::new(rng.direction() * gap, rng.rotation());
+            let (hulls_a, hulls_b) = (vec![points_a], vec![points_b]);
+            let hull = |g: ShapeGeometry| matches!(g, ShapeGeometry::ConvexHull { .. });
+            let a = Convex::new(geom_a, xf_a, &hulls_a, hull(geom_a).then_some(&poly_a));
+            let b = Convex::new(geom_b, xf_b, &hulls_b, hull(geom_b).then_some(&poly_b));
+            let scale = a.scale().max(b.scale());
+            let (sa, sb) = (Solid::placed(&poly_a, xf_a), Solid::placed(&poly_b, xf_b));
+            let (depth, face) = sa.depth(&sb, 1e-6 * scale);
+            if !face || depth < 1e-4 * scale {
+                continue;
+            }
+            for (x, y) in [(&a, &b), (&b, &a)] {
+                tested += 1;
+                let (raw, reduced) = raw_and_reduced(x, y);
+                let found = deepest(&raw);
+                if (found - depth).abs() > 1e-9 * scale {
+                    let n = raw.first().map_or(Vec3::ZERO, |c| c.normal);
+                    let entry = (case, depth, found);
+                    if raw.is_empty() || support_over_reference(x, y, n) {
+                        over.push(entry);
+                    } else {
+                        off.push(entry);
+                    }
+                }
+                let mids: Vec<Vec3> = raw.iter().map(ContactPoint::midpoint).collect();
+                let centre = mids.iter().copied().sum::<Vec3>() / mids.len().max(1) as Real;
+                let spread = mids
+                    .iter()
+                    .map(|m| (*m - centre).length())
+                    .fold(0.0, Real::max);
+                let kept = deepest(&reduced);
+                if kept < found - 1e-12 * scale {
+                    reduced_away += 1;
+                }
+                if kept < found - 1e-3 * spread - 1e-12 * scale {
+                    dropped.push((case, found, kept, spread));
+                }
+            }
+        }
+        eprintln!(
+            "{tested} tested, {} short with the deepest point over the reference face, {} short with it off the face, {reduced_away} reduced within the depth tie",
+            over.len(),
+            off.len()
+        );
+        assert!(tested >= 1000, "{tested}");
+        assert!(over.is_empty(), "{} of {tested}: {over:?}", over.len());
+        assert!(off.is_empty(), "{} of {tested}: {off:?}", off.len());
+        assert!(
+            dropped.is_empty(),
+            "{} of {tested}: {dropped:?}",
+            dropped.len()
+        );
+    }
+
+    /// Box and tumbling hull of the collision pour (seed 66) caught with the
+    /// hull's deepest vertex off the hull face that meets the box face.
+    #[test]
+    fn a_hull_vertex_off_its_incident_face_sets_the_depth() {
+        let half = Vec3::new(0.1596543276235177, 0.13336664902037743, 0.13066232870304564);
+        let box_xf = Transform::new(
+            Vec3::new(1.5712299904111289, 0.5332662397783183, 0.5045711636806772),
+            Quat::from_xyzw(
+                0.11708825716838646,
+                -0.9790652360009259,
+                0.06030299053793141,
+                0.15519392069247875,
+            ),
+        );
+        let hull_xf = Transform::new(
+            Vec3::new(1.567737197318791, 0.7722189093814315, 0.45956261866053516),
+            Quat::from_xyzw(
+                0.032291531258638526,
+                -0.12974828325841814,
+                -0.12735180686200895,
+                -0.9828042314161287,
+            ),
+        );
+        let points = vec![
+            Vec3::new(
+                0.14723257692933822,
+                -0.08017361011887167,
+                -0.08784524572388999,
+            ),
+            Vec3::new(
+                0.024717388615685454,
+                0.11890209344515057,
+                -0.06616349511632444,
+            ),
+            Vec3::new(
+                0.0984608756368689,
+                -0.09628134374400438,
+                -0.041407032165922064,
+            ),
+            Vec3::new(
+                0.054841949570865606,
+                -0.10693429567912136,
+                0.03417523931687681,
+            ),
+            Vec3::new(
+                -0.024567246881269968,
+                0.09297557642617768,
+                0.15467411217031296,
+            ),
+            Vec3::new(
+                0.08040782539907876,
+                -0.051932385722298975,
+                -0.1404019477839601,
+            ),
+            Vec3::new(
+                -0.08102756332013727,
+                0.015569479540692242,
+                -0.13156748461212672,
+            ),
+            Vec3::new(
+                0.12258433718031597,
+                0.021706395346289944,
+                -0.14014015904909427,
+            ),
+            Vec3::new(
+                0.014217366309891271,
+                -0.1140381020549685,
+                0.11304606568517452,
+            ),
+            Vec3::new(
+                0.10507418361275006,
+                -0.09154732518739236,
+                -0.08040959344390598,
+            ),
+            Vec3::new(
+                -0.0035574378268626583,
+                -0.03695392674934422,
+                0.20552573555403475,
+            ),
+            Vec3::new(
+                -0.11691050756161447,
+                0.03214672206361333,
+                0.14890457321842349,
+            ),
+            Vec3::new(
+                -0.08566679681602515,
+                0.08013021251353081,
+                0.1058499838107737,
+            ),
+            Vec3::new(
+                -0.09275305759286781,
+                -0.05552632643191401,
+                -0.08188532282511739,
+            ),
+            Vec3::new(
+                0.08425254366830612,
+                0.07781292375885998,
+                -0.13120589024742402,
+            ),
+            Vec3::new(
+                -0.01742162111823188,
+                0.07892648033087918,
+                -0.1387929362028562,
+            ),
+        ];
+        let corners: Vec<Vec3> = (0..8)
+            .map(|i| {
+                let s = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                Vec3::new(s(0) * half.x, s(1) * half.y, s(2) * half.z)
+            })
+            .collect();
+        let (box_poly, hull_poly) = (Polytope::new(&corners), Polytope::new(&points));
+        let (depth, face) =
+            Solid::placed(&box_poly, box_xf).depth(&Solid::placed(&hull_poly, hull_xf), 1e-6);
+        assert!(face && (depth - 0.017003).abs() < 1e-6, "{depth}");
+        let hulls = vec![points];
+        let a = convex(ShapeGeometry::Box { half_extents: half }, box_xf);
+        let b = Convex::new(
+            ShapeGeometry::ConvexHull { hull_id: 0 },
+            hull_xf,
+            &hulls,
+            Some(&hull_poly),
+        );
+        let mut out = Vec::new();
+        convex_manifold(&a, &b, 0.0, &mut out);
+        let deepest = -out
+            .iter()
+            .map(|c| c.separation)
+            .fold(Real::INFINITY, Real::min);
+        assert!((deepest - depth).abs() < 1e-9, "{deepest} {depth} {out:?}");
+    }
+
     #[test]
     fn hull_faces_merge_coplanar_triangles() {
         let cube: Vec<Vec3> = (0..8)
@@ -1572,6 +1938,34 @@ mod tests {
             },
             Transform::new(xf.position, lying),
         )
+    }
+
+    #[test]
+    fn a_capsule_leaning_past_an_inner_triangle_edge_keeps_its_closest_point() {
+        let (top, low) = (Vec3::new(0.3, 0.3, 0.3), Vec3::new(-0.3, 0.1, 0.3));
+        let axis = top - low;
+        let capsule = convex(
+            ShapeGeometry::Capsule {
+                half_height: 0.5 * axis.length(),
+                radius: 0.05,
+            },
+            Transform::new(
+                0.5 * (top + low),
+                Quat::from_rotation_arc(Vec3::Y, axis.normalize()),
+            ),
+        );
+        let mut out = Vec::new();
+        triangle_manifold(&capsule, [Vec3::ZERO, Vec3::Z, Vec3::X], 0, 0.2, &mut out);
+        let nearest = out
+            .iter()
+            .map(|c| c.separation)
+            .fold(Real::INFINITY, Real::min);
+        let gap = 0.18 * (1.0 - 0.05 / 0.036_f64.sqrt());
+        assert!((nearest - gap).abs() < 1e-9, "{out:?}");
+        assert!(
+            out.iter().all(|c| (c.normal + Vec3::Y).length() < 1e-12),
+            "{out:?}"
+        );
     }
 
     #[test]

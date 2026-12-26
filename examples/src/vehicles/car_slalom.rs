@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "car_slalom",
     about: "A rear-drive car weaves through a row of cones at 13 m/s.",
     look_for: "the car threads every gate at about 0.8 g; force arrows turn from green to red and dark tyre marks appear as the slip angles near the tyre peak at each direction change.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 15.0, 2.35, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.35, 0.40)),
     seconds: 12.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -185,26 +185,9 @@ impl Scene for Slalom {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.car.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.6));
-        let tile = 6.0;
-        let (i0, j0) = ((at.x / tile).floor() as i64, (at.z / tile).floor() as i64);
-        for i in i0 - 6..=i0 + 6 {
-            for j in j0 - 5..=j0 + 5 {
-                let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
-                canvas.quad(
-                    [
-                        Vec3::new(x, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z),
-                        Vec3::new(x + tile, 0.0, z + tile),
-                        Vec3::new(x, 0.0, z + tile),
-                    ],
-                    Vec3::new(x + 0.5 * tile, -1.0, z + 0.5 * tile),
-                    palette::mix(palette::GRAPHITE, palette::STEEL, shade),
-                );
-            }
-        }
         self.marks.draw(canvas, 0.2);
         for i in 0..GATES {
             let base = Vec3::new(gate(i), 0.0, 0.0);
@@ -222,11 +205,7 @@ impl Scene for Slalom {
                 Vec3::new(x, 0.01, line(x))
             })
             .collect();
-        canvas.polyline(
-            &path,
-            0.03,
-            palette::mix(palette::SKY, palette::GRAPHITE, 0.4),
-        );
+        car::paint_line(canvas, &path, 0.12, palette::SKY);
         self.car.draw(&self.world, canvas, palette::CORAL);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);

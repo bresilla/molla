@@ -28,6 +28,7 @@ struct StrainTet { ids: vec4<u32>, data: vec4<f32> }
 @group(3) @binding(3) var<storage, read_write> element_scalars: array<atomic<u32>>;
 @group(3) @binding(4) var<storage, read_write> element_cache: array<MaterialResponse>;
 @group(3) @binding(5) var<storage, read_write> element_scratch: array<mat3x3<f32>>;
+@group(3) @binding(6) var<storage, read_write> element_block_out: array<mat3x3<f32>>;
 
 fn element_rest(e: ElasticElement) -> mat3x3<f32> {
     return mat3x3<f32>(e.rest0.xyz, e.rest1.xyz, e.rest2.xyz);
@@ -214,6 +215,27 @@ fn element_product(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= arrayLength(&elements)) { return; }
     element_scratch[i] = element_stress(i);
+}
+
+// Adds each element's 3x3 diagonal Hessian block to its unpinned vertices.
+@compute @workgroup_size(64)
+fn element_block(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let i = gid.x;
+    if (i >= element_u.counts.x || element_pinned[i] != 0u) { return; }
+    var sum = element_block_out[i];
+    for (var j = element_offsets[i]; j < element_offsets[i+1u]; j++) {
+        let a = element_adjacency[j];
+        let e = elements[a.x];
+        let w = element_shape(e,a.y);
+        for (var r = 0u; r < 9u; r++) {
+            for (var c = 0u; c < 9u; c++) {
+                var value = element_cache[a.x].hessian[9u*r+c];
+                if (e.material.w > 0.0) { value += element_cache[strain_cache_index(e)].hessian[9u*r+c]; }
+                sum[c%3u][r%3u] += value*w[r/3u]*w[c/3u];
+            }
+        }
+    }
+    element_block_out[i] = sum;
 }
 
 @compute @workgroup_size(64)

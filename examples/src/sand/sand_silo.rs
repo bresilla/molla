@@ -145,7 +145,7 @@ impl Scene for Silo {
                 canvas.cuboid(
                     Transform::from_translation(Vec3::new(p[0], p[1], 0.5 * f64::from(DEPTH))),
                     Vec3::new(f64::from(h[0]), f64::from(h[1]), 0.5 * f64::from(DEPTH)),
-                    palette::STEEL,
+                    palette::AMBER,
                 );
             }
         }
@@ -158,13 +158,13 @@ impl Scene for Silo {
                     0.5 * f64::from(DEPTH),
                 )),
                 Vec3::new(0.004, h, 0.5 * f64::from(DEPTH) + 0.004),
-                palette::GRAPHITE,
+                palette::VIOLET,
             );
         }
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, h, -0.004)),
             Vec3::new(f64::from(HALF_WIDTH) + 0.008, h, 0.004),
-            palette::GRAPHITE,
+            palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         canvas.text(format!("discharged {:7.3} kg", self.below()));

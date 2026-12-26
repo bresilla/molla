@@ -30,6 +30,7 @@ impl BarrierShell {
             || self.vertex_ksum.len() != n
             || self.tets.len() != self.tet_v0.len()
             || self.edge_run.len() != self.collision_edges.len()
+            || self.edge_rest.len() != self.collision_edges.len()
         {
             return Err(invalid("state or topology lengths"));
         }
@@ -250,43 +251,16 @@ impl BarrierShell {
         }
         Ok(velocities)
     }
-
-    pub(super) fn has_intersections_at(&self, x: &[Vec3]) -> bool {
-        for t in &self.triangles {
-            let [a, b, c] = t.map(|i| x[i as usize]);
-            let lo = a.min(b).min(c);
-            let hi = a.max(b).max(c);
-            let eps = 32.0 * Real::EPSILON * lo.abs().max(hi.abs()).max_element().max(1.0e-12);
-            let overlaps = |p: Vec3, q: Vec3| {
-                p.min(q).cmple(hi + Vec3::splat(eps)).all()
-                    && p.max(q).cmpge(lo - Vec3::splat(eps)).all()
-            };
-            for &e in &self.collision_edges {
-                if self.same_body(e[0], t[0]) {
-                    continue;
-                }
-                let p = x[e[0] as usize];
-                let q = x[e[1] as usize];
-                if overlaps(p, q)
-                    && segment_triangle(p, q, a, b, c, [t.contains(&e[0]), t.contains(&e[1])])
-                {
-                    return true;
-                }
-            }
-            for (i, &p) in x.iter().enumerate() {
-                if t.contains(&(i as u32)) || self.same_body(i as u32, t[0]) {
-                    continue;
-                }
-                if overlaps(p, p) && segment_triangle(p, p, a, b, c, [false; 2]) {
-                    return true;
-                }
-            }
-        }
-        false
-    }
 }
 
-fn segment_triangle(p0: Vec3, q0: Vec3, a: Vec3, b0: Vec3, c0: Vec3, shared: [bool; 2]) -> bool {
+pub(super) fn segment_triangle(
+    p0: Vec3,
+    q0: Vec3,
+    a: Vec3,
+    b0: Vec3,
+    c0: Vec3,
+    shared: [bool; 2],
+) -> bool {
     if shared[0] && shared[1] {
         return false;
     }
@@ -344,6 +318,19 @@ fn segment_triangle(p0: Vec3, q0: Vec3, a: Vec3, b0: Vec3, c0: Vec3, shared: [bo
     if d0.abs() > plane_eps || d1.abs() > plane_eps {
         let t = d0 / (d0 - d1);
         return !t.is_finite() || (retained(t) && inside(project(p + (q - p) * t)));
+    }
+    if shared[0] != shared[1] {
+        // One end at a corner: the segment enters the triangle only inside that corner's angle.
+        let (apex, far) = if shared[0] { (p0, q) } else { (q0, p) };
+        let Some(k) = [a, b0, c0].iter().position(|&corner| corner == apex) else {
+            return true;
+        };
+        let w = project(far) - corners[k];
+        let u = corners[(k + 1) % 3] - corners[k];
+        let v = corners[(k + 2) % 3] - corners[k];
+        let tol = eps * w.length();
+        return orientation * cross(u, w) >= -tol * u.length()
+            && orientation * cross(w, v) >= -tol * v.length();
     }
     let p = project(p);
     let q = project(q);

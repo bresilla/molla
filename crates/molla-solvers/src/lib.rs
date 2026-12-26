@@ -26,6 +26,7 @@ mod body_wrenches;
 mod cone_constraints;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
+mod contact_drift;
 mod contact_friction;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
@@ -129,11 +130,12 @@ pub use arm_control::{
     apply_gravity_compensation_articulation, coriolis_gravity_torques,
     gravity_compensation_torques,
 };
-pub use barrier_solver::BarrierSolver;
+pub use barrier_solver::{BarrierSolver, GpuNewton};
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{
-    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
+    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, RefineStats, SymplecticSettings,
+    SymplecticStats,
 };
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,
@@ -149,7 +151,7 @@ pub use semi_implicit::SemiImplicitSolver;
 #[cfg(feature = "gpu")]
 pub use sph::{SphConfig, SphRigidBody, SphSimulation, box_tank_walls};
 pub use sph_oracle::{SphFsiOracle, SphOracle, SphOracleBody};
-pub use vbd::{VbdMode, VbdSolver, VbdStats};
+pub use vbd::{CAP_SLACK, VbdMode, VbdSolver, VbdStats};
 pub use vbd_soft_contact::{
     EeContact, SoftContact, VtContact, gather_ee_contacts, gather_soft_contacts,
     gather_vt_contacts, project_soft_contacts,

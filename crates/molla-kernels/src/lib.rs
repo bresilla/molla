@@ -183,7 +183,8 @@ pub use actuator_neural_lstm::ActuatorNeuralLstmKernel;
 pub use actuator_neural_mlp::ActuatorNeuralMlpKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
-    BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
+    BarrierGpuFriction, BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats,
+    BarrierNewtonGpu,
 };
 #[cfg(feature = "gpu")]
 pub use batch_ik::BatchIkKernel;
@@ -296,7 +297,7 @@ pub use tiled_camera::{
     CameraTraceKernel, CameraTraceParams, MAX_SHADE_LIGHTS,
 };
 #[cfg(feature = "gpu")]
-pub use vbd_cloth::{MaterialContactPatchBindings, VbdClothKernel};
+pub use vbd_cloth::{ClothSolveStats, MaterialContactPatchBindings, VbdClothKernel};
 #[cfg(feature = "gpu")]
 pub use world_reset::WorldResetKernel;
 #[cfg(feature = "gpu")]

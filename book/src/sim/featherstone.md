@@ -98,6 +98,117 @@ Runge-Kutta scheme instead: four dynamics evaluations per substep, each
 stage starting from the substep's coordinates moved by the previous
 stage rate. The GPU backend runs Euler only.
 
+### Refined substeps
+
+Semi-implicit Euler takes the centripetal, Coriolis and gyroscopic terms
+at the rates the substep starts with. On a fast chain that error adds
+energy, the energy raises the rates, and the run diverges. `RigidWorld`
+therefore checks every Euler substep of every articulation and
+integrates the ones whose error is too large with controlled
+Runge-Kutta steps:
+
+- **Setting:** `FeatherstoneSolver::refine_above` is a rate in rad/s,
+  20 in a `RigidWorld`. A bare `FeatherstoneSolver` has `None` and stays
+  plain Euler. `with_refine_above(Some(rate))` turns it on, `None` off.
+- **Meaning:** a substep of length `h` is refined when its rate error
+  exceeds `(rate · h)²` of the rates, measured in kinetic energy. That is
+  the error a hinge chain makes when it turns at `rate`.
+- **Calm scenes:** a cheap bound on the error settles most substeps. While
+  nothing exceeds the tolerance, results are bit-identical to plain Euler.
+- **Held within the substep:** joint torques and body wrenches. Joint
+  stops act once, at the pose the substep ends at.
+- **Cap:** 64 tried steps per substep. If they run out, or a ball or free
+  joint turns more than half a turn in the substep, the Euler substep
+  is kept and counted.
+- **Contact:** an articulation with contacts is refined like any other. Its
+  contacts are solved once, after the substep, from the velocity the refined
+  substep ends with.
+- **Counters:** `FeatherstoneSolver::refine_stats()` returns the substeps
+  checked, refined and `exhausted`. A nonzero `exhausted` means part of
+  the run is still plain Euler at rates it cannot follow: use a shorter
+  step.
+- **Not covered:** the GPU backend runs plain Euler and ignores the
+  setting. The differentiable step returns an error when it is set.
+
+A 32-link hinge chain dropped from horizontal, 10 s without limits,
+largest energy error over the chain's weight times its length:
+
+| Steps per second (8 substeps each) | plain Euler | refined above 20 rad/s |
+|---|---|---|
+| 60 | diverges | 2.1 % |
+| 120 | diverges | 0.8 % |
+| 240 | diverges | 0.4 % |
+| 480 | diverges | 0.2 % |
+
+Every fast substep has to be refined, because the plain ones in between feed
+the chain. An 8-link chain at 240 steps per second, 5 s, with the refinement
+switched by hand and no contact:
+
+| Substeps refined | Most energy gained, of weight times length |
+|---|---|
+| all | 0.7 % |
+| every other one | 19 % |
+| none | 206 % |
+
+The same holds in contact. A 24-link chain whips over a frictionless floor for
+6 s at 240 steps per second, with the floor at 80 heights between 0.60 and
+0.87 of the chain's length below the pivot. In units of weight times length:
+
+| | Refined in contact too | Plain Euler while in contact |
+|---|---|---|
+| Runs that end above their start by more than 1 % | 0 of 80 | 8 of 80 |
+| Most energy gained | 0.2 % | 222 % |
+| Mean of the largest rise in a run | 0.6 % | 15 % |
+| Largest rise | 3.1 % | 253 % |
+
+Both columns leave out the change of velocity in
+[impacts](../solvers/impacts.md#velocity-of-a-turning-contact). With it the
+largest rise in the first column is 2.5 %.
+
+`refine_above = None` is for slow scenes. Without the refinement, a chain that
+whips gains energy and can diverge. Exact contacts do not help: of 81 drops
+of the `chain_stairs` chain with plain Euler, 12 gain more than 3 J of its
+250 J on the way, up to 7.6 J, and 20 sink more than 10 mm into a step.
+
+### Velocity in a contact row
+
+A contact row holds back the velocity of two bodies at a point. molla solves
+it at the poses the substep starts with, from the velocities the substep ends
+with. The point turns with its body in between, so its velocity changes by
+`h·J̇·q̇` even at constant joint rates, and the row adds that change:
+
+- **Normal row:** the damper sees the change over the whole substep, the
+  spring half of it, which is the way the point really covers.
+- **Friction rows:** all contacts of a pair of colliders take the change at
+  their common centre. Taken point by point, the change includes the stretch
+  `ω²·r` across the pair, which no sticking contact can follow, and the solve
+  stalls.
+- **Round shapes:** on a sphere, a capsule or the side of a cylinder the
+  change is that of the centre or axis, because the contact of a rolling body
+  travels along with it.
+
+A rod turning at 40 rad/s whose tip dips into a soft floor shows the error of
+the row's velocity:
+
+| Substep | With the change | Without |
+|---|---|---|
+| 1 ms | 0.0075 m/s | 0.71 m/s |
+| 0.125 ms | 0.00012 m/s | 0.088 m/s |
+| Order | 2 | 1 |
+
+In a stack of crates the change is about 5e-9 m/s. At the tip of a whipping chain
+it reaches 0.8 to 1.4 m/s.
+
+MuJoCo and Drake leave this change out of their contact rows. MuJoCo adds it to
+its connect and weld constraints only, and names the complexity of differentiating
+the contact frame as the reason; Drake holds the contact Jacobian over the
+step. molla does not differentiate the contact frame either: it holds the
+normal, and the turn of the bodies gives the rest. The difference shows where
+a chain's tip whips into something.
+
+A normal that turns within the substep, as on a sharp edge, is still seen only
+at the next one.
+
 ### Pass 5 — refresh body poses
 
 After integration, a final FK pass writes `state_out.body_q` from the
@@ -113,7 +224,7 @@ they return an error for the others.
 | `Integrator` | Per substep | Order |
 |---|---|---|
 | `Euler` (default) | one forward-dynamics evaluation | 1 |
-| `Rk4` | four forward-dynamics evaluations | 4 |
+| `Rk4` | four forward-dynamics evaluations | 4 on hinges and sliders, 2 with ball or free joints |
 | `SymplecticEuler` | one Euler evaluation plus a quasi-Newton momentum solve | 1 |
 | `ImplicitGyroscopic` | one forward-dynamics evaluation plus a Newton solve on the velocity products | 1 |
 
@@ -124,6 +235,55 @@ Under RK4, an articulation the corrections leave alone moves along the
 stages. A block resting on the ground keeps its speed under 1e-13 m/s
 after 480 steps under all four integrators, with contacts solved in each
 stage or deferred to the common solve.
+
+### Contacts under RK4
+
+Collision detection runs once per substep. Each later RK4 stage moves the
+contacts it found:
+
+- **Point:** it moves with the body. On a sphere, a capsule or the side of a
+  cylinder it moves with the centre or axis instead, because the contact of
+  a rolling body travels along with it.
+- **Depth:** it follows the motion of the bodies along the normal.
+- **Normal:** it is held over the substep.
+
+The point matters most. If it stays where the substep found it, the normal
+force acts beside the centre of a moving ball, and turns it. Measured at 120
+steps per second:
+
+| | Point held | Point moved |
+|---|---|---|
+| Ball rolling at 1 m/s on a level floor, change of speed after 1 s | +0.37 m/s | -0.0009 m/s |
+| Ball on a rod sliding down a smooth slope, false spin | 13 rad/s | 4e-7 rad/s |
+| The same ball, deepest point in the slope | 4.8 mm | 0.08 mm |
+
+MuJoCo detects collisions again in every stage. molla moves the contacts,
+because the solver is handed a finished contact set and has no collision
+pipeline of its own, and one detection per substep is cheaper than four. The
+price is that contacts which appear, vanish or turn within a substep are seen
+at the next one. Shapes with other curved surfaces, such as ellipsoids and
+signed distance fields, carry the point fixed in the body.
+
+One limit remains, for every integrator: a body that comes to a surface
+between two detections falls freely until the next one. The same ball, started
+just touching the slope, sinks this deep:
+
+| Steps per second | Euler | RK4 |
+|---|---|---|
+| 120 | 0.558 mm | 0.586 mm |
+| 240 | 0.145 mm | 0.186 mm |
+| 480 | 0.081 mm | 0.083 mm |
+| 960 | 0.081 mm | 0.081 mm |
+
+At rest it sits 0.081 mm deep.
+
+A contact lowers the order, because each stage solves an implicit contact row
+over the whole substep, which is first order. The error is small.
+
+Ball and free joints lower it as well: a stage turns them by a normalised
+linear quaternion step, which falls short of the angle `ω·h` by about
+`(ω·h)³/12`. A rod swinging on a ball joint for 1 s at 120 steps per second is
+off by 1.7e-4 rad, against 3e-8 rad on a hinge.
 
 ### Cost
 
@@ -169,7 +329,8 @@ first-order schemes leave their regime:
 
 - After 1 s, Euler has gained 110 % energy and SymplecticEuler 4.8 %,
   against 8.7e-5 % for RK4.
-- Euler goes to NaN within 5 s.
+- Euler goes to NaN within 5 s. These columns are plain Euler, without
+  [refined substeps](#refined-substeps).
 
 SymplecticEuler pays for this regime twice:
 
@@ -196,11 +357,12 @@ Use RK4 for fast, large-amplitude chains like this one.
 
 ### Which to pick
 
-- **Euler** is the default and the fastest. Use it for control loops and
+- **Euler** is the default and the fastest, and in a `RigidWorld` it
+  refines the substeps it cannot follow. Use it for control loops and
   short horizons where a few percent of energy drift does not matter.
 - **RK4** costs about 4.5 times Euler and is by far the most accurate
-  over short and medium horizons. Use it for stiff or fast chains such as
-  the whipping chain above.
+  over short and medium horizons. Use it when a fast chain such as
+  the whipping chain above has to keep its energy to better than a percent.
 - **SymplecticEuler** costs about the same as RK4 on small systems and
   2 times RK4 on a calm 32-link chain. Use it for very long rollouts,
   where energy must stay bounded rather than merely small, and for
