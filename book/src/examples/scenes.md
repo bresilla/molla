@@ -123,6 +123,11 @@ Each scene adds its own invariants:
 | `boat_waves` | DFSPH + RigidWorld | calm draft within half a particle spacing (10 mm) of the hydrostatic draft; heave period within 5 % of the wave period; tilt <= 35 deg, <= 20 deg at the end |
 | `slosh_tank` | DFSPH | sloshing period of both tanks within 3 % of w^2 = g k tanh(k d); mean level within 3 % of the fill; no particle leaves the tanks |
 | `water_pour` | DFSPH | bowl level within half a particle spacing (4 mm) of poured volume over area; >= 98 % in the bowl; <= 150 ml left; <= 20 ml spilled |
+| `hourglass` | molla-granular | late flow within 10 % of the early flow; Beverloo coefficient in 0.55..0.65 times the Rose-Tanaka cone factor; heap slope within 6 deg of the friction angle |
+| `mixing_drum` | molla-granular | mean surface slope between the friction angle and the cone's plane-strain slope, 3 deg margin; drum torque within 5 % of the bed's weight moment; Lacey index from <= 0.1 to >= 0.6 |
+| `sand_avalanche` | molla-granular | the layer holds up to the friction angle and lets go within 2 deg of the cone's plane-strain slope; heap slope within 6 deg of the friction angle |
+| `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
+| `sand_plough` | molla-granular | draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle; furrow >= 20 mm deep; berm >= 10 mm |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
