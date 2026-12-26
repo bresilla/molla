@@ -1,7 +1,7 @@
 use crate::harness::prelude::*;
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
-use molla_sim::runtime::SphericalConeLimits;
+use molla_sim::runtime::{BodyKind, SphericalConeLimits};
 use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
@@ -9,10 +9,10 @@ pub const SPEC: Spec = Spec {
     about: "Four jointed figures thrown down a flight of stairs, their joints held within limits.",
     look_for: "limbs flail but never bend past their stops, joints stay closed, and every figure comes to rest.",
     view: View::Orbit {
-        start: camera([0.35, 0.55, 0.0], 6.2, 0.95, 0.28),
+        start: camera([-0.3, 1.22, 0.45], 7.3, 0.95, 0.27),
         rate: -0.03,
     },
-    seconds: 9.0,
+    seconds: 9.5,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -118,13 +118,15 @@ struct RagdollStairs {
     world: RigidWorld,
     bodies: Vec<BodyHandle>,
     joints: Vec<Joint>,
+    /// Figures let go so far; the others are held standing.
+    thrown: usize,
     steps: Vec<(Transform, Vec3)>,
     past_cone: f64,
     past_hinge: f64,
     gap: f64,
-    /// Mean starting position of the thrown figures along the stairs (m).
+    /// Mean starting position of the figures along the stairs (m).
     start: f64,
-    /// Energy of the figures still to be thrown (J).
+    /// Energy the throws still to come will add (J).
     waiting: f64,
     time: f64,
     energy: f64,
@@ -146,28 +148,39 @@ fn step_box(i: usize) -> (Transform, Vec3) {
 
 /// Throws in order: time (s), place on the platform, heading, push speed and tumble rate.
 const THROWS: [(f64, Vec3, f64, f64, f64); FIGURES] = [
-    (0.0, Vec3::new(-1.55, 0.10, -1.15), 0.15, 2.3, 1.0),
-    (1.2, Vec3::new(-1.60, 0.25, 0.45), -0.5, 3.1, 3.5),
-    (2.5, Vec3::new(-1.45, 0.05, -0.4), 0.3, 1.9, -1.5),
-    (3.8, Vec3::new(-1.60, 0.35, 1.15), 1.1, 2.9, 2.0),
+    (0.5, Vec3::new(-1.55, 0.0, -1.15), 0.15, 2.3, 1.0),
+    (1.7, Vec3::new(-1.60, 0.0, 0.45), -0.5, 3.1, 3.5),
+    (3.0, Vec3::new(-1.45, 0.0, -0.4), 0.3, 1.9, -1.5),
+    (4.3, Vec3::new(-1.60, 0.0, 1.15), 1.1, 2.9, 2.0),
 ];
 
-/// Set figure `k` on the platform with its throwing speed.
-fn throw(
+/// Stand all figures on the platform, held there.
+fn line_up(
     world: &mut RigidWorld,
-    k: usize,
     bodies: &mut Vec<BodyHandle>,
     joints: &mut Vec<Joint>,
 ) -> Result<()> {
-    let (_, at, turn, push, tumble) = THROWS[k];
-    let at = at + Vec3::Y * (STEPS as f64 * RISE);
-    let place = Transform::new(at, Quat::from_rotation_y(turn));
+    for (_, at, turn, ..) in THROWS {
+        let at = at + Vec3::Y * (STEPS as f64 * RISE);
+        let place = Transform::new(at, Quat::from_rotation_y(turn));
+        figure(world, place, bodies, joints)?;
+    }
+    for &b in bodies.iter() {
+        world.scene.set_body_kind(b, BodyKind::Fixed)?;
+    }
+    Ok(())
+}
+
+/// Let go of figure `k`, whose limbs are `bodies`, with its throwing speed.
+fn throw(world: &mut RigidWorld, k: usize, bodies: &[BodyHandle]) -> Result<()> {
+    let (_, at, _, push, tumble) = THROWS[k];
     let velocity = Vec3::new(push, 0.6, 0.0);
     let spin = Vec3::new(0.0, 0.0, -tumble);
-    let pivot = place.transform_point(Vec3::Y * 0.7);
-    let first = bodies.len();
-    figure(world, place, bodies, joints)?;
-    for &b in &bodies[first..] {
+    let pivot = at + Vec3::Y * (STEPS as f64 * RISE + 0.7);
+    for &b in bodies {
+        world.scene.set_body_kind(b, BodyKind::Dynamic)?;
+    }
+    for &b in bodies {
         let arm = world.scene.body_pose(b)?.position - pivot;
         world
             .scene
@@ -185,23 +198,26 @@ fn build() -> Result<Box<dyn Scene>> {
         let shape = ColliderGeometry::Cuboid { half_extents: half };
         rigid::collider(&mut world, fixed, shape, FRICTION, 0.0)?;
     }
-    let energy = {
-        let (mut all, mut held, mut spare) = (Vec::new(), Vec::new(), RigidWorld::new()?);
-        for k in 0..FIGURES {
-            throw(&mut spare, k, &mut all, &mut held)?;
-        }
-        rigid::energy(&spare, &all)?
-    };
+    let (mut bodies, mut joints) = (Vec::new(), Vec::new());
+    line_up(&mut world, &mut bodies, &mut joints)?;
+    let (mut spare, mut all) = (RigidWorld::new()?, Vec::new());
+    line_up(&mut spare, &mut all, &mut Vec::new())?;
+    let held = rigid::energy(&spare, &all)?;
+    for (k, limbs) in all.chunks(all.len() / FIGURES).enumerate() {
+        throw(&mut spare, k, limbs)?;
+    }
+    let energy = rigid::energy(&spare, &all)?;
     Ok(Box::new(RagdollStairs {
         world,
-        bodies: Vec::new(),
-        joints: Vec::new(),
+        bodies,
+        joints,
+        thrown: 0,
         steps,
         past_cone: f64::NEG_INFINITY,
         past_hinge: f64::NEG_INFINITY,
         gap: 0.0,
-        start: 0.0,
-        waiting: energy,
+        start: THROWS.iter().map(|throw| throw.1.x).sum::<f64>() / FIGURES as f64,
+        waiting: energy - held,
         time: 0.0,
         energy,
     }))
@@ -345,17 +361,20 @@ impl RagdollStairs {
 
 impl Scene for RagdollStairs {
     fn step(&mut self, dt: f64) -> Result<()> {
-        let k = self.bodies.len() / limbs().len();
+        let k = self.thrown;
         if k < FIGURES && self.time >= THROWS[k].0 {
-            let (world, first) = (&mut self.world, self.bodies.len());
-            throw(world, k, &mut self.bodies, &mut self.joints)?;
-            self.waiting -= rigid::energy(world, &self.bodies[first..])?;
-            self.start += THROWS[k].1.x / FIGURES as f64;
+            let count = self.bodies.len() / FIGURES;
+            let figure = &self.bodies[k * count..(k + 1) * count];
+            let held = rigid::energy(&self.world, figure)?;
+            throw(&mut self.world, k, figure)?;
+            self.waiting -= rigid::energy(&self.world, figure)? - held;
+            self.thrown += 1;
         }
+        let loose = self.thrown * self.joints.len() / FIGURES;
         self.time += dt;
         for _ in 0..SUBSTEPS {
             self.world.step(dt / SUBSTEPS as f64)?;
-            for j in &self.joints {
+            for j in &self.joints[..loose] {
                 let past = self.measure(j)?;
                 match j.kind {
                     Kind::Cone(_) => self.past_cone = self.past_cone.max(past),
@@ -410,10 +429,7 @@ impl Scene for RagdollStairs {
                 canvas.ball(a, 0.04, palette::GRAPHITE);
             }
         }
-        canvas.text(format!(
-            "figures thrown         {:7}",
-            self.bodies.len() / count
-        ));
+        canvas.text(format!("figures thrown         {:7}", self.thrown));
         canvas.text(format!(
             "past a cone limit      {:7.3} deg",
             self.past_cone.max(0.0).to_degrees()
@@ -432,7 +448,7 @@ impl Scene for RagdollStairs {
                 total: rigid::energy(&self.world, &self.bodies)? + self.waiting,
                 scale: self.energy,
             }),
-            clearance: Some(if self.bodies.is_empty() {
+            clearance: Some(if self.thrown == 0 {
                 0.0
             } else {
                 rigid::clearance(&self.world)?
