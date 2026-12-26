@@ -76,6 +76,9 @@ fn since(after: CouplingStats, before: CouplingStats) -> CouplingStats {
         stops_asked: after.stops_asked - before.stops_asked,
         asks: after.asks - before.asks,
         reads: after.reads - before.reads,
+        resumes: after.resumes - before.resumes,
+        most_resumes: after.most_resumes,
+        unsettled: after.unsettled - before.unsettled,
     }
 }
 
@@ -662,6 +665,9 @@ impl Run {
                 stops_asked: a.stops_asked + s.stops_asked,
                 asks: a.asks + s.asks,
                 reads: a.reads + s.reads,
+                resumes: a.resumes + s.resumes,
+                most_resumes: a.most_resumes.max(s.most_resumes),
+                unsettled: a.unsettled + s.unsettled,
             })
     }
 

@@ -671,6 +671,15 @@ fn dfsph_begin() {
     d_ctrl[CTRL_DONE] = 0u;
 }
 
+// Restarts a stopped density solve's dispatches, keeping its iteration count.
+@compute @workgroup_size(1, 1, 1)
+fn dfsph_resume() {
+    d_ctrl[0] = u.fluid_groups;
+    d_ctrl[3] = u.sample_groups;
+    d_ctrl[6] = u.n_bodies;
+    d_ctrl[CTRL_DONE] = 0u;
+}
+
 // Mean residual over the fluid; stops the solve's indirect dispatches once
 // it is under the tolerance after the minimum iterations, at the cap, or in
 // a density solve once body_respond flagged a body, whose flag moves to the
