@@ -1,3 +1,4 @@
+use super::marks::Marks;
 use super::props::{car_trim, lanes};
 use crate::harness::prelude::*;
 use molla_core::BodyId;
@@ -10,7 +11,7 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "radar_traffic",
     about: "A car radar picks out the car ahead and an oncoming car by their distance and speed.",
-    look_for: "points sit on the back of the car ahead, and on the front of the oncoming car once it is in range, with echoes of the still ground close to the radar; red points move away, blue ones come closer, grey ones stand still; in the upper picture the car ahead sits above the line of still things, the oncoming car below it.",
+    look_for: "points sit on the back of the car ahead, and on the front of the oncoming car once it is in range, with echoes of the still ground close to the radar; red points move away, blue ones come closer, grey ones stand still, and a ball grows over five sweeps and shrinks again once its echo is gone; in the upper picture the car ahead sits above the line of still things, the oncoming car below it.",
     view: View::Orbit {
         start: camera([8.0, 0.5, 1.0], 31.0, -1.25, 0.55),
         rate: 0.015,
@@ -35,6 +36,8 @@ struct RadarTraffic {
     caster: CpuRaycaster,
     surfaces: EchoSurfaces,
     frame: Option<RadarFrame>,
+    /// The radar points as drawn in the scene.
+    marks: Marks,
     /// Range and radial speed measured this frame: car ahead, oncoming car.
     seen: [Option<(f64, f64)>; 2],
     lead: BodyHandle,
@@ -135,6 +138,7 @@ fn build() -> Result<Box<dyn Scene>> {
         caster: CpuRaycaster::default(),
         surfaces,
         frame: None,
+        marks: Marks::default(),
         seen: [None; 2],
         lead,
         oncoming,
@@ -223,6 +227,10 @@ impl Scene for RadarTraffic {
         let frame = self
             .radar
             .scan(&mut query, radar_pose(), BodyId::NONE, &self.surfaces)?;
+        let pose = radar_pose();
+        let points = frame.detections.iter();
+        self.marks
+            .sweep(points.map(|d| (pose.transform_point(d.position), d.radial_velocity)));
         self.frame = Some(frame);
         self.frames += 1;
         self.score();
@@ -255,12 +263,8 @@ impl Scene for RadarTraffic {
         }
         canvas.ball(pose.position, 0.12, palette::TEAL);
         let Some(frame) = &self.frame else { return };
-        for d in &frame.detections {
-            canvas.ball(
-                pose.transform_point(d.position),
-                0.2,
-                speed_colour(d.radial_velocity),
-            );
+        for mark in self.marks.iter() {
+            canvas.ball(mark.at, 0.2 * mark.size(), speed_colour(mark.speed));
         }
         let map = &frame.map;
         let floor = frame.noise_power * spec.channels() as f64;

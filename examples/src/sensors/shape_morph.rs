@@ -370,15 +370,25 @@ impl Morph {
         let (w, h) = IMAGE;
         let cut = plane(self.time);
         let scale = 2.0 * HALF.x / w as f64;
-        let pixels: Vec<Color32> = (0..w * h)
+        let distance: Vec<f64> = (0..w * h)
             .map(|i| {
                 let x = ((i % w) as f64 + 0.5) * scale - HALF.x;
                 let z = ((i / w) as f64 + 0.5 - 0.5 * h as f64) * scale;
-                let d = self.solid.field(Vec3::new(x, cut, z));
-                if d.abs() < 0.003 {
+                self.solid.field(Vec3::new(x, cut, z))
+            })
+            .collect();
+        let inside = |i: usize| distance[i] < 0.0;
+        let pixels: Vec<Color32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w, i / w);
+                let outline = (x > 0 && inside(i) != inside(i - 1))
+                    || (x + 1 < w && inside(i) != inside(i + 1))
+                    || (y > 0 && inside(i) != inside(i - w))
+                    || (y + 1 < h && inside(i) != inside(i + w));
+                if outline {
                     Color32::WHITE
                 } else {
-                    bands(d)
+                    bands(distance[i])
                 }
             })
             .collect();
