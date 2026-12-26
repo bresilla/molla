@@ -129,7 +129,7 @@ impl Scene for Skid {
         for i in i0 - 8..=i0 + 8 {
             for j in j0 - 6..=j0 + 6 {
                 let (x, z) = (i as f64 * tile, j as f64 * tile);
-                let shade = if (i + j) % 2 == 0 { 0.62 } else { 0.68 };
+                let shade = if (i + j) % 2 == 0 { 0.42 } else { 0.48 };
                 canvas.quad(
                     [
                         Vec3::new(x, 0.0, z),
