@@ -1200,8 +1200,10 @@ test-granular-agarwal:
 			missing="$$missing $$t"; }; \
 	done; \
 	if [ -n "$$missing" ]; then echo "not stored:$$missing; make test-granular-agarwal again reruns only these"; exit 1; fi; \
-	$$bin --ignored --exact --nocapture wheel_c_on_medium_sand_errs_no_more_than_the_paper_mpm; \
-	$$bin --ignored --exact --nocapture grid_error_at_half_the_cell
+	failed=0; \
+	$$bin --ignored --exact --nocapture wheel_c_on_medium_sand_errs_no_more_than_the_paper_mpm || failed=1; \
+	$$bin --ignored --exact --nocapture grid_error_at_half_the_cell || failed=1; \
+	exit $$failed
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
