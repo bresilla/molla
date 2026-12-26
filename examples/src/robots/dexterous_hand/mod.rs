@@ -20,7 +20,7 @@ pub const SPEC: Spec = Spec {
     about: "Guided by touch: it turns a knob, then stops a weight from slipping.",
     look_for: "the patches on the fingertips light up where they press; four fingers let go one after another and take hold again while the others keep the knob; the steel weight starts to slip, and the grip rises until it stops.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.60, 3.25, 0.12),
+        start: camera([0.05, 0.165, 0.0], 0.66, 3.25, 0.12),
         rate: 0.015,
     },
     seconds: 21.0,

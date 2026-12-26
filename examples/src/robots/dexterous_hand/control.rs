@@ -275,7 +275,7 @@ impl Brain {
         let (fingers, patches) = body::anatomy();
         let open = opened(&fingers);
         let wrist = showing(errands[0].from);
-        let first = Vec3::new(errands[0].from.x - 0.030, 0.195, 0.0);
+        let first = between(&marks(&errands));
         let mut twin = RigidWorld::new()?;
         let mut model = body::insert(&mut twin, &fingers, &patches, wrist, &open, false)?;
         model.locate(&twin)?;
@@ -1145,22 +1145,12 @@ impl Brain {
         })
     }
 
-    /// Send the view on when a stage begins that takes the hand elsewhere.
+    /// Send the view on: to the next thing and its mark on letting go, back to all marks on
+    /// carrying.
     fn watch(&mut self) {
-        let errand = self.errands[self.errand];
-        let beside = |x: f64, up: f64| Vec3::new(x - 0.012, up, 0.0);
-        let (to, time) = match self.stage {
-            Stage::Over => (beside(errand.from.x, 0.130), 1.5),
-            Stage::Lift => (beside(errand.from.x, 0.160), 1.2),
-            Stage::Carry => (beside(errand.to.x, 0.135), 1.6),
-            Stage::Release => match self.errands.get(self.errand + 1) {
-                Some(next) => (beside(errand.to.lerp(next.from, 0.6).x, 0.205), 1.2),
-                None => {
-                    let marks: f64 = self.errands.iter().map(|e| e.to.x).sum();
-                    let middle = marks / self.errands.len() as f64;
-                    (beside(middle - 0.013, 0.180), 1.2)
-                }
-            },
+        let (to, time) = match (self.stage, self.errands.get(self.errand + 1)) {
+            (Stage::Release, Some(next)) => (between(&[next.from, next.to]), 1.5),
+            (Stage::Carry, _) => (between(&marks(&self.errands)), 1.6),
             _ => return,
         };
         self.glides.push(Glide {
@@ -1169,6 +1159,17 @@ impl Brain {
             to,
         });
     }
+}
+
+/// Where the things belong.
+fn marks(errands: &[Errand]) -> Vec<Vec3> {
+    errands.iter().map(|errand| errand.to).collect()
+}
+
+/// Point to look at so that `places` stand a little right of the middle, above the value panel.
+fn between(places: &[Vec3]) -> Vec3 {
+    let sum: f64 = places.iter().map(|p| p.x).sum();
+    Vec3::new(sum / places.len() as f64 - 0.020, 0.165, 0.0)
 }
 
 /// Angle of a finger before a turn: reached back, the thumb twice as far as the fingers.
@@ -1230,7 +1231,7 @@ mod tests {
         brain
     }
 
-    /// Stages at the times of the scene; the camera stands 0.6 m away.
+    /// Stages at the times of the scene; the camera stands 0.66 m away.
     #[test]
     fn the_view_follows_the_work_without_a_jolt() {
         let errand = |from: f64, to: f64| Errand {
@@ -1265,10 +1266,16 @@ mod tests {
         }
         for (i, p) in seen.windows(4).enumerate() {
             let change = p[3] - p[2] * 3.0 + p[1] * 3.0 - p[0];
-            let jolt = change.length() / (dt * dt * 0.6);
+            let jolt = change.length() / (dt * dt * 0.66);
             assert!(jolt < 0.25, "jolt {jolt} at frame {i}");
         }
-        assert!((seen[480].x + 0.162).abs() < 5e-3 && (seen[629].x - 0.045).abs() < 5e-3);
+        for (frame, x) in [(0, 0.05), (330, 0.05), (480, -0.095), (629, 0.05)] {
+            let at = seen[frame];
+            assert!(
+                at.distance(Vec3::new(x, 0.165, 0.0)) < 5e-3,
+                "{frame}: {at}"
+            );
+        }
     }
 
     #[test]

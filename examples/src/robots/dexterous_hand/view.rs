@@ -62,48 +62,45 @@ pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
 
 fn words(scene: &Scenario, canvas: &mut Canvas) {
     let brain = &scene.brain;
-    let thing = ["knob", "steel weight"][brain.errand];
-    let doing = match brain.stage {
+    let thing = ["knob", "weight"][brain.errand];
+    let slow = scene.slowdown() > 1.0;
+    canvas.reserve([LONGEST, "", ""]);
+    canvas.text(doing(brain.stage, thing, brain.slipping, slow));
+    let (touching, lifted) = match brain.stage {
+        Stage::Show | Stage::Over | Stage::Down | Stage::Away | Stage::Rest => (false, false),
+        Stage::Close | Stage::Squeeze => (true, false),
+        _ => (true, true),
+    };
+    let value = |known: bool, force: f64| match known {
+        true => format!("{} N", newtons(force)),
+        false => "    -".to_string(),
+    };
+    let grip = value(touching, scene.shown.iter().sum());
+    canvas.text(format!("grip         {grip}"));
+    let load = value(lifted, brain.load.max(0.0));
+    canvas.text(format!("weight felt  {load}"));
+}
+
+/// Longest line of the value panel.
+const LONGEST: &str = "middle takes a new hold";
+
+/// What the hand is doing, in one short line.
+fn doing(stage: Stage, thing: &str, slipping: bool, slow: bool) -> String {
+    match stage {
         Stage::Show => "ready".to_string(),
         Stage::Over | Stage::Down => format!("reaching for the {thing}"),
-        Stage::Close => "closing until the skin feels it".to_string(),
-        Stage::Squeeze => "light grip on all fingertips".to_string(),
-        Stage::Lift if brain.slipping => "SLIPPING: gripping tighter".to_string(),
+        Stage::Close => "feeling for contact".to_string(),
+        Stage::Squeeze => "light grip all round".to_string(),
+        Stage::Lift if slipping && slow => "SLIPS (half speed)".to_string(),
+        Stage::Lift if slipping => "SLIPS".to_string(),
+        Stage::Lift | Stage::Weigh if slow => "lifting (half speed)".to_string(),
         Stage::Lift | Stage::Weigh => format!("lifting the {thing}"),
-        Stage::Turn(_) => "turning it in the fingers".to_string(),
-        Stage::Regrasp(k) => format!("{} finger takes a new hold", NAMES[k]),
-        Stage::Carry => format!("carrying the {thing} to its mark"),
-        Stage::Lower => "lowering until the skin feels the floor".to_string(),
+        Stage::Turn(_) => format!("turning the {thing}"),
+        Stage::Regrasp(k) => format!("{} takes a new hold", NAMES[k]),
+        Stage::Carry => "moving it to its mark".to_string(),
+        Stage::Lower => "feeling for the floor".to_string(),
         Stage::Release | Stage::Away => "letting go".to_string(),
         Stage::Rest => "both set down".to_string(),
-    };
-    canvas.text(doing);
-    let longest = "lowering until the skin feels the floor";
-    canvas.reserve([longest, "", "", "", ""]);
-    let free = [
-        Stage::Show,
-        Stage::Over,
-        Stage::Down,
-        Stage::Away,
-        Stage::Rest,
-    ];
-    if free.contains(&brain.stage) {
-        return;
-    }
-    let grip: f64 = scene.shown.iter().sum();
-    canvas.text(format!("grip on it     {} N", newtons(grip)));
-    canvas.text(format!("weight felt    {:5.1} N", brain.load.max(0.0)));
-    if brain.errand == 0 {
-        let [felt, real] = [brain.felt, scene.score.turned].map(|a| a.to_degrees().round() as i32);
-        canvas.text(format!("turn felt      {felt:5} deg   true {real:3}"));
-    } else {
-        let friction = brain
-            .friction
-            .map_or("not known yet".to_string(), |m| format!("{m:5.2}"));
-        canvas.text(format!("friction felt  {friction}"));
-    }
-    if scene.slowdown() > 1.0 {
-        canvas.text("half speed");
     }
 }
 
@@ -409,4 +406,37 @@ fn sheet(scene: &Scenario) -> Panel {
     sheet.text(350, 658, "least grip that holds the steel", palette::ROSE);
     sheet.text(680, 658, "| slip felt", palette::CORAL);
     sheet.into_panel(format!("{} touch sensors", scene.shown.len()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_panel_line_is_longer_than_the_room_kept_for_it() {
+        let mut stages = vec![
+            Stage::Show,
+            Stage::Over,
+            Stage::Down,
+            Stage::Close,
+            Stage::Squeeze,
+            Stage::Lift,
+            Stage::Weigh,
+            Stage::Carry,
+            Stage::Lower,
+            Stage::Release,
+            Stage::Away,
+            Stage::Rest,
+        ];
+        stages.extend((0..FINGERS).flat_map(|k| [Stage::Turn(k), Stage::Regrasp(k)]));
+        for stage in stages {
+            for (slipping, slow) in [(false, false), (false, true), (true, false), (true, true)] {
+                for thing in ["knob", "weight"] {
+                    let line = doing(stage, thing, slipping, slow);
+                    assert!(line.len() <= LONGEST.len(), "{line}");
+                }
+            }
+        }
+        assert!("weight felt  ".len() + newtons(99.9).len() + 2 <= LONGEST.len());
+    }
 }
