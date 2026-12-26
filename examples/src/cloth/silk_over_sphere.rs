@@ -6,6 +6,13 @@ use molla_sim::{ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder
 use molla_solvers::vbd_air::Air;
 use molla_solvers::{Solver, VbdSolver};
 
+fn tune(name: &str, default: f64) -> f64 {
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
+}
+
 pub const SPEC: Spec = Spec {
     name: "silk_over_sphere",
     about: "Two sheets slide off two balls. Blue: hardly shears, like foil. Red: silk, which shears easily.",
@@ -47,7 +54,7 @@ const POST_RADIUS: f64 = 0.05;
 const OFFSET: Vec3 = Vec3::new(0.06, 0.08, 0.3);
 const DT: f64 = 1.0 / 60.0;
 const SUBSTEPS: usize = 4;
-const ITERATIONS: usize = 32;
+const ITERATIONS: u32 = 32;
 
 struct Silk {
     engine: Engine,
@@ -74,6 +81,13 @@ struct Sheet {
 
 fn build() -> Result<Box<dyn Scene>> {
     let engine = Engine::new_gpu()?;
+    let nodes = tune("NODES", f64::from(NODES)) as u32;
+    if std::env::var_os("TRACE").is_some() {
+        eprintln!(
+            "settings NODES {nodes} ITER {} SUB {SUBSTEPS}",
+            tune("ITER", f64::from(ITERATIONS)),
+        );
+    }
     let mut b = ModelBuilder::new();
     let sheet = |stiffness: f64, poisson: f64| -> Result<ClothMaterial> {
         let youngs = stiffness / THICKNESS;
@@ -91,15 +105,15 @@ fn build() -> Result<Box<dyn Scene>> {
             ball + OFFSET + Vec3::new(-SIDE / 2.0, BALL_RADIUS, -SIDE / 2.0),
             Vec3::X * SIDE,
             Vec3::Z * SIDE,
-            NODES,
-            NODES,
+            nodes,
+            nodes,
             material,
             RADIUS,
             WorldId(0),
         )?;
         b.set_cloth_mesh_self_collision(grid.mesh.index(), true);
         if grids.len() == 1 {
-            add_threads(&mut b, &grid, NODES, THREAD - 2.0 * SHEAR);
+            add_threads(&mut b, &grid, nodes, THREAD - 2.0 * SHEAR);
         }
         grids.push(grid);
         let shape =
@@ -128,7 +142,7 @@ fn build() -> Result<Box<dyn Scene>> {
             .map(|[a, b]| ([a, b], rest[a].distance(rest[b])))
             .collect();
         let first = grid.first as usize;
-        for p in &mut state.particle_q.host_mut()?[first..first + (NODES * NODES) as usize] {
+        for p in &mut state.particle_q.host_mut()?[first..first + (nodes * nodes) as usize] {
             let (x, z) = (p.x - ball.x, p.z);
             p.y += 0.01 * (5.0 * z + 2.0 * x).sin() + 0.006 * (9.0 * x - 3.0 * z).cos();
         }
@@ -151,7 +165,7 @@ fn build() -> Result<Box<dyn Scene>> {
     next.upload_to_device(&device, &queue)?;
     control.upload_to_device(&device, &queue)?;
     let solver = VbdSolver::new_gpu(&engine, &model)?
-        .with_iterations(ITERATIONS)
+        .with_iterations(tune("ITER", f64::from(ITERATIONS)) as usize)
         .with_substeps(SUBSTEPS)
         .with_stretch_limit_sweeps(0)
         .with_air(Air::new(Vec3::ZERO))
@@ -216,13 +230,21 @@ fn free_bias(model: &mut Model, grid: &ClothGrid) -> Result<()> {
 }
 
 impl Sheet {
-    /// Largest stretch along the threads.
-    fn thread_strain(&self, q: &[Vec3]) -> f64 {
-        self.edges
-            .iter()
-            .filter(|(ends, _)| along_thread(&self.grid, *ends))
-            .map(|&([a, b], rest)| q[a].distance(q[b]) / rest - 1.0)
-            .fold(0.0, f64::max)
+    /// Largest stretch along the threads, with its place in the sheet from 0 to 1 each way, and
+    /// largest stretch across them.
+    fn strains(&self, q: &[Vec3]) -> (f64, [f64; 2], f64) {
+        let (mut thread, mut node, mut bias) = (0.0, 0, 0.0);
+        for &([a, b], rest) in &self.edges {
+            let strain = q[a].distance(q[b]) / rest - 1.0;
+            if !along_thread(&self.grid, [a, b]) {
+                bias = f64::max(bias, strain);
+            } else if strain > thread {
+                (thread, node) = (strain, a - self.grid.first as usize);
+            }
+        }
+        let n = self.grid.nx as usize;
+        let place = [node % n, node / n].map(|i| i as f64 / (n - 1) as f64);
+        (thread, place, bias)
     }
 
     /// Smallest distance from the ball's surface to any triangle centre or node.
@@ -240,6 +262,7 @@ impl Sheet {
 
 impl Scene for Silk {
     fn step(&mut self, dt: f64) -> Result<()> {
+        let start = std::time::Instant::now();
         for _ in 0..(dt / DT).round() as usize {
             Solver::step(
                 &mut self.solver,
@@ -257,14 +280,34 @@ impl Scene for Silk {
         let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
         self.state.particle_q.download(&device, &queue)?;
         self.points = self.state.particle_q.host()?.to_vec();
+        let solved = start.elapsed().as_secs_f64();
+        let trace = std::env::var_os("TRACE").is_some();
         for sheet in &mut self.sheets {
-            let thread = sheet.thread_strain(&self.points);
+            let (thread, place, bias) = sheet.strains(&self.points);
             let gap = sheet.ball_gap(&self.points);
             sheet.worst_strain = sheet.worst_strain.max(thread);
             sheet.deepest_ball = sheet.deepest_ball.min(gap);
+            if trace {
+                eprintln!(
+                    "t {:5.2} thread {thread:7.4} at {place:.2?} bias {bias:7.4} gap {gap:8.5}",
+                    self.time
+                );
+            }
         }
         let crossed = crossings(&self.model, &self.points);
         self.crossing_frames += usize::from(crossed > 0);
+        if trace {
+            let stats = self.solver.read_stats()?;
+            eprintln!(
+                "t {:5.2} crossed {crossed} pairs {} residual {:.1} excess {:.3} over {} solve {solved:.2} s all {:.2} s",
+                self.time,
+                self.solver.last_soft_contact_count(),
+                stats.max_residual,
+                1e2 * stats.max_cap_excess,
+                stats.cap_violations,
+                start.elapsed().as_secs_f64()
+            );
+        }
         Ok(())
     }
 
@@ -311,7 +354,7 @@ impl Scene for Silk {
         canvas.text("                 foil     silk");
         canvas.text(row(
             "thread stretch",
-            &|s| 1e2 * s.thread_strain(&self.points),
+            &|s| 1e2 * s.strains(&self.points).0,
             "%",
         ));
         canvas.text(row("largest so far", &|s| 1e2 * s.worst_strain, "%"));
