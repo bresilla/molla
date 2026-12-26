@@ -278,7 +278,7 @@ impl Scene for WreckingBall {
         canvas.cuboid(
             Transform::from_translation(mast.with_y(0.1)),
             Vec3::new(0.6, 0.1, 0.5),
-            palette::GRAPHITE,
+            palette::AMBER,
         );
         canvas.ball(PIVOT, 0.09, palette::GRAPHITE);
         for (i, &link) in self.links.iter().enumerate() {
@@ -295,11 +295,11 @@ impl Scene for WreckingBall {
             };
             canvas.capsule(end(-1.0), end(1.0), LINK_RADIUS, color);
         }
-        canvas.ball(self.position(self.ball), BALL_RADIUS, palette::STEEL);
+        canvas.ball(self.position(self.ball), BALL_RADIUS, palette::VIOLET);
         let shades = [
-            palette::BRICK,
-            palette::mix(palette::BRICK, palette::SAND, 0.35),
-            palette::mix(palette::BRICK, palette::GRAPHITE, 0.25),
+            palette::CORAL,
+            palette::mix(palette::CORAL, palette::AMBER, 0.7),
+            palette::mix(palette::CORAL, palette::ROSE, 0.8),
         ];
         for (i, &block) in self.blocks.iter().enumerate() {
             let pose = self

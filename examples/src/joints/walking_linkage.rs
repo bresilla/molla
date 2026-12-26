@@ -317,7 +317,7 @@ impl Scene for WalkingLinkage {
         canvas.cuboid(
             body.compose(&Transform::from_translation(Vec3::Y * 0.3 * SCALE)),
             Vec3::new(0.075, 0.13, 0.14),
-            palette::GRAPHITE,
+            palette::SKY,
         );
         canvas.cylinder(
             at(0.0, 0.0, -4.0),
