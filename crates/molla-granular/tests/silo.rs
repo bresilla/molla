@@ -9,6 +9,9 @@
 //! zero within one cell (Staron, Lagree, Popinet 2014, EPJE 37:5, find
 //! `k = 0.56` grains for their mu(I) continuum); every width must lie on that
 //! law within the spread of its own flow rate over four parts of the window.
+//! `slot_discharge_follows_beverloo` spans 10 to 40 cells across at a 3 mm cell;
+//! `slots_of_thirteen_cells_or_more_follow_beverloo` runs new widths of 13 cells
+//! or more, one of them at a 2.25 mm cell.
 //!
 //! Run with `make test-granular-silo`.
 
@@ -17,15 +20,24 @@ use molla_granular::{
 };
 
 const CELL: f32 = 0.003;
+const DEPTH_CELLS: f32 = 4.0;
 const HALF_WIDTH: f32 = 0.16;
 const PLATE: f32 = 0.6;
 const PLATE_THICKNESS: f32 = 0.012;
 const FILL: f32 = 0.8;
-const DEPTH: f32 = 4.0 * CELL;
 const SAMPLE: f32 = 0.025;
 const WINDOW: (f32, f32) = (0.2, 0.7);
 const PARTS: usize = 4;
 const WIDTHS: [f32; 7] = [0.03, 0.04, 0.05, 0.06, 0.075, 0.09, 0.12];
+/// Slots of 13 cells or more, as `(width, cell)`, none of them among `WIDTHS`.
+const RESOLVED: [(f32, f32); 6] = [
+    (0.045, CELL),
+    (0.055, CELL),
+    (0.0675, CELL),
+    (0.0825, CELL),
+    (0.105, CELL),
+    (0.03, 0.00225),
+];
 
 /// Discharge through one slot, per m depth.
 struct Discharge {
@@ -55,20 +67,22 @@ fn spread(values: &[f32]) -> f32 {
     (values.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / (n - 1.0)).sqrt()
 }
 
-fn discharge(engine: &molla_compute::Engine, d: f32) -> Discharge {
+/// Discharge through a slot `d` wide at cells of `cell`, in a bin `DEPTH_CELLS` cells deep.
+fn discharge(engine: &molla_compute::Engine, d: f32, cell: f32) -> Discharge {
+    let depth = DEPTH_CELLS * cell;
     let top = PLATE + PLATE_THICKNESS + FILL + 0.02;
-    let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, DEPTH]);
-    cfg.cell_size = CELL;
+    let mut cfg = GranularConfig::new([-HALF_WIDTH, 0.0, 0.0], [HALF_WIDTH, top, depth]);
+    cfg.cell_size = cell;
     cfg.wall_friction = 0.0;
     cfg.floor_friction = 0.5;
-    cfg.max_particles = 1 << 20;
+    cfg.max_particles = 1 << 21;
     let material = GranularMaterial::dry_sand();
     let mut world = GranularWorld::new(engine, cfg, material).unwrap();
     let floor = PLATE + PLATE_THICKNESS;
     world
         .spawn_box(
             [-HALF_WIDTH, floor, 0.0],
-            [HALF_WIDTH, floor + FILL, DEPTH],
+            [HALF_WIDTH, floor + FILL, depth],
             MaterialId(0),
             0,
             [0.0; 3],
@@ -79,12 +93,12 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> Discharge {
     let plate = |side: f32| {
         Collider::new(
             ColliderShape::Box {
-                half_extents: [half, 0.5 * PLATE_THICKNESS, DEPTH],
+                half_extents: [half, 0.5 * PLATE_THICKNESS, depth],
             },
             [
                 side * (0.5 * d + half),
                 PLATE + 0.5 * PLATE_THICKNESS,
-                0.5 * DEPTH,
+                0.5 * depth,
             ],
         )
         .with_friction(0.5)
@@ -100,7 +114,7 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> Discharge {
                 .read_positions()
                 .unwrap()
                 .iter()
-                .filter(|p| p[1] < PLATE - 2.0 * CELL)
+                .filter(|p| p[1] < PLATE - 2.0 * cell)
                 .count();
             samples.push((t, out as f32));
         }
@@ -110,12 +124,12 @@ fn discharge(engine: &molla_compute::Engine, d: f32) -> Discharge {
     let mc = samples.iter().map(|s| s.1).sum::<f32>() / n;
     let stt: f32 = samples.iter().map(|s| (s.0 - mt) * (s.0 - mt)).sum();
     let stc: f32 = samples.iter().map(|s| (s.0 - mt) * (s.1 - mc)).sum();
-    let unit = material.density * cfg.particle_volume() / DEPTH;
+    let unit = material.density * cfg.particle_volume() / depth;
     let left = total - samples.last().unwrap().1;
     Discharge {
         flow: stc / stt * unit,
         scatter: spread(&part_rates(&samples, PARTS)) * unit,
-        fill_end: left * cfg.particle_volume() / (2.0 * HALF_WIDTH * DEPTH),
+        fill_end: left * cfg.particle_volume() / (2.0 * HALF_WIDTH * depth),
     }
 }
 
@@ -260,7 +274,10 @@ fn criterion_holds_the_law_offset_scatter_and_bin() {
 #[ignore = "needs a GPU adapter"]
 fn slot_discharge_follows_beverloo() {
     let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
-    let runs: Vec<Discharge> = WIDTHS.iter().map(|&d| discharge(&engine, d)).collect();
+    let runs: Vec<Discharge> = WIDTHS
+        .iter()
+        .map(|&d| discharge(&engine, d, CELL))
+        .collect();
     let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
     let rho = GranularMaterial::dry_sand().density;
     let bin = 2.0 * HALF_WIDTH;
@@ -288,5 +305,45 @@ fn slot_discharge_follows_beverloo() {
         free / CELL
     );
     let failures = beverloo_failures(&WIDTHS, &runs, bin);
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+#[test]
+#[ignore = "needs a GPU adapter"]
+fn slots_of_thirteen_cells_or_more_follow_beverloo() {
+    let engine = molla_granular::engine().expect("granular GPU tests need a GPU adapter");
+    let widths: Vec<f32> = RESOLVED.iter().map(|r| r.0).collect();
+    let runs: Vec<Discharge> = RESOLVED
+        .iter()
+        .map(|&(d, cell)| discharge(&engine, d, cell))
+        .collect();
+    let flows: Vec<f32> = runs.iter().map(|r| r.flow).collect();
+    let rho = GranularMaterial::dry_sand().density;
+    let bin = 2.0 * HALF_WIDTH;
+    let (d0, slope) = three_halves_line(&widths, &flows);
+    let coarse = RESOLVED.len() - 1;
+    let (d0_coarse, slope_coarse) = three_halves_line(&widths[..coarse], &flows[..coarse]);
+    println!(
+        "fit with the 3/2 exponent: offset {:.2} mm ({:.2} cells); {CELL} m cells only: {:.2} mm",
+        d0 * 1e3,
+        d0 / CELL,
+        d0_coarse * 1e3
+    );
+    for (&(d, cell), r) in RESOLVED.iter().zip(&runs) {
+        println!(
+            "D {d:.4} m at {cell} m cells ({:.1} across): {:.3} +- {:.3} kg/s per m depth, \
+             W / (rho sqrt(g) D^1.5) = {:.3}, off the 3/2 line {:+.3}, \
+             off the {CELL} m line {:+.3}, bin / D {:.2}, end fill / bin {:.2}",
+            d / cell,
+            r.flow,
+            r.scatter,
+            r.flow / (rho * 9.81f32.sqrt() * d.powf(1.5)),
+            r.flow - (slope * (d - d0)).powf(1.5),
+            r.flow - (slope_coarse * (d - d0_coarse)).powf(1.5),
+            bin / d,
+            r.fill_end / bin
+        );
+    }
+    let failures = beverloo_failures(&widths, &runs, bin);
     assert!(failures.is_empty(), "{failures:#?}");
 }
