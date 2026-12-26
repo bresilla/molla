@@ -295,6 +295,24 @@ which the passes accept up to \\( 10^{-7} \\). In the resting
 ten-row pyramid this happens in 1 of 3899 solves, at
 \\( 1.3 \cdot 10^{-8} \\).
 
+The pushed crate stacks check every step against the rounding of that
+floor, \\( 10^{-6} / 10^{-8} \cdot \varepsilon \cdot 10^{6} = 2.2 \cdot 10^{-8} \\):
+their redundant contact rows are held definite only by \\( R = 10^{-6} \\)
+of each row's mass response, a condition of \\( 10^{6} \\) for any sink,
+push or number of crates. The strict bound is larger by
+\\( \lambda_{max} / \mathrm{diag} \\) of the rows' mass response; the test
+holds the smaller number. No tolerance between \\( 10^{-24} \\) and
+\\( 10^{-16} \\) for Newton or \\( 10^{-10} \\) and \\( 10^{-8} \\) for the
+passes moves the worst residual of these stacks past
+\\( 2.2 \cdot 10^{-8} \\): solves that miss the tolerance stop on the stall
+rule near \\( 10^{-9} \\). What those changes move is how many pushes
+stall there, so the sweep of 30 pushes allows at most 14 above
+\\( 10^{-9} \\). That count takes a rate of 0.25 per push, above the 7 of
+30 measured here and the 6 of 52 and 7 of 50 of wider push series, and
+15 starts its \\( 10^{-3} \\) binomial tail. The pushes are fixed cases,
+not random draws, so the tail measures the spread rather than proving
+anything; the looser tolerances put 19 to 27 of 30 there.
+
 On the brick-wall debris islands the kept rates cut the Newton
 iterations per round by about two thirds. The kept force and the early
 stops halve what is left: from the strike to 4 s the cap rounds take
