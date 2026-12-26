@@ -183,6 +183,7 @@ impl Scene for ImpactLarge {
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }
+        canvas.reserve([""; 4]);
         if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }

@@ -681,7 +681,10 @@ impl Scene for Leaper {
                     ))
                 ));
             }
-            None => canvas.text("time in the air   run-up"),
+            None => {
+                canvas.text("time in the air   run-up");
+                canvas.text("landing           -");
+            }
         }
         let toll = self.tolls[i];
         let [push, air, land] = [toll.push, toll.air, toll.land].map(|part| {
@@ -691,9 +694,11 @@ impl Scene for Leaper {
                 "  - ".into()
             }
         });
-        canvas.text(format!(
-            "motor torque      push {push}   air {air}   landing {land}   of the limit"
-        ));
+        let torque = |push: &str, air: &str, land: &str| {
+            format!("motor torque      push {push}   air {air}   landing {land}   of the limit")
+        };
+        canvas.reserve([torque("100 %", "100 %", "100 %")]);
+        canvas.text(torque(&push, &air, &land));
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -451,9 +451,8 @@ impl Scene for Boat {
             1e3 * piston_height(STROKE, k, DEPTH),
             TAU / k
         ));
-        if let Some(period) = self.heave_period() {
-            canvas.text(format!("hull heaves every  {period:5.2} s"));
-        }
+        let heave = reading(self.heave_period(), 5, 2);
+        canvas.text(format!("hull heaves every  {heave} s"));
     }
 
     fn sample(&self) -> Result<Sample> {

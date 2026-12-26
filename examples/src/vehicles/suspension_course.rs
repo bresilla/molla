@@ -684,12 +684,11 @@ impl Scene for Course {
         ));
         let quarter = QuarterCar::new();
         let bounce = self.bounce_hz();
-        if bounce.is_finite() {
-            canvas.text(format!(
-                "body bounce   {bounce:4.2} Hz   predicted {:4.2} Hz",
-                quarter.ride_frequency()
-            ));
-        }
+        canvas.text(format!(
+            "body bounce   {} Hz   predicted {:4.2} Hz",
+            reading(Some(bounce).filter(|hz| hz.is_finite()), 4, 2),
+            quarter.ride_frequency()
+        ));
         if self.wave_speed.1 > 0 {
             let (body, travel) = quarter.gains(self.wave_hz());
             canvas.text(format!(
@@ -699,10 +698,10 @@ impl Scene for Course {
                 body * RIPPLE * 1e3,
                 travel * RIPPLE * 1e3
             ));
+        } else {
+            canvas.text("washboard     not reached yet");
         }
-        if self.airborne > 0.0 {
-            canvas.text(format!("in the air    {:4.2} s", self.airborne));
-        }
+        canvas.text(format!("in the air    {:4.2} s", self.airborne));
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         let side = self.side_on();

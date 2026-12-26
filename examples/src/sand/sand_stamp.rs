@@ -364,12 +364,8 @@ impl Scene for Stamps {
                 clipped(canvas, at, h, palette::VIOLET);
             }
         }
-        if self.deepest.is_finite() {
-            canvas.text(format!(
-                "pressed {:4.1} mm",
-                1e3 * (self.surface - self.deepest)
-            ));
-        }
+        let pressed = (self.surface - self.deepest).max(0.0);
+        canvas.text(format!("pressed {:4.1} mm", 1e3 * pressed));
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             let m = self.imprint(k);
             canvas.text(format!(
@@ -380,6 +376,7 @@ impl Scene for Stamps {
                 m.hi
             ));
         }
+        canvas.reserve([""; 4]);
         if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }

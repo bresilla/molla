@@ -622,6 +622,14 @@ pub fn plain_title(name: &str) -> String {
     words.join(" ")
 }
 
+/// `value` in `width` characters, or a dash in its place until there is one.
+pub fn reading(value: Option<f64>, width: usize, decimals: usize) -> String {
+    match value {
+        Some(value) => format!("{value:width$.decimals$}"),
+        None => format!("{:>width$}", "-"),
+    }
+}
+
 /// Laid-out lines with their colours, and the size of a card around them.
 type Lines = (Vec<(Arc<egui::Galley>, Color32)>, egui::Vec2);
 
@@ -708,6 +716,11 @@ impl Caption {
             size: egui::Vec2::ZERO,
             letters: f32::INFINITY,
         }
+    }
+
+    /// Width and height of the value panel so far (px).
+    pub fn panel_size(&self) -> [f32; 2] {
+        self.size.into()
     }
 
     /// Title box at the top left and the value panel with `hud` at the bottom left, up to `share`
@@ -898,6 +911,12 @@ mod tests {
 
     fn lines(widths: &[usize]) -> Vec<String> {
         widths.iter().map(|n| "x".repeat(*n)).collect()
+    }
+
+    #[test]
+    fn a_reading_is_as_wide_without_a_value_as_with_one() {
+        assert_eq!(reading(Some(-1.25), 6, 1), "  -1.2");
+        assert_eq!(reading(None, 6, 1), "     -");
     }
 
     #[test]

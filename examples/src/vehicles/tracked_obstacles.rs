@@ -423,12 +423,8 @@ impl Scene for Crossing {
             -roll.to_degrees()
         ));
         canvas.text(format!("sprocket torque  {torque:6.0} N m"));
-        if self.climbing() {
-            canvas.text(format!(
-                "weight on ramp   {:6.0} N m needed to climb steadily",
-                self.grade_torque()
-            ));
-        }
+        let ramp = self.climbing().then(|| self.grade_torque());
+        canvas.text(format!("ramp needs       {} N m", reading(ramp, 6, 0)));
         canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         canvas.camera = Some(crate::render::draw::Camera {
