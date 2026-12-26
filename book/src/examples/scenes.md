@@ -33,7 +33,7 @@ distance, and scenes draw ground markings at y = 0.
 print how much of the picture the subject fills, and `record` says how far to move the
 camera when the subject is small. Aim for at least half the picture height.
 
-Scenes are drawn in a pale studio on worn whitish tiles, fixed to the world. The tiles are 0.1 m,
+Scenes are drawn in a pale studio on whitish tiles, fixed to the world. The tiles are 0.1 m,
 1 m or 4 m wide, picked once per video from the camera distance; `canvas.tile =
 Some(tile::VEHICLE)` sets the size. `outdoor::slab` and `outdoor::patch` lay the tiles over
 terrain and paint them, `outdoor::tiled` puts them on steps, ramps and banks, and

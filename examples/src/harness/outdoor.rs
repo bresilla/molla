@@ -1,6 +1,6 @@
 //! Tiled ground beyond the level studio floor, chase cameras and machine parts.
 //!
-//! The studio lays worn whitish tiles at y = 0. `canvas.tile = Some(tile::VEHICLE)` sets their
+//! The studio lays whitish tiles at y = 0. `canvas.tile = Some(tile::VEHICLE)` sets their
 //! size, [`slab`] and [`patch`] lay them over terrain and paint them, and
 //! `tiled(canvas, |canvas| canvas.cuboid(..))` puts them on steps, ramps and banks.
 //! `canvas.relief = true` leaves out the level floor.

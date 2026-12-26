@@ -243,58 +243,28 @@ fn joint_sum(x: vec2<f32>, width: f32) -> vec2<f32> {
     let f = fract(x); let h = vec2<f32>(0.5*width);
     return floor(x)*width+min(f,h)+max(f-1.0+h,vec2<f32>(0.0));
 }
-// Integral from 0 to `x` of grime that falls off over `reach` from the tile borders, in tiles.
-fn grime_sum(x: vec2<f32>, reach: f32) -> vec2<f32> {
-    let f = fract(x); let far = exp(-1.0/reach);
-    return reach*(floor(x)*2.0*(1.0-far)+1.0-exp(-f/reach)+exp((f-1.0)/reach)-far);
-}
-// Tone of a tile: a slight spread, and one tile in six clearly greyer.
+// Slight tone of a tile, repeating after 64 tiles.
 fn tile_tone(id: vec2<f32>) -> f32 {
-    let h = hash(vec3<f32>(id,1.0));
-    return 0.10*(h-0.5)-0.15*f32(h > 0.83);
+    return 0.03*(hash(vec3<f32>(id-64.0*floor(id/64.0),1.0))-0.5);
 }
 struct Tiles { color: vec3<f32>, rough: f32 }
-// Worn industrial tiles painted `paint`: `p` in tiles with derivatives `px`, `py`. Joints and
-// grime are box filtered over the pixel, finer marks fade out before they reach pixel size. Marks
-// repeat after 64 tiles, across a joint.
+// Whitish tiles painted `paint`: `p` in tiles with derivatives `px`, `py`. The joints are
+// box filtered over the pixel.
 fn tiles(p: vec2<f32>, px: vec2<f32>, py: vec2<f32>, paint: vec3<f32>) -> Tiles {
-    let w = max(abs(px)+abs(py),vec2<f32>(1e-4)); let size = max(w.x,w.y);
-    let home = floor(p); let id = home-64.0*floor(home/64.0); let at = id+p-home;
+    let w = max(abs(px)+abs(py),vec2<f32>(1e-4));
+    let home = floor(p);
     let a = p-home-0.5*w; let b = p-home+0.5*w;
     let joints = clamp((joint_sum(b,0.007)-joint_sum(a,0.007))/w,vec2<f32>(0.0),vec2<f32>(1.0));
     let joint = joints.x+joints.y-joints.x*joints.y;
-    let rim = clamp((grime_sum(b,0.035)-grime_sum(a,0.035))/w,vec2<f32>(0.0),vec2<f32>(1.0));
-    let wide = clamp((grime_sum(b,0.13)-grime_sum(a,0.13))/w,vec2<f32>(0.0),vec2<f32>(1.0));
     // Tone of each tile, blended over the tiles a pixel straddles.
-    let low = fract((id+floor(a)+64.0)/64.0)*64.0; let high = fract((id+floor(b)+64.0)/64.0)*64.0;
+    let low = home+floor(a); let high = home+floor(b);
     let share = clamp((b-floor(b))/w,vec2<f32>(0.0),vec2<f32>(1.0));
     let tone = mix(
         mix(tile_tone(low),tile_tone(vec2<f32>(high.x,low.y)),share.x),
         mix(tile_tone(vec2<f32>(low.x,high.y)),tile_tone(high),share.x),share.y);
-    let calm = 1.0-smoothstep(0.4,1.2,size);
-    let patches = mix(0.5,value_noise(vec3<f32>(at*2.3,2.5)),1.0-smoothstep(0.15,0.45,size));
-    let smudge = mix(0.5,0.62*value_noise(vec3<f32>(at*8.0,5.5))+0.38*value_noise(vec3<f32>(at*27.0,6.5)),
-        1.0-smoothstep(0.02,0.09,size));
-    let grain = (value_noise(vec3<f32>(at*70.0,7.5))-0.5)*(1.0-smoothstep(0.005,0.014,size));
-    let turn = 6.2831853*hash(vec3<f32>(id,4.0));
-    let along = vec2<f32>(cos(turn),sin(turn));
-    let streak = value_noise(vec3<f32>(dot(at,along)*2.0,dot(at,vec2<f32>(-along.y,along.x))*34.0,9.5));
-    let scuff = smoothstep(0.76,0.92,streak)*smoothstep(0.55,0.75,patches)*(1.0-smoothstep(0.01,0.03,size));
-    // One corner of a few tiles is broken off.
-    let pick = hash(vec3<f32>(id,2.0));
-    let q = abs(p-home-vec2<f32>(f32(pick < 0.06),f32(pick < 0.03 || pick > 0.09)));
-    let cut = 0.03+0.07*hash(vec3<f32>(id,3.0))+0.07*(smudge-0.5)+0.03*grain;
-    let edge = max(0.8*size,0.002);
-    let chip = f32(pick < 0.12)*smoothstep(-edge,edge,cut-q.x-q.y)*(1.0-smoothstep(0.03,0.10,size));
-    let wear = smoothstep(0.15,0.80,0.55*patches+0.45*smudge);
-    let edges = max(rim.x,rim.y); let bands = max(wide.x,wide.y);
-    let corner = wide.x*wide.y;
-    let grime = clamp((0.15+0.75*wear)*(0.50*edges+0.22*bands)+(0.35+0.60*wear)*corner+0.10*wear*wear,0.0,0.85);
-    var color = linear(vec3<f32>(232.0,231.0,227.0))*(1.0+mix(-0.026,tone,calm)+0.10*(patches-0.5)+0.09*grain)*paint;
-    color = mix(color,linear(vec3<f32>(144.0,141.0,135.0))*mix(vec3<f32>(1.0),paint,0.6),grime+0.20*scuff);
-    color = mix(color,linear(vec3<f32>(120.0,117.0,112.0))*(0.7+0.6*smudge),0.9*chip);
-    color = mix(color,linear(vec3<f32>(128.0,126.0,122.0)),0.9*joint);
-    return Tiles(color,0.5+0.3*max(grime,max(chip,joint)));
+    let calm = 1.0-smoothstep(0.4,1.2,max(w.x,w.y));
+    let color = linear(vec3<f32>(232.0,231.0,227.0))*paint*(1.0+tone*calm);
+    return Tiles(mix(color,linear(vec3<f32>(176.0,175.0,170.0)),joint),0.5+0.3*joint);
 }
 struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2<f32> }
 @vertex fn backdrop_vertex(@builtin(vertex_index) i: u32) -> Backdrop {
@@ -363,8 +333,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
             else { lay = array<vec2<f32>,3>(at.xy,dpx.xy,dpy.xy); }
         }
         let size = camera.tiles.x;
-        let worn = tiles(lay[0]/size,lay[1]/size,lay[2]/size,color);
-        color = worn.color; rough = worn.rough;
+        let laid = tiles(lay[0]/size,lay[1]/size,lay[2]/size,color);
+        color = laid.color; rough = laid.rough;
     }
     if material >= 9.99 && material < 11.4 { rough = 0.34; }
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }

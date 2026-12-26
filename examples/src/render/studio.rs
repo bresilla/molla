@@ -675,7 +675,7 @@ struct View {
 /// Surroundings of a view: light, background and ground.
 #[derive(Clone, Copy, PartialEq)]
 enum Stage {
-    /// Pale sweep over a floor of worn tiles.
+    /// Pale sweep over a floor of whitish tiles.
     Studio,
     /// Black vacuum under a hard sun, without ground.
     Space,
