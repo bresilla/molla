@@ -143,6 +143,11 @@ Each scene adds its own invariants:
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
 
+In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
+the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
+friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
+limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
+
 ## Long scenes
 
 `twisted_bar` takes about 17 minutes of CPU time for its 12 s and `soft_gripper` about 17 for
@@ -161,6 +166,19 @@ damping is the same in every row, and the CPU times are from before the solver r
 
 At the same 10 sweeps per step, two shorter substeps cut the gain almost seven times. When a VBD
 scene of stiff or slender bodies gains energy, shorten the step before adding iterations.
+
+The solver's residual hardly shows this difference. `VbdStats` reports the largest unbalanced
+acceleration of any node at the end of a substep. Over the 0.8 s after release, with each run
+started from the same wound state, its rms (last substep of each step) and highest value are:
+
+| Substeps x iterations | Residual, rms | Residual, highest | Energy gain |
+|---|---|---|---|
+| 1 x 10 | 314 m/s^2 | 2244 m/s^2 | 0.41 % |
+| 2 x 5 (used) | 284 m/s^2 | 2621 m/s^2 | 0.061 % |
+| 4 x 3 | 255 m/s^2 | 3493 m/s^2 | 0.005 % |
+
+The energy gain falls about eighty times while the residual falls by a fifth and its highest value
+rises. Right after a sudden release, trust the energy check.
 
 The bar is 12.6 % too stiff at a quarter turn, nearly all of it from the mesh. A static solve of a
 small twist on the same linear tetrahedra gives, against Saint-Venant torsion:
