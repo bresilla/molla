@@ -11,6 +11,7 @@ mod orchard_model;
 mod orchard_sim;
 mod orchard_spray;
 
+use crate::harness::look::{overlay, palette};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
 
@@ -33,17 +34,17 @@ fn camera() -> draw::Camera {
     }
 }
 
-fn paint(ui: &mut egui::Ui, world: &Orchard, camera: &mut draw::Camera, waves: bool) {
+fn paint(ui: &mut egui::Ui, world: &Orchard, view: &mut draw::Camera, waves: bool) {
     let rect = ui.available_rect_before_wrap();
     let leaves = leafy_draw::instances(&world.leaves, &world.particles, &world.tree.model);
     let mut foliage = Vec::new();
     if world.spray.is_some() {
         foliage.extend(ag_drone::mesh(&world.drone));
-        foliage.extend(leaf_focus::beads(world, camera));
+        foliage.extend(leaf_focus::beads(world, view));
     } else {
-        foliage.extend(drone_asset::mesh(&world.drone, world.time()));
+        foliage.extend(drone_asset::mesh(&world.drone, palette::CORAL));
     }
-    branch_draw::paint_cinematic_leaves(ui, &world.tree.model, camera, foliage, leaves);
+    branch_draw::paint_cinematic_leaves(ui, &world.tree.model, view, camera(), foliage, leaves);
     if let Some(spray) = &world.spray {
         let points: Vec<_> = spray
             .parcels
@@ -64,11 +65,35 @@ fn paint(ui: &mut egui::Ui, world: &Orchard, camera: &mut draw::Camera, waves: b
                 ]
             })
             .collect();
-        studio::paint_spray(ui.painter(), camera, rect, &points);
+        studio::paint_spray(ui.painter(), view, rect, &points);
     }
     if waves {
-        studio::paint_vapor(ui.painter(), camera, rect, &world.air_paths, world.time());
+        studio::paint_vapor(ui.painter(), view, rect, &world.air_paths, world.time());
     }
+}
+
+/// Title, values and clock over the orchard; the values make room for a leaf close-up.
+fn boxes(painter: &egui::Painter, rect: egui::Rect, world: &Orchard, close: bool) {
+    let (title, about) = if world.spray.is_some() {
+        (
+            "Orchard spraying",
+            "A spray drone stops over each tree and wets its leaves.",
+        )
+    } else {
+        (
+            "Drone orchard",
+            "The air under a drone moves the leaves of the trees below it.",
+        )
+    };
+    let mut values = Vec::new();
+    if !close {
+        values.push(format!("leaves on the trees {:6}", world.attached()));
+        if let Some(spray) = &world.spray {
+            let wet = spray.wet_litres.iter().filter(|l| **l > 0.0).count();
+            values.push(format!("wet leaves          {wet:6}"));
+        }
+    }
+    overlay(painter, rect, title, about, &values, world.time());
 }
 
 fn report(
@@ -725,6 +750,8 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                 |ui| {
                     let rect = ui.available_rect_before_wrap();
                     paint(ui, &world, &mut camera, show_airflow);
+                    let close = focuses.iter().any(|f| f.weights(world.time()).1 > 0.5);
+                    boxes(ui.painter(), rect, &world, close);
                     for f in &focuses {
                         leaf_focus::overlay(ui.painter(), rect, &camera, &world, f);
                     }
