@@ -1,13 +1,14 @@
 //! Targets of a world of `VectorizedArmEnv` beside other worlds.
 
+use molla_math::Vec3;
 use molla_solvers::{ArmEnvConfig, VectorizedArmEnv};
 
-fn worlds(count: usize) -> VectorizedArmEnv {
-    VectorizedArmEnv::new_cpu(ArmEnvConfig {
-        num_envs: count,
+fn config(num_envs: usize, seed: u64) -> ArmEnvConfig {
+    ArmEnvConfig {
+        num_envs,
+        seed,
         ..Default::default()
-    })
-    .unwrap()
+    }
 }
 
 /// Restart one world.
@@ -16,46 +17,58 @@ fn restart(env: &mut VectorizedArmEnv, world: usize) {
     env.reset_masked(&mask).unwrap();
 }
 
-/// Bits of the first three targets of world 0, and of the first target of the last world.
-const RECORDED: [(usize, [[u64; 3]; 4]); 3] = [
-    (
-        1,
-        [
-            [0x3ff27fadddbcf008, 0x3fd8bafc7cab5a84, 0x3feac0a71f2876e9],
-            [0x3fee8f82eace9063, 0xbfb0a7ba835aea5a, 0xbf5778825ba14080],
-            [0x3ff2ad750cd964aa, 0x3fe5c6875428cabf, 0x3fe16abdeee10255],
-            [0x3ff27fadddbcf008, 0x3fd8bafc7cab5a84, 0x3feac0a71f2876e9],
-        ],
-    ),
-    (
-        3,
-        [
-            [0x3fee8f82eace9063, 0xbfb0a7ba835aea5a, 0xbf5778825ba14080],
-            [0x3ff08fc43d48195a, 0x3fdd14200d4718ce, 0x3fe9d44b3bac3c72],
-            [0x3ff169e8bc6b25b9, 0x3fcc3dd032471ad7, 0x3fd1c65595a300d3],
-            [0x3ff2ad750cd964aa, 0x3fe5c6875428cabf, 0x3fe16abdeee10255],
-        ],
-    ),
-    (
-        64,
-        [
-            [0x3feefc0313105b28, 0xbfe5e9336805e4ee, 0x3fe7227272e78c8c],
-            [0x3fecb6240cfb988a, 0x3fd9c27628fbe0f1, 0xbf8de88cbbb80d90],
-            [0x3ff379b2a53c973d, 0xbfe3e4bda544db3f, 0x3fe366bd89665675],
-            [0x3ff12946c137dd50, 0x3fce7b84f692d2fc, 0x3fe1d393e1ddd3c4],
-        ],
-    ),
-];
+/// Targets of world 0 over nine episodes; with `busy` the last world restarts between them.
+fn targets_of_the_first_world(mut env: VectorizedArmEnv, busy: bool) -> Vec<Vec3> {
+    let last = env.num_envs() - 1;
+    let mut targets = vec![env.goals()[0]];
+    for _ in 0..8 {
+        if busy {
+            restart(&mut env, last);
+        }
+        restart(&mut env, 0);
+        targets.push(env.goals()[0]);
+    }
+    targets
+}
+
+fn on_cpu(count: usize, seed: u64, busy: bool) -> Vec<Vec3> {
+    let env = VectorizedArmEnv::new_cpu(config(count, seed)).unwrap();
+    targets_of_the_first_world(env, busy)
+}
 
 #[test]
-fn targets_match_the_recorded_bits() {
-    for (count, [first, second, third, last]) in RECORDED {
-        let mut env = worlds(count);
-        let bits = |env: &VectorizedArmEnv, w: usize| env.goals()[w].to_array().map(f64::to_bits);
-        assert_eq!(bits(&env, count - 1), last, "{count} worlds, last");
-        for (episode, recorded) in [first, second, third].into_iter().enumerate() {
-            assert_eq!(bits(&env, 0), recorded, "{count} worlds, episode {episode}");
-            restart(&mut env, 0);
-        }
+fn a_world_keeps_its_targets_beside_quiet_worlds() {
+    let alone = on_cpu(1, 0, false);
+    assert_eq!(alone, on_cpu(64, 0, false));
+    assert_eq!(alone, on_cpu(10_000, 0, false));
+}
+
+#[test]
+fn a_world_keeps_its_targets_when_a_neighbour_restarts() {
+    let alone = on_cpu(1, 0, false);
+    assert_eq!(alone, on_cpu(64, 0, true));
+    assert_eq!(alone, on_cpu(10_000, 0, true));
+}
+
+#[test]
+fn another_seed_gives_other_targets() {
+    let (one, other) = (on_cpu(1, 0, false), on_cpu(1, 1, false));
+    assert!(one.iter().zip(&other).all(|(a, b)| a != b));
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "needs a real wgpu adapter"]
+fn the_gpu_gives_the_targets_of_the_cpu() {
+    use molla_compute::Engine;
+
+    let engine = Engine::new_gpu().expect("GPU adapter");
+    let mut cpu = VectorizedArmEnv::new_cpu(config(64, 7)).unwrap();
+    let mut gpu = VectorizedArmEnv::new_gpu(engine, config(64, 7)).unwrap();
+    for world in [0, 63, 0, 5] {
+        assert_eq!(cpu.goals(), gpu.goals());
+        restart(&mut cpu, world);
+        restart(&mut gpu, world);
     }
+    assert_eq!(cpu.goals(), gpu.goals());
 }

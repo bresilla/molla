@@ -11,7 +11,6 @@ use crate::math::{Mat3, Quat, Real, Transform, Vec3};
 use crate::sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State, eval_fk};
 use crate::{
     ArmController, ArmPdConfig, BatchIkConfig, FeatherstoneSolver, IkTarget, Solver, WorldResetter,
-    halton,
 };
 
 const ARM_DOFS: usize = 7;
@@ -55,6 +54,8 @@ impl Default for ArmActionMode {
 #[derive(Clone, Debug)]
 pub struct ArmEnvConfig {
     pub num_envs: usize,
+    /// Picks the targets: target `n` of world `i` depends on `seed`, `i` and `n` only.
+    pub seed: u64,
     pub dt: Real,
     pub control_decimation: usize,
     pub max_episode_steps: u32,
@@ -73,6 +74,7 @@ impl Default for ArmEnvConfig {
     fn default() -> Self {
         Self {
             num_envs: 100,
+            seed: 0,
             dt: 1.0 / 240.0,
             control_decimation: 4,
             max_episode_steps: 200,
@@ -116,7 +118,8 @@ pub struct VectorizedArmEnv {
     goals: Vec<Vec3>,
     goal_rots: Vec<Quat>,
     episode_steps: Vec<u32>,
-    reset_epoch: u32,
+    /// Targets drawn so far in each world.
+    targets_drawn: Vec<u32>,
     target_scratch: Vec<IkTarget>,
     q_target_scratch: Vec<Real>,
     #[cfg(feature = "gpu")]
@@ -151,7 +154,7 @@ impl VectorizedArmEnv {
             goals: vec![Vec3::ZERO; cfg.num_envs],
             goal_rots: vec![Quat::IDENTITY; cfg.num_envs],
             episode_steps: vec![0; cfg.num_envs],
-            reset_epoch: 1,
+            targets_drawn: vec![0; cfg.num_envs],
             target_scratch: Vec::with_capacity(cfg.num_envs),
             q_target_scratch: vec![0.0; cfg.num_envs * ARM_DOFS],
             cfg,
@@ -226,7 +229,7 @@ impl VectorizedArmEnv {
             goals: vec![Vec3::ZERO; cfg.num_envs],
             goal_rots: vec![Quat::IDENTITY; cfg.num_envs],
             episode_steps: vec![0; cfg.num_envs],
-            reset_epoch: 1,
+            targets_drawn: vec![0; cfg.num_envs],
             target_scratch: Vec::with_capacity(cfg.num_envs),
             q_target_scratch: vec![0.0; cfg.num_envs * ARM_DOFS],
             cfg,
@@ -533,9 +536,7 @@ impl VectorizedArmEnv {
 
     /// Shares (0 to 1) of the joint ranges at which the next target of `world` lies.
     fn next_target_shares(&self, world: usize) -> [Real; ARM_DOFS] {
-        let primes = [2u32, 3, 5, 7, 11, 13, 17];
-        let idx = self.reset_epoch.wrapping_mul(self.cfg.num_envs as u32 + 1) + world as u32 + 1;
-        primes.map(|prime| halton(idx, prime))
+        target_shares(self.cfg.seed, world as u32, self.targets_drawn[world])
     }
 
     fn sample_goals_for_mask(&mut self, mask: &[bool]) {
@@ -553,9 +554,34 @@ impl VectorizedArmEnv {
             let tf = chain.fk(Transform::IDENTITY, Vec3::ZERO, &q);
             self.goals[w] = tf.position;
             self.goal_rots[w] = tf.rotation;
+            self.targets_drawn[w] = self.targets_drawn[w].wrapping_add(1);
         }
-        self.reset_epoch = self.reset_epoch.wrapping_add(1);
     }
+}
+
+/// Random bits of a counter: the pcg4d hash of Jarzynski and Olano, on `u32` only.
+fn pcg4d(counter: [u32; 4]) -> [u32; 4] {
+    let mut v = counter.map(|c| c.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+    let mix = |v: &mut [u32; 4]| {
+        for (to, a, b) in [(0, 1, 3), (1, 2, 0), (2, 0, 1), (3, 1, 2)] {
+            v[to] = v[to].wrapping_add(v[a].wrapping_mul(v[b]));
+        }
+    };
+    mix(&mut v);
+    v = v.map(|c| c ^ (c >> 16));
+    mix(&mut v);
+    v
+}
+
+/// Shares (0 to 1) of the joint ranges at which target number `draw` of `world` lies.
+fn target_shares(seed: u64, world: u32, draw: u32) -> [Real; ARM_DOFS] {
+    let key = pcg4d([seed as u32, (seed >> 32) as u32, world, draw]);
+    let bits = [
+        pcg4d(key),
+        pcg4d([key[0], key[1], key[2], key[3].wrapping_add(1)]),
+    ]
+    .concat();
+    std::array::from_fn(|d| Real::from(bits[d]) / 4_294_967_296.0)
 }
 
 fn validate_cfg(cfg: &ArmEnvConfig) -> Result<()> {
@@ -621,4 +647,140 @@ fn repeat_home(num_envs: usize) -> Vec<Real> {
         out.extend_from_slice(&HOME_Q);
     }
     out
+}
+
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+
+    const RESTARTS: usize = 2000;
+    /// World counts, with `count + 1` divisible by a small prime in all but the last.
+    const COUNTS: [usize; 5] = [1, 3, 16, 64, 192];
+    /// Chi-square that a uniform draw passes with a chance below 1e-6: 10 bins and 9 degrees of
+    /// freedom, 100 cells and 99 degrees of freedom.
+    const BINS_LIMIT: Real = 45.0;
+    const CELLS_LIMIT: Real = 181.0;
+
+    /// Joint shares of the targets of world 0 over its restarts beside `count - 1` others.
+    fn draws(count: usize) -> Vec<[Real; ARM_DOFS]> {
+        let mut env = VectorizedArmEnv::new_cpu(ArmEnvConfig {
+            num_envs: count,
+            ..Default::default()
+        })
+        .unwrap();
+        let mask: Vec<bool> = (0..count).map(|w| w == 0).collect();
+        (0..RESTARTS)
+            .map(|_| {
+                let shares = env.next_target_shares(0);
+                env.sample_goals_for_mask(&mask);
+                shares
+            })
+            .collect()
+    }
+
+    fn chi_square(cells: &[usize]) -> Real {
+        let expected = RESTARTS as Real / cells.len() as Real;
+        let square = |&n: &usize| (n as Real - expected).powi(2) / expected;
+        cells.iter().map(square).sum()
+    }
+
+    fn bin(share: Real) -> usize {
+        ((10.0 * share) as usize).min(9)
+    }
+
+    /// Fails with every line of `worst` over its limit.
+    fn all_within(worst: Vec<(String, Real, bool)>) {
+        let red: Vec<String> = worst
+            .into_iter()
+            .filter(|(_, _, pass)| !pass)
+            .map(|(name, value, _)| format!("{name}: {value:.3}"))
+            .collect();
+        assert!(red.is_empty(), "\n{}", red.join("\n"));
+    }
+
+    #[test]
+    fn restarts_cover_the_range_of_every_joint() {
+        let mut lines = Vec::new();
+        for count in COUNTS {
+            let draws = draws(count);
+            for d in 0..ARM_DOFS {
+                let shares = || draws.iter().map(|s| s[d]);
+                let range = shares().fold(0.0, Real::max) - shares().fold(1.0, Real::min);
+                let name = format!("{count} worlds, joint {}, range covered", d + 1);
+                lines.push((name, range, range >= 0.9));
+            }
+        }
+        all_within(lines);
+    }
+
+    #[test]
+    fn restarts_spread_evenly_over_the_range_of_every_joint() {
+        let mut lines = Vec::new();
+        for count in COUNTS {
+            let draws = draws(count);
+            for d in 0..ARM_DOFS {
+                let mut bins = [0; 10];
+                draws.iter().for_each(|s| bins[bin(s[d])] += 1);
+                let value = chi_square(&bins);
+                let name = format!("{count} worlds, joint {}, chi-square", d + 1);
+                lines.push((name, value, value <= BINS_LIMIT));
+            }
+        }
+        all_within(lines);
+    }
+
+    #[test]
+    fn no_joint_follows_another() {
+        let mut lines = Vec::new();
+        for count in COUNTS {
+            let draws = draws(count);
+            for (a, b) in (0..ARM_DOFS).flat_map(|b| (0..b).map(move |a| (a, b))) {
+                let mut cells = [0; 100];
+                draws
+                    .iter()
+                    .for_each(|s| cells[10 * bin(s[a]) + bin(s[b])] += 1);
+                let value = chi_square(&cells);
+                let name = format!("{count} worlds, joints {} and {}, chi-square", a + 1, b + 1);
+                lines.push((name, value, value <= CELLS_LIMIT));
+            }
+        }
+        all_within(lines);
+    }
+
+    #[test]
+    fn the_hash_gives_its_fixed_values_for_every_target() {
+        for (counter, bits) in [
+            ([0; 4], [0x0f02_f829, 0x2d56_8769, 0x32b0_c43b, 0xd325_48ea]),
+            (
+                [1, 2, 3, 4],
+                [0x3622_cd16, 0xf114_71d8, 0xe110_9b3f, 0x02b9_4c2f],
+            ),
+            (
+                [u32::MAX; 4],
+                [0x974e_d892, 0xc015_dc67, 0x9f95_5760, 0xa1bb_a208],
+            ),
+            (
+                [0, 0, 1, 0],
+                [0x2eda_6c9d, 0x681d_2eed, 0x306c_117d, 0xb060_7dce],
+            ),
+            (
+                [0, 0, 0, 1],
+                [0x8d9e_ffe2, 0xa833_f3dc, 0x8246_b1b2, 0x58ab_6650],
+            ),
+        ] {
+            assert_eq!(pcg4d(counter), bits, "{counter:?}");
+        }
+    }
+
+    #[test]
+    fn seed_world_and_draw_each_give_other_targets() {
+        let base = target_shares(0, 0, 0);
+        for (seed, world, draw) in [(1, 0, 0), (1 << 32, 0, 0), (0, 1, 0), (0, 0, 1)] {
+            let other = target_shares(seed, world, draw);
+            assert!(
+                (0..ARM_DOFS).all(|d| base[d] != other[d]),
+                "{seed} {world} {draw}"
+            );
+        }
+    }
 }
