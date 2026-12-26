@@ -37,8 +37,20 @@ volumes, positive-slope friction.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights (exact-a.e. gradients; the
   measure-zero kinks at aligned-grid degeneracies are documented).
-  Candidates at 3·d̂ plus a global travel cap `α·max|p| ≤ d̂` make the
-  additive-CCD argument airtight: an unseen pair cannot reach contact.
+  The gradient and Hessian take the pairs within 3·d̂ at each iterate.
+  The CPU line search takes every pair within d̂ plus the spread of the
+  iterate's vertex steps, and bounds each pair's closing by the largest
+  difference between a step on one side and one on the other, so no
+  pair reaches contact unseen and a body or sheet moving as a whole is
+  never truncated: a box falling past cloth keeps free fall to 1e-6
+  over 1.5 s and cloth thrown at 25 m/s takes one Newton iteration a
+  step. The GPU still caps every vertex at `α·|p| ≤ d̂` per iterate,
+  which with its 12-iteration budget limits a step's travel to 12·d̂:
+  0.72 m/s at 60 steps a second. Open.
+- **Convergence report**: a step that ends at `max_newton_iters` or in
+  a stalled line search is counted in
+  `BarrierSolver::unconverged_steps`, with the final ‖∇E‖∞ over the
+  Newton scale in `last_residual` on both backends.
 - **Volumetric tets**: `½k_v(V−V₀)²` with exact volume gradients.
 - **Hard strain limiting**: the bound comes from *line-search
   truncation* (a limit crossing is a TOI); the strain barrier

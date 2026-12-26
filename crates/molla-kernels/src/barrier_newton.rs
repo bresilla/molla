@@ -136,6 +136,8 @@ pub struct BarrierGpuStats {
     pub min_gap: f32,
     pub energy: f32,
     pub hit_iter_cap: bool,
+    /// ‖∇E‖∞ over the Newton scale `mass_max·d̂` at the last evaluated iterate.
+    pub residual: f32,
 }
 
 pub struct BarrierNewtonGpu {
@@ -1184,9 +1186,10 @@ impl BarrierNewtonGpu {
         // is much looser than the f64 oracle's — f32 gradient noise
         // makes 1e-6-relative unreachable (measured: the solve stalls
         // at ~1e-2 relative and burns the full iteration budget).
-        let tol = self.params.newton_tol * (self.mass_max * self.params.dhat).max(1.0e-20);
+        let scale = (self.mass_max * self.params.dhat).max(1.0e-20);
+        let tol = self.params.newton_tol * scale;
 
-        for it in 0..newton_budget {
+        for it in 0..=newton_budget {
             // Rebuild the self-pair active set ON DEVICE, then
             // gradient + baseline energy/gap/grad_inf (α = 0 trial).
             self.write_uniforms(h, 0.0);
@@ -1234,10 +1237,15 @@ impl BarrierNewtonGpu {
                 ));
             }
             stats.min_gap = stats.min_gap.min(gap0);
+            stats.residual = g_inf / scale;
             if g_inf <= tol {
                 stats.newton_iters = it;
                 stats.energy = e0;
                 return self.finish_step(h, stats);
+            }
+            if it == newton_budget {
+                stats.hit_iter_cap = true;
+                break;
             }
             stats.newton_iters = it + 1;
             self.run(&[("vertex_block", gv), ("vertex_block_invert", gv)]);
@@ -1329,9 +1337,6 @@ impl BarrierNewtonGpu {
             // WORSE, 0.114 → 0.187 m/s jitter). Stop at the floor.
             if (e0 - e_new).abs() <= 1.0e-5 * e0.abs().max(1.0e-12) {
                 break;
-            }
-            if it + 1 == newton_budget {
-                stats.hit_iter_cap = true;
             }
         }
         self.finish_step(h, stats)

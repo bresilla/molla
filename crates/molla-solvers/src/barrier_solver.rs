@@ -69,6 +69,12 @@ pub struct BarrierSolver {
     /// Conjugate-gradient iterations of the most recent step.
     pub last_cg_iters: usize,
     pub last_min_gap: Real,
+    /// Final Newton residual of the most recent step, ‖∇E‖∞ over the Newton scale; at or
+    /// below `params.newton_tol` when the step converged.
+    pub last_residual: Real,
+    /// Steps since construction or [`Self::reset`] that stopped at `max_newton_iters` or in
+    /// a stalled line search before their residual reached the tolerance.
+    pub unconverged_steps: usize,
     /// Obstacle provenance parallel to the shell's obstacle list.
     bindings: Vec<ObstacleBinding>,
     /// Treat every Model spring as a COLLISION edge (rod/chain scenes
@@ -105,6 +111,8 @@ impl BarrierSolver {
             last_newton_iters: 0,
             last_cg_iters: 0,
             last_min_gap: Real::INFINITY,
+            last_residual: 0.0,
+            unconverged_steps: 0,
             bindings: Vec::new(),
             springs_as_collision_edges: false,
             abd_bodies: Vec::new(),
@@ -131,6 +139,8 @@ impl BarrierSolver {
         self.last_newton_iters = 0;
         self.last_cg_iters = 0;
         self.last_min_gap = Real::INFINITY;
+        self.last_residual = 0.0;
+        self.unconverged_steps = 0;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
             gpu.sim = None;
@@ -596,6 +606,8 @@ impl BarrierSolver {
             self.last_newton_iters = stats.newton_iters;
             self.last_cg_iters = stats.cg_iters;
             self.last_min_gap = Real::from(stats.min_gap);
+            self.last_residual = Real::from(stats.residual);
+            self.unconverged_steps += usize::from(stats.hit_iter_cap);
             return Ok(());
         }
         if self.shell.is_none() {
@@ -794,6 +806,8 @@ impl BarrierSolver {
         self.last_newton_iters = stats.newton_iters;
         self.last_cg_iters = stats.cg_iters;
         self.last_min_gap = stats.min_gap;
+        self.last_residual = stats.residual;
+        self.unconverged_steps += usize::from(stats.hit_iter_cap);
         Ok(())
     }
 }

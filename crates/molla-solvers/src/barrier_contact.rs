@@ -242,6 +242,9 @@ pub struct BarrierStepStats {
     pub hit_iter_cap: bool,
     /// Conjugate-gradient iterations over every Newton iteration.
     pub cg_iters: usize,
+    /// Final ‖∇E‖∞ over the Newton scale `m_max·d̂`; a converged step ends at or below
+    /// `newton_tol`.
+    pub residual: Real,
 }
 
 /// CPU f64 barrier-Newton shell (phase-1 oracle).
@@ -729,12 +732,6 @@ impl BarrierShell {
         }
     }
 
-    /// Rebuild the self-contact candidate set at `x`: every
-    /// non-adjacent VT and EE pair within `3·d̂`. Combined with the
-    /// global travel cap `α·max|p| ≤ d̂` in the line search, a pair
-    /// OUTSIDE the margin can close at most 2·d̂ in one Newton step
-    /// and therefore can never reach contact unseen (3d̂ − 2d̂ = d̂ of
-    /// slack) — the additive-CCD safety argument.
     /// Same-rigid-body exclusion: an affine body's proxies are exactly
     /// ON its own surface triangles (face centres!) — internal pairs
     /// are meaningless and would report zero gaps.
@@ -787,12 +784,48 @@ impl BarrierShell {
         travel
     }
 
+    /// Every non-adjacent vertex-triangle and edge-edge pair within 3·d̂ at `x`.
     fn self_candidates(&self, x: &[Vec3]) -> Vec<SelfPair> {
         let bvh = self.shell_bvh(x);
         self.self_pairs_within(x, &bvh, 3.0 * self.params.dhat)
             .into_iter()
             .map(|(pair, _)| pair)
             .collect()
+    }
+
+    /// Every pair that can come within d̂ along `x + α·p` for α ≤ 1: no pair closes by more
+    /// than the spread of the steps `p` of the vertices that can form pairs, so the pairs
+    /// within d̂ plus that spread are all of them, and `pairs`, the 3·d̂ candidates at `x`,
+    /// already are when the spread is at most 2·d̂.
+    fn swept_pairs<'a>(
+        &self,
+        x: &[Vec3],
+        p: &[Vec3],
+        pairs: &'a [SelfPair],
+    ) -> std::borrow::Cow<'a, [SelfPair]> {
+        let (lo, hi) = p
+            .iter()
+            .zip(&self.travel)
+            .filter(|(_, travel)| **travel)
+            .fold(
+                (Vec3::splat(Real::INFINITY), Vec3::splat(Real::NEG_INFINITY)),
+                |(lo, hi), (q, _)| (lo.min(*q), hi.max(*q)),
+            );
+        let spread = if lo.x <= hi.x {
+            (hi - lo).length()
+        } else {
+            0.0
+        };
+        if spread <= 2.0 * self.params.dhat {
+            return std::borrow::Cow::Borrowed(pairs);
+        }
+        let bvh = self.shell_bvh(x);
+        std::borrow::Cow::Owned(
+            self.self_pairs_within(x, &bvh, self.params.dhat + spread)
+                .into_iter()
+                .map(|(pair, _)| pair)
+                .collect(),
+        )
     }
 
     /// Reduced mass of a pair's stencil (harmonic mean of the two
@@ -1241,52 +1274,38 @@ impl BarrierShell {
         let mut alpha: Real = 1.0;
         // (Pinned vertices never move — p is zero on their rows — so
         // their below-surface anchors cannot truncate the step.)
-        // Travel cap: no vertex of a possible self-contact pair moves more than d̂ in one
-        // accepted line-search step, so pairs outside the 3·d̂ margin stay outside d̂.
-        if !self.triangles.is_empty() {
-            let p_max = p
-                .iter()
-                .zip(&self.travel)
-                .filter(|(_, travel)| **travel)
-                .map(|(q, _)| q.length())
-                .fold(0.0, Real::max);
-            if p_max > 0.0 {
-                alpha = alpha.min(self.params.dhat / p_max);
-            }
-        }
         // HARD strain bound: truncate any step that would cross the
-        // limit. Conservative: |Δstrain| ≤ (|p_a| + |p_b|)/rest.
+        // limit. Conservative: |Δstrain| ≤ |p_b − p_a|/rest.
         if let Some(limit) = self.params.strain_limit {
             for s in &self.springs {
                 let len = (x[s.b as usize] - x[s.a as usize]).length();
                 let gap = limit - len / s.rest;
-                let rate = (p[s.a as usize].length() + p[s.b as usize].length()) / s.rest;
+                let rate = (p[s.b as usize] - p[s.a as usize]).length() / s.rest;
                 if rate > 0.0 && gap > 0.0 {
                     alpha = alpha.min(0.9 * gap / rate);
                 }
             }
         }
-        // Per-candidate conservative TOI: the pair gap can close at
-        // most at the summed max speeds of its two sides.
+        // Per-candidate conservative TOI over `pairs`, which must hold every pair that can
+        // come within d̂ along the step: a pair's gap closes at most by the largest
+        // difference between a step on one side and a step on the other.
         for pair in pairs {
             let (diff, _) = self.pair_geometry(pair, x);
             let gap = diff.length();
-            let closing = match *pair {
+            let (one, other): (&[u32], &[u32]) = match pair {
                 SelfPair::VertTri(v, t, _) => {
-                    let tri = self.triangles[t as usize];
-                    p[v as usize].length()
-                        + p[tri[0] as usize]
-                            .length()
-                            .max(p[tri[1] as usize].length())
-                            .max(p[tri[2] as usize].length())
+                    (std::slice::from_ref(v), &self.triangles[*t as usize][..])
                 }
-                SelfPair::EdgeEdge(ea, eb, _, _) => {
-                    let e1 = self.collision_edges[ea as usize];
-                    let e2 = self.collision_edges[eb as usize];
-                    p[e1[0] as usize].length().max(p[e1[1] as usize].length())
-                        + p[e2[0] as usize].length().max(p[e2[1] as usize].length())
-                }
+                SelfPair::EdgeEdge(ea, eb, _, _) => (
+                    &self.collision_edges[*ea as usize][..],
+                    &self.collision_edges[*eb as usize][..],
+                ),
             };
+            let closing = one
+                .iter()
+                .flat_map(|&i| other.iter().map(move |&j| (i, j)))
+                .map(|(i, j)| (p[i as usize] - p[j as usize]).length())
+                .fold(0.0, Real::max);
             if closing > 0.0 && gap > 0.0 {
                 alpha = alpha.min(0.9 * gap / closing);
             }
@@ -1657,14 +1676,13 @@ impl BarrierShell {
             .filter(|&(_, &pinned)| !pinned)
             .map(|(&m, _)| m)
             .fold(0.0, Real::max);
-        let tol = self.params.newton_tol * (m_max * self.params.dhat).max(1.0e-30);
+        let scale = (m_max * self.params.dhat).max(1.0e-30);
+        let tol = self.params.newton_tol * scale;
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
 
-        for it in 0..self.params.max_newton_iters {
-            // Fresh candidate set every iterate (IPC-style active set;
-            // the 3·d̂ margin + travel cap make between-rebuild motion
-            // safe).
+        for it in 0..=self.params.max_newton_iters {
+            // Fresh 3·d̂ candidate set every iterate for the gradient and Hessian.
             let pairs = self.self_candidates(&x);
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
@@ -1674,8 +1692,13 @@ impl BarrierShell {
                 .iter()
                 .map(|g| g.x.abs().max(g.y.abs()).max(g.z.abs()))
                 .fold(0.0, Real::max);
+            stats.residual = g_inf / scale;
             if g_inf <= tol {
                 stats.newton_iters = it;
+                break;
+            }
+            if it == self.params.max_newton_iters {
+                stats.hit_iter_cap = true;
                 break;
             }
             stats.newton_iters = it + 1;
@@ -1684,16 +1707,17 @@ impl BarrierShell {
             let (p, cg_iters) = self.pcg(&x, h, &pairs, &grad)?;
             stats.cg_iters += cg_iters;
 
-            // CCD-truncated Armijo backtracking.
-            let alpha_max = self.ccd_alpha(&x, &p, &pairs);
-            let e0 = self.energy(&x, &x_tilde, h, &pairs);
+            // CCD-truncated Armijo backtracking over every pair the step can bring within d̂.
+            let swept = self.swept_pairs(&x, &p, &pairs);
+            let alpha_max = self.ccd_alpha(&x, &p, &swept);
+            let e0 = self.energy(&x, &x_tilde, h, &swept);
             let slope: Real = grad.iter().zip(p.iter()).map(|(g, d)| g.dot(*d)).sum();
             finite_scalars(&[alpha_max, e0, slope], "line search scalars")?;
             let mut alpha = alpha_max;
             let mut accepted = false;
             for _ in 0..30 {
                 let x_try: Vec<Vec3> = (0..n).map(|i| x[i] + p[i] * alpha).collect();
-                let e_try = self.energy(&x_try, &x_tilde, h, &pairs);
+                let e_try = self.energy(&x_try, &x_tilde, h, &swept);
                 if e_try.is_finite() && e_try <= e0 + 1.0e-4 * alpha * slope {
                     x = x_try;
                     accepted = true;
@@ -1722,9 +1746,6 @@ impl BarrierShell {
                 g.min(self.min_self_gap(&x))
             };
             stats.min_gap = stats.min_gap.min(gap_now);
-            if it + 1 == self.params.max_newton_iters {
-                stats.hit_iter_cap = true;
-            }
         }
 
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x));
@@ -1853,7 +1874,8 @@ impl BarrierShell {
             .filter(|&(_, &pinned)| !pinned)
             .map(|(&m, _)| m)
             .fold(0.0, Real::max);
-        let tol = self.params.newton_tol * (m_max * self.params.dhat).max(1.0e-30);
+        let scale = (m_max * self.params.dhat).max(1.0e-30);
+        let tol = self.params.newton_tol * scale;
         let nb = self.affine_bodies.len();
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
@@ -1869,7 +1891,7 @@ impl BarrierShell {
             .map(|b| b.j_mat.inverse())
             .collect();
 
-        for it in 0..self.params.max_newton_iters {
+        for it in 0..=self.params.max_newton_iters {
             // Sync proxies from poses (exact — linear map).
             for (bi, body) in self.affine_bodies.iter().enumerate() {
                 let (p, a) = poses[bi];
@@ -1909,8 +1931,13 @@ impl BarrierShell {
                     g_inf = g_inf.max(col.x.abs().max(col.y.abs()).max(col.z.abs()));
                 }
             }
+            stats.residual = g_inf / scale;
             if g_inf <= tol {
                 stats.newton_iters = it;
+                break;
+            }
+            if it == self.params.max_newton_iters {
+                stats.hit_iter_cap = true;
                 break;
             }
             stats.newton_iters = it + 1;
@@ -2042,8 +2069,9 @@ impl BarrierShell {
             // ── unified CCD-truncated Armijo line search.
             let mut full_dir = vec![Vec3::ZERO; n];
             self.abd_expand(&dv, &dbody, &mut full_dir);
-            let alpha_max = self.ccd_alpha(&x, &full_dir, &pairs);
-            let e0 = self.energy(&x, &x_tilde, h, &pairs) + self.abd_energy(&poses, &body_tilde, h);
+            let swept = self.swept_pairs(&x, &full_dir, &pairs);
+            let alpha_max = self.ccd_alpha(&x, &full_dir, &swept);
+            let e0 = self.energy(&x, &x_tilde, h, &swept) + self.abd_energy(&poses, &body_tilde, h);
             let slope: Real = grad
                 .iter()
                 .zip(full_dir.iter())
@@ -2068,7 +2096,7 @@ impl BarrierShell {
                     .zip(dbody.iter())
                     .map(|((p, a), (dp, da))| (*p + *dp * alpha, *a + *da * alpha))
                     .collect();
-                let e_try = self.energy(&x_try, &x_tilde, h, &pairs)
+                let e_try = self.energy(&x_try, &x_tilde, h, &swept)
                     + self.abd_energy(&poses_try, &body_tilde, h);
                 if e_try.is_finite() && e_try <= e0 + 1.0e-4 * alpha * slope {
                     x = x_try;
@@ -2095,9 +2123,6 @@ impl BarrierShell {
                 g.min(self.min_self_gap(&x))
             };
             stats.min_gap = stats.min_gap.min(gap_now);
-            if it + 1 == self.params.max_newton_iters {
-                stats.hit_iter_cap = true;
-            }
         }
 
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x))
