@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
         start: camera([-0.005, 0.045, 0.06], 0.57, 3.15, 0.42),
         rate: 0.02,
     },
-    seconds: 9.2,
+    seconds: 10.4,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -37,6 +37,9 @@ const DRIVE: (f64, f64) = (2.4, 40.0);
 const SLUMP: (f64, f64) = (3.0, 6.0);
 /// Frames, one second, over which the craters and grains must have settled at the end.
 const SETTLED: usize = 30;
+/// Frames a flank is averaged over: the line through its slices jumps by a few tenths of a
+/// degree from one frame to the next, as the slices near the top are only a few grains wide.
+const AVERAGED: usize = 3;
 const COLORS: [Color32; 4] = [
     Color32::from_rgb(230, 201, 148),
     Color32::from_rgb(184, 143, 97),
@@ -327,11 +330,12 @@ impl Scene for Mounds {
         let reach = bottoms.iter().copied().fold(f64::NAN, f64::max);
         let (dry, damp) = (self.flank(0), self.flank(1));
         let spread = |i: usize| {
-            let (lo, hi) = self
-                .recent
-                .iter()
-                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), r| {
-                    (lo.min(r[i]), hi.max(r[i]))
+            let slopes: Vec<f64> = self.recent.iter().map(|r| r[i]).collect();
+            let (lo, hi) = slopes
+                .windows(AVERAGED)
+                .map(|w| w.iter().sum::<f64>() / w.len() as f64)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), s| {
+                    (lo.min(s), hi.max(s))
                 });
             if self.recent.len() < SETTLED {
                 f64::NAN
