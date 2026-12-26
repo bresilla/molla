@@ -1,5 +1,5 @@
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
+use crate::harness::soft;
 use molla_geometry::convex_cut::{CellFace, ConvexCell, FaceOrigin};
 use molla_solvers::strands::{Bond, BondMaterial, Fiber, Pin, StepConfig, StrandModel, step_cpu};
 
@@ -8,8 +8,8 @@ pub const SPEC: Spec = Spec {
     about: "A plank bridge drops from a V shape, sways and settles into a smooth hanging curve.",
     look_for: "the deck swings down from the V, sways, and settles into a smooth hanging curve whose sag matches the catenary of the same length.",
     view: View::Orbit {
-        start: camera([0.0, 1.7, 0.0], 7.6, 0.05, 0.14),
-        rate: 0.03,
+        start: camera([0.0, 1.6, 0.0], 8.6, 0.15, 0.14),
+        rate: -0.03,
     },
     seconds: 10.0,
     limits: Limits::DEFAULT,
@@ -245,9 +245,7 @@ impl Scene for RopeBridge {
         for (side, pose) in [-1.0, 1.0].into_iter().zip(self.decks) {
             let block = pose.position + Vec3::new(side * 0.6, -DECK_Y * 0.5 - THICK, 0.0);
             let half = Vec3::new(DECK_LEN * 0.5 + 0.6, DECK_Y * 0.5, WIDTH + 0.4);
-            outdoor::tiled(canvas, |canvas| {
-                canvas.cuboid(Transform::from_translation(block), half, outdoor::TILE);
-            });
+            soft::block(canvas, block, half, palette::SKY);
             for z in [-1.0, 1.0] {
                 let post = pose.position
                     + Vec3::new(-side * (DECK_LEN * 0.5 - 0.06), 0.0, z * (WIDTH + 0.05));

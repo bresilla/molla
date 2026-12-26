@@ -6,7 +6,7 @@ use molla_solvers::VbdSolver;
 
 pub const SPEC: Spec = Spec {
     name: "cantilever_beams",
-    about: "Five clamped beams, 2 to 40 MPa, fall under their own weight. Dots: the exact curve of a heavy beam.",
+    about: "Five clamped beams, from soft to stiff, fall under their own weight. Dots: the exact curve of a heavy beam.",
     look_for: "all five drop and bob, the softest slowest and deepest; each comes to rest along its own dotted curve.",
     view: View::Orbit {
         start: camera([0.1, 0.8, 0.18], 1.85, 0.62, 0.3),

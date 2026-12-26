@@ -1,5 +1,5 @@
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
+use crate::harness::soft;
 use molla_core::{BodyId, WorldId};
 use molla_geometry::CollisionPipeline;
 use molla_sim::{BodyParams, Contacts, Control, Model, ModelBuilder, State, TetMaterial};
@@ -7,10 +7,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "jelly_stairs",
-    about: "A jelly cube bounces down four steps and shoves a box along the floor",
+    about: "A jelly cube bounces down four steps and shoves a box along the floor.",
     look_for: "the jelly squashes and bounces on every step, hits the box and shoves it along the floor; the box slides and stops by friction without sinking or jumping. The jelly is a Neo-Hookean VBD cube of 5 by 5 by 5 nodes and 384 tets; the 4 kg box is a 6-DoF block of the same VBD sweep, held up by the collision pipeline's contacts.",
     view: View::Orbit {
-        start: camera([1.3, 0.45, 0.0], 3.0, -0.35, 0.3),
+        start: camera([1.45, 0.4, 0.0], 3.4, -0.35, 0.3),
         rate: 0.025,
     },
     seconds: 10.0,
@@ -246,9 +246,7 @@ impl Scene for JellyStairs {
     fn draw(&self, canvas: &mut Canvas) {
         for i in 0..STEPS {
             let (c, half) = step_box(i);
-            outdoor::tiled(canvas, |canvas| {
-                canvas.cuboid(Transform::from_translation(c), half, outdoor::TILE);
-            });
+            soft::block(canvas, c, half, palette::VIOLET);
         }
         canvas.surface(
             &self.points(),

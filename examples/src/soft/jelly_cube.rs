@@ -5,18 +5,22 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "jelly_cube",
-    about: "A soft jelly cube is dropped from 1.2 m, squashes on the floor, bounces and wobbles to rest.",
+    about: "A soft jelly cube drops 1.2 m, squashes, bounces and wobbles to rest.",
     look_for: "the cube squashes on impact, bounces, wobbles and settles; it keeps its volume and never sinks into the floor.",
     view: View::Orbit {
-        start: camera([0.0, 0.7, 0.0], 3.2, 0.6, 0.22),
+        start: camera([ASIDE[0], VIEW_Y[0], ASIDE[1]], 2.5, 0.6, 0.15),
         rate: 0.04,
     },
-    seconds: 10.0,
+    seconds: 6.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
 };
 
+/// Point the camera looks at: x and z, and its height at the start and after `PAN` seconds.
+const ASIDE: [f64; 2] = [-0.165, 0.113];
+const VIEW_Y: [f64; 2] = [0.95, 0.42];
+const PAN: f64 = 1.1;
 const NODES: u32 = 6;
 const SIDE: f64 = 0.5;
 const DROP: f64 = 1.2;
@@ -220,6 +224,9 @@ impl Scene for JellyCube {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let s = (self.time / PAN).min(1.0);
+        let height = VIEW_Y[0] + (VIEW_Y[1] - VIEW_Y[0]) * s * s * (3.0 - 2.0 * s);
+        canvas.focus = Some(Vec3::new(ASIDE[0], height, ASIDE[1]));
         let points = self.points();
         canvas.surface(
             &points,
