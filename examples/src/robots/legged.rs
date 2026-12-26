@@ -570,6 +570,8 @@ mod tests {
         assert!((into_cone(inside, 0.5, 100.0) - inside).length() < 1e-12);
         let outside = into_cone(Vec3::new(30.0, 10.0, 0.0), 0.5, 100.0);
         assert!((outside.x - 0.5 * outside.y).abs() < 1e-12);
+        let moved = Vec3::new(30.0, 10.0, 0.0) - outside;
+        assert!(moved.dot(outside).abs() < 1e-9, "{outside}");
         assert!((into_cone(outside, 0.5, 100.0) - outside).length() < 1e-12);
         assert_eq!(
             into_cone(Vec3::new(1.0, -10.0, 0.0), 0.5, 100.0),
