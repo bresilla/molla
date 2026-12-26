@@ -66,6 +66,21 @@ enum DispatchMode {
     Linearization,
 }
 
+/// Residual and stretch cap report of the GPU solve.
+#[derive(Copy, Clone, Debug, Default, PartialEq)]
+pub struct ClothSolveStats {
+    /// Residual (m/s²) of the last substep's last iteration.
+    pub residual: f32,
+    /// Largest such residual since the last read.
+    pub max_residual: f32,
+    /// Largest share of its cap by which a capped edge ended the last substep longer than it.
+    pub cap_excess: f32,
+    /// Largest such share since the last read.
+    pub max_cap_excess: f32,
+    /// Substeps since the last read whose cap excess passed the slack of 5e-3.
+    pub cap_violations: u32,
+}
+
 /// Stretch caps of a model held in the solve: per particle CSR and per cap dual state.
 struct StretchCapBuffers {
     /// Particle and cap counts the buffers were made for.
@@ -227,13 +242,17 @@ pub struct VbdClothKernel {
     pipe_stretch_limits: wgpu::ComputePipeline,
     pipe_cap_begin: wgpu::ComputePipeline,
     pipe_cap_update: wgpu::ComputePipeline,
+    pipe_cap_excess: wgpu::ComputePipeline,
+    pipe_cap_tally: wgpu::ComputePipeline,
     /// Stretch caps held in the solve, made for the model last stepped.
     stretch_caps: Option<StretchCapBuffers>,
     pipe_cable_begin: wgpu::ComputePipeline,
     pipe_cable_update: wgpu::ComputePipeline,
     /// Cable segment multipliers and the key of the model they were made for.
     cables: Option<(Option<CableBuffers>, (usize, usize, usize))>,
-    /// Residual bits of the last substep's last iteration and since the last read.
+    /// Residual bits of the last substep's last iteration and since the last read, cap
+    /// excess bits of the last substep and since the last read, and the substeps since the
+    /// last read whose cap excess passed the slack.
     solve_stats: wgpu::Buffer,
 
     layout_state: wgpu::BindGroupLayout,
@@ -466,13 +485,15 @@ impl VbdClothKernel {
         let pipe_stretch_limits = make_pipeline("project_stretch_limits");
         let pipe_cap_begin = make_pipeline("stretch_cap_begin");
         let pipe_cap_update = make_pipeline("stretch_cap_update");
+        let pipe_cap_excess = make_pipeline("stretch_cap_excess");
+        let pipe_cap_tally = make_pipeline("stretch_cap_tally");
         let pipe_cable_begin = make_pipeline("cable_stretch_begin");
         let pipe_cable_update = make_pipeline("cable_stretch_update");
         let solve_stats = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
                 label: Some("molla::vbd_cloth solve stats"),
-                size: 8,
+                size: 20,
                 usage: wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
@@ -610,6 +631,8 @@ impl VbdClothKernel {
             pipe_stretch_limits,
             pipe_cap_begin,
             pipe_cap_update,
+            pipe_cap_excess,
+            pipe_cap_tally,
             stretch_caps: None,
             pipe_cable_begin,
             pipe_cable_update,
@@ -749,18 +772,18 @@ impl VbdClothKernel {
         )
     }
 
-    /// Residual (m/s²) of the last substep's last iteration and the largest since the last
-    /// read, which clears it.
+    /// Residual and stretch cap report of the solve; the read clears the parts kept since
+    /// the last read.
     pub fn read_solve_stats(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(f32, f32)> {
+    ) -> Result<ClothSolveStats> {
         let staging = molla_core::gpu_create_buffer!(
             device,
             &wgpu::BufferDescriptor {
                 label: Some("molla::vbd_cloth solve stats staging"),
-                size: 8,
+                size: 20,
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }
@@ -768,8 +791,9 @@ impl VbdClothKernel {
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("molla::vbd_cloth solve stats readback"),
         });
-        encoder.copy_buffer_to_buffer(&self.solve_stats, 0, &staging, 0, 8);
+        encoder.copy_buffer_to_buffer(&self.solve_stats, 0, &staging, 0, 20);
         encoder.clear_buffer(&self.solve_stats, 4, Some(4));
+        encoder.clear_buffer(&self.solve_stats, 12, Some(8));
         queue.submit(std::iter::once(encoder.finish()));
         let slice = staging.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -786,7 +810,13 @@ impl VbdClothKernel {
         let words = bytemuck::cast_slice::<u8, u32>(&mapped).to_vec();
         drop(mapped);
         staging.unmap();
-        Ok((f32::from_bits(words[0]), f32::from_bits(words[1])))
+        Ok(ClothSolveStats {
+            residual: f32::from_bits(words[0]),
+            max_residual: f32::from_bits(words[1]),
+            cap_excess: f32::from_bits(words[2]),
+            max_cap_excess: f32::from_bits(words[3]),
+            cap_violations: words[4],
+        })
     }
 
     /// [`Self::dispatch`] that encodes `between` after the start and after every outer
@@ -2012,6 +2042,7 @@ impl VbdClothKernel {
         });
         if !residual_only {
             encoder.clear_buffer(&self.solve_stats, 0, Some(4));
+            encoder.clear_buffer(&self.solve_stats, 8, Some(4));
         }
         // Stage 20.3 — copy state_in's plasticity state into state_out
         // once at the top of the step. The plasticity kernel then
@@ -2222,6 +2253,10 @@ impl VbdClothKernel {
                     }
                 }
                 idx += stretch_batches.len();
+                if cap_count > 0 {
+                    dispatch(&mut pass, &self.pipe_cap_excess, cap_uniform, cap_count);
+                    dispatch(&mut pass, &self.pipe_cap_tally, cap_uniform, 1);
+                }
                 // Velocity recovery.
                 dispatch(&mut pass, &self.pipe_velocity, idx, particle_count_u);
                 idx += 1;

@@ -118,15 +118,23 @@ cotton at 150 g/m²) and bending near 1e-5 N m, both set through
 `ClothMaterial::neo_hookean(..).with_bending(..)`.
 
 **Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
-`rest (1 + c)`. On the CPU the cap holds inside the vertex solve as an
-augmented-Lagrangian inequality: each edge carries a tension `λ ≥ 0`
-and a penalty between `m/dt²` and `1000 m/dt²` that doubles while the
-edge is over its cap. After every iteration, `λ` gains a tenth of the
-penalty force. The penalty returns to `m/dt²` once the edge is slack.
-An overstretch present at the start of a substep is held to 90% of
-itself for that substep. `with_stretch_limit_sweeps(0)` turns off the
-projection after the solve. The GPU backend still uses only that
-projection.
+`rest (1 + c)`. On both backends the cap holds inside the vertex solve
+as an augmented-Lagrangian inequality: each edge carries a tension
+`λ ≥ 0` and a penalty between `m/dt²` and `300 m/dt²` that doubles
+while the edge is over its cap. After every iteration, `λ` gains a
+tenth of the penalty force. The penalty returns to `m/dt²` once the
+edge is slack. An overstretch present at the start of a substep is held
+to 70% of itself for that substep. `with_stretch_limit_sweeps(0)` turns
+off the projection after the solve.
+
+A cap the solve does not meet is reported, not hidden. `read_stats()`
+returns the share of its cap by which the worst capped edge ended the
+last substep past the cap (`cap_excess`), the largest such share since
+the last read (`max_cap_excess`), and the substeps that ended more than
+`CAP_SLACK` (0.5% of the cap) past it (`cap_violations`). A 1 m sheet
+of a 100 N/m membrane capped at 5% and hung by two corners ends 230 of
+240 substeps past its cap at one iteration a substep, at most 7.2%
+over it, and none at 12 iterations.
 
 **Air.** `with_air(Air::new(wind))` adds quadratic drag
 `−½ ρ A (C_n |u_n| u_n n + C_t |u_t| u_t)` on every triangle, where `u`
