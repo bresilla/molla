@@ -6,8 +6,8 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "orchard_wind",
-    about: "A gust front bends five young apple trees and tears off the ripe fruit.",
-    look_for: "the trees bow one after another as the front passes, ripe apples tear off and fall, and once the wind stops the wood of each tree shivers at 3 to 4 Hz, as its stiffness and mass give, while the apples left on it swing slower on their stems.",
+    about: "Wind bends five young apple trees; when it drops, they whip back and throw off their fruit.",
+    look_for: "the trees bow one after another as the front passes and hold their apples; where the wind drops, each tree whips back and its ripe apples tear off and fall; then the wood of each tree shivers at 3 to 4 Hz, as its stiffness and mass give, while the apples left on it swing slower on their stems.",
     view: View::Orbit {
         start: camera([0.0, 1.15, 0.0], 9.4, 0.34, 0.08),
         rate: -0.022,
