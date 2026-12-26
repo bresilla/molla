@@ -205,6 +205,8 @@ impl Scene for Pull {
                 |_, _| false,
                 |_, state, h, wrenches| tractor.drive(state, h, wrenches),
             )?;
+            self.tractor.track_forces(&self.world, h);
+            self.trailer.track_forces(&self.world, h);
             if let Some(power) = &self.tractor.vehicle.powertrain {
                 self.clutch.push(power.state.clutch_torque);
             }
@@ -232,8 +234,8 @@ impl Scene for Pull {
         self.marks.draw(canvas, 0.3);
         self.tractor.draw(&self.world, canvas, palette::LIME);
         self.trailer.draw(&self.world, canvas, palette::SKY);
-        self.tractor.draw_forces(&self.world, canvas, 1.0 / 6000.0);
-        self.trailer.draw_forces(&self.world, canvas, 1.0 / 6000.0);
+        self.tractor.draw_forces(canvas, 1.0 / 6000.0);
+        self.trailer.draw_forces(canvas, 1.0 / 6000.0);
         if let (Ok((hitch, _)), Ok((eye, _))) = (
             rigid::joint_anchors(&self.world, self.hitch),
             rigid::joint_anchors(&self.world, self.eye),
