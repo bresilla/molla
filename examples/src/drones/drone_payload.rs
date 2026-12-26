@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "drone_payload",
     about: "A quadrotor flies a 1 kg load on a 1.4 m rope through four gates, then stops dead.",
     look_for: "the load swings out in every turn and lags behind each change of speed; after the hard stop it swings below the hovering drone at a pendulum's period.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 0.5, 0.24)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 0.5, 0.24)),
     seconds: 20.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -369,7 +369,7 @@ impl Scene for Delivery {
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
+                target: self.chase.at * Vec3::new(0.35, 1.0, 0.35) - Vec3::Y * 0.7,
                 yaw: view.yaw - 0.03 * self.time,
                 ..view
             },
