@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "A fringe of 90 VBD cords is shaken from its rail; half of it sweeps over a ball.",
     look_for: "the fringe swings as one curtain, parts around the ball, and settles; the free cords swing at the period of a hanging chain and no cord gets longer.",
     view: View::Orbit {
-        start: camera([0.0, 1.0, 0.0], 3.1, 0.62, 0.12),
+        start: camera([0.05, 1.02, 0.0], 2.45, 0.5, 0.14),
         rate: 0.03,
     },
     seconds: 14.0,
@@ -189,13 +189,13 @@ impl Scene for Hair {
                 Vec3::new(0.0, 0.0, z),
                 Vec3::new(0.0, RAIL - 0.02, z),
                 0.022,
-                palette::GRAPHITE,
+                palette::STEEL,
             );
             canvas.cylinder(
                 Vec3::new(-0.2, RAIL - 0.02, z),
                 Vec3::new(0.2, RAIL - 0.02, z),
                 0.022,
-                palette::GRAPHITE,
+                palette::STEEL,
             );
             canvas.cylinder(
                 Vec3::new(x, RAIL + 0.01, side * end),
@@ -209,7 +209,7 @@ impl Scene for Hair {
             Vec3::new(BALL.x, 0.0, BALL.z),
             BALL - Vec3::Y * (BALL_RADIUS - 0.01),
             0.03,
-            palette::GRAPHITE,
+            palette::STEEL,
         );
         canvas.text(format!(
             "largest length error {:7.4} %",

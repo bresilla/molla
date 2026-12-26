@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A rope net catches four falling crates. VBD solves the ropes and the crates together.",
     look_for: "the net bags out under each crate, throws it up a little and holds all four in a sagging pocket; at rest the pull of the ties carries exactly the weight.",
     view: View::Orbit {
-        start: camera([0.0, 1.15, 0.0], 5.4, 0.5, 0.16),
+        start: camera([0.0, 1.4, 0.0], 4.0, 0.5, 0.4),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -216,9 +216,9 @@ impl Scene for NetCatch {
                 post * Vec3::new(1.0, 0.0, 1.0),
                 post + Vec3::Y * 0.05,
                 0.035,
-                palette::GRAPHITE,
+                palette::STEEL,
             );
-            canvas.cylinder(post, posts[(i + 1) % 4], 0.022, palette::GRAPHITE);
+            canvas.cylinder(post, posts[(i + 1) % 4], 0.022, palette::STEEL);
         }
         for &t in &self.ties {
             let rail = Vec3::new(

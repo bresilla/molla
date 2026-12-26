@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Five clamped beams, 2 to 40 MPa, fall under their own weight. Dots: the exact curve of a heavy beam.",
     look_for: "all five drop and bob, the softest slowest and deepest; each comes to rest along its own dotted curve.",
     view: View::Orbit {
-        start: camera([0.27, 0.86, 0.0], 2.5, 0.68, 0.17),
+        start: camera([0.3, 0.84, 0.05], 1.75, 0.62, 0.3),
         rate: 0.025,
     },
     seconds: 10.0,
@@ -136,7 +136,7 @@ impl Scene for Beams {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(-0.06, 0.5 * HEIGHT + 0.12, 0.0)),
             Vec3::new(0.06, 0.5 * HEIGHT + 0.12, 2.5 * SPACING + 0.02),
-            palette::GRAPHITE,
+            palette::STEEL,
         );
         for (k, beam) in self.beams.iter().enumerate() {
             let colour = palette::mix(palette::CORAL, palette::SKY, k as f64 / 4.0);
