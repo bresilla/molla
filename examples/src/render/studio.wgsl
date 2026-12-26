@@ -40,6 +40,24 @@ fn clip_position(world: vec3<f32>) -> vec4<f32> {
         (100.0*depth-5.0)/99.95,depth);
 }
 @vertex fn depth_vertex(v: Vertex) -> @builtin(position) vec4<f32> { return clip_position(v.position); }
+struct GrainInstance { @location(0) ball: vec4<f32>, @location(1) color: vec4<f32>, @location(2) sides: u32 }
+// World position and normal of a corner of a grain: a dome about the line of sight, shaded as a sphere.
+fn grain_geometry(index: u32, g: GrainInstance) -> array<vec3<f32>,2> {
+    let up = normalize(camera.eye.xyz-g.ball.xyz);
+    let level = cross(up,vec3<f32>(0.0,1.0,0.0));
+    let u = select(vec3<f32>(1.0,0.0,0.0),normalize(level),dot(level,level) > 1e-12);
+    if index%3u == 0u { return array<vec3<f32>,2>(g.ball.xyz+up*g.ball.w,up); }
+    let corner = min(index/3u+index%3u-1u,g.sides)%g.sides;
+    let angle = 6.2831853*(g.color.a+f32(corner)/f32(g.sides));
+    let out = u*cos(angle)+cross(up,u)*sin(angle);
+    return array<vec3<f32>,2>(g.ball.xyz+out*g.ball.w,out*0.94+up*0.34);
+}
+@vertex fn grain_shadow_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(light_position(grain_geometry(index,g)[0]),1.0);
+}
+@vertex fn grain_depth_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> @builtin(position) vec4<f32> {
+    return clip_position(grain_geometry(index,g)[0]);
+}
 fn project(world: vec3<f32>, normal: vec3<f32>, color: vec4<f32>, uv: vec2<f32>) -> Surface {
     var out: Surface;
     out.position = clip_position(world);
@@ -48,6 +66,10 @@ fn project(world: vec3<f32>, normal: vec3<f32>, color: vec4<f32>, uv: vec2<f32>)
     return out;
 }
 @vertex fn vertex(v: Vertex) -> Surface { return project(v.position,v.normal,v.color,v.uv); }
+@vertex fn grain_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> Surface {
+    let at = grain_geometry(index,g);
+    return project(at[0],at[1],vec4<f32>(g.color.rgb,10.0),vec2<f32>(0.0));
+}
 // Canonical leaf vertex: blade fraction t, lateral offset x (blade lengths), face ±1,
 // kind 0 blade / 1–3 petiole corners. Instances carry one leaf's pose and look.
 struct LeafVertex { @location(0) shape: vec4<f32> }

@@ -29,10 +29,7 @@ struct Player {
 impl Player {
     fn new(spec: &'static Spec) -> Result<Self> {
         let scene = (spec.build)()?;
-        let mut first = Canvas {
-            eye: Some(spec.view.eye(0.0)),
-            ..Canvas::default()
-        };
+        let mut first = Canvas::default();
         scene.draw(&mut first);
         let view = first
             .camera
@@ -73,10 +70,7 @@ impl Player {
 
     /// Draw the current state and move the camera on to it.
     fn shoot(&mut self) {
-        let mut canvas = Canvas {
-            eye: Some(self.spec.view.eye(self.time)),
-            ..Canvas::default()
-        };
+        let mut canvas = Canvas::default();
         self.scene.draw(&mut canvas);
         self.camera = self.operator.camera(self.spec, &canvas, self.time, 1.0);
         self.drawn = Some(canvas);
@@ -121,10 +115,7 @@ impl eframe::App for Player {
         }
         self.advance();
         let mut canvas = self.drawn.take().unwrap_or_else(|| {
-            let mut canvas = Canvas {
-                eye: Some(self.spec.view.eye(self.time)),
-                ..Canvas::default()
-            };
+            let mut canvas = Canvas::default();
             self.scene.draw(&mut canvas);
             canvas
         });

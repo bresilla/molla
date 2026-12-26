@@ -1,4 +1,5 @@
 //! Screen-space ambient occlusion: a depth pass of the solid geometry, then two fullscreen passes.
+use super::grains;
 use eframe::wgpu;
 
 /// Format of the visibility textures: ambient visibility and view depth.
@@ -18,6 +19,7 @@ struct Targets {
 
 pub struct Occlusion {
     depth_pipeline: wgpu::RenderPipeline,
+    grain_pipeline: wgpu::RenderPipeline,
     occlude: wgpu::RenderPipeline,
     smooth: wgpu::RenderPipeline,
     camera: wgpu::BindGroup,
@@ -101,32 +103,42 @@ impl Occlusion {
         surfaces: &wgpu::ShaderModule,
         vertices: &[wgpu::VertexBufferLayout<'_>],
         uniform: &wgpu::Buffer,
+        camera_layout: &wgpu::BindGroupLayout,
     ) -> Self {
-        let depth_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("occlusion depth"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: surfaces,
-                entry_point: Some("depth_vertex"),
-                compilation_options: Default::default(),
-                buffers: vertices,
-            },
-            primitive: wgpu::PrimitiveState {
-                cull_mode: Some(wgpu::Face::Back),
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: Default::default(),
-            fragment: None,
-            multiview_mask: None,
-            cache: None,
+            bind_group_layouts: &[Some(camera_layout)],
+            immediate_size: 0,
         });
+        let depth_pass = |entry, buffers: &[wgpu::VertexBufferLayout<'_>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(entry),
+                layout: Some(&depth_layout),
+                vertex: wgpu::VertexState {
+                    module: surfaces,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: None,
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let depth_pipeline = depth_pass("depth_vertex", vertices);
+        let grain_pipeline = depth_pass("grain_depth_vertex", &[grains::LAYOUT]);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ambient occlusion"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -158,7 +170,7 @@ impl Occlusion {
         let smooth = fullscreen("smooth_over");
         let camera = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("occlusion camera"),
-            layout: &depth_pipeline.get_bind_group_layout(0),
+            layout: camera_layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: uniform.as_entire_binding(),
@@ -167,6 +179,7 @@ impl Occlusion {
         let targets = Targets::new(device, &occlude, &smooth, uniform, [1, 1]);
         Self {
             depth_pipeline,
+            grain_pipeline,
             occlude,
             smooth,
             camera,
@@ -194,12 +207,13 @@ impl Occlusion {
         true
     }
 
-    /// Record the depth pass over the `solid` ranges of `vertices` and the occlusion passes.
+    /// Record the depth pass over the `solid` ranges of `vertices` and `grains`, then the occlusion passes.
     pub fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         vertices: &wgpu::Buffer,
         solid: &[std::ops::Range<u32>],
+        grains: grains::Batch,
     ) {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -220,6 +234,8 @@ impl Occlusion {
             for range in solid {
                 pass.draw(range.clone(), 0..1);
             }
+            pass.set_pipeline(&self.grain_pipeline);
+            grains.draw(&mut pass);
         }
         let passes = [
             (&self.occlude, &self.targets.scene, &self.targets.noisy),
