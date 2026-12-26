@@ -575,7 +575,7 @@ impl ArmApp {
             egui::Align2::LEFT_BOTTOM,
             "DRAG TARGET ORB IN 3D  |  DRAG BACKGROUND TO ORBIT  |  RIGHT-DRAG PAN  |  SCROLL ZOOM",
             egui::FontId::monospace(11.5),
-            Color32::from_gray(175),
+            Color32::from_gray(60),
         );
     }
 
