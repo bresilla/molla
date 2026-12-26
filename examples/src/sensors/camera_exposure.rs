@@ -160,8 +160,13 @@ fn config(camera: usize) -> TiledCameraConfig {
     }
 }
 
-/// Entry of the ray `o + t d` into a box: distance, face (axis * 2 + side) and normal.
+/// Entry of the ray `o + t d`, `d` of unit length, into a box: distance, face (axis * 2 + side) and
+/// normal. Rays that pass its bounding sphere are dropped first.
 fn enter(solid: &Solid, o: Vec3, d: Vec3) -> Option<(f64, usize, Vec3)> {
+    let reach = 1.0001 * solid.half.length_squared();
+    if (solid.pose.position - o).cross(d).length_squared() > reach {
+        return None;
+    }
     let (lo_o, lo_d) = (
         solid.pose.inverse_transform_point(o),
         solid.pose.rotation.inverse() * d,
