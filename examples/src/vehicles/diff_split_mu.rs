@@ -1,6 +1,5 @@
 use super::car_slalom::{car_driveline, car_spec};
 use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::{VehicleInput, WheelReadout};
 use molla_solvers::wheel_forces::FrictionGrid;
@@ -298,7 +297,7 @@ impl Scene for Split {
         canvas.focus = Some(Vec3::new(centre.x + 1.0, 0.5, centre.z));
         if let View::Fixed(view) = SPEC.view {
             let distance = 2.8 * (spread / n).sqrt() + 2.0;
-            outdoor::frame(canvas, crate::render::draw::Camera { distance, ..view });
+            canvas.camera = Some(crate::render::draw::Camera { distance, ..view });
         }
         for k in (0..10).step_by(2) {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;

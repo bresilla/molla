@@ -701,15 +701,12 @@ impl Scene for Course {
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
         let side = self.side_on();
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                distance: view.distance + 5.0 * side,
-                yaw: view.yaw * (1.0 - side),
-                pitch: view.pitch - 0.06 * side,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            distance: view.distance + 5.0 * side,
+            yaw: view.yaw * (1.0 - side),
+            pitch: view.pitch - 0.06 * side,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
