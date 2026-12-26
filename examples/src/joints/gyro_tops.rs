@@ -301,7 +301,7 @@ impl Scene for GyroTops {
             None => canvas.text("free body     waiting for two flips"),
         }
         canvas.text(format!(
-            "free body     angular momentum drift {:8.1e}",
+            "amber rod     its angular momentum, drift {:7.1e}",
             self.nut_drift
         ));
     }

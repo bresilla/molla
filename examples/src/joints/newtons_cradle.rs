@@ -7,7 +7,7 @@ pub const SPEC: Spec = Spec {
     about: "Three Newton's cradles started with one, two and three balls, with elastic impacts.",
     look_for: "as many balls leave as arrive, at the same speed, while the others stay still.",
     view: View::Orbit {
-        start: camera([0.0, 0.6, 0.0], 3.1, 0.3, 0.36),
+        start: camera([0.0, 0.53, 0.0], 3.2, 0.3, 0.36),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -191,7 +191,15 @@ impl Scene for NewtonsCradle {
                 let top = |x: f64| Vec3::new(x, PIVOT, z + side);
                 canvas.capsule(top(-reach), top(reach), 0.014, palette::STEEL);
                 for x in [-reach, reach] {
-                    canvas.capsule(top(x), top(x).with_y(0.05), 0.014, palette::STEEL);
+                    if side < 0.0 {
+                        canvas.capsule(top(x), top(x).with_y(0.05), 0.014, palette::STEEL);
+                        canvas.capsule(
+                            top(x),
+                            top(x) + Vec3::Z * (2.0 * RAIL),
+                            0.014,
+                            palette::STEEL,
+                        );
+                    }
                 }
             }
             for (i, &ball) in cradle.balls.iter().enumerate() {
