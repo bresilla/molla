@@ -18,6 +18,7 @@ pub mod checks;
 pub mod cloud;
 pub mod framing;
 pub mod gpu;
+pub mod landing;
 pub mod look;
 pub mod outdoor;
 pub mod panel;
@@ -118,6 +119,7 @@ pub trait Scene {
 #[allow(unused_imports)]
 pub mod prelude {
     pub use super::checks::{Check, Energy, Sample};
+    pub use super::landing::Landings;
     pub use super::look::{Canvas, palette};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
