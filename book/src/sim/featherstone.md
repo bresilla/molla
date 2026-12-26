@@ -120,9 +120,9 @@ Runge-Kutta steps:
 - **Cap:** 64 tried steps per substep. If they run out, or a ball or free
   joint turns more than half a turn in the substep, the Euler substep
   is kept and counted.
-- **Contact:** an articulation with contacts is refined like any other. Its
-  contacts are solved once, after the substep, from the velocity the refined
-  substep ends with.
+- **Contact:** contacts are solved once, after the substep, from the velocity
+  the refined substep ends with. While a contact loads the articulation, a
+  [second condition](#refinement-while-a-contact-holds) has to be met too.
 - **Counters:** `FeatherstoneSolver::refine_stats()` returns the substeps
   checked, refined and `exhausted`. A nonzero `exhausted` means part of
   the run is still plain Euler at rates it cannot follow: use a shorter
@@ -169,6 +169,65 @@ largest rise in the first column is 2.5 %.
 whips gains energy and can diverge. Exact contacts do not help: of 81 drops
 of the `chain_stairs` chain with plain Euler, 12 gain more than 3 J of its
 250 J on the way, up to 7.6 J, and 20 sink more than 10 mm into a step.
+
+#### Refinement while a contact holds
+
+The check sees the acceleration before the contacts are solved. For a leg that
+pushes against the floor this is not how the leg moves: without the floor its
+light links would swing through at once. Refining that swing gives wrong
+results, because the floor then has to undo it. So the rule is:
+
+- **A loaded contact holds the articulation:** the substep is refined only if
+  the error is also too large for the acceleration that comes from the motion
+  itself, the centripetal, Coriolis and gyroscopic terms. Loaded means that the
+  contact pushes at the start of the substep. A chain that glides above the
+  floor is not held.
+- **No loaded contact:** the full acceleration counts. It is the real one.
+
+A first strike belongs to the second case, since no contact is loaded before
+it. That matters: of 80 floors under the whipping chain, one gains 1.7 % of
+weight times length in the substep of the first strike when only the motion's
+own acceleration counts, and 0.2 % with the rule above.
+
+A leg of two links of 0.1 kg with 60 N m at the knee, at 1920 substeps per
+second:
+
+| | full acceleration only | with the rule | no refinement |
+|---|---|---|---|
+| Knee work over energy gained, pushing 10 kg up | 18.3 % | 3.1 % | 3.1 % |
+| Turn of the knee in 1.5 s, trunk fixed | 0.298 rad | 0.014 rad | 0.014 rad |
+
+In the `robot_leap` example the motor work in the push is off by 5.6 % with
+the full acceleration only, and by 0.11 % with the rule. At half and a quarter
+of the step it is 0.13 % and 0.14 %.
+
+The rule changes nothing for a chain with free joints, and a lot where joint
+torques act. Substeps of single articulations in three examples:
+
+| | Error too large for the full acceleration | of these with a loaded contact | of these not refined |
+|---|---|---|---|
+| `chain_stairs` | 5,090 | 4,993 | 0 |
+| `ragdoll_stairs` | 853 | 562 | 470 |
+| `robot_leap` | 581 | 552 | 552 |
+
+A likely reason, not tested separately: no torque acts in the chain's joints,
+so its fast motion is its own and both accelerations give nearly the same
+error. The ragdoll's joints have friction, the leap's have motors, and these
+torques make most of the error there.
+
+Known limits:
+
+- **A refined articulation that is held** does not move by exactly the substep
+  times its corrected velocity, as its contact rows assume. For a foot on a
+  slide with two links whirling on it, the difference is up to 86 % of the
+  substep times the change of velocity, 0.01 mm at 960 substeps per second. On
+  the 81 heights of `chain_stairs` it is 0.03 mm per contact and substep on
+  average and 1.2 mm at most. In `robot_leap` no substep is refined while a
+  foot is loaded, so there it is zero.
+- **Joint stops and loops** hold an articulation as well, but do not count as
+  contacts here: the full acceleration decides. A strongly driven link that
+  pushes against a joint stop or in a loop can therefore still show the wrong
+  work of the first column.
 
 ### Velocity in a contact row
 
