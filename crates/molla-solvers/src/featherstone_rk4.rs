@@ -1,4 +1,5 @@
 use super::activation::ActiveSet;
+use super::carry::Carried;
 use super::{JointEffort, apply_joint_equalities, clamp_joint_pos, clamp_or_passthrough};
 use super::{cpu_euler_step, integration, joint_type_from_u32};
 use crate::core::Result;
@@ -108,8 +109,68 @@ impl<'m> Stages<'_, 'm> {
                 joint_type_from_u32(kinds[j]),
                 JointType::Revolute | JointType::Prismatic
             ) {
-                (q[c], qd[d]) = clamp_joint_pos(q[c], qd[d], lower[d], upper[d]);
+                let (place, rate) = clamp_joint_pos(q[c], qd[d], lower[d], upper[d]);
+                q[c] = place;
+                if (upper[d] - lower[d]).abs() < 1e-12 {
+                    qd[d] = rate;
+                }
             }
+        }
+        Ok(())
+    }
+
+    /// Stops the scalar rates `qd` that would carry `q` out of its limits
+    /// within the step, by impulses on the whole articulation at pose `q`.
+    fn stop(&self, input: &State, advancing: &[bool], q: &[Real], qd: &mut [Real]) -> Result<()> {
+        let model = self.model;
+        let kinds = model.joint_type.host()?;
+        let coords = model.joint_coord_offset.host()?;
+        let dofs = model.joint_dof_offset.host()?;
+        let lower = model.joint_limit_lower.host()?;
+        let upper = model.joint_limit_upper.host()?;
+        let starts = model.articulation_start.host()?;
+        let leaves = |j: usize| {
+            let (c, d) = (coords[j] as usize, dofs[j] as usize);
+            advancing[j]
+                && matches!(
+                    joint_type_from_u32(kinds[j]),
+                    JointType::Revolute | JointType::Prismatic
+                )
+                && (q[c] + self.dt * qd[d] < lower[d] || q[c] + self.dt * qd[d] > upper[d])
+        };
+        let stopped: Vec<(usize, std::ops::Range<usize>)> = (0..model.articulation_count.max(1))
+            .map(|art| {
+                let joints = if model.articulation_count == 0 {
+                    0..model.joint_count
+                } else {
+                    starts[art] as usize..starts[art + 1] as usize
+                };
+                (art, joints)
+            })
+            .filter(|(_, joints)| joints.clone().any(leaves))
+            .collect();
+        if stopped.is_empty() {
+            return Ok(());
+        }
+        let mut end = input.clone_host()?;
+        end.joint_q.host_mut()?.copy_from_slice(q);
+        end.joint_qd.host_mut()?.copy_from_slice(qd);
+        eval_fk(model, &mut end)?;
+        let mut mass = crate::joint_mass::JointMass::new(model, &end);
+        let mut change = vec![0.0; qd.len()];
+        for (art, _) in stopped {
+            crate::joint_limits::react_scalar_stops(
+                model,
+                &end,
+                art,
+                &mut change,
+                self.dt,
+                self.rigorous_distance,
+                &mut mass,
+            )?;
+        }
+        for (rate, change) in qd.iter_mut().zip(change) {
+            *rate += self.dt * change;
         }
         Ok(())
     }
@@ -143,7 +204,8 @@ pub(crate) struct Trace {
 
 /// One classic fourth-order Runge-Kutta step. A stage's acceleration is the
 /// rate change of an Euler step of length `dt` from the stage state; the
-/// coordinates of every stage and of the result advance from the start.
+/// coordinates of every stage and of the result advance from the start. The
+/// contacts of a later stage move with their bodies and keep their normals.
 /// `recorded`, when given, receives the four stages and the rates the step ends at.
 pub(super) fn step<'m>(
     stages: &Stages<'_, 'm>,
@@ -183,6 +245,13 @@ pub(super) fn step<'m>(
     let mut rate_sum: Vec<Real> = v0.iter().map(|v| WEIGHTS[0] * v).collect();
     let mut readings = Readings::start(contact_forces, efforts);
     let mut stage = state_in.clone_host()?;
+    let mut carried = if stages.contacts.count > 0 && !stages.defer_constraints {
+        stage.joint_q.host_mut()?.copy_from_slice(&q0);
+        eval_fk(model, &mut stage)?;
+        Some(Carried::new(model, stages.contacts, &stage)?)
+    } else {
+        None
+    };
     let mut output = state_in.clone_host()?;
     let mut stage_forces = Vec::new();
     let mut stage_efforts = Vec::new();
@@ -196,7 +265,18 @@ pub(super) fn step<'m>(
             .collect();
         stage.joint_q.host_mut()?.copy_from_slice(&q);
         stage.joint_qd.host_mut()?.copy_from_slice(&rate);
-        stages.evaluate(
+        let contacts = match carried.as_mut() {
+            Some(carried) => {
+                eval_fk(model, &mut stage)?;
+                carried.at(&stage)?
+            }
+            None => stages.contacts,
+        };
+        Stages {
+            contacts,
+            ..*stages
+        }
+        .evaluate(
             &stage,
             &mut output,
             &mut stage_forces,
@@ -235,6 +315,7 @@ pub(super) fn step<'m>(
     keep_euler(model, &advancing, state_out, &mut q, &mut qd)?;
     if !stages.defer_constraints {
         stages.bound(&advancing, &mut q, &mut qd)?;
+        stages.stop(state_in, &advancing, &q, &mut qd)?;
     }
     apply_joint_equalities(model, &mut q, &mut qd, active_joints)?;
     state_out.joint_q.host_mut()?.copy_from_slice(&q);

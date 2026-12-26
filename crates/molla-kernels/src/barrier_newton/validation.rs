@@ -18,13 +18,8 @@ impl BarrierGpuParams {
                 return Err(invalid(name));
             }
         }
-        for (name, value) in [
-            ("friction_mu", self.friction_mu),
-            ("strain_barrier_scale", self.strain_barrier_scale),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(invalid(name));
-            }
+        if !self.strain_barrier_scale.is_finite() || self.strain_barrier_scale < 0.0 {
+            return Err(invalid("strain_barrier_scale"));
         }
         if !self.gravity.iter().all(|v| v.is_finite()) {
             return Err(invalid("gravity"));
@@ -167,10 +162,6 @@ mod tests {
                     ..default
                 },
                 BarrierGpuParams {
-                    friction_mu: value,
-                    ..default
-                },
-                BarrierGpuParams {
                     friction_mu_s_scale: value,
                     ..default
                 },
@@ -213,10 +204,6 @@ mod tests {
             },
             BarrierGpuParams {
                 strain_barrier_scale: -1.0,
-                ..default
-            },
-            BarrierGpuParams {
-                friction_mu: -1.0,
                 ..default
             },
         ] {

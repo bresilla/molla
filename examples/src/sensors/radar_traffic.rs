@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     about: "A car radar picks out the car ahead and an oncoming car by their distance and speed.",
     look_for: "points sit on the face of the lead car and of the oncoming car once it is in range, with static ground clutter near the radar; receding points are red, closing points blue, static white; the range-Doppler map puts the lead car above zero speed, the oncoming car closing, and the static ground along zero Doppler.",
     view: View::Orbit {
-        start: camera([14.0, 0.5, 0.0], 30.0, -0.9, 0.5),
+        start: camera([17.5, 0.5, 0.0], 34.0, -0.9, 0.5),
         rate: 0.03,
     },
     seconds: 12.0,

@@ -64,6 +64,21 @@ impl Outcome {
         self.checks.iter().all(Check::pass)
     }
 
+    /// An error naming the halt or the failed checks, unless the run finished and passed.
+    pub fn verdict(&self, name: &str) -> Result<()> {
+        if let Some(reason) = &self.halted {
+            return Err(format!("{name} halted: {reason}").into());
+        }
+        if self.pass() {
+            return Ok(());
+        }
+        let failed = self.checks.iter().filter(|check| !check.pass());
+        let lines: Vec<_> = failed
+            .map(|check| check.line().trim().to_string())
+            .collect();
+        Err(format!("{name} failed: {}", lines.join("; ")).into())
+    }
+
     pub fn print(&self, name: &str) {
         println!(
             "{name:<18} {}  ({:.2} s simulated, {} frames, {:.1} s CPU, {:.1} s wall)",
@@ -414,7 +429,7 @@ pub fn record(
         |canvas, time| {
             let camera = shot(spec, &canvas, time, zoom_out);
             let sun = *light.get_or_insert_with(|| key_light(spec, &canvas, seconds));
-            tally.add(Framing::of(&camera, &canvas));
+            tally.add(time, Framing::of(&camera, &canvas));
             let start = Instant::now();
             render(&mut capture, spec, &camera, canvas, time, sun, None)?;
             rendering += start.elapsed();
@@ -768,6 +783,29 @@ mod tests {
         gpu: false,
         build: || Ok(Box::new(Faulty(0))),
     };
+
+    #[test]
+    fn halted_and_failed_runs_are_errors() {
+        let error = |o: &Outcome| o.verdict("scene").map_err(|e| e.to_string());
+        let mut outcome = verify(&FAULTY, 1.0, BUDGET).unwrap();
+        let halt = error(&outcome).unwrap_err();
+        assert!(
+            halt.contains("halted") && halt.contains("solver diverged"),
+            "{halt}"
+        );
+        outcome.halted = None;
+        outcome.checks = vec![
+            Check::at_most("gap", 1.0, 2.0, "mm"),
+            Check::at_most("sag", 3.0, 2.0, "mm"),
+        ];
+        let failed = error(&outcome).unwrap_err();
+        assert!(
+            failed.contains("sag") && !failed.contains("gap"),
+            "{failed}"
+        );
+        outcome.checks.pop();
+        assert_eq!(error(&outcome), Ok(()));
+    }
 
     #[test]
     fn step_errors_and_spent_budgets_halt_and_fail() {

@@ -5,6 +5,8 @@ use molla_math::{
 };
 use molla_sim::{ElasticElement, ElasticElementSet, Model, SoftSurfaceKind};
 
+use crate::barrier_contact::BarrierHinges;
+
 fn invalid(detail: &str) -> Error {
     Error::Solver(format!("barrier solver: {detail}"))
 }
@@ -75,8 +77,69 @@ fn tet_elements(m: &Model) -> Result<Vec<ElasticElement>> {
     Ok(elements)
 }
 
+fn membrane_elements(m: &Model) -> Result<Vec<ElasticElement>> {
+    let count = m.membrane_count;
+    let ids = m.membrane_indices.host()?;
+    let inverse = m.membrane_inverse_rest.host()?;
+    let measure = m.membrane_measure.host()?;
+    let model = m.membrane_model.host()?;
+    let mu = m.membrane_mu.host()?;
+    let lambda = m.membrane_lambda.host()?;
+    let viscosity = m.membrane_viscosity.host()?;
+    if ids.len() != 3 * count
+        || [
+            inverse.len(),
+            measure.len(),
+            model.len(),
+            mu.len(),
+            lambda.len(),
+        ]
+        .iter()
+        .any(|&length| length != count)
+    {
+        return Err(invalid("invalid membrane array length"));
+    }
+    if viscosity.iter().any(|&v| v != 0.0) {
+        return Err(invalid("membrane viscosity is not integrated"));
+    }
+    (0..count)
+        .map(|k| {
+            ElasticElement::from_rest_coordinates(
+                &ids[3 * k..3 * k + 3],
+                inverse[k],
+                measure[k],
+                ElasticMaterial {
+                    model: ElasticModel::try_from(model[k])?,
+                    mu: mu[k],
+                    lambda: lambda[k],
+                },
+            )
+        })
+        .collect()
+}
+
+/// The model's dihedral bending hinges.
+pub(super) fn hinges(m: &Model) -> Result<BarrierHinges> {
+    let ids = m.hinge_indices.host()?;
+    if ids.len() != 4 * m.hinge_count {
+        return Err(invalid("invalid hinge index length"));
+    }
+    Ok(BarrierHinges {
+        indices: ids
+            .chunks_exact(4)
+            .map(|c| [c[0], c[1], c[2], c[3]])
+            .collect(),
+        stiffness: m.hinge_stiffness.host()?.to_vec(),
+        rest: m.hinge_rest_angle.host()?.to_vec(),
+        coupling_offsets: m.hinge_coupling_offsets.host()?.to_vec(),
+        coupling_hinges: m.hinge_coupling_hinges.host()?.to_vec(),
+        coupling_stiffness: m.hinge_coupling_stiffness.host()?.to_vec(),
+    })
+}
+
 pub(super) fn extract(m: &Model) -> Result<(ElasticElementSet, Vec<[u32; 3]>)> {
     let mut tets = tet_elements(m)?;
+    tets.extend(membrane_elements(m)?);
     let elements = if tets.is_empty() {
         m.elastic_elements().clone()
     } else {

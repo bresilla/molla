@@ -5,7 +5,8 @@
 //! obstacles to bodies through reaction wrenches and dynamic boxes through
 //! affine-body degrees of freedom. The GPU backend retains its trajectory
 //! and supports world-attached planes/spheres. Legacy elastic Neo-Hookean
-//! tets and authored material elements share the CPU/GPU constitutive path.
+//! tets, cloth membranes and authored material elements share the CPU/GPU
+//! constitutive path; dihedral bending hinges run on the CPU.
 //! Unsupported collider, viscosity and plasticity requests fail.
 //!
 //! Motion outputs and diagnostics publish after validation. CPU failures
@@ -17,6 +18,7 @@ use crate::core::Result;
 use crate::math::{Real, Vec3};
 use molla_sim::{Contacts, Control, Model, ShapeGeometry, State};
 
+mod friction;
 mod lifecycle;
 mod model_elements;
 mod validation;
@@ -64,7 +66,31 @@ pub struct BarrierSolver {
     pub params: BarrierParams,
     /// Stats from the most recent step (viewer/diagnostics surface).
     pub last_newton_iters: usize,
+    /// Conjugate-gradient iterations of the most recent step.
+    pub last_cg_iters: usize,
     pub last_min_gap: Real,
+    /// Final Newton residual of the most recent step, ‖∇E‖∞ over the Newton scale; at or
+    /// below `params.newton_tol` when the step converged.
+    pub last_residual: Real,
+    /// Steps since construction or [`Self::reset`] that ended with their residual above the
+    /// tolerance, at the iteration cap or in a stalled line search; on the CPU such a solve is
+    /// split instead, so only GPU steps count here.
+    pub unconverged_steps: usize,
+    /// Of [`Self::unconverged_steps`], those whose line search stalled: no trial lowered the
+    /// energy, or on the GPU an accepted step changed it by less than
+    /// [`GpuNewton::settle_energy`] of itself.
+    pub stalled_steps: usize,
+    /// Newton settings of the GPU backend.
+    pub gpu_newton: GpuNewton,
+    /// CPU steps since construction or [`Self::reset`] covered by halved steps because a
+    /// Newton solve stopped unconverged.
+    pub split_steps: usize,
+    /// CPU steps since construction or [`Self::reset`] with a Newton solve that stopped above
+    /// the tolerance but within ten times the gradient's rounding floor, accepted as converged.
+    pub floor_steps: usize,
+    /// Bound in metres on the projected Newton step left where the most recent CPU step's
+    /// solves stopped; 0 when none stopped.
+    pub last_floor_reach: Real,
     /// Obstacle provenance parallel to the shell's obstacle list.
     bindings: Vec<ObstacleBinding>,
     /// Treat every Model spring as a COLLISION edge (rod/chain scenes
@@ -89,6 +115,28 @@ impl Default for BarrierSolver {
     }
 }
 
+/// Newton settings of the f32 GPU backend.
+#[derive(Copy, Clone, Debug)]
+pub struct GpuNewton {
+    /// Residual tolerance, ‖∇E‖∞ over the Newton scale.
+    pub tol: Real,
+    /// Newton iterations a step may take.
+    pub max_iters: usize,
+    /// Change of the energy, relative to the energy, below which an accepted step ends the
+    /// solve; 0 turns this off.
+    pub settle_energy: Real,
+}
+
+impl Default for GpuNewton {
+    fn default() -> Self {
+        Self {
+            tol: 1.0e-2,
+            max_iters: 12,
+            settle_energy: 1.0e-5,
+        }
+    }
+}
+
 impl BarrierSolver {
     pub fn new() -> Self {
         Self {
@@ -99,7 +147,15 @@ impl BarrierSolver {
             gpu: None,
             params: BarrierParams::default(),
             last_newton_iters: 0,
+            last_cg_iters: 0,
             last_min_gap: Real::INFINITY,
+            last_residual: 0.0,
+            unconverged_steps: 0,
+            stalled_steps: 0,
+            gpu_newton: GpuNewton::default(),
+            split_steps: 0,
+            floor_steps: 0,
+            last_floor_reach: 0.0,
             bindings: Vec::new(),
             springs_as_collision_edges: false,
             abd_bodies: Vec::new(),
@@ -124,7 +180,14 @@ impl BarrierSolver {
         self.built_particles = usize::MAX;
         self.built_bodies = usize::MAX;
         self.last_newton_iters = 0;
+        self.last_cg_iters = 0;
         self.last_min_gap = Real::INFINITY;
+        self.last_residual = 0.0;
+        self.unconverged_steps = 0;
+        self.stalled_steps = 0;
+        self.split_steps = 0;
+        self.floor_steps = 0;
+        self.last_floor_reach = 0.0;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
             gpu.sim = None;
@@ -157,8 +220,7 @@ impl BarrierSolver {
         Ok(s)
     }
 
-    /// Map the f64 solver params onto the f32 kernel params (Newton
-    /// budget stays at the kernel's f32-calibrated defaults).
+    /// Map the f64 solver params and [`Self::gpu_newton`] onto the f32 kernel params.
     #[cfg(feature = "gpu")]
     fn gpu_params(&self) -> molla_kernels::BarrierGpuParams {
         molla_kernels::BarrierGpuParams {
@@ -169,13 +231,15 @@ impl BarrierSolver {
                 self.params.gravity.y as f32,
                 self.params.gravity.z as f32,
             ],
-            friction_mu: self.params.friction_mu as f32,
             friction_mu_s_scale: self.params.friction_mu_s_scale as f32,
             friction_epsv: self.params.friction_epsv as f32,
             strain_limit: self.params.strain_limit.unwrap_or(0.0) as f32,
             strain_barrier_scale: self.params.strain_barrier_scale as f32,
             elasticity_inclusive_kappa: self.params.elasticity_inclusive_kappa,
             reject_intersecting_start: self.params.reject_intersecting_start,
+            newton_tol: self.gpu_newton.tol as f32,
+            max_newton_iters: self.gpu_newton.max_iters,
+            settle_energy: self.gpu_newton.settle_energy as f32,
             ..Default::default()
         }
     }
@@ -228,11 +292,7 @@ impl BarrierSolver {
         let spring_comp = model.spring_compliance.host()?;
         let mut springs = Vec::with_capacity(model.spring_count);
         for i in 0..model.spring_count {
-            let k = if spring_comp[i] > 1.0e-12 {
-                (1.0 / spring_comp[i]).min(1.0e5)
-            } else {
-                1.0e5
-            };
+            let k = 1.0 / spring_comp[i];
             springs.push(BarrierGpuSpring {
                 a: spring_a[i],
                 b: spring_b[i],
@@ -244,6 +304,7 @@ impl BarrierSolver {
         let shape_xf = model.shape_transform.host()?;
         let body_inv_mass_g = model.body_inv_mass.host()?;
         let mut obstacles = Vec::new();
+        let mut friction = friction::table(model)?;
         for s in 0..model.shape_count {
             if shape_body[s] >= 0 {
                 if matches!(model.shape_geometry[s], ShapeGeometry::Box { .. })
@@ -263,6 +324,9 @@ impl BarrierSolver {
                         n: [n.x as f32, n.y as f32, n.z as f32],
                         offset: n.dot(xf.position) as f32,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                 }
                 ShapeGeometry::Sphere { radius } => {
                     obstacles.push(BarrierGpuObstacle::Sphere {
@@ -273,12 +337,15 @@ impl BarrierSolver {
                         ],
                         radius: radius as f32,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                 }
                 _ => {}
             }
         }
         let gpu = self.gpu.as_ref().expect("gpu backend present");
-        let sim = BarrierNewtonGpu::new_with_elastic_elements(
+        let sim = BarrierNewtonGpu::new_with_friction(
             &gpu.device,
             &gpu.queue,
             &positions,
@@ -289,6 +356,7 @@ impl BarrierSolver {
             &[],
             &pinned,
             elements.as_slice(),
+            &friction::to_gpu(&friction),
             self.gpu_params(),
         )?;
         let velocities: Vec<[f32; 3]> = state
@@ -315,20 +383,14 @@ impl BarrierSolver {
         let masses = model.particle_mass.host()?.to_vec();
         let inv_mass = model.particle_inv_mass.host()?;
 
-        // XPBD compliance → stiffness, VBD's convention (capped so
-        // rigid-limit springs stay finite).
+        // XPBD compliance → stiffness.
         let spring_a = model.spring_a.host()?;
         let spring_b = model.spring_b.host()?;
         let spring_rest = model.spring_rest_length.host()?;
         let spring_comp = model.spring_compliance.host()?;
-        const MAX_K: Real = 1.0e5;
         let mut springs = Vec::with_capacity(model.spring_count);
         for i in 0..model.spring_count {
-            let k = if spring_comp[i] > 1.0e-12 {
-                (1.0 / spring_comp[i]).min(MAX_K)
-            } else {
-                MAX_K
-            };
+            let k = 1.0 / spring_comp[i];
             springs.push(BarrierSpring {
                 a: spring_a[i],
                 b: spring_b[i],
@@ -341,6 +403,7 @@ impl BarrierSolver {
         // body-attached Plane/Sphere shapes follow their body's live
         // pose (weak two-way coupling — see module docs).
         let mut obstacles = Vec::new();
+        let mut friction = friction::table(model)?;
         self.bindings.clear();
         let shape_body = model.shape_body.host()?;
         let shape_xf = model.shape_transform.host()?;
@@ -360,6 +423,9 @@ impl BarrierSolver {
                         n,
                         offset: n.dot(world.position),
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                     self.bindings.push(ObstacleBinding {
                         body,
                         local,
@@ -371,6 +437,9 @@ impl BarrierSolver {
                         center: world.position,
                         radius,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                     self.bindings.push(ObstacleBinding {
                         body,
                         local,
@@ -398,7 +467,8 @@ impl BarrierSolver {
         }
 
         let mut shell = BarrierShell::new(positions, masses_pos, springs, obstacles, self.params)?
-            .with_elastic_elements(elements.as_slice().to_vec())?;
+            .with_elastic_elements(elements.as_slice().to_vec())?
+            .with_hinges(model_elements::hinges(model)?)?;
         shell.velocities = velocities;
         if !triangles.is_empty() {
             shell = shell.with_triangles(triangles);
@@ -463,6 +533,10 @@ impl BarrierSolver {
             let start = shell.positions.len() as u32;
             let abd_idx =
                 shell.add_affine_body(samples, vec![m_each; 14], 1.0e5 * body_mass[b as usize]);
+            friction.vertex_groups.resize(
+                friction.vertex_groups.len() + 14,
+                friction::shape_group(model, s),
+            );
             // Inherit the body's initial motion: v_p from linear, and
             // v_A = [ω]× · A from angular velocity.
             let qd0 = state.body_qd.host()?[b as usize];
@@ -495,7 +569,7 @@ impl BarrierSolver {
             self.abd_bodies.push((b as usize, abd_idx));
         }
         shell.pin_vertices(&pinned);
-        Ok(shell)
+        shell.with_friction(friction)
     }
 }
 
@@ -579,7 +653,11 @@ impl BarrierSolver {
             gpu.continuation = Some(lifecycle::motion_key(state_out));
             self.built_key = Some(key.clone());
             self.last_newton_iters = stats.newton_iters;
+            self.last_cg_iters = stats.cg_iters;
             self.last_min_gap = Real::from(stats.min_gap);
+            self.last_residual = Real::from(stats.residual);
+            self.unconverged_steps += usize::from(stats.hit_iter_cap || stats.stalled);
+            self.stalled_steps += usize::from(stats.stalled);
             return Ok(());
         }
         if self.shell.is_none() {
@@ -710,17 +788,17 @@ impl BarrierSolver {
 
         let stats = shell.step(dt)?;
 
-        // Reaction wrench (third-law-exact — see `obstacle_reactions`)
+        // Reaction wrench (third-law-exact — see `obstacle_impulses`)
         // → velocity update; position already advanced by the capped
         // displacement above. Torque about the body origin (v1 treats
         // it as the COM — documented).
         let inv_inertia = model.body_inv_inertia.host()?;
-        let reactions = shell.obstacle_reactions(dt);
+        let impulses = shell.obstacle_impulses();
         let mut wrench: Vec<(Vec3, Vec3)> = vec![(Vec3::ZERO, Vec3::ZERO); q.len()];
         for (o, b) in self.bindings.iter().enumerate() {
             if b.body >= 0 && inv_mass[b.body as usize] > 0.0 {
                 let bi = b.body as usize;
-                let (f, tau_origin) = reactions[o];
+                let (f, tau_origin) = (impulses[o].0 / dt, impulses[o].1 / dt);
                 wrench[bi].0 += f;
                 wrench[bi].1 += tau_origin - q[bi].position.cross(f);
             }
@@ -776,7 +854,14 @@ impl BarrierSolver {
         bq_out.copy_from_slice(&q);
         bqd_out.copy_from_slice(&qd);
         self.last_newton_iters = stats.newton_iters;
+        self.last_cg_iters = stats.cg_iters;
         self.last_min_gap = stats.min_gap;
+        self.last_residual = stats.residual;
+        self.unconverged_steps += usize::from(stats.hit_iter_cap || stats.stalled);
+        self.stalled_steps += usize::from(stats.stalled);
+        self.split_steps += usize::from(stats.splits > 0);
+        self.floor_steps += usize::from(stats.at_floor > 0);
+        self.last_floor_reach = stats.floor_reach;
         Ok(())
     }
 }

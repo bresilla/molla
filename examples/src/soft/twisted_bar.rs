@@ -1,4 +1,4 @@
-//! Long scene: a full run takes about 18 minutes of CPU time.
+//! Long scene: a full run takes about 17 minutes of CPU time.
 
 use crate::harness::prelude::*;
 use crate::harness::soft::{SoftWorld, SolidBlock};

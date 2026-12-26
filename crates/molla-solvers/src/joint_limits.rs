@@ -837,20 +837,26 @@ fn nonnegative_impulses(gram: &[Real], rhs: &[Real]) -> Result<(Vec<Real>, bool)
                 impulses = trial;
                 break;
             }
-            let alpha = active
+            // The first row to reach zero on the way to `trial` leaves the active set.
+            let Some((alpha, blocking)) = active
                 .iter()
                 .filter(|&&i| trial[i] <= 0.0)
                 .map(|&i| {
-                    if impulses[i] == 0.0 {
+                    let step = if impulses[i] == 0.0 {
                         0.0
                     } else {
                         impulses[i] / (impulses[i] - trial[i])
-                    }
+                    };
+                    (step, i)
                 })
-                .fold(1.0_f64, Real::min);
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            else {
+                break;
+            };
             for i in 0..n {
-                impulses[i] += alpha * (trial[i] - impulses[i]);
+                impulses[i] = (impulses[i] + alpha * (trial[i] - impulses[i])).max(0.0);
             }
+            impulses[blocking] = 0.0;
             active.retain(|&i| impulses[i] > 0.0);
         }
     }
@@ -879,6 +885,23 @@ fn complementarity(gram: &[Real], rhs: &[Real], impulses: &[Real]) -> Result<Rea
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_set_drops_only_the_stop_that_reaches_zero() {
+        for (gram, rhs) in [
+            ([42.0, 12.0, 12.0, 5.25], [2.5, 2.0]),
+            ([42.0, 25.0, 25.0, 16.25], [2.0, 1.5]),
+            ([13.5, 5.0, 5.0, 3.0], [2.5, 1.5]),
+            ([2.0, 3.5, 3.5, 33.5], [2.0, 3.5]),
+        ] {
+            let (impulses, settled) = nonnegative_impulses(&gram, &rhs).unwrap();
+            let residual = complementarity(&gram, &rhs, &impulses).unwrap();
+            assert!(
+                settled && residual <= SCALAR_TOLERANCE,
+                "gram {gram:?}: {impulses:?} leaves {residual:e}"
+            );
+        }
+    }
 
     #[test]
     fn active_set_releases_a_stop_coupled_to_a_stiffer_stop() {

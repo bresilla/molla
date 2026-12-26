@@ -2,10 +2,10 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "chain_stairs",
-    about: "A chain of 14 links drops across five stairs and slithers down to the floor.",
+    about: "A chain of 14 links drops across five stairs, slithers down and comes to rest.",
     look_for: "the chain lands, drapes over the step edges and slithers down; links stay joined and never sink into a step.",
     view: View::Orbit {
-        start: camera([0.7, 0.55, 0.0], 5.2, 0.3, 0.32),
+        start: camera([0.85, 0.5, 0.0], 5.4, 0.22, 0.32),
         rate: 0.04,
     },
     seconds: 10.0,

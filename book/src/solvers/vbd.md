@@ -132,8 +132,12 @@ projection.
 `−½ ρ A (C_n |u_n| u_n n + C_t |u_t| u_t)` on every triangle, where `u`
 is its mean velocity relative to the wind. The drag enters the solve the
 way gravity does, as an external acceleration in the inertial target.
-Added to the velocity instead, it gives equilibria that depend on the
-iteration count.
+A force added as a velocity kick between steps instead gives equilibria
+that depend on the iteration count, so a wrong shape when the solve does
+not converge. A 2.5 kN/m panel that should hang at 25.7° in the wind
+hangs at 37.3° with a kick and at 25.7° with `with_air`, both with 60
+iterations per step of 1/240 s. `read_stats` flags every substep of the
+kicked run at a tolerance of 0.1 m/s².
 
 **Self-contact rings.** By default a self-colliding surface keeps
 primitives one edge apart out of contact only when the contact margin

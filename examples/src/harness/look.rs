@@ -5,6 +5,7 @@ use crate::render::draw::{Camera, Surface, Triangle};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
+use std::sync::LazyLock;
 
 pub mod palette {
     use eframe::egui::Color32;
@@ -118,6 +119,37 @@ pub fn z_up(p: Vec3) -> Vec3 {
     Vec3::new(p.x, p.z, -p.y)
 }
 
+/// Outward-wound triangles of a unit sphere for small round marks and droplets.
+pub static UNIT_SPHERE: LazyLock<Vec<[Vec3; 3]>> = LazyLock::new(unit_sphere);
+
+/// Outward-wound triangles of a unit sphere, from an octahedron split twice.
+fn unit_sphere() -> Vec<[Vec3; 3]> {
+    let mut faces = Vec::new();
+    for k in 0..8 {
+        let sign = |bit: usize| if k & bit == 0 { 1.0 } else { -1.0 };
+        let (x, y, z) = (Vec3::X * sign(1), Vec3::Y * sign(2), Vec3::Z * sign(4));
+        faces.push(if sign(1) * sign(2) * sign(4) > 0.0 {
+            [x, y, z]
+        } else {
+            [x, z, y]
+        });
+    }
+    for _ in 0..2 {
+        faces = faces
+            .into_iter()
+            .flat_map(|[a, b, c]| {
+                let (ab, bc, ca) = (
+                    (a + b).normalize(),
+                    (b + c).normalize(),
+                    (c + a).normalize(),
+                );
+                [[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]]
+            })
+            .collect();
+    }
+    faces
+}
+
 /// Triangles, HUD text and image panels of one frame.
 #[derive(Default)]
 pub struct Canvas {
@@ -228,6 +260,14 @@ impl Canvas {
 
     pub fn ball(&mut self, centre: Vec3, radius: f64, color: Color32) {
         self.capsule_frame(Transform::from_translation(centre), 0.0, radius, color);
+    }
+
+    /// Small ball of 128 triangles, for scenes that draw many.
+    pub fn dot(&mut self, centre: Vec3, radius: f64, color: Color32) {
+        for &normals in UNIT_SPHERE.iter() {
+            let p = normals.map(|n| centre + n * radius);
+            self.facet(p, Some(normals), centre, color);
+        }
     }
 
     /// Capsule between two points.

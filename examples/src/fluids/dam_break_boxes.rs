@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "A column of water collapses, runs down a tank and carries four light crates with it.",
     look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
-        start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),
+        start: camera([0.8, 0.33, 0.3], 2.8, 0.42, 0.42),
         rate: 0.02,
     },
     seconds: 6.0,
@@ -28,6 +28,12 @@ const CRATE_HALF: Vec3 = Vec3::new(0.07, 0.05, 0.07);
 const CRATE_DENSITY: f64 = 200.0;
 /// DFSPH substeps per 1/30 s frame, each one coupled RigidWorld step.
 const SUBSTEPS: u32 = 32;
+/// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
+const FALLBACKS: f64 = 1.0;
+/// Most coupling rounds restarted on half the response, as refused and stopped ones are (%).
+const RESTARTS: f64 = 1.0;
+/// Most coupling rounds a substep takes on average.
+const ROUNDS: f64 = 2.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
 const LOOK: Look = Look {
@@ -328,6 +334,7 @@ impl Scene for DamBreak {
 
     fn checks(&self) -> Vec<Check> {
         let measured = self.measured_bore_speed().unwrap_or(0.0);
+        let coupling = self.sim.coupling_stats();
         let afloat = self
             .crates
             .iter()
@@ -364,6 +371,30 @@ impl Scene for DamBreak {
                 "most density iterations",
                 self.iterations as f64,
                 solver().max_iterations as f64 - 1.0,
+                "",
+            ),
+            Check::at_most(
+                "substeps out of coupling rounds",
+                coupling.fallbacks as f64 * 100.0 / coupling.steps.max(1) as f64,
+                FALLBACKS,
+                "%",
+            ),
+            Check::at_most(
+                "coupling rounds per substep",
+                coupling.rounds as f64 / coupling.steps.max(1) as f64,
+                ROUNDS,
+                "",
+            ),
+            Check::at_most(
+                "restarted coupling rounds",
+                coupling.restarts as f64 * 100.0 / coupling.rounds.max(1) as f64,
+                RESTARTS,
+                "%",
+            ),
+            Check::at_most(
+                "stopped rounds asked about",
+                coupling.stops_asked as f64,
+                0.0,
                 "",
             ),
             Check::at_least(
