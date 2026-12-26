@@ -612,10 +612,10 @@ pub fn paint_sky_backdrop(
     };
     let lerp_u8 = |a: f32, b: f32, t: f32| (a + (b - a) * t).clamp(0.0, 255.0) as u8;
     let bands = 14;
-    for i in 0..bands {
+    let mut sky = egui::Mesh::default();
+    for i in 0..=bands {
         let t0 = i as f32 / bands as f32;
-        let y0 = rect.top() + t0 * rect.height();
-        let y1 = rect.top() + (i + 1) as f32 / bands as f32 * rect.height();
+        let y = rect.top() + t0 * rect.height();
         let (r, g, b) = match atmosphere {
             PlanetAtmosphere::Vacuum => (3_u8, 4_u8, 8_u8),
             PlanetAtmosphere::MarsCospar => (
@@ -629,12 +629,16 @@ pub fn paint_sky_backdrop(
                 lerp_u8(108.0 + 108.0 * t0.powf(1.4), 16.0 + 52.0 * t0.powf(1.8), space_frac),
             ),
         };
-        painter.rect_filled(
-            Rect::from_min_max(Pos2::new(rect.left(), y0), Pos2::new(rect.right(), y1 + 1.0)),
-            0.0,
-            Color32::from_rgb(r, g, b),
-        );
+        for x in [rect.left(), rect.right()] {
+            sky.colored_vertex(Pos2::new(x, y), Color32::from_rgb(r, g, b));
+        }
+        if i < bands {
+            let first = 2 * i as u32;
+            sky.add_triangle(first, first + 1, first + 2);
+            sky.add_triangle(first + 1, first + 3, first + 2);
+        }
     }
+    painter.add(sky);
     // Stars emerge above 6 km on Earth/Mars, and shine bright at all altitudes on the Moon!
     if space_frac > 0.15 {
         let (eye, _) = camera.ray(rect.center(), rect);

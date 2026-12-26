@@ -6,6 +6,7 @@ pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_train;
 pub mod gyro_tops;
+pub mod long_chain;
 pub mod newtons_cradle;
 pub mod pendulum;
 pub mod ragdoll_stairs;
@@ -26,4 +27,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&wrecking_ball::SPEC),
     Entry::Scene(&ragdoll_stairs::SPEC),
     Entry::Scene(&walking_linkage::SPEC),
+    Entry::Scene(&long_chain::SPEC),
 ];

@@ -182,6 +182,7 @@ pub struct CompliantLoopBindings<'a> {
     pub position_residues: &'a wgpu::Buffer,
     pub rows: &'a wgpu::Buffer,
     pub status: &'a wgpu::Buffer,
+    /// One zero word per request, read as the key of the shader's rounding barrier.
     pub rounding: &'a wgpu::Buffer,
     pub rotations: &'a wgpu::Buffer,
 }
@@ -216,6 +217,7 @@ impl CompliantLoopKernel {
             label: Some("compliant loop rows"),
             source: wgpu::ShaderSource::Wgsl(
                 concat!(
+                    include_str!("../shaders/rounding_barrier.wgsl"),
                     include_str!("../shaders/quaternion_precision.wgsl"),
                     include_str!("../shaders/compliant_loop_rows.wgsl")
                 )

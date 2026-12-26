@@ -332,7 +332,9 @@ impl Bodies {
 
     /// Newton step of one dynamic body given contact force, torque and tangent blocks
     /// accumulated at its centre of mass; contact points move at most one particle radius.
-    pub(crate) fn solve(&mut self, body: usize, contact: &BodyBlock, dt: Real) {
+    /// Returns the body's unbalanced acceleration before the step (m/s²): its net force over
+    /// its mass, or its angular acceleration times the contact reach.
+    pub(crate) fn solve(&mut self, body: usize, contact: &BodyBlock, dt: Real) -> Real {
         let q = self.current[body];
         let target = self.target[body];
         let com = self.com[body];
@@ -343,6 +345,12 @@ impl Bodies {
         let theta = rotation_vector(q.rotation.conjugate() * target.rotation);
         let torque = q.rotation * (self.inertia[body] * theta * inv_dt2) + contact.torque;
         let rotation = Mat3::from_quat(q.rotation);
+        let spin = if self.inertia[body].determinant() > 0.0 {
+            (rotation * (self.inertia[body].inverse() * (rotation.transpose() * torque))).length()
+        } else {
+            0.0
+        };
+        let residual = (force.length() / self.mass[body]).max(spin * contact.reach);
         let h_ll = Mat3::IDENTITY * (self.mass[body] * inv_dt2) + contact.h_ll;
         let mut h_aa =
             rotation * self.inertia[body] * rotation.transpose() * inv_dt2 + contact.h_aa;
@@ -352,7 +360,7 @@ impl Bodies {
         let ll_inv = h_ll.inverse();
         let schur = h_aa - h_al * ll_inv * h_al.transpose();
         if schur.determinant().abs() < 1.0e-30 {
-            return;
+            return residual;
         }
         let mut dtheta = schur.inverse() * (torque - h_al * (ll_inv * force));
         let mut dx = ll_inv * (force - h_al.transpose() * dtheta);
@@ -364,6 +372,7 @@ impl Bodies {
         let rotation = (Quat::from_scaled_axis(dtheta) * q.rotation).normalize();
         let centre = centre + dx;
         self.current[body] = Transform::new(centre - rotation * com, rotation);
+        residual
     }
 
     /// Body velocities recovered from the substep displacement.
@@ -503,7 +512,7 @@ impl RigidShapes {
     }
 
     /// One block solve of every dynamic body against the reactions of its particle
-    /// contacts; returns whether any body moved.
+    /// contacts; returns the largest residual of a body, `None` without dynamic bodies.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn solve_bodies(
         &self,
@@ -516,9 +525,9 @@ impl RigidShapes {
         dual: &[Real],
         loads: &FrictionLoads,
         dt: Real,
-    ) -> bool {
+    ) -> Option<Real> {
         if !rigid.any_dynamic() {
-            return false;
+            return None;
         }
         let mut blocks = vec![BodyBlock::default(); rigid.current.len()];
         for (s, &body) in self.body.iter().enumerate() {
@@ -549,12 +558,13 @@ impl RigidShapes {
                 rigid.add_pair_contacts(body, law, block, dt);
             }
         }
+        let mut residual: Real = 0.0;
         for (body, block) in blocks.iter().enumerate() {
             if rigid.dynamic[body] {
-                rigid.solve(body, block, dt);
+                residual = residual.max(rigid.solve(body, block, dt));
             }
         }
-        true
+        Some(residual)
     }
 }
 
@@ -596,6 +606,11 @@ impl FrictionLoads {
         {
             *slot = (s as u32, normal_force);
         }
+    }
+
+    /// Drops this substep's records.
+    pub(crate) fn restart(&mut self) {
+        self.next.fill([(u32::MAX, 0.0); LOAD_SLOTS]);
     }
 
     /// Makes this substep's records the loads of the next one.

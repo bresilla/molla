@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "double_pendulum",
-    about: "Chaotic double pendulum: two revolute links released at 120 and 150 degrees, integrated with the CPU Featherstone solver's fourth-order Runge-Kutta (Integrator::Rk4).",
+    about: "A double pendulum swings chaotically while its total energy stays constant.",
     look_for: "wild flips of the lower link while the total energy (HUD) stays put: RK4 in joint coordinates holds it to well under 0.5 % over 10 s, where the default semi-implicit Euler drifts about 2 %.",
     view: View::Orbit {
         start: camera([0.0, 1.95, 0.0], 5.4, 0.24, 0.12),

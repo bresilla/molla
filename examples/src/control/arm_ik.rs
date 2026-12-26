@@ -769,7 +769,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
 /// Headless run of the app: the figure-eight target with gravity compensation.
 const HEADLESS: Spec = Spec {
     name: "arm_ik",
-    about: "7-DOF arm tracking a figure-eight pose target with IK, PD drives and gravity compensation.",
+    about: "A seven-joint arm follows a target moving around a figure eight.",
     look_for: "the wrist following the target orb and its triad closely while the arm sweeps a figure eight.",
     view: View::Fixed(harness::camera([0.40, 0.58, 0.0], 1.95, 0.72, 0.30)),
     seconds: 12.0,

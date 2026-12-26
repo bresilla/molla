@@ -5,11 +5,11 @@
 
 use molla_compute::Engine;
 use molla_geometry::{
-    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_OK, EpaKernel, GJK_SIMPLEX_STRIDE, GjkKernel,
-    GjkResult, MeshBvh, MeshBvhGpu, MeshBvhRaycastKernel, decode_epa_out, epa as cpu_epa,
-    gjk as cpu_gjk, shape_world_transform,
+    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_OK, EPA_STATUS_UNCONVERGED, EpaKernel,
+    GJK_SIMPLEX_STRIDE, GjkKernel, GjkResult, MeshBvh, MeshBvhGpu, MeshBvhRaycastKernel,
+    decode_epa_out, epa as cpu_epa, gjk as cpu_gjk, shape_world_transform,
 };
-use molla_math::{Mat3, Real, SpatialInertia, Transform, Vec3 as V3};
+use molla_math::{Mat3, Quat, Real, SpatialInertia, Transform, Vec3 as V3};
 use molla_sim::{BodyParams, ModelBuilder, ShapeGeometry};
 use molla_storage::{Buffer, BufferUsage};
 
@@ -374,6 +374,110 @@ fn gpu_epa_from_crafted_seeds_finds_the_face_normal() {
         );
     }
 }
+/// Device GJK then EPA on `pairs` of `model`: the overlap flags and the
+/// decoded EPA results.
+fn device_gjk_epa(
+    mut model: molla_sim::Model,
+    pairs: &[(u32, u32)],
+) -> (Vec<u32>, Vec<molla_geometry::EpaPairResult>) {
+    let engine = Engine::new_gpu().expect("gpu");
+    let device = engine.device().unwrap().clone();
+    let queue = engine.queue().unwrap().clone();
+    model.upload_to_device(&device, &queue).unwrap();
+    let state = model.state().unwrap();
+    let body_q_buf = upload_body_q(&state, &device, &queue);
+    let count = pairs.len();
+    let (mut pair_a, mut pair_b, mut overlap) =
+        GjkKernel::alloc_io(&device, &queue, count).unwrap();
+    let mut simplex_buf = GjkKernel::alloc_simplex(&device, &queue, count).unwrap();
+    let mut epa_out = EpaKernel::alloc_out(&device, &queue, count).unwrap();
+    for (i, &(sa, sb)) in pairs.iter().enumerate() {
+        pair_a.host_mut().unwrap()[i] = sa;
+        pair_b.host_mut().unwrap()[i] = sb;
+    }
+    pair_a.upload(&queue).unwrap();
+    pair_b.upload(&queue).unwrap();
+    let poses = body_q_buf.device_buffer().unwrap();
+    GjkKernel::new(&device)
+        .dispatch_with_simplex(
+            &device,
+            &queue,
+            &model,
+            poses,
+            &pair_a,
+            &pair_b,
+            &mut overlap,
+            &mut simplex_buf,
+            count as u32,
+        )
+        .unwrap();
+    EpaKernel::new(&device)
+        .dispatch(
+            &device,
+            &queue,
+            &model,
+            poses,
+            &pair_a,
+            &pair_b,
+            &overlap,
+            &simplex_buf,
+            &mut epa_out,
+            count as u32,
+        )
+        .unwrap();
+    overlap.download(&device, &queue).unwrap();
+    epa_out.download(&device, &queue).unwrap();
+    (
+        overlap.host().unwrap().to_vec(),
+        decode_epa_out(epa_out.host().unwrap(), count),
+    )
+}
+
+/// Running-bond bricks 5.76e-5 into each other along their shared face,
+/// each turned by up to 3e-5 rad: device EPA either finds that face or
+/// leaves the pair unconverged, and never claims another face.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu"]
+fn gpu_epa_running_bond_bricks_claim_only_their_shared_face() {
+    let half = V3::new(0.075, 0.075, 0.15);
+    let mut b = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    for k in 0..64 {
+        let t = k as Real * 0.37;
+        let turn = |s: Real| {
+            Quat::from_rotation_x(3e-5 * (s * t).sin())
+                * Quat::from_rotation_y(3e-5 * (1.3 * s * t).cos())
+                * Quat::from_rotation_z(3e-5 * (0.7 * s * t).sin())
+        };
+        let lower = b.add_body(
+            BodyParams::new().with_pose(Transform::new(V3::new(0.075, 0.225, -0.912), turn(1.0))),
+        );
+        let upper = b.add_body(BodyParams::new().with_pose(Transform::new(
+            V3::new(0.075, 0.375 - 5.76e-5, -0.76),
+            turn(-1.0),
+        )));
+        let sa = b.add_shape_box(lower, half, Transform::IDENTITY).unwrap();
+        let sb = b.add_shape_box(upper, half, Transform::IDENTITY).unwrap();
+        pairs.push((sa.index() as u32, sb.index() as u32));
+    }
+    let (overlap, results) = device_gjk_epa(b.build().unwrap(), &pairs);
+    let mut unconverged = 0;
+    for (i, gpu) in results.iter().enumerate() {
+        assert_eq!(overlap[i], 1, "pair {i}");
+        if gpu.status == EPA_STATUS_UNCONVERGED {
+            unconverged += 1;
+            continue;
+        }
+        assert_eq!(gpu.status, EPA_STATUS_OK, "pair {i}");
+        assert!(
+            (gpu.normal - V3::Y).length() < 1e-3,
+            "pair {i}: {:?}",
+            gpu.normal
+        );
+    }
+    eprintln!("unconverged {unconverged} of {}", pairs.len());
+}
+
 #[test]
 #[ignore = "needs a real wgpu adapter — run via make test-gpu"]
 fn gpu_epa_capsule_box_falls_back_for_degenerate_simplex() {

@@ -525,6 +525,9 @@ pub struct Model {
     pub soft_vertex_ring_offsets: Vec<u32>,
     /// Sorted particles within the self-contact rings of each particle, excluding itself.
     pub soft_vertex_ring: Vec<u32>,
+    /// Whether the rings were left at their default, which a solver applies only when its
+    /// contact margin reaches the rest distance of the primitives they keep apart.
+    pub soft_ring_auto: bool,
     /// Stage 33.2 — GPU mirror of [`Self::soft_surface_tris`]. Each
     /// triangle is stored as a `vec4<u32>` (`x=v0, y=v1, z=v2,
     /// w=tri_surface_owner`) — the surface owner is folded in so the
@@ -1190,6 +1193,7 @@ impl Model {
             soft_surface_tris: Vec::new(),
             soft_vertex_ring_offsets: vec![0u32],
             soft_vertex_ring: Vec::new(),
+            soft_ring_auto: true,
             // Stage 33.1 — empty edge list when no soft surfaces.
             soft_surface_edges: Vec::new(),
             #[cfg(feature = "gpu")]

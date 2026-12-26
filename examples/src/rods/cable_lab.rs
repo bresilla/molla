@@ -535,7 +535,7 @@ impl eframe::App for App {
 }
 
 pub fn main(args: Vec<String>) -> std::result::Result<(), Box<dyn std::error::Error>> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     eprintln!("Cable Lab physics adapter: {:?}", engine.adapter_info());
     if args.iter().any(|a| a == "--bench-branches") {
         verify::latency(&engine)?;

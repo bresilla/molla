@@ -4,7 +4,7 @@ use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
     name: "sand_castle",
-    about: "Two identical sand castles released side by side: dry sand on the left, the damp-sand preset on the right (molla-granular).",
+    about: "Two identical sand castles are released at once: dry sand on the left, damp sand on the right.",
     look_for: "the dry castle slumps into a low heap while the damp castle keeps its keep, towers and crenels standing.",
     view: View::Orbit {
         start: camera([0.0, 0.045, 0.0], 0.72, 0.35, 0.32),

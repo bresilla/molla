@@ -44,6 +44,7 @@ molla-granular = { path = "../molla-granular", default-features = false, optiona
 molla-kernels = { path = "../molla-kernels", default-features = false, optional = true }
 molla-storage = { path = "../molla-storage", default-features = false }
 molla-vehicle = { path = "../molla-vehicle" }
+rayon = "1.10"
 tracing = "0.1"
 wgpu = { version = "30", optional = true, default-features = false, features = [
     "wgsl",

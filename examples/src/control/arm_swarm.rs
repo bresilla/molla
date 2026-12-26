@@ -37,29 +37,35 @@ fn to_grid_y_up(p: Vec3, world_idx: usize) -> Vec3 {
     Vec3::new(gx + p.x, p.z, gz - p.y)
 }
 
-/// Low-poly hexagonal prism tube (12 triangles) for high-FPS 100-arm rendering.
-fn hex_tube(tris: &mut Vec<draw::Triangle>, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+/// Low-poly smooth-shaded tube (20 triangles) for a hundred arms.
+fn round_tube(tris: &mut Vec<draw::Triangle>, a: Vec3, b: Vec3, radius: f64, color: Color32) {
     let axis = (b - a).normalize_or_zero();
     let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     let u = axis.cross(helper).normalize_or_zero() * radius;
     let v = axis.cross(u);
-    const SIDES: usize = 6;
+    const SIDES: usize = 10;
+    let smooth = |out: [Vec3; 3]| {
+        Some(draw::Surface {
+            normals: out.map(Vec3::normalize_or_zero),
+            uv: [[0.0; 2]; 3],
+        })
+    };
     for i in 0..SIDES {
         let t0 = std::f64::consts::TAU * i as f64 / SIDES as f64;
         let t1 = std::f64::consts::TAU * ((i + 1) % SIDES) as f64 / SIDES as f64;
         let p = u * t0.cos() + v * t0.sin();
         let q = u * t1.cos() + v * t1.sin();
         tris.push(draw::Triangle {
-            p: [a + p, b + p, b + q],
+            p: [a + p, b + q, b + p],
             color,
             material: 0.0,
-            surface: None,
+            surface: smooth([p, q, p]),
         });
         tris.push(draw::Triangle {
-            p: [a + p, b + q, a + q],
+            p: [a + p, a + q, b + q],
             color,
             material: 0.0,
-            surface: None,
+            surface: smooth([p, q, q]),
         });
     }
 }
@@ -82,9 +88,9 @@ fn octa_orb(tris: &mut Vec<draw::Triangle>, c: Vec3, r: f64, color: Color32) {
         [ny, nz, nx],
         [ny, px, nz],
     ];
-    for p in faces {
+    for [top, a, b] in faces {
         tris.push(draw::Triangle {
-            p,
+            p: [top, b, a],
             color,
             material: 0.0,
             surface: None,
@@ -105,7 +111,11 @@ fn make_env(use_gpu: bool, gravity_comp: bool) -> (VectorizedArmEnv, bool, Strin
         },
         ..Default::default()
     };
-    if use_gpu && let Ok(engine) = Engine::new_gpu() {
+    if use_gpu
+        && let Ok(engine) = Engine::new_gpu()
+            .map_err(Into::into)
+            .and_then(crate::harness::gpu::cached)
+    {
         let name = engine
             .adapter_info()
             .map(|i| i.name.clone())
@@ -256,7 +266,7 @@ impl SwarmApp {
             };
 
             // Pedestal column.
-            hex_tube(
+            round_tube(
                 &mut tris,
                 to_grid_y_up(Vec3::new(0.0, 0.0, 0.0), w),
                 to_grid_y_up(Vec3::new(0.0, 0.0, 0.50), w),
@@ -271,7 +281,13 @@ impl SwarmApp {
                 let p1 = tf.position + tf.rotation * Vec3::new(LENGTHS[d], 0.0, 0.0);
                 let col = if d % 2 == 0 { link_a } else { link_b };
                 let radius = 0.038 - 0.0025 * d as Real;
-                hex_tube(&mut tris, to_grid_y_up(p0, w), to_grid_y_up(p1, w), radius, col);
+                round_tube(
+                    &mut tris,
+                    to_grid_y_up(p0, w),
+                    to_grid_y_up(p1, w),
+                    radius,
+                    col,
+                );
             }
 
             // Goal orb floating in each arm's workspace.
@@ -334,7 +350,8 @@ impl SwarmApp {
     }
 
     fn paint_hud(&mut self, ctx: &egui::Context) {
-        let mean_mm = self.last_ee_err.iter().map(|&e| e as f64).sum::<f64>() * 1e3 / NUM_ENVS as f64;
+        let mean_mm =
+            self.last_ee_err.iter().map(|&e| e as f64).sum::<f64>() * 1e3 / NUM_ENVS as f64;
         let reached = self.last_ee_err.iter().filter(|&&e| e < 0.035).count();
 
         egui::Area::new(egui::Id::new("arm_swarm_hud"))
@@ -464,7 +481,7 @@ pub const APP: crate::catalog::App = crate::catalog::App {
 /// Headless run of the app on the CPU environment, so it is deterministic and needs no GPU.
 const HEADLESS: Spec = Spec {
     name: "arm_swarm",
-    about: "100 7-DOF arms on the CPU VectorizedArmEnv, each steered to random goals by a proportional Cartesian policy with auto-reset.",
+    about: "A hundred seven-joint arms each reach for a target, then start again with a new one.",
     look_for: "arms reaching their goal orbs, the orbs turning green and new goals appearing in waves.",
     view: View::Fixed(harness::camera([0.0, 0.6, 0.0], 19.5, 0.62, 0.48)),
     seconds: 12.0,
