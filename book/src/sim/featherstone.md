@@ -153,6 +153,19 @@ price is that contacts which appear, vanish or turn within a substep are seen
 at the next one. Shapes with other curved surfaces, such as ellipsoids and
 signed distance fields, carry the point fixed in the body.
 
+One limit remains, for every integrator: a body that comes to a surface
+between two detections falls freely until the next one. The same ball, started
+just touching the slope, sinks this deep:
+
+| Steps per second | Euler | RK4 |
+|---|---|---|
+| 120 | 0.558 mm | 0.586 mm |
+| 240 | 0.145 mm | 0.186 mm |
+| 480 | 0.081 mm | 0.083 mm |
+| 960 | 0.081 mm | 0.081 mm |
+
+At rest it sits 0.081 mm deep.
+
 A contact lowers the order, because each stage solves an implicit contact row
 over the whole substep, which is first order. The error is small.
 
