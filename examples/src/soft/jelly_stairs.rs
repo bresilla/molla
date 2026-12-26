@@ -6,8 +6,8 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "jelly_stairs",
-    about: "A Neo-Hookean VBD jelly cube (5x5x5 nodes, 384 tets) tossed down four steps into a 4 kg box resting on the floor; the box is a 6-DoF block of the same VBD sweep, held up by the collision pipeline's contacts.",
-    look_for: "the jelly squashes and bounces on every step, hits the box and shoves it along the floor; the box slides and stops by friction without sinking or jumping.",
+    about: "A jelly cube bounces down four steps and shoves a box along the floor",
+    look_for: "the jelly squashes and bounces on every step, hits the box and shoves it along the floor; the box slides and stops by friction without sinking or jumping. The jelly is a Neo-Hookean VBD cube of 5 by 5 by 5 nodes and 384 tets; the 4 kg box is a 6-DoF block of the same VBD sweep, held up by the collision pipeline's contacts.",
     view: View::Orbit {
         start: camera([1.3, 0.45, 0.0], 3.6, -0.35, 0.3),
         rate: 0.025,

@@ -6,8 +6,8 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "hammock",
-    about: "A 1 kg box dropped into a VBD canvas hammock of 64 by 64 nodes, a 60 cm square hung slack between two bars 54 cm apart as an unstretched arc 114 mm deep; box and cloth exchange contact forces both ways. Cotton canvas at 300 g/m2: a 25 kN/m membrane, the secant stiffness of a heavy canvas stretched about 2% at 500 gf/cm in a KES-FB1 tensile test (Kawabata 1980), Poisson 0.35, plate bending 5e-5 N m, near KES-FB2 values for canvas and denim (about 0.5 gf cm2/cm), and quadratic drag in still air (density 1.225 kg/m3, normal coefficient 1.2).",
-    look_for: "the slack cloth takes the box, deepens and wraps under it in soft creases, the box decelerates and is held by the cloth instead of falling through and comes to rest on it; the HUD shows the worst edge stretch so far.",
+    about: "A box drops into a slack canvas hammock that catches and holds it",
+    look_for: "the slack cloth takes the box, deepens and wraps under it in soft creases, the box decelerates and is held by the cloth instead of falling through and comes to rest on it; the HUD shows the worst edge stretch so far. The box weighs 1 kg; the hammock is a VBD canvas of 64 by 64 nodes, a 60 cm square hung slack between two bars 54 cm apart as an unstretched arc 114 mm deep, and box and cloth exchange contact forces both ways. Cotton canvas at 300 g/m2: a 25 kN/m membrane, the secant stiffness of a heavy canvas stretched about 2% at 500 gf/cm in a KES-FB1 tensile test (Kawabata 1980), Poisson 0.35, plate bending 5e-5 N m, near KES-FB2 values for canvas and denim (about 0.5 gf cm2/cm), and quadratic drag in still air (density 1.225 kg/m3, normal coefficient 1.2).",
     view: View::Fixed(camera([0.0, 0.5, 0.0], 1.35, 0.35, 0.12)),
     seconds: 8.0,
     limits: Limits {

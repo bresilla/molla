@@ -5,8 +5,8 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_snap",
-    about: "Cloth patches launched up at 30, 60 and 90 m/s, one pulled up by springs that press it into the sheet with 1.6 MN, and a cloth strip launched crosswise at 90 m/s, toward pinned cloth 0.7 m away, at steps of 1/60 s. VBD pairs them through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass.",
-    look_for: "seen from under the sheet, each patch stops flat against it within one step; the video holds 1 s on that step, then pulls back to show in dashed violet the same step run with contact off, which the springs carry 2 to 3 m past the sheet; sheet cells glow amber to coral by how deep the cloth sits in the 10 mm contact margin, the pressed patch hottest; the crosswise strip stops under the pinned strip where only their edges meet, and a start threaded through the sheet is refused at build.",
+    about: "Cloth patches shot at a pinned sheet at up to 90 m/s stop against it without passing through",
+    look_for: "seen from under the sheet, each patch stops flat against it within one step; the video holds 1 s on that step, then pulls back to show in dashed violet the same step run with contact off, which the springs carry 2 to 3 m past the sheet; sheet cells glow amber to coral by how deep the cloth sits in the 10 mm contact margin, the pressed patch hottest; the crosswise strip stops under the pinned strip where only their edges meet, and a start threaded through the sheet is refused at build. The patches fly up at 30, 60 and 90 m/s, one pulled up by springs that press it into the sheet with 1.6 MN, and a strip flies crosswise at 90 m/s, toward pinned cloth 0.7 m away, at steps of 1/60 s. VBD pairs them through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass.",
     view: View::Fixed(camera([-1.05, SHEET_Y, 0.0], 1.2, 0.35, -0.85)),
     seconds: 12.0,
     limits: Limits::DEFAULT,
