@@ -1,6 +1,7 @@
 //! Shared look of the examples: palette, shaded primitives and the captioned frame.
 
 use super::panel::{self, Panel};
+use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
 pub use crate::render::studio::tile;
 use crate::render::studio::{self, Floor};
@@ -437,7 +438,7 @@ impl Canvas {
     }
 }
 
-/// Fill behind the image panels, and of the text cards at partial opacity.
+/// Fill of the text cards, at partial opacity.
 const CARD: Color32 = Color32::from_rgb(20, 24, 32);
 const TITLE_TEXT: Color32 = Color32::from_rgb(250, 251, 253);
 const BODY_TEXT: Color32 = Color32::from_rgb(214, 221, 231);
@@ -671,7 +672,7 @@ pub fn paint(
     } else {
         let split = rect.left() + rect.width() * 0.5;
         let (view, mut right) = rect.split_left_right_at_x(split);
-        painter.rect_filled(right, 0.0, CARD);
+        painter.rect_filled(right, 0.0, tone::SIDE);
         right.min.y += 24.0;
         right.max.y -= 56.0;
         right.max.x -= 24.0;
@@ -699,7 +700,7 @@ pub fn paint(
             Align2::RIGHT_BOTTOM,
             clock(time),
             FontId::monospace(20.0),
-            BODY_TEXT,
+            tone::INK,
         );
         boxes
     } else {

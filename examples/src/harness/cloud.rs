@@ -1,6 +1,6 @@
 //! Software point-cloud image: depth-buffered dots and lines with eye-dome lighting.
 
-use super::panel::EMPTY;
+use super::tone::GROUND;
 use crate::render::draw::Camera;
 use eframe::egui::Color32;
 use molla_math::Vec3;
@@ -18,7 +18,7 @@ const NEIGHBOURS: [(isize, isize); 8] = [
     (-2, -2),
 ];
 
-/// Image of a point cloud seen from `Camera`, row 0 at the top.
+/// Image of a point cloud on the pale ground of charts, seen from `Camera`, row 0 at the top.
 pub struct CloudImage {
     pub width: usize,
     pub height: usize,
@@ -49,7 +49,7 @@ impl CloudImage {
             forward: -back,
             scale: height as f64 * 1.25 * zoom,
             depth: vec![f32::INFINITY; width * height],
-            colour: vec![EMPTY; width * height],
+            colour: vec![GROUND; width * height],
         }
     }
 
@@ -226,7 +226,7 @@ mod tests {
             let i = 24 * 64 + 32;
             assert_eq!(im.colour[i], Color32::RED);
             assert!((im.depth[i] - 10.0).abs() < 1e-5);
-            assert_eq!(im.colour[2 * 64 + 2], EMPTY);
+            assert_eq!(im.colour[2 * 64 + 2], GROUND);
         }
     }
 
