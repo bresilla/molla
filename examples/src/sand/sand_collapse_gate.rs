@@ -142,7 +142,7 @@ impl Scene for CollapseGate {
             canvas.text(format!("slow motion x{SLOW}"));
         }
         canvas.text(format!("runout / width {:6.2}", self.runout()));
-        canvas.text(format!("Lube 2005      {:6.2}", lube()));
+        canvas.text(format!("expected       {:6.2}", lube()));
     }
 
     fn sample(&self) -> Result<Sample> {
