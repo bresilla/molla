@@ -336,9 +336,110 @@ impl Canvas {
     }
 }
 
-const BACKDROP: Color32 = Color32::from_rgb(15, 21, 31);
+/// Fill behind the image panels, and of the text cards at partial opacity.
+const CARD: Color32 = Color32::from_rgb(20, 24, 32);
+const TITLE_TEXT: Color32 = Color32::from_rgb(250, 251, 253);
+const BODY_TEXT: Color32 = Color32::from_rgb(214, 221, 231);
+const HUD_TEXT: Color32 = Color32::from_rgb(158, 236, 230);
+/// Distance of the text cards from the picture edges.
+const MARGIN: f32 = 32.0;
 
-/// Paint one example frame: shaded scene on the grid floor, caption and HUD.
+/// Words written in capitals in a title.
+const ACRONYMS: [(&str, &str); 20] = [
+    ("2d", "2D"),
+    ("3d", "3D"),
+    ("abs", "ABS"),
+    ("cg", "CG"),
+    ("cpu", "CPU"),
+    ("dof", "DOF"),
+    ("fem", "FEM"),
+    ("gpu", "GPU"),
+    ("hst", "HST"),
+    ("ik", "IK"),
+    ("ilqr", "iLQR"),
+    ("imu", "IMU"),
+    ("lidar", "LiDAR"),
+    ("lqr", "LQR"),
+    ("mpc", "MPC"),
+    ("mu", "mu"),
+    ("osc", "OSC"),
+    ("pid", "PID"),
+    ("pto", "PTO"),
+    ("vbd", "VBD"),
+];
+
+/// Example name in plain words: `arm_ik` reads "Arm IK".
+pub fn plain_title(name: &str) -> String {
+    let words: Vec<String> = name
+        .split('_')
+        .enumerate()
+        .map(|(i, word)| {
+            if let Some((_, known)) = ACRONYMS.iter().find(|(key, _)| *key == word) {
+                return (*known).to_string();
+            }
+            let mut letters = word.chars();
+            match letters.next() {
+                Some(first) if i == 0 => first.to_uppercase().chain(letters).collect(),
+                _ => word.to_string(),
+            }
+        })
+        .collect();
+    words.join(" ")
+}
+
+/// Text lines on a translucent rounded card with one corner at `corner`, wrapped to `width`.
+fn card(
+    painter: &egui::Painter,
+    corner: egui::Pos2,
+    anchor: Align2,
+    width: f32,
+    lines: Vec<(&str, FontId, Color32)>,
+) {
+    const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
+    const GAP: f32 = 5.0;
+    let lines: Vec<_> = lines
+        .into_iter()
+        .map(|(text, font, colour)| {
+            (
+                painter.layout(text.to_string(), font, colour, width - 2.0 * PAD.x),
+                colour,
+            )
+        })
+        .collect();
+    let size = lines.iter().fold(egui::vec2(0.0, -GAP), |size, (line, _)| {
+        egui::vec2(size.x.max(line.size().x), size.y + line.size().y + GAP)
+    });
+    let rect = anchor.anchor_size(corner, size + 2.0 * PAD);
+    let [r, g, b, _] = CARD.to_array();
+    painter.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(r, g, b, 196));
+    let mut at = rect.min + PAD;
+    for (line, colour) in lines {
+        let height = line.size().y;
+        painter.galley(at, line, colour);
+        at.y += height + GAP;
+    }
+}
+
+/// Font size of the HUD: smaller for many or long lines, never below a readable size.
+fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
+    let widest = |size: f32| {
+        lines
+            .iter()
+            .map(|line| {
+                let font = FontId::monospace(size);
+                painter
+                    .layout_no_wrap(line.clone(), font, HUD_TEXT)
+                    .size()
+                    .x
+            })
+            .fold(0.0, f32::max)
+    };
+    let tallest = if lines.len() > 10 { 19.0 } else { 23.0 };
+    let fitted = tallest * ((width - 40.0) / widest(tallest).max(1.0)).min(1.0);
+    fitted.max(16.0)
+}
+
+/// Paint one example frame: scene on the studio floor lit from `sun`, caption and HUD.
 pub fn paint(
     ui: &mut egui::Ui,
     title: &str,
@@ -346,60 +447,79 @@ pub fn paint(
     camera: &Camera,
     canvas: Canvas,
     time: f64,
+    sun: Vec3,
 ) {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
-    painter.rect_filled(rect, 0.0, BACKDROP);
     let (view, panels) = if canvas.panels.is_empty() {
         (rect, None)
     } else {
         let split = rect.left() + rect.width() * 0.5;
         let (view, mut right) = rect.split_left_right_at_x(split);
+        painter.rect_filled(right, 0.0, CARD);
         right.min.y += 24.0;
         right.max.y -= 56.0;
         right.max.x -= 24.0;
         (view, Some(right))
     };
-    crate::render::studio::paint_gallery(&painter, camera, view, canvas.triangles);
+    crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    let share = if panels.is_some() { 1.0 } else { 0.72 };
+    let width = (view.width() - 2.0 * MARGIN) * share;
+    let inner = view.shrink(MARGIN);
+    let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
+    if !about.is_empty() {
+        caption.push((about, FontId::proportional(22.0), BODY_TEXT));
+    }
+    card(&painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
+    if !canvas.hud.is_empty() {
+        let font = FontId::monospace(hud_size(&painter, &canvas.hud, width));
+        let lines = canvas
+            .hud
+            .iter()
+            .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
+            .collect();
+        card(
+            &painter,
+            inner.left_bottom(),
+            Align2::LEFT_BOTTOM,
+            width,
+            lines,
+        );
+    }
     if let Some(area) = panels {
         panel::paint(ui, &painter, &canvas.panels, area);
     }
-    let left = rect.left_top() + egui::vec2(48.0, 40.0);
-    painter.text(
-        left,
-        Align2::LEFT_TOP,
-        title,
-        FontId::proportional(40.0),
-        Color32::from_rgb(238, 242, 248),
-    );
-    painter.text(
-        left + egui::vec2(2.0, 52.0),
-        Align2::LEFT_TOP,
-        about,
-        FontId::proportional(20.0),
-        Color32::from_rgb(168, 180, 198),
-    );
-    for (i, line) in canvas.hud.iter().enumerate() {
+    let clock = format!("molla   t = {time:5.2} s");
+    if panels.is_some() {
         painter.text(
-            left + egui::vec2(2.0, 92.0 + 26.0 * i as f32),
-            Align2::LEFT_TOP,
+            rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
+            Align2::RIGHT_BOTTOM,
+            clock,
+            FontId::monospace(20.0),
+            BODY_TEXT,
+        );
+    } else {
+        let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
+        card(
+            &painter,
+            inner.right_bottom(),
+            Align2::RIGHT_BOTTOM,
+            width,
             line,
-            FontId::monospace(18.0),
-            Color32::from_rgb(140, 214, 214),
         );
     }
-    painter.text(
-        rect.right_bottom() + egui::vec2(-48.0, -36.0),
-        Align2::RIGHT_BOTTOM,
-        format!("molla examples   t = {time:5.2} s"),
-        FontId::monospace(18.0),
-        Color32::from_rgb(120, 132, 150),
-    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn titles_read_as_plain_words() {
+        assert_eq!(plain_title("arm_ik"), "Arm IK");
+        assert_eq!(plain_title("sand_impact_large"), "Sand impact large");
+        assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
+    }
 
     fn outward(canvas: &Canvas, centre: Vec3) -> bool {
         canvas.triangles.iter().all(|t| {

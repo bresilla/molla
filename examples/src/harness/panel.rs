@@ -1,7 +1,7 @@
 //! Image panels composited beside the 3-D view: sensor images, range maps and plots.
 
 use super::look::palette;
-use eframe::egui::{self, Align2, Color32, FontId, Rect, TextureOptions};
+use eframe::egui::{self, Color32, FontId, Rect, TextureOptions};
 
 /// Fill of pixels that hold no value (misses, NaN, out of plot).
 pub const EMPTY: Color32 = Color32::from_rgb(10, 14, 22);
@@ -208,13 +208,6 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
             Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
             Color32::WHITE,
         );
-        painter.text(
-            egui::pos2(image.left(), cell.top() + 2.0),
-            Align2::LEFT_TOP,
-            &panel.title,
-            FontId::monospace(17.0),
-            Color32::from_rgb(196, 206, 222),
-        );
         for label in &panel.labels {
             painter.text(
                 top + egui::vec2(label.x, label.y) * scale,
@@ -224,6 +217,14 @@ pub fn paint(ui: &egui::Ui, painter: &egui::Painter, panels: &[Panel], area: Rec
                 label.colour,
             );
         }
+        let colour = Color32::from_rgb(214, 221, 231);
+        let title =
+            |size| painter.layout_no_wrap(panel.title.clone(), FontId::monospace(size), colour);
+        let mut line = title(18.0);
+        if line.size().x > cell.width() {
+            line = title((18.0 * cell.width() / line.size().x).max(11.0));
+        }
+        painter.galley(egui::pos2(image.left(), cell.top()), line, colour);
     }
 }
 

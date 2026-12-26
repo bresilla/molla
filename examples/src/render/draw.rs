@@ -227,7 +227,7 @@ pub fn paint(ui: &mut egui::Ui, scene: &Scene, camera: &mut Camera, show_nodes: 
         egui::Align2::LEFT_BOTTOM,
         "DRAG TO ORBIT   /   SCROLL TO ZOOM",
         egui::FontId::monospace(12.0),
-        Color32::from_gray(145),
+        Color32::from_gray(60),
     );
 }
 
