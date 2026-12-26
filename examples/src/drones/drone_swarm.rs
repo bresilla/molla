@@ -14,7 +14,7 @@ pub const SPEC: Spec = Spec {
     about: "27 quadrotors fly from the ground into a cube, a double helix, a sphere and a wave without touching.",
     look_for: "all drones fly straight lines at once; the assignment with the least total squared distance keeps every pair farther apart than the formation spacing over the square root of two.",
     view: View::Orbit {
-        start: camera([0.0, 5.0, 0.0], 15.5, 0.45, 0.1),
+        start: camera([0.0, 4.0, 0.0], 13.0, 0.45, 0.1),
         rate: 0.045,
     },
     seconds: 20.0,
@@ -31,20 +31,19 @@ const ROTOR: f64 = 0.125;
 const THRUST: f64 = 1.1e-5;
 const TORQUE: f64 = 1.6e-7;
 const MAX_SPIN: f64 = 900.0;
-const SPACING: f64 = 1.6;
+const SPACING: f64 = 1.3;
 const FIRST: f64 = 0.4;
 /// Length of each transit and of the hold after it.
-const TRANSIT: f64 = 3.4;
-const HOLD: f64 = 1.3;
+const TRANSIT: f64 = 3.0;
+const HOLD: f64 = 1.9;
 const LEGS: usize = 4;
 /// Length whose flight uses the full motion limits; every other flight is the same profile scaled.
-const REACH: f64 = 12.0;
-const COLOURS: [Color32; 5] = [
-    Color32::from_rgb(240, 240, 232),
-    Color32::from_rgb(255, 176, 40),
-    Color32::from_rgb(255, 72, 120),
-    Color32::from_rgb(176, 84, 255),
-    Color32::from_rgb(40, 140, 255),
+const REACH: f64 = 10.0;
+/// Colours of the drones that form the lower, middle and upper layer of the cube.
+const COLOURS: [Color32; 3] = [
+    Color32::from_rgb(255, 150, 20),
+    Color32::from_rgb(235, 40, 90),
+    Color32::from_rgb(30, 100, 245),
 ];
 
 struct Drone {
@@ -90,21 +89,22 @@ fn formation(k: usize) -> Vec<Vec3> {
                 1 => {
                     let [x, y, z] = cell(i);
                     let p = Quat::from_rotation_y(0.4) * Vec3::new(x, y, z);
-                    p * (1.45 * SPACING) + Vec3::Y * 5.2
+                    p * (1.45 * SPACING) + Vec3::Y * 4.3
                 }
                 2 => {
                     let turn = TAU * 1.5 * s + if i % 2 == 0 { 0.0 } else { FRAC_PI_2 * 2.0 };
-                    Vec3::new(2.6 * turn.cos(), 1.0 + 8.4 * s, 2.6 * turn.sin())
+                    Vec3::new(2.1 * turn.cos(), 0.9 + 6.8 * s, 2.1 * turn.sin())
                 }
                 3 => {
                     let y = 1.0 - 2.0 * (i as f64 + 0.5) / COUNT as f64;
                     let turn = TAU * 0.618_033_988_749_895 * i as f64;
                     let r = (1.0 - y * y).sqrt();
-                    Vec3::new(r * turn.cos(), y, r * turn.sin()) * 3.6 + Vec3::Y * 5.2
+                    Vec3::new(r * turn.cos(), y, r * turn.sin()) * 2.9 + Vec3::Y * 4.3
                 }
                 _ => {
                     let p = grid(i);
-                    Vec3::new(p.x, 5.0 + 1.6 * (0.75 * p.x).sin() + 0.5 * p.z, 1.3 * p.z)
+                    let wave = Vec3::new(p.x, 1.5 * (0.9 * p.x).sin() + 0.6 * p.z, 1.3 * p.z);
+                    Quat::from_rotation_y(1.2) * wave + Vec3::Y * 4.3
                 }
             }
         })
@@ -296,6 +296,20 @@ impl Swarm {
         (k, t - FIRST - k as f64 * (TRANSIT + HOLD))
     }
 
+    /// Colour of every drone, from its height in the cube.
+    fn colours(&self) -> Vec<Color32> {
+        let heights: Vec<f64> = self.transits[0]
+            .segments
+            .iter()
+            .map(|s| s.sample(TRANSIT).map_or(0.0, |r| r.position.y))
+            .collect();
+        let middle = heights.iter().sum::<f64>() / heights.len() as f64;
+        heights
+            .iter()
+            .map(|y| COLOURS[((y - middle) / (1.45 * SPACING) + 1.0).round() as usize % 3])
+            .collect()
+    }
+
     fn positions(&self) -> Vec<Vec3> {
         self.drones
             .iter()
@@ -357,11 +371,9 @@ impl Scene for Swarm {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.outdoor = true;
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
+        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::CONCRETE);
         let (k, since) = Self::leg(self.time);
-        let blend = (since / TRANSIT).clamp(0.0, 1.0);
-        let colour = palette::mix(COLOURS[k], COLOURS[k + 1], blend);
-        for drone in &self.drones {
+        for (drone, colour) in self.drones.iter().zip(self.colours()) {
             let Ok(pose) = self.world.scene.body_pose(drone.body) else {
                 continue;
             };
@@ -383,7 +395,7 @@ impl Scene for Swarm {
             canvas.cylinder(
                 pose.transform_point(Vec3::Z * 0.05),
                 pose.transform_point(Vec3::Z * 0.1),
-                0.15,
+                0.2,
                 colour,
             );
             if since < TRANSIT && since > 0.0 {
