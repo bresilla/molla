@@ -184,7 +184,7 @@ impl Scene for Trampoline {
                 if (r - 0.3).abs() < 0.02 || lane(u) || lane(v) {
                     palette::IVORY
                 } else {
-                    palette::mix(palette::SKY, palette::GRAPHITE, 0.35)
+                    palette::mix(palette::SKY, palette::GRAPHITE, 0.15)
                 }
             },
         };

@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -168,6 +168,15 @@ impl Scene for Footprint {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (x, z) = (f64::from(HALF_LENGTH), f64::from(DEPTH));
+        draw_tray(
+            canvas,
+            (-x, x),
+            (0.0, z),
+            f64::from(BED),
+            true,
+            palette::TEAL,
+        );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         let y = f64::from(self.stamp().position[1]);
         let t = f64::from(HALF_THICK);

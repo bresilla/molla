@@ -116,6 +116,15 @@ impl StretchCap {
         (f, h)
     }
 
+    /// Largest share of its cap by which a capped edge is longer than the cap at `x`.
+    pub(crate) fn excess(&self, x: &[Vec3]) -> Real {
+        self.ends
+            .iter()
+            .zip(&self.cap)
+            .map(|(e, cap)| (x[e[0] as usize] - x[e[1] as usize]).length() / cap - 1.0)
+            .fold(0.0, Real::max)
+    }
+
     /// Dual update after an iteration at `x`: the tension takes [`DUAL_STEP`] of the force
     /// the penalty adds, floored at zero; the penalty of an overstretched cap doubles and
     /// that of a slack one returns to the edge's mass over dt².

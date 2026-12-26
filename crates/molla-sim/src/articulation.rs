@@ -156,7 +156,22 @@ pub fn eval_fk(model: &Model, state: &mut State) -> Result<()> {
     if model.joint_count == 0 {
         return Ok(());
     }
+    eval_fk_joints(
+        model,
+        0..model.joint_count,
+        state.joint_q.host()?,
+        state.body_q.host_mut()?,
+    )
+}
 
+/// Writes into `body_q` the world poses of the children of `joints`, taken in order, at the
+/// joint coordinates `q` of the whole model.
+pub fn eval_fk_joints(
+    model: &Model,
+    joints: std::ops::Range<usize>,
+    q: &[Real],
+    body_q: &mut [Transform],
+) -> Result<()> {
     let joint_type = model.joint_type.host()?;
     let joint_parent = model.joint_parent.host()?;
     let joint_child = model.joint_child.host()?;
@@ -164,11 +179,9 @@ pub fn eval_fk(model: &Model, state: &mut State) -> Result<()> {
     let joint_x_c = model.joint_x_c.host()?;
     let joint_axis = model.joint_axis.host()?;
     let coord_offset = model.joint_coord_offset.host()?;
-    let q = state.joint_q.host()?.to_vec();
     let flags = model.body_flags.host()?;
 
-    let body_q = state.body_q.host_mut()?;
-    for j in 0..model.joint_count {
+    for j in joints {
         let parent = joint_parent[j];
         let child = joint_child[j] as usize;
         if flags[child] & BodyFlags::IMMOVABLE != 0 {

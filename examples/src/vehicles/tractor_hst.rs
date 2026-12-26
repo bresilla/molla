@@ -209,25 +209,13 @@ impl Scene for Shuttle {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::VEHICLE);
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.8));
-        let row = 0.75;
-        let (x0, x1) = (at.x - 40.0, at.x + 40.0);
-        for k in -14..=14 {
-            let z = k as f64 * row;
-            let shade = if k % 2 == 0 { 0.0 } else { 0.3 };
-            canvas.quad(
-                [
-                    Vec3::new(x0, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z - 0.5 * row),
-                    Vec3::new(x1, 0.0, z + 0.5 * row),
-                    Vec3::new(x0, 0.0, z + 0.5 * row),
-                ],
-                Vec3::new(at.x, -1.0, z),
-                palette::mix(palette::CROP, palette::EARTH, shade),
-            );
-        }
         for x in [self.start.x, self.start.x + self.furthest] {
+            let line = Vec3::new(x, 0.0, 0.0);
+            let half = Vec3::new(0.06, 0.0, 1.6);
+            car::paint_strip(canvas, line - half, line + half, palette::AMBER);
             canvas.cylinder(
                 Vec3::new(x, 0.0, -1.6),
                 Vec3::new(x, 1.2, -1.6),
