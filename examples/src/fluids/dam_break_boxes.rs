@@ -576,6 +576,9 @@ impl Scene for DamBreak {
             coupling.rounds as f64 / steps
         ));
         canvas.text(format!("out of rounds    {:6}", coupling.fallbacks));
+        canvas.text(format!("restarted rounds {:6}", coupling.restarts));
+        canvas.text(format!("refused rounds   {:6}", coupling.refused));
+        canvas.text(format!("stopped rounds   {:6}", coupling.stops));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -638,6 +641,12 @@ impl Scene for DamBreak {
                 coupling.fallbacks as f64 * 100.0 / coupling.steps.max(1) as f64,
                 FALLBACKS,
                 "%",
+            ),
+            Check::at_most(
+                "stopped rounds asked about",
+                coupling.stops_asked as f64,
+                0.0,
+                "",
             ),
             Check::at_least(
                 "crates afloat at the end",

@@ -71,6 +71,9 @@ fn since(after: CouplingStats, before: CouplingStats) -> CouplingStats {
         refused: after.refused - before.refused,
         iterations: after.iterations - before.iterations,
         fallbacks: after.fallbacks - before.fallbacks,
+        stops: after.stops - before.stops,
+        stopped_iterations: after.stopped_iterations - before.stopped_iterations,
+        stops_asked: after.stops_asked - before.stops_asked,
         asks: after.asks - before.asks,
         reads: after.reads - before.reads,
     }
@@ -624,6 +627,12 @@ const NOISE_RUNS: usize = 5;
 /// proved for BFGS.
 const LONE_ROUND_FALLBACKS: usize = 6;
 
+/// Most density iterations of a round the GPU stopped for a body moving
+/// faster than a kernel radius per step on its free response. It checks
+/// that the stop ends the round before the cap of 100, not a physical limit;
+/// such rounds stop after 23 to 26.
+const STOPPED_ITERATIONS: u64 = 40;
+
 /// Most coupling rounds a step, on average, for a crate sliding under water
 /// on a rough floor, whose friction makes its response unsymmetric.
 const SLIDING_ROUNDS: f64 = 2.0;
@@ -648,6 +657,9 @@ impl Run {
                 refused: a.refused + s.refused,
                 iterations: a.iterations + s.iterations,
                 fallbacks: a.fallbacks + s.fallbacks,
+                stops: a.stops + s.stops,
+                stopped_iterations: a.stopped_iterations + s.stopped_iterations,
+                stops_asked: a.stops_asked + s.stops_asked,
                 asks: a.asks + s.asks,
                 reads: a.reads + s.reads,
             })
@@ -658,13 +670,15 @@ impl Run {
         let n = t.steps.max(1) as f64;
         format!(
             "{:.2} rounds, {:.1} iterations, {:.2} questions and {:.2} reads a step, {} \
-             restarts, {} refused, {} fallbacks, {:.2} ms a step",
+             restarts, {} refused, {} stopped in {} iterations, {} fallbacks, {:.2} ms a step",
             t.rounds as f64 / n,
             t.iterations as f64 / n,
             t.asks as f64 / n,
             t.reads as f64 / n,
             t.restarts,
             t.refused,
+            t.stops,
+            t.stopped_iterations,
             t.fallbacks,
             self.seconds * 1e3 / n
         )
@@ -707,6 +721,20 @@ fn free_run(engine: &Engine, density: f64, rounds: u32, scale: f64, steps: usize
     assert!(
         fastest <= limit,
         "asked about an impulse changing the crate's velocity by {fastest} m/s, above {limit}"
+    );
+    let total = run.total();
+    assert_eq!(total.stops_asked, 0, "a stopped round was asked about");
+    assert!(
+        total.stops <= total.refused,
+        "{} stopped rounds, {} refused",
+        total.stops,
+        total.refused
+    );
+    assert!(
+        total.stopped_iterations <= STOPPED_ITERATIONS * total.stops,
+        "{} stopped rounds took {} iterations",
+        total.stops,
+        total.stopped_iterations
     );
     run
 }
@@ -863,6 +891,21 @@ fn light_and_neutral_free_crates_stay_in_the_every_iteration_noise_band() {
             if rounds > 1 && scale > 0.0 {
                 assert!(fell.is_empty(), "{density} kg/m^3 at {scale}x fell back");
             }
+            let total = run.total();
+            if scale == 1.0 {
+                assert_eq!(
+                    total.stops, 0,
+                    "{density} kg/m^3 stating its own response was stopped"
+                );
+            }
+            if density < 1000.0 && scale == 2.0 && rounds > 1 {
+                assert!(
+                    total.refused > 0 && total.stops == total.refused,
+                    "{density} kg/m^3 at {scale}x: {} refused, {} stopped",
+                    total.refused,
+                    total.stops
+                );
+            }
             if rounds > 1 {
                 assert!(
                     fell.iter().all(|&k| 2 * k < steps),
@@ -978,6 +1021,11 @@ fn light_and_neutral_crates_in_the_world_stay_in_the_every_iteration_noise_band(
         run.total().fallbacks,
         0,
         "free crates in the world fell back"
+    );
+    assert_eq!(
+        run.total().stops,
+        0,
+        "a round of crates in the world was stopped"
     );
     check_stray(
         "crates in the world",

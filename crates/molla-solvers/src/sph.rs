@@ -97,6 +97,9 @@ struct Uniforms {
     body_first: u32,
     sample_groups: u32,
     coupled: u32,
+
+    body_limit: f32,
+    limit_pad: [u32; 3],
 }
 
 /// Rigid body state on the GPU; matches `Body` in `sph.wgsl`.
@@ -120,6 +123,11 @@ struct GpuBody {
     anchor_omega: [f32; 4],
     /// Response off the anchor: blocks of [`Response`], columns padded to four.
     response: [[f32; 4]; 12],
+    /// The free body's inverse inertia in world axes, columns padded to four.
+    inverse_inertia: [[f32; 4]; 3],
+    /// Its inverse mass and reach, and the flags of a body found faster
+    /// than [`body_limit`] and of the solve it stopped.
+    free: [f32; 4],
 }
 
 /// Byte offset of a body's anchor and response, which the host rewrites between rounds.
@@ -224,6 +232,14 @@ pub struct CouplingStats {
     pub iterations: u64,
     /// Steps that ran out of rounds and finished asking every iteration.
     pub fallbacks: u64,
+    /// Rounds the GPU stopped early, a body's load changing its velocity by
+    /// more than a kernel radius per step on its free response; each is
+    /// also refused.
+    pub stops: u64,
+    /// Density iterations of the stopped rounds.
+    pub stopped_iterations: u64,
+    /// Stopped rounds asked about.
+    pub stops_asked: u64,
     /// Calls of the rigid solver.
     pub asks: u64,
     /// Waits for the bodies' loads from the GPU.
@@ -844,7 +860,8 @@ impl SphSimulation {
     /// solve's first pressure on half the response of each body it missed,
     /// and one that loads a body beyond moving it a kernel radius in the
     /// step on its free response, or beyond what is finite, is not asked
-    /// about and starts again on half that body's free response.
+    /// about and starts again on half that body's free response; the GPU
+    /// stops such a round at the first iteration that loads a body so.
     /// Past the last round, keeping what that round taught the response,
     /// the solve starts again from its first pressure and, as with 0 rounds
     /// throughout, asks `rigid` every iteration, then once more for the
@@ -1012,9 +1029,9 @@ impl SphSimulation {
     ) -> Result<(Vec<SpatialVector>, Vec<SpatialVector>)> {
         let (device, queue, g, s) = (step.device, step.queue, step.g, step.s);
         let h = f64::from(self.cfg.h);
-        let reach: Vec<f64> = self.bodies.iter().map(|b| body_reach(b).max(h)).collect();
+        let reach: Vec<f64> = self.bodies.iter().map(|b| self.reach(b)).collect();
         let tolerance = f64::from(s.max_density_error) * h / f64::from(step.dt);
-        let limit = h / f64::from(step.dt);
+        let limit = body_limit(self.cfg.h, step.dt);
         let mut response: Vec<Response> = self
             .bodies
             .iter()
@@ -1067,15 +1084,20 @@ impl SphSimulation {
             let pressure = loads(&bodies);
             let total = impulse(&held, &pressure, step.dt);
 
-            // A round that loads a body beyond what is finite, or beyond
-            // moving it a kernel radius per step on its free response, is
-            // not asked about, and each such body goes to half its free
-            // response.
+            // A round the GPU stopped, or that loads a body beyond what is
+            // finite or beyond moving it a kernel radius per step on its
+            // free response, is not asked about, and each such body goes to
+            // half its free response.
+            let stopped: Vec<bool> = bodies.iter().map(|b| b.free[3] != 0.0).collect();
+            if stopped.contains(&true) {
+                self.coupling_stats.stops += 1;
+                self.coupling_stats.stopped_iterations += u64::from(iterations);
+            }
             let wild: Vec<bool> = (0..total.len())
                 .map(|k| {
                     let speed = respond(&free_response(&self.bodies[k]), total[k]);
                     let fast = speed.linear.length() + speed.angular.length() * reach[k];
-                    !fast.is_finite() || fast > limit
+                    refuse(stopped[k], fast, limit)
                 })
                 .collect();
             let tame = !wild.contains(&true);
@@ -1084,6 +1106,7 @@ impl SphSimulation {
                 self.chunk = next_chunk(iterations, s);
             }
             let twists = if tame {
+                self.coupling_stats.stops_asked += u64::from(stopped.contains(&true));
                 self.ask(rigid, &total)?
             } else {
                 self.coupling_stats.refused += 1;
@@ -1337,16 +1360,32 @@ impl SphSimulation {
             .zip(&self.body_starts)
             .map(|(body, &start)| {
                 let q = body.pose.rotation;
+                let w = free_response(body);
                 GpuBody {
                     com: vec4(body.com),
                     rot: [q.x as f32, q.y as f32, q.z as f32, q.w as f32],
                     vel: vec4(body.linear_velocity),
                     omega: vec4(body.angular_velocity),
                     range: [start, body.samples.len() as u32, 0, 0],
+                    inverse_inertia: std::array::from_fn(|c| {
+                        [
+                            w[3][3 + c] as f32,
+                            w[4][3 + c] as f32,
+                            w[5][3 + c] as f32,
+                            0.0,
+                        ]
+                    }),
+                    free: [body.inverse_mass as f32, self.reach(body) as f32, 0.0, 0.0],
                     ..GpuBody::default()
                 }
             })
             .collect()
+    }
+
+    /// Distance from `body`'s centre of mass to its farthest sample, at
+    /// least a kernel radius.
+    fn reach(&self, body: &SphRigidBody) -> f64 {
+        body_reach(body).max(f64::from(self.cfg.h))
     }
 
     /// Upload every body sample's offset from its body's centre of mass.
@@ -1560,6 +1599,8 @@ impl SphSimulation {
             body_first,
             sample_groups: groups.samples,
             coupled: u32::from(coupled),
+            body_limit: body_limit(self.cfg.h, dt) as f32,
+            limit_pad: [0; 3],
         };
         molla_core::gpu_write_buffer!(queue, &self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         groups
@@ -1811,6 +1852,19 @@ fn body_reach(body: &SphRigidBody) -> f64 {
     body.world_samples()
         .map(|(p, _)| (p - body.com).length())
         .fold(0.0, f64::max)
+}
+
+/// Whether a round is not asked about for a body: the GPU `stopped` it, or
+/// its load moves the body at `fast` on its free response, beyond `limit`
+/// or beyond what is finite.
+fn refuse(stopped: bool, fast: f64, limit: f64) -> bool {
+    stopped || !fast.is_finite() || fast > limit
+}
+
+/// Fastest a coupled round may move a body on its free response: a kernel
+/// radius `h` per step `dt`.
+fn body_limit(h: f32, dt: f32) -> f64 {
+    f64::from(h) / f64::from(dt)
 }
 
 /// The free body's response: inverse mass, and inverse inertia in world axes.
@@ -2085,6 +2139,61 @@ fn buffer_entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
 mod tests {
     use super::*;
     use crate::math::Quat;
+
+    #[test]
+    fn a_round_the_gpu_stopped_is_refused_whatever_its_load() {
+        assert!(refuse(true, 0.0, 1.0));
+        assert!(!refuse(false, 1.0, 1.0));
+        assert!(refuse(false, 1.0 + 1e-12, 1.0));
+        assert!(refuse(false, f64::NAN, 1.0));
+        assert!(refuse(false, f64::INFINITY, 1.0));
+    }
+
+    #[test]
+    fn the_shader_validates_and_lays_out_bodies_and_uniforms_as_the_host() {
+        let module = naga::front::wgsl::parse_str(include_str!("../shaders/sph.wgsl"))
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string("sph.wgsl")));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let layout = |name: &str| {
+            let (_, ty) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no {name} in sph.wgsl"));
+            let naga::TypeInner::Struct { members, span } = &ty.inner else {
+                panic!("{name} is not a struct");
+            };
+            let offsets: std::collections::HashMap<String, usize> = members
+                .iter()
+                .map(|m| (m.name.clone().unwrap_or_default(), m.offset as usize))
+                .collect();
+            (offsets, *span as usize)
+        };
+        let (body, span) = layout("Body");
+        assert_eq!(span, std::mem::size_of::<GpuBody>());
+        for (name, offset) in [
+            ("anchor_force", std::mem::offset_of!(GpuBody, anchor_force)),
+            ("vel_force", std::mem::offset_of!(GpuBody, response)),
+            (
+                "inverse_inertia",
+                std::mem::offset_of!(GpuBody, inverse_inertia),
+            ),
+            ("free", std::mem::offset_of!(GpuBody, free)),
+        ] {
+            assert_eq!(body[name], offset, "Body.{name}");
+        }
+        let (uniforms, span) = layout("Uniforms");
+        assert_eq!(span, std::mem::size_of::<Uniforms>());
+        assert_eq!(
+            uniforms["body_limit"],
+            std::mem::offset_of!(Uniforms, body_limit)
+        );
+    }
 
     fn body() -> SphRigidBody {
         let mut body = SphRigidBody::new(vec![Vec3::new(0.1, 0.0, 0.0)]);
