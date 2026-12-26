@@ -261,7 +261,7 @@ impl Scene for Shuttle {
         let slip = leakage_share(engine, pressure, lever)
             .map_or("no".to_string(), |share| format!("{:3.1} %", 100.0 * share));
         canvas.text(format!(
-            "ground speed {:5.2} m/s, predicted {:5.2} m/s with {slip} leaking",
+            "ground speed {:5.2} m/s, steady value {:5.2} m/s with {slip} leaking",
             tidy(self.heading_speed(), 0.01),
             tidy(self.loop_wheel_speed() * self.tractor.spec.radius, 0.01)
         ));
