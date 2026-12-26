@@ -1,5 +1,4 @@
 use super::drone_orchard::drone_asset;
-use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use crate::joints::pendulum::elliptic_k;
 use molla_sim::joint_control::DistanceLimits;
@@ -360,13 +359,10 @@ impl Scene for Delivery {
             canvas.focus = Some(Vec3::new(0.217 * at.x, at.y - 1.45, 0.1925 * at.z));
         }
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.03 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.03 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -107,6 +107,7 @@ Each scene adds its own invariants:
 | `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
 | `twisted_bar` | VbdSolver (Neo-Hookean tets) | long scene; clamp torque at a quarter turn within 15 % of Saint-Venant torsion; volume change <= 3 %; no energy gain after release |
 | `soft_gripper` | VbdSolver (tets + bodies) | long scene; carrier load within 3 % of the weight of pads and ball; rough ball slips <= 3 mm; the ball that needs more friction than it has stays behind |
+| `silk_over_sphere` | VbdSolver GPU (cloth) | thread stretch <= 3 % in both sheets; no sheet inside a ball; no frame in which a sheet crosses itself or the other |
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
@@ -167,6 +168,27 @@ In `soft_gripper` the held ball does not stand still: it creeps down at about 0.
 the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
 friction smoothed near zero speed: with this scene's `friction_epsilon` of 5.5 mm/s a fifth of the
 limit is reached at a sliding speed of about 1 mm/s. A longer run would pass the 3 mm limit.
+
+`silk_over_sphere` drops two sheets of the same weight and bending. The left membrane is equally
+stiff in every direction, 1500 N/m in stretch and so 577 N/m in shear. The right one shears like
+the JIS standard silk fabric, 6.2 N/m (Nakajima and Miura 2013, JARQ 47(2), table 6, fabric E),
+and only its warp and weft edges carry the stretch cap. Its diagonal edges stretch by about 11 %
+while it drapes. That is shear, which real silk hardly resists, not a missed cap.
+
+The membrane decides how stiff a sheet looks. This is the area each sheet covers seen from above, as
+a share of its own area, measured on the CPU with 65 by 65 nodes, each sheet alone; a smaller share
+means a softer drape. The solver's stretch cap is 3 % in the first row and 2.5 % in the others.
+
+| Iterations per step | Stiff, at 0.75 s | Silk, at 0.75 s | Stiff, at 1.25 s | Silk, at 1.25 s |
+|---|---|---|---|---|
+| 9 | 0.67 | 0.64 | 0.34 | 0.26 |
+| 20 | 0.67 | 0.62 | 0.36 | 0.27 |
+| 60 | 0.68 | not run | not reached | not run |
+
+Compare within a row. More iterations do not bring the stiff sheet closer to the silk. It is not
+fully solved even at 60, where nodes are still up to 6600 m/s^2 out of balance, so its converged
+shape is not known. Too few iterations slow a stiff sheet's fall as well: a high thread stiffness
+needs many more of them than a soft thread with a stretch cap.
 
 ## Long scenes
 
@@ -300,7 +322,11 @@ result by about 5 points; the 40 mm of the scene gave 9 %. The limit of the chec
    `view`, `seconds`, `limits`, `gpu`, `build`; `gpu: true` when the build creates a GPU
    engine; `limits: Limits::DEFAULT`, or `Limits { budget: 900.0, ..Limits::DEFAULT }` to
    change one limit, so limits added later need no edit to the scene) and implement `Scene`:
-   - `step(&mut self, dt)` advances one frame (dt = 1/30 s) and updates the scene's maxima;
+   - `step(&mut self, dt)` advances one frame (dt = 1/30 s, divided by `slowdown()`) and updates
+     the scene's maxima;
+   - `slowdown(&self)`, for scenes in slow motion, says how many times slower than real time the
+     next frame runs. The corner clock and "simulated time completed" count simulated seconds;
+     `seconds`, `--at` and the camera path count seconds of video;
    - `draw(&self, &mut Canvas)` adds cuboids, balls, capsules, cylinders, surfaces and HUD
      lines;
    - `sample()` returns finiteness, the energy of passive scenes and the lowest clearance;
