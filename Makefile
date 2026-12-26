@@ -1183,8 +1183,34 @@ test-granular-sparse:
 test-granular-field:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test field -- --ignored --nocapture --test-threads=1 $(A)
 
+# Each GPU run (tests named run_* in tests/agarwal.rs) takes GPU_LOCK on its
+# own under a 900 s timeout and stores its values in a directory named by the
+# hash of the binary that ran it. Runs the same binary already stored are
+# skipped, a failed run prints the GPU's compute processes and the rest go on,
+# and the checks of tests/agarwal_check.rs then read the stored runs back.
+AGARWAL_BIN = $(CARGO) test --release -p molla-granular --no-run --message-format=json --test
 test-granular-agarwal:
-	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-granular --test agarwal -- --ignored --nocapture --test-threads=1 $(A)
+	@mkdir -p '$(dir $(GPU_LOCK))'
+	@set -e; bin=$$($(AGARWAL_BIN) agarwal | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1); \
+	check=$$($(AGARWAL_BIN) agarwal_check | sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -1); \
+	test -x "$$bin"; test -x "$$check"; \
+	key=$$(sha256sum "$$bin" | cut -c1-16); \
+	export AGARWAL_STORE='$(or $(CARGO_TARGET_DIR),$(TOP_DIR)/target)/tmp/agarwal/'"$$key"; \
+	mkdir -p "$$AGARWAL_STORE"; \
+	missing=; \
+	for t in $$($$bin --ignored --list | sed -n 's/^\(run_[a-z0-9_]*\): test$$/\1/p'); do \
+		if [ -s "$$AGARWAL_STORE/$$t.txt" ]; then echo "$$t: stored by binary $$key"; continue; fi; \
+		flock '$(GPU_LOCK)' timeout 900 $(GRANULAR_RUN) $$bin --ignored --exact --nocapture $$t || { \
+			echo "$$t: exit $$? at $$(date +%T), GPU compute processes:"; \
+			nvidia-smi --query-compute-apps=pid,used_memory,process_name --format=csv,noheader 2>/dev/null || true; \
+			missing="$$missing $$t"; }; \
+	done; \
+	if [ -n "$$missing" ]; then echo "not stored:$$missing; make test-granular-agarwal again reruns only these"; exit 1; fi; \
+	failed=0; \
+	for t in $$($$check --ignored --list | sed -n 's/^\([a-z0-9_]*\): test$$/\1/p'); do \
+		$$check --ignored --exact --nocapture $$t || failed=1; \
+	done; \
+	exit $$failed
 
 test-granular-coupling:
 	@$(GRANULAR_RUN) $(CARGO) test --release -p molla-solvers --features gpu --test granular_coupling -- --ignored --nocapture --test-threads=1 $(A)
@@ -1310,7 +1336,7 @@ help:
 	@echo "  test-granular-rest      Settled dry column and damp block keep their height for 10 s"
 	@echo "  test-granular-sparse    Sparse grid storage follows the grains, grows and reports overflow"
 	@echo "  test-granular-field     Four-wheel cart ruts a 10 m x 4 m bed; step time and memory"
-	@echo "  test-granular-agarwal   Wheel C on medium sand against Agarwal et al. 2019 at a 5 mm grid, and the grid error"
+	@echo "  test-granular-agarwal   Wheel C on medium sand against Agarwal et al. 2019 in a 3D bin, one GPU_LOCK per run, and the grid error"
 	@echo "  test-granular-coupling  Rigid-world bodies on sand: resting box, tipping foot, paddle drag, motor cart"
 	@echo "  test-granular-mirror    Half domains against a mirror face match the whole domain: column collapse, stretched block"
 	@echo "  bench-granular Granular substep timing (A='100000 300000 1000000')"
@@ -1407,8 +1433,8 @@ test-examples:
 	@flock '$(GPU_LOCK)' $(RUN_WITH) $(CARGO) test --release -p molla-examples gpu_scenes_build -- --ignored
 
 # --- C1 deformables ---
-DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_cable_stretch vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision soft_pair_ramp soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
-DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu soft_self_collision_gpu soft_pair_ramp_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
+DEFORMABLE_CPU_TESTS := vbd_start vbd_cloth_fem vbd_cloth_cpu vbd_cables_cpu vbd_cable_stretch vbd_parallel vbd_stretch_cap vbd_tolerance vbd_energy_projection vbd_air vbd_tets_cpu vbd_viscosity soft_vt_contact soft_ee_contact soft_snap soft_friction soft_ccd soft_self_collision vbd_self_contact_rings soft_pair_ramp soft_rigid_contact soft_rigid_dynamic_oracle rubber_belt rubber_cords barrier_strain vbd_rigid_coupling xpbd_particle_shapes
+DEFORMABLE_GPU_TESTS := vbd_cloth_gpu vbd_air_gpu vbd_stretch_cap_gpu vbd_cable_stretch_gpu vbd_substeps_gpu vbd_cloth_parity_gpu vbd_extended_gpu vbd_tets_gpu xpbd_particles_gpu soft_vt_contact_gpu soft_snap_gpu soft_friction_gpu soft_self_collision_gpu soft_pair_ramp_gpu tet_volume_gpu fem_material_force_gpu fem_material_linearization_gpu fem_material_patch_gpu fem_coupled_newton_gpu fem_gradient_precision_gpu fem_viscous_contact_iteration_gpu
 .PHONY: test-deformables test-deformables-gpu
 test-deformables:
 	@$(CARGO) test --release -p molla-math --test constitutive --test constitutive_elements

@@ -102,13 +102,21 @@ fn pair(ctx: &Context<'_, '_>, sa: ShapeId, sb: ShapeId) -> Result<Option<Closes
         return Ok(Some(plane_pair(normal, &xb, ga, &xa, hulls, true)));
     }
     if convex(&ga) && convex(&gb) {
-        return Ok(match gjk_with_hulls(ga, &xa, gb, &xb, hulls) {
+        match gjk_with_hulls(ga, &xa, gb, &xb, hulls) {
             GjkResult::Disjoint(d) => {
-                Some(oriented(d.distance, d.point_a, d.point_b, xb.position - xa.position))
+                return Ok(Some(oriented(
+                    d.distance,
+                    d.point_a,
+                    d.point_b,
+                    xb.position - xa.position,
+                )));
             }
-            GjkResult::Overlap(simplex) => epa_with_hulls(ga, &xa, gb, &xb, &simplex, hulls)
-                .map(|e| oriented(-e.depth, e.point_a, e.point_b, -e.normal)),
-        });
+            GjkResult::Overlap(simplex) => {
+                if let Some(e) = epa_with_hulls(ga, &xa, gb, &xb, &simplex, hulls) {
+                    return Ok(Some(oriented(-e.depth, e.point_a, e.point_b, -e.normal)));
+                }
+            }
+        }
     }
     let mut manifolds = Vec::new();
     pair_contact(

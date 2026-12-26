@@ -1,12 +1,19 @@
 // Device contact manifolds: supporting features of both cores clipped
-// against each other, the witness added where `feature_contacts` allows,
-// and the result reduced to at most four points. Mirrors `manifold.rs`.
+// against each other along a separating face normal when one qualifies,
+// the witness added where `feature_contacts` allows, and the result
+// reduced to at most four points. Mirrors `manifold.rs`.
 
 const MANIFOLD_POINTS: u32 = 4u;
 const RAW_POINTS: u32 = 24u;
 const CLIP_POINTS: u32 = 16u;
 const FEATURE_SPLIT: f32 = 0.70710678;
 const MANIFOLD_EPS: f32 = 7.6293945e-6;
+// Separation margin, as a fraction of the smaller shape's size, by which B's
+// face must beat A's to give the manifold normal: 1 mm on a 1 m box.
+const FACE_TIE: f32 = 1e-3;
+// Depth, as a fraction of the pair's size, that a face axis must save over
+// the current normal to replace it.
+const FACE_PASS: f32 = 1e-5;
 
 @group(2) @binding(1) var<storage, read_write> manifold_points: array<f32>;
 @group(2) @binding(2) var<storage, read_write> manifold_counts: array<atomic<u32>>;
@@ -682,6 +689,62 @@ fn curved_kind(kind: u32) -> bool {
     return kind == KIND_CYLINDER || kind == KIND_CONE || kind == KIND_ELLIPSOID;
 }
 
+// Largest extent of a framed core along the world axes.
+fn core_span(c: Core) -> f32 {
+    var span = 0.0;
+    for (var k = 0u; k < 3u; k += 1u) {
+        var e = vec3<f32>(0.0);
+        e[k] = 1.0;
+        span = max(span, dot(core_point(c, e) - core_point(c, -e), e));
+    }
+    return span;
+}
+
+// `start`, or the face normal of a box A, or the reversed face normal of a
+// box B, along which the framed pair overlaps least.
+fn face_pass(ca: Core, cb: Core, start: vec3<f32>) -> vec3<f32> {
+    var best = start;
+    var least = core_depth(ca, cb, start);
+    for (var k = 0u; k < 12u; k += 1u) {
+        var side = cb;
+        if (k < 6u) { side = ca; }
+        if (side.kind != KIND_BOX) { continue; }
+        var axis = vec3<f32>(0.0);
+        axis[k % 3u] = select(1.0, -1.0, k % 6u >= 3u);
+        axis = quat_rotate(side.rotation, axis) * select(-1.0, 1.0, k < 6u);
+        let depth = core_depth(ca, cb, axis);
+        if (depth < least - FACE_PASS) {
+            best = axis;
+            least = depth;
+        }
+    }
+    return best;
+}
+
+// Of the supporting faces of A along `n` and of B against it, the one that
+// separates the pair best, A's unless B's is better by FACE_TIE of the
+// smaller shape: its normal when it separates the pair as well as `n` within
+// that margin, otherwise `n`.
+fn separating_face(sa: u32, sb: u32, ca: Core, cb: Core, ra: f32, rb: f32, n: vec3<f32>, origin: vec3<f32>,
+    scale: f32) -> vec3<f32> {
+    let fa = framed_feature(sa, n, origin, scale);
+    let fb = framed_feature(sb, -n, origin, scale);
+    if (fa.count < 3u || fb.count < 3u) { return n; }
+    let face_a = polygon_normal(fa, n);
+    let face_b = -polygon_normal(fb, -n);
+    let sep_a = -core_depth(ca, cb, face_a);
+    let sep_b = -core_depth(ca, cb, face_b);
+    let tolerance = FACE_TIE * min(core_span(ca) + 2.0 * ra, core_span(cb) + 2.0 * rb);
+    var face = face_a;
+    var separation = sep_a;
+    if (sep_b > sep_a + tolerance) {
+        face = face_b;
+        separation = sep_b;
+    }
+    if (separation < -core_depth(ca, cb, n) - tolerance) { return n; }
+    return face;
+}
+
 // Manifold of an overlapping convex pair from its EPA contact: `start`
 // from A toward B and `point_a` on A. Curved pairs refine the normal
 // first; the separation is the support depth along the final normal.
@@ -701,12 +764,14 @@ fn convex_manifold(i: u32, start: vec3<f32>, point_a: vec3<f32>, skin: vec2<f32>
     let rb = core_radius(kb, db) / scale;
     let ca = framed_core(sa, point_a, scale);
     let cb = framed_core(sb, point_a, scale);
-    var normal = start;
+    var normal = face_pass(ca, cb, start);
     var witness = vec3<f32>(0.0);
     let curved = curved_kind(ka) || curved_kind(kb);
     if (curved) {
-        normal = refine_normal(ca, cb, start, -start * ra);
+        normal = refine_normal(ca, cb, normal, -normal * ra);
         witness = refined_witness + normal * ra;
+    } else {
+        normal = separating_face(sa, sb, ca, cb, ra, rb, normal, point_a, scale);
     }
     let separation = -core_depth(ca, cb, normal) - ra - rb;
     raw_count = 0u;

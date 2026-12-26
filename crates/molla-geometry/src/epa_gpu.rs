@@ -7,7 +7,7 @@
 //! - lane 0: `(nx, ny, nz, depth)`
 //! - lane 1: `(pa.xyz, _)`
 //! - lane 2: `(pb.xyz, _)`
-//! - lane 3: `(status_bits_as_f32, _, _, _)` — 1 = OK, 2 = fallback,
+//! - lane 3: `(status_bits_as_f32, _, _, _)` — 1 = OK, 2 = fallback, 3 = unconverged,
 //!   0 = pair was disjoint or skipped.
 //!
 //! Pairs flagged `STATUS_FALLBACK` should be re-run on CPU EPA — the
@@ -50,6 +50,8 @@ pub const EPA_OUT_STRIDE: usize = 16;
 pub const EPA_STATUS_NONE: u32 = 0;
 pub const EPA_STATUS_OK: u32 = 1;
 pub const EPA_STATUS_FALLBACK: u32 = 2;
+/// The polytope degenerated before converging; no contact is claimed.
+pub const EPA_STATUS_UNCONVERGED: u32 = 3;
 
 pub struct EpaKernel {
     pipeline: wgpu::ComputePipeline,

@@ -11,10 +11,11 @@ use crate::self_fold::{self, CREASE_MARGIN, HALF_ROWS, STRIP_COLUMNS, STRIP_EDGE
 /// `q0 q1`, `c0 q0`, `c0 q1` and `c1 q1`, `c0 p0` faces `q0 q1`, `c0 p1` faces `q0 q1` and
 /// `c1 q1`, `c1 p1` faces `q0 q1` and `c0 q1`, 9 edge-edge pairs. With 2 rings every q-triangle
 /// has `c0`, next to `p0` and `p1`, and every q-edge but `q0 q1` touches `c0` or `c1`, next to
-/// the ends of every p-edge but `p0 p1`: one pair, as with the default. With 3 rings `q0` and `q1`
-/// lie two edges from `p0` and `p1`: none.
+/// the ends of every p-edge but `p0 p1`: one pair. With 3 rings `q0` and `q1` lie two edges from
+/// `p0` and `p1`: none. The default drops the ring neighbours only when the margin reaches their
+/// rest distance, 3 cm here, so under the 2 cm margin it pairs as 1 ring.
 pub fn crease_pairs(gpu: bool) {
-    for (rings, expected) in [(Some(1), 15), (None, 1), (Some(2), 1), (Some(3), 0)] {
+    for (rings, expected) in [(Some(1), 15), (None, 15), (Some(2), 1), (Some(3), 0)] {
         let model = self_fold::crease(rings);
         let start = model.initial_particle_q.host().unwrap().to_vec();
         let (mut pairs, mut moved) = (usize::MAX, Real::INFINITY);
