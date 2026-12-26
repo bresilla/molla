@@ -4,6 +4,7 @@
 //! molla-examples list [--topic T] [--names]
 //! molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
 //! molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
+//! molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 //! molla-examples run NAME [ARGS...]
 //! ```
 
@@ -35,6 +36,7 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: molla-examples list [--topic T] [--names]\n       \
      molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]\n       \
      molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]\n       \
+     molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]\n       \
      molla-examples run NAME [ARGS...]";
 
 /// Command-line options after the command word.
@@ -44,7 +46,11 @@ struct Options {
     seconds: Option<f64>,
     budget: Option<f64>,
     video: Option<String>,
-    /// Camera distance factor of a recording.
+    /// PNG path of a still.
+    image: Option<String>,
+    /// Scene time of a still (s).
+    at: Option<f64>,
+    /// Camera distance factor of a recording or still.
     zoom_out: Option<f64>,
     names_only: bool,
 }
@@ -57,6 +63,8 @@ impl Options {
             seconds: None,
             budget: None,
             video: None,
+            image: None,
+            at: None,
             zoom_out: None,
             names_only: false,
         };
@@ -72,6 +80,8 @@ impl Options {
                 "--seconds" => options.seconds = Some(value()?.parse()?),
                 "--budget" => options.budget = Some(value()?.parse()?),
                 "--video" => options.video = Some(value()?),
+                "--image" => options.image = Some(value()?),
+                "--at" => options.at = Some(value()?.parse()?),
                 "--zoom-out" => options.zoom_out = Some(value()?.parse()?),
                 "--names" => options.names_only = true,
                 flag if flag.starts_with("--") => {
@@ -236,6 +246,27 @@ fn record(options: &Options) -> Result<()> {
     Ok(())
 }
 
+/// Render one frame of a scene to a PNG, stepping it without recording.
+fn still(options: &Options) -> Result<()> {
+    let [name] = options.names.as_slice() else {
+        return Err("still takes exactly one example name".into());
+    };
+    let image = options.image.as_deref().ok_or("still needs --image PATH")?;
+    let spec = lookup(name)?
+        .1
+        .scene()
+        .ok_or_else(|| format!("{name} is an app without a scene"))?;
+    let framing = harness::run::still(
+        spec,
+        Path::new(image),
+        options.at.unwrap_or(0.5 * spec.seconds),
+        options.budget(spec),
+        options.zoom_out.unwrap_or(1.0),
+    )?;
+    println!("{name}: {}", framing.line());
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<()> {
     let (name, rest) = args.split_first().ok_or("run needs an example name")?;
     match lookup(name)?.1 {
@@ -256,6 +287,7 @@ fn dispatch(args: &[String]) -> Result<()> {
         "list" => list(&Options::parse(rest)?),
         "verify" => verify(&Options::parse(rest)?),
         "record" => record(&Options::parse(rest)?),
+        "still" => still(&Options::parse(rest)?),
         "run" => run(rest),
         _ => Err(USAGE.into()),
     }
