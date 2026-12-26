@@ -11,7 +11,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_rover",
-    about: "Rover on a loop through a cluttered yard; GPU camera (RGB, depth, ids) and 16-beam LiDAR read the live state.",
+    about: "A rover circles a cluttered yard while its camera and laser scanner watch the falling objects.",
     look_for: "the camera panels turn with the rover and show the falling and rolling bodies; depth brightens with range, every body keeps one segmentation colour, and the LiDAR rings, coloured by range, wrap around the obstacles beside the rover.",
     view: View::Orbit {
         start: camera([0.0, 0.3, 0.0], 10.5, 0.5, 0.55),

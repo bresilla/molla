@@ -9,7 +9,7 @@ use molla_solvers::{FeatherstoneSolver, gravity_torques};
 
 pub const SPEC: Spec = Spec {
     name: "ilqr_arm",
-    about: "iLQR reach of a 7-DoF torque-driven arm under gravity, linearised by the FeatherstoneSolver adjoint.",
+    about: "An optimiser improves an arm's motion step by step until the tool stops on the red target.",
     look_for: "tool paths of successive iLQR iterations fade in and bend toward the red target; then the final plan plays back and the tool stops on the target and holds it against gravity.",
     view: View::Orbit {
         start: camera([0.3, 0.8, 0.2], 3.0, 0.6, 0.25),
@@ -229,7 +229,7 @@ impl Scene for IlqrArm {
             "tool to target   {:8.4} m",
             (position(x, TOOL) - TARGET).length()
         ));
-        canvas.text("dynamics Jacobians: FeatherstoneSolver adjoint");
+        canvas.text("gradients taken through the simulation");
     }
 
     fn sample(&self) -> Result<Sample> {

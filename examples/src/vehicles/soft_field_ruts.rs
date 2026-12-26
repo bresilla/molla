@@ -8,10 +8,10 @@ use molla_vehicle::soil::BekkerSoil;
 
 pub const SPEC: Spec = Spec {
     name: "soft_field_ruts",
-    about: "A 12 t tracked tractor (molla_solvers::tracked) lowered onto loose dry sand and driven through a curve on a soil contact model heightfield (molla_solvers::soil: Bekker-Wong pressure, Janosi-Hanamoto shear, plastic ruts).",
+    about: "A 12 tonne tracked tractor sinks into dry sand, then drives a curve and leaves two ruts.",
     look_for: "the 12 t tractor settles about 45 mm into dry sand, where Bekker pressure under its belts and end arcs carries its weight, and stays put with its sprockets free; then it drives off in first gear and curves left. Running on fresh sand only the front of each belt sinks, so the machine pitches nose-up and leaves two ruts as deep as the rear of the belt, about 52 mm.",
     view: View::Orbit {
-        start: camera([0.0, 0.0, 0.0], 16.0, 2.3, 0.55),
+        start: camera([0.0, 0.0, 0.0], 9.5, 2.3, 0.45),
         rate: 0.05,
     },
     seconds: 22.0,
@@ -20,6 +20,8 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
+/// Height of the drawn sand bed over the studio floor (m).
+const BED: f64 = 0.15;
 const SUBSTEPS: usize = 4;
 const LOWER: f64 = 3.0;
 const SETTLED: f64 = 4.0;
@@ -283,6 +285,27 @@ impl Ruts {
             }
         }
     }
+
+    /// Lifts everything drawn so far onto a slab of sand standing on the studio floor.
+    fn raise_on_bed(&self, canvas: &mut Canvas) {
+        for t in &mut canvas.triangles {
+            for p in &mut t.p {
+                p.y += BED;
+            }
+        }
+        let [nx, nz] = self.soil.size();
+        let corner = |i: usize, k: usize| {
+            let [x, z] = self.soil.column_position(i, k);
+            Vec3::new(x, 0.0, z)
+        };
+        let ring = [(0, 0), (nx - 1, 0), (nx - 1, nz - 1), (0, nz - 1)].map(|(i, k)| corner(i, k));
+        let inside = 0.5 * (ring[0] + ring[2]) + Vec3::Y * 0.5 * BED;
+        for i in 0..4 {
+            let (a, b) = (ring[i], ring[(i + 1) % 4]);
+            let up = Vec3::Y * BED;
+            canvas.quad([a, b, b + up, a + up], inside, palette::SAND);
+        }
+    }
 }
 
 impl Scene for Ruts {
@@ -325,9 +348,10 @@ impl Scene for Ruts {
 
     fn draw(&self, canvas: &mut Canvas) {
         let pose = self.tractor.pose(&self.world);
-        canvas.focus = Some(pose.position.with_y(0.3));
+        canvas.focus = Some(pose.position.with_y(0.3 + BED));
         self.draw_field(canvas);
         self.tractor.draw(&self.world, canvas, palette::LIME);
+        self.raise_on_bed(canvas);
         let [v, _, w] = self.tractor.planar(&self.world);
         let [l, r] = self.sinkage();
         let phase = if self.time < LOWER {

@@ -6,9 +6,9 @@ use molla_vehicle::{Driveline, Gear, Pto};
 
 pub const SPEC: Spec = Spec {
     name: "tractor_pto",
-    about: "Parked tractor at full hand throttle engaging its PTO into a rotary drum with a cutting load proportional to drum speed, then mowing away in first gear (molla-vehicle Pto, molla-solvers Vehicle::with_pto).",
+    about: "A parked tractor spins up its mowing drum from the engine, then mows away in first gear.",
     look_for: "with the PTO off the engine runs to its governed top speed; as the PTO clutch closes over 2 s it slips at its rising capacity while the drum spins up and pulls the engine down, then locks at the speed where the engine curve meets the drum load; in first gear the tractor creeps at that engine speed's road speed while the drum keeps cutting.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 1.6, 0.6)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 9.5, -1.05, 0.42)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
