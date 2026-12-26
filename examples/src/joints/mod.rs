@@ -15,6 +15,7 @@ pub mod walking_linkage;
 pub mod wrecking_ball;
 
 use crate::catalog::Entry;
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 
 pub const EXAMPLES: &[Entry] = &[
@@ -33,11 +34,11 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&chain_whip::SPEC),
 ];
 
-/// Whitish steps going down along x, each with a coloured strip on its front edge.
+/// Tiled steps going down along x, each with a coloured strip on its front edge.
 fn draw_steps(canvas: &mut Canvas, steps: &[(Transform, Vec3)]) {
     const STRIP: Vec3 = Vec3::new(0.02, 0.012, 0.0);
     for (i, &(pose, half)) in steps.iter().enumerate() {
-        canvas.cuboid(pose, half, palette::IVORY);
+        outdoor::tiled(canvas, |canvas| canvas.cuboid(pose, half, outdoor::TILE));
         let edge = Vec3::new(half.x - 0.019, half.y - 0.011, 0.0);
         canvas.cuboid(
             pose.compose(&Transform::from_translation(edge)),
