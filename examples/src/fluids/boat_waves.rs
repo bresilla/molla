@@ -468,21 +468,21 @@ impl Scene for Boat {
         let draft = self.calm.iter().sum::<f64>() / self.calm.len() as f64;
         let period = self.heave_period().unwrap_or(f64::NAN);
         vec![
-            Check::at_most(
+            Check::within(
                 "hull volume closed to water off the drawn hull",
-                100.0 * (self.sealed - 1.0).abs(),
+                100.0 * (self.sealed - 1.0),
                 10.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "calm draft off the hydrostatic draft",
-                1e3 * (draft - hydrostatic_draft()).abs(),
+                1e3 * (draft - hydrostatic_draft()),
                 0.5e3 * f64::from(S),
                 "mm",
             ),
-            Check::at_most(
+            Check::within(
                 "heave period off the wave period",
-                100.0 * (period / PERIOD - 1.0).abs(),
+                100.0 * (period / PERIOD - 1.0),
                 5.0,
                 "%",
             ),

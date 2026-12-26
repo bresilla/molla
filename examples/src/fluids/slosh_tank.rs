@@ -243,22 +243,25 @@ impl Scene for SloshTank {
     fn checks(&self) -> Vec<Check> {
         let theory = TAU / frequency();
         let mut checks = Vec::new();
-        for (name, ring) in ["lower", "upper"].into_iter().zip(self.rings()) {
+        for ((name, ring), level) in ["lower", "upper"]
+            .into_iter()
+            .zip(self.rings())
+            .zip(self.level)
+        {
             let period = ring.map_or(f64::NAN, |r| r.0);
-            checks.push(Check::at_most(
+            checks.push(Check::within(
                 format!("{name} tank period off wave theory"),
-                100.0 * (period / theory - 1.0).abs(),
+                100.0 * (period / theory - 1.0),
+                3.0,
+                "%",
+            ));
+            checks.push(Check::within(
+                format!("{name} tank level off the fill"),
+                100.0 * (level / DEPTH - 1.0),
                 3.0,
                 "%",
             ));
         }
-        let off = self.level.map(|l| 100.0 * (l / DEPTH - 1.0).abs());
-        checks.push(Check::at_most(
-            "mean water level off the fill",
-            off[0].max(off[1]),
-            3.0,
-            "%",
-        ));
         checks.push(Check::at_most(
             "particles outside the tanks",
             self.leaked as f64,

@@ -239,12 +239,7 @@ impl Scene for Avalanche {
                 cone_slope(phi) + 2.0,
                 "deg",
             ),
-            Check::at_most(
-                "heap slope off the friction angle",
-                (heap - phi).abs(),
-                6.0,
-                "deg",
-            ),
+            Check::within("heap slope off the friction angle", heap - phi, 6.0, "deg"),
         ]
     }
 }

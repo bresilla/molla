@@ -171,9 +171,9 @@ impl Scene for CollapseGate {
                 1.0,
                 "",
             ),
-            Check::at_most(
+            Check::within(
                 "runout error vs Lube 2005",
-                100.0 * (self.runout() / lube() - 1.0).abs(),
+                100.0 * (self.runout() / lube() - 1.0),
                 25.0,
                 "%",
             ),

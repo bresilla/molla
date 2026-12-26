@@ -167,9 +167,9 @@ impl Scene for Blocks {
     fn checks(&self) -> Vec<Check> {
         let mut checks: Vec<Check> = (0..4)
             .map(|i| {
-                Check::at_most(
+                Check::within(
                     format!("{:.0} kg/m^3 block off Archimedes' draft", DENSITY[i]),
-                    1e3 * (self.draft(i) - archimedes(DENSITY[i])).abs(),
+                    1e3 * (self.draft(i) - archimedes(DENSITY[i])),
                     0.5e3 * f64::from(S),
                     "mm",
                 )

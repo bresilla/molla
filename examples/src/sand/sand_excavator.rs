@@ -382,15 +382,15 @@ impl Scene for Excavator {
         let weight = self.weighed.iter().map(|w| w.1).sum::<f64>() / n;
         let (load, missing) = self.carried.unwrap_or((f64::NAN, f64::NAN));
         vec![
-            Check::at_most(
+            Check::within(
                 "arm load off the weight of the lifted sand",
-                100.0 * (force / weight - 1.0).abs(),
+                100.0 * (force / weight - 1.0),
                 5.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "mass missing from the bed off the lifted mass",
-                100.0 * (missing / load - 1.0).abs(),
+                100.0 * (missing / load - 1.0),
                 15.0,
                 "%",
             ),

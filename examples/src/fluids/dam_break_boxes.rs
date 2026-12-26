@@ -331,9 +331,9 @@ impl Scene for DamBreak {
             .filter(|s| s.com().y > CRATE_HALF.y + 0.02)
             .count();
         vec![
-            Check::at_most(
+            Check::within(
                 "bore speed error vs Stoker",
-                (measured / self.bore_speed - 1.0).abs() * 100.0,
+                (measured / self.bore_speed - 1.0) * 100.0,
                 15.0,
                 "%",
             ),
@@ -350,9 +350,9 @@ impl Scene for DamBreak {
                 SLOP * 1e3,
                 "mm",
             ),
-            Check::at_most(
+            Check::within(
                 "water level off its volume at the end",
-                1e3 * swell.abs(),
+                1e3 * swell,
                 0.5e3 * f64::from(S),
                 "mm",
             ),

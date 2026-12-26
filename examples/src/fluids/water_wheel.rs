@@ -462,15 +462,15 @@ impl Scene for WaterWheel {
             ),
             Check::at_most("brake work over the water's energy", efficiency, 100.0, "%"),
             Check::at_least("brake work over the water's energy", efficiency, 10.0, "%"),
-            Check::at_most(
+            Check::within(
                 "shaft work off the wheel's energy and brake work",
-                100.0 * (self.shaft / gained - 1.0).abs(),
+                100.0 * (self.shaft / gained - 1.0),
                 2.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "header tank level off its water's volume",
-                1e3 * (self.header.iter().sum::<f64>() / self.header.len() as f64).abs(),
+                1e3 * (self.header.iter().sum::<f64>() / self.header.len() as f64),
                 0.5e3 * f64::from(S),
                 "mm",
             ),

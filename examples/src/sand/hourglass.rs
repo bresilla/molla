@@ -247,9 +247,9 @@ impl Scene for Hourglass {
         let funnel = (FUNNEL.tan() * phi.tan()).powf(-0.35);
         let angle = self.heap_angle().unwrap_or(f64::NAN);
         vec![
-            Check::at_most(
+            Check::within(
                 "late flow off the early flow",
-                100.0 * (late / early - 1.0).abs(),
+                100.0 * (late / early - 1.0),
                 10.0,
                 "%",
             ),
@@ -260,9 +260,9 @@ impl Scene for Hourglass {
                 BEVERLOO.1 * funnel,
                 "",
             ),
-            Check::at_most(
+            Check::within(
                 "heap slope off the friction angle",
-                (angle - f64::from(material().friction_angle)).abs(),
+                angle - f64::from(material().friction_angle),
                 6.0,
                 "deg",
             ),

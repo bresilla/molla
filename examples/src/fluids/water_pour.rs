@@ -263,9 +263,9 @@ impl Scene for Pour {
         let expected = 1e-3 * self.litres(bowl) / (PI * BOWL_RADIUS * BOWL_RADIUS);
         let level = self.levels.iter().sum::<f64>() / self.levels.len() as f64;
         vec![
-            Check::at_most(
+            Check::within(
                 "bowl level off poured volume over area",
-                1e3 * (level - expected).abs(),
+                1e3 * (level - expected),
                 0.5e3 * f64::from(S),
                 "mm",
             ),

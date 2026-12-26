@@ -310,15 +310,15 @@ impl Scene for WaveTank {
             (w.speed, w.made, w.reflected)
         });
         vec![
-            Check::at_most(
+            Check::within(
                 "wave speed off the dispersion relation",
-                100.0 * (c / speed - 1.0).abs(),
+                100.0 * (c / speed - 1.0),
                 8.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "wave height off piston theory",
-                100.0 * (height / piston_height(STROKE, k, DEPTH) - 1.0).abs(),
+                100.0 * (height / piston_height(STROKE, k, DEPTH) - 1.0),
                 20.0,
                 "%",
             ),
@@ -328,9 +328,9 @@ impl Scene for WaveTank {
                 50.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "water level off its volume",
-                1e3 * (self.swell.iter().sum::<f64>() / self.swell.len() as f64).abs(),
+                1e3 * (self.swell.iter().sum::<f64>() / self.swell.len() as f64),
                 0.5e3 * f64::from(S),
                 "mm",
             ),
