@@ -246,16 +246,39 @@ contact. The disk caps are \\( \mu_s \lambda_n \\) (sticking) or
 2. Re-solve the whole island with the caps taken from the latest normal
    impulses.
 3. Repeat step 2, up to `CAP_ROUNDS = 8` solves.
+4. Solve the last caps once more to the exact tolerance.
 
 Rounds after the first in step 2 keep the island's prepared rows and
 change only the disk radii. Each one starts its Newton solve from the
-joint rates the previous round ended at. The proximal passes still
-start from zero force. On the brick-wall debris islands this cuts the
-Newton iterations per round by about two thirds. The warm round's rates
-and normal impulses differ from a cold solve of the same round by no
-more than a cold solve differs from itself when the input rates are
-changed by \\( 10^{-15} \\) of their largest value. The tangent impulses
-of redundant contacts, whose split the rows do not pin, can differ more.
+joint rates the previous round ended at, and its proximal passes from
+the force the previous round ended at instead of zero. Redundant
+contacts, whose tangent split the rows do not pin, so keep the split
+nearest the previous round's rather than the one nearest zero. Neither
+split is unique: a cold solve already moves it when its input rates
+change by \\( 10^{-15} \\) of their largest value.
+
+The proximal passes of a round stop early: the first round's at a
+residual of `LOOSE = 1e-4`, each later round's at `LOOSENESS = 0.1`
+times the cap change that called for it. Once the caps settle or the
+rounds run out, step 4 solves the same caps to the exact residual of
+\\( 10^{-10} \\), from the force the last round ended at. Where the caps
+settle, the result keeps the rates, normal impulses and flags of cold
+exact rounds to \\( 10^{-8} \\) of their largest value. Where the rounds
+run out with caps still moving by \\( 10^{-2} \\), the tests saw them
+differ by up to \\( 2 \cdot 10^{-5} \\).
+
+A row whose force is below \\( 10^{-8} \\) of the largest is measured
+against that floor. Started from the last round's force, such a row
+can keep a force of rounding size, and its residual stays near
+\\( 10^{-8} \\) from pass to pass. The polish then stops as stalled,
+which the passes accept up to \\( 10^{-7} \\). In the resting
+ten-row pyramid this happens in 1 of 3899 solves, at
+\\( 1.3 \cdot 10^{-8} \\).
+
+On the brick-wall debris islands the kept rates cut the Newton
+iterations per round by about two thirds. The kept force and the early
+stops halve what is left: from the strike to 4 s the cap rounds take
+1.12 million Newton iterations instead of 2.27 million.
 
 A disk binds when its tangent impulse reaches its cap. The rounds stop
 when no binding cap moves by more than `CAP_TOLERANCE = 1e-7` times

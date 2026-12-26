@@ -14,7 +14,8 @@ use crate::convex_constraints::{
 const HARDNESS: Real = 1e-6;
 const DISK_HARDNESS: Real = 1e-6;
 const PASSES: usize = 32;
-const TOLERANCE: Real = 1e-10;
+/// Residual at which the proximal passes of an exact solve stop.
+pub(crate) const TOLERANCE: Real = 1e-10;
 /// Cost-relative half Newton decrement at which an inner solve stops. A pass
 /// moves a hard row's target by `R df`, which adds `R df^2 / 2` to the
 /// decrement; reaching `TOLERANCE` on a row carrying a fraction `1e-3` of the
@@ -176,12 +177,13 @@ pub(crate) fn solve(
     domains: &[Domain],
     softness: &[Real],
 ) -> Result<Solution> {
-    Rounds::new(response, arts, free, domains, softness)?.solve(response, arts, domains)
+    Rounds::new(response, arts, free, domains, softness)?.solve(response, arts, domains, TOLERANCE)
 }
 
 /// The problem of [`solve`] kept for solves that change only disk caps: its
 /// islands, mass factors and rows are prepared once, and every solve after the
-/// first starts each island from the rates the previous solve ended at.
+/// first starts each island from the rates and forces the previous solve
+/// ended at.
 pub(crate) struct Rounds {
     free: Vec<Real>,
     softness: Vec<Real>,
@@ -353,12 +355,14 @@ impl Rounds {
     }
 
     /// Solves the prepared problem for `domains`, which may differ from the
-    /// prepared ones only in disk caps; `arts` are the prepared projections.
+    /// prepared ones only in disk caps, to the proximal `tolerance`; `arts` are
+    /// the prepared projections.
     pub(crate) fn solve(
         &mut self,
         response: &mut ArticulatedResponse<'_>,
         arts: &[Projection],
         domains: &[Domain],
+        tolerance: Real,
     ) -> Result<Solution> {
         let (free, softness, offsets) = (&self.free, &self.softness, &self.offsets);
         if domains.len() != offsets.len()
@@ -390,7 +394,7 @@ impl Rounds {
         }
         for island in &mut self.islands {
             let part: Vec<_> = island.blocks.iter().map(|&b| domains[b]).collect();
-            let solved = island.problem.solve(&island.mass, &part)?;
+            let solved = island.problem.solve(&island.mass, &part, tolerance)?;
             if island.gram {
                 for &p in &island.members {
                     let art = &arts[p];
@@ -429,7 +433,7 @@ pub(crate) fn solve_gram(
 ) -> Result<Solution> {
     let (mass, terms) = row_space(gram, free.len())?;
     let mut solution =
-        Prepared::new(&mass, &terms, free, domains, softness)?.solve(&mass, domains)?;
+        Prepared::new(&mass, &terms, free, domains, softness)?.solve(&mass, domains, TOLERANCE)?;
     solution.rates.clear();
     Ok(solution)
 }
@@ -492,7 +496,8 @@ enum Prepared {
     },
 }
 
-/// Prepared rows, their scale, and the rates the previous solve ended at.
+/// Prepared rows, their scale, and the rates and forces the previous solve
+/// ended at.
 struct Rows {
     rows: ConstraintRows,
     domains: Vec<Domain>,
@@ -503,6 +508,7 @@ struct Rows {
     unit: Real,
     hard: Vec<bool>,
     start: Option<Vec<Real>>,
+    force: Option<Vec<Real>>,
 }
 
 /// Whether `domain` may replace the prepared `domain` of a block: the same
@@ -643,12 +649,13 @@ impl Prepared {
             unit,
             hard,
             start: None,
+            force: None,
         })))
     }
 
     /// Solves the prepared rows for `domains`, which may differ from the
-    /// prepared ones only in disk caps.
-    fn solve(&mut self, mass: &TreeMass, domains: &[Domain]) -> Result<Solution> {
+    /// prepared ones only in disk caps, to the proximal `tolerance`.
+    fn solve(&mut self, mass: &TreeMass, domains: &[Domain], tolerance: Real) -> Result<Solution> {
         let invalid = || Error::Solver("invalid common constraint problem".into());
         let prepared = match self {
             Self::Rows(rows) => &rows.domains,
@@ -663,7 +670,7 @@ impl Prepared {
             return Err(invalid());
         }
         let (live, kept, free, softness, nv, rest) = match self {
-            Self::Rows(rows) => return rows.solve(mass, domains),
+            Self::Rows(rows) => return rows.solve(mass, domains, tolerance),
             Self::Live {
                 live,
                 kept,
@@ -686,7 +693,7 @@ impl Prepared {
                 rates: vec![vec![0.0; nv]],
                 stats: RowSolveStats::default(),
             },
-            Some(rest) => rest.solve(mass, &part)?,
+            Some(rest) => rest.solve(mass, &part, tolerance)?,
         };
         let mut impulses = vec![0.0; free.len()];
         for (&r, impulse) in kept.iter().zip(&solved.impulses) {
@@ -729,9 +736,12 @@ impl Prepared {
 }
 
 impl Rows {
-    /// Solves with the caps of `domains`, from the rates the previous solve
-    /// ended at or, on the first solve, from the rates with unbounded disks.
-    fn solve(&mut self, mass: &TreeMass, domains: &[Domain]) -> Result<Solution> {
+    /// Solves with the caps of `domains` until the proximal residual is within
+    /// `tolerance`. Starts from the rates and forces the previous solve ended
+    /// at or, on the first solve, from the rates with unbounded disks and zero
+    /// force; a re-solve after promoting disks starts from the rates of the
+    /// solve before it and the force that solve started from.
+    fn solve(&mut self, mass: &TreeMass, domains: &[Domain], tolerance: Real) -> Result<Solution> {
         let invalid = || Error::Solver("invalid common constraint problem".into());
         let (rows, blocks, offsets, unit) =
             (&mut self.rows, &self.blocks, &self.offsets, self.unit);
@@ -769,6 +779,7 @@ impl Rows {
             .filter(|&b| matches!(domains[b], Domain::Disk { .. }))
             .collect();
         let mut start = self.start.take();
+        let centre = self.force.take();
         if start.is_none() && !disks.is_empty() {
             for &b in &disks {
                 rows.unbound_disk(blocks[b]);
@@ -806,8 +817,9 @@ impl Rows {
                 &zero,
                 &zero,
                 start.as_deref(),
+                centre.as_deref(),
                 PASSES,
-                TOLERANCE,
+                tolerance,
                 &mut out,
                 &mut scratch,
             )?;
@@ -843,6 +855,7 @@ impl Rows {
             return Err(Error::Solver("nonfinite common constraint impulse".into()));
         }
         self.start = Some(out.qacc.clone());
+        self.force = Some(out.force.clone());
         let sticking = domains
             .iter()
             .zip(offsets)
@@ -1129,70 +1142,212 @@ mod tests {
             .fold(0.0, |m: Real, (x, y)| m.max((x - y).abs()))
     }
 
-    #[test]
-    fn cap_rounds_from_the_last_rates_match_cold_solves_with_less_work() {
-        let contacts = 10;
+    /// A `capped` problem of `contacts` pressed contacts on rank-18 rows whose
+    /// normal rows couple to the tangent rows by `coupling`.
+    fn pressed(contacts: usize, coupling: Real, seed: u64) -> (Vec<Real>, Vec<Real>) {
         let n = 3 * contacts;
-        let (mut warm_work, mut zero_work) = (0, 0);
-        for (seed, moving) in [(0, false), (1, false), (2, false), (3, false), (4, true)] {
-            let (gram, mut free) = problem(n, 18, seed);
-            for c in 0..contacts {
-                free[3 * c] -= 0.2;
-            }
-            let softness = vec![0.0; n];
-            let (mass, terms) = row_space(&gram, n).unwrap();
-            let mut normals = vec![1.0; contacts];
-            let first = capped(&normals, moving);
-            let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
-            let mut zero = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
-            let velocity = |f: &[Real]| -> Vec<Real> {
-                (0..n)
-                    .map(|i| free[i] + (0..n).map(|j| gram[i * n + j] * f[j]).sum::<Real>())
-                    .collect()
-            };
-            let load =
-                |s: &Solution| -> Vec<Real> { (0..contacts).map(|c| s.impulses[3 * c]).collect() };
-            let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
-            for round in 0..8 {
-                let at = format!("seed {seed} round {round}");
-                let domains = capped(&normals, moving);
-                let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
-                let solved = warm.solve(&mass, &domains).unwrap();
-                let top = load(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
-                let loads = largest_gap(&load(&solved), &load(&cold));
-                let speeds = largest_gap(&velocity(&solved.impulses), &velocity(&cold.impulses));
-                assert!(loads <= 1e-8 * top, "{at} normal gap {loads:e}");
-                assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
-                assert_eq!(
-                    (&solved.dynamic, &solved.sticking),
-                    (&cold.dynamic, &cold.sticking),
-                    "{at}"
-                );
-                let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
-                let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
-                    panic!("{at} has inert rows");
-                };
-                assert_eq!(
-                    (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
-                    (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
-                    "{at}"
-                );
-                let Prepared::Rows(rows) = &mut zero else {
-                    panic!("{at} has inert rows");
-                };
-                rows.start = Some(vec![0.0; mass.nv()]);
-                let from_zero = zero.solve(&mass, &domains).unwrap();
-                if round > 0 {
-                    warm_work += solved.stats.newton_iterations;
-                    zero_work += from_zero.stats.newton_iterations;
+        let (mut gram, mut free) = problem(n, 18, seed);
+        for i in 0..n {
+            for j in 0..n {
+                if (i % 3 == 0) != (j % 3 == 0) {
+                    gram[i * n + j] *= coupling;
                 }
-                normals = load(&cold);
             }
         }
+        for c in 0..contacts {
+            free[3 * c] -= 0.2;
+        }
+        (gram, free)
+    }
+
+    /// Normal impulses of the contacts of a `capped` solution.
+    fn loads(solution: &Solution) -> Vec<Real> {
+        solution.impulses.iter().step_by(3).copied().collect()
+    }
+
+    const SEEDS: [(u64, bool); 5] = [(0, false), (1, false), (2, false), (3, false), (4, true)];
+
+    #[test]
+    fn cap_rounds_from_the_last_rates_and_forces_match_cold_solves_with_less_work() {
+        let contacts = 10;
+        let n = 3 * contacts;
+        let (mut warm_work, mut rates_work, mut cold_work) = (0, 0, 0);
+        for coupling in [0.3, 0.1] {
+            for (seed, moving) in SEEDS {
+                let (gram, free) = pressed(contacts, coupling, seed);
+                let softness = vec![0.0; n];
+                let (mass, terms) = row_space(&gram, n).unwrap();
+                let frictionless = capped(&vec![0.0; contacts], moving);
+                let mut normals =
+                    loads(&solve_gram(&gram, &free, &frictionless, &softness).unwrap());
+                let first = capped(&normals, moving);
+                let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+                let mut rates = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+                let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+                for round in 0..8 {
+                    let at = format!("coupling {coupling} seed {seed} round {round}");
+                    let domains = capped(&normals, moving);
+                    let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
+                    let solved = warm.solve(&mass, &domains, TOLERANCE).unwrap();
+                    let top = loads(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
+                    let gap = largest_gap(&loads(&solved), &loads(&cold));
+                    let speeds = largest_gap(
+                        &velocity(&gram, &free, &solved.impulses),
+                        &velocity(&gram, &free, &cold.impulses),
+                    );
+                    assert!(gap <= 1e-8 * top, "{at} normal gap {gap:e}");
+                    assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
+                    assert_eq!(
+                        (&solved.dynamic, &solved.sticking),
+                        (&cold.dynamic, &cold.sticking),
+                        "{at}"
+                    );
+                    let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
+                    let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
+                        panic!("{at} has inert rows");
+                    };
+                    assert_eq!(
+                        (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
+                        (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
+                        "{at}"
+                    );
+                    let Prepared::Rows(kept) = &mut rates else {
+                        panic!("{at} has inert rows");
+                    };
+                    kept.force = None;
+                    let from_rates = rates.solve(&mass, &domains, TOLERANCE).unwrap();
+                    if round > 0 {
+                        warm_work += solved.stats.newton_iterations;
+                        rates_work += from_rates.stats.newton_iterations;
+                        cold_work += cold.stats.newton_iterations;
+                    }
+                    normals = loads(&cold);
+                }
+            }
+        }
+        eprintln!("newton warm {warm_work} from rates {rates_work} cold {cold_work}");
         assert!(
-            4 * warm_work <= 3 * zero_work,
-            "newton warm {warm_work} from zero {zero_work}"
+            5 * warm_work <= 4 * rates_work && 2 * warm_work <= cold_work,
+            "newton warm {warm_work} from rates {rates_work} cold {cold_work}"
         );
+    }
+
+    /// Cap change of a `capped` solution, measured as `contact_friction` does.
+    fn cap_change(solution: &Solution, normals: &[Real]) -> (Vec<Real>, Real) {
+        let next = loads(solution);
+        let (mut moved, mut scale): (Real, Real) = (0.0, 0.0);
+        for (c, (&used, &now)) in normals.iter().zip(&next).enumerate() {
+            let mu = if solution.dynamic[2 * c + 1] {
+                0.5
+            } else {
+                0.7
+            };
+            let (used, cap) = (mu * used.max(0.0), mu * now.max(0.0));
+            let tangent = solution.impulses[3 * c + 1].hypot(solution.impulses[3 * c + 2]);
+            if tangent >= used * (1.0 - 1e-6) || tangent > cap {
+                moved = moved.max((cap - used).abs());
+                scale = scale.max(used.max(cap));
+            }
+        }
+        (next, if moved > 0.0 { moved / scale } else { 0.0 })
+    }
+
+    #[test]
+    fn loose_cap_rounds_end_where_exact_cold_rounds_end() {
+        let contacts = 10;
+        let n = 3 * contacts;
+        let (mut loose_passes, mut exact_passes) = (0, 0);
+        for coupling in [0.3, 0.1] {
+            for (seed, moving) in SEEDS {
+                let at = format!("coupling {coupling} seed {seed}");
+                let (gram, free) = pressed(contacts, coupling, seed);
+                let softness = vec![0.0; n];
+                let (mass, terms) = row_space(&gram, n).unwrap();
+                let frictionless = capped(&vec![0.0; contacts], moving);
+                let normals = loads(&solve_gram(&gram, &free, &frictionless, &softness).unwrap());
+                let first = capped(&normals, moving);
+                let rounds = |exact: bool, passes: &mut usize| {
+                    let mut prepared =
+                        Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
+                    let mut last = Vec::new();
+                    let solution = crate::contact_friction::cap_rounds(
+                        normals.clone(),
+                        |normals, tolerance| {
+                            let tolerance = if exact { TOLERANCE } else { tolerance };
+                            let solved =
+                                prepared.solve(&mass, &capped(normals, moving), tolerance)?;
+                            *passes += solved.stats.passes;
+                            last = normals.to_vec();
+                            let (next, change) = cap_change(&solved, normals);
+                            Ok((solved, next, change))
+                        },
+                    )
+                    .unwrap();
+                    (solution, last)
+                };
+                let (loose, caps) = rounds(false, &mut loose_passes);
+                assert!(loose.stats.residual <= TOLERANCE, "{at}: {:?}", loose.stats);
+                rounds(true, &mut exact_passes);
+                let cold = crate::contact_friction::cap_rounds(normals, |normals, _| {
+                    let solved = solve_gram(&gram, &free, &capped(normals, moving), &softness)?;
+                    let (next, change) = cap_change(&solved, normals);
+                    Ok((solved, next, change))
+                })
+                .unwrap();
+                let last = solve_gram(&gram, &free, &capped(&caps, moving), &softness).unwrap();
+                let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+                for (reference, name) in [(&last, "its last caps"), (&cold, "cold rounds")] {
+                    let top = loads(reference)
+                        .iter()
+                        .fold(1e-12, |m: Real, v| m.max(v.abs()));
+                    let gap = largest_gap(&loads(&loose), &loads(reference));
+                    let speeds = largest_gap(
+                        &velocity(&gram, &free, &loose.impulses),
+                        &velocity(&gram, &free, &reference.impulses),
+                    );
+                    assert!(gap <= 1e-8 * top, "{at} against {name}: normal gap {gap:e}");
+                    assert!(
+                        speeds <= 1e-8 * speed,
+                        "{at} against {name}: velocity gap {speeds:e}"
+                    );
+                    assert_eq!(
+                        (&loose.dynamic, &loose.sticking),
+                        (&reference.dynamic, &reference.sticking),
+                        "{at} against {name}"
+                    );
+                }
+            }
+        }
+        eprintln!("passes loose {loose_passes} exact {exact_passes}");
+        assert!(
+            5 * loose_passes <= 4 * exact_passes,
+            "passes loose {loose_passes} exact {exact_passes}"
+        );
+    }
+
+    #[test]
+    fn a_proximal_centre_must_fit_the_rows() {
+        let (gram, free) = problem(3, 3, 7);
+        let (mass, terms) = row_space(&gram, 3).unwrap();
+        let domains = capped(&[1.0], false);
+        let mut prepared = Prepared::new(&mass, &terms, &free, &domains, &[0.0; 3]).unwrap();
+        let centre = |prepared: &mut Prepared, force: Vec<Real>| {
+            let Prepared::Rows(rows) = prepared else {
+                panic!("inert rows");
+            };
+            rows.force = Some(force);
+        };
+        let solved = prepared.solve(&mass, &domains, TOLERANCE).unwrap();
+        for misfit in [vec![0.0; 4], vec![Real::NAN; 3]] {
+            centre(&mut prepared, misfit.clone());
+            assert!(
+                prepared.solve(&mass, &domains, TOLERANCE).is_err(),
+                "{misfit:?}"
+            );
+        }
+        centre(&mut prepared, vec![0.0; 3]);
+        let again = prepared.solve(&mass, &domains, TOLERANCE).unwrap();
+        assert!(largest_gap(&again.impulses, &solved.impulses) <= 1e-9);
     }
 
     #[test]
@@ -1228,13 +1383,13 @@ mod tests {
         let swapped = [domains[0], sticking(0.2), Domain::Nonnegative];
         let scalar_disk = [domains[0], Domain::Nonnegative, Domain::Bilateral];
         let disk_scalar = [sticking(0.2), sticking(0.2), Domain::Bilateral];
-        assert!(prepared.solve(&mass, &wider).is_err());
-        assert!(prepared.solve(&mass, &swapped).is_err());
-        assert!(prepared.solve(&mass, &scalar_disk).is_err());
-        assert!(prepared.solve(&mass, &disk_scalar).is_err());
-        assert!(prepared.solve(&mass, &domains[..2]).is_err());
+        assert!(prepared.solve(&mass, &wider, TOLERANCE).is_err());
+        assert!(prepared.solve(&mass, &swapped, TOLERANCE).is_err());
+        assert!(prepared.solve(&mass, &scalar_disk, TOLERANCE).is_err());
+        assert!(prepared.solve(&mass, &disk_scalar, TOLERANCE).is_err());
+        assert!(prepared.solve(&mass, &domains[..2], TOLERANCE).is_err());
         let recapped = [domains[0], sticking(0.05), Domain::Bilateral];
-        let solved = prepared.solve(&mass, &recapped).unwrap();
+        let solved = prepared.solve(&mass, &recapped, TOLERANCE).unwrap();
         let cold = solve_gram(&gram, &free, &recapped, &[0.0; 4]).unwrap();
         for (a, b) in solved.impulses.iter().zip(&cold.impulses) {
             assert!(
