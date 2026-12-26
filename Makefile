@@ -948,6 +948,7 @@ test-primitives-all-axis-sustained-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test runtime_d6_axis_certification -- --ignored --nocapture --test-threads=1
 test-primitives-frame-reference-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib paired_fk_chains_retain_frames_after_model_upload_edits -- --ignored --nocapture --test-threads=1
+	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib distance_rows_read_retained_rotations_and_gaps -- --ignored --nocapture --test-threads=1
 test-primitives-frame-reference-cpu:
 	@$(CARGO) test -p molla-sim --features gpu --lib joint_frame_reference -- --nocapture
 

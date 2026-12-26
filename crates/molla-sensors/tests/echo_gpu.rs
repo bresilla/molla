@@ -268,6 +268,12 @@ fn overlapping_radar_worlds_each_scan_their_own_world() {
     let device_scene =
         SensorScene::from_model(&engine, &model, SensorSceneOptions::default()).unwrap();
     let surfaces = surfaces();
+    let metal = MaterialClass::Metal.material(Wave::Radio, 77e9);
+    let mirrors = EchoSurfaces::uniform(EchoMaterial {
+        diffuse: 0.0,
+        ..metal
+    })
+    .with(0, EchoMaterial::ABSORBER);
     let spec = RadarSpec {
         multipath: Some(0.5),
         ..radar_spec()
@@ -336,6 +342,7 @@ fn overlapping_radar_worlds_each_scan_their_own_world() {
         assert_eq!(frame.echoes, alone.echoes, "{label} alone");
         assert_eq!(frame.detections, alone.detections, "{label} alone");
 
+        let mirrored = radar(k).scan(&mut gpu_query, at, mount, &mirrors).unwrap();
         let (cpu_scene, cpu_mounts) = cpu_worlds(&own);
         let cpu_mount = if k < 3 { cpu_mounts[0] } else { BodyId::NONE };
         let mut caster = CpuRaycaster::default();
@@ -344,8 +351,8 @@ fn overlapping_radar_worlds_each_scan_their_own_world() {
             caster: &mut caster,
         };
         let reference = radar(k)
-            .scan(&mut cpu_query, at, cpu_mount, &surfaces)
+            .scan(&mut cpu_query, at, cpu_mount, &mirrors)
             .unwrap();
-        same_detections(&label, &reference.detections, &frame.detections);
+        same_detections(&label, &reference.detections, &mirrored.detections);
     }
 }
