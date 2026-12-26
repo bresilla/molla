@@ -385,7 +385,7 @@ impl Presets {
         }
         let half = 0.5 * ROSETTE_FOV + 1.0;
         self.panels.push(Panel::scatter(
-            "Livox Mid-40: one 0.1 s frame, colour = firing time",
+            format!("Livox Mid-40, 10 Hz: {n} points"),
             ROSETTE_PANEL,
             ROSETTE_PANEL,
             &dots,
@@ -404,7 +404,7 @@ impl Presets {
             })
             .collect();
         self.panels.push(Panel::scatter(
-            format!("Livox Mid-40: last {age} frames, colour = frame"),
+            format!("Livox Mid-40, 10 Hz: last {age} scans, one colour each"),
             ROSETTE_PANEL,
             ROSETTE_PANEL,
             &history,
