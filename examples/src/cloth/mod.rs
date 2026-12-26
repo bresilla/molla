@@ -5,6 +5,7 @@ pub mod cloth_snap;
 pub mod cloth_table;
 pub mod flags;
 pub mod hammock;
+pub mod trampoline;
 
 use crate::catalog::Entry;
 
@@ -14,4 +15,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&cloth_snap::SPEC),
     Entry::Scene(&cloth_fold::SPEC),
     Entry::Scene(&flags::SPEC),
+    Entry::Scene(&trampoline::SPEC),
 ];
