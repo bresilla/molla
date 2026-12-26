@@ -388,6 +388,8 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     let ambient = mix(below,above,0.5+0.5*n.y);
     let bounce = open/(1.0-min(color,vec3<f32>(0.9))*(1.0-open));
     var lit = ambient*bounce+key*diffuse*mix(1.0,open,0.35);
+    // Light passed on from grain to grain.
+    if material > 18.5 && material < 19.5 { lit *= 1.24; }
     if material > 3.5 && material < 7.5 {
         lit += vec3<f32>(1.0,1.06,0.62)*max(dot(-n,camera.sun.xyz),0.0)*0.42*mix(0.4,1.0,shadow);
         rough = 0.55;

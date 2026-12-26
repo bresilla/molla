@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "Dry sand pours from a nozzle and builds a cone.",
     look_for: "a conical heap growing at a steady flank angle near the 33 degree friction angle.",
     view: View::Orbit {
-        start: camera([0.0, 0.07, 0.0], 0.95, 0.5, 0.38),
+        start: camera([0.0, 0.085, 0.0], 0.78, 0.5, 0.38),
         rate: 0.05,
     },
     seconds: 10.0,
@@ -34,12 +34,10 @@ fn build() -> Result<Box<dyn Scene>> {
     cfg.floor_friction = 2.0;
     cfg.max_particles = 1 << 17;
     let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
-    sand.world.add_emitter(Emitter::new(
-        [0.0, NOZZLE, 0.0],
-        [0.0, -1.0, 0.0],
-        0.015,
-        0.5,
-    ));
+    sand.world.add_emitter(Emitter {
+        jitter: 1.0,
+        ..Emitter::new([0.0, NOZZLE, 0.0], [0.0, -1.0, 0.0], 0.015, 0.5)
+    });
     Ok(Box::new(Pour {
         sand,
         time: 0.0,
@@ -82,7 +80,6 @@ impl Scene for Pour {
             GrainView {
                 colors: &LAYERS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );

@@ -93,7 +93,6 @@ impl Scene for Collapse {
             GrainView {
                 colors: &LAYERS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );

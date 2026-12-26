@@ -1,6 +1,6 @@
 use super::sensor_rover::loop_pose;
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
@@ -297,7 +297,7 @@ fn sensors(engine: Engine) -> Result<Sensors> {
     }
     colours[ids.jelly as usize] = linear(jelly_colour());
     colours[ids.cloth as usize] = linear(palette::CORAL);
-    colours[ids.sand as usize] = linear(palette::SAND);
+    colours[ids.sand as usize] = linear(LAYERS[0]);
     scene.set_shape_colors(&engine, &colours)?;
     let surfaces = model
         .soft_surfaces
@@ -606,7 +606,14 @@ impl Scene for Field {
                 canvas.surface(&points, tris, colour);
             }
         }
-        self.sand.draw(canvas, f64::from(SAND_CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let pose = self.pose();
         canvas.cuboid(pose, ROVER_HALF, palette::AMBER);
         for (side, axle) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {

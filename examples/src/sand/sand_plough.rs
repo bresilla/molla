@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, UMBER, cone_slope, seeds};
+use crate::harness::sand::{GrainView, LAYERS, Sand, cone_slope, seeds};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial};
 
 pub const SPEC: Spec = Spec {
@@ -294,9 +294,8 @@ impl Scene for Plough {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                colors: &[palette::SAND, UMBER],
+                colors: &LAYERS,
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
-                detail: 8,
                 mirror: true,
                 ..Default::default()
             },

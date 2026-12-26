@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{GrainView, Sand, draw_tray};
+use crate::harness::sand::{DAMP, DRY, GrainView, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -40,12 +40,7 @@ const SETTLED: usize = 30;
 /// Frames a flank is averaged over: the line through its slices jumps by a few tenths of a
 /// degree from one frame to the next, as the slices near the top are only a few grains wide.
 const AVERAGED: usize = 3;
-const COLORS: [Color32; 4] = [
-    Color32::from_rgb(230, 201, 148),
-    Color32::from_rgb(184, 143, 97),
-    Color32::from_rgb(143, 110, 74),
-    Color32::from_rgb(102, 74, 48),
-];
+const COLORS: [Color32; 4] = [DRY[0], DRY[1], DAMP[0], DAMP[1]];
 
 /// Jittered lattice points of spacing `s` inside the half cone at `cx`.
 fn mound(cx: f32, s: f32) -> Vec<[f32; 3]> {
@@ -281,7 +276,6 @@ impl Scene for Mounds {
             GrainView {
                 colors: &COLORS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );
