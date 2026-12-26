@@ -69,6 +69,7 @@ Each scene adds its own invariants:
 | `rope_bridge` | strands | sag within 2 % of the catenary and 0.5 % of the hinged-chain equilibrium; no broken bonds; decks fixed; deck settles |
 | `cantilever_beams` | VbdSolver (bending rods) | settled tip drop of five beams, 2 to 40 MPa, within 2 % of the heavy elastica; ringing period of the stiffest within 3 % of clamped-free beam theory |
 | `hair_strands` | VbdSolver (cables) | cord length error <= 0.2 %; free swing period within 3 % of the hanging chain, 2 pi / (1.2024 sqrt(g/L)); no node inside the ball |
+| `net_catch` | VbdSolver (tension elements + bodies) | tie pull at rest within 2 % of the weight of net and crates; every crate held; rope stretch <= 25 % |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
 | `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
 | `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
