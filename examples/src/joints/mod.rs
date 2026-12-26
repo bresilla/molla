@@ -6,6 +6,7 @@ pub mod chain_whip;
 pub mod differential;
 pub mod double_pendulum;
 pub mod four_bar;
+pub mod gear_shift;
 pub mod gear_train;
 pub mod gears;
 pub mod geneva_drive;
@@ -32,6 +33,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&gyro_tops::SPEC),
     Entry::Scene(&gear_train::SPEC),
     Entry::Scene(&differential::SPEC),
+    Entry::Scene(&gear_shift::SPEC),
     Entry::Scene(&geneva_drive::SPEC),
     Entry::Scene(&pendulum_clock::SPEC),
     Entry::Scene(&wrecking_ball::SPEC),

@@ -99,6 +99,7 @@ Each scene adds its own invariants:
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `differential` | RigidWorld | left + right wheel = 2 housings within 1.62 deg and the housing follows the motor through 12 to 36 teeth within 0.39 deg, all the time; with even brakes, one braked harder, one held and the planets clamped the left wheel turns 1, 1.5, 2 and 1 times with the housing within 2.6, 0.8, 0.6 and 1.4 %; the torques on the wheels are equal, and 1 to 3 with the planets clamped; the planets roll (left - right) / 2 x 16/10 within 0.0072 turns; [limits](#limits-of-the-gear-scenes) |
+| `gear_shift` | RigidWorld | in each of the three gears motor and wheel turn in the ratio of the teeth, 4.048, 2.333 and 1 to 1, within 1.4, 1.0 and 0.21 %, and their torques in the inverse ratio within 2.4, 2.1 and 0.21 %; the dogs meet at <= 0.12 rad/s of speed difference and strike with a jump <= 0.24 rad/s before the load comes on; no gear leaves its teeth; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
 | `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
@@ -467,6 +468,14 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   arm ripples by the same share. Whole teeth average out; the ends of the stretch leave at most one
   tooth's ripple over the number of teeth that passed. Each new pair of teeth can lose the energy
   its spring held.
+- **`differential`.** The checks compare measured turns with each other, not with the speed the motor
+  is told to run at. With one wheel held the motor runs 1 % slower than told: 0.7 % is the give of its
+  drive under the load, and 0.3 % comes from its limit of 80 N m, which cuts off torque peaks.
+- **`gear_shift`.** A sleeve needs 0.3 s to slide in. Its dogs start in the middle of the gaps and
+  may drift by half the room in that time, which is the largest speed difference allowed. A strike
+  turns that difference, or the closing speed, round at most, so its jump is at most twice as large.
+  This covers the time before the load comes on. Under load the teeth make the shafts jitter by up
+  to 0.5 rad/s for a few milliseconds; no limit is given for that.
 - **`geneva_drive`.** While the pin drives, a wheel follows `atan2(a sin t, c - a cos t)` for a crank
   of length `a` at the distance `c`. While the disc fills a hollow, the wheel can turn by the gap
   between them over the lever `c sin e`, where `e` is half the angle the hollow spans at the crank.
