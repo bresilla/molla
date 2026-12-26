@@ -447,7 +447,7 @@ impl Scene for Boat {
         let k = wavenumber(TAU / PERIOD, DEPTH);
         canvas.text(format!("tilt of the hull   {:5.1} deg", self.tilt));
         canvas.text(format!(
-            "waves              {:5.0} mm high, {:.2} m long",
+            "paddle set for     {:5.0} mm waves, {:.2} m long",
             1e3 * piston_height(STROKE, k, DEPTH),
             TAU / k
         ));

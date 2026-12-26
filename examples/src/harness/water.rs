@@ -496,8 +496,8 @@ pub struct Fluid {
     pub water: Particles,
     /// Mass of one particle (kg).
     pub mass: f64,
-    /// Largest mean compression left by a density solve at the end of a frame.
-    pub compression: f64,
+    /// Frames whose last density solve ran out of rounds before it reached [`COMPRESSION`].
+    pub unsolved: usize,
 }
 
 /// Mean compression every density solve is run down to.
@@ -555,24 +555,25 @@ impl Fluid {
             sim,
             water: Particles::at_rest(fluid),
             mass: f64::from(config.particle_mass),
-            compression: 0.0,
+            unsolved: 0,
         })
     }
 
-    /// Read the particles and the last solve's compression.
+    /// Read the particles and whether the last solve reached its tolerance.
     pub fn read(&mut self) -> Result<()> {
         self.water.read(&mut self.sim, &self.engine)?;
         let stats = self.sim.read_dfsph_stats(&self.engine)?;
-        self.compression = self.compression.max(f64::from(stats.density_error));
+        let solved = stats.density_error <= COMPRESSION as f32;
+        self.unsolved += usize::from(!solved);
         Ok(())
     }
 
     pub fn check(&self) -> Check {
         Check::at_most(
-            "largest mean compression",
-            100.0 * self.compression,
-            100.0 * COMPRESSION,
-            "%",
+            "frames whose pressure solve ran out of rounds",
+            self.unsolved as f64,
+            0.0,
+            "",
         )
     }
 }
