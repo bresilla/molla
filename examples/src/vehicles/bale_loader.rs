@@ -1,7 +1,7 @@
 use super::tractor_hst::hst_driveline;
 use super::tractor_pull::tractor_spec;
 use crate::harness::car::{self, Machine};
-use crate::harness::outdoor::{self, Chase};
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_sim::JointTargetMode;
 use molla_sim::joint_control::{JointAxis, JointMotor};
@@ -101,7 +101,6 @@ struct Stacking {
     /// Front axle load with one and with two bales in the air: measured, from statics, samples.
     loads: [[f64; 3]; 2],
     tilt: f64,
-    chase: Chase,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -203,7 +202,6 @@ fn build() -> Result<Box<dyn Scene>> {
         slip: 0.0,
         loads: [[0.0; 3]; 2],
         tilt: 0.0,
-        chase: Chase::new(Vec3::new(4.2, 1.25, 0.0), 1.4),
         tractor,
     };
     for _ in 0..240 {
@@ -553,8 +551,6 @@ impl Scene for Stacking {
         for _ in 0..SUBSTEPS {
             self.advance(PACE * dt / SUBSTEPS as f64, false)?;
         }
-        let x = 0.5 * (self.tractor.pose(&self.world).position.x + BALES[1]);
-        self.chase.follow(Vec3::new(x, 1.25, 0.0), dt);
         Ok(())
     }
 
@@ -597,11 +593,11 @@ impl Scene for Stacking {
                 ));
             }
         }
+        canvas.focus = Some(Vec3::new(middle, 1.25, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         outdoor::frame(
             canvas,
             crate::render::draw::Camera {
-                target: self.chase.at,
                 yaw: view.yaw - 0.012 * self.time,
                 ..view
             },

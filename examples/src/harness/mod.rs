@@ -16,6 +16,7 @@
 pub mod car;
 pub mod checks;
 pub mod cloud;
+pub mod follow;
 pub mod framing;
 pub mod gpu;
 pub mod look;
