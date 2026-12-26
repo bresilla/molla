@@ -104,6 +104,7 @@ Each scene adds its own invariants:
 | `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
+| `arm_fleet` | Featherstone, gravity compensation and batched inverse kinematics on the GPU | 10,000 seven-joint arms, each in a state of its own to 1e-3 rad; every target due is reached; tip within 0.2 mm of planning error plus the rounding bound of its target after each rest; 40 arms over the field within the 32-bit rounding bound of a double-precision twin on the CPU; 4 arms run alone give the same bits; motor torque asked for <= motor limit; >= 0.08 rad left before every joint stop |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
 | `jelly_cube` | VbdSolver (Neo-Hookean tets) | settled volume change <= twice the hydrostatic estimate rho g h / (2 K); rebound >= 20 mm; rests on the floor within 5 mm |
 | `rope_bridge` | strands | sag within 2 % of the catenary and 0.5 % of the hinged-chain equilibrium; no broken bonds; decks fixed; deck settles |
