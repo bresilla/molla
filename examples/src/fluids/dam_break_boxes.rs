@@ -30,6 +30,10 @@ const CRATE_DENSITY: f64 = 200.0;
 const SUBSTEPS: u32 = 32;
 /// Most substeps that run out of coupling rounds and ask RigidWorld every density iteration (%).
 const FALLBACKS: f64 = 1.0;
+/// Most coupling rounds restarted on half the response, as refused and stopped ones are (%).
+const RESTARTS: f64 = 1.0;
+/// Most coupling rounds a substep takes on average.
+const ROUNDS: f64 = 2.0;
 /// Crate penetration into a wall or another crate allowed at any substep.
 const SLOP: f64 = 0.1 * S as f64;
 const LOOK: Look = Look {
@@ -312,16 +316,6 @@ impl Scene for DamBreak {
             "compression      {:6.3} %",
             self.compression * 100.0
         ));
-        let coupling = self.sim.coupling_stats();
-        let steps = coupling.steps.max(1) as f64;
-        canvas.text(format!(
-            "coupling rounds  {:6.2} /substep",
-            coupling.rounds as f64 / steps
-        ));
-        canvas.text(format!("out of rounds    {:6}", coupling.fallbacks));
-        canvas.text(format!("restarted rounds {:6}", coupling.restarts));
-        canvas.text(format!("refused rounds   {:6}", coupling.refused));
-        canvas.text(format!("stopped rounds   {:6}", coupling.stops));
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -383,6 +377,18 @@ impl Scene for DamBreak {
                 "substeps out of coupling rounds",
                 coupling.fallbacks as f64 * 100.0 / coupling.steps.max(1) as f64,
                 FALLBACKS,
+                "%",
+            ),
+            Check::at_most(
+                "coupling rounds per substep",
+                coupling.rounds as f64 / coupling.steps.max(1) as f64,
+                ROUNDS,
+                "",
+            ),
+            Check::at_most(
+                "restarted coupling rounds",
+                coupling.restarts as f64 * 100.0 / coupling.rounds.max(1) as f64,
+                RESTARTS,
                 "%",
             ),
             Check::at_most(
