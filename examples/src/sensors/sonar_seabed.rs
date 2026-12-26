@@ -607,7 +607,7 @@ impl Scene for Survey {
             Check::at_most(
                 "worst post height from its shadow",
                 100.0 * worst,
-                8.0,
+                3.5,
                 "cm error",
             ),
             Check::at_least(
