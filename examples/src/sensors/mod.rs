@@ -11,6 +11,7 @@ pub mod sensor_arm;
 pub mod sensor_field;
 pub mod sensor_rover;
 pub mod solids;
+pub mod sonar_seabed;
 pub mod sonar_survey;
 pub mod ultrasonic_barn;
 
@@ -29,4 +30,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&ultrasonic_barn::SPEC),
     Entry::Scene(&sonar_survey::SPEC),
     Entry::Scene(&lidar_mapping::SPEC),
+    Entry::Scene(&sonar_seabed::SPEC),
 ];
