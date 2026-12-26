@@ -641,6 +641,10 @@ impl BarrierSolver {
                 }
                 bq_out.copy_from_slice(q_in);
                 bqd_out.copy_from_slice(qd_in);
+                state_out
+                    .particle_f
+                    .host_mut()?
+                    .copy_from_slice(state_in.particle_f.host()?);
             }
             #[allow(clippy::unnecessary_unwrap)]
             let gpu = self.gpu.as_mut().expect("gpu backend present");
@@ -693,6 +697,8 @@ impl BarrierSolver {
             let qd = state_in.particle_qd.host()?;
             shell.positions[..q.len()].copy_from_slice(q);
             shell.velocities[..qd.len()].copy_from_slice(qd);
+            let forces = state_in.particle_f.host()?;
+            shell.forces[..forces.len()].copy_from_slice(forces);
         }
 
         // Weak-coupling sequencing with a RIGID-SIDE TOI: tentatively
@@ -849,6 +855,10 @@ impl BarrierSolver {
         let bqd_out = state_out.body_qd.host_mut()?;
         q_out.copy_from_slice(&shell.positions[..n_particles]);
         qd_out.copy_from_slice(&shell.velocities[..n_particles]);
+        state_out
+            .particle_f
+            .host_mut()?
+            .copy_from_slice(state_in.particle_f.host()?);
         bq_out.copy_from_slice(&q);
         bqd_out.copy_from_slice(&qd);
         self.last_newton_iters = stats.newton_iters;
@@ -887,6 +897,11 @@ impl Solver for BarrierSolver {
         self.params.validate()?;
         super::barrier_contact::validate_timestep(dt)?;
         validation::preflight(model, state_in, state_out)?;
+        #[cfg(feature = "gpu")]
+        let gpu = self.gpu.is_some();
+        #[cfg(not(feature = "gpu"))]
+        let gpu = false;
+        validation::loads(model, state_in, state_out, gpu)?;
         self.tet_states.validate(model.tet_count, state_in)?;
         self.tet_states.validate(model.tet_count, state_out)?;
         let key = lifecycle::ModelKey::new(model, self.springs_as_collision_edges);

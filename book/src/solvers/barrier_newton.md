@@ -12,7 +12,7 @@ Each step minimizes the incremental potential
 
 ```text
 E(x) = ½‖x − x̃‖²_M + h²·[ elastic(x) + Σ barrier(d_c(x)) + strain(x) ] + friction(x)
-x̃    = x_prev + h·v + h²·g
+x̃    = x_prev + h·v + h²·(g + f/m)
 ```
 
 with the **cubic compact-support barrier** `b(d) = κ(d̂−d)³/(3d̂²)` — C²
@@ -36,7 +36,10 @@ friction always, and springs and membranes only when the solve needs it
 ## What it covers
 
 - **Loads**: gravity comes from the model and is one vector for every
-  world; a model whose worlds differ is refused.
+  world; a model whose worlds differ is refused. `State::particle_f`
+  acts as a constant force over the step on the CPU and is carried to
+  the output state, as Featherstone carries `body_f`; the GPU refuses
+  forces that are not zero.
 - **Obstacles**: analytic half-space + sphere contacts.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights; on the CPU, edge-edge barriers

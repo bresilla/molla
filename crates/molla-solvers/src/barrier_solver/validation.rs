@@ -95,6 +95,40 @@ pub(super) fn gravity(model: &Model) -> Result<Vec3> {
     Ok(first)
 }
 
+/// Checks the applied forces of a step.
+pub(super) fn loads(model: &Model, input: &State, output: &State, gpu: bool) -> Result<()> {
+    let np = model.particle_count;
+    let forces = input.particle_f.host()?;
+    length(forces.len(), np, "input particle forces length")?;
+    length(
+        output.particle_f.host()?.len(),
+        np,
+        "output particle forces length",
+    )?;
+    if forces.iter().any(|f| !f.is_finite()) {
+        return Err(invalid("particle forces"));
+    }
+    let wrenches = input.body_f.host()?;
+    let refused = [
+        (
+            gpu && forces.iter().any(|f| *f != Vec3::ZERO),
+            "particle forces on the GPU",
+        ),
+        (
+            wrenches.iter().any(|w| *w != SpatialVector::ZERO),
+            "body wrenches",
+        ),
+    ];
+    let named: Vec<&str> = refused.iter().filter(|t| t.0).map(|t| t.1).collect();
+    if named.is_empty() {
+        return Ok(());
+    }
+    Err(Error::Solver(format!(
+        "barrier solver: unsupported loads: {}",
+        named.join(", ")
+    )))
+}
+
 /// Model terms the barrier solve has no energy for.
 fn unsupported(model: &Model, gpu: bool) -> Result<()> {
     let max_stretch = model.spring_max_stretch.host()?;

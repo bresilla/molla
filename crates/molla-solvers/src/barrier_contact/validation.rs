@@ -46,6 +46,16 @@ impl BarrierShell {
         if !self.gravity.is_finite() {
             return Err(invalid("gravity"));
         }
+        if self.forces.len() != n
+            || self.forces.iter().any(|f| !f.is_finite())
+            || self
+                .forces
+                .iter()
+                .zip(&self.proxy_of)
+                .any(|(f, proxy)| proxy.is_some() && *f != Vec3::ZERO)
+        {
+            return Err(invalid("external forces"));
+        }
         let ids_valid = |ids: &[u32]| {
             ids.iter()
                 .enumerate()

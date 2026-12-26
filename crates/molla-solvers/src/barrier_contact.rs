@@ -372,6 +372,8 @@ pub struct BarrierShell {
     pub params: BarrierParams,
     /// Acceleration of gravity on every free vertex and affine body (m/s²).
     pub gravity: Vec3,
+    /// External force on each vertex (N), held over the step; zero on affine-body proxies.
+    pub forces: Vec<Vec3>,
     /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
     pub friction: BarrierFriction,
     /// Step size the barrier stiffness is taken at while a split step solves its parts;
@@ -495,6 +497,7 @@ impl BarrierShell {
             pinned: vec![false; n],
             params,
             gravity: Vec3::new(0.0, -molla_math::GRAVITY, 0.0),
+            forces: vec![Vec3::ZERO; n],
             friction: BarrierFriction::default(),
             barrier_step: None,
             impulses: Vec::new(),
@@ -587,6 +590,7 @@ impl BarrierShell {
         for (x, &m) in samples.iter().zip(sample_masses.iter()) {
             self.positions.push(*x);
             self.velocities.push(Vec3::ZERO);
+            self.forces.push(Vec3::ZERO);
             self.masses.push(m);
             self.vertex_ksum.push(0.0);
             self.pinned.push(false);
@@ -1881,7 +1885,9 @@ impl BarrierShell {
                 if self.pinned[i] {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.gravity * (h * h)
+                    x_prev[i]
+                        + self.velocities[i] * h
+                        + (self.gravity + self.forces[i] / self.masses[i]) * (h * h)
                 }
             })
             .collect();
@@ -2097,7 +2103,9 @@ impl BarrierShell {
                 if self.pinned[i] || self.proxy_of[i].is_some() {
                     x_prev[i]
                 } else {
-                    x_prev[i] + self.velocities[i] * h + self.gravity * (h * h)
+                    x_prev[i]
+                        + self.velocities[i] * h
+                        + (self.gravity + self.forces[i] / self.masses[i]) * (h * h)
                 }
             })
             .collect();
