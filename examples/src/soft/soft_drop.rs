@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Five cubes, 8 kPa to 1 MPa, dropped together. Each ring marks the height its own weight should leave.",
     look_for: "the softest cube flattens and wobbles for seconds, the stiffest barely gives; each comes to rest level with the ring on its pin.",
     view: View::Orbit {
-        start: camera([0.15, 0.26, 0.0], 2.45, -0.15, 0.34),
+        start: camera([0.17, 0.2, 0.0], 2.35, -0.15, 0.62),
         rate: 0.024,
     },
     seconds: 10.0,
