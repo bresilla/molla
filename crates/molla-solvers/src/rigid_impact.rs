@@ -1,11 +1,10 @@
 //! CPU contact episodes and instantaneous impact correction.
 
 use crate::{
+    contact_drift::{self, Touch},
     distance_constraints::{self, ConstraintReadings, DistanceBound},
     penalty_contact::{ContactForce, FrictionRegime},
-    rigid_impulse::{
-        ImpactConstraint, ImpactContact, ImpactDrive, ImpactRow, apply_impact_with_drives,
-    },
+    rigid_impulse::{ImpactConstraint, ImpactContact, ImpactDrive, ImpactRow, apply_moving_impact},
 };
 use molla_core::{BodyId, Error, Result, ShapeId};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
@@ -497,21 +496,44 @@ impl ImpactCache {
             }
         }
         eval_body_velocities(model, &mut state)?;
+        // The surfaces move on by their change of velocity over the substep at held joint rates.
+        let touches: Vec<_> = self
+            .samples
+            .iter()
+            .enumerate()
+            .map(|(id, sample)| {
+                self.active.contains(&id).then(|| Touch {
+                    colliders: forces
+                        .get(sample.row)
+                        .map_or([None; 2], |f| f.colliders.map(|s| s.map(|s| s.index()))),
+                    bodies: sample.contact.bodies.map(|body| body.map(|b| b.index())),
+                    point: sample.contact.point,
+                    normal: sample.contact.normal,
+                })
+            })
+            .collect();
+        let held = contact_drift::surfaces(model, input, &touches)?;
         let mut constraints = Vec::new();
         let mut ids = Vec::new();
+        let mut changes = Vec::new();
         for (id, sample) in self.samples.iter().enumerate() {
             if !self.active.contains(&id) {
                 continue;
             }
-            if normal_speed(scene, &state, &sample.contact)? > 0. {
+            let mut contact = sample.contact;
+            let [first, second] = held[id].map(|[own, shared]| {
+                (shared + contact.normal * (own - shared).dot(contact.normal)) * dt
+            });
+            let change = second - first;
+            if normal_speed(scene, &state, &contact)? + contact.normal.dot(change) > 0. {
                 continue;
             }
-            let mut contact = sample.contact;
             if !sample.new {
                 contact.restitution = 0.;
             }
             constraints.push(ImpactConstraint::Contact(contact));
             ids.push(id);
+            changes.push(change);
         }
         let (groups, initial) =
             distance_constraints::prepare(scene, input, None, dt, Some(&self.selection))?;
@@ -573,7 +595,7 @@ impl ImpactCache {
             })
             .collect();
         let (result, impulses) =
-            match apply_impact_with_drives(model, &mut state, &constraints, &drives) {
+            match apply_moving_impact(model, &mut state, &constraints, &drives, &changes) {
                 Ok(result) => result,
                 // An impact the solver cannot settle is left to the resting rows.
                 Err(Error::Solver(message)) if message.contains("did not converge") => {
@@ -605,7 +627,7 @@ impl ImpactCache {
             } else {
                 force.static_friction
             };
-            let mut relative = Vec3::ZERO;
+            let mut relative = changes[block];
             for side in 0..2 {
                 let sign = if side == 0 { -1. } else { 1. };
                 relative += sample.contact.surface_velocity[side] * sign;

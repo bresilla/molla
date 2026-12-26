@@ -26,6 +26,7 @@ mod body_wrenches;
 mod cone_constraints;
 #[cfg(feature = "gpu")]
 pub mod constraint_rows_gpu;
+mod contact_drift;
 mod contact_friction;
 #[cfg(feature = "gpu")]
 pub mod contact_islands_gpu;
