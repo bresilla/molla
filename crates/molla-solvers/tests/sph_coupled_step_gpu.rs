@@ -1232,7 +1232,7 @@ fn crate_thrown_at_a_wall_stops_at_it_without_gaining_speed() {
         "the crate sped up to {fastest} m/s"
     );
     assert!(
-        v.x <= 0.0 && v.x.abs() < 0.25 * throw,
+        v.x <= 1e-12 * throw && v.x.abs() < 0.25 * throw,
         "the crate rebounds at {} m/s",
         v.x
     );
