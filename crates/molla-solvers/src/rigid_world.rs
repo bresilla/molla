@@ -114,6 +114,11 @@ struct CachedIslands {
 }
 
 impl RigidWorld {
+    #[cfg(test)]
+    pub(crate) fn impact_cache(&self) -> &crate::rigid_impact::ImpactCache {
+        &self.impacts
+    }
+
     pub fn new() -> Result<Self> {
         Self::from_scene(RigidScene::new()?)
     }
