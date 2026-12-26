@@ -970,6 +970,138 @@ fn gpu_friction_strain_and_tets_match_contracts() {
     }
 }
 
+/// The strip of `gpu_friction_strain_and_tets_match_contracts` on both backends for one
+/// second. The CPU holds the spring strain limit with a log barrier that is infinite at the
+/// limit and an exact strain time of impact; the GPU with a cubic barrier that is finite there
+/// and a conservative step bound. Both must stay under the limit; the test prints how far the
+/// GPU's worst strain and tip lie from the CPU's, at the GPU's default Newton settings and at 60
+/// iterations to a tolerance of 1e-3.
+#[test]
+#[ignore = "requires GPU; run via make test-ppf-gpu"]
+fn gpu_cubic_strain_bound_against_the_cpu_log_barrier() {
+    const LIMIT: f64 = 1.05;
+    let engine = Engine::new_gpu().expect("gpu adapter");
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let (n, spacing) = (6usize, 0.03);
+    let idx = |i: usize, j: usize| (j * n + i) as u32;
+    let mut pos = Vec::new();
+    let mut masses = Vec::new();
+    for j in 0..2 {
+        for i in 0..n {
+            pos.push(Vec3::new(i as f64 * spacing, 0.0, j as f64 * spacing));
+            masses.push(0.02);
+        }
+    }
+    let tip = idx(n - 1, 0) as usize;
+    masses[tip] = 0.8;
+    masses[idx(n - 1, 1) as usize] = 0.8;
+    let mut springs = Vec::new();
+    for j in 0..2 {
+        for i in 0..n {
+            if i + 1 < n {
+                springs.push((idx(i, j), idx(i + 1, j)));
+            }
+            if j == 0 {
+                springs.push((idx(i, 0), idx(i, 1)));
+            }
+        }
+    }
+    let pins = [idx(0, 0), idx(0, 1)];
+    let mut cpu = BarrierShell::new(
+        pos.clone(),
+        masses.clone(),
+        springs
+            .iter()
+            .map(|&(a, b)| BarrierSpring {
+                a,
+                b,
+                rest: spacing,
+                k: 40.0,
+            })
+            .collect(),
+        Vec::new(),
+        BarrierParams {
+            strain_limit: Some(LIMIT),
+            ..Default::default()
+        },
+    )
+    .expect("cpu strip");
+    cpu.pin_vertices(&pins.map(|p| p as usize));
+    let gpu_springs: Vec<BarrierGpuSpring> = springs
+        .iter()
+        .map(|&(a, b)| BarrierGpuSpring {
+            a,
+            b,
+            rest: spacing as f32,
+            k: 40.0,
+        })
+        .collect();
+    let gpu_pos: Vec<[f32; 3]> = pos
+        .iter()
+        .map(|p| [p.x as f32, p.y as f32, p.z as f32])
+        .collect();
+    let gpu_masses: Vec<f32> = masses.iter().map(|&m| m as f32).collect();
+    let strip = |newton_tol: f32, max_newton_iters: usize, settle_energy: f32| {
+        BarrierNewtonGpu::new_with_mesh(
+            device,
+            queue,
+            &gpu_pos,
+            &gpu_masses,
+            &gpu_springs,
+            &[],
+            &[],
+            &pins,
+            BarrierGpuParams {
+                strain_limit: LIMIT as f32,
+                newton_tol,
+                max_newton_iters,
+                settle_energy,
+                ..Default::default()
+            },
+        )
+        .expect("gpu strip")
+    };
+    let mut gpus = [
+        ("defaults", strip(1.0e-2, 12, 1.0e-5)),
+        ("60 iterations", strip(1.0e-3, 60, 0.0)),
+    ];
+    let h = 1.0 / 240.0;
+    let mut cpu_worst: f64 = 0.0;
+    let mut gpu_worst = [0.0f64; 2];
+    let mut apart = [0.0f64; 2];
+    for _ in 0..240 {
+        cpu.step(h).expect("cpu step");
+        cpu_worst = cpu_worst.max(cpu.max_strain());
+        for (k, (_, gpu)) in gpus.iter_mut().enumerate() {
+            gpu.step(h as f32).expect("gpu step");
+            let p: Vec<Vec3> = gpu
+                .read_positions()
+                .expect("read")
+                .iter()
+                .map(|q| Vec3::new(q[0] as f64, q[1] as f64, q[2] as f64))
+                .collect();
+            for &(a, b) in &springs {
+                gpu_worst[k] = gpu_worst[k].max(p[a as usize].distance(p[b as usize]) / spacing);
+            }
+            apart[k] = apart[k].max(p[tip].distance(cpu.positions[tip]));
+        }
+    }
+    for (k, (name, _)) in gpus.iter().enumerate() {
+        eprintln!(
+            "strip, gpu {name}: worst strain cpu log {cpu_worst:.4}, gpu cubic {:.4}, difference {:+.4}; tips at most {:.2} mm apart",
+            gpu_worst[k],
+            gpu_worst[k] - cpu_worst,
+            apart[k] * 1.0e3
+        );
+        assert!(
+            gpu_worst[k] < LIMIT,
+            "gpu {name} past the limit: {:.4}",
+            gpu_worst[k]
+        );
+    }
+    assert!(cpu_worst < LIMIT, "cpu past the limit: {cpu_worst:.4}");
+}
+
 /// C0 — the GPU backend behind the engine-facing `BarrierSolver`
 /// (viewer scene 125's path): cloth grid via the real ModelBuilder,
 /// stepped through `Solver::step` with the f32 kernel owning the
