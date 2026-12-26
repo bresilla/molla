@@ -37,7 +37,7 @@ There are two kinds of example:
 | Topic | Examples |
 |---|---|
 | `joints` | pendulum, double_pendulum, cartpole, four_bar, chain_stairs, chain_whip, long_chain |
-| `contact` | box_pyramid, brick_wall, collision_pour |
+| `contact` | box_pyramid, brick_wall, collision_pour, friction_race |
 | `vehicles` | vehicle_terrain, car_slalom, car_abs, tractor_pull, diff_split_mu, tracked_skid_steer, soft_field_ruts, truck_trailer, tracked_obstacles, bale_loader, suspension_course |
 | `rods` | vbd_cable, rope_bridge, cargo_bridge, cargo_bridge_gpu, cord_fringe, net_catch, cantilever_beams, app [cable_lab](./cable_lab.md) |
 | `cloth` | hammock, cloth_table, cloth_snap, flags, trampoline, cloth_swing |
