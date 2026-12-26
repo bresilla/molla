@@ -18,6 +18,7 @@ pub mod checks;
 pub mod framing;
 pub mod gpu;
 pub mod look;
+pub mod outdoor;
 pub mod panel;
 pub mod play;
 pub mod rigid;

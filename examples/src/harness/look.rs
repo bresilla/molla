@@ -125,6 +125,8 @@ pub struct Canvas {
     pub focus: Option<Vec3>,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
+    /// Daylight under an open sky in place of the studio; the scene draws its own ground.
+    pub outdoor: bool,
 }
 
 impl Canvas {
@@ -154,6 +156,7 @@ impl Canvas {
             panels: self.panels.clone(),
             focus: self.focus,
             camera: self.camera,
+            outdoor: self.outdoor,
         }
     }
 
@@ -469,7 +472,11 @@ pub fn paint(
         right.max.x -= 24.0;
         (view, Some(right))
     };
-    crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    if canvas.outdoor {
+        crate::render::studio::paint_outdoor(&painter, camera, view, canvas.triangles);
+    } else {
+        crate::render::studio::paint_lit(&painter, camera, view, canvas.triangles, sun);
+    }
     let share = if panels.is_some() { 1.0 } else { 0.72 };
     let width = (view.width() - 2.0 * MARGIN) * share;
     let inner = view.shrink(MARGIN);

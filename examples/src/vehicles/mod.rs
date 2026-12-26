@@ -1,15 +1,19 @@
 //! Wheeled and tracked vehicles on tyre and track force models.
 
+pub mod bale_loader;
 pub mod brush_locked_skid;
 pub mod car_abs;
 pub mod car_converter;
 pub mod car_slalom;
 pub mod diff_split_mu;
 pub mod soft_field_ruts;
+pub mod suspension_course;
+pub mod tracked_obstacles;
 pub mod tracked_skid_steer;
 pub mod tractor_hst;
 pub mod tractor_pto;
 pub mod tractor_pull;
+pub mod truck_trailer;
 pub mod vehicle_terrain;
 
 use crate::catalog::Entry;
@@ -26,4 +30,8 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&diff_split_mu::SPEC),
     Entry::Scene(&tracked_skid_steer::SPEC),
     Entry::Scene(&soft_field_ruts::SPEC),
+    Entry::Scene(&truck_trailer::SPEC),
+    Entry::Scene(&bale_loader::SPEC),
+    Entry::Scene(&suspension_course::SPEC),
+    Entry::Scene(&tracked_obstacles::SPEC),
 ];

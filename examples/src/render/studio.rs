@@ -582,7 +582,7 @@ fn casters_first(triangles: &mut Vec<Triangle>) -> [usize; 2] {
         .partition(|t| !emissive(t.material));
     let (casters, marks): (Vec<_>, Vec<_>) = solid
         .into_iter()
-        .partition(|t| t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
+        .partition(|t| t.material != SOIL && t.p.iter().any(|p| p.y.abs() > GROUND_LAYER));
     let counts = [casters.len(), casters.len() + marks.len()];
     *triangles = casters;
     triangles.extend(marks);
@@ -798,8 +798,10 @@ pub fn paint_leaves(
     );
 }
 
+/// Material of natural ground, mottled by its texture coordinates in metres.
+pub const SOIL: f32 = 18.0;
+
 /// Paint triangles under the open sky; the scene draws its own ground.
-#[allow(dead_code)]
 pub fn paint_outdoor(
     painter: &egui::Painter,
     camera: &Camera,
