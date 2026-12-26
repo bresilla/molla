@@ -68,7 +68,7 @@ fn project(world: vec3<f32>, normal: vec3<f32>, color: vec4<f32>, uv: vec2<f32>)
 @vertex fn vertex(v: Vertex) -> Surface { return project(v.position,v.normal,v.color,v.uv); }
 @vertex fn grain_vertex(@builtin(vertex_index) index: u32, g: GrainInstance) -> Surface {
     let at = grain_geometry(index,g);
-    return project(at[0],at[1],vec4<f32>(g.color.rgb,10.0),vec2<f32>(0.0));
+    return project(at[0],at[1],vec4<f32>(g.color.rgb,19.0),vec2<f32>(0.0));
 }
 // Canonical leaf vertex: blade fraction t, lateral offset x (blade lengths), face ±1,
 // kind 0 blade / 1–3 petiole corners. Instances carry one leaf's pose and look.
@@ -347,6 +347,7 @@ struct Backdrop { @builtin(position) position: vec4<f32>, @location(0) ndc: vec2
     }
     if material >= 9.99 && material < 11.4 { rough = 0.34; }
     if material >= 11.5 && material < 12.5 { rough = 0.30; metal = 0.85; }
+    if material > 18.5 && material < 19.5 { rough = 0.65; gloss = 0.03; }
     if material > 14.5 && material < 15.5 { rough = 0.28; metal = 0.9; }
     let shadow = shadow_visibility(v.world,n0,v.position.xy);
     if material > 14.5 && material < 15.5 {

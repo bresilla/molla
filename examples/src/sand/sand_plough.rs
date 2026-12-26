@@ -296,6 +296,7 @@ impl Scene for Plough {
             GrainView {
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0], [2, 1]],
+                detail: 8,
                 mirror: true,
                 ..Default::default()
             },

@@ -1362,7 +1362,7 @@ mod tests {
                 Triangle {
                     p: [p + up * radius, p + a * radius, p + b_ * radius],
                     color: egui::Color32::from_rgb(r, g, b),
-                    material: 10.0,
+                    material: 19.0,
                     surface: Some(crate::render::draw::Surface {
                         normals: [up, a * 0.94 + up * 0.34, b_ * 0.94 + up * 0.34],
                         uv: [[0.0; 2]; 3],

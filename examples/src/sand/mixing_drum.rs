@@ -316,6 +316,7 @@ impl Scene for Drum {
             GrainView {
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[2, 0]],
+                detail: 8,
                 ..Default::default()
             },
         );
