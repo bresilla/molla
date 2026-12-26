@@ -80,6 +80,7 @@ Each scene adds its own invariants:
 | `gripper_pick` | RigidWorld | a grasp at 70 % of m g / (2 mu) lifts nothing; pad impulse = weight and momentum change within 2 %; friction <= 75 % of the cone; parts placed within 3 mm and 1 deg |
 | `robot_sorting_cell` | RigidWorld | all six boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
 | `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
+| `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
 
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
