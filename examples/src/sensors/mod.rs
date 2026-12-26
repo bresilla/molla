@@ -5,6 +5,7 @@ pub mod camera_exposure;
 pub mod camera_lights;
 pub mod camera_textures;
 pub mod force_torque_wrist;
+pub mod imu_dead_reckoning;
 pub mod lidar_mapping;
 pub mod lidar_presets;
 pub mod radar_traffic;
@@ -32,6 +33,7 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&ultrasonic_barn::SPEC),
     Entry::Scene(&sonar_survey::SPEC),
     Entry::Scene(&lidar_mapping::SPEC),
+    Entry::Scene(&imu_dead_reckoning::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
     Entry::Scene(&shape_morph::SPEC),
