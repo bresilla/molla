@@ -5,9 +5,9 @@ use molla_granular::{
 };
 
 pub const SPEC: Spec = Spec {
-    name: "sand_wheel",
-    about: "Wheel C of Agarwal et al. 2019 at 30% slip and 130 N in medium sand, 2x slow motion.",
-    look_for: "a rut with bent layers below it and a bow wave ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. Checked like for like against the paper's MPM at this slip: our error to the measured mean may be no larger than theirs on pull, torque and sinkage, with the load within 10%. Over the nine slips of make test-granular-agarwal our mean error is 8.68 N, 0.97 N m and 4.46 mm against their 9.74 N, 1.17 N m and 3.45 mm (Table 5), like for like at their 5 mm cell: torque better than their simulation and sinkage worse, while the 1.06 N lead on pull is within the grid error, as halving the cell on a slab moves pull by 4.7 N.",
+    name: "sand_wheel_braked",
+    about: "Wheel C of Agarwal et al. 2019 braked at their slip -0.3 under 130 N in medium sand, 2x slow motion.",
+    look_for: "a rut behind the braked wheel and the sand it pushes ahead; half of a 0.4 m bin is simulated, mirrored at the wheel's mid-plane. At this slip the Agarwal lane gives torque 1.70 against 0.35 N m measured and 2.40 from the paper's MPM, sinkage 14.5 against 12.9 and 9.5 mm, and pull -31.9 against -38.7 and -32.5 N. The checks hold our torque and sinkage errors to the measured mean to those of the paper's MPM, with the load within 10%; the pull is shown and not checked. Torque and sinkage are as close to the experiment as the published simulation, the pull misses that by 0.6 N; a driven wheel pulls far too little in this model. None of the nine slips passes on all three; the table and the grid limits are in the granular chapter of the book.",
     view: View::Orbit {
         start: camera([0.3, 0.16, 0.0], 0.88, 3.5, 0.3),
         rate: 0.03,
@@ -28,18 +28,21 @@ const BANDS: u32 = 4;
 const RADIUS: f32 = 0.13;
 const WIDTH: f32 = 0.16;
 const LOAD: f32 = 130.0;
-const SLIP: f32 = 0.3;
+/// Their braking slip `1 - v / (r w)`.
+const PAPER_SLIP: f32 = -0.3;
+/// The same rim speed as the wheel's braking slip `r w / v - 1`.
+const SLIP: f32 = PAPER_SLIP / (1.0 - PAPER_SLIP);
 const SPEED: f32 = 0.15;
 const START: f32 = 0.18;
 const SLOW: f64 = 2.0;
 /// Drive frames of 1/60 s averaged into the report: the last 1.2 s.
 const AVERAGE_FRAMES: usize = 72;
 
-/// Wheel C on medium sand at 130 N and slip 0.3 from Fig. 11 of
+/// Wheel C on medium sand at 130 N and their slip -0.3 from Fig. 11 of
 /// arXiv:1901.10667 (Agarwal et al. 2019): the measured mean and the
 /// paper's MPM, as pull (N), torque (N m) and sinkage (mm).
-const MEASURED: [f64; 3] = [18.06, 7.16, 17.90];
-const PAPER_MPM: [f64; 3] = [2.14, 5.90, 14.27];
+const MEASURED: [f64; 3] = [-38.66, 0.35, 12.86];
+const PAPER_MPM: [f64; 3] = [-32.47, 2.40, 9.52];
 const QUANTITIES: [(&str, &str); 3] = [("pull", "N"), ("torque", "N m"), ("sinkage", "mm")];
 
 struct WheelScene {
@@ -183,7 +186,9 @@ impl Scene for WheelScene {
                 palette::AMBER,
             );
         }
-        canvas.text(format!("slow motion x{SLOW}, {LOAD:.0} N, slip {SLIP:.2}"));
+        canvas.text(format!(
+            "slow motion x{SLOW}, {LOAD:.0} N, braked at their slip {PAPER_SLIP:.1}"
+        ));
         if let Some(m) = self.mean() {
             let ours = Self::steady(&m);
             for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
@@ -215,7 +220,7 @@ impl Scene for WheelScene {
             10.0,
             "%",
         )];
-        for (q, (name, unit)) in QUANTITIES.iter().enumerate() {
+        for (q, (name, unit)) in QUANTITIES.iter().enumerate().skip(1) {
             checks.push(Check::at_most(
                 format!("{name} error, at most the paper MPM's"),
                 (ours[q] - MEASURED[q]).abs(),

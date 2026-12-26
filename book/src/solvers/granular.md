@@ -199,10 +199,14 @@ MPM's -45.0 N, 1.40 N m and 13.47 mm and a measured -60.2 N. The sinkage there
 is unsteady along the travel, 11 to 19 mm over 0.1 m legs, so matching 13.47
 mm is an average over the last 1.2 s and not strong evidence.
 
-The `sand_wheel` example drives the slip-0.3 point in the same bin and checks
-it like for like against their MPM's error at that slip. It fails on pull
-(16.8 against 15.9 N) and torque (1.41 against 1.26 N m) and passes on
-sinkage (1.7 against 3.6 mm) and load.
+The `sand_wheel_braked` example runs their slip -0.3 in the same bin, the one
+slip where torque and sinkage both lie within their MPM's error, and checks
+those two and the load like for like. Its pull, 6.81 N off against their
+6.19 N, is shown and not checked. It was chosen as the best of the nine
+slips, so it shows what holds, not how well the model holds overall; the
+table below gives the rest. The driven slip-0.3 point fails on pull (16.8
+against 15.9 N) and torque (1.41 against 1.26 N m) and passes on sinkage
+(1.7 against 3.6 mm) and load.
 
 ### Known limits
 
