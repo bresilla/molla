@@ -28,9 +28,9 @@ const BANDS: u32 = 7;
 const HOLD: f64 = 1.0;
 const SLOW_FOR: f64 = 9.0;
 const SLOW: f64 = 2.0;
-/// Simulated window over which the discharge rate is fitted, from the gate's drop until the
-/// heap reaches the slot (s).
-const WINDOW: (f64, f64) = (0.3, 1.1);
+/// Simulated time the flow gets to develop before the discharge rate is fitted (s). The fit
+/// ends once the heap's tip is less than one slot width below the slot.
+const START_UP: f64 = 0.3;
 
 struct SiloDeep {
     sand: Sand,
@@ -39,6 +39,8 @@ struct SiloDeep {
     /// Simulated time since the gate dropped (s), negative before.
     since: f64,
     discharged: Vec<(f64, f64)>,
+    /// The heap's tip is still more than a slot width below the slot.
+    clear: bool,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -91,6 +93,7 @@ fn build() -> Result<Box<dyn Scene>> {
         clock: 0.0,
         since: f64::NEG_INFINITY,
         discharged: Vec::new(),
+        clear: true,
     }))
 }
 
@@ -105,12 +108,28 @@ impl SiloDeep {
         n as f64 * self.sand.grain_mass()
     }
 
-    /// Discharge rate per unit depth over the window after the gate drops (kg/s/m).
+    /// Whether the sand a slot width below the slot has lost more than half the speed of a
+    /// free fall from there, as it does where it lands on the heap.
+    fn backed_up(&self) -> bool {
+        let below = PLATE - SLOT;
+        let falls: Vec<f64> = self
+            .sand
+            .grains
+            .iter()
+            .filter(|g| g.position[0].abs() < 0.5 * SLOT)
+            .filter(|g| (below - 0.25 * SLOT..below).contains(&g.position[1]))
+            .map(|g| f64::from(-g.velocity[1]))
+            .collect();
+        let free = (2.0 * 9.81 * f64::from(SLOT)).sqrt();
+        !falls.is_empty() && falls.iter().sum::<f64>() < 0.5 * free * falls.len() as f64
+    }
+
+    /// Discharge rate per unit depth while the slot is clear of the heap (kg/s/m).
     fn rate(&self) -> f64 {
         let (t, m): (Vec<f64>, Vec<f64>) = self
             .discharged
             .iter()
-            .filter(|(t, _)| (WINDOW.0..=WINDOW.1).contains(t))
+            .filter(|(t, _)| *t >= START_UP)
             .copied()
             .unzip();
         if t.len() < 3 {
@@ -156,7 +175,10 @@ impl Scene for SiloDeep {
         self.sand.step(dt)?;
         if self.since.is_finite() {
             self.since += dt;
-            self.discharged.push((self.since, self.below()));
+            self.clear &= self.since < START_UP || !self.backed_up();
+            if self.clear {
+                self.discharged.push((self.since, self.below()));
+            }
         }
         Ok(())
     }
@@ -209,6 +231,12 @@ impl Scene for SiloDeep {
                 f64::from(u8::from(self.sand.world.colliders().len() == 2)),
                 1.0,
                 "",
+            ),
+            Check::at_least(
+                "rate fitted before the heap reached the slot",
+                self.discharged.last().map_or(0.0, |d| d.0) - START_UP,
+                0.5,
+                "s",
             ),
             Check::at_least("Beverloo coefficient", c, 0.6, ""),
             Check::at_most("Beverloo coefficient", c, 1.6, ""),
