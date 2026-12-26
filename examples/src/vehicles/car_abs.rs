@@ -122,6 +122,7 @@ impl Scene for Braking {
             self.world.step(h)?;
             self.time += h;
             for run in &mut self.runs {
+                run.car.track_forces(&self.world, h);
                 let at = run.car.pose(&self.world).position;
                 if self.time >= BRAKE_AT && run.braked_at.is_none() {
                     run.braked_at = Some(at);
@@ -167,7 +168,7 @@ impl Scene for Braking {
                 car::paint_line(canvas, &[front - across, front + across], 0.2, colour);
             }
             run.car.draw(&self.world, canvas, colour);
-            run.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+            run.car.draw_forces(canvas, 1.0 / 2500.0);
         }
         canvas.text(format!(
             "full brakes at {BRAKE_AT} s, steering {:.0} deg from {STEER_AT} s",

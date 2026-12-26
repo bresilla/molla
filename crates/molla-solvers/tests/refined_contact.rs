@@ -1,12 +1,15 @@
 //! Contacts of articulations whose substeps are refined, and the substeps that are.
 
-use molla_math::{Mat3, Quat, Transform, Vec3};
+use molla_core::BodyId;
+use molla_geometry::CollisionPipeline;
+use molla_math::{Mat3, Quat, SpatialInertia, Transform, Vec3};
 use molla_sim::joint_control::JointAxis;
 use molla_sim::runtime::{
     BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, ColliderHandle, JointDesc, JointHandle,
 };
-use molla_sim::{BodyParams, JointType, MassProperties};
+use molla_sim::{BodyParams, Contacts, JointType, MassProperties, ModelBuilder};
 use molla_solvers::rigid_world::RigidWorld;
+use molla_solvers::{FeatherstoneSolver, RefineStats, Solver};
 
 const G: f64 = 9.81;
 const LINK: f64 = 0.25;
@@ -199,4 +202,65 @@ fn a_released_leg_gains_the_torques_work_from_the_first_substep() {
         println!("{hz} Hz: work after the release off by {off:.3e}");
         assert!(off.abs() < 1e-4, "{hz} Hz: {off}");
     }
+}
+
+/// Coordinates and rates of two links that swing level over the ground under a knee torque,
+/// their tip 5 mm above it, and the most contacts listed at once with a tip of this `gap`.
+fn hovering_arm(gap: f64) -> (Vec<f64>, RefineStats, i32) {
+    let (radius, hz) = (0.02, 1920.0);
+    let mut b = ModelBuilder::new();
+    b.begin_articulation();
+    let across = LINK * LINK / 12.0;
+    let links = [0.5, 1.5].map(|along| {
+        let at = Vec3::new(along * LINK, radius + 0.005, 0.0);
+        let inertia = Mat3::from_diagonal(Vec3::new(0.05 * across, across, across));
+        b.add_body(
+            BodyParams::new()
+                .with_position(at)
+                .with_spatial_inertia(SpatialInertia {
+                    mass: 1.0,
+                    com: Vec3::ZERO,
+                    inertia,
+                }),
+        )
+    });
+    let near = Transform::from_translation(Vec3::X * (-0.5 * LINK));
+    let far = Transform::from_translation(Vec3::X * (0.5 * LINK));
+    let hip = Transform::from_translation(Vec3::Y * (radius + 0.005));
+    b.add_joint_revolute(BodyId::NONE, links[0], hip, near, Vec3::Y)
+        .unwrap();
+    b.add_joint_revolute(links[0], links[1], far, near, Vec3::Y)
+        .unwrap();
+    let tip = b.add_shape_sphere(links[1], radius, far).unwrap();
+    b.set_shape_gap(tip, gap).unwrap();
+    b.add_shape_plane(BodyId::NONE, Vec3::Y, Transform::IDENTITY)
+        .unwrap();
+    let model = b.build().unwrap();
+    let mut control = model.control();
+    control.joint_force.host_mut().unwrap()[1] = TORQUE;
+    let (mut now, mut next) = (model.state().unwrap(), model.state().unwrap());
+    let (mut pipeline, mut contacts) = (CollisionPipeline::new(), Contacts::with_capacity(8));
+    let mut solver = FeatherstoneSolver::new_cpu().with_refine_above(Some(20.0));
+    let mut listed = 0;
+    for _ in 0..96 {
+        pipeline.collide(&model, &now, &mut contacts).unwrap();
+        listed = listed.max(contacts.count as i32);
+        solver
+            .step(&model, &now, &control, &contacts, 1.0 / hz, &mut next)
+            .unwrap();
+        std::mem::swap(&mut now, &mut next);
+    }
+    let mut end = now.joint_q.host().unwrap().to_vec();
+    end.extend(now.joint_qd.host().unwrap());
+    (end, solver.refine_stats(), listed)
+}
+
+#[test]
+fn a_listed_contact_without_load_changes_nothing() {
+    let (free, stats, none) = hovering_arm(0.0);
+    let (near, _, listed) = hovering_arm(0.01);
+    println!("free {free:?}, near {near:?}, {stats:?}");
+    assert_eq!((none, listed), (0, 1));
+    assert!(stats.refined > 0, "{stats:?}");
+    assert_eq!(free, near);
 }

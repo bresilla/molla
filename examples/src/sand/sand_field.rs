@@ -165,15 +165,17 @@ impl Scene for Field {
 
     fn draw(&self, canvas: &mut Canvas) {
         let (x, z) = (f64::from(LENGTH), f64::from(WIDTH));
-        draw_tray(
-            canvas,
-            (0.0, x),
-            (0.0, z),
-            f64::from(BED),
-            false,
-            palette::VIOLET,
-        );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        canvas.ground(|canvas| {
+            draw_tray(
+                canvas,
+                (0.0, x),
+                (0.0, z),
+                f64::from(BED),
+                false,
+                palette::VIOLET,
+            );
+            self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        });
         let mut centre = Vec3::ZERO;
         for &id in &self.wheels {
             let Some(body) = self.sand.world.body(id) else {

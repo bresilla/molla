@@ -176,6 +176,7 @@ impl Scene for Slalom {
         for _ in 0..SUBSTEPS {
             let input = self.control();
             self.car.vehicle.step(&mut self.world, input, h)?;
+            self.car.track_forces(&self.world, h);
             self.time += h;
         }
         self.marks.record(&self.world, 0.07);
@@ -216,7 +217,7 @@ impl Scene for Slalom {
             .collect();
         car::paint_line(canvas, &path, 0.12, palette::SKY);
         self.car.draw(&self.world, canvas, palette::CORAL);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let speed = v.linear.with_y(0.0).length();
         canvas.text(format!(

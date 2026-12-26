@@ -6,13 +6,13 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "orchard_wind",
-    about: "A gust front bends five young apple trees and tears off the ripe fruit.",
-    look_for: "the trees bow one after another as the front passes, ripe apples tear off and fall, and once the wind stops the wood of each tree shivers at 3 to 4 Hz, as its stiffness and mass give, while the apples left on it swing slower on their stems.",
+    about: "Wind bends five young apple trees; when it drops, they whip back and throw off their fruit.",
+    look_for: "the trees bow one after another as the front passes and hold their apples; where the wind drops, each tree whips back and its ripe apples tear off and fall; then the wood of each tree shivers at 3 to 4 Hz, as its stiffness and mass give, while the apples left on it swing slower on their stems.",
     view: View::Orbit {
         start: camera([0.0, 1.15, 0.0], 9.4, 0.34, 0.08),
         rate: -0.022,
     },
-    seconds: 19.0,
+    seconds: 13.8,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -32,7 +32,7 @@ const APPLES: usize = 7;
 /// Upwind arrival time of the front at the origin, its speed, and when the wind stops there.
 const ARRIVE: f64 = 2.0;
 const FRONT_SPEED: f64 = 6.0;
-const STOP: f64 = 12.0;
+const STOP: f64 = 6.8;
 /// Time in which the wind dies.
 const LULL: f64 = 0.15;
 const MEAN: f64 = 10.0;
@@ -69,8 +69,6 @@ struct Segment {
 /// Sway mode of one tree along the wind and the free oscillation measured along it.
 struct Sway {
     frequency: f64,
-    /// Frequency of the matching mode across the wind.
-    across: f64,
     /// Apples on the tree when the watch began.
     hanging: usize,
     /// Position of the trunk top along the wind at every step watched.
@@ -679,11 +677,8 @@ impl Orchard {
         let mut modes = lowest_modes(&hinges, &pieces, 2 * apples + 4)?;
         modes.sort_by(|a, b| along(a).x.abs().total_cmp(&along(b).x.abs()));
         let mode = modes.pop()?;
-        modes.sort_by(|a, b| along(a).z.abs().total_cmp(&along(b).z.abs()));
-        let across = modes.pop()?.frequency;
         Some(Sway {
             frequency: mode.frequency,
-            across,
             hanging: apples,
             track: Vec::new(),
             measured: None,
@@ -795,28 +790,14 @@ impl Scene for Orchard {
         let wind = self.wind(Vec3::new(0.0, 1.6, 0.0)).length();
         canvas.text(format!("wind at the middle tree  {wind:5.1} m/s"));
         canvas.text(format!("apples torn off          {:3}", self.falls.len()));
-        let timed = |s: &&Sway| s.measured.is_some();
-        let sways: Vec<&Sway> = self
-            .trees
-            .iter()
-            .filter_map(|t| t.sway.as_ref().filter(timed))
-            .collect();
-        if !sways.is_empty() {
-            let list = |value: &dyn Fn(&Sway) -> f64| -> String {
-                sways.iter().map(|s| format!(" {:5.3}", value(s))).collect()
-            };
-            canvas.text(format!(
-                "free sway                {} Hz",
-                list(&|s| s.measured.unwrap_or(f64::NAN))
-            ));
-            canvas.text(format!(
-                "model, along the wind    {} Hz",
-                list(&|s| s.frequency)
-            ));
-            canvas.text(format!(
-                "model, across the wind   {} Hz",
-                list(&|s| s.across)
-            ));
+        let sway = |measured: f64, model: f64| {
+            format!("middle tree sways at     {measured:5.2} Hz, model {model:4.2} Hz")
+        };
+        canvas.reserve([sway(0.0, 0.0), String::new(), String::new()]);
+        if let Some(tree) = &self.trees[TREES / 2].sway
+            && let Some(measured) = tree.measured
+        {
+            canvas.text(sway(measured, tree.frequency));
         }
     }
 

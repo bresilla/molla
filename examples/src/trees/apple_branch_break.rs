@@ -358,17 +358,21 @@ impl Scene for BranchBreak {
             ),
         });
         canvas.text(format!(
-            "pieces     {:6}",
-            self.tree.model.components().len()
+            "pieces     {:6}     {}",
+            self.tree.model.components().len(),
+            if self.slow() {
+                format!("slow motion x{SLOW}")
+            } else {
+                String::new()
+            }
         ));
-        if self.slow() {
-            canvas.text(format!("slow motion x{SLOW}"));
-        }
-        if self.fall.len() >= FIT_FRAMES {
-            let (raw, corrected) = self.fall_acceleration();
-            canvas.text(format!("fall           {raw:6.2} m/s^2"));
-            canvas.text(format!("fall, no drag  {corrected:6.2} m/s^2"));
-        }
+        let fitted = self.fall.len() >= FIT_FRAMES;
+        let (raw, corrected) = fitted.then(|| self.fall_acceleration()).unzip();
+        canvas.text(format!(
+            "fall       {} m/s^2, {} no drag",
+            reading(raw, 6, 2),
+            reading(corrected, 5, 2)
+        ));
     }
 
     fn sample(&self) -> Result<Sample> {

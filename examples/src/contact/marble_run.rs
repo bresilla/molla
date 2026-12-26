@@ -505,28 +505,25 @@ impl Scene for MarbleRun {
         canvas.text(format!(
             "released at {RELEASE:5.3} m   loop needs {LIMIT:5.3} m"
         ));
-        if let Some(v) = self.marbles.iter().rev().find_map(|m| m.top_speed) {
-            canvas.text(format!(
-                "at the top  {v:5.3} m/s   closed form {:5.3}",
-                top_speed(),
-            ));
-        }
-        for m in self
-            .marbles
-            .iter()
-            .rev()
-            .filter(|m| m.fall_angle.is_some())
-            .take(1)
-        {
-            if let Some(a) = m.fall_angle {
-                canvas.text(format!(
-                    "from {:5.3} m drops off at {:5.1} deg   theory {:5.1}",
-                    m.release,
-                    a.to_degrees(),
-                    leaving_angle(m.release, FRICTION).to_degrees()
-                ));
-            }
-        }
+        let speed = self.marbles.iter().rev().find_map(|m| m.top_speed);
+        canvas.text(format!(
+            "at the top  {} m/s   closed form {:5.3}",
+            reading(speed, 5, 3),
+            top_speed(),
+        ));
+        let drop = |release: f64, angle: f64, theory: f64| {
+            format!("from {release:5.3} m drops off at {angle:5.1} deg   theory {theory:5.1}")
+        };
+        canvas.reserve([drop(0.0, 0.0, 0.0)]);
+        let fallen = self.marbles.iter().rev().find(|m| m.fall_angle.is_some());
+        canvas.text(match fallen {
+            Some(m) => drop(
+                m.release,
+                m.fall_angle.unwrap_or(f64::NAN).to_degrees(),
+                leaving_angle(m.release, FRICTION).to_degrees(),
+            ),
+            None => "none has dropped off yet".to_string(),
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
