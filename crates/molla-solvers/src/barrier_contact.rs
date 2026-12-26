@@ -24,7 +24,9 @@ use crate::math::{Mat3, Real, Vec3};
 
 mod bending;
 mod broad_phase;
+mod floor;
 mod friction;
+mod pair_hessian;
 mod precondition;
 mod strain;
 mod validation;
@@ -33,7 +35,60 @@ use bending::HingeFrame;
 pub use friction::BarrierFriction;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
+use pair_hessian::PairBlock;
 use validation::{finite_scalars, finite_vectors};
+
+/// Hessian terms of one Newton iterate.
+struct Linearization {
+    tangents: Vec<MaterialResponse>,
+    pairs: Vec<PairBlock>,
+    /// Material tangents and spring blocks projected onto their positive part.
+    projected: bool,
+}
+
+/// Free-vertex and affine-body Newton direction, CG iterations, and whether the Hessian showed
+/// negative curvature.
+type AbdDirection = Result<(Vec<Vec3>, Vec<(Vec3, Mat3)>, usize, bool)>;
+
+/// Projected Newton iterations forced after the unprojected Hessian shows negative curvature.
+const PROJECTED_AFTER_INDEFINITE: usize = 3;
+
+/// Share of the product of two edges' squared rest lengths below which their crossed squared
+/// length mollifies the edge-edge barrier (IPC's ε×).
+const EDGE_MOLLIFIER: Real = 1.0e-3;
+
+/// Armijo decrease the line search asks of a trial.
+const ARMIJO: Real = 1.0e-4;
+/// Energy change, relative to the energy at the iterate, within which the line search judges a
+/// trial by its slope (the approximate Wolfe conditions of Hager and Zhang).
+const ENERGY_NOISE: Real = 1.0e-10;
+/// Largest share of the iterate's slope a trial may keep under the approximate Wolfe conditions.
+const WOLFE_CURVATURE: Real = 0.9;
+/// Multiple of the gradient's rounding floor within which a stopped Newton solve counts as
+/// converged.
+const FLOOR_MARGIN: Real = 10.0;
+/// Bound, as a share of d̂, on the projected Newton step left at a solve accepted at its
+/// rounding floor.
+const FLOOR_REACH: Real = 1.0e-3;
+
+/// When the next Newton iterate projects its material terms: after a step shorter than the
+/// Newton step, and for [`PROJECTED_AFTER_INDEFINITE`] iterates after negative curvature.
+#[derive(Default)]
+struct ProjectOnDemand {
+    next: bool,
+    forced: usize,
+}
+
+impl ProjectOnDemand {
+    fn indefinite(&mut self) {
+        self.forced = PROJECTED_AFTER_INDEFINITE;
+    }
+
+    fn accepted(&mut self, alpha: Real) {
+        self.next = alpha < 1.0 || self.forced > 0;
+        self.forced = self.forced.saturating_sub(1);
+    }
+}
 
 /// Analytic obstacle for phase 1 (static, infinite mass).
 #[derive(Copy, Clone, Debug)]
@@ -248,7 +303,21 @@ pub struct BarrierStepStats {
     /// Final ‖∇E‖∞ over the Newton scale `m_max·d̂`; a converged step ends at or below
     /// `newton_tol`.
     pub residual: Real,
+    /// Halvings of the step taken because a Newton solve stopped unconverged.
+    pub splits: usize,
+    /// Parts of the step whose Newton solve stopped above `newton_tol` but within
+    /// `FLOOR_MARGIN` times the gradient's rounding floor, and were accepted as converged.
+    pub at_floor: usize,
+    /// Largest rounding floor of the gradient measured at a stopped solve this step, over the
+    /// Newton scale; 0 when no solve stopped.
+    pub floor: Real,
+    /// Largest bound, in metres, on the projected Newton step left at a stopped solve this
+    /// step: the gradient's 2-norm over the smallest inertia; 0 when no solve stopped.
+    pub floor_reach: Real,
 }
+
+/// Halvings of a step before a Newton solve that still stops unconverged fails the step.
+pub const MAX_STEP_SPLITS: usize = 4;
 
 /// CPU f64 barrier-Newton shell (phase-1 oracle).
 #[derive(Clone)]
@@ -267,6 +336,8 @@ pub struct BarrierShell {
     /// Chain-run provenance per collision edge: `Some((run, index))`
     /// for explicit rod edges, `None` for triangle-derived ones.
     edge_run: Vec<Option<(u32, u32)>>,
+    /// Squared length of each collision edge where it was added.
+    edge_rest: Vec<Real>,
     /// Volumetric tets (volume-preservation energy). SET VIA
     /// [`Self::with_tets`] — assigning directly desyncs the derived
     /// rest volumes `tet_v0`.
@@ -306,6 +377,12 @@ pub struct BarrierShell {
     pub params: BarrierParams,
     /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
     pub friction: BarrierFriction,
+    /// Step size the barrier stiffness is taken at while a split step solves its parts;
+    /// `None` takes it at the step being solved.
+    barrier_step: Option<Real>,
+    /// Per obstacle, the impulse the shell gave it over the last step and that impulse's
+    /// moment about the world origin.
+    impulses: Vec<(Vec3, Vec3)>,
 }
 
 /// One self-contact candidate: a non-adjacent vertex-triangle or
@@ -403,6 +480,7 @@ impl BarrierShell {
             triangles: Vec::new(),
             collision_edges: Vec::new(),
             edge_run: Vec::new(),
+            edge_rest: Vec::new(),
             tets: Vec::new(),
             tet_v0: Vec::new(),
             elastic_elements: Vec::new(),
@@ -420,6 +498,8 @@ impl BarrierShell {
             pinned: vec![false; n],
             params,
             friction: BarrierFriction::default(),
+            barrier_step: None,
+            impulses: Vec::new(),
         })
     }
 
@@ -554,7 +634,20 @@ impl BarrierShell {
         self.edge_run.extend(std::iter::repeat_n(None, added.len()));
         self.collision_edges.extend(added);
         self.triangles.extend(triangles);
+        self.measure_edge_rest();
         self
+    }
+
+    /// Squared rest lengths of the collision edges added since the last call.
+    fn measure_edge_rest(&mut self) {
+        let start = self.edge_rest.len();
+        let lengths: Vec<Real> = self.collision_edges[start..]
+            .iter()
+            .map(|e| {
+                (self.positions[e[1] as usize] - self.positions[e[0] as usize]).length_squared()
+            })
+            .collect();
+        self.edge_rest.extend(lengths);
     }
 
     /// Register EXPLICIT collision edges (rod/chain segments without
@@ -596,6 +689,7 @@ impl BarrierShell {
             let _ = base;
         }
         self.collision_edges.extend(edges);
+        self.measure_edge_rest();
         self
     }
 
@@ -616,6 +710,8 @@ impl BarrierShell {
         }
         self.collision_edges = edges.into_iter().map(|(a, b)| [a, b]).collect();
         self.edge_run = vec![None; self.collision_edges.len()];
+        self.edge_rest.clear();
+        self.measure_edge_rest();
         self.triangles = triangles;
         self
     }
@@ -834,6 +930,7 @@ impl BarrierShell {
     /// Reduced mass of a pair's stencil (harmonic mean of the two
     /// sides' effective masses) for the per-contact κ.
     fn pair_kappa(&self, pair: &SelfPair, h: Real) -> Real {
+        let h = self.barrier_step.unwrap_or(h);
         // Per-side effective stiffness: mass, plus h²·(local elastic
         // eigen-stiffness bound) under the elasticity-inclusive
         // scheme; sides combine harmonically (series compliance).
@@ -880,6 +977,7 @@ impl BarrierShell {
     }
 
     fn barrier_kappa(&self, vertex: usize, h: Real) -> Real {
+        let h = self.barrier_step.unwrap_or(h);
         let m_eff = if self.params.elasticity_inclusive_kappa {
             self.masses[vertex] + h * h * self.vertex_ksum[vertex]
         } else {
@@ -906,10 +1004,10 @@ impl BarrierShell {
         )
     }
 
-    /// Strain-limit barrier band and stiffness for a spring: the gap
-    /// is `limit − strain` (dimensionless), the activation band the
-    /// last 20% of the allowed over-strain, κ_s from the spring's own
-    /// stiffness (`k·rest²` is the energy scale of a unit strain).
+    /// b, b', b'' of the strain-limit barrier of a spring at `strain`: the log barrier
+    /// `−(κ/d̂)(g − d̂)² ln(g/d̂)` of the gap `g = limit − strain` over the last 20% of the
+    /// allowed over-strain `d̂`, with κ = `strain_barrier_scale·k·rest²`; infinite at and past
+    /// the limit.
     fn strain_barrier_terms(&self, s: &BarrierSpring, strain: Real) -> (Real, Real, Real) {
         let Some(limit) = self.params.strain_limit else {
             return (0.0, 0.0, 0.0);
@@ -921,8 +1019,19 @@ impl BarrierShell {
         }
         let gap = limit - strain;
         let band = 0.2 * (limit - 1.0).max(1.0e-6);
-        let kappa = self.params.strain_barrier_scale * s.k * s.rest * s.rest;
-        Self::barrier_with(gap, band, kappa)
+        let kappa = self.params.strain_barrier_scale * s.k * s.rest * s.rest / band;
+        if gap >= band {
+            return (0.0, 0.0, 0.0);
+        }
+        if gap <= 0.0 {
+            return (Real::INFINITY, 0.0, 0.0);
+        }
+        let (u, ln) = (gap - band, (gap / band).ln());
+        (
+            -kappa * u * u * ln,
+            -kappa * (2.0 * u * ln + u * u / gap),
+            -kappa * (2.0 * ln + 4.0 * u / gap - u * u / (gap * gap)),
+        )
     }
 
     /// Incremental potential at `x` (with predicted target `x_tilde`).
@@ -976,9 +1085,10 @@ impl BarrierShell {
             }
         }
         for pair in pairs {
-            let (diff, _) = self.pair_geometry(pair, x);
-            let (b, _, _) = self.barrier(diff.length(), self.pair_kappa(pair, h));
-            e += h2 * b;
+            let (b, _, _) = self.barrier(self.closest_gap(pair, x), self.pair_kappa(pair, h));
+            if b != 0.0 {
+                e += h2 * b * self.pair_mollifier(pair, x);
+            }
         }
         let ew = self.params.friction_epsv * h;
         for fc in &self.lagged_friction {
@@ -1061,10 +1171,25 @@ impl BarrierShell {
             let (diff, stencil) = self.pair_geometry(pair, x);
             let dist = diff.length().max(1.0e-12);
             let n = diff / dist;
-            let (_, db, _) = self.barrier(dist, self.pair_kappa(pair, h));
+            let (b, db, _) = self.barrier(dist, self.pair_kappa(pair, h));
             if db != 0.0 {
+                let mollifier = match *pair {
+                    SelfPair::EdgeEdge(ea, eb, _, _) => self.edge_mollifier(ea, eb, x),
+                    SelfPair::VertTri(..) => None,
+                };
+                let m = mollifier.as_ref().map_or(1.0, |(m, _, _)| *m);
                 for (idx, w) in stencil {
-                    out[idx as usize] += n * (h2 * db * w);
+                    out[idx as usize] += n * (h2 * db * w * m);
+                }
+                if let (Some((_, dm, _)), SelfPair::EdgeEdge(ea, eb, _, _)) = (&mollifier, *pair) {
+                    let (e1, e2) = (
+                        self.collision_edges[ea as usize],
+                        self.collision_edges[eb as usize],
+                    );
+                    for (k, idx) in [e1[0], e1[1], e2[0], e2[1]].into_iter().enumerate() {
+                        out[idx as usize] +=
+                            Vec3::new(dm[3 * k], dm[3 * k + 1], dm[3 * k + 2]) * (h2 * b);
+                    }
                 }
             }
         }
@@ -1097,21 +1222,39 @@ impl BarrierShell {
         }
     }
 
-    /// Hessian-vector product `y = ∇²E · v` with the standard SPD
-    /// projections (compression-clamped spring blocks, convex-only
-    /// barrier blocks) — the operator PCG solves against.
+    /// Hessian terms at `x`: material tangents and spring blocks projected onto their positive
+    /// part when `projected`, pair blocks always projected.
+    fn linearize(
+        &self,
+        x: &[Vec3],
+        h: Real,
+        pairs: &[SelfPair],
+        projected: bool,
+    ) -> Result<Linearization> {
+        Ok(Linearization {
+            tangents: (0..self.elastic_elements.len())
+                .map(|i| self.material_response(i, x, projected))
+                .collect::<Result<_>>()?,
+            pairs: self.pair_blocks(x, h, pairs, projected),
+            projected,
+        })
+    }
+
+    /// Hessian-vector product `y = ∇²E · v` with every term projected onto its positive part.
     fn hessian_mul(&self, x: &[Vec3], h: Real, pairs: &[SelfPair], v: &[Vec3], y: &mut [Vec3]) {
-        self.hessian_mul_materials(x, h, pairs, v, y, None);
+        match self.linearize(x, h, pairs, true) {
+            Ok(lin) => self.hessian_mul_materials(x, h, v, y, &lin),
+            Err(_) => y.fill(Vec3::splat(Real::NAN)),
+        }
     }
 
     fn hessian_mul_materials(
         &self,
         x: &[Vec3],
         h: Real,
-        pairs: &[SelfPair],
         v: &[Vec3],
         y: &mut [Vec3],
-        tangents: Option<&[MaterialResponse]>,
+        lin: &Linearization,
     ) {
         for yi in y.iter_mut() {
             *yi = Vec3::ZERO;
@@ -1126,10 +1269,12 @@ impl BarrierShell {
             let d = x[s.b as usize] - x[s.a as usize];
             let len = d.length().max(1.0e-12);
             let dir = d / len;
-            // J = k[t(I − d̂d̂ᵀ) + d̂d̂ᵀ], t = max(1 − rest/len, 0):
-            // clamping t keeps the block PSD in compression (standard
-            // spring-Hessian projection).
-            let t = (1.0 - s.rest / len).max(0.0);
+            // J = k[t(I − d̂d̂ᵀ) + d̂d̂ᵀ], t = 1 − rest/len, clamped at 0 when projected.
+            let t = if lin.projected {
+                (1.0 - s.rest / len).max(0.0)
+            } else {
+                1.0 - s.rest / len
+            };
             let dv = v[s.b as usize] - v[s.a as usize];
             let dv_par = dir * dir.dot(dv);
             let mut jdv = (dv - dv_par) * (h2 * s.k * t) + dv_par * (h2 * s.k);
@@ -1159,17 +1304,7 @@ impl BarrierShell {
             }
         }
         for (index, element) in self.elastic_elements.iter().enumerate() {
-            let computed;
-            let response = if let Some(tangents) = tangents {
-                &tangents[index]
-            } else {
-                let Ok(r) = self.material_response(index, x, true) else {
-                    y.fill(Vec3::splat(Real::NAN));
-                    return;
-                };
-                computed = r;
-                &computed
-            };
+            let response = &lin.tangents[index];
             let weights = element.shape_gradients();
             let mut df = Mat3::ZERO;
             for (i, &id) in element.vertices().iter().enumerate() {
@@ -1201,22 +1336,8 @@ impl BarrierShell {
                 }
             }
         }
-        for pair in pairs {
-            let (diff, stencil) = self.pair_geometry(pair, x);
-            let dist = diff.length().max(1.0e-12);
-            let n = diff / dist;
-            let (_, _, ddb) = self.barrier(dist, self.pair_kappa(pair, h));
-            if ddb > 0.0 {
-                // Rank-1 convex block over the 4-vertex stencil:
-                // (Σ w_j n·v_j) scattered back with the same weights.
-                let mut s = 0.0;
-                for (idx, w) in stencil {
-                    s += w * n.dot(v[idx as usize]);
-                }
-                for (idx, w) in stencil {
-                    y[idx as usize] += n * (h2 * ddb * w * s);
-                }
-            }
+        for block in &lin.pairs {
+            block.mul_add(v, y);
         }
         let ew = self.params.friction_epsv * h;
         for fc in &self.lagged_friction {
@@ -1277,15 +1398,16 @@ impl BarrierShell {
         let mut alpha: Real = 1.0;
         // (Pinned vertices never move — p is zero on their rows — so
         // their below-surface anchors cannot truncate the step.)
-        // HARD strain bound: truncate any step that would cross the
-        // limit. Conservative: |Δstrain| ≤ |p_b − p_a|/rest.
+        // Hard strain bound: 0.9 of the step at which a spring first reaches its limit length.
         if let Some(limit) = self.params.strain_limit {
             for s in &self.springs {
-                let len = (x[s.b as usize] - x[s.a as usize]).length();
-                let gap = limit - len / s.rest;
-                let rate = (p[s.b as usize] - p[s.a as usize]).length() / s.rest;
-                if rate > 0.0 && gap > 0.0 {
-                    alpha = alpha.min(0.9 * gap / rate);
+                let d = x[s.b as usize] - x[s.a as usize];
+                let q = p[s.b as usize] - p[s.a as usize];
+                let reach = limit * s.rest;
+                let (c, qq) = (d.length_squared() - reach * reach, q.length_squared());
+                if c < 0.0 && qq > 0.0 {
+                    let b = d.dot(q);
+                    alpha = alpha.min(0.9 * -c / (b + (b * b - qq * c).sqrt()));
                 }
             }
         }
@@ -1352,6 +1474,17 @@ impl BarrierShell {
         self.energy(x, x_tilde, h, &self.self_candidates(x))
     }
 
+    /// Energy at `x` over the pairs found at `anchor`, as the line search measures it.
+    pub fn fd_probe_energy_from(
+        &self,
+        anchor: &[Vec3],
+        x: &[Vec3],
+        x_tilde: &[Vec3],
+        h: Real,
+    ) -> Real {
+        self.energy(x, x_tilde, h, &self.self_candidates(anchor))
+    }
+
     pub fn fd_probe_gradient(&self, x: &[Vec3], x_tilde: &[Vec3], h: Real, out: &mut [Vec3]) {
         // NOTE for FD probing: candidates are rebuilt at the probe
         // point, so central differences straddle the same active set
@@ -1362,6 +1495,27 @@ impl BarrierShell {
 
     pub fn fd_probe_hessian_mul(&self, x: &[Vec3], h: Real, v: &[Vec3], y: &mut [Vec3]) {
         self.hessian_mul(x, h, &self.self_candidates(x), v, y)
+    }
+
+    /// Hessian-vector product with the material tangents, spring blocks and pair blocks left
+    /// unprojected.
+    pub fn fd_probe_hessian_mul_unprojected(
+        &self,
+        x: &[Vec3],
+        h: Real,
+        v: &[Vec3],
+        y: &mut [Vec3],
+    ) -> Result<()> {
+        let pairs = self.self_candidates(x);
+        let lin = Linearization {
+            tangents: (0..self.elastic_elements.len())
+                .map(|i| self.material_response(i, x, false))
+                .collect::<Result<_>>()?,
+            pairs: self.pair_blocks(x, h, &pairs, false),
+            projected: false,
+        };
+        self.hessian_mul_materials(x, h, v, y, &lin);
+        Ok(())
     }
 
     /// Rebuild the lagged friction state from the CURRENT positions
@@ -1391,8 +1545,9 @@ impl BarrierShell {
                 }
                 let s = self.params.dhat - dist;
                 // λ = h²·(−b′) with the SAME pair κ the barrier uses.
-                let lambda = mu * h * h * self.pair_kappa(&pair, h) * s * s
-                    / (self.params.dhat * self.params.dhat);
+                let lambda =
+                    mu * h * h * self.pair_kappa(&pair, h) * self.pair_mollifier(&pair, &x) * s * s
+                        / (self.params.dhat * self.params.dhat);
                 let mut anchors = [Vec3::ZERO; 4];
                 for (k, (idx, _)) in stencil.iter().enumerate() {
                     anchors[k] = x[*idx as usize];
@@ -1498,6 +1653,12 @@ impl BarrierShell {
                 + (mu_k - mu_s) * lambda * t2 * t2 / (2.0 * e)
                 + mu_k * lambda * (s - 2.0 * e)
         }
+    }
+
+    /// Per obstacle, the impulse the shell gave it over the last step, summed over the parts of
+    /// a split step, and that impulse's moment about the world origin.
+    pub fn obstacle_impulses(&self) -> &[(Vec3, Vec3)] {
+        &self.impulses
     }
 
     /// Physical reaction wrench each obstacle receives from the shell
@@ -1633,8 +1794,66 @@ impl BarrierShell {
         e
     }
 
-    /// One implicit step of size `h`.
+    /// One implicit step of size `h`. A Newton solve that stops unconverged is undone and its
+    /// time covered by two steps of half the size, down to [`MAX_STEP_SPLITS`] halvings, past
+    /// which the step fails. The parts keep the barrier stiffness of the whole step.
     pub fn step(&mut self, h: Real) -> Result<BarrierStepStats> {
+        self.barrier_step = Some(h);
+        let stats = self.step_split(h, 0);
+        self.barrier_step = None;
+        stats
+    }
+
+    fn step_split(&mut self, h: Real, depth: usize) -> Result<BarrierStepStats> {
+        let saved = (
+            self.positions.clone(),
+            self.velocities.clone(),
+            self.affine_bodies.clone(),
+        );
+        let stats = self.step_once(h)?;
+        if !stats.hit_iter_cap && !stats.stalled {
+            self.impulses = self
+                .obstacle_reactions(h)
+                .into_iter()
+                .map(|(f, t)| (f * h, t * h))
+                .collect();
+            return Ok(stats);
+        }
+        if depth == MAX_STEP_SPLITS {
+            return Err(Error::Solver(format!(
+                "barrier: Newton stopped unconverged at residual {:.3e} on a step of {h:.3e} s, \
+                 {MAX_STEP_SPLITS} halvings down",
+                stats.residual
+            )));
+        }
+        (self.positions, self.velocities, self.affine_bodies) = saved;
+        let first = self.step_split(0.5 * h, depth + 1)?;
+        let impulses = std::mem::take(&mut self.impulses);
+        let second = self.step_split(0.5 * h, depth + 1)?;
+        for (total, part) in self.impulses.iter_mut().zip(impulses) {
+            total.0 += part.0;
+            total.1 += part.1;
+        }
+        Ok(BarrierStepStats {
+            newton_iters: stats.newton_iters + first.newton_iters + second.newton_iters,
+            min_gap: first.min_gap.min(second.min_gap),
+            energy: second.energy,
+            hit_iter_cap: false,
+            stalled: false,
+            cg_iters: stats.cg_iters + first.cg_iters + second.cg_iters,
+            residual: first.residual.max(second.residual),
+            splits: 1 + first.splits + second.splits,
+            at_floor: first.at_floor + second.at_floor,
+            floor: stats.floor.max(first.floor).max(second.floor),
+            floor_reach: stats
+                .floor_reach
+                .max(first.floor_reach)
+                .max(second.floor_reach),
+        })
+    }
+
+    /// One Newton solve of an implicit step of size `h`.
+    fn step_once(&mut self, h: Real) -> Result<BarrierStepStats> {
         self.params.validate()?;
         self.friction
             .validate(self.positions.len(), self.obstacles.len())?;
@@ -1684,6 +1903,7 @@ impl BarrierShell {
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
 
+        let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Fresh 3·d̂ candidate set every iterate for the gradient and Hessian.
             let pairs = self.self_candidates(&x);
@@ -1706,9 +1926,27 @@ impl BarrierShell {
             }
             stats.newton_iters = it + 1;
 
-            // PCG on H p = −g with block mass-diagonal preconditioner.
-            let (p, cg_iters) = self.pcg(&x, h, &pairs, &grad)?;
-            stats.cg_iters += cg_iters;
+            let pre = self.linearize(&x, h, &pairs, true)?;
+            let mut solve = None;
+            if !projection.next {
+                let op = self.linearize(&x, h, &pairs, false)?;
+                let (p, cg_iters, indefinite) = self.pcg(&x, h, &grad, &op, &pre)?;
+                stats.cg_iters += cg_iters;
+                let slope: Real = grad.iter().zip(&p).map(|(g, d)| g.dot(*d)).sum();
+                if indefinite || slope >= 0.0 {
+                    projection.indefinite();
+                } else {
+                    solve = Some(p);
+                }
+            }
+            let p = match solve {
+                Some(p) => p,
+                None => {
+                    let (p, cg_iters, _) = self.pcg(&x, h, &grad, &pre, &pre)?;
+                    stats.cg_iters += cg_iters;
+                    p
+                }
+            };
 
             // CCD-truncated Armijo backtracking over every pair the step can bring within d̂.
             let swept = self.swept_pairs(&x, &p, &pairs);
@@ -1721,7 +1959,14 @@ impl BarrierShell {
             for _ in 0..30 {
                 let x_try: Vec<Vec3> = (0..n).map(|i| x[i] + p[i] * alpha).collect();
                 let e_try = self.energy(&x_try, &x_tilde, h, &swept);
-                if e_try.is_finite() && e_try <= e0 + 1.0e-4 * alpha * slope {
+                if e_try.is_finite()
+                    && (e_try <= e0 + ARMIJO * alpha * slope
+                        || Self::approximately_wolfe(e_try, e0, slope, || {
+                            let mut g = vec![Vec3::ZERO; n];
+                            self.gradient(&x_try, &x_tilde, h, &swept, &mut g);
+                            g.iter().zip(&p).map(|(g, d)| g.dot(*d)).sum()
+                        }))
+                {
                     x = x_try;
                     accepted = true;
                     break;
@@ -1732,6 +1977,7 @@ impl BarrierShell {
                 stats.stalled = true;
                 break;
             }
+            projection.accepted(alpha);
             // Invariant bookkeeping at the ACCEPTED iterate.
             let gap_now = {
                 let mut g = Real::INFINITY;
@@ -1748,6 +1994,9 @@ impl BarrierShell {
             stats.min_gap = stats.min_gap.min(gap_now);
         }
 
+        if stats.hit_iter_cap || stats.stalled {
+            self.judge_stop(&mut stats, (&x, &x_tilde), (&[], &[]), h, scale)?;
+        }
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x));
         finite_scalars(&[stats.energy], "accepted energy")?;
         self.validate_geometry(&x, "accepted", true)?;
@@ -1757,25 +2006,21 @@ impl BarrierShell {
         Ok(stats)
     }
 
-    /// Matrix-free PCG for `H p = −g` (H is PD: mass + PSD projections).
+    /// Matrix-free PCG for `H p = −g` against the Hessian `op`, preconditioned by the block
+    /// Jacobi of the projected `pre`, with its iteration count and whether an unprojected `op`
+    /// showed negative curvature, which leaves the direction unfinished.
     fn pcg(
         &self,
         x: &[Vec3],
         h: Real,
-        pairs: &[SelfPair],
         grad: &[Vec3],
-    ) -> Result<(Vec<Vec3>, usize)> {
-        let tangents: Vec<_> = self
-            .elastic_elements
-            .iter()
-            .enumerate()
-            .map(|(i, _)| self.material_response(i, x, true))
-            .collect::<Result<_>>()?;
+        op: &Linearization,
+        pre: &Linearization,
+    ) -> Result<(Vec<Vec3>, usize, bool)> {
         let n = x.len();
         let mut p_out = vec![Vec3::ZERO; n];
         let mut r: Vec<Vec3> = grad.iter().map(|g| -*g).collect();
-        // Block-Jacobi preconditioner.
-        let blocks = self.block_jacobi(x, h, pairs, &tangents);
+        let blocks = self.block_jacobi(x, h, pre);
         let precond = |r: &[Vec3], z: &mut Vec<Vec3>| {
             for i in 0..r.len() {
                 z[i] = blocks[i] * r[i];
@@ -1792,16 +2037,19 @@ impl BarrierShell {
         let r0: Real = dot(&r, &r);
         finite_scalars(&[rz, r0], "CG residual")?;
         if r0 <= 0.0 {
-            return Ok((p_out, 0));
+            return Ok((p_out, 0, false));
         }
         let mut iterations = 0;
         for _ in 0..self.params.max_cg_iters {
             iterations += 1;
-            self.hessian_mul_materials(x, h, pairs, &d, &mut hd, Some(&tangents));
+            self.hessian_mul_materials(x, h, &d, &mut hd, op);
             let dhd = dot(&d, &hd);
             finite_scalars(&[dhd], "CG curvature")?;
             if dhd <= 0.0 {
-                break; // numerically flat — accept current iterate
+                if !op.projected {
+                    return Ok((p_out, iterations, true));
+                }
+                break;
             }
             let alpha = rz / dhd;
             finite_scalars(&[alpha], "CG step")?;
@@ -1824,7 +2072,7 @@ impl BarrierShell {
             }
         }
         finite_vectors(&p_out, "CG direction")?;
-        Ok((p_out, iterations))
+        Ok((p_out, iterations, false))
     }
 
     /// The ABD-coupled Newton step: ONE incremental potential over
@@ -1876,7 +2124,6 @@ impl BarrierShell {
             .fold(0.0, Real::max);
         let scale = (m_max * self.params.dhat).max(1.0e-30);
         let tol = self.params.newton_tol * scale;
-        let nb = self.affine_bodies.len();
         finite_vectors(&x_tilde, "predicted positions")?;
         finite_scalars(&[tol], "Newton tolerance")?;
         if body_tilde
@@ -1891,6 +2138,7 @@ impl BarrierShell {
             .map(|b| b.j_mat.inverse())
             .collect();
 
+        let mut projection = ProjectOnDemand::default();
         for it in 0..=self.params.max_newton_iters {
             // Sync proxies from poses (exact — linear map).
             for (bi, body) in self.affine_bodies.iter().enumerate() {
@@ -1903,17 +2151,7 @@ impl BarrierShell {
             self.prepare_strain(&x)?;
             self.prepare_hinges(&x);
             self.gradient(&x, &x_tilde, h, &pairs, &mut grad);
-            // Body gradients: reduced proxy forces + inertia + ortho.
-            let mut gbody = self.abd_reduce(&grad);
-            for bi in 0..nb {
-                let body = &self.affine_bodies[bi];
-                let (p, a) = poses[bi];
-                let (pt, at) = body_tilde[bi];
-                gbody[bi].0 += (p - pt) * body.mass;
-                gbody[bi].1 += (a - at) * body.j_mat;
-                let (_, go) = Self::ortho_terms(a, body.kappa_ortho);
-                gbody[bi].1 += go * (h * h);
-            }
+            let gbody = self.abd_body_gradient(&grad, &poses, &body_tilde, h);
             finite_vectors(&grad, "Newton gradient")?;
             if gbody.iter().any(|(p, a)| !p.is_finite() || !a.is_finite()) {
                 return Err(Error::Solver("barrier: nonfinite affine gradient".into()));
@@ -1942,129 +2180,28 @@ impl BarrierShell {
             }
             stats.newton_iters = it + 1;
 
-            let tangents: Vec<_> = self
-                .elastic_elements
-                .iter()
-                .enumerate()
-                .map(|(i, _)| self.material_response(i, &x, true))
-                .collect::<Result<_>>()?;
-            // ── composite PCG on H·d = −g.
-            let mut dv = vec![Vec3::ZERO; n];
-            let mut dbody = vec![(Vec3::ZERO, Mat3::ZERO); nb];
-            {
-                let mut r_v: Vec<Vec3> = grad
-                    .iter()
-                    .enumerate()
-                    .map(|(i, g)| {
-                        if self.proxy_of[i].is_none() {
-                            -*g
-                        } else {
-                            Vec3::ZERO
-                        }
-                    })
-                    .collect();
-                let mut r_b: Vec<(Vec3, Mat3)> =
-                    gbody.iter().map(|(p, a)| (-*p, *a * -1.0)).collect();
-                let raw = self.vertex_blocks(&x, h, &pairs, &tangents);
-                let blocks = self.invert_blocks(&raw);
-                let factors = self.body_blocks(&raw, &poses, h);
-                let prec = |rv: &[Vec3], rb: &[(Vec3, Mat3)]| -> (Vec<Vec3>, Vec<(Vec3, Mat3)>) {
-                    let zv = rv.iter().zip(&blocks).map(|(r, b)| *b * *r).collect();
-                    let zb = rb
-                        .iter()
-                        .enumerate()
-                        .map(|(bi, (rp, ra))| match &factors[bi] {
-                            Some(factor) => factor.solve(*rp, *ra),
-                            None => (*rp / self.affine_bodies[bi].mass, *ra * j_inv[bi]),
-                        })
-                        .collect();
-                    (zv, zb)
-                };
-                let dot =
-                    |av: &[Vec3], ab: &[(Vec3, Mat3)], bv: &[Vec3], bb: &[(Vec3, Mat3)]| -> Real {
-                        let mut s: Real = av.iter().zip(bv.iter()).map(|(a, b)| a.dot(*b)).sum();
-                        for ((ap, aa), (bp, ba)) in ab.iter().zip(bb.iter()) {
-                            s += ap.dot(*bp);
-                            for c in 0..3 {
-                                s += aa.col(c).dot(ba.col(c));
-                            }
-                        }
-                        s
-                    };
-                let (mut z_v, mut z_b) = prec(&r_v, &r_b);
-                let mut d_v = z_v.clone();
-                let mut d_b = z_b.clone();
-                let mut rz = dot(&r_v, &r_b, &z_v, &z_b);
-                let r0 = dot(&r_v, &r_b, &r_v, &r_b);
-                finite_scalars(&[rz, r0], "affine CG residual")?;
-                let mut full = vec![Vec3::ZERO; n];
-                let mut hy = vec![Vec3::ZERO; n];
-                if r0 > 0.0 {
-                    for _ in 0..self.params.max_cg_iters {
-                        stats.cg_iters += 1;
-                        // H·d: expand, per-vertex Hessian, reduce, add
-                        // body inertia + ortho blocks.
-                        self.abd_expand(&d_v, &d_b, &mut full);
-                        self.hessian_mul_materials(&x, h, &pairs, &full, &mut hy, Some(&tangents));
-                        let mut hb = self.abd_reduce(&hy);
-                        for bi in 0..nb {
-                            let body = &self.affine_bodies[bi];
-                            let (dp, da) = d_b[bi];
-                            hb[bi].0 += dp * body.mass;
-                            hb[bi].1 += da * body.j_mat;
-                            hb[bi].1 +=
-                                Self::ortho_hess_mul(poses[bi].1, da, body.kappa_ortho) * (h * h);
-                        }
-                        let hv: Vec<Vec3> = hy
-                            .iter()
-                            .enumerate()
-                            .map(|(i, y)| {
-                                if self.proxy_of[i].is_none() {
-                                    *y
-                                } else {
-                                    Vec3::ZERO
-                                }
-                            })
-                            .collect();
-                        let dhd = dot(&d_v, &d_b, &hv, &hb);
-                        finite_scalars(&[dhd], "affine CG curvature")?;
-                        if dhd <= 0.0 {
-                            break;
-                        }
-                        let alpha = rz / dhd;
-                        finite_scalars(&[alpha], "affine CG step")?;
-                        for i in 0..n {
-                            dv[i] += d_v[i] * alpha;
-                            r_v[i] -= hv[i] * alpha;
-                        }
-                        for bi in 0..nb {
-                            dbody[bi].0 += d_b[bi].0 * alpha;
-                            dbody[bi].1 += d_b[bi].1 * alpha;
-                            r_b[bi].0 -= hb[bi].0 * alpha;
-                            r_b[bi].1 -= hb[bi].1 * alpha;
-                        }
-                        let residual = dot(&r_v, &r_b, &r_v, &r_b);
-                        finite_scalars(&[residual], "affine CG residual")?;
-                        if residual <= self.params.cg_tol * self.params.cg_tol * r0 {
-                            break;
-                        }
-                        let (z2v, z2b) = prec(&r_v, &r_b);
-                        z_v = z2v;
-                        z_b = z2b;
-                        let rz_new = dot(&r_v, &r_b, &z_v, &z_b);
-                        let beta = rz_new / rz;
-                        finite_scalars(&[rz_new, beta], "affine CG update")?;
-                        rz = rz_new;
-                        for i in 0..n {
-                            d_v[i] = z_v[i] + d_v[i] * beta;
-                        }
-                        for bi in 0..nb {
-                            d_b[bi].0 = z_b[bi].0 + d_b[bi].0 * beta;
-                            d_b[bi].1 = z_b[bi].1 + d_b[bi].1 * beta;
-                        }
-                    }
+            let pre = self.linearize(&x, h, &pairs, true)?;
+            let mut solve = None;
+            if !projection.next {
+                let op = self.linearize(&x, h, &pairs, false)?;
+                let (dv, dbody, cg_iters, indefinite) =
+                    self.abd_pcg(&x, h, &poses, &grad, &gbody, &j_inv, &op, &pre)?;
+                stats.cg_iters += cg_iters;
+                if indefinite || self.abd_slope(&grad, &gbody, &dv, &dbody) >= 0.0 {
+                    projection.indefinite();
+                } else {
+                    solve = Some((dv, dbody));
                 }
             }
+            let (dv, dbody) = match solve {
+                Some(solve) => solve,
+                None => {
+                    let (dv, dbody, cg_iters, _) =
+                        self.abd_pcg(&x, h, &poses, &grad, &gbody, &j_inv, &pre, &pre)?;
+                    stats.cg_iters += cg_iters;
+                    (dv, dbody)
+                }
+            };
 
             // ── unified CCD-truncated Armijo line search.
             let mut full_dir = vec![Vec3::ZERO; n];
@@ -2098,7 +2235,15 @@ impl BarrierShell {
                     .collect();
                 let e_try = self.energy(&x_try, &x_tilde, h, &swept)
                     + self.abd_energy(&poses_try, &body_tilde, h);
-                if e_try.is_finite() && e_try <= e0 + 1.0e-4 * alpha * slope {
+                if e_try.is_finite()
+                    && (e_try <= e0 + ARMIJO * alpha * slope
+                        || Self::approximately_wolfe(e_try, e0, slope, || {
+                            let mut g = vec![Vec3::ZERO; n];
+                            self.gradient(&x_try, &x_tilde, h, &swept, &mut g);
+                            let gbody = self.abd_body_gradient(&g, &poses_try, &body_tilde, h);
+                            self.abd_slope(&g, &gbody, &dv, &dbody)
+                        }))
+                {
                     x = x_try;
                     poses = poses_try;
                     accepted = true;
@@ -2110,6 +2255,7 @@ impl BarrierShell {
                 stats.stalled = true;
                 break;
             }
+            projection.accepted(alpha);
             let gap_now = {
                 let mut g = Real::INFINITY;
                 for (i, xi) in x.iter().enumerate() {
@@ -2125,6 +2271,9 @@ impl BarrierShell {
             stats.min_gap = stats.min_gap.min(gap_now);
         }
 
+        if stats.hit_iter_cap || stats.stalled {
+            self.judge_stop(&mut stats, (&x, &x_tilde), (&poses, &body_tilde), h, scale)?;
+        }
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x))
             + self.abd_energy(&poses, &body_tilde, h);
         finite_scalars(&[stats.energy], "accepted affine energy")?;
@@ -2153,5 +2302,202 @@ impl BarrierShell {
         }
         self.positions = x;
         Ok(stats)
+    }
+
+    /// Composite PCG over free vertices and affine bodies for `H·d = −g` against `op`,
+    /// preconditioned by the projected `pre`, with its iteration count and whether an
+    /// unprojected `op` showed negative curvature.
+    #[allow(clippy::too_many_arguments)]
+    fn abd_pcg(
+        &self,
+        x: &[Vec3],
+        h: Real,
+        poses: &[(Vec3, Mat3)],
+        grad: &[Vec3],
+        gbody: &[(Vec3, Mat3)],
+        j_inv: &[Mat3],
+        op: &Linearization,
+        pre: &Linearization,
+    ) -> AbdDirection {
+        let (n, nb) = (x.len(), self.affine_bodies.len());
+        let (mut iterations, mut indefinite) = (0, false);
+        let mut dv = vec![Vec3::ZERO; n];
+        let mut dbody = vec![(Vec3::ZERO, Mat3::ZERO); nb];
+        {
+            let mut r_v: Vec<Vec3> = grad
+                .iter()
+                .enumerate()
+                .map(|(i, g)| {
+                    if self.proxy_of[i].is_none() {
+                        -*g
+                    } else {
+                        Vec3::ZERO
+                    }
+                })
+                .collect();
+            let mut r_b: Vec<(Vec3, Mat3)> = gbody.iter().map(|(p, a)| (-*p, *a * -1.0)).collect();
+            let raw = self.vertex_blocks(x, h, pre);
+            let blocks = self.invert_blocks(&raw);
+            let factors = self.body_blocks(&raw, poses, h);
+            let prec = |rv: &[Vec3], rb: &[(Vec3, Mat3)]| -> (Vec<Vec3>, Vec<(Vec3, Mat3)>) {
+                let zv = rv.iter().zip(&blocks).map(|(r, b)| *b * *r).collect();
+                let zb = rb
+                    .iter()
+                    .enumerate()
+                    .map(|(bi, (rp, ra))| match &factors[bi] {
+                        Some(factor) => factor.solve(*rp, *ra),
+                        None => (*rp / self.affine_bodies[bi].mass, *ra * j_inv[bi]),
+                    })
+                    .collect();
+                (zv, zb)
+            };
+            let dot =
+                |av: &[Vec3], ab: &[(Vec3, Mat3)], bv: &[Vec3], bb: &[(Vec3, Mat3)]| -> Real {
+                    let mut s: Real = av.iter().zip(bv.iter()).map(|(a, b)| a.dot(*b)).sum();
+                    for ((ap, aa), (bp, ba)) in ab.iter().zip(bb.iter()) {
+                        s += ap.dot(*bp);
+                        for c in 0..3 {
+                            s += aa.col(c).dot(ba.col(c));
+                        }
+                    }
+                    s
+                };
+            let (mut z_v, mut z_b) = prec(&r_v, &r_b);
+            let mut d_v = z_v.clone();
+            let mut d_b = z_b.clone();
+            let mut rz = dot(&r_v, &r_b, &z_v, &z_b);
+            let r0 = dot(&r_v, &r_b, &r_v, &r_b);
+            finite_scalars(&[rz, r0], "affine CG residual")?;
+            let mut full = vec![Vec3::ZERO; n];
+            let mut hy = vec![Vec3::ZERO; n];
+            if r0 > 0.0 {
+                for _ in 0..self.params.max_cg_iters {
+                    iterations += 1;
+                    // H·d: expand, per-vertex Hessian, reduce, add
+                    // body inertia + ortho blocks.
+                    self.abd_expand(&d_v, &d_b, &mut full);
+                    self.hessian_mul_materials(x, h, &full, &mut hy, op);
+                    let mut hb = self.abd_reduce(&hy);
+                    for bi in 0..nb {
+                        let body = &self.affine_bodies[bi];
+                        let (dp, da) = d_b[bi];
+                        hb[bi].0 += dp * body.mass;
+                        hb[bi].1 += da * body.j_mat;
+                        hb[bi].1 +=
+                            Self::ortho_hess_mul(poses[bi].1, da, body.kappa_ortho) * (h * h);
+                    }
+                    let hv: Vec<Vec3> = hy
+                        .iter()
+                        .enumerate()
+                        .map(|(i, y)| {
+                            if self.proxy_of[i].is_none() {
+                                *y
+                            } else {
+                                Vec3::ZERO
+                            }
+                        })
+                        .collect();
+                    let dhd = dot(&d_v, &d_b, &hv, &hb);
+                    finite_scalars(&[dhd], "affine CG curvature")?;
+                    if dhd <= 0.0 {
+                        indefinite = !op.projected;
+                        break;
+                    }
+                    let alpha = rz / dhd;
+                    finite_scalars(&[alpha], "affine CG step")?;
+                    for i in 0..n {
+                        dv[i] += d_v[i] * alpha;
+                        r_v[i] -= hv[i] * alpha;
+                    }
+                    for bi in 0..nb {
+                        dbody[bi].0 += d_b[bi].0 * alpha;
+                        dbody[bi].1 += d_b[bi].1 * alpha;
+                        r_b[bi].0 -= hb[bi].0 * alpha;
+                        r_b[bi].1 -= hb[bi].1 * alpha;
+                    }
+                    let residual = dot(&r_v, &r_b, &r_v, &r_b);
+                    finite_scalars(&[residual], "affine CG residual")?;
+                    if residual <= self.params.cg_tol * self.params.cg_tol * r0 {
+                        break;
+                    }
+                    let (z2v, z2b) = prec(&r_v, &r_b);
+                    z_v = z2v;
+                    z_b = z2b;
+                    let rz_new = dot(&r_v, &r_b, &z_v, &z_b);
+                    let beta = rz_new / rz;
+                    finite_scalars(&[rz_new, beta], "affine CG update")?;
+                    rz = rz_new;
+                    for i in 0..n {
+                        d_v[i] = z_v[i] + d_v[i] * beta;
+                    }
+                    for bi in 0..nb {
+                        d_b[bi].0 = z_b[bi].0 + d_b[bi].0 * beta;
+                        d_b[bi].1 = z_b[bi].1 + d_b[bi].1 * beta;
+                    }
+                }
+            }
+        }
+        Ok((dv, dbody, iterations, indefinite))
+    }
+
+    /// `g·d` over free vertices and affine bodies.
+    /// Gradient over the affine bodies at `poses`: the proxy forces in `grad` reduced, plus
+    /// inertia and orthogonality.
+    fn abd_body_gradient(
+        &self,
+        grad: &[Vec3],
+        poses: &[(Vec3, Mat3)],
+        body_tilde: &[(Vec3, Mat3)],
+        h: Real,
+    ) -> Vec<(Vec3, Mat3)> {
+        let mut gbody = self.abd_reduce(grad);
+        for (bi, body) in self.affine_bodies.iter().enumerate() {
+            let (p, a) = poses[bi];
+            let (pt, at) = body_tilde[bi];
+            gbody[bi].0 += (p - pt) * body.mass;
+            gbody[bi].1 += (a - at) * body.j_mat;
+            gbody[bi].1 += Self::ortho_terms(a, body.kappa_ortho).1 * (h * h);
+        }
+        gbody
+    }
+
+    /// Whether a trial whose energy lies within the energy's rounding of `e0` meets the
+    /// approximate Wolfe conditions: its slope along the direction between
+    /// `WOLFE_CURVATURE·slope` and `(2·ARMIJO − 1)·slope`.
+    fn approximately_wolfe(
+        e_try: Real,
+        e0: Real,
+        slope: Real,
+        trial_slope: impl FnOnce() -> Real,
+    ) -> bool {
+        if e_try > e0 + ENERGY_NOISE * e0.abs() {
+            return false;
+        }
+        let at_trial = trial_slope();
+        at_trial >= WOLFE_CURVATURE * slope && at_trial <= (2.0 * ARMIJO - 1.0) * slope
+    }
+
+    fn abd_slope(
+        &self,
+        grad: &[Vec3],
+        gbody: &[(Vec3, Mat3)],
+        dv: &[Vec3],
+        dbody: &[(Vec3, Mat3)],
+    ) -> Real {
+        let vertices: Real = grad
+            .iter()
+            .zip(dv)
+            .enumerate()
+            .filter(|&(i, _)| self.proxy_of[i].is_none())
+            .map(|(_, (g, d))| g.dot(*d))
+            .sum();
+        let bodies: Real = gbody
+            .iter()
+            .zip(dbody)
+            .map(|((gp, ga), (dp, da))| {
+                gp.dot(*dp) + (0..3).map(|c| ga.col(c).dot(da.col(c))).sum::<Real>()
+            })
+            .sum();
+        vertices + bodies
     }
 }
