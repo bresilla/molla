@@ -1,7 +1,6 @@
 use crate::harness::prelude::*;
 use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
-use std::collections::VecDeque;
 
 pub const SPEC: Spec = Spec {
     name: "sand_castle",
@@ -29,8 +28,6 @@ const SPIRE_TOP: f32 = 0.12;
 const STILL: f64 = 0.8;
 const SLOW_FOR: f64 = 4.0;
 const SLOW: f64 = 8.0;
-/// Time at the end over which the damp castle's creep is read (s).
-const CREEP: f64 = 1.0;
 const COLORS: [Color32; 4] = [
     Color32::from_rgb(230, 201, 148),
     Color32::from_rgb(214, 181, 128),
@@ -91,8 +88,6 @@ struct Castles {
     top0: [f64; 2],
     reach0: [f64; 2],
     energy0: f64,
-    /// Time and top height of the damp castle over the last [`CREEP`] seconds (s, m).
-    tops: VecDeque<(f64, f64)>,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -116,7 +111,6 @@ fn build() -> Result<Box<dyn Scene>> {
         top0: [0.0; 2],
         reach0: [0.0; 2],
         energy0: 0.0,
-        tops: VecDeque::new(),
     };
     scene.top0 = [0, 1].map(|k| scene.top(k));
     scene.reach0 = [0, 1].map(|k| scene.reach(k));
@@ -146,14 +140,6 @@ impl Castles {
         quantile(self.grains(k).map(|p| p[1]).collect(), 0.995)
     }
 
-    /// Height the damp castle loses per second at the end (m/s).
-    fn creep(&self) -> f64 {
-        match (self.tops.front(), self.tops.back()) {
-            (Some(a), Some(b)) if b.0 - a.0 > 0.9 * CREEP => (a.1 - b.1) / (b.0 - a.0),
-            _ => f64::NAN,
-        }
-    }
-
     /// Radius around its centre holding 99.5% of the grains of castle `k` (m).
     fn reach(&self, k: usize) -> f64 {
         quantile(
@@ -161,6 +147,12 @@ impl Castles {
             0.995,
         )
     }
+}
+
+/// How far a column of `sand` as tall as `height` shortens under its own weight (m); let go at
+/// once it swings to twice that.
+fn squash(sand: &GranularMaterial, height: f64) -> f64 {
+    0.5 * 9.81 * f64::from(sand.density) * height * height / f64::from(sand.youngs)
 }
 
 fn quantile(mut values: Vec<f64>, q: f64) -> f64 {
@@ -186,12 +178,7 @@ impl Scene for Castles {
         if held {
             return Ok(());
         }
-        self.sand.step(dt)?;
-        self.tops.push_back((self.clock, self.top(1)));
-        while self.tops.len() > 1 && self.clock - self.tops[1].0 > CREEP - 1e-6 {
-            self.tops.pop_front();
-        }
-        Ok(())
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -237,11 +224,11 @@ impl Scene for Castles {
             Check::at_least("dry castle footprint growth", spread(0), 15.0, "%"),
             Check::at_least("damp castle height left", height(1), 90.0, "%"),
             Check::at_most("damp castle footprint growth", spread(1), 8.0, "%"),
-            Check::within(
-                "damp castle creep over the last second",
-                1e3 * self.creep(),
-                0.03,
-                "mm/s",
+            Check::at_most(
+                "height the damp castle loses",
+                1e3 * (self.top0[1] - self.top(1)),
+                2e3 * squash(&GranularMaterial::damp_sand(), self.top0[1]),
+                "mm",
             ),
             Check::at_most("fastest grain at the end", self.sand.fastest(), 0.05, "m/s"),
         ]
