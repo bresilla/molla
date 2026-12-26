@@ -307,6 +307,10 @@ Sideways drift and the energy rise in a frame are not checked: no limit follows 
 since the drift is round-off and the counted energy leaves out the springs' elastic energy. The
 runner's energy gain and the room to the rails stay.
 
+Every distance, the ball slip and the creep print the same to the last digit with 1 and 8 threads
+and with every body started 1 µm further down the ramp, so the coral block's 0.4114 of 0.418 mm
+is the lead and settle above, not noise.
+
 ## Adding a scene
 
 1. Copy `examples/src/joints/pendulum.rs` to `examples/src/<topic>/<name>.rs`. Keep
