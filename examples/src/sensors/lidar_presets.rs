@@ -10,7 +10,7 @@ use std::collections::{HashSet, VecDeque};
 
 pub const SPEC: Spec = Spec {
     name: "lidar_presets",
-    about: "Six datasheet LiDAR presets scan one closed hall from the same mast: Ouster OS0, OS1 and OS2, Velodyne HDL-64E and VLS-128, and a Livox Mid-40 rosette.",
+    about: "Six laser scanners measure the same hall from one mast, each with its own scan pattern.",
     look_for: "each spinning panel is that sensor's range image over azimuth and elevation, so its beam rows show the layout: even Ouster rows over 90, 45 and 22.5 degrees, the HDL-64E's tight upper block above its wider lower block, the VLS-128's dense band near the horizon; the Mid-40 traces a new rosette every frame and its one-second panel fills in; the 3D cloud cycles through the presets coloured by return intensity, so walls of different reflectivity read brighter or darker.",
     view: View::Orbit {
         start: camera([0.0, 1.2, 0.0], 18.0, 0.5, 0.65),
@@ -224,7 +224,7 @@ fn build() -> Result<Box<dyn Scene>> {
         let body = rigid::body(&mut world, pose, mass, inertia)?;
         rigid::collider(&mut world, body, geometry, 0.6, 0.2)?;
     }
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let mut planes = vec![None; model.shape_count];

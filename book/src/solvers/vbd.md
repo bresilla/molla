@@ -110,6 +110,62 @@ g_a  = k · (d − rest) · n̂
 
 with `d = |x_b − x_a|` and `n̂ = (x_b − x_a) / d`.
 
+## Fabric: caps, air and self-contact
+
+The cloth examples take their fabric from areal density with the ratios
+of the ZOZO PPF solver: a membrane of 5.5 kN/m per kg/m² (825 N/m for
+cotton at 150 g/m²) and bending near 1e-5 N m, both set through
+`ClothMaterial::neo_hookean(..).with_bending(..)`.
+
+**Stretch caps.** `with_max_stretch(c)` caps every cloth edge at
+`rest (1 + c)`. On the CPU the cap holds inside the vertex solve as an
+augmented-Lagrangian inequality: each edge carries a tension `λ ≥ 0`
+and a penalty between `m/dt²` and `1000 m/dt²` that doubles while the
+edge is over its cap. After every iteration, `λ` gains a tenth of the
+penalty force. The penalty returns to `m/dt²` once the edge is slack.
+An overstretch present at the start of a substep is held to 90% of
+itself for that substep. `with_stretch_limit_sweeps(0)` turns off the
+projection after the solve. The GPU backend still uses only that
+projection.
+
+**Air.** `with_air(Air::new(wind))` adds quadratic drag
+`−½ ρ A (C_n |u_n| u_n n + C_t |u_t| u_t)` on every triangle, where `u`
+is its mean velocity relative to the wind. The drag enters the solve the
+way gravity does, as an external acceleration in the inertial target.
+A force added as a velocity kick between steps instead gives equilibria
+that depend on the iteration count, so a wrong shape when the solve does
+not converge. A 2.5 kN/m panel that should hang at 25.7° in the wind
+hangs at 37.3° with a kick and at 25.7° with `with_air`, both with 60
+iterations per step of 1/240 s. `read_stats` flags every substep of the
+kicked run at a tolerance of 0.1 m/s².
+
+**Self-contact rings.** By default a self-colliding surface keeps
+primitives one edge apart out of contact only when the contact margin
+reaches the rest distance between them, which is half a cell diagonal
+on a grid. Under that distance only incident primitives are dropped. A
+fold tighter than two cells then cannot pass through itself.
+`ModelBuilder::set_soft_self_contact_rings` fixes the rings instead.
+
+**Stiff fabrics under impact.** A Gauss-Seidel sweep moves a correction
+about one vertex per iteration. A 1 kg box dropped 0.45 m into a
+25 kN/m canvas hammock of 64 by 64 nodes (4 substeps of 1/240 s)
+stretches its worst edge by:
+
+| iterations | plain | Chebyshev ρ 0.9 | Chebyshev ρ 0.95 |
+|-----------:|------:|----------------:|-----------------:|
+| 10 | 12.7% | 11.0% | 10.4% |
+| 20 | 10.4% | 9.2% | 9.1% |
+| 40 | 8.8% | | 9.5% |
+| 80 | 8.0% | | |
+
+The edge cap makes no difference here, and neither does Chebyshev
+acceleration of the iterations [Wang 2015]. The acceleration also raises
+the stretch of the cloth once it rests, from 2.8% to 8.5% at 40
+iterations. When a fabric this stiff has to hold a strain limit under
+impact, solve each step to convergence with Newton, as
+[`BarrierSolver`](./barrier_newton.md) does. It carries cloth as
+springs, not as the FEM membrane.
+
 ## Tet Neo-Hookean (Stage 20.2)
 
 Per tet, the deformation gradient is `F = D_s · D_m⁻¹` with `D_s` the

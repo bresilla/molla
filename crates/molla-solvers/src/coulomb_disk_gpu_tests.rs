@@ -54,7 +54,8 @@ fn rounded_disk_boundary_gap_matches_f64() {
         }
     }
     let source = format!(
-        "{}\n{}",
+        "{}{}\n{}",
+        include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
         include_str!("../shaders/coulomb_disk.wgsl"),
         r#"
 @compute @workgroup_size(1)
@@ -921,7 +922,7 @@ fn coupled_disk_gpu_matches_cpu_and_retires_batched_island_slots() {
         device, &gram, &free, &contacts, &counts, &count, &status, config,
     )
     .unwrap();
-    assert_eq!(solver.resource_counts(), [4, 1, 1]);
+    assert_eq!(solver.resource_counts(), [5, 1, 1]);
     let bytes_per_frame = 4 + fixtures.len() as u64 * width as u64 * 32;
     let output = staging(device, bytes_per_frame * 3);
     let diagnostics = staging(device, fixtures.len() as u64 * 16);

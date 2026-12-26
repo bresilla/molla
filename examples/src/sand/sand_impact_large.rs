@@ -6,10 +6,10 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_impact_large",
-    about: "Three 60 mm steel balls dropped from 0.04, 0.15 and 0.4 m into a 0.1 m layered bed 0.6 m wide, cut along a mirror wall (molla-granular bodies).",
+    about: "Steel balls drop from three heights into layered sand, cut open and shown four times slower.",
     look_for: "the impacts in 4x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.85, 3.4, 0.15),
+        start: camera([0.0, 0.12, 0.0], 0.63, 3.4, 0.15),
         rate: 0.05,
     },
     seconds: 9.5,
@@ -162,9 +162,13 @@ impl Scene for ImpactLarge {
                 palette::STEEL,
             );
             let d = self.depth(id);
+            let state = if d < 0.0 {
+                "in the air".to_string()
+            } else {
+                format!("depth {:5.1} mm", 1e3 * d)
+            };
             canvas.text(format!(
-                "drop {h:4.2} m  depth {:5.1} mm  Ambroso {:5.1} mm",
-                1e3 * d,
+                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

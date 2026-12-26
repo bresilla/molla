@@ -158,6 +158,7 @@ fn normal_contacts(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+// Copies the validated external wrench of each body.
 @compute @workgroup_size(64)
 fn gather_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     let body = gid.x;
@@ -166,25 +167,6 @@ fn gather_forces(@builtin(global_invocation_id) gid: vec3<u32>) {
     forces[body] = total;
     if (body >= u.bodies || atomicLoad(&status[0]) != 0u) { return; }
     total = external_forces[body];
-    if ((bodies[body].tags.x & 3u) != 0u) {
-        if (!finite(total.linear) || !finite(total.angular)) { atomicOr(&status[0], NONFINITE); return; }
-        forces[body] = total;
-        return;
-    }
-    let com = poses[body].position.xyz + rotate(poses[body].rotation, bodies[body].com.xyz);
-    var node = atomicLoad(&heads[body]);
-    var visited = 0u;
-    while (node != NONE) {
-        if (node >= u.capacity * u.points * 2u || visited >= u.capacity * u.points * 2u) {
-            atomicOr(&status[0], INPUT); return;
-        }
-        let row = contacts[node / 2u];
-        let force = row.force_on_b.xyz * select(-1.0, 1.0, (node & 1u) == 1u);
-        total.linear = vec4<f32>(total.linear.xyz + force, 0.0);
-        total.angular = vec4<f32>(total.angular.xyz + cross(row.point_depth.xyz - com, force), 0.0);
-        node = links[node];
-        visited += 1u;
-    }
     if (!finite(total.linear) || !finite(total.angular)) { atomicOr(&status[0], NONFINITE); return; }
     forces[body] = total;
 }

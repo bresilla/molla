@@ -16,7 +16,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_field",
-    about: "Rover sensors on deformables: a VBD jelly cube, VBD cloth draped on a crate and MPM sand poured into a heap.",
+    about: "A rover's camera and laser scanner watch jelly, cloth and pouring sand move.",
     look_for: "the camera, depth and segmentation panels show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the LiDAR rings bend over all three, and each keeps its own segmentation colour.",
     view: View::Orbit {
         start: camera([0.0, 0.2, 0.0], 8.5, 0.6, 0.5),
@@ -354,7 +354,7 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_iterations(12)
             .with_contact_stiffness(6.0e4),
     )?;
-    let engine = molla_granular::engine()?;
+    let engine = crate::harness::gpu::cached(molla_granular::engine()?)?;
     let sand = sand(&engine)?;
     let sensors = sensors(engine)?;
     let mut field = Field {
@@ -579,6 +579,7 @@ impl Scene for Field {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         let n = 96;
         let path: Vec<Vec3> = (0..=n)
             .map(|i| {
@@ -623,7 +624,7 @@ impl Scene for Field {
         );
         let stride = self.points.len().div_ceil(1000).max(1);
         for (p, t) in self.points.iter().step_by(stride) {
-            canvas.ball(*p, 0.02, panel::turbo(t / RANGE));
+            canvas.dot(*p, 0.02, panel::turbo(t / RANGE));
         }
         for p in &self.panels {
             canvas.panel(p.clone());

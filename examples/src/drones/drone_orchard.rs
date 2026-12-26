@@ -435,7 +435,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
     if !seconds.is_finite() || seconds <= 0.0 {
         return Err("seconds must be finite and positive".into());
     }
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     eprintln!("Orchard physics adapter: {:?}", engine.adapter_info());
     let mut world = Orchard::configured(
         &engine,

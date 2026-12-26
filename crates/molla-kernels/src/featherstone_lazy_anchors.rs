@@ -254,7 +254,7 @@ fn paired_tractor_drift_cost(mode: u32) {
     model.upload_to_device(device, queue).unwrap();
     let mut control = Control::for_model(&model);
     control.upload_to_device(device, queue).unwrap();
-    let (offsets, rows) = kernel_configuration(&model);
+    let (offsets, rows) = kernel_configuration(&model).unwrap();
     let mut runs = Vec::new();
     for candidate in [false, true] {
         if acceleration {
@@ -295,8 +295,14 @@ fn paired_tractor_drift_cost(mode: u32) {
             "{label} tractor program candidate={candidate} construction_ms={}",
             start.elapsed().as_secs_f64() * 1000.
         );
-        let mut kernel =
-            FeatherstoneKernel::from_program(device, queue, &model, offsets.clone(), rows, &program);
+        let mut kernel = FeatherstoneKernel::from_program(
+            device,
+            queue,
+            &model,
+            offsets.clone(),
+            rows,
+            &program,
+        );
         let mut states = [initial.clone_host().unwrap(), initial.clone_host().unwrap()];
         for state in &mut states {
             state.upload_to_device(device, queue).unwrap();

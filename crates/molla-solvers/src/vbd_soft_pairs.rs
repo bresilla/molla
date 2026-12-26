@@ -391,12 +391,71 @@ fn segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Real, Real) {
     (s, t)
 }
 
+/// Smallest distance at `rest` between a vertex and a triangle, or two edges, of one
+/// self-colliding surface that share no particle but that its self-contact rings keep apart;
+/// infinite when there are none.
+pub(crate) fn ring_clearance(model: &Model, rest: &[Vec3]) -> Real {
+    let (tris, edges) = (&model.soft_surface_tris, &model.soft_surface_edges);
+    let mut tri_of: Vec<Vec<u32>> = vec![Vec::new(); rest.len()];
+    let mut edge_of: Vec<Vec<u32>> = vec![Vec::new(); rest.len()];
+    let colliding = || model.soft_surfaces.iter().filter(|s| s.self_collision);
+    for s in colliding() {
+        for t in s.tri_offset..s.tri_offset + s.tri_count {
+            for &p in &tris[t as usize] {
+                tri_of[p as usize].push(t);
+            }
+        }
+        for e in s.edge_offset..s.edge_offset + s.edge_count {
+            for &p in &edges[e as usize] {
+                edge_of[p as usize].push(e);
+            }
+        }
+    }
+    let ring = |v: u32| {
+        let at = &model.soft_vertex_ring_offsets;
+        &model.soft_vertex_ring[at[v as usize] as usize..at[v as usize + 1] as usize]
+    };
+    let mut least = Real::INFINITY;
+    for s in colliding() {
+        for v in s.vertex_offset..s.vertex_offset + s.vertex_count {
+            let p = rest[v as usize];
+            for &c in ring(v) {
+                for &t in &tri_of[c as usize] {
+                    let corners = tris[t as usize];
+                    if corners.contains(&v) {
+                        continue;
+                    }
+                    let [a, b, d] = corners.map(|i| rest[i as usize]);
+                    let (q, _) = closest_point_on_triangle_bary(p, a, b, d);
+                    least = least.min((p - q).length());
+                }
+            }
+        }
+        for e in s.edge_offset..s.edge_offset + s.edge_count {
+            let pe = edges[e as usize];
+            for &c in pe.iter().flat_map(|&a| ring(a)) {
+                for &f in &edge_of[c as usize] {
+                    let pf = edges[f as usize];
+                    if pe.iter().any(|i| pf.contains(i)) {
+                        continue;
+                    }
+                    let [p0, p1, q0, q1] = [pe[0], pe[1], pf[0], pf[1]].map(|i| rest[i as usize]);
+                    let (sa, tb) = segment_closest(p0, p1, q0, q1);
+                    least = least.min((p0 + (p1 - p0) * sa - (q0 + (q1 - q0) * tb)).length());
+                }
+            }
+        }
+    }
+    least
+}
+
 /// Pairs every soft-surface vertex with the triangles, and every soft-surface edge with the
-/// edges, of the other surfaces (and of its own with self-collision on, adjacent primitives
-/// excluded) whose clearance at `start`, the distance less the reach of both sides from
+/// edges, of the other surfaces (and of its own with self-collision on, incident primitives
+/// and, when `rings` holds, those within the self-contact rings excluded) whose clearance at `start`, the distance less the reach of both sides from
 /// `start` to `predicted`, is under two margins. Primitives with a clearance under four
 /// margins bound the travel of their particles; `memory` holds the loads and stiffnesses of the
 /// previous substep's pairs in contact, the stiffnesses carried at [`CARRY`].
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn gather_pairs(
     model: &Model,
     bvh: &mut SoftBvh,
@@ -404,6 +463,7 @@ pub(crate) fn gather_pairs(
     predicted: &[Vec3],
     inv_mass: &[Real],
     margin: Real,
+    rings: bool,
     memory: &HashMap<PairKey, PairMemory>,
 ) -> SoftPairs {
     let n = start.len();
@@ -471,9 +531,10 @@ pub(crate) fn gather_pairs(
                     }
                     if other == s_idx
                         && (!s.self_collision
-                            || corners
-                                .iter()
-                                .any(|&c| model.soft_ring_contains(v as u32, c)))
+                            || (rings
+                                && corners
+                                    .iter()
+                                    .any(|&c| model.soft_ring_contains(v as u32, c))))
                     {
                         continue;
                     }
@@ -540,8 +601,10 @@ pub(crate) fn gather_pairs(
                         let s_b = edge_surface[eb as usize];
                         if s_a == s_b
                             && (!surf.self_collision
-                                || e.iter()
-                                    .any(|&a| f.iter().any(|&b| model.soft_ring_contains(a, b))))
+                                || (rings
+                                    && e.iter().any(|&a| {
+                                        f.iter().any(|&b| model.soft_ring_contains(a, b))
+                                    })))
                         {
                             continue;
                         }

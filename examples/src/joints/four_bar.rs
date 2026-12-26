@@ -5,10 +5,10 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "four_bar",
-    about: "Crank-rocker four-bar linkage: a velocity-driven crank, the loop closed by a rigid ball loop joint.",
+    about: "A motor turns the short crank round and round, and the linkage rocks the long arm back and forth.",
     look_for: "the crank turns full circles while the rocker swings back and forth; the closing pin never opens.",
     view: View::Orbit {
-        start: camera([0.0, 1.25, 0.0], 3.3, 0.22, 0.12),
+        start: camera([-0.32, 1.0, 0.0], 3.75, 0.22, 0.12),
         rate: 0.025,
     },
     seconds: 10.0,

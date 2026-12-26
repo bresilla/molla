@@ -7,10 +7,10 @@ use std::collections::VecDeque;
 
 pub const SPEC: Spec = Spec {
     name: "sand_mound",
-    about: "A steel ball driven down at 3.5 m/s through a dry and a damp-sand mound, cut in half along a mirror face (molla-granular bodies). The dry crater stands near 38 deg at 3 mm cells (35.5 at 2 mm): the bore is a short ring of sand that arches like a small pit wall, steeper than the free 31 deg heap.",
-    look_for: "both balls bore down to the floor; the dry crater flank stands near 38 deg, and the damp flank more than 15 deg steeper.",
+    about: "Steel balls are driven through a dry and a damp mound of sand, cut open to show the inside.",
+    look_for: "both balls bore down to the floor; the dry crater flank stands near 38 deg, and the damp flank more than 15 deg steeper. The bore is a short ring of sand that arches like a small pit wall, so it stands steeper than the free 31 deg heap (38 deg at 3 mm cells, 35.5 at 2 mm).",
     view: View::Orbit {
-        start: camera([0.0, 0.04, 0.04], 0.7, 3.5, 0.12),
+        start: camera([0.0, 0.04, 0.04], 0.48, 3.5, 0.14),
         rate: 0.02,
     },
     seconds: 10.0,

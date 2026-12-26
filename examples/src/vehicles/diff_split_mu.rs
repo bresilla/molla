@@ -8,9 +8,9 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "diff_split_mu",
-    about: "Rear-drive cars launching with their left wheels on ice (mu 0.1) and right wheels on asphalt (mu 1.0) on a throttle that holds the rear slip: open, limited-slip (bias 3) and locked differentials with a driver counter-steering to hold the heading, and an open and a locked car with no driver (molla-vehicle driveline, WheelForces friction grid).",
+    about: "Five cars launch with their left wheels on ice; only the differentials and drivers differ.",
     look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and pulls hardest while its driver counter-steers against the yaw and it crabs toward the asphalt; without a driver the open car still runs straight, but the locked car yaws toward the ice side.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.5)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.42)),
     seconds: 5.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -288,7 +288,7 @@ impl Scene for Split {
             .map(|r| r.car.pose(&self.world).position)
             .fold(Vec3::ZERO, |a, b| a + b)
             / self.runs.len() as f64;
-        canvas.focus = Some(Vec3::new(centre.x + 4.0, 0.5, 0.0));
+        canvas.focus = Some(Vec3::new(centre.x + 3.5, 0.5, -0.5));
         for k in 0..10 {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             let z1 = z0 + 0.5 * LANE;

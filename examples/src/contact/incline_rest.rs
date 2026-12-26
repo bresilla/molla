@@ -1,9 +1,10 @@
+use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_solvers::penalty_contact::ContactForce;
 
 pub const SPEC: Spec = Spec {
     name: "incline_rest",
-    about: "A cube and a flat crate dropped spinning onto a 200 m ground box sloped 0.3 rad, contact points drawn.",
+    about: "A cube and a flat crate land spinning on a 17 degree slope and come to rest.",
     look_for: "both land, settle and hold still; each keeps four corner contacts along one steady normal.",
     view: View::Orbit {
         start: camera([0.0, 2.0, 0.0], 4.6, 0.5, 0.32),
@@ -26,7 +27,6 @@ const DROP: f64 = 0.05;
 const TILT: f64 = 0.04;
 const SPIN: f64 = 0.6;
 const SETTLE: f64 = 2.0;
-const DEVELOP: &str = "develop before the witness fix settles this drop the same way; its launch needs planar lever arms";
 
 struct InclineRest {
     world: RigidWorld,
@@ -184,11 +184,8 @@ impl Scene for InclineRest {
         let (u, w) = (self.frame * Vec3::X, Vec3::Z);
         let patch =
             [(-3.0, -2.5), (3.0, -2.5), (3.0, 2.5), (-3.0, 2.5)].map(|(x, z)| LIFT + u * x + w * z);
-        canvas.quad(
-            patch,
-            LIFT - self.frame * Vec3::Y,
-            palette::mix(palette::SAND, Color32::GRAY, 0.5),
-        );
+        let inside = LIFT - self.frame * Vec3::Y;
+        outdoor::tiled(canvas, |canvas| canvas.quad(patch, inside, outdoor::TILE));
         rigid::draw_colliders(&self.world, canvas, |b| {
             let found = self.bodies.iter().position(|&x| x == b)?;
             Some(if found == 0 {
@@ -218,7 +215,6 @@ impl Scene for InclineRest {
                 self.max_turn
             ));
         }
-        canvas.text(DEVELOP);
     }
 
     fn sample(&self) -> Result<Sample> {

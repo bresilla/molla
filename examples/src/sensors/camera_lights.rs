@@ -10,7 +10,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_lights",
-    about: "GPU camera lit by a sun, an orbiting lamp and a sweeping spot; every light casts shadow rays through the live rigid scene.",
+    about: "A camera sees a scene lit by a sun, a circling lamp and a sweeping spot, all casting shadows.",
     look_for: "shadows of the pillar, crates and falling bodies swing with the lamp and follow the spot; the no-shadow panel shows the same lights without shadow rays, the blocked-light panel is their difference, and the top view shows the spot's soft cone edge and the lamp's inverse-square pool of light.",
     view: View::Orbit {
         start: camera([0.0, 0.5, 0.0], 9.0, 0.6, 0.55),
@@ -199,7 +199,7 @@ fn colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
 }
 
 fn cameras(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<Cameras> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let colours = colours(world, bodies);

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 pub const SPEC: Spec = Spec {
     name: "apple_branch_break",
-    about: "An apple limb pulled out and down, across its own axis and away from the trunk, by a growing load until its wood fails; the broken piece falls (GPU strand fracture).",
+    about: "A growing pull bends an apple limb down and away from the trunk until its wood fails.",
     look_for: "the limb bending out under the rising load (amber arrow); from half a second before the snap, 4x slow motion: the joint fails (coral burst), the broken piece (amber) drops clear of the canopy and the camera follows it down to the floor.",
     view: View::Fixed(camera(
         [-0.17, 1.85, 0.0],
@@ -97,7 +97,7 @@ fn build() -> Result<Box<dyn Scene>> {
 
 impl BranchBreak {
     fn new(loaded: u64, rate: f64) -> Result<Self> {
-        let engine = Engine::new_gpu()?;
+        let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
         let tree = Tree::new(&engine, SOURCE, DEFAULT_LIMBS)?;
         Ok(Self {
             engine,

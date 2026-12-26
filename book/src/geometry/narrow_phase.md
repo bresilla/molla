@@ -152,3 +152,51 @@ produce 4; cylinder–plane / capsule–plane up to 2; everything else
 `torsional_friction`, `restitution`) are stamped on every emitted
 manifold by the post-loop at `narrow_phase.rs:368-374` — the
 geometry routines themselves don't touch them.
+
+### Depth of a clipped manifold
+
+For polytope pairs, `feature_points` (`manifold.rs`) takes the face of
+each shape that is most aligned with the contact normal. The face better
+aligned with the normal is the reference face. The other shape's face is
+clipped to the prism of the reference face, and each clipped point is
+measured against the reference plane. The incident shape's deepest point
+along the normal is also clipped and measured as one more candidate.
+That face does not always contain this point: for a tumbling hull, the
+most aligned face can miss the vertex that reaches deepest.
+
+When a face normal is the separating axis, the deepest unreduced point
+then equals the exact separating-axis depth.
+`face_separated_polytope_pairs_reach_their_exact_depth` checks this on
+random box and hull pairs in both shape orders, and
+`face_separated_box_pairs_reach_their_exact_depth_on_device` checks it on
+the GPU.
+
+`reduce_points` then cuts the manifold to four points. It treats depths
+within a thousandth of the patch spread (the largest distance of a
+contact from the patch centroid) as tied. Among tied points it keeps the
+one farthest from the centroid, so a resting stack does not switch its
+points with roundoff tilt. The WGSL `reduce_contacts` uses the same tie.
+The guarantee is therefore: the deepest point is kept to within
+`1e-3 × spread`. On a contact patch a metre wide, the reported depth can
+be up to a millimetre short of the deepest point.
+
+## Known gap: position residues on Mesa software Vulkan
+
+The resident GPU narrow phase can take each body's position as an f32 high
+part plus an f32 residue (`plane_position_residues`). It adds the residue
+with compensated f32 sums in `narrow_epa.wgsl` (`plane_sum`, `plane_add`,
+`plane_round`). On an NVIDIA RTX 4080 the residue survives. On llvmpipe
+(Mesa lavapipe, LLVM 21.1.8) the residue is lost, and three resident tests
+fail:
+
+| test | device depth | expected |
+|---|---|---|
+| `sphere_sphere_contacts_preserve_depth_symmetry_and_halted_status`, pair 2 | 6.347894668579102e-4 | 6.34765625e-4 |
+| `sphere_box_analytic_contacts_cover_faces_edges_inside_and_low_translation_bits`, pair 0 | 0 | 9.765625808011436e-13 |
+| `resident_plane_depths_consume_sub_ulp_body_translation_residues`, pair 0 | 0 | 9.536742894344983e-16 |
+
+In each case the error equals the dropped residue: 2.384e-8 for the
+sphere pair, and the whole sub-ulp depth for the other two. WGSL has no
+qualifier that stops a compiler from simplifying `(a + b) - a`, so the
+residue path is only exact on drivers that keep the atomic round trip in
+`plane_round` as a rounding barrier.

@@ -7,6 +7,8 @@
 //! molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 //! molla-examples run NAME [ARGS...]
 //! ```
+//!
+//! `verify` and `record` exit with an error when a run halts or fails a check.
 
 mod actuators;
 mod catalog;
@@ -223,7 +225,7 @@ fn record(options: &Options) -> Result<()> {
             options.zoom_out.unwrap_or(1.0),
         )?;
         outcome.print(entry.name());
-        return Ok(());
+        return outcome.verdict(entry.name());
     }
     let Entry::App(app) = entry else {
         unreachable!("a scene entry is its own scene")
@@ -295,7 +297,9 @@ fn dispatch(args: &[String]) -> Result<()> {
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    match dispatch(&args) {
+    let result = dispatch(&args);
+    harness::gpu::save();
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");

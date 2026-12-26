@@ -183,7 +183,8 @@ pub use actuator_neural_lstm::ActuatorNeuralLstmKernel;
 pub use actuator_neural_mlp::ActuatorNeuralMlpKernel;
 #[cfg(feature = "gpu")]
 pub use barrier_newton::{
-    BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats, BarrierNewtonGpu,
+    BarrierGpuFriction, BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierGpuStats,
+    BarrierNewtonGpu,
 };
 #[cfg(feature = "gpu")]
 pub use batch_ik::BatchIkKernel;
@@ -230,9 +231,10 @@ pub use molla_compute_primitives::{
 };
 #[cfg(feature = "gpu")]
 pub use molla_geometry::{
-    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_NONE, EPA_STATUS_OK, EpaKernel, EpaPairResult,
-    GJK_SIMPLEX_STRIDE, GjkKernel, MPR_DEFAULT_TOLERANCE, MPR_OUT_STRIDE, MPR_STATUS_FALLBACK,
-    MPR_STATUS_NONE, MPR_STATUS_OK, MprKernel, MprPairResult, decode_epa_out, decode_mpr_out,
+    EPA_OUT_STRIDE, EPA_STATUS_FALLBACK, EPA_STATUS_NONE, EPA_STATUS_OK, EPA_STATUS_UNCONVERGED,
+    EpaKernel, EpaPairResult, GJK_SIMPLEX_STRIDE, GjkKernel, MPR_DEFAULT_TOLERANCE, MPR_OUT_STRIDE,
+    MPR_STATUS_FALLBACK, MPR_STATUS_NONE, MPR_STATUS_OK, MprKernel, MprPairResult, decode_epa_out,
+    decode_mpr_out,
 };
 #[cfg(feature = "gpu")]
 pub use molla_geometry::{LbvhBroadPhase, LbvhPairs, collect_shape_aabbs};

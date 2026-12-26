@@ -312,7 +312,7 @@ fn paint_hud(
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width(410.0);
+                    ui.set_min_width(500.0);
                     ui.label(
                         RichText::new("MOLLA · FULL-SCALE STARSHIP + SUPER HEAVY (39 RAPTORS)")
                             .strong()
@@ -320,8 +320,18 @@ fn paint_hud(
                             .color(Color32::from_rgb(160, 224, 255)),
                     );
                     let mono = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
+                        let key = RichText::new(k).color(Color32::from_rgb(152, 174, 200));
+                        // A long value takes its own line below the key.
+                        let key = if v.chars().count() > 56 {
+                            ui.label(key);
+                            None
+                        } else {
+                            Some(key)
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).color(Color32::from_rgb(152, 174, 200)));
+                            if let Some(key) = key {
+                                ui.label(key);
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {

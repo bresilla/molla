@@ -4,10 +4,10 @@ use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, 
 
 pub const SPEC: Spec = Spec {
     name: "sand_silo_deep",
-    about: "A seven-band silo 0.4 m wide, filled 0.35 m deep in a 60 mm slab, draining through a 60 mm slot when its gate drops, the geometry of tests/silo.rs (molla-granular).",
+    about: "A silo filled with bands of sand drains through a slot in its floor, shown at half speed.",
     look_for: "funnel flow above the slot in 2x slow motion, a heap growing on the floor and a steady discharge rate near the Beverloo law W = C rho sqrt(g) D^(3/2).",
     view: View::Orbit {
-        start: camera([0.0, 0.3, 0.03], 1.05, 0.2, 0.12),
+        start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
     seconds: 11.5,

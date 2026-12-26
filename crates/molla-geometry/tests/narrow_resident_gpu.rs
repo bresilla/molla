@@ -259,6 +259,69 @@ fn assert_resident_matches_cpu(
     expected: &[Vec<molla_geometry::ContactManifold>],
     tolerances: &[f64],
 ) {
+    let expected: Vec<Vec<_>> = expected
+        .iter()
+        .map(|pair| pair.iter().map(|c| (c.point, c.normal, c.depth)).collect())
+        .collect();
+    assert_device_manifolds(model, pairs, None, labels, &expected, tolerances);
+}
+
+/// Contact points as the device manifold reports them for pairs without
+/// margin or gap: midpoint, normal and depth.
+fn reported(points: &[molla_geometry::ContactPoint]) -> Vec<(Vec3, Vec3, f64)> {
+    points
+        .iter()
+        .map(|c| (c.midpoint(), c.normal, -c.separation))
+        .collect()
+}
+
+/// `v` rounded to the `f32` the device reads.
+fn on_device(v: Vec3) -> Vec3 {
+    Vec3::new(v.x as f32 as f64, v.y as f32 as f64, v.z as f32 as f64)
+}
+
+/// [`assert_resident_matches_cpu`] against `(midpoint, normal, depth)`
+/// points. With `injected`, each pair's EPA contact and status are written
+/// in place of GJK/EPA output and only the manifold stage runs, for pairs
+/// without margin or gap.
+fn assert_device_manifolds(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
+    labels: &[String],
+    expected: &[Vec<(Vec3, Vec3, f64)>],
+    tolerances: &[f64],
+) {
+    let device = device_manifolds(model, pairs, injected);
+    for (slot, points) in device.iter().enumerate() {
+        let label = &labels[slot];
+        let reference = &expected[slot];
+        let tolerance = tolerances[slot];
+        assert_eq!(points.len(), reference.len(), "{label}");
+        let mut matched = vec![false; reference.len()];
+        for (index, &(midpoint, normal, depth)) in points.iter().enumerate() {
+            let found = reference.iter().enumerate().position(|(j, contact)| {
+                !matched[j]
+                    && (contact.0 - midpoint).length() < tolerance
+                    && (contact.1 - normal).length() < 1e-5
+                    && (contact.2 - depth).abs() < tolerance
+            });
+            let found = found.unwrap_or_else(|| {
+                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
+            });
+            matched[found] = true;
+        }
+    }
+}
+
+/// The device manifold of each pair as `(midpoint, normal, depth)` points,
+/// with the EPA stage replaced by `injected` as in
+/// [`assert_device_manifolds`].
+fn device_manifolds(
+    model: &mut Model,
+    pairs: &[molla_geometry::ShapePair],
+    injected: Option<&[(molla_geometry::ContactPoint, u32)]>,
+) -> Vec<Vec<(Vec3, Vec3, f64)>> {
     use molla_math::GpuTransform;
     let engine = Engine::new_gpu().unwrap();
     let device = engine.device().unwrap();
@@ -291,7 +354,29 @@ fn assert_resident_matches_cpu(
     let row_bytes = 4 + MANIFOLD_BYTES;
     let output = staging(device, 4 + row_bytes * pairs.len() as u64);
     let mut encoder = device.create_command_encoder(&Default::default());
-    narrow.encode(&mut encoder, 0).unwrap();
+    if let Some(contacts) = injected {
+        let words: Vec<u32> = contacts
+            .iter()
+            .flat_map(|&(c, status)| {
+                let [n, a, b] = [c.normal, c.point_a, c.point_b]
+                    .map(|v| [v.x, v.y, v.z].map(|x| (x as f32).to_bits()));
+                let depth = (-c.separation as f32).to_bits();
+                [
+                    n[0], n[1], n[2], depth, a[0], a[1], a[2], 0, b[0], b[1], b[2], 0, status, 0,
+                    0, 0,
+                ]
+            })
+            .collect();
+        queue.write_buffer(
+            narrow.overlap_buffer(),
+            0,
+            bytemuck::cast_slice(&vec![1u32; pairs.len()]),
+        );
+        queue.write_buffer(narrow.contact_buffer(), 0, bytemuck::cast_slice(&words));
+        narrow.encode_manifolds(device, &mut encoder, 0).unwrap();
+    } else {
+        narrow.encode(&mut encoder, 0).unwrap();
+    }
     encoder.copy_buffer_to_buffer(narrow.status_buffer(), 0, &output, 0, 4);
     for slot in 0..pairs.len() as u64 {
         let offset = 4 + slot * row_bytes;
@@ -307,40 +392,134 @@ fn assert_resident_matches_cpu(
     queue.submit([encoder.finish()]);
     let words = read(device, &output);
     assert_eq!(words[0], 0);
-    for (slot, row) in words[1..].chunks_exact(row_bytes as usize / 4).enumerate() {
-        let label = &labels[slot];
-        let reference = &expected[slot];
-        let tolerance = tolerances[slot];
-        assert_eq!(row[0] as usize, reference.len(), "{label}");
-        let mut matched = vec![false; reference.len()];
-        for (index, point) in row[1..].chunks_exact(16).enumerate() {
-            if index >= reference.len() {
-                assert!(point.iter().all(|&v| v == 0), "{label}");
-                continue;
+    let rows = words[1..].chunks_exact(row_bytes as usize / 4);
+    rows.enumerate()
+        .map(|(slot, row)| {
+            let count = row[0] as usize;
+            let points = row[1..].chunks_exact(16);
+            assert!(
+                points.clone().skip(count).flatten().all(|&v| v == 0),
+                "slot {slot}"
+            );
+            points
+                .take(count)
+                .map(|point| {
+                    assert_eq!(point[12], molla_geometry::EPA_STATUS_OK, "slot {slot}");
+                    let vector = |start: usize| {
+                        Vec3::new(
+                            f32::from_bits(point[start]) as f64,
+                            f32::from_bits(point[start + 1]) as f64,
+                            f32::from_bits(point[start + 2]) as f64,
+                        )
+                    };
+                    let (normal, pa, pb) = (vector(0), vector(4), vector(8));
+                    ((pa + pb) * 0.5, normal, f32::from_bits(point[3]) as f64)
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Penetration depth of two posed boxes over every separating axis, and
+/// whether a face normal reaches it with each edge-pair axis more than
+/// `margin` deeper.
+fn box_pair_depth(a: Placed, b: Placed, margin: f64) -> (f64, bool) {
+    let corners = |(_, half, pose): Placed| -> Vec<Vec3> {
+        (0..8)
+            .map(|i| {
+                let s = |bit: usize| if i >> bit & 1 == 1 { 1.0 } else { -1.0 };
+                pose.transform_point(Vec3::new(s(0) * half.x, s(1) * half.y, s(2) * half.z))
+            })
+            .collect()
+    };
+    let axes = |(_, _, pose): Placed| [Vec3::X, Vec3::Y, Vec3::Z].map(|e| pose.rotation * e);
+    let (pa, pb) = (corners(a), corners(b));
+    let overlap = |axis: Vec3| {
+        let d = axis.normalize();
+        let span = |points: &[Vec3]| {
+            let along = points.iter().map(|p| p.dot(d));
+            along.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), x| {
+                (lo.min(x), hi.max(x))
+            })
+        };
+        let ((la, ha), (lb, hb)) = (span(&pa), span(&pb));
+        (ha - lb).min(hb - la)
+    };
+    let (ea, eb) = (axes(a), axes(b));
+    let face = (ea.iter().chain(&eb))
+        .map(|&f| overlap(f))
+        .fold(f64::INFINITY, f64::min);
+    let edge = (ea.iter())
+        .flat_map(|u| eb.iter().map(move |v| u.cross(*v)))
+        .filter(|c| c.length() > 1e-9)
+        .map(overlap)
+        .fold(f64::INFINITY, f64::min);
+    (face.min(edge), face + margin < edge)
+}
+
+/// Random box pairs in both orders whose depth a face normal decides: the
+/// deepest device point reaches the exact separating-axis depth, short of
+/// it only by the depth tie of the reduction to four points.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn face_separated_box_pairs_reach_their_exact_depth_on_device() {
+    use molla_geometry::ShapePair;
+    use molla_math::{GpuTransform, Quat};
+    let mut seed = 0x005e_ed0f_b0c5_u64;
+    let mut next = move || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (seed >> 11) as f64 / (1u64 << 53) as f64
+    };
+    fn direction(next: &mut dyn FnMut() -> f64) -> Vec3 {
+        loop {
+            let v = Vec3::new(2.0 * next() - 1.0, 2.0 * next() - 1.0, 2.0 * next() - 1.0);
+            if v.length() > 0.1 && v.length() <= 1.0 {
+                return v.normalize();
             }
-            assert_eq!(point[12], molla_geometry::EPA_STATUS_OK, "{label}");
-            let vector = |start: usize| {
-                Vec3::new(
-                    f32::from_bits(point[start]) as f64,
-                    f32::from_bits(point[start + 1]) as f64,
-                    f32::from_bits(point[start + 2]) as f64,
-                )
-            };
-            let (normal, pa, pb) = (vector(0), vector(4), vector(8));
-            let depth = f32::from_bits(point[3]) as f64;
-            let midpoint = (pa + pb) * 0.5;
-            let found = reference.iter().enumerate().position(|(j, contact)| {
-                !matched[j]
-                    && (contact.point - midpoint).length() < tolerance
-                    && (contact.normal - normal).length() < 1e-5
-                    && (contact.depth - depth).abs() < tolerance
-            });
-            let found = found.unwrap_or_else(|| {
-                panic!("{label} point={index}: {midpoint:?} {normal:?} {depth} vs {reference:?}")
-            });
-            matched[found] = true;
         }
     }
+    fn draw(at: Vec3, next: &mut dyn FnMut() -> f64) -> Placed {
+        let half = on_device(Vec3::new(next(), next(), next()) * 0.27 + Vec3::splat(0.03));
+        let turn = Quat::from_axis_angle(direction(next), next() * std::f64::consts::TAU);
+        let pose = Transform::from(GpuTransform::from(Transform::new(at, turn)));
+        (molla_core::ShapeId(u32::MAX), half, pose)
+    }
+    let mut builder = ModelBuilder::new();
+    let (mut pairs, mut depths, mut ties) = (Vec::new(), Vec::new(), Vec::new());
+    while pairs.len() < 800 {
+        let a = draw(Vec3::ZERO, &mut next);
+        let gap = (0.3 + 0.65 * next()) * (a.1.length() + 0.52);
+        let b = draw(direction(&mut next) * gap, &mut next);
+        let (depth, face) = box_pair_depth(a, b, 1e-3);
+        if face && depth > 1e-3 {
+            let tie = 1e-3 * 2.0 * a.1.length().max(b.1.length());
+            let [a, b] = [a, b].map(|p| placed_box(&mut builder, p.1, p.2));
+            for (x, y) in [(a, b), (b, a)] {
+                pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+                depths.push(depth);
+                ties.push(tie);
+            }
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let device = device_manifolds(&mut model, &pairs, None);
+    let mut short = 0;
+    for (slot, points) in device.iter().enumerate() {
+        let (depth, tie) = (depths[slot], ties[slot]);
+        let deepest = points.iter().map(|p| p.2).fold(f64::NEG_INFINITY, f64::max);
+        let within = deepest < depth + 2e-5 && deepest > depth - 2e-5 - tie;
+        assert!(
+            within,
+            "pair {slot}: {deepest} vs {depth} tie {tie} {points:?}"
+        );
+        short += usize::from(deepest <= depth - 2e-5);
+    }
+    eprintln!(
+        "{} pairs, {short} short of the exact depth within the reduction tie",
+        pairs.len()
+    );
 }
 
 /// The unit box of the loaded-incline test turned onto its captured EPA
@@ -397,6 +576,434 @@ fn box_manifolds_on_a_huge_incline_ground_match_cpu() {
         assert!((deepest + 6.3e-5).abs() < 1e-9, "{label}: {contacts:?}");
     }
     assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
+/// EPA normals and points captured on the loaded-incline box, each its own
+/// face normal about 2.4e-5 rad off the ground's.
+const CAPTURED: [([f64; 3], [f64; 3]); 2] = [
+    ([-0.295544, 0.955329, 0.0], [-0.477296, -0.148982, -0.5]),
+    ([-0.295543, 0.955329, 0.0], [-0.477308, -0.148941, 0.5]),
+];
+
+/// A box shape with its half extents and its pose as the device reads it.
+type Placed = (molla_core::ShapeId, Vec3, Transform);
+
+/// The CPU convex of a placed box.
+fn placed_convex(placed: Placed) -> molla_geometry::Convex<'static> {
+    molla_geometry::Convex::new(
+        molla_sim::ShapeGeometry::Box {
+            half_extents: placed.1,
+        },
+        placed.2,
+        &[],
+        None,
+    )
+}
+
+/// Adds a body at `pose` carrying a box of `half` extents.
+fn placed_box(builder: &mut ModelBuilder, half: Vec3, pose: Transform) -> Placed {
+    use molla_math::GpuTransform;
+    let body = builder.add_body(BodyParams::new().with_pose(pose));
+    let shape = builder
+        .add_shape_box(body, half, Transform::IDENTITY)
+        .unwrap();
+    (shape, half, Transform::from(GpuTransform::from(pose)))
+}
+
+/// Box pairs in both shape orders with the EPA contact to inject for each
+/// and the CPU manifold built from that same contact.
+#[derive(Default)]
+struct Injected {
+    pairs: Vec<molla_geometry::ShapePair>,
+    labels: Vec<String>,
+    contacts: Vec<(molla_geometry::ContactPoint, u32)>,
+    expected: Vec<Vec<(Vec3, Vec3, f64)>>,
+}
+
+impl Injected {
+    /// Adds `a` and `b` touching along `normal` from A toward B at `point`
+    /// on A, the depth the overlap of their supports, and returns the CPU
+    /// manifolds of both orders.
+    fn push(
+        &mut self,
+        label: &str,
+        a: Placed,
+        b: Placed,
+        normal: Vec3,
+        point: Vec3,
+    ) -> [Vec<molla_geometry::ContactPoint>; 2] {
+        use molla_geometry::{ContactPoint, ShapePair, witness_manifold};
+        let shape = placed_convex;
+        let (normal, point) = (on_device(normal), on_device(point));
+        let depth =
+            (shape(a).surface_support(normal) - shape(b).surface_support(-normal)).dot(normal);
+        let witness = ContactPoint {
+            point_a: point,
+            point_b: on_device(point - normal * depth),
+            normal,
+            separation: -depth,
+        };
+        [(a, b, witness), (b, a, witness.flipped())].map(|(x, y, contact)| {
+            let mut out = Vec::new();
+            witness_manifold(&shape(x), &shape(y), contact, 0.0, &mut out);
+            self.pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            self.labels
+                .push(format!("{label} pair={},{}", x.0.0, y.0.0));
+            self.contacts.push((contact, molla_geometry::EPA_STATUS_OK));
+            self.expected.push(reported(&out));
+            out
+        })
+    }
+
+    /// Adds `a` and `b` in both orders with their EPA result left
+    /// unconverged, and returns the CPU manifolds of both orders.
+    fn push_unconverged(
+        &mut self,
+        label: &str,
+        a: Placed,
+        b: Placed,
+    ) -> [Vec<molla_geometry::ContactPoint>; 2] {
+        use molla_geometry::{ContactPoint, ShapePair, convex_manifold};
+        let unset = ContactPoint {
+            point_a: Vec3::ZERO,
+            point_b: Vec3::ZERO,
+            normal: Vec3::ZERO,
+            separation: 0.0,
+        };
+        [(a, b), (b, a)].map(|(x, y)| {
+            let mut out = Vec::new();
+            convex_manifold(&placed_convex(x), &placed_convex(y), 0.0, &mut out);
+            self.pairs.push(ShapePair { a: x.0.0, b: y.0.0 });
+            self.labels
+                .push(format!("{label} pair={},{}", x.0.0, y.0.0));
+            self.contacts
+                .push((unset, molla_geometry::EPA_STATUS_UNCONVERGED));
+            self.expected.push(reported(&out));
+            out
+        })
+    }
+
+    /// Asserts the device manifold stage on the injected contacts matches
+    /// the CPU within `tolerance`.
+    fn assert_device_matches(&self, builder: ModelBuilder, tolerance: f64) {
+        let mut model = builder.build().unwrap();
+        assert_device_manifolds(
+            &mut model,
+            &self.pairs,
+            Some(&self.contacts),
+            &self.labels,
+            &self.expected,
+            &vec![tolerance; self.pairs.len()],
+        );
+    }
+}
+
+/// The ground box of the loaded-incline test, 200 m wide and sloped 0.3 rad,
+/// with the unit box turned onto `normal`, its deepest corner 6.3e-5 into
+/// the ground, and the ground's up axis.
+fn loaded_incline(builder: &mut ModelBuilder, normal: Vec3) -> (Placed, Placed, Vec3) {
+    use molla_math::Quat;
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, normal) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    let ground = placed_box(
+        builder,
+        Vec3::new(100.0, 0.1, 100.0),
+        Transform::new(-up * 0.1, frame),
+    );
+    let cube = placed_box(
+        builder,
+        Vec3::splat(0.5),
+        Transform::new(up * (-6.3e-5 - low), tilt),
+    );
+    (ground, cube, up)
+}
+
+/// With the captured tilted EPA contacts injected on the 200 m incline
+/// ground, the device manifold stage keeps the four exact corners and
+/// leaves out the witness 2.5e-3 deep, matching the CPU on the same state.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_tilted_epa_contacts_on_a_huge_incline_match_cpu() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    for (index, (normal, point)) in CAPTURED.into_iter().enumerate() {
+        let normal = Vec3::from_array(normal).normalize();
+        let (ground, cube, _) = loaded_incline(&mut builder, normal);
+        let point = Vec3::from_array(point);
+        for out in injected.push(&format!("capture {index}"), ground, cube, normal, point) {
+            assert_eq!(out.len(), 4, "{index}: {out:?}");
+            let deepest = out.iter().map(|c| c.separation).fold(1.0, f64::min);
+            assert!((deepest + 6.3e-5).abs() < 5e-7, "{index}: {out:?}");
+        }
+        assert!(injected.contacts.last().unwrap().0.separation < -2e-3);
+    }
+    injected.assert_device_matches(builder, 4e-5);
+}
+
+/// The unit box of the loaded-incline test turned onto its captured EPA
+/// normal, 2.5e-5 rad off a ground box of half width `half` sloped 0.3 rad,
+/// its deepest corner 6.3e-5 into the ground, where only the 100 m ground's
+/// face beats the cube's by more than FACE_TIE; and the crate pair tilted
+/// `tilt` rad around the tie of its two faces.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn box_face_manifolds_match_cpu_on_a_huge_ground_and_tilted_crates() {
+    use molla_geometry::{ShapePair, pair_contact};
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut pairs = Vec::new();
+    let mut labels = Vec::new();
+    let mut tolerances = Vec::new();
+    let mut faces = Vec::new();
+    let frame = Quat::from_rotation_z(0.3);
+    let up = frame * Vec3::Y;
+    let tilt = Quat::from_rotation_arc(up, Vec3::new(-0.295544, 0.955329, 0.0).normalize()) * frame;
+    let low = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+        .map(|(x, z)| (tilt * Vec3::new(0.5 * x, -0.5, 0.5 * z)).dot(up))
+        .into_iter()
+        .fold(f64::INFINITY, f64::min);
+    for (half, tolerance, under) in [(100.0, 4e-5, -up), (10.0, 1e-5, tilt * -Vec3::Y)] {
+        let floor = builder.add_body(BodyParams::new().with_pose(Transform::new(-up * 0.1, frame)));
+        let ground = builder
+            .add_shape_box(floor, Vec3::new(half, 0.1, half), Transform::IDENTITY)
+            .unwrap();
+        let body = builder
+            .add_body(BodyParams::new().with_pose(Transform::new(up * (-6.3e-5 - low), tilt)));
+        let cube = builder
+            .add_shape_box(body, Vec3::splat(0.5), Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [(ground.0, cube.0, up), (cube.0, ground.0, under)] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("incline ground {half} pair={a},{b}"));
+            tolerances.push(tolerance);
+            faces.push(face);
+        }
+    }
+    let half = Vec3::new(0.06, 0.03, 0.06);
+    for k in -5..=5 {
+        let tilt = k as f64 * 2e-5;
+        let rotation = Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt);
+        let lower = builder.add_body(BodyParams::new());
+        let lower = builder
+            .add_shape_box(lower, half, Transform::IDENTITY)
+            .unwrap();
+        let upper = builder.add_body(BodyParams::new().with_pose(Transform::new(
+            Vec3::new(0.004, 0.06 - 1e-4, -0.008),
+            rotation,
+        )));
+        let upper = builder
+            .add_shape_box(upper, half, Transform::IDENTITY)
+            .unwrap();
+        for (a, b, face) in [
+            (lower.0, upper.0, Vec3::Y),
+            (upper.0, lower.0, rotation * -Vec3::Y),
+        ] {
+            pairs.push(ShapePair { a, b });
+            labels.push(format!("crates tilt {tilt} pair={a},{b}"));
+            tolerances.push(1e-5);
+            faces.push(face);
+        }
+    }
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for ((contacts, face), label) in expected.iter().zip(&faces).zip(&labels) {
+        assert!(!contacts.is_empty(), "{label}");
+        assert!(
+            contacts.iter().all(|c| (c.normal - *face).length() < 1e-12),
+            "{label}: {contacts:?}"
+        );
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &tolerances);
+}
+
+/// Injected EPA contacts where the face choice decides the normal: the
+/// crate pair tilted `tilt` rad around the tie of its two faces, with EPA
+/// on B's face, and crossed unit boxes with EPA on their edge normal.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_near_tie_and_edge_contacts_take_the_cpu_normal() {
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let half = Vec3::new(0.06, 0.03, 0.06);
+    for k in -5..=5 {
+        let tilt = k as f64 * 2e-5;
+        let rotation = Quat::from_rotation_x(tilt) * Quat::from_rotation_z(0.3 * tilt);
+        let lower = placed_box(&mut builder, half, Transform::IDENTITY);
+        let pose = Transform::new(Vec3::new(0.004, 0.06 - 1e-4, -0.008), rotation);
+        let upper = placed_box(&mut builder, half, pose);
+        let point = Vec3::new(0.004, 0.03, -0.008);
+        let faces = [Vec3::Y, (upper.2.rotation * -Vec3::Y).normalize()];
+        let label = format!("crates tilt {tilt}");
+        let manifolds = injected.push(&label, lower, upper, -faces[1], point);
+        for (out, face) in manifolds.iter().zip(faces) {
+            assert!(!out.is_empty(), "{label}");
+            assert!(
+                out.iter().all(|c| (c.normal - face).length() < 1e-9),
+                "{label}: {out:?}"
+            );
+        }
+    }
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let lower = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::from_rotation(Quat::from_rotation_x(quarter)),
+    );
+    let upper = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::new(
+            Vec3::new(0.0, 2f64.sqrt() - 1e-3, 0.0),
+            Quat::from_rotation_y(0.5) * Quat::from_rotation_z(quarter),
+        ),
+    );
+    let ridge = Vec3::new(0.0, 0.5 * 2f64.sqrt(), 0.0);
+    for out in injected.push("crossed edges", lower, upper, Vec3::Y, ridge) {
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert!((out[0].normal.y.abs() - 1.0).abs() < 1e-12, "{out:?}");
+        assert!((out[0].separation + 1e-3).abs() < 1e-6, "{out:?}");
+    }
+    injected.assert_device_matches(builder, 1e-5);
+}
+
+/// A unit box crossing the ridge of a 200 m box turned 45 deg, 1e-3 deep,
+/// with EPA's normal 2.4e-5 rad off the edge normal along the ridge: no face
+/// separates the pair as well, and the device leaves out the witness 3.4e-3
+/// deep from the clipped faces, as the CPU does.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_tilted_edge_contact_on_a_long_ridge_leaves_out_the_witness() {
+    use molla_math::Quat;
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let quarter = std::f64::consts::FRAC_PI_4;
+    let ridge = placed_box(
+        &mut builder,
+        Vec3::new(100.0, 0.5, 0.5),
+        Transform::from_rotation(Quat::from_rotation_x(quarter)),
+    );
+    let cube = placed_box(
+        &mut builder,
+        Vec3::splat(0.5),
+        Transform::new(
+            Vec3::new(0.0, 2f64.sqrt() - 1e-3, 0.0),
+            Quat::from_rotation_y(0.5) * Quat::from_rotation_z(quarter),
+        ),
+    );
+    let normal = Vec3::new(-(2.4e-5f64).sin(), (2.4e-5f64).cos(), 0.0);
+    let top = Vec3::new(0.0, 0.5 * 2f64.sqrt(), 0.0);
+    let manifolds = injected.push("long ridge", ridge, cube, normal, top);
+    assert!(
+        injected.contacts[0].0.separation < -3e-3,
+        "{:?}",
+        injected.contacts
+    );
+    for out in manifolds {
+        assert!(!out.is_empty());
+        let deepest = out.iter().map(|c| c.separation).fold(1.0, f64::min);
+        assert!((deepest + 1e-3).abs() < 1e-5, "{out:?}");
+    }
+    injected.assert_device_matches(builder, 4e-5);
+}
+
+/// The captured running-bond bricks of brick_wall: aligned to 1e-12 rad,
+/// their x sides coplanar, the upper one 5.76e-5 into the lower.
+fn running_bond_bricks(builder: &mut ModelBuilder) -> (Placed, Placed) {
+    use molla_math::Quat;
+    let half = Vec3::new(0.075, 0.075, 0.15);
+    let lower = Transform::new(
+        Vec3::new(
+            0.07500000000003135,
+            0.22476183298349633,
+            -0.9119999999999999,
+        ),
+        Quat::from_xyzw(
+            1.3051054451335665e-17,
+            -6.95803197090839e-19,
+            -7.405418377942286e-13,
+            1.0,
+        ),
+    );
+    let upper = Transform::new(
+        Vec3::new(0.07499999999998126, 0.37470423114780455, -0.76),
+        Quat::from_xyzw(
+            2.65962412567396e-17,
+            4.659300738079981e-19,
+            1.0746916389927715e-12,
+            1.0,
+        ),
+    );
+    (
+        placed_box(builder, half, lower),
+        placed_box(builder, half, upper),
+    )
+}
+
+/// The running-bond bricks with their device EPA result left unconverged:
+/// the manifold stage starts from the centre direction, 45 degrees off the
+/// shared face, and its face pass finds that face, matching the CPU.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn injected_unconverged_epa_on_running_bond_bricks_takes_the_shared_face() {
+    let mut builder = ModelBuilder::new();
+    let mut injected = Injected::default();
+    let (lower, upper) = running_bond_bricks(&mut builder);
+    let manifolds = injected.push_unconverged("bricks", lower, upper);
+    for (out, up) in manifolds.iter().zip([Vec3::Y, -Vec3::Y]) {
+        assert_eq!(out.len(), 4, "{out:?}");
+        assert!(
+            out.iter().all(|c| (c.normal - up).length() < 1e-9),
+            "{out:?}"
+        );
+    }
+    injected.assert_device_matches(builder, 1e-5);
+}
+
+/// The running-bond bricks through device GJK and EPA give the CPU's four
+/// corners on their shared face.
+#[test]
+#[ignore = "requires GPU; run via make test-gpu"]
+fn running_bond_bricks_match_cpu_through_device_epa() {
+    use molla_geometry::{ShapePair, pair_contact};
+    let mut builder = ModelBuilder::new();
+    let (lower, upper) = running_bond_bricks(&mut builder);
+    let pairs = [(lower, upper), (upper, lower)].map(|(a, b)| ShapePair { a: a.0.0, b: b.0.0 });
+    let labels: Vec<_> = pairs
+        .iter()
+        .map(|p| format!("bricks pair={},{}", p.a, p.b))
+        .collect();
+    let mut model = builder.build().unwrap();
+    let state = model.state().unwrap();
+    let expected: Vec<_> = pairs
+        .iter()
+        .map(|&pair| {
+            let mut contacts = Vec::new();
+            pair_contact(&model, &state, pair, 0.0, 0.0, &mut contacts);
+            contacts
+        })
+        .collect();
+    for (contacts, up) in expected.iter().zip([Vec3::Y, -Vec3::Y]) {
+        assert_eq!(contacts.len(), 4, "{contacts:?}");
+        assert!(
+            contacts.iter().all(|c| (c.normal - up).length() < 1e-9),
+            "{contacts:?}"
+        );
+    }
+    assert_resident_matches_cpu(&mut model, &pairs, &labels, &expected, &[1e-5; 2]);
 }
 
 #[test]

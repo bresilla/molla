@@ -23,9 +23,13 @@
 //! GPU with indirect dispatches that a check pass zeroes once the mean
 //! residual is under the tolerance. [`SphSimulation::step_coupled`] moves
 //! the bodies with the fluid inside the density iterations (strong two-way
-//! coupling): every iteration it hands the fluid's impulse on each body to
-//! a rigid solver the caller gives, and each body's twist that solver
-//! returns moves the body's samples for the next residual.
+//! coupling) under a rigid solver the caller gives, which returns each
+//! body's twist for the fluid's impulse on it. The iterations run on the
+//! GPU, each body moving on a linear prediction of that solver's answer
+//! anchored on one of its answers; the solver is asked once the solve
+//! converges, and the step ends on its answer when the prediction held,
+//! else re-anchors (interface quasi-Newton) and solves again, and after
+//! [`DfsphSettings::coupling_rounds`] asks it every iteration.
 //! `crate::coupling::SphRigid` uses `RigidWorld` as that solver.
 //!
 //! ```rust,ignore
@@ -40,7 +44,7 @@
 
 use crate::compute::Engine;
 use crate::core::{Error, Result};
-use crate::math::{SpatialVector, Vec3};
+use crate::math::{Mat3, SpatialVector, Vec3};
 pub use crate::sph_scene::{
     BOUNDARY_INSET, SphConfig, SphRigidBody, SphWrench, box_tank_walls, surface_box,
     surface_capsule, surface_cylinder, surface_sphere,
@@ -93,6 +97,9 @@ struct Uniforms {
     body_first: u32,
     sample_groups: u32,
     coupled: u32,
+
+    body_limit: f32,
+    limit_pad: [u32; 3],
 }
 
 /// Rigid body state on the GPU; matches `Body` in `sph.wgsl`.
@@ -108,6 +115,35 @@ struct GpuBody {
     dv: [f32; 4],
     dw: [f32; 4],
     range: [u32; 4],
+    held_force: [f32; 4],
+    held_torque: [f32; 4],
+    anchor_force: [f32; 4],
+    anchor_torque: [f32; 4],
+    anchor_vel: [f32; 4],
+    anchor_omega: [f32; 4],
+    /// Response off the anchor: blocks of [`Response`], columns padded to four.
+    response: [[f32; 4]; 12],
+    /// The free body's inverse inertia in world axes, columns padded to four.
+    inverse_inertia: [[f32; 4]; 3],
+    /// Its inverse mass and reach, and the flags of a body found faster
+    /// than [`body_limit`] and of the solve it stopped.
+    free: [f32; 4],
+}
+
+/// Byte offset of a body's anchor and response, which the host rewrites between rounds.
+const BODY_ANCHOR: usize = std::mem::offset_of!(GpuBody, anchor_force);
+
+/// A body's linear response: twist change (linear, angular) per impulse
+/// change (force, torque), row-major.
+type Response = [[f64; 6]; 6];
+
+/// Host state of one coupled body across steps.
+#[derive(Clone, Copy, Debug, Default)]
+struct BodyCoupling {
+    /// The fluid's impulse on the body over the last step.
+    last: SpatialVector,
+    /// Response learned on top of the free body's, in the body's frame.
+    correction: Response,
 }
 
 /// Most rigid bodies in one scene.
@@ -118,8 +154,9 @@ const CTRL_WORDS: usize = 20;
 const CTRL_DONE: usize = 10;
 const CTRL_DENSITY: usize = 11;
 const CTRL_DIVERGENCE: usize = 14;
-/// Byte offset of the indirect arguments over the body samples.
+/// Byte offsets of the indirect arguments over the body samples and the bodies.
 const ARGS_SAMPLES: u64 = 12;
+const ARGS_BODIES: u64 = 24;
 
 /// Pressure solver of an [`SphSimulation`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -146,6 +183,9 @@ pub struct DfsphSettings {
     pub max_divergence_iterations: u32,
     /// Run the divergence-free solve before the non-pressure forces.
     pub divergence_solve: bool,
+    /// Most GPU-side rounds of a coupled density solve before it asks the
+    /// rigid solver every iteration; 0 always asks every iteration.
+    pub coupling_rounds: u32,
 }
 
 impl Default for DfsphSettings {
@@ -157,6 +197,7 @@ impl Default for DfsphSettings {
             max_iterations: 100,
             max_divergence_iterations: 100,
             divergence_solve: true,
+            coupling_rounds: 4,
         }
     }
 }
@@ -172,6 +213,37 @@ pub struct DfsphStats {
     /// Mean compression rate left, as a fraction of `rho0` per second.
     pub divergence_error: f32,
     pub max_divergence_iterations: u32,
+}
+
+/// What the coupled steps did since the scene was set.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CouplingStats {
+    pub steps: u64,
+    /// GPU-side rounds of the density solve.
+    pub rounds: u64,
+    /// Rounds that ran out of density iterations off the prediction and
+    /// started again on half the response.
+    pub restarts: u64,
+    /// Restarted rounds not asked about, a body's load not finite or
+    /// changing its velocity by more than a kernel radius per step on its
+    /// free response.
+    pub refused: u64,
+    /// Density iterations, over every round and the iterations asking every time.
+    pub iterations: u64,
+    /// Steps that ran out of rounds and finished asking every iteration.
+    pub fallbacks: u64,
+    /// Rounds the GPU stopped early, a body's load changing its velocity by
+    /// more than a kernel radius per step on its free response; each is
+    /// also refused.
+    pub stops: u64,
+    /// Density iterations of the stopped rounds.
+    pub stopped_iterations: u64,
+    /// Stopped rounds asked about.
+    pub stops_asked: u64,
+    /// Calls of the rigid solver.
+    pub asks: u64,
+    /// Waits for the bodies' loads from the GPU.
+    pub reads: u64,
 }
 
 /// Compute pipelines of the DFSPH passes.
@@ -195,6 +267,9 @@ struct DfsphPipelines {
     body_probe_divergence: wgpu::ComputePipeline,
     body_sample_change: wgpu::ComputePipeline,
     body_place: wgpu::ComputePipeline,
+    body_hold: wgpu::ComputePipeline,
+    body_respond: wgpu::ComputePipeline,
+    body_clear: wgpu::ComputePipeline,
 }
 
 /// Workgroup counts of one step.
@@ -236,6 +311,7 @@ pub struct SphSimulation {
     dfsph: DfsphPipelines,
     d_kappa: wgpu::Buffer,
     d_kappa_v: wgpu::Buffer,
+    d_kappa_saved: wgpu::Buffer,
     d_ctrl: wgpu::Buffer,
     _dfsph: [wgpu::Buffer; 3],
     b_body: wgpu::Buffer,
@@ -258,6 +334,10 @@ pub struct SphSimulation {
     particle_count: u32,
     bodies: Vec<SphRigidBody>,
     body_starts: Vec<u32>,
+    coupling: Vec<BodyCoupling>,
+    coupling_stats: CouplingStats,
+    /// Density iterations encoded per submission of a GPU-side round.
+    chunk: u32,
 }
 
 impl SphSimulation {
@@ -355,6 +435,9 @@ impl SphSimulation {
             body_probe_divergence: mk("body_probe_divergence"),
             body_sample_change: mk("body_sample_change"),
             body_place: mk("body_place"),
+            body_hold: mk("body_hold"),
+            body_respond: mk("body_respond"),
+            body_clear: mk("body_clear"),
         };
         let pipe_reset = mk("reset_grid");
         let pipe_build = mk("build_grid");
@@ -415,6 +498,7 @@ impl SphSimulation {
         let d_rho_adv = mk_buf("sph.d_rho_adv", n * 4, storage);
         let d_kappa = mk_buf("sph.d_kappa", n * 4, storage);
         let d_kappa_v = mk_buf("sph.d_kappa_v", n * 4, storage);
+        let d_kappa_saved = mk_buf("sph.d_kappa_saved", n * 4, storage);
         let d_err = mk_buf("sph.d_err", n * 4, storage);
         let d_ctrl = mk_buf(
             "sph.d_ctrl",
@@ -522,6 +606,7 @@ impl SphSimulation {
             dfsph,
             d_kappa,
             d_kappa_v,
+            d_kappa_saved,
             d_ctrl,
             _dfsph: [d_factor, d_rho_adv, d_err],
             b_body,
@@ -541,6 +626,9 @@ impl SphSimulation {
             particle_count: 0,
             bodies: Vec::new(),
             body_starts: Vec::new(),
+            coupling: Vec::new(),
+            coupling_stats: CouplingStats::default(),
+            chunk: 8,
         })
     }
 
@@ -691,6 +779,8 @@ impl SphSimulation {
         );
         self.n_fluid = fluid.len() as u32;
         self.particle_count = total as u32;
+        self.coupling = vec![BodyCoupling::default(); bodies.len()];
+        self.coupling_stats = CouplingStats::default();
         self.bodies = bodies;
         self.body_starts = starts;
         Ok(())
@@ -699,6 +789,11 @@ impl SphSimulation {
     /// Number of coupled rigid bodies.
     pub fn body_count(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// What the coupled steps did since the scene was set.
+    pub fn coupling_stats(&self) -> CouplingStats {
+        self.coupling_stats
     }
 
     /// A coupled rigid body.
@@ -746,11 +841,33 @@ impl SphSimulation {
     /// One DFSPH substep of `dt` with every body moved by `rigid`. Given the
     /// fluid's impulse on each body over the step (world axes, at its centre
     /// of mass), `rigid` returns each body's twist at the end of the step
-    /// (world axes, linear at the centre of mass). The density solve asks it
-    /// once per iteration, then once more for the final pressure, whose
-    /// answer the step ends on. Returns the fluid's mean wrench on each body
-    /// over the step from that last call, and keeps the last twists as the
-    /// bodies' velocities.
+    /// (world axes, linear at the centre of mass).
+    ///
+    /// With [`DfsphSettings::coupling_rounds`] above 0, `rigid` is first
+    /// asked for the impulse of the body's last step, the anchor. The
+    /// density solve then runs on the GPU, each body moving on the anchor's
+    /// twist plus its response to the impulse since: its free response from
+    /// [`SphRigidBody::inverse_mass`] and [`SphRigidBody::inverse_inertia`]
+    /// plus what earlier rounds learned. Once the solve converges `rigid`
+    /// is asked for its impulse; when every body's answer is the predicted
+    /// twist to within the sample speed that would change the density next
+    /// to the body by [`DfsphSettings::max_density_error`] over the step,
+    /// the step ends on it. Otherwise the answer becomes the anchor, the
+    /// response takes BFGS's update through both, its twist change damped
+    /// to keep the response positive and left out where a passive body
+    /// could not make it, and the solve runs another round; a
+    /// round that ran out of iterations instead starts again from the
+    /// solve's first pressure on half the response of each body it missed,
+    /// and one that loads a body beyond moving it a kernel radius in the
+    /// step on its free response, or beyond what is finite, is not asked
+    /// about and starts again on half that body's free response; the GPU
+    /// stops such a round at the first iteration that loads a body so.
+    /// Past the last round, keeping what that round taught the response,
+    /// the solve starts again from its first pressure and, as with 0 rounds
+    /// throughout, asks `rigid` every iteration, then once more for the
+    /// final pressure.
+    /// Returns the fluid's mean wrench on each body over the step from the
+    /// last call, and keeps the last twists as the bodies' velocities.
     pub fn step_coupled(
         &mut self,
         engine: &Engine,
@@ -771,47 +888,59 @@ impl SphSimulation {
         self.place_samples(&queue);
         self.clear_boundary_forces(&queue);
         self.write_local(&queue);
-        let g = self.write_uniforms(&queue, dt, true);
-        let mut gpu = self.gpu_bodies();
-        let dt64 = f64::from(dt);
-        let impulse = |held: &[SpatialVector], forces: &[SpatialVector]| -> Vec<SpatialVector> {
-            held.iter()
-                .zip(forces)
-                .map(|(&h, &f)| h + f * dt64)
-                .collect()
+        let step = Step {
+            g: self.write_uniforms(&queue, dt, true),
+            device: &device,
+            queue: &queue,
+            s,
+            dt,
         };
+        self.coupling_stats.steps += 1;
+        let (total, end) = if s.coupling_rounds == 0 {
+            self.step_exact(&step, rigid)?
+        } else {
+            self.step_predicted(&step, rigid)?
+        };
+        for ((body, c), (t, j)) in self
+            .bodies
+            .iter_mut()
+            .zip(&mut self.coupling)
+            .zip(end.iter().zip(&total))
+        {
+            body.linear_velocity = t.linear;
+            body.angular_velocity = t.angular;
+            c.last = *j;
+        }
+        let dt64 = f64::from(dt);
+        Ok(total
+            .iter()
+            .map(|j| SphWrench {
+                force: j.linear * (1.0 / dt64),
+                torque: j.angular * (1.0 / dt64),
+            })
+            .collect())
+    }
+
+    /// The coupled step asking `rigid` every density iteration; returns the
+    /// fluid's impulse on each body and `rigid`'s last answer for it.
+    fn step_exact(
+        &mut self,
+        step: &Step<'_>,
+        rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
+    ) -> Result<(Vec<SpatialVector>, Vec<SpatialVector>)> {
+        let (device, queue, g, s) = (step.device, step.queue, step.g, step.s);
+        let mut gpu = self.gpu_bodies();
 
         // Divergence solve with the bodies on their velocities, then the
         // non-pressure forces: the impulse the bodies hold before the density solve.
         molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
-        self.submit(&device, &queue, |sim, pass| {
-            let p = &sim.dfsph;
-            sim.encode_density(pass, g);
-            run(pass, &p.factor, g.fluid);
-            run(pass, &p.body_sample_change, g.samples);
-            if s.divergence_solve {
-                run(pass, &p.divergence_init, g.fluid);
-                sim.encode_solve(
-                    pass,
-                    [
-                        &p.accel_divergence,
-                        &p.divergence_update,
-                        &p.check_divergence,
-                    ],
-                    s.max_divergence_iterations.max(1),
-                );
-                run(pass, &p.accel_divergence, g.fluid);
-                run(pass, &p.reaction_divergence, g.boundary);
-                run(pass, &p.body_probe_divergence, g.samples);
-                run(pass, &p.body_sum, g.bodies);
-                run(pass, &p.kick, g.fluid);
-            }
-            run(pass, &sim.pipe_forces, g.particles);
-            run(pass, &p.body_sum, g.bodies);
-            run(pass, &p.kick, g.fluid);
-        });
-        let (forces, _) = self.read_loads(&device, &queue)?;
-        let held = impulse(&vec![SpatialVector::ZERO; forces.len()], &forces);
+        self.submit(device, queue, |sim, pass| sim.encode_held(pass, g, s));
+        let (bodies, ..) = self.read_bodies(device, queue)?;
+        let held = impulse(
+            &vec![SpatialVector::ZERO; bodies.len()],
+            &loads(&bodies),
+            step.dt,
+        );
         let base = self.ask(rigid, &held)?;
         for (b, t) in gpu.iter_mut().zip(&base) {
             b.vel = vec4(t.linear);
@@ -820,7 +949,7 @@ impl SphSimulation {
 
         // Density solve, asking `rigid` for the bodies' response every iteration.
         molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
-        self.submit(&device, &queue, |sim, pass| {
+        self.submit(device, queue, |sim, pass| {
             let p = &sim.dfsph;
             run(pass, &p.body_place, g.samples);
             run(pass, &p.density_init, g.fluid);
@@ -829,20 +958,48 @@ impl SphSimulation {
             pass.set_bind_group(3, &sim.bg_dfsph, &[]);
             sim.encode_pressure(pass, g);
         });
-        let mut last = None;
-        for _ in 0..=s.max_iterations {
-            let (forces, done) = self.read_loads(&device, &queue)?;
+        let (bodies, done, _) = self.read_bodies(device, queue)?;
+        let exact = Exact {
+            held: &held,
+            base: &base,
+            gpu,
+        };
+        let pressure = self.iterate_exact(step, rigid, exact, loads(&bodies), done, None)?;
+        self.submit_final(step);
+        let total = impulse(&held, &pressure, step.dt);
+        let end = self.ask(rigid, &total)?;
+        Ok((total, end))
+    }
+
+    /// Density iterations from `pressure`, the load the current pressure
+    /// puts on each body, until the solve has converged: each asks `rigid`
+    /// for the twists for the held impulse plus the pressure's, or takes
+    /// `answer` for the first, and moves the samples by their change over
+    /// the base. Returns the converged pressure's loads.
+    fn iterate_exact(
+        &mut self,
+        step: &Step<'_>,
+        rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
+        mut exact: Exact<'_>,
+        mut pressure: Vec<SpatialVector>,
+        mut done: bool,
+        mut answer: Option<Vec<SpatialVector>>,
+    ) -> Result<Vec<SpatialVector>> {
+        let (device, queue, g) = (step.device, step.queue, step.g);
+        for _ in 0..=step.s.max_iterations {
             if done {
-                last = Some(forces);
                 break;
             }
-            let twists = self.ask(rigid, &impulse(&held, &forces))?;
-            for ((b, t), o) in gpu.iter_mut().zip(&twists).zip(&base) {
+            let twists = match answer.take() {
+                Some(twists) => twists,
+                None => self.ask(rigid, &impulse(exact.held, &pressure, step.dt))?,
+            };
+            for ((b, t), o) in exact.gpu.iter_mut().zip(&twists).zip(exact.base) {
                 b.dv = vec4(t.linear - o.linear);
                 b.dw = vec4(t.angular - o.angular);
             }
-            molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
-            self.submit(&device, &queue, |sim, pass| {
+            molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&exact.gpu));
+            self.submit(device, queue, |sim, pass| {
                 let p = &sim.dfsph;
                 pass.set_pipeline(&p.body_sample_change);
                 pass.dispatch_workgroups_indirect(&sim.d_ctrl, ARGS_SAMPLES);
@@ -853,40 +1010,307 @@ impl SphSimulation {
                 pass.set_bind_group(3, &sim.bg_dfsph, &[]);
                 sim.encode_pressure(pass, g);
             });
+            let (bodies, converged, iterations) = self.read_bodies(device, queue)?;
+            pressure = loads(&bodies);
+            done = converged;
+            if done {
+                self.coupling_stats.iterations += u64::from(iterations);
+            }
         }
-        let forces = match last {
-            Some(forces) => forces,
-            None => self.read_loads(&device, &queue)?.0,
-        };
+        Ok(pressure)
+    }
 
-        // The final pressure's impulse, read with the converged flag, and the fluid's position update.
-        self.submit(&device, &queue, |sim, pass| {
+    /// The coupled step on the GPU-side prediction, in rounds; returns the
+    /// fluid's impulse on each body and `rigid`'s last answer for it.
+    fn step_predicted(
+        &mut self,
+        step: &Step<'_>,
+        rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
+    ) -> Result<(Vec<SpatialVector>, Vec<SpatialVector>)> {
+        let (device, queue, g, s) = (step.device, step.queue, step.g, step.s);
+        let h = f64::from(self.cfg.h);
+        let reach: Vec<f64> = self.bodies.iter().map(|b| self.reach(b)).collect();
+        let tolerance = f64::from(s.max_density_error) * h / f64::from(step.dt);
+        let limit = body_limit(self.cfg.h, step.dt);
+        let mut response: Vec<Response> = self
+            .bodies
+            .iter()
+            .zip(&self.coupling)
+            .map(|(b, c)| add_response(&free_response(b), &resumed(b, &c.correction)))
+            .collect();
+        let mut anchor: Vec<SpatialVector> = self.coupling.iter().map(|c| c.last).collect();
+        let mut answer = self.ask(rigid, &anchor)?;
+        let mut gpu = self.gpu_bodies();
+        for (k, b) in gpu.iter_mut().enumerate() {
+            set_anchor(b, anchor[k], answer[k], &response[k]);
+        }
+
+        // Divergence solve and non-pressure forces, the held impulse and the
+        // samples on its predicted twist, the first pressure kept, then the
+        // first round's iterations.
+        molla_core::gpu_write_buffer!(queue, &self.b_body, 0, bytemuck::cast_slice(&gpu));
+        let chunk = self.chunk;
+        self.submit(device, queue, |sim, pass| {
+            let p = &sim.dfsph;
+            sim.encode_held(pass, g, s);
+            run(pass, &p.body_hold, g.bodies);
+            run(pass, &p.body_place, g.samples);
+            run(pass, &p.density_init, g.fluid);
+        });
+        self.keep_kappa(device, queue, true);
+        self.submit(device, queue, |sim, pass| {
+            sim.encode_pressure(pass, g);
+            sim.encode_round(pass, g, chunk, true);
+        });
+        self.coupling_stats.rounds += 1;
+        let mut round = 1;
+        let mut encoded = chunk;
+        loop {
+            let (bodies, done, iterations) = self.read_bodies(device, queue)?;
+            if !done {
+                if encoded >= s.max_iterations {
+                    return Err(Error::Solver(
+                        "step_coupled: the density solve never stopped".into(),
+                    ));
+                }
+                self.submit(device, queue, |sim, pass| {
+                    sim.encode_round(pass, g, chunk, false)
+                });
+                encoded += chunk;
+                continue;
+            }
+            self.coupling_stats.iterations += u64::from(iterations);
+            let held: Vec<SpatialVector> = bodies.iter().map(held_impulse).collect();
+            let pressure = loads(&bodies);
+            let total = impulse(&held, &pressure, step.dt);
+
+            // A round the GPU stopped, or that loads a body beyond what is
+            // finite or beyond moving it a kernel radius per step on its
+            // free response, is not asked about, and each such body goes to
+            // half its free response.
+            let stopped: Vec<bool> = bodies.iter().map(|b| b.free[3] != 0.0).collect();
+            if stopped.contains(&true) {
+                self.coupling_stats.stops += 1;
+                self.coupling_stats.stopped_iterations += u64::from(iterations);
+            }
+            let wild: Vec<bool> = (0..total.len())
+                .map(|k| {
+                    let speed = respond(&free_response(&self.bodies[k]), total[k]);
+                    let fast = speed.linear.length() + speed.angular.length() * reach[k];
+                    refuse(stopped[k], fast, limit)
+                })
+                .collect();
+            let tame = !wild.contains(&true);
+            let stalled = iterations >= s.max_iterations || !tame;
+            if !stalled {
+                self.chunk = next_chunk(iterations, s);
+            }
+            let twists = if tame {
+                self.coupling_stats.stops_asked += u64::from(stopped.contains(&true));
+                self.ask(rigid, &total)?
+            } else {
+                self.coupling_stats.refused += 1;
+                for k in (0..total.len()).filter(|&k| wild[k]) {
+                    response[k] = free_response(&self.bodies[k]).map(|row| row.map(|x| 0.5 * x));
+                }
+                answer.clone()
+            };
+            let missed: Vec<f64> = (0..total.len())
+                .map(|k| {
+                    let miss = twists[k] - predict(anchor[k], answer[k], &response[k], total[k]);
+                    miss.linear.length() + miss.angular.length() * reach[k]
+                })
+                .map(|m| if tame { m } else { f64::INFINITY })
+                .collect();
+            let off = missed.iter().copied().fold(0.0, f64::max);
+            if off <= tolerance {
+                self.submit_final(step);
+                self.learn(&response);
+                return Ok((total, twists));
+            }
+
+            // What the round teaches the response: half of it for each body
+            // a stalled round missed, else the twist change from the anchor
+            // to the answer, which becomes the anchor.
+            for k in 0..total.len() {
+                if stalled {
+                    if tame && missed[k] > tolerance {
+                        response[k] = response[k].map(|row| row.map(|x| 0.5 * x));
+                    }
+                } else {
+                    reanchor(
+                        &self.bodies[k],
+                        &mut response[k],
+                        (&mut anchor[k], &mut answer[k]),
+                        total[k],
+                        twists[k],
+                    );
+                }
+            }
+            if round >= s.coupling_rounds {
+                self.coupling_stats.fallbacks += 1;
+                self.learn(&response);
+                let base: Vec<SpatialVector> = bodies.iter().map(body_twist).collect();
+                let mut mirror = bodies;
+                for b in &mut mirror {
+                    b.force = [0.0; 4];
+                    b.torque = [0.0; 4];
+                }
+                self.keep_kappa(device, queue, false);
+                self.submit(device, queue, |sim, pass| {
+                    run(pass, &sim.dfsph.body_clear, g.bodies);
+                    pass.set_bind_group(3, &sim.bg_dfsph_ctrl, &[]);
+                    run(pass, &sim.dfsph.begin, 1);
+                    pass.set_bind_group(3, &sim.bg_dfsph, &[]);
+                    sim.encode_pressure(pass, g);
+                });
+                let (first, ..) = self.read_bodies(device, queue)?;
+                let exact = Exact {
+                    held: &held,
+                    base: &base,
+                    gpu: mirror,
+                };
+                let pressure =
+                    self.iterate_exact(step, rigid, exact, loads(&first), false, None)?;
+                self.submit_final(step);
+                let total = impulse(&held, &pressure, step.dt);
+                let end = self.ask(rigid, &total)?;
+                return Ok((total, end));
+            }
+
+            // A stalled round starts again from the first pressure; otherwise
+            // the solve runs again from the new anchor.
+            let size = std::mem::size_of::<GpuBody>();
+            for k in 0..total.len() {
+                set_anchor(&mut gpu[k], anchor[k], answer[k], &response[k]);
+                molla_core::gpu_write_buffer!(
+                    queue,
+                    &self.b_body,
+                    (k * size + BODY_ANCHOR) as u64,
+                    &bytemuck::bytes_of(&gpu[k])[BODY_ANCHOR..]
+                );
+            }
+            if stalled {
+                self.coupling_stats.restarts += 1;
+                self.keep_kappa(device, queue, false);
+            }
+            self.submit(device, queue, |sim, pass| {
+                if stalled {
+                    run(pass, &sim.dfsph.body_clear, g.bodies);
+                    sim.encode_pressure(pass, g);
+                }
+                sim.encode_round(pass, g, chunk, true)
+            });
+            self.coupling_stats.rounds += 1;
+            round += 1;
+            encoded = chunk;
+        }
+    }
+
+    /// Copy the density solve's pressure stiffness into its kept copy, or back.
+    fn keep_kappa(&self, device: &wgpu::Device, queue: &wgpu::Queue, keep: bool) {
+        let bytes = u64::from(self.n_fluid) * 4;
+        if bytes == 0 {
+            return;
+        }
+        let (from, to) = if keep {
+            (&self.d_kappa, &self.d_kappa_saved)
+        } else {
+            (&self.d_kappa_saved, &self.d_kappa)
+        };
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("molla::sph keep_kappa"),
+        });
+        encoder.copy_buffer_to_buffer(from, 0, to, 0, bytes);
+        queue.submit(std::iter::once(encoder.finish()));
+    }
+
+    /// Keep what the rounds learned of each body's response over its free one.
+    fn learn(&mut self, response: &[Response]) {
+        for ((c, body), w) in self.coupling.iter_mut().zip(&self.bodies).zip(response) {
+            c.correction = carried(body, w);
+        }
+    }
+
+    /// The divergence solve with the bodies on their velocities and the
+    /// non-pressure forces, each body's load from both summed.
+    fn encode_held(&self, pass: &mut wgpu::ComputePass<'_>, g: Groups, s: DfsphSettings) {
+        let p = &self.dfsph;
+        self.encode_density(pass, g);
+        run(pass, &p.factor, g.fluid);
+        run(pass, &p.body_sample_change, g.samples);
+        if s.divergence_solve {
+            run(pass, &p.divergence_init, g.fluid);
+            self.encode_solve(
+                pass,
+                [
+                    &p.accel_divergence,
+                    &p.divergence_update,
+                    &p.check_divergence,
+                ],
+                s.max_divergence_iterations.max(1),
+            );
+            run(pass, &p.accel_divergence, g.fluid);
+            run(pass, &p.reaction_divergence, g.boundary);
+            run(pass, &p.body_probe_divergence, g.samples);
+            run(pass, &p.body_sum, g.bodies);
+            run(pass, &p.kick, g.fluid);
+        }
+        run(pass, &self.pipe_forces, g.particles);
+        run(pass, &p.body_sum, g.bodies);
+        run(pass, &p.kick, g.fluid);
+    }
+
+    /// `iterations` density iterations, each body moving on its predicted
+    /// twist, stopping once the solve converges, then the converged
+    /// pressure's load on each body; `begin` starts a new solve.
+    fn encode_round(
+        &self,
+        pass: &mut wgpu::ComputePass<'_>,
+        g: Groups,
+        iterations: u32,
+        begin: bool,
+    ) {
+        let p = &self.dfsph;
+        let args = &self.d_ctrl;
+        if begin {
+            pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);
+            run(pass, &p.begin, 1);
+            pass.set_bind_group(3, &self.bg_dfsph, &[]);
+        }
+        for _ in 0..iterations {
+            indirect(pass, &p.body_respond, args, ARGS_BODIES);
+            indirect(pass, &p.body_sample_change, args, ARGS_SAMPLES);
+            indirect(pass, &p.density_update, args, 0);
+            pass.set_bind_group(3, &self.bg_dfsph_ctrl, &[]);
+            run(pass, &p.check_density, 1);
+            pass.set_bind_group(3, &self.bg_dfsph, &[]);
+            indirect(pass, &p.accel_density, args, 0);
+            indirect(pass, &p.body_probe_density, args, ARGS_SAMPLES);
+            indirect(pass, &p.body_sum, args, ARGS_BODIES);
+        }
+        run(pass, &p.body_clear, g.bodies);
+        self.encode_pressure(pass, g);
+    }
+
+    /// The final pressure's reaction on the boundary, and the fluid's position update.
+    fn submit_final(&self, step: &Step<'_>) {
+        let g = step.g;
+        self.submit(step.device, step.queue, |sim, pass| {
             let p = &sim.dfsph;
             run(pass, &p.reaction_density, g.boundary);
             run(pass, &sim.pipe_integrate, g.particles);
             run(pass, &p.store, g.fluid);
         });
-        let total = impulse(&held, &forces);
-        let end = self.ask(rigid, &total)?;
-        for (body, t) in self.bodies.iter_mut().zip(&end) {
-            body.linear_velocity = t.linear;
-            body.angular_velocity = t.angular;
-        }
-        Ok(total
-            .iter()
-            .map(|j| SphWrench {
-                force: j.linear * (1.0 / dt64),
-                torque: j.angular * (1.0 / dt64),
-            })
-            .collect())
     }
 
     /// `rigid`'s twists for `impulses`, one finite twist per body.
     fn ask(
-        &self,
+        &mut self,
         rigid: &mut dyn FnMut(&[SpatialVector]) -> Result<Vec<SpatialVector>>,
         impulses: &[SpatialVector],
     ) -> Result<Vec<SpatialVector>> {
+        self.coupling_stats.asks += 1;
         let twists = rigid(impulses)?;
         if twists.len() != self.bodies.len() {
             return Err(Error::Solver(format!(
@@ -936,16 +1360,32 @@ impl SphSimulation {
             .zip(&self.body_starts)
             .map(|(body, &start)| {
                 let q = body.pose.rotation;
+                let w = free_response(body);
                 GpuBody {
                     com: vec4(body.com),
                     rot: [q.x as f32, q.y as f32, q.z as f32, q.w as f32],
                     vel: vec4(body.linear_velocity),
                     omega: vec4(body.angular_velocity),
                     range: [start, body.samples.len() as u32, 0, 0],
+                    inverse_inertia: std::array::from_fn(|c| {
+                        [
+                            w[3][3 + c] as f32,
+                            w[4][3 + c] as f32,
+                            w[5][3 + c] as f32,
+                            0.0,
+                        ]
+                    }),
+                    free: [body.inverse_mass as f32, self.reach(body) as f32, 0.0, 0.0],
                     ..GpuBody::default()
                 }
             })
             .collect()
+    }
+
+    /// Distance from `body`'s centre of mass to its farthest sample, at
+    /// least a kernel radius.
+    fn reach(&self, body: &SphRigidBody) -> f64 {
+        body_reach(body).max(f64::from(self.cfg.h))
     }
 
     /// Upload every body sample's offset from its body's centre of mass.
@@ -969,17 +1409,18 @@ impl SphSimulation {
         }
     }
 
-    /// Every body's summed fluid force and torque, and whether the running
-    /// solve has stopped.
-    fn read_loads(
-        &self,
+    /// Every body as the GPU holds it, whether the running density solve
+    /// has stopped, and its iterations so far.
+    fn read_bodies(
+        &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-    ) -> Result<(Vec<SpatialVector>, bool)> {
+    ) -> Result<(Vec<GpuBody>, bool, u32)> {
+        self.coupling_stats.reads += 1;
         let bytes = (self.bodies.len() * std::mem::size_of::<GpuBody>()) as u64;
         let words = (CTRL_WORDS * 4) as u64;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("molla::sph read_loads"),
+            label: Some("molla::sph read_bodies"),
         });
         encoder.copy_buffer_to_buffer(&self.b_body, 0, &self.stage_body, 0, bytes);
         encoder.copy_buffer_to_buffer(&self.d_ctrl, 0, &self.stage_ctrl, 0, words);
@@ -988,17 +1429,13 @@ impl SphSimulation {
             device,
             [(&self.stage_ctrl, words), (&self.stage_body, bytes)],
         )?;
-        let done = bytemuck::cast_slice::<u8, u32>(&ctrl)[CTRL_DONE] != 0;
+        let words = bytemuck::cast_slice::<u8, u32>(&ctrl);
+        let (done, iterations) = (words[CTRL_DONE] != 0, words[CTRL_DENSITY]);
         let gpu: Vec<GpuBody> = bytemuck::cast_slice(&body).to_vec();
         drop((ctrl, body));
         self.stage_ctrl.unmap();
         self.stage_body.unmap();
-        let v = |a: [f32; 4]| Vec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]));
-        let loads = gpu
-            .iter()
-            .map(|b| SpatialVector::new(v(b.force), v(b.torque)))
-            .collect();
-        Ok((loads, done))
+        Ok((gpu, done, iterations))
     }
 
     /// Zero the per-sample force sums.
@@ -1162,6 +1599,8 @@ impl SphSimulation {
             body_first,
             sample_groups: groups.samples,
             coupled: u32::from(coupled),
+            body_limit: body_limit(self.cfg.h, dt) as f32,
+            limit_pad: [0; 3],
         };
         molla_core::gpu_write_buffer!(queue, &self.uniform_buf, 0, bytemuck::bytes_of(&uniforms));
         groups
@@ -1344,6 +1783,16 @@ impl SphSimulation {
     }
 }
 
+fn indirect(
+    pass: &mut wgpu::ComputePass<'_>,
+    pipeline: &wgpu::ComputePipeline,
+    args: &wgpu::Buffer,
+    offset: u64,
+) {
+    pass.set_pipeline(pipeline);
+    pass.dispatch_workgroups_indirect(args, offset);
+}
+
 fn run(pass: &mut wgpu::ComputePass<'_>, pipeline: &wgpu::ComputePipeline, groups: u32) {
     pass.set_pipeline(pipeline);
     pass.dispatch_workgroups(groups, 1, 1);
@@ -1351,6 +1800,259 @@ fn run(pass: &mut wgpu::ComputePass<'_>, pipeline: &wgpu::ComputePipeline, group
 
 fn vec4(v: Vec3) -> [f32; 4] {
     [v.x as f32, v.y as f32, v.z as f32, 0.0]
+}
+
+fn vec3(a: [f32; 4]) -> Vec3 {
+    Vec3::new(f64::from(a[0]), f64::from(a[1]), f64::from(a[2]))
+}
+
+/// What one coupled step runs with.
+struct Step<'a> {
+    device: &'a wgpu::Device,
+    queue: &'a wgpu::Queue,
+    g: Groups,
+    s: DfsphSettings,
+    dt: f32,
+}
+
+/// A density solve asking the rigid solver every iteration.
+struct Exact<'a> {
+    /// Impulse each body holds before the density solve.
+    held: &'a [SpatialVector],
+    /// Twist each body's samples were placed on.
+    base: &'a [SpatialVector],
+    /// The bodies as the GPU holds them, force cleared.
+    gpu: Vec<GpuBody>,
+}
+
+/// Each body's summed load from the pressure, force and torque.
+fn loads(bodies: &[GpuBody]) -> Vec<SpatialVector> {
+    bodies
+        .iter()
+        .map(|b| SpatialVector::new(vec3(b.force), vec3(b.torque)))
+        .collect()
+}
+
+fn held_impulse(b: &GpuBody) -> SpatialVector {
+    SpatialVector::new(vec3(b.held_force), vec3(b.held_torque))
+}
+
+fn body_twist(b: &GpuBody) -> SpatialVector {
+    SpatialVector::new(vec3(b.vel), vec3(b.omega))
+}
+
+/// `held` plus `loads` over `dt`, per body.
+fn impulse(held: &[SpatialVector], loads: &[SpatialVector], dt: f32) -> Vec<SpatialVector> {
+    let dt = f64::from(dt);
+    held.iter().zip(loads).map(|(&h, &f)| h + f * dt).collect()
+}
+
+/// Farthest sample from the body's centre of mass.
+fn body_reach(body: &SphRigidBody) -> f64 {
+    body.world_samples()
+        .map(|(p, _)| (p - body.com).length())
+        .fold(0.0, f64::max)
+}
+
+/// Whether a round is not asked about for a body: the GPU `stopped` it, or
+/// its load moves the body at `fast` on its free response, beyond `limit`
+/// or beyond what is finite.
+fn refuse(stopped: bool, fast: f64, limit: f64) -> bool {
+    stopped || !fast.is_finite() || fast > limit
+}
+
+/// Fastest a coupled round may move a body on its free response: a kernel
+/// radius `h` per step `dt`.
+fn body_limit(h: f32, dt: f32) -> f64 {
+    f64::from(h) / f64::from(dt)
+}
+
+/// The free body's response: inverse mass, and inverse inertia in world axes.
+fn free_response(body: &SphRigidBody) -> Response {
+    let r = Mat3::from_quat(body.pose.rotation);
+    let inertia = r * body.inverse_inertia * r.transpose();
+    let mut w = [[0.0; 6]; 6];
+    for i in 0..3 {
+        w[i][i] = body.inverse_mass;
+        for j in 0..3 {
+            w[3 + i][3 + j] = inertia.col(j)[i];
+        }
+    }
+    w
+}
+
+fn add_response(a: &Response, b: &Response) -> Response {
+    std::array::from_fn(|i| std::array::from_fn(|j| a[i][j] + b[i][j]))
+}
+
+fn six(v: SpatialVector) -> [f64; 6] {
+    [
+        v.linear.x,
+        v.linear.y,
+        v.linear.z,
+        v.angular.x,
+        v.angular.y,
+        v.angular.z,
+    ]
+}
+
+fn respond(w: &Response, j: SpatialVector) -> SpatialVector {
+    let x = six(j);
+    let y: [f64; 6] = std::array::from_fn(|i| (0..6).map(|k| w[i][k] * x[k]).sum());
+    SpatialVector::new(Vec3::new(y[0], y[1], y[2]), Vec3::new(y[3], y[4], y[5]))
+}
+
+fn work(a: SpatialVector, b: SpatialVector) -> f64 {
+    a.linear.dot(b.linear) + a.angular.dot(b.angular)
+}
+
+/// `w` with each 3x3 block turned by `r`.
+fn turn(w: &Response, r: Mat3) -> Response {
+    let mut out = [[0.0; 6]; 6];
+    for (bi, bj) in [(0, 0), (0, 3), (3, 0), (3, 3)] {
+        let block = Mat3::from_cols_array_2d(&std::array::from_fn(|j| {
+            std::array::from_fn(|i| w[bi + i][bj + j])
+        }));
+        let t = r * block * r.transpose();
+        for i in 0..3 {
+            for j in 0..3 {
+                out[bi + i][bj + j] = t.col(j)[i];
+            }
+        }
+    }
+    out
+}
+
+/// The body's response `w` over its free one, in the body's frame.
+fn carried(body: &SphRigidBody, w: &Response) -> Response {
+    let free = free_response(body);
+    let over = std::array::from_fn(|i| std::array::from_fn(|j| w[i][j] - free[i][j]));
+    turn(&over, Mat3::from_quat(body.pose.rotation).transpose())
+}
+
+/// A correction kept by [`carried`], back in world axes at the body's pose.
+fn resumed(body: &SphRigidBody, correction: &Response) -> Response {
+    turn(correction, Mat3::from_quat(body.pose.rotation))
+}
+
+/// The twist `w` predicts for the impulse `j`, from the anchor impulse
+/// `anchor` and its answer `answer`.
+fn predict(
+    anchor: SpatialVector,
+    answer: SpatialVector,
+    w: &Response,
+    j: SpatialVector,
+) -> SpatialVector {
+    answer + respond(w, j - anchor)
+}
+
+/// Teach `w` the answer `twist` to the impulse `j` from the anchor and its
+/// answer, then make them the anchor and its answer.
+fn reanchor(
+    body: &SphRigidBody,
+    w: &mut Response,
+    (anchor, answer): (&mut SpatialVector, &mut SpatialVector),
+    j: SpatialVector,
+    twist: SpatialVector,
+) {
+    teach(body, w, j - *anchor, twist - *answer);
+    *anchor = j;
+    *answer = twist;
+}
+
+/// Teach `w` the twist change `dt` for the impulse change `dj`, and say
+/// whether it learned. A `w` with no response along `dj` first takes
+/// [`seed`]'s. A change doing less work than a fifth of what `w` does along
+/// `dj` is moved toward `w`'s own to that fifth (Powell's damping); one
+/// whose kinetic energy on the body's free mass is above twice that work,
+/// or for a body with no free response one doing no positive work, is one
+/// no passive body makes and teaches nothing.
+fn teach(body: &SphRigidBody, w: &mut Response, dj: SpatialVector, dt: SpatialVector) -> bool {
+    if !(work(dj, respond(w, dj)) > 0.0) {
+        seed(w, dj, dt);
+    }
+    let own = respond(w, dj);
+    let (along, done) = (work(dj, own), work(dj, dt));
+    let dt = if done < 0.2 * along {
+        let theta = 0.8 * along / (along - done);
+        dt * theta + own * (1.0 - theta)
+    } else {
+        dt
+    };
+    let done = work(dj, dt);
+    if !(done > 0.0) || kinetic(body, dt).is_some_and(|made| made > 2.0 * done) {
+        return false;
+    }
+    secant(w, dj, dt);
+    true
+}
+
+/// Each linear and angular block of `w` gains the multiple of the identity
+/// doing the work of `dt` along `dj` in it, where that is positive (Shanno
+/// and Phua's start).
+fn seed(w: &mut Response, dj: SpatialVector, dt: SpatialVector) {
+    for (b, (j, t)) in [(dj.linear, dt.linear), (dj.angular, dt.angular)]
+        .into_iter()
+        .enumerate()
+    {
+        let scale = j.dot(t) / j.length_squared();
+        if scale > 0.0 {
+            for i in 3 * b..3 * b + 3 {
+                w[i][i] += scale;
+            }
+        }
+    }
+}
+
+/// Twice the kinetic energy of the twist `t` on the body's free mass, for a
+/// body with one.
+fn kinetic(body: &SphRigidBody, t: SpatialVector) -> Option<f64> {
+    if body.inverse_mass <= 0.0 || body.inverse_inertia.determinant() <= 0.0 {
+        return None;
+    }
+    let r = Mat3::from_quat(body.pose.rotation);
+    let inertia = r * body.inverse_inertia.inverse() * r.transpose();
+    Some(t.linear.length_squared() / body.inverse_mass + t.angular.dot(inertia * t.angular))
+}
+
+/// BFGS's update of `w` to map the impulse change `dj` to the twist change
+/// `dt`: `w`'s response along `dj` swapped for `dt`'s. Symmetric positive
+/// semidefinite `w` with a response along `dj` stays so for `dj·dt > 0`,
+/// and definite stays definite.
+fn secant(w: &mut Response, dj: SpatialVector, dt: SpatialVector) {
+    let (wy, s) = (respond(w, dj), six(dt));
+    let (along, done) = (work(dj, wy), work(dj, dt));
+    let wy = six(wy);
+    for (i, row) in w.iter_mut().enumerate() {
+        for (j, x) in row.iter_mut().enumerate() {
+            *x += s[i] * s[j] / done - wy[i] * wy[j] / along;
+        }
+    }
+}
+
+/// Write the anchor and response into a GPU body.
+fn set_anchor(b: &mut GpuBody, j: SpatialVector, t: SpatialVector, w: &Response) {
+    b.anchor_force = vec4(j.linear);
+    b.anchor_torque = vec4(j.angular);
+    b.anchor_vel = vec4(t.linear);
+    b.anchor_omega = vec4(t.angular);
+    for (block, (r, c)) in [(0, 0), (0, 3), (3, 0), (3, 3)].into_iter().enumerate() {
+        for col in 0..3 {
+            b.response[block * 3 + col] = [
+                w[r][c + col] as f32,
+                w[r + 1][c + col] as f32,
+                w[r + 2][c + col] as f32,
+                0.0,
+            ];
+        }
+    }
+}
+
+/// Iterations to encode per submission of a round after one took `iterations`.
+fn next_chunk(iterations: u32, s: DfsphSettings) -> u32 {
+    (iterations + iterations / 2 + 2)
+        .max(s.min_iterations + 1)
+        .min(s.max_iterations.max(1))
 }
 
 fn read_vec4(
@@ -1430,5 +2132,311 @@ fn buffer_entry(binding: u32, buf: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: buf.as_entire_binding(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Quat;
+
+    #[test]
+    fn a_round_the_gpu_stopped_is_refused_whatever_its_load() {
+        assert!(refuse(true, 0.0, 1.0));
+        assert!(!refuse(false, 1.0, 1.0));
+        assert!(refuse(false, 1.0 + 1e-12, 1.0));
+        assert!(refuse(false, f64::NAN, 1.0));
+        assert!(refuse(false, f64::INFINITY, 1.0));
+    }
+
+    #[test]
+    fn the_shader_validates_and_lays_out_bodies_and_uniforms_as_the_host() {
+        let module = naga::front::wgsl::parse_str(include_str!("../shaders/sph.wgsl"))
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string("sph.wgsl")));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::empty(),
+        )
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+        let layout = |name: &str| {
+            let (_, ty) = module
+                .types
+                .iter()
+                .find(|(_, t)| t.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no {name} in sph.wgsl"));
+            let naga::TypeInner::Struct { members, span } = &ty.inner else {
+                panic!("{name} is not a struct");
+            };
+            let offsets: std::collections::HashMap<String, usize> = members
+                .iter()
+                .map(|m| (m.name.clone().unwrap_or_default(), m.offset as usize))
+                .collect();
+            (offsets, *span as usize)
+        };
+        let (body, span) = layout("Body");
+        assert_eq!(span, std::mem::size_of::<GpuBody>());
+        for (name, offset) in [
+            ("anchor_force", std::mem::offset_of!(GpuBody, anchor_force)),
+            ("vel_force", std::mem::offset_of!(GpuBody, response)),
+            (
+                "inverse_inertia",
+                std::mem::offset_of!(GpuBody, inverse_inertia),
+            ),
+            ("free", std::mem::offset_of!(GpuBody, free)),
+        ] {
+            assert_eq!(body[name], offset, "Body.{name}");
+        }
+        let (uniforms, span) = layout("Uniforms");
+        assert_eq!(span, std::mem::size_of::<Uniforms>());
+        assert_eq!(
+            uniforms["body_limit"],
+            std::mem::offset_of!(Uniforms, body_limit)
+        );
+    }
+
+    fn body() -> SphRigidBody {
+        let mut body = SphRigidBody::new(vec![Vec3::new(0.1, 0.0, 0.0)]);
+        body.inverse_mass = 0.5;
+        body.inverse_inertia = Mat3::from_diagonal(Vec3::new(40.0, 20.0, 10.0));
+        body.pose.rotation = Quat::from_rotation_y(0.7) * Quat::from_rotation_x(0.3);
+        body
+    }
+
+    fn twist(values: [f64; 6]) -> SpatialVector {
+        SpatialVector::new(
+            Vec3::new(values[0], values[1], values[2]),
+            Vec3::new(values[3], values[4], values[5]),
+        )
+    }
+
+    fn close(a: SpatialVector, b: SpatialVector) -> bool {
+        (a.linear - b.linear).length() + (a.angular - b.angular).length()
+            <= 1e-12 * (1.0 + b.linear.length() + b.angular.length())
+    }
+
+    fn scaled(w: &Response, by: f64) -> Response {
+        w.map(|row| row.map(|x| x * by))
+    }
+
+    /// Broyden's update with the torque impulse unscaled, the response
+    /// learned before BFGS's.
+    fn broyden(w: &mut Response, dj: SpatialVector, dt: SpatialVector) {
+        let (miss, d) = (six(dt - respond(w, dj)), six(dj));
+        let norm = work(dj, dj);
+        for (i, row) in w.iter_mut().enumerate() {
+            for (j, x) in row.iter_mut().enumerate() {
+                *x += miss[i] * d[j] / norm;
+            }
+        }
+    }
+
+    /// The lower Cholesky factor of a symmetric positive definite `w`.
+    fn cholesky(w: &Response) -> Option<Response> {
+        let size = w.iter().flatten().fold(0.0_f64, |m, x| m.max(x.abs()));
+        if (0..6).any(|i| (0..6).any(|j| (w[i][j] - w[j][i]).abs() > 1e-9 * size)) {
+            return None;
+        }
+        let mut l = [[0.0; 6]; 6];
+        for i in 0..6 {
+            for j in 0..=i {
+                let sum: f64 = (0..j).map(|k| l[i][k] * l[j][k]).sum();
+                if i == j {
+                    let d = w[i][i] - sum;
+                    if !(d > 0.0) {
+                        return None;
+                    }
+                    l[i][i] = d.sqrt();
+                } else {
+                    l[i][j] = (w[i][j] - sum) / l[j][j];
+                }
+            }
+        }
+        Some(l)
+    }
+
+    /// `tr(A⁻¹W) - ln det(A⁻¹W)` for the body's free response `A`: 6 at
+    /// `W = A`, more for any other positive definite `W`.
+    fn psi(body: &SphRigidBody, w: &Response) -> f64 {
+        let Some(l) = cholesky(w) else {
+            return f64::INFINITY;
+        };
+        let r = Mat3::from_quat(body.pose.rotation);
+        let inertia = r * body.inverse_inertia.inverse() * r.transpose();
+        let mut inverse = [[0.0; 6]; 6];
+        for i in 0..3 {
+            inverse[i][i] = 1.0 / body.inverse_mass;
+            for j in 0..3 {
+                inverse[3 + i][3 + j] = inertia.col(j)[i];
+            }
+        }
+        let trace: f64 = (0..6)
+            .map(|i| (0..6).map(|j| inverse[i][j] * w[j][i]).sum::<f64>())
+            .sum();
+        let free = free_response(body);
+        let log_det = |l: &Response| (0..6).map(|i| 2.0 * l[i][i].ln()).sum::<f64>();
+        trace - log_det(&l) + log_det(&cholesky(&free).unwrap())
+    }
+
+    #[test]
+    fn bfgs_maps_the_impulse_change_and_keeps_the_response_symmetric_and_definite() {
+        let body = body();
+        let mut w = free_response(&body);
+        let dj = twist([0.3, -0.1, 0.2, 0.01, 0.02, -0.03]);
+        let dt = respond(&w, dj) * 0.8 + twist([0.02, 0.05, -0.01, 0.1, 0.0, -0.05]);
+        assert!(teach(&body, &mut w, dj, dt));
+        assert!(close(respond(&w, dj), dt));
+        assert!(cholesky(&w).is_some(), "{w:?}");
+        let before = w;
+        assert!(!teach(&body, &mut w, SpatialVector::ZERO, dt));
+        assert_eq!(w, before);
+    }
+
+    #[test]
+    fn on_a_floor_broyden_moves_the_body_against_the_push_and_bfgs_stays_definite() {
+        let mut body = SphRigidBody::new(vec![Vec3::new(0.1, 0.0, 0.0)]);
+        body.inverse_mass = 1.0;
+        body.inverse_inertia = Mat3::IDENTITY;
+        let floor = |dj: SpatialVector| {
+            SpatialVector::new(Vec3::new(dj.linear.x, 0.0, dj.linear.z), dj.angular)
+        };
+        let (mut old, mut w) = (free_response(&body), free_response(&body));
+        for dj in [
+            twist([-0.6, -1.0, 0.0, 0.0, 0.0, 0.0]),
+            twist([0.5, -1.0, 0.0, 0.0, 0.0, 0.0]),
+        ] {
+            broyden(&mut old, dj, floor(dj));
+            assert!(teach(&body, &mut w, dj, floor(dj)));
+            assert!(close(respond(&w, dj), floor(dj)));
+        }
+        let up = twist([0.0, 1.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(old[1][1] < -0.1, "{old:?}");
+        assert!(respond(&old, up).linear.y < 0.0);
+        assert!(cholesky(&w).is_some(), "{w:?}");
+        assert!(respond(&w, up).linear.y > 0.0);
+    }
+
+    #[test]
+    fn bfgs_learns_a_free_response_from_any_start_without_straying() {
+        let body = body();
+        let free = free_response(&body);
+        let mut seed = 7_u64;
+        let mut draw = || {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+        };
+        for start in [2.0, 0.5, 0.0] {
+            let mut w = scaled(&free, start);
+            let mut last = psi(&body, &w);
+            for _ in 0..40 {
+                let r: [f64; 6] = std::array::from_fn(|_| draw());
+                let dj = twist([r[0], r[1], r[2], 0.2 * r[3], 0.2 * r[4], 0.2 * r[5]]);
+                assert!(teach(&body, &mut w, dj, respond(&free, dj)));
+                let now = psi(&body, &w);
+                assert!(now <= last + 1e-9, "from {start}x: {now} after {last}");
+                last = now;
+            }
+            assert!(last - 6.0 < 1e-4, "from {start}x: {last}");
+        }
+    }
+
+    #[test]
+    fn a_contrary_or_pinned_twist_is_damped_and_a_fast_one_teaches_nothing() {
+        let body = body();
+        let free = free_response(&body);
+        let dj = twist([0.3, -0.1, 0.2, 0.01, 0.02, -0.03]);
+        let own = respond(&free, dj);
+        for dt in [SpatialVector::ZERO, own * -1.0] {
+            let mut w = free;
+            assert!(teach(&body, &mut w, dj, dt));
+            let along = work(dj, respond(&w, dj));
+            assert!((along - 0.2 * work(dj, own)).abs() <= 1e-12 * along);
+            assert!(cholesky(&w).is_some(), "{w:?}");
+        }
+        let mut w = free;
+        assert!(teach(&body, &mut w, dj, own * 1.9));
+        for (dj, dt) in [(dj, own * 2.1), (dj * 1e-9, own)] {
+            let mut w = free;
+            assert!(!teach(&body, &mut w, dj, dt));
+            assert_eq!(w, free);
+        }
+        let mut still = body.clone();
+        still.inverse_mass = 0.0;
+        still.inverse_inertia = Mat3::ZERO;
+        let push = twist([0.3, -0.1, 0.2, 0.0, 0.0, 0.0]);
+        let mut w = free_response(&still);
+        assert!(!teach(&still, &mut w, push, push * -1.0));
+        assert_eq!(w, [[0.0; 6]; 6]);
+        assert!(teach(&still, &mut w, push, push * 30.0));
+        assert!(close(respond(&w, push), push * 30.0));
+    }
+
+    /// Rounds until a body whose upward answer is clamped at 1 m/s meets
+    /// within 1e-4 m/s a fluid whose impulse falls by half the twist it is
+    /// predicted to move at, the anchor moving to each answer or `kept` on
+    /// the first.
+    fn rounds_to_meet(kept: bool) -> usize {
+        let mut body = SphRigidBody::new(vec![Vec3::new(0.1, 0.0, 0.0)]);
+        body.inverse_mass = 1.0;
+        body.inverse_inertia = Mat3::IDENTITY;
+        let rigid = |j: SpatialVector| {
+            SpatialVector::new(
+                Vec3::new(j.linear.x, j.linear.y.min(1.0), j.linear.z),
+                j.angular,
+            )
+        };
+        let fluid = |t: SpatialVector| twist([0.0, 2.0, 0.0, 0.0, 0.0, 0.0]) - t * 0.5;
+        let (mut anchor, mut answer) = (SpatialVector::ZERO, rigid(SpatialVector::ZERO));
+        let mut w = free_response(&body);
+        for round in 1..=20 {
+            let mut j = anchor;
+            for _ in 0..200 {
+                j = fluid(predict(anchor, answer, &w, j));
+            }
+            let twist = rigid(j);
+            if (twist - predict(anchor, answer, &w, j)).linear.length() <= 1e-4 {
+                return round;
+            }
+            if kept {
+                teach(&body, &mut w, j - anchor, twist - answer);
+            } else {
+                reanchor(&body, &mut w, (&mut anchor, &mut answer), j, twist);
+            }
+        }
+        usize::MAX
+    }
+
+    /// Every round is checked against the real answer, so where the anchor
+    /// sits changes only how many rounds a nonlinear answer takes; no GPU
+    /// scene shows the difference.
+    #[test]
+    fn re_anchoring_meets_a_clamped_answer_in_fewer_rounds() {
+        let (moved, kept) = (rounds_to_meet(false), rounds_to_meet(true));
+        println!("clamped answer: {moved} rounds re-anchored, {kept} on the first anchor");
+        assert!(moved < kept, "{moved} rounds re-anchored, {kept} kept");
+    }
+
+    #[test]
+    fn the_learned_response_turns_with_the_body() {
+        let mut body = body();
+        let mut w = free_response(&body);
+        let dj = twist([0.3, -0.1, 0.2, 0.01, 0.02, -0.03]);
+        let half = respond(&w, dj) * 0.5;
+        assert!(teach(&body, &mut w, dj, half));
+        let kept = carried(&body, &w);
+        let was = Mat3::from_quat(body.pose.rotation);
+        body.pose.rotation = Quat::from_rotation_z(0.9) * body.pose.rotation;
+        let now = Mat3::from_quat(body.pose.rotation);
+        let back = add_response(&free_response(&body), &resumed(&body, &kept));
+        let turned = turn(&w, now * was.transpose());
+        for (a, b) in back.iter().flatten().zip(turned.iter().flatten()) {
+            assert!(
+                (a - b).abs() <= 1e-12 * (1.0 + b.abs()),
+                "{back:?} vs {turned:?}"
+            );
+        }
+        assert!(cholesky(&back).is_some());
     }
 }

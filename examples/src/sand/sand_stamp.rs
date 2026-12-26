@@ -6,8 +6,8 @@ use molla_granular::{
 
 pub const SPEC: Spec = Spec {
     name: "sand_stamp",
-    about: "A waffle stamp of three by three square pegs pressed into a dry and a damp-sand bed either side of a divider, then lifted clear; mirror faces through the stamp centres leave a quarter of each (molla-granular SDF colliders). Dry pit walls stand near 36 deg, above the 31 deg heap: a wall about three times as long as its depth arches between the pit corners. A 1 mm punch shows mid-side walls fall from 37 to 31 deg as the wall grows from 1.5 to 4.7 times its depth, and to 27 deg for an endless trench.",
-    look_for: "both beds take the pit imprint, cut through the pit centres by the mirror faces; after the lift the dry pit walls stand near 36 deg and the damp walls far steeper.",
+    about: "A waffle stamp presses into dry and damp sand and lifts away, cut open to show the pits.",
+    look_for: "both beds take the pit imprint, cut through the pit centres by the mirror faces; after the lift the dry pit walls stand near 36 deg and the damp walls far steeper. The dry walls stand above the 31 deg heap because a wall about three times as long as its depth arches between the pit corners: a 1 mm punch shows mid-side walls fall from 37 to 31 deg as the wall grows from 1.5 to 4.7 times its depth, and to 27 deg for an endless trench.",
     view: View::Orbit {
         start: camera([0.0, 0.03, 0.05], 0.45, 3.6, 0.55),
         rate: 0.03,

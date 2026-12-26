@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "brush_locked_skid",
-    about: "Car on brush tyres with unequal slip stiffnesses (10 and 8 times the load) sliding on locked wheels at 20 deg sideslip (molla-vehicle BrushTire combined slip, WheelForces).",
+    about: "A car slides diagonally to a stop with all four wheels locked.",
     look_for: "every force arrow points straight back along the sliding path of its own tyre, though the tyres are stiffer along than across, and the car stops in v^2 / (2 mu g) with mu 1.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.0, 0.55)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 8.4, 2.0, 0.46)),
     seconds: 6.0,
     limits: Limits::DEFAULT,
     gpu: false,

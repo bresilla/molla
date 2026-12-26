@@ -5,7 +5,7 @@ use molla_sim::runtime::ColliderDesc;
 
 pub const SPEC: Spec = Spec {
     name: "brick_wall",
-    about: "Wrecking ball on a hinge, held for 1 s then released into a running-bond wall of 53 bricks and 6 half bricks, built at its static sag.",
+    about: "A wrecking ball swings into a wall of loose bricks.",
     look_for: "the wall stands perfectly still until the ball arrives, then bricks fly and tumble; nothing passes through anything.",
     view: View::Orbit {
         start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
@@ -18,6 +18,23 @@ pub const SPEC: Spec = Spec {
     },
     gpu: false,
     build,
+};
+
+pub const SPEC_GPU: Spec = Spec {
+    name: "brick_wall_gpu",
+    about: "The brick wall on the GPU rigid runtime, with backward-Euler contact normals.",
+    look_for: "the wall stands still under its own weight until the ball arrives, then bricks fly and tumble.",
+    view: View::Orbit {
+        start: camera([0.0, 1.8, 0.0], 9.0, 0.95, 0.2),
+        rate: 0.03,
+    },
+    seconds: 10.0,
+    limits: Limits {
+        budget: 3600.0,
+        ..Limits::DEFAULT
+    },
+    gpu: true,
+    build: build_gpu,
 };
 
 const BRICK: Vec3 = Vec3::new(0.075, 0.075, 0.15);
@@ -117,7 +134,26 @@ struct BrickWall {
 }
 
 fn build() -> Result<Box<dyn Scene>> {
-    let mut world = RigidWorld::new()?;
+    Ok(Box::new(wall(RigidWorld::new()?)?))
+}
+
+fn build_gpu() -> Result<Box<dyn Scene>> {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu()?);
+    let mut wall = wall(RigidWorld::new()?)?;
+    let capacity = molla_solvers::rigid_world::GpuContactCapacity {
+        pairs: 512,
+        contacts_per_island: 400,
+    };
+    let scene = std::mem::replace(
+        &mut wall.world.scene,
+        molla_sim::runtime::RigidScene::new()?,
+    );
+    wall.world = RigidWorld::from_scene_gpu_with_contact_capacity(scene, engine, capacity)?;
+    wall.world.solver.substeps = SUBSTEPS;
+    Ok(Box::new(wall))
+}
+
+fn wall(mut world: RigidWorld) -> Result<BrickWall> {
     rigid::ground(&mut world, 0.7)?;
     let pieces = courses();
     let mass = |p: &Piece| BRICK_DENSITY * 8.0 * BRICK.x * BRICK.y * p.half;
@@ -174,7 +210,7 @@ fn build() -> Result<Box<dyn Scene>> {
             ..Default::default()
         },
     )?;
-    Ok(Box::new(BrickWall {
+    Ok(BrickWall {
         world,
         bricks,
         layer: pieces.iter().map(|p| p.layer).collect(),
@@ -189,7 +225,7 @@ fn build() -> Result<Box<dyn Scene>> {
         rest_drift: 0.0,
         speed_before: 0.0,
         speed_after: None,
-    }))
+    })
 }
 
 impl BrickWall {

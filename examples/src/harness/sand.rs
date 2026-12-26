@@ -18,7 +18,7 @@ pub struct Sand {
 
 impl Sand {
     pub fn new(config: GranularConfig, material: GranularMaterial) -> Result<Self> {
-        let engine = molla_granular::engine()?;
+        let engine = super::gpu::cached(molla_granular::engine()?)?;
         let world = GranularWorld::new(&engine, config, material)?;
         Ok(Self {
             world,

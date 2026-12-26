@@ -6,6 +6,8 @@ pub const FRICTION_FAULT_INPUT: u32 = 1 << 16;
 pub const FRICTION_FAULT_NONFINITE: u32 = 1 << 17;
 pub const FRICTION_FAULT_PSD: u32 = 1 << 18;
 pub const FRICTION_FAULT_CONVERGENCE: u32 = 1 << 19;
+/// Largest island, in slots, whose interactive solve gets the exact active-set polish.
+pub const POLISH_SLOTS: u32 = 32;
 
 #[derive(Clone, Copy, Debug)]
 pub struct CoulombDiskConfig {
@@ -26,6 +28,30 @@ pub struct CoulombDiskInput {
     pub initial_velocity: [f32; 2],
 }
 
+/// Island solves counted by the outcome of their exact active-set polish.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrictionPolishCounts {
+    /// The polished impulses replaced the iterate.
+    pub accepted: u32,
+    /// The exact solve left a cone or domain, or missed the tolerance; the iterate stands.
+    pub rejected: u32,
+    /// The iterate already met the solve to f32 rounding, or had no free coordinate.
+    pub exact: u32,
+    /// The island held more than [`POLISH_SLOTS`] slots.
+    pub oversized: u32,
+}
+
+impl From<[u32; 4]> for FrictionPolishCounts {
+    fn from([accepted, rejected, exact, oversized]: [u32; 4]) -> Self {
+        Self {
+            accepted,
+            rejected,
+            exact,
+            oversized,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct CoulombDiskSolution {
@@ -35,7 +61,8 @@ pub struct CoulombDiskSolution {
     /// Physical relative velocity without the feedback diagonal.
     pub slip: [f32; 2],
     pub applied_cap: f32,
-    /// 0: inactive, 2: sticking, 3: sliding, 4: bilateral, 5: nonnegative, 6: interval.
+    /// 0: inactive, 2: sticking, 3: sliding, 4: bilateral, 5: nonnegative, 6: interval,
+    /// 7: nonnegative soft contact normal.
     pub regime: u32,
     pub iterations: u32,
     /// Island maximum disk or scalar KKT velocity error, including feedback.
@@ -50,6 +77,7 @@ pub struct ResidentCoulombDisks {
     group: wgpu::BindGroup,
     solution: wgpu::Buffer,
     diagnostics: wgpu::Buffer,
+    polish: wgpu::Buffer,
     config: CoulombDiskConfig,
 }
 
@@ -74,10 +102,13 @@ impl ResidentCoulombDisks {
             island_count,
             status,
             None,
+            None,
             config,
         )
     }
 
+    /// Scalar block kinds per slot, and islands whose nonzero `skipped` word keeps
+    /// their previous solution.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_block_kinds(
         device: &wgpu::Device,
@@ -88,6 +119,7 @@ impl ResidentCoulombDisks {
         island_count: &wgpu::Buffer,
         status: &wgpu::Buffer,
         block_kinds: Option<&wgpu::Buffer>,
+        skipped: Option<&wgpu::Buffer>,
         config: CoulombDiskConfig,
     ) -> Result<Self> {
         let invalid = || Error::Gpu("invalid Coulomb-disk capacity or buffers".into());
@@ -106,7 +138,7 @@ impl ResidentCoulombDisks {
             || !config.velocity_tolerance.is_normal()
             || config.velocity_tolerance <= 0.0
             || config.island_capacity.div_ceil(64) > limits.max_compute_workgroups_per_dimension
-            || limits.max_storage_buffers_per_shader_stage < 10
+            || limits.max_storage_buffers_per_shader_stage < 12
             || scratch_words > u32::MAX as u64
             || scratch_words * 4 > limits.max_storage_buffer_binding_size
         {
@@ -127,6 +159,7 @@ impl ResidentCoulombDisks {
                     islands * 4
                 },
             ),
+            (skipped.unwrap_or(contact_counts), islands * 4),
         ] {
             if input.size() < bytes
                 || input.size() > limits.max_storage_buffer_binding_size
@@ -137,6 +170,7 @@ impl ResidentCoulombDisks {
         }
         let solution = storage(device, "Coulomb disk solutions", islands * rows * 20);
         let diagnostics = storage(device, "Coulomb disk diagnostics", islands * 16);
+        let polish = storage(device, "Coulomb disk polish counts", 16);
         let scratch = storage(device, "Coulomb disk scratch", scratch_words * 4);
         let uniform = molla_core::gpu_create_buffer!(
             device,
@@ -154,13 +188,13 @@ impl ResidentCoulombDisks {
             config.velocity_tolerance.to_bits(),
             scratch_stride as u32,
             u32::from(block_kinds.is_some()),
-            0,
+            u32::from(skipped.is_some()),
             0,
         ]));
         uniform.unmap();
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("Coulomb disk layout"),
-            entries: &(0..11)
+            entries: &(0..13)
                 .map(|binding| wgpu::BindGroupLayoutEntry {
                     binding,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -170,7 +204,7 @@ impl ResidentCoulombDisks {
                             wgpu::BufferBindingType::Uniform
                         } else {
                             wgpu::BufferBindingType::Storage {
-                                read_only: binding < 5 || binding == 10,
+                                read_only: !(5..10).contains(&binding) && binding != 12,
                             }
                         },
                         has_dynamic_offset: false,
@@ -181,7 +215,13 @@ impl ResidentCoulombDisks {
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("coupled Coulomb disks"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/coulomb_disk.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("../../molla-kernels/shaders/rounding_barrier.wgsl"),
+                    include_str!("../shaders/coulomb_disk.wgsl")
+                )
+                .into(),
+            ),
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("Coulomb disk pipeline"),
@@ -208,6 +248,8 @@ impl ResidentCoulombDisks {
             &uniform,
             &diagnostics,
             block_kinds.unwrap_or(contact_counts),
+            skipped.unwrap_or(contact_counts),
+            &polish,
         ];
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("Coulomb disk bindings"),
@@ -226,6 +268,7 @@ impl ResidentCoulombDisks {
             group,
             solution,
             diagnostics,
+            polish,
             config,
         })
     }
@@ -257,8 +300,13 @@ impl ResidentCoulombDisks {
     pub fn diagnostic_buffer(&self) -> &wgpu::Buffer {
         &self.diagnostics
     }
+    /// Cumulative solves whose exact active-set polish was accepted, rejected, skipped as
+    /// already exact, or skipped for islands over [`POLISH_SLOTS`] slots, as four `u32`s.
+    pub fn polish_count_buffer(&self) -> &wgpu::Buffer {
+        &self.polish
+    }
     pub fn resource_counts(&self) -> [usize; 3] {
-        [4, 1, 1]
+        [5, 1, 1]
     }
 }
 
@@ -279,3 +327,7 @@ fn storage(device: &wgpu::Device, label: &str, size: u64) -> wgpu::Buffer {
 #[cfg(test)]
 #[path = "coulomb_disk_gpu_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "coulomb_disk_polish_gpu_tests.rs"]
+mod polish_tests;
