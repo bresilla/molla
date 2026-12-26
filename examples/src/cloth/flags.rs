@@ -226,9 +226,9 @@ impl Scene for Flags {
                 Vec3::new(0.0, 0.0, z),
                 Vec3::new(0.0, POLE_TOP + 0.04, z),
                 0.015,
-                palette::GRAPHITE,
+                palette::STEEL,
             );
-            canvas.ball(Vec3::new(0.0, POLE_TOP + 0.05, z), 0.025, palette::STEEL);
+            canvas.ball(Vec3::new(0.0, POLE_TOP + 0.05, z), 0.025, palette::TEAL);
         }
         let per_flag = self.triangles.len() / 3;
         for (k, color) in colors.into_iter().enumerate() {

@@ -219,7 +219,7 @@ impl Scene for NetCatch {
                 post * Vec3::new(1.0, 0.0, 1.0),
                 post + Vec3::Y * 0.05,
                 0.035,
-                palette::STEEL,
+                palette::TEAL,
             );
             canvas.cylinder(post, posts[(i + 1) % 4], 0.022, palette::STEEL);
         }

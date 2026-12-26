@@ -302,14 +302,8 @@ impl Scene for Delivery {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
-        for angle in GATES.iter().map(|a| course(*a)) {
-            canvas.cylinder(
-                angle.with_y(-0.01),
-                angle.with_y(0.03),
-                0.5,
-                outdoor::CONCRETE,
-            );
+        for (at, colour) in GATES.iter().map(|a| course(*a)).zip(palette::CYCLE) {
+            canvas.cylinder(at.with_y(-0.01), at.with_y(0.03), 0.5, colour);
         }
         for (gate, colour) in gates().iter().zip(palette::CYCLE) {
             let side = gate.through.cross(Vec3::Y);
@@ -328,13 +322,13 @@ impl Scene for Delivery {
         let path: Vec<Vec3> = (0..=POINTS)
             .map(|k| course(TAU * k as f64 / POINTS as f64))
             .collect();
-        canvas.polyline(&path, 0.008, palette::IVORY);
+        canvas.polyline(&path, 0.008, palette::STEEL);
         for pair in self.trail.windows(2) {
             canvas.cylinder(pair[0], pair[1], 0.014, palette::AMBER);
         }
         canvas
             .triangles
-            .extend(drone_asset::mesh(&self.drone, self.time));
+            .extend(drone_asset::mesh(&self.drone, palette::SKY));
         let (hook, load) = (self.hook(), self.load_at());
         canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
         canvas.ball(load, LOAD_RADIUS, palette::CORAL);

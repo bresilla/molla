@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::Sand;
+use crate::harness::sand::{Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -249,13 +249,21 @@ impl Scene for Mounds {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        draw_tray(
+            canvas,
+            (-0.32, 0.32),
+            (0.0, 0.16),
+            0.012,
+            true,
+            palette::AMBER,
+        );
         self.sand.draw(canvas, f64::from(CELL), &COLORS);
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             if let Some(c) = self.ball(k) {
                 canvas.ball(
                     Vec3::from(c.position.map(f64::from)),
                     f64::from(BALL),
-                    palette::STEEL,
+                    palette::cycle(3 * (k + 1)),
                 );
                 canvas.text(format!(
                     "{name} bore {:5.1} mm  ball {:+5.2} m/s  flank {:4.1} deg  wall above centre {:4.1} deg",

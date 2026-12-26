@@ -1,4 +1,5 @@
 use super::{Foliage, branch_draw, draw, leafy_draw, leafy_model, video_capture};
+use crate::harness::look::palette;
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_compute::Engine;
 use molla_geometry::convex_cut::CutPlane;
@@ -26,10 +27,10 @@ struct Mark {
     rough: bool,
 }
 
-fn paint(ui: &mut egui::Ui, world: &Foliage, camera: &mut draw::Camera, marks: &[Mark]) {
+fn paint(ui: &mut egui::Ui, world: &Foliage, view: &mut draw::Camera, marks: &[Mark]) {
     let tree = &world.tree;
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(Color32::from_rgb(15, 21, 31)))
+        .frame(egui::Frame::NONE)
         .show_inside(ui, |ui| {
             let scene = ui.max_rect();
             let foliage = leafy_draw::mesh(
@@ -40,7 +41,7 @@ fn paint(ui: &mut egui::Ui, world: &Foliage, camera: &mut draw::Camera, marks: &
                 &world.coefficients,
                 world.strength,
             );
-            branch_draw::paint_cinematic_foliage(ui, &tree.model, camera, foliage);
+            branch_draw::paint_cinematic_foliage(ui, &tree.model, view, camera(), foliage);
             let painter = ui.painter().clone();
             for mark in marks {
                 let point = tree
@@ -49,14 +50,14 @@ fn paint(ui: &mut egui::Ui, world: &Foliage, camera: &mut draw::Camera, marks: &
                     .iter()
                     .find(|f| f.rest == mark.rest && f.contains_local(mark.local))
                     .map_or(mark.point, |f| f.motion.pose.transform_point(mark.local));
-                let (p, depth) = camera.project(point, scene);
+                let (p, depth) = view.project(point, scene);
                 if depth <= 0.0 || !scene.contains(p) {
                     continue;
                 }
                 let color = if mark.rough {
-                    Color32::from_rgb(255, 119, 99)
+                    Color32::from_rgb(214, 64, 48)
                 } else {
-                    Color32::from_rgb(85, 225, 205)
+                    Color32::from_rgb(0, 132, 124)
                 };
                 painter.circle_stroke(p, 12.0, egui::Stroke::new(2.0, color));
                 let line = if mark.rough {
@@ -86,9 +87,9 @@ fn paint(ui: &mut egui::Ui, world: &Foliage, camera: &mut draw::Camera, marks: &
                     .motion
                     .pose
                     .transform_point(grab.local_point);
-                let (a, _) = camera.project(point, scene);
-                let (b, _) = camera.project(handle.point, scene);
-                let color = Color32::from_rgb(255, 191, 100);
+                let (a, _) = view.project(point, scene);
+                let (b, _) = view.project(handle.point, scene);
+                let color = Color32::from_rgb(196, 112, 16);
                 painter.line_segment([a, b], egui::Stroke::new(1.5, color));
                 painter.circle_stroke(b, 8.0, egui::Stroke::new(2.0, color));
             }
@@ -97,7 +98,7 @@ fn paint(ui: &mut egui::Ui, world: &Foliage, camera: &mut draw::Camera, marks: &
                 Align2::RIGHT_TOP,
                 format!("molla  alpha {}", env!("CARGO_PKG_VERSION")),
                 FontId::monospace(22.0),
-                Color32::from_white_alpha(185),
+                palette::GRAPHITE,
             );
         });
 }
@@ -798,21 +799,21 @@ mod tests {
         let path = directory.join("overlay.mp4");
         smoke(&engine, &path).unwrap();
         let pixels = image::open(path.with_extension("png")).unwrap().to_rgba8();
-        let bright = pixels
+        let dark = pixels
             .enumerate_pixels()
             .filter(|(x, y, p)| {
                 *x > 1600
                     && *x < 1900
                     && *y > 20
                     && *y < 65
-                    && p[0] > 120
-                    && p[1] > 120
-                    && p[2] > 120
+                    && p[0] < 120
+                    && p[1] < 120
+                    && p[2] < 120
             })
             .count();
         assert!(
-            bright > 250,
-            "version watermark is missing: {bright} bright pixels"
+            dark > 250,
+            "version watermark is missing: {dark} dark pixels"
         );
         std::fs::remove_dir_all(directory).unwrap();
     }
