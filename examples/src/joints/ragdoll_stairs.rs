@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Four jointed figures thrown down a flight of stairs, their joints held within limits.",
     look_for: "limbs flail but never bend past their stops, joints stay closed, and every figure comes to rest.",
     view: View::Orbit {
-        start: camera([0.35, 0.85, 0.0], 5.6, 0.95, 0.28),
+        start: camera([0.35, 0.55, 0.0], 6.2, 0.95, 0.28),
         rate: -0.03,
     },
     seconds: 9.0,
