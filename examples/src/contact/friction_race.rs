@@ -45,10 +45,18 @@ const HOLD: u32 = 12;
 const LIFT: f64 = 0.1;
 const GATE_RISE: f64 = 0.7;
 const SUBSTEPS: usize = 8;
-/// Braking on the flat is measured once a block's centre is this far past the foot (m) and
-/// while it is faster than `MOVING` (m/s).
+/// Friction on the flat is measured once a block's centre is this far past the foot (m) and
+/// while every point of the block moves forward faster than `MOVING` (m/s).
 const FLAT_FROM: f64 = HALF + 0.15;
 const MOVING: f64 = 0.3;
+/// Contact points between a block's face and the ramp or the floor.
+const CORNERS: f64 = 4.0;
+/// Relative gap within which the solver takes a friction disk as sliding at its cap
+/// (`BIND` in molla-solvers' contact_friction.rs).
+const BIND: f64 = 1e-6;
+/// Change of a friction cap, relative to the largest of its island, below which the solver
+/// stops solving the caps again (`CAP_TOLERANCE` in molla-solvers' contact_friction.rs).
+const CAP_TOLERANCE: f64 = 1e-7;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
@@ -161,22 +169,32 @@ fn holds(i: usize) -> bool {
     LANES[i].shape == Shape::Block && LANES[i].friction > SLOPE.tan()
 }
 
+/// Time, forward and upward speed at the ends of a block's slide on the flat.
+#[derive(Clone, Copy, Default)]
+struct Slide {
+    start: Option<[f64; 3]>,
+    end: [f64; 3],
+    over: bool,
+}
+
 struct FrictionRace {
     world: RigidWorld,
     bodies: Vec<BodyHandle>,
     starts: Vec<Vec3>,
     gravity: f64,
+    /// Normal stiffness of one contact point (N/m).
+    stiffness: f64,
+    /// Step of the world's own substeps (s).
+    step: f64,
     frames: u32,
     time: f64,
     worst_gap: Vec<f64>,
-    braking: Vec<Option<[f64; 4]>>,
+    slides: Vec<Slide>,
     worst_slip: f64,
     creep: f64,
-    drift: f64,
     clearance: f64,
     energy: f64,
     scale: f64,
-    rise: f64,
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -229,6 +247,8 @@ fn build() -> Result<Box<dyn Scene>> {
         }
     }
     let gravity = -world.scene.gravity().y;
+    let step = 1.0 / (FPS as f64 * SLOW * (SUBSTEPS * world.solver.substeps.max(1)) as f64);
+    let mut stiffness = 0.0;
     let mut bodies = Vec::new();
     let mut starts = Vec::new();
     let mut scale = 0.0;
@@ -252,6 +272,7 @@ fn build() -> Result<Box<dyn Scene>> {
         desc.parent = Some(body);
         desc.friction = lane.friction;
         desc.contact_material.friction_combine = CoefficientCombineRule::Min;
+        stiffness = desc.contact_material.stiffness;
         world.scene.insert_collider(desc)?;
         bodies.push(body);
         starts.push(at);
@@ -263,17 +284,17 @@ fn build() -> Result<Box<dyn Scene>> {
         bodies,
         starts,
         gravity,
+        stiffness,
+        step,
         frames: 0,
         time: 0.0,
         worst_gap: vec![0.0; LANES.len()],
-        braking: vec![None; LANES.len()],
+        slides: vec![Slide::default(); LANES.len()],
         worst_slip: 0.0,
         creep: 0.0,
-        drift: 0.0,
         clearance: f64::INFINITY,
         energy,
         scale,
-        rise: f64::NEG_INFINITY,
     }))
 }
 
@@ -293,7 +314,6 @@ impl FrictionRace {
                 self.worst_gap[i] = self.worst_gap[i].max((s - theory).abs());
             }
             let offset = pose.position.z - self.starts[i].z;
-            self.drift = self.drift.max(offset.abs());
             let extent = match LANES[i].shape {
                 Shape::Block => {
                     let r = Mat3::from_quat(pose.rotation);
@@ -307,31 +327,85 @@ impl FrictionRace {
                 self.creep = self.creep.max((pose.position - self.starts[i]).length());
             } else if LANES[i].shape == Shape::Ball && s <= foot(i) {
                 let contact = velocity.linear + velocity.angular.cross(-normal() * RADIUS);
-                self.worst_slip = self.worst_slip.max(contact.length());
-            } else if LANES[i].shape == Shape::Block
-                && pose.position.x > FLAT_FROM
-                && velocity.linear.x > MOVING
-            {
-                let now = [self.time, velocity.linear.x];
-                let span = self.braking[i].get_or_insert([now[0], now[1], now[0], now[1]]);
-                span[2] = now[0];
-                span[3] = now[1];
+                let slip = contact - normal() * contact.dot(normal());
+                self.worst_slip = self.worst_slip.max(slip.length());
+            } else if LANES[i].shape == Shape::Block {
+                let slowest = velocity.linear.x - velocity.angular.length() * HALF * 3f64.sqrt();
+                let now = [self.time, velocity.linear.x, velocity.linear.y];
+                let slide = &mut self.slides[i];
+                if pose.position.x > FLAT_FROM && slowest > MOVING && !slide.over {
+                    slide.start.get_or_insert(now);
+                    slide.end = now;
+                } else if slide.start.is_some() {
+                    slide.over = true;
+                }
             }
         }
-        let energy = rigid::energy(&self.world, &self.bodies)?;
-        self.rise = self.rise.max(energy - self.energy);
-        self.energy = energy;
+        self.energy = rigid::energy(&self.world, &self.bodies)?;
         Ok(())
     }
 
-    /// Measured braking on the flat over mu g, for sliding blocks.
-    fn braking_ratio(&self, i: usize) -> f64 {
-        match self.braking[i] {
-            Some([t0, v0, t1, v1]) if t1 > t0 => {
-                (v0 - v1) / (t1 - t0) / (LANES[i].friction * self.gravity)
+    /// Friction impulse over the floor's normal impulse during block `i`'s slide on the flat,
+    /// over mu: the momentum the block loses forward over the momentum the floor gives it
+    /// upward against gravity and its landing.
+    fn friction_ratio(&self, i: usize) -> f64 {
+        let slide = self.slides[i];
+        match slide.start {
+            Some([t0, forward, up]) if slide.end[0] > t0 => {
+                let [t1, forward_end, up_end] = slide.end;
+                (forward - forward_end)
+                    / (self.gravity * (t1 - t0) + up_end - up)
+                    / LANES[i].friction
             }
             _ => f64::NAN,
         }
+    }
+
+    /// Settle of a body's centre into the ramp under its weight on `points` contact springs.
+    fn settle(&self, points: f64) -> f64 {
+        MASS * self.gravity * SLOPE.cos() / (points * self.stiffness)
+    }
+
+    /// Largest distance off theory of lane `i` on the ramp: the lead `h v / 2` of the
+    /// world's semi-implicit Euler substeps `h` at the speed `v` of the foot; for a block, mu
+    /// times its settle into the ramp, once while the contact springs take up its weight and
+    /// once as friction pitches it forward; for the ball, its rolling radius, which lies
+    /// between `R - d` and `R` for a settle `d`.
+    fn gap_limit(&self, i: usize) -> f64 {
+        let lane = &LANES[i];
+        let speed = (2.0 * accel(i, self.gravity) * foot(i)).sqrt();
+        let lead = 0.5 * self.step * speed;
+        lead + match lane.shape {
+            Shape::Block => 2.0 * lane.friction * self.settle(CORNERS),
+            Shape::Ball => {
+                let rolling = |r: f64| 1.0 / (1.0 + 0.4 * RADIUS * RADIUS / (r * r));
+                let low = RADIUS - self.settle(1.0);
+                foot(i) * (1.0 - rolling(low) / rolling(RADIUS))
+            }
+        }
+    }
+
+    /// Largest slip at the ball's lowest point: rolling about a contact up to its settle `d`
+    /// nearer the centre moves that point at `w d` for spin `w`, largest at the foot.
+    fn slip_limit(&self) -> f64 {
+        (0..LANES.len())
+            .filter(|&i| LANES[i].shape == Shape::Ball)
+            .map(|i| {
+                let d = self.settle(1.0);
+                (2.0 * accel(i, self.gravity) * foot(i)).sqrt() / (RADIUS - d) * d
+            })
+            .fold(0.0, f64::max)
+    }
+
+    /// Largest creep of a held block: its settle `d` into the ramp, its pitch under the
+    /// friction `m g sin a`, which moves its centre `d tan a` down the slope, and the slide
+    /// before the springs carry enough weight for friction to catch it, at most `mu d`.
+    fn creep_limit(&self) -> f64 {
+        let d = self.settle(CORNERS);
+        (0..LANES.len())
+            .filter(|&i| holds(i))
+            .map(|i| d * (1.0 + (SLOPE.tan() + LANES[i].friction).powi(2)).sqrt())
+            .fold(0.0, f64::max)
     }
 
     fn draw_course(&self, canvas: &mut Canvas) {
@@ -497,18 +571,18 @@ impl Scene for FrictionRace {
                     lane.hue, lane.friction
                 ),
                 self.worst_gap[i] * 1e3,
-                GAP_LIMIT,
+                self.gap_limit(i) * 1e3,
                 "mm",
             ));
             if lane.shape == Shape::Block {
                 checks.push(Check::at_most(
                     format!(
-                        "{} {:4.2}: braking on the flat off mu g",
+                        "{} {:4.2}: friction / normal impulse on the flat off mu",
                         lane.hue, lane.friction
                     ),
-                    100.0 * (self.braking_ratio(i) - 1.0).abs(),
-                    BRAKING_LIMIT,
-                    "%",
+                    1e6 * (self.friction_ratio(i) - 1.0).abs(),
+                    1e6 * (BIND + CORNERS * CAP_TOLERANCE),
+                    "ppm",
                 ));
             }
         }
@@ -516,31 +590,17 @@ impl Scene for FrictionRace {
             Check::at_most(
                 "ball slip at the contact on the ramp",
                 self.worst_slip * 1e3,
-                SLIP_LIMIT,
+                self.slip_limit() * 1e3,
                 "mm/s",
             ),
             Check::at_most(
                 "creep of the held block",
                 self.creep * 1e3,
-                CREEP_LIMIT,
+                self.creep_limit() * 1e3,
                 "mm",
             ),
-            Check::at_most("sideways drift", self.drift * 1e3, DRIFT_LIMIT, "mm"),
             Check::at_least("room to the rails", self.clearance * 1e3, 0.0, "mm"),
-            Check::at_most(
-                "largest energy rise in a frame / starting height energy",
-                100.0 * self.rise / self.scale,
-                RISE_LIMIT,
-                "%",
-            ),
         ]);
         checks
     }
 }
-
-const GAP_LIMIT: f64 = 1e9;
-const BRAKING_LIMIT: f64 = 1e9;
-const SLIP_LIMIT: f64 = 1e9;
-const CREEP_LIMIT: f64 = 1e9;
-const DRIFT_LIMIT: f64 = 1e9;
-const RISE_LIMIT: f64 = 1e9;
