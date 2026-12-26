@@ -1,4 +1,4 @@
-use super::props::sand_bed;
+use super::props::{sand_bed, survey_vehicle, wreck};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Sheet};
 use molla_core::BodyId;
@@ -166,19 +166,8 @@ fn build() -> Result<Box<dyn Scene>> {
             Ok(())
         };
     let metal = MaterialClass::Metal;
-    let wreck = Transform::new(Vec3::new(3.5, 0.0, 9.0), Quat::from_rotation_y(0.35));
-    let hull = [
-        (Vec3::new(0.0, 0.45, 0.0), Vec3::new(3.0, 0.45, 0.9), 0.0),
-        (
-            Vec3::new(3.0, 0.4, 0.0),
-            Vec3::new(0.64, 0.4, 0.64),
-            0.25 * PI,
-        ),
-        (Vec3::new(-1.7, 1.2, 0.0), Vec3::new(0.7, 0.32, 0.6), 0.0),
-        (Vec3::new(0.9, 1.5, 0.0), Vec3::new(0.06, 0.62, 0.06), 0.0),
-    ];
-    for (at, half, turn) in hull {
-        let pose = wreck.compose(&Transform::new(at, Quat::from_rotation_y(turn)));
+    let ship = Transform::new(Vec3::new(3.5, 0.0, 9.0), Quat::from_rotation_y(0.35));
+    for (half, pose) in wreck(ship) {
         place(
             pose,
             ColliderGeometry::Cuboid { half_extents: half },
@@ -482,7 +471,7 @@ impl Survey {
         sheet.note(
             12,
             10,
-            "stitched map, 28 x 27 m; green = post height from its shadow (true)",
+            "stitched map, 28 x 27 m; green = post height from its shadow (real height)",
             ink,
         );
 
@@ -503,7 +492,7 @@ impl Survey {
             })
             .collect();
         sheet.image(area, (w, tall), &pixels);
-        sheet.text(12, 712, "raw side-scan, newest ping on the right", ink);
+        sheet.text(12, 712, "raw sonar picture, newest pulse on the right", ink);
         sheet.into_panel("what the side-scan sonar builds")
     }
 }
@@ -533,31 +522,7 @@ impl Scene for Survey {
             self.colours.iter().find(|c| c.0 == body).map(|c| c.1)
         });
 
-        // Vehicle: hull, nose, tail fins and transducers
-        let frame = self.pose;
-        let at = |x: f64, y: f64, z: f64| frame.transform_point(Vec3::new(x, y, z));
-        canvas.capsule(at(-0.9, 0.0, 0.0), at(0.9, 0.0, 0.0), 0.26, palette::TEAL);
-        canvas.cylinder(
-            at(-1.35, 0.0, 0.0),
-            at(-1.2, 0.0, 0.0),
-            0.2,
-            palette::GRAPHITE,
-        );
-        let fin = |y: f64, z: f64| Transform::new(at(-1.05, y, z), frame.rotation);
-        for s in [-1.0, 1.0] {
-            canvas.cuboid(
-                fin(0.0, 0.36 * s),
-                Vec3::new(0.14, 0.02, 0.18),
-                palette::AMBER,
-            );
-            canvas.cuboid(
-                fin(0.36 * s, 0.0),
-                Vec3::new(0.14, 0.18, 0.02),
-                palette::AMBER,
-            );
-            let strip = Transform::new(at(0.2, -0.12, 0.22 * s), frame.rotation);
-            canvas.cuboid(strip, Vec3::new(0.45, 0.05, 0.03), palette::GRAPHITE);
-        }
+        survey_vehicle(canvas, self.pose);
 
         // Fans and the stripe of seabed they hear, coloured by echo
         if let Some(lines) = &self.last {
@@ -581,7 +546,7 @@ impl Scene for Survey {
             "survey time {:5.1} s, shown {PINGS}x faster",
             self.time
         ));
-        canvas.text(format!("pings       {:5}", self.pings));
+        canvas.text(format!("pulses sent {:5}", self.pings));
         canvas.text(format!("mapped      {:5.1} %", 100.0 * self.covered()));
         canvas.panel(self.sheet());
     }
