@@ -457,7 +457,11 @@ impl Survey {
                 palette::TEAL,
             );
         }
-        for (post, truth, found) in self.heights() {
+        let heights = self.heights();
+        for (i, &(post, truth, found)) in heights.iter().enumerate() {
+            if heights[i + 1..].iter().any(|later| later.0 == post) {
+                continue;
+            }
             let (x, z, ..) = POSTS[post];
             let (px, py) = at(Vec3::new(x, 0.0, z));
             let line = format!("{found:.2} m ({truth:.1})");

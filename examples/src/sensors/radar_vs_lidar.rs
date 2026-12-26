@@ -561,6 +561,7 @@ impl Scene for Duel {
             "radar  {:5} points (diamonds)",
             self.detections.len()
         ));
+        canvas.text("grey diamond on no object: echo of the ground");
         canvas.text(format!(
             "car speed, typical error  {:.1} mm/s",
             1000.0 * rms(self.speed_error)
