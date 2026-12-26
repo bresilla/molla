@@ -85,6 +85,14 @@ impl View {
             },
         }
     }
+
+    /// Eye position at `seconds`.
+    pub fn eye(&self, seconds: f64) -> molla_math::Vec3 {
+        let c = self.at(seconds);
+        let (sin, cos) = c.yaw.sin_cos();
+        let (rise, flat) = c.pitch.sin_cos();
+        c.target + molla_math::Vec3::new(sin * flat, rise, cos * flat) * c.distance
+    }
 }
 
 /// Camera looking at `target` from `distance`, yaw and pitch in radians.
