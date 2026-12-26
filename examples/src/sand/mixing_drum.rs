@@ -6,12 +6,12 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "mixing_drum",
     about: "A driven 1 m drum folds two halves of coloured sand into each other.",
-    look_for: "the bed climbs the wall, then a thin layer keeps sliding down a straight surface at the sand's friction angle; the two colours wind into stripes and the Lacey mixing index climbs.",
+    look_for: "turning slowly, a thin layer keeps rolling down a straight surface near the sand's friction angle; turning faster, the surface gets steeper and bends into an S while the two colours wind into stripes and mix.",
     view: View::Orbit {
         start: camera([-0.2, 0.62, 0.12], 1.8, 0.3, 0.1),
         rate: -0.03,
     },
-    seconds: 16.0,
+    seconds: 22.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -21,17 +21,42 @@ const CELL: f32 = 0.0125;
 const RADIUS: f64 = 0.5;
 const DEPTH: f32 = 0.2;
 const CENTRE: Vec3 = Vec3::new(0.0, 0.64, 0.0);
+/// Slow and fast turning speed (rad/s), Froude numbers 0.005 and 0.05.
+const SLOW: f64 = 0.3;
 const SPIN: f64 = 1.0;
+/// Time the drum turns slowly, then the time it takes to speed up (s).
+const SLOW_FOR: f64 = 10.0;
+const RAMP: f64 = 1.0;
+/// How many times faster than real time the slow part is shown.
+const HURRY: f64 = 2.0;
 /// Height of the level bed over the drum's lowest point.
 const FILL: f64 = 0.46;
 /// Edge of the square cells the mixing index is taken over (m).
 const PATCH: f64 = 0.05;
-/// Time after which the slope and the torque are averaged (s).
-const STEADY: f64 = 5.0;
+/// Times over which the slow and the fast part are averaged (s).
+const ROLLING: (f64, f64) = (5.0, SLOW_FOR);
+const CASCADING: (f64, f64) = (15.0, 27.0);
+/// Largest change of an angle within a steady part (deg).
+const STEADY: f64 = 1.0;
 
-/// One frame's surface slope (deg), drum torque and sand weight moment (N m).
+/// Turning speed at time `t` (rad/s).
+fn spin(t: f64) -> f64 {
+    SLOW + (SPIN - SLOW) * ((t - SLOW_FOR) / RAMP).clamp(0.0, 1.0)
+}
+
+/// Angle turned by time `t` (rad).
+fn turned(t: f64) -> f64 {
+    let ramp = (t - SLOW_FOR).clamp(0.0, RAMP);
+    let after = (t - SLOW_FOR - RAMP).max(0.0);
+    SLOW * t + (SPIN - SLOW) * (0.5 * ramp * ramp / RAMP + after)
+}
+
+/// One frame's time (s), slope of the line through the surface and angle of the bed's centre
+/// of mass about the axle (deg), drum torque and sand weight moment (N m).
 struct Reading {
+    time: f64,
     slope: f64,
+    lean: f64,
     torque: f64,
     moment: f64,
 }
@@ -40,6 +65,8 @@ struct Drum {
     sand: Sand,
     shape: ColliderShape,
     time: f64,
+    /// Film time (s).
+    clock: f64,
     start_index: f64,
     index: f64,
     readings: Vec<Reading>,
@@ -53,8 +80,8 @@ impl Drum {
     /// The drum at `time`, turning clockwise as seen from the front.
     fn collider(&self) -> Collider {
         Collider::new(self.shape, CENTRE.to_array().map(|x| x as f32))
-            .with_rotation(about_z(-SPIN * self.time))
-            .with_velocity([0.0; 3], [0.0, 0.0, -SPIN as f32])
+            .with_rotation(about_z(-turned(self.time)))
+            .with_velocity([0.0; 3], [0.0, 0.0, -spin(self.time) as f32])
             .with_friction(0.9)
     }
 
@@ -101,14 +128,27 @@ impl Drum {
         slope(&x, &top).abs().atan().to_degrees()
     }
 
-    fn mean(&self, f: impl Fn(&Reading) -> f64) -> f64 {
-        let skip = (STEADY * 30.0) as usize;
-        let tail = self.readings.get(skip..).unwrap_or(&[]);
-        tail.iter().map(f).sum::<f64>() / tail.len() as f64
+    /// Mean of `f` over the readings taken within `span`.
+    fn mean(&self, span: (f64, f64), f: impl Fn(&Reading) -> f64) -> f64 {
+        let within = |r: &&Reading| r.time >= span.0 && r.time <= span.1 + 1e-9;
+        let taken: Vec<f64> = self.readings.iter().filter(within).map(f).collect();
+        taken.iter().sum::<f64>() / taken.len() as f64
+    }
+
+    /// Change of the mean of `f` from the first to the second half of `span`.
+    fn drift(&self, span: (f64, f64), f: impl Fn(&Reading) -> f64) -> f64 {
+        let middle = 0.5 * (span.0 + span.1);
+        (self.mean((middle, span.1), &f) - self.mean((span.0, middle), &f)).abs()
+    }
+
+    /// Drum torque off the bed's weight moment over `span` (%).
+    fn torque_error(&self, span: (f64, f64)) -> f64 {
+        let (torque, moment) = (self.mean(span, |r| r.torque), self.mean(span, |r| r.moment));
+        100.0 * (torque.abs() / moment.abs() - 1.0).abs()
     }
 
     fn draw_drum(&self, canvas: &mut Canvas) {
-        let turn = -SPIN * self.time;
+        let turn = -turned(self.time);
         let depth = f64::from(DEPTH);
         let segments = 72;
         let at = |i: usize, r: f64, z: f64| {
@@ -223,6 +263,7 @@ fn build() -> Result<Box<dyn Scene>> {
         sand,
         shape: ColliderShape::Grid { sdf },
         time: 0.0,
+        clock: 0.0,
         start_index: 0.0,
         index: 0.0,
         readings: Vec::new(),
@@ -233,21 +274,35 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Scene for Drum {
+    fn slowdown(&self) -> f64 {
+        if self.time + 1e-9 < SLOW_FOR {
+            1.0 / HURRY
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
+        self.clock += dt * self.slowdown();
         let collider = self.collider();
         self.sand.world.set_colliders(&[collider])?;
         self.sand.step(dt)?;
         self.time += dt;
         self.index = self.lacey();
         let torque = f64::from(self.sand.world.read_wrenches()?[0].torque[2]);
-        let lever: f64 = self
-            .sand
-            .grains
+        let grains = &self.sand.grains;
+        let lever: f64 = grains
             .iter()
             .map(|g| f64::from(g.position[0]) - CENTRE.x)
             .sum();
+        let sunk: f64 = grains
+            .iter()
+            .map(|g| CENTRE.y - f64::from(g.position[1]))
+            .sum();
         self.readings.push(Reading {
+            time: self.time,
             slope: self.surface(),
+            lean: (-lever).atan2(sunk).to_degrees(),
             torque,
             moment: -lever * self.sand.grain_mass() * 9.81,
         });
@@ -259,17 +314,32 @@ impl Scene for Drum {
         self.sand.draw_grains(
             canvas,
             GrainView {
-                eye: SPEC.view.eye(self.time),
+                eye: SPEC.view.eye(self.clock),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[2, 0]],
                 mirror: false,
             },
         );
-        canvas.text(format!("turns         {:5.2}", SPIN * self.time / TAU));
+        let pace = if self.slowdown() < 1.0 {
+            format!("sped up {HURRY} times")
+        } else {
+            "real time".into()
+        };
+        canvas.text(format!("time          {:5.1} s, {pace}", self.time));
+        canvas.text(format!("speed         {:5.2} rad/s", spin(self.time)));
+        canvas.text(format!("turns         {:5.2}", turned(self.time) / TAU));
         canvas.text(format!("mixing index  {:5.2}", self.index));
         if let Some(r) = self.readings.last() {
-            canvas.text(format!("surface slope {:5.1} deg", r.slope));
-            canvas.text(format!("drum torque   {:5.0} N m", r.torque.abs()));
+            if self.slowdown() < 1.0 {
+                canvas.text(format!("surface slope {:5.1} deg", r.slope));
+            }
+            canvas.text(format!("bed angle     {:5.1} deg (centre of mass)", r.lean));
+            if self.time >= CASCADING.0 {
+                let gain = r.lean - self.mean(ROLLING, |r| r.lean);
+                canvas.text(format!(
+                    "steeper by    {gain:5.1} deg (powder in a lab drum: 4)"
+                ));
+            }
         }
     }
 
@@ -283,20 +353,62 @@ impl Scene for Drum {
 
     fn checks(&self) -> Vec<Check> {
         let phi = f64::from(material().friction_angle);
-        let slope = self.mean(|r| r.slope);
-        let torque = self.mean(|r| r.torque);
-        let moment = self.mean(|r| r.moment);
+        let slope = self.mean(ROLLING, |r| r.slope);
+        let rise = self.mean(CASCADING, |r| r.lean) - self.mean(ROLLING, |r| r.lean);
+        let limit = cone_slope(phi) + 3.0;
         vec![
-            Check::at_least("mean surface slope", slope, phi - 3.0, "deg"),
-            Check::at_most("mean surface slope", slope, cone_slope(phi) + 3.0, "deg"),
+            Check::at_least("surface slope, slow", slope, phi - 3.0, "deg"),
+            Check::at_most("surface slope, slow", slope, limit, "deg"),
             Check::at_most(
-                "drum torque off the bed's weight moment",
-                100.0 * (torque.abs() / moment.abs() - 1.0).abs(),
+                "surface slope changes, slow",
+                self.drift(ROLLING, |r| r.slope),
+                STEADY,
+                "deg",
+            ),
+            Check::at_most(
+                "bed angle changes, slow",
+                self.drift(ROLLING, |r| r.lean),
+                STEADY,
+                "deg",
+            ),
+            Check::at_most(
+                "bed angle changes, fast",
+                self.drift(CASCADING, |r| r.lean),
+                STEADY,
+                "deg",
+            ),
+            Check::at_least("bed angle, fast over slow", rise, STEADY, "deg"),
+            Check::at_most(
+                "drum torque off the bed's weight moment, slow",
+                self.torque_error(ROLLING),
+                5.0,
+                "%",
+            ),
+            Check::at_most(
+                "drum torque off the bed's weight moment, fast",
+                self.torque_error(CASCADING),
                 5.0,
                 "%",
             ),
             Check::at_most("mixing index at the start", self.start_index, 0.1, ""),
             Check::at_least("mixing index at the end", self.index, 0.6, ""),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_drum_turns_as_far_as_its_speed_adds_up_to() {
+        let h = 1e-4;
+        let sum: f64 = (0..200_000)
+            .map(|i| h * spin((f64::from(i) + 0.5) * h))
+            .sum();
+        assert!((turned(20.0) - sum).abs() < 1e-6, "{} {sum}", turned(20.0));
+        let froude = |w: f64| w * w * RADIUS / 9.81;
+        assert!(froude(SLOW) < 0.01 && froude(SPIN) > 0.04);
+        assert!(turned(CASCADING.1) / TAU > 3.0);
     }
 }
