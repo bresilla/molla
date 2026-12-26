@@ -740,7 +740,8 @@ impl Brain {
                             self.task(f, Task::Pose);
                         }
                         let mut aside = self.wrist;
-                        aside[0] -= 0.06;
+                        aside[0] += 0.03;
+                        aside[2] -= 0.02;
                         aside[3] = 0.6 * showing(errand.from)[3];
                         self.go(aside, 1.0);
                     }
@@ -1128,9 +1129,15 @@ impl Brain {
     /// World point the picture should stay on.
     pub fn focus(&self) -> Vec3 {
         let palm = palm_pose(&self.wrist).transform_point(Vec3::new(0.085, -0.045, 0.0));
-        let high = (palm.y - 0.17).max(0.0);
+        // Rises with the palm, setting in smoothly over 30 mm
+        let over = (palm.y - 0.12).max(0.0);
+        let high = if over < 0.03 {
+            over * over / 0.06
+        } else {
+            over - 0.015
+        };
         let early = 1.0 - kit::blend((self.time - 1.5) / 1.25).0;
-        let up = 0.112 + 1.4 * high + 0.036 * early;
+        let up = 0.112 + 0.95 * high + 0.016 * early;
         let along = Vec3::new(palm.x - 0.01, up, 0.5 * palm.z);
         // At the end the view rests between the marks
         let marks: Vec3 = self.errands.iter().map(|e| e.to).sum();
