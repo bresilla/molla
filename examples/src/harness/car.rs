@@ -351,7 +351,7 @@ impl SkidMarks {
             let side = Vec3::Y.cross(along).normalize_or(Vec3::Z) * (0.5 * width);
             let length = along * 0.12;
             let shade = palette::mix(
-                palette::mix(palette::GRAPHITE, palette::STEEL, 0.6),
+                palette::mix(palette::GRAPHITE, palette::STEEL, 0.1),
                 Color32::from_rgb(24, 26, 30),
                 (s / 0.5).clamp(0.3, 1.0),
             );
