@@ -320,8 +320,18 @@ fn paint_hud(
                             .color(Color32::from_rgb(160, 224, 255)),
                     );
                     let mono = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
+                        let key = RichText::new(k).color(Color32::from_rgb(152, 174, 200));
+                        // A long value takes its own line below the key.
+                        let key = if v.chars().count() > 56 {
+                            ui.label(key);
+                            None
+                        } else {
+                            Some(key)
+                        };
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(k).color(Color32::from_rgb(152, 174, 200)));
+                            if let Some(key) = key {
+                                ui.label(key);
+                            }
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {

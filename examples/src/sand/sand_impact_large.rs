@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "Steel balls drop from three heights into layered sand, cut open and shown four times slower.",
     look_for: "the impacts in 4x slow motion, deeper craters for higher drops near the Ambroso et al. 2005 depth law d ~ H^(1/3), and the balls coming to rest.",
     view: View::Orbit {
-        start: camera([0.0, 0.12, 0.0], 0.85, 3.4, 0.15),
+        start: camera([0.0, 0.12, 0.0], 0.63, 3.4, 0.15),
         rate: 0.05,
     },
     seconds: 9.5,

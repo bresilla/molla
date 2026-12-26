@@ -42,6 +42,12 @@ mid-tone and saturated colours work best.
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
 
+`record` writes the whole video first, then exits 1 when the run halted or a check failed. A
+recording cut short with `--seconds` can fail for that reason alone. The apps `starship`,
+`space_docking`, `drone_orchard`, `ag_spray`, `apple_tree` and `leafy_tree` record through
+their own code, outside these checks: exit 0 there means only that the video was written. Run
+`make verify-example` on them as well.
+
 ## Checks
 
 Every scene runs the generic checks:

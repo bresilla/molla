@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A shoe sole presses 18 mm into banded sand and lifts away, cut open and shown at half speed.",
     look_for: "the press, hold and lift in 2x slow motion; both pads leave an imprint near the press depth, the arch between them stays shallow and a rim rises around the outline.",
     view: View::Orbit {
-        start: camera([0.0, 0.04, 0.02], 0.45, 3.6, 0.3),
+        start: camera([0.0, 0.063, 0.02], 0.48, 3.6, 0.3),
         rate: 0.06,
     },
     seconds: 8.7,

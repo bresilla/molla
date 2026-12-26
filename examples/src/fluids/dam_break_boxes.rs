@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     about: "A column of water collapses, runs down a tank and carries four light crates with it.",
     look_for: "the bore runs down the tank at the Stoker wet-bed speed, lifts and carries the crates, slams into the far wall and runs up it, then sloshes back while the crates bob upright; the water stays within a fraction of a percent of its rest density.",
     view: View::Orbit {
-        start: camera([0.8, 0.22, 0.3], 2.55, 0.42, 0.42),
+        start: camera([0.8, 0.33, 0.3], 2.8, 0.42, 0.42),
         rate: 0.02,
     },
     seconds: 6.0,
