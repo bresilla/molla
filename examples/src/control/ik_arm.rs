@@ -1,3 +1,4 @@
+use crate::harness::follow::passing;
 use crate::harness::look::z_up;
 use crate::harness::prelude::*;
 use molla_core::{BodyId, WorldId};
@@ -39,6 +40,8 @@ const TARGETS: [Vec3; 4] = [
     Vec3::new(0.80, 0.30, 0.60),
 ];
 const HOLD: f64 = 2.5;
+/// Time the commanded point takes from one target to the next (s).
+const MOVE: f64 = 1.5;
 const SETTLED: f64 = 0.25;
 const DT: f64 = 1.0 / 240.0;
 
@@ -51,6 +54,8 @@ struct IkArm {
     contacts: Contacts,
     solver: FeatherstoneSolver,
     controller: ArmController,
+    /// Wrist position at the start.
+    start: Vec3,
     time: f64,
     errors: [f64; 4],
     samples: [usize; 4],
@@ -88,11 +93,13 @@ fn build() -> Result<Box<dyn Scene>> {
     let mut state = model.state()?;
     state.joint_q.host_mut()?.copy_from_slice(&HOME);
     eval_fk(&model, &mut state)?;
+    let start = state.body_q.host()?[ee.0 as usize].position;
     let next = state.clone_host()?;
     let mut ik = BatchIkConfig::realtime_rl();
     ik.max_iter = 20;
     ik.hjcd_sweeps = 2;
     ik.posture_weight = 0.02;
+    ik.pos_tol = 1.0e-5;
     let pd = ArmPdConfig::uniform(DOFS, 260.0, 32.0, 300.0);
     let controller = ArmController::new_cpu(&model, vec![0], ee, ik, pd)?;
     let mut control = model.control();
@@ -107,6 +114,7 @@ fn build() -> Result<Box<dyn Scene>> {
         contacts: Contacts::with_capacity(0),
         solver: FeatherstoneSolver::new_cpu().with_stable_motor_feedback(true),
         controller,
+        start,
         time: 0.0,
         errors: [0.0; 4],
         samples: [0; 4],
@@ -116,6 +124,14 @@ fn build() -> Result<Box<dyn Scene>> {
 impl IkArm {
     fn active(&self) -> usize {
         ((self.time / HOLD) as usize).min(TARGETS.len() - 1)
+    }
+
+    /// Point the wrist is sent to now, on the line from the last target to the active one.
+    fn command(&self) -> Vec3 {
+        let i = self.active();
+        let from = if i == 0 { self.start } else { TARGETS[i - 1] };
+        let since = self.time - i as f64 * HOLD;
+        from.lerp(TARGETS[i], passing(since / MOVE))
     }
 
     fn poses(&self) -> Vec<Transform> {
@@ -140,7 +156,7 @@ impl IkArm {
 impl Scene for IkArm {
     fn step(&mut self, dt: f64) -> Result<()> {
         let steps = (dt / DT).round() as usize;
-        let target = IkTarget::position(TARGETS[self.active()]);
+        let target = IkTarget::position(self.command());
         self.controller
             .set_cartesian_targets(&self.state, &[target], &mut self.control)?;
         for _ in 0..steps {
