@@ -40,15 +40,6 @@ fn force_colour(rest: Color32, force: f64) -> Color32 {
 pub fn draw(scene: &Scenario, canvas: &mut Canvas) {
     canvas.tile = Some(0.1);
     canvas.focus = Some(scene.brain.focus());
-    let yaw = super::tune::knob("yaw", 0.0);
-    if yaw != 0.0 {
-        canvas.camera = Some(crate::render::draw::Camera {
-            yaw,
-            pitch: super::tune::knob("pitch", 0.12),
-            distance: super::tune::knob("dist", 0.5),
-            target: scene.brain.focus(),
-        });
-    }
     marks(scene, canvas);
     knob(canvas, scene.pose(scene.bodies[0]), &scene.things[0]);
     weight(canvas, scene.pose(scene.bodies[1]), &scene.things[1]);

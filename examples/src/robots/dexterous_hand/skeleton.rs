@@ -208,9 +208,8 @@ impl Finger {
     }
 }
 
-/// Smallest gap between the skins of two different fingers (m), and which two they are;
-/// negative when they overlap.
-pub fn finger_gap(poses: &[Pose]) -> (f64, [usize; 2]) {
+/// Smallest gap between the skins of two different fingers (m); negative when they overlap.
+pub fn finger_gap(poses: &[Pose]) -> f64 {
     let bones = |p: &Pose| -> Vec<[Vec3; 2]> {
         let mut ends: Vec<Vec3> = p.bones.iter().map(|b| b.position).collect();
         ends.push(p.tip);
@@ -221,15 +220,12 @@ pub fn finger_gap(poses: &[Pose]) -> (f64, [usize; 2]) {
             .map(|w| [w[0], w[1]])
             .collect()
     };
-    let mut gap = (f64::INFINITY, [0; 2]);
+    let mut gap = f64::INFINITY;
     for i in 0..poses.len() {
         for j in 0..i {
             for a in bones(&poses[i]) {
                 for b in bones(&poses[j]) {
-                    let d = segment_distance(a, b) - 2.0 * FLESH;
-                    if d < gap.0 {
-                        gap = (d, [j, i]);
-                    }
+                    gap = gap.min(segment_distance(a, b) - 2.0 * FLESH);
                 }
             }
         }

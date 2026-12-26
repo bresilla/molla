@@ -4,7 +4,6 @@
 mod body;
 mod control;
 mod skeleton;
-mod tune;
 mod view;
 
 use crate::harness::prelude::*;
@@ -27,17 +26,7 @@ pub const SPEC: Spec = Spec {
     seconds: 20.0,
     limits: Limits::DEFAULT,
     gpu: false,
-    build: || {
-        let fault = match tune::knob("fault", 0.0) as i32 {
-            1 => Fault::Swapped,
-            2 => Fault::Numb,
-            3 => Fault::Greasy,
-            4 => Fault::NoReflex,
-            5 => Fault::Strong,
-            _ => Fault::None,
-        };
-        Ok(Box::new(Scenario::new(fault)?))
-    },
+    build: || Ok(Box::new(Scenario::new(Fault::None)?)),
 };
 
 const DT: f64 = 1.0 / 960.0;
@@ -76,11 +65,7 @@ fn things(fault: Fault) -> [Thing; 2] {
             rounds: vec![[0.009, 0.010, 0.062], [0.027, 0.062, 0.088]],
             arrow: Some(0.010),
             mass: vec![0.080, 0.020, 0.060],
-            friction: if fault == Fault::Greasy {
-                tune::knob("mu", 0.18)
-            } else {
-                0.9
-            },
+            friction: if fault == Fault::Greasy { 0.18 } else { 0.9 },
             from: at(0.0) + ASTRAY[0],
             to: at(0.14),
             heading: -QUARTER,
@@ -122,9 +107,8 @@ struct Score {
     fewest: usize,
     /// Largest distance between the believed and the true axis of a held thing (m).
     astray: f64,
-    /// Smallest gap between two fingers, and which two.
+    /// Smallest gap between two fingers (m).
     gap: f64,
-    closest: [usize; 2],
     turned: f64,
     heading: Option<f64>,
     felt_turn: f64,
@@ -168,7 +152,7 @@ impl Scenario {
         };
         let brain = Brain::new(vec![plan(0, QUARTER), plan(1, 0.0)])?;
         let mut world = RigidWorld::new()?;
-        world.solver.substeps = tune::knob("substeps", 2.0) as usize;
+        world.solver.substeps = 2;
         rigid::ground(&mut world, 0.6)?;
         let (drives, angles) = brain.start();
         let mut hand = body::insert(
@@ -473,54 +457,8 @@ impl Scenario {
             .zip(&senses.hinges)
             .map(|(f, row)| f.pose(&row.iter().map(|r| r.0).collect::<Vec<_>>()))
             .collect();
-        let (gap, pair) = finger_gap(&poses);
-        if gap < self.score.gap {
-            (self.score.gap, self.score.closest) = (gap, pair);
-        }
+        self.score.gap = self.score.gap.min(finger_gap(&poses));
         Ok(())
-    }
-
-    fn trace(&self) {
-        let k = self.brain.errand;
-        let pose = self.pose(self.bodies[k]);
-        let b = &self.brain;
-        let press: Vec<String> = b
-            .touches
-            .iter()
-            .map(|t| format!("{:4.1}", t.press))
-            .collect();
-        println!(
-            "{:6.3} {:12} y {:6.1} felt {:6.1} true {:6.1} arrow {:6.1} grip {:5.1}/{:5.1} load {:5.2} [{}] slips {} mu {:4.2} deep {:4.2} gap {:4.1} {:?} tilt {:4.1} off {:4.1} {:4.1} dem {:4.2} {} ghosts {} blind {} cent {:3.1} few {} astray {:4.1}",
-            self.time,
-            format!("{:?}", b.stage),
-            1e3 * pose.position.y,
-            b.felt.to_degrees(),
-            self.score.turned.to_degrees(),
-            self.heading(0).to_degrees(),
-            b.grip,
-            self.pressed(),
-            b.load,
-            press.join(" "),
-            b.slips,
-            b.friction.unwrap_or(0.0),
-            1e3 * self.score.deepest,
-            1e3 * self.score.gap,
-            self.score.closest,
-            (pose.rotation * Vec3::Y)
-                .y
-                .clamp(-1.0, 1.0)
-                .acos()
-                .to_degrees(),
-            1e3 * self.astray().x,
-            1e3 * self.astray().z,
-            b.demand,
-            b.worst,
-            self.score.ghosts,
-            self.score.blind,
-            1e3 * self.score.centre,
-            self.score.fewest,
-            1e3 * self.score.astray,
-        );
     }
 }
 
@@ -542,9 +480,6 @@ impl Scene for Scenario {
         }
         self.history
             .push((self.time, self.brain.pressing, self.brain.load));
-        if tune::knob("trace", 0.0) > 0.0 {
-            self.trace();
-        }
         Ok(())
     }
 
