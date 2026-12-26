@@ -30,8 +30,9 @@ a depth bias, so it loses depth ties to anything drawn on it or just above it at
 distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
-print how much of the picture the subject fills, and `record` says how far to move the
-camera when the subject is small. Aim for at least half the picture height.
+print how much of the picture the subject fills and how much of it lies behind the title box
+and the value panel. `record` says how far to move the camera when the subject is small, and
+warns when more than 5% of it lies behind text. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
@@ -122,14 +123,18 @@ Each scene adds its own invariants:
 | `tracked_obstacles` | RigidWorld + TrackForces + TrackedVehicle | roll within 0.3 deg of the side slope; ramp torque within 5 % of W sin(grade) r; pitch over the ditch <= 1 deg; reaches the top of the ramp |
 | `bale_loader` | RigidWorld + WheelForces + Vehicle | front axle load within 2 % of the moment balance with one and two bales up; bale slip in the clamp <= 15 mm; stack of three straight within 80 mm and at rest |
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
+| `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
+| `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
 | `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the frame around the sand bed is drawn only, the sonar hears an open seabed |
-| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
+| `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
-| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass |
-| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 8 cm; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
+| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass; the load centre of every tile within 1 mm of that tile |
+| `sensor_wall` | RigidWorld + TiledCamera + Lidar | distance, normal, object id and image motion of >= 1e6 pixels on the closed form; LiDAR ranges within 1 mm |
+| `radar_vs_lidar` | RigidWorld + Radar + LidarScan | radar speed of the car within 0.15 m/s rms; cable seen by the radar in >= 95 % of frames and by the LiDAR in <= 5 %; leaning steel sheet the other way round; the wheels and windows of the car are drawn only, both sensors see a plain box |
+| `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 3.5 cm, since one 4.5 cm range bin at the end of a shadow is worth up to 3.2 cm of post height; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 | `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 | `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
