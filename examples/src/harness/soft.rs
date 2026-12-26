@@ -289,7 +289,7 @@ pub fn uniaxial_stretch(material: &TetMaterial, stress: f64) -> Result<f64> {
             Ok((p.x_axis.x, p.y_axis.y))
         };
         let (mut lo, mut hi) = (0.2, 5.0);
-        for _ in 0..80 {
+        for _ in 0..50 {
             let mid = 0.5 * (lo + hi);
             if side(mid)?.0 > 0.0 {
                 hi = mid;
@@ -300,7 +300,7 @@ pub fn uniaxial_stretch(material: &TetMaterial, stress: f64) -> Result<f64> {
         Ok(side(0.5 * (lo + hi))?.1)
     };
     let (mut lo, mut hi) = (0.05, 5.0);
-    for _ in 0..80 {
+    for _ in 0..50 {
         let mid = 0.5 * (lo + hi);
         if nominal(mid)? > stress {
             hi = mid;
@@ -310,6 +310,7 @@ pub fn uniaxial_stretch(material: &TetMaterial, stress: f64) -> Result<f64> {
     }
     Ok(0.5 * (lo + hi))
 }
+
 /// Elastic energy of the membranes of `model`, all of `material` (J).
 pub fn membrane_energy(model: &Model, q: &[Vec3], material: &ClothMaterial) -> Result<f64> {
     let (ids, inverse, measure) = (

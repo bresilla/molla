@@ -37,6 +37,12 @@ const CONTACT: f64 = 1.0e5;
 const DAMPING: f64 = 0.1;
 const SETTLED_FROM: f64 = 9.0;
 const DT: f64 = 1.0 / 480.0;
+/// Positive nodes and weights of the six-point Gauss rule on -1..1.
+const GAUSS: [(f64, f64); 3] = [
+    (0.238_619_186_083_196_9, 0.467_913_934_572_691_04),
+    (0.661_209_386_466_264_5, 0.360_761_573_048_138_6),
+    (0.932_469_514_203_152, 0.171_324_492_379_170_36),
+];
 
 struct SoftDrop {
     world: SoftWorld,
@@ -49,12 +55,16 @@ struct SoftDrop {
 /// Height of a cube standing on a slick floor under its own weight: the uniaxial law
 /// `P(stretch) = -rho g (H - Z)` integrated over the reference height.
 fn standing_height(material: &TetMaterial) -> Result<f64> {
-    let slices = 100;
-    let step = SIDE / f64::from(slices);
-    (0..slices)
-        .map(|i| {
-            let above = SIDE - (f64::from(i) + 0.5) * step;
-            Ok(step * uniaxial_stretch(material, -DENSITY * 9.81 * above)?)
+    GAUSS
+        .iter()
+        .flat_map(|&(at, weight)| {
+            [
+                (0.5 - 0.5 * at, 0.5 * weight),
+                (0.5 + 0.5 * at, 0.5 * weight),
+            ]
+        })
+        .map(|(at, weight)| {
+            Ok(SIDE * weight * uniaxial_stretch(material, -DENSITY * 9.81 * SIDE * at)?)
         })
         .sum()
 }
