@@ -11,6 +11,7 @@ mod orchard_model;
 mod orchard_sim;
 mod orchard_spray;
 
+use crate::harness::follow::CameraPath;
 use crate::harness::look::{overlay, palette};
 use crate::render::{draw, studio, video_capture};
 use crate::trees::{apple_tree_model, apple_tree_sim, branch_draw, leafy_draw, leafy_model};
@@ -642,6 +643,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         let mut capture =
             video_capture::Capture::new_with_title(Path::new(path), "Molla | Drone orchard")?;
         let mut camera = camera();
+        let mut path_seen = CameraPath::new(1.0 / video_capture::FPS as f64);
         let close_up = args.iter().any(|a| a == "--camera-drone");
         let frames = (seconds * video_capture::FPS as f64).ceil() as usize;
         let keyframes = value("--keyframes").map(Path::new);
@@ -729,6 +731,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
                 camera.target = Vec3::new(0.0, 1.35 + 0.35 * blend, position.z * blend);
                 camera.distance = 22.0 - 12.5 * blend;
             }
+            path_seen.add(&camera);
             let still = if frame + 1 == frames {
                 Some(Path::new(path).with_extension("png"))
             } else if focus_still.is_some() {
@@ -771,6 +774,7 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             }
         }
         capture.finish()?;
+        println!("{}", path_seen.report());
         if let Some(state) = value("--state") {
             write_state(&world, state)?;
         }
