@@ -454,6 +454,19 @@ impl Particles {
         let wet: Vec<f64> = top.into_iter().filter(|t| t.is_finite()).collect();
         wet.iter().sum::<f64>() / wet.len().max(1) as f64
     }
+
+    /// [`Self::level`] over the height that the particles above `floor` in the same box fill at
+    /// rest density, each of them `mass` heavy (m).
+    pub fn swell(&self, x: [f64; 2], z: [f64; 2], floor: f64, spacing: f64, mass: f64) -> f64 {
+        let held = self
+            .positions
+            .iter()
+            .map(|p| point(*p))
+            .filter(|p| p.x >= x[0] && p.x < x[1] && p.z >= z[0] && p.z < z[1] && p.y > floor)
+            .count();
+        let filled = 1e-3 * mass * held as f64 / ((x[1] - x[0]) * (z[1] - z[0]));
+        self.level(x, z, spacing) - floor - filled
+    }
 }
 
 /// Dynamic box of `density` whose collider touches rigid bodies and carries its fluid samples.
@@ -654,6 +667,9 @@ mod tests {
         assert_eq!(filled.len(), 20 * 10 * 15);
         let water = Particles::at_rest(filled);
         assert!((water.level([0.0, 0.4], [0.0, 0.3], 0.02) - 0.2).abs() < 1e-6);
+        let swell = |mass: f64| water.swell([0.0, 0.4], [0.0, 0.3], 0.0, 0.02, mass);
+        assert!(swell(0.008).abs() < 1e-6, "{}", swell(0.008));
+        assert!((swell(0.0088) + 0.02).abs() < 1e-6, "{}", swell(0.0088));
         let look = Look {
             spacing: 0.02,
             min: Vec3::ZERO,

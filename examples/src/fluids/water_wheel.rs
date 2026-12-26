@@ -37,6 +37,8 @@ const WHEEL_MASS: f64 = 9.0;
 const BRAKE: f64 = 2.2;
 const EXCHANGES: usize = 10;
 const SUBSTEPS: u32 = 4;
+/// Times over which the falling level in the header tank is compared with its water (s).
+const DRAINING: (f64, f64) = (2.0, 5.0);
 const LOOK: Look = Look {
     spacing: S as f64,
     min: Vec3::new(MIN[0] as f64, MIN[1] as f64, MIN[2] as f64),
@@ -59,6 +61,8 @@ struct WaterWheel {
     speed: f64,
     top_speed: f64,
     slip: f64,
+    /// Surface in the header tank over the height its water fills (m), once a frame.
+    header: Vec<f64>,
 }
 
 /// Bucket blade `k` from the sole to the rim, in the wheel's frame.
@@ -193,6 +197,7 @@ fn build() -> Result<Box<dyn Scene>> {
         speed: 0.0,
         top_speed: 0.0,
         slip: 0.0,
+        header: Vec::new(),
     }))
 }
 
@@ -400,6 +405,13 @@ impl Scene for WaterWheel {
         let (a, b) = rigid::joint_anchors(&self.world, self.hinge)?;
         self.slip = self.slip.max((a - b).length());
         self.fluid.read()?;
+        if (DRAINING.0..DRAINING.1).contains(&self.time) {
+            let [left, right, floor, _] = TANK;
+            let z = [f64::from(MIN[2]), f64::from(MAX[2])];
+            let water = &self.fluid.water;
+            let swell = water.swell([left, right], z, floor, f64::from(S), self.fluid.mass);
+            self.header.push(swell);
+        }
         self.surplus = self.surplus.min(self.given() - self.gained()?);
         Ok(())
     }
@@ -455,6 +467,12 @@ impl Scene for WaterWheel {
                 100.0 * (self.shaft / gained - 1.0).abs(),
                 2.0,
                 "%",
+            ),
+            Check::at_most(
+                "header tank level off its water's volume",
+                1e3 * (self.header.iter().sum::<f64>() / self.header.len() as f64).abs(),
+                0.5e3 * f64::from(S),
+                "mm",
             ),
             Check::at_most("hinge opens", 1e3 * self.slip, 1.0, "mm"),
             Check::at_least(

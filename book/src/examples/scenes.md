@@ -127,8 +127,8 @@ Each scene adds its own invariants:
 | `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
 | `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
-| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
-| `wave_tank` | DFSPH | phase speed within 8 % of w^2 = g k tanh(k h); wave height within 20 % of piston theory; no particle leaves the tank |
+| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; level in the header tank within half a particle spacing (6 mm) of what its water fills; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
+| `wave_tank` | DFSPH | phase speed within 8 % of w^2 = g k tanh(k h); wave height within 20 % of piston theory; mean level within half a particle spacing (7.5 mm) of what its water fills; no particle leaves the tank |
 | `boat_waves` | DFSPH + RigidWorld | calm draft within half a particle spacing (10 mm) of the hydrostatic draft; heave period within 5 % of the wave period; tilt <= 35 deg, <= 20 deg at the end |
 | `slosh_tank` | DFSPH | sloshing period of both tanks within 3 % of w^2 = g k tanh(k d); mean level within 3 % of the fill; no particle leaves the tanks |
 | `water_pour` | DFSPH | bowl level within half a particle spacing (4 mm) of poured volume over area; >= 98 % in the bowl; <= 150 ml left; <= 20 ml spilled |

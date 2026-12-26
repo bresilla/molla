@@ -38,6 +38,8 @@ const BEACH: (f64, f64) = (1.95, 0.38);
 const GAUGES: [f64; 3] = [0.75, 1.1, 1.45];
 /// Time span the gauges are read over, once the waves are steady (s).
 const WINDOW: (f64, f64) = (5.0, 11.9);
+/// Stretch between paddle and posts over which the surface is compared with its water (m).
+const OPEN: [f64; 2] = [0.4, 1.6];
 const BATCHES: usize = 4;
 const SUBSTEPS: u32 = 7;
 const LOOK: Look = Look {
@@ -52,6 +54,8 @@ struct WaveTank {
     time: f64,
     /// Time and surface height at the gauges.
     gauge: Vec<(f64, [f64; 3])>,
+    /// Surface over the height its water fills, once a frame while the gauges are read (m).
+    swell: Vec<f64>,
     posts: f64,
     leaked: usize,
 }
@@ -132,6 +136,7 @@ fn build() -> Result<Box<dyn Scene>> {
         fluid,
         time: 0.0,
         gauge: Vec::new(),
+        swell: Vec::new(),
         posts: 0.0,
         leaked: 0,
     }))
@@ -232,6 +237,10 @@ impl Scene for WaveTank {
         let z = [0.0, f64::from(TANK[2])];
         let read = GAUGES.map(|x| water.level([x - 0.04, x + 0.04], z, f64::from(S)));
         self.gauge.push((self.time, read));
+        if (WINDOW.0..WINDOW.1).contains(&self.time) {
+            let swell = water.swell(OPEN, z, 0.0, f64::from(S), self.fluid.mass);
+            self.swell.push(swell);
+        }
         Ok(())
     }
 
@@ -318,6 +327,12 @@ impl Scene for WaveTank {
                 100.0 * reflected,
                 50.0,
                 "%",
+            ),
+            Check::at_most(
+                "water level off its volume",
+                1e3 * (self.swell.iter().sum::<f64>() / self.swell.len() as f64).abs(),
+                0.5e3 * f64::from(S),
+                "mm",
             ),
             Check::at_most("particles outside the tank", self.leaked as f64, 0.0, ""),
             self.fluid.check(),
