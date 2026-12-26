@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{Sand, draw_tray};
+use crate::harness::sand::{GrainView, Sand, draw_tray};
 use molla_granular::{
     Body, BodyId, Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId,
 };
@@ -276,7 +276,15 @@ impl Scene for Mounds {
             true,
             palette::AMBER,
         );
-        self.sand.draw(canvas, f64::from(CELL), &COLORS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &COLORS,
+                hidden: &[[1, 0]],
+                detail: 8,
+                ..Default::default()
+            },
+        );
         for (k, name) in ["dry ", "damp"].iter().enumerate() {
             let (mut deep, mut flank) = ("  -".to_owned(), "  -".to_owned());
             if let Some(c) = self.ball(k) {

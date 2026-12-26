@@ -349,6 +349,7 @@ impl Scene for Excavator {
             GrainView {
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[0, 0], [0, 1], [1, 0], [2, 0]],
+                detail: 8,
                 ..Default::default()
             },
         );
