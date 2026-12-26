@@ -6,10 +6,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_snap",
-    about: "Cloth patches shot up at a stretched sheet at up to 90 m/s stop under it without passing through.",
-    look_for: "each patch flies up from its block and stops flat under the sheet; the flight is slowed 40 times. The patches fly at 30, 60 and 90 m/s, a fourth is pulled up by springs that press it into the sheet with 1.6 MN, and a narrow strip flies crosswise at a narrow pinned strip at 90 m/s, 0.7 m away. The solver steps are 1/60 s, so at 60 and 90 m/s a whole flight lies inside one step: between two solved steps a patch is drawn on a straight line at its launch speed. VBD pairs the cloths through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass. A start threaded through the sheet is refused at build.",
+    about: "Cloth shot up at a sheet at 90 m/s: the whole flight is one solver step, and it still stops under it.",
+    look_for: "each patch flies up from its block and stops flat under the sheet; the flight is slowed 40 times. The patches fly at 30, 60 and 90 m/s, and a fourth is pulled up by springs that press it into the sheet with 1.6 MN. The solver steps are 1/60 s, so at 60 and 90 m/s a whole flight lies inside one step: between two solved steps a patch is drawn on a straight line at its launch speed. The checks count the steps of each flight and include a pair that is not drawn, a narrow strip that flies crosswise at a narrow pinned strip at 90 m/s. VBD pairs the cloths through their reach, bounds every particle's travel by its clearance, solves vertex-triangle and edge-edge pairs with a log barrier below half the margin, and runs no CCD pass. A start threaded through the sheet is refused at build.",
     view: View::Fixed(camera([-1.05, 0.66, 0.0], 2.2, 0.35, -0.12)),
-    seconds: 14.0,
+    seconds: 10.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -32,9 +32,11 @@ const TETHERS: [(f64, f64, f64, f64); 5] = [
     (-0.35, 60.0, SPRING, 2.0),
     (0.35, 90.0, SPRING, 3.0),
     (1.05, 0.0, PRESSING, 4.0),
-    (2.4, 90.0, SPRING, 5.0),
+    (2.4, 90.0, SPRING, 3.0),
 ];
 const STRIP: usize = 4;
+/// Solver steps each patch needs from its launch to the sheet.
+const FLIGHT: [usize; STRIP] = [2, 1, 1, 1];
 const MASS: f64 = 0.01;
 const MARGIN: f64 = 0.01;
 const FRAME_DT: f64 = 1.0 / 60.0;
@@ -55,6 +57,8 @@ struct Tether {
     anchors: Vec<u32>,
     snap_at: f64,
     launch: f64,
+    /// Solver steps since the launch, up to the first contact.
+    steps: usize,
     highest: f64,
     top: f64,
 }
@@ -67,7 +71,6 @@ struct ClothSnap {
     contacts: Contacts,
     solver: VbdSolver,
     tethers: Vec<Tether>,
-    fixed_strip: u32,
     refusal: String,
     time: f64,
     /// Nodes before the last solver step.
@@ -103,13 +106,14 @@ fn tether(b: &mut ModelBuilder, [origin, u, v]: [Vec3; 3], n: u32, k: usize) -> 
         anchors,
         snap_at,
         launch,
+        steps: 0,
         highest: f64::NEG_INFINITY,
         top: f64::NEG_INFINITY,
     })
 }
 
 /// Pinned sheet, the tethered patches under it and a crosswise strip pair beside it.
-fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
+fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>)> {
     let mut b = ModelBuilder::new();
     let (nx, nz) = SHEET_NODES;
     let sheet = cloth(
@@ -157,7 +161,7 @@ fn scene(threaded: bool) -> Result<(ModelBuilder, Vec<Tether>, u32)> {
         Vec3::Z * 1.2,
     ];
     tethers.push(tether(&mut b, frame, 2, STRIP)?);
-    Ok((b, tethers, fixed))
+    Ok((b, tethers))
 }
 
 fn build() -> Result<Box<dyn Scene>> {
@@ -165,7 +169,7 @@ fn build() -> Result<Box<dyn Scene>> {
         Ok(_) => String::new(),
         Err(e) => e.to_string(),
     };
-    let (b, tethers, fixed_strip) = scene(false)?;
+    let (b, tethers) = scene(false)?;
     let model = b.build()?;
     let state = model.state()?;
     Ok(Box::new(ClothSnap {
@@ -180,7 +184,6 @@ fn build() -> Result<Box<dyn Scene>> {
             .with_contact_stiffness(1.0e5)
             .with_vt_contact_margin(MARGIN),
         tethers,
-        fixed_strip,
         refusal,
         time: 0.0,
         frame: None,
@@ -250,9 +253,13 @@ impl ClothSnap {
             &mut self.next,
         )?;
         std::mem::swap(&mut self.state, &mut self.next);
+        let start = self.time;
         self.time += FRAME_DT;
         let q = self.state.particle_q.host()?;
         for (k, t) in self.tethers.iter_mut().enumerate() {
+            if start >= t.snap_at && t.highest < SHEET_Y - MARGIN {
+                t.steps += 1;
+            }
             t.top = t.reach(q, k == STRIP);
             t.highest = t.highest.max(t.top);
         }
@@ -299,10 +306,10 @@ impl ClothSnap {
         q
     }
 
-    /// Camera target x, gliding from each tether to the next after it lands.
+    /// Camera target x, gliding from each patch to the next after it lands.
     fn watch(&self) -> f64 {
         let mut x = TETHERS[0].0;
-        for pair in TETHERS.windows(2) {
+        for pair in TETHERS[..STRIP].windows(2) {
             let (from, to) = (pair[0].3 + 0.15, pair[1].3 - 0.1);
             let s = ((self.time - from) / (to - from)).clamp(0.0, 1.0);
             if self.time > from {
@@ -312,9 +319,9 @@ impl ClothSnap {
         x
     }
 
-    /// The cloth launched last, or the first one before any launch.
+    /// The patch launched last, or the first one before any launch.
     fn current(&self) -> usize {
-        self.tethers
+        self.tethers[..STRIP]
             .iter()
             .rposition(|t| self.time > t.snap_at)
             .unwrap_or(0)
@@ -375,51 +382,25 @@ impl Scene for ClothSnap {
         for t in &self.tethers[..STRIP] {
             cloth(canvas, grid(t.first, t.side, t.side), FREE_TONE);
         }
-        let (pinned, free) = (
-            self.fixed_strip as usize,
-            self.tethers[STRIP].first as usize,
-        );
-        for (a, b, tone) in [
-            (pinned, pinned + 1, SHEET_TONE),
-            (pinned + 2, pinned + 3, SHEET_TONE),
-            (free, free + 2, FREE_TONE),
-            (free + 1, free + 3, FREE_TONE),
-        ] {
-            canvas.cylinder(q[a], q[b], 0.005, tone);
-        }
         stand([-1.52, -0.62], [1.52, 0.62], canvas);
-        let strip = TETHERS[STRIP].0;
-        for x in [strip - 0.6, strip + 0.6] {
-            let top = Vec3::new(x, SHEET_Y, 0.0);
-            canvas.cylinder(top.with_y(0.0), top, 0.018, palette::AMBER);
-        }
-        for (k, &(x, ..)) in TETHERS.iter().enumerate() {
-            let half = if k == STRIP {
-                Vec3::new(0.03, 0.14, 0.5)
-            } else {
-                Vec3::new(0.1, 0.14, 0.1)
-            };
-            let at = Vec3::new(x, half.y, 0.0);
+        for (x, ..) in &TETHERS[..STRIP] {
+            let half = Vec3::new(0.1, 0.14, 0.1);
+            let at = Vec3::new(*x, half.y, 0.0);
             canvas.cuboid(Transform::from_translation(at), half, palette::VIOLET);
         }
         let k = self.current();
         let t = &self.tethers[k];
-        let gap = 1e3 * (SHEET_Y - t.reach(&q, k == STRIP));
-        let name = if k == STRIP {
-            "narrow strip ".to_string()
-        } else {
-            format!("patch {} of 4 ", k + 1)
-        };
+        let gap = 1e3 * (SHEET_Y - t.reach(&q, false));
         canvas.text(if TETHERS[k].2 == PRESSING {
-            format!("{name} pressed on with 1.6 MN")
+            format!("patch {} of 4  pressed on with 1.6 MN", k + 1)
         } else {
-            format!("{name} shot up at {:.0} m/s", t.launch)
+            format!("patch {} of 4  shot up at {:.0} m/s", k + 1, t.launch)
         });
         canvas.text(format!("gap to the sheet  {gap:6.1} mm"));
-        canvas.text(if self.frame.is_some() {
-            "slowed 40 times"
-        } else {
-            "real time"
+        canvas.text(match (self.frame, FLIGHT[k]) {
+            (None, _) => "real time".to_string(),
+            (_, 1) => "slowed 40 times, solved in 1 step".to_string(),
+            (_, n) => format!("slowed 40 times, solved in {n} steps"),
         });
     }
 
@@ -454,6 +435,20 @@ impl Scene for ClothSnap {
                 "mm",
             )
         }));
+        checks.extend(
+            self.tethers
+                .iter()
+                .zip(FLIGHT)
+                .enumerate()
+                .map(|(k, (t, n))| {
+                    Check::at_most(
+                        format!("patch {k} steps off the {n} on screen"),
+                        t.steps.abs_diff(n) as f64,
+                        0.0,
+                        "",
+                    )
+                }),
+        );
         checks.push(Check::at_least(
             "threaded start refused",
             if self.refusal.is_empty() { 0.0 } else { 1.0 },
