@@ -11,7 +11,7 @@ pub const SPEC: Spec = Spec {
     name: "car_converter",
     about: "An automatic car strains at full throttle against its brakes, then launches through its gears.",
     look_for: "held on its brakes at full throttle the engine settles at the converter stall speed and the rear wheels get 2.1 times the impeller torque; released, the car pulls away, the speed ratio climbs through each upshift and the lock-up clutch closes the last few percent of slip.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.5, 2.2, 0.32)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 5.9, 2.2, 0.32)),
     seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -162,8 +162,9 @@ impl Scene for Converter {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let at = self.car.pose(&self.world).position;
-        canvas.focus = Some(at.with_y(0.6));
+        let pose = self.car.pose(&self.world);
+        let at = pose.position;
+        canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
         self.marks.draw(canvas, 0.2);
         self.car.draw(&self.world, canvas, palette::SKY);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);

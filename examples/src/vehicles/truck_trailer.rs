@@ -691,13 +691,10 @@ impl Scene for Rig {
         canvas.text("red: truck rear axle   blue: trailer axle");
         canvas.focus = Some(self.aim());
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.01 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.01 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {
