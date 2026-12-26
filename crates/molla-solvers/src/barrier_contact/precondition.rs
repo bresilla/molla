@@ -92,7 +92,7 @@ impl BarrierShell {
             }
         }
         let ew = self.params.friction_epsv * h;
-        let mu_s = self.params.friction_mu * self.params.friction_mu_s_scale.max(1.0);
+        let mu_s = self.params.friction_mu_s_scale.max(1.0);
         let slip_block = |lambda: Real, n: Vec3, ut: Vec3| {
             let plane = Mat3::IDENTITY - outer(n, n);
             let s = ut.length();

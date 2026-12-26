@@ -24,11 +24,13 @@ use crate::math::{Mat3, Real, Vec3};
 
 mod bending;
 mod broad_phase;
+mod friction;
 mod precondition;
 mod strain;
 mod validation;
 pub use bending::BarrierHinges;
 use bending::HingeFrame;
+pub use friction::BarrierFriction;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use validation::{finite_scalars, finite_vectors};
@@ -134,10 +136,7 @@ pub struct BarrierParams {
     /// "stiffness from the material, not a global knob" philosophy
     /// as the contact κ).
     pub strain_barrier_scale: Real,
-    /// Kinetic Coulomb coefficient μ_k for obstacle contacts
-    /// (lagged IPC friction). 0 disables.
-    pub friction_mu: Real,
-    /// μ_s = scale·μ_k with scale ≥ 1. The stick well peaks at
+    /// μ_s = scale·μ_k with scale ≥ 1, μ_k from the shell's [`BarrierFriction`]. The stick well peaks at
     /// μ_s·λ before blending down to the kinetic plateau μ_k·λ —
     /// the split the roadmap A1 attempt showed velocity-level
     /// solvers cannot express.
@@ -168,7 +167,6 @@ impl Default for BarrierParams {
             gravity: Vec3::new(0.0, -9.81, 0.0),
             strain_limit: None,
             strain_barrier_scale: 10.0,
-            friction_mu: 0.0,
             friction_mu_s_scale: 1.0,
             friction_epsv: 1.0e-3,
             elasticity_inclusive_kappa: true,
@@ -193,15 +191,10 @@ impl BarrierParams {
                 )));
             }
         }
-        for (name, value) in [
-            ("friction_mu", self.friction_mu),
-            ("strain_barrier_scale", self.strain_barrier_scale),
-        ] {
-            if !value.is_finite() || value < 0.0 {
-                return Err(Error::Solver(format!(
-                    "barrier: {name} must be finite and >= 0"
-                )));
-            }
+        if !self.strain_barrier_scale.is_finite() || self.strain_barrier_scale < 0.0 {
+            return Err(Error::Solver(
+                "barrier: strain_barrier_scale must be finite and >= 0".into(),
+            ));
         }
         if !self.friction_mu_s_scale.is_finite() || self.friction_mu_s_scale < 1.0 {
             return Err(Error::Solver(
@@ -305,6 +298,8 @@ pub struct BarrierShell {
     /// mass), zero gradient row, identity Hessian row, zero velocity.
     pub pinned: Vec<bool>,
     pub params: BarrierParams,
+    /// Coulomb coefficients of the contacts, set with [`Self::with_friction`].
+    pub friction: BarrierFriction,
 }
 
 /// One self-contact candidate: a non-adjacent vertex-triangle or
@@ -418,7 +413,16 @@ impl BarrierShell {
             proxy_of: vec![None; n],
             pinned: vec![false; n],
             params,
+            friction: BarrierFriction::default(),
         })
+    }
+
+    /// Attach the Coulomb coefficients of the contacts; checked against the vertices and
+    /// obstacles at every step.
+    pub fn with_friction(mut self, friction: BarrierFriction) -> Result<Self> {
+        friction.validate(self.positions.len(), self.obstacles.len())?;
+        self.friction = friction;
+        Ok(self)
     }
 
     /// Attach constitutive elements with their existing material coordinates.
@@ -1195,7 +1199,7 @@ impl BarrierShell {
                 y[i] += v_par * gp + (vt - v_par) * (g / s);
             } else {
                 // s → 0 limit: (μ_s λ / e)·T.
-                let mu_s = self.params.friction_mu * self.params.friction_mu_s_scale.max(1.0);
+                let mu_s = self.params.friction_mu_s_scale.max(1.0);
                 y[i] += vt * (mu_s * fc.lambda / ew);
             }
         }
@@ -1216,7 +1220,7 @@ impl BarrierShell {
                 let v_par = uhat * uhat.dot(vt);
                 v_par * gp + (vt - v_par) * (g / s)
             } else {
-                let mu_s = self.params.friction_mu * self.params.friction_mu_s_scale.max(1.0);
+                let mu_s = self.params.friction_mu_s_scale.max(1.0);
                 vt * (mu_s * pf.lambda / ew)
             };
             for (idx, w) in pf.stencil {
@@ -1343,7 +1347,7 @@ impl BarrierShell {
     pub fn rebuild_friction_lag(&mut self, h: Real) {
         self.lagged_friction.clear();
         self.lagged_pair_friction.clear();
-        if self.params.friction_mu <= 0.0 {
+        if !self.friction.any() {
             return;
         }
         // Self-pair friction: freeze the pair set, frames and λ at the
@@ -1356,9 +1360,16 @@ impl BarrierShell {
                 if dist >= self.params.dhat || dist <= 1.0e-12 {
                     continue;
                 }
+                let (a, b) = self.pair_sides(&pair);
+                let mu = self
+                    .friction
+                    .between(self.friction.vertex(a), self.friction.vertex(b));
+                if mu <= 0.0 {
+                    continue;
+                }
                 let s = self.params.dhat - dist;
                 // λ = h²·(−b′) with the SAME pair κ the barrier uses.
-                let lambda = h * h * self.pair_kappa(&pair, h) * s * s
+                let lambda = mu * h * h * self.pair_kappa(&pair, h) * s * s
                     / (self.params.dhat * self.params.dhat);
                 let mut anchors = [Vec3::ZERO; 4];
                 for (k, (idx, _)) in stencil.iter().enumerate() {
@@ -1382,7 +1393,10 @@ impl BarrierShell {
             }
             for (o_idx, ob) in self.obstacles.iter().enumerate() {
                 let (gap, n) = ob.distance(*xi);
-                if gap < self.params.dhat {
+                let mu = self
+                    .friction
+                    .between(self.friction.vertex(i), self.friction.obstacle(o_idx));
+                if gap < self.params.dhat && mu > 0.0 {
                     let s = (self.params.dhat - gap).max(0.0);
                     // λ = h²·(−b′) with THE SAME κ the barrier uses —
                     // a mass-only λ under the elasticity-inclusive
@@ -1390,7 +1404,7 @@ impl BarrierShell {
                     // the (m + h²k_sum)/m factor and friction goes
                     // proportionally weak (measured: the incline
                     // discriminator slid in BOTH cases).
-                    let lambda = h * h * self.barrier_kappa(i, h) * s * s
+                    let lambda = mu * h * h * self.barrier_kappa(i, h) * s * s
                         / (self.params.dhat * self.params.dhat);
                     self.lagged_friction.push(FrictionContact {
                         vertex: i as u32,
@@ -1401,6 +1415,17 @@ impl BarrierShell {
                     });
                 }
             }
+        }
+    }
+
+    /// A vertex of each side of `pair`.
+    fn pair_sides(&self, pair: &SelfPair) -> (usize, usize) {
+        match *pair {
+            SelfPair::VertTri(v, t, _) => (v as usize, self.triangles[t as usize][0] as usize),
+            SelfPair::EdgeEdge(a, b, _, _) => (
+                self.collision_edges[a as usize][0] as usize,
+                self.collision_edges[b as usize][0] as usize,
+            ),
         }
     }
 
@@ -1419,8 +1444,9 @@ impl BarrierShell {
     /// kinetic plateau; `s > 2e`: μ_k·λ. The blend slope is negative
     /// (the stick-slip drop) and is PROJECTED to 0 in the Hessian —
     /// the same discipline as every other indefinite term here.
+    /// `lambda` carries the contact's kinetic coefficient, so `μ_k` is 1 here.
     fn friction_g(&self, lambda: Real, s: Real, e: Real) -> (Real, Real) {
-        let mu_k = self.params.friction_mu;
+        let mu_k = 1.0;
         let mu_s = mu_k * self.params.friction_mu_s_scale.max(1.0);
         if s <= e {
             let slope = mu_s * lambda / e;
@@ -1435,7 +1461,7 @@ impl BarrierShell {
 
     /// ∫g — the friction potential at slip s.
     fn friction_energy_of(&self, lambda: Real, s: Real, e: Real) -> Real {
-        let mu_k = self.params.friction_mu;
+        let mu_k = 1.0;
         let mu_s = mu_k * self.params.friction_mu_s_scale.max(1.0);
         let d_stick = |t: Real| mu_s * lambda * t * t / (2.0 * e);
         if s <= e {
@@ -1588,6 +1614,8 @@ impl BarrierShell {
     /// One implicit step of size `h`.
     pub fn step(&mut self, h: Real) -> Result<BarrierStepStats> {
         self.params.validate()?;
+        self.friction
+            .validate(self.positions.len(), self.obstacles.len())?;
         validate_timestep(h)?;
         self.vertex_ksum = self.validate_inputs()?;
         self.validate_geometry(

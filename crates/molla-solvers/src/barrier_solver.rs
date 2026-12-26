@@ -18,6 +18,7 @@ use crate::core::Result;
 use crate::math::{Real, Vec3};
 use molla_sim::{Contacts, Control, Model, ShapeGeometry, State};
 
+mod friction;
 mod lifecycle;
 mod model_elements;
 mod validation;
@@ -174,7 +175,6 @@ impl BarrierSolver {
                 self.params.gravity.y as f32,
                 self.params.gravity.z as f32,
             ],
-            friction_mu: self.params.friction_mu as f32,
             friction_mu_s_scale: self.params.friction_mu_s_scale as f32,
             friction_epsv: self.params.friction_epsv as f32,
             strain_limit: self.params.strain_limit.unwrap_or(0.0) as f32,
@@ -245,6 +245,7 @@ impl BarrierSolver {
         let shape_xf = model.shape_transform.host()?;
         let body_inv_mass_g = model.body_inv_mass.host()?;
         let mut obstacles = Vec::new();
+        let mut friction = friction::table(model)?;
         for s in 0..model.shape_count {
             if shape_body[s] >= 0 {
                 if matches!(model.shape_geometry[s], ShapeGeometry::Box { .. })
@@ -264,6 +265,9 @@ impl BarrierSolver {
                         n: [n.x as f32, n.y as f32, n.z as f32],
                         offset: n.dot(xf.position) as f32,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                 }
                 ShapeGeometry::Sphere { radius } => {
                     obstacles.push(BarrierGpuObstacle::Sphere {
@@ -274,12 +278,15 @@ impl BarrierSolver {
                         ],
                         radius: radius as f32,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                 }
                 _ => {}
             }
         }
         let gpu = self.gpu.as_ref().expect("gpu backend present");
-        let sim = BarrierNewtonGpu::new_with_elastic_elements(
+        let sim = BarrierNewtonGpu::new_with_friction(
             &gpu.device,
             &gpu.queue,
             &positions,
@@ -290,6 +297,7 @@ impl BarrierSolver {
             &[],
             &pinned,
             elements.as_slice(),
+            &friction::to_gpu(&friction),
             self.gpu_params(),
         )?;
         let velocities: Vec<[f32; 3]> = state
@@ -336,6 +344,7 @@ impl BarrierSolver {
         // body-attached Plane/Sphere shapes follow their body's live
         // pose (weak two-way coupling — see module docs).
         let mut obstacles = Vec::new();
+        let mut friction = friction::table(model)?;
         self.bindings.clear();
         let shape_body = model.shape_body.host()?;
         let shape_xf = model.shape_transform.host()?;
@@ -355,6 +364,9 @@ impl BarrierSolver {
                         n,
                         offset: n.dot(world.position),
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                     self.bindings.push(ObstacleBinding {
                         body,
                         local,
@@ -366,6 +378,9 @@ impl BarrierSolver {
                         center: world.position,
                         radius,
                     });
+                    friction
+                        .obstacle_groups
+                        .push(friction::shape_group(model, s));
                     self.bindings.push(ObstacleBinding {
                         body,
                         local,
@@ -459,6 +474,10 @@ impl BarrierSolver {
             let start = shell.positions.len() as u32;
             let abd_idx =
                 shell.add_affine_body(samples, vec![m_each; 14], 1.0e5 * body_mass[b as usize]);
+            friction.vertex_groups.resize(
+                friction.vertex_groups.len() + 14,
+                friction::shape_group(model, s),
+            );
             // Inherit the body's initial motion: v_p from linear, and
             // v_A = [ω]× · A from angular velocity.
             let qd0 = state.body_qd.host()?[b as usize];
@@ -491,7 +510,7 @@ impl BarrierSolver {
             self.abd_bodies.push((b as usize, abd_idx));
         }
         shell.pin_vertices(&pinned);
-        Ok(shell)
+        shell.with_friction(friction)
     }
 }
 

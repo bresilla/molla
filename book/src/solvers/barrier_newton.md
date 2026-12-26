@@ -50,6 +50,13 @@ volumes, positive-slope friction.
   μ_k and μ_s) sticks at 0.83 mm creep vs 0.44 m slide — the oracle
   velocity-level friction cannot pass in principle. Pair (cloth-on-
   cloth) friction uses the same recipe on the relative stencil slip.
+- **Friction from the model**: every vertex and obstacle carries a
+  friction group and μ comes from a symmetric group table built from
+  the shapes, combined as VBD combines them: a shape pair by its
+  contact materials' rule, a particle against a shape by the shape's
+  coefficient, two soft surfaces by the geometric mean. A box at
+  μ 0.6 averaged with a plane at 0.2 holds at 15° and slides within
+  6% of Coulomb at 30°; cloth on a 0.4 plane does the same.
 - **True pinning**: DoF removal (x̃ = x, zero gradient row, identity
   Hessian row). A huge mass does NOT pin under an incremental
   potential — the predictor free-falls independently of mass.

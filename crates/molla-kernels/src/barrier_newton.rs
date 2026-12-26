@@ -11,9 +11,12 @@
 use molla_core::{Error, Result};
 use wgpu::util::DeviceExt;
 
+mod friction;
 mod geometry;
 mod materials;
 mod validation;
+
+pub use friction::BarrierGpuFriction;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -75,9 +78,7 @@ pub struct BarrierGpuParams {
     pub max_newton_iters: usize,
     pub cg_iters: usize,
     pub gravity: [f32; 3],
-    /// Kinetic Coulomb μ for obstacle contacts (0 = off).
-    pub friction_mu: f32,
-    /// μ_s = scale·μ_k, scale ≥ 1.
+    /// μ_s = scale·μ_k, scale ≥ 1, μ_k from the [`BarrierGpuFriction`] table.
     pub friction_mu_s_scale: f32,
     /// Stick-well width as a velocity (e = ε_v·h).
     pub friction_epsv: f32,
@@ -113,7 +114,6 @@ impl Default for BarrierGpuParams {
             max_newton_iters: 12,
             cg_iters: 60,
             gravity: [0.0, -9.81, 0.0],
-            friction_mu: 0.0,
             friction_mu_s_scale: 1.0,
             friction_epsv: 1.0e-3,
             strain_limit: 0.0,
@@ -154,6 +154,8 @@ pub struct BarrierNewtonGpu {
     scalars: wgpu::Buffer,
     scalar_stage: wgpu::Buffer,
     has_zero_rest_springs: bool,
+    /// Whether any contact pair has friction.
+    friction_on: bool,
     geometry: geometry::GeometryValidator,
     materials: Option<materials::Materials>,
     /// Whether committed positions passed contact validation.
@@ -319,7 +321,41 @@ impl BarrierNewtonGpu {
         elements: &[molla_sim::ElasticElement],
         params: BarrierGpuParams,
     ) -> Result<Self> {
+        Self::new_with_friction(
+            device,
+            queue,
+            positions,
+            masses,
+            springs,
+            obstacles,
+            triangles,
+            tets,
+            pinned_idx,
+            elements,
+            &BarrierGpuFriction::default(),
+            params,
+        )
+    }
+
+    /// The most general constructor: elastic elements and the Coulomb coefficients of the
+    /// contacts.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_friction(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        positions: &[[f32; 3]],
+        masses: &[f32],
+        springs: &[BarrierGpuSpring],
+        obstacles: &[BarrierGpuObstacle],
+        triangles: &[[u32; 3]],
+        tets: &[([u32; 4], f32)],
+        pinned_idx: &[u32],
+        elements: &[molla_sim::ElasticElement],
+        friction: &BarrierGpuFriction,
+        params: BarrierGpuParams,
+    ) -> Result<Self> {
         params.validate()?;
+        friction.validate(positions.len(), obstacles.len())?;
         validation::mesh(
             positions, masses, springs, obstacles, triangles, tets, pinned_idx,
         )?;
@@ -427,7 +463,7 @@ impl BarrierNewtonGpu {
         });
         let layout_topology = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::barrier_newton topology"),
-            entries: &(0..14).map(|i| storage_entry(i, true)).collect::<Vec<_>>(),
+            entries: &(0..15).map(|i| storage_entry(i, true)).collect::<Vec<_>>(),
         });
         let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("molla::barrier_newton state"),
@@ -552,6 +588,10 @@ impl BarrierNewtonGpu {
             }
         );
         let pinned_buf = init_u32("bn.pinned", &pinned_mask);
+        let friction_buf = init_u32(
+            "bn.friction",
+            &friction.packed(positions.len(), obstacles.len()),
+        );
         let tet_ids_buf = molla_core::gpu_buffer_init!(
             device,
             &wgpu::util::BufferInitDescriptor {
@@ -751,6 +791,7 @@ impl BarrierNewtonGpu {
                 entry(11, &pinned_buf),
                 entry(12, &tet_ids_buf),
                 entry(13, &tet_kv_buf),
+                entry(14, &friction_buf),
             ],
         });
         let bg_state = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -848,6 +889,7 @@ impl BarrierNewtonGpu {
             scalars,
             scalar_stage,
             has_zero_rest_springs,
+            friction_on: friction.any(),
             geometry,
             materials,
             committed_contacts_valid: false,
@@ -891,7 +933,7 @@ impl BarrierNewtonGpu {
             gravity_x: self.params.gravity[0],
             gravity_y: self.params.gravity[1],
             gravity_z: self.params.gravity[2],
-            mu_k: self.params.friction_mu,
+            mu_k: if self.friction_on { 1.0 } else { 0.0 },
             edge_count: self.edge_count,
             pair_capacity: self.pair_capacity,
             tet_count: self.tet_count,
@@ -1033,7 +1075,7 @@ impl BarrierNewtonGpu {
         self.write_uniforms(h, 0.0);
         self.run(&[("predict", gv)]);
         self.validate_geometry(h, false)?;
-        if self.params.friction_mu > 0.0 && self.obstacle_count > 0 {
+        if self.friction_on && self.obstacle_count > 0 {
             let gf = (self.vertex_count * self.obstacle_count)
                 .div_ceil(WG)
                 .max(1);
@@ -1043,7 +1085,7 @@ impl BarrierNewtonGpu {
         // positions (x_iter = x_pos after predict) and freeze the set,
         // frames, λ and anchors for the whole step — the IPC
         // semi-implicit lag, now on device.
-        if self.params.friction_mu > 0.0 && self.tri_count > 0 {
+        if self.friction_on && self.tri_count > 0 {
             molla_core::gpu_write_buffer!(self.queue, &self.pair_count_buf, 0, &[0u8; 16]);
             let g_cap = self.pair_capacity.div_ceil(WG).max(1);
             if self.params.use_lbvh && self.lbvh.is_some() {
@@ -1120,7 +1162,7 @@ impl BarrierNewtonGpu {
             enc.copy_buffer_to_buffer(ee_a, 0, &self.cand_ee.0, 0, cap_bytes);
             enc.copy_buffer_to_buffer(ee_b, 0, &self.cand_ee.1, 0, cap_bytes);
             self.queue.submit(std::iter::once(enc.finish()));
-            if self.params.friction_mu > 0.0 {
+            if self.friction_on {
                 let g_cap = self.pair_capacity.div_ceil(WG).max(1);
                 self.run(&[
                     ("filter_pairs_vt_cand", g_cap),

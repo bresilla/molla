@@ -18,7 +18,9 @@ use molla_compute::Engine;
 use molla_math::Vec3;
 use molla_solvers::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
 
-use molla_kernels::{BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierNewtonGpu};
+use molla_kernels::{
+    BarrierGpuFriction, BarrierGpuObstacle, BarrierGpuParams, BarrierGpuSpring, BarrierNewtonGpu,
+};
 
 #[test]
 #[ignore = "requires GPU; run via make test-ppf-gpu"]
@@ -111,7 +113,7 @@ fn gpu_invalid_updates_do_not_publish_state() {
         assert_eq!(gpu.read_positions().unwrap(), initial.0);
         assert_eq!(gpu.read_velocities().unwrap(), initial.1);
     }
-    gpu.params.friction_mu = f32::NAN;
+    gpu.params.friction_mu_s_scale = f32::NAN;
     assert!(gpu.step(1.0 / 240.0).is_err());
     gpu.params = BarrierGpuParams::default();
     for v in [vec![], vec![[f32::NAN; 3]], vec![[f32::INFINITY; 3]]] {
@@ -748,13 +750,12 @@ fn gpu_friction_strain_and_tets_match_contracts() {
             }
         }
         let mut params = BarrierGpuParams {
-            friction_mu: 0.4,
             friction_mu_s_scale: scale,
             ..Default::default()
         };
         // Settle normal-first (no tangential pull), then load.
         params.gravity = [-9.81 * n_vec[0], -9.81 * n_vec[1], 0.0];
-        let mut gpu = BarrierNewtonGpu::new(
+        let mut gpu = BarrierNewtonGpu::new_with_friction(
             &device,
             &queue,
             &pos,
@@ -764,6 +765,11 @@ fn gpu_friction_strain_and_tets_match_contracts() {
                 n: n_vec,
                 offset: 0.0,
             }],
+            &[],
+            &[],
+            &[],
+            &[],
+            &BarrierGpuFriction::uniform(0.4),
             params,
         )
         .expect("gpu shell");
@@ -1320,7 +1326,7 @@ fn gpu_pair_friction_holds_layer_on_layer() {
             .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
             .collect();
         let pinned: Vec<u32> = (n_top as u32..n_total as u32).collect();
-        let mut gpu = BarrierNewtonGpu::new_with_mesh(
+        let mut gpu = BarrierNewtonGpu::new_with_friction(
             &device,
             &queue,
             &pos_f32,
@@ -1328,9 +1334,11 @@ fn gpu_pair_friction_holds_layer_on_layer() {
             &springs,
             &[],
             &tris,
+            &[],
             &pinned,
+            &[],
+            &BarrierGpuFriction::uniform(mu),
             BarrierGpuParams {
-                friction_mu: mu,
                 friction_mu_s_scale: 1.5,
                 ..Default::default()
             },

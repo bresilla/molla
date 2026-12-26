@@ -26,7 +26,7 @@ struct Uniforms {
     gravity_x: f32,
     gravity_y: f32,
     gravity_z: f32,
-    mu_k: f32,       // kinetic Coulomb μ (0 = friction off)
+    mu_k: f32,       // 1 when a contact has friction, its μ_k folded into λ; 0 = off
     edge_count: u32,
     pair_capacity: u32,
     tet_count: u32,
@@ -72,6 +72,9 @@ struct Uniforms {
 // Volumetric tets (phase 5a): ids as vec4<u32>, per-tet (kv, v0).
 @group(1) @binding(12) var<storage, read> tet_ids: array<vec4<u32>>;
 @group(1) @binding(13) var<storage, read> tet_kv_v0: array<vec2<f32>>;
+// Friction groups: [0] the group count G, then the G×G kinetic coefficients as f32 bits, then
+// the group of every vertex and of every obstacle.
+@group(1) @binding(14) var<storage, read> friction: array<u32>;
 
 // State (vec4-packed vec3s).
 @group(2) @binding(0) var<storage, read_write> x_pos: array<vec4<f32>>;   // committed x
@@ -380,8 +383,25 @@ fn tet_grad_slot(ids: vec4<u32>, slot: u32) -> vec3<f32> {
     return -(gb + gc + gd);
 }
 
+// Kinetic coefficient between friction groups a and b.
+fn friction_between(a: u32, b: u32) -> f32 {
+    let g = friction[0];
+    if (g == 0u) { return 0.0; }
+    return bitcast<f32>(friction[1u + a * g + b]);
+}
+
+fn vertex_friction_group(v: u32) -> u32 {
+    let g = friction[0];
+    return friction[1u + g * g + v];
+}
+
+fn obstacle_friction_group(o: u32) -> u32 {
+    let g = friction[0];
+    return friction[1u + g * g + u.vertex_count + o];
+}
+
 // Rebuild the lagged friction rows from committed positions (called
-// once per step, before the Newton loop).
+// once per step, before the Newton loop). λ carries the contact's μ_k.
 @compute @workgroup_size(WG)
 fn friction_lag(@builtin(global_invocation_id) gid: vec3<u32>) {
     let idx = gid.x;
@@ -397,7 +417,8 @@ fn friction_lag(@builtin(global_invocation_id) gid: vec3<u32>) {
             // λ = h²·(−b′) with the SAME κ the barrier uses (a
             // mass-only λ under the inclusive barrier makes friction
             // proportionally weak — the CPU oracle's lesson).
-            let lambda = u.h * u.h * vertex_kappa(v) * s * s / (u.dhat * u.dhat);
+            let mu = friction_between(vertex_friction_group(v), obstacle_friction_group(o));
+            let lambda = mu * u.h * u.h * vertex_kappa(v) * s * s / (u.dhat * u.dhat);
             row = vec4<f32>(x_pos[v].xyz, lambda);
         }
     }
@@ -693,8 +714,17 @@ fn pair_friction_lag(@builtin(global_invocation_id) gid: vec3<u32>) {
     let diff = pair_diff(c, false);
     let dist = length(diff);
     if (dist >= u.dhat || dist <= 1.0e-9) { return; }
+    let m = pair_meta[c];
+    var first = m.y;
+    var other = tris[m.z].x;
+    if (m.x != 0u) {
+        first = edges[m.y].x;
+        other = edges[m.z].x;
+    }
+    let mu = friction_between(vertex_friction_group(first), vertex_friction_group(other));
+    if (mu <= 0.0) { return; }
     let s = u.dhat - dist;
-    let lambda = u.h * u.h * pair_kappa(c) * s * s / (u.dhat * u.dhat);
+    let lambda = mu * u.h * u.h * pair_kappa(c) * s * s / (u.dhat * u.dhat);
     let slot = atomicAdd(&pair_count[2], 1u);
     if (slot >= u.pair_capacity) {
         atomicStore(&pair_count[3], 1u);

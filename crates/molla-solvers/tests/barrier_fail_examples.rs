@@ -158,7 +158,6 @@ fn assertion_bad_params_are_refused() {
             ..Default::default()
         },
         BarrierParams {
-            friction_mu: 0.5,
             friction_mu_s_scale: 0.5, // μ_s < μ_k: nonsense
             ..Default::default()
         },
@@ -209,10 +208,6 @@ fn nonfinite_coefficients_and_empty_budgets_are_refused() {
             },
             BarrierParams {
                 strain_barrier_scale: value,
-                ..default
-            },
-            BarrierParams {
-                friction_mu: value,
                 ..default
             },
             BarrierParams {
