@@ -75,6 +75,9 @@ pub struct RowSolveStats {
     pub scaled_stops: usize,
     /// Those scalings that kept less than a thousandth of the scaled rates.
     pub drastic_stop_scalings: usize,
+    /// Smallest fraction of their prepared regularization the hard disk rows
+    /// of any solve were scaled to, 1 without sharpening.
+    pub sharpest: Real,
 }
 
 impl Default for RowSolveStats {
@@ -90,6 +93,7 @@ impl Default for RowSolveStats {
             stalled_impacts: 0,
             scaled_stops: 0,
             drastic_stop_scalings: 0,
+            sharpest: 1.0,
         }
     }
 }
@@ -106,6 +110,7 @@ impl RowSolveStats {
         self.stalled_impacts += other.stalled_impacts;
         self.scaled_stops += other.scaled_stops;
         self.drastic_stop_scalings += other.drastic_stop_scalings;
+        self.sharpest = self.sharpest.min(other.sharpest);
     }
 }
 
@@ -830,6 +835,7 @@ impl Rows {
                 residual: exact.residual,
                 converged: exact.converged,
                 stalled: usize::from(exact.stalled),
+                sharpest: exact.sharpest,
                 ..RowSolveStats::default()
             });
             for (r, v) in velocity.iter_mut().enumerate() {
@@ -1167,65 +1173,191 @@ mod tests {
 
     const SEEDS: [(u64, bool); 5] = [(0, false), (1, false), (2, false), (3, false), (4, true)];
 
+    /// Rounding of each row's force law `D (aref' - J a)` at the `D` of its
+    /// last pass, `aref' = aref + R f`, as an impulse per row and as the
+    /// velocity per row it moves through `gram`.
+    fn force_floor(prepared: &Prepared, solution: &Solution, gram: &[Real]) -> [Vec<Real>; 2] {
+        let Prepared::Rows(p) = prepared else {
+            panic!("inert rows");
+        };
+        let n = p.free.len();
+        let u = Real::EPSILON / 2.0;
+        let mut disk = vec![false; n];
+        for (b, domain) in p.domains.iter().enumerate() {
+            if matches!(domain, Domain::Disk { .. }) {
+                disk[p.offsets[b]] = true;
+                disk[p.offsets[b] + 1] = true;
+            }
+        }
+        let a: Vec<Real> = solution.rates[0].iter().map(|v| v / p.unit).collect();
+        let noise: Vec<Real> = (0..n)
+            .map(|j| {
+                let f = solution.impulses[j] / p.unit;
+                if f == 0.0 {
+                    return 0.0;
+                }
+                let d = if p.hard[j] && disk[j] {
+                    p.rows.d[j] / solution.stats.sharpest
+                } else {
+                    p.rows.d[j]
+                };
+                let terms = (p.terms[j].len() + 2) as Real;
+                let gamma = terms * u / (1.0 - terms * u);
+                let rates: Real = p.terms[j].iter().map(|&(k, v)| (v * a[k]).abs()).sum();
+                p.unit
+                    * (d * gamma * (p.rows.aref[j].abs() + 2.0 * f.abs() / d + rates) + u * f.abs())
+            })
+            .collect();
+        let speeds = (0..n)
+            .map(|r| (0..n).map(|j| gram[r * n + j].abs() * noise[j]).sum())
+            .collect();
+        [noise, speeds]
+    }
+
+    /// Raises `peak` to `ratio`, kept with its description.
+    fn note(peak: &mut (Real, String), ratio: Real, what: impl FnOnce() -> String) {
+        if ratio > peak.0 {
+            *peak = (ratio, what());
+        }
+    }
+
+    /// Two contacts sticking with opposite x tangent impulses on rows that
+    /// differ by `spread`, so the gram has an eigenvalue near `spread² / 2`.
+    fn parallel(spread: Real) -> (Vec<Real>, Vec<Real>) {
+        let mut rows = [[0.0; 6]; 6];
+        for (r, row) in rows.iter_mut().enumerate() {
+            row[r] = 1.0;
+        }
+        rows[4] = [0.0, 1.0, 0.0, 0.0, spread, 0.0];
+        let gram: Vec<Real> = (0..36)
+            .map(|k| (0..6).map(|d| rows[k / 6][d] * rows[k % 6][d]).sum())
+            .collect();
+        let force = [0.2, 0.05, 0.0, 0.2, -0.05, 0.0];
+        let free = (0..6)
+            .map(|i| -(0..6).map(|j| gram[i * 6 + j] * force[j]).sum::<Real>())
+            .collect();
+        (gram, free)
+    }
+
     #[test]
     fn cap_rounds_from_the_last_rates_and_forces_match_cold_solves_with_less_work() {
-        let contacts = 10;
-        let n = 3 * contacts;
         let (mut warm_work, mut rates_work, mut cold_work) = (0, 0, 0);
+        let mut peaks = vec![(0.0, String::new()); 4];
+        let (mut flags, mut sharpened) = (Vec::new(), Vec::new());
+        let mut cases = Vec::new();
         for coupling in [0.3, 0.1] {
             for (seed, moving) in SEEDS {
-                let (gram, free) = pressed(contacts, coupling, seed);
-                let softness = vec![0.0; n];
-                let (mass, terms) = row_space(&gram, n).unwrap();
-                let frictionless = capped(&vec![0.0; contacts], moving);
-                let mut normals =
-                    loads(&solve_gram(&gram, &free, &frictionless, &softness).unwrap());
-                let first = capped(&normals, moving);
-                let mut warm = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
-                let mut rates = Prepared::new(&mass, &terms, &free, &first, &softness).unwrap();
-                let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
-                for round in 0..8 {
-                    let at = format!("coupling {coupling} seed {seed} round {round}");
-                    let domains = capped(&normals, moving);
-                    let cold = solve_gram(&gram, &free, &domains, &softness).unwrap();
-                    let solved = warm.solve(&mass, &domains, TOLERANCE).unwrap();
-                    let top = loads(&cold).iter().fold(1e-12, |m: Real, v| m.max(v.abs()));
-                    let gap = largest_gap(&loads(&solved), &loads(&cold));
-                    let speeds = largest_gap(
-                        &velocity(&gram, &free, &solved.impulses),
-                        &velocity(&gram, &free, &cold.impulses),
-                    );
-                    assert!(gap <= 1e-8 * top, "{at} normal gap {gap:e}");
-                    assert!(speeds <= 1e-8 * speed, "{at} velocity gap {speeds:e}");
-                    assert_eq!(
-                        (&solved.dynamic, &solved.sticking),
-                        (&cold.dynamic, &cold.sticking),
-                        "{at}"
-                    );
-                    let fresh = Prepared::new(&mass, &terms, &free, &domains, &softness).unwrap();
-                    let (Prepared::Rows(kept), Prepared::Rows(fresh)) = (&warm, &fresh) else {
-                        panic!("{at} has inert rows");
-                    };
-                    assert_eq!(
-                        (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
-                        (&fresh.rows.r, &fresh.rows.d, &fresh.rows.aref),
-                        "{at}"
-                    );
-                    let Prepared::Rows(kept) = &mut rates else {
-                        panic!("{at} has inert rows");
-                    };
-                    kept.force = None;
-                    let from_rates = rates.solve(&mass, &domains, TOLERANCE).unwrap();
-                    if round > 0 {
-                        warm_work += solved.stats.newton_iterations;
-                        rates_work += from_rates.stats.newton_iterations;
-                        cold_work += cold.stats.newton_iterations;
-                    }
-                    normals = loads(&cold);
+                let (gram, free) = pressed(10, coupling, seed);
+                cases.push((
+                    format!("coupling {coupling} seed {seed}"),
+                    gram,
+                    free,
+                    moving,
+                ));
+            }
+        }
+        let (gram, free) = parallel(6e-4);
+        let built = String::from("near parallel tangents");
+        cases.push((built.clone(), gram, free, false));
+        for (case, gram, free, moving) in &cases {
+            let n = free.len();
+            let softness = vec![0.0; n];
+            let (mass, terms) = row_space(gram, n).unwrap();
+            let frictionless = capped(&vec![0.0; n / 3], *moving);
+            let mut normals = loads(&solve_gram(gram, free, &frictionless, &softness).unwrap());
+            let first = capped(&normals, *moving);
+            let mut warm = Prepared::new(&mass, &terms, free, &first, &softness).unwrap();
+            let mut rates = Prepared::new(&mass, &terms, free, &first, &softness).unwrap();
+            let speed = free.iter().fold(0.0, |m: Real, v| m.max(v.abs()));
+            let rated = |s: &Solution| -> Vec<Real> {
+                (0..n)
+                    .map(|r| {
+                        free[r]
+                            + terms[r]
+                                .iter()
+                                .map(|&(k, j)| j * s.rates[0][k])
+                                .sum::<Real>()
+                    })
+                    .collect()
+            };
+            for round in 0..8 {
+                let at = format!("{case} round {round}");
+                let domains = capped(&normals, *moving);
+                let mut fresh = Prepared::new(&mass, &terms, free, &domains, &softness).unwrap();
+                let cold = fresh.solve(&mass, &domains, TOLERANCE).unwrap();
+                let solved = warm.solve(&mass, &domains, TOLERANCE).unwrap();
+                let sharp = solved.stats.sharpest < 1.0 || cold.stats.sharpest < 1.0;
+                if sharp && !sharpened.contains(case) {
+                    sharpened.push(case.clone());
                 }
+                let [warm_noise, warm_floor] = force_floor(&warm, &solved, gram);
+                let [cold_noise, cold_floor] = force_floor(&fresh, &cold, gram);
+                let Prepared::Rows(rows) = &fresh else {
+                    panic!("{at} has inert rows");
+                };
+                let scale = (0..n).fold(speed, |m: Real, r| {
+                    m.max(rows.rows.diag_a[r] * cold.impulses[r].abs())
+                });
+                let residuals =
+                    solved.stats.residual.max(TOLERANCE) + cold.stats.residual.max(TOLERANCE);
+                let rate_bound = residuals * scale;
+                let rate_gap = largest_gap(&rated(&solved), &rated(&cold));
+                note(&mut peaks[0], rate_gap / rate_bound, || {
+                    format!("{at} rate gap {rate_gap:e} bound {rate_bound:e}")
+                });
+                let warm_speed = velocity(gram, free, &solved.impulses);
+                let cold_speed = velocity(gram, free, &cold.impulses);
+                for r in 0..n {
+                    let bound = rate_bound + warm_floor[r] + cold_floor[r];
+                    let gap = (warm_speed[r] - cold_speed[r]).abs();
+                    note(&mut peaks[1 + usize::from(sharp)], gap / bound, || {
+                        format!("{at} row {r} velocity gap {gap:e} bound {bound:e}")
+                    });
+                }
+                for r in (0..n).step_by(3) {
+                    let bound = warm_noise[r] + cold_noise[r] + residuals * cold.impulses[r].abs();
+                    let gap = (solved.impulses[r] - cold.impulses[r]).abs();
+                    note(&mut peaks[3], gap / bound, || {
+                        format!("{at} row {r} normal gap {gap:e} bound {bound:e}")
+                    });
+                }
+                if (&solved.dynamic, &solved.sticking) != (&cold.dynamic, &cold.sticking) {
+                    flags.push(at.clone());
+                }
+                let Prepared::Rows(kept) = &warm else {
+                    panic!("{at} has inert rows");
+                };
+                assert_eq!(
+                    (&kept.rows.r, &kept.rows.d, &kept.rows.aref),
+                    (&rows.rows.r, &rows.rows.d, &rows.rows.aref),
+                    "{at}"
+                );
+                let Prepared::Rows(kept) = &mut rates else {
+                    panic!("{at} has inert rows");
+                };
+                kept.force = None;
+                let from_rates = rates.solve(&mass, &domains, TOLERANCE).unwrap();
+                if round > 0 {
+                    warm_work += solved.stats.newton_iterations;
+                    rates_work += from_rates.stats.newton_iterations;
+                    cold_work += cold.stats.newton_iterations;
+                }
+                normals = loads(&cold);
             }
         }
         eprintln!("newton warm {warm_work} from rates {rates_work} cold {cold_work}");
+        eprintln!("sharpened in {sharpened:?}; flag mismatches {flags:?}");
+        for (name, (peak, worst)) in ["rates", "forces", "sharpened forces", "normals"]
+            .iter()
+            .zip(&peaks)
+        {
+            eprintln!("{name}: {peak:e} of the bound at {worst}");
+        }
+        assert!(sharpened.contains(&built), "no round of {built} sharpened");
+        assert!(flags.is_empty(), "flags differ at {flags:?}");
+        for (peak, worst) in &peaks {
+            assert!(*peak <= 1.0, "{worst}");
+        }
         assert!(
             5 * warm_work <= 4 * rates_work && 2 * warm_work <= cold_work,
             "newton warm {warm_work} from rates {rates_work} cold {cold_work}"
