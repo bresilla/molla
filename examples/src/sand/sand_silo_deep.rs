@@ -1,13 +1,13 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, slope};
+use crate::harness::sand::{GrainView, LAYERS, Sand, slope};
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId};
 
 pub const SPEC: Spec = Spec {
     name: "sand_silo_deep",
-    about: "A silo of banded sand drains through a floor slot until the heap below closes it, shown at half speed.",
+    about: "Banded sand drains through a floor slot until the heap closes it, at half speed.",
     look_for: "funnel flow above the slot in 2x slow motion at a steady rate near the Beverloo law W = C rho sqrt(g) D^(3/2), until the heap on the floor grows up to the slot and stops the flow.",
     view: View::Orbit {
-        start: camera([0.0, 0.335, 0.03], 1.17, 0.2, 0.12),
+        start: camera([-0.2, 0.31, 0.03], 1.17, 0.2, 0.12),
         rate: 0.05,
     },
     seconds: 5.5,
@@ -185,14 +185,14 @@ impl Scene for SiloDeep {
 
     fn draw(&self, canvas: &mut Canvas) {
         let d = 0.5 * f64::from(DEPTH);
+        let mut solid = Vec::new();
         for c in self.sand.world.colliders() {
             if let ColliderShape::Box { half_extents: h } = c.shape {
                 let p = c.position.map(f64::from);
-                canvas.cuboid(
-                    Transform::from_translation(Vec3::new(p[0], p[1], d)),
-                    Vec3::new(f64::from(h[0]), f64::from(h[1]), d),
-                    palette::AMBER,
-                );
+                let pose = Transform::from_translation(Vec3::new(p[0], p[1], d));
+                let half = Vec3::new(f64::from(h[0]), f64::from(h[1]), d);
+                canvas.cuboid(pose, half, palette::AMBER);
+                solid.push((pose, half));
             }
         }
         let h = 0.5 * f64::from(PLATE + PLATE_THICKNESS + FILL + 0.02);
@@ -208,7 +208,15 @@ impl Scene for SiloDeep {
             Vec3::new(f64::from(HALF_WIDTH) + 0.012, h, 0.006),
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                solid: &solid,
+                ..Default::default()
+            },
+        );
         let drained = format!("sand drained {:6.2} kg", self.below());
         let slowed = format!("{drained}   slow motion x{SLOW}");
         canvas.reserve([&*slowed]);

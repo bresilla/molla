@@ -182,7 +182,6 @@ impl Scene for Footprint {
             GrainView {
                 colors: &LAYERS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );

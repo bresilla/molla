@@ -37,8 +37,10 @@ fn build() -> Result<Box<dyn Scene>> {
     cfg.floor_friction = 0.6;
     cfg.max_particles = 700_000;
     let mut sand = Sand::new(cfg, GranularMaterial::dry_sand())?;
-    sand.world
-        .add_emitter(Emitter::new(NOZZLE, [0.0, -1.0, 0.0], RADIUS, 0.6));
+    sand.world.add_emitter(Emitter {
+        jitter: 1.0,
+        ..Emitter::new(NOZZLE, [0.0, -1.0, 0.0], RADIUS, 0.6)
+    });
     Ok(Box::new(PourLarge { sand, time: 0.0 }))
 }
 
@@ -76,7 +78,6 @@ impl Scene for PourLarge {
             GrainView {
                 colors: &LAYERS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );

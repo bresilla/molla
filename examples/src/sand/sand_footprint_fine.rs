@@ -210,7 +210,6 @@ impl Scene for FootprintFine {
             GrainView {
                 colors: &LAYERS,
                 hidden: &[[1, 0]],
-                detail: 8,
                 ..Default::default()
             },
         );
