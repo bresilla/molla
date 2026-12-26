@@ -407,45 +407,132 @@ pub fn slip(ratio: f64, angle: f64) -> f64 {
     ratio.hypot(angle.tan())
 }
 
-/// Tyre marks: contact points of sliding tyres, drawn as dark patches on the ground.
+/// Tyre marks: the paths of sliding tyres, drawn as dark strips on the ground.
 #[derive(Default)]
 pub struct SkidMarks {
-    marks: Vec<(Vec3, Vec3, f64)>,
+    trails: Vec<Trail>,
+    /// Wheels that slid at the last record, with the trail each one is laying.
+    last: Vec<(u64, usize)>,
 }
+
+/// Path of one wheel through one slide: its points, the combined slip at each, and its
+/// rolling direction where it started.
+struct Trail {
+    points: Vec<Vec3>,
+    slips: Vec<f64>,
+    along: Vec3,
+}
+
+/// Length of a lone mark and least step between points of a trail, and the longest step
+/// that still continues a trail (m).
+const PATCH: f64 = 0.24;
+const JOIN: f64 = 3.0;
 
 impl SkidMarks {
     /// Records the contacts of `world` whose combined slip exceeds `threshold`.
     pub fn record(&mut self, world: &RigidWorld, threshold: f64) {
-        for sample in world.wheels.samples(&world.scene) {
-            let o = &sample.output;
-            let s = slip(o.slip_ratio, o.slip_angle);
-            if o.in_contact && sample.dt > 0.0 && s > threshold {
+        let sliding = world
+            .wheels
+            .samples(&world.scene)
+            .into_iter()
+            .filter_map(|sample| {
+                let o = &sample.output;
+                let s = slip(o.slip_ratio, o.slip_angle);
                 let along = o.normal.cross(o.axle).normalize_or(Vec3::X);
-                self.marks.push((o.contact_point.with_y(MARK), along, s));
-            }
+                (o.in_contact && sample.dt > 0.0 && s > threshold).then_some((
+                    sample.wheel.to_bits(),
+                    o.contact_point,
+                    along,
+                    s,
+                ))
+            });
+        self.lay(sliding);
+    }
+
+    /// Adds the sliding contacts of one record. A wheel that slid at the record before
+    /// continues its trail once it is `PATCH` past the trail's last point; any other starts a
+    /// trail.
+    fn lay(&mut self, sliding: impl Iterator<Item = (u64, Vec3, Vec3, f64)>) {
+        let mut seen: Vec<(u64, usize)> = Vec::new();
+        for (wheel, point, along, s) in sliding {
+            let p = point.with_y(MARK);
+            let mut before = seen.iter().rev().chain(self.last.iter().rev());
+            let open = before
+                .find(|(w, _)| *w == wheel)
+                .map(|&(_, k)| k)
+                .filter(|&k| self.trails[k].end().distance(p) < JOIN);
+            let k = match open {
+                Some(k) => {
+                    let trail = &mut self.trails[k];
+                    if trail.end().distance(p) >= PATCH {
+                        trail.points.push(p);
+                        trail.slips.push(s);
+                    }
+                    k
+                }
+                None => {
+                    self.trails.push(Trail {
+                        points: vec![p],
+                        slips: vec![s],
+                        along,
+                    });
+                    self.trails.len() - 1
+                }
+            };
+            seen.push((wheel, k));
         }
+        self.last = seen;
     }
 
     pub fn draw(&self, canvas: &mut Canvas, width: f64) {
-        for &(p, along, s) in &self.marks {
-            let side = Vec3::Y.cross(along).normalize_or(Vec3::Z) * (0.5 * width);
-            let length = along * 0.12;
-            let shade = palette::mix(
+        let shade = |s: f64| {
+            palette::mix(
                 palette::mix(palette::GRAPHITE, palette::STEEL, 0.1),
                 Color32::from_rgb(24, 26, 30),
                 (s / 0.5).clamp(0.3, 1.0),
-            );
-            canvas.quad(
-                [
-                    p - side - length,
-                    p + side - length,
-                    p + side + length,
-                    p - side + length,
-                ],
-                p - Vec3::Y,
-                shade,
-            );
+            )
+        };
+        let half = 0.5 * width;
+        for trail in &self.trails {
+            let points = &trail.points;
+            if let [p] = points.as_slice() {
+                let (a, b) = (
+                    *p - trail.along * (0.5 * PATCH),
+                    *p + trail.along * (0.5 * PATCH),
+                );
+                let side = Vec3::Y.cross(trail.along).normalize_or(Vec3::Z) * half;
+                let corners = [a - side, a + side, b + side, b - side];
+                canvas.quad(corners, *p - Vec3::Y, shade(trail.slips[0]));
+                continue;
+            }
+            let steps: Vec<Vec3> = points
+                .windows(2)
+                .map(|w| (w[1] - w[0]).with_y(0.0).normalize_or(Vec3::X))
+                .collect();
+            let sides: Vec<Vec3> = (0..points.len())
+                .map(|i| {
+                    let (before, after) = (steps.get(i.wrapping_sub(1)), steps.get(i));
+                    let heading = before.into_iter().chain(after).copied().sum::<Vec3>();
+                    Vec3::Y.cross(heading).normalize_or(Vec3::Z) * half
+                })
+                .collect();
+            for i in 0..points.len() - 1 {
+                let (a, b) = (points[i], points[i + 1]);
+                let corners = [
+                    a - sides[i],
+                    a + sides[i],
+                    b + sides[i + 1],
+                    b - sides[i + 1],
+                ];
+                canvas.quad(corners, 0.5 * (a + b) - Vec3::Y, shade(trail.slips[i + 1]));
+            }
         }
+    }
+}
+
+impl Trail {
+    fn end(&self) -> Vec3 {
+        self.points[self.points.len() - 1]
     }
 }
 
@@ -506,5 +593,83 @@ mod tests {
         paint_line(&mut canvas, &points, 0.2, palette::SKY);
         let (area, up) = painted(&canvas);
         assert!((area - 5.0 * 0.2).abs() < 1e-12 && up, "{area} {up}");
+    }
+
+    /// Points of each trail of `marks`, across and along.
+    fn trails(marks: &SkidMarks) -> Vec<Vec<[f64; 2]>> {
+        let trails = marks.trails.iter();
+        trails
+            .map(|t| t.points.iter().map(|p| [p.x, p.z]).collect())
+            .collect()
+    }
+
+    /// Area of the canvas's triangles.
+    fn area(canvas: &Canvas) -> f64 {
+        let triangles = canvas.triangles.iter();
+        triangles
+            .map(|t| 0.5 * (t.p[1] - t.p[0]).cross(t.p[2] - t.p[0]).length())
+            .sum()
+    }
+
+    #[test]
+    fn marks_follow_a_sliding_wheel_and_break_when_it_grips() {
+        let mut marks = SkidMarks::default();
+        let slide = |wheel: u64, x: f64, z: f64| (wheel, Vec3::new(x, 0.3, z), Vec3::Z, 0.5);
+        marks.lay([slide(1, 0.0, 0.0), slide(2, 0.0, 2.0)].into_iter());
+        marks.lay([slide(1, 0.5, 0.0)].into_iter());
+        marks.lay([slide(1, 0.6, 0.0), slide(2, 1.0, 2.0)].into_iter());
+        marks.lay([slide(1, 9.0, 0.0)].into_iter());
+        let expected = vec![
+            vec![[0.0, 0.0], [0.5, 0.0]],
+            vec![[0.0, 2.0]],
+            vec![[1.0, 2.0]],
+            vec![[9.0, 0.0]],
+        ];
+        assert_eq!(trails(&marks), expected);
+        let mut points = marks.trails.iter().flat_map(|t| &t.points);
+        assert!(points.all(|p| p.y == MARK));
+        let mut canvas = Canvas::default();
+        marks.draw(&mut canvas, 0.2);
+        let area = area(&canvas);
+        assert!((area - 0.2 * (3.0 * PATCH + 0.5)).abs() < 1e-12, "{area}");
+    }
+
+    #[test]
+    fn marks_run_along_the_path_not_the_wheel() {
+        let mut marks = SkidMarks::default();
+        let path = Vec3::new(40_f64.to_radians().cos(), 0.0, 40_f64.to_radians().sin());
+        for k in 0..=20 {
+            marks.lay([(1, path * (0.1 * f64::from(k)), Vec3::X, 0.5)].into_iter());
+        }
+        let mut canvas = Canvas::default();
+        marks.draw(&mut canvas, 0.2);
+        let off = |p: Vec3| p.with_y(0.0).cross(path).length();
+        let widest = canvas.triangles.iter().flat_map(|t| t.p).map(off);
+        let widest = widest.fold(0.0, f64::max);
+        assert!((widest - 0.1).abs() < 1e-9, "{widest}");
+        assert!(
+            (area(&canvas) - 0.2 * 1.8).abs() < 1e-9,
+            "{}",
+            area(&canvas)
+        );
+
+        let mut marks = SkidMarks::default();
+        for p in [[0.0, 0.0], [1.0, 0.0], [2.0, 1.0]] {
+            marks.lay([(1, Vec3::new(p[0], 0.0, p[1]), Vec3::X, 0.5)].into_iter());
+        }
+        let mut canvas = Canvas::default();
+        marks.draw(&mut canvas, 0.2);
+        let joint = Vec3::new(1.0, MARK, 0.0);
+        let bisector = Vec3::new(1.0 + 0.5_f64.sqrt(), 0.0, 0.5_f64.sqrt());
+        let side = Vec3::Y.cross(bisector).normalize() * 0.1;
+        let near: Vec<Vec3> = canvas
+            .triangles
+            .iter()
+            .flat_map(|t| t.p)
+            .filter(|p| p.distance(joint) < 0.15)
+            .collect();
+        let at = |c: Vec3| near.iter().filter(|p| p.distance(c) < 1e-12).count();
+        assert_eq!(at(joint + side) + at(joint - side), near.len(), "{near:?}");
+        assert!(at(joint + side) >= 2 && at(joint - side) >= 2, "{near:?}");
     }
 }

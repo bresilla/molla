@@ -593,15 +593,13 @@ impl Scene for Stacking {
                 ));
             }
         }
+        let middle = 0.5 * (self.tractor.pose(&self.world).position.x + BALES[1]);
         canvas.focus = Some(Vec3::new(middle, 1.25, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
-        outdoor::frame(
-            canvas,
-            crate::render::draw::Camera {
-                yaw: view.yaw - 0.012 * self.time,
-                ..view
-            },
-        );
+        canvas.camera = Some(crate::render::draw::Camera {
+            yaw: view.yaw - 0.012 * self.time,
+            ..view
+        });
     }
 
     fn sample(&self) -> Result<Sample> {

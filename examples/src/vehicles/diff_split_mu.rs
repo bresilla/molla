@@ -10,7 +10,7 @@ pub const SPEC: Spec = Spec {
     name: "diff_split_mu",
     about: "Five cars launch with their left wheels on ice; only the differentials and drivers differ.",
     look_for: "the open-diff car spins its ice wheel and creeps at the ice limit, the limited-slip car pulls twice as hard, and the locked car leaves a dark mark on both sides and pulls hardest while its driver counter-steers against the yaw and it crabs toward the grippy tiles; without a driver the open car still runs straight, but the locked car yaws toward the ice side.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 40.0, 2.3, 0.42)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 28.0, 2.3, 0.42)),
     seconds: 5.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -283,13 +283,22 @@ impl Scene for Split {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let centre = self
+        let spots: Vec<Vec3> = self
             .runs
             .iter()
             .map(|r| r.car.pose(&self.world).position)
-            .fold(Vec3::ZERO, |a, b| a + b)
-            / self.runs.len() as f64;
-        canvas.focus = Some(Vec3::new(centre.x + 3.5, 0.5, -0.5));
+            .collect();
+        let n = spots.len() as f64;
+        let centre = spots.iter().sum::<Vec3>() / n;
+        let spread = spots
+            .iter()
+            .map(|p| (*p - centre).with_y(0.0).length_squared())
+            .sum::<f64>();
+        canvas.focus = Some(Vec3::new(centre.x + 1.0, 0.5, centre.z));
+        if let View::Fixed(view) = SPEC.view {
+            let distance = 2.8 * (spread / n).sqrt() + 2.0;
+            canvas.camera = Some(crate::render::draw::Camera { distance, ..view });
+        }
         for k in (0..10).step_by(2) {
             let z0 = -2.5 * LANE + k as f64 * 0.5 * LANE;
             car::paint_strip(
@@ -308,17 +317,15 @@ impl Scene for Split {
             "t {:4.2} s   blue strips: ice, mu {ICE}   bare tiles: mu {ASPHALT}",
             self.time
         ));
-        for run in &self.runs {
+        let hues = ["pink", "teal", "blue", "amber", "red"];
+        for (run, hue) in self.runs.iter().zip(hues) {
             let v = run.car.velocity(&self.world).linear.x;
             let r = run.car.vehicle.readout();
+            let pull = (r[2].drive_torque + r[3].drive_torque) / run.car.spec.radius;
             canvas.text(format!(
-                "{:18}  speed {:5.2} m/s  heading {:+6.1} deg  slip L {:4.2} R {:4.2}  engine {:4.2} of redline",
+                "{hue:5}  {:18}  speed {v:5.2} m/s   pull {:4.2} kN",
                 run.name,
-                v,
-                run.heading(&self.world).to_degrees(),
-                r[2].slip_ratio,
-                r[3].slip_ratio,
-                run.engine_speed()
+                1e-3 * pull
             ));
         }
     }

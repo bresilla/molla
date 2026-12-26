@@ -11,9 +11,11 @@ pub mod lidar_mapping;
 pub mod lidar_presets;
 pub mod props;
 pub mod radar_traffic;
+pub mod radar_vs_lidar;
 pub mod sensor_arm;
 pub mod sensor_field;
 pub mod sensor_rover;
+pub mod sensor_wall;
 pub mod shape_morph;
 pub mod solids;
 pub mod sonar_seabed;
@@ -39,6 +41,8 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&depth_to_mesh::SPEC),
     Entry::Scene(&imu_dead_reckoning::SPEC),
     Entry::Scene(&touch_pad::SPEC),
+    Entry::Scene(&sensor_wall::SPEC),
+    Entry::Scene(&radar_vs_lidar::SPEC),
     Entry::Scene(&sonar_seabed::SPEC),
     Entry::Scene(&force_torque_wrist::SPEC),
     Entry::Scene(&shape_morph::SPEC),

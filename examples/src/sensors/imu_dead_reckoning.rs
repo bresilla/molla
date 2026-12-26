@@ -459,6 +459,7 @@ impl Scene for DeadReckoning {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         // Start pad and slalom rings
         canvas.cylinder(Vec3::ZERO, Vec3::Y * 0.004, 0.55, palette::TEAL);
         for t in [4.3, 7.3, 10.3, 13.3] {

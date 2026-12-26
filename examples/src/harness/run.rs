@@ -2,7 +2,7 @@
 
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
-use super::framing::{Framing, Tally};
+use super::framing::{Framing, Subject, Tally};
 use super::look::{self, Canvas, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
@@ -372,7 +372,7 @@ fn setup(spec: &Spec, canvas: &Canvas, seconds: f64) -> Studio {
     Studio::for_view(&camera)
 }
 
-/// Render one frame of `spec` into `capture`.
+/// Render one frame of `spec` into `capture` and measure its framing.
 fn render(
     capture: &mut Capture,
     spec: &Spec,
@@ -381,7 +381,9 @@ fn render(
     time: f64,
     setup: Studio,
     still: Option<&Path>,
-) -> Result<()> {
+) -> Result<Framing> {
+    let subject = Subject::of(camera, &canvas);
+    let mut boxes = Vec::new();
     let title = look::plain_title(spec.name);
     let mut canvas = Some(canvas);
     capture.frame(
@@ -390,11 +392,12 @@ fn render(
             egui::CentralPanel::default()
                 .frame(egui::Frame::NONE)
                 .show_inside(ui, |ui| {
-                    look::paint(ui, &title, spec.about, camera, canvas, time, setup);
+                    boxes = look::paint(ui, &title, spec.about, camera, canvas, time, setup);
                 });
         },
         still,
-    )
+    )?;
+    Ok(subject.framing(&boxes))
 }
 
 /// Record `spec` to `path`, the camera `zoom_out` times farther than the scene view, print how
@@ -421,9 +424,9 @@ pub fn record(
             let camera = operator.camera(spec, &canvas, time, zoom_out);
             path_seen.add(&camera);
             let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
-            tally.add(time, Framing::of(&camera, &canvas));
             let start = Instant::now();
-            render(&mut capture, spec, &camera, canvas, time, setup, None)?;
+            let framing = render(&mut capture, spec, &camera, canvas, time, setup, None)?;
+            tally.add(time, framing);
             rendering += start.elapsed();
             Ok(())
         },
@@ -480,9 +483,8 @@ pub fn still(
     }
     let (canvas, time, camera) = last.ok_or("the scene drew no frame")?;
     let setup = setup(spec, &canvas, spec.seconds);
-    let framing = Framing::of(&camera, &canvas);
     let mut capture = Capture::stills()?;
-    render(&mut capture, spec, &camera, canvas, time, setup, Some(path))?;
+    let framing = render(&mut capture, spec, &camera, canvas, time, setup, Some(path))?;
     capture.finish()?;
     Ok(framing)
 }

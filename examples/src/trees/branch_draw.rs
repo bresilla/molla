@@ -141,7 +141,7 @@ pub struct Interaction {
     pub tool: Tool,
     pub start: Option<Pos2>,
     pub viewport: Option<Rect>,
-    /// First camera of the view: it sets the light direction and the floor tile size.
+    /// First camera of the view: it sets the light direction.
     pub opening: Option<Camera>,
 }
 impl Default for Interaction {
@@ -277,7 +277,10 @@ fn paint_scene(
     }
     let mut triangles = foliage;
     triangles.extend(wood(model, stand));
-    let floor = Some(studio::Floor::for_view(&opening));
+    let floor = Some(studio::Floor {
+        tile: studio::tile::ROBOT,
+        ..studio::Floor::for_view(&opening)
+    });
     let sun = studio::key_light(&opening);
     studio::paint_leaves(&painter, camera, rect, triangles, leaves, sun, floor);
     if show_bonds {
