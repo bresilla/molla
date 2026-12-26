@@ -109,13 +109,18 @@ D6 joints encode **per-axis locks** by setting `lower == upper == 0`
 for the locked axes (no extra "locked" flag needed); the motion
 subspace builder drops those DoFs and the integrator skips them.
 
-Known limits:
+A zero `joint_velocity_limit` holds its axis at rest. On the GPU rigid
+runtime a zero-cap rate within the row solver's projection tolerance is
+set to exactly zero: `1e-7 (1 + |rhs|)` m/s or rad/s in islands of up to
+32 DoFs, the looser `2e-4 (1 + |rhs|)` in larger islands. A larger rate
+fails the step with solver fault 512 and nothing advances.
 
-- `gpu_runtime_redundant_points_and_zero_caps_hold_under_load` and
-  `gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion` in
-  `tests/standalone_redundant_limits.rs`: GPU solver fault 512 from runtime_distance.wgsl; same site as
-  radial_point_zero_cap on develop; these two tests not yet compared with develop. Both stay ignored, and the
-  aggregate GPU recipes skip them through `PRIMITIVE_GPU_KNOWN`.
+When a distance joint contradicts the caps, the GPU solve leaves the whole
+contradiction on the distance row and accepts it up to `2e-5` m/s in
+islands of up to 32 DoFs and `2e-3` m/s in larger ones (times
+`1 + |rhs|`); above that the step fails with fault 512. The f64 CPU runtime
+rejects the same contradiction from `1e-11` m/s on, so a model can fail on
+the CPU and run on the GPU. The CPU verdict is the one to trust.
 
 ## Articulations
 
