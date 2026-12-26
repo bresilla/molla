@@ -6,13 +6,13 @@ use molla_solvers::VbdSolver;
 
 pub const SPEC: Spec = Spec {
     name: "soft_drop",
-    about: "Five cubes, 8 kPa to 1 MPa, dropped together. Each ring marks the height its own weight should leave.",
-    look_for: "the softest cube flattens and wobbles for seconds, the stiffest barely gives; each comes to rest level with the ring on its pin.",
+    about: "Five cubes, from very soft to hard, fall together. Each ring marks the height its own weight should leave.",
+    look_for: "the softest cube flattens and wobbles, the hardest barely gives; each comes to rest level with the ring on its pin. The cubes have a Young's modulus of 8, 20, 60, 200 and 1000 kPa. The checks compare all five heights over the last second with the theory of a block under its own weight.",
     view: View::Orbit {
-        start: camera([0.17, 0.2, 0.0], 2.35, -0.15, 0.62),
+        start: camera([0.17, 0.3, 0.0], 2.5, -0.15, 0.62),
         rate: 0.024,
     },
-    seconds: 10.0,
+    seconds: 5.0,
     limits: Limits {
         budget: 900.0,
         ..Limits::DEFAULT
@@ -35,7 +35,7 @@ const RADIUS: f64 = 0.004;
 const CONTACT: f64 = 1.0e5;
 /// Damping ratio of the first axial mode.
 const DAMPING: f64 = 0.1;
-const SETTLED_FROM: f64 = 9.0;
+const SETTLED_FROM: f64 = 4.0;
 const DT: f64 = 1.0 / 480.0;
 /// Positive nodes and weights of the six-point Gauss rule on -1..1.
 const GAUSS: [(f64, f64); 3] = [
@@ -166,7 +166,7 @@ impl Scene for SoftDrop {
                 if edge { line } else { colour }
             });
             let pin = place(k) + Vec3::X * PINS[k];
-            canvas.cylinder(pin, pin + Vec3::Y * 0.4, 0.006, palette::STEEL);
+            canvas.cylinder(pin, pin + Vec3::Y * 0.4, 0.006, palette::CORAL);
             let mark = pin + Vec3::Y * self.theory[k];
             canvas.cylinder(
                 mark - Vec3::Y * 0.006,
@@ -174,9 +174,10 @@ impl Scene for SoftDrop {
                 0.026,
                 palette::AMBER,
             );
+        }
+        for (name, k) in [("softest", 0), ("hardest", 4)] {
             canvas.text(format!(
-                "E {:6.0} kPa   height {:6.1} mm   theory at rest {:6.1} mm",
-                YOUNG[k] / 1e3,
+                "{name} cube  {:3.0} mm high, in theory {:3.0} mm",
                 1e3 * self.height(k),
                 1e3 * self.theory[k]
             ));

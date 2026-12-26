@@ -508,9 +508,9 @@ pub fn solve(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solutio
 /// Solve impact friction against the average pre/post impulse relative velocity.
 ///
 /// Tangent residuals are `free_t + (W * impulse)_t / 2`; the normal target is
-/// unchanged. Contact normals must be approaching or stationary, and incoming
-/// speeds must equal `free_n`. Separating contacts are excluded by the caller's
-/// impact active set. Scalar boundary work is separate. This does not integrate
+/// unchanged. Incoming speeds must equal `min(free_n, 0)`: a contact separating
+/// at onset takes no restitution, and its friction is capped by the normal
+/// impulse the impact gives it. Scalar boundary work is separate. This does not integrate
 /// compliant contact energy or track impact episodes.
 pub fn solve_midpoint(gram: &[Real], free: &[Real], domains: &[Domain]) -> Result<Solution> {
     solve_with_velocity(
@@ -529,8 +529,8 @@ pub fn solve_midpoint(gram: &[Real], free: &[Real], domains: &[Domain]) -> Resul
 ///
 /// Relies on `gram` being a sum of `B^T B` products of articulation mass
 /// factors plus a nonnegative diagonal. Runs every input check except the
-/// factorization that rejects indefinite matrices. Contact normals must be
-/// approaching or stationary at onset, with incoming speeds equal to `onset_n`;
+/// factorization that rejects indefinite matrices. Incoming speeds must equal
+/// `min(onset_n, 0)`;
 /// tangent residuals are `(onset_t + free_t + (W * impulse)_t) / 2`.
 pub(crate) fn solve_midpoint_assembled(
     gram: &[Real],
@@ -584,7 +584,7 @@ fn solve_from(
         offsets.push(first);
         if let Domain::Contact(c) = domain {
             if matches!(friction_velocity, FrictionVelocity::Midpoint)
-                && (onset[first] > 0. || c.incoming_normal_velocity != onset[first])
+                && c.incoming_normal_velocity != onset[first].min(0.)
             {
                 return Err(Error::Solver(
                     "midpoint impact requires current approaching normal velocities".into(),
@@ -956,12 +956,23 @@ mod tests {
         for onset in [&[-1., 2.][..], &[-1., Real::NAN, 0.]] {
             assert!(solve_midpoint_assembled(&gram, &[-0.5, 2., 0.], onset, &domains).is_err());
         }
-        let parting = [Domain::Contact(Contact {
-            incoming_normal_velocity: 0.1,
-            ..contact()
-        })];
+        let parting = |incoming| {
+            [Domain::Contact(Contact {
+                dynamic_friction: 0.5,
+                moving: true,
+                incoming_normal_velocity: incoming,
+                ..contact()
+            })]
+        };
         let onset = [0.1, 2., 0.];
-        assert!(solve_midpoint_assembled(&gram, &[-0.5, 2., 0.], &onset, &parting).is_err());
+        assert!(solve_midpoint_assembled(&gram, &[-0.5, 2., 0.], &onset, &parting(0.1)).is_err());
+        // A contact parting at onset that the loads close takes friction with its normal impulse.
+        let held = solve_midpoint_assembled(&gram, &[-0.5, 2., 0.], &onset, &parting(0.)).unwrap();
+        close(held.impulses[0], 0.5);
+        close(held.impulses[1], -0.25);
+        assert_eq!(held.impulses[2], 0.);
+        let free = solve_midpoint_assembled(&gram, &[0.1, 2., 0.], &onset, &parting(0.)).unwrap();
+        assert_eq!(free.impulses, [0.; 3]);
     }
 
     #[test]
@@ -1446,7 +1457,7 @@ mod tests {
     }
 
     #[test]
-    fn midpoint_rejects_stale_event_speed_and_separating_active_contacts() {
+    fn midpoint_rejects_stale_event_speeds_and_leaves_separating_contacts_alone() {
         let gram = diagonal(3, 1.);
         assert!(solve_midpoint(&gram, &[-0.5, 0., 0.], &[Domain::Contact(contact())]).is_err());
         let separating = Contact {
@@ -1454,6 +1465,13 @@ mod tests {
             ..contact()
         };
         assert!(solve_midpoint(&gram, &[1., 0., 0.], &[Domain::Contact(separating)]).is_err());
+        let separating = Contact {
+            incoming_normal_velocity: 0.,
+            restitution: 1.,
+            ..contact()
+        };
+        let result = solve_midpoint(&gram, &[1., 3., 0.], &[Domain::Contact(separating)]).unwrap();
+        assert_eq!(result.impulses, [0., 0., 0.]);
         let stationary = Contact {
             incoming_normal_velocity: 0.,
             ..contact()

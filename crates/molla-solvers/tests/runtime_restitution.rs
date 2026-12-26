@@ -216,6 +216,55 @@ fn passive_oblique_runtime_impacts_do_not_increase_kinetic_energy() {
 }
 
 #[test]
+fn round_shapes_spinning_about_their_axis_bounce_like_still_ones() {
+    const SPINS: [(f64, f64); 4] = [(0., 0.), (5., 0.), (5., 0.5), (5., 1.)];
+    let half_height = 0.4;
+    let radius = 0.5;
+    for geometry in [
+        ColliderGeometry::Ball { radius },
+        ColliderGeometry::Capsule {
+            half_height,
+            radius,
+        },
+        ColliderGeometry::Cylinder {
+            half_height,
+            radius,
+        },
+    ] {
+        for substeps in [1, 4, 16] {
+            for (spin, coefficient) in SPINS {
+                let (mut world, body, _) = fixture(coefficient);
+                world.solver.substeps = substeps;
+                let shape = world.scene.body_colliders(body).next().unwrap();
+                let mut desc = world.scene.collider(shape).unwrap().clone();
+                desc.geometry = geometry.clone();
+                desc.pose =
+                    Transform::from_rotation(Quat::from_rotation_z(std::f64::consts::FRAC_PI_2));
+                world.scene.replace_collider(shape, desc).unwrap();
+                world
+                    .scene
+                    .set_body_velocity(body, SpatialVector::new(-Vec3::Y, Vec3::X * spin))
+                    .unwrap();
+                let mut impulse = 0.;
+                for _ in 0..16 {
+                    world.step(1. / 120.).unwrap();
+                    impulse += world
+                        .contact_pairs()
+                        .iter()
+                        .flat_map(|pair| &pair.points)
+                        .map(|point| point.normal_impulse)
+                        .sum::<f64>();
+                }
+                assert!(
+                    (impulse - 1. - coefficient).abs() < 1e-8,
+                    "{geometry:?}, spin={spin}, substeps={substeps}, e={coefficient}, impulse={impulse}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn tilted_box_impacts_keep_kinetic_energy_below_the_initial_budget() {
     for coefficient in [0., 0.5, 1.] {
         for friction in [0., 0.4] {

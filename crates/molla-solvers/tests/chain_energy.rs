@@ -511,11 +511,11 @@ fn chain_in_contact_is_refined_like_one_alone() {
     }
 }
 
-/// Whipping chains strike floors at five heights: energy extremes and contacts that pushed.
+/// Whipping chains strike floors at six heights: energy extremes and contacts that pushed.
 #[test]
 fn striking_chain_never_rises_above_its_start() {
     let mut pushes = 0;
-    for share in [0.6, 0.65, 0.7, 0.75, 0.8] {
+    for share in [0.6, 0.6391, 0.65, 0.7, 0.75, 0.8] {
         let (mut world, links) = chain(24, None);
         let mut floor = ColliderDesc::new(ColliderGeometry::Cuboid {
             half_extents: Vec3::new(20.0, 0.5, 20.0),

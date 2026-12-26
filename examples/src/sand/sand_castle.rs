@@ -7,10 +7,10 @@ pub const SPEC: Spec = Spec {
     about: "Two identical sand castles are released at once: dry sand on the left, damp sand on the right.",
     look_for: "the dry castle slumps into a low heap while the damp castle keeps its keep, towers and crenels standing.",
     view: View::Orbit {
-        start: camera([0.0, 0.045, 0.0], 0.54, 0.35, 0.32),
+        start: camera([0.0, 0.035, 0.0], 0.7, 0.1, 0.38),
         rate: 0.04,
     },
-    seconds: 9.0,
+    seconds: 8.0,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -26,8 +26,8 @@ const SPIRE: f32 = 0.024;
 const SPIRE_TOP: f32 = 0.12;
 /// Scene time held still before release, then shown slowed by `SLOW` (s).
 const STILL: f64 = 0.8;
-const SLOW_FOR: f64 = 3.2;
-const SLOW: f64 = 4.0;
+const SLOW_FOR: f64 = 4.0;
+const SLOW: f64 = 8.0;
 const COLORS: [Color32; 4] = [
     Color32::from_rgb(230, 201, 148),
     Color32::from_rgb(214, 181, 128),
@@ -149,6 +149,12 @@ impl Castles {
     }
 }
 
+/// How far a column of `sand` as tall as `height` shortens under its own weight (m); let go at
+/// once it swings to twice that.
+fn squash(sand: &GranularMaterial, height: f64) -> f64 {
+    0.5 * 9.81 * f64::from(sand.density) * height * height / f64::from(sand.youngs)
+}
+
 fn quantile(mut values: Vec<f64>, q: f64) -> f64 {
     if values.is_empty() {
         return f64::NAN;
@@ -158,21 +164,28 @@ fn quantile(mut values: Vec<f64>, q: f64) -> f64 {
 }
 
 impl Scene for Castles {
+    fn slowdown(&self) -> f64 {
+        if (STILL..STILL + SLOW_FOR).contains(&(self.clock + 1e-9)) {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let held = self.clock < STILL;
-        let slow = self.clock < STILL + SLOW_FOR;
-        self.clock += dt;
+        self.clock += dt * self.slowdown();
         if held {
             return Ok(());
         }
-        self.sand.step(if slow { dt / SLOW } else { dt })
+        self.sand.step(dt)
     }
 
     fn draw(&self, canvas: &mut Canvas) {
         draw_tray(
             canvas,
-            (-0.36, 0.36),
-            (-0.16, 0.16),
+            (-0.31, 0.31),
+            (-0.145, 0.145),
             0.012,
             false,
             palette::TEAL,
@@ -187,7 +200,7 @@ impl Scene for Castles {
                 1e3 * self.reach0[k]
             ));
         }
-        if self.clock < STILL + SLOW_FOR {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }
@@ -211,6 +224,12 @@ impl Scene for Castles {
             Check::at_least("dry castle footprint growth", spread(0), 15.0, "%"),
             Check::at_least("damp castle height left", height(1), 90.0, "%"),
             Check::at_most("damp castle footprint growth", spread(1), 8.0, "%"),
+            Check::at_most(
+                "height the damp castle loses",
+                1e3 * (self.top0[1] - self.top(1)),
+                2e3 * squash(&GranularMaterial::damp_sand(), self.top0[1]),
+                "mm",
+            ),
             Check::at_most("fastest grain at the end", self.sand.fastest(), 0.05, "m/s"),
         ]
     }

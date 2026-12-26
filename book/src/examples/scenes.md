@@ -90,12 +90,13 @@ Each scene adds its own invariants:
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
-| `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run |
+| `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
 | `newtons_cradle` | RigidWorld | momentum within 2 % and energy within 1 % across every impact; as many balls leave as arrive, at sqrt(2 g h) within 5 % |
 | `gyro_tops` | RigidWorld (RK4) | steady precession within 0.1 % of the closed form; dip of the released top within 0.05 deg of the energy cubic; flip time within 1 % of 2 K(k) / rate; angular momentum within 0.1 % |
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
-| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm. Known failure: a block sinks 16.2 mm into the ground for a moment, over the 10 mm limit; a second corner landing on a touching pair may get no impact |
+| `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
+| `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -103,7 +104,9 @@ Each scene adds its own invariants:
 | `long_chain` | RigidWorld on the GPU Featherstone kernel, 8 substeps, armature 1e-3 on every joint | revolute separation <= 1 mm; no joint more than 0.02 rad past its 0.45 rad limit; widest joint reaches >= 0.36 rad |
 | `chain_whip` | RigidWorld | energy error <= 1 % of the energy of the fall; fastest joint >= 60 rad/s; no substep left over the tolerance; hinge separation <= 1e-6 mm |
 | `vehicle_terrain` | RigidWorld + WheelForces | tyre sink <= 10 % of the radius; >= 12 m driven; chassis stays upright; tyres keep contact |
+| `car_fleet_gpu` | RigidWorld on the GPU, 64 worlds of one car each, device wheel pass | each world is nearer its own car stepped alone on the CPU than half the distance to any other world's car, in root-mean-square chassis position, velocity and wheel slips; no frame grows a centre-of-mass gap by more than dt times its velocity gap plus dt^2 times both cars' tyre accelerations and the f32 roundings; worlds 0 and 63 stepped without the other 62 match bit for bit; every pair of worlds parts by >= 1 m; chassis up.y >= 0.95. The position gap to the twin is the difference between the GPU's single and the CPU's double precision; it grows with time, from 4e-5 m in the first quarter to 3e-4 m after 12 s |
 | `ik_arm` | Featherstone + ArmController | wrist within 1 mm of each of four targets once settled |
+| `arm_fleet` | Featherstone, gravity compensation and batched inverse kinematics on the GPU | 10,000 seven-joint arms, each in a state of its own to 1e-3 rad; every target due is reached; tip within 0.2 mm of planning error plus the rounding bound of its target after each rest; 40 arms over the field within the 32-bit rounding bound of a double-precision twin on the CPU; 4 arms run alone give the same bits; motor torque asked for <= motor limit; >= 0.08 rad left before every joint stop |
 | `vbd_cable` | VbdSolver | segment stretch within the cable's 1 % hard cap; pinned end fixed; cable drapes and settles |
 | `jelly_cube` | VbdSolver (Neo-Hookean tets) | settled volume change <= twice the hydrostatic estimate rho g h / (2 K); rebound >= 20 mm; rests on the floor within 5 mm |
 | `rope_bridge` | strands | sag within 2 % of the catenary and 0.5 % of the hinged-chain equilibrium; no broken bonds; decks fixed; deck settles |
@@ -116,8 +119,8 @@ Each scene adds its own invariants:
 | `trampoline` | VbdSolver (membrane + bodies) | total energy never rises over its lowest value by more than 1 %; every ball bounces >= 3 times on the sheet |
 | `soft_drop` | VbdSolver (Neo-Hookean tets) | standing height of five cubes, 8 kPa to 1 MPa, within 3 mm of the uniaxial law integrated under self-weight; at rest at the end |
 | `quadrotor` | airflow Quadrotor | hover error <= 50 mm (altitude <= 30 mm); tracking error <= 0.25 m; waypoint hold error <= 50 mm |
-| `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
-| `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame |
+| `camera_lights` | RigidWorld + TiledCamera | no pixel brighter with shadow rays than without; >= 400 shadowed pixels a frame, scaled to a 224 x 140 picture; <= 1 % of sampled pixels off the CPU shading; >= 3 shadow traces a frame |
+| `camera_textures` | RigidWorld + TiledCamera | <= 1 % of sampled pixels off the CPU texture sampler; >= 3000 textured pixels a frame, scaled to a 224 x 140 picture |
 | `camera_annotations` | RigidWorld + TiledCamera | motion vectors on the reprojected hit point over >= 1e5 pixels; still surfaces read zero motion; body ids, tight boxes and loose boxes match the host; the hidden crate reads half occluded |
 | `lidar_presets` | LidarBatch presets | returns on the closed-form wall distance over >= 1e6 returns; intensity = reflectivity x cos x exp(-a t); no pulse lost in the closed hall; datasheet rows, columns and field of view; Mid-40 pulses inside its 38.4 degree cone, coverage growing over 10 frames |
 | `camera_exposure` | TiledCamera shutter and noise | rolling-shutter ids and depth on a host box tracer over >= 1e5 pixels; blurred HDR = mean of host-shaded exposure samples; noisy HDR, depth and colour on the host noise model |
@@ -131,8 +134,18 @@ Each scene adds its own invariants:
 | `suspension_course` | RigidWorld + WheelForces | ride frequency within 3 %, washboard body motion and strut travel within 6 % of a quarter-car model; struts stay within their stops; all wheels in the air >= 0.1 s at the jump |
 | `rover_climb` | RigidWorld | all six wheels climb a block taller than their diameter; body tilt with only the front wheels up within 0.5 deg of the linkage geometry; body at the mean tilt of its two rockers within 0.3 deg; pivots closed within 1 mm |
 | `planetary_lander` | RigidWorld | touchdown speed within 1 % of free fall; crush stroke on level ground within 2 % of the closed form; energy lost within 2 % of the work of the leg cores and the ground; no lander tips or slides away |
+| `orchard_wind` | RigidWorld + CylinderDrag | free sway of the wood within 3 % of the matching mode of each tree's stiffness and mass; landing speed of the apples that touched nothing within 1 % of a computed fall with air drag; no apple hangs past its stem strength; none falls before the wind |
 | `floating_blocks` | DFSPH + RigidWorld | drafts of the 200, 400, 600 and 800 kg/m^3 blocks within half a particle spacing (8 mm) of Archimedes; the 1500 kg/m^3 block rests on the floor; no particle leaves the tank |
-| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
+| `water_wheel` | DFSPH + RigidWorld | the wheel's energy plus the brake's work never exceeds the energy the water gave up; brake work 10 to 100 % of it; level in the header tank within half a particle spacing (6 mm) of what its water fills; shaft work within 2 % of wheel energy plus brake work; hinge gap <= 1 mm |
+| `wave_tank` | DFSPH | phase speed within 8 % of w^2 = g k tanh(k h); wave height within 20 % of piston theory; mean level within half a particle spacing (7.5 mm) of what its water fills; no particle leaves the tank |
+| `boat_waves` | DFSPH + RigidWorld | calm draft within half a particle spacing (10 mm) of the hydrostatic draft; heave period within 5 % of the wave period; tilt <= 35 deg, <= 20 deg at the end |
+| `slosh_tank` | DFSPH | sloshing period of both tanks within 3 % of w^2 = g k tanh(k d); mean level within 3 % of the fill; no particle leaves the tanks |
+| `water_pour` | DFSPH | bowl level within half a particle spacing (4 mm) of poured volume over area; >= 98 % in the bowl; <= 150 ml left; <= 20 ml spilled |
+| `hourglass` | molla-granular | late flow within 10 % of the early flow; Beverloo coefficient in 0.55..0.65 times the Rose-Tanaka cone factor; heap slope within 6 deg of the friction angle |
+| `mixing_drum` | molla-granular | turning at 0.3 rad/s (Froude number 0.005): slope of the straight surface between the friction angle and the cone's plane-strain slope, 3 deg margin; at 1 rad/s (0.05) the angle of the bed's centre of mass is at least 1 deg larger; all angles steady within 1 deg; at both speeds drum torque within 5 % of the bed's weight moment; Lacey index from <= 0.1 to >= 0.6 |
+| `sand_avalanche` | molla-granular | with a board at the toe, the layer holds up to the friction angle and lets go within 2 deg of the cone's plane-strain slope; heap slope within 6 deg of the friction angle |
+| `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
+| `sand_plough` | molla-granular | in each of four stretches of travel, draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle, both loaded with the sand piled up ahead of the blade; the ratio of draught to formula stays the same along the way to within 25 % of what the pile adds to the formula; furrow >= 20 mm deep; berm >= 10 mm |
 | `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the brightest echo of the wreck <= 2 range cells off its near side on closed-form rays and >= 3 dB over the sand, its shadow <= -12 dB; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
@@ -149,6 +162,7 @@ Each scene adds its own invariants:
 | `robot_sorting_cell` | RigidWorld | all six boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
 | `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
 | `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
+| `dexterous_hand` | RigidWorld + SensorRig | impulse on the 309 skin patches = weight and momentum change of the held thing within 1 %; no patch lit without a touch and none dark under one; felt middle of a touch within half a patch (1.9 mm) of the one worked out from the shapes; at least 4 of the 5 fingers hold at any time; knob turned a quarter turn within 3 deg, sinking <= 3 mm, both things set down within 3 mm of their marks; after the slip the grip stays between 1.0 and 1.3 times the smallest that holds; torque asked for <= motor limit. The controller gets joint angles and touch only. A round cap looks the same at every angle, so touch cannot tell which way the knob points: the hand adds up the turn from the motion of its skin, and only the check knows the true angle. It starts from a rough place for each thing, 3 to 4 mm off |
 | `wheeled_balancer` | RigidWorld | a push at 85 % of the closed-form capture limit is recovered and one at 115 % is not; lean rate after a push within 6 % of the impulse law; back on the mark within 30 mm |
 | `parallel_robot` | RigidWorld | platform tracking error <= 1.5 mm; ball-joint loop gap <= 0.5 mm; platform tilt <= 0.2 deg; motor angles on the closed-form inverse kinematics within 0.1 deg |
 | `throw_to_target` | Featherstone adjoint + RigidWorld | adjoint gradient within 1e-5 of central differences; first throw misses by >= 0.5 m, the last by <= 10 mm; the last ball passes the ring centre within 25 mm in the contact world and stays in the basket |
@@ -160,6 +174,10 @@ Each scene adds its own invariants:
 `brick_wall` runs on a 1100 s CPU budget, 1.5 times its slowest measured run of 676 s: a
 wall drift of 1e-15 mm before impact decides whether the debris settles into 8 or 16
 islands of 150 rows or more, and that count sets the cost after 3.5 s.
+
+The ball speed kept 0.25 s after the impact is not settled by the step: with separating points
+in the impact it reads 30.6 % at 8 substeps and 47.4 % at 16, with them left out 48.8 % and
+19.9 %. Neither rule is nearer; the bricks moved meet at 33 in both.
 
 In `soft_gripper` the held ball does not stand still: it creeps down at about 0.75 mm/s, 2.8 mm by
 the end, although it needs only a fifth of the friction it has. The likely cause, not proven, is
@@ -252,6 +270,51 @@ height gives another fall. Deepest point in a step, 240 steps per second:
 
 The scene samples the depth once a frame and can read less.
 
+## How a landing corner is checked
+
+`wrecking_ball` and `domino_run` follow the corners of every box once per solver substep `h`.
+Over 0.2 m/s the solver stops a new contact point with an impact; below that, or after it, each
+contact point is a spring `k` and a damper `c`. Five checks compare a landing with that:
+
+- **Landings not stopped.** A corner that goes under the ground faster than 0.2 m/s closes at
+  less than 0.2 m/s after the substep that meets it. Every landing counts, also of a box that
+  leans on others or carries them, and also when the corner is above the ground again after that
+  substep: 42 of 42 landings in `domino_run` and 29 of 105 in `wrecking_ball`.
+- **Closing speed left in contact.** The corners of a box that touches nothing but the ground
+  never exceed 0.2 m/s while they stay under.
+- **Landing depth over the predicted.** With closing speed `v` when the corner goes under and `s`
+  the largest speed left after the substep that meets it, the corner stays above
+  `(v + s) h + x(s) + M g / k`. The first term is the way covered until the contact is found and
+  until it acts, the last one the whole box of mass `M` at rest on one corner. `x(s)` is the peak
+  of the spring and damper on the mass the corner feels, `1 / m = 1 / M + (r x n) . I^-1 (r x n)`:
+  `x(s) = (s / w) e^(-z f)`, with `w = sqrt(k / m)`, `z = c / (2 sqrt(k m))` and
+  `f = acos(z) / sqrt(1 - z^2)` (`acosh(z) / sqrt(z^2 - 1)` for `z > 1`).
+- **Landings without a depth limit.** At most a tenth of the freely landing corners, see below.
+- **Contact depth off the lowest corner.** The depth the contacts report equals the depth of the
+  lowest corner within 0.001 mm.
+
+A box that slides on a single corner can sink deeper, because friction grows with the load and
+turns the box. With the friction `q` per newton of load, as the contact reports it, and
+`W = 1 / M - [r]x I^-1 [r]x`, the corner feels the mass `m_s = 1 / (n . W (n + q))`. Without load it
+falls at `p = g - n . (w x (w x r) + (I^-1 (I w x w)) x r)`. While a corner is the only loaded one,
+the depth check takes the larger of `m` and `m_s` in `x(s)` and the larger of `M g / k` and
+`m_s p / k` as the sink, each at its largest since the corner went under. The deepest corner of
+`wrecking_ball` against its limit is of this kind: 1.35 mm deep, with `m` = 8.1 kg and `m_s` = 15.8 kg
+on a block of 11.2 kg. It reaches 0.78 of its limit of 1.72 mm, and 1.004 with `m` alone.
+
+Where `m_s` is over three times `M`, or `n . W (n + q)` is not positive, friction can hold the corner
+down and the prediction gives no limit. Those corners are counted instead; `wrecking_ball` has none
+among 121.
+
+The checks of a freely landing corner leave out loaded boxes, and `domino_run` does not use them:
+its dominoes lean on each other as they land. The general limit of 10 mm on the lowest point stays
+for every moving body, taken over every substep in these two scenes: 7.0 mm in `wrecking_ball`,
+5.8 mm in `domino_run`.
+
+With one impact for each pair of bodies instead of each contact point, `wrecking_ball` fails three
+checks: 60 of 114 landings are not stopped, up to 3.8 m/s is left and a block goes 19.0 mm deep.
+`domino_run` passes all its checks with either rule, so there they guard only against other faults.
+
 ## Where a slow marble leaves the loop
 
 `marble_run` compares the drop-off angle with the motion below. It uses only the marble's mass
@@ -282,6 +345,86 @@ The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice tha
 4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
 the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
 unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+## How much sand the excavator's pit is missing
+
+`sand_excavator` weighs the lifted sand twice: by the load on the arm, and by the volume
+missing from the bed. In the filmed run the arm load is within 0.5 % of the 50.4 kg of sand in
+the bucket, and the bed is missing 44.1 kg, 12.5 % less. The gap comes from reading a volume
+off grains:
+
+- The surface of each 40 mm column is the lowest height at which a 40 mm cube holds less than
+  half the solid fraction of the settled bed. Times the bulk density of the bed, that gives a
+  mass. Falling grains do not count as surface.
+- The bed settles a little while the bucket works. The scene measures
+  that at the far end and takes it off everywhere, also under the pit and the heap, where the
+  sand settles less.
+
+An earlier run with nearly the same load, counted grain by grain in the simulated half of the
+bed (kg, sand gone from each part):
+
+| part | volume reading | grains gone |
+|---|---|---|
+| pit | 35.1 | 35.8 |
+| heap | -9.8 | -9.9 |
+| rest of the bed | 2.9 | -0.8 |
+| whole bed, before the settling is taken off | 28.2 | 25.1 |
+
+Pit and heap are read to within 0.7 kg. The rest of the bed looks 3.7 kg emptier than it is,
+and the correction for settling, 5.3 kg, takes off more than that. Reading the same grains with
+cubes of 50, 60 and 80 mm gives 14, 14 and 9 % too little, so the size of the cube moves the
+result by about 5 points; the 40 mm of the scene gave 9 %. The limit of the check is 15 %.
+
+## Limits of the friction race
+
+`friction_race` steps the world 8 times a frame in slow motion x3, and the world takes 8 substeps
+of its own, so the bodies move in steps of `h = 1/5760 s`. Each contact point is a spring of
+`k = 1e5 N/m`. A block stands on its 4 corners and the ball on one point. The limits follow from
+these numbers, the slope `a = 25 deg`, `g`, the mass `m = 4 kg`, the ball's radius `R = 0.2 m` and
+each body's `mu`:
+
+- **Distance down the ramp.** Under constant acceleration, semi-implicit Euler runs `h v / 2`
+  ahead of the closed form. That is largest at the foot, where `v = sqrt(2 a_i s)`. A block also
+  settles `d = m g cos a / (4 k) = 0.089 mm` into the ramp, and that adds at most `2 mu d`:
+  - While the springs take up its weight, the block slides with less friction and gains at most
+    `mu d`.
+  - Friction at its base pitches it forward until the front corners carry `mu N` more than the
+    rear ones, which moves its centre `mu d` down the slope.
+
+  The ball settles `m g cos a / k = 0.36 mm` and rolls about a contact between `R - d` and `R`
+  from its centre. Rolling on `R - d` lowers its acceleration by 0.10 %, which is 3.2 mm at the
+  foot.
+
+| lane | lead `h v / 2` | settle (block) or rolling radius (ball) | limit |
+|---|---|---|---|
+| violet, mu 0.35 | 0.216 mm | 0.062 mm | 0.279 mm |
+| lime, mu 0.25 | 0.295 mm | 0.044 mm | 0.339 mm |
+| amber, mu 0.15 | 0.357 mm | 0.027 mm | 0.383 mm |
+| coral, mu 0.05 | 0.409 mm | 0.009 mm | 0.418 mm |
+| teal ball | 0.375 mm | 3.212 mm | 3.587 mm |
+
+- **Friction on the flat.** Once a block slides on the floor, the momentum it loses forward is the
+  friction impulse. The momentum the floor gives it upward, against gravity and through its
+  landing, is the normal impulse. Coulomb friction gives `dv_x = -mu (g T + dv_y)` over any stretch
+  `T` in which every contact slides, whatever the block does within it. The solver holds each
+  friction impulse within `1e-6` of its cap and stops solving the caps again once they change
+  by less than `1e-7` of the largest. With 4 corners, the ratio is `mu` within 1.4 ppm. The
+  stretch starts once the block's centre is 0.15 m past the end of the ramp. It ends at the
+  first frame in which a point of the block moves forward slower than 0.3 m/s. The violet
+  block, still rocking from its landing and stopping 0.45 m out, braked 38 % above `mu g`
+  over that stretch.
+- **Ball slip.** The scene reads the slip at the ball's lowest point, `R` from its centre. Rolling
+  about a contact up to `d` nearer the centre moves that point at `w d` for spin `w`. The largest
+  is `v d / (R - d) = 7.7 mm/s`, at the foot. The ball's settle into its spring, 20 mm/s at the
+  start, moves along the normal and is left out.
+- **Creep of the held block.** The mu 0.6 block, above `tan 25 deg = 0.47`, settles `d`. Holding
+  `m g sin a` pitches it and moves its centre `d tan a` down the slope. It slides at most `mu d`
+  before the springs carry enough of its weight for friction to hold it. Together that is
+  `d sqrt(1 + (tan a + mu)^2) = 0.130 mm`.
+
+Sideways drift and the energy rise in a frame are not checked: no limit follows from the theory,
+since the drift is round-off and the counted energy leaves out the springs' elastic energy. The
+runner's energy gain and the room to the rails stay.
 
 ## Adding a scene
 

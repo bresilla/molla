@@ -57,6 +57,17 @@ An impact starts at a point that closes faster than 0.2 m/s
   depth. The pair's other points join the same solve as constraints with
   restitution 0, so the impact neither pushes them in nor kicks them out.
 
+Every touching point of the impact's islands takes part as a contact with
+friction. A point that separates before the impact takes no restitution: its
+normal impulse is zero unless the impact would drive it closed, and then it
+holds its normal speed at zero. Its friction is capped by mu times that
+impulse, so a point the impact leaves alone gets no friction either. A box
+that lands on its far edge while the near edge still springs back keeps that
+edge from being driven into the ground, and the edge grips the floor with the
+impulse that holds it. A resting point's normal speed is rounding noise of
+either sign, so a rule that left separating points out would drop about half
+of all resting points from an impact at random.
+
 A point is the same as one of the substep before when it lies within 0.1 of
 the collider's half diagonal of it in the frame of every moving body of the
 pair. A static side's frame is left out, so a box that slides over the
@@ -169,9 +180,10 @@ What is left:
   On the GPU they neither resist an impact nor yield to it, so a driven
   articulation can come off an impact with different joint rates than on
   the CPU.
-- A contact that is separating at onset stays out of the impact, even when
-  the impact drives it closed. The resting rows of the next substep then
-  catch it.
 - The GPU impact step (`shaders/impact_episodes.wgsl`, `classify`) still
   starts impacts per pair: a pair that already touches meets no impact at
   a new point, which then lands on the contact spring alone.
+- On the GPU a separating point of an onset pair carries no friction: the
+  impact's active set (`shaders/contact_response.wgsl`) keeps only points
+  that approach or rest, so a separating point takes neither normal impulse
+  nor friction, and the impact can drive it into the ground.

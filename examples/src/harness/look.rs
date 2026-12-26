@@ -471,22 +471,31 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 82] = [
+const TITLES: [(&str, &str); 102] = [
     ("ag_spray", "Orchard spraying"),
+    ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
     ("arm_swarm", "100 arms"),
     ("bale_loader", "Stacking straw bales"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
+    ("brick_wall_gpu", "Brick wall on the GPU"),
     ("brush_locked_skid", "Sliding to a stop"),
+    ("cable_lab", "Cutting cables and branches"),
+    ("camera_annotations", "Cameras that label what moves"),
+    ("camera_exposure", "Sharp, skewed, blurred and noisy"),
+    ("camera_lights", "A camera under moving lights"),
+    ("camera_textures", "A camera sees patterned objects"),
     ("cantilever_beams", "Bending beams"),
     ("car_abs", "Braking with and without ABS"),
     ("car_converter", "Automatic gearbox"),
     ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
     ("cartpole", "Cart and pole"),
     ("chain_stairs", "Chain down the stairs"),
+    ("cloth_snap", "Cloth stopping fast patches"),
     ("cloth_swing", "Two swinging ribbons"),
     ("cloth_table", "Tablecloth on a turning table"),
+    ("collision_pour", "Pouring mixed shapes"),
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
@@ -500,14 +509,18 @@ const TITLES: [(&str, &str); 82] = [
     ("four_bar", "Four-bar linkage"),
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
+    ("hexapod_terrain", "Six-legged robot on rough ground"),
     ("ik_arm", "Arm reaching four targets"),
     ("ilqr_arm", "7-joint arm reach"),
     ("ilqr_cartpole", "Cartpole swing-up"),
     ("imu_dead_reckoning", "Finding the way by feel alone"),
+    ("incline_rest", "Resting on a slope"),
     ("jelly_stairs", "Jelly on the stairs"),
     ("learned_policy", "Learning to reach"),
     ("lidar_mapping", "Mapping a yard with a lidar"),
+    ("lidar_presets", "Six laser scanners in one hall"),
     ("long_chain", "Long chain on the GPU"),
+    ("muscle_arm", "Arm moved by muscles"),
     ("newtons_cradle", "Newton's cradles"),
     ("osc_arm", "Arm steering its tool"),
     ("parallel_robot", "Delta robot drawing"),
@@ -515,7 +528,9 @@ const TITLES: [(&str, &str); 82] = [
     ("quadrotor", "Quadrotor in a breeze"),
     ("quadruped_walk", "Four-legged walker"),
     ("radar_traffic", "Car radar in traffic"),
+    ("radar_vs_lidar", "Radar and laser scanner"),
     ("ragdoll_stairs", "Ragdolls on the stairs"),
+    ("raycast_storm", "Storm of laser rays"),
     ("robot_sorting_cell", "Sorting from a moving belt"),
     ("robot_team", "Two arms, one beam"),
     ("rover_climb", "Rover over tall blocks"),
@@ -535,7 +550,12 @@ const TITLES: [(&str, &str); 82] = [
     ("sand_silo_deep", "Draining silo"),
     ("sand_stamp", "Stamp in dry and damp sand"),
     ("sand_wheel_braked", "Braked wheel in sand"),
+    ("sand_wheel_heavy", "Heavy wheel in sand"),
+    ("sensor_field", "A rover watches soft things move"),
+    ("sensor_rover", "A rover watches falling objects"),
+    ("sensor_wall", "One moment in six pictures"),
     ("shape_morph", "Morphing solid"),
+    ("silk_over_sphere", "Silk sliding off a ball"),
     ("slosh_tank", "Sloshing tanks"),
     ("soft_drop", "Soft cubes"),
     ("soft_field_ruts", "Tracks in soft sand"),
@@ -770,7 +790,7 @@ mod tests {
         assert_eq!(plain_title("arm_ik"), "Arm tracing a figure eight");
         assert_eq!(plain_title("sand_impact_large"), "Balls into sand");
         assert_eq!(plain_title("sand_wheel"), "Sand wheel");
-        assert_eq!(plain_title("lidar_presets"), "LiDAR presets");
+        assert_eq!(plain_title("lidar_yard"), "LiDAR yard");
     }
 
     #[test]

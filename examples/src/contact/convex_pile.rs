@@ -380,7 +380,7 @@ impl Scene for ConvexPile {
     fn draw(&self, canvas: &mut Canvas) {
         for (i, (pose, half)) in bin_walls().into_iter().enumerate() {
             if i != 3 {
-                canvas.cuboid(pose, half, palette::mix(palette::SAND, palette::STEEL, 0.4));
+                canvas.cuboid(pose, half, palette::SKY);
             }
         }
         let front = BIN.z + WALL;

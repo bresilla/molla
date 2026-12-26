@@ -578,16 +578,12 @@ impl ImpactCache {
             let [first, second] = held[id].map(|[own, shared]| {
                 (shared + contact.normal * (own - shared).dot(contact.normal)) * dt
             });
-            let change = second - first;
-            if normal_speed(scene, &state, &contact)? + contact.normal.dot(change) > 0. {
-                continue;
-            }
             if !sample.new {
                 contact.restitution = 0.;
             }
             constraints.push(ImpactConstraint::Contact(contact));
             ids.push(id);
-            changes.push(change);
+            changes.push(second - first);
         }
         let (groups, initial) =
             distance_constraints::prepare(scene, input, None, dt, Some(&self.selection))?;

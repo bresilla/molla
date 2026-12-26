@@ -57,6 +57,8 @@ struct TwistedBar {
     lowest_energy: f64,
     largest_gain: f64,
     energy: f64,
+    /// Elastic energy of the bar now (J).
+    stored: f64,
     peak_untwist: f64,
 }
 
@@ -122,6 +124,7 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest_energy: f64::INFINITY,
         largest_gain: 0.0,
         energy: 0.0,
+        stored: 0.0,
         peak_untwist: 0.0,
     }))
 }
@@ -209,6 +212,7 @@ impl Scene for TwistedBar {
                 self.bar.elastic(&self.world.model, self.world.points())?;
             self.volume_error = self.volume_error.max((volume - 1.0).abs());
             self.worst_element = self.worst_element.min(worst);
+            self.stored = elastic;
             self.gravity_energy = self.potential();
             self.energy = elastic + self.gravity_energy + self.kinetic();
             if self.released.is_some() {
@@ -249,19 +253,19 @@ impl Scene for TwistedBar {
                 Vec3::new(x, 0.0, 0.0),
                 Vec3::new(x, TOP + 0.03, 0.0),
                 0.025,
-                palette::STEEL,
+                palette::VIOLET,
             );
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(x, 0.012, 0.0)),
                 Vec3::new(0.08, 0.012, 0.2),
-                palette::STEEL,
+                palette::VIOLET,
             );
         }
         canvas.cylinder(
             Vec3::new(-0.45, TOP + 0.03, 0.0),
             Vec3::new(0.45, TOP + 0.03, 0.0),
             0.022,
-            palette::STEEL,
+            palette::VIOLET,
         );
         let time = self.world.time;
         let (twist, drop) = drive(time.min(RELEASE));
@@ -273,12 +277,12 @@ impl Scene for TwistedBar {
             plate,
             palette::TEAL,
         );
-        canvas.cylinder(Vec3::ZERO, Vec3::Y * y, 0.03, palette::STEEL);
+        canvas.cylinder(Vec3::ZERO, Vec3::Y * y, 0.03, palette::VIOLET);
         canvas.text(match self.released {
             None => format!("wound            {:6.2} turns", twist / TAU),
             Some(_) => format!("released, twist  {:6.1} deg", self.end_twist().to_degrees()),
         });
-        canvas.text(format!("energy           {:6.1} J", self.energy));
+        canvas.text(format!("stored in the rubber {:4.0} J", self.stored));
         canvas.text(format!(
             "largest volume change {:5.2} %",
             1e2 * self.volume_error

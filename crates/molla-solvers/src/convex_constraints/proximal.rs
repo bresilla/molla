@@ -34,6 +34,9 @@ pub struct ExactSolveStats {
     /// last two passes, with it and the violation over the first pass's
     /// scale at most `STALL`.
     pub stalled: bool,
+    /// Smallest fraction of their prepared regularization the hard disk rows
+    /// were scaled to, 1 without sharpening.
+    pub sharpest: Real,
 }
 
 /// Whether the passes stop at `residual`, given the residual two passes
@@ -81,7 +84,10 @@ pub(crate) fn solve_exact(
     };
     let target = rows.aref.clone();
     let mut warm: Option<Vec<Real>> = start.map(<[Real]>::to_vec);
-    let mut stats = ExactSolveStats::default();
+    let mut stats = ExactSolveStats {
+        sharpest: 1.0,
+        ..ExactSolveStats::default()
+    };
     let mut history = [Real::INFINITY; 2];
     let mut first = Vec::new();
     let prepared = (rows.r.clone(), rows.d.clone());
@@ -149,6 +155,7 @@ pub(crate) fn solve_exact(
             }
             if slow && sharpness > SHARPEST {
                 sharpness = (sharpness * SHRINK).max(SHARPEST);
+                stats.sharpest = sharpness;
                 for i in (0..n).filter(|&i| disk[i]) {
                     rows.r[i] = sharpness * prepared.0[i];
                     rows.d[i] = 1.0 / rows.r[i];

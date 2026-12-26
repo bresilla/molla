@@ -2,12 +2,12 @@ use crate::harness::prelude::*;
 
 pub const SPEC: Spec = Spec {
     name: "chain_whip",
-    about: "Chain of 32 free revolute links on alternating axes, dropped from horizontal, on the default CPU rigid runtime, which refines fast substeps.",
+    about: "A chain of 32 links falls from horizontal and cracks like a whip.",
     look_for: "the tail cracks like a whip at over 100 rad/s again and again while the energy error \
-               (HUD) stays under 1 % of the chain's fall; the HUD counts the refined substeps.",
+               (HUD) stays under 1 % of the chain's fall.",
     view: View::Orbit {
-        start: camera([-0.6, 2.6, -0.2], 9.5, 0.25, 0.1),
-        rate: 0.04,
+        start: camera([-0.8, 2.8, -0.2], 7.4, -0.54, 0.12),
+        rate: 0.05,
     },
     seconds: 10.0,
     limits: Limits::DEFAULT,
@@ -21,7 +21,7 @@ const RADIUS: f64 = 0.025;
 const LINK_MASS: f64 = 0.2;
 const PIVOT: Vec3 = Vec3::new(-0.6, 4.5, -0.2);
 const SUBSTEPS: usize = 8;
-const TRAIL: usize = 30;
+const TRAIL: usize = 96;
 
 struct ChainWhip {
     world: RigidWorld,
@@ -98,41 +98,38 @@ impl Scene for ChainWhip {
             self.error = self.error.max((energy - self.start).abs() / Self::fall());
             let rates = self.world.scene.state().joint_qd.host()?;
             self.fastest = rates.iter().fold(self.fastest, |most, r| most.max(r.abs()));
+            self.trail.push(self.ends(self.links[LINKS - 1]).1);
+            if self.trail.len() > TRAIL {
+                self.trail.remove(0);
+            }
         }
         for &joint in &self.joints {
             let (a, b) = rigid::joint_anchors(&self.world, joint)?;
             self.separation = self.separation.max((a - b).length());
-        }
-        self.trail.push(self.ends(self.links[LINKS - 1]).1);
-        if self.trail.len() > TRAIL {
-            self.trail.remove(0);
         }
         Ok(())
     }
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        canvas.ball(PIVOT, 2.0 * RADIUS, palette::STEEL);
-        canvas.polyline(
-            &self.trail,
-            0.008,
-            palette::mix(palette::VIOLET, palette::GRAPHITE, 0.3),
-        );
+        super::draw_post(canvas, PIVOT, palette::VIOLET, palette::SKY);
+        for (i, pair) in self.trail.windows(2).enumerate() {
+            let age = i as f64 / TRAIL as f64;
+            let shade = palette::mix(palette::IVORY, palette::ROSE, age);
+            canvas.capsule(pair[0], pair[1], 0.004 + 0.012 * age, shade);
+        }
+        // Links, thicker than their colliders, with a ball at each hinge.
         for (i, &link) in self.links.iter().enumerate() {
             let (a, b) = self.ends(link);
-            let shade = palette::mix(palette::TEAL, palette::CORAL, i as f64 / (LINKS - 1) as f64);
-            canvas.capsule(a, b, RADIUS, shade);
+            super::draw_link(canvas, i, a, b, [palette::TEAL, palette::CORAL]);
         }
-        let stats = self.world.solver.refine_stats();
+        let tip = self.ends(self.links[LINKS - 1]).1;
+        canvas.ball(tip, 0.06, palette::AMBER);
         canvas.text(format!(
             "energy error   {:8.3} % of fall",
             100.0 * self.error
         ));
         canvas.text(format!("fastest joint  {:8.1} rad/s", self.fastest));
-        canvas.text(format!(
-            "refined        {:8} of {} substeps",
-            stats.refined, stats.checked
-        ));
     }
 
     fn sample(&self) -> Result<Sample> {
