@@ -29,6 +29,7 @@ pub mod run;
 pub mod sand;
 pub mod sheet;
 pub mod soft;
+pub mod tone;
 pub mod tracked;
 pub mod water;
 

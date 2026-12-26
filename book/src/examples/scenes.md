@@ -40,10 +40,15 @@ camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` an
 `outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
 ramps and banks, and `canvas.relief = true` leaves out the level floor.
 
+`canvas.panel` puts a chart beside the 3-D view. Plots have a pale ground; `sheet::Sheet` and
+`Panel::scatter` deepen line, dot and text colours that would be too pale on it, and draw curves
+of 5 px and more as pale bands behind the others. Sensor images keep their own colours.
+
 The key light stands to the left of the camera, set up for the middle of its path, with soft
-light from above and a bounce from the floor. The title comes from the scene name, `about` wraps
-under it and the HUD lines sit at the bottom left. Colours reach the screen close to the values
-the scene gives them, so mid-tone and saturated colours work best.
+light from above and a bounce from the floor. The title comes from the scene name, or from
+`look::TITLES` where the name does not say what is shown; `about` wraps under it and the HUD
+lines sit at the bottom left. Colours reach the screen close to the values the scene gives them,
+so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
