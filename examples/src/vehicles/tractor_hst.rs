@@ -154,6 +154,11 @@ impl Shuttle {
     }
 }
 
+/// `value` with anything under half of the shown `step` set to zero, so it prints unsigned.
+fn tidy(value: f64, step: f64) -> f64 {
+    if value.abs() < 0.5 * step { 0.0 } else { value }
+}
+
 /// Share of the pump flow that leaks back, `None` while the pump gives next to no flow.
 fn leakage_share(engine: f64, pressure: f64, stroke: f64) -> Option<f64> {
     let flow = (stroke * HST.pump * engine).abs();
@@ -247,27 +252,23 @@ impl Scene for Shuttle {
             palette::SKY
         };
         canvas.cylinder(gauge, gauge + Vec3::Z * fill, 0.09, colour);
-        let rpm = 60.0 / std::f64::consts::TAU;
         canvas.text(format!(
-            "drive lever {:+4.0} %   engine {:5.0} rpm   oil pressure {:+6.1} bar, the relief valve opens at {:.0}",
-            100.0 * lever / LEVER,
-            engine * rpm,
-            pressure / 1e5,
+            "drive lever {:4.0} %   oil {:6.1} bar, relief at {:.0} bar",
+            tidy(100.0 * lever / LEVER, 1.0),
+            tidy(pressure / 1e5, 0.1),
             HST.relief / 1e5
         ));
-        let slip = leakage_share(engine, pressure, lever).map_or("   -".to_string(), |share| {
-            format!("{:4.1}%", 100.0 * share)
-        });
+        let slip = leakage_share(engine, pressure, lever)
+            .map_or("no".to_string(), |share| format!("{:3.1} %", 100.0 * share));
         canvas.text(format!(
-            "ground speed {:+5.2} m/s   speed the oil flow gives {:+5.2} m/s   lost to leakage {slip}",
-            self.heading_speed(),
-            self.loop_wheel_speed() * self.tractor.spec.radius
+            "ground speed {:5.2} m/s, predicted {:5.2} m/s with {slip} leaking",
+            tidy(self.heading_speed(), 0.01),
+            tidy(self.loop_wheel_speed() * self.tractor.spec.radius, 0.01)
         ));
         canvas.text(format!(
-            "strongest braking pressure {:+6.1} bar   furthest {:5.1} m   from the start {:+5.1} m",
-            self.lowest_pressure / 1e5,
+            "furthest {:4.1} m   now {:4.1} m from the start",
             self.furthest,
-            at.x - self.start.x
+            tidy(at.x - self.start.x, 0.1)
         ));
     }
 

@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     name: "car_abs",
     about: "Two cars brake hard and swerve: the blue one has anti-lock brakes, the red one does not.",
     look_for: "the car without ABS locks its wheels, lays solid skid marks and barely answers the steering; the ABS car leaves only short marks at brake onset, stops shorter and turns well away while braking.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 2.6, 0.5)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 9.0, 1.125, 0.5)),
     seconds: 4.8,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -22,6 +22,8 @@ const STEER_AT: f64 = 1.2;
 const STEER: f64 = 0.12;
 const LANE: f64 = 3.5;
 const SUBSTEPS: usize = 4;
+/// Camera distance added per metre between the two cars.
+const SPREAD: f64 = 0.6;
 
 fn mf_tyre(radius: f64, _load: f64) -> Arc<dyn TireModel> {
     Arc::new(MagicFormula::new(
@@ -137,12 +139,15 @@ impl Scene for Braking {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::VEHICLE);
-        let mid = self
-            .runs
-            .iter()
-            .map(|r| r.car.pose(&self.world).position)
-            .fold(Vec3::ZERO, |a, b| a + 0.5 * b);
-        canvas.focus = Some(mid.with_y(0.0) + Vec3::new(4.0, 0.0, 0.0));
+        let [red, blue] =
+            [&self.runs[0], &self.runs[1]].map(|r| r.car.pose(&self.world).position.with_y(0.0));
+        canvas.focus = Some(0.5 * (red + blue));
+        if let View::Fixed(view) = SPEC.view {
+            canvas.camera = Some(crate::render::draw::Camera {
+                distance: view.distance + SPREAD * (red - blue).length(),
+                ..view
+            });
+        }
         for run in &self.runs {
             if let Some(b) = run.braked_at {
                 let corner = Vec3::new(0.1, 0.0, 1.2);
@@ -152,6 +157,14 @@ impl Scene for Braking {
         self.marks.draw(canvas, 0.2);
         let colours = [palette::CORAL, palette::SKY];
         for (run, colour) in self.runs.iter().zip(colours) {
+            if run.stopped_at.is_some() {
+                let spec = &run.car.spec;
+                let nose = 0.5 * spec.wheelbase - spec.com_ahead + spec.body_half.x + 0.4;
+                let pose = run.car.pose(&self.world);
+                let front = pose.transform_point(Vec3::X * nose);
+                let across = pose.rotation * Vec3::Z * 1.3;
+                car::paint_line(canvas, &[front - across, front + across], 0.2, colour);
+            }
             run.car.draw(&self.world, canvas, colour);
             run.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
         }
