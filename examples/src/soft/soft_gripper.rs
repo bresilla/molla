@@ -237,6 +237,7 @@ impl Scene for SoftGripper {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::TABLE_TOP);
         let q = self.world.points();
         let (back, offset) = path(self.world.time);
         for (gripper, _, block) in &self.pads {

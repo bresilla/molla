@@ -77,6 +77,8 @@ struct Mapping {
     returns: usize,
     lost: usize,
     range_error: f64,
+    /// Worst pulse start (m) and direction (rad) off the rover's path at its firing time.
+    aim_error: (f64, f64),
     residuals: Residuals,
     off_surface: f64,
 }
@@ -280,6 +282,7 @@ fn build() -> Result<Box<dyn Scene>> {
         returns: 0,
         lost: 0,
         range_error: 0.0,
+        aim_error: (0.0, 0.0),
         residuals: Residuals::default(),
         off_surface: 0.0,
     };
@@ -319,6 +322,7 @@ impl Mapping {
             max_distance: RANGE,
             ..ScanMetadata::new(self.head, BEAMS, columns)
         };
+        let still = LidarScan::grid(0, meta.clone()).layout()?;
         let noise = RangeNoise::new(NOISE, 7919 + self.frame);
         let body = self
             .world
@@ -340,6 +344,12 @@ impl Mapping {
         let mut hits = Vec::new();
         for (i, hit) in out.hits.iter().enumerate() {
             let (o, d) = (out.layout.origins[i], out.layout.directions[i]);
+            let delay = f64::from(i as u32 % columns) / f64::from(columns) / 30.0;
+            let then = rover_pose(self.time + delay).0;
+            let aim = then.rotation * (pose.rotation.inverse() * still.directions[i]);
+            let start = o.distance(then.position + lift);
+            self.aim_error.0 = self.aim_error.0.max(start);
+            self.aim_error.1 = self.aim_error.1.max(aim.distance(d));
             let truth = nearest(&self.truth, o, d).filter(|(t, _)| *t < RANGE);
             let row = i / columns as usize;
             let column = (sector * columns) as usize + i % columns as usize;
@@ -483,6 +493,7 @@ impl Scene for Mapping {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| self.colours.get(&body).copied());
         let pose = rover_pose(self.time).0;
         for (side, axle) in [(-1.0, -0.7), (-1.0, 0.7), (1.0, -0.7), (1.0, 0.7)] {
@@ -547,6 +558,18 @@ impl Scene for Mapping {
                 self.range_error,
                 1e-6,
                 "m",
+            ),
+            Check::at_most(
+                "pulse start off the rover's path when it fires",
+                1000.0 * self.aim_error.0,
+                1.0,
+                "mm",
+            ),
+            Check::at_most(
+                "pulse direction off the rover's heading when it fires",
+                1000.0 * self.aim_error.1,
+                1.0,
+                "mrad",
             ),
             Check::at_most(
                 "pulses that hit or miss unlike the closed form",

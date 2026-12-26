@@ -225,12 +225,12 @@ impl Scene for IkArm {
         }
         canvas.text(format!("target {} of {}", active + 1, TARGETS.len()));
         canvas.text(format!("wrist error  {:8.3} mm", self.error() * 1e3));
-        let done: Vec<String> = (0..TARGETS.len())
+        let settled = (0..TARGETS.len())
             .filter(|&i| self.samples[i] > 0)
-            .map(|i| format!("{:.3}", self.errors[i] * 1e3))
-            .collect();
-        if !done.is_empty() {
-            canvas.text(format!("settled within  {} mm", done.join(", ")));
+            .map(|i| self.errors[i] * 1e3)
+            .reduce(f64::max);
+        if let Some(error) = settled {
+            canvas.text(format!("largest error at rest {error:.3} mm"));
         }
     }
 

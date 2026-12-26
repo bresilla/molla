@@ -253,6 +253,8 @@ pub(crate) struct DistanceGpu {
     mass_buffer: wgpu::Buffer,
     jacobian: [Option<JacobianDispatch>; 2],
     orientations: Option<[QuaternionFkDispatch; 2]>,
+    #[cfg(test)]
+    rotations: [wgpu::Buffer; 2],
     pipeline: Option<wgpu::ComputePipeline>,
     groups: [wgpu::BindGroup; 2],
     row_buffer: wgpu::Buffer,
@@ -436,6 +438,12 @@ impl DistanceGpu {
             bytemuck::cast_slice(&self.active_upload),
         );
         Ok(())
+    }
+
+    /// Retained body rotation pairs the rows read for each state.
+    #[cfg(test)]
+    pub(crate) fn retained_rotations(&self) -> &[wgpu::Buffer; 2] {
+        &self.rotations
     }
 
     pub fn bind_groups_created(&self) -> u64 {
@@ -1324,7 +1332,6 @@ impl DistanceGpu {
                 Error::Gpu("paired constraint rows require retained coordinate precision".into())
             })?;
             let kernel = QuaternionFkKernel::new_with_coordinate_residues(engine, model)?;
-            let rounding = buffer(device, queue, &[], model.body_count.max(1) as u64 * 4);
             let prepare = |i: usize| {
                 kernel.prepare(
                     device,
@@ -1337,7 +1344,6 @@ impl DistanceGpu {
                         coordinate_residues: Some(precision.coordinates[i]),
                         poses: states[i].body_q.device_buffer_current()?,
                         rotations: &rotations[i],
-                        rounding: &rounding,
                         status,
                     },
                 )
@@ -1484,6 +1490,8 @@ impl DistanceGpu {
             mass_buffer,
             jacobian,
             orientations,
+            #[cfg(test)]
+            rotations: rotations.clone(),
             pipeline,
             groups,
             params,

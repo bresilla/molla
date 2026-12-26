@@ -11,9 +11,9 @@ use std::f64::consts::PI;
 pub const SPEC: Spec = Spec {
     name: "ilqr_cartpole",
     about: "An optimiser works out how to swing a pole upright by pushing only the cart.",
-    look_for: "pole-tip paths of successive iLQR iterations fade in, each reaching closer to upright; then the final plan plays back and the pole ends balanced above the cart, which is the only actuated joint.",
+    look_for: "the pole-tip paths of successive plans fade in, each reaching closer to upright; then the final plan plays back and the pole ends balanced above the cart, which is the only actuated joint.",
     view: View::Fixed(camera([0.0, 0.85, 0.0], 2.95, 0.0, 0.1)),
-    seconds: 16.0,
+    seconds: 14.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -189,7 +189,7 @@ impl Scene for IlqrCartpole {
             let color = if i == k {
                 palette::AMBER
             } else {
-                palette::mix(palette::SKY, palette::GRAPHITE, (0.3 + 2.0 * age).min(0.9))
+                palette::mix(palette::SKY, palette::IVORY, (0.3 + 2.0 * age).min(0.9))
             };
             canvas.polyline(&path, if i == k { 0.012 } else { 0.006 }, color);
         }
@@ -204,16 +204,19 @@ impl Scene for IlqrCartpole {
         canvas.ball(tip(x), 0.05, palette::CORAL);
         let plan = &self.plans[k];
         canvas.text(format!(
-            "iLQR iteration   {:4} of {}",
+            "improvement      {:4} of {}",
             plan.iteration,
             self.plans[self.plans.len() - 1].iteration
         ));
-        canvas.text(format!("trajectory cost  {:10.3e}", plan.cost));
+        canvas.text(format!(
+            "penalty          {:8.2}   (lower is better)",
+            plan.cost
+        ));
         canvas.text(format!(
             "pole from upright {:7.1} deg",
             (x[1] - PI).to_degrees()
         ));
-        canvas.text("gradients taken through the simulation");
+        canvas.text("the simulator tells how to change each push");
     }
 
     fn sample(&self) -> Result<Sample> {

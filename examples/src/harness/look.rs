@@ -1,6 +1,7 @@
 //! Shared look of the examples: palette, shaded primitives and the captioned frame.
 
 use super::panel::{self, Panel};
+use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
 pub use crate::render::studio::tile;
 use crate::render::studio::{self, Floor};
@@ -437,7 +438,7 @@ impl Canvas {
     }
 }
 
-/// Fill behind the image panels, and of the text cards at partial opacity.
+/// Fill of the text cards, at partial opacity.
 const CARD: Color32 = Color32::from_rgb(20, 24, 32);
 const TITLE_TEXT: Color32 = Color32::from_rgb(250, 251, 253);
 const BODY_TEXT: Color32 = Color32::from_rgb(214, 221, 231);
@@ -469,35 +470,109 @@ const ACRONYMS: [(&str, &str); 20] = [
     ("vbd", "VBD"),
 ];
 
-/// Titles of scenes whose names do not read as one.
-const TITLES: [(&str, &str); 27] = [
+/// Titles in plain words of scenes whose names do not say what is shown.
+const TITLES: [(&str, &str); 101] = [
+    ("ag_spray", "Orchard spraying"),
+    ("arm_ik", "Arm tracing a figure eight"),
+    ("arm_swarm", "100 arms"),
+    ("bale_loader", "Stacking straw bales"),
     ("boat_waves", "Boat in waves"),
+    ("brick_wall", "Wrecking ball and loose bricks"),
+    ("brick_wall_gpu", "Brick wall on the GPU"),
+    ("brush_locked_skid", "Sliding to a stop"),
+    ("cable_lab", "Cutting cables and branches"),
+    ("camera_annotations", "Cameras that label what moves"),
+    ("camera_exposure", "Sharp, skewed, blurred and noisy"),
+    ("camera_lights", "A camera under moving lights"),
+    ("camera_textures", "A camera sees patterned objects"),
+    ("cantilever_beams", "Bending beams"),
+    ("car_abs", "Braking with and without ABS"),
+    ("car_converter", "Automatic gearbox"),
+    ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
+    ("cartpole", "Cart and pole"),
     ("chain_stairs", "Chain down the stairs"),
-    ("convex_pile", "Pile of hollow shapes"),
+    ("cloth_snap", "Cloth stopping fast patches"),
+    ("cloth_swing", "Two swinging ribbons"),
+    ("cloth_table", "Tablecloth on a turning table"),
+    ("collision_pour", "Pouring mixed shapes"),
+    ("convex_pile", "Pile of odd shapes"),
+    ("cord_fringe", "A fringe of 90 cords"),
+    ("dam_break_boxes", "Dam break with crates"),
+    ("depth_to_mesh", "From depth images to a 3D surface"),
+    ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),
-    ("gear_train", "Planetary gears"),
+    ("drone_orchard", "Drone over an orchard"),
+    ("drone_payload", "Drone with a swinging load"),
+    ("flags", "Three flags in a gusting breeze"),
+    ("force_torque_wrist", "A robot that feels how hard it wipes"),
+    ("four_bar", "Four-bar linkage"),
+    ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
-    ("newtons_cradle", "Newton's cradle"),
+    ("hexapod_terrain", "Six-legged robot on rough ground"),
+    ("ik_arm", "Arm reaching four targets"),
+    ("ilqr_arm", "7-joint arm reach"),
+    ("ilqr_cartpole", "Cartpole swing-up"),
+    ("imu_dead_reckoning", "Finding the way by feel alone"),
+    ("incline_rest", "Resting on a slope"),
+    ("jelly_stairs", "Jelly on the stairs"),
+    ("learned_policy", "Learning to reach"),
+    ("lidar_mapping", "Mapping a yard with a lidar"),
+    ("lidar_presets", "Six laser scanners in one hall"),
+    ("long_chain", "Long chain on the GPU"),
+    ("muscle_arm", "Arm moved by muscles"),
+    ("newtons_cradle", "Newton's cradles"),
+    ("osc_arm", "Arm steering its tool"),
+    ("parallel_robot", "Delta robot drawing"),
+    ("planetary_lander", "Landing on the moon"),
+    ("quadrotor", "Quadrotor in a breeze"),
+    ("quadruped_walk", "Four-legged walker"),
+    ("radar_traffic", "Car radar in traffic"),
+    ("radar_vs_lidar", "Radar and laser scanner"),
     ("ragdoll_stairs", "Ragdolls on the stairs"),
-    ("sand_castle", "Sand castles"),
+    ("raycast_storm", "Storm of laser rays"),
+    ("robot_sorting_cell", "Sorting from a moving belt"),
+    ("robot_team", "Two arms, one beam"),
+    ("rover_climb", "Rover over tall blocks"),
+    ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),
-    ("sand_excavator", "Digger bucket"),
+    ("sand_excavator", "Digger bucket in sand"),
     ("sand_field", "Car on sand"),
     ("sand_footprint", "Shoe print"),
     ("sand_footprint_fine", "Footprint"),
     ("sand_impact", "Small ball impact"),
-    ("sand_impact_large", "Ball impact"),
+    ("sand_impact_large", "Balls into sand"),
     ("sand_mound", "Balls through sand"),
     ("sand_pour", "Sand cone"),
     ("sand_pour_large", "Pouring sand"),
     ("sand_silo", "Small silo"),
     ("sand_silo_deep", "Draining silo"),
-    ("sand_stamp", "Waffle stamp"),
+    ("sand_stamp", "Stamp in dry and damp sand"),
+    ("sand_wheel_braked", "Braked wheel in sand"),
+    ("sand_wheel_heavy", "Heavy wheel in sand"),
+    ("sensor_field", "A rover watches soft things move"),
+    ("sensor_rover", "A rover watches falling objects"),
+    ("sensor_wall", "One moment in six pictures"),
+    ("shape_morph", "Morphing solid"),
+    ("silk_over_sphere", "Silk sliding off a ball"),
     ("slosh_tank", "Sloshing tanks"),
-    ("soft_press", "Pressing soft pads"),
-    ("walking_linkage", "Walking machine"),
+    ("soft_drop", "Soft cubes"),
+    ("soft_field_ruts", "Tracks in soft sand"),
+    ("sonar_seabed", "Mapping the seabed with sound"),
+    ("sonar_survey", "Underwater robot with sonar"),
+    ("suspension_course", "Bumpy course and a jump"),
+    ("tendon_hand", "Hand pulled by cables"),
+    ("throw_to_target", "An arm learns to throw"),
+    ("tracked_obstacles", "Tracked carrier on an obstacle course"),
+    ("tracked_skid_steer", "Tracked dozer"),
+    ("tractor_hst", "Tractor driven by oil"),
+    ("tractor_pto", "Tractor with a mower"),
+    ("truck_trailer", "Truck with a trailer"),
+    ("ultrasonic_barn", "Ultrasonic sensors in a barn"),
+    ("vbd_cable", "Swinging cable"),
+    ("vehicle_terrain", "Buggy on rolling ground"),
     ("water_pour", "Pouring water"),
+    ("wheeled_balancer", "One push too many"),
 ];
 
 /// Example name in plain words: `arm_ik` reads "Arm IK".
@@ -529,7 +604,7 @@ fn card(
     anchor: Align2,
     width: f32,
     lines: Vec<(&str, FontId, Color32)>,
-) {
+) -> egui::Rect {
     const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
     const GAP: f32 = 5.0;
     let lines: Vec<_> = lines
@@ -553,6 +628,7 @@ fn card(
         painter.galley(at, line, colour);
         at.y += height + GAP;
     }
+    rect
 }
 
 /// Font size for a HUD of `lines` lines: 23 px up to five, then 1.5 px less per line, down to 16 px.
@@ -598,7 +674,8 @@ impl Studio {
     }
 }
 
-/// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD.
+/// Paint one example frame: scene on the tiled floor of `setup`, caption and HUD. Returns the
+/// title box and the value panel.
 pub fn paint(
     ui: &mut egui::Ui,
     title: &str,
@@ -607,7 +684,7 @@ pub fn paint(
     canvas: Canvas,
     time: f64,
     setup: Studio,
-) {
+) -> Vec<egui::Rect> {
     let (response, painter) = ui.allocate_painter(ui.available_size(), egui::Sense::hover());
     let rect = response.rect;
     let (view, panels) = if canvas.panels.is_empty() {
@@ -615,7 +692,7 @@ pub fn paint(
     } else {
         let split = rect.left() + rect.width() * 0.5;
         let (view, mut right) = rect.split_left_right_at_x(split);
-        painter.rect_filled(right, 0.0, CARD);
+        painter.rect_filled(right, 0.0, tone::SIDE);
         right.min.y += 24.0;
         right.max.y -= 56.0;
         right.max.x -= 24.0;
@@ -636,17 +713,18 @@ pub fn paint(
         0,
     );
     if let Some(area) = panels {
-        boxes(&painter, view, title, about, &canvas.hud, 1.0);
+        let boxes = boxes(&painter, view, title, about, &canvas.hud, 1.0);
         panel::paint(ui, &painter, &canvas.panels, area);
         painter.text(
             rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
             Align2::RIGHT_BOTTOM,
             clock(time),
             FontId::monospace(20.0),
-            BODY_TEXT,
+            tone::INK,
         );
+        boxes
     } else {
-        overlay(&painter, rect, title, about, &canvas.hud, time);
+        overlay(&painter, rect, title, about, &canvas.hud, time)
     }
 }
 
@@ -654,7 +732,7 @@ fn clock(time: f64) -> String {
     format!("molla   t = {time:5.2} s")
 }
 
-/// Title box, value panel and clock over the picture `view`.
+/// Title box, value panel and clock over the picture `view`. Returns the box and the panel.
 pub fn overlay(
     painter: &egui::Painter,
     view: egui::Rect,
@@ -662,12 +740,13 @@ pub fn overlay(
     about: &str,
     hud: &[String],
     time: f64,
-) {
-    boxes(painter, view, title, about, hud, 0.72);
+) -> Vec<egui::Rect> {
+    let boxes = boxes(painter, view, title, about, hud, 0.72);
     let clock = clock(time);
     let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
     let corner = view.shrink(MARGIN).right_bottom();
     card(painter, corner, Align2::RIGHT_BOTTOM, view.width(), line);
+    boxes
 }
 
 /// Title box at the top left and value panel at the bottom left, up to `share` of the width.
@@ -678,16 +757,16 @@ fn boxes(
     about: &str,
     hud: &[String],
     share: f32,
-) {
+) -> Vec<egui::Rect> {
     let width = (view.width() - 2.0 * MARGIN) * share;
     let inner = view.shrink(MARGIN);
     let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
     if !about.is_empty() {
         caption.push((about, FontId::proportional(22.0), BODY_TEXT));
     }
-    card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
+    let top = card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
     if hud.is_empty() {
-        return;
+        return vec![top];
     }
     let font = FontId::monospace(hud_size(painter, hud, width));
     let lines = hud
@@ -695,7 +774,10 @@ fn boxes(
         .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
         .collect();
     let corner = inner.left_bottom();
-    card(painter, corner, Align2::LEFT_BOTTOM, width, lines);
+    vec![
+        top,
+        card(painter, corner, Align2::LEFT_BOTTOM, width, lines),
+    ]
 }
 
 #[cfg(test)]
@@ -704,10 +786,10 @@ mod tests {
 
     #[test]
     fn titles_read_as_plain_words() {
-        assert_eq!(plain_title("arm_ik"), "Arm IK");
-        assert_eq!(plain_title("sand_impact_large"), "Ball impact");
+        assert_eq!(plain_title("arm_ik"), "Arm tracing a figure eight");
+        assert_eq!(plain_title("sand_impact_large"), "Balls into sand");
         assert_eq!(plain_title("sand_wheel"), "Sand wheel");
-        assert_eq!(plain_title("ilqr_cartpole"), "iLQR cartpole");
+        assert_eq!(plain_title("lidar_yard"), "LiDAR yard");
     }
 
     #[test]
