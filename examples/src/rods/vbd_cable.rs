@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A 2.6 m cable pinned at one end swings down from level and drapes on the floor.",
     look_for: "a smooth whip-like swing, the free end sliding across the floor and coiling to rest; the pinned end never moves. The peak segment strain stays under that of a string struck sideways as fast as the cable strikes the floor, about 0.57% at 6.6 m/s, so the 1% cap never has to hold the cable; the HUD shows both.",
     view: View::Orbit {
-        start: camera([0.3, 1.0, 0.0], 3.5, 0.3, 0.12),
+        start: camera([0.2, 0.95, 0.0], 4.2, 0.3, 0.12),
         rate: 0.03,
     },
     seconds: 8.0,
