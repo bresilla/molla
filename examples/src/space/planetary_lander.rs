@@ -13,7 +13,7 @@ pub const SPEC: Spec = Spec {
         start: camera([1.0, 5.5, 0.0], 14.5, 0.06, 0.20),
         rate: 0.018,
     },
-    seconds: 10.0,
+    seconds: 8.2,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
