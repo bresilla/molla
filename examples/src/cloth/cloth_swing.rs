@@ -7,12 +7,12 @@ use molla_solvers::{Solver, VbdSolver};
 pub const SPEC: Spec = Spec {
     name: "cloth_swing",
     about: "Two ribbons swing from level. The plain solver loses the swing of the blue one; the yellow one is corrected.",
-    look_for: "the blue ribbon swings lower each time and its whip dies out, because the plain time step quietly takes energy away; the yellow one, corrected after every small step, keeps whipping up past level. The panel shows how much of its swing energy each ribbon has lost, counting motion, height and stretch. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and let go level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The blue one runs plain implicit Euler. The yellow one sets the speed of its nodes after every substep to the kinetic energy that the work of the forces leaves, and carries on what one correction may not reach. It measures that work along straight paths, so it still loses about 1 % of its swing energy a second.",
+    look_for: "in slow motion x2, the blue ribbon swings lower each time and its whip dies out, because the plain time step quietly takes energy away; the yellow one, corrected after every small step, keeps whipping up past level. The panel shows how much of its swing energy each ribbon has lost, counting motion, height and stretch. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and let go level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The blue one runs plain implicit Euler. The yellow one sets the speed of its nodes after every substep to the kinetic energy that the work of the forces leaves, and carries on what one correction may not reach. It measures that work along straight paths, so it still loses about 1 % of its swing energy a second.",
     view: View::Orbit {
         start: camera([0.0, 0.46, 0.0], 1.75, 0.6, 0.3),
-        rate: 0.03,
+        rate: 0.015,
     },
-    seconds: 12.0,
+    seconds: 24.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -27,6 +27,8 @@ const HINGE: f64 = 1.0;
 const APART: f64 = 0.3;
 /// Height of the hinges in the picture; no force depends on it.
 const DRAWN_HINGE: f64 = 0.7;
+/// How many times slower than real time the film runs.
+const SLOW: f64 = 2.0;
 const FRAME_DT: f64 = 1.0 / 60.0;
 const SUBSTEPS: usize = 8;
 
@@ -157,6 +159,10 @@ impl Scene for ClothSwing {
         Ok(())
     }
 
+    fn slowdown(&self) -> f64 {
+        SLOW
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         let colours = [palette::SKY, palette::AMBER];
         let names = ["blue ribbon", "yellow ribbon"];
@@ -175,6 +181,7 @@ impl Scene for ClothSwing {
                 self.loss(ribbon) * 100.0
             ));
         }
+        canvas.text(format!("slow motion x{SLOW}"));
         let posts = [-1.0, 1.0].map(|side| Vec3::new(0.0, DRAWN_HINGE, side * (APART + 0.03)));
         canvas.capsule(posts[0], posts[1], 0.008, palette::VIOLET);
         for post in posts {
