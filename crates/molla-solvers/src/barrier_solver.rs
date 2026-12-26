@@ -85,6 +85,12 @@ pub struct BarrierSolver {
     /// CPU steps since construction or [`Self::reset`] covered by halved steps because a
     /// Newton solve stopped unconverged.
     pub split_steps: usize,
+    /// CPU steps since construction or [`Self::reset`] with a Newton solve that stopped above
+    /// the tolerance but within ten times the gradient's rounding floor, accepted as converged.
+    pub floor_steps: usize,
+    /// Bound in metres on the projected Newton step left where the most recent CPU step's
+    /// solves stopped; 0 when none stopped.
+    pub last_floor_reach: Real,
     /// Obstacle provenance parallel to the shell's obstacle list.
     bindings: Vec<ObstacleBinding>,
     /// Treat every Model spring as a COLLISION edge (rod/chain scenes
@@ -148,6 +154,8 @@ impl BarrierSolver {
             stalled_steps: 0,
             gpu_newton: GpuNewton::default(),
             split_steps: 0,
+            floor_steps: 0,
+            last_floor_reach: 0.0,
             bindings: Vec::new(),
             springs_as_collision_edges: false,
             abd_bodies: Vec::new(),
@@ -178,6 +186,8 @@ impl BarrierSolver {
         self.unconverged_steps = 0;
         self.stalled_steps = 0;
         self.split_steps = 0;
+        self.floor_steps = 0;
+        self.last_floor_reach = 0.0;
         #[cfg(feature = "gpu")]
         if let Some(gpu) = &mut self.gpu {
             gpu.sim = None;
@@ -850,6 +860,8 @@ impl BarrierSolver {
         self.unconverged_steps += usize::from(stats.hit_iter_cap || stats.stalled);
         self.stalled_steps += usize::from(stats.stalled);
         self.split_steps += usize::from(stats.splits > 0);
+        self.floor_steps += usize::from(stats.at_floor > 0);
+        self.last_floor_reach = stats.floor_reach;
         Ok(())
     }
 }

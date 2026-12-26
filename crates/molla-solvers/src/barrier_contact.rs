@@ -24,6 +24,7 @@ use crate::math::{Mat3, Real, Vec3};
 
 mod bending;
 mod broad_phase;
+mod floor;
 mod friction;
 mod pair_hessian;
 mod precondition;
@@ -58,6 +59,17 @@ const EDGE_MOLLIFIER: Real = 1.0e-3;
 
 /// Armijo decrease the line search asks of a trial.
 const ARMIJO: Real = 1.0e-4;
+/// Energy change, relative to the energy at the iterate, within which the line search judges a
+/// trial by its slope (the approximate Wolfe conditions of Hager and Zhang).
+const ENERGY_NOISE: Real = 1.0e-10;
+/// Largest share of the iterate's slope a trial may keep under the approximate Wolfe conditions.
+const WOLFE_CURVATURE: Real = 0.9;
+/// Multiple of the gradient's rounding floor within which a stopped Newton solve counts as
+/// converged.
+const FLOOR_MARGIN: Real = 10.0;
+/// Bound, as a share of d̂, on the projected Newton step left at a solve accepted at its
+/// rounding floor.
+const FLOOR_REACH: Real = 1.0e-3;
 
 /// When the next Newton iterate projects its material terms: after a step shorter than the
 /// Newton step, and for [`PROJECTED_AFTER_INDEFINITE`] iterates after negative curvature.
@@ -293,6 +305,15 @@ pub struct BarrierStepStats {
     pub residual: Real,
     /// Halvings of the step taken because a Newton solve stopped unconverged.
     pub splits: usize,
+    /// Parts of the step whose Newton solve stopped above `newton_tol` but within
+    /// `FLOOR_MARGIN` times the gradient's rounding floor, and were accepted as converged.
+    pub at_floor: usize,
+    /// Largest rounding floor of the gradient measured at a stopped solve this step, over the
+    /// Newton scale; 0 when no solve stopped.
+    pub floor: Real,
+    /// Largest bound, in metres, on the projected Newton step left at a stopped solve this
+    /// step: the gradient's 2-norm over the smallest inertia; 0 when no solve stopped.
+    pub floor_reach: Real,
 }
 
 /// Halvings of a step before a Newton solve that still stops unconverged fails the step.
@@ -1810,6 +1831,12 @@ impl BarrierShell {
             cg_iters: stats.cg_iters + first.cg_iters + second.cg_iters,
             residual: first.residual.max(second.residual),
             splits: 1 + first.splits + second.splits,
+            at_floor: first.at_floor + second.at_floor,
+            floor: stats.floor.max(first.floor).max(second.floor),
+            floor_reach: stats
+                .floor_reach
+                .max(first.floor_reach)
+                .max(second.floor_reach),
         })
     }
 
@@ -1920,7 +1947,14 @@ impl BarrierShell {
             for _ in 0..30 {
                 let x_try: Vec<Vec3> = (0..n).map(|i| x[i] + p[i] * alpha).collect();
                 let e_try = self.energy(&x_try, &x_tilde, h, &swept);
-                if e_try.is_finite() && e_try <= e0 + ARMIJO * alpha * slope {
+                if e_try.is_finite()
+                    && (e_try <= e0 + ARMIJO * alpha * slope
+                        || Self::approximately_wolfe(e_try, e0, slope, || {
+                            let mut g = vec![Vec3::ZERO; n];
+                            self.gradient(&x_try, &x_tilde, h, &swept, &mut g);
+                            g.iter().zip(&p).map(|(g, d)| g.dot(*d)).sum()
+                        }))
+                {
                     x = x_try;
                     accepted = true;
                     break;
@@ -1948,6 +1982,9 @@ impl BarrierShell {
             stats.min_gap = stats.min_gap.min(gap_now);
         }
 
+        if stats.hit_iter_cap || stats.stalled {
+            self.judge_stop(&mut stats, (&x, &x_tilde), (&[], &[]), h, scale)?;
+        }
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x));
         finite_scalars(&[stats.energy], "accepted energy")?;
         self.validate_geometry(&x, "accepted", true)?;
@@ -2186,7 +2223,15 @@ impl BarrierShell {
                     .collect();
                 let e_try = self.energy(&x_try, &x_tilde, h, &swept)
                     + self.abd_energy(&poses_try, &body_tilde, h);
-                if e_try.is_finite() && e_try <= e0 + ARMIJO * alpha * slope {
+                if e_try.is_finite()
+                    && (e_try <= e0 + ARMIJO * alpha * slope
+                        || Self::approximately_wolfe(e_try, e0, slope, || {
+                            let mut g = vec![Vec3::ZERO; n];
+                            self.gradient(&x_try, &x_tilde, h, &swept, &mut g);
+                            let gbody = self.abd_body_gradient(&g, &poses_try, &body_tilde, h);
+                            self.abd_slope(&g, &gbody, &dv, &dbody)
+                        }))
+                {
                     x = x_try;
                     poses = poses_try;
                     accepted = true;
@@ -2214,6 +2259,9 @@ impl BarrierShell {
             stats.min_gap = stats.min_gap.min(gap_now);
         }
 
+        if stats.hit_iter_cap || stats.stalled {
+            self.judge_stop(&mut stats, (&x, &x_tilde), (&poses, &body_tilde), h, scale)?;
+        }
         stats.energy = self.energy(&x, &x_tilde, h, &self.self_candidates(&x))
             + self.abd_energy(&poses, &body_tilde, h);
         finite_scalars(&[stats.energy], "accepted affine energy")?;
@@ -2399,6 +2447,22 @@ impl BarrierShell {
             gbody[bi].1 += Self::ortho_terms(a, body.kappa_ortho).1 * (h * h);
         }
         gbody
+    }
+
+    /// Whether a trial whose energy lies within the energy's rounding of `e0` meets the
+    /// approximate Wolfe conditions: its slope along the direction between
+    /// `WOLFE_CURVATURE·slope` and `(2·ARMIJO − 1)·slope`.
+    fn approximately_wolfe(
+        e_try: Real,
+        e0: Real,
+        slope: Real,
+        trial_slope: impl FnOnce() -> Real,
+    ) -> bool {
+        if e_try > e0 + ENERGY_NOISE * e0.abs() {
+            return false;
+        }
+        let at_trial = trial_slope();
+        at_trial >= WOLFE_CURVATURE * slope && at_trial <= (2.0 * ARMIJO - 1.0) * slope
     }
 
     fn abd_slope(

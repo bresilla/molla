@@ -285,8 +285,9 @@ fn a_plane_still_stops_a_falling_box() {
 /// A 9 by 9 spring cloth pinned at two corners starts to swing down. Under a one-iteration
 /// Newton budget the first step stops short of the tolerance down to its last halving and
 /// fails by name; under a four-iteration budget steps are split and every part converges;
-/// the default budget converges every step whole. A step that returns is counted as
-/// unconverged exactly when its residual ends above `newton_tol`.
+/// the default budget converges every step whole. A step that returns is counted, as
+/// unconverged or as stopped at its rounding floor, exactly when its residual ends above
+/// `newton_tol`.
 #[test]
 fn stopped_steps_are_split_or_named_and_never_pass_uncounted() {
     let mut b = ModelBuilder::new();
@@ -309,7 +310,7 @@ fn stopped_steps_are_split_or_named_and_never_pass_uncounted() {
     let swing = |solver: &mut BarrierSolver| -> Result<(), String> {
         let (mut state, mut next) = (model.state().unwrap(), model.state().unwrap());
         for step in 0..8 {
-            let before = solver.unconverged_steps;
+            let before = (solver.unconverged_steps, solver.floor_steps);
             Solver::step(
                 solver,
                 &model,
@@ -321,7 +322,7 @@ fn stopped_steps_are_split_or_named_and_never_pass_uncounted() {
             )
             .map_err(|e| e.to_string())?;
             std::mem::swap(&mut state, &mut next);
-            let counted = solver.unconverged_steps != before;
+            let counted = (solver.unconverged_steps, solver.floor_steps) != before;
             assert_eq!(
                 counted,
                 solver.last_residual > solver.params.newton_tol,

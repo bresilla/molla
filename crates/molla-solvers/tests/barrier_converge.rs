@@ -2,12 +2,14 @@
 //! membranes and springs against finite differences of the gradient, and the energy the line
 //! search measures against the unprojected Hessian.
 
+use molla_core::{BodyId, WorldId};
 use molla_math::{
-    Real, Vec3,
+    Real, Transform, Vec3,
     constitutive::{ElasticMaterial, ElasticModel},
 };
-use molla_sim::ElasticElement;
+use molla_sim::{Contacts, ElasticElement, ModelBuilder};
 use molla_solvers::barrier_contact::{BarrierParams, BarrierShell, BarrierSpring};
+use molla_solvers::{BarrierSolver, Solver};
 
 /// Triangulated `n`×`n` patch in the plane y = `y`, with its springs and triangles.
 fn patch(
@@ -415,4 +417,64 @@ fn nearly_parallel_edges_are_mollified_smoothly() {
         "slope {slope:e} against {differences:e}"
     );
     assert!(worst < 1.0e-5 * scale, "off by {worst:e} of {scale:e}");
+}
+
+/// A 6 cm cloth patch laid on a plane at 15 degrees half a barrier width above it starts deep in
+/// the barrier, where one-ulp moves of the positions change the gradient by about the residual
+/// the first step stops at; that step is accepted at its rounding floor instead of split, with
+/// the Newton step left under a micrometre.
+#[test]
+fn a_solve_stopped_on_its_rounding_floor_is_accepted() {
+    let theta: Real = 15.0_f64.to_radians();
+    let n = Vec3::new(theta.sin(), theta.cos(), 0.0);
+    let downhill = Vec3::new(theta.cos(), -theta.sin(), 0.0);
+    let mut b = ModelBuilder::new();
+    let shape = b
+        .add_shape_plane(BodyId::NONE, n, Transform::IDENTITY)
+        .unwrap();
+    b.set_shape_material(shape, 0.4, 0.0).unwrap();
+    b.add_cloth_grid(
+        n * 5.0e-4,
+        downhill * 0.06,
+        Vec3::Z * 0.06,
+        4,
+        4,
+        0.01,
+        0.002,
+        1.0e-4,
+        1.5,
+        WorldId(0),
+    );
+    let model = b.build().unwrap();
+    let mut solver = BarrierSolver::new();
+    let (state, mut next) = (model.state().unwrap(), model.state().unwrap());
+    let (control, contacts) = (model.control(), Contacts::with_capacity(1));
+    Solver::step(
+        &mut solver,
+        &model,
+        &state,
+        &control,
+        &contacts,
+        1.0 / 240.0,
+        &mut next,
+    )
+    .unwrap();
+    eprintln!(
+        "floor: residual {:.3e}, {} Newton iterations, Newton step left under {:.3e} m, floor \
+         steps {}, split steps {}",
+        solver.last_residual,
+        solver.last_newton_iters,
+        solver.last_floor_reach,
+        solver.floor_steps,
+        solver.split_steps
+    );
+    assert_eq!(
+        (
+            solver.floor_steps,
+            solver.split_steps,
+            solver.unconverged_steps
+        ),
+        (1, 0, 0)
+    );
+    assert!(solver.last_floor_reach > 0.0 && solver.last_floor_reach <= 1.0e-6);
 }
