@@ -99,6 +99,7 @@ impl Sand {
             eye: canvas.eye.unwrap_or(Vec3::Y * 1e3),
             colors,
             hidden: &[[1, 0]],
+            solid: &[],
             mirror: false,
         };
         draw_grains(cfg, &self.grains, canvas, view);
@@ -315,6 +316,8 @@ pub struct GrainView<'a> {
     pub colors: &'a [Color32],
     /// Domain faces `[axis, side]` backed by something opaque, where grains stay hidden.
     pub hidden: &'a [[usize; 2]],
+    /// Opaque boxes, as pose and half extents: grains touching only them stay hidden as well.
+    pub solid: &'a [(Transform, Vec3)],
     /// Draw the bed's mirror image in the plane z = 0 as well.
     pub mirror: bool,
 }
@@ -358,6 +361,25 @@ fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, v
                 if let Some(a) = (0..3).find(|&a| c[a] == 0 || c[a] > last[a]) {
                     buried[index(c)] = view.hidden.contains(&[a, usize::from(c[a] > 0)]);
                 }
+            }
+        }
+    }
+    let cell = f64::from(cfg.cell_size);
+    for (pose, half) in view.solid {
+        let half = *half + Vec3::splat(0.5 * cell);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| pose.rotation * a);
+        let span = |a: usize| (0..3).map(|b| axes[b][a].abs() * half[b]).sum::<f64>();
+        let [i, j, k]: [std::ops::Range<usize>; 3] = std::array::from_fn(|a| {
+            let at = |x: f64| ((x - min[a]) * per_cell).max(0.0) as usize + 1;
+            let (low, high) = (pose.position[a] - span(a), pose.position[a] + span(a));
+            at(low).min(dims[a])..(at(high) + 1).min(dims[a])
+        });
+        for (k, j) in k.flat_map(|k| j.clone().map(move |j| (k, j))) {
+            for i in i.clone() {
+                let c = [i, j, k];
+                let p = std::array::from_fn(|a| min[a] + (c[a] as f64 - 0.5) * cell);
+                let off = Vec3::from_array(p) - pose.position;
+                buried[index(c)] |= (0..3).all(|a| off.dot(axes[a]).abs() <= half[a]);
             }
         }
     }
@@ -493,6 +515,7 @@ pub fn heights(points: &[[f32; 3]], start: f32, step: f32, bin: f32, bins: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use molla_math::Quat;
 
     #[test]
     fn cone_slope_stands_above_the_friction_angle() {
@@ -541,6 +564,74 @@ mod tests {
             "{:.3} of a cube in one step",
             jump / cube
         );
+    }
+
+    #[test]
+    fn grains_against_an_opaque_box_stay_hidden_and_the_others_show() {
+        let mut cfg = GranularConfig::new([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3]);
+        cfg.cell_size = 0.02;
+        let turn = Quat::from_rotation_z(0.04);
+        let floor = Transform::new(Vec3::new(0.0, 0.1, 0.0), turn);
+        let half = Vec3::new(0.2, 0.03, 0.2);
+        let grains = seeds([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3], 0.01, |p| {
+            let q = floor.inverse_transform_point(p);
+            (q.x.abs() < 0.19 && q.z.abs() < 0.19 && (0.031..0.15).contains(&q.y)).then_some(0)
+        });
+        let heights = |solid: &[(Transform, Vec3)]| -> Vec<f64> {
+            let view = GrainView {
+                eye: Vec3::new(0.0, 0.5, 2.0),
+                colors: &LAYERS,
+                hidden: &[],
+                solid,
+                mirror: false,
+            };
+            let mut canvas = Canvas::default();
+            draw_grains(&cfg, &grains, &mut canvas, view);
+            let domes = canvas
+                .triangles
+                .chunks(5)
+                .map(|t| (t[0].p[1] + t[2].p[1]) * 0.5);
+            domes
+                .map(|p| floor.inverse_transform_point(p))
+                .filter(|q| q.x.abs() < 0.13 && q.z.abs() < 0.13)
+                .map(|q| q.y)
+                .collect()
+        };
+        let (open, closed) = (heights(&[]), heights(&[(floor, half)]));
+        let low = |h: &[f64]| h.iter().filter(|y| **y < 0.08).count();
+        let high = |h: &[f64]| h.iter().filter(|y| **y >= 0.08).count();
+        assert!(low(&open) > 1000, "{} grains on the floor", low(&open));
+        assert_eq!(low(&closed), 0);
+        assert!(high(&open) > 1000);
+        assert_eq!(high(&closed), high(&open));
+    }
+    #[test]
+    fn a_grain_turns_no_faster_than_the_eye() {
+        let corners = |angle: f64| {
+            let mut canvas = Canvas::default();
+            let eye = Vec3::new(angle.cos() * 0.6, angle.sin(), angle.cos() * 0.8);
+            dome(&mut canvas, Vec3::ZERO, eye, 1.0, 0.7, Color32::WHITE);
+            canvas
+                .triangles
+                .iter()
+                .flat_map(|t| t.p)
+                .collect::<Vec<_>>()
+        };
+        for i in 0..140 {
+            let angle = 0.01 * f64::from(i);
+            let (a, b) = (corners(angle), corners(angle + 0.01));
+            let moved = a.iter().zip(&b).map(|(a, b)| (*a - *b).length());
+            let moved = moved.fold(0.0, f64::max);
+            assert!(moved < 0.0101, "{moved} at {angle}");
+        }
+    }
+    #[test]
+    fn seeds_fill_the_chosen_part_of_a_box_at_the_lattice_density() {
+        let half = |p: Vec3| (p.x < 0.1).then_some(3);
+        let grains = seeds([0.0; 3], [0.2, 0.1, 0.1], 0.01, half);
+        let error = grains.len() as f64 / 1000.0 - 1.0;
+        assert!(error.abs() < 0.06, "{}", grains.len());
+        assert!(grains.iter().all(|g| g.tag == 3 && g.position[0] < 0.1));
     }
 
     #[test]

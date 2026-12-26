@@ -205,6 +205,7 @@ impl Scene for Avalanche {
                 eye: SPEC.view.eye(self.time),
                 colors: &[palette::SAND, UMBER],
                 hidden: &[[1, 0], [2, 0]],
+                solid: &[],
                 mirror: false,
             },
         );
