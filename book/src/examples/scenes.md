@@ -71,6 +71,7 @@ Each scene adds its own invariants:
 | `cartpole` | RigidWorld | horizontal momentum <= 0.1 % of (m_c + m_p) sqrt(g L); cart travel >= 0.2 m; energy drift <= 0.5 % of m g L |
 | `four_bar` | RigidWorld | ball loop-closure gap <= 1 mm; crank turns within 5 % of the command; rocker swing within 1 deg of the law-of-cosines value; a revolute loop closure steps without error |
 | `box_pyramid` | RigidWorld | 55 boxes in rows 10..1, started on their static sag: top box and largest box drift <= a tenth of the modelled bottom-row squeeze N W / (4 rows k); least and most bottom-row squeeze within that tenth of it |
+| `collision_pour` | XpbdSolver | deepest terrain overlap <= 10 mm; deepest body overlap <= 10 mm, measured as the exact separating-axis depth for polytope pairs; no centre below the terrain; no body off it; top speed over the last 2 s <= 0.1 m/s |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
 | `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run |
@@ -185,6 +186,22 @@ The scene uses the 0.35 ms step, where the largest miss is 1.7 deg. At twice tha
 4.5 deg, over the 3 deg limit. The two higher marbles get closer to the theory at the finer step;
 the lowest one, close to it at the coarse step, moves 1.7 deg away. Against the angles with
 unlimited friction the scene would miss by 3.4 deg and fail the limit.
+
+## Open bug: deep overlaps in collision_pour
+
+`collision_pour` keeps its overlaps under 10 mm at its own seed, but the pour is an open
+bug. Across 20 seeds (`POUR_SEED` in a probe build), 6 still end with an overlap above
+10 mm: the worst is 19.5 mm, and the median of the per-seed worst is 6.5 mm. The overlaps
+are measured with the exact separating-axis depth.
+
+Two narrow-phase faults behind such overlaps are fixed:
+
+- the incident face could miss a hull's deepest vertex;
+- a capsule could lose its witness past an inner triangle edge.
+
+Neither fix changed the count. The deepest events come from fast-spinning hulls,
+about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
+during a substep has no contact point until the next collide.
 
 ## Adding a scene
 
