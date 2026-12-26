@@ -225,30 +225,28 @@ impl Scene for Mower {
             canvas.cylinder(hub, hub + Vec3::new(1.2, 0.25, 0.0), 0.05, palette::AMBER);
         }
         let rpm = 60.0 / std::f64::consts::TAU;
-        if let Some(p) = &self.tractor.vehicle.powertrain {
-            canvas.text(format!(
-                "gear {}   engine {:5.0} rpm   mower clutch {:3.0} % closed",
-                gear_name(p.state.gear),
-                p.state.engine_speed * rpm,
-                100.0 * self.engagement()
-            ));
-        }
-        canvas.text(format!(
-            "drum {:5.0} rpm   torque to the drum {:6.0} N m   cutting power {:5.1} kW",
-            self.spin * rpm,
-            self.tractor.vehicle.pto_torque(),
-            CUT * self.spin * self.spin / 1e3
-        ));
         let v = self
             .tractor
             .velocity(&self.world)
             .linear
             .with_y(0.0)
             .length();
+        if let Some(p) = &self.tractor.vehicle.powertrain {
+            canvas.text(format!(
+                "gear {}   {v:4.2} m/s   mower clutch {:3.0} % closed",
+                gear_name(p.state.gear),
+                100.0 * self.engagement()
+            ));
+            canvas.text(format!(
+                "engine {:4.0} rpm, predicted with the drum {:4.0} rpm",
+                p.state.engine_speed * rpm,
+                balance(&tractor_driveline()) * rpm
+            ));
+        }
         canvas.text(format!(
-            "ground speed {v:4.2} m/s   mown (pale green strip) {:5.1} m   predicted engine speed with the drum {:5.0} rpm",
-            (mown - cut).max(0.0),
-            balance(&tractor_driveline()) * rpm
+            "drum {:4.0} rpm   cutting {:4.1} kW",
+            self.spin * rpm,
+            CUT * self.spin * self.spin / 1e3
         ));
     }
 

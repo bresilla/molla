@@ -243,31 +243,29 @@ impl Scene for Pull {
             canvas.ball(eye, 0.1, palette::AMBER);
         }
         let v = self.tractor.velocity(&self.world).linear.x;
+        let gear = self
+            .tractor
+            .vehicle
+            .powertrain
+            .as_ref()
+            .map_or(String::new(), |p| {
+                format!("gear {}   ", gear_name(p.state.gear))
+            });
         canvas.text(format!(
-            "speed {v:5.2} m/s   travelled {:5.1} m",
+            "{gear}{v:4.2} m/s   {:4.1} m travelled",
             at.x - self.start.x
         ));
         canvas.text(format!(
-            "pull on the hitch {:6.1} kN   predicted from the trailer tyres' sliding friction {:6.1} kN",
+            "pull on the hitch {:5.1} kN, predicted {:5.1} kN",
             self.pull / 1e3,
             self.limit / 1e3
         ));
         let slips = self.tractor.wheel_slips(&self.world);
         canvas.text(format!(
-            "tractor tyre slip   front left {:3.0} %  right {:3.0} %   rear left {:3.0} %  right {:3.0} %",
-            100.0 * slips[0].0,
-            100.0 * slips[1].0,
-            100.0 * slips[2].0,
-            100.0 * slips[3].0
+            "tyre slip   front {:2.0} %   rear {:2.0} %",
+            50.0 * (slips[0].0 + slips[1].0),
+            50.0 * (slips[2].0 + slips[3].0)
         ));
-        if let Some(p) = &self.tractor.vehicle.powertrain {
-            canvas.text(format!(
-                "gear {}   engine {:5.0} rpm   clutch torque {:5.0} N m",
-                gear_name(p.state.gear),
-                p.state.engine_speed * 60.0 / std::f64::consts::TAU,
-                p.state.clutch_torque
-            ));
-        }
     }
 
     fn sample(&self) -> Result<Sample> {

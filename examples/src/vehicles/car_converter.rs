@@ -164,29 +164,40 @@ impl Scene for Converter {
         canvas.focus = Some((at + pose.rotation * Vec3::X * 0.8).with_y(0.35));
         self.car.draw(&self.world, canvas, palette::SKY);
         self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
-        let phase = if self.time < STALL[1] {
+        let stalled = self.time < STALL[1];
+        let phase = if stalled {
             "stall test: brakes on, full throttle"
         } else {
             "launch"
         };
         let speed = self.car.velocity(&self.world).linear.with_y(0.0).length();
-        canvas.text(format!("{phase}   speed {speed:5.2} m/s"));
-        if let (Some((engine, turbine, pump, multiplied)), Some(p)) =
+        if let (Some((engine, turbine, _, multiplied)), Some(p)) =
             (self.shafts(), self.car.vehicle.powertrain.as_ref())
         {
             let rpm = 60.0 / std::f64::consts::TAU;
             canvas.text(format!(
-                "gear {}   engine {:5.0} rpm   converter output {:5.0} rpm, {:3.0} % of the engine",
-                gear_name(p.state.gear),
-                engine * rpm,
-                turbine * rpm,
-                100.0 * turbine / engine.max(1e-9)
+                "{phase}   gear {}   {speed:5.2} m/s",
+                gear_name(p.state.gear)
             ));
-            canvas.text(format!(
-                "the engine puts {pump:3.0} N m into the converter, the wheels get {multiplied:4.2} times that   held engine speed {:5.0} rpm, predicted {:5.0}",
-                self.stall[0] * rpm,
-                self.stall_speed * rpm
-            ));
+            if stalled {
+                canvas.text(format!(
+                    "torque into the gears {multiplied:4.2} x the engine's, predicted {STALL_RATIO:4.2}"
+                ));
+                canvas.text(format!(
+                    "engine held at {:4.0} rpm, predicted {:4.0} rpm",
+                    engine * rpm,
+                    self.stall_speed * rpm
+                ));
+            } else {
+                canvas.text(format!(
+                    "torque into the gears {multiplied:4.2} x the engine's"
+                ));
+                canvas.text(format!(
+                    "engine {:4.0} rpm, converter output {:3.0} % of it",
+                    engine * rpm,
+                    100.0 * turbine / engine.max(1e-9)
+                ));
+            }
         }
     }
 

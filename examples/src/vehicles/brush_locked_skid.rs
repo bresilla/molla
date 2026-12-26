@@ -144,13 +144,15 @@ impl Scene for Skid {
         let v = self.car.velocity(&self.world);
         let travelled = (at - self.start).with_y(0.0).length();
         canvas.text(format!(
-            "slow motion x{SLOW}   speed {:5.2} m/s   turning {:5.1} deg/s",
-            v.linear.with_y(0.0).length(),
-            v.angular.y.to_degrees()
+            "slow motion x{SLOW}   {:5.2} m/s",
+            v.linear.with_y(0.0).length()
         ));
         canvas.text(format!(
-            "slid {travelled:5.2} m, predicted from the speed and grip {:5.2} m   largest angle between a tyre's force and its sliding {:5.3} deg",
-            SPEED * SPEED / (2.0 * 9.81),
+            "slid {travelled:5.2} m, predicted {:5.2} m",
+            SPEED * SPEED / (2.0 * 9.81)
+        ));
+        canvas.text(format!(
+            "tyre force off its sliding line, largest {:5.3} deg, predicted 0",
             self.worst_angle
         ));
     }
