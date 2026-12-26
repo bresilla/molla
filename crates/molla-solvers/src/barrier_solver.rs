@@ -5,7 +5,8 @@
 //! obstacles to bodies through reaction wrenches and dynamic boxes through
 //! affine-body degrees of freedom. The GPU backend retains its trajectory
 //! and supports world-attached planes/spheres. Legacy elastic Neo-Hookean
-//! tets and authored material elements share the CPU/GPU constitutive path.
+//! tets, cloth membranes and authored material elements share the CPU/GPU
+//! constitutive path; dihedral bending hinges run on the CPU.
 //! Unsupported collider, viscosity and plasticity requests fail.
 //!
 //! Motion outputs and diagnostics publish after validation. CPU failures
@@ -392,7 +393,8 @@ impl BarrierSolver {
         }
 
         let mut shell = BarrierShell::new(positions, masses_pos, springs, obstacles, self.params)?
-            .with_elastic_elements(elements.as_slice().to_vec())?;
+            .with_elastic_elements(elements.as_slice().to_vec())?
+            .with_hinges(model_elements::hinges(model)?)?;
         shell.velocities = velocities;
         if !triangles.is_empty() {
             shell = shell.with_triangles(triangles);

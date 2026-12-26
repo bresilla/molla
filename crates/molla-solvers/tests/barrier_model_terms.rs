@@ -43,7 +43,9 @@ fn terms_without_a_barrier_energy_are_rejected_by_name() {
     step(&plain.build().unwrap()).unwrap();
 
     let mut sheet = ModelBuilder::new();
-    let material = ClothMaterial::neo_hookean(1.0e6, 0.3, 1.0e-3, 0.2).unwrap();
+    let material = ClothMaterial::neo_hookean(1.0e6, 0.3, 1.0e-3, 0.2)
+        .unwrap()
+        .with_bending(1.0e-4);
     sheet
         .add_cloth_sheet(
             Vec3::ZERO,
@@ -56,11 +58,9 @@ fn terms_without_a_barrier_energy_are_rejected_by_name() {
             WorldId(0),
         )
         .unwrap();
-    let message = rejection(sheet);
-    assert!(
-        message.contains("cloth membranes") && message.contains("bending hinges"),
-        "{message}"
-    );
+    let sheet = sheet.build().unwrap();
+    assert!(sheet.membrane_count > 0 && sheet.hinge_count > 0);
+    step(&sheet).unwrap();
 
     let mut capped = ModelBuilder::new();
     grid(&mut capped, 0.05);

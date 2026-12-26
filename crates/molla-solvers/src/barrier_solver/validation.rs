@@ -79,11 +79,10 @@ pub(super) fn preflight(model: &Model, input: &State, output: &State) -> Result<
 }
 
 /// Model terms the barrier solve has no energy for.
-fn unsupported(model: &Model) -> Result<()> {
+fn unsupported(model: &Model, gpu: bool) -> Result<()> {
     let max_stretch = model.spring_max_stretch.host()?;
     let terms = [
-        (model.membrane_count > 0, "cloth membranes"),
-        (model.hinge_count > 0, "bending hinges"),
+        (gpu && model.hinge_count > 0, "bending hinges on the GPU"),
         (
             model.stretch_limit_count > 0 || max_stretch.iter().any(|&s| s < 1.0),
             "stretch limits",
@@ -102,7 +101,7 @@ fn unsupported(model: &Model) -> Result<()> {
 }
 
 pub(super) fn model(model: &Model, gpu: bool, rod_edges: bool) -> Result<()> {
-    unsupported(model)?;
+    unsupported(model, gpu)?;
     let np = model.particle_count;
     let mass = model.particle_mass.host()?;
     let inv_mass = model.particle_inv_mass.host()?;

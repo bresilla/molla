@@ -67,6 +67,7 @@ impl BarrierShell {
                     Mat3::from_cols(column(Vec3::X), column(Vec3::Y), column(Vec3::Z));
             }
         }
+        self.hinge_blocks(x, h2, &mut d);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;

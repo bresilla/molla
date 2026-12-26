@@ -22,10 +22,12 @@
 use crate::core::{Error, Result};
 use crate::math::{Mat3, Real, Vec3};
 
+mod bending;
 mod broad_phase;
 mod precondition;
 mod strain;
 mod validation;
+pub use bending::BarrierHinges;
 use molla_math::constitutive::MaterialResponse;
 use molla_sim::ElasticElement;
 use validation::{finite_scalars, finite_vectors};
@@ -273,6 +275,8 @@ pub struct BarrierShell {
     pub tet_v0: Vec<Real>,
     /// Constitutive membrane/tet elements; collision topology is separate.
     pub elastic_elements: Vec<ElasticElement>,
+    /// Dihedral bending hinges, set with [`Self::with_hinges`].
+    hinges: BarrierHinges,
     strain_faces: Vec<usize>,
     strain_neighbors: Vec<Vec<u32>>,
     strain_weights: Vec<Real>,
@@ -398,6 +402,7 @@ impl BarrierShell {
             tets: Vec::new(),
             tet_v0: Vec::new(),
             elastic_elements: Vec::new(),
+            hinges: BarrierHinges::default(),
             strain_faces: Vec::new(),
             strain_neighbors: Vec::new(),
             strain_weights: Vec::new(),
@@ -914,6 +919,7 @@ impl BarrierShell {
                 e += h2 * self.strain_weights.get(index).copied().unwrap_or(0.0) * barrier;
             }
         }
+        e += h2 * self.hinge_energy(x);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue; // pinned = boundary condition, not a contact
@@ -995,6 +1001,7 @@ impl BarrierShell {
                 out[id as usize] += response.gradient * weights[i] * h2;
             }
         }
+        self.hinge_gradient(x, h2, out);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
@@ -1134,6 +1141,7 @@ impl BarrierShell {
                 y[id as usize] += stress * weights[i] * h2;
             }
         }
+        self.hinge_hessian_mul(x, h2, v, y);
         for (i, xi) in x.iter().enumerate() {
             if self.pinned[i] {
                 continue;
