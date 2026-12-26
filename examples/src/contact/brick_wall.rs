@@ -301,6 +301,7 @@ impl Scene for BrickWall {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         for z in [-0.9, 0.9] {
             let foot = Vec3::new(PIVOT.x, 0.0, z * 1.25);
             canvas.cylinder(

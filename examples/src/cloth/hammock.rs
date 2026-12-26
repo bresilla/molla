@@ -192,6 +192,7 @@ impl Scene for Hammock {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::TABLE_TOP);
         let points = self.points();
         canvas.fabric(
             &points,

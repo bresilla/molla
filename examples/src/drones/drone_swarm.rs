@@ -370,6 +370,7 @@ impl Scene for Swarm {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::CONCRETE);
         let (k, since) = Self::leg(self.time);
         for (drone, colour) in self.drones.iter().zip(self.colours()) {

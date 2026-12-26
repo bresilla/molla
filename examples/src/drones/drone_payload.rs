@@ -302,6 +302,7 @@ impl Scene for Delivery {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         outdoor::ground(canvas, Vec3::ZERO, 90.0, outdoor::GRASS);
         for angle in GATES.iter().map(|a| course(*a)) {
             canvas.cylinder(

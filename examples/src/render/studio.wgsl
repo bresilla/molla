@@ -250,7 +250,7 @@ fn grid(p: vec2<f32>, footprint: vec2<f32>, pitch: f32, width: f32) -> f32 {
 // Pale floor painted `paint`, in tiles grouped four by four: `p` and the pixel `footprint` count
 // groups. The lines within the groups fade out as the camera moves away.
 fn tiles(p: vec2<f32>, footprint: vec2<f32>, paint: vec3<f32>) -> vec3<f32> {
-    let fine = 1.0-smoothstep(6.0,12.0,camera.stage.z/camera.tiles.x);
+    let fine = 1.0-smoothstep(24.0,48.0,camera.stage.z/camera.tiles.x);
     let lines = max(grid(p,footprint,1.0,0.010),0.5*fine*grid(p,footprint,0.25,0.004));
     return linear(vec3<f32>(194.0,193.0,190.0))*paint*(1.0-0.34*lines);
 }

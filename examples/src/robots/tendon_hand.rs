@@ -558,6 +558,7 @@ impl Scene for Hand {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        canvas.tile = Some(tile::ROBOT);
         draw_stand(canvas);
         self.draw_drum(canvas);
         for i in 0..FINGERS {
