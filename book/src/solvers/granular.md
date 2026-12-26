@@ -43,7 +43,12 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
-and a free tangent, so half a symmetric scene runs as the whole.
+and a free tangent, so half a symmetric scene runs as the whole. Grid nodes
+start on `domain_min`, so a mirror there always holds nodes; a mirror on a
+`domain_max` face must be a whole number of cells away, and the world refuses
+any other span with an error naming the nearest valid ones. Particles are
+clamped to the domain box, so a mirror plane off the nodes would put the
+grid's symmetry plane and the particles' plane apart.
 
 ## Stepping
 
@@ -199,6 +204,53 @@ it like for like against their MPM's error at that slip. It fails on pull
 (16.8 against 15.9 N) and torque (1.41 against 1.26 N m) and passes on
 sinkage (1.7 against 3.6 mm) and load.
 
+## Slot silo against Beverloo
+
+A flat-bottomed bin, 4 cells deep and 0.32 m wide, drains through slots
+of 30 to 120 mm at a 3 mm cell. For a slot the Beverloo law reads
+`W = C rho sqrt(g) (D - k d)^(3/2)` per unit length. The bin meets the
+conditions quoted by Mankoc et al. 2007 ("The flow rate of granular materials
+through an orifice", Granular Matter 9, sec. I): "L is greater than 2.5 times
+the diameter of the outlet orifice D0 and also greater than D0 + 30 dp", and
+a fill height over "1.2 times the diameter of the silo". The cell stands in
+for `dp`, and the fill stays above 1.2 bin widths up to the end of each
+measurement.
+
+The test fixes the exponent at 3/2. It allows the offset `k d` to be zero
+within one cell, since a continuum has no grains; Staron, Lagree and Popinet
+2014 (EPJE 37:5) fit `k = 0.56` grain diameters to their mu(I) continuum. Each
+width must lie on the fitted line within the standard deviation of its own
+flow rate over four parts of the 0.5 s window.
+
+| D | cells across | W, kg/s per m | spread | W / (rho sqrt(g) D^1.5) |
+|---|---|---|---|---|
+| 30 mm | 10 | 19.90 | 0.24 | 0.764 |
+| 40 mm | 13 | 38.15 | 0.72 | 0.952 |
+| 50 mm | 17 | 53.46 | 1.49 | 0.954 |
+| 60 mm | 20 | 70.55 | 2.01 | 0.958 |
+| 75 mm | 25 | 97.60 | 3.08 | 0.948 |
+| 90 mm | 30 | 128.59 | 1.48 | 0.950 |
+| 120 mm | 40 | 199.72 | 1.44 | 0.959 |
+
+The test fails. From 13 to 40 cells across, the flow follows `D^(3/2)` with
+no offset: the ratio stays within 0.948 to 0.959. The 30 mm slot, 10 cells
+across, flows 20% less, and it pulls the fitted line off the 40 and 50 mm
+points by more than their spread. The fitted offset is +0.80 cells, so the slot
+is slightly narrower than drawn and shows no widening.
+
+An earlier version of this test, in a 0.5 m bin filled to 0.45 m, passed
+only because its offset search stopped at zero. Its free fit of exponent,
+offset and prefactor goes to whichever bound it is given: -3 cells with
+exponent 1.80 in that bin, and +3 cells with exponent 1.35 in this one.
+Over this range, those three parameters cannot be told apart. The ratio in
+that bin rose with `D`, from 1.00 to 1.07. In this bin, which meets the
+conditions above, the ratio is flat, so the rise came from the bin and not
+from the slot.
+
+Because the slot shows no widening, an excess flow through a neck such as
+the hourglass's comes from something the slot lacks: a converging wall or a
+mirror face.
+
 ## Tests
 
 | Lane | Checks |
@@ -207,7 +259,7 @@ sinkage (1.7 against 3.6 mm) and load.
 | `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
 | `make test-granular-repose` | angle of repose of a poured heap, on the cone and on the pyramid |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
-| `make test-granular-silo` | silo discharge against Beverloo |
+| `make test-granular-silo` | slot silo against Beverloo at exponent 3/2: offset within one cell, every width on the law within the spread of its flow rate, bin and fill within Mankoc et al.'s conditions |
 | `make test-granular-bodies` | resting box load, penetration against impact energy |
 | `make test-granular-wheel` | plate sinkage and wheel loads against a Wong-Reece oracle kept in `tests/wong_reece` |
 | `make test-granular-footprint` | a pressed sole leaves its outline and heaves a rim |
