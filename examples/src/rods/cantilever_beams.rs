@@ -152,7 +152,7 @@ impl Scene for Beams {
             let colour = palette::mix(palette::CORAL, palette::SKY, k as f64 / 4.0);
             let band = palette::mix(colour, palette::IVORY, 0.45);
             let line: Vec<Vec3> = beam.iter().map(|&i| q[i]).collect();
-            canvas.beam(&line, [DEPTH, WIDTH], Vec3::Z, |s| {
+            canvas.swept_beam(&line, [DEPTH, WIDTH], Vec3::Z, |s| {
                 if (s * 12.0).fract() < 0.1 {
                     band
                 } else {
