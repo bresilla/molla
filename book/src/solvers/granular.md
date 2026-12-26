@@ -43,7 +43,12 @@ where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
 
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
-and a free tangent, so half a symmetric scene runs as the whole.
+and a free tangent, so half a symmetric scene runs as the whole. Grid nodes
+start on `domain_min`, so a mirror there always holds nodes; a mirror on a
+`domain_max` face must be a whole number of cells away, and the world refuses
+any other span with an error naming the nearest valid ones. Particles are
+clamped to the domain box, so a mirror plane off the nodes would put the
+grid's symmetry plane and the particles' plane apart.
 
 ## Stepping
 
