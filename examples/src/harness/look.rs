@@ -164,6 +164,8 @@ pub struct Canvas {
     pub subject: u32,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
+    /// Where the scene view looks from in this frame.
+    pub eye: Option<Vec3>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
     /// the camera distance: [`tile`] has the usual sizes.
     pub tile: Option<f64>,
@@ -229,6 +231,7 @@ impl Canvas {
             focus: self.focus,
             subject: self.subject,
             camera: self.camera,
+            eye: self.eye,
             tile: self.tile,
             relief: self.relief,
             notes: self.notes.clone(),

@@ -1,5 +1,5 @@
 //! Shared pieces of the sand scenes: a GPU granular world read back after each
-//! frame, its grains drawn as the exposed faces of a voxel grid, and grain energy.
+//! frame, its grains drawn round or as cubes that grow with their filling, and grain energy.
 
 use super::Result;
 use super::look::{Canvas, palette};
@@ -88,71 +88,146 @@ impl Sand {
         self.grains.iter().map(|p| p.position).collect()
     }
 
-    /// Draw the grains as voxels of `cell` holding at least two grains, coloured
-    /// by the mean tag into `colors`.
+    /// Draw the bed: round grains where it is small enough, else cubes of `cell` that grow with
+    /// what they hold. `colors` are picked by tag.
     pub fn draw(&self, canvas: &mut Canvas, cell: f64, colors: &[Color32]) {
         let cfg = self.world.config();
-        let min = cfg.domain_min.map(f64::from);
-        let dims: [usize; 3] = std::array::from_fn(|a| {
-            ((f64::from(cfg.domain_max[a]) - min[a]) / cell).ceil() as usize + 1
+        if widest_face(cfg) > ROUND_GRAINS {
+            return draw_cubes(cfg, &self.grains, canvas, cell, colors);
+        }
+        let view = GrainView {
+            eye: canvas.eye.unwrap_or(Vec3::Y * 1e3),
+            colors,
+            hidden: &[[1, 0]],
+            solid: &[],
+            mirror: false,
+        };
+        draw_grains(cfg, &self.grains, canvas, view);
+    }
+}
+
+/// Most grains that may lie side by side on one face of a bed drawn as round grains.
+const ROUND_GRAINS: f64 = 1.2e5;
+
+/// Grains side by side on the largest face of the domain.
+fn widest_face(cfg: &GranularConfig) -> f64 {
+    let size: [f64; 3] =
+        std::array::from_fn(|a| f64::from(cfg.domain_max[a]) - f64::from(cfg.domain_min[a]));
+    let face = (0..3).map(|a| size[a] * size[(a + 1) % 3]);
+    face.fold(0.0, f64::max) / f64::from(cfg.particle_spacing()).powi(2)
+}
+
+/// Fill of a cube, against its rest density, at which it first shows and at which it is whole.
+const SHOWN: (f64, f64) = (0.15, 0.6);
+
+/// Draw `grains` as cubes of `cell`. Every grain is shared between the eight cubes around it, so
+/// a cube grows and shrinks smoothly, out from its fuller neighbours.
+fn draw_cubes(
+    cfg: &GranularConfig,
+    grains: &[Particle],
+    canvas: &mut Canvas,
+    cell: f64,
+    colors: &[Color32],
+) {
+    let min = cfg.domain_min.map(f64::from);
+    let dims: [usize; 3] = std::array::from_fn(|a| {
+        (((f64::from(cfg.domain_max[a]) - min[a]) / cell - 1e-3).ceil() as usize).max(1)
+    });
+    let index = |c: [usize; 3]| (c[2] * dims[1] + c[1]) * dims[0] + c[0];
+    let mut fill = vec![[0f32; 2]; dims[0] * dims[1] * dims[2]];
+    let part = (f64::from(cfg.particle_spacing()) / cell).powi(3) as f32;
+    let per_cell = 1.0 / cell;
+    for g in grains {
+        let near: [[(usize, f32); 2]; 3] = std::array::from_fn(|a| {
+            let at = (f64::from(g.position[a]) - min[a]) * per_cell - 0.5;
+            let low = at.floor();
+            let up = (at - low) as f32;
+            let clamped = |c: isize| c.clamp(0, dims[a] as isize - 1) as usize;
+            [
+                (clamped(low as isize), 1.0 - up),
+                (clamped(low as isize + 1), up),
+            ]
         });
-        let index = |c: [usize; 3]| (c[2] * dims[1] + c[1]) * dims[0] + c[0];
-        let mut count = vec![0u32; dims[0] * dims[1] * dims[2]];
-        let mut tags = vec![0u32; count.len()];
-        for g in &self.grains {
-            let c: [f64; 3] = std::array::from_fn(|a| (f64::from(g.position[a]) - min[a]) / cell);
-            if c.iter().zip(&dims).all(|(&x, &d)| x >= 0.0 && x < d as f64) {
-                let i = index(c.map(|x| x as usize));
-                count[i] += 1;
-                tags[i] += g.tag;
+        for (k, along_z) in near[2] {
+            for (j, along_y) in near[1] {
+                let share = part * along_z * along_y;
+                for (i, along_x) in near[0] {
+                    let held = &mut fill[index([i, j, k])];
+                    held[0] += share * along_x;
+                    held[1] += share * along_x * g.tag as f32;
+                }
             }
         }
-        let filled = |c: [isize; 3]| {
-            c.iter()
-                .zip(&dims)
-                .all(|(&x, &d)| x >= 0 && (x as usize) < d)
-                && count[index(c.map(|x| x as usize))] >= 2
-        };
-        for k in 0..dims[2] {
-            for j in 0..dims[1] {
-                for i in 0..dims[0] {
-                    let c = [i, j, k];
-                    let n = count[index(c)];
-                    if n < 2 {
+    }
+    let grown =
+        |i: usize| ((f64::from(fill[i][0]) - SHOWN.0) / (SHOWN.1 - SHOWN.0)).clamp(0.0, 1.0);
+    for k in 0..dims[2] {
+        for j in 0..dims[1] {
+            for i in 0..dims[0] {
+                let c = [i, j, k];
+                let size = grown(index(c));
+                if size == 0.0 {
+                    continue;
+                }
+                if size == 1.0 && (0..3).all(|a| c[a] > 0 && c[a] + 1 < dims[a]) {
+                    let i = index(c);
+                    let around = [1, dims[0], dims[0] * dims[1]];
+                    if around
+                        .iter()
+                        .all(|s| grown(i - s) == 1.0 && grown(i + s) == 1.0)
+                    {
                         continue;
                     }
-                    let tag = ((f64::from(tags[index(c)]) / f64::from(n)).round() as usize)
-                        % colors.len();
-                    let shade = ((i * 73_856_093) ^ (j * 19_349_663) ^ (k * 83_492_791)) % 1000;
-                    let color =
-                        palette::mix(colors[tag], Color32::BLACK, 0.12 * shade as f64 / 1000.0);
-                    let lo = Vec3::new(
-                        min[0] + i as f64 * cell,
-                        min[1] + j as f64 * cell,
-                        min[2] + k as f64 * cell,
-                    );
-                    let centre = lo + Vec3::splat(0.5 * cell);
-                    for axis in 0..3 {
-                        for side in [0usize, 1] {
-                            let mut next = c.map(|x| x as isize);
-                            next[axis] += if side == 1 { 1 } else { -1 };
-                            if filled(next) {
-                                continue;
-                            }
-                            let (b, d) = ((axis + 1) % 3, (axis + 2) % 3);
-                            let corner = |u: usize, v: usize| {
-                                let mut p = lo;
-                                p[axis] += side as f64 * cell;
-                                p[b] += u as f64 * cell;
-                                p[d] += v as f64 * cell;
-                                p
-                            };
-                            canvas.quad(
-                                [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)],
-                                centre,
-                                color,
-                            );
+                }
+                let beside: [[f64; 2]; 3] = std::array::from_fn(|a| {
+                    [0usize, 1].map(|side| {
+                        let mut next = c;
+                        match side {
+                            0 if c[a] > 0 => next[a] -= 1,
+                            1 if c[a] + 1 < dims[a] => next[a] += 1,
+                            _ => return size,
                         }
+                        grown(index(next))
+                    })
+                });
+                let mut lo = Vec3::ZERO;
+                let mut hi = Vec3::ZERO;
+                for a in 0..3 {
+                    let [low, high] = beside[a];
+                    let width = size + (1.0 - size) * (low.min(high) / size).min(1.0);
+                    let lean = (high - low) / (high + low).max(size);
+                    let gap = (1.0 - width) * cell;
+                    lo[a] = min[a] + c[a] as f64 * cell + 0.5 * gap * (1.0 + lean);
+                    hi[a] = lo[a] + width * cell;
+                }
+                let tag = (f64::from(fill[index(c)][1] / fill[index(c)][0]).round() as usize)
+                    % colors.len();
+                let shade = ((i * 73_856_093) ^ (j * 19_349_663) ^ (k * 83_492_791)) % 1000;
+                let color = palette::mix(colors[tag], Color32::BLACK, 0.12 * shade as f64 / 1000.0);
+                let centre = 0.5 * (lo + hi);
+                for axis in 0..3 {
+                    for side in [0usize, 1] {
+                        let edge = if side == 0 {
+                            c[axis] == 0
+                        } else {
+                            c[axis] + 1 == dims[axis]
+                        };
+                        if size == 1.0 && beside[axis][side] == 1.0 && !edge {
+                            continue;
+                        }
+                        let (b, d) = ((axis + 1) % 3, (axis + 2) % 3);
+                        let corner = |u: usize, v: usize| {
+                            let mut p = lo;
+                            p[axis] = [lo, hi][side][axis];
+                            p[b] = [lo, hi][u][b];
+                            p[d] = [lo, hi][v][d];
+                            p
+                        };
+                        canvas.quad(
+                            [corner(0, 0), corner(1, 0), corner(1, 1), corner(0, 1)],
+                            centre,
+                            color,
+                        );
                     }
                 }
             }
@@ -241,82 +316,105 @@ pub struct GrainView<'a> {
     pub colors: &'a [Color32],
     /// Domain faces `[axis, side]` backed by something opaque, where grains stay hidden.
     pub hidden: &'a [[usize; 2]],
+    /// Opaque boxes, as pose and half extents: grains touching only them stay hidden as well.
+    pub solid: &'a [(Transform, Vec3)],
     /// Draw the bed's mirror image in the plane z = 0 as well.
     pub mirror: bool,
 }
 
 impl Sand {
-    /// Draw every grain within one grid cell of a free surface as a small shaded dome turned
-    /// to the eye.
     pub fn draw_grains(&self, canvas: &mut Canvas, view: GrainView) {
-        let cfg = self.world.config();
-        let cell = f64::from(cfg.cell_size);
-        let radius = 0.74 * f64::from(cfg.particle_spacing());
-        let min = cfg.domain_min.map(f64::from);
-        let dims: [usize; 3] = std::array::from_fn(|a| {
-            ((f64::from(cfg.domain_max[a]) - min[a]) / cell).ceil() as usize + 1
-        });
-        let index = |c: [usize; 3]| (c[2] * dims[1] + c[1]) * dims[0] + c[0];
-        let cell_of = |p: [f32; 3]| -> [usize; 3] {
-            std::array::from_fn(|a| {
-                (((f64::from(p[a]) - min[a]) / cell).max(0.0) as usize).min(dims[a] - 1)
-            })
-        };
-        let mut count = vec![0u8; dims[0] * dims[1] * dims[2]];
-        for g in &self.grains {
-            let n = &mut count[index(cell_of(g.position))];
-            *n = n.saturating_add(1);
-        }
-        let last = std::array::from_fn::<usize, 3, _>(|a| {
-            ((f64::from(cfg.domain_max[a]) - min[a]) / cell - 1e-3).floor() as usize
-        });
-        let filled = |c: [isize; 3]| {
-            for a in 0..3 {
-                let side = usize::from(c[a] > 0);
-                if c[a] < 0 || c[a] as usize > last[a] {
-                    return view.hidden.contains(&[a, side]);
-                }
-            }
-            count[index(c.map(|x| x as usize))] >= 3
-        };
-        let mut open = vec![false; count.len()];
-        for k in 0..dims[2] {
-            for j in 0..dims[1] {
-                for i in 0..dims[0] {
-                    let c = [i, j, k];
-                    if count[index(c)] > 0 {
-                        open[index(c)] = (0..27).any(|n| {
-                            let step = [n % 3, (n / 3) % 3, n / 9];
-                            !filled(std::array::from_fn(|a| c[a] as isize + step[a] - 1))
-                        });
-                    }
+        draw_grains(self.world.config(), &self.grains, canvas, view);
+    }
+}
+
+/// Draw every grain within one grid cell of a free surface as a small shaded dome turned to the
+/// eye.
+fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
+    let per_cell = 1.0 / f64::from(cfg.cell_size);
+    let radius = 0.74 * f64::from(cfg.particle_spacing());
+    let min = cfg.domain_min.map(f64::from);
+    let span: [f64; 3] =
+        std::array::from_fn(|a| (f64::from(cfg.domain_max[a]) - min[a]) * per_cell);
+    let dims = span.map(|n| n.ceil() as usize + 3);
+    let last = span.map(|n| (n - 1e-3).floor() as usize + 1);
+    let index = |c: [usize; 3]| (c[2] * dims[1] + c[1]) * dims[0] + c[0];
+    let cells: Vec<u32> = grains
+        .iter()
+        .map(|g| {
+            let c = std::array::from_fn(|a| {
+                let at = (f64::from(g.position[a]) - min[a]) * per_cell;
+                (at.max(0.0) as usize + 1).min(dims[a] - 2)
+            });
+            index(c) as u32
+        })
+        .collect();
+    let mut count = vec![0u8; dims[0] * dims[1] * dims[2]];
+    for &i in &cells {
+        count[i as usize] = count[i as usize].saturating_add(1);
+    }
+    let mut buried: Vec<bool> = count.iter().map(|&n| n >= 3).collect();
+    for k in 0..dims[2] {
+        for j in 0..dims[1] {
+            for i in 0..dims[0] {
+                let c = [i, j, k];
+                if let Some(a) = (0..3).find(|&a| c[a] == 0 || c[a] > last[a]) {
+                    buried[index(c)] = view.hidden.contains(&[a, usize::from(c[a] > 0)]);
                 }
             }
         }
-        for g in &self.grains {
-            if !open[index(cell_of(g.position))] {
-                continue;
+    }
+    let cell = f64::from(cfg.cell_size);
+    for (pose, half) in view.solid {
+        let half = *half + Vec3::splat(0.5 * cell);
+        let axes = [Vec3::X, Vec3::Y, Vec3::Z].map(|a| pose.rotation * a);
+        let span = |a: usize| (0..3).map(|b| axes[b][a].abs() * half[b]).sum::<f64>();
+        let [i, j, k]: [std::ops::Range<usize>; 3] = std::array::from_fn(|a| {
+            let at = |x: f64| ((x - min[a]) * per_cell).max(0.0) as usize + 1;
+            let (low, high) = (pose.position[a] - span(a), pose.position[a] + span(a));
+            at(low).min(dims[a])..(at(high) + 1).min(dims[a])
+        });
+        for (k, j) in k.flat_map(|k| j.clone().map(move |j| (k, j))) {
+            for i in i.clone() {
+                let c = [i, j, k];
+                let p = std::array::from_fn(|a| min[a] + (c[a] as f64 - 0.5) * cell);
+                let off = Vec3::from_array(p) - pose.position;
+                buried[index(c)] |= (0..3).all(|a| off.dot(axes[a]).abs() <= half[a]);
             }
-            let h = hash(g.id.wrapping_add(0x9e37_79b9));
-            let shade = f64::from(h & 0xff) / 255.0;
-            let base = view.colors[g.tag as usize % view.colors.len()];
-            let color = if shade > 0.93 {
-                palette::mix(base, Color32::WHITE, 0.25)
-            } else {
-                palette::mix(base, Color32::BLACK, 0.34 * shade * shade)
-            };
-            let turn = f64::from((h >> 8) & 0xff) / 255.0 * std::f64::consts::TAU;
-            let p = g.position.map(f64::from);
-            for z in [p[2], -p[2]].into_iter().take(1 + usize::from(view.mirror)) {
-                dome(
-                    canvas,
-                    Vec3::new(p[0], p[1], z),
-                    view.eye,
-                    radius,
-                    turn,
-                    color,
-                );
-            }
+        }
+    }
+    for stride in [1, dims[0], dims[0] * dims[1]] {
+        let filled = buried.clone();
+        for i in stride..filled.len() - stride {
+            buried[i] = filled[i - stride] & filled[i] & filled[i + stride];
+        }
+    }
+    let sides = 1 + usize::from(view.mirror);
+    let shown = cells.iter().filter(|&&i| !buried[i as usize]).count();
+    canvas.triangles.reserve(5 * sides * shown);
+    for (g, &i) in grains.iter().zip(&cells) {
+        if buried[i as usize] {
+            continue;
+        }
+        let h = hash(g.id.wrapping_add(0x9e37_79b9));
+        let shade = f64::from(h & 0xff) / 255.0;
+        let base = view.colors[g.tag as usize % view.colors.len()];
+        let color = if shade > 0.93 {
+            palette::mix(base, Color32::WHITE, 0.25)
+        } else {
+            palette::mix(base, Color32::BLACK, 0.34 * shade * shade)
+        };
+        let turn = f64::from((h >> 8) & 0xff) / 255.0 * std::f64::consts::TAU;
+        let p = g.position.map(f64::from);
+        for z in [p[2], -p[2]].into_iter().take(sides) {
+            dome(
+                canvas,
+                Vec3::new(p[0], p[1], z),
+                view.eye,
+                radius,
+                turn,
+                color,
+            );
         }
     }
 }
@@ -324,8 +422,7 @@ impl Sand {
 /// Five-sided dome of `radius` at `p` with its top turned to `eye`, shaded as a sphere.
 fn dome(canvas: &mut Canvas, p: Vec3, eye: Vec3, radius: f64, turn: f64, color: Color32) {
     let up = (eye - p).normalize_or(Vec3::Y);
-    let helper = if up.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
-    let u = up.cross(helper).normalize();
+    let u = up.cross(Vec3::Y).normalize_or(Vec3::X);
     let v = up.cross(u);
     let ring: [Vec3; 5] = std::array::from_fn(|i| {
         let (sin, cos) = (turn + std::f64::consts::TAU * i as f64 / 5.0).sin_cos();
@@ -418,6 +515,7 @@ pub fn heights(points: &[[f32; 3]], start: f32, step: f32, bin: f32, bins: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use molla_math::Quat;
 
     #[test]
     fn cone_slope_stands_above_the_friction_angle() {
@@ -425,6 +523,108 @@ mod tests {
         assert!((cone_slope(33.0) - 37.53).abs() < 0.01);
     }
 
+    /// Volume of the cubes drawn for one grain at height `y` above a full layer, from the
+    /// divergence theorem over their faces.
+    fn cube_volume(y: f32) -> f64 {
+        let mut cfg = GranularConfig::new([0.0; 3], [0.1; 3]);
+        cfg.cell_size = 0.02;
+        let mut grains = seeds([0.0; 3], [0.1, 0.02, 0.1], 0.01, |_| Some(0));
+        for n in 0..8 {
+            let shift = |bit: u32| 0.045 + 0.01 * ((n >> bit) & 1) as f32;
+            let position = [shift(0), y + 0.01 * ((n >> 1) & 1) as f32, shift(2)];
+            grains.push(Particle {
+                position,
+                ..grains[0]
+            });
+        }
+        let mut canvas = Canvas::default();
+        draw_cubes(&cfg, &grains, &mut canvas, 0.02, &LAYERS);
+        let part = |t: &Triangle| t.p[0].dot(t.p[1].cross(t.p[2])) / 6.0;
+        canvas.triangles.iter().map(part).sum()
+    }
+
+    #[test]
+    fn cubes_grow_and_shrink_smoothly_under_a_falling_clump() {
+        let step = 0.0002;
+        let volumes: Vec<f64> = (0..300)
+            .map(|i| cube_volume(0.08 - step * i as f32))
+            .collect();
+        let cube = 0.02f64.powi(3);
+        assert!(
+            volumes[0] > 20.0 * cube && volumes[0] < 27.0 * cube,
+            "{}",
+            volumes[0] / cube
+        );
+        let jump = volumes
+            .windows(2)
+            .map(|v| (v[1] - v[0]).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            jump < 0.12 * cube,
+            "{:.3} of a cube in one step",
+            jump / cube
+        );
+    }
+
+    #[test]
+    fn grains_against_an_opaque_box_stay_hidden_and_the_others_show() {
+        let mut cfg = GranularConfig::new([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3]);
+        cfg.cell_size = 0.02;
+        let turn = Quat::from_rotation_z(0.04);
+        let floor = Transform::new(Vec3::new(0.0, 0.1, 0.0), turn);
+        let half = Vec3::new(0.2, 0.03, 0.2);
+        let grains = seeds([-0.3, 0.0, -0.3], [0.3, 0.4, 0.3], 0.01, |p| {
+            let q = floor.inverse_transform_point(p);
+            (q.x.abs() < 0.19 && q.z.abs() < 0.19 && (0.031..0.15).contains(&q.y)).then_some(0)
+        });
+        let heights = |solid: &[(Transform, Vec3)]| -> Vec<f64> {
+            let view = GrainView {
+                eye: Vec3::new(0.0, 0.5, 2.0),
+                colors: &LAYERS,
+                hidden: &[],
+                solid,
+                mirror: false,
+            };
+            let mut canvas = Canvas::default();
+            draw_grains(&cfg, &grains, &mut canvas, view);
+            let domes = canvas
+                .triangles
+                .chunks(5)
+                .map(|t| (t[0].p[1] + t[2].p[1]) * 0.5);
+            domes
+                .map(|p| floor.inverse_transform_point(p))
+                .filter(|q| q.x.abs() < 0.13 && q.z.abs() < 0.13)
+                .map(|q| q.y)
+                .collect()
+        };
+        let (open, closed) = (heights(&[]), heights(&[(floor, half)]));
+        let low = |h: &[f64]| h.iter().filter(|y| **y < 0.08).count();
+        let high = |h: &[f64]| h.iter().filter(|y| **y >= 0.08).count();
+        assert!(low(&open) > 1000, "{} grains on the floor", low(&open));
+        assert_eq!(low(&closed), 0);
+        assert!(high(&open) > 1000);
+        assert_eq!(high(&closed), high(&open));
+    }
+    #[test]
+    fn a_grain_turns_no_faster_than_the_eye() {
+        let corners = |angle: f64| {
+            let mut canvas = Canvas::default();
+            let eye = Vec3::new(angle.cos() * 0.6, angle.sin(), angle.cos() * 0.8);
+            dome(&mut canvas, Vec3::ZERO, eye, 1.0, 0.7, Color32::WHITE);
+            canvas
+                .triangles
+                .iter()
+                .flat_map(|t| t.p)
+                .collect::<Vec<_>>()
+        };
+        for i in 0..140 {
+            let angle = 0.01 * f64::from(i);
+            let (a, b) = (corners(angle), corners(angle + 0.01));
+            let moved = a.iter().zip(&b).map(|(a, b)| (*a - *b).length());
+            let moved = moved.fold(0.0, f64::max);
+            assert!(moved < 0.0101, "{moved} at {angle}");
+        }
+    }
     #[test]
     fn seeds_fill_the_chosen_part_of_a_box_at_the_lattice_density() {
         let half = |p: Vec3| (p.x < 0.1).then_some(3);
