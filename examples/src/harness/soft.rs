@@ -2,7 +2,6 @@
 
 use super::Result;
 use super::look::Canvas;
-use crate::render::draw::{Surface, Triangle};
 use eframe::egui::Color32;
 use molla_core::WorldId;
 use molla_geometry::CollisionPipeline;
@@ -466,26 +465,8 @@ pub struct Fabric<'a> {
 }
 
 impl Canvas {
-    /// Triangle with vertex normals, wound to face along them.
-    pub fn smooth(&mut self, mut p: [Vec3; 3], mut normals: [Vec3; 3], color: Color32) {
-        let face = (p[1] - p[0]).cross(p[2] - p[0]);
-        if face.dot(normals[0] + normals[1] + normals[2]) < 0.0 {
-            p.swap(1, 2);
-            normals.swap(1, 2);
-        }
-        self.triangles.push(Triangle {
-            p,
-            color,
-            material: 0.0,
-            surface: Some(Surface {
-                normals,
-                uv: [[0.0; 2]; 3],
-            }),
-        });
-    }
-
     /// Cloth grid drawn as a spline surface through its particles.
-    pub fn fabric(&mut self, grid: &ClothGrid, points: &[Vec3], look: &Fabric) {
+    pub fn cloth_grid(&mut self, grid: &ClothGrid, points: &[Vec3], look: &Fabric) {
         let patch = Patch::new(grid.nx as usize, grid.ny as usize, look.refine, |i, j| {
             points[grid.particle(i as u32, j as u32) as usize]
         });
@@ -528,7 +509,7 @@ impl Canvas {
 
     /// Beam of `section` depth and width swept along `points`; `side` is its width direction and
     /// `colour` gets the place along it in 0..1.
-    pub fn beam(
+    pub fn swept_beam(
         &mut self,
         points: &[Vec3],
         section: [f64; 2],

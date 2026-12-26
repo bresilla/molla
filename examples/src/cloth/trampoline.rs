@@ -188,7 +188,7 @@ impl Scene for Trampoline {
                 }
             },
         };
-        canvas.fabric(&self.grid, self.world.points(), &look);
+        canvas.cloth_grid(&self.grid, self.world.points(), &look);
         let half = 0.5 * SIDE * (1.0 + PRESTRETCH) + 0.03;
         let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
             .map(|(x, z)| Vec3::new(x * half, HEIGHT, z * half));
