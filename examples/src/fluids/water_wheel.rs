@@ -7,7 +7,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "water_wheel",
-    about: "A header tank drains onto an overshot wheel that turns against a brake, simulated on the GPU.",
+    about: "A header tank drains onto an overshot wheel that turns against a brake.",
     look_for: "the buckets fill, tip the wheel into motion and empty below; the brake never takes out more work than the falling water gives up.",
     view: View::Orbit {
         start: camera([-0.2, 0.79, 0.0], 2.45, 0.3, 0.14),

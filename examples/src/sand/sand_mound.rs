@@ -10,10 +10,10 @@ pub const SPEC: Spec = Spec {
     about: "Steel balls are driven through a dry and a damp mound of sand, cut open to show the inside.",
     look_for: "both balls bore down to the floor; the dry crater flank stands near 38 deg, and the damp flank more than 15 deg steeper. The bore is a short ring of sand that arches like a small pit wall, so it stands steeper than the free 31 deg heap (38 deg at 3 mm cells, 35.5 at 2 mm).",
     view: View::Orbit {
-        start: camera([0.0, 0.04, 0.04], 0.48, 3.5, 0.14),
+        start: camera([-0.005, 0.045, 0.06], 0.57, 3.15, 0.42),
         rate: 0.02,
     },
-    seconds: 10.0,
+    seconds: 8.4,
     limits: Limits::DEFAULT,
     gpu: true,
     build,
@@ -29,11 +29,12 @@ const DENSITY: f32 = 7800.0;
 const SPEED: f32 = 3.5;
 /// Horizontal reach from a ball's axis that counts as its mound (m).
 const REACH: f32 = 0.12;
-/// Scene times: held still, settling, then the impact slowed by `SLOW` (s).
+/// Video times: held still, then settling (s).
 const STILL: f64 = 0.5;
 const SETTLE: f64 = 0.5;
-const SLOW_FOR: f64 = 5.0;
-const SLOW: f64 = 4.0;
+/// Video time and slow-down of the drive through the mounds, then of the slumping craters.
+const DRIVE: (f64, f64) = (2.4, 40.0);
+const SLUMP: (f64, f64) = (3.0, 6.0);
 /// Frames, one second, over which the craters and grains must have settled at the end.
 const SETTLED: usize = 30;
 const COLORS: [Color32; 4] = [
@@ -83,6 +84,18 @@ fn launch_energy() -> f64 {
 
 fn apex() -> f32 {
     RADIUS * SLOPE_DEG.to_radians().tan()
+}
+
+/// Factor the video runs slower than the sand at video time `clock`.
+fn slowed(clock: f64) -> f64 {
+    let after = clock + 1e-9 - STILL - SETTLE;
+    if after < 0.0 || after >= DRIVE.0 + SLUMP.0 {
+        1.0
+    } else if after < DRIVE.0 {
+        DRIVE.1
+    } else {
+        SLUMP.1
+    }
 }
 
 struct Mounds {
@@ -157,7 +170,7 @@ impl Mounds {
 
     /// Nearest grain distance from ball `k`'s vertical axis in each height slice one particle
     /// spacing thick, over the grains of its mound (m); `None` for empty slices.
-    fn profile(&self, k: usize) -> Option<(Collider, Vec<Option<f32>>)> {
+    fn profile(&self, k: usize) -> Option<Vec<Option<f32>>> {
         let c = self.ball(k)?;
         let s = self.sand.world.config().particle_spacing();
         let mut r: Vec<Option<f32>> = Vec::new();
@@ -174,14 +187,13 @@ impl Mounds {
             }
             r[j] = Some(r[j].map_or(d, |x| x.min(d)));
         }
-        Some((c, r))
+        Some(r)
     }
 
-    /// Wall slope of mound `k` between the slices at height `lo` and at 90 % of its sand top,
-    /// from the slice centres (deg); `lo` is given as `f(top, ball centre)`. 90 deg when the
-    /// wall does not widen upward.
-    fn wall(&self, k: usize, lo: impl Fn(f32, f32) -> f32) -> f64 {
-        let Some((c, r)) = self.profile(k) else {
+    /// Crater flank of mound `k` between the slices at 10 % and 90 % of its sand top, from the
+    /// slice centres (deg); 90 deg when the wall does not widen upward.
+    fn flank(&self, k: usize) -> f64 {
+        let Some(r) = self.profile(k) else {
             return f64::NAN;
         };
         let s = self.sand.world.config().particle_spacing();
@@ -190,25 +202,12 @@ impl Mounds {
         };
         let y = |j: usize| (j as f32 + 0.5) * s;
         let top = y(top);
-        let (a, b) = (
-            (lo(top, c.position[1]) / s) as usize,
-            (0.9 * top / s) as usize,
-        );
+        let (a, b) = ((0.1 * top / s) as usize, (0.9 * top / s) as usize);
         match (r.get(a).copied().flatten(), r.get(b).copied().flatten()) {
             (Some(ra), Some(rb)) if rb > ra => f64::from((y(b) - y(a)).atan2(rb - ra)).to_degrees(),
             (Some(_), Some(_)) => 90.0,
             _ => f64::NAN,
         }
-    }
-
-    /// Crater flank of mound `k` from 10 % to 90 % of its sand top (deg).
-    fn flank(&self, k: usize) -> f64 {
-        self.wall(k, |top, _| 0.1 * top)
-    }
-
-    /// Bore wall of mound `k` from the ball centre (at least 10 % of the top) to 90 % (deg).
-    fn upper(&self, k: usize) -> f64 {
-        self.wall(k, |top, yc| yc.max(0.1 * top))
     }
 
     fn ball_energy(&self) -> f64 {
@@ -231,12 +230,12 @@ impl Scene for Mounds {
         if self.balls.is_empty() && self.clock + 1e-9 >= impact {
             self.launch()?;
         }
-        let slow = (impact..impact + SLOW_FOR).contains(&self.clock);
+        let slow = slowed(self.clock);
         self.clock += dt;
         if held {
             return Ok(());
         }
-        self.sand.step(if slow { dt / SLOW } else { dt })?;
+        self.sand.step(dt / slow)?;
         if !self.balls.is_empty() {
             if self.recent.len() == SETTLED {
                 self.recent.pop_front();
@@ -265,18 +264,20 @@ impl Scene for Mounds {
                     f64::from(BALL),
                     palette::cycle(3 * (k + 1)),
                 );
-                canvas.text(format!(
-                    "{name} bore {:5.1} mm  ball {:+5.2} m/s  flank {:4.1} deg  wall above centre {:4.1} deg",
-                    1e3 * self.bore(k),
-                    c.linear_velocity[1],
-                    self.flank(k),
-                    self.upper(k)
-                ));
+                let deep = 1e3 * self.bore(k);
+                if f64::from(c.position[1] - BALL) < 0.002 {
+                    canvas.text(format!(
+                        "{name}  ball {deep:3.0} mm deep   flank {:3.0} deg",
+                        self.flank(k)
+                    ));
+                } else {
+                    canvas.text(format!("{name}  ball {:3.0} mm deep", deep.max(0.0)));
+                }
             }
         }
-        let impact = STILL + SETTLE;
-        if (impact..impact + SLOW_FOR).contains(&self.clock) {
-            canvas.text(format!("slow motion x{SLOW}"));
+        let slow = slowed(self.clock);
+        if slow > 1.0 {
+            canvas.text(format!("slow motion x{slow}"));
         }
     }
 

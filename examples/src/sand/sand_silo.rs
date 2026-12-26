@@ -167,11 +167,7 @@ impl Scene for Silo {
             palette::mix(palette::STEEL, palette::SKY, 0.35),
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
-        canvas.text(format!("discharged {:7.3} kg", self.below()));
-        let c = self.beverloo();
-        if c.is_finite() {
-            canvas.text(format!("W / (rho sqrt(g) D^1.5) {c:5.2}"));
-        }
+        canvas.text(format!("sand drained {:6.2} kg", self.below()));
     }
 
     fn sample(&self) -> Result<Sample> {

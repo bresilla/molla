@@ -183,11 +183,7 @@ impl Scene for SiloDeep {
         if (HOLD..HOLD + SLOW_FOR).contains(&self.clock) {
             canvas.text(format!("slow motion x{SLOW}"));
         }
-        canvas.text(format!("discharged {:7.3} kg", self.below()));
-        let c = self.beverloo();
-        if c.is_finite() {
-            canvas.text(format!("W / (rho sqrt(g) D^1.5) {c:5.2}"));
-        }
+        canvas.text(format!("sand drained {:6.2} kg", self.below()));
     }
 
     fn sample(&self) -> Result<Sample> {

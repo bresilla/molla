@@ -90,7 +90,7 @@ impl Scene for Collapse {
         );
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         canvas.text(format!("runout / width {:6.2}", self.runout()));
-        canvas.text(format!("Lube 2005      {:6.2}", lube()));
+        canvas.text(format!("expected       {:6.2}", lube()));
     }
 
     fn sample(&self) -> Result<Sample> {

@@ -6,7 +6,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "wave_tank",
-    about: "A driven paddle sends 1.1 s waves through a row of posts and up a beach, simulated on the GPU.",
+    about: "A driven paddle sends 1.1 s waves through a row of posts and up a beach.",
     look_for: "crests leave the paddle in step, run at the speed the dispersion relation gives for this depth, wrap round the posts and wash up the beach.",
     view: View::Orbit {
         start: camera([1.66, 0.24, 0.35], 3.15, 0.3, 0.34),
@@ -268,13 +268,13 @@ impl Scene for WaveTank {
         let water = &self.fluid.water;
         water::draw_water(canvas, &LOOK, &water.positions, &water.velocities);
         let k = wavenumber(TAU / PERIOD, DEPTH);
-        canvas.text(format!("linear wave speed   {:5.2} m/s", TAU / PERIOD / k));
+        canvas.text(format!("speed in theory     {:5.2} m/s", TAU / PERIOD / k));
         if self.time > WINDOW.0 + 2.0 * PERIOD
             && let Some(waves) = self.waves()
         {
-            canvas.text(format!("measured            {:5.2} m/s", waves.speed));
+            canvas.text(format!("speed measured      {:5.2} m/s", waves.speed));
             canvas.text(format!(
-                "wave height         {:5.0} mm (piston theory {:.0})",
+                "wave height         {:5.0} mm ({:.0} in theory)",
                 1e3 * waves.made,
                 1e3 * piston_height(STROKE, k, DEPTH)
             ));

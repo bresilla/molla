@@ -172,7 +172,7 @@ impl Scene for ImpactLarge {
                 format!("depth {:5.1} mm", 1e3 * d)
             };
             canvas.text(format!(
-                "drop {h:4.2} m  {state:<14}  Ambroso {:5.1} mm",
+                "drop {h:4.2} m  {state:<14}  expected {:5.1} mm",
                 1e3 * ambroso(f64::from(h), d.max(0.0))
             ));
         }

@@ -5,7 +5,7 @@ use std::f64::consts::{PI, TAU};
 
 pub const SPEC: Spec = Spec {
     name: "slosh_tank",
-    about: "Water swings in two closed tanks, one twice as high as the other, simulated on the GPU.",
+    about: "Water swings in two closed tanks, one twice as high as the other.",
     look_for: "both tanks swing in step whatever the height, along the amber line of wave theory.",
     view: View::Orbit {
         start: camera([0.5, 0.5, 0.06], 2.1, 0.3, 0.12),
