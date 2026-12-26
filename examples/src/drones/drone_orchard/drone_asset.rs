@@ -112,6 +112,18 @@ impl Body {
         }
     }
 
+    /// Rotor in flight: see-through rings about `top` in place of its blades.
+    fn spinning(&mut self, top: Vec3, rotor: f64, shell: Color32) {
+        let light = palette::mix(shell, palette::IVORY, 0.3);
+        for ((inner, outer), color) in [
+            ((0.3, 0.5), light),
+            ((0.6, 0.78), light),
+            ((0.88, 1.0), shell),
+        ] {
+            self.band(top, (inner * rotor, outer * rotor), color);
+        }
+    }
+
     /// Flat two-sided blade from `root` to `tip` radius about `centre`, along `direction`.
     fn blade(&mut self, centre: Vec3, direction: Vec3, (root, tip): (f64, f64), chord: f64) {
         let side = Vec3::Z.cross(direction);
@@ -146,17 +158,28 @@ pub fn mesh(drone: &Quadrotor, shell: Color32) -> Vec<Triangle> {
         drone.pose().unwrap(),
         drone.config.arm,
         drone.config.rotor_radius,
-        phases,
+        Some(phases),
         shell,
     )
 }
 
-/// The same quadrotor at any pose and size, its rotors turned to `phases`.
-pub fn airframe(
+/// The same quadrotor in flight, its rotors drawn as see-through rings.
+pub fn flying(drone: &Quadrotor, shell: Color32) -> Vec<Triangle> {
+    airframe(
+        drone.pose().unwrap(),
+        drone.config.arm,
+        drone.config.rotor_radius,
+        None,
+        shell,
+    )
+}
+
+/// The same quadrotor at any pose and size, its blades turned to `phases` or in flight.
+fn airframe(
     pose: Transform,
     arm: f64,
     rotor: f64,
-    phases: [f64; 4],
+    phases: Option<[f64; 4]>,
     shell: Color32,
 ) -> Vec<Triangle> {
     let mut body = Body {
@@ -183,7 +206,7 @@ pub fn airframe(
             );
         }
     }
-    for (i, phase) in phases.into_iter().enumerate() {
+    for i in 0..4 {
         let centre = hub(i) * arm;
         let root = Vec3::new(0.28 * hub(i).x, 0.14 * hub(i).y, 0.0) * arm;
         let paint = if hub(i).x > 0.0 { shell } else { CANOPY };
@@ -194,8 +217,12 @@ pub fn airframe(
             0.085 * arm,
             MOTOR,
         );
-        let spin = Quat::from_rotation_z(phase);
         let top = centre + at(0.0, 0.0, 0.075);
+        let Some(phases) = phases else {
+            body.spinning(top, rotor, shell);
+            continue;
+        };
+        let spin = Quat::from_rotation_z(phases[i]);
         for blade in [Vec3::X, -Vec3::X] {
             body.blade(top, spin * blade, (0.06 * rotor, rotor), 0.11 * rotor);
         }
@@ -212,19 +239,12 @@ pub fn beacon(pose: Transform, arm: f64, rotor: f64, shell: Color32) -> Vec<Tria
     let at = |x: f64, y: f64, z: f64| Vec3::new(x, y, z) * arm;
     body.ellipsoid(Vec3::ZERO, at(0.62, 0.5, 0.32), shell);
     body.ellipsoid(at(0.0, 0.0, 0.2), at(0.34, 0.27, 0.18), CANOPY);
-    let light = palette::mix(shell, palette::IVORY, 0.3);
     for hub in (0..4).map(hub) {
         let centre = hub * arm;
         let top = centre + at(0.0, 0.0, 0.12);
         body.cylinder(centre * 0.3, centre, 0.085 * arm, shell);
         body.cylinder(centre - at(0.0, 0.0, 0.08), top, 0.12 * arm, MOTOR);
-        for (ring, color) in [
-            ((0.3, 0.5), light),
-            ((0.6, 0.78), light),
-            ((0.88, 1.0), shell),
-        ] {
-            body.band(top, (ring.0 * rotor, ring.1 * rotor), color);
-        }
+        body.spinning(top, rotor, shell);
     }
     body.out
 }
@@ -274,6 +294,26 @@ mod tests {
             .filter(|t| normal(t).dot(t.surface.unwrap().normals[0]) > 0.0)
             .count();
         assert!(outward * 10 > triangles.len() * 9);
+    }
+
+    #[test]
+    fn a_flying_drone_shows_rings_in_place_of_its_blades() {
+        let drone = Quadrotor::new(Vec3::Y * 3.0, Default::default()).unwrap();
+        let (still, flying) = (mesh(&drone, palette::CORAL), flying(&drone, palette::CORAL));
+        let blades = |t: &&Triangle| t.color == TIP || t.color == BLADE;
+        assert!(still.iter().any(|t| blades(&t)));
+        assert!(!flying.iter().any(|t| blades(&t)));
+        let pose = drone.pose().unwrap();
+        let reach = drone.config.arm * std::f64::consts::SQRT_2 + drone.config.rotor_radius;
+        let radial = flying
+            .iter()
+            .flat_map(|t| t.p)
+            .map(|p| pose.inverse_transform_point(p).truncate().length())
+            .fold(0.0, f64::max);
+        assert!(
+            radial > 0.99 * reach && radial < 1.001 * reach,
+            "{radial} vs {reach}"
+        );
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use super::drone_orchard::drone_asset;
 use crate::harness::prelude::*;
+use crate::robots::kit;
 use molla_solvers::airflow::{
     FlightReference, FlightSegment, MotionLimits, Quadrotor, QuadrotorConfig,
 };
@@ -8,8 +9,8 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "drone_flight",
     about: "A 5.6 kg quadrotor flies sideways, forward and diagonally, then holds its place in a gust.",
-    look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust.",
-    view: View::Fixed(camera([-0.8, 2.0, 1.5], 4.6, -1.0, 0.32)),
+    look_for: "the thrust axis leans into each start and back against each stop, the heading turns on the diagonal leg, and the drone holds its last point through the gust (blue arrows).",
+    view: View::Fixed(camera([-0.99, 2.0, 1.21], 4.6, -1.0, 0.32)),
     seconds: 22.0,
     limits: Limits::DEFAULT,
     gpu: false,
@@ -30,6 +31,8 @@ const HEADINGS: [Vec3; 4] = [Vec3::Z, Vec3::Z, Vec3::NEG_X, Vec3::NEG_X];
 const GUST: f64 = 18.2;
 /// Rate of the gust (rad/s), which comes in two pushes.
 const GUST_RATE: f64 = 1.8;
+/// Wind at the height of a push (m/s), across the picture.
+const GUST_WIND: Vec3 = Vec3::new(-2.16, 0.0, -3.37);
 /// Windows where the thrust axis must lean along `direction` by `sign`: start and stop of
 /// each horizontal leg.
 const LEANS: [(&str, f64, f64, [f64; 3], f64); 6] = [
@@ -60,7 +63,7 @@ fn reference(t: f64) -> Result<(FlightReference, Vec3)> {
 fn gust(t: f64) -> Vec3 {
     let phase = (t - GUST) * GUST_RATE;
     if (0.0..TAU).contains(&phase) {
-        Vec3::new(2.5, 0.0, -1.2) * phase.sin().powi(2)
+        GUST_WIND * phase.sin().powi(2)
     } else {
         Vec3::ZERO
     }
@@ -169,9 +172,11 @@ impl Scene for Flight {
         for pair in self.trail.windows(2) {
             canvas.capsule(pair[0], pair[1], 0.01, palette::AMBER);
         }
-        canvas
-            .triangles
-            .extend(drone_asset::mesh(&self.drone, palette::CORAL));
+        canvas.hero(|canvas| {
+            canvas
+                .triangles
+                .extend(drone_asset::flying(&self.drone, palette::CORAL));
+        });
         if let Ok((r, _)) = reference(self.time) {
             canvas.ball(r.position, 0.03, palette::LIME);
         }
@@ -180,8 +185,14 @@ impl Scene for Flight {
             "peak tilt           {:5.1} deg",
             self.peak_tilt.to_degrees()
         ));
-        if gust(self.time) != Vec3::ZERO {
-            canvas.text("gust".to_string());
+        let wind = gust(self.time);
+        canvas.text(format!("wind                {:5.1} m/s", wind.length()));
+        if let Ok(pose) = self.drone.pose() {
+            let (along, reach) = (wind.normalize_or_zero(), wind * 0.25);
+            for height in [-0.25, 0.0, 0.25] {
+                let tail = pose.position - along * 0.9 - reach + Vec3::Y * height;
+                kit::arrow(canvas, tail, reach, 1.0, 0.014, palette::SKY);
+            }
         }
     }
 

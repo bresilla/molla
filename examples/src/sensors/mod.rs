@@ -10,6 +10,7 @@ pub mod gpu_clock;
 pub mod imu_dead_reckoning;
 pub mod lidar_mapping;
 pub mod lidar_presets;
+pub mod marks;
 pub mod props;
 pub mod radar_traffic;
 pub mod radar_vs_lidar;

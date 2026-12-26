@@ -244,6 +244,7 @@ impl Scene for Arms {
         canvas.tile = Some(SPACING * SCALE);
         canvas.text(format!("{} robot arms", grouped(fleet.count())));
         canvas.text(format!("{} joints", grouped(fleet.count() * DOFS)));
+        canvas.reserve([format!("targets reached: {}", grouped(fleet.count()))]);
         canvas.text(format!("targets reached: {}", grouped(fleet.touched)));
     }
 

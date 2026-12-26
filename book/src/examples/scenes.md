@@ -31,14 +31,19 @@ distance, and scenes draw ground markings at y = 0.
 
 `still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
 print how much of the picture the subject fills and how much of it lies behind the title box
-and the value panel. `record` says how far to move the camera when the subject is small, and
-warns when more than 5% of it lies behind text. Aim for at least half the picture height.
+and the value panel. `record` says how far to move the camera when the subject is small. It
+warns when the subject runs out of the picture, and when more than 5% of it lies behind text for
+half a second. Aim for at least half the picture height.
 
 Scenes are drawn in a pale studio on small tiles fixed to the world, with a thicker line around
 every group of four by four. A group is 0.1 m, 1 m or 4 m wide, picked once per video from the
 camera distance; `canvas.tile = Some(tile::VEHICLE)` sets it. `outdoor::slab` and
 `outdoor::patch` lay the tiles over terrain and paint them, `outdoor::tiled` puts them on steps,
-ramps and banks, and `canvas.relief = true` leaves out the level floor.
+ramps and banks, and `canvas.relief = true` leaves out the level floor. A bed or seabed the scene
+draws in another way goes inside `canvas.ground(|canvas| ...)`: it then does not count as subject.
+What the scene is about can go inside `canvas.hero(|canvas| ...)`, in one or more calls: the report
+then also gives the height of these parts alone and prints `CROPPED HERO` or `HIDDEN HERO` when more
+than 5 % of them lies beyond the edge or behind the text for half a second.
 
 `canvas.panel` puts a chart beside the 3-D view. Plots have a pale ground; `sheet::Sheet` and
 `Panel::scatter` deepen line, dot and text colours that would be too pale on it, and draw curves
@@ -47,8 +52,11 @@ of 5 px and more as pale bands behind the others. Sensor images keep their own c
 The key light stands to the left of the camera, set up for the middle of its path, with soft
 light from above and a bounce from the floor. The title comes from the scene name, or from
 `look::TITLES` where the name does not say what is shown; `about` wraps under it and the HUD
-lines sit at the bottom left. Colours reach the screen close to the values the scene gives them,
-so mid-tone and saturated colours work best.
+lines sit at the bottom left. Their panel keeps the largest size it has had during a run; a scene
+that knows its longest lines passes them to `canvas.reserve`, so the panel has that size from the
+start. The recorder prints a `VALUE PANEL grows` line when the panel still changes size; `reading`
+formats a value that is not known yet as a dash of the same width. Colours reach the screen close
+to the values the scene gives them, so mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.
@@ -87,7 +95,8 @@ Each scene adds its own invariants:
 | `double_pendulum` | RigidWorld | energy drift <= 0.5 % of the available energy |
 | `cartpole` | RigidWorld | horizontal momentum <= 0.1 % of (m_c + m_p) sqrt(g L); cart travel >= 0.2 m; energy drift <= 0.5 % of m g L |
 | `four_bar` | RigidWorld | ball loop-closure gap <= 1 mm; crank turns within 5 % of the command; rocker swing within 1 deg of the law-of-cosines value; a revolute loop closure steps without error |
-| `box_pyramid` | RigidWorld | 55 boxes in rows 10..1: top box and largest box drift <= 10 mm |
+| `box_pyramid` | RigidWorld | 55 boxes in rows 10..1, started on their static sag: top box and largest box drift <= a tenth of the modelled bottom-row squeeze N W / (4 rows k); least and most bottom-row squeeze within that tenth of it |
+| `collision_pour` | XpbdSolver | deepest terrain overlap <= 10 mm; deepest body overlap <= 10 mm, measured as the exact separating-axis depth for polytope pairs; no centre below the terrain; top speed of the bodies over the terrain during the last 2 s <= 0.1 m/s. Pieces can roll over the edge and fall freely; the panel shows how many have. Open: a known energy gain on turning curved contacts (start 205, +16.4 J/kg on one cylinder) stays below the scene-wide energy check, because the rest of the pile has lost more by then. The default start is red, with a top speed over the last 2 s of 0.2046 m/s against the 0.1 m/s limit, from a sphere that XPBD keeps spinning, and the XPBD spin fixes must turn this same start green |
 | `brick_wall` | RigidWorld | wall drift before impact <= 1 mm; >= 10 bricks move > 10 cm; the ball keeps <= 70 % of its speed 0.25 s after impact |
 | `chain_stairs` | RigidWorld | ball-joint separation <= 1 mm; no link > 10 mm into a step; chain at rest at the end |
 | `domino_run` | RigidWorld | all 56 dominoes fall; wave speed within 10 % of van Leeuwen's 1.273 sqrt(g h) for d/h = 0.179, s/h = 0.5, mu = 0.2; speed even within 5 % over the run; [landing checks](#how-a-landing-corner-is-checked) |
@@ -147,20 +156,20 @@ Each scene adds its own invariants:
 | `sand_avalanche` | molla-granular | with a board at the toe, the layer holds up to the friction angle and lets go within 2 deg of the cone's plane-strain slope; heap slope within 6 deg of the friction angle |
 | `sand_excavator` | molla-granular | arm load within 5 % of the lifted sand's weight; mass missing from the bed within 15 % of the lifted mass; >= 40 kg lifted; no grain lost |
 | `sand_plough` | molla-granular | in each of four stretches of travel, draught over Reece's wide-blade wedge and under 1.25 times McKyes-Ali on the cone's plane-strain angle, both loaded with the sand piled up ahead of the blade; the ratio of draught to formula stays the same along the way to within 25 % of what the pile adds to the formula; furrow >= 20 mm deep; berm >= 10 mm |
-| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the brightest echo of the wreck <= 2 range cells off its near side on closed-form rays and >= 3 dB over the sand, its shadow <= -12 dB; the frame around the sand bed is drawn only, the sonar hears an open seabed |
+| `sonar_survey` | RigidWorld + ImagingSonar + SideScan | seabed >= 20 dB over the water column (upper quartile of each band, worst frame); the brightest echo of the wreck <= 2 range cells off its near side on closed-form rays and >= 3 dB over the sand, its shadow <= -12 dB; a wreck drawn 0.5 m off its echo fails this, at 3 cells one way and 5 the other, smaller offsets are not tested; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `lidar_mapping` | RigidWorld + LidarScan | noise-free ranges on the closed-form hit within 1e-6 m over >= 1e6 returns; every pulse within 1 mm and 1 mrad of the rover's path at its firing time; no false hit or miss; range noise std within 1 % of 20 mm; map points <= 20 mm rms from the true surfaces; >= 98 % of the open floor mapped |
 | `depth_to_mesh` | CameraModel + marching cubes + SDF bake | fused surface <= 2 mm rms off the true shape, 99th percentile <= half a voxel; >= 97 % of the surface covered; baked SDF within 1.5 mm |
 | `imu_dead_reckoning` | airflow Quadrotor + SensorRig | noise-free dead reckoning within 1 mm; rms drift of 200 noisy IMUs within 20 % of the propagated covariance; final prediction within 10 % of the hover law |
-| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass; the load centre of every tile within 1 mm of that tile |
+| `touch_pad` | RigidWorld + SensorRig | summed contact force within 0.5 % of the weight at rest; impulse = weight x time + momentum within 0.1 %; centre of pressure within 5 mm of the centre of mass; the load centre of every tile within 1 mm of that tile; the cord that lowers each object is drawn only |
 | `sensor_wall` | RigidWorld + TiledCamera + Lidar | distance, normal, object id and image motion of >= 1e6 pixels on the closed form; LiDAR ranges within 1 mm |
-| `radar_vs_lidar` | RigidWorld + Radar + LidarScan | radar speed of the car within 0.15 m/s rms; cable seen by the radar in >= 95 % of frames and by the LiDAR in <= 5 %; leaning steel sheet the other way round; the wheels and windows of the car are drawn only, both sensors see a plain box |
+| `radar_vs_lidar` | RigidWorld + Radar + LidarScan | radar speed of the car within 0.15 m/s rms; cable seen by the radar in >= 95 % of frames and by the LiDAR in <= 5 %; leaning steel sheet the other way round; the table and the diamonds remember five sweeps, the checks count every sweep; of 510 radar points off every object in the 420 sweeps, the ground alone gives 438, 47 need the echoes of walker and ground together, 25 come only with receiver noise; the wheels and windows of the car are drawn only, both sensors see a plain box |
 | `sonar_seabed` | RigidWorld + SideScan | post heights from their shadows within 3.5 cm, since one 4.5 cm range bin at the end of a shadow is worth up to 3.2 cm of post height; bare sand within 1 dB of its calibrated level; >= 97 % of the seabed mapped; the frame around the sand bed is drawn only, the sonar hears an open seabed |
 | `raycast_storm` | Raycaster | >= 2e5 of the rays against a brute-force search over >= 3000 solids: <= 50 per million disagree, ranges within 1 mm; the ray rate is shown but not checked, because a check of correct results must not depend on what else the computer is doing: 4.2 million rays per second with upload and readback at a load average of about 100 |
 | `force_torque_wrist` | RigidWorld + SensorRig | wrist load within 0.3 N rms of the spring scale under the table; drag / load within 2 % of the friction coefficient; pressure centre from the wrench within 2 mm of the contact points |
 | `shape_morph` | marching cubes + mass properties | mesh volume and engine mass within 0.5 % of the closed form through seven solids; the two halves of the cut add up to it within 0.5 %; a cut ball matches the spherical segment within 1 % |
 | `quadruped_walk` | RigidWorld | mean speed within 4 % of the command on flat ground and over the steps; ground impulse = weight and momentum change within 1 %; demanded torque <= motor limit; foot slip <= 10 mm a stance; trunk tilt <= 8 deg |
 | `gripper_pick` | RigidWorld | a grasp at 70 % of m g / (2 mu) lifts nothing; pad impulse = weight and momentum change within 2 %; friction <= 75 % of the cone; parts placed within 3 mm and 1 deg |
-| `robot_sorting_cell` | RigidWorld | all six boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
+| `robot_sorting_cell` | RigidWorld | all five boxes end in the bin of their colour; boxes ride at belt speed within 2 %; tool closes within 3 mm of the moving box; creep between the pads <= 1 mm |
 | `hexapod_terrain` | RigidWorld | never fewer than 3 feet down; centre of mass >= 5 mm inside the support polygon; speed within 4 %; ground impulse = weight and momentum change within 1 %; >= 50 mm of ground relief |
 | `tendon_hand` | RigidWorld + spatial tendons | cable lengths on the pulley law r theta within 0.05 mm; grip force within 5 % of the commanded tip force; drum turns within 3 % of the law for round tips rolling without slip, sweep (1 + r / R); tensions stay between slack and limit |
 | `dexterous_hand` | RigidWorld + SensorRig | impulse on the 309 skin patches = weight and momentum change of the held thing within 1 %; no patch lit without a touch and none dark under one; felt middle of a touch within half a patch (1.9 mm) of the one worked out from the shapes; at least 4 of the 5 fingers hold at any time; knob turned a quarter turn within 3 deg, sinking <= 3 mm, both things set down within 3 mm of their marks; after the slip the grip stays between 1.0 and 1.3 times the smallest that holds; torque asked for <= motor limit. The controller gets joint angles and touch only. A round cap looks the same at every angle, so touch cannot tell which way the knob points: the hand adds up the turn from the motion of its skin, and only the check knows the true angle. It starts from a rough place for each thing, 3 to 4 mm off |
@@ -439,6 +448,26 @@ each body's `mu`:
 Sideways drift and the energy rise in a frame are not checked: no limit follows from the theory,
 since the drift is round-off and the counted energy leaves out the springs' elastic energy. The
 runner's energy gain and the room to the rails stay.
+
+Every distance, the ball slip and the creep print the same to the last digit with 1 and 8 threads
+and with every body started 1 µm further down the ramp, so the coral block's 0.4114 of 0.418 mm
+is the lead and settle above, not noise.
+
+## Open bug: deep overlaps in collision_pour
+
+`collision_pour` keeps its overlaps under 10 mm at its own seed, but the pour is an open
+bug. Across 20 seeds (`POUR_SEED` in a probe build), 6 still end with an overlap above
+10 mm: the worst is 19.5 mm, and the median of the per-seed worst is 6.5 mm. The overlaps
+are measured with the exact separating-axis depth.
+
+Two narrow-phase faults behind such overlaps are fixed:
+
+- the incident face could miss a hull's deepest vertex;
+- a capsule could lose its witness past an inner triangle edge.
+
+Neither fix changed the count. The deepest events come from fast-spinning hulls,
+about 45 rad/s, or 0.19 rad per substep. A vertex that turns into the other shape
+during a substep has no contact point until the next collide.
 
 ## Adding a scene
 

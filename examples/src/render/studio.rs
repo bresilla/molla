@@ -576,7 +576,7 @@ fn leaf_instance_buffer(device: &wgpu::Device, size: u64) -> wgpu::Buffer {
 const GROUND_LAYER: f64 = 0.01;
 
 /// Surfaces that emit light: they cast no shadow and do not darken what is around them.
-fn emissive(material: f32) -> bool {
+pub fn emissive(material: f32) -> bool {
     (13.8..14.5).contains(&material)
 }
 

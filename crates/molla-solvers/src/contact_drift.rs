@@ -297,6 +297,15 @@ mod tests {
             let expected = (ends[1] - ends[0]) / (2.0 * time);
             let off = (drift.at(body, at, at) - expected).length();
             assert!(off < 1e-4, "body {body}: {off:e} of {expected:?}");
+            // The surface point of a round shape about `at` keeps its offset while the shape turns.
+            let reach = Vec3::new(0.02, -0.05, 0.01);
+            let ends = [&before, &after].map(|state| {
+                let spin = state.body_qd.host().unwrap()[body].angular;
+                point(model, state, body, local).1 + spin.cross(reach)
+            });
+            let expected = (ends[1] - ends[0]) / (2.0 * time);
+            let off = (drift.at(body, at + reach, at) - expected).length();
+            assert!(off < 1e-4, "body {body} rolling: {off:e} of {expected:?}");
         }
     }
 }
