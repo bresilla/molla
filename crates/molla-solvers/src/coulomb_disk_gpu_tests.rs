@@ -78,7 +78,15 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
         cache: None,
     });
     let data = input(device, queue, bytemuck::cast_slice(&cases));
-    let scratch = storage(device, "disk gap scratch", cases.len() as u64 * 4);
+    let params = molla_core::gpu_create_buffer!(
+        device,
+        &wgpu::BufferDescriptor {
+            label: Some("disk gap params"),
+            size: 32,
+            usage: wgpu::BufferUsages::UNIFORM,
+            mapped_at_creation: false,
+        }
+    );
     let output = storage(device, "disk gap output", cases.len() as u64 * 32);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("disk gap probe"),
@@ -89,12 +97,12 @@ fn probe(@builtin(global_invocation_id) id: vec3<u32>) {
                 resource: data.as_entire_binding(),
             },
             wgpu::BindGroupEntry {
-                binding: 6,
-                resource: scratch.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
                 binding: 7,
                 resource: output.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: params.as_entire_binding(),
             },
         ],
     });
