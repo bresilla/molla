@@ -38,7 +38,9 @@ models then build their own signal from those echoes.
   - Each echo also carries its diffuse part, its first moment in range and
     its spread in range.
   - With `cell_spread` set, a footprint is split into range cells no wider
-    than that, each with its own exact sub-integral.
+    than that, each with its own exact sub-integral. A footprint that would need
+    more than 64 cells along an edge keeps wider ones, which the sonars split by
+    a hash of the ray, so the speckle there still depends on the ray grid.
   - An optional mirror bounce adds multipath ghosts by the image method.
 - **Materials** (`echo::material`): `EchoMaterial { reflectance, roughness,
   diffuse }`, set per shape in `EchoSurfaces`, with one entry for every
@@ -149,7 +151,7 @@ The CPU lane runs the `echo::`, `radar::` and `sonar::` unit tests with
   - rough-plate echoes over 900 places: Lambert's mean power, exponentially
     distributed;
   - that speckle turns with range and fades with the angle of view, as the
-    aperture's `sinc` gives.
+    aperture's `sinc` gives, and does not depend on the ray grid.
 - `echo_sonar` checks:
   - an ultrasonic wall at its range and image-source level;
   - the level of a turned smooth wall against the two-way beam pattern,

@@ -466,6 +466,25 @@ fn speckle_turns_with_range_and_fades_with_angle() {
 }
 
 #[test]
+fn speckle_does_not_depend_on_the_ray_grid() {
+    let wavelength = Medium::RADIO.wavelength(77e9);
+    let plate = Transform::new(Vec3::X * PLATE_RANGE, Quat::from_rotation_z(0.7));
+    let [coarse, fine] = [52, 68].map(|rays| {
+        rough_sum(
+            plate,
+            2.0,
+            Transform::IDENTITY,
+            0.05,
+            rays,
+            wavelength,
+            0..400,
+        )
+    });
+    let got = correlation(&coarse, &fine);
+    assert!((got - 1.0).norm() < 0.05, "52 against 68 rays: {got}");
+}
+
+#[test]
 fn a_still_scene_repeats_bit_for_bit() {
     let mut scene = RigidScene::new().unwrap();
     slab(
