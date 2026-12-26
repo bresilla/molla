@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{LAYERS, Sand, draw_tray};
 use molla_granular::{
     BodyId, Collider, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, WheelReport,
 };
@@ -22,6 +22,8 @@ const CELL: f32 = 0.005;
 const HALF_BIN: f32 = 0.2;
 const LENGTH: f32 = 0.75;
 const BED: f32 = 0.16;
+/// Height of the tray rim round the foot of the bed, m.
+const RIM: f64 = 0.015;
 const BANDS: u32 = 4;
 const RADIUS: f32 = 0.13;
 const WIDTH: f32 = 0.16;
@@ -156,6 +158,8 @@ impl Scene for WheelScene {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
+        let (length, bin) = (f64::from(LENGTH), f64::from(HALF_BIN));
+        draw_tray(canvas, (0.0, length), (0.0, bin), RIM, false, palette::TEAL);
         self.sand.draw(canvas, f64::from(CELL), &LAYERS);
         let Some(c) = self.collider() else {
             return;
@@ -168,7 +172,7 @@ impl Scene for WheelScene {
             f64::from(self.surface) + 0.02,
             0.0,
         ));
-        canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::SKY);
+        canvas.rod(centre, centre + Vec3::Z * half, r, 96, palette::SKY);
         let spin = Quat::from_array(c.rotation.map(f64::from))
             * Quat::from_rotation_x(std::f64::consts::FRAC_PI_2).inverse();
         for k in 0..3 {
