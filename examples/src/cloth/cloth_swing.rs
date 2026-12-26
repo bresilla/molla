@@ -6,10 +6,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_swing",
-    about: "Two swinging ribbons: the plain one damps its swing away, the corrected one keeps swinging",
-    look_for: "the plain ribbon swings lower each time and its whip dies out, its energy draining into the integrator; the projected ribbon keeps whipping up past level. The HUD shows the share of the drop each ribbon has lost, counting kinetic, gravity and spring energy, and how many substeps the projection rescaled or clamped. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and released level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The steel one runs plain implicit Euler; the amber one rescales its velocities after every substep to the kinetic energy that the trapezoidal work of the forces leaves, and carries what a clamped rescale could not reach; it measures the work along straight substep paths, so the whipping ribbon still leaks about 1% of the drop a second.",
+    about: "Two ribbons swing from level. The plain solver loses the swing of the blue one; the yellow one is corrected.",
+    look_for: "the blue ribbon swings lower each time and its whip dies out, because the plain time step quietly takes energy away; the yellow one, corrected after every small step, keeps whipping up past level. The panel shows how much of its swing energy each ribbon has lost, counting motion, height and stretch. Each ribbon is 60 cm by 8 cm of 24 by 2 nodes at 10 g on 1 kN/m springs, hinged at one end and let go level, on the CPU VBD at 8 substeps of 20 iterations, with no air. The blue one runs plain implicit Euler. The yellow one sets the speed of its nodes after every substep to the kinetic energy that the work of the forces leaves, and carries on what one correction may not reach. It measures that work along straight paths, so it still loses about 1 % of its swing energy a second.",
     view: View::Orbit {
-        start: camera([0.0, 0.8, 0.0], 1.3, 0.25, 0.12),
+        start: camera([0.0, 0.46, 0.0], 1.75, 0.6, 0.3),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -25,6 +25,8 @@ const MASS: f64 = 0.01;
 const COMPLIANCE: f64 = 1.0e-3;
 const HINGE: f64 = 1.0;
 const APART: f64 = 0.3;
+/// Height of the hinges in the picture; no force depends on it.
+const DRAWN_HINGE: f64 = 0.7;
 const FRAME_DT: f64 = 1.0 / 60.0;
 const SUBSTEPS: usize = 8;
 
@@ -157,9 +159,9 @@ impl Scene for ClothSwing {
 
     fn draw(&self, canvas: &mut Canvas) {
         let colours = [palette::SKY, palette::AMBER];
-        let labels = ["plain    ", "projected"];
+        let names = ["blue ribbon", "yellow ribbon"];
         for (k, ribbon) in self.ribbons.iter().enumerate() {
-            let shift = Vec3::Z * (APART * (0.5 - k as f64));
+            let shift = Vec3::new(0.0, DRAWN_HINGE - HINGE, APART * (0.5 - k as f64));
             let points: Vec<Vec3> = ribbon
                 .state
                 .particle_q
@@ -167,19 +169,16 @@ impl Scene for ClothSwing {
                 .map(|q| q.iter().map(|p| *p + shift).collect())
                 .unwrap_or_default();
             canvas.fabric(&points, &self.triangles, colours[k]);
-            canvas.cylinder(
-                Vec3::new(0.0, HINGE, -WIDTH) + shift,
-                Vec3::new(0.0, HINGE, WIDTH) + shift,
-                0.006,
-                palette::GRAPHITE,
-            );
             canvas.text(format!(
-                "{}  lost {:6.1} % of the drop   rescaled {:5}  clamped {:3}",
-                labels[k],
-                self.loss(ribbon) * 100.0,
-                ribbon.projected,
-                ribbon.clamped,
+                "{:13}  lost {:5.1} % of its swing energy",
+                names[k],
+                self.loss(ribbon) * 100.0
             ));
+        }
+        let posts = [-1.0, 1.0].map(|side| Vec3::new(0.0, DRAWN_HINGE, side * (APART + 0.03)));
+        canvas.capsule(posts[0], posts[1], 0.008, palette::VIOLET);
+        for post in posts {
+            canvas.cylinder(post.with_y(0.0), post, 0.01, palette::VIOLET);
         }
     }
 
@@ -211,13 +210,13 @@ impl Scene for ClothSwing {
                 "%",
             ),
             Check::at_most(
-                "projected ribbon's worst energy change",
+                "corrected ribbon's worst energy change",
                 projected.worst_loss * 100.0,
                 15.0,
                 "%",
             ),
             Check::at_most(
-                "projected substeps clamped",
+                "corrections cut short",
                 f64::from(projected.clamped) / substeps * 100.0,
                 5.0,
                 "%",

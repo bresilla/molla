@@ -7,10 +7,10 @@ use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "flags",
-    about: "Nylon, bunting and canvas flags fly in a gusting breeze, simulated on the GPU",
-    look_for: "the flags stream downwind and ripple as the gusts swing the wind; waves run from the hoist to the fly and the fly end whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag stretches. Each flag is 0.8 by 0.5 m of 64 by 40 nodes on the GPU VBD, held along the hoist on a pole in a 6 m/s breeze that gusts along and across. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, membranes from ZOZO PPF's cotton ratio of 5.5 kN/m per kg/m2, and a 3% stretch cap. Sixteen substeps a frame: at four the light nylon whips past its cap in the gusts, to 14%, at eight to 5.4% and at twelve to 3.6%.",
+    about: "Blue nylon, yellow bunting and red canvas in one gusty wind: the heavier the cloth, the lower it hangs.",
+    look_for: "the flags stream downwind and ripple as the gusts swing the wind; waves run from the hoist to the fly and the fly end whips; the light nylon flies highest and moves fastest, the canvas sags lowest and moves in slow broad folds; no flag looks stretched. The solver aims to hold every edge under 3 % stretch and misses that once: the worst edge reaches 3.48 % about 0.6 s after the start, when the flags drop out of their flat start into the full wind. Each flag is 0.8 by 0.5 m of 64 by 40 nodes on the GPU VBD, held along the hoist on a pole in a 6 m/s wind that gusts along and across. Every triangle feels quadratic air drag relative to the wind: pressure coefficient 1.2 across it, friction 0.01 along it, sea-level air, and no other damping. Fabrics in the KES-FB2 ranges (Kawabata 1980): ripstop nylon at 60 g/m2 bending 2e-6 N m, cotton bunting at 150 g/m2 1e-5 N m, cotton canvas at 300 g/m2 5e-5 N m, membranes from ZOZO PPF's cotton ratio of 5.5 kN/m per kg/m2, and a 3% stretch cap. Sixteen substeps a frame: at four the light nylon whips past its cap in the gusts, to 14%, at eight to 5.4% and at twelve to 3.6%.",
     view: View::Orbit {
-        start: camera([0.45, 1.6, 0.0], 4.4, 0.75, 0.22),
+        start: camera([0.3, 0.66, 0.0], 2.9, 0.12, 0.14),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -28,6 +28,9 @@ const NX: u32 = 64;
 const NY: u32 = 40;
 const POLE_TOP: f64 = 2.0;
 const SPACING: f64 = 1.1;
+/// Pole height and place of the first flag in the picture; the wind is the same everywhere.
+const DRAWN_TOP: f64 = 1.25;
+const DRAWN_ROW: Vec3 = Vec3::new(0.92, 0.0, -0.35);
 /// Areal density (kg/m²) and bending rigidity (N m) of nylon, bunting and canvas.
 const FABRICS: [(f64, f64); 3] = [(0.06, 2.0e-6), (0.15, 1.0e-5), (0.3, 5.0e-5)];
 const NAMES: [&str; 3] = ["nylon", "bunting", "canvas"];
@@ -52,6 +55,8 @@ struct Flags {
     triangles: Vec<[usize; 3]>,
     edges: Vec<([usize; 2], f64)>,
     points: Vec<Vec3>,
+    /// Largest edge stretch of each flag now.
+    stretch: [f64; 3],
     worst_stretch: f64,
     /// Sums over the settled frames of each fly end's reach, drop and sideways offset
     /// and its square.
@@ -145,6 +150,7 @@ fn build() -> Result<Box<dyn Scene>> {
         triangles,
         edges,
         points: q,
+        stretch: [0.0; 3],
         worst_stretch: 0.0,
         reach: [0.0; 3],
         drop: [0.0; 3],
@@ -199,10 +205,15 @@ impl Scene for Flags {
             self.time += FRAME_DT;
             self.state.particle_q.download(&device, &queue)?;
             self.points.copy_from_slice(self.state.particle_q.host()?);
-            for &([a, b], rest) in &self.edges {
+            self.stretch = [0.0; 3];
+            let per_flag = self.edges.len() / 3;
+            for (i, &([a, b], rest)) in self.edges.iter().enumerate() {
                 let stretch = self.points[a].distance(self.points[b]) / rest - 1.0;
-                self.worst_stretch = self.worst_stretch.max(stretch);
+                let worst = &mut self.stretch[i / per_flag];
+                *worst = worst.max(stretch);
             }
+            let now = self.stretch.iter().copied().fold(0.0, f64::max);
+            self.worst_stretch = self.worst_stretch.max(now);
             if self.time >= SETTLED_FROM {
                 for k in 0..3 {
                     let end = self.fly_end(k);
@@ -220,41 +231,34 @@ impl Scene for Flags {
 
     fn draw(&self, canvas: &mut Canvas) {
         let colors = [palette::SKY, palette::AMBER, palette::BRICK];
-        for k in 0..3 {
-            let z = pole_z(k);
-            canvas.cylinder(
-                Vec3::new(0.0, 0.0, z),
-                Vec3::new(0.0, POLE_TOP + 0.04, z),
-                0.015,
-                palette::STEEL,
-            );
-            canvas.ball(Vec3::new(0.0, POLE_TOP + 0.05, z), 0.025, palette::TEAL);
-        }
+        let row: Vec<Vec3> = (0..3).map(|k| DRAWN_ROW * (k as f64 - 1.0)).collect();
         let per_flag = self.triangles.len() / 3;
+        let per_grid = self.points.len() / 3;
+        let points: Vec<Vec3> = self
+            .points
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let k = i / per_grid;
+                *p + row[k] + Vec3::new(0.0, DRAWN_TOP - POLE_TOP, -pole_z(k))
+            })
+            .collect();
         for (k, color) in colors.into_iter().enumerate() {
+            let tip = row[k] + Vec3::Y * (DRAWN_TOP + 0.04);
+            canvas.cylinder(row[k], tip, 0.012, palette::TEAL);
+            canvas.ball(tip, 0.022, palette::VIOLET);
             canvas.fabric(
-                &self.points,
+                &points,
                 &self.triangles[k * per_flag..(k + 1) * per_flag],
                 color,
             );
         }
-        canvas.text(format!(
-            "wind  {:5.2} m/s along, {:+5.2} m/s across",
-            self.wind.x, self.wind.z
-        ));
-        canvas.text(format!(
-            "worst stretch {:5.2} %   cap {:.0} %",
-            self.worst_stretch * 100.0,
-            STRAIN_LIMIT * 100.0
-        ));
-        for (k, name) in NAMES.iter().enumerate() {
-            canvas.text(format!(
-                "{name:8} reach {:4.0} mm  drop {:4.0} mm  sway {:4.0} mm",
-                Self::mean(self.reach[k], self.samples) * 1e3,
-                Self::mean(self.drop[k], self.samples) * 1e3,
-                self.sway(k) * 1e3
-            ));
+        canvas.text(format!("wind        {:5.1} m/s", self.wind.length()));
+        for (name, (density, _)) in NAMES.iter().zip(FABRICS) {
+            canvas.text(format!("{name:8}    {:5.0} g/m2", density * 1e3));
         }
+        let now = self.stretch.iter().copied().fold(0.0, f64::max);
+        canvas.text(format!("stretch now {:5.2} %", now * 100.0));
     }
 
     fn sample(&self) -> Result<Sample> {

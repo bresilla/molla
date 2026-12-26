@@ -11,6 +11,7 @@ mod space_mesh;
 mod space_sim;
 
 use crate::harness::follow::{CameraPath, Film};
+use crate::harness::look;
 use crate::render::{draw, studio, video_capture};
 
 use std::path::Path;
@@ -50,6 +51,10 @@ impl CameraMode {
 
 /// Depth of the studio floor below the station's docking axis (m).
 const FLOOR_DEPTH: f64 = 5.0;
+
+/// Line under the title of the film.
+const FILM_CAPTION: &str =
+    "Zero-g docking: soft-capture ring, hard-capture hooks and vestibule pressurisation.";
 
 fn default_camera() -> draw::Camera {
     draw::Camera {
@@ -397,17 +402,49 @@ fn paint_hud(ctx: &egui::Context, sim: &SpaceDockingSim, mode: CameraMode, pause
         });
 }
 
-/// Number of the film view of a mission phase; phases with the same view share it.
-fn film_view(phase: MissionPhase) -> u32 {
-    match phase {
-        MissionPhase::Detumble | MissionPhase::FlyAround => 0,
-        MissionPhase::ApproachAndExtend => 1,
-        MissionPhase::FinalClosure => 2,
-        MissionPhase::SoftCaptureDamp | MissionPhase::RingRetract | MissionPhase::HardClamping => 3,
-        MissionPhase::VestibulePressurize => 4,
-        MissionPhase::DepressurizeVent => 5,
-        MissionPhase::EmergencyBlowoff => 6,
-        MissionPhase::UnclampAndDepart => 7,
+/// Title box, a few lines of the panel and the clock, over a film.
+fn paint_film_panel(ui: &egui::Ui, rect: egui::Rect, sim: &SpaceDockingSim) {
+    let Ok(t) = sim.telemetry() else {
+        return;
+    };
+    let line = |key: &str, value: String| format!("{key:<20}{value}");
+    let lines = [
+        t.phase.label().to_string(),
+        line(
+            "Ring / Flange Gap",
+            format!("{:6.3} m · {:+6.1} mm", t.port_distance_m, t.flange_gap_mm),
+        ),
+        line(
+            "Closing / Att",
+            format!(
+                "{:+5.3} m/s · {:4.2}°",
+                t.closing_speed_mps, t.attitude_err_deg
+            ),
+        ),
+        line(
+            "12 Dynamic Hooks",
+            format!("{:2}/12 · {:5.1} kN", t.hooks_engaged, t.clamp_force_kn),
+        ),
+    ];
+    let title = look::plain_title(APP.name);
+    look::overlay(ui.painter(), rect, &title, FILM_CAPTION, &lines, t.time_s);
+}
+
+/// Camera of the film: from the side, on both spacecraft, farther away the wider they are apart.
+fn film_camera(sim: &SpaceDockingSim) -> draw::Camera {
+    let port = sim
+        .station_port_pose()
+        .map_or(Vec3::new(2.65, 0.0, 0.0), |p| p.position);
+    let capsule = sim
+        .world
+        .scene
+        .body_pose(sim.chaser)
+        .map_or(Vec3::new(5.5, 0.0, 0.0), |p| p.position);
+    draw::Camera {
+        target: port.lerp(capsule, 0.6),
+        distance: (3.4 + 0.75 * port.distance(capsule)).min(11.0),
+        yaw: 0.34,
+        pitch: 0.19,
     }
 }
 
@@ -857,7 +894,6 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
         )?;
         let mut film = Film::default();
         let mut path_seen = CameraPath::new(1.0 / video_capture::FPS as f64);
-        film.step(0, default_camera(), 0.0);
         let speed: f64 = value("--speed").unwrap_or("1").parse()?;
         if !speed.is_finite() || speed <= 0.0 {
             return Err("speed must be finite and positive".into());
@@ -871,27 +907,20 @@ pub fn main(args: Vec<String>) -> video_capture::Result<()> {
             for _ in 0..substeps_per_frame {
                 sim.step(SIM_DT)?;
             }
-            let (target, distance, yaw, pitch) = director_camera_pose(&sim);
-            let wanted = draw::Camera {
-                target,
-                distance,
-                yaw,
-                pitch,
-            };
             let frame = 1.0 / video_capture::FPS as f64;
-            let mut camera = film.step(1 + film_view(sim.phase), wanted, frame);
+            let mut camera = film.step(0, film_camera(&sim), frame);
             path_seen.add(&camera);
 
             let mut vid_mode = CameraMode::AutoDirector;
             capture.frame(
                 |ui| {
-                    let ctx = ui.ctx().clone();
+                    let rect = ui.max_rect();
                     egui::CentralPanel::default()
                         .frame(egui::Frame::NONE)
                         .show_inside(ui, |ui| {
                             paint_scene(ui, &mut sim, &mut camera, &mut vid_mode, true, false);
                         });
-                    paint_hud(&ctx, &sim, CameraMode::AutoDirector, false);
+                    paint_film_panel(ui, rect, &sim);
                 },
                 None,
             )?;

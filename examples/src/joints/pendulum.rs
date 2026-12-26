@@ -108,19 +108,19 @@ impl Scene for Pendulum {
         canvas.cuboid(
             Transform::from_translation(post + Vec3::Y * 0.03),
             Vec3::new(0.35, 0.03, 0.25),
-            palette::GRAPHITE,
+            palette::TEAL,
         );
         canvas.cylinder(
             post,
             post + Vec3::Y * (PIVOT.y + 0.12),
             0.045,
-            palette::STEEL,
+            palette::TEAL,
         );
         canvas.cylinder(
             post + Vec3::Y * PIVOT.y,
             PIVOT + Vec3::Z * 0.05,
             0.035,
-            palette::STEEL,
+            palette::TEAL,
         );
         canvas.cylinder(
             PIVOT - Vec3::Z * 0.06,
@@ -131,11 +131,14 @@ impl Scene for Pendulum {
         let bob = self.bob_position();
         canvas.cylinder(PIVOT, bob, 0.016, palette::IVORY);
         canvas.ball(bob, RADIUS, palette::AMBER);
-        canvas.text(format!("angle      {:7.2} deg", self.angle.to_degrees()));
-        canvas.text(format!("analytic T {:7.4} s", analytic_period()));
+        canvas.text(format!(
+            "angle             {:7.2} deg",
+            self.angle.to_degrees()
+        ));
+        canvas.text(format!("textbook period   {:7.4} s", analytic_period()));
         match self.measured_period() {
-            Some(t) => canvas.text(format!("measured T {t:7.4} s")),
-            None => canvas.text("measured T  waiting for two crossings"),
+            Some(t) => canvas.text(format!("measured period   {t:7.4} s")),
+            None => canvas.text("measured period   after two swings"),
         }
     }
 

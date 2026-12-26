@@ -159,9 +159,11 @@ pub fn draw_tank(canvas: &mut Canvas, size: [f32; 3]) {
     }
 }
 
-/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, with mean speed.
+/// Zhu-Bridson averaged-sphere field of the particles on a grid of `cell`, empty past the plane
+/// z = `cut`, with mean speed.
 fn field(
     look: &Look,
+    cut: f64,
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
     cell: f64,
@@ -217,6 +219,7 @@ fn field(
                     data[i] = (node - centre[i] / weight[i]).length() - sphere;
                     speed[i] /= weight[i];
                 }
+                data[i] = data[i].max(origin.z + z as f64 * cell - cut);
             }
         }
     }
@@ -308,8 +311,19 @@ pub fn draw_water(
     positions: &[[f32; 3]],
     velocities: &[[f32; 3]],
 ) {
+    draw_cut_water(canvas, look, f64::INFINITY, positions, velocities);
+}
+
+/// [`draw_water`] with everything in front of the plane z = `cut` taken away.
+pub fn draw_cut_water(
+    canvas: &mut Canvas,
+    look: &Look,
+    cut: f64,
+    positions: &[[f32; 3]],
+    velocities: &[[f32; 3]],
+) {
     let cell = 1.2 * look.spacing;
-    let (grid, speed) = field(look, positions, velocities, cell);
+    let (grid, speed) = field(look, cut, positions, velocities, cell);
     let mesh = marching_cubes(&grid, 0.0);
     let normal = |p: Vec3| {
         let e = 0.5 * cell;
@@ -352,6 +366,9 @@ pub fn draw_water(
     }
     for (i, radius) in spray(look, positions) {
         let centre = point(positions[i]);
+        if centre.z > cut {
+            continue;
+        }
         let color = tint(point(velocities[i]).length());
         canvas
             .triangles
@@ -418,6 +435,38 @@ impl Particles {
             .filter(|p| (0..3).any(|k| p[k] < min[k] - slack || p[k] > max[k] + slack))
             .count()
     }
+
+    /// Mean surface height over the columns of `[x0, x1] x [z0, z1]`: the top of the highest
+    /// particle in each column of width `2 spacing`, half a spacing above its centre.
+    pub fn level(&self, x: [f64; 2], z: [f64; 2], spacing: f64) -> f64 {
+        let w = 2.0 * spacing;
+        let nx = ((x[1] - x[0]) / w).floor().max(1.0) as usize;
+        let nz = ((z[1] - z[0]) / w).floor().max(1.0) as usize;
+        let mut top = vec![f64::NEG_INFINITY; nx * nz];
+        for p in &self.positions {
+            let p = point(*p);
+            let (i, k) = ((p.x - x[0]) / w, (p.z - z[0]) / w);
+            if i >= 0.0 && k >= 0.0 && (i as usize) < nx && (k as usize) < nz {
+                let t = &mut top[k as usize * nx + i as usize];
+                *t = t.max(p.y + 0.5 * spacing);
+            }
+        }
+        let wet: Vec<f64> = top.into_iter().filter(|t| t.is_finite()).collect();
+        wet.iter().sum::<f64>() / wet.len().max(1) as f64
+    }
+
+    /// [`Self::level`] over the height that the particles above `floor` in the same box fill at
+    /// rest density, each of them `mass` heavy (m).
+    pub fn swell(&self, x: [f64; 2], z: [f64; 2], floor: f64, spacing: f64, mass: f64) -> f64 {
+        let held = self
+            .positions
+            .iter()
+            .map(|p| point(*p))
+            .filter(|p| p.x >= x[0] && p.x < x[1] && p.z >= z[0] && p.z < z[1] && p.y > floor)
+            .count();
+        let filled = 1e-3 * mass * held as f64 / ((x[1] - x[0]) * (z[1] - z[0]));
+        self.level(x, z, spacing) - floor - filled
+    }
 }
 
 /// Dynamic box of `density` whose collider touches rigid bodies and carries its fluid samples.
@@ -460,8 +509,8 @@ pub struct Fluid {
     pub water: Particles,
     /// Mass of one particle (kg).
     pub mass: f64,
-    /// Largest mean compression left by a density solve at the end of a frame.
-    pub compression: f64,
+    /// Frames whose last density solve ran out of rounds before it reached [`COMPRESSION`].
+    pub unsolved: usize,
 }
 
 /// Mean compression every density solve is run down to.
@@ -477,6 +526,25 @@ impl Fluid {
         walls: &[[f32; 3]],
         bodies: Vec<SphRigidBody>,
     ) -> Result<Self> {
+        Self::tuned(
+            SphConfig::water(),
+            spacing,
+            [min, max],
+            fluid,
+            walls,
+            bodies,
+        )
+    }
+
+    /// [`Fluid::new`] in the box `[min, max]` with the material settings of `base`.
+    pub fn tuned(
+        base: SphConfig,
+        spacing: f32,
+        [min, max]: [[f32; 3]; 2],
+        fluid: Vec<[f32; 3]>,
+        walls: &[[f32; 3]],
+        bodies: Vec<SphRigidBody>,
+    ) -> Result<Self> {
         let engine = super::gpu::cached(Engine::new_gpu()?)?;
         let samples: usize = bodies.iter().map(|b| b.samples.len()).sum();
         let pad = 2.0 * spacing;
@@ -484,7 +552,7 @@ impl Fluid {
             max_particles: (fluid.len() + walls.len() + samples) as u32,
             domain_min: min.map(|x| x - pad),
             domain_max: max.map(|x| x + pad),
-            ..SphConfig::water().with_spacing(spacing)
+            ..base.with_spacing(spacing)
         };
         let mut sim = SphSimulation::new(&engine, config)?;
         sim.set_pressure_solver(PressureSolver::Dfsph(DfsphSettings {
@@ -500,24 +568,25 @@ impl Fluid {
             sim,
             water: Particles::at_rest(fluid),
             mass: f64::from(config.particle_mass),
-            compression: 0.0,
+            unsolved: 0,
         })
     }
 
-    /// Read the particles and the last solve's compression.
+    /// Read the particles and whether the last solve reached its tolerance.
     pub fn read(&mut self) -> Result<()> {
         self.water.read(&mut self.sim, &self.engine)?;
         let stats = self.sim.read_dfsph_stats(&self.engine)?;
-        self.compression = self.compression.max(f64::from(stats.density_error));
+        let solved = stats.density_error <= COMPRESSION as f32;
+        self.unsolved += usize::from(!solved);
         Ok(())
     }
 
     pub fn check(&self) -> Check {
         Check::at_most(
-            "largest mean compression",
-            100.0 * self.compression,
-            100.0 * COMPRESSION,
-            "%",
+            "frames whose pressure solve ran out of rounds",
+            self.unsolved as f64,
+            0.0,
+            "",
         )
     }
 }
@@ -592,11 +661,15 @@ mod tests {
     }
 
     #[test]
-    fn a_filled_lattice_meshes_as_its_box() {
+    fn a_filled_lattice_meshes_as_its_box_and_reads_its_level() {
         let s = 0.02_f32;
         let filled = lattice([0.0; 3], [0.4, 0.2, 0.3], s, |_| true);
         assert_eq!(filled.len(), 20 * 10 * 15);
         let water = Particles::at_rest(filled);
+        assert!((water.level([0.0, 0.4], [0.0, 0.3], 0.02) - 0.2).abs() < 1e-6);
+        let swell = |mass: f64| water.swell([0.0, 0.4], [0.0, 0.3], 0.0, 0.02, mass);
+        assert!(swell(0.008).abs() < 1e-6, "{}", swell(0.008));
+        assert!((swell(0.0088) + 0.02).abs() < 1e-6, "{}", swell(0.0088));
         let look = Look {
             spacing: 0.02,
             min: Vec3::ZERO,

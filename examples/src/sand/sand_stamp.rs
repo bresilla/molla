@@ -9,7 +9,7 @@ pub const SPEC: Spec = Spec {
     about: "A waffle stamp presses into dry and damp sand and lifts away, cut open to show the pits.",
     look_for: "both beds take the pit imprint, cut through the pit centres by the mirror faces; after the lift the dry pit walls stand near 36 deg and the damp walls far steeper. The dry walls stand above the 31 deg heap because a wall about three times as long as its depth arches between the pit corners: a 1 mm punch shows mid-side walls fall from 37 to 31 deg as the wall grows from 1.5 to 4.7 times its depth, and to 27 deg for an endless trench.",
     view: View::Orbit {
-        start: camera([0.0, 0.03, 0.05], 0.45, 3.6, 0.55),
+        start: camera([0.0, 0.07, 0.05], 0.47, 3.5, 0.63),
         rate: 0.03,
     },
     seconds: 5.3,
@@ -306,9 +306,17 @@ fn clipped(canvas: &mut Canvas, centre: [f32; 3], half: [f32; 3], color: Color32
 }
 
 impl Scene for Stamps {
+    fn slowdown(&self) -> f64 {
+        if self.clock >= STILL && self.time + 1e-9 < phases()[2] {
+            SLOW
+        } else {
+            1.0
+        }
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
         let still = self.clock < STILL;
-        self.clock += dt;
+        self.clock += dt * self.slowdown();
         if still {
             return Ok(());
         }
@@ -321,7 +329,6 @@ impl Scene for Stamps {
             t if t < clear => CLEAR_SPEED,
             _ => 0.0,
         };
-        let dt = if t < lift { dt / SLOW } else { dt };
         let mut colliders = vec![self.divider];
         for mut s in self.stamps() {
             s.linear_velocity = [0.0, speed, 0.0];
@@ -373,7 +380,7 @@ impl Scene for Stamps {
                 m.hi
             ));
         }
-        if self.clock >= STILL && self.time < phases()[2] {
+        if self.slowdown() > 1.0 {
             canvas.text(format!("slow motion x{SLOW}"));
         }
     }

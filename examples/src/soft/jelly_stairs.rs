@@ -10,10 +10,10 @@ pub const SPEC: Spec = Spec {
     about: "A jelly cube bounces down four steps and shoves a box along the floor.",
     look_for: "the jelly squashes and bounces on every step, hits the box and shoves it along the floor; the box slides and stops by friction without sinking or jumping. The jelly is a Neo-Hookean VBD cube of 5 by 5 by 5 nodes and 384 tets; the 4 kg box is a 6-DoF block of the same VBD sweep, held up by the collision pipeline's contacts.",
     view: View::Orbit {
-        start: camera([1.45, 0.4, 0.0], 3.4, -0.35, 0.3),
+        start: camera([1.65, 0.5, 0.0], 3.4, 2.64, 0.3),
         rate: 0.025,
     },
-    seconds: 10.0,
+    seconds: 5.0,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -264,7 +264,6 @@ impl Scene for JellyStairs {
             self.pose().position.x - self.box_start
         ));
         canvas.text(format!("box speed       {:8.3} m/s", v.length()));
-        canvas.text(format!("box height      {:8.3} m", self.pose().position.y));
     }
 
     fn sample(&self) -> Result<Sample> {
