@@ -7,6 +7,7 @@ pub mod four_bar;
 pub mod gyro_tops;
 pub mod newtons_cradle;
 pub mod pendulum;
+pub mod walking_linkage;
 
 use crate::catalog::Entry;
 
@@ -18,4 +19,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&chain_stairs::SPEC),
     Entry::Scene(&newtons_cradle::SPEC),
     Entry::Scene(&gyro_tops::SPEC),
+    Entry::Scene(&walking_linkage::SPEC),
 ];
