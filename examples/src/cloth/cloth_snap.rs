@@ -467,7 +467,7 @@ impl Scene for ClothSnap {
             let column: Vec<Vec3> = (0..nz).map(|j| q[j * nx + i]).collect();
             canvas.polyline(&column, 0.0025 * scale, SHEET_TONE);
         }
-        canvas.surface(&q, &self.patches, FREE_TONE);
+        canvas.fabric(&q, &self.patches, FREE_TONE);
         let crossing = self.tethers[STRIP].top;
         let fixed = if crossing <= SHEET_Y && crossing > SHEET_Y - MARGIN {
             heat(1.0 - (SHEET_Y - crossing) / MARGIN)
@@ -475,8 +475,8 @@ impl Scene for ClothSnap {
             SHEET_TONE
         };
         let half = self.strips.len() / 2;
-        canvas.surface(&q, &self.strips[..half], fixed);
-        canvas.surface(&q, &self.strips[half..], FREE_TONE);
+        canvas.fabric(&q, &self.strips[..half], fixed);
+        canvas.fabric(&q, &self.strips[half..], FREE_TONE);
         let (pinned, free) = (
             self.fixed_strip as usize,
             self.tethers[STRIP].first as usize,

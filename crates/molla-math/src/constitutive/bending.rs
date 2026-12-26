@@ -4,14 +4,6 @@ use super::{VertexBlock, invalid};
 use crate::{Mat3, Real, Vec3};
 use molla_core::Result;
 
-fn skew(v: Vec3) -> Mat3 {
-    Mat3::from_cols(
-        Vec3::new(0.0, v.z, -v.y),
-        Vec3::new(-v.z, 0.0, v.x),
-        Vec3::new(v.y, -v.x, 0.0),
-    )
-}
-
 fn outer(a: Vec3, b: Vec3) -> Mat3 {
     Mat3::from_cols(a * b.x, a * b.y, a * b.z)
 }
@@ -45,22 +37,19 @@ impl HingeGeometry {
         })
     }
 
+    /// Closed-form angle gradient at corner `v`, each face normal over its doubled area.
     fn corner_gradient(&self, v: usize) -> Vec3 {
         let [x0, x1, x2, x3] = self.x;
-        let raw = match v {
-            0 => [skew(self.e), Mat3::ZERO],
-            1 => [Mat3::ZERO, -skew(self.e)],
-            2 => [-skew(x3 - x0), skew(x3 - x1)],
-            _ => [skew(x2 - x0), -skew(x2 - x1)],
-        };
-        let e_hat = self.e.normalize();
-        let (sin, cos) = self.theta.sin_cos();
-        let [n1, n2] = self.n;
-        let d1 = (Mat3::IDENTITY - outer(n1, n1)) * raw[0] / self.lengths[0];
-        let d2 = (Mat3::IDENTITY - outer(n2, n2)) * raw[1] / self.lengths[1];
-        let dsin = (skew(n1) * d2 - skew(n2) * d1).transpose() * e_hat;
-        let dcos = d1.transpose() * n2 + d2.transpose() * n1;
-        dsin * cos - dcos * sin
+        let le = self.e.length();
+        let e_hat = self.e / le;
+        let a1 = self.n[0] / self.lengths[0];
+        let a2 = self.n[1] / self.lengths[1];
+        match v {
+            0 => a1 * -le,
+            1 => a2 * -le,
+            2 => a1 * (x3 - x0).dot(e_hat) + a2 * (x3 - x1).dot(e_hat),
+            _ => a1 * (x0 - x2).dot(e_hat) + a2 * (x1 - x2).dot(e_hat),
+        }
     }
 
     fn angle_gradient(&self) -> [Vec3; 4] {
