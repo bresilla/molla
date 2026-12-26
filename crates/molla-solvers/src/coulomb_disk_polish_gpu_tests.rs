@@ -461,3 +461,112 @@ fn polish_splits_four_mirror_pads_by_least_force() {
         "the PGS iterate already splits evenly"
     );
 }
+
+/// Four pads sliding at their caps under a yawing slide: the PGS stops with each force up
+/// to the tolerance off its slip, the polish turns every force against its slip.
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn polish_turns_sliding_pads_against_their_slip() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let (gram, free, _) = four_pads([1.0, 0.0, 0.2, 0.0, 0.5, 0.0]);
+    let n = free.len();
+    let cap = 1e-3;
+    let [own, padded] = twin(device, queue, &gram, &free, &[cap; 4]);
+    assert_eq!((own.0, padded.0), (0, 0));
+    assert_eq!(own.2, counts(1, 0, 0, 0));
+    // Slip across the force, and the half-ulp floor of the slip sums it comes from.
+    let across = |rows: &[CoulombDiskSolution]| -> f64 {
+        rows[..4]
+            .iter()
+            .map(|r| {
+                let (l, s) = (r.impulse.map(f64::from), r.slip.map(f64::from));
+                (l[0] * s[1] - l[1] * s[0]).abs() / l[0].hypot(l[1])
+            })
+            .fold(0.0, f64::max)
+    };
+    let scale = (0..n)
+        .map(|i| {
+            let row = (0..n)
+                .map(|j| f64::from(gram[i * n + j]).abs())
+                .sum::<f64>();
+            f64::from(free[i]).abs() + row * f64::from(cap)
+        })
+        .fold(0.0, f64::max);
+    // Each of the two turns shrinks the PGS direction error, at most the tolerance, by the
+    // coupling of a force to the other slips over the slowest slip.
+    let slowest = own.1[..4]
+        .iter()
+        .map(|r| f64::from(r.slip[0]).hypot(f64::from(r.slip[1])))
+        .fold(f64::INFINITY, f64::min);
+    let coupling = (0..n)
+        .map(|i| {
+            (0..n)
+                .map(|j| f64::from(gram[i * n + j]).abs())
+                .sum::<f64>()
+        })
+        .fold(0.0, f64::max)
+        * f64::from(cap)
+        / slowest;
+    let floor = n as f64 * 0.5 * EPSILON * scale + coupling.powi(2) * f64::from(TOLERANCE);
+    let (polished, iterate) = (across(&own.1), across(&padded.1));
+    eprintln!(
+        "sliding pads: slip across the force {polished:e} (floor {floor:e}) against iterate {iterate:e}"
+    );
+    assert!(polished <= floor, "{polished:e} > {floor:e}");
+    for row in &own.1[..4] {
+        let (l, s) = (row.impulse.map(f64::from), row.slip.map(f64::from));
+        assert!(l[0] * s[0] + l[1] * s[1] < 0.0);
+        let magnitude = l[0].hypot(l[1]);
+        assert!((magnitude - f64::from(cap)).abs() <= 2.0 * EPSILON * f64::from(cap));
+    }
+}
+
+/// One pad sticks while three slide at their caps: the sticking pad's force is solved
+/// against the turned sliding forces, so its slip stays at rounding.
+#[test]
+#[ignore = "requires GPU; run via make test-primitives-friction-gpu"]
+fn polish_solves_a_sticking_pad_against_the_turned_slides() {
+    let engine = Engine::new_gpu().unwrap();
+    let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+    let (gram, free, _) = four_pads([1.0, 0.0, 0.2, 0.0, 0.5, 0.0]);
+    let n = free.len();
+    let caps = [100.0, 0.05, 0.05, 0.05];
+    let [own, padded] = twin(device, queue, &gram, &free, &caps);
+    assert_eq!((own.0, padded.0), (0, 0));
+    assert_eq!(own.2, counts(1, 0, 0, 0));
+    let impulse: Vec<f64> = own.1[..4]
+        .iter()
+        .flat_map(|r| r.impulse.map(f64::from))
+        .collect();
+    let g = |i: usize, j: usize| f64::from(gram[i * n + j]);
+    let slip: Vec<f64> = (0..n)
+        .map(|i| f64::from(free[i]) + (0..n).map(|j| g(i, j) * impulse[j]).sum::<f64>())
+        .collect();
+    // Half-ulp model: each fma of a slip sum rounds by at most half an ulp of its magnitude.
+    let scale = (0..n)
+        .map(|i| {
+            f64::from(free[i]).abs() + (0..n).map(|j| (g(i, j) * impulse[j]).abs()).sum::<f64>()
+        })
+        .fold(0.0, f64::max);
+    let floor = n as f64 * 0.5 * EPSILON * scale;
+    let stuck = slip[0].hypot(slip[1]);
+    let iterate =
+        |rows: &[CoulombDiskSolution]| f64::from(rows[0].slip[0]).hypot(f64::from(rows[0].slip[1]));
+    eprintln!(
+        "sticking pad: slip {stuck:e} (floor {floor:e}), PGS iterate {:e}; sliding slips {:?}",
+        iterate(&padded.1),
+        (1..4)
+            .map(|c| slip[2 * c].hypot(slip[2 * c + 1]))
+            .collect::<Vec<_>>()
+    );
+    assert!(stuck <= floor, "{stuck:e} > {floor:e}");
+    for c in 1..4 {
+        let (l, s) = (
+            [impulse[2 * c], impulse[2 * c + 1]],
+            [slip[2 * c], slip[2 * c + 1]],
+        );
+        assert!(l[0] * s[0] + l[1] * s[1] < 0.0);
+        assert!((l[0].hypot(l[1]) - caps[c] as f64).abs() <= 2.0 * EPSILON * caps[c] as f64);
+    }
+}
