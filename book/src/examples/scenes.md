@@ -96,6 +96,7 @@ Each scene adds its own invariants:
 | `gear_train` | RigidWorld | speed ratio within 0.2 % of the 20 to 1 tooth count; shafts lag <= 0.2 teeth; motor work = load work + kinetic energy within 2 % |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
+| `friction_race` | RigidWorld, 8 steps a frame at slow motion x3 | blocks with mu 0.35, 0.25, 0.15, 0.05 and a ball keep to s = g (sin a - mu cos a) t^2 / 2 and 5/7 g sin a t^2 / 2 down a 25 deg ramp within 0.28, 0.34, 0.38, 0.42 and 3.59 mm; on the flat each block's friction impulse is mu times the floor's normal impulse within 1.4 ppm; ball slip <= 7.7 mm/s; the mu 0.6 block creeps <= 0.130 mm; room to the rails. The limits are derived below |
 | `convex_pile` | RigidWorld + convex decomposition | pieces' volume within 5 % of the solid's; no solid more than 1 mm inside another at rest; all solids stay in the bin and stop |
 | `ragdoll_stairs` | RigidWorld | cones and hinges reach their limits and pass them by <= 1 deg; joint separation <= 1 mm; every figure comes to rest |
 | `walking_linkage` | RigidWorld | travel per crank turn within 5 % of the linkage geometry; axle height within 10 mm of it; loop gaps <= 1 mm |
@@ -373,6 +374,57 @@ Pit and heap are read to within 0.7 kg. The rest of the bed looks 3.7 kg emptier
 and the correction for settling, 5.3 kg, takes off more than that. Reading the same grains with
 cubes of 50, 60 and 80 mm gives 14, 14 and 9 % too little, so the size of the cube moves the
 result by about 5 points; the 40 mm of the scene gave 9 %. The limit of the check is 15 %.
+
+## Limits of the friction race
+
+`friction_race` steps the world 8 times a frame in slow motion x3, and the world takes 8 substeps
+of its own, so the bodies move in steps of `h = 1/5760 s`. Each contact point is a spring of
+`k = 1e5 N/m`. A block stands on its 4 corners and the ball on one point. The limits follow from
+these numbers, the slope `a = 25 deg`, `g`, the mass `m = 4 kg`, the ball's radius `R = 0.2 m` and
+each body's `mu`:
+
+- **Distance down the ramp.** Under constant acceleration, semi-implicit Euler runs `h v / 2`
+  ahead of the closed form. That is largest at the foot, where `v = sqrt(2 a_i s)`. A block also
+  settles `d = m g cos a / (4 k) = 0.089 mm` into the ramp, and that adds at most `2 mu d`:
+  - While the springs take up its weight, the block slides with less friction and gains at most
+    `mu d`.
+  - Friction at its base pitches it forward until the front corners carry `mu N` more than the
+    rear ones, which moves its centre `mu d` down the slope.
+
+  The ball settles `m g cos a / k = 0.36 mm` and rolls about a contact between `R - d` and `R`
+  from its centre. Rolling on `R - d` lowers its acceleration by 0.10 %, which is 3.2 mm at the
+  foot.
+
+| lane | lead `h v / 2` | settle (block) or rolling radius (ball) | limit |
+|---|---|---|---|
+| violet, mu 0.35 | 0.216 mm | 0.062 mm | 0.279 mm |
+| lime, mu 0.25 | 0.295 mm | 0.044 mm | 0.339 mm |
+| amber, mu 0.15 | 0.357 mm | 0.027 mm | 0.383 mm |
+| coral, mu 0.05 | 0.409 mm | 0.009 mm | 0.418 mm |
+| teal ball | 0.375 mm | 3.212 mm | 3.587 mm |
+
+- **Friction on the flat.** Once a block slides on the floor, the momentum it loses forward is the
+  friction impulse. The momentum the floor gives it upward, against gravity and through its
+  landing, is the normal impulse. Coulomb friction gives `dv_x = -mu (g T + dv_y)` over any stretch
+  `T` in which every contact slides, whatever the block does within it. The solver holds each
+  friction impulse within `1e-6` of its cap and stops solving the caps again once they change
+  by less than `1e-7` of the largest. With 4 corners, the ratio is `mu` within 1.4 ppm. The
+  stretch starts once the block's centre is 0.15 m past the end of the ramp. It ends at the
+  first frame in which a point of the block moves forward slower than 0.3 m/s. The violet
+  block, still rocking from its landing and stopping 0.45 m out, braked 38 % above `mu g`
+  over that stretch.
+- **Ball slip.** The scene reads the slip at the ball's lowest point, `R` from its centre. Rolling
+  about a contact up to `d` nearer the centre moves that point at `w d` for spin `w`. The largest
+  is `v d / (R - d) = 7.7 mm/s`, at the foot. The ball's settle into its spring, 20 mm/s at the
+  start, moves along the normal and is left out.
+- **Creep of the held block.** The mu 0.6 block, above `tan 25 deg = 0.47`, settles `d`. Holding
+  `m g sin a` pitches it and moves its centre `d tan a` down the slope. It slides at most `mu d`
+  before the springs carry enough of its weight for friction to hold it. Together that is
+  `d sqrt(1 + (tan a + mu)^2) = 0.130 mm`.
+
+Sideways drift and the energy rise in a frame are not checked: no limit follows from the theory,
+since the drift is round-off and the counted energy leaves out the springs' elastic energy. The
+runner's energy gain and the room to the rails stay.
 
 ## Adding a scene
 
