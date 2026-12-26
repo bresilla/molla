@@ -94,7 +94,7 @@ pub struct StrandProgram {
 }
 
 impl StrandProgram {
-    pub fn new(device: &wgpu::Device) -> Result<Self> {
+    pub fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Result<Self> {
         if device.limits().max_storage_buffers_per_shader_stage < 16
             || device.limits().max_bindings_per_bind_group < 18
         {
@@ -145,7 +145,7 @@ impl StrandProgram {
                     module: &shader,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache,
                 })
             })
             .collect();
@@ -426,7 +426,11 @@ pub struct StrandRigidProgram {
 }
 
 impl StrandRigidProgram {
-    pub fn new(device: &wgpu::Device, strands: &StrandProgram) -> Result<Self> {
+    pub fn new(
+        device: &wgpu::Device,
+        strands: &StrandProgram,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Result<Self> {
         if device.limits().max_storage_buffers_per_shader_stage < 16 + RIGID_STORAGE
             || device.limits().max_bind_groups < 2
         {
@@ -473,7 +477,7 @@ impl StrandRigidProgram {
                     module: &shader,
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache,
                 })
             })
             .collect();

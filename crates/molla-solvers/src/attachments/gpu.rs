@@ -60,7 +60,7 @@ struct Program {
     pipeline: wgpu::ComputePipeline,
 }
 impl Program {
-    fn new(device: &wgpu::Device) -> Result<Self> {
+    fn new(device: &wgpu::Device, cache: Option<&wgpu::PipelineCache>) -> Result<Self> {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("breakable attachments"),
             source: wgpu::ShaderSource::Wgsl(
@@ -77,7 +77,7 @@ impl Program {
             module: &module,
             entry_point: Some("advance"),
             compilation_options: Default::default(),
-            cache: None,
+            cache,
         });
         Ok(Self { pipeline })
     }

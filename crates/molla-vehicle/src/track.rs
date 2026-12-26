@@ -47,6 +47,22 @@ impl TrackMaterial {
         ]
     }
 
+    /// Longitudinal and lateral semi-axes of the friction ellipse under
+    /// `normal_load` on ground of friction `ground_friction`; zero for an
+    /// invalid material, load or ground friction.
+    pub fn caps(self, normal_load: f64, ground_friction: f64) -> [f64; 2] {
+        if !self.is_valid()
+            || !normal_load.is_finite()
+            || normal_load <= 0.0
+            || !ground_friction.is_finite()
+            || ground_friction <= 0.0
+        {
+            return [0.0; 2];
+        }
+        [self.longitudinal_friction, self.lateral_friction]
+            .map(|mu| mu.min(ground_friction) * normal_load)
+    }
+
     /// Tangential contact force from the sticking force `desired` and the belt
     /// slip velocity `slip`: `desired` while it lies inside the load-scaled
     /// friction ellipse, otherwise the point of the ellipse along `slip`.
@@ -57,17 +73,10 @@ impl TrackMaterial {
         normal_load: f64,
         ground_friction: f64,
     ) -> [f64; 2] {
-        if !self.is_valid()
-            || !normal_load.is_finite()
-            || normal_load <= 0.0
-            || !ground_friction.is_finite()
-            || ground_friction <= 0.0
-            || desired.iter().chain(&slip).any(|v| !v.is_finite())
-        {
+        if desired.iter().chain(&slip).any(|v| !v.is_finite()) {
             return [0.0; 2];
         }
-        let caps = [self.longitudinal_friction, self.lateral_friction]
-            .map(|mu| mu.min(ground_friction) * normal_load);
+        let caps = self.caps(normal_load, ground_friction);
         let norm = |v: [f64; 2]| {
             let v = [0, 1].map(|i| if caps[i] > 0.0 { v[i] } else { 0.0 });
             let n = (v[0] / caps[0].max(f64::MIN_POSITIVE))
@@ -156,6 +165,18 @@ mod tests {
         let [x, y] = material.limit([200.0, -9000.0], [0.0; 2], 100.0, 1.0);
         assert!(((x / 85.0).powi(2) + (y / 65.0).powi(2) - 1.0).abs() < 1e-12);
         assert!((x * -9000.0 - y * 200.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn ellipse_semi_axes_take_the_weaker_of_belt_and_ground() {
+        let material = TrackMaterial::default();
+        assert_eq!(material.caps(100.0, 1.0), [85.0, 65.0]);
+        assert_eq!(material.caps(100.0, 0.7), [70.0, 65.0]);
+        assert_eq!(material.caps(100.0, 0.5), [50.0, 50.0]);
+        assert_eq!(material.caps(0.0, 0.5), [0.0; 2]);
+        assert_eq!(material.caps(100.0, f64::NAN), [0.0; 2]);
+        let [x, y] = material.limit([900.0, 0.0], [1.0, 0.0], 100.0, 0.5);
+        assert!((x - 50.0).abs() < 1e-12 && y == 0.0, "{x} {y}");
     }
 
     #[test]

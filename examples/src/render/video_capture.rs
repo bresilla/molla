@@ -9,6 +9,9 @@ pub const WIDTH: u32 = 1920;
 pub const HEIGHT: u32 = 1080;
 pub const FPS: u32 = 30;
 
+/// Rendered pixels per movie pixel along each axis, filtered down after the frame resolves.
+const SUPERSAMPLE: u32 = 2;
+
 /// A submitted frame whose pixels are still being copied into `readback[buffer]`.
 struct Pending {
     buffer: usize,
@@ -23,96 +26,17 @@ struct Writer {
     thread: std::thread::JoinHandle<std::io::Result<()>>,
 }
 
-pub struct Capture {
-    pub ctx: egui::Context,
-    state: egui_wgpu::RenderState,
-    target: wgpu::Texture,
-    msaa: wgpu::TextureView,
-    depth: wgpu::TextureView,
-    readback: [wgpu::Buffer; 2],
-    pending: Option<Pending>,
+/// The H.264 file being encoded; dropped unfinished, it leaves nothing behind.
+struct Movie {
     writer: Option<Writer>,
     encoder: Child,
     temporary: PathBuf,
     destination: PathBuf,
-    pub frames: u64,
     finished: bool,
 }
 
-impl Capture {
-    #[allow(dead_code)]
-    pub fn new(destination: &Path) -> Result<Self> {
-        Self::new_with_title(destination, "Molla | Wood remembers")
-    }
-
-    pub fn new_with_title(destination: &Path, title: &str) -> Result<Self> {
-        if destination.exists() {
-            return Err(format!("output already exists: {}", destination.display()).into());
-        }
-        if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent)?;
-        }
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            flags: wgpu::InstanceFlags::default(),
-            backend_options: Default::default(),
-            memory_budget_thresholds: Default::default(),
-            display: None,
-        });
-        let state = pollster::block_on(egui_wgpu::RenderState::create(
-            &Default::default(),
-            &instance,
-            None,
-            egui_wgpu::RendererOptions {
-                msaa_samples: 4,
-                depth_stencil_format: Some(wgpu::TextureFormat::Depth24Plus),
-                ..Default::default()
-            },
-        ))?;
-        eprintln!("Video renderer: {:?}", state.adapter.get_info());
-        crate::render::studio::initialize(&state);
-        let size = wgpu::Extent3d {
-            width: WIDTH,
-            height: HEIGHT,
-            depth_or_array_layers: 1,
-        };
-        let texture = |format, samples, usage| {
-            state.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("showcase framebuffer"),
-                size,
-                mip_level_count: 1,
-                sample_count: samples,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage,
-                view_formats: &[],
-            })
-        };
-        let target = texture(
-            state.target_format,
-            1,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-        );
-        let msaa = texture(
-            state.target_format,
-            4,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let depth = texture(
-            wgpu::TextureFormat::Depth24Plus,
-            4,
-            wgpu::TextureUsages::RENDER_ATTACHMENT,
-        )
-        .create_view(&Default::default());
-        let readback = [0, 1].map(|_| {
-            state.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("showcase readback"),
-                size: u64::from(WIDTH * HEIGHT * 4),
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            })
-        });
+impl Movie {
+    fn new(destination: &Path, title: &str) -> Result<Self> {
         let temporary = destination.with_extension(format!("{}.partial.mp4", std::process::id()));
         let log = std::fs::File::create(destination.with_extension("ffmpeg.log"))?;
         let mut encoder = Command::new("ffmpeg")
@@ -169,41 +93,239 @@ impl Capture {
             }
             Ok(())
         });
+        Ok(Self {
+            writer: Some(Writer { frames, thread }),
+            encoder,
+            temporary,
+            destination: destination.into(),
+            finished: false,
+        })
+    }
+
+    fn finish(mut self, frames: u64) -> Result<()> {
+        if let Some(writer) = self.writer.take() {
+            drop(writer.frames);
+            writer
+                .thread
+                .join()
+                .map_err(|_| "video writer panicked")??;
+        }
+        let status = self.encoder.wait()?;
+        if !status.success() || frames == 0 {
+            return Err(format!("video encoder failed: {status}").into());
+        }
+        std::fs::hard_link(&self.temporary, &self.destination)?;
+        std::fs::remove_file(&self.temporary)?;
+        self.finished = true;
+        eprintln!(
+            "VIDEO {}: {} frames, {:.3} seconds, 1920x1080 at 30 fps",
+            self.destination.display(),
+            frames,
+            frames as f64 / FPS as f64
+        );
+        Ok(())
+    }
+}
+
+impl Drop for Movie {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.writer.take();
+            let _ = self.encoder.kill();
+            let _ = self.encoder.wait();
+            let _ = std::fs::remove_file(&self.temporary);
+        }
+    }
+}
+
+/// Fullscreen pass filtering the supersampled frame down to the movie size.
+struct Downsample {
+    pipeline: wgpu::RenderPipeline,
+    bindings: wgpu::BindGroup,
+}
+
+impl Downsample {
+    fn new(device: &wgpu::Device, source: &wgpu::TextureView, format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("frame downsample"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("downsample.wgsl").into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("frame downsample"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vertex"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fragment"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let bindings = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("supersampled frame"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            }],
+        });
+        Self { pipeline, bindings }
+    }
+
+    fn draw(&self, commands: &mut wgpu::CommandEncoder, target: &wgpu::TextureView) {
+        let mut pass = commands.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("frame downsample"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: target,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &self.bindings, &[]);
+        pass.draw(0..3, 0..1);
+    }
+}
+
+pub struct Capture {
+    pub ctx: egui::Context,
+    state: egui_wgpu::RenderState,
+    target: wgpu::Texture,
+    /// Supersampled frame the multisampled one resolves into.
+    resolved: wgpu::TextureView,
+    downsample: Downsample,
+    msaa: wgpu::TextureView,
+    depth: wgpu::TextureView,
+    readback: [wgpu::Buffer; 2],
+    pending: Option<Pending>,
+    movie: Option<Movie>,
+    pub frames: u64,
+}
+
+impl Capture {
+    #[allow(dead_code)]
+    pub fn new(destination: &Path) -> Result<Self> {
+        Self::new_with_title(destination, "Molla | Wood remembers")
+    }
+
+    pub fn new_with_title(destination: &Path, title: &str) -> Result<Self> {
+        if destination.exists() {
+            return Err(format!("output already exists: {}", destination.display()).into());
+        }
+        if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut capture = Self::stills()?;
+        capture.movie = Some(Movie::new(destination, title)?);
+        Ok(capture)
+    }
+
+    /// Renderer without a movie: frames go only to the still paths given to [`Self::frame`].
+    pub fn stills() -> Result<Self> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            flags: wgpu::InstanceFlags::default(),
+            backend_options: Default::default(),
+            memory_budget_thresholds: Default::default(),
+            display: None,
+        });
+        let state = pollster::block_on(egui_wgpu::RenderState::create(
+            &Default::default(),
+            &instance,
+            None,
+            egui_wgpu::RendererOptions {
+                msaa_samples: 4,
+                depth_stencil_format: Some(wgpu::TextureFormat::Depth24Plus),
+                ..Default::default()
+            },
+        ))?;
+        eprintln!("Video renderer: {:?}", state.adapter.get_info());
+        crate::render::studio::initialize(&state);
+        let large = SUPERSAMPLE;
+        let texture = |scale, format, samples, usage| {
+            state.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("showcase framebuffer"),
+                size: wgpu::Extent3d {
+                    width: WIDTH * scale,
+                    height: HEIGHT * scale,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: samples,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let attachment = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        let format = state.target_format;
+        let target = texture(1, format, 1, attachment | wgpu::TextureUsages::COPY_SRC);
+        let sampled = attachment | wgpu::TextureUsages::TEXTURE_BINDING;
+        let resolved = texture(large, format, 1, sampled).create_view(&Default::default());
+        let downsample = Downsample::new(&state.device, &resolved, format);
+        let msaa = texture(large, format, 4, attachment).create_view(&Default::default());
+        let depth = texture(large, wgpu::TextureFormat::Depth24Plus, 4, attachment)
+            .create_view(&Default::default());
+        let readback = [0, 1].map(|_| {
+            state.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("showcase readback"),
+                size: u64::from(WIDTH * HEIGHT * 4),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        });
         let ctx = egui::Context::default();
         ctx.set_visuals(egui::Visuals::dark());
         Ok(Self {
             ctx,
             state,
             target,
+            resolved,
+            downsample,
             msaa,
             depth,
             readback,
             pending: None,
-            writer: Some(Writer { frames, thread }),
-            encoder,
-            temporary,
-            destination: destination.into(),
+            movie: None,
             frames: 0,
-            finished: false,
         })
     }
 
     pub fn frame(&mut self, draw: impl FnMut(&mut egui::Ui), still: Option<&Path>) -> Result<()> {
-        let output = self.ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::vec2(WIDTH as f32, HEIGHT as f32),
-                )),
-                time: Some(self.frames as f64 / FPS as f64),
-                predicted_dt: 1.0 / FPS as f32,
-                ..Default::default()
-            },
-            draw,
-        );
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(WIDTH as f32, HEIGHT as f32),
+            )),
+            time: Some(self.frames as f64 / FPS as f64),
+            predicted_dt: 1.0 / FPS as f32,
+            ..Default::default()
+        };
+        input
+            .viewports
+            .entry(egui::ViewportId::ROOT)
+            .or_default()
+            .native_pixels_per_point = Some(SUPERSAMPLE as f32);
+        let output = self.ctx.run_ui(input, draw);
         let jobs = self.ctx.tessellate(output.shapes, output.pixels_per_point);
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [WIDTH, HEIGHT],
+            size_in_pixels: [WIDTH * SUPERSAMPLE, HEIGHT * SUPERSAMPLE],
             pixels_per_point: output.pixels_per_point,
         };
         let device = &self.state.device;
@@ -215,13 +337,12 @@ impl Capture {
         let mut commands = device.create_command_encoder(&Default::default());
         let mut buffers = renderer.update_buffers(device, queue, &mut commands, &jobs, &screen);
         {
-            let target = self.target.create_view(&Default::default());
             let mut pass = commands
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("showcase render"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: &self.msaa,
-                        resolve_target: Some(&target),
+                        resolve_target: Some(&self.resolved),
                         depth_slice: None,
                         ops: wgpu::Operations {
                             load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -241,6 +362,8 @@ impl Capture {
                 .forget_lifetime();
             renderer.render(&mut pass, &jobs, &screen);
         }
+        let target = self.target.create_view(&Default::default());
+        self.downsample.draw(&mut commands, &target);
         let buffer = (self.frames % 2) as usize;
         commands.copy_texture_to_buffer(
             self.target.as_image_copy(),
@@ -294,12 +417,15 @@ impl Capture {
         if let Some(path) = &frame.still {
             image::save_buffer(path, &rgba, WIDTH, HEIGHT, image::ColorType::Rgba8)?;
         }
-        self.writer
-            .as_ref()
-            .ok_or("closed video encoder")?
-            .frames
-            .send(rgba)
-            .map_err(|_| "video encoder input closed")?;
+        if let Some(movie) = &self.movie {
+            movie
+                .writer
+                .as_ref()
+                .ok_or("closed video encoder")?
+                .frames
+                .send(rgba)
+                .map_err(|_| "video encoder input closed")?;
+        }
         Ok(())
     }
 
@@ -307,34 +433,9 @@ impl Capture {
         if let Some(last) = self.pending.take() {
             self.deliver(last)?;
         }
-        if let Some(writer) = self.writer.take() {
-            drop(writer.frames);
-            writer.thread.join().map_err(|_| "video writer panicked")??;
-        }
-        let status = self.encoder.wait()?;
-        if !status.success() || self.frames == 0 {
-            return Err(format!("video encoder failed: {status}").into());
-        }
-        std::fs::hard_link(&self.temporary, &self.destination)?;
-        std::fs::remove_file(&self.temporary)?;
-        self.finished = true;
-        eprintln!(
-            "VIDEO {}: {} frames, {:.3} seconds, 1920x1080 at 30 fps",
-            self.destination.display(),
-            self.frames,
-            self.frames as f64 / FPS as f64
-        );
-        Ok(())
-    }
-}
-
-impl Drop for Capture {
-    fn drop(&mut self) {
-        if !self.finished {
-            self.writer.take();
-            let _ = self.encoder.kill();
-            let _ = self.encoder.wait();
-            let _ = std::fs::remove_file(&self.temporary);
+        match self.movie.take() {
+            Some(movie) => movie.finish(self.frames),
+            None => Ok(()),
         }
     }
 }

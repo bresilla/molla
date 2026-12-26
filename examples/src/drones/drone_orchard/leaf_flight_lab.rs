@@ -21,7 +21,7 @@ pub fn capture(args: &[String]) -> video_capture::Result<()> {
     }
     let still_air = args.iter().any(|s| s == "--still-air");
     let mixed = args.iter().any(|s| s == "--mixed-wind");
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let mut coefficients = Vec::new();
     let mut particles = Vec::new();
     let mut leaves = Vec::new();

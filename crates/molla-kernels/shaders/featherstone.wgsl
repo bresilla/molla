@@ -27,6 +27,7 @@ struct Uniforms {
     stable_motor_feedback: u32,
     external_scalar_bounds: u32,
     compensated_coordinates: u32, control_body_wrenches: u32, paired_rates: u32,
+    stop_iterations: u32,
 };
 
 const JOINT_PRISMATIC: u32 = 0u;
@@ -151,9 +152,13 @@ fn drive_torque(mode: u32, q: f32, qd: f32, kp: f32, kd: f32, pos_t: f32, vel_t:
 @group(5) @binding(4) var<storage, read> joint_muscle_torque: array<f32>;
 @group(5) @binding(5) var<storage, read> joint_armature: array<f32>;
 
+// Returns `value` through an XOR with a mask that is zero at runtime (the host rejects u32::MAX joints)
+// but unknown to the compiler, so no contraction or simplification crosses it.
+fn rounding_barrier(value: f32) -> f32 {
+    return bitcast<f32>(bitcast<u32>(value) ^ select(0u, 1u, uniforms.joint_count == 0xffffffffu));
+}
 fn coordinate_round(coord: u32, value: f32) -> f32 {
-    atomicStore(&coordinate_error[coord], bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&coordinate_error[coord]));
+    return rounding_barrier(value);
 }
 fn coordinate_sum(coord: u32, a: f32, b: f32) -> vec2<f32> {
     let sum = coordinate_round(coord, a + b);
@@ -352,16 +357,10 @@ fn transform_inverse(t: Transform) -> Transform {
 }
 
 struct PositionPair { high: vec3<f32>, low: vec3<f32> }
-override local_position_rounding: bool = false;
 var<workgroup> position_rounding_scratch: array<atomic<u32>,64>;
 var<private> position_rounding_lane: u32;
 fn position_round(child: u32, value: f32) -> f32 {
-    if local_position_rounding {
-        atomicStore(&position_rounding_scratch[position_rounding_lane], bitcast<u32>(value));
-        return bitcast<f32>(atomicAdd(&position_rounding_scratch[position_rounding_lane], 0u));
-    }
-    atomicStore(&position_error[4u * child + 3u], bitcast<u32>(value));
-    return bitcast<f32>(atomicLoad(&position_error[4u * child + 3u]));
+    return rounding_barrier(value);
 }
 fn position_sum(child: u32, a: f32, b: f32) -> vec2<f32> {
     let sum = position_round(child, a + b);
@@ -790,6 +789,7 @@ fn motor_coordinate(joint: u32, axis: u32) -> f32 {
     if kind == JOINT_PRISMATIC || kind == JOINT_REVOLUTE || kind == JOINT_CABLE {
         return joint_q[coord + axis];
     }
+    if !FREE_JOINTS && !MIXED_STOP_JOINTS { return 0.0; }
     var offset = coord;
     var angular_axis = axis;
     if kind == JOINT_FREE || kind == JOINT_DISTANCE || kind == JOINT_D6 {
@@ -800,7 +800,7 @@ fn motor_coordinate(joint: u32, axis: u32) -> f32 {
         return 0.0;
     }
     let rotation = vec4<f32>(joint_q[offset], joint_q[offset+1u], joint_q[offset+2u], joint_q[offset+3u]);
-    if kind==JOINT_D6 { return bounded_euler_xyz(rotation,joint_dof_offset[joint],false)[angular_axis]; }
+    if MIXED_STOP_JOINTS && kind==JOINT_D6 { return bounded_euler_xyz(rotation,joint_dof_offset[joint],false)[angular_axis]; }
     return quat_to_euler_xyz(rotation)[angular_axis];
 }
 
@@ -861,7 +861,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     var has_stops = false;
     var mixed_stops = false;
     for (var j = j_begin; j < j_end; j += 1u) {
-        if joint_type[j]==JOINT_BALL && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
+        if MIXED_STOP_JOINTS && joint_type[j]==JOINT_BALL && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let dof=joint_dof_offset[j];
             let fixed=motion_axis_point(j,0u) && motion_axis_point(j,1u) && motion_axis_point(j,2u);
             for (var axis=0u; axis<3u; axis++) {
@@ -869,13 +869,13 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                     || xyz_chart_finite(joint_limit_upper[dof+axis]) || xyz_chart_finite(joint_velocity_limit[dof+axis])));
             }
         }
-        if joint_type[j]==JOINT_DISTANCE && uniforms.rigorous_distance==1u
+        if MIXED_STOP_JOINTS && joint_type[j]==JOINT_DISTANCE && uniforms.rigorous_distance==1u
             && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let dof=joint_dof_offset[j];
             mixed_stops=mixed_stops || xyz_chart_finite(joint_limit_lower[dof]) || xyz_chart_finite(joint_limit_upper[dof]);
             for (var axis=0u; axis<6u; axis++) { mixed_stops=mixed_stops || xyz_chart_finite(joint_velocity_limit[dof+axis]); }
         }
-        if joint_type[j]==JOINT_D6 && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
+        if MIXED_STOP_JOINTS && joint_type[j]==JOINT_D6 && joint_enabled[j]!=0u && (body_flags[u32(joint_child[j])] & 3u)==0u {
             let count=d6_angular_lock_count(j);
             let dof=joint_dof_offset[j];
             for (var axis=0u; axis<6u; axis++) {
@@ -925,9 +925,11 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
     var q_dd_arr: StopScalars;
     var root_applied: array<f32,6>;
 
-    if uniforms.drift_only == 0u || has_stops
-        || (mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only) {
+    let run_dynamics = uniforms.drift_only == 0u || has_stops
+        || (mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only);
+
     // ── Pass 1 — FK + body kinematics + motion subspace ─────────
+    if run_dynamics {
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let parent = joint_parent[j];
@@ -992,7 +994,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 dof_active_arr[k][0u] = 1u;
             }
             n_dof = 1u;
-        } else if (jt == JOINT_BALL) {
+        } else if (MIXED_STOP_JOINTS && jt == JOINT_BALL) {
             let fixed=motion_axis_point(j,0u) && motion_axis_point(j,1u) && motion_axis_point(j,2u);
             if !fixed {
             s_lin[k][0u] = cross(ex, -p_jw); s_ang[k][0u] = ex; dof_active_arr[k][0u] = 1u;
@@ -1000,7 +1002,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             s_lin[k][2u] = cross(ez, -p_jw); s_ang[k][2u] = ez; dof_active_arr[k][2u] = 1u;
             }
             n_dof = 3u;
-        } else if (jt == JOINT_FREE || jt == JOINT_DISTANCE) {
+        } else if ((FREE_JOINTS || MIXED_STOP_JOINTS) && (jt == JOINT_FREE || jt == JOINT_DISTANCE)) {
             s_lin[k][0u] = ex; dof_active_arr[k][0u] = 1u;
             s_lin[k][1u] = ey; dof_active_arr[k][1u] = 1u;
             s_lin[k][2u] = ez; dof_active_arr[k][2u] = 1u;
@@ -1008,7 +1010,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             s_lin[k][4u] = cross(ey, -p_jw); s_ang[k][4u] = ey; dof_active_arr[k][4u] = 1u;
             s_lin[k][5u] = cross(ez, -p_jw); s_ang[k][5u] = ez; dof_active_arr[k][5u] = 1u;
             n_dof = 6u;
-        } else if (jt == JOINT_D6) {
+        } else if (MIXED_STOP_JOINTS && jt == JOINT_D6) {
             let angular_locks=d6_angular_lock_count(j);
             for (var d = 0u; d < 6u; d = d + 1u) {
                 let lo = joint_limit_lower[dof + d];
@@ -1093,7 +1095,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
         c_lin[k] = spatial_cross_lin(vi_l, vi_a, v_j_l, v_j_a);
         c_ang[k] = spatial_cross_ang(vi_l, vi_a, v_j_l, v_j_a);
-        if joint_enabled[j]!=0u && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
+        if (FREE_JOINTS || MIXED_STOP_JOINTS) && joint_enabled[j]!=0u && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
             let translation = ex * joint_qd[dof] + ey * joint_qd[dof+1u] + ez * joint_qd[dof+2u];
             c_lin[k] -= cross(v_j_a, translation);
         }
@@ -1128,8 +1130,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         p_lin[k] = bias_l - f_g_lin - f_ext_lin;
         p_ang[k] = bias_a - f_g_ang - f_ext_ang;
     }
+    }
 
     // ── Pass 2 — backward articulated-inertia accumulation ───────
+    if run_dynamics {
     for (var ki = 0u; ki < n; ki = ki + 1u) {
         let k = n - 1u - ki;
         let j = j_begin + k;
@@ -1227,77 +1231,8 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 has_armature = has_armature || (joint_armature[dof + d] > 0.0);
             }
             let isolated_free = !has_armature && n == 1u && parent < 0 && n_dof == 6u;
-            let isolated_ball = !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
-            if isolated_ball {
-                let child=u32(joint_child[j]);
-                fk_pair_rounding=true;
-                let rotation=root_motion_rotation(j);
-                let angular=root_pivot_inverse(j,rotation,root_motion_arm(j,rotation));
-                root_response_paired=true; root_response_slot=child;
-                for (var c=0u; c<3u; c++) {
-                    for (var r=0u; r<3u; r++) {
-                        if !(abs(angular.high[c][r])<=3.402823e38) { atomicOr(&stop_status,32u); return; }
-                        let enabled_axis=dof_active_arr[k][r]!=0u && dof_active_arr[k][c]!=0u;
-                        d_dense_inv[k][r*6u+c]=select(0.0,angular.high[c][r],enabled_axis);
-                        root_inverse_low[r*6u+c]=select(0.0,angular.low[c][r],enabled_axis);
-                    }
-                }
-                fk_pair_rounding=false;
-            } else if isolated_free {
-                let child = u32(joint_child[j]);
-                fk_pair_rounding=true;
-                let rotation=root_motion_rotation(j);
-                let inverse_motion=root_motion_inverse(j,rotation);
-                let arm=root_motion_arm(j,rotation);
-                root_response_paired=true; root_response_slot=child;
-                for (var c = 0u; c < 6u; c += 1u) {
-                    var axis=vec3<f32>(0.0); axis[c%3u]=1.0;
-                    var force=vec3<f32>(0.0); var torque=PositionPair(axis,vec3<f32>(0.0));
-                    if c<3u {
-                        force=axis;
-                        let moment=paired_cross(child,arm,PositionPair(force,vec3<f32>(0.0)));
-                        torque=PositionPair(-moment.high,-moment.low);
-                    }
-                    let angular=paired_matrix_pair_vector(child,inverse_motion,torque);
-                    let moment=paired_cross(child,angular,arm);
-                    let linear=position_add(child,PositionPair(force/body_mass[child],vec3<f32>(0.0)),PositionPair(-moment.high,-moment.low));
-                    for (var r = 0u; r < 3u; r += 1u) {
-                        d_dense_inv[k][r*6u+c] = linear.high[r];
-                        root_inverse_low[r*6u+c] = linear.low[r];
-                        d_dense_inv[k][(r+3u)*6u+c] = angular.high[r];
-                        root_inverse_low[(r+3u)*6u+c] = angular.low[r];
-                    }
-                }
-                fk_pair_rounding=false;
-                var any_locked = false;
-                for (var d = 0u; d < 6u; d++) { any_locked = any_locked || dof_active_arr[k][d] == 0u; }
-                if any_locked {
-                root_response_paired=false;
-                var locked: array<f32,36>;
-                let unrestricted = d_dense_inv[k];
-                for (var r = 0u; r < 6u; r++) {
-                    for (var c = 0u; c < 6u; c++) {
-                        if dof_active_arr[k][r] == 0u && dof_active_arr[k][c] == 0u { locked[r*6u+c] = unrestricted[r*6u+c]; }
-                    }
-                }
-                let inverse = joint_psd_inverse(locked,6u);
-                if !inverse.valid { atomicOr(&stop_status,32u); return; }
-                for (var r = 0u; r < 6u; r++) {
-                    for (var c = 0u; c < 6u; c++) {
-                        var correction = 0.0;
-                        for (var a = 0u; a < 6u; a++) {
-                            var column = 0.0;
-                            for (var b = 0u; b < 6u; b++) { column = fma(inverse.matrix[a*6u+b],unrestricted[b*6u+c],column); }
-                            correction = fma(unrestricted[r*6u+a],column,correction);
-                        }
-                        var value = unrestricted[r*6u+c]-correction;
-                        if dof_active_arr[k][r] == 0u || dof_active_arr[k][c] == 0u { value = 0.0; }
-                        if !(abs(value) <= 3.402823e38) { atomicOr(&stop_status,32u); return; }
-                        d_dense_inv[k][r*6u+c] = value;
-                    }
-                }
-                }
-            } else {
+            let isolated_ball = MIXED_STOP_JOINTS && !has_armature && n == 1u && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
+            if !isolated_ball && !isolated_free {
             var factor: array<f32, 36>;
             var positive = true;
             for (var r = 0u; r < n_dof; r += 1u) {
@@ -1396,8 +1331,97 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
         }
     }
+    }
+
+    // ── Pass 2b — isolated root inverse ──────────────────────────
+    if ISOLATED_ROOT_JOINTS && run_dynamics && n == 1u {
+        let k = 0u;
+        let j = j_begin;
+        let parent = joint_parent[j];
+        let n_dof = n_dof_arr[k];
+        let dof = joint_dof_offset[j];
+        if joint_type[j] != JOINT_FIXED && n_dof > 1u {
+            var has_armature = false;
+            for (var d = 0u; d < n_dof; d = d + 1u) {
+                has_armature = has_armature || (joint_armature[dof + d] > 0.0);
+            }
+            let isolated_free = !has_armature && parent < 0 && n_dof == 6u;
+            let isolated_ball = !has_armature && parent < 0 && joint_type[j]==JOINT_BALL && n_dof==3u;
+            if isolated_ball {
+                let child=u32(joint_child[j]);
+                fk_pair_rounding=true;
+                let rotation=root_motion_rotation(j);
+                let angular=root_pivot_inverse(j,rotation,root_motion_arm(j,rotation));
+                root_response_paired=true; root_response_slot=child;
+                for (var c=0u; c<3u; c++) {
+                    for (var r=0u; r<3u; r++) {
+                        if !(abs(angular.high[c][r])<=3.402823e38) { atomicOr(&stop_status,32u); return; }
+                        let enabled_axis=dof_active_arr[k][r]!=0u && dof_active_arr[k][c]!=0u;
+                        d_dense_inv[k][r*6u+c]=select(0.0,angular.high[c][r],enabled_axis);
+                        root_inverse_low[r*6u+c]=select(0.0,angular.low[c][r],enabled_axis);
+                    }
+                }
+                fk_pair_rounding=false;
+            } else if isolated_free {
+                let child = u32(joint_child[j]);
+                fk_pair_rounding=true;
+                let rotation=root_motion_rotation(j);
+                let inverse_motion=root_motion_inverse(j,rotation);
+                let arm=root_motion_arm(j,rotation);
+                root_response_paired=true; root_response_slot=child;
+                for (var c = 0u; c < 6u; c += 1u) {
+                    var axis=vec3<f32>(0.0); axis[c%3u]=1.0;
+                    var force=vec3<f32>(0.0); var torque=PositionPair(axis,vec3<f32>(0.0));
+                    if c<3u {
+                        force=axis;
+                        let moment=paired_cross(child,arm,PositionPair(force,vec3<f32>(0.0)));
+                        torque=PositionPair(-moment.high,-moment.low);
+                    }
+                    let angular=paired_matrix_pair_vector(child,inverse_motion,torque);
+                    let moment=paired_cross(child,angular,arm);
+                    let linear=position_add(child,PositionPair(force/body_mass[child],vec3<f32>(0.0)),PositionPair(-moment.high,-moment.low));
+                    for (var r = 0u; r < 3u; r += 1u) {
+                        d_dense_inv[k][r*6u+c] = linear.high[r];
+                        root_inverse_low[r*6u+c] = linear.low[r];
+                        d_dense_inv[k][(r+3u)*6u+c] = angular.high[r];
+                        root_inverse_low[(r+3u)*6u+c] = angular.low[r];
+                    }
+                }
+                fk_pair_rounding=false;
+                var any_locked = false;
+                for (var d = 0u; d < 6u; d++) { any_locked = any_locked || dof_active_arr[k][d] == 0u; }
+                if any_locked {
+                root_response_paired=false;
+                var locked: array<f32,36>;
+                let unrestricted = d_dense_inv[k];
+                for (var r = 0u; r < 6u; r++) {
+                    for (var c = 0u; c < 6u; c++) {
+                        if dof_active_arr[k][r] == 0u && dof_active_arr[k][c] == 0u { locked[r*6u+c] = unrestricted[r*6u+c]; }
+                    }
+                }
+                let inverse = joint_psd_inverse(locked,6u);
+                if !inverse.valid { atomicOr(&stop_status,32u); return; }
+                for (var r = 0u; r < 6u; r++) {
+                    for (var c = 0u; c < 6u; c++) {
+                        var correction = 0.0;
+                        for (var a = 0u; a < 6u; a++) {
+                            var column = 0.0;
+                            for (var b = 0u; b < 6u; b++) { column = fma(inverse.matrix[a*6u+b],unrestricted[b*6u+c],column); }
+                            correction = fma(unrestricted[r*6u+a],column,correction);
+                        }
+                        var value = unrestricted[r*6u+c]-correction;
+                        if dof_active_arr[k][r] == 0u || dof_active_arr[k][c] == 0u { value = 0.0; }
+                        if !(abs(value) <= 3.402823e38) { atomicOr(&stop_status,32u); return; }
+                        d_dense_inv[k][r*6u+c] = value;
+                    }
+                }
+                }
+            }
+        }
+    }
 
     // ── Pass 3 — forward acceleration solve + integrate ─────────
+    if run_dynamics {
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let child = u32(joint_child[j]);
@@ -1456,7 +1480,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
         }
     }
 
-        if uniforms.drift_only == 0u && n == 1u
+        if ISOLATED_ROOT_JOINTS && uniforms.drift_only == 0u && n == 1u
             && joint_parent[j_begin] < 0 && (n_dof_arr[0] == 6u || (joint_type[j_begin]==JOINT_BALL && n_dof_arr[0]==3u)) {
             let ball=joint_type[j_begin]==JOINT_BALL;
             var unrestricted = true;
@@ -1512,7 +1536,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 fk_pair_rounding=false;
             }
         }
+    }
 
+    // ── Pass 4 — joint drives, feedback and compliance ──────────
+    if run_dynamics {
         if uniforms.drift_only==0u && !prepare_drive_locks(j_begin,n,&n_dof_arr,&s_lin,&s_ang,&u_lin,&u_ang,&d_dense_inv) {
             atomicOr(&stop_status,32u);
             return;
@@ -1527,8 +1554,8 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             atomicOr(&stop_status, 32u);
             return;
         }
-        if uniforms.drift_only == 0u && uniforms.stable_motor_feedback != 0u
-            && !react_velocity_feedback(j_begin, n, &n_dof_arr, &s_lin, &s_ang, &u_lin, &u_ang, &d_dense_inv, &q_dd_arr) {
+        if uniforms.drift_only == 0u
+            && !solve_joint_drives(j_begin, n, &n_dof_arr, &s_lin, &s_ang, &u_lin, &u_ang, &d_dense_inv, &q_dd_arr) {
             atomicOr(&stop_status, 32u);
             return;
         }
@@ -1537,6 +1564,10 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 for (var d = 0u; d < n_dof_arr[k]; d += 1u) { q_dd_arr[k][d] = 0.0; }
             }
         }
+    }
+
+    // ── Pass 5 — joint stops ─────────────────────────────────────
+    if run_dynamics {
         if mixed_stops && uniforms.external_scalar_bounds==0u && !position_only && !refresh_only
             && !react_mixed_stops(j_begin,n,&n_dof_arr,&s_lin,&s_ang,&u_lin,&u_ang,&d_dense_inv,&q_dd_arr) {
             atomicOr(&stop_status,32u); return;
@@ -1632,7 +1663,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 joint_q[coord + dd] = q_clamped;
                 if (!position_only && (q_pred <= lo || q_pred >= hi)) { coordinate_reset(coord + dd); }
             }
-        } else if (jt == JOINT_BALL) {
+        } else if (MIXED_STOP_JOINTS && jt == JOINT_BALL) {
             var omega = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
             for (var d=0u; d<3u; d++) { omega[d]=rate_integrate(j,k,d,q_dd_arr[k][d]); }
             for (var d = 0u; d < 3u; d += 1u) { predicted_rate[d] = omega[d]; }
@@ -1655,7 +1686,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
                 coordinate_rotation_point_set(j,0u);
                 for (var d=0u; d<3u; d++) { joint_qd[dof+d]=0.0; }
             }
-        } else if (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6) {
+        } else if ((FREE_JOINTS || MIXED_STOP_JOINTS) && (jt == JOINT_FREE || jt == JOINT_DISTANCE || jt == JOINT_D6)) {
             var v = vec3<f32>(joint_qd[dof], joint_qd[dof+1u], joint_qd[dof+2u]);
             var omega = vec3<f32>(joint_qd[dof+3u], joint_qd[dof+4u], joint_qd[dof+5u]);
             for (var d=0u; d<3u; d++) {
@@ -1696,7 +1727,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             joint_qd[dof+5u] = omega.z;
 
             // Project radial bounds in standalone position-clamp mode.
-            if (jt == JOINT_DISTANCE && !position_only && !local_scalar_bounds && uniforms.rigorous_distance==0u) {
+            if (MIXED_STOP_JOINTS && jt == JOINT_DISTANCE && !position_only && !local_scalar_bounds && uniforms.rigorous_distance==0u) {
                 let lo = joint_limit_lower[dof];
                 let hi = joint_limit_upper[dof];
                 let lo_finite = (lo == lo) && (abs(lo) < 1e30);
@@ -1730,7 +1761,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
             }
 
             // Project D6 translation and intrinsic XYZ angular bounds.
-            if (jt == JOINT_D6 && !position_only) {
+            if (MIXED_STOP_JOINTS && jt == JOINT_D6 && !position_only) {
                 for (var d = 0u; d < 3u; d = d + 1u) {
                     let lo = joint_limit_lower[dof + d];
                     let hi = joint_limit_upper[dof + d];
@@ -1830,7 +1861,7 @@ fn featherstone_step(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(loc
 
     }
 
-    // Reconstruct body poses and world COM velocities.
+    // ── Reconstruct body poses and world COM velocities
     for (var k = 0u; k < n; k = k + 1u) {
         let j = j_begin + k;
         let parent = joint_parent[j];

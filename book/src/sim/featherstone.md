@@ -117,6 +117,14 @@ they return an error for the others.
 | `SymplecticEuler` | one Euler evaluation plus a quasi-Newton momentum solve | 1 |
 | `ImplicitGyroscopic` | one forward-dynamics evaluation plus a Newton solve on the velocity products | 1 |
 
+In a `RigidWorld` with momentum transport, a floating articulation whose
+end rates the stops, contacts or runtime corrections changed moves its
+centre of mass by its end momentum, as the corrections move its joints.
+Under RK4, an articulation the corrections leave alone moves along the
+stages. A block resting on the ground keeps its speed under 1e-13 m/s
+after 480 steps under all four integrators, with contacts solved in each
+stage or deferred to the common solve.
+
 ### Cost
 
 Cost per step: release build, median of 20000 steps after 200 warm-up
@@ -599,7 +607,15 @@ spatial-matrix operations live as inline helpers using `vec4<f32>` and
 and writes the next-step `joint_q`, `joint_qd`, `body_q`, `body_qd`
 into `state_out`. The CPU and GPU paths agree to roundoff on every
 joint type — verified by the parity tests in
-`tests/featherstone_gpu_parity*.rs`.
+`tests/featherstone_gpu_parity*.rs` — with one known exception:
+
+- A ball joint whose three axes are all limited, hitting its limits fast, can trail the CPU. In
+  `tests/featherstone_joint_shape_gpu.rs` a ball with limits (±0.2, ±0.15, ±0.25) rad and start rate
+  (6, −5, 9) rad/s in a chain of 31 limited revolutes ends 6.18e-3 rad from the CPU after 40 steps
+  at 1/240 s, where f32 rounding of the start moves the CPU result by under 1e-5. The compiled-out
+  and full GPU modules agree bit for bit, so the gap is between the GPU and CPU ball-limit solves.
+  `one_ball_among_revolutes_matches_cpu` stays ignored, and `make test-featherstone-shapes-gpu`
+  skips it, until they agree.
 
 The Stage 42 v3 GPU path also runs a **muscle kernel pre-pass**
 (`MuscleKernel::dispatch_torque_sum`) that fills a per-DoF muscle

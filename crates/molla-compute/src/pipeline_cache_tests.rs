@@ -1,15 +1,34 @@
-use crate::{Engine, PipelineCacheSnapshot};
+use crate::{AdapterInfo, Engine};
 
 #[test]
-fn cpu_engine_rejects_compiler_cache_without_side_effects() {
+fn compiler_cache_api_is_inert_without_the_feature() {
     let mut engine = Engine::new_cpu();
-    assert!(engine.enable_pipeline_cache(None).is_err());
+    // SAFETY: no bytes are supplied.
+    assert!(!unsafe { engine.load_pipeline_cache(None) }.unwrap());
+    // SAFETY: arbitrary bytes are never read without a device that has the feature.
+    assert!(!unsafe { engine.load_pipeline_cache(Some(&[1, 2, 3])) }.unwrap());
     assert!(engine.pipeline_cache().is_none());
-    assert!(engine.pipeline_cache_snapshot().is_err());
+    assert!(engine.pipeline_cache_data().unwrap().is_empty());
     engine.disable_pipeline_cache();
+    assert!(engine.pipeline_cache_data().unwrap().is_empty());
     fn send_sync<T: Send + Sync>() {}
-    send_sync::<PipelineCacheSnapshot>();
     send_sync::<Engine>();
+}
+
+#[test]
+fn adapter_cache_key_is_file_name_safe_and_driver_specific() {
+    let info = AdapterInfo {
+        vendor: 0x10de,
+        name: "NVIDIA GeForce RTX 4090".into(),
+        backend: "Vulkan".into(),
+        is_software: false,
+        driver: "NVIDIA".into(),
+        driver_info: "580.95.05".into(),
+    };
+    assert_eq!(info.cache_key(), "Vulkan-10de-NVIDIA_GeForce_RTX_4090-580.95.05");
+    let mut other = info.clone();
+    other.driver_info = "590.1 /beta".into();
+    assert_eq!(other.cache_key(), "Vulkan-10de-NVIDIA_GeForce_RTX_4090-590.1__beta");
 }
 
 fn dispatch(engine: &Engine, factor: u32, addend: u32) -> Vec<u32> {
@@ -89,34 +108,29 @@ fn dispatch(engine: &Engine, factor: u32, addend: u32) -> Vec<u32> {
 
 #[test]
 #[ignore = "requires real GPU with PIPELINE_CACHE"]
-fn pipeline_cache_snapshots_preserve_outputs_variants_and_device_lifecycle() {
-    let mut plain = Engine::new_gpu().unwrap();
-    assert!(!plain.adapter_info().unwrap().is_software);
-    assert!(plain.pipeline_cache_snapshot().unwrap().is_none());
-    assert!(plain.enable_pipeline_cache(None).is_err());
-    assert!(plain.pipeline_cache().is_none());
-    let expected = dispatch(&plain, 7, 13);
-    assert_eq!(expected, (0..17).map(|i| 7 * i + 13).collect::<Vec<_>>());
-    drop(plain);
-
-    let mut first = Engine::new_gpu_with_features(wgpu::Features::PIPELINE_CACHE).unwrap();
+fn pipeline_cache_data_preserves_outputs_variants_and_device_lifecycle() {
+    let mut first = Engine::new_gpu().unwrap();
+    assert!(!first.adapter_info().unwrap().is_software);
     assert!(first.pipeline_cache().is_none());
-    first.enable_pipeline_cache(None).unwrap();
+    assert!(first.pipeline_cache_data().unwrap().is_empty());
+    let expected = dispatch(&first, 7, 13);
+    assert_eq!(expected, (0..17).map(|i| 7 * i + 13).collect::<Vec<_>>());
+    // SAFETY: no bytes are supplied.
+    assert!(unsafe { first.load_pipeline_cache(None) }.unwrap());
     assert_eq!(dispatch(&first, 7, 13), expected);
-    let saved = first.pipeline_cache_snapshot().unwrap().unwrap();
-    assert!(!saved.as_bytes().is_empty());
+    let saved = first.pipeline_cache_data().unwrap();
+    assert!(!saved.is_empty());
     first.clear_gpu_program_cache();
     assert!(first.pipeline_cache().is_some());
     first.destroy_device().unwrap();
-    assert!(first.pipeline_cache_snapshot().is_err());
-    assert!(first.enable_pipeline_cache(Some(&saved)).is_err());
+    assert!(first.pipeline_cache_data().is_err());
+    // SAFETY: the bytes come from pipeline_cache_data above.
+    assert!(unsafe { first.load_pipeline_cache(Some(&saved)) }.is_err());
     drop(first);
 
-    // These unmodified bytes are from get_data above.
-    let imported =
-        unsafe { PipelineCacheSnapshot::from_persisted_bytes(saved.as_bytes().to_vec()) };
-    let mut second = Engine::new_gpu_with_features(wgpu::Features::PIPELINE_CACHE).unwrap();
-    second.enable_pipeline_cache(Some(&imported)).unwrap();
+    let mut second = Engine::new_gpu().unwrap();
+    // SAFETY: the bytes come from pipeline_cache_data above.
+    assert!(unsafe { second.load_pipeline_cache(Some(&saved)) }.unwrap());
     assert_eq!(dispatch(&second, 7, 13), expected);
     assert_eq!(
         dispatch(&second, 19, 13),
@@ -126,16 +140,17 @@ fn pipeline_cache_snapshots_preserve_outputs_variants_and_device_lifecycle() {
         dispatch(&second, 7, 29),
         (0..17).map(|i| 7 * i + 29).collect::<Vec<_>>()
     );
-    let renewed = second.pipeline_cache_snapshot().unwrap().unwrap();
+    let renewed = second.pipeline_cache_data().unwrap();
     second.disable_pipeline_cache();
     assert!(second.pipeline_cache().is_none());
-    assert!(second.pipeline_cache_snapshot().unwrap().is_none());
+    assert!(second.pipeline_cache_data().unwrap().is_empty());
     assert_eq!(dispatch(&second, 7, 13), expected);
-    second.enable_pipeline_cache(Some(&renewed)).unwrap();
+    // SAFETY: the bytes come from pipeline_cache_data above.
+    assert!(unsafe { second.load_pipeline_cache(Some(&renewed)) }.unwrap());
     assert_eq!(dispatch(&second, 7, 13), expected);
     eprintln!(
-        "compiler cache snapshot bytes={}, renewed={}; outputs exact; no cache-hit claim",
-        saved.as_bytes().len(),
-        renewed.as_bytes().len()
+        "compiler cache data bytes={}, renewed={}; outputs exact",
+        saved.len(),
+        renewed.len()
     );
 }

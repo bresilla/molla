@@ -11,7 +11,7 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "sensor_rover",
-    about: "Rover on a loop through a cluttered yard; GPU camera (RGB, depth, ids) and 16-beam LiDAR read the live state.",
+    about: "A rover circles a cluttered yard while its camera and laser scanner watch the falling objects.",
     look_for: "the camera panels turn with the rover and show the falling and rolling bodies; depth brightens with range, every body keeps one segmentation colour, and the LiDAR rings, coloured by range, wrap around the obstacles beside the rover.",
     view: View::Orbit {
         start: camera([0.0, 0.3, 0.0], 10.5, 0.5, 0.55),
@@ -217,7 +217,7 @@ fn linear(c: Color32) -> Vec3 {
 }
 
 fn sensors(world: &RigidWorld) -> Result<Sensors> {
-    let engine = Engine::new_gpu()?;
+    let engine = crate::harness::gpu::cached(Engine::new_gpu()?)?;
     let model = world.scene.model();
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let colours: Vec<Vec3> = (0..scene.shape_id_count())

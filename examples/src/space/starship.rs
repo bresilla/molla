@@ -312,7 +312,7 @@ fn paint_hud(
                 .corner_radius(CornerRadius::same(8))
                 .inner_margin(Margin::symmetric(14, 10))
                 .show(ui, |ui| {
-                    ui.set_min_width(410.0);
+                    ui.set_min_width(500.0);
                     ui.label(
                         RichText::new("MOLLA · FULL-SCALE STARSHIP + SUPER HEAVY (39 RAPTORS)")
                             .strong()

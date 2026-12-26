@@ -1,4 +1,5 @@
 use super::branch::Branch;
+use crate::harness::Canvas;
 use crate::render::draw::{self, Camera, Surface, Triangle};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_geometry::convex_cut::FaceOrigin;
@@ -47,7 +48,8 @@ fn bark_frames(model: &StrandModel) -> Vec<Bark> {
             };
             let (bottom, top) = (radial(true), radial(false));
             let z = vertices.iter().map(|p| p.z);
-            let length = z.clone().fold(f64::NEG_INFINITY, f64::max) - z.fold(f64::INFINITY, f64::min);
+            let length =
+                z.clone().fold(f64::NEG_INFINITY, f64::max) - z.fold(f64::INFINITY, f64::min);
             let radius = (0.5 * (bottom + top)).max(1e-4);
             let wraps = layout::bark_wraps(radius);
             Bark {
@@ -86,7 +88,9 @@ fn bark_frames(model: &StrandModel) -> Vec<Bark> {
 fn bark_surface(fiber: &Fiber, bark: &Bark, p: [Vec3; 3]) -> Surface {
     let pose = &fiber.motion.pose;
     let local = p.map(|w| pose.inverse_transform_point(w));
-    let face = (local[1] - local[0]).cross(local[2] - local[0]).normalize_or_zero();
+    let face = (local[1] - local[0])
+        .cross(local[2] - local[0])
+        .normalize_or_zero();
     if face.z.abs() > 0.7 {
         let normal = pose.rotation * face;
         return Surface {
@@ -183,7 +187,16 @@ pub fn paint_foliage(
     state: &mut Interaction,
     foliage: Vec<Triangle>,
 ) -> Option<Action> {
-    paint_scene(ui, model, camera, state, false, false, false, (foliage, Vec::new()))
+    paint_scene(
+        ui,
+        model,
+        camera,
+        state,
+        false,
+        false,
+        false,
+        (foliage, Vec::new()),
+    )
 }
 
 pub fn paint_cinematic(
@@ -215,7 +228,16 @@ pub fn paint_cinematic_leaves(
         tool: Tool::Orbit,
         ..Default::default()
     };
-    paint_scene(ui, model, camera, &mut state, false, false, false, (foliage, leaves));
+    paint_scene(
+        ui,
+        model,
+        camera,
+        &mut state,
+        false,
+        false,
+        false,
+        (foliage, leaves),
+    );
 }
 
 fn paint_scene(
@@ -326,7 +348,7 @@ fn paint_scene(
             egui::Align2::LEFT_TOP,
             "FINITE FIBER VOLUMES  /  EXACT CUT FACES",
             egui::FontId::monospace(12.0),
-            Color32::from_gray(180),
+            Color32::WHITE,
         );
         painter.text(
             rect.left_bottom() + egui::vec2(18.0, -18.0),
@@ -337,7 +359,7 @@ fn paint_scene(
                 "CLICK: CUT / BREAK AT HIT   /   RIGHT DRAG: ORBIT   /   SCROLL: ZOOM"
             },
             egui::FontId::monospace(11.0),
-            Color32::from_gray(150),
+            Color32::WHITE,
         );
     }
     action
@@ -415,20 +437,20 @@ pub fn wood(model: &StrandModel, stand: bool) -> Vec<Triangle> {
         .find(|f| f.pin.is_some())
         .map(|f| f.center());
     if let Some(root) = root.filter(|_| stand) {
-        draw::tube(
-            &mut triangles,
+        let mut stand = Canvas::default();
+        stand.cylinder(
             Vec3::new(-1.24, 0.0, root.z),
             Vec3::new(-1.24, root.y, root.z),
             0.055,
             Color32::from_rgb(95, 110, 130),
         );
-        draw::tube(
-            &mut triangles,
+        stand.cylinder(
             Vec3::new(-1.24, root.y, root.z),
             root,
             0.07,
             Color32::from_rgb(95, 110, 130),
         );
+        triangles.append(&mut stand.triangles);
     }
     triangles
 }
@@ -448,9 +470,13 @@ mod tests {
             .into_iter()
             .map(|id| {
                 let pose = Transform::new(Vec3::Z * (length * (id as f64 + 0.5)), Quat::IDENTITY);
-                let mut f =
-                    Fiber::new(id, ConvexCell::prism(radius, length, 8).unwrap(), 650.0, pose)
-                        .unwrap();
+                let mut f = Fiber::new(
+                    id,
+                    ConvexCell::prism(radius, length, 8).unwrap(),
+                    650.0,
+                    pose,
+                )
+                .unwrap();
                 if id == 0 {
                     f.pin = Some(Pin {
                         local_point: Vec3::ZERO,
@@ -476,7 +502,10 @@ mod tests {
         assert!((barks[0].thinness - layout::bark_thinness(radius)).abs() < 1e-12);
         let boundary = Vec3::new(radius, 0.0, length);
         let along = |i: usize| {
-            let local = model.fibers()[i].motion.pose.inverse_transform_point(boundary);
+            let local = model.fibers()[i]
+                .motion
+                .pose
+                .inverse_transform_point(boundary);
             barks[i].offset + local.z * barks[i].along
         };
         assert!((along(0) - along(1)).abs() < 1e-9);
@@ -488,7 +517,8 @@ mod tests {
         });
         let surface = bark_surface(f, &barks[0], ring);
         let u = surface.uv.map(|uv| uv[0]);
-        let span = u.iter().copied().fold(f32::MIN, f32::max) - u.iter().copied().fold(f32::MAX, f32::min);
+        let span =
+            u.iter().copied().fold(f32::MIN, f32::max) - u.iter().copied().fold(f32::MAX, f32::min);
         assert!(span < 0.05, "seam span {span}");
         for (n, p) in surface.normals.iter().zip(ring) {
             let radial = (p - f.center()).with_z(0.0).normalize();
