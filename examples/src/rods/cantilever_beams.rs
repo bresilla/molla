@@ -146,7 +146,7 @@ impl Scene for Beams {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(-0.06, 0.5 * HEIGHT + 0.12, 0.0)),
             Vec3::new(0.06, 0.5 * HEIGHT + 0.12, 2.5 * SPACING + 0.02),
-            palette::STEEL,
+            palette::VIOLET,
         );
         for (k, beam) in self.beams.iter().enumerate() {
             let colour = palette::mix(palette::CORAL, palette::SKY, k as f64 / 4.0);

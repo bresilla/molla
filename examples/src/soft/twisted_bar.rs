@@ -241,7 +241,7 @@ impl Scene for TwistedBar {
         canvas.cuboid(
             Transform::from_translation(Vec3::Y * (TOP + 0.028)),
             plate,
-            palette::STEEL,
+            palette::TEAL,
         );
         for side in [-1.0, 1.0] {
             let x = side * 0.45;
@@ -271,7 +271,7 @@ impl Scene for TwistedBar {
         canvas.cuboid(
             Transform::new(Vec3::Y * y, Quat::from_rotation_y(twist)),
             plate,
-            palette::STEEL,
+            palette::TEAL,
         );
         canvas.cylinder(Vec3::ZERO, Vec3::Y * y, 0.03, palette::STEEL);
         canvas.text(match self.released {
