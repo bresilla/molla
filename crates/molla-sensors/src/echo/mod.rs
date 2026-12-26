@@ -10,6 +10,7 @@
 pub mod beam;
 pub mod material;
 pub mod medium;
+pub mod patch;
 pub mod query;
 pub mod scatter;
 

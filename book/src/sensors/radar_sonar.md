@@ -20,8 +20,19 @@ models then build their own signal from those echoes.
   neighbouring tubes on the same shape) and the quadratic term of the
   spherical wavefront. It is weighted by `sqrt(reflectance) exp(-g/2)`
   with the Ament roughness `g = (4 pi h cos / lambda)^2`.
-  - The diffuse part follows Lambert's law `sigma0 = mu cos^2` with a
-    hashed random phase, which gives fully developed speckle.
+  - The diffuse part follows Lambert's law `sigma0 = mu cos^2`, summed over
+    a lattice of surface patches (`echo::patch`), each with a random phase
+    hashed from the sensor's seed, the shape and the patch.
+    - The lattice lies in body coordinates, about one patch per range cell of
+      a tube, its width a power of two in metres. Static shapes and
+      deformable layers use world coordinates.
+    - Each patch adds the phase of its own path length, so a still scene
+      repeats bit for bit, the echo of a rigid target turns by `-4 pi dR /
+      lambda` as its range changes, and the speckle of a target `D` wide fades
+      as the view turns by `lambda / (2 D)`.
+    - The mean power is Lambert's and the power is exponentially distributed
+      over places and seeds: fully developed speckle.
+    - The pattern is drawn anew where the width steps to the next power of two.
   - An echo's amplitude satisfies `|a|^2 = gain^2 sigma / (4 pi R^4)` times
     absorption, with carrier phase `exp(-j 4 pi R / lambda)`.
   - Each echo also carries its diffuse part, its first moment in range and
@@ -94,7 +105,7 @@ sound speed reads ranges scaled by `c_assumed / c`.
   degrees).
   - Each beam is a bundle of tube columns weighted by the vertical pattern.
   - A ping gives a beams by range-bins `SonarImage` of coherent sums, with
-    speckle from the diffuse phases and shadows behind objects.
+    speckle from the surface patches and shadows behind objects.
 - **Side scan** (`sonar::SideScan`): two fans looking port and starboard,
   tilted down by the depression angle, giving one line of levels per side
   per ping and a waterfall.
@@ -133,7 +144,12 @@ The CPU lane runs the `echo::`, `radar::` and `sonar::` unit tests with
   - received power against the radar equation;
   - Doppler against `2 v f / c`;
   - range and angle resolution: targets closer than one cell merge and
-    farther ones split.
+    farther ones split;
+  - that a still scene repeats bit for bit without thermal noise;
+  - rough-plate echoes over 900 places: Lambert's mean power, exponentially
+    distributed;
+  - that speckle turns with range and fades with the angle of view, as the
+    aperture's `sinc` gives.
 - `echo_sonar` checks:
   - an ultrasonic wall at its range and image-source level;
   - the level of a turned smooth wall against the two-way beam pattern,
@@ -144,6 +160,7 @@ The CPU lane runs the `echo::`, `radar::` and `sonar::` unit tests with
   - an imaging fan and a side scan of a box on a seabed, with the box
     face, its shadow and speckle statistics;
   - that a smooth wall leaves no envelope tail past its pulse;
+  - that pings of a still scene repeat their echoes bit for bit;
   - that sonars pinged together in one batch match each pinged alone, and
     match their world pinged on its own.
 - `echo_gpu` checks:

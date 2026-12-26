@@ -1,5 +1,5 @@
 //! Echo of each ray tube: physical optics over the tube footprint for the
-//! coherent part, Lambert's law with a random phase for the diffuse part,
+//! coherent part, Lambert's law over randomly phased patches for the diffuse part,
 //! spherical spreading and absorption, and a one-bounce mirror path.
 //!
 //! The footprint integral keeps the linear phase of a tilted surface and the
@@ -8,6 +8,7 @@
 
 use super::beam::{BeamGrid, BeamRay};
 use super::material::{EchoMaterial, EchoSurfaces};
+use super::patch::PatchLattice;
 use super::query::{SurfaceHit, SurfaceQuery};
 use crate::ray_query::RayFilter;
 use molla_core::{BodyId, Result};
@@ -29,7 +30,7 @@ pub struct EchoSetup<'a> {
     pub surfaces: &'a EchoSurfaces,
     /// Trace one mirror bounce off surfaces whose coherent reflectance passes this; `None` traces none.
     pub multipath: Option<Real>,
-    /// Seed of the diffuse phases; change it every frame for fluctuating speckle.
+    /// Seed of the random phases of the surface patches; keep it for the life of a sensor.
     pub seed: u64,
     /// Shapes the rays pass through: the mount's own, and those of other worlds.
     pub filter: RayFilter,
@@ -76,20 +77,6 @@ pub fn sinc(x: Real) -> Real {
     } else {
         x.sin() / x
     }
-}
-
-/// PCG hash of one 32-bit word.
-pub fn pcg_hash(x: u32) -> u32 {
-    let state = x.wrapping_mul(747_796_405).wrapping_add(2_891_336_453);
-    let word = ((state >> ((state >> 28) + 4)) ^ state).wrapping_mul(277_803_737);
-    (word >> 22) ^ word
-}
-
-/// Uniform phase in `[0, 2 pi)` of ray `ray` on path `path` (0 direct, 1 bounce) under `seed`.
-pub fn speckle_phase(seed: u64, ray: u32, path: u32) -> Real {
-    let s = (seed ^ (seed >> 32)) as u32;
-    let h = pcg_hash(pcg_hash(s ^ pcg_hash(ray)) ^ path.wrapping_mul(0x9E37_79B9));
-    TAU * (h as Real / 4_294_967_296.0)
 }
 
 /// Upper bound on the quadratic phase across one sub-cell of [`footprint_integral`].
@@ -269,8 +256,8 @@ impl TubeScatterer {
 
     /// Scattering of the cell of footprint coordinates `centre` and widths
     /// `size`, its moments in the cell's own unit coordinates, its coherent
-    /// phase referred to the footprint centre and its diffuse phase `phase`.
-    pub fn cell(&self, centre: [Real; 2], size: [Real; 2], phase: Real) -> TubeScattering {
+    /// phase referred to the footprint centre and the patch sum `rough` of its diffuse part.
+    pub fn cell(&self, centre: [Real; 2], size: [Real; 2], rough: Complex64) -> TubeScattering {
         let ([a1, a2], [b1, b2, c]) = (self.linear, self.quadratic);
         let ([s, t], [w, h]) = (centre, size);
         let coherent = if self.amplitude > 0.0 {
@@ -290,7 +277,7 @@ impl TubeScatterer {
         };
         TubeScattering {
             coherent,
-            diffuse: Complex64::from_polar((self.diffuse_power * w * h).sqrt(), phase),
+            diffuse: rough * (self.diffuse_power * w * h).sqrt(),
             ramp: [self.ramp[0] * w, self.ramp[1] * h],
         }
     }
@@ -368,9 +355,13 @@ struct Source {
     range: Real,
     radial_velocity: Real,
     point: Vec3,
-    edges: [Vec3; 2],
+    foot: Footprint,
+    /// World point the path starts from: the sensor, or its mirror image for a bounce.
+    origin: Vec3,
     shape: Option<u32>,
     body: BodyId,
+    /// World pose of that body.
+    pose: Transform,
     bounced: bool,
     /// Amplitude factor of the path, the mirror reflectance of a bounce.
     scale: Real,
@@ -388,6 +379,23 @@ fn push_cells(
     let [n1, n2] = range_cells(scatterer.ramp, setup.cell_spread);
     let size = [1.0 / n1 as Real, 1.0 / n2 as Real];
     let slope = [ray.gain_slope[0] * size[0], ray.gain_slope[1] * size[1]];
+    let lattice = (scatterer.diffuse_power > 0.0).then(|| {
+        let [f1, f2] = scatterer.ramp.map(|r| {
+            let cells = setup.cell_spread.map_or(1.0, |m| r.abs() / m);
+            cells.clamp(1.0, Real::from(MAX_RANGE_CELLS))
+        });
+        let [e1, e2] = source.foot.edges;
+        let size = (e1.cross(e2).length() / (f1 * f2)).sqrt();
+        PatchLattice::new(
+            setup.seed,
+            source.shape.unwrap_or(u32::MAX),
+            source.pose,
+            source.point,
+            &source.foot,
+            source.origin,
+            size,
+        )
+    });
     let link = |x: Complex64| {
         propagate(
             x * source.scale,
@@ -403,9 +411,10 @@ fn push_cells(
                 -0.5 + (i as Real + 0.5) * size[0],
                 -0.5 + (j as Real + 0.5) * size[1],
             ];
-            let cell = j * n1 + i;
-            let path = (cell << 1) | source.bounced as u32;
-            let tube = scatterer.cell(centre, size, speckle_phase(setup.seed, source.ray, path));
+            let rough = lattice.as_ref().map_or(Complex64::new(0.0, 0.0), |l| {
+                l.sum(centre, size, TAU / setup.wavelength, source.range)
+            });
+            let tube = scatterer.cell(centre, size, rough);
             let gain =
                 (ray.gain + ray.gain_slope[0] * centre[0] + ray.gain_slope[1] * centre[1]).max(0.0);
             let [coherent, moment, diffuse] = tube.weighted(gain, slope);
@@ -418,7 +427,9 @@ fn push_cells(
                 diffuse: link(diffuse),
                 moment: link(moment),
                 spread: tube.ramp[0].abs() + tube.ramp[1].abs(),
-                point: source.point + source.edges[0] * centre[0] + source.edges[1] * centre[1],
+                point: source.point
+                    + source.foot.edges[0] * centre[0]
+                    + source.foot.edges[1] * centre[1],
                 shape: source.shape,
                 body: source.body,
                 bounced: source.bounced,
@@ -505,9 +516,11 @@ pub fn trace_many(
                 radial_velocity: (motion.point_velocity(hit.body, hit.point) - setup.velocity)
                     .dot(d),
                 point: hit.point,
-                edges: foot.edges,
+                foot,
                 shape: hit.shape,
                 body: hit.body,
+                pose: motion.body_pose(hit.body),
+                origin: setup.pose.position,
                 bounced: false,
                 scale: 1.0,
             };
@@ -565,9 +578,11 @@ pub fn trace_many(
             radial_velocity: (motion.point_velocity(second.body, second.point) - image_velocity)
                 .dot(*r),
             point: second.point,
-            edges: foot.edges,
+            foot,
             shape: second.shape,
             body: second.body,
+            pose: motion.body_pose(second.body),
+            origin: second.point - *r * path,
             bounced: true,
             scale: mirror,
         };
@@ -662,7 +677,7 @@ mod tests {
             &foot,
             quadratic_phase(0.01, d, &foot, [0.002, -0.001, 0.0005], 4.0),
         );
-        let whole = scatterer.cell([0.0; 2], [1.0; 2], 0.0);
+        let whole = scatterer.cell([0.0; 2], [1.0; 2], Complex64::new(1.0, 0.0));
         let [n1, n2] = range_cells(scatterer.ramp, Some(0.01));
         assert!(n1 > 2 && n2 > 2, "{n1} {n2}");
         let size = [1.0 / n1 as Real, 1.0 / n2 as Real];
@@ -671,7 +686,7 @@ mod tests {
             for i in 0..n1 {
                 let s = -0.5 + (i as Real + 0.5) * size[0];
                 let t = -0.5 + (j as Real + 0.5) * size[1];
-                let cell = scatterer.cell([s, t], size, 0.0);
+                let cell = scatterer.cell([s, t], size, Complex64::new(1.0, 0.0));
                 sum[0] += cell.coherent[0];
                 sum[1] += cell.coherent[1] * size[0] + cell.coherent[0] * s;
                 sum[2] += cell.coherent[2] * size[1] + cell.coherent[0] * t;
