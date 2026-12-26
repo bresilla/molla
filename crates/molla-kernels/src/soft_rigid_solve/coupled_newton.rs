@@ -86,6 +86,11 @@ struct Params {
     pad: [u32; 3],
 }
 
+/// Byte stride of `size`-byte uniform slots bound at dynamic offsets aligned to `alignment`.
+fn uniform_stride(size: u32, alignment: u32) -> u32 {
+    size.next_multiple_of(alignment)
+}
+
 /// Fixed-geometry simultaneous material/contact Newton solve on scratch candidate buffers.
 /// The material target includes the contact reference impulses; rigid reference and
 /// prepared contact multipliers remain frozen during the entire solve.
@@ -374,7 +379,7 @@ impl CoupledNewtonKernel {
         }
         self.gmres
             .validate_inputs(&self.rhs, inverse_diagonal, settings.linear)?;
-        let stride = device.limits().min_uniform_buffer_offset_alignment.max(48);
+        let stride = uniform_stride(48, device.limits().min_uniform_buffer_offset_alignment);
         let mut bytes = vec![0; (stride * settings.backtracks) as usize];
         for slot in 0..settings.backtracks {
             let params = Params {
@@ -522,5 +527,22 @@ impl CoupledNewtonKernel {
     /// Negative physical residual at the final accepted candidates, in mixed scalar order.
     pub fn residual_rhs(&self) -> &wgpu::Buffer {
         &self.rhs
+    }
+}
+
+#[cfg(test)]
+mod stride_tests {
+    use super::uniform_stride;
+
+    #[test]
+    fn uniform_slots_start_on_the_device_alignment() {
+        for (alignment, stride) in [(16, 48), (32, 64), (64, 64), (256, 256)] {
+            assert_eq!(
+                uniform_stride(48, alignment),
+                stride,
+                "alignment {alignment}"
+            );
+            assert_eq!(stride % alignment, 0);
+        }
     }
 }
