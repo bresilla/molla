@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     name: "ilqr_cartpole",
     about: "An optimiser works out how to swing a pole upright by pushing only the cart.",
     look_for: "pole-tip paths of successive iLQR iterations fade in, each reaching closer to upright; then the final plan plays back and the pole ends balanced above the cart, which is the only actuated joint.",
-    view: View::Fixed(camera([0.0, 0.9, 0.0], 3.4, 0.0, 0.1)),
+    view: View::Fixed(camera([0.0, 0.85, 0.0], 2.95, 0.0, 0.1)),
     seconds: 16.0,
     limits: Limits::DEFAULT,
     gpu: false,

@@ -8,7 +8,7 @@ pub const SPEC: Spec = Spec {
     about: "A motor turns the short crank round and round, and the linkage rocks the long arm back and forth.",
     look_for: "the crank turns full circles while the rocker swings back and forth; the closing pin never opens.",
     view: View::Orbit {
-        start: camera([0.0, 1.08, 0.0], 3.7, 0.22, 0.12),
+        start: camera([-0.12, 1.06, 0.0], 3.7, 0.22, 0.12),
         rate: 0.025,
     },
     seconds: 10.0,
