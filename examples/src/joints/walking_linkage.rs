@@ -270,8 +270,8 @@ impl Scene for WalkingLinkage {
             let x = i as f64 * 0.5;
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(x, 0.001, 1.05)),
-                Vec3::new(0.006, 0.001, if i % 2 == 0 { 0.12 } else { 0.06 }),
-                palette::IVORY,
+                Vec3::new(0.012, 0.002, if i % 2 == 0 { 0.12 } else { 0.06 }),
+                palette::CORAL,
             );
         }
         for link in &self.links {
