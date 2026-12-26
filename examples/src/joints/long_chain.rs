@@ -7,11 +7,11 @@ use std::time::Instant;
 
 pub const SPEC: Spec = Spec {
     name: "long_chain",
-    about: "Chain of 32 capsule links on limited revolute joints with armature, on the GPU Featherstone kernel.",
+    about: "A 32-link chain falls and swings freely, simulated on the GPU; each joint bends at most 26 degrees.",
     look_for: "the chain falls from a diagonal, whips and folds in 3D, every joint stops at its limit, \
                and it swings down to hang below the pivot; links stay joined throughout.",
     view: View::Orbit {
-        start: camera([0.6, 2.0, 0.3], 7.0, 0.25, 0.18),
+        start: camera([-1.91, 2.89, -0.71], 6.6, -0.54, 0.12),
         rate: 0.05,
     },
     seconds: 12.0,
@@ -22,7 +22,7 @@ pub const SPEC: Spec = Spec {
 
 const LINKS: usize = 32;
 const PITCH: f64 = 0.12;
-const RADIUS: f64 = 0.025;
+const RADIUS: f64 = 0.04;
 const LINK_MASS: f64 = 0.2;
 const LIMIT: f64 = 0.45;
 const PIVOT: Vec3 = Vec3::new(-1.4, 4.3, -0.6);
