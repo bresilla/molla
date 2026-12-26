@@ -8,6 +8,7 @@ most) at 30 frames per second, checks its own physical invariants and can record
 molla-examples list [--topic T] [--names]
 molla-examples verify [NAME...] [--topic T] [--seconds S] [--budget S]
 molla-examples record NAME --video PATH [--seconds S] [--budget S] [--zoom-out K]
+molla-examples still NAME --image PATH [--at S] [--budget S] [--zoom-out K]
 molla-examples run NAME
 ```
 
@@ -24,9 +25,19 @@ Recording and GPU scenes need a Vulkan adapter. When the `nixVulkan` wrapper can
 the driver, run without it: `make record-example NAME=pendulum RUN_WITH=`.
 
 `--zoom-out K` records from K times the scene's camera distance, for checking far-field
-rendering such as ground markings over the floor. The renderer draws the gallery floor with
+rendering such as ground markings over the floor. The renderer draws the studio floor with
 a depth bias, so it loses depth ties to anything drawn on it or just above it at every
 distance, and scenes draw ground markings at y = 0.
+
+`still` steps a scene to `--at` seconds and renders that one frame to a PNG. Both commands
+print how much of the picture the subject fills, and `record` says how far to move the
+camera when the subject is small. Aim for at least half the picture height.
+
+Scenes are drawn in a pale studio with a metre grid floor. The key light stands to the left
+of the camera, set up for the middle of its path, with soft light from above and a bounce
+from the floor. The title comes from the scene name, `about` wraps under it and the HUD lines
+sit at the bottom left. Colours reach the screen close to the values the scene gives them, so
+mid-tone and saturated colours work best.
 
 Every video gets a `.txt` next to it. Its first line says what the scene shows. Its second
 line says what to look for and lists every check with its value and PASS or FAIL.

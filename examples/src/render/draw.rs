@@ -97,7 +97,7 @@ pub(crate) struct Surface {
     pub uv: [[f32; 2]; 3],
 }
 
-pub(crate) fn tube(tris: &mut Vec<Triangle>, a: Vec3, b: Vec3, radius: f64, color: Color32) {
+fn tube(tris: &mut Vec<Triangle>, a: Vec3, b: Vec3, radius: f64, color: Color32) {
     let axis = (b - a).normalize_or_zero();
     let helper = if axis.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     let u = axis.cross(helper).normalize_or_zero() * radius;
@@ -124,13 +124,7 @@ pub(crate) fn tube(tris: &mut Vec<Triangle>, a: Vec3, b: Vec3, radius: f64, colo
     }
 }
 
-pub(crate) fn sphere(
-    tris: &mut Vec<Triangle>,
-    center: Vec3,
-    radius: f64,
-    color: Color32,
-    segments: usize,
-) {
+fn sphere(tris: &mut Vec<Triangle>, center: Vec3, radius: f64, color: Color32, segments: usize) {
     let rings = segments / 2;
     let point = |r: usize, c: usize| {
         let latitude = std::f64::consts::PI * r as f64 / rings as f64;
@@ -227,7 +221,7 @@ pub fn paint(ui: &mut egui::Ui, scene: &Scene, camera: &mut Camera, show_nodes: 
         egui::Align2::LEFT_BOTTOM,
         "DRAG TO ORBIT   /   SCROLL TO ZOOM",
         egui::FontId::monospace(12.0),
-        Color32::from_gray(145),
+        Color32::from_gray(60),
     );
 }
 
