@@ -3,6 +3,7 @@
 
 use crate::{
     articulated_response::ArticulatedResponse,
+    contact_drift::{self, Touch},
     featherstone::JointEffort,
     penalty_contact::{ContactForce, FrictionRegime},
     rigid_rows::{self, Domain, Projection, Rounds, RowSolveStats, Solution},
@@ -134,16 +135,29 @@ pub(crate) fn prepare(
     let centers = model.body_com.host()?;
     let planes = planes(readings);
     let mut contacts = Vec::new();
+    let at = |reading: &ContactForce| match planes.get(&reading.colliders) {
+        Some(&Some(offset)) => {
+            reading.point + reading.normal * (offset - reading.point.dot(reading.normal))
+        }
+        _ => reading.point,
+    };
+    let touches: Vec<_> = readings
+        .iter()
+        .map(|reading| {
+            (reading.normal_force > 0.0 && !reading.law_owned).then(|| Touch {
+                colliders: reading.colliders.map(|shape| shape.map(|s| s.index())),
+                bodies: reading.bodies.map(|body| body.map(|b| b.index())),
+                point: at(reading),
+                normal: reading.normal,
+            })
+        })
+        .collect();
+    let held = contact_drift::surfaces(model, input, &touches)?;
     for (index, reading) in readings.iter().enumerate() {
         if reading.normal_force <= 0.0 || reading.law_owned {
             continue;
         }
-        let point = match planes.get(&reading.colliders) {
-            Some(&Some(offset)) => {
-                reading.point + reading.normal * (offset - reading.point.dot(reading.normal))
-            }
-            _ => reading.point,
-        };
+        let point = at(reading);
         let material = crate::penalty_contact::pair_material(
             model,
             reading.colliders.map(|s| s.map(|s| s.index())),
@@ -180,7 +194,12 @@ pub(crate) fn prepare(
             if let Some(body) = body {
                 belt = poses[body].rotation * belt;
                 let arm = point - (poses[body].position + poses[body].rotation * centers[body]);
+                // The damper sees the end velocity, the spring the way there.
+                let share = (material.damping + 0.5 * material.stiffness * dt) / gain;
+                let [own, shared] = held[index][side];
+                let changes = [own * share, shared, shared];
                 for (row, axis) in axes.iter().enumerate() {
+                    contact.free[row] += dt * sign * axis.dot(changes[row]);
                     let wrench = SpatialVector::new(*axis * sign, arm.cross(*axis * sign));
                     if flags[body] & BodyFlags::FIXED == 0 {
                         contact.free[row] += wrench.linear.dot(velocities[body].linear)

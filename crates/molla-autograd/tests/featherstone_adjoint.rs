@@ -375,6 +375,11 @@ fn unsupported_features_are_errors() {
         .forward(&model, &state, &control, &none, 0.01, &mut out)
         .unwrap_err();
     assert!(error.to_string().contains("symplectic Euler"), "{error}");
+    let mut refining = FeatherstoneSolver::new_cpu().with_refine_above(Some(20.0));
+    let error = refining
+        .forward(&model, &state, &control, &none, 0.01, &mut out)
+        .unwrap_err();
+    assert!(error.to_string().contains("refined substeps"), "{error}");
     let mut damped = cartpole();
     damped.angular_damping = 0.1;
     let error = solver

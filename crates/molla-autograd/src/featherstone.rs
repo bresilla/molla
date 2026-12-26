@@ -128,6 +128,9 @@ fn validate(
             return Err(unsupported("implicit gyroscopic integration"));
         }
     }
+    if solver.refine_above.is_some() {
+        return Err(unsupported("refined substeps"));
+    }
     if contacts.count > 0 {
         return Err(unsupported("contact"));
     }

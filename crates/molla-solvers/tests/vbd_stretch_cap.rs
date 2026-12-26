@@ -5,7 +5,7 @@
 use molla_core::{BodyId, WorldId};
 use molla_math::{Mat3, Quat, Real, Transform, Vec3};
 use molla_sim::{BodyParams, ClothGrid, ClothMaterial, Contacts, Model, ModelBuilder, State};
-use molla_solvers::{Solver, VbdSolver};
+use molla_solvers::{CAP_SLACK, Solver, VbdSolver, VbdStats};
 
 const DT: Real = 1.0 / 60.0;
 
@@ -51,6 +51,12 @@ fn run(model: &Model, solver: &mut VbdSolver, frames: usize, mut visit: impl FnM
 /// A 1 m sheet of a 100 N/m membrane hung by two corners, solved at `iterations` per
 /// substep; worst stretch over the last second of three.
 fn hung_sheet(cap: Option<Real>, iterations: usize) -> Real {
+    hung_report(cap, iterations).0
+}
+
+/// [`hung_sheet`] with the solver's report over the last second and the worst stretch at
+/// the end.
+fn hung_report(cap: Option<Real>, iterations: usize) -> (Real, VbdStats, Real) {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(1.0);
     let mut material = ClothMaterial::neo_hookean(1.0e5, 0.3, 1.0e-3, 0.2)
@@ -75,18 +81,77 @@ fn hung_sheet(cap: Option<Real>, iterations: usize) -> Real {
     b.pin_particle(grid.particle(23, 0));
     let model = b.build().unwrap();
     let edges = edges(&model, &grid);
-    let mut solver = VbdSolver::new_cpu()
+    let solver = VbdSolver::new_cpu()
         .with_iterations(iterations)
         .with_substeps(4)
         .with_stretch_limit_sweeps(0);
-    let (mut frame, mut worst) = (0, 0.0);
-    run(&model, &mut solver, 180, |s| {
+    let (mut frame, mut worst, mut last) = (0, 0.0, 0.0);
+    let mut solver = run_split(&model, solver, 120, 60, |s| {
         frame += 1;
+        last = stretch(s.particle_q.host().unwrap(), &edges);
         if frame > 120 {
-            worst = Real::max(worst, stretch(s.particle_q.host().unwrap(), &edges));
+            worst = Real::max(worst, last);
         }
     });
-    worst
+    (worst, solver.read_stats().unwrap(), last)
+}
+
+/// Runs `first` frames, clears the solver's report, then runs `then` more.
+fn run_split(
+    model: &Model,
+    mut solver: VbdSolver,
+    first: usize,
+    then: usize,
+    mut visit: impl FnMut(&State),
+) -> VbdSolver {
+    let (mut a, mut b) = (model.state().unwrap(), model.state().unwrap());
+    let (control, contacts) = (model.control(), Contacts::with_capacity(1));
+    for frame in 0..first + then {
+        if frame == first {
+            solver.read_stats().unwrap();
+        }
+        Solver::step(&mut solver, model, &a, &control, &contacts, DT, &mut b).unwrap();
+        std::mem::swap(&mut a, &mut b);
+        visit(&a);
+    }
+    solver
+}
+
+/// The solver reports a cap it does not meet: hung at one iteration a substep the capped
+/// sheet ends substeps more than [`CAP_SLACK`] of its cap past the cap, every such substep
+/// counted, the largest excess matches the stretch measured from the positions and the last
+/// one the end positions; at 12 iterations it ends none past the slack.
+#[test]
+fn a_cap_the_solve_does_not_meet_is_reported() {
+    const TOLERANCE: Real = 1.0e-9;
+    let (loose, short, end) = hung_report(Some(0.05), 1);
+    let (held, full, _) = hung_report(Some(0.05), 12);
+    eprintln!(
+        "one iteration: stretch {:.2} %, {} of {} substeps past the cap, excess {:.3} %; \
+         12 iterations: stretch {:.2} %, {} past, excess {:.3} %",
+        loose * 100.0,
+        short.cap_violations,
+        short.substeps,
+        short.max_cap_excess * 100.0,
+        held * 100.0,
+        full.cap_violations,
+        full.max_cap_excess * 100.0
+    );
+    assert!(short.cap_violations > 0, "no substep reported past the cap");
+    assert!(short.max_cap_excess > CAP_SLACK);
+    assert!(
+        ((1.0 + short.max_cap_excess) * 1.05 - 1.0 - loose).abs() < 0.2 * loose,
+        "reported excess {} against stretch {loose}",
+        short.max_cap_excess
+    );
+    let end_excess = ((1.0 + end) / 1.05 - 1.0).max(0.0);
+    assert!(
+        (short.cap_excess - end_excess).abs() < TOLERANCE,
+        "last substep's excess {} against {end_excess} from the end positions",
+        short.cap_excess
+    );
+    assert_eq!(full.cap_violations, 0);
+    assert!(full.max_cap_excess <= CAP_SLACK);
 }
 
 #[test]
