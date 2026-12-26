@@ -219,7 +219,11 @@ impl ArmApp {
         let (model, ee_body) = build_arm_model(self.armature);
         let mut state_a = model.state().unwrap();
         state_a.joint_q.host_mut().unwrap().copy_from_slice(&q_prev);
-        state_a.joint_qd.host_mut().unwrap().copy_from_slice(&qd_prev);
+        state_a
+            .joint_qd
+            .host_mut()
+            .unwrap()
+            .copy_from_slice(&qd_prev);
         eval_fk(&model, &mut state_a).unwrap();
         let state_b = state_a.clone_host().unwrap();
 
@@ -329,7 +333,10 @@ impl ArmApp {
             Err(_) => self.failures += 1,
         }
         if let (Ok(q), Ok(v)) = (
-            self.control.joint_target_pos.host().map(|q| q[..DOFS].to_vec()),
+            self.control
+                .joint_target_pos
+                .host()
+                .map(|q| q[..DOFS].to_vec()),
             self.control.joint_target_vel.host_mut(),
         ) {
             let span = substeps as Real * SIM_DT;
@@ -340,9 +347,11 @@ impl ArmApp {
         }
 
         for _ in 0..substeps {
-            let feedforward =
-                self.controller
-                    .apply_feedforward_cpu(&self.model, &self.state_a, &mut self.control);
+            let feedforward = self.controller.apply_feedforward_cpu(
+                &self.model,
+                &self.state_a,
+                &mut self.control,
+            );
             let step = self.solver.step(
                 &self.model,
                 &self.state_a,
@@ -373,19 +382,17 @@ impl ArmApp {
     }
 
     fn build_mesh(&self) -> Vec<draw::Triangle> {
-        let mut tris = Vec::with_capacity(2048);
+        let mut solids = Canvas::default();
         let body_q = self.state_a.body_q.host().unwrap();
 
         // Pedestal base on studio floor (y = 0 -> y = 0.5).
-        draw::tube(
-            &mut tris,
+        solids.cylinder(
             z_to_y(Vec3::new(0.0, 0.0, 0.0)),
             z_to_y(Vec3::new(0.0, 0.0, 0.06)),
             0.16,
             Color32::from_rgb(52, 58, 68),
         );
-        draw::tube(
-            &mut tris,
+        solids.cylinder(
             z_to_y(Vec3::new(0.0, 0.0, 0.06)),
             z_to_y(Vec3::new(0.0, 0.0, 0.50)),
             0.075,
@@ -408,14 +415,8 @@ impl ArmApp {
             let p1 = tf.position + tf.rotation * Vec3::new(LENGTHS[d], 0.0, 0.0);
             let r_link = 0.044 - 0.0032 * d as Real;
             let r_joint = r_link * 1.32;
-            draw::sphere(
-                &mut tris,
-                z_to_y(p0),
-                r_joint,
-                Color32::from_rgb(46, 54, 66),
-                12,
-            );
-            draw::tube(&mut tris, z_to_y(p0), z_to_y(p1), r_link, link_colors[d]);
+            solids.ball(z_to_y(p0), r_joint, Color32::from_rgb(46, 54, 66));
+            solids.cylinder(z_to_y(p0), z_to_y(p1), r_link, link_colors[d]);
         }
 
         // Parallel jaw gripper at the wrist/EE link showing full 3D orientation.
@@ -425,16 +426,14 @@ impl ArmApp {
         let y_ax = ee_tf.rotation * Vec3::Y;
         let palm_l = wrist + y_ax * 0.055;
         let palm_r = wrist - y_ax * 0.055;
-        draw::tube(
-            &mut tris,
+        solids.cylinder(
             z_to_y(palm_l),
             z_to_y(palm_r),
             0.016,
             Color32::from_rgb(45, 52, 64),
         );
         for side in [palm_l, palm_r] {
-            draw::tube(
-                &mut tris,
+            solids.cylinder(
                 z_to_y(side),
                 z_to_y(side + x_ax * 0.085),
                 0.011,
@@ -448,7 +447,7 @@ impl ArmApp {
         } else {
             Color32::from_rgb(64, 212, 255)
         };
-        draw::sphere(&mut tris, z_to_y(self.target_pos), 0.042, target_col, 14);
+        solids.ball(z_to_y(self.target_pos), 0.042, target_col);
         if self.lock_orientation {
             let axes_triad = [
                 (Vec3::X, Color32::from_rgb(245, 86, 86)),
@@ -457,22 +456,20 @@ impl ArmApp {
             ];
             for (ax, col) in axes_triad {
                 let end = self.target_pos + self.target_rot * (ax * 0.14);
-                draw::tube(&mut tris, z_to_y(self.target_pos), z_to_y(end), 0.008, col);
+                solids.cylinder(z_to_y(self.target_pos), z_to_y(end), 0.008, col);
             }
         }
 
         // Optional obstacle sphere for null-space avoidance.
         if self.avoid_obstacle {
-            draw::sphere(
-                &mut tris,
+            solids.ball(
                 z_to_y(self.obstacle_pos),
                 self.obstacle_radius,
                 Color32::from_rgb(235, 68, 78),
-                18,
             );
         }
 
-        tris
+        solids.triangles
     }
 
     fn paint_viewport(&mut self, ui: &mut egui::Ui) {
@@ -774,7 +771,7 @@ const HEADLESS: Spec = Spec {
     name: "arm_ik",
     about: "7-DOF arm tracking a figure-eight pose target with IK, PD drives and gravity compensation.",
     look_for: "the wrist following the target orb and its triad closely while the arm sweeps a figure eight.",
-    view: View::Fixed(harness::camera([0.42, 0.65, 0.0], 2.9, 0.72, 0.36)),
+    view: View::Fixed(harness::camera([0.40, 0.58, 0.0], 1.95, 0.72, 0.30)),
     seconds: 12.0,
     limits: harness::Limits::DEFAULT,
     gpu: false,
