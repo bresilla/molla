@@ -6,6 +6,7 @@ pub mod chain_whip;
 pub mod double_pendulum;
 pub mod four_bar;
 pub mod gear_train;
+pub mod gears;
 pub mod gyro_tops;
 pub mod long_chain;
 pub mod newtons_cradle;
