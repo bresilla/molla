@@ -414,7 +414,7 @@ pub fn record(
         |canvas, time| {
             let camera = shot(spec, &canvas, time, zoom_out);
             let sun = *light.get_or_insert_with(|| key_light(spec, &canvas, seconds));
-            tally.add(Framing::of(&camera, &canvas));
+            tally.add(time, Framing::of(&camera, &canvas));
             let start = Instant::now();
             render(&mut capture, spec, &camera, canvas, time, sun, None)?;
             rendering += start.elapsed();
