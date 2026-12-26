@@ -5,6 +5,7 @@ use super::look::{Canvas, palette};
 use eframe::egui::Color32;
 use molla_core::WorldId;
 use molla_geometry::CollisionPipeline;
+use molla_math::constitutive::dihedral_angle;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::{
     ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State, TetMaterial,
@@ -325,6 +326,33 @@ pub fn membrane_energy(model: &Model, q: &[Vec3], material: &ClothMaterial) -> R
         energy += measure * material.membrane.energy(f, 2)?;
     }
     Ok(energy)
+}
+
+/// Bending energy of the cloth hinges of `model` (J).
+pub fn plate_energy(model: &Model, q: &[Vec3]) -> Result<f64> {
+    let (ids, rest) = (model.hinge_indices.host()?, model.hinge_rest_angle.host()?);
+    let (own, shared) = (
+        model.hinge_stiffness.host()?,
+        model.hinge_coupling_stiffness.host()?,
+    );
+    let (starts, others) = (
+        model.hinge_coupling_offsets.host()?,
+        model.hinge_coupling_hinges.host()?,
+    );
+    let turned: Vec<f64> = (0..model.hinge_count)
+        .map(|h| {
+            let corners = std::array::from_fn(|i| q[ids[4 * h + i] as usize]);
+            dihedral_angle(corners).map_or(0.0, |angle| angle - rest[h])
+        })
+        .collect();
+    let moment = |h: usize| {
+        let coupled = (starts[h] as usize..starts[h + 1] as usize)
+            .map(|s| shared[s] * turned[others[s] as usize]);
+        own[h] * turned[h] + coupled.sum::<f64>()
+    };
+    Ok((0..model.hinge_count)
+        .map(|h| 0.5 * turned[h] * moment(h))
+        .sum())
 }
 
 /// Block standing on the floor: sides in a darker shade of `colour`, the top in a lighter one.
