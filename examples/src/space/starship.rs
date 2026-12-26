@@ -91,8 +91,8 @@ fn catch_camera(time: f64) -> draw::Camera {
     let sunk = passing(time / 13.5);
     let between = |from: f64, to: f64| from + (to - from) * sunk;
     draw::Camera {
-        target: -Vec3::Y * between(30.0, 17.5) * RENDER_SCALE,
-        distance: between(160.0, 170.0) * RENDER_SCALE,
+        target: -Vec3::Y * between(26.0, 16.0) * RENDER_SCALE,
+        distance: between(160.0, 178.0) * RENDER_SCALE,
         yaw: 0.52,
         pitch: between(1.10, 0.14),
     }
@@ -357,7 +357,9 @@ fn paint_hud(
                     let mono = |ui: &mut egui::Ui, k: &str, v: String, col: Color32| {
                         let key = RichText::new(k).color(Color32::from_rgb(152, 174, 200));
                         // A long value takes its own line below the key.
-                        let key = if v.chars().count() > 56 {
+                        let (key_len, len) = (k.chars().count(), v.chars().count());
+                        let long = if film { key_len + len > 60 } else { len > 56 };
+                        let key = if long {
                             ui.label(key);
                             None
                         } else {
@@ -1037,18 +1039,22 @@ fn record(
     app.film = true;
     app.time_scale = speed;
     let catch = scenario == StarshipScenario::BoosterCatch;
-    while catch && app.sim.telemetry()?.booster_alt_m > CATCH_FROM {
-        app.sim.step(SIM_DT)?;
-    }
-    let started = app.sim.time_s;
     let dt = 1.0 / video_capture::FPS as f64;
-    let (mut follow, mut path_seen) = (Follow::default(), CameraPath::new(dt));
-    let (mut filmed, mut held) = (0, 0.0);
-    let mut capture = video_capture::Capture::new_with_title(path, "Molla | Starship")?;
-    let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
     let steps = (speed / video_capture::FPS as f64 / SIM_DT)
         .round()
         .max(1.0) as usize;
+    let (mut follow, mut path_seen) = (Follow::default(), CameraPath::new(dt));
+    // The aim settles on the falling booster before the film starts.
+    while catch && app.sim.telemetry()?.booster_alt_m > CATCH_FROM {
+        for _ in 0..steps {
+            app.sim.step(SIM_DT)?;
+        }
+        follow.step(0, app.booster_world_pos(), 0.25, dt);
+    }
+    let started = app.sim.time_s;
+    let (mut filmed, mut held) = (0, 0.0);
+    let mut capture = video_capture::Capture::new_with_title(path, "Molla | Starship")?;
+    let frames = (seconds / speed * video_capture::FPS as f64).ceil() as usize;
     while filmed < frames && held < CATCH_HOLD {
         for _ in 0..steps {
             app.sim.step(SIM_DT)?;
