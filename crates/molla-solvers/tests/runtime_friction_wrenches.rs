@@ -11,6 +11,12 @@ const MASS: f64 = 4.0;
 const FRICTION: f64 = 0.5;
 const GRAVITY: f64 = 9.81;
 const DT: f64 = 1.0 / 240.0;
+/// Roundoff floor of the relative row residual. A row under `FLOOR = 1e-8`
+/// of its island's largest scale is measured against that floor, and its
+/// shift `R df`, with `R` a `HARDNESS = 1e-6` share of its mass response,
+/// carries `eps` times the island's condition `1e6` of that scale:
+/// `HARDNESS / FLOOR * eps * 1e6`.
+const ROUNDOFF_RESIDUAL: f64 = 1e-6 / 1e-8 * f64::EPSILON * 1e6;
 
 fn collider(world: &mut RigidWorld, parent: BodyHandle, half: Vec3) {
     let mut desc = ColliderDesc::new(ColliderGeometry::Cuboid { half_extents: half });
@@ -174,37 +180,63 @@ fn crate_stack(crates: usize, sink: f64) -> (RigidWorld, Vec<BodyHandle>) {
     (world, bodies)
 }
 
+/// Worst row residual over 60 steps of a pushed crate stack; every step's
+/// rows converge.
+fn pushed_stack_residual(crates: usize, sink: f64, factor: f64) -> f64 {
+    let friction = ColliderDesc::new(ColliderGeometry::Ball { radius: 1.0 }).friction;
+    let (mut world, bodies) = crate_stack(crates, sink);
+    let top = *bodies.last().unwrap();
+    push(
+        &mut world,
+        top,
+        Vec3::X * (factor * friction * 1.5 * GRAVITY),
+        0.0,
+    );
+    let mut worst: f64 = 0.0;
+    let mut solves = 0;
+    for step in 0..60 {
+        world
+            .step(1.0 / 60.0)
+            .unwrap_or_else(|e| panic!("crates={crates} sink={sink} step={step}: {e}"));
+        let stats = world.row_stats();
+        assert!(
+            stats.converged,
+            "crates={crates} sink={sink} factor={factor} step={step}: {stats:?}"
+        );
+        solves += stats.solves;
+        worst = worst.max(stats.residual);
+    }
+    eprintln!(
+        "crates={crates} sink={sink} factor={factor} solves {solves} worst residual {worst:e}"
+    );
+    assert!(solves > 0, "crates={crates} sink={sink} solves {solves}");
+    worst
+}
+
 #[test]
 fn stacked_crates_step_with_default_friction_and_exact_rows() {
-    let friction = ColliderDesc::new(ColliderGeometry::Ball { radius: 1.0 }).friction;
     for (crates, sink) in [(2, 1e-4), (2, 0.0), (1, 1e-4)] {
-        let (mut world, bodies) = crate_stack(crates, sink);
-        let top = *bodies.last().unwrap();
-        push(
-            &mut world,
-            top,
-            Vec3::X * (0.2 * friction * 1.5 * GRAVITY),
-            0.0,
-        );
-        let mut worst: f64 = 0.0;
-        let mut solves = 0;
-        for step in 0..60 {
-            world
-                .step(1.0 / 60.0)
-                .unwrap_or_else(|e| panic!("crates={crates} sink={sink} step={step}: {e}"));
-            let stats = world.row_stats();
-            assert!(
-                stats.converged,
-                "crates={crates} sink={sink} step={step}: {stats:?}"
-            );
-            solves += stats.solves;
-            worst = worst.max(stats.residual);
-        }
-        eprintln!("crates={crates} sink={sink} solves {solves} worst residual {worst:e}");
-        assert!(solves > 0, "crates={crates} sink={sink} solves {solves}");
+        let worst = pushed_stack_residual(crates, sink, 0.2);
         assert!(
             worst <= 1e-9,
             "crates={crates} sink={sink} residual {worst:e}"
         );
     }
+}
+
+#[test]
+fn stacked_crates_keep_exact_rows_around_their_resting_sink_and_push() {
+    let mut above = Vec::new();
+    for sink in [0.8e-4, 0.9e-4, 1e-4, 1.1e-4, 1.2e-4] {
+        for factor in [0.16, 0.18, 0.2, 0.22, 0.24] {
+            let worst = pushed_stack_residual(2, sink, factor);
+            if worst > ROUNDOFF_RESIDUAL {
+                above.push((sink, factor, worst));
+            }
+        }
+    }
+    assert!(
+        above.is_empty(),
+        "residuals above {ROUNDOFF_RESIDUAL:e}: {above:?}"
+    );
 }
