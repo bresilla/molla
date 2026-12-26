@@ -507,6 +507,9 @@ mod loss_tests {
         );
     }
 
+    /// Admits a software adapter when enumerate_adapters lists no hardware one, which also
+    /// holds once an exhausted NVIDIA ICD has stopped listing its adapter, so the refusal
+    /// covers only a software pick while hardware is still listed.
     #[test]
     fn software_adapter_is_admitted_when_no_hardware_is_listed() {
         assert!(admit_adapter(&adapter("llvmpipe", true), None).is_ok());
