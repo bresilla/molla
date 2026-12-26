@@ -406,20 +406,20 @@ impl Scene for SoftPress {
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, 0.5 * table, 0.28)),
             Vec3::new(1.5, 0.5 * table, 0.74),
-            palette::STEEL,
+            palette::IVORY,
         );
         let beam = 1.62;
         canvas.cuboid(
             Transform::from_translation(Vec3::new(0.0, beam, -0.3)),
             Vec3::new(1.5, 0.05, 0.07),
-            palette::STEEL,
+            palette::TEAL,
         );
         for x in [-1.42, 1.42] {
             canvas.cylinder(
                 Vec3::new(x, table, -0.3),
                 Vec3::new(x, beam, -0.3),
                 0.035,
-                palette::STEEL,
+                palette::TEAL,
             );
         }
         for s in &self.stations {
@@ -455,7 +455,7 @@ impl Scene for SoftPress {
             canvas.cuboid(
                 Transform::from_translation(Vec3::new(p.x, beam, -0.12)),
                 Vec3::new(0.05, 0.045, 0.18),
-                palette::STEEL,
+                palette::TEAL,
             );
             canvas.cylinder(
                 bracket - Vec3::Y * 0.22,

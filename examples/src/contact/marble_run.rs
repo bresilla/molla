@@ -479,11 +479,11 @@ impl Scene for MarbleRun {
                     Quat::from_rotation_arc(Vec3::Y, gate.up),
                 ),
                 Vec3::new(0.09, 0.09, 0.1),
-                palette::GRAPHITE,
+                palette::ROSE,
             );
         }
         for (pose, half) in tray_walls(self.tray) {
-            canvas.cuboid(pose, half, palette::STEEL);
+            canvas.cuboid(pose, half, palette::AMBER);
         }
         for (k, m) in self.marbles.iter().enumerate() {
             let pose = self
