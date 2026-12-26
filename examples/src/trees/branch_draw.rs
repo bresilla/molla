@@ -1,6 +1,7 @@
 use super::branch::Branch;
 use crate::harness::Canvas;
-use crate::render::draw::{self, Camera, Surface, Triangle};
+use crate::harness::look::palette;
+use crate::render::draw::{Camera, Surface, Triangle};
 use crate::render::studio;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 use molla_geometry::convex_cut::FaceOrigin;
@@ -140,6 +141,8 @@ pub struct Interaction {
     pub tool: Tool,
     pub start: Option<Pos2>,
     pub viewport: Option<Rect>,
+    /// First camera of the view: it sets the light direction and the floor tile size.
+    pub opening: Option<Camera>,
 }
 impl Default for Interaction {
     fn default() -> Self {
@@ -147,6 +150,7 @@ impl Default for Interaction {
             tool: Tool::Cut,
             start: None,
             viewport: None,
+            opening: None,
         }
     }
 }
@@ -204,17 +208,19 @@ pub fn paint_cinematic(
     ui: &mut egui::Ui,
     model: &molla_solvers::strands::StrandModel,
     camera: &mut Camera,
+    opening: Camera,
 ) {
-    paint_cinematic_foliage(ui, model, camera, Vec::new());
+    paint_cinematic_foliage(ui, model, camera, opening, Vec::new());
 }
 
 pub fn paint_cinematic_foliage(
     ui: &mut egui::Ui,
     model: &molla_solvers::strands::StrandModel,
     camera: &mut Camera,
+    opening: Camera,
     foliage: Vec<Triangle>,
 ) {
-    paint_cinematic_leaves(ui, model, camera, foliage, Vec::new());
+    paint_cinematic_leaves(ui, model, camera, opening, foliage, Vec::new());
 }
 
 /// Cinematic view with foliage triangles and GPU-instanced leaves.
@@ -222,11 +228,13 @@ pub fn paint_cinematic_leaves(
     ui: &mut egui::Ui,
     model: &molla_solvers::strands::StrandModel,
     camera: &mut Camera,
+    opening: Camera,
     foliage: Vec<Triangle>,
-    leaves: Vec<crate::render::studio::LeafInstance>,
+    leaves: Vec<studio::LeafInstance>,
 ) {
     let mut state = Interaction {
         tool: Tool::Orbit,
+        opening: Some(opening),
         ..Default::default()
     };
     paint_scene(
@@ -249,13 +257,13 @@ fn paint_scene(
     show_bonds: bool,
     stand: bool,
     labels: bool,
-    (foliage, leaves): (Vec<Triangle>, Vec<crate::render::studio::LeafInstance>),
+    (foliage, leaves): (Vec<Triangle>, Vec<studio::LeafInstance>),
 ) -> Option<Action> {
     let (response, painter) =
         ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
     let rect = response.rect;
     state.viewport = Some(rect);
-    painter.rect_filled(rect, 0.0, Color32::from_rgb(15, 21, 31));
+    let opening = *state.opening.get_or_insert(*camera);
     if response.dragged_by(egui::PointerButton::Secondary)
         || (state.tool == Tool::Orbit && response.dragged())
     {
@@ -267,11 +275,10 @@ fn paint_scene(
     if response.hovered() && scroll != 0.0 {
         camera.distance = (camera.distance * (-f64::from(scroll) * 0.002).exp()).clamp(0.6, 64.0);
     }
-    draw::grid(&painter, camera, rect);
     let mut triangles = foliage;
     triangles.extend(wood(model, stand));
-    let sun = studio::key_light(camera);
-    let floor = Some(studio::Floor::for_view(camera));
+    let floor = Some(studio::Floor::for_view(&opening));
+    let sun = studio::key_light(&opening);
     studio::paint_leaves(&painter, camera, rect, triangles, leaves, sun, floor);
     if show_bonds {
         for bond in model.bonds().iter().filter(|b| b.intact()) {
@@ -325,8 +332,8 @@ fn paint_scene(
         }
         if let (Some(a), Some(b)) = (state.start, ui.input(|i| i.pointer.interact_pos())) {
             painter.line_segment([a, b], Stroke::new(2.0, Color32::from_rgb(80, 240, 220)));
-            painter.circle_filled(a, 4.0, Color32::WHITE);
-            painter.circle_filled(b, 4.0, Color32::WHITE);
+            painter.circle_filled(a, 4.0, palette::GRAPHITE);
+            painter.circle_filled(b, 4.0, palette::GRAPHITE);
             if response.drag_stopped_by(egui::PointerButton::Primary) {
                 action = Some(Action::Section(a, b, rect, state.tool == Tool::Break));
                 state.start = None;
@@ -351,7 +358,7 @@ fn paint_scene(
             egui::Align2::LEFT_TOP,
             "FINITE FIBER VOLUMES  /  EXACT CUT FACES",
             egui::FontId::monospace(12.0),
-            Color32::WHITE,
+            palette::GRAPHITE,
         );
         painter.text(
             rect.left_bottom() + egui::vec2(18.0, -18.0),
@@ -362,7 +369,7 @@ fn paint_scene(
                 "CLICK: CUT / BREAK AT HIT   /   RIGHT DRAG: ORBIT   /   SCROLL: ZOOM"
             },
             egui::FontId::monospace(11.0),
-            Color32::WHITE,
+            palette::GRAPHITE,
         );
     }
     action
@@ -404,7 +411,7 @@ pub fn wood(model: &StrandModel, stand: bool) -> Vec<Triangle> {
                 _ if damage > 0.01 => Color32::from_rgb(230, (155.0 * (1.0 - damage)) as u8, 50),
                 _ => {
                     let s = shade / 3;
-                    Color32::from_rgb((130 + s) as u8, (127 + s) as u8, (122 + s) as u8)
+                    Color32::from_rgb((186 + s) as u8, (148 + s) as u8, (112 + s) as u8)
                 }
             };
             let exposed = matches!(

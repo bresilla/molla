@@ -1,4 +1,5 @@
 use super::{Tree, apple_tree_model, branch_draw, draw, video_capture};
+use crate::harness::look::palette;
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_compute::Engine;
 use molla_geometry::convex_cut::CutPlane;
@@ -16,10 +17,10 @@ struct Mark {
 
 fn paint(ui: &mut egui::Ui, tree: &Tree, camera: &mut draw::Camera, marks: &[Mark]) {
     egui::CentralPanel::default()
-        .frame(egui::Frame::NONE.fill(Color32::from_rgb(15, 21, 31)))
+        .frame(egui::Frame::NONE)
         .show_inside(ui, |ui| {
             let scene = ui.max_rect();
-            branch_draw::paint_cinematic(ui, &tree.model, camera);
+            branch_draw::paint_cinematic(ui, &tree.model, camera, super::camera());
             let painter = ui.ctx().layer_painter(egui::LayerId::new(
                 egui::Order::Foreground,
                 egui::Id::new("showcase tool overlays"),
@@ -36,9 +37,9 @@ fn paint(ui: &mut egui::Ui, tree: &Tree, camera: &mut draw::Camera, marks: &[Mar
                     continue;
                 }
                 let color = if mark.rough {
-                    Color32::from_rgb(255, 119, 99)
+                    Color32::from_rgb(214, 64, 48)
                 } else {
-                    Color32::from_rgb(85, 225, 205)
+                    Color32::from_rgb(0, 132, 124)
                 };
                 painter.circle_stroke(p, 12.0, egui::Stroke::new(2.0, color));
                 let line = if mark.rough {
@@ -70,7 +71,7 @@ fn paint(ui: &mut egui::Ui, tree: &Tree, camera: &mut draw::Camera, marks: &[Mar
                     .transform_point(grab.local_point);
                 let (a, _) = camera.project(point, scene);
                 let (b, _) = camera.project(handle.point, scene);
-                let color = Color32::from_rgb(255, 191, 100);
+                let color = Color32::from_rgb(196, 112, 16);
                 painter.line_segment([a, b], egui::Stroke::new(1.5, color));
                 painter.circle_stroke(b, 8.0, egui::Stroke::new(2.0, color));
             }
@@ -79,7 +80,7 @@ fn paint(ui: &mut egui::Ui, tree: &Tree, camera: &mut draw::Camera, marks: &[Mar
                 Align2::RIGHT_TOP,
                 format!("molla  alpha {}", env!("CARGO_PKG_VERSION")),
                 FontId::monospace(22.0),
-                Color32::from_white_alpha(185),
+                palette::GRAPHITE,
             );
         });
 }
