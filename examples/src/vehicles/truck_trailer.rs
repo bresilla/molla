@@ -14,7 +14,7 @@ pub const SPEC: Spec = Spec {
     name: "truck_trailer",
     about: "A truck weaves its 12 t trailer through three cones, then backs it into a loading dock.",
     look_for: "the trailer cuts inside the truck's path at every cone; in reverse the driver steers the wrong way first to swing the trailer into line, and it stops square in the dock.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 25.0, 0.62, 0.36)),
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 19.5, 0.62, 0.34)),
     seconds: 20.0,
     limits: Limits::DEFAULT,
     gpu: false,
