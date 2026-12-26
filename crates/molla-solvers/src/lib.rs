@@ -133,7 +133,7 @@ pub use barrier_solver::BarrierSolver;
 pub use convex_constraints::{ConvexConstraintSolver, ConvexSolverConfig};
 pub use crba::{mass_matrix, response_mass_matrix};
 pub use featherstone::{
-    FeatherstoneSolver, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
+    FeatherstoneSolver, ImplicitStats, Integrator, JointEffort, SymplecticSettings, SymplecticStats,
 };
 pub use ik::{
     BatchIkConfig, BatchIkSolver, CompiledChain, IkConfig, IkObjective, IkResult, IkSolver,

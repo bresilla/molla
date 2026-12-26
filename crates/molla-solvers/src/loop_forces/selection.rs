@@ -77,6 +77,7 @@ fn selected_loop_rows_preserve_active_response_and_skip_sleeping_boundaries() {
             &mut ArticulatedResponse::new(scene.model(), scene.state()),
             1.0 / 960.0,
             &mut full,
+            &mut Vec::new(),
         )
         .unwrap();
         assert_eq!(rows(&scene, scene.state(), None).unwrap().len(), 16);
@@ -96,6 +97,7 @@ fn selected_loop_rows_preserve_active_response_and_skip_sleeping_boundaries() {
                 &mut ArticulatedResponse::new(scene.model(), scene.state()),
                 1.0 / 960.0,
                 &mut actual,
+                &mut Vec::new(),
                 Some(&selected),
             )
             .unwrap();
@@ -137,6 +139,7 @@ fn invalid_or_split_loop_selection_leaves_force_buffer_unchanged() {
                 &mut ArticulatedResponse::new(scene.model(), scene.state()),
                 1.0 / 960.0,
                 &mut actual,
+                &mut Vec::new(),
                 Some(&selected),
             )
             .is_err()
@@ -160,6 +163,7 @@ fn sleeping_mass_scale_and_singular_inertia_do_not_change_active_forces() {
             &mut ArticulatedResponse::new(scene.model(), scene.state()),
             1.0 / 960.0,
             &mut forces,
+            &mut Vec::new(),
             Some(&selected),
         )
         .unwrap();
@@ -254,6 +258,7 @@ fn island_partition_preserves_static_only_effort_and_sorted_reactions() {
         &mut ArticulatedResponse::new(scene.model(), scene.state()),
         1.0 / 240.0,
         &mut forces,
+        &mut Vec::new(),
     )
     .unwrap();
     assert!(reactions.windows(2).all(|pair| pair[0].0 < pair[1].0));
@@ -276,6 +281,7 @@ fn compare_partition(scene: &RigidScene, dt: Real) {
         &mut ArticulatedResponse::new(scene.model(), scene.state()),
         dt,
         &mut expected,
+        &mut Vec::new(),
         &all_rows,
         &arts,
     )
@@ -288,6 +294,7 @@ fn compare_partition(scene: &RigidScene, dt: Real) {
         &mut ArticulatedResponse::new(scene.model(), scene.state()),
         dt,
         &mut actual,
+        &mut Vec::new(),
     )
     .unwrap();
     assert_eq!(reactions.len(), expected_reactions.len());

@@ -24,6 +24,23 @@ until they touch again. Cohesion shifts the cone into tension, matched to
 Mohr-Coulomb in triaxial compression, and a cap on the mean stress bounds how
 hard damp sand can be pulled apart.
 
+`YieldSurface::MohrCoulomb` returns onto the Mohr-Coulomb pyramid instead,
+with the face and edge returns of de Souza Neto, Peric and Owen
+(Computational Methods for Plasticity, 2008, ch. 8) at zero dilatancy. A
+material that keeps its volume while it flows fails in plane strain at
+`atan(sin(phi))`, not `phi` (Davis 1968, Theories of plasticity and the
+failure of soil masses), and the pyramid's heaps stand near that lower
+angle. Pick it where shear should follow a non-dilatant Mohr-Coulomb material,
+as in comparisons with zero-dilatancy plasticity solutions; keep the cone
+where heaps, runouts and cuts should stand at `phi` and `c`. Poured heaps at
+5 mm cells, in degrees:
+
+| friction angle | cone heap | pyramid heap | `atan(sin(phi))` |
+|---|---|---|---|
+| 22 | 24.7 | 21.1 | 20.5 |
+| 33 | 31.3 | 28.8 | 28.6 |
+| 40 | 36.1 | 32.3 | 32.7 |
+
 Each face of the domain box is a frictional wall or, with
 `GranularConfig::with_mirror`, a mirror plane: zero normal velocity both ways
 and a free tangent, so half a symmetric scene runs as the whole.
@@ -93,7 +110,7 @@ wrench goes through the persistent body force, not a host force callback.
 |---|---|
 | `make test-granular` | unit tests: plasticity, materials, emitter, colliders, SDF, measures, and the Wong-Reece oracle of the wheel lane |
 | `make test-granular-gpu` | GPU against the CPU substep through impact, free fall, resting column, emitter rate and stream path |
-| `make test-granular-repose` | angle of repose of a poured heap |
+| `make test-granular-repose` | angle of repose of a poured heap, on the cone and on the pyramid |
 | `make test-granular-collapse` | column collapse runout against Lube et al. |
 | `make test-granular-silo` | silo discharge against Beverloo |
 | `make test-granular-bodies` | resting box load, penetration against impact energy |

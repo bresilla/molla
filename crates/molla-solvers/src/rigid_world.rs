@@ -571,7 +571,7 @@ impl RigidWorld {
         let acc = shared.or(local.as_mut()).unwrap();
         let excluded = std::cell::RefCell::new(&mut excluded);
         let wheels = &mut self.wheels;
-        let devices = &mut self.devices;
+        let devices = std::cell::RefCell::new(&mut self.devices);
         let local_weight = 1.0 / self.solver.substeps.max(1) as Real;
         let mut local_substep = 0usize;
         let mut next = scene.model().state()?;
@@ -580,6 +580,7 @@ impl RigidWorld {
         let mut reaction_frame = ReactionFrame::default();
         let mut reaction_substep = 0usize;
         let compliant = std::cell::RefCell::new(Vec::new());
+        let loop_rows = std::cell::RefCell::new(Vec::new());
         let bounds = self.bounds.prepare(scene);
         let common = crate::mixed_constraints::needed(scene)?;
         let contact_impacts = self.solver.contact_impacts;
@@ -632,14 +633,18 @@ impl RigidWorld {
                     &mut acc.wheel_step,
                     |a, b| excluded.borrow_mut()(a, b),
                 )?;
+                let mut rows = loop_rows.borrow_mut();
+                rows.clear();
                 let reactions = crate::loop_forces::apply(
                     scene,
                     &joint_islands,
                     &mut response,
                     sub_dt,
                     wrenches,
+                    &mut rows,
                 )?;
-                devices.record_reactions(
+                drop(rows);
+                devices.borrow_mut().record_reactions(
                     &reactions,
                     if is_shared { 1.0 } else { local_weight },
                     local_substep == 0,
@@ -647,7 +652,9 @@ impl RigidWorld {
                 if capture {
                     *compliant.borrow_mut() = reactions;
                 }
-                devices.apply(scene, state, wrenches, sub_dt, acc.weight)?;
+                devices
+                    .borrow_mut()
+                    .apply(scene, state, wrenches, sub_dt, acc.weight)?;
                 acc.substep += 1;
                 local_substep += 1;
                 acc.track_step
@@ -661,35 +668,29 @@ impl RigidWorld {
             Some(&bounds),
             common,
             |solver, input, output, sub_dt, seed| {
-                let resting = impacts.borrow_mut().resting_selection(scene, None)?;
-                let mut next_readings = if common {
-                    solver.correct_mixed_cpu(
-                        scene,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                        Some(seed),
-                    )?
-                } else {
-                    crate::distance_constraints::apply_selected(
-                        scene,
-                        solver,
-                        input,
-                        output,
-                        sub_dt,
-                        Some(&resting),
-                    )?
-                };
-                let position_reference = solver.correct_impact_cpu(
+                let anchor = solver
+                    .anchors_momentum()
+                    .then(|| crate::rigid_momentum::anchor(scene.model(), output, None))
+                    .transpose()?;
+                let (mut next_readings, position_reference) = solver.correct_substep_cpu(
                     &mut impacts.borrow_mut(),
                     scene,
                     input,
                     output,
                     sub_dt,
-                    &mut next_readings,
+                    seed,
+                    common,
                     None,
+                    &loop_rows.borrow(),
                 )?;
+                // Devices record the continued loop rows' reactions.
+                if !next_readings.loops.is_empty() {
+                    devices.borrow_mut().record_reactions(
+                        &next_readings.loops,
+                        if is_shared { 1.0 } else { local_weight },
+                        false,
+                    );
+                }
                 if capture {
                     for sample in crate::joint_reactions::sample_cpu(
                         scene,
@@ -706,7 +707,7 @@ impl RigidWorld {
                     }
                     reaction_substep += 1;
                 }
-                if solver.momentum_transport {
+                if solver.transports_momentum() {
                     crate::rigid_momentum::transport(
                         scene.model(),
                         input,
@@ -714,7 +715,10 @@ impl RigidWorld {
                         sub_dt,
                         position_reference.as_ref(),
                         None,
+                        solver.staged_trace(),
                     )?;
+                } else if let Some(anchor) = &anchor {
+                    anchor.restore(scene.model(), input, output)?;
                 }
                 crate::distance_constraints::refresh_readings(scene, output, &mut next_readings)?;
                 readings.accumulate(next_readings, local_weight, dt);
