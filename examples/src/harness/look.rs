@@ -544,7 +544,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 105] = [
+const TITLES: [(&str, &str); 106] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -578,6 +578,7 @@ const TITLES: [(&str, &str); 105] = [
     ("drone_orchard", "Drone over an orchard"),
     ("drone_payload", "Drone with a swinging load"),
     ("engine_cycle", "Inside a petrol engine"),
+    ("engine_layouts", "Six engines, one speed"),
     ("engine_rotary", "Inside a rotary engine"),
     ("flags", "Three flags in a gusting breeze"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
