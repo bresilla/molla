@@ -271,6 +271,21 @@ impl Contents {
         }
     }
 
+    /// [`Self::state`] by one Newton step, for gas that changes little since `last`. What the
+    /// step leaves over is caught by the next one, as the energy itself is held.
+    pub fn follow(&self, gas: &Gas, volume: Real, last: &Thermo) -> Thermo {
+        let t = last.temperature;
+        let [h, slope, mr] = self.enthalpy(gas, t, last.pressure);
+        let step = (h - mr * t - self.energy) / (slope - mr);
+        let t = (t - step).clamp(0.5 * t, 2.0 * t);
+        Thermo {
+            temperature: t,
+            pressure: mr * t / volume,
+            r: mr / self.total(),
+            gamma: slope / (slope - mr),
+        }
+    }
+
     /// Flow at `rate` kg/s out of `volume` holding these contents at `pressure`.
     pub fn outflow(&self, rate: Real, pressure: Real, volume: Real) -> Self {
         let share = rate / self.total();

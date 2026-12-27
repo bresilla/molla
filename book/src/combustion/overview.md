@@ -14,6 +14,7 @@ Engines simulated from the burning gas to the torque on the shaft.
   a table of chemical equilibrium over temperature, pressure and burnt fraction corrects energy
   and gas constant.
 - Gas flows through valves, ports and pipes as through an isentropic orifice that can choke.
+  With waves, the exhaust pipes are resolved along their length.
 - Petrol burns along a Wiebe curve from the spark. Diesel fuel is injected, waits for its
   ignition delay and then burns in a premixed and a diffusion part.
 - Heat goes to the walls by the law of Woschni or Hohenberg. Friction follows the peak pressure
@@ -48,6 +49,38 @@ The caller integrates the shaft. `Tally` counts fuel, work, wall heat, exhaust a
 With its feature `combustion`, `molla-vehicle` accepts a `CombustionEngine` as the engine of a
 `Driveline`. Clutch, gearbox, PTO and wheels then load the crankshaft. For pistons and cranks
 that are rigid bodies, pass the gas force through `RigidWorld::step_with_forces`.
+
+## Waves in the exhaust
+
+By default an exhaust pipe is one volume with one pressure. `with_waves` resolves it along its
+length instead:
+
+```rust
+let engine = CombustionEngine::petrol(crank).with_waves(Waves { tail: 1.5, ..Default::default() });
+```
+
+A pressure pulse then runs down the pipe, comes back from the collector or the open end, and
+helps or hinders the next filling, depending on the speed. One cylinder with a tail pipe of 1.5 m
+draws 1.4 % more air at 2500 rpm and 7.7 % less at 5000 rpm than without waves. The pipe is a row
+of cells that conserve mass, momentum and energy, with friction and heat loss at the wall. The
+air that swings with the gas at the open end makes the tail pipe longer by 0.61 radii.
+
+Cells of 5 cm are enough: finer ones change the torque by less than 0.3 %. A pipe of 1 m closed at
+one end then sounds within 0.3 % of its first three tones.
+
+The heat that the gas gives off in the pipe is `pipe_wall` in the tally, apart from the `wall` of the
+chambers.
+
+Waves cost about three times as much as simple pipes. With `live()` steps, engines of up to four
+cylinders and the rotary run in real time on one core with waves on. Eight cylinders just do,
+without reserve; twelve need the simple pipes.
+
+## Sound
+
+The pressure in the air at a distance follows the change of the flow out of the tail pipes. Set
+`record` in the `EngineState` to an empty list, and every internal step adds its length and that
+flow. The engine scenes turn it into the sound of their films. Turbulence and the metal of the
+engine make no sound here, so it is purer than that of a real engine.
 
 ## Running it live
 

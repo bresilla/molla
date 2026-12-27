@@ -43,9 +43,13 @@ fn engines() -> [(&'static str, CombustionEngine, f64); 3] {
     ]
 }
 
+fn waving() -> [(&'static str, CombustionEngine, f64); 3] {
+    engines().map(|(name, engine, rpm)| (name, engine.with_waves(Waves::default()), rpm))
+}
+
 #[test]
 fn energy_and_mass_of_a_cycle_add_up() {
-    for (name, engine, rpm) in engines() {
+    for (name, engine, rpm) in engines().into_iter().chain(waving()) {
         engine.validate().unwrap();
         let speed = CombustionEngine::from_rpm(rpm);
         let mut state = EngineState::resting(&engine);
@@ -53,7 +57,7 @@ fn energy_and_mass_of_a_cycle_add_up() {
         let (stored, held) = (state.stored(), state.held());
         let o = engine.hold_from(&mut state, Controls::throttle(1.0), speed, 1);
         let c = o.cycle;
-        let used = c.work + c.wall + (c.exhaust - c.intake) + c.leak;
+        let used = c.work + c.wall + c.pipe_wall + (c.exhaust - c.intake) + c.leak;
         let mass = c.intake_mass + c.fuel_mass - c.exhaust_mass - c.leak_mass;
         println!(
             "{name}: fuel {:.1} J = work {:.1} + wall {:.1} + exhaust {:.1} + leak {:.1}, off by {:.1e}; mass off by {:.1e}",
