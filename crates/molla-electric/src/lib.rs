@@ -8,6 +8,8 @@
 //! - [`inverter`]: losses and pulse patterns of the switches between battery and motor.
 //! - [`bridge`]: the motor behind real pulses of voltage.
 //! - [`gap`]: the magnetic field between rotor and stator, slot by slot.
+//! - [`machine`]: inverter and motor without a battery, as motor or generator.
+//! - [`line`]: one battery that sources and machines share.
 //! - [`drive`]: [`ElectricDrive`], which joins them and keeps the balance of energy.
 //!
 //! Units are SI: charge in C, temperature in K. Currents and powers are positive when the
@@ -20,6 +22,8 @@ pub mod drive;
 pub mod flux;
 pub mod gap;
 pub mod inverter;
+pub mod line;
+pub mod machine;
 pub mod motor;
 pub mod table;
 
@@ -28,5 +32,7 @@ pub use cell::{Cell, CellState, Lag};
 pub use drive::{BrakeSplit, DriveState, DriveStep, DriveTally, ElectricDrive};
 pub use flux::FluxMap;
 pub use inverter::Inverter;
+pub use line::{Line, LineState, LineStep, LineTally};
+pub use machine::{Machine, MachineState, MachineStep, Supply};
 pub use motor::{Aim, Iron, Motor, MotorHeat};
 pub use table::Table;
