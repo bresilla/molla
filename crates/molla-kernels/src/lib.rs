@@ -210,6 +210,9 @@ pub use dahl_oracle::{DahlConfig, dahl_oracle_step};
 #[cfg(feature = "gpu")]
 pub use dense3::{Dense3Kernel, Dense3Op, Dense3Result};
 #[cfg(feature = "gpu")]
+#[doc(hidden)]
+pub use featherstone::stop_set_source;
+#[cfg(feature = "gpu")]
 pub use featherstone::{FeatherstoneExecution, FeatherstoneKernel, FeatherstoneRounding};
 #[cfg(feature = "gpu")]
 pub use fft::{Complex32, FftKernel};

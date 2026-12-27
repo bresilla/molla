@@ -274,7 +274,7 @@ test-primitives-gpu:
 .PHONY: test-featherstone-shapes-gpu
 test-featherstone-shapes-gpu:
 	@$(RUN_WITH) $(CARGO) test --release -p molla-kernels --features gpu --lib featherstone::joint_shape_tests -- --ignored --nocapture --test-threads=1
-	@$(MAKE) test-gpu P=molla-solvers T=featherstone_joint_shape_gpu A='--test-threads=1 --skip one_ball_among_revolutes_matches_cpu'
+	@$(MAKE) test-gpu P=molla-solvers T=featherstone_joint_shape_gpu A='--test-threads=1'
 
 .PHONY: test-primitives-program-cache-cpu test-primitives-program-cache-gpu
 test-primitives-program-cache-cpu:

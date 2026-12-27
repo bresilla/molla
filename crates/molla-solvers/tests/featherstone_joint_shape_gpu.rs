@@ -14,7 +14,8 @@ const LINKS: usize = 32;
 const STEPS: usize = 40;
 const DT: Real = 1.0 / 240.0;
 
-/// One joint of a 32-link revolute chain replaced by `kind`; a locked ball holds its first two axes.
+/// One joint of a 32-link revolute chain replaced by `kind`; `locked` holds the first two axes of a
+/// ball and leaves the third angular axis of a D6 without stops.
 #[derive(Clone, Copy, Debug)]
 struct Case {
     kind: JointType,
@@ -60,6 +61,16 @@ fn chain(case: Case, limited: bool) -> Model {
                 vec![Real::NAN; 6],
                 vec![Real::NAN; 6],
             ),
+            JointType::D6 => {
+                // A root floats behind angular stops; a link inside the chain keeps its anchors together.
+                let hold = if link == 0 { Real::NAN } else { 0.0 };
+                let third = if case.locked { Real::NAN } else { 0.25 };
+                (
+                    builder.add_joint_d6(parent, body, xp, xc).unwrap(),
+                    vec![-hold, -hold, -hold, -0.2, -0.15, -third],
+                    vec![hold, hold, hold, 0.2, 0.15, third],
+                )
+            }
             JointType::Distance => {
                 let mut upper = vec![Real::NAN; 6];
                 upper[0] = 0.08;
@@ -95,6 +106,8 @@ fn initial(model: &Model, case: Case) -> State {
             (true, JointType::Ball) => {
                 state.joint_qd.host_mut().unwrap()[dof..dof + 3].copy_from_slice(&[6.0, -5.0, 9.0])
             }
+            (true, JointType::D6) => state.joint_qd.host_mut().unwrap()[dof + 3..dof + 6]
+                .copy_from_slice(&[6.0, -5.0, 9.0]),
             (true, JointType::Free) => state.joint_qd.host_mut().unwrap()[dof..dof + 6]
                 .copy_from_slice(&[0.4, 1.0, -0.3, 2.0, -1.5, 0.8]),
             (true, JointType::Distance) => {
@@ -213,12 +226,15 @@ fn max_difference(a: &[Real], b: &[Real]) -> Real {
         .fold(0.0, |most, d| if d.is_nan() || d > most { d } else { most })
 }
 
-const CASES: [Case; 5] = [
+const CASES: [Case; 8] = [
     case(JointType::Revolute, 15, false),
     case(JointType::Ball, 15, false),
     case(JointType::Ball, 15, true),
     case(JointType::Free, 0, false),
     case(JointType::Distance, 15, false),
+    case(JointType::D6, 0, false),
+    case(JointType::D6, 15, false),
+    case(JointType::D6, 15, true),
 ];
 
 #[test]
@@ -262,7 +278,7 @@ fn revolute_chain_matches_cpu() {
 }
 
 #[test]
-#[ignore = "GPU ball limits trail the CPU by 6.18e-3 rad here; see the GPU port notes in book/src/sim/featherstone.md"]
+#[ignore = "requires a real GPU through make test-gpu"]
 fn one_ball_among_revolutes_matches_cpu() {
     let engine = Engine::new_gpu().unwrap();
     matches_cpu(&engine, case(JointType::Ball, 15, false));
@@ -273,6 +289,15 @@ fn one_ball_among_revolutes_matches_cpu() {
 fn ball_with_two_locked_axes_selects_partial_locks_and_matches_cpu() {
     let engine = Engine::new_gpu().unwrap();
     matches_cpu(&engine, case(JointType::Ball, 15, true));
+}
+
+#[test]
+#[ignore = "requires a real GPU through make test-gpu"]
+fn d6_joints_with_two_or_three_angular_stops_match_cpu() {
+    let engine = Engine::new_gpu().unwrap();
+    matches_cpu(&engine, case(JointType::D6, 0, false));
+    matches_cpu(&engine, case(JointType::D6, 15, false));
+    matches_cpu(&engine, case(JointType::D6, 15, true));
 }
 
 #[test]

@@ -8,6 +8,7 @@ pub(super) fn shader_source() -> String {
     rates::shader_source(
         &[
             include_str!("../shaders/featherstone.wgsl"),
+            &stop_set_source(),
             include_str!("../shaders/featherstone_stops.wgsl"),
             include_str!("../shaders/featherstone_feedback.wgsl"),
             include_str!("../shaders/featherstone_mass_inverse.wgsl"),

@@ -294,6 +294,9 @@ struct CompensatedState {
 
 #[path = "featherstone_joint_types.rs"]
 mod joint_types;
+#[cfg(test)]
+#[path = "featherstone_stop_set_tests.rs"]
+mod stop_set_tests;
 
 /// GPU Featherstone-style dynamics kernel.
 pub struct FeatherstoneKernel {
@@ -1297,6 +1300,37 @@ fn shared_position_source(source: &str) -> String {
     )
 }
 
+/// The active-set stop solver for the scalar stop rows and for the mixed stop rows.
+#[doc(hidden)]
+pub fn stop_set_source() -> String {
+    let template = include_str!("../shaders/featherstone_stop_set.wgsl");
+    [
+        (
+            "Scalar",
+            "scalar",
+            "SCALAR",
+            "MAX_JOINTS_PER_ART",
+            "array<f32, MAX_JOINTS_PER_ART>",
+        ),
+        (
+            "Mixed",
+            "mixed",
+            "MIXED",
+            "MAX_MIXED_STOP_ROWS",
+            "MixedStopBounds",
+        ),
+    ]
+    .map(|(name, function, constant, rows, bounds)| {
+        let source = template
+            .replace("STOP_SET_BOUNDS", bounds)
+            .replace("StopSet", &format!("{name}StopSet"))
+            .replace("stop_set", &format!("{function}_stop_set"))
+            .replace("STOP_SET", &format!("{constant}_STOP_SET"));
+        format!("const {constant}_STOP_SET_ROWS: u32 = {rows};\n{source}")
+    })
+    .concat()
+}
+
 fn program_source(
     joint_capacity: u32,
     mixed_stop_rows: usize,
@@ -1304,8 +1338,9 @@ fn program_source(
     joint_shape: JointShape,
 ) -> String {
     let source = format!(
-        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+        "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
         include_str!("../shaders/featherstone.wgsl"),
+        stop_set_source(),
         include_str!("../shaders/featherstone_stops.wgsl"),
         include_str!("../shaders/featherstone_feedback.wgsl"),
         include_str!("../shaders/featherstone_mass_inverse.wgsl"),

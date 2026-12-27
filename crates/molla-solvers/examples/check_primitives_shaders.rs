@@ -101,7 +101,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ];
     let count = modules.len();
     for (name, source) in modules {
-        let source = source.replace("__ART_WIDTH__", "2");
+        let mut source = source.replace("__ART_WIDTH__", "2");
+        if name == "featherstone" {
+            source += &molla_kernels::stop_set_source();
+        }
         let module = wgsl::parse_str(&source)
             .map_err(|e| format!("{name}: {}", e.emit_to_string(&source)))?;
         Validator::new(ValidationFlags::all(), Capabilities::all())

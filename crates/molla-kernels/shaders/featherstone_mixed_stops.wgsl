@@ -327,7 +327,7 @@ fn mixed_angular_rows(k: u32, j: u32, rotation: QuaternionPair, dof: u32, advanc
     }
     return true;
 }
-fn mixed_build_rows(begin: u32, n: u32, advance: f32, predicted: ptr<function, StopScalars>, predicted_low: ptr<function, StopScalars>,
+fn mixed_build_rows(begin: u32, n: u32, advance: f32, anchored: bool, predicted: ptr<function, StopScalars>, predicted_low: ptr<function, StopScalars>,
     stops: ptr<function, MixedStopRows>, lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>, rows: ptr<function, u32>) -> bool {
     let infinity=bitcast<f32>(0x7f800000u);
     for (var k=0u; k<n; k++) {
@@ -353,7 +353,7 @@ fn mixed_build_rows(begin: u32, n: u32, advance: f32, predicted: ptr<function, S
             let rate_high=vec3<f32>((*predicted)[k][angular],(*predicted)[k][angular+1u],(*predicted)[k][angular+2u]);
             let rate_low=vec3<f32>((*predicted_low)[k][angular],(*predicted_low)[k][angular+1u],(*predicted_low)[k][angular+2u]);
             let rate=rate_high+rate_low;
-            let nonlinear=mixed_angular_lock_count(j)==0u;
+            let nonlinear=!anchored && mixed_angular_lock_count(j)==0u;
             var rotation=mixed_joint_rotation(j);
             if nonlinear { rotation=mixed_predicted_rotation(j,rate_high,rate_low,advance); }
             let first=*rows;
@@ -444,6 +444,198 @@ fn mixed_projected_impulses(begin: u32, rows: u32,
     return converged;
 }
 
+// Largest and summed violation of the rows at `rates`; the largest is in units of each row's tolerance.
+fn mixed_violation(begin: u32, rows: u32, stops: ptr<function, MixedStopRows>,
+    lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>,
+    rates: ptr<function, StopScalars>, rates_low: ptr<function, StopScalars>) -> vec2<f32> {
+    var worst=0.0; var sum=0.0;
+    for (var r=0u; r<rows; r++) {
+        let value=-mixed_residual(begin,(*stops)[r],0.0,0.0,rates,rates_low);
+        if !xyz_chart_finite(value) { return vec2<f32>(MIXED_UNBOUNDED); }
+        var tolerance=1e-7*(1.0+abs(value));
+        if (*lo)[r]==0.0 && (*hi)[r]==0.0 { tolerance=min(tolerance,1e-10); }
+        let violation=max(max((*lo)[r]-value,value-(*hi)[r]),0.0);
+        worst=max(worst,violation/tolerance);
+        sum+=violation;
+    }
+    return vec2<f32>(worst,sum);
+}
+
+// Kinetic energy of `rates` from the articulated factors: the sum of w' D w over the joints with w = v + D^-1 U' a_parent.
+fn mixed_energy(
+    n: u32, parents: ptr<function, StopParents>, counts: ptr<function, StopCounts>,
+    sl: ptr<function, StopVectors>, sa: ptr<function, StopVectors>,
+    ul: ptr<function, StopVectors>, ua: ptr<function, StopVectors>,
+    inverse: ptr<function, StopBlocks>, rates: ptr<function, StopScalars>,
+) -> f32 {
+    var energy=0.0;
+    for (var k=0u; k<n; k++) {
+        transient_al[k]=vec3<f32>(0.0); transient_aa[k]=vec3<f32>(0.0);
+        let parent=(*parents)[k];
+        if parent>=0 { transient_al[k]=transient_al[u32(parent)]; transient_aa[k]=transient_aa[u32(parent)]; }
+        let count=(*counts)[k];
+        var factor: array<f32,36>;
+        var solution: array<f32,6>;
+        for (var r=0u; r<count; r++) {
+            var value=(*rates)[k][r];
+            for (var c=0u; c<count; c++) {
+                value+=(*inverse)[k][r*6u+c]*(dot((*ul)[k][c],transient_al[k])+dot((*ua)[k][c],transient_aa[k]));
+            }
+            for (var c=0u; c<=r; c++) {
+                var entry=(*inverse)[k][r*6u+c];
+                for (var d=0u; d<c; d++) { entry-=factor[r*6u+d]*factor[c*6u+d]; }
+                if c<r { if factor[c*6u+c]>0.0 { factor[r*6u+c]=entry/factor[c*6u+c]; } }
+                else if entry>1e-7*(*inverse)[k][r*6u+r] { factor[r*6u+r]=sqrt(entry); }
+            }
+            for (var c=0u; c<r; c++) { value-=factor[r*6u+c]*solution[c]; }
+            if factor[r*6u+r]>0.0 { solution[r]=value/factor[r*6u+r]; }
+            energy+=0.5*solution[r]*solution[r];
+        }
+        for (var d=0u; d<count; d++) {
+            transient_al[k]+=(*sl)[k][d]*(*rates)[k][d];
+            transient_aa[k]+=(*sa)[k][d]*(*rates)[k][d];
+        }
+    }
+    return energy;
+}
+
+fn mixed_dot_rates(n: u32, counts: ptr<function, StopCounts>, force: ptr<function, StopScalars>,
+    a: ptr<function, StopScalars>, a_low: ptr<function, StopScalars>,
+    b: ptr<function, StopScalars>, b_low: ptr<function, StopScalars>, sign: f32) -> f32 {
+    var sum=0.0;
+    for (var k=0u; k<n; k++) {
+        for (var d=0u; d<(*counts)[k]; d++) {
+            sum+=(*force)[k][d]*(((*a)[k][d]+sign*(*b)[k][d])+((*a_low)[k][d]+sign*(*b_low)[k][d]));
+        }
+    }
+    return sum;
+}
+
+// Bounded impulses of the rows from `base`: writes the resulting rates and generalized impulse and returns the
+// largest row impulse, or -1 when the rows have no such impulses.
+fn mixed_react(
+    begin: u32, n: u32, parents: ptr<function, StopParents>, counts: ptr<function, StopCounts>,
+    sl: ptr<function, StopVectors>, sa: ptr<function, StopVectors>,
+    ul: ptr<function, StopVectors>, ua: ptr<function, StopVectors>,
+    inverse: ptr<function, StopBlocks>, rows: u32, stops: ptr<function, MixedStopRows>,
+    lo: ptr<function, MixedStopBounds>, hi: ptr<function, MixedStopBounds>,
+    base: ptr<function, StopScalars>, base_low: ptr<function, StopScalars>,
+    rates: ptr<function, StopScalars>, rates_low: ptr<function, StopScalars>, force: ptr<function, StopScalars>,
+) -> f32 {
+    var velocity: MixedStopBounds;
+    for (var r=0u; r<rows; r++) {
+        velocity[r]=-mixed_residual(begin,(*stops)[r],0.0,0.0,base,base_low);
+        if !xyz_chart_finite(velocity[r]) { return -1.0; }
+    }
+    var gram: array<array<f32, MAX_MIXED_STOP_ROWS>, MAX_MIXED_STOP_ROWS>;
+    var unit: StopScalars;
+    for (var c=0u; c<rows; c++) {
+        if c>0u { for (var d=0u;d<6u;d++) { unit[(*stops)[c-1u].joint][d]=0.0; } }
+        for (var d=0u;d<6u;d++) { unit[(*stops)[c].joint][d]=(*stops)[c].gradient[d]; }
+        var response=stop_mass_response(n,parents,counts,sl,sa,ul,ua,inverse,&unit);
+        for (var r=0u; r<rows; r++) { gram[r][c]=mixed_dot((*stops)[r],&response); }
+    }
+    for (var r=0u; r<rows; r++) {
+        if !(gram[r][r]>0.0) { return -1.0; }
+        for (var c=0u; c<r; c++) {
+            let value=0.5*(gram[r][c]+gram[c][r]);
+            gram[r][c]=value;
+            gram[c][r]=value;
+        }
+    }
+    var solved: MixedStopSet;
+    if mixed_stop_set_solve(rows,1e-6,&gram,&velocity,lo,hi,&solved)!=MIXED_STOP_SET_SETTLED {
+        var signed: MixedStopBounds;
+        for (var r=0u;r<rows;r++) { signed[r]=solved.signs[r]*solved.impulses[r]; }
+        if !mixed_projected_impulses(begin,rows,&gram,&velocity,lo,hi,&signed) { return -1.0; }
+        for (var r=0u;r<rows;r++) {
+            solved.signs[r]=select(-1.0,1.0,signed[r]>=0.0);
+            solved.impulses[r]=abs(signed[r]);
+        }
+        solved.active_count=0u;
+    }
+    for (var k=0u; k<n; k++) { for (var d=0u; d<6u; d++) { (*force)[k][d]=0.0; } }
+    for (var r=0u; r<rows; r++) { mixed_accumulate((*stops)[r],solved.signs[r]*solved.impulses[r],force); }
+    var response=stop_mass_response(n,parents,counts,sl,sa,ul,ua,inverse,force);
+    var response_low: StopScalars;
+    for (var refinement=0u; refinement<4u; refinement++) {
+        var residual: MixedStopBounds;
+        var needs_refinement=false;
+        for (var r=0u; r<solved.active_count; r++) {
+            let row=solved.active_rows[r];
+            let bound=select((*hi)[row],(*lo)[row],solved.signs[row]>0.0);
+            let error=mixed_residual(begin,(*stops)[row],velocity[row],bound,&response,&response_low);
+            if !xyz_chart_finite(error) { return -1.0; }
+            needs_refinement=needs_refinement || abs(error)>1e-7*(1.0+abs(velocity[row]));
+            var value=solved.signs[row]*error;
+            for (var c=0u; c<r; c++) { value-=solved.factor[r][c]*residual[c]; }
+            residual[r]=value/solved.factor[r][r];
+        }
+        if !needs_refinement { break; }
+        var correction: StopScalars;
+        for (var back=0u; back<solved.active_count; back++) {
+            let r=solved.active_count-1u-back;
+            let row=solved.active_rows[r];
+            var value=residual[r];
+            for (var c=r+1u; c<solved.active_count; c++) { value-=solved.factor[c][r]*residual[c]; }
+            residual[r]=value/solved.factor[r][r];
+            if (*lo)[row]!=(*hi)[row] && solved.impulses[row]+residual[r]<0.0 { return -1.0; }
+            solved.impulses[row]+=residual[r];
+            mixed_accumulate((*stops)[row],solved.signs[row]*residual[r],&correction);
+        }
+        let delta=stop_mass_response(n,parents,counts,sl,sa,ul,ua,inverse,&correction);
+        for (var k=0u; k<n; k++) {
+            let slot=joint_coord_offset[begin+k];
+            let saved=atomicLoad(&coordinate_error[slot]);
+            for (var d=0u; d<(*counts)[k]; d++) {
+                (*force)[k][d]+=correction[k][d];
+                let sum=two_sum(slot,response[k][d],delta[k][d]);
+                let pair=two_sum(slot,sum.x,sum.y+response_low[k][d]);
+                response[k][d]=pair.x; response_low[k][d]=pair.y;
+            }
+            atomicStore(&coordinate_error[slot],saved);
+        }
+    }
+    var largest=0.0;
+    for (var r=0u; r<rows; r++) {
+        let tolerance=2e-5*(1.0+abs(velocity[r]));
+        largest=max(largest,abs(solved.impulses[r]));
+        let below=mixed_residual(begin,(*stops)[r],velocity[r],(*lo)[r],&response,&response_low);
+        let above=mixed_residual(begin,(*stops)[r],velocity[r],(*hi)[r],&response,&response_low);
+        if xyz_chart_finite((*lo)[r]) && (!xyz_chart_finite(below) || below>tolerance) { return -1.0; }
+        if xyz_chart_finite((*hi)[r]) && (!xyz_chart_finite(above) || above<-tolerance) { return -1.0; }
+        if solved.impulses[r]>0.0 && !(abs(select(above,below,solved.signs[r]>0.0))<=tolerance) { return -1.0; }
+    }
+    for (var k=0u; k<n; k++) {
+        let slot=joint_coord_offset[begin+k];
+        let saved=atomicLoad(&coordinate_error[slot]);
+        for (var d=0u; d<(*counts)[k]; d++) {
+            let rate=two_sum(slot,(*base)[k][d],response[k][d]);
+            let pair=two_sum(slot,rate.x,rate.y+(*base_low)[k][d]+response_low[k][d]);
+            (*rates)[k][d]=pair.x;
+            (*rates_low)[k][d]=pair.y;
+        }
+        atomicStore(&coordinate_error[slot],saved);
+    }
+    return largest;
+}
+
+const MIXED_UNBOUNDED: f32 = 3.0e38;
+const MIXED_ACCEPTED: f32 = 10.0;
+const MIXED_RESOLVED_TURN: f32 = 16777216.0;
+const MIXED_SCALINGS: u32 = 24u;
+const MIXED_INCOMING: u32 = 0u;
+const MIXED_ANCHOR: u32 = 1u;
+const MIXED_TOTAL: u32 = 2u;
+const MIXED_TRIAL: u32 = 3u;
+const MIXED_PUSH: u32 = 4u;
+const MIXED_REST: u32 = 5u;
+const MIXED_SCALE: u32 = 6u;
+
+// Stop reactions with total impulses from the incoming rates: a solve linearised at the start rotation, then solves
+// re-linearised at the predicted rotations, each kept along its direction while it lowers the distance to the incoming
+// rates plus the weighted violation. Pushes from the last rates close what those solves leave open. Rates that still
+// miss the stops, or gained energy, give way to the nearer feasible scaling of the solved and of the incoming rates.
 fn react_mixed_stops(
     begin: u32, n: u32,
     counts: ptr<function, StopCounts>,
@@ -453,254 +645,193 @@ fn react_mixed_stops(
     acceleration: ptr<function, StopScalars>,
 ) -> bool {
     if !MIXED_STOP_JOINTS { return false; }
-    for (var iteration=0u; iteration<uniforms.stop_iterations; iteration++) {
-        var converged=false;
-        if !react_mixed_stops_iteration(begin,n,counts,sl,sa,ul,ua,inverse,acceleration,&converged) { return false; }
-        if converged { return true; }
-    }
-    return false;
-}
-
-fn react_mixed_stops_iteration(
-    begin: u32, n: u32,
-    counts: ptr<function, StopCounts>,
-    sl: ptr<function, StopVectors>, sa: ptr<function, StopVectors>,
-    ul: ptr<function, StopVectors>, ua: ptr<function, StopVectors>,
-    inverse: ptr<function, StopBlocks>,
-    acceleration: ptr<function, StopScalars>,
-    converged_prediction: ptr<function, bool>,
-) -> bool {
-    let advance = uniforms.dt;
-    if advance == 0.0 { *converged_prediction=true; return true; }
+    let advance=uniforms.dt;
+    if advance==0.0 { return true; }
     var parents: StopParents;
-    var stops: MixedStopRows;
-    var lo: MixedStopBounds;
-    var hi: MixedStopBounds;
-    var velocity: MixedStopBounds;
-    var predicted: StopScalars;
-    var predicted_low: StopScalars;
-    var rows=0u;
-    var violated=false;
+    // Rates as pairs, and the generalized impulse that separates them from the incoming rates.
+    var origin: StopScalars; var origin_low: StopScalars;
     for (var k=0u; k<n; k++) {
         let j=begin+k;
         parents[k]=-1;
         for (var p=0u; p<k; p++) { if joint_child[begin+p]==joint_parent[j] { parents[k]=i32(p); } }
-        for (var d=0u; d<(*counts)[k]; d++) {
-            predicted[k][d]=mixed_integrated_rate(j,k,d,(*acceleration)[k][d]);
-            if mixed_velocity_enabled {
-                predicted[k][d]=mixed_velocity[k][d];
-                predicted_low[k][d]=mixed_velocity_low[k][d];
+        for (var d=0u; d<(*counts)[k]; d++) { origin[k][d]=mixed_integrated_rate(j,k,d,(*acceleration)[k][d]); }
+    }
+    var at=origin; var at_low: StopScalars; var at_force: StopScalars;
+    var start: StopScalars; var start_low: StopScalars; var start_force: StopScalars;
+    var goal: StopScalars; var goal_low: StopScalars; var goal_force: StopScalars;
+    var first: StopScalars; var first_low: StopScalars; var first_force: StopScalars;
+    var phase=MIXED_INCOMING;
+    var passes=0u; var pushes=0u; var scalings=0u;
+    var energy=0.0; var weight=0.0; var reference=0.0; var fraction=1.0;
+    var low=0.0; var high=1.0; var nearest=MIXED_UNBOUNDED;
+    var from_origin=false; var last_accepted=false; var accepted=false;
+    for (var step=0u; step<32u*uniforms.stop_iterations; step++) {
+        var stops: MixedStopRows;
+        var lo: MixedStopBounds;
+        var hi: MixedStopBounds;
+        var rows=0u;
+        var open=vec2<f32>(MIXED_UNBOUNDED);
+        if mixed_build_rows(begin,n,advance,phase==MIXED_ANCHOR,&at,&at_low,&stops,&lo,&hi,&rows) {
+            open=mixed_violation(begin,rows,&stops,&lo,&hi,&at,&at_low);
+        }
+        let finite=open.x<MIXED_UNBOUNDED;
+        if phase==MIXED_INCOMING {
+            if open.x<=1.0 { return true; }
+            if !finite { return false; }
+            energy=mixed_energy(n,&parents,counts,sl,sa,ul,ua,inverse,&origin);
+            phase=MIXED_ANCHOR;
+            continue;
+        }
+        if phase==MIXED_REST {
+            // Stops that even standing still misses leave the last rates.
+            if open.x>MIXED_ACCEPTED {
+                at=start; at_low=start_low;
+                accepted=last_accepted;
+                break;
             }
+            at=goal; at_low=goal_low;
+            phase=MIXED_SCALE;
+            continue;
         }
-    }
-    if !mixed_build_rows(begin,n,advance,&predicted,&predicted_low,&stops,&lo,&hi,&rows) { return false; }
-    for (var r=0u; r<rows; r++) {
-        velocity[r]=-mixed_residual(begin,stops[r],0.0,0.0,&predicted,&predicted_low);
-        if !xyz_chart_finite(velocity[r]) { return false; }
-        var tolerance=1e-7*(1.0+abs(velocity[r]));
-        if lo[r]==0.0 && hi[r]==0.0 { tolerance=min(tolerance,1e-10); }
-        violated=violated || max(lo[r]-velocity[r],velocity[r]-hi[r])>tolerance;
-    }
-    if !violated { *converged_prediction=true; return true; }
-    var gram: array<array<f32, MAX_MIXED_STOP_ROWS>, MAX_MIXED_STOP_ROWS>;
-    var unit: StopScalars;
-    for (var c = 0u; c < rows; c += 1u) {
-        if c > 0u { for (var d=0u;d<6u;d++) { unit[stops[c-1u].joint][d]=0.0; } }
-        for (var d=0u;d<6u;d++) { unit[stops[c].joint][d]=stops[c].gradient[d]; }
-        var response = stop_mass_response(n, &parents, counts, sl, sa, ul, ua, inverse, &unit);
-        for (var r = 0u; r < rows; r += 1u) { gram[r][c] = mixed_dot(stops[r],&response); }
-    }
-    for (var r = 0u; r < rows; r += 1u) {
-        if !(gram[r][r] > 0.0) { return false; }
-        for (var c = 0u; c < r; c += 1u) {
-            let value = 0.5 * (gram[r][c] + gram[c][r]);
-            gram[r][c] = value;
-            gram[c][r] = value;
-        }
-    }
-
-    var signs: array<f32, MAX_MIXED_STOP_ROWS>;
-    var impulses: array<f32, MAX_MIXED_STOP_ROWS>;
-    var active_rows: array<u32, MAX_MIXED_STOP_ROWS>;
-    var active_count = 0u;
-    for (var r=0u;r<rows;r++) {
-        if lo[r]==hi[r] {
-            signs[r]=1.0;
-            active_rows[active_count]=r;
-            active_count++;
-        }
-    }
-    var factor: array<array<f32, MAX_MIXED_STOP_ROWS>, MAX_MIXED_STOP_ROWS>;
-    var converged = false;
-    var dependent=false;
-    for (var iteration = 0u; iteration < 4u*rows*rows+1u; iteration += 1u) {
-        var entering = rows;
-        var entering_sign = 0.0;
-        var worst = 0.0;
-        for (var r = 0u; r < rows; r += 1u) {
-            if signs[r] != 0.0 { continue; }
-            var v = velocity[r];
-            for (var c = 0u; c < rows; c += 1u) { v += gram[r][c] * signs[c] * impulses[c]; }
-            let residual = max(lo[r]-v, v-hi[r]);
-            let tolerance = 1e-7 * (1.0 + abs(velocity[r]));
-            if residual > tolerance && residual / sqrt(gram[r][r]) > worst {
-                entering = r;
-                entering_sign = select(-1.0, 1.0, v < lo[r]);
-                worst = residual / sqrt(gram[r][r]);
+        if phase==MIXED_SCALE {
+            let middle=select(0.5*(low+high),1.0,scalings==0u);
+            if open.x<=MIXED_ACCEPTED { low=middle; } else { high=middle; }
+            if low<1.0 && scalings<MIXED_SCALINGS {
+                scalings++;
+                let next=0.5*(low+high);
+                for (var k=0u; k<n; k++) { for (var d=0u; d<6u; d++) { at[k][d]=next*goal[k][d]; at_low[k][d]=next*goal_low[k][d]; } }
+                continue;
             }
+            let kinetic=2.0*energy;
+            let gained=mixed_dot_rates(n,counts,&goal_force,&goal,&goal_low,&origin,&origin_low,1.0);
+            var zero: StopScalars;
+            let crossed=mixed_dot_rates(n,counts,&goal_force,&origin,&origin_low,&zero,&zero,1.0);
+            let distance=0.5*(low*low*(kinetic+gained)-2.0*low*(kinetic+crossed)+kinetic);
+            if !from_origin || distance<nearest {
+                nearest=distance;
+                for (var k=0u; k<n; k++) { for (var d=0u; d<6u; d++) { first[k][d]=low*goal[k][d]; first_low[k][d]=low*goal_low[k][d]; } }
+            }
+            if from_origin { at=first; at_low=first_low; accepted=true; break; }
+            from_origin=true;
+            goal=origin; goal_low=origin_low; goal_force=zero;
+            at=origin; at_low=origin_low;
+            low=0.0; high=1.0; scalings=0u;
+            continue;
         }
-        if entering == rows && !(iteration==0u && active_count>0u) { converged = true; break; }
-        if entering<rows {
-            signs[entering] = entering_sign;
-            active_rows[active_count] = entering;
-            active_count += 1u;
-        }
-        var solved = false;
-        for (var retry = 0u; retry <= rows; retry += 1u) {
-            var solution: array<f32, MAX_MIXED_STOP_ROWS>;
-            for (var r = 0u; r < active_count; r += 1u) {
-                let row = active_rows[r];
-                for (var c = 0u; c <= r; c += 1u) {
-                    let col = active_rows[c];
-                    var value = gram[row][col] * signs[row] * signs[col];
-                    for (var d = 0u; d < c; d += 1u) { value -= factor[r][d] * factor[c][d]; }
-                    if r == c {
-                        if !(value > 1e-6*gram[row][row]) { dependent=true; break; }
-                        factor[r][c] = sqrt(value);
-                    } else { factor[r][c] = value / factor[c][c]; }
+        var total=phase==MIXED_ANCHOR || phase==MIXED_TOTAL;
+        if total && !finite { return false; }
+        if phase==MIXED_TOTAL { start=at; start_low=at_low; start_force=at_force; }
+        if phase==MIXED_TRIAL {
+            let merit=0.5*mixed_dot_rates(n,counts,&at_force,&at,&at_low,&origin,&origin_low,-1.0)+weight*open.y;
+            if finite && merit<reference {
+                start=at; start_low=at_low; start_force=at_force;
+                total=passes<uniforms.stop_iterations;
+                if !total { phase=MIXED_PUSH; }
+            } else {
+                fraction*=0.5;
+                if fraction<1e-6 {
+                    at=start; at_low=start_low; at_force=start_force;
+                    phase=MIXED_PUSH;
+                } else {
+                    for (var k=0u; k<n; k++) {
+                        for (var d=0u; d<6u; d++) {
+                            at[k][d]=start[k][d]+fraction*(goal[k][d]-start[k][d]);
+                            at_low[k][d]=start_low[k][d]+fraction*(goal_low[k][d]-start_low[k][d]);
+                            at_force[k][d]=start_force[k][d]+fraction*(goal_force[k][d]-start_force[k][d]);
+                        }
+                    }
                 }
-                if dependent { break; }
-                let bound = select(hi[row], lo[row], signs[row] > 0.0);
-                var rhs = signs[row] * (bound - velocity[row]);
-                for (var c = 0u; c < r; c += 1u) { rhs -= factor[r][c] * solution[c]; }
-                solution[r] = rhs / factor[r][r];
+                continue;
             }
-            if dependent { break; }
-            var trial: array<f32, MAX_MIXED_STOP_ROWS>;
-            for (var r = 0u; r < rows; r += 1u) { trial[r] = 0.0; }
-            var positive = true;
-            for (var back = 0u; back < active_count; back += 1u) {
-                let r = active_count - 1u - back;
-                var value = solution[r];
-                for (var c = r+1u; c < active_count; c += 1u) { value -= factor[c][r] * solution[c]; }
-                solution[r] = value / factor[r][r];
-                trial[active_rows[r]] = solution[r];
-                let row=active_rows[r];
-                positive = positive && (lo[row]==hi[row] || solution[r]>0.0);
+        }
+        let push=phase==MIXED_PUSH && finite && open.x>1.0 && pushes<uniforms.stop_iterations;
+        if total || push {
+            var base=origin; var base_low=origin_low;
+            if push { base=at; base_low=at_low; }
+            var next_force: StopScalars;
+            let impulse=mixed_react(begin,n,&parents,counts,sl,sa,ul,ua,inverse,rows,&stops,&lo,&hi,&base,&base_low,&goal,&goal_low,&next_force);
+            if push {
+                pushes=select(pushes+1u,uniforms.stop_iterations,impulse<0.0);
+                if impulse>=0.0 {
+                    at=goal; at_low=goal_low;
+                    for (var k=0u; k<n; k++) { for (var d=0u; d<6u; d++) { at_force[k][d]+=next_force[k][d]; } }
+                }
+                continue;
             }
-            if positive { impulses = trial; solved = true; break; }
-            var alpha = 1.0;
-            for (var r = 0u; r < active_count; r += 1u) {
-                let row = active_rows[r];
-                if lo[row]!=hi[row] && trial[row] <= 0.0 {
-                    if impulses[row] == 0.0 { alpha = 0.0; }
-                    else { alpha = min(alpha, impulses[row] / (impulses[row]-trial[row])); }
+            goal_force=next_force;
+            passes++;
+            if phase==MIXED_ANCHOR {
+                if impulse>=0.0 { at=goal; at_low=goal_low; at_force=goal_force; }
+                first=at; first_low=at_low; first_force=at_force;
+                phase=select(MIXED_PUSH,MIXED_TOTAL,impulse>=0.0);
+                continue;
+            }
+            if impulse<0.0 { phase=MIXED_PUSH; continue; }
+            var moved=0.0; var fastest=1.0;
+            for (var k=0u; k<n; k++) {
+                for (var d=0u; d<(*counts)[k]; d++) {
+                    moved=max(moved,abs((goal[k][d]-at[k][d])+(goal_low[k][d]-at_low[k][d])));
+                    fastest=max(fastest,abs(at[k][d]));
                 }
             }
-            var retained = 0u;
-            for (var r = 0u; r < active_count; r += 1u) {
-                let row = active_rows[r];
-                impulses[row] += alpha * (trial[row]-impulses[row]);
-                if lo[row]==hi[row] || impulses[row] > 0.0 { active_rows[retained] = row; retained += 1u; }
-                else { impulses[row] = 0.0; signs[row] = 0.0; }
-            }
-            active_count = retained;
+            moved/=fastest;
+            // The first solve stays, for the pushes to close, when re-linearising leaves its end pose.
+            if passes==2u && moved*advance<=1e-7 { phase=MIXED_PUSH; continue; }
+            weight=2.0*impulse;
+            reference=0.5*mixed_dot_rates(n,counts,&at_force,&at,&at_low,&origin,&origin_low,-1.0)+weight*open.y;
+            phase=select(MIXED_TRIAL,MIXED_PUSH,open.x<=1.0 && moved<=1e-6);
+            at=goal; at_low=goal_low; at_force=goal_force;
+            fraction=1.0;
+            continue;
         }
-        if !solved { break; }
+        // Rates inside the stops without added energy are final.
+        let gained=mixed_dot_rates(n,counts,&at_force,&at,&at_low,&origin,&origin_low,1.0);
+        var slack=4e-6*energy;
+        for (var k=0u; k<n; k++) { for (var d=0u; d<(*counts)[k]; d++) { slack+=2e-7*abs(at_force[k][d]); } }
+        last_accepted=open.x<=MIXED_ACCEPTED;
+        if last_accepted && gained<=slack { accepted=true; break; }
+        start=at; start_low=at_low;
+        goal=at; goal_low=at_low; goal_force=at_force;
+        if gained>slack { goal=first; goal_low=first_low; goal_force=first_force; }
+        if mixed_unresolved_turn(begin,n,&origin) || mixed_unresolved_turn(begin,n,&goal) { return false; }
+        for (var k=0u; k<n; k++) { for (var d=0u; d<6u; d++) { at[k][d]=0.0; at_low[k][d]=0.0; } }
+        phase=MIXED_REST;
     }
-    if !converged {
-        var signed: MixedStopBounds;
-        for (var r=0u;r<rows;r++) { signed[r]=signs[r]*impulses[r]; }
-        if !mixed_projected_impulses(begin,rows,&gram,&velocity,&lo,&hi,&signed) { return false; }
-        for (var r=0u;r<rows;r++) {
-            signs[r]=select(-1.0,1.0,signed[r]>=0.0);
-            impulses[r]=abs(signed[r]);
-        }
-        active_count=0u;
-    }
-    var force: StopScalars;
-    for (var r = 0u; r < rows; r += 1u) { mixed_accumulate(stops[r],signs[r]*impulses[r],&force); }
-    var response = stop_mass_response(n, &parents, counts, sl, sa, ul, ua, inverse, &force);
-    var response_low: StopScalars;
-    for (var refinement = 0u; refinement < 4u; refinement += 1u) {
-        var residual: array<f32, MAX_MIXED_STOP_ROWS>;
-        var needs_refinement = false;
-        for (var r = 0u; r < active_count; r += 1u) {
-            let row = active_rows[r];
-            let bound = select(hi[row], lo[row], signs[row] > 0.0);
-            let error = mixed_residual(begin,stops[row],velocity[row],bound,&response,&response_low);
-            if !xyz_chart_finite(error) { return false; }
-            needs_refinement = needs_refinement || abs(error) > 1e-7 * (1.0 + abs(velocity[row]));
-            var value = signs[row] * error;
-            for (var c = 0u; c < r; c += 1u) { value -= factor[r][c] * residual[c]; }
-            residual[r] = value / factor[r][r];
-        }
-        if !needs_refinement { break; }
-        var correction: StopScalars;
-        for (var back = 0u; back < active_count; back += 1u) {
-            let r = active_count - 1u - back;
-            let row = active_rows[r];
-            var value = residual[r];
-            for (var c = r+1u; c < active_count; c += 1u) { value -= factor[c][r] * residual[c]; }
-            residual[r] = value / factor[r][r];
-            if lo[row]!=hi[row] && impulses[row] + residual[r] < 0.0 { return false; }
-            impulses[row] += residual[r];
-            mixed_accumulate(stops[row],signs[row]*residual[r],&correction);
-        }
-        let delta = stop_mass_response(n, &parents, counts, sl, sa, ul, ua, inverse, &correction);
-        for (var k = 0u; k < n; k += 1u) {
-            let slot=joint_coord_offset[begin+k];
-            let saved=atomicLoad(&coordinate_error[slot]);
-            for (var d = 0u; d < (*counts)[k]; d += 1u) {
-                let sum=two_sum(slot,response[k][d],delta[k][d]);
-                let pair=two_sum(slot,sum.x,sum.y+response_low[k][d]);
-                response[k][d]=pair.x; response_low[k][d]=pair.y;
-            }
-            atomicStore(&coordinate_error[slot],saved);
-        }
-    }
-    for (var r = 0u; r < rows; r += 1u) {
-        let tolerance = 2e-5 * (1.0 + abs(velocity[r]));
-        if xyz_chart_finite(lo[r]) {
-            let error=mixed_residual(begin,stops[r],velocity[r],lo[r],&response,&response_low);
-            if !xyz_chart_finite(error) || error>tolerance { return false; }
-        }
-        if xyz_chart_finite(hi[r]) {
-            let error=mixed_residual(begin,stops[r],velocity[r],hi[r],&response,&response_low);
-            if !xyz_chart_finite(error) || error<-tolerance { return false; }
-        }
-        if impulses[r] > 0.0 || lo[r]==hi[r] {
-            let bound = select(hi[r], lo[r], signs[r] > 0.0);
-            let error=mixed_residual(begin,stops[r],velocity[r],bound,&response,&response_low);
-            if !xyz_chart_finite(error) || abs(error)>tolerance { return false; }
-        }
-    }
+    if !accepted { return false; }
     mixed_velocity_enabled=true;
-    for (var k = 0u; k < n; k += 1u) {
-        let slot=joint_coord_offset[begin+k];
-        let saved=atomicLoad(&coordinate_error[slot]);
-        for (var d = 0u; d < (*counts)[k]; d += 1u) {
-            (*acceleration)[k][d] += (response[k][d]+response_low[k][d]) / uniforms.dt;
-            let rate=two_sum(slot,predicted[k][d],response[k][d]);
-            let pair=two_sum(slot,rate.x,rate.y+predicted_low[k][d]+response_low[k][d]);
-            mixed_velocity[k][d]=pair.x;
-            mixed_velocity_low[k][d]=pair.y;
-        }
-        atomicStore(&coordinate_error[slot],saved);
-    }
-    for (var k=0u;k<n;k++) {
+    for (var k=0u; k<n; k++) {
         let j=begin+k;
-        if joint_enabled[j]==0u || (body_flags[u32(joint_child[j])] & 3u)!=0u { continue; }
+        let fixed_child=joint_enabled[j]==0u || (body_flags[u32(joint_child[j])] & 3u)!=0u;
         let dof=joint_dof_offset[j];
-        for (var d=0u;d<(*counts)[k];d++) {
-            if joint_velocity_limit[dof+d]!=0.0 { continue; }
-            let rate=mixed_velocity[k][d]+mixed_velocity_low[k][d];
-            let roundoff=64.0*1.1920928955078125e-7*max(abs(joint_qd[dof+d]),abs(predicted[k][d]));
-            if !xyz_chart_finite(rate) || abs(rate)>1e-10+roundoff { return false; }
-            (*acceleration)[k][d]=-joint_qd[dof+d]/uniforms.dt;
-            mixed_velocity[k][d]=0.0;
-            mixed_velocity_low[k][d]=0.0;
+        for (var d=0u; d<(*counts)[k]; d++) {
+            (*acceleration)[k][d]+=((at[k][d]-origin[k][d])+(at_low[k][d]-origin_low[k][d]))/advance;
+            if !fixed_child && joint_velocity_limit[dof+d]==0.0 {
+                let rate=at[k][d]+at_low[k][d];
+                let roundoff=64.0*1.1920928955078125e-7*max(abs(joint_qd[dof+d]),abs(origin[k][d]));
+                if !xyz_chart_finite(rate) || abs(rate)>1e-10+roundoff { return false; }
+                (*acceleration)[k][d]=-joint_qd[dof+d]/advance;
+                at[k][d]=0.0; at_low[k][d]=0.0;
+            }
+            mixed_velocity[k][d]=at[k][d];
+            mixed_velocity_low[k][d]=at_low[k][d];
         }
     }
     return true;
+}
+
+// Whether a limited ball or D6 joint turns so far in one step that its Cayley rotation cannot be told from a half turn.
+fn mixed_unresolved_turn(begin: u32, n: u32, rates: ptr<function, StopScalars>) -> bool {
+    for (var k=0u; k<n; k++) {
+        let j=begin+k;
+        if joint_enabled[j]==0u || (joint_type[j]!=JOINT_BALL && joint_type[j]!=JOINT_D6) { continue; }
+        let angular=mixed_angular_offset(j);
+        let dof=joint_dof_offset[j]+angular;
+        var limited=false;
+        for (var d=0u; d<3u; d++) {
+            limited=limited || xyz_chart_finite(joint_limit_lower[dof+d]) || xyz_chart_finite(joint_limit_upper[dof+d]);
+        }
+        let rate=vec3<f32>((*rates)[k][angular],(*rates)[k][angular+1u],(*rates)[k][angular+2u]);
+        if limited && !(length(rate)*uniforms.dt<=MIXED_RESOLVED_TURN) { return true; }
+    }
+    return false;
 }
