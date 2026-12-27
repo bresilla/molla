@@ -604,7 +604,7 @@ impl Offroad {
             self.time += h;
             watch(self, h);
         }
-        self.sand.read()
+        self.sand.read_after(dt)
     }
 
     /// Load of the grains on part `part` of car `car`: its wheels in order, then its belly.

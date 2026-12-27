@@ -271,10 +271,7 @@ fn sand(engine: &Engine) -> Result<Sand> {
         jitter: 1.0,
         ..Emitter::new([s[0], 0.5, s[2]], [0.0, -1.0, 0.0], 0.035, 0.6)
     });
-    Ok(Sand {
-        world,
-        grains: Vec::new(),
-    })
+    Ok(Sand::of(world))
 }
 
 fn linear(c: Color32) -> Vec3 {
