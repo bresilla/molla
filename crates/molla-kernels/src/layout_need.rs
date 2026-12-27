@@ -12,6 +12,8 @@ pub struct LayoutNeed {
     pub storage: u32,
     /// Uniform buffers over all groups.
     pub uniform: u32,
+    /// Storage and uniform buffers together over all groups.
+    pub buffers: u32,
 }
 
 impl LayoutNeed {
@@ -37,6 +39,7 @@ impl LayoutNeed {
                 }
             }
         }
+        need.buffers = need.storage + need.uniform;
         need
     }
 
@@ -47,23 +50,44 @@ impl LayoutNeed {
             bindings: self.bindings.max(other.bindings),
             storage: self.storage.max(other.storage),
             uniform: self.uniform.max(other.uniform),
+            buffers: self.buffers.max(other.buffers),
         }
     }
 
-    /// Errors with the needed and the offered limits when `limits` cannot hold the layout.
+    /// Errors when `limits` cannot hold the layout, naming each limit that is too low with the
+    /// needed and the offered count.
     pub fn check(self, limits: &wgpu::Limits, what: &str) -> Result<()> {
-        let offered = Self {
-            groups: limits.max_bind_groups,
-            bindings: limits.max_bindings_per_bind_group,
-            storage: limits.max_storage_buffers_per_shader_stage,
-            uniform: limits.max_uniform_buffers_per_shader_stage,
-        };
-        if self.max(offered) == offered {
+        let short: Vec<_> = [
+            (self.groups, limits.max_bind_groups, "bind groups"),
+            (
+                self.bindings,
+                limits.max_bindings_per_bind_group,
+                "bindings per bind group",
+            ),
+            (
+                self.storage,
+                limits.max_storage_buffers_per_shader_stage,
+                "storage buffers per stage",
+            ),
+            (
+                self.uniform,
+                limits.max_uniform_buffers_per_shader_stage,
+                "uniform buffers per stage",
+            ),
+            (
+                self.buffers,
+                limits.max_buffers_and_acceleration_structures_per_shader_stage,
+                "storage and uniform buffers together per stage",
+            ),
+        ]
+        .into_iter()
+        .filter(|(need, offered, _)| need > offered)
+        .map(|(need, offered, name)| format!("{need} {name}, the device offers {offered}"))
+        .collect();
+        if short.is_empty() {
             return Ok(());
         }
-        Err(Error::Gpu(format!(
-            "{what} requires {self}; the device offers {offered}"
-        )))
+        Err(Error::Gpu(format!("{what} requires {}", short.join("; "))))
     }
 
     /// Raises requested device limits to the layout's need without lowering any.
@@ -76,15 +100,8 @@ impl LayoutNeed {
         limits.max_uniform_buffers_per_shader_stage = limits
             .max_uniform_buffers_per_shader_stage
             .max(self.uniform);
-    }
-}
-
-impl std::fmt::Display for LayoutNeed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{} bind groups, {} bindings per group, {} storage buffers and {} uniform buffers per stage",
-            self.groups, self.bindings, self.storage, self.uniform
-        )
+        limits.max_buffers_and_acceleration_structures_per_shader_stage = limits
+            .max_buffers_and_acceleration_structures_per_shader_stage
+            .max(self.buffers);
     }
 }

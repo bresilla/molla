@@ -169,6 +169,7 @@ mod device_limits_tests {
             max_bindings_per_bind_group: need.bindings,
             max_storage_buffers_per_shader_stage: need.storage,
             max_uniform_buffers_per_shader_stage: need.uniform,
+            max_buffers_and_acceleration_structures_per_shader_stage: need.buffers,
             max_compute_invocations_per_workgroup: 64,
             max_compute_workgroup_size_x: 64,
             max_compute_workgroup_storage_size: 2060,
@@ -176,11 +177,12 @@ mod device_limits_tests {
         }
     }
 
-    const REDUCTIONS: [fn(&mut wgpu::Limits); 7] = [
+    const REDUCTIONS: [fn(&mut wgpu::Limits); 8] = [
         |v| v.max_bind_groups -= 1,
         |v| v.max_bindings_per_bind_group -= 1,
         |v| v.max_storage_buffers_per_shader_stage -= 1,
         |v| v.max_uniform_buffers_per_shader_stage -= 1,
+        |v| v.max_buffers_and_acceleration_structures_per_shader_stage -= 1,
         |v| v.max_compute_invocations_per_workgroup -= 1,
         |v| v.max_compute_workgroup_size_x -= 1,
         |v| v.max_compute_workgroup_storage_size -= 1,
@@ -205,6 +207,10 @@ mod device_limits_tests {
             request(&mut requested, &supported).unwrap();
             assert_eq!(requested.max_bind_groups, need.groups);
             assert_eq!(requested.max_storage_buffers_per_shader_stage, need.storage);
+            assert_eq!(
+                requested.max_buffers_and_acceleration_structures_per_shader_stage,
+                need.storage + need.uniform
+            );
             assert_eq!(requested.max_compute_workgroup_storage_size, 2060);
             assert!(validate_device_limits(&requested).is_ok());
             let mut larger = requested.clone();
@@ -225,21 +231,17 @@ mod device_limits_tests {
     }
 
     #[test]
-    fn refused_device_names_the_needed_and_offered_buffers() {
+    fn refused_device_names_only_the_limits_that_fall_short() {
         let need = layout_need();
         let mut small = limits(need);
-        small.max_storage_buffers_per_shader_stage = need.storage - 1;
+        small.max_buffers_and_acceleration_structures_per_shader_stage = 28;
         let error = validate_device_limits(&small).unwrap_err().to_string();
         assert!(
-            error.contains(&format!("{} storage buffers", need.storage)),
-            "{error}"
-        );
-        assert!(
-            error.contains(&format!("offers {} bind groups", need.groups)),
-            "{error}"
-        );
-        assert!(
-            error.contains(&format!("{} storage buffers", need.storage - 1)),
+            error.ends_with(&format!(
+                "FEM device requires {} storage and uniform buffers together per stage, \
+                 the device offers 28",
+                need.buffers
+            )),
             "{error}"
         );
     }

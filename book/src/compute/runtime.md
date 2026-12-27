@@ -103,17 +103,20 @@ fewer, fatter storage buffers.
 The widest solvers need far more than that. `LayoutNeed` counts it from
 the bind group entries each kernel builds its layouts from:
 
-| Layout | Bind groups | Storage buffers per stage |
-|---|---|---|
-| Featherstone step | 6 | 57 |
-| Cloth and tetrahedra (VBD, FEM) | 6 | 80 |
-| Material linearization (global Newton) | 7 | 84 |
-| Coupled contact patch | 7 | 88 |
+| Layout | Bind groups | Storage buffers per stage | With uniform buffers |
+|---|---|---|---|
+| Featherstone step | 6 | 57 | 58 |
+| Cloth and tetrahedra (VBD, FEM) | 6 | 80 | 81 |
+| Material linearization (global Newton) | 7 | 84 | 85 |
+| Coupled contact patch | 7 | 88 | 89 |
 
 `request_fem_device_limits` and
 `request_material_contact_patch_device_limits` raise a device request to
 these numbers. On an adapter that offers fewer they return an error with
-the needed and the offered counts, and leave the request unchanged.
+the needed and the offered count of each limit that falls short, and leave
+the request unchanged. wgpu 30 limits storage and uniform buffers together
+as well (`max_buffers_and_acceleration_structures_per_shader_stage`, 28 by
+default).
 
 Mesa lavapipe is such an adapter under wgpu 30. The driver itself reports
 1000000 storage buffers per stage (Mesa 26.1.8), but wgpu also applies
