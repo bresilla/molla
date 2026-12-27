@@ -256,6 +256,10 @@ impl Scene for EngineLayouts {
         self.pace.moments(speed())
     }
 
+    fn afterglow(&self) -> f64 {
+        self.pace.afterglow()
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
         canvas.hero(|canvas| {
@@ -275,6 +279,7 @@ impl Scene for EngineLayouts {
             }
         });
         canvas.panel(self.plots());
+        canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         let rpm = self.units[5].speed * 60.0 / TAU;
         canvas.text(format!("{rpm:4.0} turns/min"));

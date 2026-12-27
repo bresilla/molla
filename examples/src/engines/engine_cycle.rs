@@ -12,7 +12,7 @@ use std::f64::consts::{PI, TAU};
 pub const SPEC: Spec = Spec {
     name: "engine_cycle",
     about: "One petrol cylinder cut open, first in slow motion, then at real speed.",
-    look_for: "the green valve lets blue mixture in, the piston squeezes it, a spark lights it, the hot gas drives the piston down and the red valve lets it out; beside it the pressure over the volume draws a loop whose area is the work of the cycle; then the film speeds up to real time while the throttle opens, and the shaft works against a brake.",
+    look_for: "the green valve lets blue mixture in, the piston squeezes it, a spark lights it, the hot gas drives the piston down and the red valve lets it out; beside it the pressure over the volume draws a loop whose area is the work of the cycle; then the film speeds up to real time while the throttle opens, and the shaft works against a brake. The jointed bodies are checked against the crank formula: step by step over the first 0.24 s, and by their turns over the whole film.",
     view: View::Fixed(camera([-0.14, 2.04, 0.0], 5.3, 0.10, 0.05)),
     seconds: 29.0,
     limits: Limits::DEFAULT,
@@ -68,6 +68,8 @@ struct EngineCycle {
     pace: Pace,
     time: f64,
     power: History,
+    /// Speed for the value panel, averaged over a few cycles once the film is fast.
+    shown: f64,
     last: Option<f64>,
     trace: Trace,
     cycle: Trace,
@@ -195,6 +197,7 @@ fn build() -> Result<Box<dyn Scene>> {
         pace: PACE,
         time: 0.0,
         power: History::default(),
+        shown: speed,
         last: None,
         trace: Vec::new(),
         cycle: Vec::new(),
@@ -356,11 +359,16 @@ impl EngineCycle {
             self.angle_plot(&mut sheet, area);
         }
         let gas = &self.state.chambers[0].gas;
-        let state = format!(
-            "gas {:4.1} bar, {:4.0} C on average",
-            gas.pressure() * 1e-5,
-            gas.temperature() - 273.15
-        );
+        let peak = self.cycle.iter().map(|p| 1e-5 * p[2]).fold(0.0, f64::max);
+        let state = if !slow {
+            format!("highest pressure {peak:.0} bar")
+        } else {
+            format!(
+                "gas {:4.1} bar, {:4.0} C on average",
+                gas.pressure() * 1e-5,
+                gas.temperature() - 273.15
+            )
+        };
         sheet.text(92, 896, state, tone::INK);
         sheet.into_panel("Pressure and volume of the gas")
     }
@@ -467,6 +475,9 @@ impl Scene for EngineCycle {
             )?;
         }
         self.pace.advance(dt);
+        let now = self.shaft().0;
+        let calm = if self.pace.factor() > 6.0 { 0.0 } else { 0.25 };
+        self.shown += (now - self.shown) * (1.0 - (-dt / (calm + 1e-9)).exp());
         if self.pace.quick() {
             let (speed, torque) = self.shaft();
             self.power.push(self.time, torque, speed);
@@ -483,6 +494,10 @@ impl Scene for EngineCycle {
 
     fn moments(&self) -> usize {
         self.pace.moments(self.shaft().0)
+    }
+
+    fn afterglow(&self) -> f64 {
+        self.pace.afterglow()
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -542,7 +557,9 @@ impl Scene for EngineCycle {
             cut.piston(canvas, parts);
         });
         canvas.panel(self.loop_plot());
-        let (speed, torque) = self.shaft();
+        let speed = self.shown;
+        let torque = self.brake * speed * speed;
+        canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         canvas.text(format!("{:4.0} turns/min", speed * 60.0 / TAU));
         canvas.text(format!("brake {torque:2.0} N m"));

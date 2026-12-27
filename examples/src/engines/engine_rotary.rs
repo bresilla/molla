@@ -536,6 +536,10 @@ impl Scene for EngineRotary {
         self.pace.moments(self.speed)
     }
 
+    fn afterglow(&self) -> f64 {
+        self.pace.afterglow()
+    }
+
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
         canvas.hero(|canvas| {
@@ -552,6 +556,7 @@ impl Scene for EngineRotary {
         });
         canvas.panel(self.plot());
         let torque = self.brake * self.speed * self.speed;
+        canvas.reserve(["9.4 times slower"]);
         canvas.text(self.pace.words());
         canvas.text(format!("shaft {:4.0} turns/min", self.speed * 60.0 / TAU));
         canvas.text(format!(
