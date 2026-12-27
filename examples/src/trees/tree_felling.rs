@@ -38,8 +38,11 @@ pub const SHAPE: TreeShape = TreeShape {
     bole: 3.4,
     crown: 13.0,
     flare: [0.40, 0.45],
+    taper: 0.0,
     side: [0.26, 0.42],
     spread: 1.0,
+    collar: 0.5,
+    turn: [4.0, 8.0, 3.0],
     shoots: 9.0,
     burden: 0.0,
     seed: 23,
@@ -199,6 +202,8 @@ fn build() -> Result<Box<dyn Scene>> {
     sim.sever(&slope)?;
     if !saves.resuming() {
         sim.settle(2.0, 0.2, &|_, _| Vec3::ZERO)?;
+        let ends = sim.tree.end_bonds;
+        sim.whole(slope.iter().filter(|&&i| i < ends).count())?;
     }
     let mut scene = Felling {
         sim,

@@ -25,6 +25,8 @@ pub struct Section {
     /// Mass that hangs on it (kg).
     pub mass: f64,
     pub at: Vec3,
+    /// Stress in calm air (Pa).
+    pub calm: f64,
 }
 
 pub struct BeamTree {
@@ -148,6 +150,7 @@ impl BeamTree {
                 thickness: 2.0 * (2.0 * self.nodes[i].area / TAU).sqrt(),
                 at: self.nodes[i].at,
                 mass: sums[i].0,
+                calm: stress(i, 0.0),
             })
             .collect()
     }

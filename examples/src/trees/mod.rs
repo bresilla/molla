@@ -11,6 +11,8 @@ pub mod big_tree_foliage;
 pub mod big_tree_model;
 pub mod big_tree_saves;
 pub mod big_tree_sim;
+#[cfg(test)]
+mod big_tree_rest;
 pub mod big_tree_storm;
 pub mod branch;
 pub mod branch_draw;

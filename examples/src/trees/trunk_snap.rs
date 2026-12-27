@@ -11,9 +11,9 @@ use std::path::Path;
 pub const SPEC: Spec = Spec {
     name: "trunk_snap",
     about: "A stretched rope bends a thick trunk until its fibres let go one by one and it splinters.",
-    look_for: "the trunk bending towards the rope; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of yellow splinters. The yellow slivers at the torn ends are drawn on; where the fibres tear and how the pieces move is computed.",
-    view: View::Fixed(camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
-    seconds: 17.0,
+    look_for: "the trunk bending towards the rope; the first fibres letting go on the stretched side, then long slivers splitting off along the grain as the break runs through; the crown goes over and leaves a stump of yellow splinters. The pointed yellow ends are drawn on. The loose splinters are pieces of strand with their own mass; where the fibres tear and how all pieces move is computed.",
+    view: View::Fixed(WHOLE),
+    seconds: 14.0,
     limits: Limits {
         budget: 3000.0,
         build_budget: 1800.0,
@@ -30,8 +30,11 @@ pub const SHAPE: TreeShape = TreeShape {
     bole: 4.6,
     crown: 8.5,
     flare: [0.45, 0.5],
+    taper: 0.0,
     side: [0.28, 0.46],
     spread: 0.9,
+    collar: 0.5,
+    turn: [4.0, 8.0, 3.0],
     shoots: 9.0,
     burden: 0.0,
     seed: 5,
@@ -53,6 +56,10 @@ const RUNNING: usize = 20;
 const THROUGH: usize = 450;
 /// Least mass of the broken-off upper trunk (kg).
 const UPPER: f64 = 300.0;
+
+/// Time with the whole tree in view (s), and the view.
+const START: f64 = 1.0;
+const WHOLE: crate::render::draw::Camera = camera([13.0, 5.6, 0.0], 40.0, -1.45, 0.10);
 
 struct Snap {
     sim: TreeSim,
@@ -95,6 +102,7 @@ fn build() -> Result<Box<dyn Scene>> {
     sim.show_pull = true;
     if !saves.resuming() {
         sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
+        sim.whole(0)?;
     }
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
@@ -131,6 +139,15 @@ fn build() -> Result<Box<dyn Scene>> {
 }
 
 impl Snap {
+    /// Fewest whole strands at any height of the stem, and that height (m).
+    fn weakest(&self) -> (usize, f64) {
+        (4..60)
+            .map(|k| f64::from(k) * 0.05)
+            .map(|h| (self.sim.section(h, 0.1).0, h))
+            .min_by_key(|s| s.0)
+            .unwrap_or_default()
+    }
+
     fn save(&mut self, path: &Path) -> Result<()> {
         let mut saved = self.sim.save()?;
         let [stress, height] = self.failure.unwrap_or([f64::NAN; 2]);
@@ -209,7 +226,6 @@ impl Scene for Snap {
     fn slowdown(&self) -> f64 {
         match self.began {
             Some(t) if self.sim.time < t + 0.55 => SLOW,
-            Some(t) if self.sim.time < t + 1.6 => 3.0,
             _ => 1.0,
         }
     }
@@ -277,6 +293,11 @@ impl Scene for Snap {
         }
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();
+            let weakest = self.weakest();
+            eprintln!(
+                "section {weakest:.2?}, moments {:.0?} kN m",
+                [0.6, 1.2, 2.0].map(|h| self.sim.section(h, 0.1).1.length() / 1e3)
+            );
             eprintln!(
                 "t {:.4} pull {:.1} kN torn {} fast {fast:.2} mean {mean:.4} low {:.4} overlap {:.4} landed {:?} full {} hold {:.3?} failure {:?}",
                 self.sim.time,
@@ -298,10 +319,12 @@ impl Scene for Snap {
         self.draw_cable(canvas);
         let slow = self.slowdown();
         let (number, wanted) = match self.began {
-            _ if self.landed.is_some() => (3, camera([3.8, 1.6, 0.0], 15.0, -0.75, 0.12)),
-            Some(t) if self.sim.time > t + 0.55 => (2, camera([0.7, 1.4, 0.0], 5.0, -0.9, 0.08)),
-            _ if self.failure.is_some() => (1, camera([0.05, 1.25, 0.0], 3.2, -1.0, 0.06)),
-            _ => (0, camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
+            // Far enough back for the crown to come down in the picture.
+            Some(t) if self.sim.time > t + 0.5 => (2, camera([4.6, 3.0, 0.0], 20.0, -0.9, 0.08)),
+            _ if self.failure.is_some() => (1, camera([0.05, 1.05, 0.0], 2.7, -1.0, 0.0)),
+            _ if self.sim.time > START => (4, camera([0.2, 2.3, 0.0], 6.8, -0.75, 0.05)),
+            // First the whole tree with the rope and its anchor.
+            _ => (0, WHOLE),
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;
@@ -309,27 +332,25 @@ impl Scene for Snap {
         canvas.camera = Some(film.0.step(number, wanted, dt));
         canvas.reserve([
             "pull of the rope     000 kN",
-            "stress at first tear 00 MPa",
-            "torn fibres      000 of 000",
+            "torn fibres      000 of 620",
+            "whole at weakest 000 of 620",
             "violet: pulled hardest   slow motion x10",
         ]);
         canvas.text(format!("pull of the rope   {:5.0} kN", self.pull / 1e3));
-        canvas.text(match self.failure {
-            Some([stress, _]) => format!("stress at first tear {:2.0} MPa", stress / 1e6),
-            None => format!(
-                "bending stress       {:2.0} MPa",
-                self.bending_stress(1.2) / 1e6
-            ),
-        });
         canvas.text(format!(
             "torn fibres      {:3} of {:3}",
             self.sim.torn_strands(),
             SHAPE.strands
         ));
+        canvas.text(format!(
+            "whole at weakest {:3} of {:3}",
+            self.weakest().0,
+            SHAPE.strands
+        ));
         let slow = if slow > 1.0 {
             format!("   slow motion x{slow:.0}")
         } else {
-            String::new()
+            "   real time".to_string()
         };
         canvas.text(format!("violet: pulled hardest{slow}"));
     }
@@ -400,5 +421,7 @@ impl Snap {
             canvas.polyline(&ring, 0.014, colour);
         }
         canvas.polyline(&points, 0.014, colour);
+        let anchor = Transform::from_translation(WINCH.with_y(0.3));
+        canvas.cuboid(anchor, Vec3::new(0.5, 0.3, 0.4), colour);
     }
 }

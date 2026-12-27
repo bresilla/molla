@@ -28,22 +28,25 @@ pub const SPEC: Spec = Spec {
 
 pub const SHAPE: TreeShape = TreeShape {
     strands: 400,
-    pitch: 0.026,
+    pitch: 0.0255,
     cell: 0.11,
     bole: 5.0,
-    crown: 22.5,
+    crown: 22.8,
     flare: [0.45, 0.45],
+    taper: 0.10,
     side: [0.36, 0.50],
     spread: 0.9,
+    collar: 0.5,
+    turn: [4.0, 8.0, 3.0],
     shoots: 12.0,
-    burden: 640.0,
+    burden: 560.0,
     seed: 11,
     lean: 0.0,
     cut: None,
 };
-/// Green mass above ground of a middling beech with a stem of 56 cm (kg), after Jenkins and others 2003.
+/// Green mass above ground of a middling beech with a stem of 59 cm (kg), after Jenkins and others 2003.
 #[cfg(test)]
-const TREE: f64 = 4250.0;
+const TREE: f64 = 4800.0;
 /// Before the storm the trunk is pulled aside by so much at 8 to 9 m of height (m) and let go in calm
 /// air; its swing is measured for so long (s).
 const PULL: f64 = 0.03;
@@ -156,6 +159,7 @@ fn sway(sim: &mut TreeSim) -> Result<Sway> {
     let pull = |i: usize, _: &ExplicitState| shape[nodes[i]] * (hold * masses[i]);
     let calm = |_: usize, _: &ExplicitState| Vec3::ZERO;
     sim.settle(2.4, 0.8, &calm)?;
+    sim.whole(0)?;
     let rest = at(sim);
     sim.settle(3.2, 0.8, &pull)?;
     let log = std::env::var_os("TREE_LOG").is_some();
@@ -187,6 +191,7 @@ fn sway(sim: &mut TreeSim) -> Result<Sway> {
         );
     }
     sim.settle(2.4, 0.8, &calm)?;
+    sim.whole(0)?;
     Ok(Sway { fit, beam, give })
 }
 
@@ -269,16 +274,19 @@ impl Fit {
     }
 }
 
-fn build() -> Result<Box<dyn Scene>> {
-    let config = ExplicitConfig {
+pub fn config() -> ExplicitConfig {
+    ExplicitConfig {
         gravity: Vec3::new(0.0, -G, 0.0),
         relaxation: Relaxation {
             ratio: 0.12,
             time: 0.12,
         },
         ..Default::default()
-    };
-    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
+    }
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config())?;
     // Stills for looking at the crown do without the measured swing.
     let saves = Saves::from_env()?;
     let sway = if saves.resuming() || std::env::var_os("TREE_STILL").is_some() {
@@ -573,11 +581,8 @@ impl Scene for Storm {
 
 #[cfg(test)]
 mod tests {
-    use super::super::big_tree_foliage::Foliage;
-    use super::super::big_tree_model::BigTree;
+    use super::super::big_tree_rest::silhouette;
     use super::*;
-    use molla_geometry::convex_cut::RigidCellMotion;
-    use molla_solvers::strands::Fiber;
     use molla_solvers::strands::Grain;
 
     #[test]
@@ -596,20 +601,6 @@ mod tests {
         let times = crossings(&trace, 0.04);
         let half = (times[times.len() - 1] - times[0]) / (times.len() - 1) as f64;
         assert!((0.5 / half - 0.55).abs() < 0.03, "{times:?}");
-    }
-
-    /// What each part of the tree adds to the sway, printed for the report.
-    /// Area that the crown turns to the wind (m^2).
-    fn silhouette(tree: &BigTree) -> f64 {
-        let still = |cell: &Fiber| RigidCellMotion {
-            pose: cell.rest,
-            linear_velocity: Vec3::ZERO,
-            angular_velocity: Vec3::ZERO,
-        };
-        let motions: Vec<_> = tree.model.fibers().iter().map(still).collect();
-        let mut foliage = Foliage::new(tree, &mut || 100.0);
-        foliage.rest(&motions);
-        foliage.silhouette()
     }
 
     #[test]

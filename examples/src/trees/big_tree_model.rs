@@ -21,6 +21,9 @@ pub const BEECH: Grain = Grain {
     damage_rate: 2000.0,
 };
 
+/// Limbs of a larger radius carry no leafy shoots of their own (m).
+const THICK: f64 = 0.15;
+
 /// Shape of a grown tree.
 #[derive(Clone, Copy)]
 pub struct TreeShape {
@@ -33,12 +36,18 @@ pub struct TreeShape {
     pub bole: f64,
     /// Extra width of the foot of the stem, and the height over which it fades (m).
     pub flare: [f64; 2],
+    /// How much wider the stem is at the ground than at the first fork, besides the flare.
+    pub taper: f64,
     /// Length from the first fork to the farthest tip (m).
     pub crown: f64,
     /// Share of the strands that leave with a side branch.
     pub side: [f64; 2],
     /// Angle between a side branch and its parent (rad).
     pub spread: f64,
+    /// Extra width of the wood at a fork, as at the collar of a branch.
+    pub collar: f64,
+    /// Radii that a branch needs to turn into its direction, to become round, and to lose hold of its neighbour.
+    pub turn: [f64; 3],
     /// Leafy side shoots for every metre of twig and of limb.
     pub shoots: f64,
     /// Mass of the leaves and of the twigs thinner than a strand (kg).
@@ -117,6 +126,8 @@ pub struct Station {
     pub corner: Vec3,
     pub axis: Vec3,
     pub side: Vec3,
+    /// Number of strands in the bundle.
+    pub count: usize,
     pub bundle: f64,
     pub radius: f64,
     /// Distance along the axes from the root (m).
@@ -211,7 +222,7 @@ impl Growth<'_> {
 
     /// Widening of the stem at a height above the ground.
     fn foot(&self, height: f64) -> f64 {
-        1.0 + self.shape.flare[0] * (-height / self.shape.flare[1]).exp()
+        self.shape.widening(height)
     }
 
     /// Length from a bundle of so many strands to its farthest tip.
@@ -235,8 +246,10 @@ impl Growth<'_> {
         let radius = self.radius(n);
         let sites = assign(&bud.sites, packing(n, shape.pitch));
         let turn = bud.heading.angle_between(bud.towards);
-        let bend = (turn * (2.6 * radius + 0.15)).max(0.15);
-        let settle = (1.3 * bend).max(6.0 * radius).min(length.max(1.3 * bend));
+        let bend = (turn * (shape.turn[0] * radius + 0.15)).max(0.15);
+        let settle = (1.3 * bend)
+            .max(shape.turn[1] * radius)
+            .min(length.max(1.3 * bend));
         let axis = bud.heading.cross(bud.towards).normalize_or_zero();
         let count = (length / 0.08).ceil().max(2.0) as usize;
         let step = length / count as f64;
@@ -269,7 +282,12 @@ impl Growth<'_> {
                 _ if bole => self.foot(at.y),
                 _ => 1.0,
             };
-            let wide = if bole { taper } else { 1.0 };
+            // The wood swells towards the forks at both ends.
+            let near = |away: f64, over: f64| (-(away / (over * radius)).powi(2)).exp();
+            let start = if bole { 0.0 } else { near(s, 3.0) };
+            let end = if n > 1 { near(length - s, 1.5) } else { 0.0 };
+            let collar = 1.0 + shape.collar * start.max(end);
+            let wide = if bole { taper * collar } else { collar };
             for (i, &strand) in bud.strands.iter().enumerate() {
                 let [x, y] = [0, 1].map(|c| bud.sites[i][c] * (1.0 - blend) + sites[i][c] * blend);
                 self.paths[strand].push(Station {
@@ -277,8 +295,9 @@ impl Growth<'_> {
                     corner: side,
                     axis: at,
                     side,
-                    bundle: radius * taper,
-                    radius: shape.pitch / 3.0_f64.sqrt() * taper,
+                    count: n,
+                    bundle: radius * taper * collar,
+                    radius: shape.pitch / 3.0_f64.sqrt() * taper * collar,
                     age: bud.age + s,
                     joint: false,
                 });
@@ -332,7 +351,7 @@ impl Growth<'_> {
             let bud = Bud {
                 strands: members.iter().map(|&i| strands[i]).collect(),
                 sites: centred(&own),
-                at: at + side * middle[0] + across * middle[1],
+                at: at + (side * middle[0] + across * middle[1]) * (1.0 + self.shape.collar),
                 heading,
                 side,
                 towards,
@@ -396,10 +415,14 @@ fn station(path: &[Station], arcs: &[f64], at: f64) -> Station {
 }
 
 impl TreeShape {
+    fn widening(&self, height: f64) -> f64 {
+        let taper = self.taper * (1.0 - height / self.bole).clamp(0.0, 1.0);
+        1.0 + self.flare[0] * (-height / self.flare[1]).exp() + taper
+    }
+
     /// Radius of the stem at a height below the first fork (m).
     pub fn stem_radius(&self, height: f64) -> f64 {
-        let widening = 1.0 + self.flare[0] * (-height / self.flare[1]).exp();
-        self.pitch * (self.strands as f64 * 3.0_f64.sqrt() / TAU).sqrt() * widening
+        self.pitch * (self.strands as f64 * 3.0_f64.sqrt() / TAU).sqrt() * self.widening(height)
     }
 
     pub fn grow(&self, grain: Grain) -> Result<BigTree> {
@@ -422,6 +445,7 @@ impl TreeShape {
                 corner: Vec3::Z,
                 axis: Vec3::ZERO,
                 side: Vec3::Z,
+                count: self.strands,
                 bundle: radius,
                 radius: self.pitch / 3.0_f64.sqrt() * foot,
                 age: 0.0,
@@ -462,7 +486,7 @@ impl TreeShape {
             }
         }
         // Twigs of up to three strands.
-        let thin = |s: &Station| s.bundle < 0.98 * self.pitch;
+        let thin = |s: &Station| s.count <= 3;
         // Index of the last place that a path shares with another one.
         let shared = |paths: &[Vec<Station>], path: usize, other: usize| {
             let together = |s: &Station| {
@@ -517,12 +541,17 @@ impl TreeShape {
         }
     }
 
+    /// Whether leafy shoots grow on a limb here: not on the stem nor on very thick wood.
+    fn leafy(&self, s: &Station) -> bool {
+        s.age > self.bole + 2.0 * s.bundle && s.bundle < THICK
+    }
+
     /// Share of a line of shoots that a strand carries here: thinner twigs carry fewer, the strands of
     /// a limb share one line, and the bole is bare.
     pub fn line(&self, s: &Station) -> f64 {
-        if s.bundle < 0.6 * self.pitch {
+        if s.count == 1 {
             s.radius * 3.0_f64.sqrt() / self.pitch
-        } else if s.age > self.bole + 2.0 * s.bundle {
+        } else if self.leafy(s) {
             (self.pitch / s.bundle).powi(2) * 3.0_f64.sqrt() / TAU
         } else {
             0.0
@@ -588,7 +617,7 @@ impl TreeShape {
             for b in 0..paths.len() {
                 let last = apart(a, b);
                 let branch = paths[a][last].bundle;
-                parting[a * paths.len() + b] = arcs[a][last] + 3.0 * branch + 0.1;
+                parting[a * paths.len() + b] = arcs[a][last] + self.turn[2] * branch + 0.1;
             }
         }
         let join = |[a, b]: [usize; 2], at: [f64; 2]| {
@@ -606,7 +635,7 @@ impl TreeShape {
                 let away = pose.position - s.axis;
                 let forward = pose.rotation * Vec3::Z;
                 let away = away - forward * away.dot(forward);
-                let single = s.bundle < 0.6 * self.pitch;
+                let single = s.count == 1;
                 seats.push(Seat {
                     radius: s.bundle,
                     outward: if single {
@@ -630,7 +659,7 @@ impl TreeShape {
                         ],
                     });
                 }
-                if single || (rim && s.age > self.bole + 2.0 * s.bundle) {
+                if single || (rim && self.leafy(&s)) {
                     let share = if single { self.line(&s) } else { 1.0 / around };
                     let outward = if single {
                         Vec3::ZERO
