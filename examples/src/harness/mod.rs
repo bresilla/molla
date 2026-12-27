@@ -124,6 +124,11 @@ pub trait Scene {
     fn afterglow(&self) -> f64 {
         0.0
     }
+    /// Sound of the film whose frames end at these simulated times, 48000 samples a second for
+    /// the left and the right ear.
+    fn sound(&self, _frames: &[f64]) -> Vec<[f32; 2]> {
+        Vec::new()
+    }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.

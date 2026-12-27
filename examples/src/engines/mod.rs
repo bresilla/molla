@@ -7,6 +7,7 @@ pub mod engine_layouts;
 pub mod engine_rotary;
 pub mod fuel_to_wheels;
 pub mod pace;
+pub mod sound;
 
 use crate::catalog::Entry;
 

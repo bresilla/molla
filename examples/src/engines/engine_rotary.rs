@@ -1,5 +1,6 @@
 use super::cutaway::heat;
 use super::pace::{History, Pace};
+use super::sound::{self, Track};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
@@ -46,6 +47,7 @@ struct EngineRotary {
     /// Torque of the brake over the square of the speed.
     brake: f64,
     pace: Pace,
+    sound: Track,
     time: f64,
     power: History,
     /// Pressure over the chamber angle of each chamber in this turn of the rotor.
@@ -76,6 +78,7 @@ fn build() -> Result<Box<dyn Scene>> {
         speed,
         brake: steady.torque / (speed * speed),
         pace: PACE,
+        sound: Track::default(),
         time: 0.0,
         power: History::default(),
         traces: Default::default(),
@@ -527,6 +530,7 @@ impl Scene for EngineRotary {
         let speed = self.speed;
         let (traces, work) = (&mut self.traces, &mut self.torque_work);
         let (ignitions, was) = (&mut self.ignitions, &mut self.lit);
+        let sound = &mut self.sound;
         let (engine, outside) = (&self.engine, self.engine.ambient.pressure);
         let step = engine.advance_with(
             &mut self.state,
@@ -534,6 +538,8 @@ impl Scene for EngineRotary {
             speed,
             dt,
             |s, h| {
+                let pipes = s.tail_flow.iter().map(|f| (*f, [0.5; 2]));
+                sound.push(h, speed / TAU, pipes);
                 for (i, c) in s.chambers.iter().enumerate() {
                     let p = c.gas.pressure();
                     *work += (p - outside) * engine.mechanism.swept(i, s.angle)[1] * speed * h;
@@ -575,6 +581,10 @@ impl Scene for EngineRotary {
 
     fn afterglow(&self) -> f64 {
         self.pace.afterglow()
+    }
+
+    fn sound(&self, frames: &[f64]) -> Vec<[f32; 2]> {
+        sound::loud(self.sound.film(frames))
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -619,6 +629,12 @@ impl Scene for EngineRotary {
         let clearance = self.engine.clearance();
         let ratio = (sizes[0] + clearance) / (sizes[1] + clearance);
         vec![
+            Check::at_most(
+                "firing in the sound / turns of the shaft",
+                self.sound.off_beat(self.sound.time(), 0.5),
+                1.0,
+                "%",
+            ),
             Check::at_most(
                 "chamber volume / drawn outline",
                 100.0 * self.volume_gap,

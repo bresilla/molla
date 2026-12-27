@@ -1,5 +1,6 @@
 use super::cutaway::{self, Cutaway, Frame, PAINT, Parts, Shape};
 use super::pace::{History, Pace};
+use super::sound::{self, Track};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Axes, Sheet};
 use crate::harness::tone;
@@ -66,6 +67,7 @@ struct EngineCycle {
     /// Throttle in the slow part.
     throttle: f64,
     pace: Pace,
+    sound: Track,
     time: f64,
     power: History,
     /// Speed for the value panel, averaged over a few cycles once the film is fast.
@@ -195,6 +197,7 @@ fn build() -> Result<Box<dyn Scene>> {
         brake,
         throttle,
         pace: PACE,
+        sound: Track::default(),
         time: 0.0,
         power: History::default(),
         shown: speed,
@@ -415,6 +418,7 @@ impl Scene for EngineCycle {
             angle_gap,
             speeds,
             passed,
+            sound,
             ..
         } = self;
         let area = SLIDER.area();
@@ -437,7 +441,11 @@ impl Scene for EngineCycle {
                     if last.is_some() {
                         let before = gas.chambers[0].angle;
                         let held = gas.chambers[0].gas.contents.total();
-                        engine.advance(gas, controls, ahead / h, h);
+                        let turn_time = h;
+                        engine.advance_with(gas, controls, ahead / h, h, |s, h| {
+                            let rate = ahead / turn_time / (2.0 * TAU);
+                            sound.push(h, rate, s.tail_flow.iter().map(|f| (*f, [0.5; 2])));
+                        });
                         let step = engine.advance(&mut twin.state, controls, twin.speed, h);
                         twin.angle += twin.speed * h;
                         twin.speed +=
@@ -498,6 +506,10 @@ impl Scene for EngineCycle {
 
     fn afterglow(&self) -> f64 {
         self.pace.afterglow()
+    }
+
+    fn sound(&self, frames: &[f64]) -> Vec<[f32; 2]> {
+        sound::loud(self.sound.film(frames))
     }
 
     fn draw(&self, canvas: &mut Canvas) {
@@ -611,6 +623,12 @@ impl Scene for EngineCycle {
             ),
             Check::at_most("piston pin open", 1e3 * self.open, 0.05, "mm"),
             Check::at_most("speed change within the cycles", 100.0 * n, 25.0, "%"),
+            Check::at_most(
+                "firing in the sound / turns of the shaft",
+                self.sound.off_beat(self.sound.time(), 1.0),
+                1.0,
+                "%",
+            ),
             Check::at_least(
                 "fuel energy used as work",
                 100.0 * t.work / t.fuel,

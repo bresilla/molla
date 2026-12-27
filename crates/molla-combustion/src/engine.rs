@@ -308,6 +308,9 @@ pub struct EngineState {
     /// pipe, in the last internal step, kg/s.
     pub pipe_flow: Vec<Real>,
     pub tail_flow: Vec<Real>,
+    /// Length of every internal step and the flow out of all tail pipes in it, kept when this is
+    /// set, for a caller that wants to hear the exhaust.
+    pub record: Option<Vec<[Real; 2]>>,
     pub tally: Tally,
     /// The fuel is cut at the redline.
     pub cut: bool,
@@ -360,6 +363,7 @@ impl EngineState {
             collectors: vec![Volume::filled(gas, air, ambient, m.collector); m.collectors()],
             pipe_flow: vec![0.0; m.pipes.len()],
             tail_flow: vec![0.0; m.collectors()],
+            record: None,
             tally: Tally::default(),
             cut: false,
         }
@@ -533,10 +537,15 @@ impl CombustionEngine {
         let h = dt / count;
         let start = state.angle;
         let mut push = 0.0;
+        let mut record = state.record.take();
         for _ in 0..count as usize {
             push += self.substep(state, controls, speed, h);
             seen(state, h);
+            if let Some(record) = &mut record {
+                record.push([h, state.tail_flow.iter().sum()]);
+            }
         }
+        state.record = record;
         let drag = self.drag(state, speed);
         state.tally.friction += drag * turn;
         let middle = self.inertia(start + 0.5 * turn);
