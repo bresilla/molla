@@ -192,9 +192,13 @@ closes, both keep their flight to round-off until the margin.
 Self-collision makes a sheet's own primitives within four margins count
 for its travel bound and its pairs. A sheet dropped onto a pinned one at
 a contact stiffness of 1e5 N/m therefore lands up to 1.05 mm from where
-it lands with self-collision off on both sheets. Two self-rings of
-exclusion still leave 0.42 mm, and at 1e3 N/m the two runs agree. One
-mesh holding both sheets lands exactly as two self-colliding meshes do.
+it lands with self-collision off on both sheets. The difference comes
+from the one step of the impact: 20 iterations leave it unsolved, the
+own pairs cut other displacements there, and either sheet slides about
+a millimetre sideways where symmetry allows none. With 80 iterations
+the two runs land within 0.3 µm of each other. At 1e3 N/m they agree
+already at 20. One mesh holding both sheets lands exactly as two
+self-colliding meshes do.
 
 The halves of a free fold thrown together at 1 m/s gain momentum as
 the iterations stop short of the solution. A step changes the momentum

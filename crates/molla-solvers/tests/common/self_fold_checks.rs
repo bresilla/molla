@@ -2,7 +2,9 @@
 
 use molla_math::{GRAVITY, Real, Vec3};
 
-use crate::self_fold::{self, CREASE_MARGIN, HALF_ROWS, STRIP_COLUMNS, STRIP_EDGE, SWING_EDGE};
+use crate::self_fold::{
+    self, CREASE_MARGIN, HALF_ROWS, STRIP_COLUMNS, STRIP_EDGE, SWING_EDGE, Stack,
+};
 
 /// The crease's free rows face each other 3 cm apart, inside the 4 cm pair clearance and outside
 /// the 2 cm margin, and every other two primitives sharing no particle are at least 7 cm apart,
@@ -116,80 +118,135 @@ fn upper_heights(q: &[Vec3], from: u32) -> Vec<Real> {
         .collect()
 }
 
-/// A free sheet dropped 13 cm onto a pinned one lands the same whether both sheets are one
-/// self-colliding mesh or two self-colliding meshes, and 3 s later rests, slower than 0.1 mm/s,
-/// in contact under the 1 cm margin, at contact stiffnesses of 1e3 and 1e5 N/m. A pair's
+/// Soft-contact margin of the stacked sheets (m).
+const STACK_MARGIN: Real = 0.01;
+
+/// Drops the free sheet of [`self_fold::stacked_sheets`] for 3 s; returns its positions, the
+/// fastest particle and the total momentum at the end.
+fn drop_sheet(
+    gpu: bool,
+    stack: Stack,
+    stiffness: Real,
+    iterations: usize,
+) -> (Vec<Vec3>, Real, Real) {
+    let (model, upper) = self_fold::stacked_sheets(stack);
+    let mass: Vec<Real> = model
+        .particle_inv_mass
+        .host()
+        .unwrap()
+        .iter()
+        .map(|w| if *w > 0.0 { 1.0 / *w } else { 0.0 })
+        .collect();
+    let (mut end, mut speed, mut momentum) = (Vec::new(), 0.0 as Real, 0.0 as Real);
+    self_fold::run(
+        model,
+        |_| {},
+        gpu,
+        |s| {
+            s.with_iterations(iterations)
+                .with_contact_stiffness(stiffness)
+                .with_vt_contact_margin(STACK_MARGIN)
+        },
+        1.0 / 60.0,
+        180,
+        |_, q, qd| {
+            end = q[upper as usize..].to_vec();
+            speed = qd.iter().map(|v| v.length()).fold(0.0, Real::max);
+            let total: Vec3 = qd.iter().zip(&mass).map(|(v, m)| *v * *m).sum();
+            momentum = total.length();
+        },
+    );
+    (end, speed, momentum)
+}
+
+/// Largest distance between the particles of `a` and `b`.
+fn farthest(a: &[Vec3], b: &[Vec3]) -> Real {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (*a - *b).length())
+        .fold(0.0, Real::max)
+}
+
+/// With 80 iterations at a contact stiffness of 1e5 N/m, where 20 leave the step of the impact
+/// unsolved, the dropped sheet of two meshes lands within 1 µm the same whether or not they
+/// meet themselves, in contact and within 1 µm straight below where it was let go.
+pub fn stacked_solved() {
+    let [own, plain] = [Stack::TwoSelfColliding, Stack::TwoMeshes].map(|stack| {
+        let (model, upper) = self_fold::stacked_sheets(stack);
+        let start = model.initial_particle_q.host().unwrap()[upper as usize..].to_vec();
+        let (end, _, _) = drop_sheet(false, stack, 1.0e5, 80);
+        let slid = end
+            .iter()
+            .zip(&start)
+            .map(|(a, b)| (*a - *b).reject_from(Vec3::Y).length())
+            .fold(0.0, Real::max);
+        eprintln!("stacked with 80 iterations, {stack:?}: slid {slid:.2e} m");
+        assert!(slid <= 1.0e-6, "{stack:?}: the sheet slid {slid} m");
+        assert!(
+            end.iter().all(|p| p.y > 0.0 && p.y < STACK_MARGIN),
+            "{stack:?}: the sheet does not rest in contact"
+        );
+        end
+    });
+    let apart = farthest(&own, &plain);
+    eprintln!("stacked with 80 iterations: self-collision moves the landing by {apart:.2e} m");
+    assert!(
+        apart <= 1.0e-6,
+        "self-collision moved the landing by {apart} m"
+    );
+}
+
+/// A free sheet dropped 13 cm onto a pinned one lands within `tolerance` the same whether both
+/// sheets are one self-colliding mesh or two, and within `plain` of there, at contact
+/// stiffnesses of 1e3 and 1e5 N/m, when they are two meshes that do not meet themselves. In
+/// each case it rests 3 s later, slower than 0.1 mm/s, in contact under the 1 cm margin. A pair's
 /// stiffness grows by 1e4 N/m² times its penetration each of the 20 iterations, 0.99 of it
 /// carries to the next step, and it stops at the contact stiffness `k`: with one pair under a
 /// vertex of weight
 /// `w = g * 0.2 kg/m^2 * edge^2` = 4.9 mN, the steady penetration is `sqrt(0.01 w / (20 * 1e4))`
 /// = 1.6e-5 m, or `w / k` once the pair reaches `k`, and more pairs share the weight.
-pub fn stacked(gpu: bool, tolerance: Real) {
-    let margin: Real = 0.01;
+pub fn stacked(gpu: bool, tolerance: Real, plain: [Real; 2]) {
+    let margin = STACK_MARGIN;
     let weight = GRAVITY * 0.2 * STRIP_EDGE * STRIP_EDGE;
-    let land = |one_mesh: bool, stiffness: Real| {
-        let (model, upper) = self_fold::stacked_sheets(one_mesh);
-        let mass: Vec<Real> = model
-            .particle_inv_mass
-            .host()
-            .unwrap()
-            .iter()
-            .map(|w| if *w > 0.0 { 1.0 / *w } else { 0.0 })
-            .collect();
-        let (mut end, mut speed, mut momentum) = (Vec::new(), 0.0 as Real, 0.0 as Real);
-        self_fold::run(
-            model,
-            |_| {},
-            gpu,
-            |s| {
-                s.with_iterations(20)
-                    .with_contact_stiffness(stiffness)
-                    .with_vt_contact_margin(margin)
-            },
-            1.0 / 60.0,
-            180,
-            |_, q, qd| {
-                end = q[upper as usize..].to_vec();
-                speed = qd.iter().map(|v| v.length()).fold(0.0, Real::max);
-                let total: Vec3 = qd.iter().zip(&mass).map(|(v, m)| *v * *m).sum();
-                momentum = total.length();
-            },
-        );
-        (end, speed, momentum)
-    };
-    let rests = [1.0e3, 1.0e5].map(|stiffness| {
-        let (one, speed, momentum) = land(true, stiffness);
-        let (two, _, _) = land(false, stiffness);
-        let apart = one
-            .iter()
-            .zip(&two)
-            .map(|(a, b)| (*a - *b).length())
-            .fold(0.0, Real::max);
-        let (low, high) = one
-            .iter()
-            .fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), p| {
-                (lo.min(p.y), hi.max(p.y))
-            });
-        eprintln!(
-            "stacked at k {stiffness:.0e}: one mesh off two by {apart:.2e} m, rest \
-             {low:.7}..{high:.7} m, fastest {speed:.2e} m/s, momentum {momentum:.2e} kg m/s"
-        );
-        (stiffness, apart, low, high, speed)
-    });
-    for (stiffness, apart, low, high, speed) in rests {
-        assert!(apart <= tolerance, "one mesh lands {apart} m from two");
-        assert!(
-            high < margin,
-            "upper sheet rests out of contact at {high} m"
-        );
-        let ramped = (0.01 * weight / (20.0 * 1.0e4)).sqrt();
-        assert!(
-            margin - low <= ramped.max(weight / stiffness),
-            "upper sheet sank {} m into the margin",
-            margin - low
-        );
-        assert!(speed < 1.0e-4, "upper sheet still moving at {speed} m/s");
+    let ramped = (0.01 * weight / (20.0 * 1.0e4)).sqrt();
+    let mut wrong = Vec::new();
+    for (stiffness, plain) in [1.0e3, 1.0e5].into_iter().zip(plain) {
+        let mut reference = Vec::new();
+        let cases = [
+            (Stack::TwoSelfColliding, tolerance),
+            (Stack::OneMesh, tolerance),
+            (Stack::TwoMeshes, plain),
+        ];
+        for (stack, limit) in cases {
+            let (end, speed, momentum) = drop_sheet(gpu, stack, stiffness, 20);
+            if stack == Stack::TwoSelfColliding {
+                reference.clone_from(&end);
+            }
+            let apart = farthest(&end, &reference);
+            let (low, high) = end
+                .iter()
+                .fold((Real::INFINITY, Real::NEG_INFINITY), |(lo, hi), p| {
+                    (lo.min(p.y), hi.max(p.y))
+                });
+            eprintln!(
+                "stacked at k {stiffness:.0e}, {stack:?}: off two self-colliding meshes by \
+                 {apart:.2e} m, rest {low:.7}..{high:.7} m, fastest {speed:.2e} m/s, momentum \
+                 {momentum:.2e} kg m/s"
+            );
+            let sunk = margin - low;
+            if apart > limit
+                || high >= margin
+                || sunk > ramped.max(weight / stiffness)
+                || speed >= 1.0e-4
+            {
+                wrong.push(format!(
+                    "{stack:?} at k {stiffness:.0e}: {apart} m from two self-colliding meshes \
+                     (limit {limit}), rests up to {high} m, sunk {sunk} m, moving at {speed} m/s"
+                ));
+            }
+        }
     }
+    assert!(wrong.is_empty(), "stacked sheets off: {wrong:#?}");
 }
 
 /// The upper half of the folded strip falls 13 cm onto its pinned lower half: no edge ever
@@ -240,18 +297,33 @@ pub fn landing(gpu: bool) {
     );
 }
 
+/// Largest momentum of the free fold on the CPU over a half's with 10, 20 and 40 iterations:
+/// the 6.89, 2.11 and 3.71 % measured, with a quarter on top.
+const CPU_DRIFT: [Real; 3] = [0.0862, 0.0264, 0.0464];
+
 /// Halves of the free fold thrown together at 1 m/s each, with no gravity, solved with 10, 20
-/// and 40 iterations: no edge crosses a triangle, the halves meet within the margin, no kinetic
-/// energy is gained, and the largest momentum, zero in the exact solution, is smaller with 40
-/// iterations than with 10. After contact the runs take different paths, so the drift need not
-/// shrink between neighbouring counts.
+/// and 40 iterations: no edge crosses a triangle, the halves meet within the margin and no
+/// kinetic energy is gained. The largest momentum, zero in the exact solution, shrinks on the
+/// GPU as the iterations grow. On the CPU, where the runs take different paths after contact,
+/// it is smaller with 40 iterations than with 10 and at most [`CPU_DRIFT`].
 pub fn free_fold(gpu: bool) {
     let drift = [10, 20, 40].map(|iterations| fold_freely(gpu, iterations));
+    if gpu {
+        assert!(
+            drift[1] < drift[0] && drift[2] < drift[1],
+            "momentum drift {drift:?} does not shrink with 10, 20 and 40 iterations"
+        );
+        return;
+    }
     assert!(
         drift[2] < drift[0],
         "momentum drift {} with 40 iterations, {} with 10",
         drift[2],
         drift[0]
+    );
+    assert!(
+        drift.iter().zip(CPU_DRIFT).all(|(d, most)| *d <= most),
+        "momentum drift {drift:?} with 10, 20 and 40 iterations, at most {CPU_DRIFT:?}"
     );
 }
 

@@ -3,6 +3,7 @@
 #![cfg(feature = "gpu")]
 
 #[path = "common/self_fold_checks.rs"]
+#[allow(dead_code)]
 mod checks;
 #[path = "common/self_fold.rs"]
 #[allow(dead_code)]
@@ -24,7 +25,7 @@ fn gpu_flat_swinging_sheet_moves_as_without_self_contact() {
 #[test]
 #[ignore = "needs a real wgpu adapter"]
 fn gpu_sheets_of_one_mesh_rest_on_each_other_as_two_meshes_do() {
-    checks::stacked(true, 1.0e-6);
+    checks::stacked(true, 1.0e-6, [1.0e-6; 2]);
 }
 
 #[test]

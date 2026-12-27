@@ -19,9 +19,16 @@ fn flat_swinging_sheet_moves_as_without_self_contact() {
     checks::swing(false, 0.0);
 }
 
+/// Two meshes that do not meet themselves land 1.05 mm away at 1e5 N/m: 20 iterations leave the
+/// impact unsolved.
 #[test]
 fn sheets_of_one_mesh_rest_on_each_other_as_two_meshes_do() {
-    checks::stacked(false, 1.0e-12);
+    checks::stacked(false, 1.0e-12, [1.0e-12, 1.1e-3]);
+}
+
+#[test]
+fn two_cloths_land_as_two_self_colliding_ones_once_the_impact_is_solved() {
+    checks::stacked_solved();
 }
 
 #[test]
