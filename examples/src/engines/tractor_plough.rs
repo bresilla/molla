@@ -1,5 +1,6 @@
 use super::cutaway::{self, Stand};
 use super::diesel_pto::{engine, smooth};
+use super::gears::Gears;
 use super::pace::Pace;
 use super::sound::{self, Track};
 use crate::harness::car::{self, G, Machine, MachineSpec};
@@ -218,6 +219,7 @@ struct TractorPlough {
     /// Height and motion energy at the start.
     energy: [f64; 2],
     passed: Passed,
+    gears: Gears,
     /// Mean power of each bar, W.
     power: [f64; 8],
     /// Largest gap between the power at the wheels and the bars below it, W.
@@ -288,6 +290,7 @@ fn build() -> Result<Box<dyn Scene>> {
         stored: 0.0,
         energy: [0.0; 2],
         passed: Passed::default(),
+        gears: Gears::default(),
         power: [0.0; 8],
         gap: 0.0,
         log: Vec::new(),
@@ -309,6 +312,7 @@ fn build() -> Result<Box<dyn Scene>> {
     }
     scene.time = 0.0;
     scene.passed = Passed::default();
+    scene.gears = Gears::default();
     scene.stretches = Default::default();
     scene.slips = [0.0; 2];
     if let Some(p) = &mut scene.tractor.vehicle.powertrain
@@ -417,9 +421,11 @@ impl TractorPlough {
             let twist = self.world.scene.body_velocity(wheel.body)?;
             // Turning over the ground, unlike the turning in its bearing while the tractor pitches.
             let spin = -twist.angular.z;
-            self.passed.wheels += h * readout[i].drive_torque * readout[i].spin;
             // Each force acted where the hub was then, not where it is after the step.
             let mut left = h;
+            let given = h * readout[i].drive_torque * readout[i].spin;
+            self.passed.wheels += given;
+            self.gears.give(given);
             for s in self.world.wheels.samples(&self.world.scene) {
                 if s.wheel != wheel.body {
                     continue;
@@ -526,6 +532,7 @@ impl TractorPlough {
             };
             self.tractor.vehicle.apply(&mut self.world, input, h)?;
             let (vehicle, passed) = (&mut self.tractor.vehicle, &mut self.passed);
+            let axle = 0.5 * (vehicle.readout()[2].spin + vehicle.readout()[3].spin);
             let mut soil = [(Vec3::ZERO, Vec3::ZERO); 3];
             self.world.step_with_forces(
                 h,
@@ -539,6 +546,7 @@ impl TractorPlough {
                     let middle = 0.5 * (was + speed(vehicle));
                     if let Some(p) = &vehicle.powertrain {
                         passed.crank += h * p.state.engine_torque * middle;
+                        self.gears.take(&p.state.geared, axle, h);
                     }
                     let (pose, twist) =
                         (state.body_q.host()?[plough], state.body_qd.host()?[plough]);
@@ -566,6 +574,8 @@ impl TractorPlough {
         for ((mean, now), before) in self.power.iter_mut().zip(now).zip(before) {
             *mean += blend * ((now - before) / dt - *mean);
         }
+        let efficiency = self.train()?.driveline.gearbox.efficiency;
+        self.gears.frame(dt, efficiency);
         let used: f64 = self.power[3..].iter().sum();
         if self.pace.film() > 0.0 {
             self.gap = self.gap.max((used - self.power[2]).abs());
@@ -1145,6 +1155,9 @@ impl Scene for TractorPlough {
             ),
             Check::at_most("largest tyre slip", self.slips[0], 0.2, ""),
         ]);
+        if let Ok(train) = self.train() {
+            checks.extend(self.gears.checks(train.driveline.gearbox.efficiency));
+        }
         checks
     }
 }

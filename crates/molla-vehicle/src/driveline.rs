@@ -528,6 +528,11 @@ pub struct DrivelineState {
     pub since_shift: Real,
     /// Torque the coupling took from the crank in the last step.
     pub clutch_torque: Real,
+    /// Torque that went into the gears in the last step, times the ratio of its gear and before
+    /// the gearbox loss: the clutch's, the turbine's with a lock-up clutch, or the hydrostatic
+    /// motor's in the first place. A powershift changing gear has the clutch of the new gear in
+    /// the first place and that of the old one in the second, which is zero otherwise.
+    pub geared: [Real; 2],
     /// Torque the PTO clutch gave its shaft in the last step.
     pub pto_torque: Real,
     /// Hydrostatic pump stroke in [-1, 1], set by the driver.
@@ -551,6 +556,7 @@ impl DrivelineState {
             automatic,
             since_shift: 0.0,
             clutch_torque: 0.0,
+            geared: [0.0; 2],
             pto_torque: 0.0,
             stroke: 0.0,
             pressure: 0.0,
@@ -567,6 +573,7 @@ impl DrivelineState {
 struct Loads {
     taken: Real,
     output: Real,
+    geared: [Real; 2],
     pto: Real,
     pressure: Real,
 }
@@ -625,6 +632,7 @@ impl Driveline {
         let pto = self.pto.zip(pto);
         let loads = self.crank_loads(state, crank, pto, ratio, carrier, dt);
         state.clutch_torque = loads.taken;
+        state.geared = loads.geared;
         state.pressure = loads.pressure;
         state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * loads.pto);
         state.engine_speed = (crank.speed
@@ -773,6 +781,7 @@ impl Driveline {
                     return Loads {
                         taken: new[0] + old[0],
                         output: new[1] + old[1],
+                        geared: [ratio * new[0], change.ratio * old[0]],
                         ..Default::default()
                     };
                 }
@@ -808,6 +817,7 @@ impl Driveline {
         Loads {
             taken,
             output: ratio * self.gearbox.passing(input, ratio * carrier.speed) * input,
+            geared: [ratio * input, 0.0],
             pto: 0.0,
             pressure,
         }

@@ -7,6 +7,7 @@ pub mod engine_cycle;
 pub mod engine_layouts;
 pub mod engine_rotary;
 pub mod fuel_to_wheels;
+pub mod gears;
 pub mod motor_cut;
 pub mod motor_field;
 pub mod pace;

@@ -1,4 +1,5 @@
 use super::cutaway::{self, Stand};
+use super::gears::Gears;
 use super::sound::{self, Track};
 use crate::harness::car::{self, Machine, MachineSpec};
 use crate::harness::prelude::*;
@@ -145,6 +146,7 @@ struct FuelToWheels {
     /// Kinetic energy of wheels and crankshaft, and of the moving car, at the start.
     spinning: f64,
     passed: Passed,
+    gears: Gears,
     /// Power at the stations averaged over a fifth of a second, W.
     power: [f64; 5],
     top_gear: usize,
@@ -192,6 +194,7 @@ fn build() -> Result<Box<dyn Scene>> {
         stored: 0.0,
         spinning: 0.0,
         passed: Passed::default(),
+        gears: Gears::default(),
         power: [0.0; 5],
         top_gear: 1,
         lowest_up: 1.0,
@@ -538,11 +541,15 @@ impl Scene for FuelToWheels {
                         passed.crank += h * p.state.engine_torque * middle;
                         passed.clutch += h * taken * middle;
                         passed.gears += h * taken * turned;
-                        passed.wheels += h * taken * turned * p.driveline.gearbox.efficiency;
+                        self.gears.take(&p.state.geared, axle, h);
                     }
                     Ok(())
                 },
             )?;
+            let given = self.car.vehicle.readout();
+            let given: f64 = given.iter().map(|w| h * w.drive_torque * w.spin).sum();
+            self.passed.wheels += given;
+            self.gears.give(given);
             let heading = self.car.heading(&self.world);
             let v = self.car.velocity(&self.world).linear.dot(heading);
             for s in self.world.wheels.samples(&self.world.scene) {
@@ -572,6 +579,9 @@ impl Scene for FuelToWheels {
             && let Gear::Forward(n) = p.state.gear
         {
             self.top_gear = self.top_gear.max(n);
+        }
+        if let Some(p) = &self.car.vehicle.powertrain {
+            self.gears.frame(dt, p.driveline.gearbox.efficiency);
         }
         let up = (self.car.pose(&self.world).rotation * Vec3::Y).y;
         self.lowest_up = self.lowest_up.min(up);
@@ -634,6 +644,8 @@ impl Scene for FuelToWheels {
     }
 
     fn checks(&self) -> Vec<Check> {
+        let gearbox = self.car.vehicle.powertrain.as_ref();
+        let gears = gearbox.map(|p| self.gears.checks(p.driveline.gearbox.efficiency));
         let [fuel, work, friction, exhaust, wall] = self.gas_shares();
         let kept = self.gas().map_or(f64::NAN, |g| g.stored() - self.stored);
         let p = self.passed;
@@ -676,6 +688,9 @@ impl Scene for FuelToWheels {
             Check::at_least("highest gear", self.top_gear as f64, 3.0, ""),
             Check::at_least("lowest chassis up.y", self.lowest_up, 0.95, ""),
         ]
+        .into_iter()
+        .chain(gears.into_iter().flatten())
+        .collect()
     }
 }
 
