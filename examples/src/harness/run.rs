@@ -785,6 +785,7 @@ mod tests {
             wall: 0.0,
             halted: None,
             checks: Vec::new(),
+            solves: None,
             sound: (0..48_000)
                 .map(|i| [level * (0.05 * i as f32).sin(); 2])
                 .collect(),
