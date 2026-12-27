@@ -131,6 +131,8 @@ impl CombustionEngine {
 
     /// The petrol engine with hydrogen blown into its intake port. The flame is faster and needs
     /// more air than it can burn, as richer mixtures light on hot parts of the port.
+    /// Against a published trace at 2.75 times the air the pressure at the top of the stroke is
+    /// about 30 percent too high, beyond the limit of 20 set for it; the peak is 6 percent too high.
     pub fn hydrogen(crank: Crankshaft) -> Self {
         Self {
             gas: Gas::hydrogen(),
