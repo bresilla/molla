@@ -169,7 +169,7 @@ fn runtime_distance_gpu_zero_equality_failure_and_resume_are_atomic() {
     let stamp = gpu.scene.stamp();
     let pose = gpu.scene.body_pose(b).unwrap();
     let error = gpu.step(0.01).unwrap_err().to_string();
-    assert!(error.contains("solver fault 512"), "{error}");
+    assert!(error.contains("0x200"), "{error}");
     assert_eq!(gpu.scene.stamp(), stamp);
     assert_eq!(gpu.scene.body_pose(b).unwrap(), pose);
     assert!(gpu.distance_reading(j).is_none());
