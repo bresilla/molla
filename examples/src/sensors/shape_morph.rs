@@ -364,7 +364,7 @@ impl Morph {
 
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
 
         // Distance field on the cutting plane
         let (w, h) = IMAGE;
@@ -399,7 +399,7 @@ impl Morph {
             format!("{}, cut at {:+.2} m", self.solid.name(), cut),
             Color32::WHITE,
         );
-        sheet.text(12, h - 28, "one band = 5 cm of distance", ink);
+        sheet.text(12, h - 32, "one band = 5 cm of distance", ink);
 
         // Volume over time
         let area = Area(70, 640, 828, 270);
@@ -425,8 +425,13 @@ impl Morph {
             2.0,
             palette::AMBER,
         );
-        sheet.text(70, 606, "volume of the mesh (m3)", palette::AMBER);
-        sheet.text(330, 606, "closed form", Color32::from_rgb(140, 152, 172));
+        sheet.text(70, 602, "volume of the mesh (m3)", palette::AMBER);
+        sheet.text(
+            390,
+            602,
+            "from the formula",
+            Color32::from_rgb(140, 152, 172),
+        );
         sheet.into_panel("distance field on the cutting plane")
     }
 }
@@ -481,15 +486,9 @@ impl Scene for Morph {
         for pair in ring.windows(2) {
             canvas.beam(pair[0], pair[1], 0.008, palette::CORAL);
         }
-        let truth = self.solid.volume();
-        canvas.reserve(["solid        twisted rounded box"]);
-        canvas.text(format!("solid        {}", self.solid.name()));
-        canvas.text(format!(
-            "volume       {:8.5} m3, exact {truth:.5}",
-            self.whole
-        ));
-        let sum = self.halves[0].volume + self.halves[1].volume;
-        canvas.text(format!("two halves   {sum:8.5} m3"));
+        canvas.reserve(["solid   twisted rounded box"]);
+        canvas.text(format!("solid   {}", self.solid.name()));
+        canvas.text(format!("volume  {:5.3} m3", self.whole));
         canvas.panel(self.sheet());
     }
 
