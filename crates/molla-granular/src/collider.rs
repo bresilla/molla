@@ -207,6 +207,37 @@ fn local_distance(shape: ColliderShape, p: Vec3) -> (f32, Vec3) {
     }
 }
 
+/// Thinnest solid, in grid cells, that keeps grains on one side of it.
+pub const HOLDING_CELLS: f32 = 4.0;
+
+/// A collider or body thinner than [`HOLDING_CELLS`] grid cells.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThinCollider {
+    /// Position in the collider list, or in the body list when `body` is set.
+    pub index: usize,
+    pub body: bool,
+    /// Thickness in grid cells: the smallest side of a box, the diameter of a round shape,
+    /// or twice the depth of the deepest sample of an SDF grid.
+    pub cells: f32,
+}
+
+impl ColliderShape {
+    /// Thickness in metres, given the deepest sample of each SDF grid; `None` for a
+    /// half-space.
+    pub(crate) fn thickness(&self, sdf_deepest: &[f32]) -> Option<f32> {
+        match *self {
+            Self::HalfSpace => None,
+            Self::Sphere { radius } | Self::Capsule { radius, .. } => Some(2.0 * radius),
+            Self::Box { half_extents: h } => Some(2.0 * h[0].min(h[1]).min(h[2])),
+            Self::Cylinder {
+                radius,
+                half_height,
+            } => Some(2.0 * radius.min(half_height)),
+            Self::Grid { sdf } => sdf_deepest.get(sdf.0 as usize).map(|d| -2.0 * d.min(0.0)),
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub(crate) struct GpuCollider {
@@ -253,6 +284,31 @@ mod tests {
         assert!((n + Vec3::Y).length() < 1e-5);
         let (d, n) = c.distance(Vec3::new(0.0, 0.0, 0.4));
         assert!((d - 0.3).abs() < 1e-5 && (n - Vec3::Z).length() < 1e-5);
+    }
+
+    #[test]
+    fn thickness_is_the_thinnest_dimension() {
+        let deepest = [-0.009, 0.2];
+        let t = |shape: ColliderShape| shape.thickness(&deepest);
+        assert_eq!(t(ColliderShape::HalfSpace), None);
+        assert_eq!(t(ColliderShape::Sphere { radius: 0.03 }), Some(0.06));
+        let plate = ColliderShape::Box {
+            half_extents: [0.5, 0.015, 0.2],
+        };
+        assert_eq!(t(plate), Some(0.03));
+        let disc = ColliderShape::Cylinder {
+            radius: 0.2,
+            half_height: 0.01,
+        };
+        assert_eq!(t(disc), Some(0.02));
+        let rod = ColliderShape::Capsule {
+            radius: 0.01,
+            half_height: 0.5,
+        };
+        assert_eq!(t(rod), Some(0.02));
+        assert_eq!(t(ColliderShape::Grid { sdf: SdfId(0) }), Some(0.018));
+        assert_eq!(t(ColliderShape::Grid { sdf: SdfId(1) }), Some(0.0));
+        assert_eq!(t(ColliderShape::Grid { sdf: SdfId(2) }), None);
     }
 
     #[test]
