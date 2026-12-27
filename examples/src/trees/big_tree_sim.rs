@@ -1,31 +1,22 @@
 //! Large strand trees stepped on the GPU, with wind on their crowns and leaves that blow off.
 use super::big_tree_draw::TreeSkin;
+use super::big_tree_foliage::{Foliage, streamlined};
 use super::big_tree_model::{BigTree, Dice};
+use super::big_tree_saves::Saved;
 use crate::harness::Result;
 use crate::harness::look::{Canvas, palette};
 use molla_compute::Engine;
 use molla_math::{Transform, Vec3};
 use molla_solvers::strands::{CellLoad, ExplicitConfig, ExplicitState, GpuExplicitStrands};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub const G: f64 = 9.81;
 const AIR: f64 = 1.2;
 /// Longest time between two searches for touching cells, and between two updates of the loads (s).
 const SEARCH: f64 = 1.0e-3;
 const UPDATE: f64 = 8.0e-3;
-/// Speed at which a loose leaf falls through still air (m/s).
-const LEAF_FALL: f64 = 1.7;
-
-/// Leaf that has come off.
-#[derive(Clone, Copy)]
-pub struct LooseLeaf {
-    pub index: usize,
-    pub position: Vec3,
-    pub velocity: Vec3,
-    pub direction: Vec3,
-    pub normal: Vec3,
-    spin: Vec3,
-}
+/// Time over which the weight of the tree comes on (s).
+const RAMP: f64 = 2.0;
 
 /// Piece of wood held together by unbroken bonds.
 #[derive(Clone, Debug, Default)]
@@ -50,23 +41,16 @@ pub struct TreeSim {
     update: f64,
     masses: Vec<f64>,
     /// Drag area of the foliage and of the bare wood of every cell (m^2).
-    foliage: Vec<f64>,
+    crown: Vec<f64>,
     bare: Vec<f64>,
-    /// Wind speed that tears each leaf off (m/s), infinite once it is off.
-    grip: Vec<f64>,
-    pub loose: Vec<LooseLeaf>,
+    pub foliage: Foliage,
+    pub spent: [f64; 3],
     /// Colour the fibres by how hard they are pulled.
     pub show_pull: bool,
-    dice: Dice,
-}
-
-/// Drag coefficient of a crown on its silhouette in still air. It streamlines: 0.22 at 20 m/s.
-fn streamlined(speed: f64) -> f64 {
-    0.7 * (speed / 4.7).max(1.0).powf(-0.8)
 }
 
 /// Distance between the segments `+-u` about the origin and `gap +- v`.
-fn axis_distance(gap: Vec3, u: Vec3, v: Vec3) -> f64 {
+pub(super) fn axis_distance(gap: Vec3, u: Vec3, v: Vec3) -> f64 {
     let unit = |x: f64| x.clamp(-1.0, 1.0);
     let onto = |p: Vec3, axis: Vec3| unit(p.dot(axis) / axis.length_squared().max(1e-12));
     let from_v = |t: f64| (gap + v * t - u * onto(gap + v * t, u)).length();
@@ -89,47 +73,48 @@ impl TreeSim {
         let state = solver.read(&engine)?;
         let skin = TreeSkin::new(&tree);
         let cells = tree.model.fibers();
-        let mut leaves = vec![0usize; cells.len()];
-        for leaf in &tree.leaves {
-            leaves[leaf.cell] += 1;
-        }
+        // Wind speeds at which the leaves come off (m/s).
+        let mut dice = Dice::new(0x60f7);
+        let mut foliage = Foliage::new(&tree, &mut || 40.0 + 70.0 * dice.roll().sqrt());
+        foliage.rest(&state.motions);
         // Silhouette of the crown seen along the wind, shared out over its leaves.
-        let mut columns = HashSet::new();
-        for leaf in &tree.leaves {
-            let p = cells[leaf.cell].rest.transform_point(leaf.centre);
-            columns.insert([(p.y / 0.25).floor() as i64, (p.z / 0.25).floor() as i64]);
+        let mut leaves = vec![0usize; cells.len()];
+        for twig in &foliage.twigs {
+            leaves[twig.cell] += twig.blades.len();
         }
-        let share = columns.len() as f64 * 0.0625 / tree.leaves.len().max(1) as f64;
+        let count: usize = leaves.iter().sum();
+        let crown = foliage.silhouette();
+        let share = crown / count.max(1) as f64;
+        // The drag measured on crowns contains that of their wood. Only the stem below stands alone.
+        let foot = foliage.lowest();
         let bare = (0..cells.len())
             .map(|i| {
                 let v = cells[i].shape.vertices();
-                skin.bare_share(i) * 2.0 * v[6].z * v[6].truncate().length()
+                let alone = if cells[i].rest.position.y < foot {
+                    1.0
+                } else {
+                    0.0
+                };
+                alone * skin.bare_share(i) * 2.0 * v[6].z * v[6].truncate().length()
             })
-            .collect();
-        let mut dice = Dice::new(0x60f7);
-        let grip = tree
-            .leaves
-            .iter()
-            .map(|_| 24.0 + 60.0 * dice.roll().sqrt())
             .collect();
         eprintln!(
             "{} strands, {} cells, {} bonds, {} leaves; mass {:.0} kg, crown {:.1} m^2, step {:.2e} s",
             tree.strands.len(),
             cells.len(),
             tree.model.bonds().len(),
-            tree.leaves.len(),
+            count,
             cells.iter().map(|c| c.mass.mass).sum::<f64>(),
-            columns.len() as f64 * 0.0625,
+            crown,
             solver.step_size()
         );
         Ok(Self {
             masses: cells.iter().map(|c| c.mass.mass).collect(),
-            foliage: leaves.iter().map(|&n| n as f64 * share).collect(),
+            crown: leaves.iter().map(|&n| n as f64 * share).collect(),
             bare,
-            grip,
-            loose: Vec::new(),
+            foliage,
+            spent: [0.0; 3],
             show_pull: false,
-            dice,
             time: 0.0,
             start: 0.0,
             update: UPDATE,
@@ -151,18 +136,20 @@ impl TreeSim {
         let rounds = (dt / self.update).ceil().max(1.0) as usize;
         let span = dt / rounds as f64;
         for _ in 0..rounds {
+            let clock = std::time::Instant::now();
             let mut loads = vec![CellLoad::default(); self.masses.len()];
             for (i, load) in loads.iter_mut().enumerate() {
                 let motion = &self.state.motions[i];
                 load.force = push(i, &self.state);
-                if self.foliage[i] + self.bare[i] > 0.0 {
+                if self.crown[i] + self.bare[i] > 0.0 {
                     load.air = air(motion.pose.position, self.time);
                     let speed = (load.air - motion.linear_velocity).length();
-                    let area = streamlined(speed) * self.foliage[i] + self.bare[i];
+                    let area = streamlined(speed) * self.crown[i] + self.bare[i];
                     load.drag = 0.5 * AIR * area;
                 }
             }
-            self.shed(span, air);
+            self.spent[0] += clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
             self.solver.set_loads(&self.engine, &loads)?;
             let end = self.time + span;
             let searches = (span / SEARCH).ceil() as usize;
@@ -172,73 +159,71 @@ impl TreeSim {
                 self.solver
                     .advance(&self.engine, left.round().max(0.0) as usize)?;
             }
+            let before = std::mem::replace(&mut self.state, self.solver.read(&self.engine)?);
+            self.spent[1] += clock.elapsed().as_secs_f64();
+            let clock = std::time::Instant::now();
+            if self.update == UPDATE {
+                let motions = [&before.motions[..], &self.state.motions[..]];
+                let now = self.time;
+                self.foliage.step(motions, span, now, &|p| air(p, now))?;
+            }
+            self.spent[2] += clock.elapsed().as_secs_f64();
             self.time = end;
-            self.state = self.solver.read(&self.engine)?;
         }
         Ok(())
     }
 
-    /// Tear leaves off in strong air and carry the loose ones along.
-    fn shed(&mut self, dt: f64, air: &dyn Fn(Vec3, f64) -> Vec3) {
-        for (index, leaf) in self.tree.leaves.iter().enumerate() {
-            if self.grip[index].is_infinite() {
-                continue;
-            }
-            let motion = &self.state.motions[leaf.cell];
-            let position = motion.pose.transform_point(leaf.centre);
-            let wind = (air(position, self.time) - motion.linear_velocity).length();
-            if wind > self.grip[index] {
-                self.grip[index] = f64::INFINITY;
-                let mut any = || self.dice.within(-1.0, 1.0);
-                self.loose.push(LooseLeaf {
-                    index,
-                    position,
-                    velocity: motion.linear_velocity,
-                    direction: motion.pose.rotation * leaf.direction,
-                    normal: motion.pose.rotation * leaf.normal,
-                    spin: Vec3::new(any(), any(), any()) * 14.0,
-                });
-            }
-        }
-        for leaf in &mut self.loose {
-            let floor = 0.012;
-            if leaf.position.y <= floor {
-                continue;
-            }
-            let wind = air(leaf.position, self.time) - leaf.velocity;
-            // Drag grows with the square of the speed and balances gravity at the falling speed.
-            let rate = G * wind.length() / (LEAF_FALL * LEAF_FALL);
-            let steady = wind - Vec3::Y * (G / rate.max(1e-6));
-            leaf.velocity += steady * (1.0 - (-rate * dt).exp());
-            leaf.position += leaf.velocity * dt;
-            let turn = molla_math::Quat::from_scaled_axis(leaf.spin * dt);
-            leaf.direction = turn * leaf.direction;
-            leaf.normal = turn * leaf.normal;
-            if leaf.position.y <= floor {
-                leaf.position.y = floor;
-                leaf.direction = leaf.direction.with_y(0.0).normalize_or(Vec3::X);
-                leaf.normal = Vec3::Y;
-            }
-        }
-    }
-
-    /// Let the tree sag under its weight and the given forces on its cells, stopped now and then so
-    /// that it does not swing. The clock starts anew afterwards.
+    /// Let the tree sag under its weight and the given forces on its cells, stopped every
+    /// `pause` seconds so that it does not swing. The clock starts anew afterwards.
     pub fn settle(
         &mut self,
         seconds: f64,
+        pause: f64,
         push: &dyn Fn(usize, &ExplicitState) -> Vec3,
     ) -> Result<()> {
-        let pause = 0.2;
         self.update = 0.04;
+        if self.start == 0.0 {
+            // The weight comes on smoothly over a slow swing, so that no twig is jerked.
+            let masses = self.masses.clone();
+            while self.time < RAMP {
+                let u = (self.time / RAMP).min(1.0);
+                let held = G * (1.0 - u * u * (3.0 - 2.0 * u));
+                let lifted =
+                    |i: usize, s: &ExplicitState| push(i, s) + Vec3::Y * (held * masses[i]);
+                self.step(self.update, &|_, _| Vec3::ZERO, &lifted)?;
+            }
+            self.start = self.time;
+            self.time = 0.0;
+        }
         for _ in 0..(seconds / pause).round() as usize {
             self.step(pause, &|_, _| Vec3::ZERO, push)?;
             self.solver.halt(&self.engine)?;
         }
         self.state = self.solver.read(&self.engine)?;
+        self.foliage.rest(&self.state.motions);
         self.start += self.time;
         self.time = 0.0;
         self.update = UPDATE;
+        Ok(())
+    }
+
+    /// The state at the end of the last [`Self::step`], for [`Self::restore`].
+    pub fn save(&mut self) -> Result<Saved> {
+        let mut saved = Saved::default();
+        saved.strands = self.solver.save(&self.engine)?;
+        saved.put(self.time);
+        saved.put(self.start);
+        self.foliage.save(&mut saved);
+        Ok(saved)
+    }
+
+    /// Go on from the saved state of the same tree.
+    pub fn restore(&mut self, saved: &mut Saved) -> Result<()> {
+        self.time = saved.take();
+        self.start = saved.take();
+        self.solver.restore(&self.engine, &saved.strands)?;
+        self.foliage.restore(saved);
+        self.state = self.solver.read(&self.engine)?;
         Ok(())
     }
 
@@ -436,7 +421,7 @@ impl TreeSim {
     }
 
     pub fn draw(&self, canvas: &mut Canvas) {
-        let count = 80_000 + 6 * self.tree.shoots.len() + 4 * self.tree.leaves.len();
+        let count = 80_000 + 40 * self.foliage.twigs.len();
         canvas.triangles.reserve(count);
         let (tree, motions) = (&self.tree, &self.state.motions);
         let pull = self.show_pull.then(|| self.pull());
@@ -447,22 +432,98 @@ impl TreeSim {
         let foot = self.tree.foot;
         let plate = [-0.03, 0.012].map(|y| Vec3::Y * y);
         canvas.rod(plate[0], plate[1], 1.12 * foot, 64, palette::STEEL);
-        let keep = |i: usize| self.grip[i].is_finite();
-        self.skin.foliage(tree, motions, &keep, canvas);
-        for leaf in &self.loose {
-            self.skin.leaf(
-                tree,
-                leaf.index,
-                [leaf.position, leaf.direction, leaf.normal],
-                canvas,
-            );
-        }
+        self.foliage.draw(canvas);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::trees::big_tree_model::BEECH;
+    use std::collections::HashSet;
+
+    /// Lone twigs that lie in other wood at rest: numbers of the two cells and the depth (m).
+    fn crossings(tree: &BigTree) -> Vec<(usize, usize, f64)> {
+        let cells = tree.model.fibers();
+        let mut joined = HashSet::new();
+        for bond in tree.model.bonds() {
+            let [a, b] = bond.fibers.map(|id| id as usize);
+            joined.insert((a.min(b), a.max(b)));
+        }
+        let round = |i: usize| {
+            let v = cells[i].shape.vertices();
+            let radius = 0.75_f64.sqrt() * v[0].truncate().length().min(v[6].truncate().length());
+            let half = (v[6].z - radius).max(0.0);
+            (radius, cells[i].rest.rotation * Vec3::Z * half)
+        };
+        let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / 0.2).floor() as i64);
+        let mut grid: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
+        for (i, cell) in cells.iter().enumerate() {
+            grid.entry(slot(cell.rest.position)).or_default().push(i);
+        }
+        let mut found = Vec::new();
+        for i in (0..cells.len()).filter(|&i| tree.seats[i].outward == Vec3::ZERO) {
+            let [x, y, z] = slot(cells[i].rest.position);
+            for n in 0..27 {
+                let near = [x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1];
+                for &j in grid.get(&near).into_iter().flatten() {
+                    if i == j || joined.contains(&(i.min(j), i.max(j))) {
+                        continue;
+                    }
+                    let ((r, u), (q, v)) = (round(i), round(j));
+                    let gap = cells[j].rest.position - cells[i].rest.position;
+                    let depth = r + q - axis_distance(gap, u, v);
+                    if depth > 0.0 {
+                        found.push((i, j, depth));
+                    }
+                }
+            }
+        }
+        found.sort_by(|a, b| b.2.total_cmp(&a.2));
+        found
+    }
+
+    #[test]
+    fn no_twig_grows_through_other_wood() {
+        for shape in [
+            crate::trees::big_tree_storm::SHAPE,
+            crate::trees::trunk_snap::SHAPE,
+            crate::trees::tree_felling::SHAPE,
+        ] {
+            let tree = shape.grow(BEECH).unwrap();
+            let pairs = crossings(&tree);
+            let paths = shape.paths().1;
+            let strand = |i: usize| tree.strands.iter().position(|s| s.contains(&(i as u64)));
+            let nearest = |s: usize, p: Vec3| {
+                let far = |t: &&crate::trees::big_tree_model::Station| t.point.distance(p);
+                *paths[s]
+                    .iter()
+                    .min_by(|a, b| far(a).total_cmp(&far(b)))
+                    .unwrap()
+            };
+            for &(i, j, depth) in pairs.iter().take(20) {
+                let at = |i: usize| tree.model.fibers()[i].rest.position;
+                let (a, b) = (strand(i).unwrap(), strand(j).unwrap());
+                let (s, t) = (nearest(a, at(i)), nearest(b, at(j)));
+                let same = |s: &&crate::trees::big_tree_model::Station| {
+                    paths[b].iter().any(|t| t.axis.distance(s.axis) < 1e-9)
+                };
+                let fork = paths[a].iter().rev().find(same).map_or(0.0, |s| s.age);
+                eprintln!(
+                    "{i} {:.2} {j} {:.2}: {depth:.4} m, {:.3} and {:.3} m after their fork, bundles {:.4} {:.4}, tips after {:.3} {:.3}",
+                    at(i),
+                    at(j),
+                    s.age - fork,
+                    t.age - fork,
+                    s.bundle,
+                    t.bundle,
+                    paths[a].last().unwrap().age - fork,
+                    paths[b].last().unwrap().age - fork,
+                );
+            }
+            assert!(pairs.is_empty(), "{} crossings", pairs.len());
+        }
+    }
 
     #[test]
     fn distance_of_two_axes_matches_a_fine_search() {

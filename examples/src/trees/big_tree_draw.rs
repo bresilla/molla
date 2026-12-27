@@ -8,8 +8,7 @@ use molla_math::Vec3;
 use std::collections::HashSet;
 use std::f64::consts::TAU;
 
-const OUTSIDE: Color32 = palette::CORAL;
-const LEAF: Color32 = palette::LIME;
+pub const OUTSIDE: Color32 = palette::CORAL;
 /// Fibres stretched close to their strength.
 const PULLED: Color32 = palette::VIOLET;
 
@@ -233,79 +232,6 @@ impl TreeSkin {
             for (a, b) in [(0, 1), (1, 2), (2, 3), (3, 0)] {
                 push([foot[a], foot[b], tip]);
             }
-        }
-    }
-
-    /// Draw the shoots and leaves of the cells for which `keep` holds.
-    pub fn foliage(
-        &self,
-        tree: &BigTree,
-        motions: &[RigidCellMotion],
-        keep: &dyn Fn(usize) -> bool,
-        canvas: &mut Canvas,
-    ) {
-        let above = |p: Vec3, least: f64| p.with_y(p.y.max(least));
-        for shoot in &tree.shoots {
-            let pose = motions[shoot.cell].pose;
-            let [a, b] = shoot.ends.map(|p| above(pose.transform_point(p), 0.004));
-            let forward = (b - a).normalize_or(Vec3::Y);
-            let u = forward.any_orthonormal_vector();
-            let v = forward.cross(u);
-            let ring = |at: Vec3, r: f64| {
-                [0.0, TAU / 3.0, 2.0 * TAU / 3.0].map(|t| at + (u * t.cos() + v * t.sin()) * r)
-            };
-            let (low, high) = (ring(a, 0.004), ring(b, 0.0015));
-            for k in 0..3 {
-                let n = (k + 1) % 3;
-                for p in [[low[k], low[n], high[n]], [low[k], high[n], high[k]]] {
-                    canvas.triangles.push(Triangle {
-                        p,
-                        color: OUTSIDE,
-                        material: 0.0,
-                        surface: None,
-                    });
-                }
-            }
-        }
-        for (i, leaf) in tree.leaves.iter().enumerate() {
-            if !keep(i) {
-                continue;
-            }
-            let pose = motions[leaf.cell].pose;
-            let centre = pose.transform_point(leaf.centre);
-            let mut direction = pose.rotation * leaf.direction;
-            let mut normal = pose.rotation * leaf.normal;
-            let low = 1.0 - (centre.y / (0.5 * leaf.length)).clamp(0.0, 1.0);
-            if low > 0.0 {
-                direction = direction
-                    .with_y(direction.y * (1.0 - low))
-                    .normalize_or(Vec3::X);
-                let up = if normal.y < 0.0 { -Vec3::Y } else { Vec3::Y };
-                normal = normal.lerp(up, low);
-                normal = (normal - direction * normal.dot(direction)).normalize_or(Vec3::Y);
-            }
-            self.leaf(tree, i, [above(centre, 0.012), direction, normal], canvas);
-        }
-    }
-
-    /// Draw one leaf with its centre, direction and upper normal.
-    pub fn leaf(
-        &self,
-        tree: &BigTree,
-        index: usize,
-        [centre, direction, normal]: [Vec3; 3],
-        canvas: &mut Canvas,
-    ) {
-        let half = direction * (0.5 * tree.leaves[index].length);
-        let side = direction.cross(normal) * (0.3 * tree.leaves[index].length);
-        let rim = [centre - half, centre + side, centre + half, centre - side];
-        for ids in [[0, 1, 2], [0, 2, 3], [2, 1, 0], [3, 2, 0]] {
-            canvas.triangles.push(Triangle {
-                p: ids.map(|k| rim[k]),
-                color: LEAF,
-                material: 0.0,
-                surface: None,
-            });
         }
     }
 

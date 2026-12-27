@@ -1,4 +1,5 @@
 //! Large trees grown from wood strands that each run from the root to the tip of a twig.
+use super::big_tree_sim::axis_distance;
 use crate::harness::Result;
 use molla_math::{Quat, Vec3};
 use molla_solvers::strands::{Grain, StrandModel, StrandPoint, WeaveDesc};
@@ -38,7 +39,8 @@ pub struct TreeShape {
     pub side: [f64; 2],
     /// Angle between a side branch and its parent (rad).
     pub spread: f64,
-    pub leaves_per_cell: usize,
+    /// Leafy side shoots for every metre of twig and of limb.
+    pub shoots: f64,
     /// Mass of the leaves and of the twigs thinner than a strand (kg).
     pub burden: f64,
     pub seed: u64,
@@ -77,16 +79,6 @@ pub struct Shoot {
     pub ends: [Vec3; 2],
 }
 
-#[derive(Clone, Copy)]
-pub struct Leaf {
-    pub cell: usize,
-    /// Centre, direction and upper normal in the frame of the cell.
-    pub centre: Vec3,
-    pub direction: Vec3,
-    pub normal: Vec3,
-    pub length: f64,
-}
-
 pub struct BigTree {
     pub model: StrandModel,
     /// Radius of the foot of the stem (m).
@@ -95,7 +87,6 @@ pub struct BigTree {
     pub end_bonds: usize,
     pub seats: Vec<Seat>,
     pub shoots: Vec<Shoot>,
-    pub leaves: Vec<Leaf>,
 }
 
 /// Uniform numbers in 0..1.
@@ -121,16 +112,16 @@ impl Dice {
 
 /// Station of a strand, with the axis and radius of the branch around it.
 #[derive(Clone, Copy)]
-struct Station {
-    point: Vec3,
-    corner: Vec3,
-    axis: Vec3,
-    side: Vec3,
-    bundle: f64,
-    radius: f64,
+pub struct Station {
+    pub point: Vec3,
+    pub corner: Vec3,
+    pub axis: Vec3,
+    pub side: Vec3,
+    pub bundle: f64,
+    pub radius: f64,
     /// Distance along the axes from the root (m).
-    age: f64,
-    joint: bool,
+    pub age: f64,
+    pub joint: bool,
 }
 
 /// The first `n` sites of a hexagonal packing around its centre, moved so that they balance.
@@ -416,7 +407,7 @@ impl TreeShape {
         self.weave(grain, dice, &paths)
     }
 
-    fn paths(&self) -> (Dice, Vec<Vec<Station>>) {
+    pub fn paths(&self) -> (Dice, Vec<Vec<Station>>) {
         let mut growth = Growth {
             shape: self,
             dice: Dice::new(self.seed),
@@ -452,21 +443,100 @@ impl TreeShape {
         let Growth {
             dice, mut paths, ..
         } = growth;
+        self.prune(&mut paths);
         if let Some(cut) = self.cut {
             cut.apply(&mut paths);
         }
         (dice, paths)
     }
 
-    /// Leaves and thin twigs hang evenly along the lone strands at the rim of the crown (kg/m).
-    fn burden_per_length(&self, paths: &[Vec<Station>]) -> f64 {
-        let rim: f64 = paths
+    /// Cut twigs off before they grow through other wood.
+    fn prune(&self, paths: &mut [Vec<Station>]) {
+        const CLEAR: f64 = 0.03;
+        const BOX: f64 = 0.2;
+        let slot = |p: Vec3| [p.x, p.y, p.z].map(|x| (x / BOX).floor() as i64);
+        let mut wood: HashMap<[i64; 3], Vec<[usize; 2]>> = HashMap::new();
+        for (path, stations) in paths.iter().enumerate() {
+            for (k, s) in stations.iter().enumerate() {
+                wood.entry(slot(s.point)).or_default().push([path, k]);
+            }
+        }
+        // Twigs of up to three strands.
+        let thin = |s: &Station| s.bundle < 0.98 * self.pitch;
+        // Index of the last place that a path shares with another one.
+        let shared = |paths: &[Vec<Station>], path: usize, other: usize| {
+            let together = |s: &Station| {
+                let i = paths[other].partition_point(|t| t.age < s.age - 1e-9);
+                let twin = paths[other].get(i);
+                twin.is_some_and(|t| t.axis.distance(s.axis) < 1e-9)
+            };
+            paths[path].partition_point(together).max(1) - 1
+        };
+        for path in 0..paths.len() {
+            let Some(first) = paths[path].iter().position(thin) else {
+                continue;
+            };
+            let blocked = |k: usize| {
+                let s = paths[path][k];
+                let u = (s.point - paths[path][k - 1].point) / 2.0;
+                let [x, y, z] = slot(s.point);
+                (0..27).any(|n| {
+                    let near = [x + n % 3 - 1, y + n / 3 % 3 - 1, z + n / 9 - 1];
+                    wood.get(&near).into_iter().flatten().any(|&[other, j]| {
+                        let Some(t) = paths[other].get(j).filter(|_| other != path) else {
+                            return false;
+                        };
+                        if s.point.distance(t.point) > BOX {
+                            return false;
+                        }
+                        let v = (t.point - paths[other][j.max(1) - 1].point) / 2.0;
+                        let gap = (t.point - v) - (s.point - u);
+                        if axis_distance(gap, u, v) >= s.radius + t.radius + CLEAR {
+                            return false;
+                        }
+                        // Wood that left the same fork lies close until the two have parted.
+                        let fork = paths[path][shared(paths, path, other)].age;
+                        let parting = s.age.min(t.age) - fork < 0.16;
+                        !parting
+                    })
+                })
+            };
+            let reach = paths[path].len();
+            if let Some(end) = (first + 1..reach).find(|&k| blocked(k)) {
+                // All strands of the twig end here, so that none is left to carry it alone.
+                let keep = (end - 1).max(first).min(reach);
+                let last = paths[path][keep.min(reach - 1)];
+                for other in 0..paths.len() {
+                    let i = paths[other].partition_point(|t| t.age < last.age - 1e-9);
+                    let twin = paths[other].get(i);
+                    if twin.is_some_and(|t| t.axis.distance(last.axis) < 1e-9) {
+                        paths[other].truncate(i);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Share of a line of shoots that a strand carries here: thinner twigs carry fewer, the strands of
+    /// a limb share one line, and the bole is bare.
+    pub fn line(&self, s: &Station) -> f64 {
+        if s.bundle < 0.6 * self.pitch {
+            s.radius * 3.0_f64.sqrt() / self.pitch
+        } else if s.age > self.bole + 2.0 * s.bundle {
+            (self.pitch / s.bundle).powi(2) * 3.0_f64.sqrt() / TAU
+        } else {
+            0.0
+        }
+    }
+
+    /// Mass of the leaves and thin twigs on every metre of a full line of shoots (kg/m).
+    pub fn burden_per_length(&self, paths: &[Vec<Station>]) -> f64 {
+        let lines: f64 = paths
             .iter()
             .flat_map(|path| path.windows(2))
-            .filter(|p| p[1].bundle < 0.6 * self.pitch)
-            .map(|p| p[0].point.distance(p[1].point))
+            .map(|p| self.line(&p[1]) * p[0].point.distance(p[1].point))
             .sum();
-        self.burden / rim
+        self.burden / lines
     }
 
     fn weave(&self, grain: Grain, mut dice: Dice, paths: &[Vec<Station>]) -> Result<BigTree> {
@@ -481,7 +551,6 @@ impl TreeShape {
             })
             .collect();
         let burden = self.burden_per_length(paths);
-        let lone = |s: &Station| s.bundle < 0.6 * self.pitch;
         let desc = WeaveDesc {
             paths: paths
                 .iter()
@@ -492,7 +561,7 @@ impl TreeShape {
                             corner: s.corner,
                             radius: s.radius,
                             joint: s.joint,
-                            carried: if lone(s) { burden } else { 0.0 },
+                            carried: burden * self.line(s),
                         })
                         .collect()
                 })
@@ -528,7 +597,7 @@ impl TreeShape {
         let weave = desc.build_where(&join)?;
         let cells = weave.model.fibers();
         let mut seats = Vec::with_capacity(cells.len());
-        let (mut shoots, mut leaves) = (Vec::new(), Vec::new());
+        let mut shoots = Vec::new();
         for (strand, ids) in weave.strands.iter().enumerate() {
             for &id in ids {
                 let (cell, along) = (id as usize, weave.arcs[id as usize]);
@@ -546,8 +615,34 @@ impl TreeShape {
                         pose.rotation.conjugate() * away.normalize_or_zero()
                     },
                 });
-                if s.bundle < 1.2 * self.pitch {
-                    self.sprout(cell, pose.rotation, &mut dice, &mut shoots, &mut leaves);
+                // The bole stays bare. On limbs only the strands at the rim carry shoots.
+                let rim = pose.position.distance(s.axis) > s.bundle - 1.1 * self.pitch;
+                let around = (TAU * s.bundle / self.pitch).max(1.0);
+                // Every twig ends in a leafy tip.
+                if single && ids.last() == Some(&id) {
+                    let half = cells[cell].shape.vertices()[6].z;
+                    let along = (Vec3::Z + pose.rotation.conjugate() * Vec3::Y * 0.2).normalize();
+                    shoots.push(Shoot {
+                        cell,
+                        ends: [
+                            Vec3::Z * half,
+                            Vec3::Z * half + along * dice.within(0.25, 0.4),
+                        ],
+                    });
+                }
+                if single || (rim && s.age > self.bole + 2.0 * s.bundle) {
+                    let share = if single { self.line(&s) } else { 1.0 / around };
+                    let outward = if single {
+                        Vec3::ZERO
+                    } else {
+                        away.normalize_or_zero()
+                    };
+                    let length = 2.0 * cells[cell].shape.vertices()[6].z;
+                    let mut count = self.shoots * length * share;
+                    while dice.roll() < count {
+                        shoots.push(self.sprout(cell, pose.rotation, outward, s, &mut dice));
+                        count -= 1.0;
+                    }
                 }
             }
         }
@@ -558,113 +653,30 @@ impl TreeShape {
             end_bonds: weave.end_bonds,
             seats,
             shoots,
-            leaves,
         })
     }
 
-    /// Two shoots with leaves in two rows on the cell of a twig.
+    /// A shoot on the cell of a twig, or on the outer side of a limb.
     fn sprout(
         &self,
         cell: usize,
         rotation: Quat,
+        outward: Vec3,
+        at: Station,
         dice: &mut Dice,
-        shoots: &mut Vec<Shoot>,
-        leaves: &mut Vec<Leaf>,
-    ) {
-        let back = rotation.conjugate();
+    ) -> Shoot {
         let forward = rotation * Vec3::Z;
-        let shoots_here = self.leaves_per_cell.div_ceil(6);
-        for _ in 0..shoots_here {
-            let turn = dice.within(0.0, TAU);
-            let flat = forward.cross(Vec3::Y).normalize_or(Vec3::X);
-            let around = flat * turn.cos() + flat.cross(forward) * turn.sin();
-            let along = (around * 0.9 + forward * 0.6 + Vec3::Y * 0.15).normalize();
-            let start = forward * dice.within(-0.4, 0.4) * self.cell;
-            let reach = dice.within(0.16, 0.36);
-            let end = start + along * reach;
-            shoots.push(Shoot {
-                cell,
-                ends: [back * start, back * end],
-            });
-            let level = along.cross(Vec3::Y).normalize_or(Vec3::X);
-            let count = self.leaves_per_cell / shoots_here;
-            for k in 0..count {
-                let length = dice.within(0.10, 0.15);
-                let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
-                let direction = if k + 1 == count {
-                    along
-                } else {
-                    (along * 0.7 + level * (sign * dice.within(0.7, 1.1))).normalize()
-                };
-                let droop = Vec3::new(dice.within(-0.5, 0.5), 1.0, dice.within(-0.5, 0.5));
-                let normal = (droop - direction * droop.dot(direction)).normalize();
-                let foot = start + along * (reach * (k as f64 + 1.0) / count as f64);
-                leaves.push(Leaf {
-                    cell,
-                    centre: back * (foot + direction * (0.55 * length)),
-                    direction: back * direction,
-                    normal: back * normal,
-                    length,
-                });
-            }
+        let turn = dice.within(0.0, TAU);
+        let flat = forward.any_orthonormal_vector();
+        let around = flat * turn.cos() + forward.cross(flat) * turn.sin();
+        let radial = (around * if outward == Vec3::ZERO { 1.0 } else { 0.4 } + outward).normalize();
+        let along = (radial * 0.8 + forward * 0.55 + Vec3::Y * 0.4).normalize();
+        let start = forward * (dice.within(-0.4, 0.4) * self.cell) + radial * (0.8 * at.radius);
+        let reach = dice.within(0.25, 0.50);
+        let back = rotation.conjugate();
+        Shoot {
+            cell,
+            ends: [back * start, back * (start + along * reach)],
         }
     }
-}
-
-/// Lowest sway frequency of a tree as a network of slender beams (Hz), and its mass (kg).
-pub fn beam_sway(shape: &TreeShape, grain: Grain) -> (f64, f64) {
-    let (_, paths) = shape.paths();
-    let burden = shape.burden_per_length(&paths);
-    let key = |s: &Station| [s.axis.x, s.axis.y, s.axis.z].map(f64::to_bits);
-    let area = |s: &Station| 1.5 * 3.0_f64.sqrt() * s.radius * s.radius;
-    let mass = |p: &[Station]| {
-        let carried = if p[1].bundle < 0.6 * shape.pitch {
-            burden
-        } else {
-            0.0
-        };
-        (grain.density * area(&p[1]) + carried) * p[0].point.distance(p[1].point)
-    };
-    let total: f64 = paths.iter().flat_map(|p| p.windows(2)).map(mass).sum();
-    let mut section: HashMap<[u64; 3], f64> = HashMap::new();
-    for s in paths.iter().flatten() {
-        *section.entry(key(s)).or_default() += area(s);
-    }
-    let mut shift: HashMap<[u64; 3], Vec3> = section.keys().map(|&k| (k, Vec3::X)).collect();
-    let mut square = 0.0;
-    for _ in 0..12 {
-        // Bending moment at every axis point from the inertia of all wood beyond it.
-        let mut moment: HashMap<[u64; 3], Vec3> = HashMap::new();
-        for path in &paths {
-            let (mut force, mut turning) = (Vec3::ZERO, Vec3::ZERO);
-            for p in path.windows(2).rev() {
-                let load = shift[&key(&p[1])] * mass(p);
-                force += load;
-                turning += p[1].axis.cross(load);
-                *moment.entry(key(&p[0])).or_default() += turning - p[0].axis.cross(force);
-            }
-        }
-        let mut next: HashMap<[u64; 3], Vec3> = HashMap::new();
-        for path in &paths {
-            let (mut at, mut turn) = (Vec3::ZERO, Vec3::ZERO);
-            next.insert(key(&path[0]), at);
-            for p in path.windows(2) {
-                let step = p[1].axis - p[0].axis;
-                let stiffness = grain.young * section[&key(&p[0])].powi(2) / (2.0 * TAU);
-                turn += moment[&key(&p[0])] * (step.length() / stiffness);
-                at += turn.cross(step);
-                next.insert(key(&p[1]), at);
-            }
-        }
-        let (mut work, mut inertia) = (0.0, 0.0);
-        for p in paths.iter().flat_map(|p| p.windows(2)) {
-            let (old, new) = (shift[&key(&p[1])], next[&key(&p[1])]);
-            work += mass(p) * old.dot(new);
-            inertia += mass(p) * new.dot(new);
-        }
-        square = work / inertia;
-        let scale = 1.0 / inertia.sqrt();
-        shift = next.into_iter().map(|(k, v)| (k, v * scale)).collect();
-    }
-    (square.sqrt() / TAU, total)
 }

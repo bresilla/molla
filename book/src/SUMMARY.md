@@ -185,6 +185,7 @@
     - [Apple tree video](./examples/apple_tree_showcase.md)
   - [Leafy tree](./examples/leafy_tree.md)
     - [Leafy bending detail](./examples/leafy_detail.md)
+  - [Big trees](./examples/big_trees.md)
   - [Drone orchard](./examples/drone_orchard.md)
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)

@@ -20,16 +20,16 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const SHAPE: TreeShape = TreeShape {
+pub const SHAPE: TreeShape = TreeShape {
     strands: 620,
     pitch: 0.018,
-    cell: 0.16,
+    cell: 0.077,
     bole: 4.6,
     crown: 8.5,
     flare: [0.45, 0.5],
     side: [0.28, 0.46],
     spread: 0.9,
-    leaves_per_cell: 5,
+    shoots: 9.0,
     burden: 0.0,
     seed: 5,
     lean: 0.0,
@@ -88,7 +88,7 @@ fn build() -> Result<Box<dyn Scene>> {
     };
     let mut sim = TreeSim::new(SHAPE.grow(BEECH)?, config)?;
     sim.show_pull = true;
-    sim.settle(1.6, &|_, _| Vec3::ZERO)?;
+    sim.settle(1.6, 0.2, &|_, _| Vec3::ZERO)?;
     let near =
         |i: &usize| (sim.tree.model.fibers()[*i].rest.position.y - CABLE).abs() < 0.5 * SHAPE.cell;
     let loop_cells: Vec<usize> = (0..sim.tree.model.fibers().len()).filter(near).collect();

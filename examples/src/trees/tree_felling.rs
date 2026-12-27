@@ -28,16 +28,16 @@ const CUT: FellingCut = FellingCut {
     opening: 0.9,
     kerf: 0.02,
 };
-const SHAPE: TreeShape = TreeShape {
+pub const SHAPE: TreeShape = TreeShape {
     strands: 420,
     pitch: 0.024,
-    cell: 0.18,
+    cell: 0.1,
     bole: 3.4,
     crown: 13.0,
     flare: [0.40, 0.45],
     side: [0.26, 0.42],
     spread: 1.0,
-    leaves_per_cell: 5,
+    shoots: 9.0,
     burden: 0.0,
     seed: 23,
     lean: 0.05,
@@ -49,7 +49,7 @@ const SAW: [[f64; 2]; 2] = [[0.6, 1.4], [2.6, 4.2]];
 const PUSH: f64 = 1.5;
 const PUSH_SPEED: f64 = 1.3;
 /// Pull towards that speed (1/s).
-const PUSH_GAIN: f64 = 150.0;
+const PUSH_GAIN: f64 = 30.0;
 /// Light wind from behind the tree until the hinge has torn (m/s).
 const WIND: f64 = 8.0;
 /// Slow motion while the hinge bends: factor and range of the lean (rad).
@@ -60,6 +60,8 @@ const BACK: f64 = 0.24;
 /// Share of the hinge torn, or else the lean, at which the tree counts as falling freely.
 const LET_GO: f64 = 0.9;
 const LATEST: f64 = 0.35;
+/// Height of the tree (m).
+const HEIGHT: f64 = SHAPE.bole + SHAPE.crown;
 /// Lean up to which the fall is timed (rad).
 const TIMED: f64 = 0.785;
 
@@ -103,6 +105,12 @@ struct Felling {
     free: Option<(f64, Swing)>,
     /// Time of the fall over that of a rigid body, and its direction (rad).
     fall: Option<[f64; 2]>,
+    /// Energy of motion and of height at that moment (J).
+    energy: [f64; 2],
+    /// Largest energy of motion since, over all the energy the fall has given (1).
+    share: f64,
+    /// Fastest cell so far, the wedge included (m/s).
+    fastest: f64,
     film: RefCell<(Film, f64)>,
     clock: f64,
 }
@@ -184,7 +192,7 @@ fn build() -> Result<Box<dyn Scene>> {
         }
     }
     sim.sever(&slope)?;
-    sim.settle(2.0, &|_, _| Vec3::ZERO)?;
+    sim.settle(2.0, 0.2, &|_, _| Vec3::ZERO)?;
     let mut scene = Felling {
         sim,
         kerf,
@@ -195,6 +203,9 @@ fn build() -> Result<Box<dyn Scene>> {
         swing: Swing::default(),
         free: None,
         fall: None,
+        energy: [0.0; 2],
+        share: 0.0,
+        fastest: 0.0,
         film: RefCell::default(),
         clock: 0.0,
     };
@@ -228,6 +239,21 @@ impl Felling {
             pull: mass * G * centre.x.hypot(centre.y) / inertia,
             aside: centre.z.atan2(centre.x),
         }
+    }
+
+    /// Energy of motion and of height of all wood (J).
+    fn energy(&self) -> [f64; 2] {
+        let cells = self.sim.tree.model.fibers().iter();
+        let motions = &self.sim.state.motions;
+        cells
+            .zip(motions)
+            .fold([0.0; 2], |[motion, height], (c, m)| {
+                let spin = m.pose.rotation.conjugate() * m.angular_velocity;
+                let turning = 0.5 * spin.dot(c.mass.inertia * spin);
+                let moving = 0.5 * c.mass.mass * m.linear_velocity.length_squared();
+                let high = c.mass.mass * G * m.pose.position.y;
+                [motion + moving + turning, height + high]
+            })
     }
 
     fn hinge_torn(&self) -> usize {
@@ -292,11 +318,17 @@ impl Scene for Felling {
         let wind = if self.free.is_none() { WIND } else { 0.0 };
         self.sim
             .step(dt, &|_, _| Vec3::X * wind, &|i, _| pushes[i])?;
+        self.fastest = self.fastest.max(self.sim.speeds()[0]);
         self.swing = self.swing();
         let share = self.hinge_torn() as f64 / self.hinge.len() as f64;
         let sawn = self.sim.time > SAW[1][1];
         if self.free.is_none() && sawn && (share >= LET_GO || self.swing.lean > LATEST) {
             self.free = Some((self.sim.time, self.swing));
+            self.energy = self.energy();
+        }
+        if self.free.is_some() {
+            let ([motion, height], [first, top]) = (self.energy(), self.energy);
+            self.share = self.share.max(motion / (first + (top - height).max(1.0)));
         }
         if let (Some((start, from)), None) = (self.free, self.fall)
             && self.swing.lean >= TIMED
@@ -308,7 +340,7 @@ impl Scene for Felling {
         if std::env::var_os("TREE_LOG").is_some() {
             let [fast, mean] = self.sim.speeds();
             eprintln!(
-                "t {:.3} left {} lean {:.4} rate {:.4} hinge {} of {} wedge {:.3?} torn {} fast {fast:.2} mean {mean:.4} low {:.4} full {} free {:?} fall {:?}",
+                "t {:.3} left {} lean {:.4} rate {:.4} hinge {} of {} wedge {:.3?} torn {} fast {fast:.2} mean {mean:.4} low {:.4} full {} free {:?} fall {:?} share {:.3} fastest {:.1}",
                 self.sim.time,
                 self.kerf.len(),
                 self.swing.lean,
@@ -320,7 +352,9 @@ impl Scene for Felling {
                 self.sim.lowest(),
                 self.sim.state.fullest,
                 self.free.map(|f| (f.0, f.1.lean)),
-                self.fall
+                self.fall,
+                self.share,
+                self.fastest
             );
         }
         Ok(())
@@ -385,6 +419,18 @@ impl Scene for Felling {
                 aside.to_degrees(),
                 5.0,
                 "deg",
+            ),
+            Check::at_most(
+                "largest energy of motion over the energy of the fall",
+                100.0 * self.share,
+                102.0,
+                "%",
+            ),
+            Check::at_most(
+                "fastest cell of the film over the tip of a falling rod",
+                self.fastest / (3.0 * G * HEIGHT).sqrt(),
+                2.0,
+                "",
             ),
             Check::at_least(
                 "lean of the tree at the end",
