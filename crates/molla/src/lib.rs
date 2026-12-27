@@ -76,6 +76,7 @@
 pub use molla_actuators as actuators;
 pub use molla_autograd as autograd;
 pub use molla_combustion as combustion;
+pub use molla_electric as electric;
 pub use molla_compute as compute;
 pub use molla_compute_primitives as compute_primitives;
 pub use molla_core as core;

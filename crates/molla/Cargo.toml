@@ -46,7 +46,8 @@ molla-solvers = { path = "../molla-solvers", default-features = false }
 molla-autograd = { path = "../molla-autograd" }
 molla-fem = { path = "../molla-fem", default-features = false }
 molla-combustion = { path = "../molla-combustion" }
-molla-vehicle = { path = "../molla-vehicle", features = ["combustion"] }
+molla-electric = { path = "../molla-electric" }
+molla-vehicle = { path = "../molla-vehicle", features = ["combustion", "electric"] }
 molla-granular = { path = "../molla-granular", default-features = false }
 
 [dev-dependencies]

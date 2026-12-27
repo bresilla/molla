@@ -200,14 +200,14 @@ impl DieselPto {
     fn gas(&self) -> Result<&EngineState> {
         match &self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
     fn gas_mut(&mut self) -> Result<&mut EngineState> {
         match &mut self.state.engine {
             EngineRun::Cylinders(state) => Ok(state),
-            EngineRun::Curve => Err("the engine has no cylinders".into()),
+            _ => Err("the engine has no cylinders".into()),
         }
     }
 
