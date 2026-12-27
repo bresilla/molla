@@ -111,13 +111,17 @@ fn blip(engine: &CombustionEngine, rate: usize, own: bool) -> Vec<[f64; 2]> {
     out
 }
 
-/// Largest difference of speed, and of torque over the largest torque, in percent.
-fn apart(run: &[[f64; 2]], fine: &[[f64; 2]]) -> [f64; 2] {
+/// Largest difference of speed, and of torque over the largest torque, and the
+/// difference of the mean torque over the whole run, in percent. A window of a
+/// tenth of a second holds few firings of a small engine, so that a firing at
+/// its edge changes the second number, not the third.
+fn apart(run: &[[f64; 2]], fine: &[[f64; 2]]) -> [f64; 3] {
     let most = fine.iter().fold(0.0_f64, |m, p| m.max(p[1].abs()));
-    let mut off = [0.0_f64; 2];
+    let mean = |run: &[[f64; 2]]| run.iter().map(|p| p[1]).sum::<f64>();
+    let mut off = [0.0, 0.0, 100.0 * (mean(run) / mean(fine) - 1.0).abs()];
     for (a, b) in run.iter().zip(fine) {
-        off[0] = off[0].max(100.0 * (a[0] / b[0] - 1.0).abs());
-        off[1] = off[1].max(100.0 * (a[1] - b[1]).abs() / most);
+        off[0] = f64::max(off[0], 100.0 * (a[0] / b[0] - 1.0).abs());
+        off[1] = f64::max(off[1], 100.0 * (a[1] - b[1]).abs() / most);
     }
     off
 }
@@ -208,9 +212,10 @@ fn main() {
         for rate in [1000, 240, 60] {
             let [a, b] = [true, false].map(|own| apart(&blip(&engine, rate, own), &fine));
             println!(
-                "{name:<18}{rate:>8}{:>18}{:>18}",
+                "{name:<18}{rate:>8}{:>18}{:>18}{:>18}",
                 format!("{:.3} | {:.3}", a[0], b[0]),
-                format!("{:.2} | {:.2}", a[1], b[1])
+                format!("{:.2} | {:.2}", a[1], b[1]),
+                format!("{:.3} | {:.3}", a[2], b[2])
             );
         }
     }

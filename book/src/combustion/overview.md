@@ -66,7 +66,7 @@ let torque = engine.drive(&mut gas, controls, &mut speed, load, driven_inertia, 
 ```
 
 `load` is the torque taken from the shaft at a given speed, `driven_inertia` is what turns with it.
-In a vehicle the `Driveline` does this; call the car at 120 to 240 Hz.
+In a vehicle the `Driveline` does this; call the car 240 times a second.
 
 Do not turn the shaft yourself with the torque of `advance` at such rates: the speed is then held
 during the call and comes out several percent wrong. Draw pistons and rods from the shaft angle
