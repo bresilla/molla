@@ -23,6 +23,15 @@ pub(crate) struct SceneTrace {
     footprint: Option<(SceneFootprintKernel, BindingsCache<SceneFootprintBindings>)>,
 }
 
+/// Sensor masks per shape id. No mask is read in a scene without shapes, so any buffer serves there.
+fn masks(scene: &SensorScene) -> Result<&wgpu::Buffer> {
+    if scene.shape_id_count() == 0 {
+        Ok(&scene.geometry.shapes)
+    } else {
+        scene.masks().device_buffer_current()
+    }
+}
+
 impl SceneTrace {
     pub fn new(
         engine: &Engine,
@@ -121,7 +130,7 @@ impl SceneTrace {
             &outputs[3],
             &outputs[4],
             &outputs[5],
-            scene.masks().device_buffer_current()?,
+            masks(scene)?,
         ];
         let parameters = [
             count,
@@ -207,7 +216,7 @@ impl SceneTrace {
             rays[0],
             rays[1],
             rays[2],
-            scene.masks().device_buffer_current()?,
+            masks(scene)?,
             boxes[0],
             boxes[1],
         ];
