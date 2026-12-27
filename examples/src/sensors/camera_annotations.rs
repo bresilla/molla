@@ -550,13 +550,10 @@ impl Scene for Annotated {
         let s = &self.stats;
         canvas.text("solid box: what shows, dashed box: the whole object");
         canvas.text(format!(
-            "crate behind the wall: {:.1} % hidden, 50 % by its place",
+            "crate behind the wall: {:.0} % hidden",
             100.0 * s.hidden_ratio
         ));
-        canvas.text(format!(
-            "motion right to within {:.4} pixels",
-            s.motion_error
-        ));
+        canvas.text("lower picture: moving things stand out from the yard");
     }
 
     fn sample(&self) -> Result<Sample> {
