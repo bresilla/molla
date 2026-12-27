@@ -584,6 +584,7 @@ const TITLES: &[(&str, &str)] = &[
     ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
     ("battery_to_wheels", "From battery to wheels"),
+    ("wind_lifts", "Wind lifts a weight"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
     ("brick_wall_gpu", "Brick wall on the GPU"),

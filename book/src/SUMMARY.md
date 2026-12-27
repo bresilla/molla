@@ -91,6 +91,7 @@
 - [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
 - [Wind](./solvers/wind.md)
+- [Wind turbine rotor](./solvers/wind_turbine.md)
 
 ---
 
@@ -194,6 +195,7 @@
   - [Humanoids on stepped hills](./examples/humanoid_hills.md)
   - [Inside an electric motor](./examples/motor_field.md)
   - [From battery to wheels](./examples/battery_to_wheels.md)
+  - [Wind lifts a weight](./examples/wind_lifts.md)
 
 ---
 

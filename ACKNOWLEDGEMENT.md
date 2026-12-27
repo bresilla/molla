@@ -981,6 +981,29 @@ length and shear of IEC 61400-1. The random choice of waves and the single gusts
 are Molla's own. It is an independent Rust and WGSL implementation; no source
 code or figures were copied.
 
+### [56] Wind turbine rotors
+
+**Hand, M. M., Simms, D. A., Fingersh, L. J., Jager, D. W., Cotrell, J. R., Schreck, S. and
+Larwood, S. M. (2001). _Unsteady Aerodynamics Experiment Phase VI: Wind Tunnel Test
+Configurations and Available Data Campaigns_. NREL/TP-500-29955.**
+Shape of the test rotor, and lift and drag of the blade profile S809 (table A-7).
+
+**Simms, D., Schreck, S., Hand, M. and Fingersh, L. J. (2001). _NREL Unsteady Aerodynamics
+Experiment in the NASA-Ames Wind Tunnel: A Comparison of Predictions to Measurements_.
+NREL/TP-500-29494.** Measured torque at 10 m/s, read from figure 8.
+
+**Ning, S. A. (2014). _A simple solution method for the blade element momentum equations with
+guaranteed convergence_. Wind Energy 17, 1327–1345.**
+[doi:10.1002/we.1636](https://doi.org/10.1002/we.1636).
+The one equation whose root is the angle of the flow.
+
+**Viterna, L. A. and Corrigan, R. D. (1982). _Fixed pitch rotor performance of large horizontal
+axis wind turbines_. NASA Lewis Research Center.**
+Lift and drag beyond the measured angles.
+
+`molla_wind::rotor` is an independent Rust implementation; no source code or figures were
+copied.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
