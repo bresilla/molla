@@ -83,6 +83,7 @@ impl SceneTrace {
         refresh_bounds: bool,
         until_rebuild: &mut u32,
         view_mask: u32,
+        counting: bool,
     ) -> Result<(u64, u64, u64, bool, bool)> {
         self.acceleration.preflight(engine, scene, state)?;
         let before = self.acceleration.stats();
@@ -133,7 +134,7 @@ impl SceneTrace {
             geometry.plane_offset,
             geometry.plane_count,
             view_mask,
-            0,
+            u32::from(counting),
             0,
         ];
         let (bindings, prepared) = self.bindings.get_or_prepare(
