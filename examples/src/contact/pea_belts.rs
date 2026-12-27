@@ -1,6 +1,6 @@
 use super::pea_crop::{
-    PEA_GREEN, PEA_MASS, PEA_RADIUS, SHELL_MASS, Stuff, between_shots, draw_shell, half_shell, pea,
-    slab,
+    PEA_MASS, PEA_RADIUS, PEA_YELLOW, POD, SHELL_MASS, Stuff, between_shots, draw_shell,
+    half_shell, pea, slab,
 };
 use crate::harness::prelude::*;
 use crate::render::draw::Camera;
@@ -10,9 +10,9 @@ use molla_sim::runtime::{BodyKind, ColliderDesc};
 pub const SPEC: Spec = Spec {
     name: "pea_belts",
     about: "Peas roll down two sloping belts while flat shells ride up, and a fan blows the last leaves aside.",
-    look_for: "round peas roll to the middle, flat pieces travel up and over the edge, and the wind carries leaves past the pea tray.",
+    look_for: "round peas roll to the middle, flat pieces travel up and over the edge, the wind carries leaves past the pea tray, and the few peas that are lost ride out in the hollow of a shell.",
     view: View::Fixed(SHOTS[0]),
-    seconds: 11.0,
+    seconds: 15.0,
     limits: Limits {
         budget: 3600.0,
         ..Limits::DEFAULT
@@ -23,7 +23,7 @@ pub const SPEC: Spec = Spec {
 
 const SLOW: f64 = 2.0;
 /// Longest solver step (s).
-const STEP: f64 = 1e-4;
+const STEP: f64 = 1.0e-4;
 const GRAVITY: f64 = 9.81;
 /// Rise of the left and of the right belt from the horizontal (rad).
 const SLOPES: [f64; 2] = [23.4_f64.to_radians(), 33.0_f64.to_radians()];
@@ -31,7 +31,7 @@ const BELT_SPEED: f64 = 0.5;
 const BELT_LENGTH: f64 = 0.50;
 /// Half width of the middle belt and height of its top (m).
 const MIDDLE: f64 = 0.10;
-const TOP: f64 = 0.34;
+const TOP: f64 = 0.26;
 const MIDDLE_SPEED: f64 = 0.5;
 /// Fall of the middle belt towards its open end (rad), and where that end lies (m).
 const FALL: f64 = 3.0_f64.to_radians();
@@ -42,11 +42,12 @@ const SKIRT: f64 = 0.06;
 const REACH: f64 = 0.25;
 const THICK: f64 = 0.006;
 const BELT: Stuff = Stuff {
-    stiffness: 5e3,
-    damping: 1.5,
+    stiffness: 2e3,
+    damping: 0.2,
     friction: 0.6,
 };
 const PEA: Stuff = Stuff {
+    damping: 0.5,
     friction: 0.2,
     ..BELT
 };
@@ -58,20 +59,22 @@ const LEAF: Vec3 = Vec3::new(0.018, 0.0005, 0.011);
 const LEAF_MASS: f64 = 2e-4;
 const WIND: f64 = 5.0;
 /// Box in which the fan blows along +x (m).
-const JET: [Vec3; 2] = [Vec3::new(-0.20, 0.08, 0.42), Vec3::new(0.35, 0.32, 0.75)];
+const JET: [Vec3; 2] = [Vec3::new(-0.14, 0.08, 0.42), Vec3::new(0.35, 0.24, 0.75)];
 /// Outer edge of the pea tray, where the leaf tray begins (m).
 const SPLIT: f64 = 0.28;
 /// Height above the belts from which the pieces drop (m).
 const DROP: f64 = 0.05;
 /// Time between two pieces of crop (s).
-const FEED: f64 = 0.02;
-const PIECES: usize = 120;
+const FEED: f64 = 0.015;
+const PIECES: usize = 240;
+/// Radius of the ring of the fan (m).
+const FAN: f64 = 0.13;
 /// Streaks drawn in the air stream.
 const STREAKS: usize = 26;
 /// The whole machine, and the end of the middle belt with the air stream.
 const SHOTS: [Camera; 2] = [
-    camera([0.05, 0.24, 0.22], 2.05, 0.10, 0.50),
-    camera([0.22, 0.20, 0.42], 1.15, 0.25, 0.38),
+    camera([0.0, 0.20, 0.22], 1.90, 0.10, 0.50),
+    camera([0.06, 0.20, 0.30], 1.55, 0.18, 0.50),
 ];
 /// Film time in which the camera moves from the first shot to the second (s).
 const MOVE: [f64; 2] = [3.5, 6.5];
@@ -84,8 +87,6 @@ enum Kind {
 }
 
 impl Kind {
-    const ALL: [Self; 3] = [Self::Pea, Self::Shell, Self::Leaf];
-
     fn mass(self) -> f64 {
         match self {
             Self::Pea => PEA_MASS,
@@ -98,7 +99,7 @@ impl Kind {
     fn fall_speed(self) -> f64 {
         match self {
             Self::Pea => 10.0,
-            Self::Shell => 3.25,
+            Self::Shell => 4.24,
             Self::Leaf => 1.5,
         }
     }
@@ -149,9 +150,21 @@ struct Trials {
     falling: f64,
 }
 
-fn build() -> Result<Box<dyn Scene>> {
-    let trials = trials()?;
+/// Empty world in which contacts act through their springs only.
+fn spring_world() -> Result<RigidWorld> {
     let mut world = RigidWorld::new()?;
+    world.solver.substeps = 1;
+    world.solver.contact_impacts = false;
+    Ok(world)
+}
+
+fn build() -> Result<Box<dyn Scene>> {
+    Ok(Box::new(belts_scene()?))
+}
+
+fn belts_scene() -> Result<Belts> {
+    let trials = trials()?;
+    let mut world = spring_world()?;
     rigid::ground(&mut world, 0.5)?;
     frame(&mut world)?;
     let mut pieces = Vec::new();
@@ -170,12 +183,12 @@ fn build() -> Result<Box<dyn Scene>> {
             released: false,
         });
     }
-    Ok(Box::new(Belts {
+    Ok(Belts {
         world,
         pieces,
         time: 0.0,
         trials,
-    }))
+    })
 }
 
 /// Kind of piece `i` and the distance from the middle at which it drops.
@@ -287,28 +300,34 @@ fn skirts() -> Vec<(Transform, Vec3)> {
 /// Trays as inner low and high corners: left, right, peas, leaves.
 fn trays() -> [[Vec3; 2]; 4] {
     [
-        [Vec3::new(-0.95, 0.01, -0.30), Vec3::new(-0.48, 0.08, 0.30)],
-        [Vec3::new(0.46, 0.01, -0.30), Vec3::new(0.95, 0.08, 0.30)],
-        [Vec3::new(-0.20, 0.01, 0.36), Vec3::new(SPLIT, 0.08, 0.80)],
+        [Vec3::new(-1.02, 0.01, -0.36), Vec3::new(-0.48, 0.10, 0.345)],
+        [Vec3::new(0.46, 0.01, -0.36), Vec3::new(1.02, 0.10, 0.345)],
+        [Vec3::new(-0.16, 0.01, 0.36), Vec3::new(SPLIT, 0.08, 0.80)],
         [
             Vec3::new(SPLIT + 0.006, 0.01, 0.36),
-            Vec3::new(1.15, 0.08, 0.80),
+            Vec3::new(0.95, 0.08, 0.80),
         ],
     ]
 }
 
-/// Floor and four sides of a tray as centres and half extents.
+/// Floor and four sides of a tray as centres and half extents; trays that
+/// stand in front of the machine have a low lip towards the viewer.
 fn tray_parts([low, high]: [Vec3; 2]) -> [(Vec3, Vec3); 5] {
     let (centre, half) = ((low + high) * 0.5, (high - low) * 0.5);
     let wall = 0.003;
     let end = Vec3::new(wall, half.y, half.z);
     let side = Vec3::new(half.x + 2.0 * wall, half.y, wall);
+    let near = if low.z > 0.0 { 0.35 } else { 1.0 };
+    let lip = side.with_y(near * half.y);
     [
         (centre.with_y(0.005), Vec3::new(half.x, 0.005, half.z)),
         (centre - Vec3::X * (half.x + wall), end),
         (centre + Vec3::X * (half.x + wall), end),
         (centre - Vec3::Z * (half.z + wall), side),
-        (centre + Vec3::Z * (half.z + wall), side),
+        (
+            (centre + Vec3::Z * (half.z + wall)).with_y(low.y + lip.y),
+            lip,
+        ),
     ]
 }
 
@@ -369,7 +388,7 @@ fn trials() -> Result<Trials> {
     // One pea and one shell on each belt, without air.
     let [left, right, middle] = belts();
     for (k, belt) in [left, right, middle].into_iter().enumerate() {
-        let mut world = RigidWorld::new()?;
+        let mut world = spring_world()?;
         let frame = rigid::fixed(&mut world, Transform::IDENTITY)?;
         add_belt(&mut world, frame, belt)?;
         let (pose, half, moving) = belt;
@@ -377,17 +396,21 @@ fn trials() -> Result<Trials> {
             let at = pose.transform_point(Vec3::new(x, half.y + high, z));
             Transform::new(at, pose.rotation)
         };
-        let flat = piece(&mut world, Kind::Shell, on(0.0, -0.2, 0.0021))?;
+        let flat = piece(&mut world, Kind::Shell, on(0.0, -0.2, POD.y))?;
         let round = piece(&mut world, Kind::Pea, on(0.0, 0.2, PEA_RADIUS))?;
         let run = pose.rotation * moving;
-        for _ in 0..2500 {
+        for _ in 0..3000 {
             world.step(STEP)?;
         }
         let before = velocity(&world, round)?;
-        for _ in 0..500 {
+        for _ in 0..750 {
             world.step(STEP)?;
         }
-        let gain = (velocity(&world, round)? - before) / (500.0 * STEP);
+        let gain = (velocity(&world, round)? - before) / (750.0 * STEP);
+        // The shell needs longer until it moves with the belt.
+        for _ in 0..2250 {
+            world.step(STEP)?;
+        }
         let off = 100.0 * (1.0 - velocity(&world, flat)?.dot(run) / run.length_squared());
         if k < 2 {
             let expected = GRAVITY * SLOPES[k].sin() / 1.4;
@@ -402,7 +425,7 @@ fn trials() -> Result<Trials> {
     }
 
     // Free fall of each kind in still air until the speed holds.
-    let mut world = RigidWorld::new()?;
+    let mut world = spring_world()?;
     let mut falling = Vec::new();
     for (i, kind) in [Kind::Pea, Kind::Shell, Kind::Leaf].into_iter().enumerate() {
         let at = Transform::from_translation(Vec3::new(i as f64 - 1.0, 100.0, 0.0));
@@ -466,12 +489,29 @@ impl Belts {
             .count()
     }
 
+    /// Pieces in none of the trays that lie still, or that still move or wait.
+    fn outside(&self, resting: bool) -> usize {
+        let still = |p: &Piece| {
+            let velocity = self.world.scene.body_velocity(p.body);
+            p.released && velocity.is_ok_and(|v| v.linear.length() < 0.02)
+        };
+        let trays = [Place::Outside, Place::PeaTray, Place::LeafTray];
+        let out = |p: &&Piece| !trays.contains(&self.place(p)) && still(p) == resting;
+        self.pieces.iter().filter(out).count()
+    }
+
     fn release(&mut self) -> Result<()> {
-        for piece in self.pieces.iter_mut() {
+        for (i, piece) in self.pieces.iter_mut().enumerate() {
             if piece.released || piece.start > self.time {
                 continue;
             }
-            let turn = Quat::from_rotation_y(piece.start * 40.0);
+            // Every second shell lies with its hollow side down.
+            let over = if (i / 2) % 2 == 1 {
+                std::f64::consts::PI
+            } else {
+                0.0
+            };
+            let turn = Quat::from_rotation_y(piece.start * 40.0) * Quat::from_rotation_x(over);
             let scene = &mut self.world.scene;
             scene.set_body_kind(piece.body, BodyKind::Dynamic)?;
             scene.set_body_pose(piece.body, Transform::new(piece.at, turn))?;
@@ -505,9 +545,15 @@ impl Belts {
 
     /// Legs, trays and the fan.
     fn draw_stand(&self, canvas: &mut Canvas) {
-        for (pose, half, _) in belts() {
-            for z in [-0.9, 0.9] {
-                for x in [-0.8, 0.8] {
+        // The sloping belts stand on their high ends, the middle one behind the pea tray.
+        let feet = [
+            (&[-0.8][..], [-0.9, 0.9]),
+            (&[0.8][..], [-0.9, 0.9]),
+            (&[-0.8, 0.8][..], [-0.9, 0.5]),
+        ];
+        for ((pose, half, _), (across, along)) in belts().into_iter().zip(feet) {
+            for z in along {
+                for &x in across {
                     let head = pose.transform_point(Vec3::new(x * half.x, -half.y, z * half.z));
                     canvas.cylinder(head.with_y(0.0), head, 0.010, palette::GRAPHITE);
                 }
@@ -529,18 +575,26 @@ impl Belts {
             canvas.cuboid(pose, half, palette::IVORY);
         }
 
-        // Fan on a post with turning blades.
-        let hub = Vec3::new(JET[0].x - 0.08, 0.20, 0.5 * (JET[0].z + JET[1].z));
-        canvas.cylinder(hub.with_y(0.0), hub, 0.012, palette::GRAPHITE);
-        canvas.cylinder(hub, hub + Vec3::X * 0.03, 0.025, palette::ROSE);
+        // Fan: a ring on a post with turning blades.
+        let hub = Vec3::new(JET[0].x - 0.05, 0.17, 0.5 * (JET[0].z + JET[1].z));
+        let foot = hub - Vec3::X * 0.05;
+        canvas.cylinder(foot.with_y(0.0), foot, 0.012, palette::GRAPHITE);
+        canvas.cylinder(foot, hub + Vec3::X * 0.02, 0.022, palette::VIOLET);
+        let rim = |i: usize| {
+            let turn = Quat::from_rotation_x(i as f64 * std::f64::consts::TAU / 36.0);
+            hub + turn * Vec3::Y * FAN
+        };
+        for i in 0..36 {
+            canvas.capsule(rim(i), rim(i + 1), 0.007, palette::VIOLET);
+        }
         for i in 0..5 {
             let t = 25.0 * self.time + i as f64 * std::f64::consts::TAU / 5.0;
             let turn = Quat::from_rotation_x(t);
-            let at = hub + Vec3::X * 0.02 + turn * Vec3::Y * 0.075;
+            let at = hub + Vec3::X * 0.02 + turn * Vec3::Y * 0.5 * FAN;
             let tilt = turn * Quat::from_rotation_y(0.6);
             canvas.cuboid(
                 Transform::new(at, tilt),
-                Vec3::new(0.002, 0.055, 0.030),
+                Vec3::new(0.002, 0.5 * FAN - 0.01, 0.030),
                 palette::ROSE,
             );
         }
@@ -564,11 +618,11 @@ impl Belts {
     }
 
     fn draw_crop(&self, canvas: &mut Canvas) {
-        let leaf = palette::mix(palette::BRICK, palette::AMBER, 0.4);
+        let leaf = Color32::from_rgb(24, 92, 48);
         for piece in self.pieces.iter().filter(|p| p.released) {
             let pose = self.pose(piece.body);
             match piece.kind {
-                Kind::Pea => canvas.ball(pose.position, PEA_RADIUS, PEA_GREEN),
+                Kind::Pea => canvas.ball(pose.position, PEA_RADIUS, PEA_YELLOW),
                 Kind::Leaf => canvas.cuboid(pose, LEAF, leaf),
                 Kind::Shell => draw_shell(canvas, pose, -1.0, palette::LIME),
             }
@@ -668,15 +722,14 @@ impl Scene for Belts {
                 "%",
             ),
             Check::at_most(
-                "pieces lost",
-                self.count(Place::Lost, &Kind::ALL) as f64,
+                "pieces resting outside the trays",
+                self.outside(true) as f64,
                 0.0,
                 "",
             ),
             Check::at_most(
-                "pieces not in a tray at the end",
-                (self.count(Place::Waiting, &Kind::ALL) + self.count(Place::Moving, &Kind::ALL))
-                    as f64,
+                "pieces still on their way at the end",
+                self.outside(false) as f64,
                 0.0,
                 "",
             ),
@@ -690,13 +743,13 @@ mod tests {
 
     /// Where a piece that leaves the open end of the middle belt comes down.
     fn landing(kind: Kind, speed: f64) -> Place {
-        let mut world = RigidWorld::new().unwrap();
+        let mut world = spring_world().unwrap();
         frame(&mut world).unwrap();
         let end = Vec3::new(0.0, TOP - (END + REACH) * FALL.tan() + 0.01, END + 0.02);
         let body = piece(&mut world, kind, Transform::from_translation(end)).unwrap();
         let leaving = SpatialVector::new(Vec3::Z * MIDDLE_SPEED, Vec3::ZERO);
         world.scene.set_body_velocity(body, leaving).unwrap();
-        for _ in 0..10_000 {
+        for _ in 0..10_500 {
             step_in_air(&mut world, STEP, &[(body, kind)], speed).unwrap();
         }
         place_of(world.scene.body_pose(body).unwrap().position)

@@ -1,5 +1,5 @@
 use super::pea_crop::{
-    Crop, PEA_GREEN, PEA_RADIUS, POD, Stuff, between_shots, draw_shell, driven, slab,
+    Crop, PEA_RADIUS, PEA_YELLOW, POD, Stuff, between_shots, draw_shell, driven, slab,
 };
 use crate::harness::prelude::*;
 use crate::render::draw::Camera;
@@ -395,7 +395,7 @@ impl Thresher {
                 draw_shell(canvas, self.pose(*half), s, skin);
             }
             for &pea in &pod.peas {
-                canvas.ball(self.pose(pea).position, PEA_RADIUS, PEA_GREEN);
+                canvas.ball(self.pose(pea).position, PEA_RADIUS, PEA_YELLOW);
             }
         }
     }

@@ -11,7 +11,8 @@ pub const POD: Vec3 = Vec3::new(0.0276, 0.0051, 0.01215);
 pub const PEAS: usize = 5;
 pub const PEA_RADIUS: f64 = 0.003885;
 pub const PEA_MASS: f64 = 4.106e-4;
-pub const SHELL_MASS: f64 = 0.001;
+/// 1.93 cm3 of wall at 0.9 g/cm3 (kg).
+pub const SHELL_MASS: f64 = 0.0017;
 const WALL: f64 = 0.0005;
 const RIM: f64 = 0.00005;
 /// Distance of a half shell's body origin from the seam plane (m).
@@ -159,7 +160,6 @@ pub struct Crop {
     /// Deepest overlap so far of a shell, and of a pea away from shells (m).
     pub overlap: [f64; 2],
     roles: BTreeMap<BodyHandle, Role>,
-    pub deep: BTreeMap<String, [f64; 4]>,
 }
 
 impl Crop {
@@ -177,7 +177,6 @@ impl Crop {
             pea_loads: Vec::new(),
             overlap: [0.0; 2],
             roles: BTreeMap::new(),
-            deep: BTreeMap::new(),
         })
     }
 
@@ -266,19 +265,6 @@ impl Crop {
             let pair = [role(pair.bodies[0]), role(pair.bodies[1])];
             let shell = pair.iter().flatten().any(|r| matches!(r, Role::Shell(_)));
             let pea = pair.iter().flatten().any(|r| matches!(r, Role::Pea(_)));
-            if deepest > if shell { 5e-4 } else { 7.8e-4 } {
-                let name = |r: &Option<Role>| match r {
-                    Some(Role::Tool) => "tool",
-                    Some(Role::Shell(_)) => "shell",
-                    Some(Role::Pea(_)) => "pea",
-                    None => "frame",
-                };
-                let key = format!("{} in {}", name(&pair[0]), name(&pair[1]));
-                let seen = self.deep.entry(key).or_insert([self.time, 0.0, 0.0, 0.0]);
-                seen[1] = seen[1].max(deepest * 1e3);
-                seen[2] = seen[2].max(force);
-                seen[3] += 1.0;
-            }
             if shell {
                 self.overlap[0] = self.overlap[0].max(deepest);
             } else if pea {
@@ -347,16 +333,18 @@ impl Crop {
     }
 }
 
-pub const PEA_GREEN: Color32 = Color32::from_rgb(38, 165, 75);
+pub const PEA_YELLOW: Color32 = Color32::from_rgb(255, 236, 0);
+const SHELL_INSIDE: Color32 = Color32::from_rgb(244, 250, 214);
 
-/// Draw a half shell as a rounded boat within the outline of its plates.
+/// Draw a half shell as a rounded boat within the outline of its plates, with a light lining.
 pub fn draw_shell(canvas: &mut Canvas, pose: Transform, s: f64, colour: Color32) {
     const AROUND: usize = 28;
     const LEVELS: [f64; 6] = [0.3, 0.6, 0.8, 0.92, 0.98, 1.0];
     let round = |v: f64| v.signum() * v.abs().powf(0.6);
-    let place = |u: f64, i: usize| {
+    let place = |u: f64, i: usize, lining: bool| {
         let (sin, cos) = (i as f64 * std::f64::consts::TAU / AROUND as f64).sin_cos();
-        let depth = POD.y * (1.0 - u.powi(8)).max(0.0).sqrt();
+        let (thin, u) = if lining { (0.86, 0.97 * u) } else { (1.0, u) };
+        let depth = thin * POD.y * (1.0 - u.powi(8)).max(0.0).sqrt();
         let at = Vec3::new(
             POD.x * u * round(cos),
             s * (depth - ORIGIN),
@@ -364,22 +352,24 @@ pub fn draw_shell(canvas: &mut Canvas, pose: Transform, s: f64, colour: Color32)
         );
         pose.transform_point(at)
     };
-    let mut points = vec![place(0.0, 0)];
-    let mut triangles = Vec::new();
-    for (level, u) in LEVELS.into_iter().enumerate() {
-        points.extend((0..AROUND).map(|i| place(u, i)));
-        for i in 0..AROUND {
-            let ring = |level: usize, i: usize| 1 + level * AROUND + i % AROUND;
-            if level == 0 {
-                triangles.push([0, ring(0, i), ring(0, i + 1)]);
-            } else {
-                let (a, b) = (ring(level - 1, i), ring(level - 1, i + 1));
-                let (c, d) = (ring(level, i), ring(level, i + 1));
-                triangles.extend([[a, c, d], [a, d, b]]);
+    for (lining, paint) in [(false, colour), (true, SHELL_INSIDE)] {
+        let mut points = vec![place(0.0, 0, lining)];
+        let mut triangles = Vec::new();
+        for (level, u) in LEVELS.into_iter().enumerate() {
+            points.extend((0..AROUND).map(|i| place(u, i, lining)));
+            for i in 0..AROUND {
+                let ring = |level: usize, i: usize| 1 + level * AROUND + i % AROUND;
+                if level == 0 {
+                    triangles.push([0, ring(0, i), ring(0, i + 1)]);
+                } else {
+                    let (a, b) = (ring(level - 1, i), ring(level - 1, i + 1));
+                    let (c, d) = (ring(level, i), ring(level, i + 1));
+                    triangles.extend([[a, c, d], [a, d, b]]);
+                }
             }
         }
+        canvas.surface(&points, &triangles, paint);
     }
-    canvas.surface(&points, &triangles, colour);
 }
 
 /// Camera at the film time `t`, moving from the first to the second shot during `span`.
