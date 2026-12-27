@@ -241,6 +241,23 @@ impl GpuExplicitStrands {
         Ok(())
     }
 
+    /// Break the bonds with these indices, as a saw does.
+    pub fn sever(&mut self, engine: &Engine, bonds: &[usize]) -> Result<()> {
+        let queue = self.queue(engine)?;
+        if bonds.iter().any(|&i| i >= self.lattice.links.len()) {
+            return Err(invalid("no such bond"));
+        }
+        let broken = LinkStateRecord {
+            slip: [0.0, 0.0, 0.0, 1.0],
+            turn: [0.0; 4],
+        };
+        for &i in bonds {
+            let at = (i * std::mem::size_of::<LinkStateRecord>()) as u64;
+            molla_core::gpu_write_buffer!(queue, &self.links, at, bytemuck::bytes_of(&broken));
+        }
+        Ok(())
+    }
+
     /// Queue `steps` steps. Pairs of cells that may touch are searched once, at the start.
     pub fn advance(&mut self, engine: &Engine, steps: usize) -> Result<()> {
         let queue = self.queue(engine)?;

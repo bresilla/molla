@@ -537,6 +537,21 @@ impl ExplicitStrands {
         Ok(())
     }
 
+    /// Break the bonds with these indices, as a saw does.
+    pub fn sever(&mut self, bonds: &[usize]) -> Result<()> {
+        if bonds.iter().any(|&i| i >= self.links.len()) {
+            return Err(invalid("no such bond"));
+        }
+        for &i in bonds {
+            self.links[i] = LinkState {
+                damage: 1.0,
+                ..self.links[i]
+            };
+            self.links[i].slip = Vec3::ZERO;
+        }
+        Ok(())
+    }
+
     /// Pose and velocity of every cell, in the order of the model.
     pub fn motions(&self) -> Vec<RigidCellMotion> {
         self.states

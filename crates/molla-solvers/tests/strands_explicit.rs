@@ -24,6 +24,19 @@ fn beech() -> Grain {
 
 /// Straight bundle of `rings` hexagonal rings of strands from the origin along `end`.
 fn bundle(rings: i32, radius: f64, end: Vec3, cell: f64, grain: Grain, pinned: bool) -> Weave {
+    straight(rings, radius, end, cell, grain, pinned)
+        .build()
+        .unwrap()
+}
+
+fn straight(
+    rings: i32,
+    radius: f64,
+    end: Vec3,
+    cell: f64,
+    grain: Grain,
+    pinned: bool,
+) -> WeaveDesc {
     let z = end.normalize();
     let x = z.any_orthonormal_vector();
     let y = z.cross(x);
@@ -38,6 +51,7 @@ fn bundle(rings: i32, radius: f64, end: Vec3, cell: f64, grain: Grain, pinned: b
                         position,
                         corner: x,
                         radius,
+                        joint: false,
                     })
                     .to_vec(),
             );
@@ -50,8 +64,6 @@ fn bundle(rings: i32, radius: f64, end: Vec3, cell: f64, grain: Grain, pinned: b
         pin_below: pinned.then_some(1e9),
         seed: 7,
     }
-    .build()
-    .unwrap()
 }
 
 fn free(config: ExplicitConfig) -> ExplicitConfig {
@@ -179,6 +191,52 @@ fn loose_bundle_falls_with_gravity_and_keeps_its_momentum() {
     assert!((momentum - expected).length() < 1e-9 * expected.length());
 }
 
+#[test]
+fn severed_joints_drop_the_far_half_of_a_beam() {
+    let half = |weave: &Weave, i: usize| weave.model.fibers()[i].rest.position.x > 0.4;
+    let mut desc = straight(1, 0.02, Vec3::X * 0.8, 0.1, beech(), true);
+    for path in &mut desc.paths {
+        let middle = StrandPoint {
+            position: path[0].position.midpoint(path[1].position),
+            joint: true,
+            ..path[0]
+        };
+        path.insert(1, middle);
+    }
+    let weave = desc.build().unwrap();
+    let sawn: Vec<usize> = weave
+        .model
+        .bonds()
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| {
+            let [a, b] = b.fibers.map(|id| half(&weave, id as usize));
+            a != b
+        })
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(
+        sawn.len(),
+        weave.strands.len(),
+        "one joint a strand crosses the plane"
+    );
+    let config = ExplicitConfig {
+        ground_height: None,
+        contacts: false,
+        ..Default::default()
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    solver.sever(&sawn).unwrap();
+    assert!(solver.sever(&[usize::MAX]).is_err());
+    solver
+        .advance((0.15 / solver.step_size()) as usize)
+        .unwrap();
+    for (i, motion) in solver.motions().iter().enumerate() {
+        let drop = weave.model.fibers()[i].rest.position.y - motion.pose.position.y;
+        assert_eq!(drop > 0.05, half(&weave, i), "cell {i} dropped {drop} m");
+    }
+}
+
 /// Bending moment at the root when a pulled cantilever fails, over the fully plastic estimate.
 fn failure_stress(rings: i32, radius: f64, scatter: f64) -> f64 {
     let depth = f64::from(2 * rings + 1) * 3.0_f64.sqrt() * radius;
@@ -286,7 +344,7 @@ mod gpu {
         let cells = tip(&weave, 0.9, 0.2);
         let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
         for &i in &cells {
-            loads[i].force = -Vec3::Y * (3500.0 / cells.len() as f64);
+            loads[i].force = -Vec3::Y * (1500.0 / cells.len() as f64);
             loads[i].air = Vec3::Z * 20.0;
             loads[i].drag = 0.01;
         }

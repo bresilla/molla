@@ -35,6 +35,8 @@ pub struct StrandPoint {
     pub position: Vec3,
     pub corner: Vec3,
     pub radius: Real,
+    /// End a cell here, so that all strands with a joint at one height share a plane.
+    pub joint: bool,
 }
 
 /// Hexagonal strands along given paths, joined end to end and to every neighbour they touch.
@@ -95,6 +97,7 @@ fn sample(path: &[StrandPoint], arcs: &[Real], at: Real) -> StrandPoint {
         position: a.position.lerp(b.position, t),
         corner: a.corner.lerp(b.corner, t),
         radius: a.radius + (b.radius - a.radius) * t,
+        joint: false,
     }
 }
 
@@ -148,11 +151,17 @@ impl WeaveDesc {
             let phase = 0.3 + 0.7 * uniform(self.seed ^ 0x51, index as u64);
             let mut cuts = vec![0.0];
             let mut next = phase * self.cell_length;
-            while next < total - 0.3 * self.cell_length {
-                cuts.push(next);
-                next += self.cell_length;
+            let stops = (1..path.len() - 1)
+                .filter(|&i| path[i].joint)
+                .map(|i| arcs[i]);
+            for stop in stops.chain([total]) {
+                while next < stop - 0.3 * self.cell_length {
+                    cuts.push(next);
+                    next += self.cell_length;
+                }
+                cuts.push(stop);
+                next = stop + phase * self.cell_length;
             }
-            cuts.push(total);
             let mut ids = Vec::new();
             for pair in cuts.windows(2) {
                 let [a, b] = [pair[0], pair[1]].map(|at| sample(path, &arcs, at));
