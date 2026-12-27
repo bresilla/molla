@@ -1,0 +1,345 @@
+use molla_math::Vec3;
+use molla_solvers::strands::{
+    CellLoad, ExplicitConfig, ExplicitStrands, Grain, Relaxation, StrandPoint, Weave, WeaveDesc,
+};
+
+const G: f64 = 9.81;
+
+/// Green beech.
+fn beech() -> Grain {
+    Grain {
+        density: 1000.0,
+        young: 9.5e9,
+        young_across: 0.8e9,
+        shear: 0.75e9,
+        tension: 86.2e6,
+        compression: 24.5e6,
+        rupture: 59.0e6,
+        splitting: 5.0e6,
+        shear_strength: 8.9e6,
+        scatter: 0.0,
+        damage_rate: 1e6,
+    }
+}
+
+/// Straight bundle of `rings` hexagonal rings of strands from the origin along `end`.
+fn bundle(rings: i32, radius: f64, end: Vec3, cell: f64, grain: Grain, pinned: bool) -> Weave {
+    let z = end.normalize();
+    let x = z.any_orthonormal_vector();
+    let y = z.cross(x);
+    let mut paths = Vec::new();
+    for q in -rings..=rings {
+        for r in (-rings).max(-q - rings)..=rings.min(-q + rings) {
+            let at = x * (1.5 * f64::from(q) * radius)
+                + y * (3.0_f64.sqrt() * (f64::from(r) + 0.5 * f64::from(q)) * radius);
+            paths.push(
+                [at, at + end]
+                    .map(|position| StrandPoint {
+                        position,
+                        corner: x,
+                        radius,
+                    })
+                    .to_vec(),
+            );
+        }
+    }
+    WeaveDesc {
+        paths,
+        cell_length: cell,
+        grain,
+        pin_below: pinned.then_some(1e9),
+        seed: 7,
+    }
+    .build()
+    .unwrap()
+}
+
+fn free(config: ExplicitConfig) -> ExplicitConfig {
+    ExplicitConfig {
+        gravity: Vec3::ZERO,
+        ground_height: None,
+        ..config
+    }
+}
+
+/// Section area and second moment of a bundle of hexagons.
+fn section(weave: &Weave, radius: f64, axis: Vec3) -> (f64, f64) {
+    let area = 1.5 * 3.0_f64.sqrt() * radius * radius;
+    let own = 5.0 * 3.0_f64.sqrt() / 16.0 * radius.powi(4);
+    let mut total = (0.0, 0.0);
+    for ids in &weave.strands {
+        let at = weave.model.fiber(ids[0]).unwrap().rest.position.dot(axis);
+        total.0 += area;
+        total.1 += own + area * at * at;
+    }
+    total
+}
+
+/// Cells whose centre lies within the last `share` of the bundle, and how many.
+fn tip(weave: &Weave, length: f64, share: f64) -> Vec<usize> {
+    let far = |i: &usize| weave.model.fibers()[*i].rest.position.x > length * (1.0 - share);
+    (0..weave.model.fibers().len()).filter(far).collect()
+}
+
+fn mean_height(solver: &ExplicitStrands, cells: &[usize]) -> f64 {
+    let motions = solver.motions();
+    let sum: f64 = cells.iter().map(|&i| motions[i].pose.position.y).sum();
+    sum / cells.len() as f64
+}
+
+/// Largest swing time and logarithmic decrement of a released bundle.
+fn swing(relaxation: Relaxation) -> (f64, f64, f64) {
+    let (length, radius) = (1.2, 0.02);
+    let weave = bundle(1, radius, Vec3::X * length, 0.05, beech(), true);
+    let config = ExplicitConfig {
+        relaxation,
+        ..free(ExplicitConfig::default())
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    let cells = tip(&weave, length, 0.15);
+    let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+    for &i in &cells {
+        loads[i].force = Vec3::Y * (200.0 / cells.len() as f64);
+    }
+    solver.set_loads(&loads).unwrap();
+    solver
+        .advance((0.02 / solver.step_size()) as usize)
+        .unwrap();
+    loads.fill(CellLoad::default());
+    solver.set_loads(&loads).unwrap();
+    let rest = mean_height(&ExplicitStrands::new(&weave.model, config).unwrap(), &cells);
+    let mut peaks: Vec<(f64, f64)> = Vec::new();
+    let mut last = [0.0; 2];
+    while peaks.len() < 5 {
+        solver.advance(20).unwrap();
+        let y = mean_height(&solver, &cells) - rest;
+        if last[1] > last[0] && last[1] >= y && last[1] > 0.0 {
+            peaks.push((solver.time(), last[1]));
+        }
+        last = [last[1], y];
+    }
+    let period = (peaks[4].0 - peaks[1].0) / 3.0;
+    let decrement = (peaks[1].1 / peaks[4].1).ln() / 3.0;
+    let (area, moment) = section(&weave, radius, Vec3::Y);
+    let grain = beech();
+    let held = |ids: &Vec<u64>| 2.0 * weave.model.fibers()[ids[0] as usize].rest.position.x;
+    let length = length - weave.strands.iter().map(held).sum::<f64>() / weave.strands.len() as f64;
+    let euler = 1.875_104_f64.powi(2) / length.powi(2)
+        * (grain.young * moment / (grain.density * area)).sqrt();
+    (
+        period,
+        decrement / std::f64::consts::TAU,
+        std::f64::consts::TAU / euler,
+    )
+}
+
+#[test]
+fn cantilever_swings_at_the_beam_frequency_and_decays_as_the_relaxation_says() {
+    let relaxation = Relaxation {
+        ratio: 0.2,
+        time: 0.01,
+    };
+    let (period, damping, euler) = swing(relaxation);
+    let x = std::f64::consts::TAU / period * relaxation.time;
+    let stiffening = 1.0 + relaxation.ratio * x * x / (1.0 + x * x);
+    let theory = euler / stiffening.sqrt();
+    eprintln!("period {period:.5} s, beam theory {theory:.5} s");
+    assert!((period / theory - 1.0).abs() < 0.05);
+    let expected = relaxation.damping_ratio(x / relaxation.time) / stiffening;
+    eprintln!("damping ratio {damping:.4}, expected {expected:.4}");
+    assert!((damping / expected - 1.0).abs() < 0.12);
+}
+
+#[test]
+fn loose_bundle_falls_with_gravity_and_keeps_its_momentum() {
+    let weave = bundle(1, 0.02, Vec3::X * 0.8, 0.1, beech(), false);
+    let config = ExplicitConfig {
+        ground_height: None,
+        ..Default::default()
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+    loads[0].force = Vec3::new(3.0, 40.0, 11.0);
+    solver.set_loads(&loads).unwrap();
+    let kick = 200;
+    solver.advance(kick).unwrap();
+    loads[0].force = Vec3::ZERO;
+    solver.set_loads(&loads).unwrap();
+    solver.advance(6000).unwrap();
+    let mass: Vec<f64> = weave.model.fibers().iter().map(|f| f.mass.mass).collect();
+    let momentum: Vec3 = solver
+        .motions()
+        .iter()
+        .zip(&mass)
+        .map(|(m, w)| m.linear_velocity * *w)
+        .sum();
+    let total: f64 = mass.iter().sum();
+    let expected = Vec3::new(3.0, 40.0, 11.0) * (kick as f64 * solver.step_size())
+        - Vec3::Y * (G * total * solver.time());
+    assert!((momentum - expected).length() < 1e-9 * expected.length());
+}
+
+/// Bending moment at the root when a pulled cantilever fails, over the fully plastic estimate.
+fn failure_stress(rings: i32, radius: f64, scatter: f64) -> f64 {
+    let depth = f64::from(2 * rings + 1) * 3.0_f64.sqrt() * radius;
+    let length = 10.0 * depth;
+    let grain = Grain { scatter, ..beech() };
+    let weave = bundle(rings, radius, Vec3::X * length, depth / 2.0, grain, true);
+    let config = ExplicitConfig {
+        contacts: false,
+        ..free(ExplicitConfig::default())
+    };
+    let mut solver = ExplicitStrands::new(&weave.model, config).unwrap();
+    let cells = tip(&weave, length, 0.1);
+    let arm = cells
+        .iter()
+        .map(|&i| weave.model.fibers()[i].rest.position.x)
+        .sum::<f64>()
+        / cells.len() as f64;
+    let (_, moment) = section(&weave, radius, Vec3::Y);
+    let modulus = moment / (0.5 * depth);
+    let limit = 59e6 * modulus / arm;
+    let ramp = 0.12;
+    let batch = 50;
+    let mut load = 0.0;
+    let mut peak = 0.0;
+    while load < 2.5 * limit {
+        load = limit * solver.time() / ramp;
+        let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+        for &i in &cells {
+            loads[i].force = -Vec3::Y * (load / cells.len() as f64);
+        }
+        solver.set_loads(&loads).unwrap();
+        solver.advance(batch).unwrap();
+        let torn = solver.damage()[..weave.end_bonds]
+            .iter()
+            .filter(|&&d| d >= 1.0)
+            .count();
+        if torn == 0 {
+            peak = load;
+        } else if torn * 3 >= weave.strands.len() {
+            peak = f64::max(peak, load);
+            break;
+        }
+    }
+    peak * arm / modulus
+}
+
+#[test]
+fn bundle_breaks_near_the_bending_strength_of_green_beech() {
+    let stress = failure_stress(2, 0.012, 0.0);
+    eprintln!(
+        "bending stress at failure {:.1} MPa, handbook 59 MPa",
+        stress / 1e6
+    );
+    assert!((stress / 59e6 - 1.0).abs() < 0.2);
+}
+
+#[test]
+fn dropped_bundle_comes_to_rest_on_the_ground() {
+    let weave = bundle(1, 0.02, Vec3::new(0.7, 0.35, 0.0), 0.1, beech(), false);
+    let mut model = weave.model.clone();
+    for i in 0..model.fibers().len() as u64 {
+        let mut motion = model.fiber(i).unwrap().motion;
+        motion.pose.position += Vec3::Y * 0.3;
+        model.set_motion(i, motion).unwrap();
+    }
+    let mut solver = ExplicitStrands::new(&model, ExplicitConfig::default()).unwrap();
+    let mut lowest: f64 = 0.0;
+    while solver.time() < 2.0 {
+        solver.advance(200).unwrap();
+        for (m, f) in solver.motions().iter().zip(model.fibers()) {
+            for &v in f.shape.vertices() {
+                lowest = lowest.min(m.pose.transform_point(v).y);
+            }
+        }
+    }
+    let fastest = solver
+        .motions()
+        .iter()
+        .map(|m| m.linear_velocity.length())
+        .fold(0.0, f64::max);
+    eprintln!("deepest corner {lowest:.5} m, fastest cell {fastest:.2e} m/s");
+    assert!(lowest > -0.45 * 0.02);
+    assert!(fastest < 2e-3);
+    assert!(solver.damage().iter().all(|&d| d == 0.0));
+}
+
+#[cfg(feature = "gpu")]
+mod gpu {
+    use super::*;
+    use molla_compute::Engine;
+    use molla_solvers::strands::GpuExplicitStrands;
+
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_steps_follow_the_cpu_through_bending_and_tearing() {
+        let engine = Engine::new_gpu().unwrap();
+        let grain = Grain {
+            scatter: 0.15,
+            ..beech()
+        };
+        let weave = bundle(2, 0.012, Vec3::X * 0.9, 0.06, grain, true);
+        let mut cpu = ExplicitStrands::new(&weave.model, ExplicitConfig::default()).unwrap();
+        let mut gpu =
+            GpuExplicitStrands::new(&engine, &weave.model, ExplicitConfig::default()).unwrap();
+        let cells = tip(&weave, 0.9, 0.2);
+        let mut loads = vec![CellLoad::default(); weave.model.fibers().len()];
+        for &i in &cells {
+            loads[i].force = -Vec3::Y * (3500.0 / cells.len() as f64);
+            loads[i].air = Vec3::Z * 20.0;
+            loads[i].drag = 0.01;
+        }
+        cpu.set_loads(&loads).unwrap();
+        gpu.set_loads(&engine, &loads).unwrap();
+        let mut torn = [0, 0];
+        for round in 0..60 {
+            cpu.advance(50).unwrap();
+            gpu.advance(&engine, 50).unwrap();
+            let state = gpu.read(&engine).unwrap();
+            let gap = cpu
+                .motions()
+                .iter()
+                .zip(&state.motions)
+                .map(|(a, b)| a.pose.position.distance(b.pose.position))
+                .fold(0.0, f64::max);
+            let count = |d: &[f64]| d.iter().filter(|&&d| d >= 1.0).count();
+            torn = [count(&cpu.damage()), count(&state.damage)];
+            if round % 10 == 9 {
+                eprintln!("step {}: gap {gap:.2e} m, torn {torn:?}", 50 * (round + 1));
+            }
+            if torn == [0, 0] {
+                assert!(gap < 2e-6, "gap {gap} in round {round}");
+            }
+        }
+        assert!(torn[0] > 20);
+        assert!(torn[0].abs_diff(torn[1]) * 10 < torn[0]);
+    }
+
+    /// Step cost of straight bundles of growing size: `cargo test ... measure -- --ignored`.
+    #[test]
+    #[ignore = "requires a GPU; prints timings"]
+    fn measure_step_cost() {
+        let engine = Engine::new_gpu().unwrap();
+        for rings in [3, 7, 13, 20] {
+            let weave = bundle(rings, 0.0115, Vec3::Y * 3.0, 0.1, beech(), true);
+            let mut gpu =
+                GpuExplicitStrands::new(&engine, &weave.model, ExplicitConfig::default()).unwrap();
+            gpu.advance(&engine, 200).unwrap();
+            gpu.read(&engine).unwrap();
+            let start = std::time::Instant::now();
+            for _ in 0..20 {
+                gpu.advance(&engine, 200).unwrap();
+            }
+            let fullest = gpu.read(&engine).unwrap().fullest;
+            eprintln!(
+                "{:6} strands {:7} cells {:8} bonds: {:7.2} us per step, step {:.2e} s, fullest {fullest}",
+                weave.strands.len(),
+                weave.model.fibers().len(),
+                weave.model.bonds().len(),
+                start.elapsed().as_secs_f64() * 1e6 / 4000.0,
+                gpu.step_size()
+            );
+        }
+    }
+}

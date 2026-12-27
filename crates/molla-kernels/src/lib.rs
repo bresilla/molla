@@ -9,6 +9,8 @@ pub use molla_core as core;
 pub use molla_math as math;
 #[cfg(feature = "gpu")]
 pub mod strands;
+#[cfg(feature = "gpu")]
+pub mod strands_explicit;
 
 #[cfg(feature = "gpu")]
 mod generalized_mass_predictor;
