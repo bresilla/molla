@@ -673,19 +673,18 @@ pub(crate) fn gather_pairs(
                 let lo = s.edge_offset as usize;
                 edge_surface[lo..lo + s.edge_count as usize].fill(s_idx);
             }
-            let mut seen: Vec<u32> = Vec::new();
+            let mut seen = vec![NO_EDGE; edges.len()];
             for (ea, e) in edges.iter().enumerate() {
                 let s_a = edge_surface[ea];
                 let surf = &model.soft_surfaces[s_a];
                 let (p0, p1) = (start[e[0] as usize], start[e[1] as usize]);
                 let reach_a = reach[e[0] as usize].max(reach[e[1] as usize]);
-                seen.clear();
                 for tri in bvh.query_segment(p0, p1, query + reach_a) {
                     for eb in bvh.tri_edges[tri as usize] {
-                        if eb == NO_EDGE || eb as usize <= ea || seen.contains(&eb) {
+                        if eb == NO_EDGE || eb as usize <= ea || seen[eb as usize] == ea as u32 {
                             continue;
                         }
-                        seen.push(eb);
+                        seen[eb as usize] = ea as u32;
                         let f = edges[eb as usize];
                         if e.iter().any(|i| f.contains(i)) {
                             continue;
