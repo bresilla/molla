@@ -1,3 +1,5 @@
+use super::grid_start;
+use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sensors::camera_light::shade;
@@ -5,15 +7,14 @@ use molla_sensors::{
     CameraLight, CameraLights, CpuRaycaster, LightKind, SensorScene, TiledCamera, TiledCameraConfig,
 };
 use molla_sim::State;
-use molla_sim::runtime::BodyKind;
 use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_lights",
     about: "A camera sees a scene lit by a sun, a circling lamp and a sweeping spot.",
-    look_for: "shadows of the pillar, crates and falling bodies swing with the lamp and follow the spot; the no-shadow panel shows the same lights without shadow rays, the blocked-light panel is their difference, and the top view shows the spot's soft cone edge and the lamp's inverse-square pool of light.",
+    look_for: "in the upper picture the shadows of the pillar, crates and falling bodies swing with the lamp and follow the spot; the lower picture shows the same moment without shadows.",
     view: View::Orbit {
-        start: camera([0.0, 0.5, 0.0], 9.0, 0.6, 0.55),
+        start: camera([0.0, 2.1, 0.0], 9.0, 0.6, 0.55),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -23,17 +24,18 @@ pub const SPEC: Spec = Spec {
 };
 
 const SUBSTEPS: usize = 8;
-const IMAGE: (u32, u32) = (224, 140);
+const IMAGE: (u32, u32) = (912, 452);
+/// Picture size the least number of shadowed pixels is counted for.
+const COUNTED: f64 = 224.0 * 140.0;
 const RANGE: f32 = 40.0;
-const AMBIENT: Vec3 = Vec3::new(0.06, 0.06, 0.08);
+const AMBIENT: Vec3 = Vec3::new(0.36, 0.36, 0.38);
 const GROUND: Vec3 = Vec3::new(0.78, 0.76, 0.72);
 const LAMP_ORBIT: (f64, f64, f64) = (2.1, 1.4, 8.0);
 const SPOT_HEIGHT: f64 = 4.5;
 const SPOT_CONE: (f64, f64) = (0.16, 0.3);
 const SPOT_SWEEP: (f64, f64, f64) = (2.0, 1.4, 6.0);
-const FRONT_EYE: Vec3 = Vec3::new(0.0, 3.4, 6.2);
-const TOP_EYE: Vec3 = Vec3::new(0.0, 9.0, 0.0);
-const REFERENCE_STRIDE: u32 = 4;
+const FRONT_EYE: Vec3 = Vec3::new(0.0, 3.0, 4.8);
+const REFERENCE_STRIDE: u32 = 12;
 const REFERENCE_EVERY: usize = 6;
 
 struct Cameras {
@@ -69,13 +71,13 @@ fn lights(t: f64, shadows: bool) -> CameraLights {
     let spot_at = Vec3::new(0.0, SPOT_HEIGHT, 0.0);
     let mut list = [
         CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.3, 0.3, 0.27)),
-        CameraLight::point(lamp, Vec3::new(1.0, 0.72, 0.42) * 4.0),
+        CameraLight::point(lamp, Vec3::new(1.0, 0.72, 0.42) * 1.6),
         CameraLight::spot(
             spot_at,
             target - spot_at,
             SPOT_CONE.0,
             SPOT_CONE.1,
-            Vec3::new(0.45, 0.7, 1.0) * 26.0,
+            Vec3::new(0.45, 0.7, 1.0) * 18.0,
         ),
     ];
     for light in &mut list {
@@ -94,7 +96,7 @@ fn config(t: f64, shadows: bool) -> TiledCameraConfig {
     TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 55f32.to_radians(),
+        fov_y_radians: 40f32.to_radians(),
         max_distance: RANGE,
         ambient: AMBIENT,
         lights: lights(t, shadows),
@@ -180,7 +182,7 @@ fn linear(c: Color32) -> Vec3 {
     Vec3::new(f64::from(c.r()), f64::from(c.g()), f64::from(c.b())) / 255.0
 }
 
-/// Albedo of each model shape: ground, steel fixtures and palette-coloured bodies.
+/// Albedo of each model shape: the ground and the palette-coloured bodies.
 fn colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
     let mut colours = vec![GROUND; world.scene.model().shape_geometry.len()];
     for (handle, desc) in world.scene.colliders() {
@@ -190,10 +192,7 @@ fn colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
         let Some(index) = bodies.iter().position(|&b| b == body) else {
             continue;
         };
-        colours[shape.index()] = match world.scene.body(body).map(|b| b.kind) {
-            Some(BodyKind::Dynamic) => linear(palette::cycle(index)),
-            _ => linear(palette::STEEL),
-        };
+        colours[shape.index()] = linear(palette::cycle(index));
     }
     colours
 }
@@ -204,11 +203,10 @@ fn cameras(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<Cameras> {
     let mut scene = SensorScene::from_model(&engine, model, Default::default())?;
     let colours = colours(world, bodies);
     scene.set_shape_colors(&engine, &colours)?;
-    let mut lit = TiledCamera::new(&engine, config(0.0, true), 2)?;
+    let mut lit = TiledCamera::new(&engine, config(0.0, true), 1)?;
     let mut flat = TiledCamera::new(&engine, config(0.0, false), 1)?;
     let target = Vec3::new(0.0, 0.3, 0.0);
     lit.set_camera_look_at(0, FRONT_EYE, target, Vec3::Y)?;
-    lit.set_camera_look_at(1, TOP_EYE, Vec3::ZERO, Vec3::NEG_Z)?;
     flat.set_camera_look_at(0, FRONT_EYE, target, Vec3::Y)?;
     Ok(Cameras {
         engine,
@@ -277,22 +275,8 @@ impl Lights {
         self.frame += 1;
         let (w, h) = (IMAGE.0 as usize, IMAGE.1 as usize);
         self.panels = vec![
-            Panel::new(
-                "front, 3 lights with shadow rays",
-                w,
-                h,
-                lit_rgb[..pixels].to_vec(),
-            ),
-            Panel::new("same lights, no shadow rays", w, h, flat_rgb),
-            Panel::scalar(
-                "light blocked by shadow rays",
-                w,
-                h,
-                &blocked,
-                (0.0, 0.8),
-                panel::turbo,
-            ),
-            Panel::new("top view with shadows", w, h, lit_rgb[pixels..].to_vec()),
+            Panel::new("what the camera sees, with shadows", w, h, lit_rgb),
+            Panel::new("the same lights without shadows", w, h, flat_rgb),
         ];
         Ok(())
     }
@@ -305,8 +289,9 @@ impl Lights {
         let pose = c.lit.poses_host()?[0];
         let max = Real::from(config.max_distance);
         let scene = &self.world.scene;
-        for y in (0..IMAGE.1).step_by(REFERENCE_STRIDE as usize) {
-            for x in (0..IMAGE.0).step_by(REFERENCE_STRIDE as usize) {
+        let (left, top) = grid_start(self.frame / REFERENCE_EVERY, REFERENCE_STRIDE);
+        for y in (top..IMAGE.1).step_by(REFERENCE_STRIDE as usize) {
+            for x in (left..IMAGE.0).step_by(REFERENCE_STRIDE as usize) {
                 let i = c.lit.pixel_index(0, x, y);
                 let d = pose.rotation * model.pixel_ray(x, y).1;
                 let hit = self
@@ -360,11 +345,9 @@ impl Scene for Lights {
         canvas.tile = Some(tile::ROBOT);
         rigid::draw_colliders(&self.world, canvas, |body| {
             let index = self.bodies.iter().position(|&b| b == body)?;
-            match self.world.scene.body(body)?.kind {
-                BodyKind::Dynamic => Some(palette::cycle(index)),
-                _ => Some(palette::STEEL),
-            }
+            Some(palette::cycle(index))
         });
+        canvas.focus = Some(Vec3::Y * (2.1 - 1.6 * passing(self.time / 2.5)));
         for light in lights(self.time, true).iter() {
             match light.kind {
                 LightKind::Point { position } => canvas.ball(position, 0.09, palette::AMBER),
@@ -393,15 +376,8 @@ impl Scene for Lights {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        canvas.text(format!("t {:5.2} s", self.time));
-        canvas.text(format!(
-            "sun + orbiting lamp + sweeping spot, {} shadow traces per frame",
-            self.shadow_passes
-        ));
-        canvas.text(format!(
-            "CPU reference: {} of {} sampled pixels differ",
-            self.reference_misses, self.reference_pixels
-        ));
+        canvas.text("amber: circling lamp");
+        canvas.text("blue:  sweeping spot");
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -422,7 +398,7 @@ impl Scene for Lights {
             ),
             Check::at_least(
                 "fewest shadowed pixels in a frame",
-                self.fewest_shadowed as f64,
+                self.fewest_shadowed as f64 * COUNTED / f64::from(IMAGE.0 * IMAGE.1),
                 400.0,
                 "",
             ),

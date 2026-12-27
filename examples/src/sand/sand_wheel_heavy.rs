@@ -1,12 +1,12 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_granular::{
     BodyId, Collider, DrivenWheel, GranularConfig, GranularMaterial, MaterialId, WheelReport,
 };
 
 pub const SPEC: Spec = Spec {
     name: "sand_wheel_heavy",
-    about: "A rigid 0.2 m wheel carrying 80 N on its half driven at 50% slip and 0.2 m/s through a 0.1 m layered bed, cut along a mirror wall (molla-granular bodies).",
+    about: "A loaded wheel spins twice as fast as it moves through layered sand, seen cut open.",
     look_for: "a deep rut with bent layers below it and a bow wave ahead, in 2x slow motion, then the wheel stopping and resting in its rut.",
     view: View::Orbit {
         start: camera([0.3, 0.1, 0.0], 0.85, 3.5, 0.2),
@@ -156,14 +156,21 @@ impl Scene for WheelHeavy {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let Some(c) = self.collider() else {
             return;
         };
         let centre = Vec3::new(f64::from(c.position[0]), f64::from(c.position[1]), 0.0);
         let r = f64::from(WHEEL.radius);
         let half = 0.5 * f64::from(WHEEL.width);
-        canvas.cylinder(centre, centre + Vec3::Z * half, r, palette::GRAPHITE);
+        canvas.rod(centre, centre + Vec3::Z * half, r, 96, palette::SKY);
         let spin = Quat::from_array(c.rotation.map(f64::from))
             * Quat::from_rotation_x(std::f64::consts::FRAC_PI_2).inverse();
         for k in 0..3 {

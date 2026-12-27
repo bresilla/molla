@@ -13,12 +13,14 @@
 //! `Scene::checks` returns the scene's own invariants. `molla-examples verify` runs every
 //! scene for its full length and fails on any failed check.
 
+pub mod buggy;
 pub mod car;
 pub mod checks;
 pub mod cloud;
 pub mod follow;
 pub mod framing;
 pub mod gpu;
+pub mod landing;
 pub mod look;
 pub mod outdoor;
 pub mod panel;
@@ -113,6 +115,21 @@ pub trait Scene {
     fn slowdown(&self) -> f64 {
         1.0
     }
+    /// Number of moments the next video frame averages, so that fast parts blur as in a real
+    /// film. The scene steps and draws once for each; panels and values stay those of the first.
+    fn moments(&self) -> usize {
+        1
+    }
+    /// Weight of the last video frame in the next one, from 0 to 1. It evens out light that
+    /// changes from frame to frame; panels and values then change only a few times a second.
+    fn afterglow(&self) -> f64 {
+        0.0
+    }
+    /// Sound of the film whose frames end at these simulated times, 48000 samples a second for
+    /// the left and the right ear.
+    fn sound(&self, _frames: &[f64]) -> Vec<[f32; 2]> {
+        Vec::new()
+    }
     /// Add the current state's geometry and HUD lines.
     fn draw(&self, canvas: &mut Canvas);
     /// Generic per-frame sample.
@@ -124,7 +141,8 @@ pub trait Scene {
 #[allow(unused_imports)]
 pub mod prelude {
     pub use super::checks::{Check, Energy, Sample};
-    pub use super::look::{Canvas, palette, tile};
+    pub use super::landing::Landings;
+    pub use super::look::{Canvas, palette, reading, tile};
     pub use super::panel::{self, Panel};
     pub use super::rigid;
     pub use super::{Limits, Result, Scene, Spec, View, camera};
@@ -156,11 +174,6 @@ mod tests {
         assert_eq!(names.len(), before, "duplicate example name");
     }
 
-    /// Scenes left out of the smoke test, each with the reason printed when it is skipped.
-    const SMOKE_EXEMPT: &[(&str, &str)] =
-        &[("box_pyramid", STACK_HANG), ("brick_wall", STACK_HANG)];
-    const STACK_HANG: &str =
-        "its first RigidWorld step does not finish under the old friction-disk solver";
     /// Cheaper builds of scenes whose full build runs a long optimisation.
     type Build = fn() -> Result<Box<dyn Scene>>;
     const SMOKE_BUILDS: &[(&str, Build)] = &[
@@ -197,7 +210,7 @@ mod tests {
         }
         let mut canvas = Canvas::default();
         scene.draw(&mut canvas);
-        if canvas.triangles.is_empty() {
+        if canvas.triangles.is_empty() && canvas.grains.is_empty() {
             return Err("draws nothing".into());
         }
         if scene.checks().is_empty() {
@@ -264,12 +277,7 @@ mod tests {
                 "{}",
                 spec.name
             );
-            match SMOKE_EXEMPT.iter().find(|(n, _)| *n == spec.name) {
-                Some((_, reason)) => {
-                    eprintln!("SKIPPED example scene {}: exempt, {reason}", spec.name)
-                }
-                None => queue.push(spec),
-            }
+            queue.push(spec);
         }
         queue.reverse();
         let mut running = Vec::new();

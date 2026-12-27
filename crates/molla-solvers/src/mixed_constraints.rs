@@ -431,19 +431,21 @@ fn apply_iteration(
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
     for (contact_ids, scalar_ids, loop_ids) in islands.into_values() {
-        // Contact islands carry held drives as coupling rows, others as joint inertia.
-        let response = match (&mut held, contact_ids.is_empty()) {
-            (Some(held), true) => held,
-            _ => match &mut plain {
-                Some(plain) => plain,
-                slot => slot.insert(fresh()?),
-            },
-        };
         let friction = contact_ids.iter().any(|&id| contacts[id].friction);
         let mut normals: Option<Vec<Real>> = None;
         let mut pins = crate::joint_drives::Pins::new();
         let mut passes = 0;
+        // Contact islands carry held drives as coupling rows. Others hold them as joint
+        // inertia, unless that takes a drive or brake across its bounds.
+        let mut rows_for_drives = !contact_ids.is_empty();
         loop {
+            let response = match &mut held {
+                Some(held) if !rows_for_drives => held,
+                _ => match &mut plain {
+                    Some(plain) => plain,
+                    slot => slot.insert(fresh()?),
+                },
+            };
             let normal = |c: usize| normals.as_ref().map(|n| n[c]);
             let mut bases = Vec::with_capacity(contact_ids.len());
             let mut scalar_start = 0;
@@ -489,7 +491,7 @@ fn apply_iteration(
                 });
                 members.extend(&loop_arts[id]);
             }
-            let couplings: Vec<_> = if contact_ids.is_empty() {
+            let couplings: Vec<_> = if !rows_for_drives {
                 Vec::new()
             } else {
                 members
@@ -585,6 +587,22 @@ fn apply_iteration(
                         .find(|(p, _)| (p.first..p.first + p.dofs).contains(&dof))
                         .map_or(0.0, |(p, delta)| delta[dof - p.first])
             };
+            if !rows_for_drives
+                && members
+                    .iter()
+                    .flat_map(|&art| {
+                        offsets[starts[art] as usize]..offsets[starts[art + 1] as usize]
+                    })
+                    .map(|dof| dof as usize)
+                    .any(|dof| {
+                        efforts.get(dof).is_some_and(|e| {
+                            crate::joint_drives::crosses(e, rates[dof], after(dof))
+                        })
+                    })
+            {
+                rows_for_drives = true;
+                continue;
+            }
             if passes < crate::joint_drives::PAIR_PASSES
                 && crate::joint_drives::settle(&coupled, after, &mut pins)
             {

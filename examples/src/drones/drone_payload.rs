@@ -326,34 +326,36 @@ impl Scene for Delivery {
         for pair in self.trail.windows(2) {
             canvas.cylinder(pair[0], pair[1], 0.014, palette::AMBER);
         }
-        canvas
-            .triangles
-            .extend(drone_asset::mesh(&self.drone, palette::SKY));
         let (hook, load) = (self.hook(), self.load_at());
-        canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
-        canvas.ball(load, LOAD_RADIUS, palette::CORAL);
-        canvas.cylinder(
-            load - Vec3::Y * 0.03,
-            load + Vec3::Y * 0.03,
-            1.02 * LOAD_RADIUS,
-            palette::IVORY,
-        );
+        canvas.hero(|canvas| {
+            canvas
+                .triangles
+                .extend(drone_asset::flying(&self.drone, palette::SKY));
+            canvas.cylinder(hook, load, 0.012, palette::GRAPHITE);
+            canvas.ball(load, LOAD_RADIUS, palette::CORAL);
+            canvas.cylinder(
+                load - Vec3::Y * 0.03,
+                load + Vec3::Y * 0.03,
+                1.02 * LOAD_RADIUS,
+                palette::IVORY,
+            );
+        });
         let rope = load - hook;
         let swing = rope.with_y(0.0).length().atan2(-rope.y).to_degrees();
         let speed = self.drone.velocity().map_or(f64::NAN, |v| v.length());
-        canvas.text(format!("drone speed      {speed:6.2} m/s"));
-        canvas.text(format!("rope swing       {swing:6.1} deg"));
+        canvas.text(format!(
+            "drone speed      {speed:6.2} m/s   rope swing {swing:5.1} deg"
+        ));
         canvas.text(format!(
             "pendulum model   {:6.1} mm off, hung from the hook path",
             self.model.at.distance(load) * 1e3
         ));
-        if self.crossings.len() > 1 {
-            canvas.text(format!(
-                "swing period     {:6.3} s   fixed-hook pendulum {:6.3} s",
-                self.period(),
-                self.pendulum_period()
-            ));
-        }
+        let period = (self.crossings.len() > 1).then(|| self.period());
+        canvas.text(format!(
+            "swing period     {} s   fixed hook {:5.3} s",
+            reading(period, 6, 3),
+            self.pendulum_period()
+        ));
         if let Ok(pose) = self.drone.pose() {
             let at = pose.position;
             canvas.focus = Some(Vec3::new(0.217 * at.x, at.y - 1.45, 0.1925 * at.z));

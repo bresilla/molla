@@ -1,6 +1,8 @@
 use super::tractor_pull::{tractor_driveline, tractor_spec};
 use crate::harness::car::{self, Machine};
 use crate::harness::prelude::*;
+use crate::harness::sheet::{Area, Axes, Sheet};
+use crate::harness::tone;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{Coupling, Driveline, Gear, Gearbox, Hydrostatic};
 
@@ -8,8 +10,8 @@ pub const SPEC: Spec = Spec {
     name: "tractor_hst",
     about: "A tractor with a hydraulic drive: one lever moves it forward, brakes it and backs it up.",
     look_for: "lever forward: the tractor pulls away and settles at the speed the pump flow less the leakage gives the motor, with no gear change; lever back through zero: the loop pressure swings negative to the relief valve and brakes the tractor on the oil alone at the relief deceleration, then backs it up at the same speed; lever at zero: it stops and stays stopped with no brakes.",
-    view: View::Fixed(camera([0.0, 0.0, 0.0], 11.0, 1.9, 0.42)),
-    seconds: 14.0,
+    view: View::Fixed(camera([0.0, 0.0, 0.0], 13.0, 1.9, 0.42)),
+    seconds: 13.4,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -28,7 +30,7 @@ const LEAST_FLOW: f64 = 1.7e-4;
 const LEVER: f64 = 0.7;
 const FORWARD: [f64; 2] = [4.5, 6.0];
 const REVERSE: [f64; 2] = [9.5, 11.0];
-const STOPPED: f64 = 13.0;
+const STOPPED: f64 = 12.4;
 
 struct Shuttle {
     world: RigidWorld,
@@ -43,6 +45,8 @@ struct Shuttle {
     furthest: f64,
     parked: Vec3,
     lowest_up: f64,
+    /// Time and oil pressure of every frame (s, bar).
+    history: Vec<(f64, f64)>,
 }
 
 /// Running means over a measuring window of ground speed over the HST road
@@ -104,6 +108,7 @@ fn build() -> Result<Box<dyn Scene>> {
         furthest: 0.0,
         parked: start,
         lowest_up: 1.0,
+        history: Vec::new(),
     }))
 }
 
@@ -152,6 +157,48 @@ impl Shuttle {
         let ratio = hst_driveline().gearbox.ratio(Gear::Forward(1));
         (stroke * HST.pump * engine - HST.leakage * pressure) / (HST.motor * ratio)
     }
+
+    /// Oil pressure over time, between the two pressures at which the relief valve opens.
+    fn plot(&self) -> Panel {
+        let mut sheet = Sheet::default();
+        let area = Area(82, 60, 804, 800);
+        let axes = Axes {
+            x: (0.0, SPEC.seconds),
+            y: (-500.0, 500.0),
+            x_ticks: &[0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0],
+            y_ticks: &[-400.0, -200.0, 0.0, 200.0, 400.0],
+        };
+        let map = sheet.axes(area, &axes);
+        let limit = HST.relief / 1e5;
+        for level in [-limit, limit] {
+            let ends = [(0.0, level), (SPEC.seconds, level)];
+            sheet.curve(area, &map, ends, 2.0, palette::CORAL);
+        }
+        let zero = [(0.0, 0.0), (SPEC.seconds, 0.0)];
+        sheet.curve(area, &map, zero, 2.0, tone::FRAME);
+        let points = self.history.iter().copied();
+        sheet.curve(area, &map, points, 4.0, palette::SKY);
+        sheet.text(82, 30, "oil pressure, bar", palette::SKY);
+        sheet.text(
+            110,
+            104,
+            "relief valve opens, pushing forward",
+            palette::CORAL,
+        );
+        sheet.text(
+            110,
+            794,
+            "relief valve opens, braking or backing up",
+            palette::CORAL,
+        );
+        sheet.text(790, 896, "time, s", tone::INK);
+        sheet.into_panel("Pressure in the hydraulic drive")
+    }
+}
+
+/// `value` with anything under half of the shown `step` set to zero, so it prints unsigned.
+pub fn tidy(value: f64, step: f64) -> f64 {
+    if value.abs() < 0.5 * step { 0.0 } else { value }
 }
 
 /// Share of the pump flow that leaks back, `None` while the pump gives next to no flow.
@@ -205,6 +252,7 @@ impl Scene for Shuttle {
         }
         let up = (self.tractor.pose(&self.world).rotation * Vec3::Y).y;
         self.lowest_up = self.lowest_up.min(up);
+        self.history.push((self.time, self.state().1 / 1e5));
         Ok(())
     }
 
@@ -223,45 +271,26 @@ impl Scene for Shuttle {
                 palette::AMBER,
             );
         }
-        self.tractor.draw(&self.world, canvas, palette::CORAL);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::CORAL));
         let (engine, pressure, lever) = self.state();
-        let gauge = at + Vec3::new(0.0, 2.6, 0.0);
-        let fill = pressure / HST.relief;
-        canvas.cylinder(
-            gauge - Vec3::Z * 1.0,
-            gauge + Vec3::Z * 1.0,
-            0.04,
-            palette::STEEL,
-        );
-        let colour = if fill >= 0.0 {
-            palette::AMBER
-        } else {
-            palette::SKY
-        };
-        canvas.cylinder(gauge, gauge + Vec3::Z * fill, 0.09, colour);
-        let rpm = 60.0 / std::f64::consts::TAU;
         canvas.text(format!(
-            "t {:5.2} s   stroke lever {:+5.2}   engine {:5.0} rpm   loop pressure {:+6.1} bar (relief {:.0})",
-            self.time,
-            lever,
-            engine * rpm,
-            pressure / 1e5,
-            HST.relief / 1e5
+            "drive lever {:4.0} %   oil {:6.1} bar",
+            tidy(100.0 * lever / LEVER, 1.0),
+            tidy(pressure / 1e5, 0.1),
         ));
-        let slip = leakage_share(engine, pressure, lever).map_or("   -".to_string(), |share| {
-            format!("{:4.1}%", 100.0 * share)
-        });
+        let slip = leakage_share(engine, pressure, lever)
+            .map_or("no".to_string(), |share| format!("{:3.1} %", 100.0 * share));
         canvas.text(format!(
-            "ground speed {:+5.2} m/s   loop road speed {:+5.2} m/s   leakage slip {slip}",
-            self.heading_speed(),
-            self.loop_wheel_speed() * self.tractor.spec.radius
+            "ground speed {:5.2} m/s, steady {:5.2} m/s, {slip} leaking",
+            tidy(self.heading_speed(), 0.01),
+            tidy(self.loop_wheel_speed() * self.tractor.spec.radius, 0.01)
         ));
         canvas.text(format!(
-            "lowest braking pressure {:+6.1} bar   furthest {:5.1} m   from start {:+5.1} m",
-            self.lowest_pressure / 1e5,
+            "furthest {:4.1} m   now {:4.1} m from the start",
             self.furthest,
-            at.x - self.start.x
+            tidy(at.x - self.start.x, 0.1)
         ));
+        canvas.panel(self.plot());
     }
 
     fn sample(&self) -> Result<Sample> {

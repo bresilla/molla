@@ -4,6 +4,7 @@
 use super::Result;
 use super::look::{Canvas, palette};
 use eframe::egui::Color32;
+use molla_core::WorldId;
 use molla_math::{Mat3, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{BodyDesc, BodyHandle, ColliderDesc, ColliderGeometry, JointDesc};
 use molla_sim::{BodyParams, JointType, MassProperties};
@@ -17,6 +18,60 @@ pub const G: f64 = 9.81;
 
 /// Height of tyre and track marks over the ground markings they cross (m).
 pub const MARK: f64 = 0.005;
+
+/// Seconds of film a drawn ground force is averaged over.
+pub const ARROW_MEAN: f64 = 0.1;
+
+/// Length below which a force arrow is drawn thinner, in proportion (m).
+pub const ARROW_FULL: f64 = 0.2;
+
+/// A wheel's ground force and slip as drawn: running means over [`ARROW_MEAN`] of film.
+#[derive(Clone, Copy, Default)]
+pub struct WheelArrow {
+    /// Force in the ground plane (N).
+    pub force: Vec3,
+    pub slip: f64,
+    /// Point the arrow starts from.
+    pub point: Vec3,
+}
+
+impl WheelArrow {
+    /// Moves the means toward `force` and `slip` over a step `film_dt` seconds of film long;
+    /// the exponential mean with time constant `ARROW_MEAN / 2` weighs the past as a window
+    /// `ARROW_MEAN` long does on average.
+    pub fn update(&mut self, force: Vec3, slip: f64, point: Vec3, film_dt: f64) {
+        let rate = 1.0 - (-2.0 * film_dt / ARROW_MEAN).exp();
+        self.force += (force - self.force) * rate;
+        self.slip += (slip - self.slip) * rate;
+        self.point = point;
+    }
+
+    /// Tip of the arrow drawn at `per_newton` metres per newton.
+    pub fn tip(&self, per_newton: f64) -> Vec3 {
+        self.start() + self.force * per_newton
+    }
+
+    fn start(&self) -> Vec3 {
+        self.point + Vec3::Y * 0.02
+    }
+
+    /// Arrow coloured from grip (green) to sliding (red), thinner in proportion below
+    /// [`ARROW_FULL`] so it shrinks to nothing with the force.
+    pub fn draw(&self, canvas: &mut Canvas, per_newton: f64) {
+        let (start, tip) = (self.start(), self.tip(per_newton));
+        let size = ((tip - start).length() / ARROW_FULL).min(1.0);
+        if size <= 0.0 {
+            return;
+        }
+        let colour = palette::mix(
+            palette::LIME,
+            palette::CORAL,
+            (self.slip / 0.12).clamp(0.0, 1.0),
+        );
+        canvas.cylinder(start, tip, 0.035 * size, colour);
+        canvas.ball(tip, 0.07 * size, colour);
+    }
+}
 
 /// Tyre for a wheel of `radius` under a static `load`.
 pub type Tyre = fn(f64, f64) -> Arc<dyn TireModel>;
@@ -62,6 +117,8 @@ pub struct Machine {
     pub vehicle: Vehicle,
     pub spec: MachineSpec,
     pub knuckles: Vec<BodyHandle>,
+    /// Drawn ground force of each of `vehicle`'s wheels, in order.
+    pub arrows: Vec<WheelArrow>,
 }
 
 /// Flat static ground with its top face at y = 0, registered as wheel ground.
@@ -81,9 +138,17 @@ pub fn wheel_ground(
     Ok(())
 }
 
-fn body(world: &mut RigidWorld, at: Vec3, mass: f64, inertia: Mat3) -> Result<BodyHandle> {
+fn body(
+    world: &mut RigidWorld,
+    id: WorldId,
+    at: Vec3,
+    mass: f64,
+    inertia: Mat3,
+) -> Result<BodyHandle> {
     Ok(world.scene.insert_body(BodyDesc {
-        params: BodyParams::new().with_pose(Transform::from_translation(at)),
+        params: BodyParams::new()
+            .with_pose(Transform::from_translation(at))
+            .with_world(id),
         additional_mass: Some(MassProperties {
             mass,
             local_com: Vec3::ZERO,
@@ -95,11 +160,22 @@ fn body(world: &mut RigidWorld, at: Vec3, mass: f64, inertia: Mat3) -> Result<Bo
 
 /// Four-wheeled machine facing +X with its rear axle centre above `rear_axle`.
 pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Result<Machine> {
+    build_in(world, WorldId(0), spec, rear_axle)
+}
+
+/// [`build`] with every body of the machine in world `id` of the scene.
+pub fn build_in(
+    world: &mut RigidWorld,
+    id: WorldId,
+    spec: MachineSpec,
+    rear_axle: Vec3,
+) -> Result<Machine> {
     let com = rear_axle + Vec3::new(spec.com_ahead, spec.com_height, 0.0);
     let h = spec.body_half;
     let m = spec.chassis_mass;
     let chassis = body(
         world,
+        id,
         com,
         m,
         Mat3::from_diagonal(Vec3::new(
@@ -126,9 +202,9 @@ pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Resu
         } else {
             spec.wheel_mass
         };
-        let wheel = body(world, hub, wheel_mass, spin_inertia)?;
+        let wheel = body(world, id, hub, wheel_mass, spin_inertia)?;
         let (carrier, steer, frame) = if front {
-            let knuckle = body(world, hub, 2.0, Mat3::IDENTITY * 0.05)?;
+            let knuckle = body(world, id, hub, 2.0, Mat3::IDENTITY * 0.05)?;
             let joint = world.scene.insert_joint(JointDesc {
                 parent: Some(chassis),
                 child: knuckle,
@@ -186,6 +262,7 @@ pub fn build(world: &mut RigidWorld, spec: MachineSpec, rear_axle: Vec3) -> Resu
     };
     Ok(Machine {
         chassis,
+        arrows: vec![WheelArrow::default(); wheels.len()],
         vehicle: Vehicle::new(wheels, spec.wheelbase, steering),
         spec,
         knuckles,
@@ -278,6 +355,10 @@ impl Machine {
                 colour,
             );
         }
+        self.draw_wheels(world, canvas);
+    }
+
+    pub fn draw_wheels(&self, world: &RigidWorld, canvas: &mut Canvas) {
         for wheel in &self.vehicle.wheels {
             let Ok(w) = world.scene.body_pose(wheel.body) else {
                 continue;
@@ -329,25 +410,45 @@ impl Machine {
         Ok(())
     }
 
-    /// Ground force arrows at each contact, coloured from grip (green) to sliding (red).
-    pub fn draw_forces(&self, world: &RigidWorld, canvas: &mut Canvas, per_newton: f64) {
-        for sample in world.wheels.samples(&world.scene) {
-            if !sample.output.in_contact || sample.dt <= 0.0 {
+    /// Moves each wheel's drawn force toward its mean ground force over the solver substeps
+    /// of the last world step, which lasted `film_dt` seconds of film; substeps off the
+    /// ground count as no force.
+    pub fn track_forces(&mut self, world: &RigidWorld, film_dt: f64) {
+        let samples = world.wheels.samples(&world.scene);
+        for (wheel, arrow) in self.vehicle.wheels.iter().zip(&mut self.arrows) {
+            let (mut force, mut slid, mut time, mut point) = (Vec3::ZERO, 0.0, 0.0, None);
+            for s in samples
+                .iter()
+                .filter(|s| s.wheel == wheel.body && s.dt > 0.0)
+            {
+                let o = &s.output;
+                if o.in_contact {
+                    force += (o.force - o.normal * o.force.dot(o.normal)) * s.dt;
+                    slid += slip(o.slip_ratio, o.slip_angle) * s.dt;
+                    point = Some(o.contact_point);
+                }
+                time += s.dt;
+            }
+            let under = world
+                .scene
+                .body_pose(wheel.body)
+                .map(|pose| pose.position - Vec3::Y * self.spec.radius);
+            let Some(point) = point.or(under.ok()) else {
                 continue;
-            }
-            let o = &sample.output;
-            let start = o.contact_point + Vec3::Y * 0.02;
-            let planar = o.force - o.normal * o.force.dot(o.normal);
-            let tip = start + planar * per_newton;
-            let colour = palette::mix(
-                palette::LIME,
-                palette::CORAL,
-                (slip(o.slip_ratio, o.slip_angle) / 0.12).clamp(0.0, 1.0),
-            );
-            if (tip - start).length() > 0.02 {
-                canvas.cylinder(start, tip, 0.035, colour);
-                canvas.ball(tip, 0.07, colour);
-            }
+            };
+            let (force, slid) = if time > 0.0 {
+                (force / time, slid / time)
+            } else {
+                (Vec3::ZERO, 0.0)
+            };
+            arrow.update(force, slid, point, film_dt);
+        }
+    }
+
+    /// Ground force arrows of the wheels as [`Machine::track_forces`] averaged them.
+    pub fn draw_forces(&self, canvas: &mut Canvas, per_newton: f64) {
+        for arrow in &self.arrows {
+            arrow.draw(canvas, per_newton);
         }
     }
 }
@@ -671,5 +772,73 @@ mod tests {
         let at = |c: Vec3| near.iter().filter(|p| p.distance(c) < 1e-12).count();
         assert_eq!(at(joint + side) + at(joint - side), near.len(), "{near:?}");
         assert!(at(joint + side) >= 2 && at(joint - side) >= 2, "{near:?}");
+    }
+
+    /// Film step of car_abs and car_converter: four world steps a frame at 30 frames a second.
+    const FILM_STEP: f64 = 1.0 / 120.0;
+
+    #[test]
+    fn a_force_flipping_every_step_barely_moves_the_arrow() {
+        let (force, per_newton) = (Vec3::X * 2500.0, 1.0 / 2500.0);
+        let rate = 1.0 - (-2.0 * FILM_STEP / ARROW_MEAN).exp();
+        let swing = 2.0 * rate / (2.0 - rate) * force.length() * per_newton;
+        let mut arrow = WheelArrow::default();
+        let mut last = arrow.tip(per_newton);
+        for n in 0..240 {
+            let sign = if n % 2 == 0 { 1.0 } else { -1.0 };
+            arrow.update(force * sign, 0.0, Vec3::ZERO, FILM_STEP);
+            let tip = arrow.tip(per_newton);
+            let moved = (tip - last).length();
+            assert!(moved <= 2.0 * rate * force.length() * per_newton * (1.0 + 1e-12));
+            if n >= 120 {
+                assert!(moved <= swing * (1.0 + 1e-6), "{n}: {moved} > {swing}");
+            }
+            last = tip;
+        }
+    }
+
+    #[test]
+    fn a_steady_force_is_drawn_at_full_length_and_fades_to_nothing() {
+        let (force, per_newton) = (Vec3::new(1800.0, 0.0, -600.0), 1.0 / 2500.0);
+        let mut arrow = WheelArrow::default();
+        let window = (ARROW_MEAN / FILM_STEP).round() as usize;
+        for _ in 0..window {
+            arrow.update(force, 0.2, Vec3::ZERO, FILM_STEP);
+        }
+        let share = arrow.force.dot(force) / force.length_squared();
+        assert!((share - (1.0 - (-2.0_f64).exp())).abs() < 1e-9, "{share}");
+        for _ in window..120 {
+            arrow.update(force, 0.2, Vec3::ZERO, FILM_STEP);
+        }
+        let drawn = arrow.tip(per_newton) - arrow.start();
+        assert!((drawn - force * per_newton).length() < 1e-6, "{drawn:?}");
+        assert!((arrow.slip - 0.2).abs() < 1e-9);
+        for _ in 0..120 {
+            arrow.update(Vec3::ZERO, 0.0, Vec3::ZERO, FILM_STEP);
+        }
+        assert!((arrow.tip(per_newton) - arrow.start()).length() < 1e-6);
+    }
+
+    #[test]
+    fn a_short_arrow_is_drawn_small_not_hidden() {
+        let per_newton = 1.0 / 2500.0;
+        let arrow = WheelArrow {
+            force: Vec3::X * 25.0,
+            ..Default::default()
+        };
+        let length = 25.0 * per_newton;
+        let mut canvas = Canvas::default();
+        arrow.draw(&mut canvas, per_newton);
+        assert!(!canvas.triangles.is_empty());
+        let start = arrow.start();
+        let reach = canvas
+            .triangles
+            .iter()
+            .flat_map(|t| t.p)
+            .map(|p| p.distance(start))
+            .fold(0.0, f64::max);
+        let ball = 0.07 * length / ARROW_FULL;
+        assert!(reach <= length + ball + 1e-9, "{reach}");
+        assert!(reach >= length, "{reach}");
     }
 }

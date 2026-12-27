@@ -1,5 +1,5 @@
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand, draw_tray};
+use crate::harness::sand::{GrainView, LAYERS, Sand, draw_tray};
 use molla_granular::{
     Collider, ColliderShape, GranularConfig, GranularMaterial, MaterialId, Particle, SdfGrid,
 };
@@ -177,7 +177,14 @@ impl Scene for Footprint {
             true,
             palette::TEAL,
         );
-        self.sand.draw(canvas, f64::from(CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let y = f64::from(self.stamp().position[1]);
         let t = f64::from(HALF_THICK);
         let r = f64::from(CORNER);
@@ -223,15 +230,15 @@ impl Scene for Footprint {
         let pressed = f64::from(self.pressed());
         let arch = f64::from(self.depth(|x, z| (x + 0.008).abs() < 0.005 && z < 0.012));
         vec![
-            Check::at_most(
+            Check::within(
                 "press depth error",
-                100.0 * (pressed / f64::from(PRESS) - 1.0).abs(),
+                100.0 * (pressed / f64::from(PRESS) - 1.0),
                 10.0,
                 "%",
             ),
-            Check::at_most(
+            Check::within(
                 "forefoot imprint error vs press",
-                100.0 * (f64::from(self.forefoot()) / pressed - 1.0).abs(),
+                100.0 * (f64::from(self.forefoot()) / pressed - 1.0),
                 25.0,
                 "%",
             ),

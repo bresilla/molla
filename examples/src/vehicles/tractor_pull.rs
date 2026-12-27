@@ -1,15 +1,16 @@
+use super::car_slalom::gear_name;
 use crate::harness::car::{self, Machine, MachineSpec, SkidMarks};
 use crate::harness::prelude::*;
 use molla_solvers::vehicle::VehicleInput;
 use molla_vehicle::{
-    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, Output,
-    TireModel, TorqueCurve,
+    BrushTire, Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear,
+    Gearbox, Output, TireModel, TorqueCurve,
 };
 use std::sync::Arc;
 
 pub const SPEC: Spec = Spec {
     name: "tractor_pull",
-    about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across a field.",
+    about: "A four-wheel-drive tractor drags a 3.5 tonne trailer with locked wheels across the floor.",
     look_for: "the tractor pulls away in first gear with its tyres slipping a few percent; the trailer's locked wheels slide and leave dark marks, and the drawbar pull settles at the trailer tyres' sliding friction under their load.",
     view: View::Fixed(camera([0.0, 0.0, 0.0], 10.5, 2.2, 0.38)),
     seconds: 12.0,
@@ -83,14 +84,14 @@ fn trailer_spec() -> MachineSpec {
 pub fn tractor_driveline() -> Driveline {
     let axle = |l, r| Output::Diff(Box::new(DiffNode::axle(Differential::Locked, l, r)));
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]])
                 .expect("torque curve"),
             inertia: 1.2,
             idle: 85.0,
             redline: 240.0,
             drag: 0.4,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: 400.0,
             capacity: 1600.0,
@@ -204,6 +205,8 @@ impl Scene for Pull {
                 |_, _| false,
                 |_, state, h, wrenches| tractor.drive(state, h, wrenches),
             )?;
+            self.tractor.track_forces(&self.world, h);
+            self.trailer.track_forces(&self.world, h);
             if let Some(power) = &self.tractor.vehicle.powertrain {
                 self.clutch.push(power.state.clutch_torque);
             }
@@ -229,10 +232,10 @@ impl Scene for Pull {
         let at = self.tractor.pose(&self.world).position;
         canvas.focus = Some(at.with_y(0.1) - Vec3::X * 1.8);
         self.marks.draw(canvas, 0.3);
-        self.tractor.draw(&self.world, canvas, palette::LIME);
-        self.trailer.draw(&self.world, canvas, palette::SKY);
-        self.tractor.draw_forces(&self.world, canvas, 1.0 / 6000.0);
-        self.trailer.draw_forces(&self.world, canvas, 1.0 / 6000.0);
+        canvas.hero(|canvas| self.tractor.draw(&self.world, canvas, palette::LIME));
+        canvas.hero(|canvas| self.trailer.draw(&self.world, canvas, palette::SKY));
+        self.tractor.draw_forces(canvas, 1.0 / 6000.0);
+        self.trailer.draw_forces(canvas, 1.0 / 6000.0);
         if let (Ok((hitch, _)), Ok((eye, _))) = (
             rigid::joint_anchors(&self.world, self.hitch),
             rigid::joint_anchors(&self.world, self.eye),
@@ -242,28 +245,29 @@ impl Scene for Pull {
             canvas.ball(eye, 0.1, palette::AMBER);
         }
         let v = self.tractor.velocity(&self.world).linear.x;
+        let gear = self
+            .tractor
+            .vehicle
+            .powertrain
+            .as_ref()
+            .map_or(String::new(), |p| {
+                format!("gear {}   ", gear_name(p.state.gear))
+            });
         canvas.text(format!(
-            "speed {v:5.2} m/s   travelled {:5.1} m",
+            "{gear}{v:4.2} m/s   {:4.1} m travelled",
             at.x - self.start.x
         ));
         canvas.text(format!(
-            "drawbar pull {:6.1} kN   trailer tyres mu (m g - lift) {:6.1} kN",
+            "pull on the hitch {:5.1} kN, predicted {:5.1} kN",
             self.pull / 1e3,
             self.limit / 1e3
         ));
         let slips = self.tractor.wheel_slips(&self.world);
         canvas.text(format!(
-            "tractor slip ratio  FL {:5.2} FR {:5.2} RL {:5.2} RR {:5.2}",
-            slips[0].0, slips[1].0, slips[2].0, slips[3].0
+            "tyre slip   front {:2.0} %   rear {:2.0} %",
+            50.0 * (slips[0].0 + slips[1].0),
+            50.0 * (slips[2].0 + slips[3].0)
         ));
-        if let Some(p) = &self.tractor.vehicle.powertrain {
-            canvas.text(format!(
-                "engine {:5.0} rpm  clutch {:5.0} N m  gear {:?}",
-                p.state.engine_speed * 60.0 / std::f64::consts::TAU,
-                p.state.clutch_torque,
-                p.state.gear
-            ));
-        }
     }
 
     fn sample(&self) -> Result<Sample> {

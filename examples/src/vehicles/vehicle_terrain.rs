@@ -1,5 +1,6 @@
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
+use crate::render::video_capture::FPS;
 use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::{Heightfield, JointTargetMode};
 use molla_solvers::wheel_forces::WheelDesc;
@@ -11,7 +12,7 @@ pub const SPEC: Spec = Spec {
     about: "A rear-driven buggy steers a steady circle over rolling ground at 2 m/s.",
     look_for: "the car drives a steady circle at about 2 m/s, the body pitching and rolling over the bumps while all four tyres keep touching the ground.",
     view: View::Fixed(camera([0.0, 0.35, 0.0], 4.3, 0.6, 0.24)),
-    seconds: 10.0,
+    seconds: 10.0 - SETTLE,
     limits: Limits::DEFAULT,
     gpu: false,
     build,
@@ -64,6 +65,13 @@ fn normal_stiffness() -> f64 {
 fn terrain(x: f64, z: f64) -> f64 {
     0.3 + 0.16 * (0.55 * x).sin() * (0.45 * z).cos() + 0.07 * (1.3 * x + 0.8 * z).sin()
         - 0.05 * (0.9 * z - 0.4 * x).cos()
+}
+
+/// Paint of the ground at height `h`: blue in the hollows to violet on the crests, which lie
+/// 0.28 m, the sum of the wave amplitudes, either side of 0.3 m.
+fn hill(h: f64) -> Color32 {
+    let t = ((h - 0.02) / 0.56).clamp(0.0, 1.0);
+    palette::mix(palette::SKY, palette::VIOLET, t)
 }
 
 fn field_height(field: &Heightfield, x: f64, z: f64) -> f64 {
@@ -218,7 +226,7 @@ fn build() -> Result<Box<dyn Scene>> {
             driven: !front,
         });
     }
-    Ok(Box::new(Vehicle {
+    let mut scene = Vehicle {
         world,
         field,
         chassis,
@@ -230,7 +238,12 @@ fn build() -> Result<Box<dyn Scene>> {
         lowest_up: 1.0,
         airborne_frames: 0,
         time: 0.0,
-    }))
+    };
+    let frame = 1.0 / f64::from(FPS);
+    while scene.time < SETTLE - 1e-9 {
+        scene.step(frame)?;
+    }
+    Ok(Box::new(scene))
 }
 
 impl Vehicle {
@@ -367,7 +380,7 @@ fn draw_banks(canvas: &mut Canvas) {
                 canvas.quad(
                     [p, q, q.with_y(0.0), p.with_y(0.0)],
                     Vec3::Y * 0.3,
-                    outdoor::TILE,
+                    hill(0.5 * (p.y + q.y)),
                 );
             }
         }
@@ -407,33 +420,39 @@ impl Scene for Vehicle {
                     continue;
                 };
                 for t in cells {
-                    outdoor::slab(canvas, t, outdoor::TILE);
+                    let h = (t[0].y + t[1].y + t[2].y) / 3.0;
+                    outdoor::slab(canvas, t, hill(h));
                 }
             }
         }
         draw_banks(canvas);
         let chassis = self.pose(self.chassis);
-        draw_body(canvas, chassis);
-        for wheel in &self.wheels {
-            let pose = self.pose(wheel.body);
-            outdoor::wheel(canvas, pose, RADIUS, 0.22, palette::AMBER);
-            outdoor::lugs(canvas, pose, RADIUS - 0.004, 0.22, 18);
-            let strut = self.pose(wheel.strut);
-            let across = chassis.rotation * Vec3::Z;
-            let inner = across * (-0.15 * (pose.position - chassis.position).dot(across).signum());
-            let top = strut.position.with_y(chassis.position.y + 0.2) + inner;
-            canvas.cylinder(strut.position + inner, top, 0.035, palette::STEEL);
-        }
+        canvas.hero(|canvas| {
+            draw_body(canvas, chassis);
+            for wheel in &self.wheels {
+                let pose = self.pose(wheel.body);
+                outdoor::wheel(canvas, pose, RADIUS, 0.22, palette::AMBER);
+                outdoor::lugs(canvas, pose, RADIUS - 0.004, 0.22, 18);
+                let strut = self.pose(wheel.strut);
+                let across = chassis.rotation * Vec3::Z;
+                let inner =
+                    across * (-0.15 * (pose.position - chassis.position).dot(across).signum());
+                let top = strut.position.with_y(chassis.position.y + 0.2) + inner;
+                canvas.cylinder(strut.position + inner, top, 0.035, palette::STEEL);
+            }
+        });
         let speed = self
             .world
             .scene
             .body_velocity(self.chassis)
             .map_or(f64::NAN, |v| v.linear.length());
         let gaps = self.tyre_gaps();
-        canvas.text(format!("speed            {speed:6.2} m/s"));
-        canvas.text(format!("distance driven  {:6.2} m", self.travelled));
         canvas.text(format!(
-            "tyre gaps (mm)   {:6.1} {:6.1} {:6.1} {:6.1}",
+            "speed {speed:4.2} m/s   driven {:5.1} m",
+            self.travelled
+        ));
+        canvas.text(format!(
+            "gap between tyre and ground (mm)   front {:5.1} {:5.1}   rear {:5.1} {:5.1}",
             gaps[0] * 1e3,
             gaps[1] * 1e3,
             gaps[2] * 1e3,

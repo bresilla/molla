@@ -17,7 +17,7 @@ pub const SPEC: Spec = Spec {
 };
 
 const SUBSTEPS: usize = 4;
-/// Slow motion: frames per frame of simulated time.
+/// Slow motion: video seconds per simulated second.
 const SLOW: f64 = 3.0;
 const SPEED: f64 = 15.0;
 const SIDESLIP: f64 = 20.0;
@@ -38,7 +38,6 @@ struct Skid {
     world: RigidWorld,
     car: Machine,
     marks: SkidMarks,
-    time: f64,
     start: Vec3,
     worst_angle: f64,
     worst_grip: f64,
@@ -69,7 +68,6 @@ fn build() -> Result<Box<dyn Scene>> {
         world,
         car,
         marks: SkidMarks::default(),
-        time: 0.0,
         start,
         worst_angle: 0.0,
         worst_grip: 0.0,
@@ -104,15 +102,19 @@ impl Skid {
 }
 
 impl Scene for Skid {
+    fn slowdown(&self) -> f64 {
+        SLOW
+    }
+
     fn step(&mut self, dt: f64) -> Result<()> {
-        let h = dt / (SLOW * SUBSTEPS as f64);
+        let h = dt / SUBSTEPS as f64;
         let input = VehicleInput {
             brake: 1.0,
             ..Default::default()
         };
         for _ in 0..SUBSTEPS {
             self.car.vehicle.step(&mut self.world, input, h)?;
-            self.time += h;
+            self.car.track_forces(&self.world, h * SLOW);
         }
         self.marks.record(&self.world, 0.07);
         let [angle, grip] = self.force_alignment()?;
@@ -138,19 +140,20 @@ impl Scene for Skid {
         ];
         car::paint_line(canvas, &path, 0.12, palette::SKY);
         self.marks.draw(canvas, 0.2);
-        self.car.draw(&self.world, canvas, palette::AMBER);
-        self.car.draw_forces(&self.world, canvas, 1.0 / 2500.0);
+        canvas.hero(|canvas| self.car.draw(&self.world, canvas, palette::AMBER));
+        self.car.draw_forces(canvas, 1.0 / 2500.0);
         let v = self.car.velocity(&self.world);
         let travelled = (at - self.start).with_y(0.0).length();
         canvas.text(format!(
-            "slow motion x{SLOW}   t {:5.2} s   speed {:5.2} m/s   yaw rate {:5.2} rad/s",
-            self.time,
-            v.linear.with_y(0.0).length(),
-            v.angular.y
+            "slow motion x{SLOW}   {:5.2} m/s",
+            v.linear.with_y(0.0).length()
         ));
         canvas.text(format!(
-            "slid {travelled:5.2} m (v^2 / 2 mu g {:5.2} m)   worst force angle to sliding {:5.3} deg",
-            SPEED * SPEED / (2.0 * 9.81),
+            "slid {travelled:5.2} m, predicted {:5.2} m",
+            SPEED * SPEED / (2.0 * 9.81)
+        ));
+        canvas.text(format!(
+            "tyre force off its sliding line, largest {:5.3} deg, predicted 0",
             self.worst_angle
         ));
     }

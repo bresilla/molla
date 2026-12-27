@@ -731,6 +731,152 @@ Frequencies, sheltering and the abscission strength scale are calibrated choices
 not apple-leaf measurements; the strength scale reproduces the previous mission's
 shed count.
 
+### [44] Combustion engine simulation
+
+**Ange Yaghi (AngeTheGreat). _Engine Simulator_ [Software, 2022], MIT licence.**
+[Source repository](https://github.com/ange-yaghi/engine-sim)
+(revision `85f7c3b959a908ed5232ede4f1a4ac7eafe6b630`, 2023-01-22) ·
+[Community edition](https://github.com/Engine-Simulator/engine-sim-community-edition) ·
+[Video channel](https://www.youtube.com/@AngeTheGreat/videos).
+Inspiration for Molla's combustion work: engines resolved over crank angle, many
+cylinder layouts from one description, exhaust pulses and engine sound. Videos that
+set the scope of the examples:
+[engine layouts](https://www.youtube.com/watch?v=NBBwva3NZ6o),
+[rotary engine](https://www.youtube.com/watch?v=KdAn2YKry30) and
+[engine editor](https://www.youtube.com/watch?v=82PUQ3Of9JM).
+
+**Claude (Anthropic). _Claude turns calculus into combustion_ [Video].**
+[Video](https://www.youtube.com/watch?v=h3410gcCp50).
+Inspiration for showing the pressure-volume loop live, with its area as the work of
+each cycle.
+
+Reviewed 2026-12-27. Conceptual inspiration only: Molla's gas, combustion and
+mechanism models are written independently from the engineering literature. No source
+code, sound, artwork, interface or engine data is copied.
+
+### [45] Free-floating spacecraft scenes
+
+**Birhanu Fufa, Chen Zhao-Bo, and Ma Wensheng. _Modeling and Simulation of
+Satellite Solar Panel Deployment and Locking_. Information Technology Journal 9(3),
+600–604, 2010.**
+[Full text](https://scialert.net/fulltext/index.php?doi=itj.2010.600.604).
+Panel and yoke sizes and masses and the stiffness of the hinge springs in `solar_array`.
+
+**Changxi Liu, Hao Li, Fengfa Zhang, and Xiaohong Wang. _Improvement on the passive
+method based on dampers for the vibration control of spacecraft solar panels_. Advances
+in Mechanical Engineering 14(3), 2022.** [doi:10.1177/16878132221080596](https://doi.org/10.1177/16878132221080596).
+Reports a first-mode damping ratio of 0.035 for a solar wing with dampers in orbit,
+used for the locked wings in `solar_array`.
+
+**Amit Kamboj et al. _Lessons Learned from In-Orbit Deployment Dynamics of a Large
+Solar Array_. Aerospace Mechanisms Symposium, 2026.**
+[Paper](https://www.esmats.eu/amspapers/pastpapers/pdfs/2026/kamboj.pdf).
+Torque of the synchronising cable loops from the differential turn of neighbouring hinges.
+
+**Yoji Umetani and Kazuya Yoshida. _Resolved Motion Rate Control of Space
+Manipulators with Generalized Jacobian Matrix_. IEEE Transactions on Robotics and
+Automation 5(3), 303–314, 1989.** The idea behind the arm control in `satellite_catch`,
+which counts the motion of the floating station in with that of the hand.
+
+**Achira Boonrath and Eleonora M. Botta. _Validation of Models for Net Deployment and
+Capture Simulation with Experimental Data_. Journal of Spacecraft and Rockets 61(1),
+181–199, 2024.**
+[doi:10.2514/1.A35798](https://doi.org/10.2514/1.A35798).
+Lumped-parameter model of `molla_solvers::cord_net` and the shot speed and angle in
+`debris_net`.
+
+**_Designing Active Tether-Net Systems for Space Debris Capture with Graph-Learning-Aided
+Mixed-Combinatorial Optimization_. arXiv:2605.29021, 2026.**
+[Preprint](https://arxiv.org/abs/2605.29021).
+Axial damping ratio of 0.106 of the net threads in `debris_net`.
+
+**Frank Scholten et al. _The descent and bouncing path of the Hayabusa2 lander MASCOT at
+asteroid (162173) Ryugu_. Astronomy & Astrophysics 632, L3, 2019.**
+[Abstract](https://ui.adsabs.harvard.edu/abs/2019A&A...632L...3S/abstract).
+Minutes of bouncing after the first contact, and the gravitational parameter of the asteroid, behind
+the numbers in `asteroid_bounce`.
+
+**Jens Biele et al. _Experimental Determination of the Structural Coefficient of
+Restitution of a Bouncing Asteroid Lander_. arXiv:1705.00701, 2017.**
+[Preprint](https://arxiv.org/abs/1705.00701).
+
+Reviewed 2026-12-27. Values and equations only; the craft are original designs.
+
+### [46] Engine thermodynamics, burning and losses
+
+**Heywood, J. B. (1988). _Internal Combustion Engine Fundamentals_. McGraw-Hill.**
+Consulted for the zero-dimensional energy balance of the cylinder, isentropic valve
+flow, valve curtain area and the general method of engine cycle analysis.
+
+**Moran, M. J. and Shapiro, H. N. _Fundamentals of Engineering Thermodynamics_. Wiley.**
+Consulted for the air-standard Otto and Diesel cycles that serve as test limits.
+
+**Turns, S. R. _An Introduction to Combustion_. McGraw-Hill.**
+Consulted for chemical equilibrium of combustion products.
+
+**Wiebe, I. I.** Burnt-fraction function of spark-ignition combustion.
+
+**Livengood, J. C. and Wu, P. C. (1955). _Correlation of autoignition phenomena in
+internal combustion engines and rapid compression machines_.** Fifth Symposium
+(International) on Combustion, 347–356. Integral of the ignition delay.
+
+**Hardenberg, H. O. and Hase, F. W. (1979). _An empirical formula for computing the
+pressure rise delay of a fuel from its cetane number and from the relevant parameters
+of direct-injection diesel engines_. SAE 790493.** Diesel ignition delay.
+
+**Watson, N., Pilley, A. D. and Marzouk, M. (1980). _A combustion correlation for
+diesel engine simulation_. SAE 800029.** Premixed and diffusion parts of diesel burning.
+
+**Woschni, G. (1967). SAE 670931** and **Hohenberg, G. F. (1979). SAE 790825.**
+Heat transfer from the gas to the cylinder wall.
+
+**Chen, S. K. and Flynn, P. F. (1965). SAE 650733.** Form of the friction pressure.
+
+The SAE papers were not available in full text: the formulas come from secondary
+literature and general knowledge, not from the papers themselves.
+
+**Smith, G. P. et al. _GRI-Mech 3.0_**, as distributed with
+[Cantera](https://github.com/Cantera/cantera) in `gri30.yaml`. The NASA seven-coefficient
+polynomials of eleven gas molecules are taken from it as numerical data.
+
+**NASA Contractor Report 189129** ([NTRS 19920011408](https://ntrs.nasa.gov/citations/19920011408)).
+Published geometry, port timing, seal leakage and fuel use of a research rotary engine,
+used for comparison.
+
+**Kühlwein, J. (2016). _Driving resistances of light-duty vehicles in Europe: Present
+situation, trends, and scenarios for 2025_. International Council on Clean
+Transportation.** Average drag area of compact cars.
+
+**Bonatesta, F. (2013). _Premixed Combustion in Spark Ignition Engines and the Influence of
+Operating Variables_. In Advances in Internal Combustion Engines and Fuel Technologies,
+InTech.** [doi:10.5772/55495](https://doi.org/10.5772/55495). Engine data, one cylinder
+pressure trace and residual gas fractions, read from its figures and used for comparison.
+
+Molla's implementation is original; no program code is copied from these sources.
+
+### [47] Wheels and cars on deformable ground
+
+**Hu, Y., Fang, Y., Ge, Z., Qu, Z., Zhu, Y., Pradhana, A. and Jiang, C. (2018).
+_A Moving Least Squares Material Point Method with Displacement Discontinuity
+and Two-Way Rigid Body Coupling_. ACM Transactions on Graphics 37(4).**
+[Paper](https://www.math.ucla.edu/~cffjiang/research/mlsmpm/hu2018mlsmpm.pdf).
+The momentum the grid loses at a body is given to the body. Molla passes it on
+once per exchange to a body of a jointed machine, and hands the load of the
+joints back to the body the grains see.
+
+**Yoshida, K. and Ishigami, G. (2004). _Steering Characteristics of a Rigid
+Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
+[doi:10.1109/IROS.2004.1390039](https://doi.org/10.1109/IROS.2004.1390039).
+The side force of a wheel is the shear under it plus the resistance of the
+soil its side pushes away; the `sand_drift` example is checked in that form.
+
+**Wismer, R. D. and Luth, H. J. (1973). _Off-road traction prediction for
+wheeled vehicles_. Journal of Terramechanics 10, 49–61.** Read in Schreiber, M.
+and Kutzbach, H. D. (2008), Research in Agricultural Engineering 54(2), 43–49,
+[PDF](https://rae.agriculturejournals.cz/pdfs/rae/2008/02/02.pdf).
+Pull of a wheel from soil strength, size and load, compared with the
+`mud_stuck` example.
+
 ## Citation and attribution notes
 
 Suggested short attribution:

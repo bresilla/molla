@@ -1,17 +1,19 @@
 use crate::harness::prelude::*;
+use crate::harness::soft::{membrane_energy, plate_energy};
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_sim::{
     BodyFlags, BodyParams, ClothGrid, ClothMaterial, Contacts, Control, Model, ModelBuilder, State,
 };
+use molla_solvers::vbd_air::Air;
 use molla_solvers::{Solver, VbdSolver};
 
 pub const SPEC: Spec = Spec {
     name: "cloth_table",
-    about: "A cotton tablecloth drops on a table that starts to turn, simulated on the GPU",
-    look_for: "the cloth drapes over the edge in many soft round folds, then turns with the table top through friction instead of sliding off or sinking in; no edge stretches past 5%. The cloth is 1.3 m square and 64 by 64 nodes on the GPU VBD, and the round table turns at 0.8 rad/s: cotton at 200 g/m2 with ZOZO PPF's cotton ratios (Cusick drape and ASTM D1388 cantilever fits, Gan, Ly and Steven 1991), an 1100 N/m FEM membrane, Poisson 0.35, plate bending 1.1e-5 N m, a strict 5% stretch cap, Coulomb friction 0.8 on the table and a 0.3 /s drag for air.",
+    about: "A cotton tablecloth drops on a table, falls into folds and turns with it when it starts to spin.",
+    look_for: "the cloth falls, folds over the edge, and its corners swing in under the table and out again, less each time; they still swing when, from 2 s, the table turns at 0.8 rad/s and takes the cloth along through friction instead of letting it slide off or sink in. No edge stretches past 5 %. Nothing pushes the cloth while it falls, so the sum of its motion, height, stretch and bending energy may not rise; with 6 substeps of 12 iterations and no air it rose by about 0.1 J and the hem sprang back up by almost 30 cm. The cloth is 1.3 m square and 64 by 64 nodes on the GPU VBD in 36 substeps of 2 iterations. Cotton at 200 g/m2 with an 1100 N/m membrane, Poisson 0.35 and bending 1.1e-5 N m: values taken from the ZOZO solver, which names Gan, Ly and Steven 1991; we could not find that paper ourselves. Still air resists the cloth with a pressure coefficient of 1.2 across it and friction 0.01 along it. A general damping of 0.3 per second stands in for the friction inside the cloth, which is assumed and not measured. Coulomb friction on the table is 0.8.",
     view: View::Orbit {
-        start: camera([0.0, 0.55, 0.0], 2.6, 0.4, 0.42),
+        start: camera([0.0, 0.5, 0.0], 1.9, 0.4, 0.42),
         rate: 0.03,
     },
     seconds: 10.0,
@@ -28,13 +30,15 @@ const TABLE_Y: f64 = 0.7;
 const SPIN: f64 = 0.8;
 const SPIN_START: f64 = 2.0;
 const FRAME_DT: f64 = 1.0 / 60.0;
-const SUBSTEPS: usize = 6;
+const SUBSTEPS: usize = 36;
+const ITERATIONS: usize = 2;
 const AREAL_DENSITY: f64 = 0.2;
 const THICKNESS: f64 = 5.0e-4;
 const MEMBRANE: f64 = 1100.0;
 const BENDING: f64 = 1.1e-5;
 const STRAIN_LIMIT: f64 = 0.05;
-const AIR: f64 = 0.3;
+/// General damping (1/s).
+const DAMPING: f64 = 0.3;
 
 struct ClothTable {
     engine: Engine,
@@ -51,10 +55,15 @@ struct ClothTable {
     angle: f64,
     time: f64,
     worst_sink: f64,
+    stretch_now: f64,
     worst_stretch: f64,
     edges: Vec<([usize; 2], f64)>,
     corner_angle: f64,
     corner_start: Option<f64>,
+    material: ClothMaterial,
+    /// Lowest energy of the cloth before the table turns, and the largest rise above it (J).
+    lowest_energy: f64,
+    energy_gained: f64,
 }
 
 fn spin_rate(time: f64) -> f64 {
@@ -64,7 +73,7 @@ fn spin_rate(time: f64) -> f64 {
 fn build() -> Result<Box<dyn Scene>> {
     let engine = Engine::new_gpu()?;
     let mut b = ModelBuilder::new();
-    b.set_linear_damping(AIR);
+    b.set_linear_damping(DAMPING);
     let material =
         ClothMaterial::neo_hookean(MEMBRANE / THICKNESS, 0.35, THICKNESS, AREAL_DENSITY)?
             .with_bending(BENDING)
@@ -130,8 +139,9 @@ fn build() -> Result<Box<dyn Scene>> {
     next.upload_to_device(&device, &queue)?;
     control.upload_to_device(&device, &queue)?;
     let solver = VbdSolver::new_gpu(&engine, &model)?
-        .with_iterations(12)
+        .with_iterations(ITERATIONS)
         .with_substeps(SUBSTEPS)
+        .with_air(Air::new(Vec3::ZERO))
         .with_contact_stiffness(2.0e4)
         .with_contact_damping(2.0)
         .with_friction_epsilon(2.0e-3);
@@ -150,10 +160,14 @@ fn build() -> Result<Box<dyn Scene>> {
         angle: 0.0,
         time: 0.0,
         worst_sink: 0.0,
+        stretch_now: 0.0,
         worst_stretch: 0.0,
         edges,
         corner_angle: 0.0,
         corner_start: None,
+        material,
+        lowest_energy: f64::INFINITY,
+        energy_gained: 0.0,
     }))
 }
 
@@ -171,6 +185,22 @@ impl ClothTable {
             Vec3::new(0.0, TABLE_Y, 0.0),
             Quat::from_rotation_y(self.angle),
         )
+    }
+
+    /// Energy of motion, height, stretch and bending of the cloth (J).
+    fn energy(&self) -> Result<f64> {
+        let q = self.state.particle_q.host()?;
+        let v = self.state.particle_qd.host()?;
+        let mass = self.model.particle_mass.host()?;
+        let moving: f64 = q
+            .iter()
+            .zip(v)
+            .zip(mass)
+            .map(|((q, v), m)| m * (0.5 * v.length_squared() + molla_math::GRAVITY * q.y))
+            .sum();
+        Ok(moving
+            + membrane_energy(&self.model, q, &self.material)?
+            + plate_energy(&self.model, q)?)
     }
 
     fn corner_bearing(&self) -> f64 {
@@ -237,8 +267,15 @@ impl Scene for ClothTable {
         let device = self.engine.device().ok_or("no GPU device")?.clone();
         let queue = self.engine.queue().ok_or("no GPU queue")?.clone();
         self.state.particle_q.download(&device, &queue)?;
+        self.state.particle_qd.download(&device, &queue)?;
+        if self.time < SPIN_START {
+            let energy = self.energy()?;
+            self.lowest_energy = self.lowest_energy.min(energy);
+            self.energy_gained = self.energy_gained.max(energy - self.lowest_energy);
+        }
         self.worst_sink = self.worst_sink.max(self.sink());
-        self.worst_stretch = self.worst_stretch.max(self.stretch());
+        self.stretch_now = self.stretch();
+        self.worst_stretch = self.worst_stretch.max(self.stretch_now);
         if self.time >= SPIN_START && self.corner_start.is_none() {
             self.corner_start = Some(self.corner_bearing());
             self.corner_angle = 0.0;
@@ -279,7 +316,11 @@ impl Scene for ClothTable {
         canvas.text(format!("cloth turned    {:8.2} rad", self.corner_angle));
         canvas.text(format!("deepest sink    {:8.1} mm", self.sink() * 1e3));
         canvas.text(format!(
-            "worst stretch   {:8.2} %  cap {:.0} %",
+            "stretch now     {:8.2} %",
+            self.stretch_now * 100.0
+        ));
+        canvas.text(format!(
+            "largest so far  {:8.2} %  cap {:.0} %",
             self.worst_stretch * 100.0,
             STRAIN_LIMIT * 100.0
         ));
@@ -306,6 +347,12 @@ impl Scene for ClothTable {
                 self.worst_stretch * 100.0,
                 STRAIN_LIMIT * 100.0 + 0.5,
                 "%",
+            ),
+            Check::at_most(
+                "energy the falling cloth gains",
+                self.energy_gained,
+                0.02,
+                "J",
             ),
             Check::at_least(
                 "cloth corner turns with the table",

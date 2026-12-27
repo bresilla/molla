@@ -4,11 +4,12 @@ use super::panel::{self, Panel};
 use super::tone;
 use crate::render::draw::{Camera, Surface, Triangle};
 pub use crate::render::studio::tile;
-use crate::render::studio::{self, Floor};
+use crate::render::studio::{self, Floor, Grain};
 use eframe::egui::{self, Align2, Color32, FontId};
 use molla_math::{Quat, Transform, Vec3};
 use std::f64::consts::{PI, TAU};
-use std::sync::LazyLock;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
 pub mod palette {
     use eframe::egui::Color32;
@@ -155,12 +156,16 @@ fn unit_sphere() -> Vec<[Vec3; 3]> {
 #[derive(Default)]
 pub struct Canvas {
     pub triangles: Vec<Triangle>,
+    /// Round grains, drawn as instances.
+    pub grains: Vec<Grain>,
     pub hud: Vec<String>,
     pub panels: Vec<Panel>,
     /// What the camera looks at in place of the target of the scene view; it follows smoothly.
     pub focus: Option<Vec3>,
     /// Number of what `focus` belongs to: a new one passes the camera over to it smoothly.
     pub subject: u32,
+    /// The camera stays exactly with `focus` instead of following it smoothly.
+    pub locked: bool,
     /// Camera for this frame in place of the scene view.
     pub camera: Option<Camera>,
     /// Width of a tile group (m), the same in every frame, in place of the one chosen from
@@ -168,16 +173,88 @@ pub struct Canvas {
     pub tile: Option<f64>,
     /// The scene draws all of its ground itself: leave out the level floor.
     pub relief: bool,
+    /// Ranges of `triangles` that are not the subject: ground, trails, paths and theory.
+    pub notes: Vec<Range<usize>>,
+    /// Ranges of `triangles` that the scene is about.
+    pub heroes: Vec<Range<usize>>,
+    /// Ranges of `grains` that are ground, and those that the scene is about.
+    pub grain_notes: Vec<Range<usize>>,
+    pub grain_heroes: Vec<Range<usize>>,
+    /// Sets of value lines the panel keeps room for, whatever `hud` holds.
+    pub reserved: Vec<Vec<String>>,
+    /// Which of how many averaged moments of its video frame this is.
+    pub moment: Moment,
+    /// Weight of the last video frame in this one.
+    pub afterglow: f64,
+    /// Values and panels of an earlier moment are shown.
+    pub repeats: bool,
+}
+
+/// Place of a drawn moment among those averaged to one video frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl Moment {
+    pub fn last(&self) -> bool {
+        self.index + 1 >= self.count
+    }
 }
 
 impl Canvas {
+    /// Add `line` to the value panel; a negative zero in it shows as zero.
     pub fn text(&mut self, line: impl Into<String>) {
-        self.hud.push(line.into());
+        self.hud.push(plain_zeros(&line.into()));
+    }
+
+    /// Keep room in the value panel for `lines`, the longest ones it will show at a time. They are
+    /// not drawn. Called again, the panel has room for either set.
+    pub fn reserve<S: Into<String>>(&mut self, lines: impl IntoIterator<Item = S>) {
+        self.reserved
+            .push(lines.into_iter().map(Into::into).collect());
+    }
+
+    /// Draw with `draw` ground of the scene's own, which does not count as part of the subject.
+    pub fn ground(&mut self, draw: impl FnOnce(&mut Self)) {
+        let (first, notes) = (self.triangles.len(), self.notes.len());
+        let (first_grain, grain_notes) = (self.grains.len(), self.grain_notes.len());
+        draw(self);
+        self.notes.truncate(notes);
+        self.notes.push(first..self.triangles.len());
+        self.grain_notes.truncate(grain_notes);
+        self.grain_notes.push(first_grain..self.grains.len());
+    }
+
+    /// Draw with `draw` what the scene is about. The framing report then also measures these parts
+    /// alone; without a call it covers only everything drawn.
+    pub fn hero(&mut self, draw: impl FnOnce(&mut Self)) {
+        let (first, heroes) = (self.triangles.len(), self.heroes.len());
+        let (first_grain, grain_heroes) = (self.grains.len(), self.grain_heroes.len());
+        draw(self);
+        self.heroes.truncate(heroes);
+        self.heroes.push(first..self.triangles.len());
+        self.grain_heroes.truncate(grain_heroes);
+        self.grain_heroes.push(first_grain..self.grains.len());
     }
 
     /// Show `panel` beside the 3-D view; with any panel the view takes the left half.
     pub fn panel(&mut self, panel: Panel) {
         self.panels.push(panel);
+    }
+
+    /// [`Self::panel`] that is only made when this picture shows a new one.
+    pub fn panel_with(&mut self, make: impl FnOnce() -> Panel) {
+        if !self.repeats {
+            self.panel(make());
+        }
     }
 
     /// Field-by-field copy of the frame.
@@ -197,9 +274,19 @@ impl Canvas {
             panels: self.panels.clone(),
             focus: self.focus,
             subject: self.subject,
+            locked: self.locked,
             camera: self.camera,
             tile: self.tile,
             relief: self.relief,
+            notes: self.notes.clone(),
+            heroes: self.heroes.clone(),
+            grains: self.grains.clone(),
+            grain_notes: self.grain_notes.clone(),
+            grain_heroes: self.grain_heroes.clone(),
+            reserved: self.reserved.clone(),
+            moment: self.moment,
+            afterglow: self.afterglow,
+            repeats: self.repeats,
         }
     }
 
@@ -428,13 +515,15 @@ impl Canvas {
         self.surface(&points, &triangles, color);
     }
 
-    /// Thin tube through a polyline.
+    /// Thin tube through a polyline: a line that does not count as part of the subject.
     pub fn polyline(&mut self, points: &[Vec3], radius: f64, color: Color32) {
+        let first = self.triangles.len();
         for pair in points.windows(2) {
             if (pair[1] - pair[0]).length() > 1e-9 {
                 self.cylinder(pair[0], pair[1], radius, color);
             }
         }
+        self.notes.push(first..self.triangles.len());
     }
 }
 
@@ -471,10 +560,12 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 101] = [
+const TITLES: [(&str, &str); 115] = [
     ("ag_spray", "Orchard spraying"),
+    ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
-    ("arm_swarm", "100 arms"),
+    ("arm_swarm", "Twelve arms practise"),
+    ("asteroid_bounce", "Bouncing on an asteroid"),
     ("bale_loader", "Stacking straw bales"),
     ("boat_waves", "Boat in waves"),
     ("brick_wall", "Wrecking ball and loose bricks"),
@@ -490,6 +581,7 @@ const TITLES: [(&str, &str); 101] = [
     ("car_converter", "Automatic gearbox"),
     ("cargo_bridge_gpu", "Cargo bridge on the GPU"),
     ("cartpole", "Cart and pole"),
+    ("cardan_shafts", "Shaft with two joints"),
     ("chain_stairs", "Chain down the stairs"),
     ("cloth_snap", "Cloth stopping fast patches"),
     ("cloth_swing", "Two swinging ribbons"),
@@ -498,14 +590,22 @@ const TITLES: [(&str, &str); 101] = [
     ("convex_pile", "Pile of odd shapes"),
     ("cord_fringe", "A fringe of 90 cords"),
     ("dam_break_boxes", "Dam break with crates"),
+    ("debris_net", "Net for space junk"),
     ("depth_to_mesh", "From depth images to a 3D surface"),
+    ("diesel_pto", "Diesel engine under load"),
     ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),
     ("drone_orchard", "Drone over an orchard"),
     ("drone_payload", "Drone with a swinging load"),
+    ("engine_cycle", "Inside a petrol engine"),
+    ("engine_layouts", "Six engines, one speed"),
+    ("engine_rotary", "Inside a rotary engine"),
     ("flags", "Three flags in a gusting breeze"),
+    ("flyball_governor", "Governor that keeps the speed"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
     ("four_bar", "Four-bar linkage"),
+    ("fuel_to_wheels", "From fuel to wheels"),
+    ("grain_trailer", "Filling a trailer level"),
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),
     ("hexapod_terrain", "Six-legged robot on rough ground"),
@@ -536,6 +636,7 @@ const TITLES: [(&str, &str); 101] = [
     ("sand_castle", "Dry and damp castles"),
     ("sand_collapse", "Falling column"),
     ("sand_collapse_gate", "Lifting gate"),
+    ("sand_drift", "Car sliding sideways in sand"),
     ("sand_excavator", "Digger bucket in sand"),
     ("sand_field", "Car on sand"),
     ("sand_footprint", "Shoe print"),
@@ -550,6 +651,7 @@ const TITLES: [(&str, &str); 101] = [
     ("sand_stamp", "Stamp in dry and damp sand"),
     ("sand_wheel_braked", "Braked wheel in sand"),
     ("sand_wheel_heavy", "Heavy wheel in sand"),
+    ("satellite_catch", "Catching a satellite"),
     ("sensor_field", "A rover watches soft things move"),
     ("sensor_rover", "A rover watches falling objects"),
     ("sensor_wall", "One moment in six pictures"),
@@ -558,6 +660,7 @@ const TITLES: [(&str, &str); 101] = [
     ("slosh_tank", "Sloshing tanks"),
     ("soft_drop", "Soft cubes"),
     ("soft_field_ruts", "Tracks in soft sand"),
+    ("solar_array", "Unfolding solar wings"),
     ("sonar_seabed", "Mapping the seabed with sound"),
     ("sonar_survey", "Underwater robot with sonar"),
     ("suspension_course", "Bumpy course and a jump"),
@@ -597,29 +700,64 @@ pub fn plain_title(name: &str) -> String {
     words.join(" ")
 }
 
-/// Text lines on a translucent rounded card with one corner at `corner`, wrapped to `width`.
-fn card(
-    painter: &egui::Painter,
-    corner: egui::Pos2,
-    anchor: Align2,
-    width: f32,
-    lines: Vec<(&str, FontId, Color32)>,
-) -> egui::Rect {
-    const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
-    const GAP: f32 = 5.0;
+/// `line` with a space in place of the minus sign of every number that shows as zero.
+fn plain_zeros(line: &str) -> String {
+    let mut before = ' ';
+    line.char_indices()
+        .map(|(i, c)| {
+            let digits = |c: char| c.is_ascii_digit() || c == '.';
+            let number = line[i + c.len_utf8()..].split(|c| !digits(c)).next();
+            let zero = number
+                .is_some_and(|n| n.starts_with('0') && n.chars().all(|c| !matches!(c, '1'..='9')));
+            let sign = c == '-' && !before.is_alphanumeric();
+            before = c;
+            if sign && zero { ' ' } else { c }
+        })
+        .collect()
+}
+
+/// `value` in `width` characters, or a dash in its place until there is one.
+pub fn reading(value: Option<f64>, width: usize, decimals: usize) -> String {
+    match value {
+        Some(value) => format!("{value:width$.decimals$}"),
+        None => format!("{:>width$}", "-"),
+    }
+}
+
+/// Laid-out lines with their colours, and the size of a card around them.
+type Lines = (Vec<(Arc<egui::Galley>, Color32)>, egui::Vec2);
+
+/// Space around the lines of a card and between them.
+const PAD: egui::Vec2 = egui::vec2(20.0, 14.0);
+const GAP: f32 = 5.0;
+
+/// Lines wrapped to a card of `width`.
+fn lay(painter: &egui::Painter, width: f32, lines: &[(&str, FontId, Color32)]) -> Lines {
     let lines: Vec<_> = lines
-        .into_iter()
+        .iter()
         .map(|(text, font, colour)| {
+            let wrap = width - 2.0 * PAD.x;
             (
-                painter.layout(text.to_string(), font, colour, width - 2.0 * PAD.x),
-                colour,
+                painter.layout(text.to_string(), font.clone(), *colour, wrap),
+                *colour,
             )
         })
         .collect();
     let size = lines.iter().fold(egui::vec2(0.0, -GAP), |size, (line, _)| {
         egui::vec2(size.x.max(line.size().x), size.y + line.size().y + GAP)
     });
-    let rect = anchor.anchor_size(corner, size + 2.0 * PAD);
+    (lines, size + 2.0 * PAD)
+}
+
+/// Lines on a translucent rounded card of at least the size `least`, one corner at `corner`.
+fn card(
+    painter: &egui::Painter,
+    corner: egui::Pos2,
+    anchor: Align2,
+    (lines, size): Lines,
+    least: egui::Vec2,
+) -> egui::Rect {
+    let rect = anchor.anchor_size(corner, size.max(least));
     let [r, g, b, _] = CARD.to_array();
     painter.rect_filled(rect, 12.0, Color32::from_rgba_unmultiplied(r, g, b, 196));
     let mut at = rect.min + PAD;
@@ -655,6 +793,76 @@ fn hud_size(painter: &egui::Painter, lines: &[String], width: f32) -> f32 {
     fitted.max(16.0)
 }
 
+/// Texts over the pictures of one run: the title box and the value panel, which keeps the largest
+/// size and the smallest letters it has had.
+pub struct Caption {
+    title: String,
+    about: String,
+    size: egui::Vec2,
+    letters: f32,
+}
+
+impl Caption {
+    pub fn new(title: impl Into<String>, about: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            about: about.into(),
+            size: egui::Vec2::ZERO,
+            letters: f32::INFINITY,
+        }
+    }
+
+    /// Width and height of the value panel so far (px).
+    pub fn panel_size(&self) -> [f32; 2] {
+        self.size.into()
+    }
+
+    /// Title box at the top left and the value panel with `hud` at the bottom left, up to `share`
+    /// of the width of `view`. The panel has room for each of the `reserved` sets of lines.
+    fn paint(
+        &mut self,
+        painter: &egui::Painter,
+        view: egui::Rect,
+        hud: &[String],
+        reserved: &[Vec<String>],
+        share: f32,
+    ) -> Vec<egui::Rect> {
+        let width = (view.width() - 2.0 * MARGIN) * share;
+        let inner = view.shrink(MARGIN);
+        let mut texts = vec![(self.title.as_str(), FontId::proportional(42.0), TITLE_TEXT)];
+        if !self.about.is_empty() {
+            texts.push((self.about.as_str(), FontId::proportional(22.0), BODY_TEXT));
+        }
+        let texts = lay(painter, width, &texts);
+        let top = card(
+            painter,
+            inner.left_top(),
+            Align2::LEFT_TOP,
+            texts,
+            egui::Vec2::ZERO,
+        );
+        if hud.is_empty() {
+            return vec![top];
+        }
+        let sets = || reserved.iter().map(Vec::as_slice).chain([hud]);
+        self.letters = sets()
+            .map(|set| hud_size(painter, set, width))
+            .fold(self.letters, f32::min);
+        let values = |set: &[String]| {
+            let font = FontId::monospace(self.letters);
+            let lines: Vec<_> = set
+                .iter()
+                .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
+                .collect();
+            lay(painter, width, &lines)
+        };
+        self.size = sets().fold(self.size, |size, set| size.max(values(set).1));
+        let corner = inner.left_bottom();
+        let panel = card(painter, corner, Align2::LEFT_BOTTOM, values(hud), self.size);
+        vec![top, panel]
+    }
+}
+
 /// Light and ground scale of a whole run.
 #[derive(Clone, Copy)]
 pub struct Studio {
@@ -678,8 +886,7 @@ impl Studio {
 /// title box and the value panel.
 pub fn paint(
     ui: &mut egui::Ui,
-    title: &str,
-    about: &str,
+    caption: &mut Caption,
     camera: &Camera,
     canvas: Canvas,
     time: f64,
@@ -703,17 +910,17 @@ pub fn paint(
         origin: Vec3::ZERO,
         level: !canvas.relief,
     };
-    studio::paint_lit(
+    studio::paint_grains(
         &painter,
         camera,
         view,
         canvas.triangles,
+        canvas.grains,
         setup.sun,
         Some(floor),
-        0,
     );
     if let Some(area) = panels {
-        let boxes = boxes(&painter, view, title, about, &canvas.hud, 1.0);
+        let boxes = caption.paint(&painter, view, &canvas.hud, &canvas.reserved, 1.0);
         panel::paint(ui, &painter, &canvas.panels, area);
         painter.text(
             rect.right_bottom() + egui::vec2(-MARGIN, -18.0),
@@ -724,7 +931,7 @@ pub fn paint(
         );
         boxes
     } else {
-        overlay(&painter, rect, title, about, &canvas.hud, time)
+        overlay(&painter, rect, caption, &canvas.hud, &canvas.reserved, time)
     }
 }
 
@@ -736,48 +943,24 @@ fn clock(time: f64) -> String {
 pub fn overlay(
     painter: &egui::Painter,
     view: egui::Rect,
-    title: &str,
-    about: &str,
+    caption: &mut Caption,
     hud: &[String],
+    reserved: &[Vec<String>],
     time: f64,
 ) -> Vec<egui::Rect> {
-    let boxes = boxes(painter, view, title, about, hud, 0.72);
+    let boxes = caption.paint(painter, view, hud, reserved, 0.72);
     let clock = clock(time);
-    let line = vec![(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
+    let line = [(clock.as_str(), FontId::monospace(20.0), BODY_TEXT)];
+    let line = lay(painter, view.width(), &line);
     let corner = view.shrink(MARGIN).right_bottom();
-    card(painter, corner, Align2::RIGHT_BOTTOM, view.width(), line);
+    card(
+        painter,
+        corner,
+        Align2::RIGHT_BOTTOM,
+        line,
+        egui::Vec2::ZERO,
+    );
     boxes
-}
-
-/// Title box at the top left and value panel at the bottom left, up to `share` of the width.
-fn boxes(
-    painter: &egui::Painter,
-    view: egui::Rect,
-    title: &str,
-    about: &str,
-    hud: &[String],
-    share: f32,
-) -> Vec<egui::Rect> {
-    let width = (view.width() - 2.0 * MARGIN) * share;
-    let inner = view.shrink(MARGIN);
-    let mut caption = vec![(title, FontId::proportional(42.0), TITLE_TEXT)];
-    if !about.is_empty() {
-        caption.push((about, FontId::proportional(22.0), BODY_TEXT));
-    }
-    let top = card(painter, inner.left_top(), Align2::LEFT_TOP, width, caption);
-    if hud.is_empty() {
-        return vec![top];
-    }
-    let font = FontId::monospace(hud_size(painter, hud, width));
-    let lines = hud
-        .iter()
-        .map(|line| (line.as_str(), font.clone(), HUD_TEXT))
-        .collect();
-    let corner = inner.left_bottom();
-    vec![
-        top,
-        card(painter, corner, Align2::LEFT_BOTTOM, width, lines),
-    ]
 }
 
 #[cfg(test)]
@@ -798,6 +981,89 @@ mod tests {
         assert_eq!(line_size(5), 23.0);
         assert_eq!(line_size(9), 17.0);
         assert_eq!(line_size(30), 16.0);
+    }
+
+    /// Value panels painted one after the other for `frames` of lines, with room for `reserved`.
+    fn panels(frames: &[Vec<String>], reserved: &[Vec<String>]) -> Vec<(egui::Rect, f32)> {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1920.0, 1080.0));
+        let input = || egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        let mut caption = Caption::new("Title", "What it shows");
+        let mut out = Vec::new();
+        for hud in frames {
+            let mut boxes = Vec::new();
+            let _ = ctx.run_ui(input(), |ui| {
+                boxes = caption.paint(ui.painter(), screen, hud, reserved, 0.72);
+            });
+            out.push((boxes[1], caption.letters));
+        }
+        out
+    }
+
+    fn lines(widths: &[usize]) -> Vec<String> {
+        widths.iter().map(|n| "x".repeat(*n)).collect()
+    }
+
+    #[test]
+    fn a_zero_has_no_minus_sign() {
+        let mut canvas = Canvas::default();
+        for (line, shown) in [
+            ("roll   -0.0 deg", "roll    0.0 deg"),
+            (
+                "front   -0   +3  (-0.00 to -0.05)",
+                "front    0   +3  ( 0.00 to -0.05)",
+            ),
+            (
+                "drift 1.0e-05, 2-0, -10, - kg",
+                "drift 1.0e-05, 2-0, -10, - kg",
+            ),
+        ] {
+            canvas.text(line);
+            assert_eq!(canvas.hud.last().unwrap(), shown);
+        }
+    }
+
+    #[test]
+    fn a_reading_is_as_wide_without_a_value_as_with_one() {
+        assert_eq!(reading(Some(-1.25), 6, 1), "  -1.2");
+        assert_eq!(reading(None, 6, 1), "     -");
+    }
+
+    #[test]
+    fn the_value_panel_never_shrinks_and_its_letters_never_grow() {
+        let frames: Vec<_> = [
+            &[20, 30][..],
+            &[45],
+            &[12, 12, 12, 12],
+            &[10],
+            &[130, 20],
+            &[30, 30, 30, 30, 30, 30, 30, 30],
+            &[5],
+        ]
+        .map(lines)
+        .into();
+        let shown = panels(&frames, &[]);
+        for pair in shown.windows(2) {
+            let [(before, big), (after, small)] = [pair[0], pair[1]];
+            assert!(after.width() >= before.width(), "{before:?} {after:?}");
+            assert!(after.height() >= before.height(), "{before:?} {after:?}");
+            assert_eq!(after.left_bottom(), before.left_bottom());
+            assert!(small <= big, "{small} {big}");
+        }
+        let [first, longest, last] = [0, 4, 6].map(|i| shown[i]);
+        assert!(longest.0.width() > first.0.width() && longest.1 < first.1);
+        assert_eq!(last, shown[5]);
+    }
+
+    #[test]
+    fn a_panel_with_reserved_lines_keeps_its_size_from_the_start() {
+        let frames = [&[10][..], &[60, 20, 20], &[25, 40]].map(lines);
+        let shown = panels(&frames, &[lines(&[60, 0, 0])]);
+        assert!(shown.iter().all(|p| *p == shown[0]), "{shown:?}");
+        assert_eq!(shown[0], panels(&frames[1..2], &[])[0]);
     }
 
     fn outward(canvas: &Canvas, centre: Vec3) -> bool {

@@ -1,7 +1,7 @@
 //! Live playback of a scene in a window: the same frames `record` writes, stepped in real time.
 
 use super::follow::Operator;
-use super::look::{self, Canvas, Studio};
+use super::look::{self, Canvas, Caption, Studio};
 use super::{Result, Scene, Spec};
 use crate::render::draw::Camera;
 use crate::render::{studio, video_capture::FPS};
@@ -19,6 +19,7 @@ struct Player {
     last: Instant,
     owed: f64,
     setup: Studio,
+    caption: Caption,
     operator: Operator,
     /// Camera of the last simulated frame, and its picture until it has been shown.
     camera: Camera,
@@ -39,6 +40,7 @@ impl Player {
             spec,
             scene,
             setup: Studio::for_view(&view),
+            caption: caption(spec),
             time: 0.0,
             clock: 0.0,
             paused: false,
@@ -59,6 +61,7 @@ impl Player {
                 self.clock = 0.0;
                 self.error = None;
                 self.operator = Operator::default();
+                self.caption = caption(self.spec);
                 self.shoot();
             }
             Err(error) => self.error = Some(error.to_string()),
@@ -86,15 +89,22 @@ impl Player {
         while self.owed >= dt {
             self.owed -= dt;
             let step = dt / self.scene.slowdown();
-            if let Err(error) = self.scene.step(step) {
-                self.error = Some(error.to_string());
-                return;
+            let moments = self.scene.moments().max(1);
+            for _ in 0..moments {
+                if let Err(error) = self.scene.step(step / moments as f64) {
+                    self.error = Some(error.to_string());
+                    return;
+                }
             }
             self.time += dt;
             self.clock += step;
             self.shoot();
         }
     }
+}
+
+fn caption(spec: &Spec) -> Caption {
+    Caption::new(look::plain_title(spec.name), spec.about)
 }
 
 impl eframe::App for Player {
@@ -122,8 +132,7 @@ impl eframe::App for Player {
             .show_inside(ui, |ui| {
                 look::paint(
                     ui,
-                    &look::plain_title(self.spec.name),
-                    self.spec.about,
+                    &mut self.caption,
                     &self.camera,
                     canvas,
                     self.clock,

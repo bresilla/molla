@@ -1,7 +1,9 @@
+use super::marks::{Marks, Recent};
 use super::props::{car_trim, lanes};
 use super::solids::{nearest, solids};
 use crate::harness::prelude::*;
 use crate::harness::sheet::{Area, Sheet};
+use crate::harness::tone;
 use molla_core::BodyId;
 use molla_sensors::echo::{Echo, EchoSurfaces, MaterialClass, Wave};
 use molla_sensors::radar::{Radar, RadarDetection, RadarSpec};
@@ -11,11 +13,11 @@ use std::f64::consts::PI;
 
 pub const SPEC: Spec = Spec {
     name: "radar_vs_lidar",
-    about: "One mast carries a 16-beam LiDAR and a 77 GHz radar: each misses what the other sees.",
-    look_for: "the LiDAR draws sharp outlines but no speed, and its beams pass above and below the steel cable; the radar gives the speed of the car and the walker and catches the cable, but smears angles and loses the steel sheet that leans back and mirrors its waves into the sky.",
+    about: "One mast carries a laser scanner and a radar: each misses what the other sees.",
+    look_for: "the laser scanner draws sharp outlines but no speed, and its beams pass above and below the steel cable; the radar gives the speed of the car and the walker and catches the cable, but smears angles and loses the steel sheet that leans back and mirrors its waves into the sky; most diamonds that stand on no object are echoes of the rough ground alone, some appear only while the walker and the ground echo at the same distance and speed, and a few only with the noise of the receiver; a diamond grows over five sweeps and shrinks again once its echo is gone, and the table shows a thing as seen while it was found in at least 3 of the last 5 sweeps.",
     view: View::Orbit {
-        start: camera([13.5, 0.6, 1.5], 28.0, -0.95, 0.5),
-        rate: 0.03,
+        start: camera([8.0, 0.6, 4.0], 29.0, -1.25, 0.5),
+        rate: 0.015,
     },
     seconds: 14.0,
     limits: Limits::DEFAULT,
@@ -43,7 +45,9 @@ struct Target {
     half: Vec3,
     lidar: usize,
     radar: usize,
-    now: (bool, Option<f64>),
+    /// Memory of laser and radar for the table, and the radar's newest speed.
+    recent: [Recent; 2],
+    speed: f64,
 }
 
 struct Duel {
@@ -58,6 +62,8 @@ struct Duel {
     frames: u32,
     points: Vec<(Vec3, Option<usize>)>,
     detections: Vec<RadarDetection>,
+    /// The radar points as drawn.
+    marks: Marks,
     range_error: f64,
     speed_error: (f64, usize),
     walker_error: (f64, usize),
@@ -174,7 +180,8 @@ fn build() -> Result<Box<dyn Scene>> {
             half,
             lidar: 0,
             radar: 0,
-            now: (false, None),
+            recent: Default::default(),
+            speed: 0.0,
         });
     }
     let spec = RadarSpec {
@@ -199,6 +206,7 @@ fn build() -> Result<Box<dyn Scene>> {
         frames: 0,
         points: Vec::new(),
         detections: Vec::new(),
+        marks: Marks::default(),
         range_error: 0.0,
         speed_error: (0.0, 0),
         walker_error: (0.0, 0),
@@ -220,6 +228,10 @@ fn speed_colour(v: f64) -> Color32 {
     } else {
         palette::mix(palette::STEEL, palette::CORAL, (t * 2.0).min(1.0))
     }
+}
+
+fn on_chart(colour: Color32) -> Color32 {
+    tone::readable(colour, tone::GROUND, tone::LINE)
 }
 
 impl Duel {
@@ -277,6 +289,10 @@ impl Duel {
             .radar
             .scan(&mut rays, radar_pose(), BodyId::NONE, &self.surfaces)?;
         self.detections = frame.detections;
+        let pose = radar_pose();
+        let points = self.detections.iter();
+        self.marks
+            .sweep(points.map(|d| (pose.transform_point(d.position), d.radial_velocity)));
         self.frames += 1;
         for i in 0..self.targets.len() {
             let seen = self
@@ -287,7 +303,14 @@ impl Duel {
                 self.compare_speed(i, &d);
             }
             let target = &mut self.targets[i];
-            target.now = (hits[i] >= 3, speed);
+            for (recent, found) in target
+                .recent
+                .iter_mut()
+                .zip([hits[i] >= 3, speed.is_some()])
+            {
+                recent.push(found);
+            }
+            target.speed = speed.unwrap_or(target.speed);
             target.lidar += usize::from(hits[i] >= 3);
             target.radar += usize::from(speed.is_some());
         }
@@ -356,18 +379,18 @@ impl Duel {
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
         let dim = Color32::from_rgb(128, 140, 160);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
         let (w, h) = (452, 600);
-        let scale = h as f64 / 26.0;
+        let scale = h as f64 / 28.5;
         for side in 0..2 {
             let area = Area(side * (w + 12), 0, w, h);
             let at = |p: Vec3| {
                 (
                     area.0 as f64 + 0.5 * w as f64 + p.z * scale,
-                    h as f64 - (p.x + 0.5) * scale - 4.0,
+                    h as f64 - (p.x - 2.5) * scale - 4.0,
                 )
             };
-            sheet.fill(area, Color32::from_rgb(12, 17, 26));
+            sheet.fill(area, tone::GROUND);
             for ring in 1..5 {
                 let r = 6.0 * f64::from(ring);
                 let arc: Vec<Vec3> = (0..=40)
@@ -375,13 +398,7 @@ impl Duel {
                     .map(|a| Vec3::new(a.cos(), 0.0, a.sin()) * r)
                     .collect();
                 for pair in arc.windows(2) {
-                    sheet.line(
-                        area,
-                        at(pair[0]),
-                        at(pair[1]),
-                        1.0,
-                        Color32::from_rgb(40, 50, 66),
-                    );
+                    sheet.line(area, at(pair[0]), at(pair[1]), 1.0, tone::GRID);
                 }
             }
 
@@ -424,23 +441,26 @@ impl Duel {
             // Measurements
             if side == 0 {
                 for (p, target) in &self.points {
-                    let colour =
-                        target.map_or(Color32::from_rgb(58, 74, 100), |i| self.targets[i].colour);
+                    let colour = target.map_or(tone::FRAME, |i| on_chart(self.targets[i].colour));
                     let (x, y) = at(*p);
                     let size = if target.is_some() { 3.0 } else { 1.5 };
                     sheet.line(area, (x - 0.5 * size, y), (x + 0.5 * size, y), size, colour);
                 }
             } else {
-                for d in &self.detections {
-                    let p = radar_pose().transform_point(d.position);
-                    let colour = speed_colour(d.radial_velocity);
+                for mark in self.marks.iter() {
+                    let (p, half) = (mark.at, 4.0 * mark.size());
+                    let colour = on_chart(speed_colour(mark.speed));
                     let (x, y) = at(p);
-                    sheet.line(area, (x - 4.0, y), (x + 4.0, y), 8.0, colour);
-                    let ahead = (p - RADAR_AT).with_y(0.0).normalize() * (0.6 * d.radial_velocity);
+                    sheet.line(area, (x - half, y), (x + half, y), 2.0 * half, colour);
+                    let ahead = (p - RADAR_AT).with_y(0.0).normalize() * (0.6 * mark.speed);
                     sheet.line(area, (x, y), at(p + ahead), 2.0, colour);
                 }
             }
-            let title = ["LiDAR, coloured by object", "radar, coloured by speed"][side];
+            let title = [
+                "laser scanner, coloured by object",
+                "radar, coloured by speed",
+            ][side];
+            sheet.fill(Area(area.0, 0, w, 36), tone::GROUND);
             sheet.text(area.0 + 12, 10, title, ink);
         }
 
@@ -448,7 +468,7 @@ impl Duel {
         let top = 624;
         for (x, name) in [
             (12, "object"),
-            (300, "LiDAR sees"),
+            (300, "laser sees"),
             (520, "radar sees"),
             (740, "radar speed"),
         ] {
@@ -458,19 +478,28 @@ impl Duel {
             let y = top + 44 + 54 * i;
             sheet.text(12, y, target.name, target.colour);
             for (x, count, now) in [
-                (300, target.lidar, target.now.0),
-                (520, target.radar, target.now.1.is_some()),
+                (300, target.lidar, target.recent[0].held()),
+                (520, target.radar, target.recent[1].held()),
             ] {
                 let share = self.share(count);
-                let colour = if now { palette::LIME } else { palette::BRICK };
-                sheet.text(x, y, format!("{share:3.0} %"), if now { ink } else { dim });
-                sheet.fill(Area(x + 68, y + 4, 110, 16), Color32::from_rgb(30, 38, 50));
+                let never = share < 0.5;
+                let (colour, digits) = match (never, now) {
+                    (true, _) => (palette::BRICK, palette::BRICK),
+                    (false, true) => (palette::LIME, ink),
+                    (false, false) => (palette::LIME, dim),
+                };
+                sheet.text(x, y, format!("{share:3.0} %"), digits);
+                sheet.fill(Area(x + 76, y + 5, 110, 16), tone::GRID);
                 sheet.fill(
-                    Area(x + 68, y + 4, ((1.1 * share) as usize).max(1), 16),
+                    Area(x + 76, y + 5, ((1.1 * share) as usize).max(4), 16),
                     colour,
                 );
             }
-            let speed = target.now.1.map_or("-".into(), |v| format!("{v:+5.2} m/s"));
+            let speed = if target.recent[1].held() {
+                format!("{:+5.2} m/s", (100.0 * target.speed).round() / 100.0 + 0.0)
+            } else {
+                "-".into()
+            };
             sheet.text(740, y, speed, ink);
         }
         sheet.into_panel("the same instant through both sensors")
@@ -543,19 +572,16 @@ impl Scene for Duel {
         for (p, _) in self.points.iter().filter(|p| p.1.is_none()).step_by(3) {
             canvas.spark(*p, 0.03, still);
         }
-        for d in &self.detections {
-            let p = radar_pose().transform_point(d.position).with_y(RADAR_AT.y);
-            canvas.spark(p, 0.24, speed_colour(d.radial_velocity));
+        for mark in self.marks.iter() {
+            let p = mark.at.with_y(RADAR_AT.y);
+            canvas.spark(p, 0.24 * mark.size(), speed_colour(mark.speed));
         }
-        canvas.text(format!("LiDAR  {:5} points (green)", self.points.len()));
+        canvas.text(format!("laser  {:5} points (green)", self.points.len()));
         canvas.text(format!(
-            "radar  {:5} detections (diamonds)",
+            "radar  {:5} points (diamonds)",
             self.detections.len()
         ));
-        canvas.text(format!(
-            "car speed error  {:.2} m/s rms",
-            rms(self.speed_error)
-        ));
+        canvas.text("diamond on no object: mostly ground echo");
         canvas.panel(self.sheet());
     }
 

@@ -12,3 +12,8 @@ workspace = true
 
 [dependencies]
 molla-math = { path = "../molla-math" }
+molla-combustion = { path = "../molla-combustion", optional = true }
+
+[features]
+# Engines that are simulated from the combustion in their cylinders.
+combustion = ["dep:molla-combustion"]

@@ -6,7 +6,8 @@ use molla_solvers::track_forces::TrackDesc;
 use molla_solvers::tracked::{SteeringDrive, TrackedInput, TrackedVehicle};
 use molla_vehicle::track::{TrackMaterial, TrackMotor};
 use molla_vehicle::{
-    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, Gear, Gearbox, TorqueCurve,
+    Clutch, Coupling, DiffNode, Differential, Driveline, Engine, EngineModel, Gear, Gearbox,
+    TorqueCurve,
 };
 
 const DT: Real = 1.0 / 120.0;
@@ -37,13 +38,13 @@ fn weight() -> Real {
 
 fn driveline() -> Driveline {
     Driveline {
-        engine: Engine {
+        engine: EngineModel::Curve(Engine {
             curve: TorqueCurve::new(vec![[0.0, 400.0], [130.0, 800.0], [240.0, 650.0]]).unwrap(),
             inertia: 1.2,
             idle: 85.0,
             redline: 240.0,
             drag: 0.4,
-        },
+        }),
         coupling: Coupling::Clutch(Clutch {
             stiffness: CLUTCH,
             capacity: 1600.0,
@@ -434,7 +435,7 @@ fn drawbar_pull(gear: usize, material: TrackMaterial) -> Pull {
             mean += pull * DT / window;
             let r = m.vehicle.readout();
             spin += r[0].spin * DT / window;
-            let state = m.vehicle.powertrain.as_ref().unwrap().state;
+            let state = &m.vehicle.powertrain.as_ref().unwrap().state;
             clutch.push(state.clutch_torque);
             let ratio = FORWARD[gear - 1] * FINAL_DRIVE;
             slip += (state.engine_speed - ratio * (r[0].spin + r[1].spin) / 2.0) * DT / window;

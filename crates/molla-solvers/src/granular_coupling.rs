@@ -5,6 +5,11 @@
 //! the grains, so contact is resolved at the medium substep. The mean load the
 //! medium put on each proxy then acts on its rigid body as an added wrench
 //! while the rigid world advances over the same interval.
+//!
+//! During an exchange a proxy also carries what the rest of the rigid world
+//! (joints, motors, contacts) put on its body over the exchange before, found
+//! from the change of the body's twist. Under a steady medium load the proxy
+//! then moves as its body does, however much weight rests on it.
 
 use crate::rigid_world::RigidWorld;
 use molla_core::{Error, Result};
@@ -55,6 +60,8 @@ pub struct GranularCoupling {
     links: Vec<GranularLink>,
     proxies: Vec<BodyId>,
     loads: Vec<GranularLoad>,
+    /// Load of the rigid world on each proxy over the last exchange, about its collider centre.
+    carried: Vec<GranularLoad>,
     exchanges: u32,
 }
 
@@ -102,14 +109,17 @@ impl GranularCoupling {
             let mass = rigid.scene.body_mass_properties(link.body)?;
             let r = principal_in(link.local.rotation, mass.inertia);
             let (pose, linear, angular) = link_motion(rigid, link)?;
-            let body = Body::new(collider(link, pose, linear, angular), mass.mass as f32, r);
+            let body =
+                Body::new(collider(link, pose, linear, angular), mass.mass as f32, r).unconfined();
             proxies.push(sand.add_body(body)?);
         }
         let loads = vec![GranularLoad::default(); links.len()];
+        let carried = loads.clone();
         Ok(Self {
             links,
             proxies,
             loads,
+            carried,
             exchanges,
         })
     }
@@ -137,13 +147,18 @@ impl GranularCoupling {
         }
         let h = dt / f64::from(self.exchanges);
         let mut sums = vec![GranularLoad::default(); self.links.len()];
+        let gravity = vec3(sand.config().gravity);
         for _ in 0..self.exchanges {
-            for (link, &id) in self.links.iter().zip(&self.proxies) {
+            let mut before = Vec::with_capacity(self.links.len());
+            for ((link, &id), carried) in self.links.iter().zip(&self.proxies).zip(&self.carried) {
                 let (pose, linear, angular) = link_motion(rigid, link)?;
                 let proxy = sand
                     .body_mut(id)
                     .ok_or_else(|| Error::Solver("missing granular proxy".into()))?;
                 proxy.collider = collider(link, pose, linear, angular);
+                proxy.applied_force = f32x3(carried.force);
+                proxy.applied_torque = f32x3(carried.torque);
+                before.push((linear, angular));
             }
             sand.step(h as f32)?;
             let mut applied = Vec::with_capacity(self.links.len());
@@ -167,10 +182,37 @@ impl GranularCoupling {
                 rigid.scene.add_body_wrench_with_wake(body, undo, false)?;
             }
             stepped?;
+            for (i, (link, &id)) in self.links.iter().zip(&self.proxies).enumerate() {
+                self.carried[i] = carried_load(rigid, sand, link, id, before[i], gravity, h)?;
+            }
         }
         self.loads = sums;
         Ok(())
     }
+}
+
+/// Load besides gravity and the medium that takes a proxy from the twist `before` to the one its
+/// body has after an exchange of `h`.
+fn carried_load(
+    rigid: &RigidWorld,
+    sand: &GranularWorld,
+    link: &GranularLink,
+    id: BodyId,
+    before: (Vec3, Vec3),
+    gravity: Vec3,
+    h: f64,
+) -> Result<GranularLoad> {
+    let missing = || Error::Solver("missing granular proxy".into());
+    let proxy = sand.body(id).ok_or_else(missing)?;
+    let medium = sand.body_load(id).ok_or_else(missing)?;
+    let (pose, linear, angular) = link_motion(rigid, link)?;
+    let turn = Mat3::from_quat(pose.rotation);
+    let inertia = turn * Mat3::from_diagonal(vec3(proxy.inertia)) * turn.transpose();
+    let mass = f64::from(proxy.mass);
+    Ok(GranularLoad {
+        force: (linear - before.0) * (mass / h) - vec3(medium.force) - gravity * mass,
+        torque: inertia * (angular - before.1) / h - vec3(medium.torque),
+    })
 }
 
 /// Principal inertia of a body seen in a collider frame rotated by `local`.

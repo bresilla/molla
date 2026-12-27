@@ -10,8 +10,8 @@ use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "imu_dead_reckoning",
-    about: "200 noisy IMUs ride one quadrotor; each integrates its own path with no other fix.",
-    look_for: "the drone flies the amber figure of eight while 200 dead-reckoned paths fan out from it; the cloud of estimates grows with the 2-sigma ellipsoid that the noise model predicts, and the measured error on the right stays on the predicted curve.",
+    about: "200 noisy motion sensors ride one drone; each slowly loses the true path.",
+    look_for: "the drone flies the amber figure of eight while 200 estimated paths fan out from it; the cloud of estimates grows with the white outline that the sensor noise predicts, and the measured error on the right stays on the predicted curve.",
     view: View::Orbit {
         start: camera([0.0, 1.05, 0.0], 11.4, 0.45, 0.42),
         rate: 0.035,
@@ -308,7 +308,7 @@ impl DeadReckoning {
 
     fn sheet(&self) -> Panel {
         let ink = Color32::from_rgb(196, 206, 222);
-        let mut sheet = Sheet::default();
+        let mut sheet = Sheet::default().with_letters(20.0);
 
         // Error growth
         let area = Area(62, 36, 836, 372);
@@ -339,16 +339,21 @@ impl DeadReckoning {
         sheet.curve(area, &map, predicted, 7.0, Color32::from_rgb(92, 104, 124));
         let measured = self.history.iter().map(|m| (m.time, m.measured));
         sheet.curve(area, &map, measured, 2.5, palette::AMBER);
-        sheet.text(62, 8, "rms position error (m) over time (s)", ink);
-        sheet.text(82, 52, "measured over 200 IMUs", palette::AMBER);
+        sheet.text(
+            62,
+            8,
+            "typical distance from the true path (m) over time (s)",
+            ink,
+        );
+        sheet.text(82, 52, "measured with 200 sensors", palette::AMBER);
         sheet.text(
             82,
-            74,
-            "predicted by the noise model",
+            78,
+            "predicted from the sensor noise",
             Color32::from_rgb(140, 152, 172),
         );
-        sheet.text(82, 96, "accelerometer noise alone, t^1.5", palette::TEAL);
-        sheet.text(82, 118, "gyroscope noise alone, t^2.5", palette::VIOLET);
+        sheet.text(82, 104, "from noisy acceleration alone", palette::TEAL);
+        sheet.text(82, 130, "from noisy turning alone", palette::VIOLET);
 
         // Errors seen from above with 1, 2 and 3 sigma ellipses
         let area = Area(62, 486, 420, 420);
@@ -380,21 +385,21 @@ impl DeadReckoning {
             let colour = tone::readable(estimate_colour(i), tone::GROUND, tone::LINE);
             sheet.line(area, (x - 0.1, y), (x + 0.1, y), 4.0, colour);
         }
-        sheet.text(62, 458, "errors from above (m), 1 2 3 sigma", ink);
+        sheet.text(62, 458, "errors from above (m), predicted rings", ink);
 
         // Raw signals of the first IMU
         let from = self.time - TRACES as f64 * 1.0 / 30.0;
         for (top, title, range, ticks, pick) in [
             (
                 486,
-                "IMU 1 accelerometer (m/s2)",
+                "sensor 1: acceleration (m/s2)",
                 (-4.0, 14.0),
                 [0.0, 5.0, 10.0],
                 0,
             ),
             (
                 726,
-                "IMU 1 gyroscope (rad/s)",
+                "sensor 1: turning (rad/s)",
                 (-1.2, 1.2),
                 [-1.0, 0.0, 1.0],
                 1,
@@ -418,9 +423,9 @@ impl DeadReckoning {
                 });
                 sheet.curve(area, &map, points, 1.5, colour);
             }
-            sheet.text(560, top - 28, title, ink);
+            sheet.text(560, top - 30, title, ink);
         }
-        sheet.into_panel("dead reckoning error against the IMU noise model")
+        sheet.into_panel("how far the estimated paths are off")
     }
 }
 
@@ -537,9 +542,8 @@ impl Scene for DeadReckoning {
             }
         }
         if let Some(m) = self.history.last() {
-            canvas.text(format!("measured rms error  {:6.3} m", m.measured));
-            canvas.text(format!("predicted           {:6.3} m", m.predicted));
-            canvas.text(format!("noise-free IMU      {:6.1e} m", self.ideal_error));
+            canvas.text(format!("typical error  {:5.2} m", m.measured));
+            canvas.text(format!("predicted      {:5.2} m", m.predicted));
         }
         canvas.panel(self.sheet());
     }

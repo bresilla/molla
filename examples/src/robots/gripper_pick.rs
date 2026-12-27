@@ -404,12 +404,11 @@ impl Scene for Pick {
             Stage::Try => Some(0),
             Stage::Free => None,
         };
+        let mass = |m: f64| format!("part mass       {m:5.2} kg    friction coefficient {MU:.1}");
+        canvas.reserve([mass(0.0)]);
         match part {
             Some(i) => {
-                canvas.text(format!(
-                    "part mass       {:5.2} kg    friction coefficient {MU:.1}",
-                    self.parts[i].mass
-                ));
+                canvas.text(mass(self.parts[i].mass));
                 canvas.text(format!(
                     "squeeze         {:5.1} N     needed to hold {:4.1} N",
                     0.5 * (squeeze[0] + squeeze[1]),

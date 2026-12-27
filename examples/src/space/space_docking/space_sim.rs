@@ -41,6 +41,7 @@
 use std::collections::VecDeque;
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
+use crate::harness::follow::passing;
 use molla_core::Result;
 use molla_math::{Mat3, Quat, SpatialVector, Transform, Vec3};
 use molla_sim::runtime::{
@@ -60,6 +61,12 @@ use molla_solvers::rigid_world::RigidWorld;
 
 pub const SIM_DT: f64 = 1.0 / 120.0;
 pub const MISSION_SECONDS: f64 = 38.0;
+/// Time a drawn thruster plume takes to follow its thrust (s).
+const PLUME_LAG: f64 = 0.2;
+/// Distances from the station's port between which thruster plumes thin out (m), and the share
+/// of their opacity left at the port.
+const PORT_CLEAR: [f64; 2] = [0.6, 1.8];
+const PORT_SHARE: f64 = 0.2;
 
 /// Station passive IDA-2 mating flange face offset along station `+X` (m).
 pub const STATION_PORT_X: f64 = 2.65;
@@ -409,6 +416,8 @@ pub struct SpaceDockingSim {
     pub petal_contacts: usize,
     // Volumetric vacuum gas puffs & interactive mouse grab tether
     pub gas_puffs: Vec<GasPuff>,
+    /// Drawn strength of every thruster plume, 0 to 1: the chaser's, then the station's.
+    plume_levels: Vec<f64>,
     pub user_grab: Option<UserGrab>,
     rng_state: u64,
     // Mission state & hardware-validation metrics
@@ -1147,6 +1156,7 @@ impl SpaceDockingSim {
             venting_air: false,
             petal_contacts: 0,
             gas_puffs: Vec::with_capacity(1100),
+            plume_levels: Vec::new(),
             user_grab: None,
             rng_state: 0x517C_C1B7_2722_0A95,
             initial_chaser_mass_kg,
@@ -1601,15 +1611,21 @@ impl SpaceDockingSim {
         Ok(())
     }
 
-    fn emit_rcs_plumes(&mut self) -> Result<()> {
+    fn emit_rcs_plumes(&mut self, dt: f64) -> Result<()> {
         let sources = [
             (self.chaser, self.chaser_thrusters.clone()),
             (self.station, self.station_thrusters.clone()),
         ];
+        self.plume_levels
+            .resize(sources.iter().map(|(_, ids)| ids.len()).sum(), 0.0);
+        let follow = 1.0 - (-dt / PLUME_LAG).exp();
+        let mut index = 0;
         for (body, ids) in sources {
             let pose = self.world.scene.body_pose(body)?;
             let body_vel = self.world.scene.body_velocity(body)?.linear;
             for id in ids {
+                let slot = index;
+                index += 1;
                 let (frame, max_thrust, thrust) = {
                     let (Some(spec), Some(read)) = (
                         self.world.devices.thrusters.spec(id),
@@ -1624,7 +1640,9 @@ impl SpaceDockingSim {
                 } else {
                     0.0
                 };
-                if frac < 0.03 || self.next_rand() > 0.45 + 0.55 * frac {
+                self.plume_levels[slot] += (frac - self.plume_levels[slot]) * follow;
+                let level = self.plume_levels[slot];
+                if level < 0.03 || self.next_rand() > 0.45 + 0.55 * level {
                     continue;
                 }
                 let exhaust_local = -(frame.rotation * Vec3::X);
@@ -1642,16 +1660,16 @@ impl SpaceDockingSim {
                     let sa = (self.next_rand() - 0.5) * 0.30;
                     let sb = (self.next_rand() - 0.5) * 0.30;
                     let jet = (exhaust_world + t1 * sa + t2 * sb).normalize();
-                    let speed = 4.2 + 5.2 * frac + self.next_rand() * 1.4;
+                    let speed = 2.6 + 4.2 * level + self.next_rand() * 1.4;
                     let off = 0.03 * self.next_rand();
                     self.spawn_gas_puff(
                         exit_world + jet * off,
                         body_vel + jet * speed,
-                        0.040 + 0.028 * frac,
-                        0.85 + 0.65 * frac,
+                        0.036 + 0.026 * level,
+                        0.70 + 0.45 * level,
                         2.1,
-                        0.24 + 0.16 * frac,
-                        (0.32 + 0.36 * frac) as f32,
+                        0.22 + 0.12 * level,
+                        (0.5 * level.sqrt()) as f32,
                         0.0,
                     );
                 }
@@ -1727,13 +1745,22 @@ impl SpaceDockingSim {
     }
 
     pub fn plume_billboards(&self) -> Vec<crate::render::studio::PlumeBillboard> {
+        let port = self.station_port_pose().map(|pose| pose.position);
+        let clear = |puff: &GasPuff| match &port {
+            Ok(port) if puff.kind == 0.0 => {
+                let [near, far] = PORT_CLEAR;
+                let u = passing((puff.pos.distance(*port) - near) / (far - near));
+                PORT_SHARE + (1.0 - PORT_SHARE) * u
+            }
+            _ => 1.0,
+        };
         self.gas_puffs
             .iter()
             .filter_map(|p| {
                 let u = (p.age / p.max_age).clamp(0.0, 1.0) as f32;
                 // Energy-conserving optical depth decay as gas cloud expands into vacuum.
                 let fade = (1.0 - u).powf(1.85);
-                let op = p.base_opacity * fade;
+                let op = p.base_opacity * fade * clear(p) as f32;
                 (op > 0.006).then_some(crate::render::studio::PlumeBillboard {
                     pos: p.pos,
                     vel: p.vel,
@@ -2585,7 +2612,7 @@ impl SpaceDockingSim {
             .map_or(0.0, |r| r.deflection.abs().to_degrees());
         self.peak_wing_flex_deg = self.peak_wing_flex_deg.max(flex_p.max(flex_s));
 
-        self.emit_rcs_plumes()?;
+        self.emit_rcs_plumes(dt)?;
         self.emit_vent_nozzle_plume(1.0, self.vent_thrust_pos_z_n)?;
         self.emit_vent_nozzle_plume(-1.0, self.vent_thrust_neg_z_n)?;
         if seam_blowout {

@@ -102,6 +102,20 @@ solves a 3×3 Newton block per vertex over a graph colouring, so its
 stiffness is the physical implicit-Euler value; prefer it for stiff cloth
 and tetrahedral solids.
 
+## Parallel arm worlds
+
+`VectorizedArmEnv` steps many separate 7-joint arms at once, each with its own
+target for the tip. World `i`'s `n`-th target depends only on
+`ArmEnvConfig::seed`, `i` and `n`, not on the number of worlds or on what
+happens in the others. A world moves on to its next target when it restarts,
+and the CPU and the GPU use the same targets.
+
+The three numbers go through the pcg4d hash of
+[Jarzynski and Olano (2020)](https://www.jcgt.org/published/0009/03/02/),
+which gives each joint an even share of its range. Training runs recorded
+before `ArmEnvConfig` had a seed had other targets and cannot be repeated with
+any seed.
+
 ## Other drivers
 
 | Driver | Chapter | Notes |

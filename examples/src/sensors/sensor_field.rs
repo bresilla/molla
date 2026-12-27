@@ -1,6 +1,6 @@
 use super::sensor_rover::loop_pose;
 use crate::harness::prelude::*;
-use crate::harness::sand::{LAYERS, Sand};
+use crate::harness::sand::{GrainView, LAYERS, Sand};
 use molla_compute::Engine;
 use molla_core::{BodyId, WorldId};
 use molla_granular::{Emitter, GranularConfig, GranularMaterial, GranularWorld};
@@ -17,7 +17,7 @@ use std::f64::consts::TAU;
 pub const SPEC: Spec = Spec {
     name: "sensor_field",
     about: "A rover's camera and laser scanner watch jelly, cloth and pouring sand move.",
-    look_for: "the camera, depth and segmentation panels show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the LiDAR rings bend over all three, and each keeps its own segmentation colour.",
+    look_for: "the three camera pictures show the jelly wobbling, the cloth settling over the crate and the sand heap growing; the rings of the laser scanner bend over all three, and in the third picture each object keeps one colour of its own.",
     view: View::Orbit {
         start: camera([0.0, 0.2, 0.0], 8.5, 0.6, 0.5),
         rate: 0.03,
@@ -33,8 +33,19 @@ const LAP: f64 = 16.0;
 const ROVER_HALF: Vec3 = Vec3::new(0.4, 0.14, 0.26);
 const WHEEL: f64 = 0.11;
 const MAST: f64 = 0.4;
-const IMAGE: (u32, u32) = (192, 120);
+const IMAGE: (u32, u32) = (160, 160);
+/// Side of the picture of laser hits (pixels).
+const PLAN: usize = 240;
 const COLUMNS: u32 = 450;
+/// Field of view of the camera, both ways (rad).
+const FOV: f64 = 56.0 * std::f64::consts::PI / 180.0;
+/// Colour of the bare floor in the camera picture, as in the drawn scene.
+const FLOOR: Color32 = Color32::from_rgb(194, 193, 190);
+/// Backdrop at the horizon and high above it, as in the drawn scene.
+const BACKDROP: [Color32; 2] = [
+    Color32::from_rgb(214, 214, 212),
+    Color32::from_rgb(150, 161, 176),
+];
 const RANGE: f64 = 12.0;
 const PLOT: f64 = 6.0;
 const DT: f64 = 1.0 / 240.0;
@@ -241,12 +252,10 @@ fn sand(engine: &Engine) -> Result<Sand> {
     config.floor_friction = 2.0;
     config.max_particles = 1 << 16;
     let mut world = GranularWorld::new(engine, config, GranularMaterial::dry_sand())?;
-    world.add_emitter(Emitter::new(
-        [s[0], 0.5, s[2]],
-        [0.0, -1.0, 0.0],
-        0.035,
-        0.6,
-    ));
+    world.add_emitter(Emitter {
+        jitter: 1.0,
+        ..Emitter::new([s[0], 0.5, s[2]], [0.0, -1.0, 0.0], 0.035, 0.6)
+    });
     Ok(Sand {
         world,
         grains: Vec::new(),
@@ -291,13 +300,13 @@ fn sensors(engine: Engine) -> Result<Sensors> {
             .ok_or("sensor field: no cloud slot")?,
     };
     let mut colours = vec![linear(palette::STEEL); scene.shape_id_count()];
-    colours[0] = linear(palette::IVORY);
+    colours[0] = linear(FLOOR);
     for (slot, colour) in colours[1..].iter_mut().zip(STATIC_COLOURS) {
         *slot = linear(colour);
     }
     colours[ids.jelly as usize] = linear(jelly_colour());
     colours[ids.cloth as usize] = linear(palette::CORAL);
-    colours[ids.sand as usize] = linear(palette::SAND);
+    colours[ids.sand as usize] = linear(LAYERS[0]);
     scene.set_shape_colors(&engine, &colours)?;
     let surfaces = model
         .soft_surfaces
@@ -316,12 +325,11 @@ fn sensors(engine: Engine) -> Result<Sensors> {
     let config = TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 50f32.to_radians(),
+        fov_y_radians: FOV as f32,
         max_distance: 40.0,
-        ambient: Vec3::new(0.35, 0.35, 0.4),
+        ambient: Vec3::splat(0.6),
         lights: CameraLights::one(
-            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::new(1.0, 1.0, 0.95))
-                .with_shadows(),
+            CameraLight::directional(Vec3::new(-0.4, -0.8, -0.45), Vec3::splat(0.5)).with_shadows(),
         ),
         ..Default::default()
     };
@@ -550,19 +558,35 @@ impl Field {
             })
             .collect();
         self.panels = vec![
-            Panel::new("camera rgb", w, h, rgb),
-            Panel::scalar("camera depth", w, h, &depth, (0.0, 8.0), panel::grey),
-            Panel::labels("segmentation by shape id", w, h, &ids, u32::MAX),
+            Panel::new("camera", w, h, rgb),
+            Panel::scalar("distance", w, h, &depth, (0.0, 8.0), panel::turbo),
+            Panel::labels("object by colour", w, h, &ids, u32::MAX),
             Panel::scatter(
-                "lidar top view, colour = range",
-                h * 2,
-                h * 2,
+                "laser scanner from above",
+                PLAN,
+                PLAN,
                 &dots,
                 (-PLOT, PLOT),
                 (-PLOT, PLOT),
                 1,
             ),
         ];
+        let view = (TARGET - eye).normalize();
+        let sky = |k: usize| {
+            let across = |k: usize, n: usize| 2.0 * ((k as f64 + 0.5) / n as f64) - 1.0;
+            let reach = (0.5 * FOV).tan();
+            let (x, y) = (reach * across(k % w, w), -reach * across(k / w, h));
+            let up = (view.y + y * view.with_y(0.0).length()) / (1.0 + x * x + y * y).sqrt();
+            let rise = (up / 0.55).clamp(0.0, 1.0);
+            palette::mix(BACKDROP[0], BACKDROP[1], rise * rise * (3.0 - 2.0 * rise))
+        };
+        for picture in &mut self.panels[..3] {
+            for (k, pixel) in picture.pixels.iter_mut().enumerate() {
+                if ids[k] == u32::MAX {
+                    *pixel = sky(k);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -606,7 +630,14 @@ impl Scene for Field {
                 canvas.surface(&points, tris, colour);
             }
         }
-        self.sand.draw(canvas, f64::from(SAND_CELL), &LAYERS);
+        self.sand.draw_grains(
+            canvas,
+            GrainView {
+                colors: &LAYERS,
+                hidden: &[[1, 0]],
+                ..Default::default()
+            },
+        );
         let pose = self.pose();
         canvas.cuboid(pose, ROVER_HALF, palette::AMBER);
         for (side, axle) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
@@ -635,19 +666,14 @@ impl Scene for Field {
             canvas.panel(p.clone());
         }
         let f = self.frame;
-        canvas.text(format!(
-            "t {:5.2} s   grains {}",
-            self.time,
-            self.sand.grains.len()
-        ));
-        canvas.text(format!(
-            "lidar returns  jelly {:4}  cloth {:4}  sand {:4}  ground {:4}",
-            f.jelly, f.cloth, f.sand, f.ground
-        ));
-        canvas.text(format!(
-            "lidar off surface: jelly/cloth {:.1e} m ({} jelly, {} cloth on edges), sand grains {:.1e} m",
-            self.surface_error, self.edge_returns[0], self.edge_returns[1], self.grain_error
-        ));
+        for (name, points) in [
+            ("jelly", f.jelly),
+            ("cloth", f.cloth),
+            ("sand", f.sand),
+            ("floor", f.ground),
+        ] {
+            canvas.text(format!("points on {name:5}  {points:5}"));
+        }
     }
 
     fn sample(&self) -> Result<Sample> {

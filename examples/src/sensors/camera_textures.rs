@@ -1,3 +1,5 @@
+use super::grid_start;
+use crate::harness::follow::passing;
 use crate::harness::prelude::*;
 use molla_compute::Engine;
 use molla_sensors::camera_light::shade;
@@ -6,16 +8,15 @@ use molla_sensors::{
     TextureFilter, TexturePixels, TextureSampler, TextureWrap, TiledCamera, TiledCameraConfig,
     primitive_uv,
 };
-use molla_sim::runtime::BodyKind;
 use molla_sim::{Model, ShapeGeometry, State};
 use std::f64::consts::TAU;
 
 pub const SPEC: Spec = Spec {
     name: "camera_textures",
     about: "A camera sees textured objects lit by a sun and a circling lamp.",
-    look_for: "the floor checker stays put while crates and balls carry their textures as they fall and tumble; the albedo panel shows the textures unlit, the plain panel the same scene without textures, the close-up the sharp nearest checker beside the smooth bilinear planks, and the HUD counts sampled pixels whose GPU colour differs from the CPU texture sampler.",
+    look_for: "in the upper picture the floor checker stays put while crates and balls carry their patterns as they fall and tumble; the lower picture shows the same moment in plain colours.",
     view: View::Orbit {
-        start: camera([0.0, 0.5, 0.0], 9.0, 0.6, 0.55),
+        start: camera([0.0, 2.1, 0.0], 9.0, 0.6, 0.55),
         rate: 0.03,
     },
     seconds: 12.0,
@@ -25,15 +26,15 @@ pub const SPEC: Spec = Spec {
 };
 
 const SUBSTEPS: usize = 8;
-const IMAGE: (u32, u32) = (224, 140);
+const IMAGE: (u32, u32) = (912, 452);
+/// Picture size the least number of textured pixels is counted for.
+const COUNTED: f64 = 224.0 * 140.0;
 const RANGE: f32 = 40.0;
-const AMBIENT: Vec3 = Vec3::new(0.12, 0.12, 0.14);
+const AMBIENT: Vec3 = Vec3::new(0.36, 0.36, 0.38);
 const GROUND: Vec3 = Vec3::new(0.78, 0.76, 0.72);
 const LAMP_ORBIT: (f64, f64, f64) = (2.1, 1.6, 8.0);
-const FRONT_EYE: Vec3 = Vec3::new(0.0, 3.4, 6.2);
-const CLOSE_EYE: Vec3 = Vec3::new(2.6, 1.1, 0.6);
-const CLOSE_TARGET: Vec3 = Vec3::new(1.5, 0.3, -0.8);
-const REFERENCE_STRIDE: u32 = 4;
+const FRONT_EYE: Vec3 = Vec3::new(0.0, 3.0, 4.8);
+const REFERENCE_STRIDE: u32 = 12;
 const REFERENCE_EVERY: usize = 6;
 const FLOOR: u32 = 0;
 const PLANKS: u32 = 1;
@@ -74,8 +75,8 @@ fn lamp_at(t: f64) -> Vec3 {
 
 fn lights(t: f64) -> CameraLights {
     let mut list = [
-        CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.6, 0.6, 0.55)),
-        CameraLight::point(lamp_at(t), Vec3::new(1.0, 0.8, 0.55) * 3.0),
+        CameraLight::directional(Vec3::new(-0.5, -0.8, -0.3), Vec3::new(0.7, 0.7, 0.66)),
+        CameraLight::point(lamp_at(t), Vec3::new(1.0, 0.8, 0.55) * 1.3),
     ];
     for light in &mut list {
         light.cast_shadows = true;
@@ -87,7 +88,7 @@ fn config(t: f64) -> TiledCameraConfig {
     TiledCameraConfig {
         width: IMAGE.0,
         height: IMAGE.1,
-        fov_y_radians: 55f32.to_radians(),
+        fov_y_radians: 40f32.to_radians(),
         max_distance: RANGE,
         ambient: AMBIENT,
         lights: lights(t),
@@ -100,7 +101,7 @@ fn textures() -> Result<Vec<Texture>> {
     let checker: Vec<[u8; 4]> = (0..64)
         .map(|k| match (k % 8 + k / 8) % 2 {
             0 => [214, 206, 190, 255],
-            _ => [70, 84, 104, 255],
+            _ => [150, 160, 176, 255],
         })
         .collect();
     let planks: Vec<[u8; 4]> = (0..256u32)
@@ -108,9 +109,9 @@ fn textures() -> Result<Vec<Texture>> {
             let (x, y) = (k % 16, k / 16);
             let grain = ((x * 7 + y * 3) % 5 * 6) as u8;
             match (x == 0 || x == 15 || y == 0 || y == 15, y % 5 == 0) {
-                (true, _) => [92, 60, 34, 255],
-                (false, true) => [124, 84, 50, 255],
-                _ => [176 + grain, 128 + grain, 76, 255],
+                (true, _) => [150, 108, 70, 255],
+                (false, true) => [178, 132, 88, 255],
+                _ => [212 + grain, 172 + grain, 122, 255],
             }
         })
         .collect();
@@ -312,12 +313,8 @@ fn linear(c: Color32) -> Vec3 {
     Vec3::new(f64::from(c.r()), f64::from(c.g()), f64::from(c.b())) / 255.0
 }
 
-fn body_colour(world: &RigidWorld, bodies: &[BodyHandle], body: BodyHandle) -> Option<Color32> {
-    let index = bodies.iter().position(|&b| b == body)?;
-    match world.scene.body(body)?.kind {
-        BodyKind::Dynamic => Some(palette::cycle(index)),
-        _ => Some(palette::STEEL),
-    }
+fn body_colour(bodies: &[BodyHandle], body: BodyHandle) -> Option<Color32> {
+    bodies.iter().position(|&b| b == body).map(palette::cycle)
 }
 
 /// Plain albedo of each model shape for the untextured panel.
@@ -327,7 +324,7 @@ fn plain_colours(world: &RigidWorld, bodies: &[BodyHandle]) -> Vec<Vec3> {
         let (Some(body), Some(shape)) = (desc.parent, world.scene.collider_index(handle)) else {
             continue;
         };
-        if let Some(c) = body_colour(world, bodies, body) {
+        if let Some(c) = body_colour(bodies, body) {
             colours[shape.index()] = linear(c);
         }
     }
@@ -349,11 +346,10 @@ fn cameras(world: &RigidWorld, bodies: &[BodyHandle]) -> Result<Cameras> {
     for (shape, binding) in bindings.iter().enumerate() {
         textured.set_shape_texture(&engine, shape as u32, *binding)?;
     }
-    let mut lit = TiledCamera::new(&engine, config(0.0), 2)?;
+    let mut lit = TiledCamera::new(&engine, config(0.0), 1)?;
     let mut flat = TiledCamera::new(&engine, config(0.0), 1)?;
     let target = Vec3::new(0.0, 0.3, 0.0);
     lit.set_camera_look_at(0, FRONT_EYE, target, Vec3::Y)?;
-    lit.set_camera_look_at(1, CLOSE_EYE, CLOSE_TARGET, Vec3::Y)?;
     flat.set_camera_look_at(0, FRONT_EYE, target, Vec3::Y)?;
     Ok(Cameras {
         engine,
@@ -397,7 +393,7 @@ impl Textured {
         c.flat.dispatch_scene(&c.engine, &c.plain, &c.state)?;
         let pixels = (IMAGE.0 * IMAGE.1) as usize;
         let lit_rgb = rgb(c.lit.download_color(&c.engine)?);
-        let albedo = c.lit.download_albedo(&c.engine)?[..pixels].to_vec();
+        let albedo = c.lit.download_albedo(&c.engine)?.to_vec();
         let flat_rgb = rgb(c.flat.download_color(&c.engine)?);
         let hdr = c.lit.download_hdr_color(&c.engine)?.to_vec();
         let shape = c.lit.download_shape_index(&c.engine)?.to_vec();
@@ -411,20 +407,8 @@ impl Textured {
         self.frame += 1;
         let (w, h) = (IMAGE.0 as usize, IMAGE.1 as usize);
         self.panels = vec![
-            Panel::new(
-                "front, textured, sun + lamp with shadows",
-                w,
-                h,
-                lit_rgb[..pixels].to_vec(),
-            ),
-            Panel::new("textured albedo, unlit", w, h, rgb(&albedo)),
-            Panel::new("same scene, plain colours", w, h, flat_rgb),
-            Panel::new(
-                "close-up: nearest checker, bilinear planks",
-                w,
-                h,
-                lit_rgb[pixels..].to_vec(),
-            ),
+            Panel::new("what the camera sees, with textures", w, h, lit_rgb),
+            Panel::new("the same moment in plain colours", w, h, flat_rgb),
         ];
         Ok(())
     }
@@ -441,8 +425,9 @@ impl Textured {
         let parents = sim.shape_body.host()?;
         let local = sim.shape_transform.host()?;
         let bodies = scene.state().body_q.host()?;
-        for y in (0..IMAGE.1).step_by(REFERENCE_STRIDE as usize) {
-            for x in (0..IMAGE.0).step_by(REFERENCE_STRIDE as usize) {
+        let (left, top) = grid_start(self.frame / REFERENCE_EVERY, REFERENCE_STRIDE);
+        for y in (top..IMAGE.1).step_by(REFERENCE_STRIDE as usize) {
+            for x in (left..IMAGE.0).step_by(REFERENCE_STRIDE as usize) {
                 let i = c.lit.pixel_index(0, x, y);
                 let d = pose.rotation * model.pixel_ray(x, y).1;
                 let hit = self
@@ -506,9 +491,8 @@ impl Scene for Textured {
 
     fn draw(&self, canvas: &mut Canvas) {
         canvas.tile = Some(tile::ROBOT);
-        rigid::draw_colliders(&self.world, canvas, |body| {
-            body_colour(&self.world, &self.bodies, body)
-        });
+        rigid::draw_colliders(&self.world, canvas, |body| body_colour(&self.bodies, body));
+        canvas.focus = Some(Vec3::Y * (2.1 - 1.6 * passing(self.time / 2.5)));
         for light in lights(self.time).iter() {
             if let LightKind::Point { position } = light.kind {
                 canvas.ball(position, 0.09, palette::AMBER);
@@ -517,16 +501,7 @@ impl Scene for Textured {
         for p in &self.panels {
             canvas.panel(p.clone());
         }
-        canvas.text(format!("t {:5.2} s", self.time));
-        canvas.text("nearest: sRGB8 checker, stripes; bilinear: sRGB8 planks, f32 bands");
-        canvas.text(format!(
-            "fewest textured pixels per frame {}",
-            self.fewest_textured
-        ));
-        canvas.text(format!(
-            "CPU texture reference: {} of {} sampled pixels differ",
-            self.reference_misses, self.reference_pixels
-        ));
+        canvas.text("amber: circling lamp");
     }
 
     fn sample(&self) -> Result<Sample> {
@@ -547,7 +522,7 @@ impl Scene for Textured {
             ),
             Check::at_least(
                 "fewest textured pixels in a frame",
-                self.fewest_textured as f64,
+                self.fewest_textured as f64 * COUNTED / f64::from(IMAGE.0 * IMAGE.1),
                 3000.0,
                 "",
             ),

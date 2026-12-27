@@ -33,6 +33,11 @@ const RAMP: [f64; 2] = [17.8, 23.8];
 const GRADE: f64 = 13.0 * std::f64::consts::PI / 180.0;
 const TOP: f64 = 6.0;
 const BODY: Color32 = palette::TEAL;
+const DITCH_PAINT: Color32 = palette::VIOLET;
+const SLOPE_PAINT: Color32 = palette::CORAL;
+const RAMP_PAINT: Color32 = palette::SKY;
+/// Run of a drawn bank per metre of height.
+const BANK: f64 = 2.0;
 
 struct Crossing {
     world: RigidWorld,
@@ -180,7 +185,7 @@ impl Crossing {
             canvas,
             Vec3::new(x0, -DITCH_DEPTH, -far),
             Vec3::new(x1, -DITCH_DEPTH, far),
-            outdoor::TILE,
+            DITCH_PAINT,
         );
         outdoor::tiled(canvas, |canvas| {
             for (x, out) in [(x0, -1.0), (x1, 1.0)] {
@@ -192,7 +197,7 @@ impl Crossing {
                         Vec3::new(x, -DITCH_DEPTH, -far),
                     ],
                     Vec3::new(x + out, -0.4, 0.0),
-                    outdoor::TILE,
+                    DITCH_PAINT,
                 );
             }
         });
@@ -208,9 +213,13 @@ impl Crossing {
                 outdoor::STRAW,
             );
         }
-        for points in &self.solids[2..] {
-            draw_solid(canvas, points, outdoor::TILE);
+        for points in &self.solids[2..5] {
+            draw_top(canvas, points, SLOPE_PAINT);
         }
+        for points in &self.solids[5..] {
+            draw_top(canvas, points, RAMP_PAINT);
+        }
+        draw_banks(canvas);
     }
 
     fn draw_carrier(&self, canvas: &mut Canvas) {
@@ -308,10 +317,9 @@ impl Crossing {
     }
 }
 
-/// Upper faces of a six- or eight-corner solid built from two end sections.
-fn draw_solid(canvas: &mut Canvas, points: &[Vec3], colour: Color32) {
-    let [la, ra, ua, va, lb, rb, ub, vb] = std::array::from_fn(|i| points[i]);
-    let inside = points.iter().copied().sum::<Vec3>() / points.len() as f64;
+/// Driving surface of an eight-corner solid built from two end sections.
+fn draw_top(canvas: &mut Canvas, points: &[Vec3], colour: Color32) {
+    let [_, _, ua, va, _, _, ub, vb] = std::array::from_fn(|i| points[i]);
     if ua.y + vb.y >= va.y + ub.y {
         outdoor::slab(canvas, [ua, va, vb], colour);
         outdoor::slab(canvas, [ua, vb, ub], colour);
@@ -319,16 +327,41 @@ fn draw_solid(canvas: &mut Canvas, points: &[Vec3], colour: Color32) {
         outdoor::slab(canvas, [ua, va, ub], colour);
         outdoor::slab(canvas, [va, vb, ub], colour);
     }
-    outdoor::tiled(canvas, |canvas| {
-        for q in [
-            [la, ua, ub, lb],
-            [ra, va, vb, rb],
-            [la, ra, va, ua],
-            [lb, rb, vb, ub],
-        ] {
-            canvas.quad(q, inside, colour);
-        }
-    });
+}
+
+/// Banks from the raised edges of the side slope and the ramp down to the floor, drawn in
+/// place of their side walls; nothing drives on them.
+fn draw_banks(canvas: &mut Canvas) {
+    let w = HALF_WIDTH;
+    let rise = 2.0 * w * TILT.tan();
+    let [a, b, c, d] = SLOPE;
+    let slope_edge = [(a, 0.0), (b, rise), (c, rise), (d, 0.0)].map(|(x, y)| Vec3::new(x, y, -w));
+    skirt(canvas, &slope_edge, -Vec3::Z, SLOPE_PAINT);
+    let top = (RAMP[1] - RAMP[0]) * GRADE.tan();
+    let end = RAMP[1] + TOP;
+    for side in [-1.0, 1.0] {
+        let z = side * w;
+        let edge = [(RAMP[0], 0.0), (RAMP[1], top), (end, top)].map(|(x, y)| Vec3::new(x, y, z));
+        skirt(canvas, &edge, Vec3::Z * side, RAMP_PAINT);
+        let corner = [
+            Vec3::new(end, top, z),
+            Vec3::new(end, 0.0, z + side * BANK * top),
+            Vec3::new(end + BANK * top, 0.0, z),
+        ];
+        outdoor::slab(canvas, corner, RAMP_PAINT);
+    }
+    let far = [Vec3::new(end, top, -w), Vec3::new(end, top, w)];
+    skirt(canvas, &far, Vec3::X, RAMP_PAINT);
+}
+
+/// Bank falling `BANK` metres along `out` per metre of height, from the edge through `edge`.
+fn skirt(canvas: &mut Canvas, edge: &[Vec3], out: Vec3, colour: Color32) {
+    let foot = |p: Vec3| p.with_y(0.0) + out * (BANK * p.y);
+    for pair in edge.windows(2) {
+        let [p, q] = [pair[0], pair[1]];
+        outdoor::slab(canvas, [p, q, foot(q)], colour);
+        outdoor::slab(canvas, [p, foot(q), foot(p)], colour);
+    }
 }
 
 impl Scene for Crossing {
@@ -373,7 +406,7 @@ impl Scene for Crossing {
         canvas.relief = true;
         let at = self.carrier.pose(&self.world).position;
         self.draw_course(canvas, at);
-        self.draw_carrier(canvas);
+        canvas.hero(|canvas| self.draw_carrier(canvas));
         let (pitch, roll) = self.angles();
         let speed = self.carrier.planar(&self.world)[0];
         let torque: f64 = self
@@ -389,13 +422,10 @@ impl Scene for Crossing {
             pitch.to_degrees(),
             -roll.to_degrees()
         ));
-        canvas.text(format!("sprocket torque  {torque:6.0} N m"));
-        if self.climbing() {
-            canvas.text(format!(
-                "weight on ramp   {:6.0} N m needed to climb steadily",
-                self.grade_torque()
-            ));
-        }
+        let driven = format!("sprocket torque  {torque:6.0} N m");
+        let needed = format!("{driven}, ramp needs {:5.0}", self.grade_torque());
+        canvas.reserve([&*needed]);
+        canvas.text(if self.climbing() { needed } else { driven });
         canvas.focus = Some(Vec3::new(at.x + 0.4, 0.4 + 0.6 * at.y, 0.0));
         let View::Fixed(view) = SPEC.view else { return };
         canvas.camera = Some(crate::render::draw::Camera {
