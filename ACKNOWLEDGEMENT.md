@@ -802,6 +802,58 @@ Restitution of a Bouncing Asteroid Lander_. arXiv:1705.00701, 2017.**
 
 Reviewed 2026-12-27. Values and equations only; the craft are original designs.
 
+### [46] Engine thermodynamics, burning and losses
+
+**Heywood, J. B. (1988). _Internal Combustion Engine Fundamentals_. McGraw-Hill.**
+Consulted for the zero-dimensional energy balance of the cylinder, isentropic valve
+flow, valve curtain area and the general method of engine cycle analysis.
+
+**Moran, M. J. and Shapiro, H. N. _Fundamentals of Engineering Thermodynamics_. Wiley.**
+Consulted for the air-standard Otto and Diesel cycles that serve as test limits.
+
+**Turns, S. R. _An Introduction to Combustion_. McGraw-Hill.**
+Consulted for chemical equilibrium of combustion products.
+
+**Wiebe, I. I.** Burnt-fraction function of spark-ignition combustion.
+
+**Livengood, J. C. and Wu, P. C. (1955). _Correlation of autoignition phenomena in
+internal combustion engines and rapid compression machines_.** Fifth Symposium
+(International) on Combustion, 347–356. Integral of the ignition delay.
+
+**Hardenberg, H. O. and Hase, F. W. (1979). _An empirical formula for computing the
+pressure rise delay of a fuel from its cetane number and from the relevant parameters
+of direct-injection diesel engines_. SAE 790493.** Diesel ignition delay.
+
+**Watson, N., Pilley, A. D. and Marzouk, M. (1980). _A combustion correlation for
+diesel engine simulation_. SAE 800029.** Premixed and diffusion parts of diesel burning.
+
+**Woschni, G. (1967). SAE 670931** and **Hohenberg, G. F. (1979). SAE 790825.**
+Heat transfer from the gas to the cylinder wall.
+
+**Chen, S. K. and Flynn, P. F. (1965). SAE 650733.** Form of the friction pressure.
+
+The SAE papers were not available in full text: the formulas come from secondary
+literature and general knowledge, not from the papers themselves.
+
+**Smith, G. P. et al. _GRI-Mech 3.0_**, as distributed with
+[Cantera](https://github.com/Cantera/cantera) in `gri30.yaml`. The NASA seven-coefficient
+polynomials of eleven gas molecules are taken from it as numerical data.
+
+**NASA Contractor Report 189129** ([NTRS 19920011408](https://ntrs.nasa.gov/citations/19920011408)).
+Published geometry, port timing, seal leakage and fuel use of a research rotary engine,
+used for comparison.
+
+**Kühlwein, J. (2016). _Driving resistances of light-duty vehicles in Europe: Present
+situation, trends, and scenarios for 2025_. International Council on Clean
+Transportation.** Average drag area of compact cars.
+
+**Bonatesta, F. (2013). _Premixed Combustion in Spark Ignition Engines and the Influence of
+Operating Variables_. In Advances in Internal Combustion Engines and Fuel Technologies,
+InTech.** [doi:10.5772/55495](https://doi.org/10.5772/55495). Engine data, one cylinder
+pressure trace and residual gas fractions, read from its figures and used for comparison.
+
+Molla's implementation is original; no program code is copied from these sources.
+
 ## Citation and attribution notes
 
 Suggested short attribution:

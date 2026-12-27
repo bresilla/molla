@@ -355,6 +355,10 @@ impl Machine {
                 colour,
             );
         }
+        self.draw_wheels(world, canvas);
+    }
+
+    pub fn draw_wheels(&self, world: &RigidWorld, canvas: &mut Canvas) {
         for wheel in &self.vehicle.wheels {
             let Ok(w) = world.scene.body_pose(wheel.body) else {
                 continue;

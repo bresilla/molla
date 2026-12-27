@@ -180,6 +180,29 @@ pub struct Canvas {
     pub grain_heroes: Vec<Range<usize>>,
     /// Sets of value lines the panel keeps room for, whatever `hud` holds.
     pub reserved: Vec<Vec<String>>,
+    /// Which of how many averaged moments of its video frame this is.
+    pub moment: Moment,
+    /// Weight of the last video frame in this one.
+    pub afterglow: f64,
+}
+
+/// Place of a drawn moment among those averaged to one video frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment {
+    pub index: usize,
+    pub count: usize,
+}
+
+impl Default for Moment {
+    fn default() -> Self {
+        Self { index: 0, count: 1 }
+    }
+}
+
+impl Moment {
+    pub fn last(&self) -> bool {
+        self.index + 1 >= self.count
+    }
 }
 
 impl Canvas {
@@ -249,6 +272,8 @@ impl Canvas {
             grain_notes: self.grain_notes.clone(),
             grain_heroes: self.grain_heroes.clone(),
             reserved: self.reserved.clone(),
+            moment: self.moment,
+            afterglow: self.afterglow,
         }
     }
 
@@ -522,7 +547,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 107] = [
+const TITLES: [(&str, &str); 112] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -553,13 +578,18 @@ const TITLES: [(&str, &str); 107] = [
     ("dam_break_boxes", "Dam break with crates"),
     ("debris_net", "Net for space junk"),
     ("depth_to_mesh", "From depth images to a 3D surface"),
+    ("diesel_pto", "Diesel engine under load"),
     ("diff_split_mu", "One side on ice"),
     ("domino_run", "Domino spiral"),
     ("drone_orchard", "Drone over an orchard"),
     ("drone_payload", "Drone with a swinging load"),
+    ("engine_cycle", "Inside a petrol engine"),
+    ("engine_layouts", "Six engines, one speed"),
+    ("engine_rotary", "Inside a rotary engine"),
     ("flags", "Three flags in a gusting breeze"),
     ("force_torque_wrist", "A robot that feels how hard it wipes"),
     ("four_bar", "Four-bar linkage"),
+    ("fuel_to_wheels", "From fuel to wheels"),
     ("grain_trailer", "Filling a trailer level"),
     ("gripper_pick", "Gripper that holds by friction"),
     ("gyro_tops", "Spinning tops"),

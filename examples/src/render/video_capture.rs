@@ -20,6 +20,87 @@ struct Pending {
     submission: wgpu::SubmissionIndex,
     mapped: Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
     still: Option<PathBuf>,
+    /// The picture completes its video frame, in which the last one keeps this weight.
+    last: Option<f64>,
+}
+
+/// Mean light of the pictures that make one video frame.
+struct Exposure {
+    /// Light of every pixel value, and the pixel value of every light.
+    light: [u32; 256],
+    value: Vec<u8>,
+    sum: Vec<u32>,
+    count: u32,
+    /// Light of the last video frame.
+    before: Vec<u16>,
+}
+
+impl Exposure {
+    fn new() -> Self {
+        let light: [u32; 256] = std::array::from_fn(|i| {
+            let v = i as f64 / 255.0;
+            let linear = if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            };
+            (65535.0 * linear).round() as u32
+        });
+        let value = (0..=65535)
+            .map(|l| {
+                let next = light.partition_point(|&x| x <= l).clamp(1, 255);
+                let (a, b) = (light[next - 1], light[next]);
+                (if l.abs_diff(a) <= l.abs_diff(b) {
+                    next - 1
+                } else {
+                    next
+                }) as u8
+            })
+            .collect();
+        Self {
+            light,
+            value,
+            sum: Vec::new(),
+            count: 0,
+            before: Vec::new(),
+        }
+    }
+
+    /// Add a picture. The last one of a video frame, which comes with the weight of the frame
+    /// before, returns the mean of all.
+    fn add(&mut self, picture: Vec<u8>, last: Option<f64>) -> Option<Vec<u8>> {
+        if self.count == 0 && last == Some(0.0) {
+            self.before.clear();
+            return Some(picture);
+        }
+        self.sum.resize(picture.len(), 0);
+        for (sum, v) in self.sum.iter_mut().zip(&picture) {
+            *sum += self.light[usize::from(*v)];
+        }
+        self.count += 1;
+        let weight = last? as f32;
+        let n = self.count;
+        let new: Vec<u16> = self
+            .sum
+            .iter()
+            .map(|sum| ((sum + n / 2) / n) as u16)
+            .collect();
+        self.sum.fill(0);
+        self.count = 0;
+        let out = if weight > 0.0 && self.before.len() == new.len() {
+            let blend = |(new, old): (&u16, &u16)| {
+                let light = (f32::from(*new) + weight * f32::from(*old)) / (1.0 + weight);
+                self.value[light.round() as usize]
+            };
+            new.iter().zip(&self.before).map(blend).collect()
+        } else {
+            new.iter()
+                .map(|light| self.value[usize::from(*light)])
+                .collect()
+        };
+        self.before = new;
+        Some(out)
+    }
 }
 
 /// Thread feeding raw frames to the encoder while the next frame renders.
@@ -216,6 +297,9 @@ pub struct Capture {
     readback: [wgpu::Buffer; 2],
     pending: Option<Pending>,
     movie: Option<Movie>,
+    exposure: Exposure,
+    /// Pictures rendered, of which one or several make a video frame.
+    pictures: u64,
     pub frames: u64,
 }
 
@@ -305,11 +389,25 @@ impl Capture {
             readback,
             pending: None,
             movie: None,
+            exposure: Exposure::new(),
+            pictures: 0,
             frames: 0,
         })
     }
 
+    /// Render a video frame of a single picture.
     pub fn frame(&mut self, draw: impl FnMut(&mut egui::Ui), still: Option<&Path>) -> Result<()> {
+        self.expose(draw, still, Some(0.0))
+    }
+
+    /// Render one picture; all pictures up to one with `last` are averaged to one video frame,
+    /// in which the frame before keeps that weight.
+    pub fn expose(
+        &mut self,
+        draw: impl FnMut(&mut egui::Ui),
+        still: Option<&Path>,
+        last: Option<f64>,
+    ) -> Result<()> {
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -366,7 +464,7 @@ impl Capture {
         }
         let target = self.target.create_view(&Default::default());
         self.downsample.draw(&mut commands, &target);
-        let buffer = (self.frames % 2) as usize;
+        let buffer = (self.pictures % 2) as usize;
         commands.copy_texture_to_buffer(
             self.target.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -396,11 +494,13 @@ impl Capture {
             submission,
             mapped,
             still: still.map(Path::to_path_buf),
+            last,
         });
         if let Some(previous) = previous {
             self.deliver(previous)?;
         }
-        self.frames += 1;
+        self.pictures += 1;
+        self.frames += u64::from(last.is_some());
         Ok(())
     }
 
@@ -416,6 +516,9 @@ impl Capture {
         let buffer = &self.readback[frame.buffer];
         let rgba = buffer.slice(..).get_mapped_range().to_vec();
         buffer.unmap();
+        let Some(rgba) = self.exposure.add(rgba, frame.last) else {
+            return Ok(());
+        };
         if let Some(path) = &frame.still {
             image::save_buffer(path, &rgba, WIDTH, HEIGHT, image::ColorType::Rgba8)?;
         }
@@ -450,6 +553,29 @@ mod tests {
     fn fixed_1080p_rows_satisfy_wgpu_copy_alignment() {
         assert_eq!((WIDTH, HEIGHT, FPS), (1920, 1080, 30));
         assert_eq!((WIDTH * 4) % wgpu::COPY_BYTES_PER_ROW_ALIGNMENT, 0);
+    }
+
+    #[test]
+    fn exposure_averages_light_and_keeps_single_pictures() {
+        let mut exposure = Exposure::new();
+        let ramp: Vec<u8> = (0..=255).collect();
+        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp.clone()));
+        assert_eq!(exposure.add(ramp.clone(), None), None);
+        assert_eq!(exposure.add(ramp.clone(), Some(0.0)), Some(ramp));
+        assert_eq!(exposure.add(vec![0, 255], None), None);
+        // Half of the light of white is the sRGB value 188.
+        assert_eq!(
+            exposure.add(vec![255, 255], Some(0.0)),
+            Some(vec![188, 255])
+        );
+        // Frames that alternate come out even once each keeps the one before.
+        assert_eq!(exposure.add(vec![0, 0], Some(1.0)), Some(vec![137, 188]));
+        for picture in [255, 0, 255] {
+            assert_eq!(
+                exposure.add(vec![picture; 2], Some(1.0)),
+                Some(vec![188; 2])
+            );
+        }
     }
 
     #[test]

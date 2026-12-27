@@ -3,11 +3,12 @@
 use super::checks::{Check, Monitor, Sample};
 use super::follow::{CameraPath, Operator};
 use super::framing::{Shot, Subject, Tally};
-use super::look::{self, Canvas, Caption, Studio};
+use super::look::{self, Canvas, Caption, Moment, Studio};
 use super::{Result, Spec};
 use crate::render::draw::Camera;
 use crate::render::video_capture::{Capture, FPS};
 use eframe::egui;
+use molla_math::Vec3;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -100,6 +101,9 @@ impl Outcome {
     }
 }
 
+/// Video frames for which panels and values stay the same under an afterglow.
+const HELD: usize = 6;
+
 /// What the stepping thread reports to the run.
 enum Event {
     Built,
@@ -107,6 +111,9 @@ enum Event {
         canvas: Option<Box<Canvas>>,
         sample: Sample,
         simulated: f64,
+        /// Simulated time shown in the picture, and whether the video frame is complete.
+        clock: f64,
+        last: bool,
     },
     Halted(String),
     Checks(Vec<Check>),
@@ -128,40 +135,66 @@ fn worker(spec: &Spec, frames: usize, draw: bool, stop: Arc<AtomicBool>, tx: Syn
         return;
     }
     let mut simulated = 0.0;
-    for i in 0..frames {
-        if i > 0 {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            let dt = dt / scene.slowdown();
-            if let Err(error) = scene.step(dt) {
-                let reason = format!("step error at t = {simulated:.3} s: {error}");
-                let _ = tx.send(Event::Halted(reason));
-                break;
-            }
-            simulated += dt;
-        }
-        let sample = match scene.sample() {
-            Ok(sample) => sample,
-            Err(error) => {
-                let _ = tx.send(Event::Failed(error.to_string()));
-                return;
+    let mut shown: Option<(Vec<String>, Vec<super::panel::Panel>)> = None;
+    'film: for i in 0..frames {
+        let (count, dt) = match i {
+            0 => (1, 0.0),
+            _ => {
+                let count = scene.moments().max(1);
+                (count, dt / scene.slowdown() / count as f64)
             }
         };
-        let canvas = draw.then(|| {
-            let mut canvas = Canvas::default();
-            scene.draw(&mut canvas);
-            Box::new(canvas)
-        });
-        if tx
-            .send(Event::Frame {
+        let mut clock = simulated;
+        let afterglow = scene.afterglow();
+        if afterglow <= 0.0 || i % HELD == 0 {
+            shown = None;
+        }
+        for index in 0..count {
+            if i > 0 {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                if let Err(error) = scene.step(dt) {
+                    let reason = format!("step error at t = {simulated:.3} s: {error}");
+                    let _ = tx.send(Event::Halted(reason));
+                    break 'film;
+                }
+                simulated += dt;
+            }
+            if index == 0 {
+                clock = simulated;
+            }
+            let sample = match scene.sample() {
+                Ok(sample) => sample,
+                Err(error) => {
+                    let _ = tx.send(Event::Failed(error.to_string()));
+                    return;
+                }
+            };
+            let moment = Moment { index, count };
+            let canvas = draw.then(|| {
+                let mut canvas = Canvas::default();
+                scene.draw(&mut canvas);
+                canvas.moment = moment;
+                canvas.afterglow = afterglow;
+                if count > 1 || afterglow > 0.0 {
+                    let (hud, panels) =
+                        shown.get_or_insert_with(|| (canvas.hud.clone(), canvas.panels.clone()));
+                    canvas.hud = hud.clone();
+                    canvas.panels = panels.clone();
+                }
+                Box::new(canvas)
+            });
+            let event = Event::Frame {
                 canvas,
                 sample,
                 simulated,
-            })
-            .is_err()
-        {
-            return;
+                clock,
+                last: moment.last(),
+            };
+            if tx.send(event).is_err() {
+                return;
+            }
         }
     }
     let _ = tx.send(Event::Checks(scene.checks()));
@@ -298,14 +331,16 @@ fn drive(
                 canvas,
                 sample,
                 simulated: time,
+                clock,
+                last: complete,
             }) => {
                 monitor.record(&sample);
                 simulated = time;
                 if let Some(canvas) = canvas {
-                    frame(canvas.duplicate(), shown as f64 * dt, simulated)?;
+                    frame(canvas.duplicate(), shown as f64 * dt, clock)?;
                     last = Some(canvas);
                 }
-                shown += 1;
+                shown += usize::from(complete);
             }
             Ok(Event::Halted(reason)) => halted = Some(reason),
             Ok(Event::Checks(checks)) => {
@@ -332,6 +367,7 @@ fn drive(
     if let (Some(reason), Some(last)) = (&halted, &last) {
         for i in shown..frames {
             let mut canvas = last.duplicate();
+            canvas.moment = Moment::default();
             canvas.text(format!("HALTED: {reason}"));
             frame(canvas, i as f64 * dt, simulated)?;
         }
@@ -387,8 +423,9 @@ fn render(
     let subject = Subject::of(camera, &canvas);
     let hero = Subject::hero(camera, &canvas);
     let mut boxes = Vec::new();
+    let complete = canvas.moment.last().then_some(canvas.afterglow);
     let mut canvas = Some(canvas);
-    capture.frame(
+    capture.expose(
         |ui| {
             let canvas = canvas.take().unwrap_or_default();
             egui::CentralPanel::default()
@@ -398,11 +435,31 @@ fn render(
                 });
         },
         still,
+        complete,
     )?;
     Ok(Shot {
         all: subject.framing(&boxes),
         hero: hero.map(|hero| hero.framing(&boxes)),
     })
+}
+
+/// Camera while a video frame is exposed: it moves along with what it follows, nothing else.
+#[derive(Default)]
+struct Shutter(Option<(Camera, Option<Vec3>)>);
+
+impl Shutter {
+    /// Camera of a moment; the first of each frame takes the one of `next`.
+    fn camera(&mut self, canvas: &Canvas, next: impl FnOnce() -> Camera) -> Camera {
+        if let (Some((mut camera, from)), 1..) = (self.0, canvas.moment.index) {
+            if let (Some(from), Some(to)) = (from, canvas.focus) {
+                camera.target += to - from;
+            }
+            return camera;
+        }
+        let camera = next();
+        self.0 = Some((camera, canvas.focus));
+        camera
+    }
 }
 
 /// One drawn frame, its time in the video and the time its clock shows.
@@ -492,9 +549,14 @@ pub fn record(
     let mut operator = Operator::default();
     let mut sizes = PanelSizes::default();
     let mut path_seen = CameraPath::new(1.0 / f64::from(FPS));
+    let mut shutter = Shutter::default();
     let mut shoot = |canvas: Canvas, time: f64, clock: f64| -> Result<()> {
-        let camera = operator.camera(spec, &canvas, time, zoom_out);
-        path_seen.add(&camera);
+        let moment = canvas.moment;
+        let camera = shutter.camera(&canvas, || {
+            let camera = operator.camera(spec, &canvas, time, zoom_out);
+            path_seen.add(&camera);
+            camera
+        });
         let setup = *studio.get_or_insert_with(|| setup(spec, &canvas, seconds));
         let start = Instant::now();
         let framing = render(
@@ -506,8 +568,10 @@ pub fn record(
             setup,
             None,
         )?;
-        tally.add(time, framing);
-        sizes.add(time, caption.panel_size());
+        if moment.index == 0 {
+            tally.add(time, framing);
+            sizes.add(time, caption.panel_size());
+        }
         rendering += start.elapsed();
         Ok(())
     };
@@ -561,37 +625,71 @@ pub fn still(
     budget: f64,
     zoom_out: f64,
 ) -> Result<Shot> {
-    let mut last = None;
+    let mut last: Vec<(Canvas, f64, Camera)> = Vec::new();
+    let mut before = Vec::new();
+    let mut shutter = Shutter::default();
     let mut operator = Operator::default();
     let keep = |canvas: Canvas, time: f64, clock: f64| {
-        let camera = operator.camera(spec, &canvas, time, zoom_out);
-        last = Some((canvas, clock, camera));
+        let camera = shutter.camera(&canvas, || operator.camera(spec, &canvas, time, zoom_out));
+        if canvas.moment.index == 0 {
+            before = std::mem::take(&mut last);
+        }
+        last.push((canvas, clock, camera));
         Ok(())
     };
     let outcome = drive(spec, at + 1.0 / f64::from(FPS), budget, keep, true)?;
     if let Some(reason) = outcome.halted {
         return Err(reason.into());
     }
-    let (canvas, clock, camera) = last.ok_or("the scene drew no frame")?;
-    let setup = setup(spec, &canvas, spec.seconds);
+    if last
+        .first()
+        .is_none_or(|(canvas, ..)| canvas.afterglow <= 0.0)
+    {
+        before.clear();
+    }
+    let (first, ..) = last.first().ok_or("the scene drew no frame")?;
+    let setup = setup(spec, first, spec.seconds);
     let mut capture = Capture::stills()?;
-    let framing = render(
-        &mut capture,
-        &mut Caption::new(look::plain_title(spec.name), spec.about),
-        &camera,
-        canvas,
-        clock,
-        setup,
-        Some(path),
-    )?;
+    let mut caption = Caption::new(look::plain_title(spec.name), spec.about);
+    let mut framing = None;
+    let old = before.len();
+    for (i, (canvas, clock, camera)) in before.into_iter().chain(last).enumerate() {
+        let path = (i >= old && canvas.moment.last()).then_some(path);
+        let shot = render(
+            &mut capture,
+            &mut caption,
+            &camera,
+            canvas,
+            clock,
+            setup,
+            path,
+        )?;
+        framing.get_or_insert(shot);
+    }
     capture.finish()?;
-    Ok(framing)
+    framing.ok_or_else(|| "the scene drew no frame".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::harness::prelude::*;
+
+    #[test]
+    fn the_camera_moves_with_its_subject_during_an_exposure() {
+        let mut shutter = Shutter::default();
+        let start = crate::harness::camera([1.0, 0.0, 0.0], 5.0, 0.0, 0.0);
+        let mut seen = Vec::new();
+        for (index, x) in [(0, 1.0), (1, 1.5), (2, 2.0), (0, 2.5)] {
+            let canvas = Canvas {
+                focus: Some(Vec3::X * x),
+                moment: Moment { index, count: 3 },
+                ..Default::default()
+            };
+            seen.push(shutter.camera(&canvas, || start).target.x);
+        }
+        assert_eq!(seen, [1.0, 1.5, 2.0, 1.0]);
+    }
 
     /// Numbers of panels and times of the frames that come out for frames with `counts` panels.
     fn led(counts: &[usize]) -> Vec<(usize, f64)> {
