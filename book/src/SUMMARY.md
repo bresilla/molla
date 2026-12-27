@@ -87,6 +87,7 @@
 - [Granular media](./solvers/granular.md)
 - [Barrier-Newton contact (IPC)](./solvers/barrier_newton.md)
 - [Rigid impacts](./solvers/impacts.md)
+- [Convex constraint solver](./solvers/convex_constraints.md)
 - [Fluids coupled to rigid bodies](./solvers/sph_coupling.md)
 
 ---
