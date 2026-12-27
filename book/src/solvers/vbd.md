@@ -154,6 +154,12 @@ on a grid. Under that distance only incident primitives are dropped. A
 fold tighter than two cells then cannot pass through itself.
 `ModelBuilder::set_soft_self_contact_rings` fixes the rings instead.
 
+**Restitution.** `set_cloth_restitution` and `set_tet_mesh_restitution` make
+soft contacts bounce. On the GPU a value above zero on any cloth or soft body
+adds a pass that walks all contact pairs one after another in every substep.
+For a self-colliding sheet of 128 by 128 nodes with a 6 mm margin, that pass
+took nine times as long as the rest of the step.
+
 **Stiff fabrics under impact.** A Gauss-Seidel sweep moves a correction
 about one vertex per iteration. A 1 kg box dropped 0.45 m into a
 25 kN/m canvas hammock of 64 by 64 nodes (4 substeps of 1/240 s)
@@ -203,6 +209,34 @@ An early stop can also add energy. A 1.3 m tablecloth of 64 by 64 nodes
 (1100 N/m, 200 g/m²) falls over a round table. At 6 × 12 without air it
 gains 0.114 J on the CPU, and its hem springs back up by 29 cm. At 36 × 2
 in still air it gains 0.0001 J and springs back by 9 cm.
+
+**How many sweeps a cloth needs.** In one sweep a correction travels about
+one cell. The sweeps a substep needs therefore grow with
+`1 + k dt² / (w h²)`: thread stiffness `k`, substep `dt`, areal density `w`,
+cell size `h`. A mesh twice as fine needs up to four times the sweeps. For a
+1.3 m cloth of 1100 N/m and 200 g/m², sweeps until a tenth of the error of
+one substep is left:
+
+| substep | 64 by 64 nodes | 128 by 128 nodes |
+|---:|---:|---:|
+| 1/240 s | 505 | 1905 |
+| 1/2160 s (36 per 1/60 s) | 9 | 35 |
+| 1/8640 s (144 per 1/60 s) | 2 | 3 |
+
+With too few sweeps the cloth is too stiff, and **a finer mesh with the same
+number of sweeps gets stiffer, not better**. The tablecloth above, 1.8 s after
+it was let go:
+
+| nodes | substeps × iterations | folds | lowest point of the hem |
+|---:|---:|---:|---:|
+| 64 by 64 | 36 × 2 | 10 | 0.24 m |
+| 128 by 128 | 36 × 2 | 5 | 0.31 m |
+| 128 by 128 | 36 × 16 | 11 | 0.23 m |
+| 128 by 128 | 144 × 2 | 14 | 0.23 m |
+
+The number of folds is not an exact figure. The graphics card collects
+and adds the contact pairs in a different order in every run, and folding
+amplifies such differences: the same scene has given 13 and 16 folds at rest.
 
 **Against measured cloth.** Both of these are hanging strips, not a
 tablecloth.
@@ -376,8 +410,8 @@ pub struct VbdSolver {
 }
 ```
 
-`iterations = 4` is the absolute minimum (visible jelly behaviour);
-`8–12` is comfortable; `20+` is overkill outside research.
+How many iterations a solve needs depends on the mesh, the substep and the
+stiffness; see "How many sweeps a cloth needs" above.
 
 ## Differentiability
 
