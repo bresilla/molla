@@ -167,20 +167,26 @@ fn farthest(a: &[Vec3], b: &[Vec3]) -> Real {
         .fold(0.0, Real::max)
 }
 
-/// With 80 iterations at a contact stiffness of 1e5 N/m, where 20 leave the step of the impact
-/// unsolved, the dropped sheet of two meshes lands within 1 µm the same whether or not they
-/// meet themselves, in contact and within 1 µm straight below where it was let go.
-pub fn stacked_solved() {
+/// With 20 and with 80 iterations at a contact stiffness of 1e5 N/m the dropped sheet of two
+/// meshes lands the same to round-off whether or not they meet themselves, in contact and within
+/// 1 µm straight below where it was let go.
+pub fn stacked_straight() {
+    for iterations in [20, 80] {
+        land_straight(iterations);
+    }
+}
+
+fn land_straight(iterations: usize) {
     let [own, plain] = [Stack::TwoSelfColliding, Stack::TwoMeshes].map(|stack| {
         let (model, upper) = self_fold::stacked_sheets(stack);
         let start = model.initial_particle_q.host().unwrap()[upper as usize..].to_vec();
-        let (end, _, _) = drop_sheet(false, stack, 1.0e5, 80);
+        let (end, _, _) = drop_sheet(false, stack, 1.0e5, iterations);
         let slid = end
             .iter()
             .zip(&start)
             .map(|(a, b)| (*a - *b).reject_from(Vec3::Y).length())
             .fold(0.0, Real::max);
-        eprintln!("stacked with 80 iterations, {stack:?}: slid {slid:.2e} m");
+        eprintln!("stacked with {iterations} iterations, {stack:?}: slid {slid:.2e} m");
         assert!(slid <= 1.0e-6, "{stack:?}: the sheet slid {slid} m");
         assert!(
             end.iter().all(|p| p.y > 0.0 && p.y < STACK_MARGIN),
@@ -189,9 +195,11 @@ pub fn stacked_solved() {
         end
     });
     let apart = farthest(&own, &plain);
-    eprintln!("stacked with 80 iterations: self-collision moves the landing by {apart:.2e} m");
+    eprintln!(
+        "stacked with {iterations} iterations: self-collision moves the landing by {apart:.2e} m"
+    );
     assert!(
-        apart <= 1.0e-6,
+        apart <= 1.0e-12,
         "self-collision moved the landing by {apart} m"
     );
 }
@@ -298,31 +306,21 @@ pub fn landing(gpu: bool) {
 }
 
 /// Largest momentum of the free fold on the CPU over a half's with 10, 20 and 40 iterations:
-/// the 6.89, 2.11 and 3.71 % measured, with a quarter on top.
-const CPU_DRIFT: [Real; 3] = [0.0862, 0.0264, 0.0464];
+/// the 6.63, 2.82 and 1.20 % measured, with a quarter on top.
+const CPU_DRIFT: [Real; 3] = [0.0829, 0.0353, 0.0150];
 
 /// Halves of the free fold thrown together at 1 m/s each, with no gravity, solved with 10, 20
 /// and 40 iterations: no edge crosses a triangle, the halves meet within the margin and no
-/// kinetic energy is gained. The largest momentum, zero in the exact solution, shrinks on the
-/// GPU as the iterations grow. On the CPU, where the runs take different paths after contact,
-/// it is smaller with 40 iterations than with 10 and at most [`CPU_DRIFT`].
+/// kinetic energy is gained. The largest momentum, zero in the exact solution, shrinks as the
+/// iterations grow, and on the CPU stays under [`CPU_DRIFT`].
 pub fn free_fold(gpu: bool) {
     let drift = [10, 20, 40].map(|iterations| fold_freely(gpu, iterations));
-    if gpu {
-        assert!(
-            drift[1] < drift[0] && drift[2] < drift[1],
-            "momentum drift {drift:?} does not shrink with 10, 20 and 40 iterations"
-        );
-        return;
-    }
     assert!(
-        drift[2] < drift[0],
-        "momentum drift {} with 40 iterations, {} with 10",
-        drift[2],
-        drift[0]
+        drift[1] < drift[0] && drift[2] < drift[1],
+        "momentum drift {drift:?} does not shrink with 10, 20 and 40 iterations"
     );
     assert!(
-        drift.iter().zip(CPU_DRIFT).all(|(d, most)| *d <= most),
+        gpu || drift.iter().zip(CPU_DRIFT).all(|(d, most)| *d <= most),
         "momentum drift {drift:?} with 10, 20 and 40 iterations, at most {CPU_DRIFT:?}"
     );
 }

@@ -143,7 +143,8 @@ fn edges_meet(a: [[Vec3; 2]; 2], b: [[Vec3; 2]; 2]) -> Option<Real> {
         let n = u.cross(v);
         let along = |w: Vec3| r.cross(w).dot(n) / n.length_squared();
         let inside = |s: Real| (-1.0e-9..=1.0 + 1.0e-9).contains(&s);
-        inside(along(v)) && inside(along(u))
+        let (s, w) = (along(v), along(u));
+        inside(s) && inside(w) && (u * s - r - v * w).length() <= 1.0e-6
     };
     (0..SAMPLES).find_map(|k| {
         let (mut lo, mut hi) = (
@@ -167,7 +168,8 @@ fn edges_meet(a: [[Vec3; 2]; 2], b: [[Vec3; 2]; 2]) -> Option<Real> {
 }
 
 /// The first node and triangle, or pair of edges, of different meshes, split at particle
-/// `split`, that meet while every particle moves straight from `from` to `to`.
+/// `split`, that meet while every particle moves straight from `from` to `to`, as in a step with
+/// one detection.
 pub fn swept_crossing(model: &Model, split: u32, from: &[Vec3], to: &[Vec3]) -> Option<String> {
     let apart = |a: u32, b: u32| (a < split) != (b < split);
     let ends = |i: u32| (from[i as usize], to[i as usize]);

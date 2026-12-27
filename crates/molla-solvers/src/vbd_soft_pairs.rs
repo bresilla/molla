@@ -7,20 +7,21 @@ use crate::math::{Real, Vec3};
 use crate::sim::Model;
 use crate::vbd::bodies::ContactLaw;
 use crate::vbd_soft_contact::closest_point_on_triangle_bary;
+use crate::vbd_soft_flight::{common_step, fly_together};
 use std::collections::HashMap;
 
 /// Share of its distance to a pair's division plane a particle may cover between detections.
-const TRUNCATION: Real = 0.85;
+pub(crate) const TRUNCATION: Real = 0.85;
 /// Smallest share of a pair's gap either side keeps up to its division plane.
 const PLANE_FLOOR: Real = 0.05;
 /// Distance from its division plane that neither side of a pair may come within (m).
-const SEPARATION: Real = 1.0e-6;
+pub(crate) const SEPARATION: Real = 1.0e-6;
 /// Share of its clearance to the nearest unpaired primitive a particle may travel past its reach.
-const SLACK: Real = 0.25;
+pub(crate) const SLACK: Real = 0.25;
 /// Clearance, in margins, below which two primitives form a pair.
-const PAIR_CLEARANCE: Real = 2.0;
+pub(crate) const PAIR_CLEARANCE: Real = 2.0;
 /// Clearance, in margins, up to which unpaired primitives bound the travel of their particles.
-const QUERY_CLEARANCE: Real = 4.0;
+pub(crate) const QUERY_CLEARANCE: Real = 4.0;
 /// Stiffness a penetrating pair gains per iteration per metre of penetration (N/m²).
 const RAMP: Real = 1.0e4;
 /// Share of a pair's stiffness carried to the next substep.
@@ -92,8 +93,8 @@ pub(crate) struct SoftPair {
     pub ids: [u32; 4],
     /// Unit direction at detection toward the vertex, or toward the first edge.
     pub normal: Vec3,
-    /// Distance each particle may move toward the division plane between the closest points
-    /// at detection, placed by [`ahead_share`].
+    /// Distance each particle may move toward the division plane from where its common motion
+    /// takes it.
     pub room: [Real; 4],
     /// The closest points were within the contact margin at detection.
     pub contact: bool,
@@ -145,6 +146,18 @@ pub(crate) fn ahead_share(ahead: Real, behind: Real, gap: Real) -> Real {
     }
     let floor = PLANE_FLOOR.max(SEPARATION / gap);
     (ahead / total).clamp(floor, 1.0 - floor)
+}
+
+/// Largest `t` at which `drift + step * t` is no longer than `limit`, zero when `drift` is.
+fn reach_along(drift: Vec3, step: Vec3, limit: Real) -> Real {
+    let (a, b) = (step.length_squared(), drift.dot(step));
+    let c = drift.length_squared() - limit * limit;
+    let root = (b * b - a * c).max(0.0).sqrt();
+    if a > 0.0 {
+        ((root - b) / a).max(0.0)
+    } else {
+        0.0
+    }
 }
 
 /// Which limits shortened a truncated displacement; `contact` when the plane that did belongs
@@ -202,15 +215,19 @@ pub(crate) struct PairPush {
 }
 
 /// Pairs of one detection. `entries[offsets[p]..offsets[p + 1]]` lists the pairs particle `p`
-/// takes part in with its role. Each particle moves at most `bound[p]` from `reference[p]`.
+/// takes part in with its role. `flown[p]` is where particle `p` is taken by the common motion
+/// of the particles it is paired with; it ends at most `bound[p]` from there and `limit[p]` from
+/// `origin[p]`.
 #[derive(Debug, Default)]
 pub(crate) struct SoftPairs {
     pub pairs: Vec<SoftPair>,
     pub offsets: Vec<u32>,
     pub entries: Vec<(u32, u8)>,
     pub margin: Real,
-    pub reference: Vec<Vec3>,
+    pub flown: Vec<Vec3>,
     pub bound: Vec<Real>,
+    pub origin: Vec<Vec3>,
+    pub limit: Vec<Real>,
 }
 
 impl SoftPairs {
@@ -341,7 +358,7 @@ impl SoftPairs {
             .collect()
     }
 
-    /// Largest fraction of the displacement `step` of particle `p` from its reference that
+    /// Largest fraction of the displacement `step` of particle `p` from its flown place that
     /// keeps it within its room toward every division plane of its pairs, and whether the pair
     /// that limits it was in contact at detection.
     pub(crate) fn fraction(&self, p: usize, step: Vec3) -> (Real, bool) {
@@ -363,25 +380,30 @@ impl SoftPairs {
         (t, contact)
     }
 
-    /// Moves `at` back along its displacement from the reference of particle `p` into every
-    /// division plane's room and into the travel bound; reports which of them shortened it.
+    /// Moves `at` back toward the flown place of particle `p` into every division plane's room
+    /// and into the travel bounds; reports which of them shortened it.
     pub(crate) fn truncate(&self, p: usize, at: Vec3) -> (Vec3, Cut) {
-        let Some(&origin) = self.reference.get(p) else {
+        let Some(&flown) = self.flown.get(p) else {
             return (at, Cut::default());
         };
-        let step = at - origin;
+        let step = at - flown;
         let (mut t, contact) = self.fraction(p, step);
         let plane = t < 1.0;
         let length = step.length() * t;
-        let bound = length > self.bound[p];
+        let mut bound = length > self.bound[p];
         if bound {
             t *= self.bound[p] / length;
+        }
+        let drift = flown - self.origin[p];
+        if (drift + step * t).length() > self.limit[p] {
+            bound = true;
+            t = t.min(reach_along(drift, step, self.limit[p]));
         }
         if t >= 1.0 {
             return (at, Cut::default());
         }
         (
-            origin + step * t,
+            flown + step * t,
             Cut {
                 plane,
                 bound,
@@ -391,8 +413,8 @@ impl SoftPairs {
     }
 
     /// While a displacement waits to be carried on and fewer than `cap` detections ran, detects
-    /// the pairs again from `x` toward `wanted` and moves every particle on toward its wanted
-    /// position within them.
+    /// the pairs again from `x` toward `wanted` and moves every particle on with its group and
+    /// toward its wanted position within them.
     pub(crate) fn carry(
         &mut self,
         redetect: &mut dyn FnMut(&[Vec3], &[Vec3]) -> SoftPairs,
@@ -406,11 +428,9 @@ impl SoftPairs {
             tally.detections += 1;
             tally.pending = false;
             for (p, at) in x.iter_mut().enumerate() {
-                if *at != wanted[p] {
-                    let (to, cut) = self.truncate(p, wanted[p]);
-                    *at = to;
-                    tally.record(cut);
-                }
+                let (to, cut) = self.truncate(p, wanted[p]);
+                *at = to;
+                tally.record(cut);
             }
         }
     }
@@ -452,7 +472,7 @@ impl SoftPairs {
 }
 
 /// Parameters of the closest points of segments `a0 a1` and `b0 b1`.
-fn segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Real, Real) {
+pub(crate) fn segment_closest(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Real, Real) {
     let (d1, d2, r) = (a1 - a0, b1 - b0, a0 - b0);
     let (a, e, f) = (d1.dot(d1), d2.dot(d2), d2.dot(r));
     if a <= 1.0e-24 && e <= 1.0e-24 {
@@ -543,10 +563,10 @@ pub(crate) fn ring_clearance(model: &Model, rest: &[Vec3]) -> Real {
 
 /// Pairs every soft-surface vertex with the triangles, and every soft-surface edge with the
 /// edges, of the other surfaces (and of its own with self-collision on, incident primitives
-/// and, when `rings` holds, those within the self-contact rings excluded) whose clearance at `start`, the distance less the reach of both sides from
-/// `start` to `predicted`, is under two margins. Primitives with a clearance under four
-/// margins bound the travel of their particles; `memory` holds the loads and stiffnesses of the
-/// previous substep's pairs in contact, the stiffnesses carried at [`CARRY`].
+/// and, when `rings` holds, those within the self-contact rings excluded) that the steps from
+/// `start` to `predicted`, less the common motion of the particles they are paired with, can
+/// bring within two margins. `memory` holds the loads and stiffnesses of the previous substep's
+/// pairs in contact, the stiffnesses carried at [`CARRY`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather_pairs(
     model: &Model,
@@ -561,16 +581,18 @@ pub(crate) fn gather_pairs(
     let n = start.len();
     let tris: &[[u32; 3]] = &model.soft_surface_tris;
     let edges: &[[u32; 2]] = &model.soft_surface_edges;
+    let common = common_step(start, predicted, inv_mass);
+    let predicted: Vec<Vec3> = predicted.iter().map(|p| *p - common).collect();
     let reach: Vec<Real> = start
         .iter()
-        .zip(predicted)
+        .zip(&predicted)
         .map(|(a, b)| (*b - *a).length())
         .collect();
-    let (pair_at, query) = (PAIR_CLEARANCE * margin, QUERY_CLEARANCE * margin);
-    let mut clearance = vec![Real::INFINITY; n];
+    let query = QUERY_CLEARANCE * margin;
+    let mut surface = vec![false; n];
     for s in &model.soft_surfaces {
         let lo = s.vertex_offset as usize;
-        clearance[lo..lo + s.vertex_count as usize].fill(query);
+        surface[lo..lo + s.vertex_count as usize].fill(true);
     }
     let mut pairs = Vec::new();
     if !tris.is_empty() {
@@ -589,7 +611,7 @@ pub(crate) fn gather_pairs(
                 load: memory.get(&key).map(|m| m.load),
                 stiffness: memory.get(&key).map_or(0.0, |m| CARRY * m.stiffness),
             };
-            let (diff, w) = pair.closest(start);
+            let (diff, _) = pair.closest(start);
             let normal = if dist > 1.0e-12 {
                 diff / dist
             } else {
@@ -600,28 +622,7 @@ pub(crate) fn gather_pairs(
                 };
                 cross.normalize_or(Vec3::Y)
             };
-            let mut pair = SoftPair { normal, ..pair };
-            let lead: Vec3 = (0..4)
-                .filter(|&role| pair.ahead(role))
-                .map(|role| start[ids[role] as usize] * w[role])
-                .sum();
-            let closing = |ahead: bool| {
-                (0..4)
-                    .filter(|&role| pair.ahead(role) == ahead)
-                    .map(|role| {
-                        let i = ids[role] as usize;
-                        let toward = normal.dot(predicted[i] - start[i]);
-                        if ahead { -toward } else { toward }
-                    })
-                    .fold(0.0, Real::max)
-            };
-            let plane = lead - diff * ahead_share(closing(true), closing(false), dist);
-            for role in 0..4 {
-                let lead = normal.dot(start[ids[role] as usize] - plane);
-                let room = if pair.ahead(role) { lead } else { -lead };
-                pair.room[role] = TRUNCATION * (room - SEPARATION).max(0.0);
-            }
-            pairs.push(pair);
+            pairs.push(SoftPair { normal, ..pair });
         };
         for (s_idx, s) in model.soft_surfaces.iter().enumerate() {
             let lo = s.vertex_offset as usize;
@@ -656,16 +657,12 @@ pub(crate) fn gather_pairs(
                         .fold(0.0, Real::max);
                     let gap = dist - reach[v] - far;
                     let ids = [corners[0], corners[1], corners[2], v as u32];
-                    if gap < pair_at {
+                    if gap < query {
                         let key = PairKey::Vt {
                             vertex: v as u32,
                             tri,
                         };
                         push(key, ids, s_idx, other, dist);
-                    } else if gap < query {
-                        for i in ids {
-                            clearance[i as usize] = clearance[i as usize].min(gap);
-                        }
                     }
                 }
             }
@@ -723,22 +720,22 @@ pub(crate) fn gather_pairs(
                         }
                         let reach_b = reach[f[0] as usize].max(reach[f[1] as usize]);
                         let gap = dist - reach_a - reach_b;
-                        if gap < pair_at {
+                        if gap < query {
                             let key = PairKey::Ee {
                                 a: ea as u32,
                                 b: eb,
                             };
                             push(key, ids, s_a, s_b, dist);
-                        } else if gap < query {
-                            for i in ids {
-                                clearance[i as usize] = clearance[i as usize].min(gap);
-                            }
                         }
                     }
                 }
             }
         }
     }
+    let flight = fly_together(
+        &mut pairs, start, &predicted, inv_mass, &surface, &reach, margin,
+    );
+    let origin: Vec<Vec3> = start.iter().map(|p| *p + common).collect();
     let mut offsets = vec![0u32; n + 1];
     for p in &pairs {
         for &i in &p.ids {
@@ -757,17 +754,18 @@ pub(crate) fn gather_pairs(
             *slot += 1;
         }
     }
-    let bound = reach
-        .iter()
-        .zip(&clearance)
-        .map(|(r, c)| r + SLACK * c)
-        .collect();
     SoftPairs {
         pairs,
         offsets,
         entries,
         margin,
-        reference: start.to_vec(),
-        bound,
+        flown: origin
+            .iter()
+            .zip(&flight.drift)
+            .map(|(a, b)| *a + *b)
+            .collect(),
+        bound: flight.bound,
+        origin,
+        limit: flight.limit,
     }
 }

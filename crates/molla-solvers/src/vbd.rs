@@ -1725,7 +1725,7 @@ pub(crate) fn cpu_step(
     let mut touching = vec![false; n];
     let mut wanted = y.clone();
     let mut tally = super::vbd_soft_pairs::CutTally {
-        detections: u32::from(!soft.reference.is_empty()),
+        detections: u32::from(!soft.flown.is_empty()),
         ..Default::default()
     };
     if !seed {

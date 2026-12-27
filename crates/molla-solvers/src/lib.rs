@@ -120,6 +120,7 @@ mod vbd_cable_stretch;
 mod vbd_projection;
 mod vbd_stretch_cap;
 pub mod vbd_soft_contact;
+mod vbd_soft_flight;
 mod vbd_soft_pairs;
 pub mod vehicle;
 pub mod wheel_forces;
