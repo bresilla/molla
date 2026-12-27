@@ -193,6 +193,7 @@ fn spec() -> MachineSpec {
         wheel_mass: 18.0,
         wheel_inertia: 1.3,
         radius: 0.38,
+        front_radius: None,
         width: 0.18,
         wheelbase: 1.3,
         com_ahead: AHEAD,
