@@ -592,6 +592,7 @@ fn push_contacts_into(
     contacts.id.clear();
     contacts.id.extend_from_slice(ids);
     contacts.law_force.clear();
+    contacts.impacting.clear();
     contacts.count = n as u32;
 
     build_body_contact_csr(contacts, model)?;

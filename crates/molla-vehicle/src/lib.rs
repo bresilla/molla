@@ -4,8 +4,9 @@
 //! - [`tire`]: the [`TireModel`] interface with the Magic Formula 6.1 and the
 //!   analytic brush model, relaxation-length transient slip, rolling
 //!   resistance, and the wheel-ground force element [`wheel_ground_wrench`].
-//! - [`engine_model`]: the engine of a driveline, a torque curve or cylinders
-//!   simulated from their combustion (feature `combustion`).
+//! - [`engine_model`]: the engine of a driveline, a torque curve, cylinders
+//!   simulated from their combustion (feature `combustion`) or an electric
+//!   motor with its battery (feature `electric`).
 //! - [`driveline`]: engine torque curve, automatic clutch, gearbox, open,
 //!   locked and limited-slip differentials, ABS and Ackermann geometry.
 //! - [`real_tire`]: the patch brush, whose contact patch follows from
@@ -24,7 +25,8 @@ pub mod track;
 
 pub use driveline::{
     Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox,
-    Hydrostatic, Output, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft, ackermann,
+    Hydrostatic, Output, Powershift, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft,
+    ackermann,
 };
 pub use engine_model::{CrankDrive, EngineModel, EngineRun};
 pub use soil_state::{

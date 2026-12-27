@@ -870,12 +870,36 @@ Wheel for Exploration on Loose Soil_. Proc. IEEE/RSJ IROS, 3995–4000.**
 The side force of a wheel is the shear under it plus the resistance of the
 soil its side pushes away; the `sand_drift` example is checked in that form.
 
-**Wismer, R. D. and Luth, H. J. (1973). _Off-road traction prediction for
-wheeled vehicles_. Journal of Terramechanics 10, 49–61.** Read in Schreiber, M.
-and Kutzbach, H. D. (2008), Research in Agricultural Engineering 54(2), 43–49,
-[PDF](https://rae.agriculturejournals.cz/pdfs/rae/2008/02/02.pdf).
-Pull of a wheel from soil strength, size and load, compared with the
-`mud_stuck` example.
+**ASTM D2573. _Standard Test Method for Field Vane Shear Test in Saturated
+Fine-Grained Soils_.** Read in the notes
+[_Vane Shear Test_](https://insitusoil.com/wp-content/uploads/2021/12/Vane-Shear-Test.pdf).
+The torque on a drum of clay is the undrained strength over its side and its
+two ends. The `mud_stuck` example compares the torque on a churning wheel with
+that, over the buried part of the wheel.
+
+**Vardanega, P. J. and Gan, J. S. (2023). _Comparison of data from fall-cone and
+laboratory vane tests to investigate undrained shear strength for some
+fine-grained materials_. Proc. 17th Danube-European Conference on Geotechnical
+Engineering 1, 35-42.**
+[Record](https://research-information.bris.ac.uk/en/publications/ebeb1e37-caae-4034-8b9f-548fee611d7e).
+Clay at its liquid limit holds about 1 to 3 kPa. The clay of `mud_stuck` has
+5 kPa, stiffer than that and well inside what is called very soft; the value is
+chosen, not measured.
+
+### [48] Drawing water from particles
+
+**Yongning Zhu and Robert Bridson (2005). _Animating Sand as a Fluid_. ACM
+Transactions on Graphics 24(3), 965–972.**
+**Jihun Yu and Greg Turk (2010). _Reconstructing Surfaces of Particle-Based
+Fluids Using Anisotropic Kernels_. ACM SIGGRAPH/Eurographics Symposium on
+Computer Animation, 217–225.**
+
+`examples/src/harness/water.rs` draws dense water as the averaged spheres of the
+first paper. For thin sheets and streams it follows the second: kernels stretched
+along the spread of the neighbours and centres moved towards their mean. The
+stretch along the motion, the blend of the two fields, the limits on the axes and
+the fit to the simulated volume are Molla's own. It is an independent Rust
+implementation; no source code or figures were copied.
 
 ## Citation and attribution notes
 

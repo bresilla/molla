@@ -9,6 +9,9 @@ pub mod domino_run;
 pub mod friction_race;
 pub mod incline_rest;
 pub mod marble_run;
+pub mod pea_belts;
+pub mod pea_crop;
+pub mod pea_thresher;
 pub mod soft_press;
 
 use crate::catalog::Entry;
@@ -24,4 +27,6 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&marble_run::SPEC),
     Entry::Scene(&convex_pile::SPEC),
     Entry::Scene(&soft_press::SPEC),
+    Entry::Scene(&pea_thresher::SPEC),
+    Entry::Scene(&pea_belts::SPEC),
 ];

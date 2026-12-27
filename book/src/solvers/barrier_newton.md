@@ -12,7 +12,7 @@ Each step minimizes the incremental potential
 
 ```text
 E(x) = ½‖x − x̃‖²_M + h²·[ elastic(x) + Σ barrier(d_c(x)) + strain(x) ] + friction(x)
-x̃    = x_prev + h·v + h²·g
+x̃    = x_prev + h·v + h²·(g + f/m)
 ```
 
 with the **cubic compact-support barrier** `b(d) = κ(d̂−d)³/(3d̂²)` — C²
@@ -21,11 +21,12 @@ global κ tuning). κ is per-contact and **elasticity-inclusive** by
 default: `κ = scale·(m + h²·Σk_incident)/h²`, the TOG 43.6 scheme — a
 stiff material meets a proportionally stiff barrier (the 1 kN
 elastic-press oracle holds 11.4× more band margin than mass-only κ).
-Damped Newton with matrix-free PCG (block mass-diagonal preconditioner,
-**warm-started** from the previous direction with blocked early exit on
-the GPU), and the piece that carries the guarantee: a **CCD-truncated
-line search** — step length capped at 0.9×TOI *before* Armijo
-backtracking, so no trial state ever crosses a surface.
+Damped Newton with PCG (3×3 vertex-block preconditioner; the CPU
+assembles the Hessian once per solve, the GPU works matrix-free,
+**warm-started** from the previous direction with blocked early exit),
+and the piece that carries the guarantee: a **CCD-truncated line
+search** — step length capped at 0.9×TOI *before* Armijo backtracking,
+so no trial state ever crosses a surface.
 
 On the GPU every Hessian term is projected to be positive definite:
 compression-clamped springs, convex-part barriers, Gauss-part tet
@@ -35,6 +36,19 @@ friction always, and springs and membranes only when the solve needs it
 
 ## What it covers
 
+- **Loads**: gravity comes from the model and is one vector for every
+  world; a model whose worlds differ is refused. `State::particle_f`
+  acts as a constant force over the step on the CPU and is carried to
+  the output state, as Featherstone carries `body_f`; the GPU refuses
+  forces that are not zero.
+- **Air**: `with_air(Air::new(wind))` adds the drag of `VbdSolver` to
+  the triangles of the model's cloth membranes, on the CPU. It enters
+  the potential as `h³·D((c(x) − c₀)/h − wind)` with
+  `D(u) = ρA/6·(C_n|u_n|³ + C_t|u_t|³)`, the normal, area and centroid
+  taken at the start of the step, so it is implicit: silk of 60 g/m² in
+  a 5 m/s wind loses its relative speed at about 120 per second, which
+  an explicit force overshoots at 60 steps a second. The air's own
+  inertia is not modelled.
 - **Obstacles**: analytic half-space + sphere contacts.
 - **Self-collision**: non-adjacent vertex-triangle and edge-edge pairs
   with clamped closest-point weights; on the CPU, edge-edge barriers
@@ -87,6 +101,13 @@ friction always, and springs and membranes only when the solve needs it
 - **Preconditioning**: conjugate gradients on exact 3×3 vertex blocks
   (springs, elements, hinges, barriers, friction) and 12×12 affine-body
   blocks `Jᵀ H J`, on the CPU and the GPU (vertex blocks).
+- **Known limit for fine cloth**: a preconditioner of vertex blocks does
+  not carry a correction across the sheet, so the iterations of conjugate
+  gradients per Newton step grow with the mesh. A nylon flag (threads of
+  1320 N/m, `cg_tol` 1e-3, 1/240 s) takes about 180 at 36 by 24 nodes and
+  about 300 at 80 by 50, where they are 47% of the time of a step. Coarser
+  levels in the preconditioner (multigrid) would hold that number down;
+  molla does not have them.
 - **Hard strain limiting**: each spring carries the log barrier
   `−(κ_s/d̂)(g − d̂)² ln(g/d̂)` of its gap `g` to the limit, over the
   last 20% of the allowed over-strain `d̂`, with κ_s = scale·k·rest²;
@@ -269,7 +290,8 @@ bounds strain with the cubic barrier and a conservative stretch rate.
 
 CPU f64 oracle: `molla_solvers::barrier_contact::BarrierShell`
 (`new` → `with_triangles` / `with_tets` / `pin_vertices`, `step`,
-invariants `min_gap` / `max_strain`). GPU f32:
+invariants `min_gap` / `max_strain`). The step's own `min_gap` looks for self gaps
+within 3 d̂ only and is infinite when nothing is nearer. GPU f32:
 `molla_kernels::BarrierNewtonGpu` (`new` / `new_with_mesh` /
 `new_full`), host-driven Newton over device gradient/Hessian/PCG/TOI
 with 4-byte scalar readbacks and the f32 convergence freeze.

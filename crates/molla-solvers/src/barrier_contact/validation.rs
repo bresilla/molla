@@ -1,3 +1,4 @@
+use super::broad_phase::PairSearch;
 use super::{BarrierObstacle, BarrierShell, Error, Real, Result, Vec3};
 use glam::DVec2 as Vec2;
 use std::collections::{BTreeMap, BTreeSet};
@@ -18,6 +19,34 @@ pub(super) fn finite_vectors(values: &[Vec3], stage: &str) -> Result<()> {
         return Err(invalid(stage));
     }
     Ok(())
+}
+
+/// The last surface found free of crossings and touching pairs.
+#[derive(Clone, Default)]
+pub(super) struct ClearMesh {
+    positions: Vec<Vec3>,
+    triangles: Vec<[u32; 3]>,
+    edges: Vec<[u32; 2]>,
+    owners: Vec<Option<u32>>,
+}
+
+impl ClearMesh {
+    pub(super) fn of(x: &[Vec3], shell: &BarrierShell) -> Self {
+        Self {
+            positions: x.to_vec(),
+            triangles: shell.triangles.clone(),
+            edges: shell.collision_edges.clone(),
+            owners: shell.proxy_of.clone(),
+        }
+    }
+
+    /// Whether this is the surface of `shell` at `x`.
+    fn holds(&self, x: &[Vec3], shell: &BarrierShell) -> bool {
+        self.positions == x
+            && self.triangles == shell.triangles
+            && self.edges == shell.collision_edges
+            && self.owners == shell.proxy_of
+    }
 }
 
 impl BarrierShell {
@@ -43,11 +72,27 @@ impl BarrierShell {
         {
             return Err(invalid("particle state"));
         }
+        if !self.gravity.is_finite() || !self.air.is_valid() {
+            return Err(invalid("gravity or air"));
+        }
+        if self.forces.len() != n
+            || self.forces.iter().any(|f| !f.is_finite())
+            || self
+                .forces
+                .iter()
+                .zip(&self.proxy_of)
+                .any(|(f, proxy)| proxy.is_some() && *f != Vec3::ZERO)
+        {
+            return Err(invalid("external forces"));
+        }
         let ids_valid = |ids: &[u32]| {
             ids.iter()
                 .enumerate()
                 .all(|(i, &v)| (v as usize) < n && !ids[..i].contains(&v))
         };
+        if !self.air_triangles.iter().all(|t| ids_valid(t)) {
+            return Err(invalid("air triangles"));
+        }
         let mut stiffness = vec![0.0; n];
         for s in &self.springs {
             if !ids_valid(&[s.a, s.b])
@@ -224,10 +269,16 @@ impl BarrierShell {
                     }
                 }
             }
-            if self.has_intersections_at(x) {
-                return Err(fail("mesh INTERSECTS"));
+            if self.clear_mesh.holds(x, self) {
+                return Ok(());
             }
-            if self.min_self_gap(x) <= 0.0 {
+            if let Some((e, t)) = self.crossing_at(x) {
+                return Err(fail(&format!(
+                    "mesh INTERSECTS, edge {e:?} and triangle {t:?}"
+                )));
+            }
+            let (_, gap) = self.near_pairs(x, &mut PairSearch::default());
+            if gap <= 0.0 {
                 return Err(fail("self-contact INTERSECTS"));
             }
         }
@@ -284,6 +335,10 @@ pub(super) fn segment_triangle(
     let plane_eps = eps * normal.abs().element_sum();
     let d0 = normal.dot(p);
     let d1 = normal.dot(q);
+    let far = if shared[0] { d1 } else { d0 };
+    if shared[0] != shared[1] && far.abs() > plane_eps {
+        return false;
+    }
     if (d0 > plane_eps && d1 > plane_eps) || (d0 < -plane_eps && d1 < -plane_eps) {
         return false;
     }
@@ -309,12 +364,7 @@ pub(super) fn segment_triangle(
             orientation * cross(e, p - corners[i]) >= -eps * e.length()
         })
     };
-    let end_eps = 4.0 * eps / (q - p).length().max(eps);
-    let retained = |t: Real| {
-        (0.0..=1.0).contains(&t)
-            && !(shared[0] && t <= end_eps)
-            && !(shared[1] && t >= 1.0 - end_eps)
-    };
+    let retained = |t: Real| (0.0..=1.0).contains(&t);
     if d0.abs() > plane_eps || d1.abs() > plane_eps {
         let t = d0 / (d0 - d1);
         return !t.is_finite() || (retained(t) && inside(project(p + (q - p) * t)));
@@ -334,7 +384,7 @@ pub(super) fn segment_triangle(
     }
     let p = project(p);
     let q = project(q);
-    if (!shared[0] && inside(p)) || (!shared[1] && inside(q)) {
+    if inside(p) || inside(q) {
         return true;
     }
     let d = q - p;
@@ -353,10 +403,138 @@ pub(super) fn segment_triangle(
             let t1 = (start + e - p).dot(d) / d.length_squared();
             let lo = t0.min(t1).max(0.0);
             let hi = t0.max(t1).min(1.0);
-            if lo <= hi && (retained(lo) || retained(hi) || retained((lo + hi) * 0.5)) {
+            if lo <= hi {
                 return true;
             }
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::BarrierParams;
+    use super::*;
+
+    /// An edge that leaves a triangle's corner beside the triangle, almost in its plane.
+    #[test]
+    fn an_edge_beside_its_neighbour_does_not_cross_it() {
+        let shared = Vec3::new(0.22704058741485755, 0.2505355234707808, 0.40959371473376566);
+        let far = Vec3::new(0.21078452375312418, 0.2389528439168967, 0.32398408108272647);
+        let a = Vec3::new(0.2580645448728781, 0.3337478219231083, 0.3959607217914227);
+        let b = Vec3::new(0.21283931726389804, 0.2459292537916014, 0.3191066673996328);
+        assert!(!segment_triangle(shared, far, a, b, shared, [true, false]));
+        assert!(!segment_triangle(far, shared, a, b, shared, [false, true]));
+    }
+
+    /// An edge in the triangle's plane that runs from its corner into it crosses it.
+    #[test]
+    fn an_edge_flat_on_its_neighbour_crosses_it() {
+        let [a, b, c] = [Vec3::ZERO, Vec3::X, Vec3::Z];
+        for far in [Vec3::new(0.3, 0.0, 0.3), Vec3::new(2.0, 0.0, 1.0)] {
+            assert!(segment_triangle(a, far, a, b, c, [true, false]));
+            assert!(segment_triangle(far, a, a, b, c, [false, true]));
+        }
+        assert!(!segment_triangle(a, -Vec3::X, a, b, c, [true, false]));
+    }
+
+    /// An edge from a corner of a triangle, folded back to `height` over it, at many poses.
+    #[test]
+    fn an_edge_folded_over_its_neighbour_does_not_cross_it() {
+        for height in [1.0e-3, 1.0e-5, 1.0e-7] {
+            for k in 0..400 {
+                let turn = molla_math::Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    k as Real * 0.71,
+                    k as Real * 1.37,
+                    k as Real * 0.29,
+                );
+                let origin = Vec3::new(0.3, 0.7, -0.2) + turn * Vec3::splat(0.1);
+                let at = |x: Real, y: Real, z: Real| origin + turn * Vec3::new(x, y, z);
+                let far = at(0.05, 0.04, height);
+                let mut corners = [at(0.0, 0.0, 0.0), at(0.09, 0.0, 0.0), at(0.0, 0.09, 0.0)];
+                let shared = corners[0];
+                corners.rotate_left(k % 3);
+                let [a, b, c] = corners;
+                assert!(
+                    !segment_triangle(shared, far, a, b, c, [true, false]),
+                    "height {height}, pose {k}"
+                );
+            }
+        }
+    }
+
+    /// Two triangles 1 cm apart and a lone vertex below them.
+    fn layers() -> BarrierShell {
+        let corners = [(0.0, 0.0), (0.1, 0.0), (0.0, 0.1)];
+        let mut positions = Vec::new();
+        for y in [0.0, 0.01] {
+            positions.extend(corners.map(|(x, z)| Vec3::new(x, y, z)));
+        }
+        positions.push(Vec3::new(0.03, -0.05, 0.3));
+        let masses = vec![1.0e-3; positions.len()];
+        BarrierShell::new(
+            positions,
+            masses,
+            Vec::new(),
+            Vec::new(),
+            BarrierParams::default(),
+        )
+        .unwrap()
+        .with_triangles(vec![[0, 1, 2], [3, 4, 5]])
+    }
+
+    fn checked(shell: &BarrierShell) -> Result<()> {
+        shell.validate_geometry(&shell.positions, "initial", true)
+    }
+
+    /// A surface marked clear is not searched again; one that differs from it in positions,
+    /// triangles, edges or bodies is.
+    #[test]
+    fn only_the_same_surface_skips_the_crossing_check() {
+        let changes: [fn(&mut BarrierShell); 4] = [
+            |shell| shell.positions[3] = Vec3::new(0.03, -0.02, 0.03),
+            |shell| shell.triangles[1] = [3, 4, 6],
+            |shell| shell.collision_edges.push([3, 6]),
+            |shell| shell.proxy_of = vec![None; shell.positions.len()],
+        ];
+        for (i, change) in changes.iter().enumerate() {
+            let mut shell = layers();
+            if i == 3 {
+                shell.positions[3] = Vec3::new(0.03, -0.02, 0.03);
+                shell.proxy_of = vec![Some(0); shell.positions.len()];
+            }
+            checked(&shell).unwrap();
+            shell.clear_mesh = ClearMesh::of(&shell.positions, &shell);
+            checked(&shell).unwrap();
+            change(&mut shell);
+            let error = checked(&shell).unwrap_err().to_string();
+            assert!(error.contains("INTERSECTS"), "change {i}: {error}");
+            shell.clear_mesh = ClearMesh::of(&shell.positions, &shell);
+            checked(&shell).unwrap();
+        }
+    }
+
+    /// Two yarns that meet in one point, without a triangle, are rejected.
+    #[test]
+    fn touching_edges_are_rejected() {
+        let ends = [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z];
+        let shell = |lift: Real| {
+            let mut positions = ends.to_vec();
+            positions[2].y += lift;
+            positions[3].y += lift;
+            BarrierShell::new(
+                positions,
+                vec![1.0; 4],
+                Vec::new(),
+                Vec::new(),
+                BarrierParams::default(),
+            )
+            .unwrap()
+            .with_collision_edges(vec![[0, 1], [2, 3]])
+        };
+        checked(&shell(1.0e-4)).unwrap();
+        let error = checked(&shell(0.0)).unwrap_err().to_string();
+        assert!(error.contains("self-contact INTERSECTS"), "{error}");
+    }
 }

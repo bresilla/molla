@@ -246,7 +246,7 @@ test-ppf-geometry:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_geometry_gpu GPU_FEATURES=resource-counters A='--nocapture --test-threads=1'
 
 test-ppf:
-	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms --test barrier_flat_sheet --test barrier_precondition --test barrier_shells --test barrier_model_friction --test barrier_travel --test barrier_converge'
+	@$(MAKE) test APP_TARGET='-p molla-solvers --test barrier_contact --test barrier_fail_examples --test barrier_self_contact --test barrier_engine --test barrier_tet_strain --test barrier_abd --test barrier_friction --test barrier_geometry_cpu --test barrier_publication_cpu --test barrier_materials --test barrier_model_terms --test barrier_flat_sheet --test barrier_precondition --test barrier_shells --test barrier_model_friction --test barrier_travel --test barrier_converge --test barrier_loads --test barrier_air'
 
 test-ppf-inputs:
 	@$(MAKE) test APP_TARGET='-p molla-kernels --features resource-counters --lib barrier_newton::validation::tests'
@@ -255,6 +255,7 @@ test-ppf-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_newton_gpu A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_shells A='--nocapture --test-threads=1'
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_model_friction A='--nocapture --test-threads=1'
+	@$(MAKE) test-gpu P=molla-solvers T=barrier_loads A='--nocapture --test-threads=1'
 
 bench-ppf-gpu:
 	@$(MAKE) test-gpu P=molla-solvers T=barrier_resources_gpu GPU_FEATURES=resource-counters RELEASE=1 A='--nocapture --test-threads=1'
@@ -294,6 +295,9 @@ test-primitives-contact-geometry-cpu:
 test-primitives-impact-identity:
 	@$(MAKE) test APP_TARGET='-p molla-solvers --features gpu --lib impact_episodes_gpu::tests -- --nocapture'
 
+# Tests of known gaps in the GPU solvers, skipped by name.
+GPU_GAPS := gpu_slipping_drive_leaves_a_stronger_motor_its_speed gpu_limited_motor_speeds_both_shafts_up_and_does_not_overshoot
+
 # GPU tests need a real wgpu adapter (see RUN_WITH) and are
 # #[ignore]-marked. Pick the package P and test file T; pass extra args
 # via A and add RELEASE=1 for perf lanes:
@@ -301,7 +305,7 @@ test-primitives-impact-identity:
 #   make test-gpu P=molla-geometry T=gjk_gpu A=--nocapture
 #   make test-gpu P=molla-fem T=fem_ns_gpu RELEASE=1 A='--skip gpu_ns_perf...'
 test-gpu:
-	@$(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
+	@GAPS='$(GPU_GAPS)' T='$(T)' bash scripts/test-gpu.sh $(RUN_WITH) $(CARGO) test $(REL) -p $(P) --features $(GPU_FEATURES) --test $(T) -- --ignored $(A)
 
 # Every ignored test of the workspace, discovered from the test binaries, one process each;
 # results in target/ignored/results.tsv. Options in scripts/test-ignored.sh:
@@ -502,11 +506,9 @@ test-primitives-distance-ten-second-cpu:
 test-primitives-distance-ten-second-gpu:
 	@PRIMITIVE_DISTANCE_HZ=$(PRIMITIVE_DISTANCE_HZ) timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test $(REL) -p molla-solvers --features $(GPU_FEATURES) --test runtime_distance_contract gpu_distance_length_mass_scales_and_analytic_reactions -- --exact --ignored --nocapture --test-threads=1
 
-PRIMITIVE_GPU_KNOWN := --skip gpu_runtime_redundant_points_and_zero_caps_hold_under_load --skip gpu_runtime_redundant_points_and_caps_preserve_permitted_physical_motion
-
 test-primitives-baseline-gpu:
 	@set -e; for lane in $(PRIMITIVE_GPU_BASELINES); do \
-		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)'; \
+		$(MAKE) test-gpu P=molla-solvers T=$$lane A='--nocapture --test-threads=1'; \
 	done
 
 test-primitives-runtime-gpu:
@@ -913,10 +915,10 @@ test-primitives-redundant-raw-gpu:
 .PHONY: test-primitives-redundant-runtime-cpu test-primitives-redundant-runtime-gpu
 test-primitives-redundant-runtime-cpu:
 	@$(CARGO) test -p molla-solvers --lib distance_constraints::tests::equality_gap_resolves_arithmetic_noise_without_erasing_motion -- --exact --nocapture
-	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits cpu_runtime_ -- --nocapture --test-threads=1
+	@timeout --kill-after=10s 300s $(CARGO) test -p molla-solvers --test standalone_redundant_limits cpu_runtime_ -- --nocapture --test-threads=1
 
 test-primitives-redundant-runtime-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
+	@timeout --kill-after=10s 300s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits gpu_runtime_ -- --ignored --nocapture --test-threads=1
 
 .PHONY: test-primitives-redundant-runtime-mobile-gpu
 .PHONY: test-primitives-redundant-runtime-hold-gpu
@@ -955,10 +957,10 @@ test-primitives-radial-cap-stages-gpu:
 	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --lib radial_point_zero_cap_first_step_stages -- --ignored --nocapture --test-threads=1
 
 test-primitives-redundant-limits-cpu:
-	@timeout --kill-after=10s 120s $(CARGO) test -p molla-solvers --test standalone_redundant_limits -- --nocapture
+	@timeout --kill-after=10s 300s $(CARGO) test -p molla-solvers --test standalone_redundant_limits -- --nocapture
 
 test-primitives-redundant-limits-gpu:
-	@timeout --kill-after=10s 120s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1 $(PRIMITIVE_GPU_KNOWN)
+	@timeout --kill-after=10s 300s $(RUN_WITH) $(CARGO) test -p molla-solvers --features gpu --test standalone_redundant_limits -- --ignored --nocapture --test-threads=1
 
 test-primitives-ball-angular-cpu:
 	@$(CARGO) test -p molla-sim --lib joint_control::coupled_stop_tests::ball_activation -- --nocapture

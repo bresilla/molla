@@ -80,6 +80,7 @@ impl<'a> Carried<'a> {
         moved.dist.clone_from(&source.dist);
         moved.id.clone_from(&source.id);
         moved.law_force.clone_from(&source.law_force);
+        moved.impacting.clone_from(&source.impacting);
         Ok(Self {
             source,
             found,
@@ -88,7 +89,8 @@ impl<'a> Carried<'a> {
         })
     }
 
-    /// The contacts with their points and depths at the body poses of `state`.
+    /// The contacts with their points and depths at the body poses of `state`. The
+    /// depth of an impacting contact stays.
     pub(super) fn at(&mut self, state: &State) -> Result<&Contacts> {
         let poses = state.body_q.host()?;
         let (point, depth) = (self.source.point.host()?, self.source.depth.host()?);
@@ -101,7 +103,13 @@ impl<'a> Carried<'a> {
                 })
             });
             self.moved.point.host_mut()?[row] = point[row] + a + (b - a) * share(sides);
-            self.moved.depth.host_mut()?[row] = depth[row] - (b - a).dot(normal[row]);
+            let impacting = self.source.impacting.get(row).is_some_and(|&taken| taken);
+            let deeper = if impacting {
+                0.0
+            } else {
+                (a - b).dot(normal[row])
+            };
+            self.moved.depth.host_mut()?[row] = depth[row] + deeper;
         }
         Ok(&self.moved)
     }

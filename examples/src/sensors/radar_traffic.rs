@@ -353,6 +353,10 @@ impl Scene for RadarTraffic {
         canvas.text(format!("oncoming car   {}", line(self.seen[1])));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

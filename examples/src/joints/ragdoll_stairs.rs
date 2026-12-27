@@ -458,6 +458,10 @@ impl Scene for RagdollStairs {
         canvas.text(format!("fastest limb           {:7.3} m/s", self.fastest()));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world),

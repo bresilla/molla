@@ -275,7 +275,6 @@ fn elasticity_inclusive_kappa_holds_gap_under_elastic_press() {
         let params = BarrierParams {
             kappa_scale: 1.0,
             elasticity_inclusive_kappa: inclusive,
-            gravity: Vec3::ZERO,
             ..Default::default()
         };
         let pos = vec![
@@ -298,7 +297,8 @@ fn elasticity_inclusive_kappa_holds_gap_under_elastic_press() {
             }],
             params,
         )
-        .expect("shell");
+        .expect("shell")
+        .with_gravity(Vec3::ZERO);
         shell.pin_vertices(&[1]);
         let h = 1.0 / 240.0;
         for step in 0..120 {

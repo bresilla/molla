@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use super::matrix::outer;
 use super::*;
 use molla_math::constitutive::dihedral_angle_gradient;
 
@@ -150,65 +151,47 @@ impl BarrierShell {
         }
     }
 
-    /// Adds `scale` times the Gauss-Newton bending Hessian `Jᵀ K J` at `x`, with `J` the
-    /// angle gradients, times `v` to `y`; pinned rows of `v` count as zero.
-    pub(super) fn hinge_hessian_mul(&self, x: &[Vec3], scale: Real, v: &[Vec3], y: &mut [Vec3]) {
-        if self.hinges.indices.is_empty() {
-            return;
-        }
-        let states = self.hinge_states_at(x);
-        let rates: Vec<Real> = self
-            .hinges
-            .indices
-            .iter()
-            .zip(states.iter())
-            .map(|(ids, (_, gradient))| {
-                ids.iter()
-                    .zip(gradient)
-                    .filter(|&(&id, _)| !self.pinned[id as usize])
-                    .map(|(&id, g)| g.dot(v[id as usize]))
-                    .sum()
-            })
-            .collect();
-        let moments = self.hinges.moments(&rates);
-        for ((ids, (_, gradient)), moment) in
-            self.hinges.indices.iter().zip(states.iter()).zip(moments)
-        {
-            for (&id, g) in ids.iter().zip(gradient) {
-                y[id as usize] += *g * (moment * scale);
-            }
-        }
-    }
-
-    /// Adds `scale` times each vertex's 3x3 diagonal block of `Jᵀ K J` at `x` to `blocks`.
-    pub(super) fn hinge_blocks(&self, x: &[Vec3], scale: Real, blocks: &mut [Mat3]) {
+    /// Passes the blocks of `scale` times the Gauss-Newton bending Hessian `Jᵀ K J` at `x`, with
+    /// `J` the angle gradients, to `give`; columns of pinned vertices are left out.
+    pub(super) fn visit_hinges(
+        &self,
+        x: &[Vec3],
+        scale: Real,
+        give: &mut impl FnMut(u32, u32, &dyn Fn() -> Mat3),
+    ) {
         if self.hinges.indices.is_empty() {
             return;
         }
         let hinges = &self.hinges;
         let states = self.hinge_states_at(x);
-        let corner = |h: usize, vertex: u32| hinges.indices[h].iter().position(|&i| i == vertex);
+        // Row of `K J` for one hinge, by vertex.
+        let mut row: Vec<(u32, Vec3)> = Vec::with_capacity(16);
         for (h, ids) in hinges.indices.iter().enumerate() {
-            let (lo, hi) = (
-                hinges.coupling_offsets[h] as usize,
-                hinges.coupling_offsets[h + 1] as usize,
-            );
-            for (k, &id) in ids.iter().enumerate() {
-                let g = states[h].1[k];
-                let mut block = outer(g, g) * hinges.stiffness[h];
-                for c in lo..hi {
-                    let other = hinges.coupling_hinges[c] as usize;
-                    if let Some(j) = corner(other, id) {
-                        block += outer(g, states[other].1[j]) * hinges.coupling_stiffness[c];
+            row.clear();
+            let coupled =
+                hinges.coupling_offsets[h] as usize..hinges.coupling_offsets[h + 1] as usize;
+            let couplings = coupled.map(|c| {
+                (
+                    hinges.coupling_hinges[c] as usize,
+                    hinges.coupling_stiffness[c],
+                )
+            });
+            for (other, k) in std::iter::once((h, hinges.stiffness[h])).chain(couplings) {
+                for (&id, g) in hinges.indices[other].iter().zip(&states[other].1) {
+                    if self.pinned[id as usize] {
+                        continue;
+                    }
+                    match row.iter_mut().find(|(vertex, _)| *vertex == id) {
+                        Some((_, sum)) => *sum += *g * k,
+                        None => row.push((id, *g * k)),
                     }
                 }
-                blocks[id as usize] += block * scale;
+            }
+            for (&r, g) in ids.iter().zip(&states[h].1) {
+                for (c, moment) in &row {
+                    give(r, *c, &|| outer(*g, *moment) * scale);
+                }
             }
         }
     }
-}
-
-/// `a bᵀ`.
-fn outer(a: Vec3, b: Vec3) -> Mat3 {
-    Mat3::from_cols(a * b.x, a * b.y, a * b.z)
 }

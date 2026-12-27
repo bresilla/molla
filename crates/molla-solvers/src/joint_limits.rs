@@ -140,6 +140,7 @@ pub(crate) fn react_scalar_stops(
     Ok(RowSolveStats {
         solves: 1,
         passes: 1,
+        exact: 1,
         residual,
         converged: settled && residual <= SCALAR_TOLERANCE,
         ..RowSolveStats::default()

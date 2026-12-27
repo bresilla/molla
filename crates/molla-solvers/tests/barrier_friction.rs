@@ -147,11 +147,11 @@ fn incline_discriminates_static_from_kinetic() {
         // measures).
         let theta_i: Real = 0.5_f64.atan();
         let n_vec = Vec3::new(theta_i.sin(), theta_i.cos(), 0.0);
-        shell.params.gravity = n_vec * -9.81;
+        shell.gravity = n_vec * -9.81;
         for _ in 0..120 {
             shell.step(h).expect("settle");
         }
-        shell.params.gravity = Vec3::new(0.0, -9.81, 0.0);
+        shell.gravity = Vec3::new(0.0, -9.81, 0.0);
         for v in shell.velocities.iter_mut() {
             *v = Vec3::ZERO;
         }
@@ -257,7 +257,7 @@ fn layer_on_layer_pair_friction_sticks() {
         for _ in 0..60 {
             shell.step(h).expect("settle");
         }
-        shell.params.gravity = pull;
+        shell.gravity = pull;
         for v in shell.velocities.iter_mut() {
             *v = Vec3::ZERO;
         }

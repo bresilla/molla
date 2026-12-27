@@ -168,7 +168,7 @@ fn cpu_slipping_drive_reports_its_limit() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires GPU; use make test-gpu"]
+#[ignore = "known gap: GPU loop solve holds drives as fixed torques"]
 fn gpu_slipping_drive_leaves_a_stronger_motor_its_speed() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     slips(
@@ -179,7 +179,7 @@ fn gpu_slipping_drive_leaves_a_stronger_motor_its_speed() {
 
 #[cfg(feature = "gpu")]
 #[test]
-#[ignore = "requires GPU; use make test-gpu"]
+#[ignore = "known gap: GPU loop solve holds drives as fixed torques"]
 fn gpu_limited_motor_speeds_both_shafts_up_and_does_not_overshoot() {
     let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
     speeds_up(

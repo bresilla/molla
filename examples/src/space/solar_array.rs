@@ -497,6 +497,10 @@ impl Scene for SolarArray {
         }));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let energy = self.energy()?;
         Ok(Sample {

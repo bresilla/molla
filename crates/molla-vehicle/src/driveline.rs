@@ -213,12 +213,39 @@ impl Hydrostatic {
     }
 }
 
+/// One wet clutch for each gear. A change under load goes over without a break in torque: the
+/// clutch of the old gear slips with part of its torque until the crank has reached the speed
+/// of the new gear, then hands over to the clutch of that gear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Powershift {
+    pub clutch: Clutch,
+    /// Share of its torque that the old clutch keeps while the crank changes speed.
+    pub hold: Real,
+    /// Time in which one clutch hands over to the other, s.
+    pub swap: Real,
+    /// Longest time that the crank has to reach the new speed, s.
+    pub patience: Real,
+}
+
+/// Change of gear on its way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Change {
+    /// Ratio of the old gear.
+    ratio: Real,
+    /// Largest torque of its clutch until the hand-over, N·m.
+    held: Real,
+    waited: Real,
+    /// How far the hand-over is, from 0 to 1.
+    swapped: Real,
+}
+
 /// Coupling between the crank and the gearbox input.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Coupling {
     Clutch(Clutch),
     Converter(TorqueConverter),
     Hydrostatic(Hydrostatic),
+    Powershift(Powershift),
 }
 
 /// Selected gear.
@@ -237,6 +264,8 @@ pub struct Gearbox {
     pub forward: Vec<Real>,
     pub reverse: Real,
     pub final_drive: Real,
+    /// Share of the power that the gears pass on, in either direction. The loss fades out when
+    /// their input turns slower than 2 rad/s, and gears that stand still lose nothing.
     pub efficiency: Real,
     /// Crank speeds that trigger an automatic up and down shift.
     pub shift_up: Real,
@@ -244,6 +273,9 @@ pub struct Gearbox {
     /// Shortest time between automatic shifts, s.
     pub shift_time: Real,
 }
+
+/// Speed of the gearbox input below which its losses fade, rad/s.
+const CREEP: Real = 2.0;
 
 impl Gearbox {
     /// Signed crank-to-differential ratio of a gear; zero in neutral.
@@ -253,6 +285,15 @@ impl Gearbox {
             Gear::Neutral => 0.0,
             Gear::Forward(n) => self.forward[n - 1] * self.final_drive,
         }
+    }
+
+    /// Torque behind the gears over the geared torque ahead of them, for a `torque` on their
+    /// input that turns at `speed`: the efficiency when power goes to the wheels, its inverse
+    /// when the wheels drive the crank, and 1 at standstill, with a smooth passage below
+    /// [`CREEP`].
+    pub fn passing(&self, torque: Real, speed: Real) -> Real {
+        let way = (speed / CREEP).clamp(-1.0, 1.0);
+        self.efficiency.powf(way * torque.signum())
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -291,6 +332,8 @@ pub enum Output {
     /// Index into the wheel slice the driveline is stepped with.
     Wheel(usize),
     Diff(Box<DiffNode>),
+    /// Behind a gear that turns it this many times for each turn of the carrier.
+    Geared(Real, Box<DiffNode>),
 }
 
 /// A differential splitting its carrier torque between two outputs.
@@ -339,6 +382,14 @@ impl Output {
                 }
             }
             Output::Diff(node) => node.branch(wheels),
+            Output::Geared(faster, node) => {
+                let b = node.branch(wheels);
+                Branch {
+                    speed: b.speed / faster,
+                    inertia: b.inertia * faster * faster,
+                    load: b.load * faster,
+                }
+            }
         }
     }
 
@@ -346,13 +397,14 @@ impl Output {
         match self {
             Output::Wheel(i) => out[*i] += torque,
             Output::Diff(node) => node.distribute(torque, wheels, dt, out),
+            Output::Geared(faster, node) => node.distribute(torque / faster, wheels, dt, out),
         }
     }
 
     fn wheels(&self, found: &mut Vec<usize>) {
         match self {
             Output::Wheel(i) => found.push(*i),
-            Output::Diff(node) => node.wheels(found),
+            Output::Diff(node) | Output::Geared(_, node) => node.wheels(found),
         }
     }
 }
@@ -433,6 +485,13 @@ impl DiffNode {
         {
             return Err("limited-slip preload must be >= 0 and bias >= 1");
         }
+        for output in [&self.a, &self.b] {
+            if let Output::Geared(faster, _) = output
+                && !(faster.is_finite() && *faster > 0.0)
+            {
+                return Err("the gear of a differential output must be positive");
+            }
+        }
         let mut found = Vec::new();
         self.wheels(&mut found);
         let mut sorted = found.clone();
@@ -475,6 +534,11 @@ pub struct DrivelineState {
     pub stroke: Real,
     /// Hydrostatic loop pressure, Pa.
     pub pressure: Real,
+    /// Gear that the clutches of a powershift belong to, their mean torque over the last tenth
+    /// of a second, and a change on its way.
+    engaged: Gear,
+    carried: Real,
+    change: Option<Change>,
 }
 
 impl DrivelineState {
@@ -490,16 +554,19 @@ impl DrivelineState {
             pto_torque: 0.0,
             stroke: 0.0,
             pressure: 0.0,
+            engaged: gear,
+            carried: 0.0,
+            change: None,
         }
     }
 }
 
-/// Crank-side and gearbox-side coupling torques, the crank-side PTO clutch
+/// Coupling torque on the crank and behind the gears, the crank-side PTO clutch
 /// torque and the hydrostatic loop pressure at the end of a step.
 #[derive(Clone, Copy, Default)]
 struct Loads {
     taken: Real,
-    input: Real,
+    output: Real,
     pto: Real,
     pressure: Real,
 }
@@ -510,6 +577,13 @@ impl Driveline {
         self.gearbox.validate()?;
         match &self.coupling {
             Coupling::Clutch(c) => c.validate()?,
+            Coupling::Powershift(p) => {
+                p.clutch.validate()?;
+                let share = 0.0..=1.0;
+                if !(share.contains(&p.hold) && p.swap > 0.0 && p.patience >= 0.0) {
+                    return Err("powershift needs a share in 0..=1 and positive times");
+                }
+            }
             Coupling::Converter(c) => c.validate()?,
             Coupling::Hydrostatic(h) => h.validate()?,
         }
@@ -538,7 +612,6 @@ impl Driveline {
         torques: &mut [Real],
     ) {
         let ratio = self.gearbox.ratio(state.gear);
-        let eta = self.gearbox.efficiency;
         let carrier = self.diff.branch(wheels);
         let speed = state.engine_speed;
         let drive = self.engine.advance(&mut state.engine, speed, throttle, dt);
@@ -548,21 +621,94 @@ impl Driveline {
             inertia: drive.inertia,
             torque: drive.torque,
         };
+        self.begin_change(state);
         let pto = self.pto.zip(pto);
         let loads = self.crank_loads(state, crank, pto, ratio, carrier, dt);
         state.clutch_torque = loads.taken;
         state.pressure = loads.pressure;
         state.pto_torque = pto.map_or(0.0, |(p, _)| p.ratio * p.efficiency * loads.pto);
-        state.engine_speed =
-            (crank.speed + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia).max(0.0);
+        state.engine_speed = (crank.speed
+            + dt * (crank.torque - loads.taken - loads.pto) / crank.inertia)
+            .max(self.engine.lowest());
+        self.move_change(state, ratio * carrier.speed, dt);
         state.since_shift += dt;
         if state.automatic {
             self.shift(state, carrier.speed);
         }
         if state.gear != Gear::Neutral {
-            self.diff
-                .distribute(ratio * eta * loads.input, wheels, dt, torques);
+            self.diff.distribute(loads.output, wheels, dt, torques);
         }
+    }
+
+    fn begin_change(&self, state: &mut DrivelineState) {
+        let Coupling::Powershift(p) = &self.coupling else {
+            return;
+        };
+        let ratio = self.gearbox.ratio(state.engaged);
+        if state.gear != state.engaged && ratio * self.gearbox.ratio(state.gear) > 0.0 {
+            state.change = Some(Change {
+                ratio,
+                held: p.hold * state.carried.abs(),
+                waited: 0.0,
+                swapped: 0.0,
+            });
+        }
+        state.engaged = state.gear;
+    }
+
+    /// Moves a change of gear on, with the crank speed `geared` that belongs to the new gear.
+    fn move_change(&self, state: &mut DrivelineState, geared: Real, dt: Real) {
+        let Coupling::Powershift(p) = &self.coupling else {
+            return;
+        };
+        let Some(change) = &mut state.change else {
+            state.carried += (state.clutch_torque - state.carried) * (dt / 0.1).min(1.0);
+            return;
+        };
+        change.waited += dt;
+        if change.swapped > 0.0 || state.engine_speed >= geared || change.waited > p.patience {
+            change.swapped += dt / p.swap;
+        }
+        if change.swapped >= 1.0 {
+            state.change = None;
+        }
+    }
+
+    /// Torque of the new and of the old clutch of a powershift: each with what it takes from the
+    /// crank and what its gear passes on to the wheels.
+    fn overlap(
+        &self,
+        clutch: &Clutch,
+        change: &Change,
+        crank: Crank,
+        ratio: Real,
+        carrier: Branch,
+        dt: Real,
+    ) -> [[Real; 2]; 2] {
+        let ratios = [ratio, change.ratio];
+        let stiff = [clutch.stiffness * change.swapped, clutch.stiffness];
+        let caps = [
+            clutch.capacity * change.swapped,
+            change.held * (1.0 - change.swapped),
+        ];
+        let free = crank.speed + dt * crank.torque / crank.inertia;
+        let wheels = carrier.speed + dt * carrier.load / carrier.inertia;
+        let passing =
+            |i: usize, torque: Real| self.gearbox.passing(torque, ratios[i] * carrier.speed);
+        let share = |i: usize, j: usize, eta: Real| {
+            dt * (1.0 / crank.inertia + ratios[i] * ratios[j] * eta / carrier.inertia)
+        };
+        let mut torques = [0.0; 2];
+        // Each clutch slows the crank and speeds up the wheels for the other.
+        for _ in 0..40 {
+            for i in 0..2 {
+                let (j, other) = (1 - i, torques[1 - i]);
+                let slip = free - ratios[i] * wheels - share(i, j, passing(j, other)) * other;
+                let held = stiff[i] * slip / (1.0 + stiff[i] * share(i, i, passing(i, slip)));
+                torques[i] = held.clamp(-caps[i], caps[i]);
+            }
+        }
+        [0, 1].map(|i| [torques[i], ratios[i] * passing(i, torques[i]) * torques[i]])
     }
 
     /// Coupling and PTO loads on the crank at the end of the step.
@@ -609,7 +755,7 @@ impl Driveline {
         }
     }
 
-    /// Crank-side and gearbox-side torque of the main coupling and the loop
+    /// Torque of the main coupling on the crank and behind the gears, and the loop
     /// pressure of a hydrostatic one.
     fn couple(
         &self,
@@ -619,14 +765,22 @@ impl Driveline {
         carrier: Branch,
         dt: Real,
     ) -> Loads {
-        let eta = self.gearbox.efficiency;
         let [taken, input, pressure] = match &self.coupling {
             _ if state.gear == Gear::Neutral => [0.0; 3],
-            Coupling::Clutch(clutch) => {
+            Coupling::Clutch(clutch) | Coupling::Powershift(Powershift { clutch, .. }) => {
+                if let Some(change) = state.change {
+                    let [new, old] = self.overlap(clutch, &change, crank, ratio, carrier, dt);
+                    return Loads {
+                        taken: new[0] + old[0],
+                        output: new[1] + old[1],
+                        ..Default::default()
+                    };
+                }
                 let engaged = clutch.engagement(crank.speed);
                 let k = engaged * clutch.stiffness;
                 let slip = crank.speed - ratio * carrier.speed
                     + dt * (crank.torque / crank.inertia - ratio * carrier.load / carrier.inertia);
+                let eta = self.gearbox.passing(slip, ratio * carrier.speed);
                 let compliance = 1.0 / crank.inertia + ratio * ratio * eta / carrier.inertia;
                 let cap = engaged * clutch.capacity;
                 let torque = (k * slip / (1.0 + k * dt * compliance)).clamp(-cap, cap);
@@ -641,18 +795,19 @@ impl Driveline {
                 let motor = ratio * h.motor;
                 let flow = pump * (crank.speed + dt * crank.torque / crank.inertia)
                     - motor * (carrier.speed + dt * carrier.load / carrier.inertia);
+                let push = h.compliance * state.pressure + dt * flow;
+                let eta = self.gearbox.passing(push, ratio * carrier.speed);
                 let stiff = h.compliance
                     + dt * h.leakage
                     + dt * dt
                         * (pump * pump / crank.inertia + eta * motor * motor / carrier.inertia);
-                let p = ((h.compliance * state.pressure + dt * flow) / stiff)
-                    .clamp(-h.relief, h.relief);
+                let p = (push / stiff).clamp(-h.relief, h.relief);
                 [pump * p, h.motor * p, p]
             }
         };
         Loads {
             taken,
-            input,
+            output: ratio * self.gearbox.passing(input, ratio * carrier.speed) * input,
             pto: 0.0,
             pressure,
         }
@@ -668,7 +823,7 @@ impl Driveline {
         carrier: Branch,
         dt: Real,
     ) -> [Real; 2] {
-        let (je, jc, eta) = (crank.inertia, carrier.inertia, self.gearbox.efficiency);
+        let (je, jc) = (crank.inertia, carrier.inertia);
         let (e, t) = (crank.speed, ratio * carrier.speed);
         let d = 1e-6 * (e.abs() + t.abs() + 1.0);
         let at = |de: Real, dt: Real| converter.torques(e + de, t + dt);
@@ -679,6 +834,7 @@ impl Driveline {
         let [pt, tt] = slope(at(0.0, d), at(0.0, -d));
         let slip = e - t;
         let solve = |k: Real, held: Real| {
+            let eta = self.gearbox.passing(t0 + held + k * slip, t);
             let a11 = je + dt * (pe + k);
             let a12 = dt * ratio * (pt - k);
             let b1 = dt * (crank.torque - p0 - held - k * slip);

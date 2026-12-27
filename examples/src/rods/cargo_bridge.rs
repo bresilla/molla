@@ -424,6 +424,10 @@ impl Scene for CargoBridge {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let finite = rigid::finite(&self.world)
             && self.model.fibers().iter().all(|f| {

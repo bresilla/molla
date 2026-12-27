@@ -400,6 +400,10 @@ impl Scene for Bounce {
         canvas.text(format!("from first touch   {} m", reading(far, 5, 1)));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         let energy = rigid::energy(&self.world, &[self.lander])?;
         let sunk = self
