@@ -25,17 +25,18 @@ const CENTRE: Vec3 = Vec3::new(0.0, 0.64, 0.0);
 const SLOW: f64 = 0.3;
 const SPIN: f64 = 1.0;
 /// Time the drum turns slowly, then the time it takes to speed up (s).
-const SLOW_FOR: f64 = 10.0;
+const SLOW_FOR: f64 = 20.0;
 const RAMP: f64 = 1.0;
 /// How many times faster than real time the slow part is shown.
-const HURRY: f64 = 2.0;
+const HURRY: f64 = 4.0;
 /// Height of the level bed over the drum's lowest point.
 const FILL: f64 = 0.46;
 /// Edge of the square cells the mixing index is taken over (m).
 const PATCH: f64 = 0.05;
-/// Times over which the slow and the fast part are averaged (s).
-const ROLLING: (f64, f64) = (5.0, SLOW_FOR);
-const CASCADING: (f64, f64) = (15.0, 27.0);
+/// Times over which the slow and the fast part are averaged (s). The bed swings to and fro for
+/// the first 8 s before it rolls evenly.
+const ROLLING: (f64, f64) = (10.0, SLOW_FOR);
+const CASCADING: (f64, f64) = (25.0, 37.0);
 /// Largest change of an angle within a steady part (deg).
 const STEADY: f64 = 1.0;
 
@@ -320,7 +321,7 @@ impl Scene for Drum {
             },
         );
         let pace = if self.slowdown() < 1.0 {
-            format!("sped up {HURRY} times")
+            format!("sped up x{HURRY}")
         } else {
             "real time".into()
         };
@@ -402,10 +403,10 @@ mod tests {
     #[test]
     fn the_drum_turns_as_far_as_its_speed_adds_up_to() {
         let h = 1e-4;
-        let sum: f64 = (0..200_000)
+        let sum: f64 = (0..240_000)
             .map(|i| h * spin((f64::from(i) + 0.5) * h))
             .sum();
-        assert!((turned(20.0) - sum).abs() < 1e-6, "{} {sum}", turned(20.0));
+        assert!((turned(24.0) - sum).abs() < 1e-6, "{} {sum}", turned(24.0));
         let froude = |w: f64| w * w * RADIUS / 9.81;
         assert!(froude(SLOW) < 0.01 && froude(SPIN) > 0.04);
         assert!(turned(CASCADING.1) / TAU > 3.0);
