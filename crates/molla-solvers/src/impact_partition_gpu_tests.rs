@@ -251,7 +251,7 @@ fn partitioned_response(bounded: bool) {
             &[],
             scalar_input,
             retained,
-            impact.islands().articulation_islands_buffer(),
+            &impact,
             1,
             &dt,
             &status,
