@@ -228,7 +228,7 @@ fn spread(filled: f64) -> f64 {
 /// ones, and whole grains behind them that close the gaps.
 fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, view: GrainView) {
     let cells = Cells::new(cfg);
-    let homes: Vec<u32> = in_parts(grains, |part, out| {
+    let homes: Vec<u32> = in_parts(grains, 4096, |part, out| {
         out.extend(part.iter().map(|g| cells.home(g.position) as u32));
     });
     let mut count = vec![0u8; cells.len()];
@@ -247,7 +247,7 @@ fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, v
         detail: view.detail.clamp(1, 8),
         spacing,
     };
-    let drawn = in_parts(grains, |part, out| {
+    let drawn = in_parts(grains, 4096, |part, out| {
         for g in part {
             let base = view.colors[g.tag as usize % view.colors.len()];
             let first = out.len();
@@ -264,10 +264,19 @@ fn draw_grains(cfg: &GranularConfig, grains: &[Particle], canvas: &mut Canvas, v
     canvas.grains.extend(drawn);
 }
 
-/// Run `work` on equal shares of `items` side by side and join what they give in order.
-fn in_parts<T: Sync, R: Send>(items: &[T], work: impl Fn(&[T], &mut Vec<R>) + Sync) -> Vec<R> {
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
-    let share = items.len().div_ceil(threads).max(4096);
+/// Threads one drawing may take.
+pub(super) fn threads() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(8))
+}
+
+/// Run `work` on equal shares of `items`, of `least` items or more, side by side and join what they
+/// give in order.
+pub(super) fn in_parts<T: Sync, R: Send>(
+    items: &[T],
+    least: usize,
+    work: impl Fn(&[T], &mut Vec<R>) + Sync,
+) -> Vec<R> {
+    let share = items.len().div_ceil(threads()).max(least);
     std::thread::scope(|scope| {
         let parts: Vec<_> = items
             .chunks(share)
