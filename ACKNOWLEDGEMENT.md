@@ -891,6 +891,9 @@ Pull of a wheel from soil strength, size and load, compared with the
   several hardwood species*, Canadian Journal of Forest Research 35, 2005:
   drag coefficient of 0.15 to 0.22 at 20 m/s.
   DOI: <https://doi.org/10.1139/x05-051>
+- J. C. Jenkins, D. C. Chojnacky, L. S. Heath and R. A. Birdsey,
+  *National-scale biomass estimators for United States tree species*, Forest
+  Science 49, 2003: mass above ground and of the leaves of a beech.
 - T. Jackson and others, *An architectural understanding of natural sway
   frequencies in trees*, Journal of the Royal Society Interface 16, 2019:
   measured sway of free-standing broadleaf trees and their leaf mass.

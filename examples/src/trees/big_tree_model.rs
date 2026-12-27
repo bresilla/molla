@@ -411,6 +411,11 @@ impl TreeShape {
     }
 
     pub fn grow(&self, grain: Grain) -> Result<BigTree> {
+        let (dice, paths) = self.paths();
+        self.weave(grain, dice, &paths)
+    }
+
+    fn paths(&self) -> (Dice, Vec<Vec<Station>>) {
         let mut growth = Growth {
             shape: self,
             dice: Dice::new(self.seed),
@@ -449,7 +454,18 @@ impl TreeShape {
         if let Some(cut) = self.cut {
             cut.apply(&mut paths);
         }
-        self.weave(grain, dice, &paths)
+        (dice, paths)
+    }
+
+    /// Leaves and thin twigs hang evenly along the lone strands at the rim of the crown (kg/m).
+    fn burden_per_length(&self, paths: &[Vec<Station>]) -> f64 {
+        let rim: f64 = paths
+            .iter()
+            .flat_map(|path| path.windows(2))
+            .filter(|p| p[1].bundle < 0.6 * self.pitch)
+            .map(|p| p[0].point.distance(p[1].point))
+            .sum();
+        self.burden / rim
     }
 
     fn weave(&self, grain: Grain, mut dice: Dice, paths: &[Vec<Station>]) -> Result<BigTree> {
@@ -463,15 +479,8 @@ impl TreeShape {
                 arcs
             })
             .collect();
-        // Leaves and thin twigs hang evenly along the lone strands at the rim of the crown.
+        let burden = self.burden_per_length(paths);
         let lone = |s: &Station| s.bundle < 0.6 * self.pitch;
-        let rim: f64 = paths
-            .iter()
-            .flat_map(|path| path.windows(2))
-            .filter(|p| lone(&p[1]))
-            .map(|p| p[0].point.distance(p[1].point))
-            .sum();
-        let burden = self.burden / rim;
         let desc = WeaveDesc {
             paths: paths
                 .iter()
@@ -599,4 +608,64 @@ impl TreeShape {
             }
         }
     }
+}
+
+/// Lowest sway frequency of a tree as a network of slender beams (Hz), and its mass (kg).
+#[cfg(test)]
+pub fn beam_sway(shape: &TreeShape, density: f64, modulus: f64) -> (f64, f64) {
+    use std::collections::HashMap;
+    let (_, paths) = shape.paths();
+    let burden = shape.burden_per_length(&paths);
+    let key = |s: &Station| [s.axis.x, s.axis.y, s.axis.z].map(f64::to_bits);
+    let area = |s: &Station| 1.5 * 3.0_f64.sqrt() * s.radius * s.radius;
+    let mass = |p: &[Station]| {
+        let carried = if p[1].bundle < 0.6 * shape.pitch {
+            burden
+        } else {
+            0.0
+        };
+        (density * area(&p[1]) + carried) * p[0].point.distance(p[1].point)
+    };
+    let total: f64 = paths.iter().flat_map(|p| p.windows(2)).map(mass).sum();
+    let mut section: HashMap<[u64; 3], f64> = HashMap::new();
+    for s in paths.iter().flatten() {
+        *section.entry(key(s)).or_default() += area(s);
+    }
+    let mut shift: HashMap<[u64; 3], Vec3> = section.keys().map(|&k| (k, Vec3::X)).collect();
+    let mut square = 0.0;
+    for _ in 0..12 {
+        // Bending moment at every axis point from the inertia of all wood beyond it.
+        let mut moment: HashMap<[u64; 3], Vec3> = HashMap::new();
+        for path in &paths {
+            let (mut force, mut turning) = (Vec3::ZERO, Vec3::ZERO);
+            for p in path.windows(2).rev() {
+                let load = shift[&key(&p[1])] * mass(p);
+                force += load;
+                turning += p[1].axis.cross(load);
+                *moment.entry(key(&p[0])).or_default() += turning - p[0].axis.cross(force);
+            }
+        }
+        let mut next: HashMap<[u64; 3], Vec3> = HashMap::new();
+        for path in &paths {
+            let (mut at, mut turn) = (Vec3::ZERO, Vec3::ZERO);
+            next.insert(key(&path[0]), at);
+            for p in path.windows(2) {
+                let step = p[1].axis - p[0].axis;
+                let stiffness = modulus * section[&key(&p[0])].powi(2) / (2.0 * TAU);
+                turn += moment[&key(&p[0])] * (step.length() / stiffness);
+                at += turn.cross(step);
+                next.insert(key(&p[1]), at);
+            }
+        }
+        let (mut work, mut inertia) = (0.0, 0.0);
+        for p in paths.iter().flat_map(|p| p.windows(2)) {
+            let (old, new) = (shift[&key(&p[1])], next[&key(&p[1])]);
+            work += mass(p) * old.dot(new);
+            inertia += mass(p) * new.dot(new);
+        }
+        square = work / inertia;
+        let scale = 1.0 / inertia.sqrt();
+        shift = next.into_iter().map(|(k, v)| (k, v * scale)).collect();
+    }
+    (square.sqrt() / TAU, total)
 }

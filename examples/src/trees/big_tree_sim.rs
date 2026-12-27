@@ -403,24 +403,6 @@ impl TreeSim {
         pull
     }
 
-    /// End-to-end bonds of stems thicker than `radius` that have torn since the last call; `seen`
-    /// keeps count.
-    pub fn fresh_tears(&self, radius: f64, seen: &mut Vec<bool>) -> Vec<usize> {
-        seen.resize(self.tree.end_bonds, false);
-        let bonds = self.tree.model.bonds()[..self.tree.end_bonds].iter();
-        let mut fresh = Vec::new();
-        for ((bond, &damage), seen) in bonds.zip(&self.state.damage).zip(seen) {
-            let cell = bond.fibers[0] as usize;
-            if damage >= 1.0 && !*seen {
-                *seen = true;
-                if self.tree.seats[cell].radius > radius {
-                    fresh.push(cell);
-                }
-            }
-        }
-        fresh
-    }
-
     /// Strands torn through at least once.
     pub fn torn_strands(&self) -> usize {
         let cells = self.tree.strands.iter();

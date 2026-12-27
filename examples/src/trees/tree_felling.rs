@@ -52,7 +52,9 @@ const PUSH_SPEED: f64 = 1.3;
 const WIND: f64 = 8.0;
 /// Slow motion while the hinge bends: factor and range of the lean (rad).
 const SLOW: f64 = 3.0;
-const BENDING: Range<f64> = 0.095..0.38;
+const BENDING: Range<f64> = 0.095..0.45;
+/// Lean at which the camera starts back to show the whole tree (rad).
+const BACK: f64 = 0.24;
 /// Share of the hinge torn, or else the lean, at which the tree counts as falling freely.
 const LET_GO: f64 = 0.9;
 const LATEST: f64 = 0.35;
@@ -327,10 +329,10 @@ impl Scene for Felling {
         if let Some(pose) = self.blade() {
             canvas.cuboid(pose, Vec3::new(0.06, 0.004, 0.62), palette::SKY);
         }
-        let (number, wanted) = if self.swing.lean < BENDING.end {
+        let (number, wanted) = if self.swing.lean < BACK {
             (0, camera(CLOSE.0, CLOSE.1, CLOSE.2, CLOSE.3))
         } else {
-            (1, camera([6.0, 4.6, 0.0], 27.0, 0.25, 0.10))
+            (1, camera([7.0, 8.2, 0.0], 32.0, 0.25, 0.08))
         };
         let mut film = self.film.borrow_mut();
         let dt = self.clock - film.1;
