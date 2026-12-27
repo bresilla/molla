@@ -43,7 +43,13 @@ impl Field<'_> {
         let mut base = [0isize; 3];
         let mut part = [0.0; 3];
         let mut inner = true;
+        let faces = self.grid.face_cells(axis);
+        let mut step = [1, faces[0], faces[0] * faces[1]];
         for a in 0..3 {
+            if a != axis && n[a] == 1 && self.sides[a].iter().all(|s| s.velocity(axis).is_none()) {
+                step[a] = 0;
+                continue;
+            }
             let s = x[a].clamp(0.0, n[a] as Real) - middle(axis)[a];
             let low = s.floor().min(n[a] as Real - 1.0);
             base[a] = low as isize;
@@ -53,10 +59,9 @@ impl Field<'_> {
         }
         let mut values = [0.0; 8];
         if inner {
-            let faces = self.grid.face_cells(axis);
             let start = self.grid.face_index(axis, base.map(|v| v as usize));
             for (c, v) in values.iter_mut().enumerate() {
-                let up = (c & 1) + (c >> 1 & 1) * faces[0] + (c >> 2) * faces[0] * faces[1];
+                let up = (c & 1) * step[0] + (c >> 1 & 1) * step[1] + (c >> 2) * step[2];
                 *v = self.faces[axis][start + up];
             }
         } else {
@@ -91,6 +96,12 @@ impl Field<'_> {
         x - self.velocity(half) * cells
     }
 
+    /// Whether a side of the box sets the value of a face.
+    fn held(&self, axis: usize, p: [usize; 3]) -> bool {
+        let side = self.grid.side(axis, p);
+        side.is_some_and(|s| self.sides[axis][s].through(axis).is_some())
+    }
+
     fn inside(&self, x: Vec3) -> bool {
         (0..3).all(|a| x[a] >= 0.0 && x[a] <= self.grid.cells[a] as Real)
     }
@@ -99,7 +110,10 @@ impl Field<'_> {
     /// the result, held within the values around its source.
     pub fn carried(&self, flow: &Field, dt: Real) -> Faces {
         let cells = dt / self.grid.spacing;
-        let first = self.grid.faces(|axis, _, p| {
+        let first = self.grid.faces(|axis, i, p| {
+            if self.held(axis, p) {
+                return self.faces[axis][i];
+            }
             let x = corner(p) + middle(axis);
             self.sample(axis, flow.upstream(x, cells)).value
         });
@@ -108,6 +122,9 @@ impl Field<'_> {
             ..*self
         };
         self.grid.faces(|axis, i, p| {
+            if self.held(axis, p) {
+                return first[axis][i];
+            }
             let x = corner(p) + middle(axis);
             let (from, to) = (flow.upstream(x, cells), flow.upstream(x, -cells));
             if !self.inside(from) || !self.inside(to) {
