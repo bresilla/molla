@@ -207,7 +207,7 @@ pub(crate) fn apply(
                 passes: pass,
                 exact: usize::from(pass > 0),
                 residual,
-                converged: residual <= PREDICTION_TOLERANCE,
+                rows_converged: residual <= PREDICTION_TOLERANCE,
                 ..RowSolveStats::default()
             });
             return Ok(readings);

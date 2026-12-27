@@ -93,8 +93,8 @@ Every scene runs the generic checks:
   the graphics card nothing is measured;
 - Newton error of the constraint solves, for the same scenes: the estimated distance of the rates
   from the solution of all rows together, soft ones included, is at most 1e-8. Well solved scenes
-  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes, and `converged` does
-  not tell: it looks at the exact rows only;
+  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes. A step counts as converged
+  when its exact rows and its Newton solves are and no impact was dropped;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
 
@@ -121,7 +121,7 @@ Each scene adds its own invariants:
 | `cone_variator` | RigidWorld | a roller between two cones turns the upper one at 0.434 and 2.164 of the motor's speed, the ratio of the radii it touches, within 0.13 %, before and after a slip; the motor torque is the set load times the same ratio within 0.13 %; while it moves the roller slides as far as the friction formula says within 5 %; slip begins when the load passes friction times force times radius within 7.5 %; work in and out agree within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `worm_hoist` | RigidWorld | worms with one and four threads turn 30 and 7.5 times for one turn of their wheel within 0.49 and 0.62 %; the motors lift with the torque of the power-screw formula, 0.862 and 1.949 N m, within 1.9 and 1.4 %; let go, the shallow wheel slips <= 0.39 deg and the steep worm runs back at 3.72 rad/s within 2.5 %; [limits](#limits-of-the-gear-scenes) |
 | `geneva_drive` | RigidWorld | both wheels follow the closed form of pin and slot within the play of the pin; the disc holds them within 0.24 and 0.16 deg between steps and carries the torque of the hanging weights; each turn of the crank gives one step of 1/4 and 1/6 turn; the ropes stay taut |
-| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.3 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
+| `pendulum_clock` | RigidWorld | period within 0.106 % of the pendulum's at its swing of 11 deg; the wheel gives back the 35 mJ a swing that friction takes within 2.6 %; one tooth passes per period; an equal pendulum without a wheel keeps its own period within 0.006 % and dies away as friction says within 0.3 %; the driving weight's rope stays taut |
 | `flyball_governor` | RigidWorld | the arms of a Porter governor stand at the angle of `cos a = g / (w^2 l)`, corrected for sleeve, arms and lever, within 0.11 deg with the governor linked to its throttle and 0.13 deg without; linked, it turns at 140.3 rpm within 0.18 rpm and a brake of 5.4 N m takes 10.8 rpm off within 0.32 rpm; without the link the speed 4 s after the brake follows from its momentum within 0.36 rpm; without oil the linked one swings by more than 10.7 rpm; work in = losses + energy gained within 1 %; [limits](#limits-of-the-gear-scenes) |
 | `marble_run` | RigidWorld | every marble reaches the tray; loop top speed within 3 % of rolling energy and >= sqrt(g R); marbles released below 2.81 R leave the loop within 3 deg of rolling theory with limited friction; sink into the track <= 1.5 mm |
 | `wrecking_ball` | RigidWorld | the ground carries the wall's weight within 0.5 % before impact; no joint breaks before impact; every break is at or over its limit; >= 6 blocks thrown; chain joints within 1 mm; [landing checks](#how-a-landing-corner-is-checked). |
@@ -632,7 +632,16 @@ The limits follow from the shape of the teeth and the springs of `k = 5e5 N/m` b
   past the middle. The energy given is contact impulse times turn, the energy lost is the friction's
   torque times turn; both are read once a world step of 1/480 s, in which the swing's speed changes
   by up to 0.8 %. The swing starts at 11 deg, where a separate model of two bodies with a hard
-  contact settles, within 1.5 % of energy for any rebound of the teeth. The rope is a one-way joint
+  contact nearly settles: the wheel gives 35.0 to 36.2 mJ a swing for teeth from no rebound to
+  0.73 of their speed, at most 1.8 % off the friction. With the 0.8 % of
+  reading that makes the limit of 2.6 %; the scene at its 16 substeps also stays within the
+  2.3 % of an earlier limit. Finer steps do not bring that energy
+  closer to one value. A tooth pushes in a few separate knocks, and how much the last one gives
+  depends on where it lands before the edge of the pallet; a small change of step or contact
+  moves it. The teeth here do not rebound from a hard knock. Real steel does: it keeps 0.95 of
+  its speed below 0.3 m/s and about 0.73 at 0.7 m/s (Lifshitz and Kolsky, 1964). In the model
+  such a wheel is still bouncing on the locking face when the next push begins, and gives 36.7
+  to 38.1 mJ. The rope is a one-way joint
   equality; the weight's pull and inertia act on the wheel, which is exact while the rope is taut.
 - **`flyball_governor`.** The scene sets no drive torque: a motor roller drives the disc by
   friction, a spring under the lever presses it on, and the sleeve lifts that lever. For arms of

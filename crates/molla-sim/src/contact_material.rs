@@ -227,9 +227,9 @@ impl ContactConeDim {
 pub struct ContactMaterial {
     /// Explicit pair; None uses the legacy shape coefficient for both regimes.
     pub friction: Option<FrictionCoefficients>,
-    /// Normal spring stiffness in N/m.
+    /// Normal spring stiffness of each contact point in N/m; the points of a contact add up.
     pub stiffness: Real,
-    /// Compression damping in N s/m.
+    /// Compression damping of each contact point in N s/m; the points of a contact add up.
     pub damping: Real,
     /// Tangential viscous gain in N s/m, capped by Coulomb friction.
     pub friction_stiffness: Real,

@@ -616,7 +616,7 @@ mod tests {
                     passes: k + 1,
                     newton_iterations: 2 * k + 2,
                     residual: tolerance,
-                    converged: k % 2 == 0,
+                    rows_converged: k % 2 == 0,
                     stalled: k,
                     ..RowSolveStats::default()
                 },
@@ -650,7 +650,7 @@ mod tests {
             "{changes:?}"
         );
         assert_eq!(
-            (stats.residual, stats.converged, stats.stalled),
+            (stats.residual, stats.rows_converged, stats.stalled),
             (rigid_rows::TOLERANCE, (n - 1) % 2 == 0, n - 1),
             "{changes:?}"
         );
