@@ -14,7 +14,7 @@
 
 use crate::Solver;
 use crate::barrier_contact::{BarrierObstacle, BarrierParams, BarrierShell, BarrierSpring};
-use crate::core::Result;
+use crate::core::{Error, Result};
 use crate::math::{Real, Vec3};
 use crate::vbd_air::Air;
 use molla_sim::{Contacts, Control, Model, ShapeGeometry, State};
@@ -183,7 +183,8 @@ impl BarrierSolver {
     }
 
     /// Discard cached topology and trajectory. Required after edits to raw
-    /// shape-geometry or soft-surface vectors that retain their lengths.
+    /// shape-geometry or soft-surface vectors that retain their lengths, and
+    /// before stepping box bodies from a pose or velocity set from outside.
     pub fn reset(&mut self) {
         self.shell = None;
         self.built_key = None;
@@ -526,6 +527,11 @@ impl BarrierSolver {
             let ShapeGeometry::Box { half_extents } = model.shape_geometry[s] else {
                 continue;
             };
+            if self.abd_bodies.iter().any(|&(body, ..)| body == b as usize) {
+                return Err(Error::Solver(format!(
+                    "BarrierSolver: body {b} has more than one box; it takes one box per body"
+                )));
+            }
             let world = body_q0[b as usize].compose(&shape_xf[s]);
             let h = half_extents;
             let mut samples = Vec::with_capacity(14);
@@ -657,6 +663,18 @@ impl BarrierSolver {
                 .is_some_and(|old| old.same_affine_definition(key))
             {
                 previous = shell.map(|s| (s, self.abd_bodies.clone()));
+            }
+        }
+        if let Some(shell) = self.shell.as_ref().or(previous.as_ref().map(|(s, _)| s)) {
+            let (q, qd) = (state_in.body_q.host()?, state_in.body_qd.host()?);
+            for &(body, index, body_in_shape) in &self.abd_bodies {
+                let kept = affine_motion(&shell.affine_bodies[index], &body_in_shape);
+                if (q[body], qd[body]) != kept {
+                    return Err(Error::Solver(format!(
+                        "BarrierSolver: the pose or velocity of box body {body} was changed from \
+                         outside; call `reset` before stepping from a new motion"
+                    )));
+                }
             }
         }
         #[cfg(feature = "gpu")]
