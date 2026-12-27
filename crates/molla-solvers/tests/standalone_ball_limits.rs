@@ -484,7 +484,7 @@ fn a_ball_held_outside_its_limits_by_zero_caps_steps_on_and_reports() {
         world.step(0.01).unwrap();
         let stats = world.row_stats();
         println!("held step {step}: {stats:?}");
-        assert!(!stats.converged && stats.solves > 0, "{stats:?}");
+        assert!(!stats.converged() && stats.solves > 0, "{stats:?}");
         assert!(stats.residual > 0.5 && stats.residual < 1., "{stats:?}");
         let rotation = world.scene.body_pose(body).unwrap().rotation;
         assert!(rotation.angle_between(start) < 1e-9, "{rotation:?}");
@@ -493,6 +493,6 @@ fn a_ball_held_outside_its_limits_by_zero_caps_steps_on_and_reports() {
     world.step(0.01).unwrap();
     let stats = world.row_stats();
     println!("free: {stats:?}");
-    assert!(stats.converged && stats.solves > 0, "{stats:?}");
+    assert!(stats.converged() && stats.solves > 0, "{stats:?}");
     assert!(stats.residual <= 1e-10, "{stats:?}");
 }

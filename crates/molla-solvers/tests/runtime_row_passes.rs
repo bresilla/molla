@@ -82,7 +82,7 @@ fn resting_pyramid_rows_converge_by_residual_within_three_passes() {
         world.step(DT).unwrap();
         let stats = world.row_stats();
         let bound = if stats.stalled == 0 { TOLERANCE } else { STALL };
-        assert!(stats.converged, "step {step}: {stats:?}");
+        assert!(stats.converged(), "step {step}: {stats:?}");
         assert!(stats.residual <= bound, "step {step}: {stats:?}");
         solves += stats.solves;
         passes += stats.passes;

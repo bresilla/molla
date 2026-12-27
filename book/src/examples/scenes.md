@@ -93,8 +93,8 @@ Every scene runs the generic checks:
   the graphics card nothing is measured;
 - Newton error of the constraint solves, for the same scenes: the estimated distance of the rates
   from the solution of all rows together, soft ones included, is at most 1e-8. Well solved scenes
-  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes, and `converged` does
-  not tell: it looks at the exact rows only;
+  reach 9e-10. A single Newton iteration leaves 5e-8 to 0.9 in most scenes. A step counts as converged
+  when its exact rows and its Newton solves are and no impact was dropped;
 - energy gain: passive scenes never gain more than 1 % of their energy scale;
 - lowest point above ground: no moving body sinks more than 1 cm into the floor.
 

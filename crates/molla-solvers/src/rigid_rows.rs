@@ -14,6 +14,8 @@ use crate::convex_constraints::{
 const HARDNESS: Real = 1e-6;
 const DISK_HARDNESS: Real = 1e-6;
 const PASSES: usize = 32;
+/// Most iterations of one inner Newton solve.
+const NEWTON_ITERATIONS: usize = 64;
 /// Residual at which the proximal passes of an exact solve stop.
 pub(crate) const TOLERANCE: Real = 1e-10;
 /// Cost-relative half Newton decrement at which an inner solve stops. A pass
@@ -66,17 +68,22 @@ pub struct RowSolveStats {
     pub newton_error: Real,
     /// Largest target violation of an exact row over that row's own scale.
     pub residual: Real,
-    /// The exact rows of every solve met the tolerance or stalled within the accepted residual;
-    /// `newton_error` covers the soft rows.
-    pub converged: bool,
+    /// The exact rows of every solve met the tolerance or stalled within the accepted residual.
+    pub rows_converged: bool,
+    /// The last inner Newton solve of every solve met its tolerance, or stopped at rounding error
+    /// with a `newton_error` of at most [`RowTotals::NEWTON_ACCEPTED`].
+    pub newton_converged: bool,
     /// Solves whose passes stopped on a stalled residual.
     pub stalled: usize,
     /// Steps of angularly limited Ball and D6 joints whose end rate turns
     /// more than half a turn over the step.
     pub aliased: usize,
-    /// Substeps in which an impact was left to the resting rows, or its position
-    /// projection moved nothing, because the response did not converge.
+    /// Substeps in which an impact was left to the resting rows because its velocity response
+    /// did not converge.
     pub stalled_impacts: usize,
+    /// Substeps in which an impact stands but its position projection moved nothing, because it
+    /// did not converge.
+    pub stalled_moves: usize,
     /// Mixed stop solves whose rates gave way to a feasible scaling.
     pub scaled_stops: usize,
     /// Those scalings that kept less than a thousandth of the scaled rates.
@@ -95,10 +102,12 @@ impl Default for RowSolveStats {
             exact: 0,
             newton_error: 0.0,
             residual: 0.0,
-            converged: true,
+            rows_converged: true,
+            newton_converged: true,
             stalled: 0,
             aliased: 0,
             stalled_impacts: 0,
+            stalled_moves: 0,
             scaled_stops: 0,
             drastic_stop_scalings: 0,
             sharpest: 1.0,
@@ -110,8 +119,13 @@ impl Default for RowSolveStats {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct RowTotals {
     pub steps: u64,
-    /// Steps with a solve that did not converge.
+    /// Steps that did not converge: in exact rows, in a Newton solve or in an impact.
     pub unconverged: u64,
+    pub rows_unconverged: u64,
+    pub newton_unconverged: u64,
+    pub impacts_unconverged: u64,
+    /// Substeps whose impact kept its velocities but whose position projection moved nothing.
+    pub stalled_moves: u64,
     pub solves: u64,
     /// Solves that had an exact row; `residual` says nothing when there are none.
     pub exact: u64,
@@ -128,10 +142,16 @@ impl RowTotals {
     } else {
         DISK_HARDNESS
     };
+    /// Largest Newton error of a solve that stopped at rounding error and counts as converged.
+    pub const NEWTON_ACCEPTED: Real = 1e-8;
 
     pub(crate) fn add(&mut self, step: RowSolveStats) {
         self.steps += 1;
-        self.unconverged += u64::from(!step.converged);
+        self.unconverged += u64::from(!step.converged());
+        self.rows_unconverged += u64::from(!step.rows_converged);
+        self.newton_unconverged += u64::from(!step.newton_converged);
+        self.impacts_unconverged += u64::from(step.stalled_impacts > 0);
+        self.stalled_moves += step.stalled_moves as u64;
         self.solves += step.solves as u64;
         self.exact += step.exact as u64;
         self.residual = self.residual.max(step.residual);
@@ -140,6 +160,12 @@ impl RowTotals {
 }
 
 impl RowSolveStats {
+    /// Every solve met its exact rows and finished its Newton iterations, and no impact was left
+    /// to the resting rows.
+    pub fn converged(&self) -> bool {
+        self.rows_converged && self.newton_converged && self.stalled_impacts == 0
+    }
+
     pub(crate) fn absorb(&mut self, other: Self) {
         self.solves += other.solves;
         self.passes += other.passes;
@@ -147,10 +173,12 @@ impl RowSolveStats {
         self.exact += other.exact;
         self.newton_error = self.newton_error.max(other.newton_error);
         self.residual = self.residual.max(other.residual);
-        self.converged &= other.converged;
+        self.rows_converged &= other.rows_converged;
+        self.newton_converged &= other.newton_converged;
         self.stalled += other.stalled;
         self.aliased += other.aliased;
         self.stalled_impacts += other.stalled_impacts;
+        self.stalled_moves += other.stalled_moves;
         self.scaled_stops += other.scaled_stops;
         self.drastic_stop_scalings += other.drastic_stop_scalings;
         self.sharpest = self.sharpest.min(other.sharpest);
@@ -557,6 +585,7 @@ struct Rows {
     hard: Vec<bool>,
     start: Option<Vec<Real>>,
     force: Option<Vec<Real>>,
+    iterations: usize,
 }
 
 /// Whether `domain` may replace the prepared `domain` of a block: the same
@@ -698,6 +727,7 @@ impl Prepared {
             hard,
             start: None,
             force: None,
+            iterations: NEWTON_ITERATIONS,
         })))
     }
 
@@ -812,7 +842,7 @@ impl Rows {
         let nv = mass.nv();
         let config = ConvexSolverConfig {
             solver: ConstraintSolverKind::Newton,
-            iterations: 64,
+            iterations: self.iterations,
             tolerance: NEWTON_TOLERANCE,
             ls_tolerance: 1e-10,
             ..ConvexSolverConfig::default()
@@ -871,14 +901,17 @@ impl Rows {
                 &mut out,
                 &mut scratch,
             )?;
+            let newton_error = (out.stats.decrement / out.stats.cost.abs().max(1.0)).sqrt();
             stats.absorb(RowSolveStats {
                 solves: 1,
                 passes: exact.passes,
                 newton_iterations: exact.newton_iterations,
                 exact: usize::from(hard.contains(&true)),
-                newton_error: (out.stats.decrement / out.stats.cost.abs().max(1.0)).sqrt(),
+                newton_error,
                 residual: exact.residual,
-                converged: exact.converged,
+                rows_converged: exact.converged,
+                newton_converged: out.stats.converged
+                    || out.stats.rounded && newton_error <= RowTotals::NEWTON_ACCEPTED,
                 stalled: usize::from(exact.stalled),
                 sharpest: exact.sharpest,
                 ..RowSolveStats::default()
@@ -1134,7 +1167,11 @@ mod tests {
                 }
                 r += domain.width();
             }
-            assert!(solution.stats.converged, "seed {seed} {:?}", solution.stats);
+            assert!(
+                solution.stats.converged(),
+                "seed {seed} {:?}",
+                solution.stats
+            );
         }
     }
 
@@ -1157,7 +1194,31 @@ mod tests {
         assert!(v.iter().all(|v| v.abs() <= 1e-10), "{v:?}");
         let f = &solution.impulses;
         assert!((f[0] - f[1]).abs() <= 1e-9 * f[0].abs().max(1.0), "{f:?}");
-        assert!(solution.stats.converged && solution.stats.residual <= TOLERANCE);
+        assert!(solution.stats.converged() && solution.stats.residual <= TOLERANCE);
+    }
+
+    #[test]
+    fn a_newton_solve_cut_short_is_not_converged_although_its_rows_are() {
+        let gram = [2.0, 0.6, 0.3, 0.6, 1.5, -0.4, 0.3, -0.4, 1.0];
+        let free = [-1.0, 0.9, -0.7];
+        let domains = capped(&[0.4], true);
+        let (mass, terms) = row_space(&gram, 3).unwrap();
+        for (iterations, finished) in [(1, false), (NEWTON_ITERATIONS, true)] {
+            let mut prepared = Prepared::new(&mass, &terms, &free, &domains, &[0.05; 3]).unwrap();
+            let Prepared::Rows(rows) = &mut prepared else {
+                panic!("all rows can move");
+            };
+            rows.iterations = iterations;
+            let stats = prepared.solve(&mass, &domains, TOLERANCE).unwrap().stats;
+            assert!(stats.rows_converged, "{stats:?}");
+            assert_eq!(stats.newton_converged, finished, "{stats:?}");
+            assert_eq!(stats.converged(), finished, "{stats:?}");
+            assert_eq!(
+                stats.newton_error <= RowTotals::NEWTON_ACCEPTED,
+                finished,
+                "{stats:?}"
+            );
+        }
     }
 
     #[test]
@@ -1165,7 +1226,7 @@ mod tests {
         let g = [1.0, 1.0, 1.0, 1.0];
         let solution = solve_gram(&g, &[0.1, -0.1], &[Domain::Bilateral; 2], &[0.0; 2]).unwrap();
         assert!(solution.impulses.iter().all(|f| f.is_finite()));
-        assert!(!solution.stats.converged);
+        assert!(!solution.stats.converged());
         assert!(solution.stats.residual > TOLERANCE);
         assert_eq!(solution.stats.passes, PASSES);
     }

@@ -1057,6 +1057,10 @@ impl Scene for TractorPlough {
         ));
     }
 
+    fn rows(&self) -> Option<RowTotals> {
+        Some(self.world.row_totals())
+    }
+
     fn sample(&self) -> Result<Sample> {
         Ok(Sample {
             finite: rigid::finite(&self.world) && self.gas()?.stored().is_finite(),
