@@ -160,6 +160,7 @@
 
 - [molla-vehicle overview](./vehicle/overview.md)
 - [molla-combustion overview](./combustion/overview.md)
+- [molla-electric overview](./electric/overview.md)
 
 ---
 
@@ -187,6 +188,8 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Inside an electric motor](./examples/motor_field.md)
+  - [From battery to wheels](./examples/battery_to_wheels.md)
 
 ---
 
