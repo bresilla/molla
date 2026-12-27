@@ -2,6 +2,7 @@
 
 mod craft;
 pub mod planetary_lander;
+pub mod satellite_catch;
 pub mod solar_array;
 pub mod space_docking;
 pub mod starship;
@@ -11,6 +12,7 @@ use crate::catalog::Entry;
 pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&planetary_lander::SPEC),
     Entry::Scene(&solar_array::SPEC),
+    Entry::Scene(&satellite_catch::SPEC),
     Entry::App(&space_docking::APP),
     Entry::App(&starship::APP),
 ];

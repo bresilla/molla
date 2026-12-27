@@ -773,6 +773,11 @@ Solar Array_. Aerospace Mechanisms Symposium, 2026.**
 [Paper](https://www.esmats.eu/amspapers/pastpapers/pdfs/2026/kamboj.pdf).
 Torque of the synchronising cable loops from the differential turn of neighbouring hinges.
 
+**Yoji Umetani and Kazuya Yoshida. _Resolved Motion Rate Control of Space
+Manipulators with Generalized Jacobian Matrix_. IEEE Transactions on Robotics and
+Automation 5(3), 303–314, 1989.** The idea behind the arm control in `satellite_catch`,
+which counts the motion of the floating station in with that of the hand.
+
 Reviewed 2026-12-27. Values and equations only; the craft are original designs.
 
 ## Citation and attribution notes

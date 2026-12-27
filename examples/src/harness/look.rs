@@ -522,7 +522,7 @@ const ACRONYMS: [(&str, &str); 20] = [
 ];
 
 /// Titles in plain words of scenes whose names do not say what is shown.
-const TITLES: [(&str, &str); 104] = [
+const TITLES: [(&str, &str); 105] = [
     ("ag_spray", "Orchard spraying"),
     ("arm_fleet", "Ten thousand robot arms"),
     ("arm_ik", "Arm tracing a figure eight"),
@@ -603,6 +603,7 @@ const TITLES: [(&str, &str); 104] = [
     ("sand_stamp", "Stamp in dry and damp sand"),
     ("sand_wheel_braked", "Braked wheel in sand"),
     ("sand_wheel_heavy", "Heavy wheel in sand"),
+    ("satellite_catch", "Catching a satellite"),
     ("sensor_field", "A rover watches soft things move"),
     ("sensor_rover", "A rover watches falling objects"),
     ("sensor_wall", "One moment in six pictures"),
