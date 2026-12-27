@@ -564,3 +564,44 @@ fn empty_world_reads_back_nothing() {
     assert!(world.read_positions().unwrap().is_empty());
     assert!(world.read_wrenches().unwrap().is_empty());
 }
+
+#[test]
+fn thin_colliders_are_named_with_their_thickness() {
+    let engine = engine();
+    let mut cfg = GranularConfig::new([0.0; 3], [0.4, 0.4, 0.4]);
+    cfg.cell_size = 0.02;
+    let mut world = GranularWorld::new(&engine, cfg, GranularMaterial::dry_sand()).unwrap();
+    let shell = world
+        .add_sdf(SdfGrid::from_fn([0.0; 3], [0.2; 3], 0.01, |p| {
+            (p.y - 0.1).abs() - 0.018
+        }))
+        .unwrap();
+    let plate = |half: f32, y: f32| {
+        Collider::new(
+            ColliderShape::Box {
+                half_extents: [0.2, half, 0.2],
+            },
+            [0.2, y, 0.2],
+        )
+    };
+    world
+        .set_colliders(&[
+            Collider::new(ColliderShape::HalfSpace, [0.0; 3]),
+            plate(0.018, 0.1),
+            plate(0.05, 0.3),
+            Collider::new(ColliderShape::Grid { sdf: shell }, [0.1; 3]),
+        ])
+        .unwrap();
+    let ball = Collider::new(ColliderShape::Sphere { radius: 0.03 }, [0.2, 0.2, 0.2]);
+    world.add_body(Body::new(ball, 0.5, [1e-4; 3])).unwrap();
+    let thin: Vec<_> = world
+        .thin_colliders()
+        .iter()
+        .map(|t| (t.index, t.body, (t.cells * 100.0).round() / 100.0))
+        .collect();
+    assert_eq!(
+        thin,
+        [(1, false, 1.8), (3, false, 1.8), (0, true, 3.0)],
+        "{thin:?}"
+    );
+}
