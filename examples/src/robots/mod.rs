@@ -6,6 +6,7 @@ pub mod dexterous_hand;
 pub mod estimator;
 pub mod gripper_pick;
 pub mod hexapod_terrain;
+pub mod humanoid_hills;
 pub mod kit;
 pub mod learned_policy;
 pub mod legged;
@@ -34,4 +35,5 @@ pub const EXAMPLES: &[Entry] = &[
     Entry::Scene(&robot_team::SPEC),
     Entry::Scene(&robot_leap::SPEC),
     Entry::Scene(&blind_balancer::SPEC),
+    Entry::App(&humanoid_hills::APP),
 ];

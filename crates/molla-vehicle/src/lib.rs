@@ -24,7 +24,8 @@ pub mod track;
 
 pub use driveline::{
     Abs, Clutch, Coupling, DiffNode, Differential, Driveline, DrivelineState, Engine, Gear, Gearbox,
-    Hydrostatic, Output, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft, ackermann,
+    Hydrostatic, Output, Powershift, Pto, PtoDrive, TorqueConverter, TorqueCurve, WheelShaft,
+    ackermann,
 };
 pub use engine_model::{CrankDrive, EngineModel, EngineRun};
 pub use soil_state::{

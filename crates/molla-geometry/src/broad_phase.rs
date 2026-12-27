@@ -130,7 +130,9 @@ impl BroadPhase {
         margin: Real,
         out: &mut Vec<ShapePair>,
     ) {
-        self.sap_pairs_with_bounds(model, out, |i| shape_world_aabb(model, state, i, margin));
+        self.sap_pairs_with_bounds(model, out, |i| {
+            shape_world_aabb(model, state, i, margin).touching()
+        });
     }
 
     pub(crate) fn sap_pairs_prepared(
@@ -143,7 +145,7 @@ impl BroadPhase {
         match bounds.stamp() {
             Some(stamp) => self.sap_pairs_cached(bounds, state, margin, out, stamp),
             None => self.sap_pairs_with_bounds(bounds.model(), out, |i| {
-                bounds.world_aabb(state, i, margin)
+                bounds.world_aabb(state, i, margin).touching()
             }),
         }
     }
@@ -183,7 +185,7 @@ impl BroadPhase {
         {
             self.aabbs.clear();
             self.aabbs
-                .extend((0..n).map(|i| bounds.world_aabb(state, i, margin)));
+                .extend((0..n).map(|i| bounds.world_aabb(state, i, margin).touching()));
             self.finite_idx.clear();
             self.infinite_idx.clear();
             for i in 0..n {
@@ -234,7 +236,7 @@ impl BroadPhase {
         } else {
             for i in 0..n {
                 if shape_body[i] >= 0 {
-                    self.aabbs[i] = bounds.world_aabb(state, i, margin);
+                    self.aabbs[i] = bounds.world_aabb(state, i, margin).touching();
                 }
             }
         }
@@ -274,7 +276,9 @@ impl BroadPhase {
                         break;
                     }
                     if aabb_i.intersects(&aabb_j)
-                        && pair_passes_filters(model, shape_body, body_world, i as usize, j as usize)
+                        && pair_passes_filters(
+                            model, shape_body, body_world, i as usize, j as usize,
+                        )
                     {
                         push(&mut out, i, j);
                     }
@@ -300,7 +304,9 @@ impl BroadPhase {
                 }
                 for &s in long_statics {
                     if aabb_i.intersects(&aabbs[s as usize])
-                        && pair_passes_filters(model, shape_body, body_world, i as usize, s as usize)
+                        && pair_passes_filters(
+                            model, shape_body, body_world, i as usize, s as usize,
+                        )
                     {
                         push(&mut out, i, s);
                     }
@@ -433,7 +439,7 @@ pub fn brute_force_pairs(model: &Model, state: &State, margin: Real, out: &mut V
     let body_world = model.body_world.host().expect("body_world");
 
     let aabbs: Vec<_> = (0..n)
-        .map(|i| shape_world_aabb(model, state, i, margin))
+        .map(|i| shape_world_aabb(model, state, i, margin).touching())
         .collect();
 
     for i in 0..n {

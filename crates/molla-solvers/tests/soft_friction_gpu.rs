@@ -522,9 +522,9 @@ const SHEET_DROP: Real = 0.1;
 /// Contact margin of the rebound tests.
 const REBOUND_MARGIN: Real = 0.01;
 
-/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, both with
-/// restitution `REBOUND_E`; returns the model and the sheet's first particle and count.
-fn sheet_over_slab() -> (Model, u32, u32) {
+/// A pinned tet slab with a flat 7×7 cloth sheet held `SHEET_DROP` above it, with the
+/// restitutions given; returns the model and the sheet's first particle and count.
+fn sheet_over_slab(slab_e: Real, sheet_e: Real) -> (Model, u32, u32) {
     let mut b = ModelBuilder::new();
     b.set_linear_damping(0.0);
     let lo = Vec3::new(-0.25, SLAB_TOP - 0.05, -0.25);
@@ -545,7 +545,7 @@ fn sheet_over_slab() -> (Model, u32, u32) {
             None,
         )
         .unwrap();
-    b.set_tet_mesh_restitution(slab, REBOUND_E);
+    b.set_tet_mesh_restitution(slab, slab_e);
     let n = 7;
     let (first, _, _) = b.add_cloth_grid(
         Vec3::new(-0.15, SLAB_TOP + SHEET_DROP, -0.15),
@@ -559,7 +559,7 @@ fn sheet_over_slab() -> (Model, u32, u32) {
         0.05,
         WorldId(0),
     );
-    b.set_cloth_restitution(ClothMeshId(0), REBOUND_E);
+    b.set_cloth_restitution(ClothMeshId(0), sheet_e);
     (b.build().unwrap(), first, n * n)
 }
 
@@ -590,7 +590,7 @@ fn rebound_bound(dt: Real) -> Real {
 #[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
 fn gpu_flat_sheet_rebounds_to_e_squared_of_its_fall() {
     for dt in [1.0 / 240.0, 1.0 / 960.0] {
-        let (model, first, count) = sheet_over_slab();
+        let (model, first, count) = sheet_over_slab(REBOUND_E, REBOUND_E);
         let (engine, model, mut a, mut b) = setup_gpu(model).expect("GPU adapter required");
         let device = engine.device().unwrap().clone();
         let queue = engine.queue().unwrap().clone();
@@ -625,4 +625,41 @@ fn gpu_flat_sheet_rebounds_to_e_squared_of_its_fall() {
             "dt {dt}: rebound {ratio}, e² {e2}"
         );
     }
+}
+
+/// A sheet without restitution lands bit for bit alike on a slab with restitution, whose model
+/// runs the restitution pass, and on one without, whose model skips it.
+#[test]
+#[ignore = "needs a real wgpu adapter — run via make test-gpu P=molla-solvers T=soft_friction_gpu"]
+fn gpu_landing_without_restitution_is_the_same_without_the_pass() {
+    let run = |slab_e: Real| {
+        let (model, _, _) = sheet_over_slab(slab_e, 0.0);
+        let (engine, model, mut a, mut b) = setup_gpu(model).expect("GPU adapter required");
+        let (device, queue) = (engine.device().unwrap(), engine.queue().unwrap());
+        let mut solver = VbdSolver::new_gpu(&engine, &model)
+            .unwrap()
+            .with_iterations(8)
+            .with_contact_stiffness(1.0e5)
+            .with_vt_contact_margin(REBOUND_MARGIN);
+        let (control, contacts) = (model.control(), Contacts::with_capacity(8));
+        let mut touching = 0;
+        for _ in 0..60 {
+            solver
+                .step(&model, &a, &control, &contacts, 1.0 / 240.0, &mut b)
+                .unwrap();
+            touching += solver.last_vt_contact_count;
+            std::mem::swap(&mut a, &mut b);
+        }
+        a.particle_q.download(device, queue).unwrap();
+        a.particle_qd.download(device, queue).unwrap();
+        let bits: Vec<_> = [&a.particle_q, &a.particle_qd]
+            .iter()
+            .flat_map(|field| field.host().unwrap().iter())
+            .flat_map(|v| v.to_array().map(Real::to_bits))
+            .collect();
+        (bits, touching)
+    };
+    let (with_pass, touching) = run(REBOUND_E);
+    assert!(touching > 0, "the sheet never lands");
+    assert!(with_pass == run(0.0).0, "the skipped pass changes the step");
 }

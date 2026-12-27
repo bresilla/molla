@@ -273,7 +273,6 @@ fn crossed_ribbons_meet_edge_on_without_passing() {
 fn fast_vertex_from_outside_the_margin_stops_at_the_triangle() {
     for iterations in [8, 40] {
         let params = BarrierParams {
-            gravity: Vec3::ZERO,
             max_newton_iters: iterations,
             ..BarrierParams::default()
         };
@@ -286,6 +285,7 @@ fn fast_vertex_from_outside_the_margin_stops_at_the_triangle() {
         ];
         let mut shell = BarrierShell::new(pos, vec![0.02; 4], Vec::new(), Vec::new(), params)
             .expect("shell")
+            .with_gravity(Vec3::ZERO)
             .with_triangles(vec![[0, 1, 2]]);
         shell.pin_vertices(&[0, 1, 2]);
         let h = 0.01;

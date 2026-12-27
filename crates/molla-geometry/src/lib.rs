@@ -1,6 +1,7 @@
 //! Geometry and collision primitives.
 
 pub mod aabb;
+pub mod block_field;
 pub mod broad_phase;
 pub mod cell_contact;
 pub mod collider_query;

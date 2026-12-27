@@ -43,6 +43,15 @@ impl Air {
     pub fn is_still(&self) -> bool {
         self.density == 0.0
     }
+
+    /// Whether the wind is finite and the density and coefficients are finite and not negative.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.wind.is_finite()
+            && [self.density, self.normal_drag, self.skin_friction]
+                .iter()
+                .all(|v| v.is_finite() && *v >= 0.0)
+    }
 }
 
 /// Velocity change the air gives each particle over `dt` from positions `x` and velocities
