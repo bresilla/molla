@@ -323,6 +323,21 @@ pub struct VbdClothKernel {
 }
 
 impl VbdClothKernel {
+    /// Bind group limits of the material solve.
+    pub fn layout_need() -> crate::LayoutNeed {
+        crate::LayoutNeed::of(layout_groups().iter().map(Vec::as_slice))
+    }
+
+    /// Bind group limits of the material solve with its linearization.
+    pub fn linearization_need() -> crate::LayoutNeed {
+        extended_need(&linearization::vector_entries())
+    }
+
+    /// Bind group limits of the material solve with the coupled contact patch.
+    pub fn contact_patch_need() -> crate::LayoutNeed {
+        extended_need(&coupled_patch::patch_entries())
+    }
+
     pub fn new(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -348,100 +363,19 @@ impl VbdClothKernel {
             ),
         });
 
-        // State group: 7 read-only inputs.
-        let layout_state = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth state"),
-            entries: &storage_entries(7, true),
-        });
-        // Topology group: 9 read-only inputs.
-        let layout_topo = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth topo"),
-            entries: &storage_entries(9, true),
-        });
-        // Output / scratch group: 11 read-write (contact_lambda at binding 4, the seed scratch
-        // and body index at 5 and 6, the soft pairs at 7 to 10).
-        let layout_out = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth out"),
-            entries: &storage_entries(12, false),
-        });
-        let layout_uniforms = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth uniforms"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        // Shapes group: kind, data, body, transform, body_q, material, body_qd, body_com,
-        // body_flags read-only; friction loads read-write.
-        let mut shape_entries = storage_entries(9, true);
-        shape_entries.extend(storage_entries(1, false).into_iter().map(|mut e| {
-            e.binding += 9;
-            e
-        }));
-        let layout_shapes = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth shapes"),
-            entries: &shape_entries,
-        });
-        // Stage 20.2/20.3/20.4 tet + cable-bending group:
-        //   - 10 read-only entries (7 tet + 3 cable bending) — Stage 20.2.
-        //   - 2 read-write entries (F_p, ε_p) — Stage 20.3 plasticity.
-        //   - 2 read-only entries (yield, hardening) — Stage 20.3 material.
-        //   - 1 read-write entry (back-stress α) — Stage 20.4.
-        //   - 1 read-only entry (kinematic-hardening modulus c) — Stage 20.4.
-        // 17 total, including shear/bulk viscosity at binding 16.
-        // All buffers are non-empty — when the model has no
-        // tets / bending the host binds dummy 1-element placeholders.
-        let mut tet_entries = storage_entries(10, true);
-        // Bindings 10 + 11: F_p / ε_p as read-write (mutated by the
-        // plasticity entry point).
-        tet_entries.extend(storage_entries(2, false).into_iter().map(|mut e| {
-            e.binding += 10;
-            e
-        }));
-        // Bindings 12 + 13: yield + hardening (read-only material).
-        tet_entries.extend(storage_entries(2, true).into_iter().map(|mut e| {
-            e.binding += 12;
-            e
-        }));
-        // Binding 14: back-stress α (read-write, Stage 20.4).
-        tet_entries.extend(storage_entries(1, false).into_iter().map(|mut e| {
-            e.binding += 14;
-            e
-        }));
-        // Binding 15: kinematic-hardening modulus c (read-only, Stage 20.4).
-        tet_entries.extend(storage_entries(2, true).into_iter().map(|mut e| {
-            e.binding += 15;
-            e
-        }));
-        // Bindings 17..36: membranes, coupled hinges, stretch limits and membrane viscosity.
-        tet_entries.extend(storage_entries(20, true).into_iter().map(|mut e| {
-            e.binding += 17;
-            e
-        }));
-        // Binding 37: stretch caps of each particle; 38: their dual state (read-write);
-        // 39: cable segment slots; 40: their dual state (read-write); 41: solve residuals.
-        for (binding, read_only) in [
-            (37, true),
-            (38, false),
-            (39, true),
-            (40, false),
-            (41, false),
-        ] {
-            tet_entries.extend(storage_entries(1, read_only).into_iter().map(|mut e| {
-                e.binding += binding;
-                e
-            }));
-        }
-        let layout_tets = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("molla::vbd_cloth tets"),
-            entries: &tet_entries,
-        });
+        let groups = layout_groups();
+        let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries,
+            })
+        };
+        let layout_state = layout("molla::vbd_cloth state", &groups[0]);
+        let layout_topo = layout("molla::vbd_cloth topo", &groups[1]);
+        let layout_out = layout("molla::vbd_cloth out", &groups[2]);
+        let layout_uniforms = layout("molla::vbd_cloth uniforms", &groups[3]);
+        let layout_shapes = layout("molla::vbd_cloth shapes", &groups[4]);
+        let layout_tets = layout("molla::vbd_cloth tets", &groups[5]);
 
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("molla::vbd_cloth layout"),
@@ -2428,6 +2362,56 @@ fn buffer_entry<'a>(
         binding,
         resource: buf.as_entire_binding(),
     })
+}
+
+/// Storage entries of one group in binding order; the listed bindings are read-write.
+fn mixed_entries(count: u32, writable: &[u32]) -> Vec<wgpu::BindGroupLayoutEntry> {
+    let mut entries = storage_entries(count, true);
+    let written = storage_entries(count, false);
+    for &binding in writable {
+        entries[binding as usize] = written[binding as usize];
+    }
+    entries
+}
+
+/// Bind group entries of the material pipelines.
+fn layout_groups() -> [Vec<wgpu::BindGroupLayoutEntry>; 6] {
+    [
+        // State.
+        storage_entries(7, true),
+        // Topology.
+        storage_entries(9, true),
+        // Output and scratch: contact_lambda at 4, the seed scratch and body index at 5 and
+        // 6, the soft pairs at 7 to 10.
+        storage_entries(12, false),
+        // Uniforms.
+        vec![wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::COMPUTE,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+        // Shapes: kind, data, body, transform, body_q, material, body_qd, body_com,
+        // body_flags; friction loads read-write.
+        mixed_entries(10, &[9]),
+        // Tets at 0 to 6, cable bending at 7 to 9, plastic F_p and strain at 10 and 11
+        // (read-write), yield and hardening at 12 and 13, back-stress at 14 (read-write), its
+        // modulus at 15, viscosity at 16; membranes, coupled hinges, stretch limits and
+        // membrane viscosity at 17 to 36; stretch caps of each particle at 37 and their dual
+        // state at 38, cable segment slots at 39 and their dual state at 40, solve residuals
+        // at 41 (the last two and 38 read-write).
+        mixed_entries(42, &[10, 11, 14, 38, 40, 41]),
+    ]
+}
+
+/// Bind group limits of the material pipelines with one further group.
+fn extended_need(entries: &[wgpu::BindGroupLayoutEntry]) -> crate::LayoutNeed {
+    let groups = layout_groups();
+    crate::LayoutNeed::of(groups.iter().map(Vec::as_slice).chain([entries]))
 }
 
 fn storage_entries(count: u32, read_only: bool) -> Vec<wgpu::BindGroupLayoutEntry> {

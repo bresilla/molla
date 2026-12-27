@@ -12,7 +12,10 @@ use molla_kernels::soft_rigid_solve::{
     SoftParticleDriftKernel, SoftRigidSolveBindings, SoftRigidSolveKernel, SoftRigidSolveSettings,
 };
 use molla_kernels::tet_volume::{TetVolumeBindings, TetVolumeMonitor};
-use molla_kernels::{JacobianKernel, JacobianRequest, MassMatrixKernel};
+use molla_kernels::{
+    FeatherstoneKernel, JacobianKernel, JacobianRequest, LayoutNeed, MassMatrixKernel,
+    VbdClothKernel,
+};
 use molla_math::Real;
 use molla_sim::{Contacts, Control, Model, State};
 use std::sync::{
@@ -66,19 +69,19 @@ fn sampled_contact_capacity(
     u32::try_from(capacity).map_err(|_| Error::Build("FEM contact capacity overflow".into()))
 }
 
+/// Bind group limits of the widest layouts a coupled island builds.
+fn layout_need() -> LayoutNeed {
+    FeatherstoneKernel::layout_need().max(VbdClothKernel::layout_need())
+}
+
 fn validate_device_limits(limits: &wgpu::Limits) -> Result<()> {
-    if limits.max_bind_groups < 6
-        || limits.max_bindings_per_bind_group < 17
-        || limits.max_storage_buffers_per_shader_stage < 43
-        || limits.max_uniform_buffers_per_shader_stage < 1
-        || limits.max_compute_invocations_per_workgroup < 64
+    layout_need().check(limits, "FEM device")?;
+    if limits.max_compute_invocations_per_workgroup < 64
         || limits.max_compute_workgroup_size_x < 64
         || limits.max_compute_workgroup_storage_size < 2060
     {
         return Err(Error::Gpu(
-            "FEM device requires 6 bind groups, 17 bindings per group, 43 storage buffers, \
-             1 uniform buffer, 64 compute invocations in X, and 2060 workgroup bytes"
-                .into(),
+            "FEM device requires 64 compute invocations in X and 2060 workgroup bytes".into(),
         ));
     }
     Ok(())
@@ -126,12 +129,7 @@ pub fn request_fem_device_limits(
     supported: &wgpu::Limits,
 ) -> Result<()> {
     validate_device_limits(supported)?;
-    requested.max_bind_groups = requested.max_bind_groups.max(6);
-    requested.max_bindings_per_bind_group = requested.max_bindings_per_bind_group.max(17);
-    requested.max_storage_buffers_per_shader_stage =
-        requested.max_storage_buffers_per_shader_stage.max(43);
-    requested.max_uniform_buffers_per_shader_stage =
-        requested.max_uniform_buffers_per_shader_stage.max(1);
+    layout_need().raise(requested);
     requested.max_compute_invocations_per_workgroup =
         requested.max_compute_invocations_per_workgroup.max(64);
     requested.max_compute_workgroup_size_x = requested.max_compute_workgroup_size_x.max(64);
@@ -154,105 +152,98 @@ pub fn request_material_contact_patch_device_limits(
     requested: &mut wgpu::Limits,
     supported: &wgpu::Limits,
 ) -> Result<()> {
-    if supported.max_bind_groups < 7 || supported.max_storage_buffers_per_shader_stage < 51 {
-        return Err(Error::Gpu(
-            "material contact patch requires 7 groups and 51 storage buffers".into(),
-        ));
-    }
+    let need = VbdClothKernel::contact_patch_need();
+    need.check(supported, "material contact patch")?;
     request_fem_device_limits(requested, supported)?;
-    requested.max_bind_groups = requested.max_bind_groups.max(7);
-    requested.max_storage_buffers_per_shader_stage =
-        requested.max_storage_buffers_per_shader_stage.max(51);
+    need.raise(requested);
     Ok(())
 }
 
 #[cfg(test)]
 mod device_limits_tests {
-    use super::{
-        request_fem_device_limits, request_material_contact_patch_device_limits,
-        validate_device_limits,
-    };
+    use super::*;
 
-    #[test]
-    fn patch_limits_preserve_requests_and_reject_unsupported_devices() {
-        let supported = wgpu::Limits {
-            max_bind_groups: 7,
-            max_storage_buffers_per_shader_stage: 51,
-            ..Default::default()
-        };
-        let original = wgpu::Limits::default();
-        let mut request = original.clone();
-        request_material_contact_patch_device_limits(&mut request, &supported).unwrap();
-        assert_eq!(request.max_bind_groups, 7);
-        assert_eq!(request.max_storage_buffers_per_shader_stage, 51);
-        for (groups, buffers) in [(6, 51), (7, 50)] {
-            let mut small = supported.clone();
-            small.max_bind_groups = groups;
-            small.max_storage_buffers_per_shader_stage = buffers;
-            let mut unchanged = original.clone();
-            assert!(request_material_contact_patch_device_limits(&mut unchanged, &small).is_err());
-            assert_eq!(unchanged, original);
-        }
-        let mut large = supported.clone();
-        large.max_bind_groups = 8;
-        large.max_storage_buffers_per_shader_stage = 64;
-        let unchanged = large.clone();
-        request_material_contact_patch_device_limits(&mut large, &supported).unwrap();
-        assert_eq!(large, unchanged);
-    }
-
-    #[test]
-    fn external_device_requires_all_kernel_limits() {
-        assert!(validate_device_limits(&wgpu::Limits::default()).is_err());
-        let limits = wgpu::Limits {
-            max_bind_groups: 6,
-            max_bindings_per_bind_group: 17,
-            max_storage_buffers_per_shader_stage: 43,
-            max_uniform_buffers_per_shader_stage: 1,
+    fn limits(need: LayoutNeed) -> wgpu::Limits {
+        wgpu::Limits {
+            max_bind_groups: need.groups,
+            max_bindings_per_bind_group: need.bindings,
+            max_storage_buffers_per_shader_stage: need.storage,
+            max_uniform_buffers_per_shader_stage: need.uniform,
+            max_buffers_and_acceleration_structures_per_shader_stage: need.buffers,
             max_compute_invocations_per_workgroup: 64,
             max_compute_workgroup_size_x: 64,
             max_compute_workgroup_storage_size: 2060,
             ..Default::default()
-        };
-        assert!(validate_device_limits(&limits).is_ok());
-        let mut requested = wgpu::Limits::default();
-        let original = requested.clone();
-        request_fem_device_limits(&mut requested, &limits).unwrap();
-        assert!(validate_device_limits(&requested).is_ok());
-        assert_eq!(requested.max_bind_groups, 6);
-        assert_eq!(requested.max_storage_buffers_per_shader_stage, 43);
-        let mut expected = original.clone();
-        expected.max_bind_groups = 6;
-        expected.max_storage_buffers_per_shader_stage = 43;
-        assert_eq!(requested, expected);
-        let mut small = original.clone();
-        small.max_compute_workgroup_storage_size = 1024;
-        request_fem_device_limits(&mut small, &limits).unwrap();
-        assert_eq!(small.max_compute_workgroup_storage_size, 2060);
-        let mut larger = requested.clone();
-        larger.max_bind_groups = 8;
-        larger.max_storage_buffers_per_shader_stage = 64;
-        larger.max_texture_array_layers = 2048;
-        let preserved = larger.clone();
-        request_fem_device_limits(&mut larger, &preserved).unwrap();
-        assert_eq!(larger, preserved);
-        let reductions: [fn(&mut wgpu::Limits); 7] = [
-            |v| v.max_bind_groups -= 1,
-            |v| v.max_bindings_per_bind_group -= 1,
-            |v| v.max_storage_buffers_per_shader_stage -= 1,
-            |v| v.max_uniform_buffers_per_shader_stage -= 1,
-            |v| v.max_compute_invocations_per_workgroup -= 1,
-            |v| v.max_compute_workgroup_size_x -= 1,
-            |v| v.max_compute_workgroup_storage_size -= 1,
-        ];
-        for reduce in reductions {
-            let mut insufficient = limits.clone();
-            reduce(&mut insufficient);
-            assert!(validate_device_limits(&insufficient).is_err());
-            let mut unchanged = original.clone();
-            assert!(request_fem_device_limits(&mut unchanged, &insufficient).is_err());
-            assert_eq!(unchanged, original);
         }
+    }
+
+    const REDUCTIONS: [fn(&mut wgpu::Limits); 8] = [
+        |v| v.max_bind_groups -= 1,
+        |v| v.max_bindings_per_bind_group -= 1,
+        |v| v.max_storage_buffers_per_shader_stage -= 1,
+        |v| v.max_uniform_buffers_per_shader_stage -= 1,
+        |v| v.max_buffers_and_acceleration_structures_per_shader_stage -= 1,
+        |v| v.max_compute_invocations_per_workgroup -= 1,
+        |v| v.max_compute_workgroup_size_x -= 1,
+        |v| v.max_compute_workgroup_storage_size -= 1,
+    ];
+
+    /// Each request reaches exactly its layouts' need, keeps larger requests, and refuses a
+    /// device one short of any need with an error, leaving the request as it was.
+    #[test]
+    fn requests_reach_the_layout_needs_and_refuse_smaller_devices() {
+        type Request = fn(&mut wgpu::Limits, &wgpu::Limits) -> Result<()>;
+        let patch = layout_need().max(VbdClothKernel::contact_patch_need());
+        for (request, need) in [
+            (request_fem_device_limits as Request, layout_need()),
+            (request_material_contact_patch_device_limits, patch),
+        ] {
+            let supported = limits(need);
+            let original = wgpu::Limits {
+                max_compute_workgroup_storage_size: 1024,
+                ..Default::default()
+            };
+            let mut requested = original.clone();
+            request(&mut requested, &supported).unwrap();
+            assert_eq!(requested.max_bind_groups, need.groups);
+            assert_eq!(requested.max_storage_buffers_per_shader_stage, need.storage);
+            assert_eq!(
+                requested.max_buffers_and_acceleration_structures_per_shader_stage,
+                need.storage + need.uniform
+            );
+            assert_eq!(requested.max_compute_workgroup_storage_size, 2060);
+            assert!(validate_device_limits(&requested).is_ok());
+            let mut larger = requested.clone();
+            larger.max_bind_groups += 1;
+            larger.max_storage_buffers_per_shader_stage += 1;
+            larger.max_texture_array_layers = 2048;
+            let preserved = larger.clone();
+            request(&mut larger, &preserved).unwrap();
+            assert_eq!(larger, preserved);
+            for reduce in REDUCTIONS {
+                let mut small = supported.clone();
+                reduce(&mut small);
+                let mut unchanged = original.clone();
+                assert!(request(&mut unchanged, &small).is_err());
+                assert_eq!(unchanged, original);
+            }
+        }
+    }
+
+    #[test]
+    fn refused_device_names_only_the_limits_that_fall_short() {
+        let need = layout_need();
+        let mut small = limits(need);
+        small.max_buffers_and_acceleration_structures_per_shader_stage = 28;
+        let error = validate_device_limits(&small).unwrap_err().to_string();
+        assert!(
+            error.ends_with(&format!(
+                "FEM device requires {} storage and uniform buffers together per stage, \
+                 the device offers 28",
+                need.buffers
+            )),
+            "{error}"
+        );
     }
 }
 
@@ -959,11 +950,16 @@ impl FemRigidGpuSystem {
                 || coupling.reuse_iterations.is_none()
                 || !self.solve.has_contact_blocks()
                 || self.soft_model.shape_count != 0
-                || !self.soft_model.vertex_cable_bending_entries.is_empty()
-                || self.device.limits().max_bind_groups < 7
-                || self.device.limits().max_storage_buffers_per_shader_stage < 51)
+                || !self.soft_model.vertex_cable_bending_entries.is_empty())
         {
-            return Err(Error::Build("material contact patch requires retained elastic polish, blocked contacts and 7 groups/51 buffers".into()));
+            return Err(Error::Build(
+                "material contact patch requires retained elastic polish and blocked contacts"
+                    .into(),
+            ));
+        }
+        if enabled {
+            VbdClothKernel::contact_patch_need()
+                .check(&self.device.limits(), "material contact patch")?;
         }
         coupling.coupled_patch = enabled;
         self.fem.clear_material_contact_patch_gpu();
