@@ -1,6 +1,6 @@
 use crate::harness::prelude::*;
 use crate::harness::sand::{GrainView, LAYERS, Sand, seeds, slope};
-use molla_granular::measure::{heap_slope, radial_profile};
+use molla_granular::measure::radial_profile;
 use molla_granular::{Collider, ColliderShape, GranularConfig, GranularMaterial, SdfGrid};
 use std::f64::consts::PI;
 
@@ -135,8 +135,10 @@ impl Hourglass {
         w / (rho * 9.81f64.sqrt() * (2.0 * NECK).powf(2.5))
     }
 
+    /// Slope of the heap's flank (deg), fitted from one width of the falling jet off the axis,
+    /// inside which the impact rounds the top, to a ring short of the foot or of the glass.
     fn heap_angle(&self) -> Option<f64> {
-        let ring = 2.0 * CELL;
+        let ring = 2.0 * f64::from(CELL);
         let low: Vec<[f32; 3]> = self
             .sand
             .grains
@@ -144,9 +146,16 @@ impl Hourglass {
             .map(|g| g.position)
             .filter(|p| f64::from(p[1]) < BASE + HALF)
             .collect();
-        let rings = (BULB as f32 / ring) as usize + 2;
-        let profile = radial_profile(&low, [0.0, 0.0], BASE as f32, ring, rings);
-        heap_slope(&profile, ring, 0.01, 0.25, 0.8).map(|h| f64::from(h.angle_deg))
+        let rings = (BULB / ring) as usize + 2;
+        let profile = radial_profile(&low, [0.0, 0.0], BASE as f32, ring as f32, rings);
+        let foot = profile.iter().position(|&h| h < 0.01).unwrap_or(rings) as f64 * ring;
+        let (r, h): (Vec<f64>, Vec<f64>) = profile
+            .iter()
+            .enumerate()
+            .map(|(i, &h)| ((i as f64 + 0.5) * ring, f64::from(h)))
+            .filter(|(r, _)| *r > 2.0 * NECK && *r < foot.min(BULB) - ring)
+            .unzip();
+        (r.len() > 2).then(|| -slope(&r, &h).atan().to_degrees())
     }
 
     fn draw_glass(&self, canvas: &mut Canvas) {
@@ -260,7 +269,7 @@ impl Scene for Hourglass {
                 "",
             ),
             Check::within(
-                "heap slope off the friction angle",
+                "flank, without the rounded top, off the friction angle",
                 angle - f64::from(material().friction_angle),
                 6.0,
                 "deg",
