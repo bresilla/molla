@@ -75,5 +75,44 @@ simply, and the voltage is up to 43 mV off. `Cell::laboratory` holds the second 
 limit of 25 mV is kept and its test marked as missed. Another test only watches that the cell does not
 get worse than 28 mV.
 
-The 200 s/m of the wet pores belong to this one saturated cell. In a vehicle stack they would cap the
-current far too low.
+## Compared with a vehicle stack
+
+A small laboratory cell cannot simply be scaled up. With the numbers above, a stack of 370 cells was
+4 to 10 points below the measured efficiency of a production car of 2016 up to 42 kW, and from 51 kW it
+could not give the power at all: the wet pores of the laboratory cell let too little oxygen through.
+
+`Cell::road` is therefore set to a published stack: 13 cells made for the second generation of that car
+(Takahashi et al. 2022). Platinum area, ionomer and resistance come from the paper. Two numbers are fitted, the activity
+of the catalyst and the oxygen resistance of the pores. The cell is then 11.7 mV off on average, with a
+limit of 25 mV, and at most 23 mV, at the lowest current.
+
+The fitted activity is 16 times that of plain platinum per area of platinum. That is too much. The same
+paper measured 19.2 A/m² of platinum at 0.88 V, gas not stated; if that was pure oxygen, the fit gives
+about three times the measured activity. Holding the activity at 3 times plain platinum does not work
+either: 43 mV off with pores and ionomer fitted again, 30 mV if the contact resistance may fall to a
+third of the measured one. So some other loss in the model is too large, and the high activity makes up for
+it. For comparison, Schwämmlein et al. (2018) quote alloys with cobalt or nickel as about 3 to 4.3 times as
+active, but per gram of platinum.
+
+### A prediction: a second car
+
+The curves of another car (Sery and Leduc 2022) were opened only after `Cell::road` was final, and the
+limits were written down before. Its 440 cells have an area that is not published, so that one number
+was set by the voltage at 169.5 A. The other seven points are predicted.
+
+| Current, A | 32 | 65 | 98.5 | 135 | 212 | 257 | 311.5 |
+|---|---|---|---|---|---|---|---|
+| Cell, V | 0.829 | 0.781 | 0.753 | 0.739 | 0.716 | 0.706 | 0.697 |
+| measured | 0.834 | 0.794 | 0.767 | 0.744 | 0.710 | 0.696 | 0.682 |
+| System, % | 64.7 | 60.2 | 57.2 | 55.4 | 52.0 | 50.5 | 48.8 |
+| measured | 65.1 | 61.7 | 59.5 | 57.3 | 53.4 | 50.8 | 47.8 |
+
+The voltage is 10.4 mV off on average (limit 25), the stack at most 1.1 points (limit 4), the system at
+most 2.3 (limit 5). The compressor is not right: from 98.5 A up it takes 1.3 to 1.8 times the measured power.
+
+### The first car again
+
+With the new cell and the platinum of the car of 2016, the stack is too good: 2 to 9.5 points above the
+measurement, the system 2 to 9.5 points. The limits of 4 and 5 points are missed, and the test is marked so. This
+was the second comparison with that car, so it is no prediction. The cell is fitted to a later
+generation, and the older car is the less efficient one.

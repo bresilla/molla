@@ -979,6 +979,15 @@ based on vehicle testing on a chassis dynamometer at minus 18 °C to positive 35
 temperatures_** (accepted manuscript, [OSTI 1606353](https://www.osti.gov/servlets/purl/1606353)).
 Efficiency of the stack and of the system and power of the compressor, read from its figure 5.
 
+**Sery, J. and Leduc, P. (2022). _Fuel cell behavior and energy balance on board a Hyundai Nexo_.
+International Journal of Engine Research 23, 709–720** ([open copy](https://ifp.hal.science/hal-03694551)).
+Voltage, efficiency and power of the compressor of a second car, read from its figures 7 to 9.
+
+**Schwämmlein, J. N. et al. (2018). _Activity and stability of carbon supported PtxY alloys for the
+ORR determined by RDE and single-cell PEMFC measurements_. Journal of The Electrochemical Society 165,
+J3173.** [doi:10.1149/2.0221815jes](https://doi.org/10.1149/2.0221815jes). Activity of platinum
+alloys as quoted there.
+
 **Borup, R. et al. (2018). _FC-PAD: Fuel Cell Performance and Durability Consortium_. United
 States Department of Energy, Annual Merit Review, FC135.**
 [Slides](https://www.hydrogen.energy.gov/pdfs/review18/fc135_borup_2018_o.pdf). One measured
