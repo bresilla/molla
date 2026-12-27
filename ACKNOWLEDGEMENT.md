@@ -754,6 +754,27 @@ Reviewed 2026-12-27. Conceptual inspiration only: Molla's gas, combustion and
 mechanism models are written independently from the engineering literature. No source
 code, sound, artwork, interface or engine data is copied.
 
+### [45] Free-floating spacecraft scenes
+
+**Birhanu Fufa, Chen Zhao-Bo, and Ma Wensheng. _Modeling and Simulation of
+Satellite Solar Panel Deployment and Locking_. Information Technology Journal 9(3),
+600–604, 2010.**
+[Full text](https://scialert.net/fulltext/index.php?doi=itj.2010.600.604).
+Panel and yoke sizes and masses and the stiffness of the hinge springs in `solar_array`.
+
+**Changxi Liu, Hao Li, Fengfa Zhang, and Xiaohong Wang. _Improvement on the passive
+method based on dampers for the vibration control of spacecraft solar panels_. Advances
+in Mechanical Engineering 14(3), 2022.** [doi:10.1177/16878132221080596](https://doi.org/10.1177/16878132221080596).
+Reports a first-mode damping ratio of 0.035 for a solar wing with dampers in orbit,
+used for the locked wings in `solar_array`.
+
+**Amit Kamboj et al. _Lessons Learned from In-Orbit Deployment Dynamics of a Large
+Solar Array_. Aerospace Mechanisms Symposium, 2026.**
+[Paper](https://www.esmats.eu/amspapers/pastpapers/pdfs/2026/kamboj.pdf).
+Torque of the synchronising cable loops from the differential turn of neighbouring hinges.
+
+Reviewed 2026-12-27. Values and equations only; the craft are original designs.
+
 ## Citation and attribution notes
 
 Suggested short attribution:
