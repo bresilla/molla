@@ -8,7 +8,9 @@ use molla_core::{Error, Result};
 use crate::collider::Collider;
 use crate::config::GranularConfig;
 use crate::emitter::box_lattice;
-use crate::ground::{Activity, Grain, GrainHost, HeldGround, Owners, TileKey, stretch_of_stress};
+use crate::ground::{
+    Activity, Grain, GrainHost, HeldGround, Look, Owners, TileKey, stretch_of_stress,
+};
 use crate::material::GranularMaterial;
 use crate::plasticity::{
     Cone, hencky_kirchhoff, kirchhoff_tensor, project, returned_gradient, svd3,
@@ -28,6 +30,8 @@ pub struct CpuParticle {
     pub material: u32,
     pub tag: u32,
     pub id: u32,
+    /// Place it belongs to and for how long it has been away, for ground that rests.
+    pub place: Option<(Vec3, f32)>,
 }
 
 /// Reference solver with the same transfers, boundaries and return mapping as the GPU world.
@@ -128,6 +132,7 @@ impl CpuGranular {
                 material: 0,
                 tag: 0,
                 id: self.particles.len() as u32,
+                place: None,
             });
         }
     }
@@ -145,6 +150,7 @@ impl CpuGranular {
             material: g.material,
             tag: g.tag,
             id: g.id,
+            place: None,
         }
     }
 
@@ -293,6 +299,7 @@ impl CpuGranular {
                 material: p.material,
                 tag: p.tag,
                 id: p.id,
+                place: p.place,
             };
         }
     }
@@ -320,14 +327,26 @@ impl GrainHost for CpuGranular {
         Ok(())
     }
 
-    fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>> {
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>> {
         let mut tiles: BTreeMap<TileKey, Activity> = BTreeMap::new();
-        for p in &self.particles {
+        let cell = self.config.cell_size;
+        for p in &mut self.particles {
+            let new = p.place.is_none();
+            let (place, away) = p.place.unwrap_or((p.x, 0.0));
+            let far = (p.x - place).length() / cell;
+            let away = if far > look.limit {
+                away + look.dt
+            } else {
+                0.0
+            };
+            let left = far.max(p.v.length() * look.dt / cell) > 0.4
+                || (far > look.limit && away >= look.swing);
+            p.place = Some(if left { (p.x, 0.0) } else { (place, away) });
             let key = owners.owner(p.x);
             let corner = key.corner(owners.side);
             let local = p.x - Vec3::new(corner[0], 0.0, corner[1]);
             let tile = tiles.entry(key).or_default();
-            tile.count(local, owners.side as f32, strip, p.v.length());
+            tile.count(local, owners.side as f32, look.strip, left, new);
         }
         Ok(tiles.into_iter().collect())
     }

@@ -96,6 +96,31 @@ grows, and the step runs again, so only running out of device memory is an
 error. `grid_usage()` reports the peak block count, the steps run again and
 the bytes held by the grid, the particles and the checkpoint.
 
+## Living ground
+
+`LivingGround` keeps ground as grains only near bodies and moving colliders.
+The rest is packed away in square tiles and acts as a solid, so memory and
+time follow the disturbed area, not the size of the field. A tile turns to
+grains before a load reaches it, and rests again once no grain has gone
+farther than `still` cells from its place without coming back within `swing`,
+for `rest_time` seconds.
+
+`rest_beyond` puts tiles farther than a given distance from every body to rest
+even while grains in them creep. It is off by default and an approximation:
+the motion left there is cut off. `counts().cut` says how many tiles it took.
+
+Known limits:
+
+- Behind a lugged wheel on dry sand 0.4 m deep the ground awake grows with the
+  way, 74 to 213 tiles over 8 m; grains in the walls of the rut creep on at up
+  to 5 mm/s. On cohesive soil (12 kPa, 15 MPa, 0.5 m deep) it stays at about 95
+  tiles and reaches at most 1.7 m behind the wheel.
+- A sliding heap of dry sand, 50 degrees steep, does not come to rest within 4 s.
+  Its shape matches that on grains alone, but whether any tile rested is not
+  known yet, so that match says nothing about resting.
+- A tile can rest while single grains in it still creep more slowly than
+  `still` cells in `rest_time`: 10 mm/s with 25 mm cells and the defaults.
+
 ## Coupling with `RigidWorld`
 
 `molla::solvers::granular_coupling` (feature `gpu`) links rigid bodies to the

@@ -8,7 +8,7 @@ use molla_core::Result;
 use molla_granular::cpu::CpuGranular;
 use molla_granular::ground::{
     Activity, Disturber, GivenGround, GivenSurface, Grain, GrainHost, GroundLayer, HeldGround,
-    Living, LivingConfig, Owners, TileKey,
+    Living, LivingConfig, Look, Owners, TileKey,
 };
 use molla_granular::{GranularConfig, GranularMaterial, MaterialId};
 
@@ -34,6 +34,7 @@ fn ground() -> LivingConfig {
     c.rest_margin = 0.0;
     c.look_ahead = 0.0;
     c.rest_time = 0.02;
+    c.swing = Some(0.0);
     c
 }
 
@@ -271,20 +272,48 @@ fn grains_that_move_at_a_side_or_spill_over_it_wake_the_neighbour() {
         living.wake(&mut sim, &[]).unwrap();
         living.awake().collect::<Vec<_>>()
     };
-    let shove = |place: f32, speed: f32| {
-        let (living, mut sim) = start();
+    // the first look only notes where every grain is
+    let shove = |place: f32, way: f32| {
+        let (mut living, mut sim) = start();
+        living.rest(&mut sim, &[], DT).unwrap();
         let hit = |x: Vec3| (x.x - place).abs() < 0.01 && (x.z - 0.06).abs() < 0.01;
         for p in sim.particles.iter_mut().filter(|p| hit(p.x)) {
-            p.v.x = speed;
+            p.x.y += way * CELL;
         }
         (living, sim)
     };
-    assert_eq!(after(shove(0.11, 0.1)), [own, next]);
-    assert_eq!(after(shove(0.11, 0.02)), [own]);
-    assert_eq!(after(shove(0.06, 0.1)), [own]);
+    assert_eq!(after(shove(0.11, 0.15)), [own, next]);
+    assert_eq!(after(shove(0.11, 0.05)), [own]);
+    assert_eq!(after(shove(0.06, 0.15)), [own]);
     let (living, mut sim) = start();
     sim.particles[0].x.x = 0.12 + CELL;
     assert_eq!(after((living, sim)), [own, next]);
+}
+
+/// Creeping ground far from the disturber rests with `rest_beyond` and is
+/// counted; without it, or near the disturber, it stays grains.
+#[test]
+fn creeping_ground_rests_only_beyond_the_limit() {
+    let run = |limit: Option<f32>, place: f32| {
+        let mut config = ground();
+        config.rest_beyond = limit;
+        let mut living = Living::new(config, &[GranularMaterial::dry_sand()]).unwrap();
+        let mut sim = solver();
+        let own = TileKey { z: 0, x: 0 };
+        living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
+        let away = [tool(place, 0.06, 0.0)];
+        let first = sim.particles.iter().map(|p| p.id).min().unwrap();
+        for _ in 0..4 {
+            if let Some(p) = sim.particles.iter_mut().find(|p| p.id == first) {
+                p.x.y += 0.2 * CELL;
+            }
+            living.rest(&mut sim, &away, DT).unwrap();
+        }
+        (living.is_awake(own), living.counts().cut)
+    };
+    assert_eq!(run(None, 1.0), (true, 0));
+    assert_eq!(run(Some(0.5), 1.0), (false, 1));
+    assert_eq!(run(Some(0.5), 0.3), (true, 0));
 }
 
 /// Solver that hands grains over with a fault.
@@ -299,6 +328,7 @@ enum Fault {
     Rounds(f32),
     /// One grain of the tiles taken is missing.
     Loses,
+    None,
 }
 
 impl GrainHost for Faulty {
@@ -310,8 +340,8 @@ impl GrainHost for Faulty {
         self.sim.add(grains)
     }
 
-    fn activity(&mut self, owners: &Owners, strip: f32) -> Result<Vec<(TileKey, Activity)>> {
-        self.sim.activity(owners, strip)
+    fn activity(&mut self, owners: &Owners, look: Look) -> Result<Vec<(TileKey, Activity)>> {
+        self.sim.activity(owners, look)
     }
 
     fn moving(&self) -> usize {
@@ -330,6 +360,7 @@ impl GrainHost for Faulty {
             Fault::Loses => {
                 out[0].pop().unwrap();
             }
+            Fault::None => {}
         }
         Ok(out)
     }
@@ -379,17 +410,16 @@ fn a_grain_on_the_side_of_a_tile_rests_with_it() {
 #[ignore = "runs in release"]
 fn a_missing_grain_is_an_error() {
     let sand = [GranularMaterial::dry_sand()];
-    let quiet = |fault: Option<Fault>| {
+    // `early` grains vanish while they move, not while they are handed over
+    let quiet = |fault: Fault, early: usize| {
         let mut living = Living::new(ground(), &sand).unwrap();
         let mut sim = Faulty {
             sim: solver(),
-            fault: fault.unwrap_or(Fault::Loses),
+            fault,
         };
         living.wake(&mut sim, &[tool(0.06, 0.06, 0.0)]).unwrap();
-        if fault.is_none() {
-            // lost while it moves, not while it is handed over
-            sim.sim.particles.pop().unwrap();
-        }
+        let left = sim.sim.particles.len() - early;
+        sim.sim.particles.truncate(left);
         for _ in 0..4000 {
             sim.sim.substep(DT, 0.0);
             living.rest(&mut sim, &[], DT)?;
@@ -399,10 +429,11 @@ fn a_missing_grain_is_an_error() {
         }
         Ok::<_, molla_core::Error>(())
     };
-    for fault in [Some(Fault::Loses), None] {
-        let e = quiet(fault).unwrap_err().to_string();
-        assert!(e.contains("grains"), "{e}");
-    }
+    quiet(Fault::None, 0).unwrap();
+    let e = quiet(Fault::Loses, 0).unwrap_err().to_string();
+    assert!(e.contains("came to rest"), "{e}");
+    let e = quiet(Fault::None, 1).unwrap_err().to_string();
+    assert!(e.contains("taken from the ground"), "{e}");
 }
 
 #[test]
@@ -432,4 +463,109 @@ fn a_store_that_fills_up_keeps_the_grains_of_later_tiles() {
         living.rest(&mut sim, &[], DT).unwrap();
     }
     assert_eq!(living.store().grains(), held);
+}
+
+/// Ridge along z with sides of `degrees` and its top 60 mm above the ground.
+fn ridge(degrees: f64, rests: bool) -> LivingConfig {
+    let mut c = ground();
+    let (spacing, n) = (0.01, 193);
+    let slope = degrees.to_radians().tan();
+    let row = |i: usize| {
+        let x = (i as f64 - 96.0) * spacing;
+        (0.06 - slope * x.abs()).max(0.0) as f32
+    };
+    c.ground.surface = GivenSurface::Heights {
+        origin: [-96.0 * spacing; 2],
+        spacing,
+        size: [n; 2],
+        heights: (0..n).flat_map(|_| (0..n).map(row)).collect(),
+    };
+    c.untouched = 0.0;
+    let new = LivingConfig::new(c.ground.clone(), CELL);
+    c.swing = new.swing;
+    c.rest_time = if rests { new.rest_time } else { f32::INFINITY };
+    c
+}
+
+/// Wakes the ridge around z = 0 with a tool that leaves again, runs for `time`
+/// and returns all grains and the time at which all of it rested.
+fn slide(living: &mut Living, sim: &mut CpuGranular, time: f32) -> (Vec<Grain>, Option<f32>) {
+    let mut wide = tool(0.0, 0.0, 0.0);
+    (wide.min[0], wide.max[0]) = (-0.23, 0.23);
+    (wide.min[2], wide.max[2]) = (-0.05, 0.05);
+    living.wake(sim, &[wide]).unwrap();
+    let mut rested = None;
+    for step in 0..(time / DT) as u32 {
+        if living.awake().next().is_none() {
+            rested = Some(step as f32 * DT);
+            break;
+        }
+        sim.substep(DT, 0.0);
+        living.rest(sim, &[], DT).unwrap();
+        living.wake(sim, &[]).unwrap();
+    }
+    let mut all: Vec<Grain> = sim.particles.iter().map(|p| p.grain()).collect();
+    for (key, _) in living.store().iter() {
+        all.extend(living.resting_grains(key, sim.materials()));
+    }
+    all.sort_by_key(|g| g.id);
+    (all, rested)
+}
+
+/// Mean height of the grains in strips one cell wide across the ridge.
+fn profile(all: &[Grain]) -> Vec<f32> {
+    let mut strips = [(0.0f32, 0.0f32); 24];
+    for g in all.iter().filter(|g| g.position.z.abs() < 0.06) {
+        let i = (g.position.x / CELL + 12.0).floor();
+        if (0.0..24.0).contains(&i) {
+            strips[i as usize].0 += g.position.y;
+            strips[i as usize].1 += 1.0;
+        }
+    }
+    strips.iter().map(|(y, n)| y / n).collect()
+}
+
+#[test]
+#[ignore = "runs in release"]
+fn a_slope_at_rest_stays_when_it_wakes_again() {
+    let sand = GranularMaterial::dry_sand();
+    let mut living = Living::new(ridge(24.0, true), &[sand]).unwrap();
+    let mut sim = solver();
+    let (first, rested) = slide(&mut living, &mut sim, 4.0);
+    println!("rests after {rested:?} s");
+    assert!(rested.is_some());
+    for round in 0..3 {
+        let (all, rested) = slide(&mut living, &mut sim, 4.0);
+        let far = all
+            .iter()
+            .zip(&first)
+            .map(|(a, b)| (a.position - b.position).length() / CELL)
+            .fold(0.0, f32::max);
+        println!("round {round}: rests after {rested:?} s, farthest grain {far:.4} cells");
+        assert!(rested.is_some());
+        assert!(far < 0.1, "{far} cells");
+    }
+}
+
+#[test]
+#[ignore = "runs in release"]
+fn a_slide_ends_where_it_would_without_resting() {
+    let sand = GranularMaterial::dry_sand();
+    let run = |rests| {
+        let mut living = Living::new(ridge(50.0, rests), &[sand]).unwrap();
+        let mut sim = solver();
+        slide(&mut living, &mut sim, 1.2)
+    };
+    let (full, _) = run(false);
+    let (rests, when) = run(true);
+    let (a, b) = (profile(&full), profile(&rests));
+    let far = a
+        .iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs() / CELL)
+        .fold(0.0, f32::max);
+    println!("rests after {when:?} s; strips at most {far:.4} cells apart");
+    println!("{a:.4?}\n{b:.4?}");
+    assert!(when.is_some());
+    assert!(far < 0.1, "{far} cells");
 }
