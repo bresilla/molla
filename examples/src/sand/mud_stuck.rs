@@ -12,7 +12,7 @@ pub const SPEC: Spec = Spec {
     name: "mud_stuck",
     about: "Two equal cars drive into wet clay. The empty one gets through, the loaded one digs in.",
     look_for: "the loaded car sinks onto its belly and stands still while its rear wheels keep turning. At full gas they throw some mud, then turn in the hollow they have cut.",
-    view: View::Fixed(camera([4.0, 0.4, 2.6], 6.0, 0.35, 0.3)),
+    view: View::Fixed(camera([1.1, 0.5, 2.9], 6.2, 0.35, 0.33)),
     seconds: 11.0,
     limits: Limits {
         budget: 2400.0,
