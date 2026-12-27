@@ -32,8 +32,8 @@ pub const SPEC: Spec = Spec {
 
 const FRICTION: f64 = 1.0;
 /// World steps per second, and the solver's own steps in each.
-const RATE: f64 = 480.0;
-const INNER: usize = 4;
+const RATE: f64 = 240.0;
+const INNER: usize = 8;
 /// Nose-up tilt of the rover on the steps with its front wheels two steps above the rear ones.
 const STAIR_PITCH: f64 = 18.0 * std::f64::consts::PI / 180.0;
 
@@ -180,13 +180,13 @@ impl Drive {
         let front = |degrees: f64| degrees.to_radians();
         [
             (0.0, [front(62.0), 0.30, 3.0, -0.02]),
-            (2.6, [front(58.0), 0.17, 1.40, -0.06]),
-            (at(Part::Swing) - 1.5, [front(62.0), 0.17, 1.45, -0.06]),
+            (2.6, [front(58.0), 0.17, 1.72, -0.06]),
+            (at(Part::Swing) - 1.5, [front(62.0), 0.17, 1.70, -0.06]),
             (at(Part::Swing) + 1.5, [front(66.0), 0.42, 2.9, -0.05]),
             (at(Part::Spin) - 0.5, [front(100.0), 0.42, 2.9, -0.05]),
             (at(Part::Spin) + 5.0, [front(146.0), 0.28, 2.3, -0.06]),
-            (at(Part::Logs) + 1.2, [front(152.0), 0.12, 1.32, -0.06]),
-            (at(Part::Down) - 0.8, [front(150.0), 0.12, 1.32, -0.06]),
+            (at(Part::Logs) + 1.2, [front(152.0), 0.12, 1.60, -0.06]),
+            (at(Part::Down) - 0.8, [front(150.0), 0.12, 1.60, -0.06]),
             (at(Part::Down) + 2.0, [front(122.0), 0.16, 3.0, -0.05]),
             (at(Part::Up) - 0.5, [front(118.0), 0.16, 3.0, -0.05]),
             (at(Part::Plank) + 1.0, [front(125.0), 0.16, 2.9, -0.05]),

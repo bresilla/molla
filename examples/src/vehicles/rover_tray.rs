@@ -24,8 +24,8 @@ pub const SPEC: Spec = Spec {
     build,
 };
 
-const RATE: f64 = 480.0;
-const INNER: usize = 4;
+const RATE: f64 = 240.0;
+const INNER: usize = 8;
 const FRICTION: f64 = 1.0;
 const SPEED: f64 = 0.6;
 const LANE: f64 = 0.62;

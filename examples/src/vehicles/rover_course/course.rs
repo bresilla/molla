@@ -1,6 +1,6 @@
 //! Ground of the course: decks, rough bed with rocks, logs, steps and the see-saw.
 
-use super::way::{FINISH, LOGS, PLANK, STEPS_DOWN, STEPS_UP, TREAD};
+use super::way::{FINISH, LOGS, PLANK, SLIDE, STEPS_DOWN, STEPS_UP, TREAD};
 use crate::harness::outdoor;
 use crate::harness::prelude::*;
 use molla_geometry::hull::convex_hull;
@@ -15,8 +15,9 @@ const HALF_WIDTH: f64 = 1.0;
 /// Bed of the rocks: its x and z ranges, and the height of its bumps.
 const BED: [[f64; 2]; 2] = [[0.9, 3.7], [-1.0, 4.9]];
 const BUMPS: f64 = 0.06;
-const CELL: f64 = 0.07;
+const CELL: f64 = 0.10;
 const ROCK: Color32 = Color32::from_rgb(134, 142, 154);
+const LOOSE_ROCKS: usize = 7;
 const LOOSE: Color32 = Color32::from_rgb(178, 186, 196);
 const BED_PAINT: [Color32; 2] = [
     Color32::from_rgb(176, 138, 86),
@@ -239,15 +240,17 @@ impl Course {
         Ok(())
     }
 
-    /// Large rocks sit in the ground; every third middling one lies loose on it.
+    /// Rocks sit in the ground; a few middling ones on the way of the rover lie loose on it.
     fn add_rocks(&mut self, world: &mut RigidWorld, friction: f64) -> Result<()> {
         let mut random = Random(11);
         let mut small = 0;
         for (at, size) in spread(&mut random) {
             let (vertices, faces) = rock(&mut random, size);
             let middling = (0.05..0.1).contains(&size);
-            small += usize::from(middling);
-            let loose = middling && small % 3 == 0;
+            // Distance from the line the rover slides along.
+            let aside = (at[0] - 0.7) * SLIDE.sin() - (at[1] - 0.2) * SLIDE.cos();
+            let loose = middling && small < LOOSE_ROCKS && aside.abs() < 0.6;
+            small += usize::from(loose);
             let low = vertices.iter().map(|v| v.y).fold(0.0, f64::min);
             let high = vertices.iter().map(|v| v.y).fold(0.0, f64::max);
             let ground = DECK + bumps(at[0], at[1]);
