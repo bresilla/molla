@@ -215,3 +215,132 @@ fn a_frictionless_ball_leaves_the_floor_without_spin_under_symplectic_euler() {
         }
     }
 }
+
+#[cfg(feature = "gpu")]
+fn on_gpu(engine: &std::sync::Arc<molla_compute::Engine>, cpu: &RigidWorld) -> RigidWorld {
+    let mut world = RigidWorld::from_scene_gpu_with_contact_capacity(
+        cpu.scene.fork().unwrap(),
+        engine.clone(),
+        molla_solvers::rigid_world::GpuContactCapacity {
+            pairs: 8,
+            contacts_per_island: 8,
+        },
+    )
+    .unwrap();
+    world.solver.substeps = cpu.solver.substeps;
+    world
+}
+
+/// Two frictionless balls of 1 kg that graze each other at 5 m/s across and 5 m/s
+/// down, the lower one free or at rest with `gap` to a floor.
+#[cfg(feature = "gpu")]
+fn grazing(substeps: usize, floor: Option<f64>) -> (RigidWorld, [BodyHandle; 2]) {
+    let mut world = RigidWorld::new().unwrap();
+    world.scene.set_gravity(Vec3::ZERO).unwrap();
+    world.solver.substeps = substeps;
+    let away = 5.0 * 0.0213;
+    let bodies = [
+        (Vec3::ZERO, Vec3::ZERO),
+        (
+            Vec3::new(-away, 2.0 * RADIUS + away, 0.0),
+            Vec3::new(5.0, -5.0, 0.0),
+        ),
+    ]
+    .map(|(at, velocity)| {
+        world
+            .scene
+            .insert_body(BodyDesc {
+                params: BodyParams::new().with_position(at),
+                velocity: SpatialVector::new(velocity, Vec3::ZERO),
+                additional_mass: Some(MassProperties {
+                    mass: 1.0,
+                    local_com: Vec3::ZERO,
+                    inertia: Mat3::IDENTITY * 0.001,
+                }),
+                ..Default::default()
+            })
+            .unwrap()
+    });
+    let ball = ColliderGeometry::Ball { radius: RADIUS };
+    let slab = ColliderGeometry::Cuboid {
+        half_extents: Vec3::new(5.0, 0.1, 5.0),
+    };
+    let mut skins: Vec<_> = bodies
+        .map(|body| (Some(body), Vec3::ZERO, ball.clone()))
+        .into();
+    if let Some(gap) = floor {
+        skins.push((None, Vec3::NEG_Y * (RADIUS + 0.1 + gap), slab));
+    }
+    for (parent, at, geometry) in skins {
+        let mut skin = ColliderDesc::new(geometry);
+        skin.parent = parent;
+        skin.pose = Transform::from_translation(at);
+        skin.mass = ColliderMass::Mass(0.0);
+        skin.friction = 0.0;
+        skin.restitution = 0.0;
+        world.scene.insert_collider(skin).unwrap();
+    }
+    (world, bodies)
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn the_card_keeps_and_turns_the_momentum_as_the_cpu_does() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    let mut wrong = Vec::new();
+    for floor in [None, Some(0.0), Some(1e-5), Some(-1e-5)] {
+        for substeps in [1, 8] {
+            let (mut cpu, bodies) = grazing(substeps, floor);
+            let mut gpu = on_gpu(&engine, &cpu);
+            let start = {
+                let velocity = cpu.scene.body_velocity(bodies[1]).unwrap().linear;
+                let at = cpu.scene.body_world_com(bodies[1]).unwrap();
+                at.cross(velocity)
+            };
+            for _ in 0..12 {
+                cpu.step(DT).unwrap();
+                gpu.step(DT).unwrap();
+            }
+            let mut end = Vec3::ZERO;
+            for body in bodies {
+                let [a, b] = [&cpu, &gpu].map(|w| w.scene.body_velocity(body).unwrap());
+                let apart = (a.linear - b.linear).length();
+                let spin = (a.angular - b.angular).length();
+                if !(apart < 5e-5 && spin < 5e-4) {
+                    wrong.push(format!(
+                        "gap {floor:?}, {substeps} substeps: {a:?} on the cpu, {b:?} on the card"
+                    ));
+                }
+                end += b.angular * 0.001 + gpu.scene.body_world_com(body).unwrap().cross(b.linear);
+            }
+            let lost = (end - start).length() / start.length();
+            if floor.is_none() && !(lost < 1e-5) {
+                wrong.push(format!("{substeps} substeps: lost {lost:e} on the card"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[cfg(feature = "gpu")]
+#[test]
+#[ignore = "requires real GPU"]
+fn a_hit_on_an_arm_keeps_the_momentum_on_the_card() {
+    let engine = std::sync::Arc::new(molla_compute::Engine::new_gpu().unwrap());
+    for kind in [JointType::Revolute, JointType::Prismatic] {
+        let (cpu, bodies) = thrown(kind, 3.0, 3.0);
+        let mut gpu = on_gpu(&engine, &cpu);
+        let start = momentum(&gpu, bodies);
+        for _ in 0..48 {
+            gpu.step(DT).unwrap();
+        }
+        let end = momentum(&gpu, bodies);
+        let linear = (end.0 - start.0).length() / 3.0;
+        let angular = (end.1 - start.1).length() / (3.0 * (0.2 + ARM));
+        assert!(
+            linear < 1e-5 && angular < 1e-5,
+            "{kind:?}: momentum changed by {linear:e} linear and {angular:e} angular"
+        );
+    }
+}

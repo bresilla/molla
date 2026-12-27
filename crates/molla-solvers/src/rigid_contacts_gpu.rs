@@ -1,6 +1,6 @@
 use super::precision::RuntimePrecision;
 use crate::FeatherstoneSolver;
-use crate::contact_islands_gpu::CONTACT_NORMAL_SLOT;
+use crate::contact_islands_gpu::{CONTACT_NORMAL_SLOT, ResidentContactIslands};
 use crate::contact_publication_gpu::{ContactPublicationBinding, ResidentContactPublication};
 use crate::contact_response_gpu::{
     ContactResponseConfig, ContactResponseState, ImpactPositionConfig, ImpactResponseConfig,
@@ -1034,6 +1034,10 @@ impl RuntimeContacts {
 
     pub(super) fn projection_reference(&self) -> &State {
         &self.projected
+    }
+
+    pub(super) fn impact_groups(&self) -> &ResidentContactIslands {
+        self.impact.islands()
     }
 
     pub(super) fn momentum_correction(&self) -> &wgpu::Buffer {

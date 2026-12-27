@@ -39,6 +39,7 @@ pub struct ResidentContactIslands {
     row_slots: wgpu::Buffer,
     articulation_islands: wgpu::Buffer,
     roots: wgpu::Buffer,
+    selected: wgpu::Buffer,
     articulation_offsets: wgpu::Buffer,
     articulation_indices: wgpu::Buffer,
 }
@@ -514,6 +515,7 @@ impl ResidentContactIslands {
             row_slots,
             articulation_islands,
             roots,
+            selected,
             articulation_offsets,
             articulation_indices,
         })
@@ -574,6 +576,10 @@ impl ResidentContactIslands {
     }
     pub fn roots_buffer(&self) -> &wgpu::Buffer {
         &self.roots
+    }
+    /// Per root node: 1 an onset, 2 an approach, 4 a contact or joint with a fixed body.
+    pub fn root_flags_buffer(&self) -> &wgpu::Buffer {
+        &self.selected
     }
     pub fn articulation_offsets_buffer(&self) -> &wgpu::Buffer {
         &self.articulation_offsets

@@ -6,16 +6,22 @@ use molla_sim::{BodyParams, ModelBuilder};
 #[test]
 fn paired_momentum_shader_contract() {
     for width in [1, 8, 32] {
-        let source = paired_source(width);
-        let module = wgpu::naga::front::wgsl::parse_str(&source)
-            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
-        wgpu::naga::valid::Validator::new(
-            wgpu::naga::valid::ValidationFlags::all(),
-            wgpu::naga::valid::Capabilities::all(),
-        )
-        .validate(&module)
-        .unwrap();
-        assert_eq!(module.entry_points.len(), 1);
+        for (source, entries) in [
+            (plain_source(width, false), 1),
+            (plain_source(width, true), 3),
+            (paired_source(width, false), 1),
+            (paired_source(width, true), 3),
+        ] {
+            let module = wgpu::naga::front::wgsl::parse_str(&source)
+                .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+            wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap();
+            assert_eq!(module.entry_points.len(), entries);
+        }
     }
 }
 
@@ -245,6 +251,7 @@ fn paired_momentum_articulated_response_matches_f64_transport() {
             &delta,
             Some(&correction),
             None,
+            None,
             Some(&buffers),
         )
         .unwrap()
@@ -366,8 +373,18 @@ fn paired_momentum_preserves_sub_ulp_changes_and_failure_atomicity() {
     };
     let short = storage(&engine, &[0f32; 6]);
     assert!(
-        MomentumGpu::from_buffers(&engine, &model, &states, None, &short, None, None, Some(&p))
-            .is_err()
+        MomentumGpu::from_buffers(
+            &engine,
+            &model,
+            &states,
+            None,
+            &short,
+            None,
+            None,
+            None,
+            Some(&p)
+        )
+        .is_err()
     );
     let aliased = PairedBuffers {
         velocities: [&low[0], &rates[1]],
@@ -383,19 +400,38 @@ fn paired_momentum_preserves_sub_ulp_changes_and_failure_atomicity() {
             &delta,
             None,
             None,
+            None,
             Some(&aliased)
         )
         .is_err()
     );
     assert_eq!(allocations.finish().observations, 0);
-    let momentum =
-        MomentumGpu::from_buffers(&engine, &model, &states, None, &delta, None, None, Some(&p))
-            .unwrap()
-            .unwrap();
-    let other =
-        MomentumGpu::from_buffers(&engine, &model, &states, None, &delta, None, None, Some(&p))
-            .unwrap()
-            .unwrap();
+    let momentum = MomentumGpu::from_buffers(
+        &engine,
+        &model,
+        &states,
+        None,
+        &delta,
+        None,
+        None,
+        None,
+        Some(&p),
+    )
+    .unwrap()
+    .unwrap();
+    let other = MomentumGpu::from_buffers(
+        &engine,
+        &model,
+        &states,
+        None,
+        &delta,
+        None,
+        None,
+        None,
+        Some(&p),
+    )
+    .unwrap()
+    .unwrap();
     assert_eq!(momentum.pipeline, other.pipeline);
     assert_ne!(momentum.params, other.params);
     other.prepare(&engine, 0.25);

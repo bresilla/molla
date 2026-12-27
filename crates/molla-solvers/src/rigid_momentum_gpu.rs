@@ -1,6 +1,9 @@
 //! Retained world-momentum transport for unrestricted floating articulations.
 
+use std::collections::BTreeMap;
+
 use crate::FeatherstoneSolver;
+use crate::contact_islands_gpu::ResidentContactIslands;
 use molla_compute::Engine;
 use molla_core::{Error, Result};
 use molla_math::{GpuMat3, GpuTransform, Real};
@@ -38,11 +41,22 @@ struct PairedBuffers<'a> {
     status: &'a wgpu::Buffer,
 }
 
-fn paired_source(width: usize) -> String {
-    let source = include_str!("../shaders/rigid_momentum.wgsl")
-        .split("@compute")
-        .next()
-        .unwrap();
+const PLAIN: &str = include_str!("../shaders/rigid_momentum.wgsl");
+const TURN: &str = include_str!("../shaders/rigid_momentum_turn.wgsl");
+/// Ends the transport shader where no contacts turn impact groups.
+const NO_TURN: &str = "fn record(art: u32, value: Settled) {}\n";
+/// Bytes the shaders keep per articulation of its settled momentum, and per group of its turn.
+const SETTLED_BYTES: u64 = 80;
+const TURN_BYTES: u64 = 32;
+
+fn plain_source(width: usize, turning: bool) -> String {
+    let end = if turning { TURN } else { NO_TURN };
+    format!("{PLAIN}\n{end}").replace("__ART_WIDTH__", &width.to_string())
+}
+
+fn paired_source(width: usize, turning: bool) -> String {
+    let end = if turning { TURN } else { NO_TURN };
+    let source = PLAIN.split("@compute").next().unwrap();
     let mut source = source.to_owned();
     for name in ["input_rate", "output_rate", "delta", "response_delta"] {
         let from = format!(" {name}: array<f32>");
@@ -50,7 +64,7 @@ fn paired_source(width: usize) -> String {
         source = source.replace(&from, &format!(" {name}: array<vec2<f32>>"));
     }
     format!(
-        "{source}\n{}",
+        "{source}\n{}\n{end}",
         include_str!("../shaders/rigid_momentum_paired.wgsl")
     )
     .replace("__ART_WIDTH__", &width.to_string())
@@ -59,15 +73,40 @@ fn paired_source(width: usize) -> String {
 pub(super) struct MomentumGpu {
     pipeline: wgpu::ComputePipeline,
     groups: [wgpu::BindGroup; 2],
+    turning: Option<Turning>,
     params: wgpu::Buffer,
     articulations: u32,
     correction: bool,
     workgroup_size: u32,
 }
 
+/// The passes that turn impact groups after the transport.
+struct Turning {
+    pipelines: [wgpu::ComputePipeline; 2],
+    groups: [wgpu::BindGroup; 2],
+    capacity: u32,
+}
+
 struct MomentumProgram {
     pipeline: wgpu::ComputePipeline,
     layout: wgpu::BindGroupLayout,
+    turning: Option<([wgpu::ComputePipeline; 2], wgpu::BindGroupLayout)>,
+}
+
+/// Bindings of the transport, and of the turning passes where contacts have them.
+fn bindings(paired: bool, contacts: bool) -> [Vec<u32>; 2] {
+    let transport = (0..19).chain(paired.then_some(19..22).into_iter().flatten());
+    let turning = [0, 1, 2, 3, 5, 6, 7, 8, 10, 12, 13, 15, 16, 17];
+    let turning = if contacts {
+        turning
+            .into_iter()
+            .chain(paired.then_some(19..22).into_iter().flatten())
+            .chain(22..29)
+            .collect()
+    } else {
+        Vec::new()
+    };
+    [transport.chain(contacts.then_some(22)).collect(), turning]
 }
 
 #[cfg(test)]
@@ -82,6 +121,7 @@ impl MomentumGpu {
         projected: Option<&State>,
         delta: &wgpu::Buffer,
         correction: Option<&wgpu::Buffer>,
+        islands: Option<&ResidentContactIslands>,
         solver: &FeatherstoneSolver,
     ) -> Result<Option<Self>> {
         let paired = if let Some(predictor) = solver.gpu_paired_velocity_delta_buffer() {
@@ -123,6 +163,7 @@ impl MomentumGpu {
             projected,
             delta,
             correction,
+            islands,
             Some(solver),
             paired.as_ref(),
         )
@@ -135,6 +176,7 @@ impl MomentumGpu {
         projected: Option<&State>,
         delta: &wgpu::Buffer,
         correction: Option<&wgpu::Buffer>,
+        islands: Option<&ResidentContactIslands>,
         solver: Option<&FeatherstoneSolver>,
         paired: Option<&PairedBuffers<'_>>,
     ) -> Result<Option<Self>> {
@@ -236,7 +278,8 @@ impl MomentumGpu {
                 b.size() >= n && b.usage().contains(wgpu::BufferUsages::STORAGE)
             };
             let rates = model.joint_dof_total as u64 * 8;
-            if device.limits().max_storage_buffers_per_shader_stage < 21
+            if device.limits().max_storage_buffers_per_shader_stage
+                < if islands.is_some() { 23 } else { 21 }
                 || device.limits().max_compute_workgroup_storage_size < 4
                 || count > device.limits().max_compute_workgroups_per_dimension as usize
                 || records.len() as u64 * 192 > device.limits().max_storage_buffer_binding_size
@@ -330,64 +373,104 @@ impl MomentumGpu {
         let create = |device: &wgpu::Device,
                       cache: Option<&wgpu::PipelineCache>|
          -> Result<MomentumProgram> {
-            let entries: Vec<_> = (0..if paired.is_some() { 22 } else { 19 })
-                .map(|binding| wgpu::BindGroupLayoutEntry {
-                    binding,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    count: None,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: if binding == 17 {
-                            wgpu::BufferBindingType::Uniform
-                        } else {
-                            wgpu::BufferBindingType::Storage {
-                                read_only: ![6, 7, 8, 9, 10, 11, 16, 20, 21].contains(&binding),
-                            }
-                        },
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                })
-                .collect();
-            let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("floating momentum layout"),
-                entries: &entries,
-            });
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("floating momentum pipeline layout"),
-                bind_group_layouts: &[Some(&layout)],
-                immediate_size: 0,
-            });
+            let [transport, turning] =
+                bindings(paired.is_some(), islands.is_some()).map(|bindings| {
+                    let entries: Vec<_> = bindings
+                        .into_iter()
+                        .map(|binding| wgpu::BindGroupLayoutEntry {
+                            binding,
+                            visibility: wgpu::ShaderStages::COMPUTE,
+                            count: None,
+                            ty: wgpu::BindingType::Buffer {
+                                ty: if binding == 17 {
+                                    wgpu::BufferBindingType::Uniform
+                                } else {
+                                    wgpu::BufferBindingType::Storage {
+                                        read_only: ![6, 7, 8, 9, 10, 11, 16, 20, 21, 22, 28]
+                                            .contains(&binding),
+                                    }
+                                },
+                                has_dynamic_offset: false,
+                                min_binding_size: None,
+                            },
+                        })
+                        .collect();
+                    let layout =
+                        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                            label: Some("floating momentum layout"),
+                            entries: &entries,
+                        });
+                    let whole = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("floating momentum pipeline layout"),
+                        bind_group_layouts: &[Some(&layout)],
+                        immediate_size: 0,
+                    });
+                    (layout, whole)
+                });
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("floating momentum"),
                 source: wgpu::ShaderSource::Wgsl(
                     if paired.is_some() {
-                        paired_source(width)
+                        paired_source(width, islands.is_some())
                     } else {
-                        include_str!("../shaders/rigid_momentum.wgsl")
-                            .replace("__ART_WIDTH__", &width.to_string())
+                        plain_source(width, islands.is_some())
                     }
                     .into(),
                 ),
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("floating momentum"),
-                layout: Some(&pipeline_layout),
-                module: &shader,
-                entry_point: Some("transport"),
-                compilation_options: Default::default(),
-                cache,
-            });
-            Ok(MomentumProgram { pipeline, layout })
+            let compile = |entry, layout| {
+                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some(entry),
+                    layout: Some(layout),
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    cache,
+                })
+            };
+            Ok(MomentumProgram {
+                pipeline: compile("transport", &transport.1),
+                layout: transport.0,
+                turning: islands.map(|_| {
+                    (
+                        ["measure", "turn"].map(|entry| compile(entry, &turning.1)),
+                        turning.0,
+                    )
+                }),
+            })
         };
         #[cfg(not(target_arch = "wasm32"))]
         let program = engine.cached_gpu_program(
-            &format!("width={width};paired={}", paired.is_some()),
+            &format!(
+                "width={width};paired={};turning={}",
+                paired.is_some(),
+                islands.is_some()
+            ),
             create,
         )?;
         #[cfg(target_arch = "wasm32")]
         let program = create(device, None)?;
-        let layout = &program.layout;
-        let pipeline = program.pipeline.clone();
+        let [transport, turning] = bindings(paired.is_some(), islands.is_some());
+        let scratch = |label, size| {
+            molla_core::gpu_create_buffer!(
+                device,
+                &wgpu::BufferDescriptor {
+                    label: Some(label),
+                    size,
+                    usage: wgpu::BufferUsages::STORAGE,
+                    mapped_at_creation: false,
+                }
+            )
+        };
+        let settled = scratch(
+            "floating momentum settled articulations",
+            count as u64 * SETTLED_BYTES,
+        );
+        let capacity = islands.map_or(1, |islands| islands.config().island_capacity);
+        let turns = scratch(
+            "floating momentum group turns",
+            u64::from(capacity) * TURN_BYTES,
+        );
         let group = |i: usize| -> Result<_> {
             let input = &states[i];
             let output = &states[1 - i];
@@ -400,7 +483,7 @@ impl MomentumGpu {
                         .gpu_position_compensation_buffer(&states[side]),
                 }
             };
-            let mut buffers = vec![
+            let listed = [
                 &arts_buffer,
                 &joints,
                 input.body_q.device_buffer_current()?,
@@ -441,35 +524,64 @@ impl MomentumGpu {
                 &params,
                 correction.unwrap_or(delta),
             ];
+            let mut buffers: BTreeMap<u32, &wgpu::Buffer> = (0..).zip(listed).collect();
             if let Some(p) = paired {
                 buffers.extend([
-                    p.velocities[i],
-                    p.velocities[1 - i],
-                    output.joint_qd.device_buffer_current()?,
+                    (19, p.velocities[i]),
+                    (20, p.velocities[1 - i]),
+                    (21, output.joint_qd.device_buffer_current()?),
                 ]);
             }
-            Ok(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("floating momentum group"),
-                layout,
-                entries: &buffers
+            buffers.extend([(22, &settled), (28, &turns)]);
+            if let Some(islands) = islands {
+                buffers.extend([
+                    (23, islands.articulation_islands_buffer()),
+                    (24, islands.articulation_offsets_buffer()),
+                    (25, islands.articulation_indices_buffer()),
+                    (26, islands.roots_buffer()),
+                    (27, islands.root_flags_buffer()),
+                ]);
+            }
+            let bind = |layout, bindings: &[u32]| {
+                let entries: Vec<_> = bindings
                     .iter()
-                    .enumerate()
-                    .map(|(binding, buffer)| wgpu::BindGroupEntry {
-                        binding: binding as u32,
-                        resource: buffer.as_entire_binding(),
+                    .map(|&binding| wgpu::BindGroupEntry {
+                        binding,
+                        resource: buffers[&binding].as_entire_binding(),
                     })
-                    .collect::<Vec<_>>(),
-            }))
+                    .collect();
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("floating momentum group"),
+                    layout,
+                    entries: &entries,
+                })
+            };
+            Ok((
+                bind(&program.layout, &transport),
+                program
+                    .turning
+                    .as_ref()
+                    .map(|(_, layout)| bind(layout, &turning)),
+            ))
         };
-        let groups = [group(0)?, group(1)?];
+        let [first, second] = [group(0)?, group(1)?];
         Ok(Some(Self {
-            pipeline,
-            groups,
+            pipeline: program.pipeline.clone(),
+            groups: [first.0, second.0],
+            turning: first.1.zip(second.1).map(|groups| Turning {
+                pipelines: program.turning.as_ref().unwrap().0.clone(),
+                groups: groups.into(),
+                capacity,
+            }),
             params,
             articulations: count as u32,
             correction: correction.is_some(),
             workgroup_size: if paired.is_some() { 1 } else { 32 },
         }))
+    }
+
+    pub fn bind_groups_created(&self) -> u64 {
+        2 + u64::from(self.turning.is_some()) * 2
     }
 
     #[allow(dead_code)]
@@ -511,5 +623,17 @@ impl MomentumGpu {
         pass.set_bind_group(0, &self.groups[input], &[]);
         pass.dispatch_workgroups(self.articulations.div_ceil(self.workgroup_size), 1, 1);
         molla_core::gpu_metrics::record_dispatch();
+        if let Some(turning) = &self.turning {
+            pass.set_bind_group(0, &turning.groups[input], &[]);
+            for (pipeline, work) in turning
+                .pipelines
+                .iter()
+                .zip([turning.capacity.div_ceil(32), self.articulations])
+            {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(work, 1, 1);
+                molla_core::gpu_metrics::record_dispatch();
+            }
+        }
     }
 }

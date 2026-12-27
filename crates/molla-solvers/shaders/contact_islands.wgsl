@@ -27,6 +27,8 @@ struct Params { arts: u32, bodies: u32, edges: u32, rows: u32, islands: u32, con
 const NONE: u32 = 0xffffffffu;
 const INPUT: u32 = 1048576u;
 const CAPACITY: u32 = 2097152u;
+// Mark of a root whose group touches a fixed body.
+const HELD: u32 = 4u;
 const NORMAL_SLOT: u32 = 0x80000000u;
 
 fn finite(value: f32) -> bool { return value == value && abs(value) <= 3.4028234e38; }
@@ -140,6 +142,7 @@ fn label(@builtin(global_invocation_id) id: vec3<u32>) {
         if excluded(owner(scalar_rows[index].endpoints.x)) || excluded(owner(scalar_rows[index].endpoints.y)) { return; }
         let r = root(u.arts + index);
         if (r == NONE) { return; }
+        if (owner(scalar_rows[index].endpoints.x) == NONE || owner(scalar_rows[index].endpoints.y) == NONE) { atomicOr(&selected[r], HELD); }
         if (u.onset_selection == 1u && !selected_root(r)) { return; }
         keys[i] = r;
         atomicAdd(&root_counts[r], 1u);
@@ -153,6 +156,7 @@ fn label(@builtin(global_invocation_id) id: vec3<u32>) {
     if (first == NONE) { return; }
     let r = root(first);
     if (r == NONE) { return; }
+    if (max(a, b) == NONE) { atomicOr(&selected[r], HELD); }
     if (u.impact == 0u && row.normal.w > 0.0) {
         atomicAdd(&root_counts[max(u.arts+u.scalars,1u)+r],1u);
     }

@@ -106,6 +106,15 @@ fn psolve(factor: PairFactor,rhs: PairVector) -> PairVector {
     return answer;
 }
 
+fn add_rate(index: u32,value: f32) {
+    let r=pa(output_rate[index],vec2<f32>(value,0.0)); output_rate[index]=r; output_rate_high[index]=r.x;
+}
+fn add_velocity(body: u32,linear: vec3<f32>,angular: vec3<f32>) {
+    let v=pbody(body,true); let l=padd(v.linear,pv(linear)); let a=padd(v.angular,pv(angular));
+    output_velocity[body]=Wrench(vec4<f32>(l.high,0.0),vec4<f32>(a.high,0.0));
+    output_velocity_low[body]=Wrench(vec4<f32>(l.low,0.0),vec4<f32>(a.low,0.0));
+}
+
 @compute @workgroup_size(1)
 fn transport(@builtin(global_invocation_id) gid: vec3<u32>,@builtin(local_invocation_index) lane: u32) {
     pair_lane=lane;
@@ -124,32 +133,26 @@ fn transport(@builtin(global_invocation_id) gid: vec3<u32>,@builtin(local_invoca
     }
     var velocity: array<PairSpatial,__ART_WIDTH__>;
     var acceleration: array<PairSpatial,__ART_WIDTH__>;
-    var corrected: array<PairSpatial,__ART_WIDTH__>;
-    var projected: array<PairSpatial,__ART_WIDTH__>;
     var desired=pzero(); var output=pzero();
-    var reference_offset=vec3<f32>(0.0); var output_offset=vec3<f32>(0.0); var total_mass=0.0;
+    var input_offset=vec3<f32>(0.0); var reference_offset=vec3<f32>(0.0); var output_offset=vec3<f32>(0.0); var total_mass=0.0;
     let output_anchor=center(root,origin,2u);
     for (var index=range.x;index<range.y;index++) {
         let k=index-range.x; let j=joints[index];
-        let f=frame(j,range.x,origin,0u); let fp=frame(j,range.x,origin,1u);
-        var vj=pzero(); var aj=pzero(); var vc=pzero(); var vr=pzero();
+        let f=frame(j,range.x,origin,0u);
+        var vj=pzero(); var aj=pzero();
         for (var d=0u;d<width(j.kind);d++) {
-            let s=column(j,d,f); let sp=column(j,d,fp);
-            let rate=input_rate[j.dof+d]; let next=output_rate[j.dof+d];
+            let s=column(j,d,f);
+            let rate=input_rate[j.dof+d];
             vj.linear=padd(vj.linear,pcolumn(s.linear,rate)); vj.angular=padd(vj.angular,pcolumn(s.angular,rate));
             var change=delta[j.dof+d];
             if params.correction!=0u {change=pa(change,response_delta[j.dof+d]);}
             aj.linear=padd(aj.linear,pcolumn(s.linear,change)); aj.angular=padd(aj.angular,pcolumn(s.angular,change));
-            vc.linear=padd(vc.linear,pcolumn(s.linear,next)); vc.angular=padd(vc.angular,pcolumn(s.angular,next));
-            vr.linear=padd(vr.linear,pcolumn(sp.linear,next)); vr.angular=padd(vr.angular,pcolumn(sp.angular,next));
         }
         var vi=vj; var ai=aj;
         if j.parent>=0 {
             let p=u32(j.parent);
             vi.linear=padd(vi.linear,velocity[p].linear); vi.angular=padd(vi.angular,velocity[p].angular);
             ai.linear=padd(ai.linear,acceleration[p].linear); ai.angular=padd(ai.angular,acceleration[p].angular);
-            vc.linear=padd(vc.linear,corrected[p].linear); vc.angular=padd(vc.angular,corrected[p].angular);
-            vr.linear=padd(vr.linear,projected[p].linear); vr.angular=padd(vr.angular,projected[p].angular);
         }
         ai.linear=padd(ai.linear,pscale(padd(pcross(vi.angular,vj.linear),pcross(vi.linear,vj.angular)),params.dt));
         ai.angular=padd(ai.angular,pscale(pcross(vi.angular,vj.angular),params.dt));
@@ -157,24 +160,27 @@ fn transport(@builtin(global_invocation_id) gid: vec3<u32>,@builtin(local_invoca
             let translation=protate(f.rotation,PairVector(vec3<f32>(input_rate[j.dof].x,input_rate[j.dof+1u].x,input_rate[j.dof+2u].x),vec3<f32>(input_rate[j.dof].y,input_rate[j.dof+1u].y,input_rate[j.dof+2u].y)));
             ai.linear=psub(ai.linear,pscale(pcross(vj.angular,translation),params.dt));
         }
-        velocity[k]=vi; acceleration[k]=ai; corrected[k]=vc; projected[k]=vr;
-        let c=center(j,origin,0u); let cp=center(j,origin,1u); let co=center(j,origin,2u);
-        let ii=inertia(j,0u); let ip=inertia(j,1u); let io=inertia(j,2u);
+        velocity[k]=vi; acceleration[k]=ai;
+        let c=center(j,origin,0u); let co=center(j,origin,2u);
+        let ii=inertia(j,0u); let io=inertia(j,2u);
         let mv=pinertia(j.mass.x,c,ii,vi); let ma=pinertia(j.mass.x,c,ii,ai);
-        let mc=pinertia(j.mass.x,c,ii,vc); let mr=pinertia(j.mass.x,cp,ip,vr);
         let initial=pbody(j.child,false); let final_velocity=pbody(j.child,true);
         let p0=pscale(initial.linear,j.mass.x); let pn=pscale(final_velocity.linear,j.mass.x);
-        desired.linear=padd(desired.linear,padd(padd(p0,ma.linear),padd(pscale(pcross(vi.angular,mv.linear),params.dt),psub(mr.linear,mc.linear))));
+        desired.linear=padd(desired.linear,padd(padd(p0,ma.linear),pscale(pcross(vi.angular,mv.linear),params.dt)));
         desired.angular=padd(desired.angular,padd(padd(pmat(ii,initial.angular),pcross(pv(c),p0)),
-            padd(ma.angular,padd(pscale(padd(pcross(vi.angular,mv.angular),pcross(vi.linear,mv.linear)),params.dt),psub(mr.angular,mc.angular)))));
+            padd(ma.angular,pscale(padd(pcross(vi.angular,mv.angular),pcross(vi.linear,mv.linear)),params.dt))));
         output.linear=padd(output.linear,pn); output.angular=padd(output.angular,padd(pmat(io,final_velocity.angular),pcross(pv(co),pn)));
         total_mass+=j.mass.x;
+        input_offset+=center_delta(j,0u,root,0u)*j.mass.x;
         reference_offset+=center_delta(j,1u,root,1u)*j.mass.x; output_offset+=center_delta(j,2u,root,2u)*j.mass.x;
     }
     if !(total_mass>0.0 && total_mass<=3.402823e38) || !psfinite(desired) || !psfinite(output) {atomicOr(&status,1u);return;}
-    reference_offset/=total_mass; output_offset/=total_mass;
+    input_offset/=total_mass; reference_offset/=total_mass; output_offset/=total_mass;
     let output_center=output_anchor+output_offset;
     let shift=padd(pv(center_delta(root,1u,root,2u)+(reference_offset-output_offset)),pscale(pdivide(desired.linear,total_mass),params.dt));
+    let moved=center_delta(root,1u,root,0u)+(reference_offset-input_offset);
+    let gained=pcross(pv(moved),desired.linear);
+    desired.angular=padd(desired.angular,gained);
     let linear_delta=psub(desired.linear,output.linear);
     let angular_delta=psub(psub(psub(desired.angular,output.angular),pcross(shift,output.linear)),pcross(padd(pv(output_center),shift),linear_delta));
     var composite=mat3x3<f32>();
@@ -182,6 +188,8 @@ fn transport(@builtin(global_invocation_id) gid: vec3<u32>,@builtin(local_invoca
         let j=joints[index]; let r=center_delta(j,2u,root,2u)-output_offset;
         composite+=inertia(j,2u)+j.mass.x*(identity()*dot(r,r)-mat3x3<f32>(r*r.x,r*r.y,r*r.z));
     }
+    record(art,Settled(vec4<f32>(output_center+shift.high+shift.low,total_mass),vec4<f32>(gained.high+gained.low,0.0),
+        mat3x4<f32>(vec4<f32>(composite[0],0.0),vec4<f32>(composite[1],0.0),vec4<f32>(composite[2],0.0))));
     let factor=pfactor(composite);
     var spin=psolve(factor,angular_delta);
     for (var iteration=0u;iteration<2u;iteration++) {

@@ -1239,6 +1239,7 @@ impl RuntimeGpu {
                 .gpu_paired_velocity_delta_buffer()
                 .unwrap_or_else(|| created.gpu_velocity_delta_buffer().unwrap()),
             contacts.as_ref().map(|c| c.momentum_correction()),
+            contacts.as_ref().map(|c| c.impact_groups()),
             &created,
         );
         if let Some(error) = wait(device, scope.pop())? {
@@ -1317,7 +1318,7 @@ impl RuntimeGpu {
             + loops.as_ref().map_or(0, |l| l.bind_groups_created())
             + u64::from(contacts.is_some() && distance.is_some())
             + reactions.as_ref().map_or(0, |r| r.bind_groups_created)
-            + u64::from(momentum.is_some()) * 2;
+            + momentum.as_ref().map_or(0, |m| m.bind_groups_created());
         let native_prediction = if let Some((dt, budget)) = self.native_prediction {
             let configured = created.substeps;
             created.substeps = 1;
@@ -2441,7 +2442,10 @@ impl RuntimeGpu {
                     .reactions
                     .as_ref()
                     .map_or(0, |r| r.bind_groups_created)
-                + u64::from(compiled.momentum.is_some()) * 2
+                + compiled
+                    .momentum
+                    .as_ref()
+                    .map_or(0, |m| m.bind_groups_created())
                 + u64::from(compiled.damping.is_some()) * 2;
         self.diagnostics.last_substeps = completed;
         self.diagnostics.last_state_readback_bytes =
