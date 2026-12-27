@@ -164,6 +164,13 @@ pub const fn external(teeth: usize) -> Toothed {
     }
 }
 
+pub const fn internal(teeth: usize) -> Toothed {
+    Toothed {
+        teeth,
+        internal: true,
+    }
+}
+
 /// Hold the speed of `joint` at `target` with `gain` times the difference, up to `limit`.
 pub fn drive(
     world: &mut RigidWorld,
