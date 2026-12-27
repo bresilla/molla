@@ -1714,6 +1714,7 @@ dependencies = [
  "molla-solvers",
  "molla-vehicle",
  "pollster",
+ "rayon",
  "serde_json",
  "wgpu 30.0.0",
 ]

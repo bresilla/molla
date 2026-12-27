@@ -188,6 +188,7 @@
     - [Drone flight](./examples/drone_flight.md)
     - [Agricultural spray](./examples/ag_spray.md)
   - [Cable lab](./examples/cable_lab.md)
+  - [Humanoids on stepped hills](./examples/humanoid_hills.md)
 
 ---
 
