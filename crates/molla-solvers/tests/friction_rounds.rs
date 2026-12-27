@@ -5,9 +5,9 @@ mod drag_arm;
 
 use drag_arm::{DragArm, body, collider, ground};
 use molla_math::{Real, SpatialVector, Transform, Vec3};
-use molla_sim::JointType;
-use molla_sim::joint_control::JointAxis;
+use molla_sim::joint_control::{JointAxis, JointMotor};
 use molla_sim::runtime::{ColliderGeometry, JointDesc, RigidScene};
+use molla_sim::{JointTargetMode, JointType};
 use molla_solvers::rigid_world::RigidWorld;
 
 const DT: Real = 1.0 / 240.0;
@@ -26,7 +26,8 @@ fn friction_follows_the_load_it_adds_with_and_without_a_joint_stop() {
     }
 }
 
-/// A box that slides, turns and comes to rest beside a hinged arm it never meets.
+/// A box that slides, turns and comes to rest, and an arm a motor swings round on the ground,
+/// beside a hinged arm they never meet.
 fn sliding_box(limits: Option<[Real; 2]>) -> Vec<u64> {
     let mut scene = RigidScene::new().unwrap();
     ground(&mut scene);
@@ -36,6 +37,29 @@ fn sliding_box(limits: Option<[Real; 2]>) -> Vec<u64> {
     scene
         .insert_collider(collider(Some(slider), shape, Vec3::ZERO))
         .unwrap();
+    let axle = Vec3::new(5.0, 0.0999, 0.0);
+    let sweeper = body(&mut scene, axle + Vec3::X, 1.0);
+    let ball = ColliderGeometry::Ball { radius: 0.1 };
+    scene
+        .insert_collider(collider(Some(sweeper), ball, Vec3::ZERO))
+        .unwrap();
+    let turn = scene
+        .insert_joint(JointDesc {
+            parent: None,
+            child: sweeper,
+            kind: JointType::Revolute,
+            axis: Vec3::Y,
+            frame_parent: Transform::from_translation(axle),
+            frame_child: Transform::from_translation(-Vec3::X),
+        })
+        .unwrap();
+    let motor = JointMotor {
+        mode: JointTargetMode::Velocity,
+        target_velocity: 1.0,
+        damping: 50.0,
+        ..Default::default()
+    };
+    scene.set_joint_motor(turn, JointAxis::AngX, motor).unwrap();
     let post = Vec3::new(0.0, 5.0, 5.0);
     let swing = body(&mut scene, post + Vec3::X * 0.5, 1.0);
     let hinge = scene
@@ -57,12 +81,14 @@ fn sliding_box(limits: Option<[Real; 2]>) -> Vec<u64> {
     let mut bits = Vec::new();
     for _ in 0..240 {
         world.step(DT).unwrap();
-        let pose = world.scene.body_pose(slider).unwrap();
-        let rate = world.scene.body_velocity(slider).unwrap();
-        for v in [pose.position, rate.linear, rate.angular] {
-            bits.extend(v.to_array().map(Real::to_bits));
+        for body in [slider, sweeper] {
+            let pose = world.scene.body_pose(body).unwrap();
+            let rate = world.scene.body_velocity(body).unwrap();
+            for v in [pose.position, rate.linear, rate.angular] {
+                bits.extend(v.to_array().map(Real::to_bits));
+            }
+            bits.extend(pose.rotation.to_array().map(Real::to_bits));
         }
-        bits.extend(pose.rotation.to_array().map(Real::to_bits));
         for pair in world.contact_pairs() {
             for point in pair.points {
                 bits.extend(point.force_on_b.to_array().map(Real::to_bits));
@@ -73,7 +99,7 @@ fn sliding_box(limits: Option<[Real; 2]>) -> Vec<u64> {
 }
 
 #[test]
-fn a_joint_stop_elsewhere_leaves_a_sliding_box_bit_for_bit_alone() {
+fn a_joint_stop_elsewhere_leaves_loose_and_driven_bodies_bit_for_bit_alone() {
     let free = sliding_box(None);
     let limited = sliding_box(Some([-1.0, 1.0]));
     let first = free.iter().zip(&limited).position(|(a, b)| a != b);

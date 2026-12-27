@@ -410,43 +410,6 @@ fn apply_iteration(
     let predicted = output.joint_qd.host()?.to_vec();
     let mut rates = predicted.clone();
     for (contact_ids, scalar_ids, loop_ids) in islands.into_values() {
-        if scalar_ids.is_empty() && loop_ids.is_empty() {
-            let group: Vec<_> = contact_ids.iter().map(|&id| &contacts[id]).collect();
-            let members: BTreeSet<_> = contact_ids
-                .iter()
-                .flat_map(|&id| contact_arts[id].iter().copied())
-                .collect();
-            let spans: Vec<_> = members
-                .into_iter()
-                .map(|art| {
-                    let first = offsets[starts[art] as usize] as usize;
-                    (
-                        art,
-                        first,
-                        offsets[starts[art + 1] as usize] as usize - first,
-                    )
-                })
-                .filter(|&(_, _, n)| n > 0)
-                .collect();
-            let response = match &mut plain {
-                Some(plain) => plain,
-                slot => slot.insert(fresh()?),
-            };
-            let (solved, coupled) = contact_friction::solve_group(
-                response,
-                &group,
-                forces,
-                &owners,
-                &spans,
-                efforts,
-                &mut rates,
-                input.joint_qd.host()?,
-                dt,
-            )?;
-            readings.rows.absorb(solved);
-            readings.couplings.extend(coupled);
-            continue;
-        }
         let friction = contact_ids.iter().any(|&id| contacts[id].friction);
         let mut normals: Option<Vec<Real>> = None;
         let mut pins = crate::joint_drives::Pins::new();
