@@ -18,7 +18,8 @@ pub struct Sample {
     pub finite: bool,
     /// Set only by passive scenes, which must not gain energy.
     pub energy: Option<Energy>,
-    /// Lowest point of any moving body above the ground (m); negative is penetration.
+    /// Lowest point of any moving body above the ground (m); negative is penetration,
+    /// and positive infinity says that no body is free to move.
     pub clearance: Option<f64>,
 }
 
@@ -154,7 +155,8 @@ impl Monitor {
         let energy_finite = sample
             .energy
             .is_none_or(|e| e.total.is_finite() && e.scale.is_finite());
-        let clearance_finite = sample.clearance.is_none_or(f64::is_finite);
+        let clearance = sample.clearance.filter(|&low| low != f64::INFINITY);
+        let clearance_finite = clearance.is_none_or(f64::is_finite);
         if !sample.finite || !energy_finite || !clearance_finite {
             self.non_finite += 1;
             return;
@@ -164,7 +166,7 @@ impl Monitor {
             self.energy_scale = self.energy_scale.max(energy.scale);
             self.max_gain = self.max_gain.max(energy.total - first);
         }
-        if let Some(clearance) = sample.clearance {
+        if let Some(clearance) = clearance {
             self.min_clearance = Some(self.min_clearance.map_or(clearance, |c| c.min(clearance)));
         }
     }
@@ -244,5 +246,24 @@ mod tests {
         let mut broken = Monitor::default();
         broken.record(&sample(f64::NAN, 0.1));
         assert!(!broken.checks()[0].pass());
+    }
+
+    #[test]
+    fn a_scene_without_free_bodies_passes_and_a_broken_place_does_not() {
+        let first = |samples: &[Sample]| {
+            let mut monitor = Monitor::default();
+            samples.iter().for_each(|s| monitor.record(s));
+            monitor.checks()
+        };
+        let held = first(&[sample(1.0, f64::INFINITY), sample(1.0, 0.1)]);
+        assert!(held.iter().all(Check::pass));
+        for low in [f64::NAN, f64::NEG_INFINITY] {
+            assert!(!first(&[sample(1.0, low)])[0].pass());
+        }
+        let far = Sample {
+            finite: false,
+            ..sample(1.0, f64::INFINITY)
+        };
+        assert!(!first(&[far])[0].pass());
     }
 }

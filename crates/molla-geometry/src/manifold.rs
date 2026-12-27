@@ -264,7 +264,7 @@ impl<'a> Convex<'a> {
         (lo - Vec3::splat(margin), hi + Vec3::splat(margin))
     }
 
-    fn scale(&self) -> Real {
+    pub(crate) fn scale(&self) -> Real {
         support_extent(&self.core) + 2.0 * self.radius
     }
 

@@ -76,13 +76,6 @@ fn core_radius(kind: u32, data: vec3<f32>) -> f32 {
     return 0.0;
 }
 
-fn core_extent(kind: u32, data: vec3<f32>) -> f32 {
-    if (kind == KIND_SPHERE) { return 2.0 * data.x; }
-    if (kind == KIND_CAPSULE) { return 2.0 * (data.x + data.y); }
-    if (kind == KIND_CYLINDER || kind == KIND_CONE) { return 2.0 * max(data.x, data.y); }
-    return 2.0 * max(data.x, max(data.y, data.z));
-}
-
 fn core_support(kind: u32, data: vec3<f32>, d: vec3<f32>) -> vec3<f32> {
     if (kind == KIND_SPHERE) { return vec3<f32>(0.0); }
     if (kind == KIND_CAPSULE) { return vec3<f32>(0.0, select(-data.x, data.x, d.y > 0.0), 0.0); }
@@ -493,7 +486,7 @@ fn emit_contacts(i: u32, flip: bool, margin: f32, origin_high: vec3<f32>, origin
         let n = raw_n[j];
         let pa = origin_high + (origin_low + raw_a[j] * scale);
         let pb = origin_high + (origin_low + (raw_a[j] + n * raw_sep[j]) * scale);
-        let depth = margin - raw_sep[j] * scale;
+        let depth = touching_depth(i, margin - raw_sep[j] * scale);
         if (!finite4(vec4<f32>(n, depth)) || !finite4(vec4<f32>(pa, 0.0)) || !finite4(vec4<f32>(pb, 0.0))) {
             atomicOr(&resident_status[0], FAULT_NONFINITE);
             return;
